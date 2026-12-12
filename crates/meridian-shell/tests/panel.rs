@@ -2318,6 +2318,44 @@ fn tray_icons_show_in_the_bar_with_their_menus_on_a_card() {
 }
 
 #[test]
+fn hovering_a_tray_icon_while_control_center_is_open_opens_its_menu_without_activating() {
+    let panel = Panel::start();
+    let app = tray_app(&panel, &["Open", "Quit"]);
+    let compositor = panel.session.compositor();
+    let width = compositor.outputs()[0].width;
+    let bar = 0..panel.usable_top();
+    let mut icon = None;
+    wait_until("the icon in the bar", || {
+        icon = panel.red_icon(bar.clone());
+        icon.is_some()
+    });
+    let (x, y) = icon.expect("the icon");
+
+    compositor.click(width - 30, 16);
+    wait_until("the Control Center to open", || {
+        panel.card_top(width - 120).is_some()
+    });
+
+    compositor.move_pointer(x, y);
+    wait_until("the tray menu to open on hover", || {
+        panel.card_top(x).is_some()
+    });
+    compositor.settle();
+    assert_eq!(panel.card_lines(x).len(), 3, "tray menu rows");
+    assert!(
+        app.calls_to("Activate").is_empty(),
+        "hovering a tray icon while another panel menu is open must not call Activate"
+    );
+
+    compositor.key("Escape", KeyAction::Tap);
+    wait_until("the tray menu to close", || panel.card_top(x).is_none());
+    compositor.click(x, y);
+    wait_until("direct left-click activates the tray app", || {
+        !app.calls_to("Activate").is_empty()
+    });
+}
+
+#[test]
 fn a_tray_menu_fits_short_labels() {
     let panel = Panel::start();
     let _app = tray_app(&panel, &["Open", "Quit"]);
