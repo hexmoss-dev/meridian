@@ -286,7 +286,7 @@ pub(super) const CONTROLS: &[Control] = &[
         id: Cow::Borrowed("hdr"),
         title: Cow::Borrowed(tr_noop!("hdr")),
         icon: Cow::Borrowed("display-hdr-symbolic"),
-        sizes: BUTTON_SIZES,
+        sizes: SLIDER_SIZES,
         settings_page: Some("displays"),
         made: None,
     },
@@ -538,6 +538,7 @@ impl Bars {
             "bluetooth" => self.bluetooth_view(size),
             MOBILE_DATA => self.mobile_view(size),
             "stream" => self.stream_view(size),
+            "hdr" => self.hdr_view(control, size),
             "display" => self.display_view(),
             "sound" => self.sound_view(),
             "power-mode" => {
@@ -685,7 +686,7 @@ impl super::Center {
     }
 }
 
-fn plain_tile(
+pub(super) fn plain_tile(
     tiles: Tiles,
     (icon, title, subtitle): (&str, &str, Option<&str>),
     size: Size,
@@ -870,5 +871,15 @@ mod tests {
                 .expect("a slider in the default");
             assert_eq!((cells[at].page, cells[at].row), (0, 3), "{id}");
         }
+    }
+
+    #[test]
+    fn hdr_uses_slider_sizes_so_small_upgrades_to_medium() {
+        let hdr = super::CONTROLS
+            .iter()
+            .find(|control| control.id == "hdr")
+            .expect("hdr control");
+        assert_eq!(hdr.sizes, [Size::Medium, Size::Wide]);
+        assert_eq!(hdr.size_for(Size::Small), Size::Medium);
     }
 }
