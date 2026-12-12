@@ -664,10 +664,37 @@ impl Overview {
         point: Point<f64, Logical>,
         now: Instant,
     ) -> Option<WindowId> {
+        self.window_at(windows, point, now, |place| self.is_shown(place))
+    }
+
+    fn peek_window_at(
+        &self,
+        windows: &[Window],
+        streams: &Streams,
+        point: Point<f64, Logical>,
+        now: Instant,
+    ) -> Option<WindowId> {
+        let workspace = self
+            .peek_at(point, now)
+            .filter(|&workspace| streams.of_workspace(workspace).is_none())?;
+        self.window_at(windows, point, now, |place| place.workspace == workspace)
+    }
+
+    fn window_at(
+        &self,
+        windows: &[Window],
+        point: Point<f64, Logical>,
+        now: Instant,
+        matches: impl Fn(&Place) -> bool,
+    ) -> Option<WindowId> {
         windows
             .iter()
             .rev()
-            .filter(|window| self.shown_places().any(|(_, place)| place.id == window.id))
+            .filter(|window| {
+                self.places
+                    .iter()
+                    .any(|place| place.id == window.id && matches(place))
+            })
             .filter(|window| {
                 self.pose(window.id, now, window.pose(now))
                     .is_some_and(|pose| pose.frame.contains(point))
@@ -680,6 +707,36 @@ impl Overview {
                 )
             })
             .map(|window| window.id)
+    }
+
+    fn start_drag(
+        &mut self,
+        id: WindowId,
+        from: Option<(WorkspaceId, Rectangle<f64, Logical>)>,
+        card: bool,
+        now: Instant,
+    ) {
+        if let Some((_, pictured)) = from {
+            let pose = placed_pose(pictured);
+            self.flights.push(Flight {
+                id,
+                motion: Motion::new(Kind::Spread, pose, Some(pose), now, f64::INFINITY),
+                carried: true,
+            });
+            return;
+        }
+        if card {
+            return;
+        }
+        let Some(index) = self.index_of(Some(id)) else {
+            return;
+        };
+        let progress = self.progress(now);
+        let place = &self.places[index];
+        let across = self.views[place.view].shift(place.workspace, progress, self.reduced, now);
+        if across.abs() > f64::EPSILON {
+            self.places[index].motion.shift((across, 0.0).into());
+        }
     }
 
     /// The window a button is dragging.
@@ -715,6 +772,7 @@ impl Overview {
         } else {
             self.place_at(windows, point, now)
                 .or(pictured.map(|(id, _, _)| id))
+                .or_else(|| self.peek_window_at(windows, streams, point, now))
         };
         let card = window
             .filter(|_| pictured.is_none())
@@ -1169,26 +1227,12 @@ impl State {
                 .dragged
                 .or_else(|| (far.x.hypot(far.y) >= MIN_DRAG).then_some(press.at));
             if let Some(last) = last {
-                if press.dragged.is_none()
-                    && let Some((_, pictured)) = press.from
-                {
-                    let pose = placed_pose(pictured);
-                    overview.flights.push(Flight {
-                        id,
-                        motion: Motion::new(
-                            Kind::Spread,
-                            pose,
-                            Some(pose),
-                            Instant::now(),
-                            f64::INFINITY,
-                        ),
-                        carried: true,
-                    });
-                }
+                let now = Instant::now();
+                let starting = press.dragged.is_none();
+                let from = press.from;
                 press.dragged = Some(point);
                 press.line = line;
                 let card = press.card.is_some();
-                let now = Instant::now();
                 let elapsed = now.saturating_duration_since(press.moved).as_secs_f64();
                 if elapsed > 0.0 {
                     let velocity = (point - last).downscale(elapsed);
@@ -1196,6 +1240,9 @@ impl State {
                     press.moved = now;
                 }
                 let past = press.past(point);
+                if starting {
+                    overview.start_drag(id, from, card, now);
+                }
                 overview.mark_closing(past, speed, now);
                 // A card goes with the press, up or down, and nowhere else.
                 if card {
@@ -1540,8 +1587,18 @@ impl State {
             }
             // Let go over another window, it comes before it.
             self.focus(Some(id));
-            self.spread_again(if from.is_some() { Some(id) } else { selected });
+            self.spread_again(if from.is_some() || on != shown {
+                Some(id)
+            } else {
+                selected
+            });
             return;
+        }
+        if in_view
+            && !grows
+            && let Some(overview) = self.shell.overview.as_mut()
+        {
+            overview.landing = Some(id);
         }
         if self.focused() == Some(id) {
             self.focus(self.front());
