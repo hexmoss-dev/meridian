@@ -120,14 +120,6 @@ impl Bars {
     ) -> View<Message> {
         let [start, center, end] = lanes;
         let window = style.dialog;
-        // A press or a tap beside the applets opens the Control Center.
-        let name = output.name.clone();
-        let beside = move || {
-            let (pressed, secondary) = (name.clone(), name.clone());
-            empty()
-                .on_press(Message::Beside(pressed))
-                .on_secondary_press(move |_, _| Message::Beside(secondary.clone()))
-        };
         let laid = || {
             let place = |lane: Option<View<Message>>, across: Align| {
                 lane.map_or_else(empty, |lane| {
@@ -137,14 +129,11 @@ impl Bars {
                     lane.animate(Spring::SWIFT).align(across, Align::Center)
                 })
             };
-            overlay![
-                beside(),
-                centered_row(
-                    place(start, Align::Start),
-                    place(center, Align::Center),
-                    place(end, Align::End),
-                ),
-            ]
+            centered_row(
+                place(start, Align::Start),
+                place(center, Align::Center),
+                place(end, Align::End),
+            )
         };
         let side = Self::side(look, output);
         // Wider than set where its applets need it, up to as far in as
@@ -190,7 +179,7 @@ impl Bars {
             Look::Attached => {
                 let flare = side.min(ATTACHED_RADIUS);
                 let lanes = laid().margin(sides(ATTACHED_SIDES));
-                let bar = edge::attached(style, Edge::Top, flare, height, lanes.into());
+                let bar = edge::attached(style, Edge::Top, flare, height, lanes);
                 aimed(bar, width + 2.0 * flare, 0.0).margin(Insets {
                     right: (edge - flare).max(0.0),
                     left: (edge - flare).max(0.0),
@@ -219,8 +208,8 @@ impl Bars {
                 edge::plateless(lanes, shade)
             }
         };
-        // With no plate too, a press beside the applets is the bar's: it
-        // keeps its room from windows, so nothing else is under it.
+        // With no plate too, the bar claims its exclusive zone so presses on
+        // empty bar space do not pass through to windows under it.
         bar.input_region()
     }
 }

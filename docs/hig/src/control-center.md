@@ -2,9 +2,8 @@
 
 The Control Center holds the settings changed often: connections, sound and
 brightness, the dark style, Do Not Disturb, power, and the notifications
-under them. It opens from its button on the panel, from a click or a tap on
-the panel where there is no applet, or from a finger swiping down from the
-top edge. It is a card {{#include shell-values.txt:card-width}} wide and
+under them. It opens from its button on the panel or from a finger swiping
+down from the top edge. It is a card {{#include shell-values.txt:card-width}} wide and
 {{#include shell-values.txt:card-radius}} round, opening at once.
 
 ## Tiles

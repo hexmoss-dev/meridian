@@ -2432,7 +2432,7 @@ fn the_card_takes_a_page_s_height_as_the_one_shown_goes() {
 }
 
 #[test]
-fn a_press_on_the_bar_beside_its_applets_opens_the_card() {
+fn a_press_on_the_bar_beside_its_applets_leaves_the_card_closed() {
     let center = Center::start();
     let compositor = center.session.compositor();
     compositor.fake(meridian_testing::Fake::Touchscreen(true));
@@ -2444,10 +2444,14 @@ fn a_press_on_the_bar_beside_its_applets_opens_the_card() {
     ];
     for press in presses {
         press();
-        wait_until("the card to open", || center.menu_shown());
-        center.key("Escape");
-        wait_until("the card to close", || !center.menu_shown());
+        compositor.settle();
+        assert!(
+            !center.menu_shown(),
+            "pressing empty panel space must not open Control Center"
+        );
     }
+    center.open_menu();
+    assert!(center.menu_shown());
 }
 
 #[test]
