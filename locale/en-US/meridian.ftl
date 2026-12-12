@@ -1521,7 +1521,6 @@ web-and-social = Web & Social
 creativity = Creativity
 productivity = Productivity
 other = Other
-sleep = Sleep
 the-stream-could-not-start = The stream could not start.
 wrong-password-tries-left-left = Wrong password. Tries left: { $left }.
 connect-to-pc = Connect to { $pc }
