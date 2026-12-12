@@ -134,6 +134,7 @@ impl Card {
             Axis::Across,
             row(chips).spacing(CHIP_SPACING).margin(CHIPS_PADDING),
         )
+        .hide_scrollbar()
         .max_content_size(f32::INFINITY)
         .into()
     }

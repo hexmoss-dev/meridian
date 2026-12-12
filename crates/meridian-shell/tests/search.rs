@@ -920,3 +920,74 @@ fn reloading_installed_apps_stays_off_the_ui_thread() {
         false
     });
 }
+
+#[test]
+fn category_chips_scroll_without_a_horizontal_scrollbar() {
+    let sections = [
+        ("org.example.Web", "Categories=Network;\n"),
+        ("org.example.Media", "Categories=AudioVideo;\n"),
+        ("org.example.Create", "Categories=Graphics;\n"),
+        ("org.example.Work", "Categories=Office;\n"),
+        ("org.example.Play", "Categories=Game;\n"),
+        ("org.example.Dev", "Categories=Development;\n"),
+        ("org.example.Util", "Categories=Utility;\n"),
+    ];
+    let searching = Searching::start_with(Session::builder(), &sections, true);
+    let compositor = searching.session.compositor();
+    compositor.chord(&["Super_L", "a"]);
+    let card_at = || -> Option<Rect> {
+        let image = compositor.screenshot();
+        let on_card = |x: i32, y: i32| {
+            let [red, green, blue] = image.pixel(x, y);
+            (40..=95).contains(&red) || u16::from(green.min(blue)) > u16::from(red) + 30
+        };
+        // Top along the unrounded middle of the field; bottom along the
+        // 18 px left margin, clear of chips and tiles.
+        let top = (40..700).find(|&y| on_card(640, y))?;
+        let bottom = (top + 20..700).find(|&y| !on_card(308, y))?;
+        let left = (0..308).find(|&x| on_card(x, top + 30))?;
+        let right = (308..1280).rfind(|&x| on_card(x, top + 30))?;
+        Some(Rect {
+            x: left,
+            y: top,
+            width: right - left + 1,
+            height: bottom - top,
+        })
+    };
+    wait_until("the apps card shown", || {
+        card_at().is_some_and(|card| card.height > 300)
+    });
+    compositor.settle();
+    let card = card_at().expect("the apps card");
+    let before = compositor.screenshot();
+    let chip_band = |shot: &Image| -> Vec<[u8; 3]> {
+        (card.x + 20..card.x + card.width - 20)
+            .map(|x| shot.pixel(x, card.y + CHIPS_DOWN))
+            .collect()
+    };
+    let chips_before = chip_band(&before);
+
+    compositor.move_pointer(card.x + 120, card.y + CHIPS_DOWN);
+    compositor.scroll(5.0, 0.0);
+    // Hover the bottom edge of the chip strip where a horizontal overlay
+    // scrollbar would appear and stay visible while hovered.
+    compositor.move_pointer(card.x + 120, card.y + 54 + 41);
+    compositor.settle();
+    let after = compositor.screenshot();
+    assert_ne!(
+        chip_band(&after),
+        chips_before,
+        "scrolling horizontally over overflowing category chips should move them"
+    );
+
+    // Check the bottom padding rows above the 1 px divider at card.y + 54 + 44
+    // (skipping the divider itself) for any drawn scrollbar thumb.
+    let changed_under_chips = (card.y + 54 + 33..card.y + 54 + 42)
+        .flat_map(|y| (card.x + 24..card.x + card.width - 24).map(move |x| (x, y)))
+        .filter(|&(x, y)| after.pixel(x, y) != before.pixel(x, y))
+        .count();
+    assert_eq!(
+        changed_under_chips, 0,
+        "found {changed_under_chips} scrollbar pixels drawn under category chips"
+    );
+}
