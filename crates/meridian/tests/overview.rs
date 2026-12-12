@@ -3009,3 +3009,166 @@ fn a_window_its_app_keeps_open_goes_back_to_its_place() {
         [0xE0, 0xE0, 0xE0]
     ));
 }
+
+#[test]
+fn a_window_dragged_from_the_right_neighbor_workspace_moves_to_the_active_one() {
+    let overview = with_blue_next_door(|_| {});
+    let blue = overview.window("blue").id;
+    let blue_rgb = rgb(WINDOWS[2].1);
+    point_to(&overview.session, PEEK_AT);
+    overview
+        .session
+        .request(Request::Pointer(PointerAction::Press(BTN_LEFT)));
+    point_to(&overview.session, (PEEK_AT.0 - 20, PEEK_AT.1));
+    point_to(&overview.session, (480, 360));
+    overview.session.settle();
+    let carried = overview.session.screenshot();
+    assert!(
+        close_to(carried.pixel(480, 360), blue_rgb),
+        "blue not carried at pointer: {:02x?}",
+        carried.pixel(480, 360)
+    );
+    overview
+        .session
+        .request(Request::Pointer(PointerAction::Release(BTN_LEFT)));
+    overview.session.settle();
+    assert_eq!(overview.session.window(blue).workspace, 1);
+    assert!(overview.active());
+    assert!(
+        overview
+            .shown(None)
+            .places
+            .iter()
+            .any(|place| place.id == blue)
+    );
+    assert_eq!(workspaces(&overview.session), (2, 1));
+}
+
+#[test]
+fn a_window_dragged_from_the_left_neighbor_workspace_moves_to_the_active_one() {
+    let overview = with_blue_next_door(|_| {});
+    let (red, green) = (overview.window("red").id, overview.window("green").id);
+    // Switch to workspace 2 so workspace 1 peeks in on the left.
+    overview.session.click(PEEK_AT.0, PEEK_AT.1);
+    overview.session.settle();
+    assert_eq!(workspaces(&overview.session), (3, 2));
+    let shot = overview.session.screenshot();
+    let red_rgb = rgb(WINDOWS[0].1);
+    let green_rgb = rgb(WINDOWS[1].1);
+    let left_hit = (0..70)
+        .flat_map(|x| (120..580).map(move |y| (x, y)))
+        .find_map(|(x, y)| {
+            let pixel = shot.pixel(x, y);
+            if close_to(pixel, red_rgb) {
+                Some(((x, y), red, red_rgb))
+            } else if close_to(pixel, green_rgb) {
+                Some(((x, y), green, green_rgb))
+            } else {
+                None
+            }
+        })
+        .expect("a window peeking in on the left");
+    let (from, picked, color) = left_hit;
+    point_to(&overview.session, from);
+    overview
+        .session
+        .request(Request::Pointer(PointerAction::Press(BTN_LEFT)));
+    point_to(&overview.session, (from.0 + 20, from.1));
+    point_to(&overview.session, (480, 360));
+    overview.session.settle();
+    assert!(
+        close_to(overview.session.screenshot().pixel(480, 360), color),
+        "left neighbor window not carried at pointer"
+    );
+    overview
+        .session
+        .request(Request::Pointer(PointerAction::Release(BTN_LEFT)));
+    overview.session.settle();
+    assert_eq!(overview.session.window(picked).workspace, 2);
+    assert!(overview.active());
+    assert!(
+        overview
+            .shown(None)
+            .places
+            .iter()
+            .any(|place| place.id == picked)
+    );
+    assert_eq!(workspaces(&overview.session), (3, 2));
+}
+
+#[test]
+fn a_touch_drag_from_a_neighbor_workspace_moves_the_window_and_tap_switches() {
+    let overview = with_blue_next_door(|_| {});
+    overview
+        .session
+        .request(Request::Fake(Fake::Touchscreen(true)));
+    let blue = overview.window("blue").id;
+    let touch = |action| overview.session.request(Request::Touch(action));
+    touch(TouchAction::Down {
+        finger: 0,
+        x: f64::from(PEEK_AT.0),
+        y: f64::from(PEEK_AT.1),
+    });
+    touch(TouchAction::Move {
+        finger: 0,
+        x: f64::from(PEEK_AT.0 - 20),
+        y: f64::from(PEEK_AT.1),
+    });
+    touch(TouchAction::Move {
+        finger: 0,
+        x: 480.0,
+        y: 360.0,
+    });
+    touch(TouchAction::Up { finger: 0 });
+    overview.session.settle();
+    assert_eq!(overview.session.window(blue).workspace, 1);
+    assert!(overview.active());
+    assert_eq!(workspaces(&overview.session), (2, 1));
+
+    // A plain click on the peeking right card still switches cleanly.
+    overview.session.click(PEEK_AT.0, PEEK_AT.1);
+    overview.session.settle();
+    assert_eq!(workspaces(&overview.session), (2, 2));
+    assert!(overview.active());
+}
+
+#[test]
+fn a_neighbor_window_can_return_to_its_card_drop_on_the_strip_or_close() {
+    let overview = with_blue_next_door(|config| {
+        config.desktop.workspaces = WorkspaceCount::Fixed(3);
+    });
+    let blue = overview.window("blue").id;
+    // Drag out slightly and drop back onto its neighbor workspace.
+    overview.session.drag(PEEK_AT, (PEEK_AT.0 - 12, PEEK_AT.1));
+    overview.session.settle();
+    assert_eq!(overview.session.window(blue).workspace, 2);
+    assert_eq!(workspaces(&overview.session), (3, 1));
+
+    // Drag onto workspace 3 in the top strip.
+    overview
+        .session
+        .drag(PEEK_AT, in_strip_of(3, 2, (480, 320)));
+    overview.session.settle();
+    assert_eq!(overview.session.window(blue).workspace, 3);
+    assert!(overview.active());
+
+    // Switch to workspace 2 so workspace 3 peeks on the right, then drag blue down to close.
+    let (sx, sy) = in_strip_of(3, 1, (480, 320));
+    overview.session.click(sx, sy);
+    overview.session.settle();
+    assert_eq!(workspaces(&overview.session), (3, 2));
+    let height = overview.session.size.1;
+    point_to(&overview.session, PEEK_AT);
+    overview
+        .session
+        .request(Request::Pointer(PointerAction::Press(BTN_LEFT)));
+    point_to(&overview.session, (PEEK_AT.0 - 20, PEEK_AT.1));
+    point_to(&overview.session, (480, height - 20));
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    overview.session.settle();
+    overview
+        .session
+        .request(Request::Pointer(PointerAction::Release(BTN_LEFT)));
+    wait_until(|| closed(&overview, "blue"), "blue closed from neighbor");
+    assert!(overview.active());
+}
