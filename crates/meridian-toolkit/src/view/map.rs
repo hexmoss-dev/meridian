@@ -369,6 +369,7 @@ fn handlers<M: 'static, N: 'static>(
         inert: handlers.inert,
         tooltip: handlers.tooltip,
         opens_menu: handlers.opens_menu,
+        menu_open: message(handlers.menu_open),
         opens_popover: handlers.opens_popover,
         keeps_popover: handlers.keeps_popover,
         opened_by: handlers.opened_by,

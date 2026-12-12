@@ -711,14 +711,22 @@ pub(crate) fn other_menu<M: Clone>(
     at: (f32, f32),
     open: &[NodeId],
 ) -> Option<(Option<NodeId>, M)> {
-    let id = pressable(root, at)?;
+    let id = deepest(root, Frame::SURFACE, at, &|node| {
+        node.handlers.gestures()
+            || takes_text_pointer(node)
+            || node.handlers.get().is_some_and(|h| h.menu_open.is_some())
+    })?;
     let (node, _) = find(root, id, Frame::SURFACE)?;
     let drawn_as = node.sent.group.as_ref().map(|(group, _)| *group);
     let handlers = node.handlers.get()?;
     if !handlers.opens_menu || drawn_as.is_some_and(|group| open.contains(&group)) {
         return None;
     }
-    Some((drawn_as, handlers.press.clone()?))
+    let next = handlers
+        .menu_open
+        .clone()
+        .or_else(|| handlers.press.clone())?;
+    Some((drawn_as, next))
 }
 
 pub(crate) fn drawn_as<M>(root: &Node<M>, at: (f32, f32)) -> Option<NodeId> {

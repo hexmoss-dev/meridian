@@ -143,6 +143,19 @@ pub trait WidgetInput: Widget {
         })
     }
 
+    /// Like [`WidgetInput::opens_menu`], but tells `message` instead of the
+    /// primary press message when another open menu on the surface switches
+    /// to this view.
+    #[must_use]
+    fn opens_menu_with(self, message: Self::Message) -> Self {
+        self.with_view(move |mut view| {
+            let handlers = view.handlers_mut();
+            handlers.opens_menu = true;
+            handlers.menu_open = Some(message);
+            view
+        })
+    }
+
     /// Keeps the presses on it that nothing in it takes from what it is
     /// in, telling nothing of them: a card on a layer that closes when
     /// pressed beside it.
