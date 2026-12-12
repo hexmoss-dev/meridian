@@ -661,6 +661,7 @@ fn level_inside<M: 'static>(
                 .ellipsize()
                 .expand_width()
                 .align(Align::Start, Align::Center)
+                .hidden_from_access()
                 .into()
         },
     );
@@ -672,7 +673,8 @@ fn level_inside<M: 'static>(
         label(percent.to_string())
             .font(Font::SMALL.tabular())
             .opacity(LEVEL_VALUE_SHOWS)
-            .align(Align::End, Align::Center),
+            .align(Align::End, Align::Center)
+            .hidden_from_access(),
         ..end.map(|end| end.align(Align::End, Align::Center)),
     ]
     .spacing(LEVEL_SPACING)
@@ -681,7 +683,6 @@ fn level_inside<M: 'static>(
         right: LEVEL_SIDES,
         ..Insets::default()
     })
-    .hidden_from_access()
     .into()
 }
 
