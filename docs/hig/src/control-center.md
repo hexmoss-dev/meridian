@@ -27,9 +27,10 @@ them.
 - Pressing the icon switches the control. Pressing the rest of a tile
   with a title opens its page in place, with a way back.
 - A long press or a right-click on a tile opens its page in Settings.
-- Brightness and volume are the only sliders, each a level slider: the tile
-  is the bar, the name of what it sets inside it. The volume's symbol mutes
-  it, and an arrow at its end opens the outputs and each app's volume.
+- Brightness, volume, and HDR while enabled are level sliders: the tile is the
+  bar, the name of what it sets inside it. The volume's symbol mutes it, HDR's
+  symbol switches it off or opens its displays page, and an arrow at the end
+  opens the outputs, apps, or HDR displays page.
 
 The tiles show on pages of {{#include shell-values.txt:card-rows}} rows,
 turned by a sideways swipe, the wheel or a touchpad. The card always opens

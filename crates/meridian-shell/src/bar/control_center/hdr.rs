@@ -1,20 +1,24 @@
 //! HDR on the card: a control that switches it, there only while a display
 //! can show it, which with more than one such display opens a page of
-//! them; and in the display card, a peak brightness slider for each
-//! display in HDR. The displays are followed as display settings follow
-//! them.
+//! them, and transforms into a peak brightness slider while HDR is enabled.
+//! The displays are followed as display settings follow them.
 
 use meridian_locale::tr;
 use std::{cell::RefCell, os::fd::AsFd, rc::Rc};
 
 use meridian_displays::{arrangement::Head, client::Outputs, hdr_peak};
-use meridian_toolkit::{Sender, View, style::Style};
+use meridian_toolkit::{Sender, View, WidgetAccess, style::Style};
 
 use super::{
     Event, Page,
+    controls::{CARD_TILES, Control, plain_tile},
     parts::{choice, page},
+    sound::{Slider, slider_button, slider_tile},
 };
-use crate::bar::{Bars, Message};
+use crate::{
+    bar::{Bars, Message},
+    control_center::layout::Size,
+};
 
 const PEAK_RANGE: f64 = 1000.0;
 const PEAK_FLOOR: f64 = 100.0;
@@ -118,14 +122,50 @@ impl Hdr {
 }
 
 impl Bars {
+    pub(super) fn hdr_view(&self, control: &Control, size: Size) -> View<Message> {
+        let capable = self
+            .center
+            .hdr
+            .as_ref()
+            .map(Hdr::capable)
+            .unwrap_or_default();
+        let on = capable.iter().any(|head| head.hdr);
+        let raw_peaks = self.peaks();
+        let multiple_active = raw_peaks.len() > 1;
+        let peaks: Vec<HdrPeak> = raw_peaks
+            .into_iter()
+            .map(|(connector, level)| {
+                let value = self.slid(&Slider::Peak(connector.clone()), level);
+                let title = if multiple_active {
+                    self.display_title(&connector)
+                } else {
+                    tr!("hdr")
+                };
+                HdrPeak {
+                    connector,
+                    title,
+                    level: value,
+                }
+            })
+            .collect();
+        hdr_tile_view(
+            control,
+            size,
+            (on, super::Center::tints()),
+            capable.len() > 1,
+            &peaks,
+        )
+    }
+
     pub(super) fn hdr_pressed(&mut self) {
         let Some(hdr) = &self.center.hdr else {
             return;
         };
-        if let [head] = hdr.capable().as_slice() {
-            hdr.switch(&head.name);
-        } else {
-            self.turn_to(Page::Hdr);
+        let capable = hdr.capable();
+        let names: Vec<&str> = capable.iter().map(|head| head.name.as_str()).collect();
+        match hdr_press_action(&names) {
+            HdrPressAction::Switch(name) => hdr.switch(name),
+            HdrPressAction::OpenPage => self.turn_to(Page::Hdr),
         }
     }
 
@@ -150,17 +190,75 @@ impl Bars {
             .collect();
         page(&tr!("hdr"), None, Message::Center(Event::Back), list)
     }
+}
 
-    pub(super) fn peak_title(&self, name: &str, of: usize) -> String {
-        if of > 1 {
-            tr!(
-                "hdr-peak-brightness-of-display",
-                display = &self.display_title(name)
-            )
-        } else {
-            tr!("hdr-peak-brightness")
-        }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HdrPressAction<'a> {
+    Switch(&'a str),
+    OpenPage,
+}
+
+fn hdr_press_action<'a>(capable: &[&'a str]) -> HdrPressAction<'a> {
+    if let [name] = capable {
+        HdrPressAction::Switch(name)
+    } else {
+        HdrPressAction::OpenPage
     }
+}
+
+struct HdrPeak {
+    connector: String,
+    title: String,
+    level: f64,
+}
+
+fn hdr_tile_view(
+    control: &Control,
+    size: Size,
+    (on, tints): (bool, bool),
+    multi_capable: bool,
+    peaks: &[HdrPeak],
+) -> View<Message> {
+    if !on || peaks.is_empty() {
+        let state = if on { tr!("on") } else { tr!("off") };
+        return plain_tile(
+            CARD_TILES,
+            (&control.icon, &control.title(), Some(&state)),
+            size,
+            (on, tints),
+            &control.id,
+        )
+        .tooltip(control.title());
+    }
+    let rows = peaks
+        .iter()
+        .map(|peak| {
+            let toggle_tip = if multi_capable {
+                tr!("displays")
+            } else {
+                tr!("turn-off")
+            };
+            let toggle = slider_button(
+                "display-hdr-symbolic",
+                toggle_tip,
+                Event::Pressed("hdr".to_owned()),
+            );
+            let more = multi_capable.then(|| {
+                slider_button(
+                    "go-next-symbolic",
+                    tr!("all-displays"),
+                    Event::Open(Page::Hdr),
+                )
+            });
+            Bars::level(
+                Slider::Peak(peak.connector.clone()),
+                (toggle, peak.title.clone()),
+                more,
+                (peak.level, 1.0),
+            )
+        })
+        .collect();
+    slider_tile(CARD_TILES, rows)
 }
 
 fn top(default: f64) -> f64 {
@@ -174,4 +272,160 @@ fn level_of(peak: f64, default: f64) -> f64 {
 fn peak_at(level: f64, default: f64) -> f64 {
     let peak = PEAK_FLOOR + level * (top(default) - PEAK_FLOOR);
     (peak / PEAK_STEP).round() * PEAK_STEP
+}
+
+#[cfg(test)]
+mod tests {
+    use meridian_toolkit::{
+        Context,
+        surface::{Component, Surface, WindowOptions, window},
+        testing::Driver,
+    };
+
+    use super::{HdrPeak, HdrPressAction, hdr_press_action, hdr_tile_view};
+    use crate::{
+        bar::{
+            Message,
+            control_center::{
+                Event, Page,
+                controls::{CONTROLS, Control},
+                sound::Slider,
+            },
+        },
+        control_center::layout::Size,
+    };
+
+    struct HdrTile {
+        on: bool,
+        multi_capable: bool,
+        peaks: Vec<HdrPeak>,
+        events: Vec<Event>,
+    }
+
+    impl HdrTile {
+        fn control() -> &'static Control {
+            CONTROLS
+                .iter()
+                .find(|control| control.id == "hdr")
+                .expect("hdr control")
+        }
+    }
+
+    impl Component for HdrTile {
+        type Message = Message;
+
+        fn update(&mut self, message: Message) {
+            if let Message::Center(event) = message {
+                if let Event::Slide(Slider::Peak(ref connector), value, _) = event
+                    && let Some(peak) = self
+                        .peaks
+                        .iter_mut()
+                        .find(|peak| peak.connector == *connector)
+                {
+                    peak.level = value;
+                }
+                self.events.push(event);
+            }
+        }
+
+        fn view(&self, _: &Context) -> Vec<Surface<Message>> {
+            vec![window(
+                "hdr-tile",
+                WindowOptions::new().title("HDR Tile"),
+                hdr_tile_view(
+                    Self::control(),
+                    Size::Medium,
+                    (self.on, true),
+                    self.multi_capable,
+                    &self.peaks,
+                ),
+            )]
+        }
+    }
+
+    #[test]
+    fn hdr_off_renders_as_toggle_tile_without_slider() {
+        let mut driver = Driver::with_size(173.0, 52.0, |_| HdrTile {
+            on: false,
+            multi_capable: false,
+            peaks: Vec::new(),
+            events: Vec::new(),
+        });
+        assert!(driver.shows("HDR"));
+        assert!(driver.shows("Off"));
+        assert_eq!(driver.numeric_value_of("HDR"), None);
+        driver.press("HDR");
+        assert!(driver.with(|tile| {
+            matches!(tile.events.as_slice(), [Event::Pressed(id)] if id == "hdr")
+        }));
+    }
+
+    #[test]
+    fn hdr_on_single_display_transforms_into_slider_and_icon_toggles_off() {
+        let mut driver = Driver::with_size(173.0, 52.0, |_| HdrTile {
+            on: true,
+            multi_capable: false,
+            peaks: vec![HdrPeak {
+                connector: "DP-1".to_owned(),
+                title: "HDR".to_owned(),
+                level: 0.5,
+            }],
+            events: Vec::new(),
+        });
+        assert!((driver.numeric_value_of("HDR").expect("HDR slider") - 50.0).abs() < 1e-3);
+
+        driver.set_value("HDR", 80.0);
+        assert!(driver.with(|tile| {
+            tile.events.iter().any(|event| {
+                matches!(
+                    event,
+                    Event::Slide(Slider::Peak(name), value, false)
+                        if name == "DP-1" && (*value - 0.8).abs() < 1e-3
+                )
+            })
+        }));
+
+        driver.increment("HDR");
+        assert!((driver.numeric_value_of("HDR").expect("stepped HDR") - 85.0).abs() < 1e-3);
+
+        driver.press("Turn Off");
+        assert!(driver.with(|tile| {
+            tile.events
+                .iter()
+                .any(|event| matches!(event, Event::Pressed(id) if id == "hdr"))
+        }));
+        assert_eq!(hdr_press_action(&["DP-1"]), HdrPressAction::Switch("DP-1"));
+    }
+
+    #[test]
+    fn hdr_on_multi_display_exposes_picker_and_press_opens_hdr_page() {
+        let mut driver = Driver::with_size(173.0, 52.0, |_| HdrTile {
+            on: true,
+            multi_capable: true,
+            peaks: vec![HdrPeak {
+                connector: "DP-1".to_owned(),
+                title: "HDR".to_owned(),
+                level: 0.6,
+            }],
+            events: Vec::new(),
+        });
+        assert!((driver.numeric_value_of("HDR").expect("HDR slider") - 60.0).abs() < 1e-3);
+
+        driver.press("All Displays");
+        assert!(driver.with(|tile| {
+            tile.events
+                .iter()
+                .any(|event| matches!(event, Event::Open(Page::Hdr)))
+        }));
+        driver.press("Displays");
+        assert!(driver.with(|tile| {
+            tile.events
+                .iter()
+                .any(|event| matches!(event, Event::Pressed(id) if id == "hdr"))
+        }));
+        assert_eq!(
+            hdr_press_action(&["DP-1", "HDMI-A-1"]),
+            HdrPressAction::OpenPage
+        );
+    }
 }

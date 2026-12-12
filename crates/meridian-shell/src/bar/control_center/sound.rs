@@ -130,10 +130,10 @@ pub(super) fn volume_icon(level: f64, silent: bool) -> &'static str {
 
 impl Bars {
     pub(super) fn display_shows(&self) -> bool {
-        self.brightness().is_some() || !self.peaks().is_empty()
+        self.brightness().is_some()
     }
 
-    fn peaks(&self) -> Vec<(String, f64)> {
+    pub(super) fn peaks(&self) -> Vec<(String, f64)> {
         self.center
             .hdr
             .as_ref()
@@ -172,7 +172,7 @@ impl Bars {
             .unwrap_or(set)
     }
 
-    fn level(
+    pub(super) fn level(
         slider: Slider,
         named: (View<Message>, String),
         end: Option<View<Message>>,
@@ -192,32 +192,12 @@ impl Bars {
     }
 
     pub(super) fn display_view(&self) -> View<Message> {
-        let bright = || View::from(icon("display-brightness-symbolic", SLIDER_SYMBOL));
-        let mut rows: Vec<View<Message>> = Vec::new();
-        if let Some((level, displays)) = self.brightness() {
-            if displays.len() > 1 && !Self::same_brightness() {
-                rows.extend(displays.iter().map(|(name, level, _)| {
-                    let slider = Slider::Display(name.clone());
-                    let value = self.slid(&slider, *level);
-                    let named = (bright(), self.display_title(name));
-                    Self::level(slider, named, None, (value, 1.0))
-                }));
-            } else {
-                let value = self.slid(&Slider::Brightness, level);
-                let named = (bright(), tr!("brightness"));
-                rows.push(Self::level(Slider::Brightness, named, None, (value, 1.0)));
-            }
-        }
-        let peaks = self.peaks();
-        for (name, level) in &peaks {
-            let slider = Slider::Peak(name.clone());
-            let value = self.slid(&slider, *level);
-            let named = (
-                icon("display-hdr-symbolic", SLIDER_SYMBOL).into(),
-                self.peak_title(name, peaks.len()),
-            );
-            rows.push(Self::level(slider, named, None, (value, 1.0)));
-        }
+        let rows = brightness_rows(
+            self.brightness().as_ref(),
+            Self::same_brightness(),
+            |slider, level| self.slid(slider, level),
+            |name| self.display_title(name),
+        );
         slider_tile(super::controls::CARD_TILES, rows)
     }
 
@@ -686,6 +666,33 @@ impl Bars {
     }
 }
 
+fn brightness_rows(
+    brightness: Option<&(f64, Displays)>,
+    same_brightness: bool,
+    slid: impl Fn(&Slider, f64) -> f64,
+    display_title: impl Fn(&str) -> String,
+) -> Vec<View<Message>> {
+    let Some((level, displays)) = brightness else {
+        return Vec::new();
+    };
+    let bright = || View::from(icon("display-brightness-symbolic", SLIDER_SYMBOL));
+    if displays.len() > 1 && !same_brightness {
+        displays
+            .iter()
+            .map(|(name, level, _)| {
+                let slider = Slider::Display(name.clone());
+                let value = slid(&slider, *level);
+                let named = (bright(), display_title(name));
+                Bars::level(slider, named, None, (value, 1.0))
+            })
+            .collect()
+    } else {
+        let value = slid(&Slider::Brightness, *level);
+        let named = (bright(), tr!("brightness"));
+        vec![Bars::level(Slider::Brightness, named, None, (value, 1.0))]
+    }
+}
+
 pub(super) fn slider_tile(tiles: Tiles, levels: Vec<View<Message>>) -> View<Message> {
     if levels.is_empty() {
         return overlay![]
@@ -697,7 +704,7 @@ pub(super) fn slider_tile(tiles: Tiles, levels: Vec<View<Message>>) -> View<Mess
     column(levels).spacing(tiles.spacing).into()
 }
 
-fn slider_button(name: &str, tooltip: String, pressed: Event) -> View<Message> {
+pub(super) fn slider_button(name: &str, tooltip: String, pressed: Event) -> View<Message> {
     let size = if name == "go-next-symbolic" {
         SYMBOL
     } else {
@@ -768,5 +775,14 @@ mod tests {
         let after = at(10_000) + SLID_KEPT;
         assert_eq!(released.shown(&Slider::Volume, after), None);
         assert!(released.settled(after));
+    }
+
+    #[test]
+    fn display_view_only_builds_brightness_rows_without_hdr_sliders() {
+        let one = (0.7, vec![("DP-1".to_owned(), 0.7, true)]);
+        let rows = super::brightness_rows(Some(&one), true, |_, level| level, str::to_owned);
+        assert_eq!(rows.len(), 1);
+        let empty = super::brightness_rows(None, true, |_, level| level, str::to_owned);
+        assert!(empty.is_empty());
     }
 }
