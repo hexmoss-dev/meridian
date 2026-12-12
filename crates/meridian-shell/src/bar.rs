@@ -214,7 +214,6 @@ enum Message {
     Pressed(String, String),
     Middle(String, String),
     Secondary(String, String),
-    Beside(String),
     LeftOut(String, Lane, usize, Vec<String>),
     More(String, Lane),
     Wheel(String, f32),
@@ -800,7 +799,6 @@ impl Component for Bars {
                 dots::step_on(&self.shell.wayland, Some(&output), by);
             }
             Message::Rested(output, name) => dots::go_to(&self.shell.wayland, &output, &name),
-            Message::Beside(output) => self.open_center(Some(&output)),
             Message::LeftOut(output, lane, run, left) => self.left_out(&output, lane, run, left),
             Message::More(output, lane) => self.more(&output, lane),
             Message::Switcher(event) => self.switcher_heard(event),
