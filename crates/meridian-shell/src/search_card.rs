@@ -25,9 +25,9 @@ use meridian_config::groups;
 use meridian_desktop::DesktopEntry;
 use meridian_pages::{Needs, Page};
 use meridian_toolkit::{
-    Align, Axis, Context, Font, Insets, Keysym, MenuItem, Paint, Sender, Side, Spring, View,
-    WidgetAccess, WidgetInput, WidgetLayout, WidgetLook, WidgetMotion, column, empty, entry, icon,
-    label, lazy_grid, menu, menu_at, overlay, row, scroll,
+    Align, Axis, Context, Font, Insets, Keysym, MenuItem, Paint, Sender, Spring, View, WidgetInput,
+    WidgetLayout, WidgetLook, WidgetMotion, column, empty, entry, icon, label, lazy_grid, menu,
+    menu_at, overlay, row, scroll,
     style::{Choices, Tier},
     surface::{
         Anchor, Component, KeyboardInteractivity, Layer, LayerOptions, Output, Running, Surface,
@@ -56,9 +56,6 @@ const APPS: &str = "apps";
 const WIDTH: f32 = browse::COLUMNS as f32 * browse::TILE_WIDTH + 2.0 * browse::SIDES;
 const TALL: f32 = 0.75;
 const MARGIN: f32 = 24.0;
-const POWER: f32 = 36.0;
-const POWER_SYMBOL: f32 = 16.0;
-const POWER_GAP: f32 = 4.0;
 const MAX_APPS: usize = 10;
 const MAX_WINDOWS: usize = 6;
 const MAX_PAGES: usize = 5;
@@ -209,7 +206,6 @@ impl SearchCard {
                 chip: None,
                 tile: None,
                 tile_menu: None,
-                power: false,
                 dock: None,
                 over_dock: false,
                 shown_listener: told,
@@ -339,9 +335,6 @@ enum Message {
     TileMenuClosed,
     TileChose(String, AppChoice),
     Details(String),
-    Power,
-    PowerClosed,
-    Session(&'static str),
     UsageLoaded(Usage),
 }
 
@@ -371,7 +364,6 @@ struct Card {
     chip: Option<Section>,
     tile: Option<Chosen>,
     tile_menu: Option<String>,
-    power: bool,
     dock: Option<(Edge, f32)>,
     over_dock: bool,
     shown_listener: Rc<RefCell<Option<ShownListener>>>,
@@ -457,7 +449,6 @@ impl Card {
         self.chip = None;
         self.tile = None;
         self.tile_menu = None;
-        self.power = false;
         self.find();
     }
 
@@ -491,12 +482,6 @@ impl Card {
         }
     }
 
-    fn session_action(&mut self, action: &str) {
-        self.power = false;
-        self.done();
-        self.application.activate(action, None);
-    }
-
     fn start(&mut self, app: &DesktopEntry) {
         apps::launch(app, false);
         self.usage.remember_started(app);
@@ -516,7 +501,6 @@ impl Card {
         self.shown = false;
         self.menu = None;
         self.tile_menu = None;
-        self.power = false;
         self.browsing = false;
     }
 
@@ -792,9 +776,9 @@ impl Card {
             .or_else(|| self.outputs.first())
     }
 
-    fn field(&self, power: bool) -> View<Message> {
+    fn field(&self) -> View<Message> {
         let stepping = self.browsing && !self.finding();
-        let mut parts: Vec<View<Message>> = vec![
+        let parts: Vec<View<Message>> = vec![
             icon("system-search-symbolic", FIELD_SYMBOL)
                 .opacity(FIELD_SYMBOL_OPACITY)
                 .align(Align::Center, Align::Center)
@@ -826,60 +810,19 @@ impl Card {
                 .align(Align::Fill, Align::Center)
                 .into(),
         ];
-        if power {
-            parts.push(self.power_button());
-        }
-        let right = if power {
-            (FIELD - POWER) / 2.0 - POWER_GAP
-        } else {
-            FIELD_SIDES
-        };
         row(parts)
             .spacing(FIELD_SPACING)
             .min_size(0.0, FIELD)
             .margin(Insets {
                 left: FIELD_SIDES,
-                right,
+                right: FIELD_SIDES,
                 ..Insets::default()
             })
             .into()
     }
 
-    fn power_button(&self) -> View<Message> {
-        let button = overlay![
-            icon("system-shutdown-symbolic", POWER_SYMBOL).align(Align::Center, Align::Center)
-        ]
-        .min_size(POWER, POWER)
-        .radius(meridian_toolkit::style::control_radius(POWER))
-        .flat_control()
-        .focusable(false)
-        .tooltip(tr!("power"))
-        .on_press(Message::Power)
-        .align(Align::Center, Align::Center);
-        if !self.power {
-            return button.into();
-        }
-        let item = |label: String, action| MenuItem::new(label, Message::Session(action));
-        let sections = vec![
-            vec![item(tr!("lock"), "lock"), item(tr!("sleep"), "suspend")],
-            vec![item(tr!("log-out-3"), "log-out")],
-            vec![
-                item(tr!("restart-4"), "restart"),
-                item(tr!("power-off-2"), "power-off"),
-            ],
-        ];
-        let menu = menu(sections).on_key(|keystroke| {
-            (keystroke.pressed && keystroke.keysym == Keysym::Escape)
-                .then_some(Message::PowerClosed)
-        });
-        button
-            .popover(Side::Bottom, menu)
-            .on_popover_dismissed(Message::PowerClosed)
-            .into()
-    }
-
     fn parts(&self, width: f32, grows_to: Option<f32>) -> Vec<View<Message>> {
-        let mut parts = vec![self.field(grows_to.is_some())];
+        let mut parts = vec![self.field()];
         if self.listed {
             let results = self.results(width, grows_to);
             // Emptied, or before the card is drawn, the rows fold away
@@ -920,7 +863,7 @@ impl Card {
                 .min_size(0.0, 1.0)
                 .background(Paint::Foreground(LINE))
         };
-        let mut parts = vec![self.field(true)];
+        let mut parts = vec![self.field()];
         if self.finding() {
             parts.push(self.results(frame.width, Some(f32::INFINITY)));
         } else {
@@ -1070,19 +1013,10 @@ impl Component for Card {
             Message::Chip(chip) => self.choose_chip(chip),
             Message::Step(key) => self.step(key),
             Message::Start(id) => self.start_app(&id),
-            Message::TileMenu(id) => {
-                self.tile_menu = Some(id);
-                self.power = false;
-            }
+            Message::TileMenu(id) => self.tile_menu = Some(id),
             Message::TileMenuClosed => self.tile_menu = None,
             Message::TileChose(id, choice) => self.tile_chose(&id, &choice),
             Message::Details(id) => self.show_details(&id),
-            Message::Power => {
-                self.power = !self.power;
-                self.tile_menu = None;
-            }
-            Message::PowerClosed => self.power = false,
-            Message::Session(action) => self.session_action(action),
             Message::UsageLoaded(loaded) => {
                 self.usage.merge_loaded(loaded);
                 if self.finding() {

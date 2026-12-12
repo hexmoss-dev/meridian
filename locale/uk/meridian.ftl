@@ -1559,7 +1559,6 @@ web-and-social = Мережа та спілкування
 creativity = Творчість
 productivity = Продуктивність
 other = Інше
-sleep = Сон
 the-stream-could-not-start = Не вдалося запустити трансляцію.
 wrong-password-tries-left-left = Неправильний пароль. Залишилося спроб: { $left }.
 connect-to-pc = Підключення до { $pc }

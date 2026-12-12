@@ -991,3 +991,30 @@ fn category_chips_scroll_without_a_horizontal_scrollbar() {
         "found {changed_under_chips} scrollbar pixels drawn under category chips"
     );
 }
+
+#[test]
+fn search_and_app_launcher_have_no_power_button_in_the_field() {
+    let searching = Searching::own_apps(Session::builder());
+    let compositor = searching.session.compositor();
+
+    for open_apps in [false, true] {
+        let card = if open_apps {
+            searching.browse()
+        } else {
+            searching.open()
+        };
+        let shot = compositor.screenshot();
+        let background = shot.pixel(card.x + card.width / 2, card.y + 6);
+        // The power button sat in the right 48 px of the 54 px field row.
+        let right_pixels = (card.y + 10..card.y + 44)
+            .flat_map(|y| (card.x + card.width - 46..card.x + card.width - 10).map(move |x| (x, y)))
+            .filter(|&(x, y)| shot.pixel(x, y) != background)
+            .count();
+        assert_eq!(
+            right_pixels, 0,
+            "unexpected {right_pixels} power-button pixels in field (apps={open_apps})"
+        );
+        compositor.key("Escape", KeyAction::Tap);
+        wait_until("the card gone", || !searching.field_shown());
+    }
+}
