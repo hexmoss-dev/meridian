@@ -646,7 +646,7 @@ impl Bars {
                 let delta = (-dy * 120.0).round() as i32;
                 Message::Tray(Event::Scrolled(scrolled.clone(), delta))
             })
-            .opens_menu()
+            .opens_menu_with(pressed(3))
             .key(key);
         if !item.described.tooltip.is_empty() {
             button = button.tooltip(item.described.tooltip.clone());
