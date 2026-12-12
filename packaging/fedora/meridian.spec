@@ -8,7 +8,7 @@
 %global __provides_exclude_from ^%{_libdir}/security/.*\\.so$
 
 Name:           meridian
-Version:        0.1.2
+Version:        0.2.0
 Release:        1%{?dist}
 Summary:        Wayland desktop environment and compositor
 
@@ -246,7 +246,7 @@ Summary:        File manager menu entries and directory association for Meridian
 License:        GPL-3.0-or-later
 BuildArch:      noarch
 Requires:       %{name} = %{version}-%{release}
-Supplements:    (%{name} and spiral)
+Supplements:    (%{name} and (spiral or spiral-meridian))
 
 %description spiral-integration
 Desktop and item context menu entries under %{_datadir}/spiral and the
@@ -672,6 +672,18 @@ test -s %{buildroot}%{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 %{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 
 %changelog
+* Sun Dec 13 2026 sachesi <xsachesi@pm.me> - 0.2.0-1
+- Rename meridian-video to meridian-media with feature-gated video, audio, opt-in symphonia codecs, HTTP range and HLS streaming, subtitles, MPRIS, and sleep inhibition
+- Add GPU-rendered levels bar meter, opens_menu_with hover switching, and event and output constructors to meridian-toolkit
+- Draw under_toolbar window buttons as floating circles, use opaque window surfaces for narrow dialog sheets, keep level_slider action buttons accessible, and close popovers via close_popover_at in Driver
+- Propagate initial touch density across protocols, compositor, and toolkit, and drain initial libinput devices on tty startup
+- Evict off-viewport renderer tiles and inactive group layers, and cap emptied Vulkan heap blocks while skipping oversized reuse
+- Set session appearance defaults, standalone-appearance.toml support, default panel and dock applet layouts, and workspace 1 to 10 digit shortcuts
+- Allow dragging windows from neighbor workspaces in overview
+- Open the Print screenshot tool in photo mode and match window selection corners to level and shape
+- Turn the enabled HDR tile into a peak brightness slider, open tray menus on hover while another panel menu is open, keep empty panel space from opening Control Center, hide the launcher category scrollbar, and remove the power button from search and launcher
+- Supplement spiral-integration on either spiral or spiral-meridian
+
 * Sat Dec 12 2026 sachesi <xsachesi@pm.me> - 0.1.2-1
 - Add sidebar_hidden_by_default and sidebar_open controls on toolkit Body
 - Add zero-fd dmabuf slot registration and presentation on toolkit FramePusher
