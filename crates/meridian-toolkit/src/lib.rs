@@ -184,12 +184,12 @@ pub mod prelude {
         Dropdown, EmptyState, Entry, EntryRow, ExpanderRow, ExtraWindow, Fellow, Fill, Finger,
         Font, FormDialog, FrameFit, FramePusher, FrameSink, Grid, Haptic, Icon, Image, ImeEvent,
         Insets, IntoView, Key, Keystroke, Keysym, Label, LazyGrid, LazyList, Length, LevelBar,
-        Levels, LevelsHandle, Lightbox, ListRow, MenuItem, Modifiers, Overlay, Page, Paint, Phase,
-        PillAction, Pinch, Pixels, Placed, PointerButton, PointerEvent, Program, ProgressRow,
-        RemoteSender, Reorder, ReorderDrop, ReorderEvent, ReorderItem, ReorderTarget, Role, Row,
-        Scroll, ScrollBounds, ScrollDelta, ScrollSource, SearchComboRow, SearchEntry, Secret,
-        Section, Sections, Segment, Selection, Sender, SettingsDialog, ShortcutSection, Side,
-        Sorted, SpinButton, SpinRow, Spring, Stack, Steps, Subscription, SwitchRow, TabBar,
+        Levels, LevelsHandle, Lightbox, ListRow, MenuItem, Modifiers, OpenTarget, Overlay, Page,
+        Paint, Phase, PillAction, Pinch, Pixels, Placed, PointerButton, PointerEvent, Program,
+        ProgressRow, RemoteSender, Reorder, ReorderDrop, ReorderEvent, ReorderItem, ReorderTarget,
+        Role, Row, Scroll, ScrollBounds, ScrollDelta, ScrollSource, SearchComboRow, SearchEntry,
+        Secret, Section, Sections, Segment, Selection, Sender, SettingsDialog, ShortcutSection,
+        Side, Sorted, SpinButton, SpinRow, Spring, Stack, Steps, Subscription, SwitchRow, TabBar,
         TabItem, Table, TableColumn, Task, TextArea, TextPurpose, TextSpan, Timer, Tint, Toast,
         Toggle, ToolbarItem, Touch, Trace, Transform, TreeRow, View, Weight, Widget, WidgetAccess,
         WidgetInput, WidgetLayout, WidgetLook, WidgetMotion, WindowGeometry, WindowState, WrapBox,
@@ -301,7 +301,7 @@ pub use preferences::{
     ButtonLayout, Following, Section, Sections, SettingsDialog, WindowButton, section, sections,
     settings_dialog, sidebar, sidebar_item, sidebar_title,
 };
-pub use program::{ActionTarget, Program};
+pub use program::{ActionTarget, OpenTarget, Program};
 pub use reorder::{Reorder, ReorderDrop, ReorderEvent, ReorderItem, ReorderTarget, drag_handle};
 pub use rows::{
     Choice, ComboRow, Dropdown, EntryRow, ExpanderRow, ListRow, ProgressRow, SearchComboRow,

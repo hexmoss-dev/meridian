@@ -13,15 +13,17 @@
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
+    path::{Path, PathBuf},
     process::ExitCode,
     rc::Rc,
 };
 
 use zbus::{
     fdo::{self, RequestNameFlags},
-    message::Flags,
     zvariant::{OwnedValue, Value},
 };
+
+pub use meridian_desktop::Target as OpenTarget;
 
 use crate::{
     about::About,
@@ -35,8 +37,10 @@ use crate::{
 const SERVICE: &str = "--service";
 const PROGRAM: &str = "io.github.meridian_de.Program";
 const TOKEN: &str = "activation-token";
+const CWD: &str = "cwd";
 
 type OnArguments<M> = Box<dyn Fn(&[String]) -> Vec<M>>;
+type OnOpen<M> = Box<dyn Fn(&[OpenTarget]) -> Vec<M>>;
 type OnAction<M> = Box<dyn Fn(Option<OwnedValue>) -> Option<M>>;
 type TargetValidator = fn(Option<&OwnedValue>) -> bool;
 
@@ -85,6 +89,7 @@ fn validate_action_target<T: ActionTarget>(target: Option<&OwnedValue>) -> bool 
 pub struct Program<M> {
     id: String,
     arguments: Option<OnArguments<M>>,
+    open: Option<OnOpen<M>>,
     started: Option<M>,
     actions: HashMap<String, (OnAction<M>, TargetValidator)>,
     keeps_running: bool,
@@ -105,6 +110,7 @@ impl<M: Clone + 'static> Program<M> {
         Self {
             id: id.into(),
             arguments: None,
+            open: None,
             started: None,
             actions: HashMap::new(),
             keeps_running: false,
@@ -179,9 +185,24 @@ impl<M: Clone + 'static> Program<M> {
 
     /// Has the component told what `told` makes of the arguments after the
     /// program's name, each time it is started, the first time too, and of
-    /// the files and links it is asked to open.
+    /// the files and links it is asked to open when [`Self::on_open`] is not
+    /// set.
     pub fn on_arguments(mut self, told: impl Fn(&[String]) -> Vec<M> + 'static) -> Self {
         self.arguments = Some(Box::new(told));
+        self
+    }
+
+    /// Has the component told what `told` makes of files and URIs opened on
+    /// startup, forwarded from a second launch, or delivered through
+    /// `org.freedesktop.Application::Open`.
+    ///
+    /// Relative paths on the command line are resolved against the launching
+    /// process's working directory; `file:` URIs decode to
+    /// [`OpenTarget::Path`], and other URIs (such as `magnet:` or `https:`)
+    /// stay [`OpenTarget::Uri`]. Options beginning with `-` before `--` are
+    /// ignored; use [`Self::on_arguments`] for custom flags.
+    pub fn on_open(mut self, told: impl Fn(&[OpenTarget]) -> Vec<M> + 'static) -> Self {
+        self.open = Some(Box::new(told));
         self
     }
 
@@ -331,12 +352,7 @@ impl<M: Clone + 'static> Program<M> {
         build: impl FnOnce(Sender<C::Message>, &Display) -> C + 'static,
         outward: impl FnOnce(&Sender<C::Message>) -> Sender<M>,
     ) -> ExitCode {
-        let mut arguments: Vec<String> = std::env::args().skip(1).collect();
-        let service = arguments.first().is_some_and(|first| first == SERVICE);
-        if service {
-            arguments.remove(0);
-        }
-        let token = std::env::var("XDG_ACTIVATION_TOKEN").ok();
+        let launch = LaunchArgs::from_env();
         let (asking, asked) = async_channel::unbounded();
         let path = meridian_desktop::launch::object_path(&self.id);
         let validators: HashMap<String, TargetValidator> = self
@@ -344,14 +360,7 @@ impl<M: Clone + 'static> Program<M> {
             .iter()
             .map(|(name, (_, validator))| (name.clone(), *validator))
             .collect();
-        let bus = match self.acquire_bus(
-            &path,
-            asking,
-            validators,
-            service,
-            &arguments,
-            token.as_deref(),
-        ) {
+        let bus = match self.acquire_bus(&path, asking, validators, &launch) {
             Ok(bus) => bus,
             Err(exit) => return exit,
         };
@@ -389,7 +398,7 @@ impl<M: Clone + 'static> Program<M> {
         // answered, or until it shows something: a call to another name it
         // serves of its own (a file manager's, say) is answered that way.
         let waiting = Rc::new(RefCell::new(
-            (service && bus.is_some()).then(|| running.hold()),
+            (launch.service && bus.is_some()).then(|| running.hold()),
         ));
         if !self.keeps_running {
             let held = RefCell::new(None);
@@ -405,13 +414,16 @@ impl<M: Clone + 'static> Program<M> {
         let told = Rc::new(Told {
             sender: outward_sender,
             app,
-            arguments: self.arguments,
-            started: self.started,
-            actions,
+            handlers: Handlers {
+                arguments: self.arguments,
+                open: self.open,
+                started: self.started,
+                actions,
+            },
             running: running.clone(),
         });
-        if !service {
-            told.start(&arguments, token);
+        if !launch.service {
+            told.start(&launch.arguments, launch.cwd.as_deref(), launch.token);
         }
         let answering = bus.is_some().then(|| {
             let told = Rc::clone(&told);
@@ -422,7 +434,7 @@ impl<M: Clone + 'static> Program<M> {
                 }
             })
         });
-        if !self.keeps_running && !service && running.held.get() == 0 {
+        if !self.keeps_running && !launch.service && running.held.get() == 0 {
             tracing::warn!(
                 "{} is exiting immediately because no window is shown and keeps_running() is not set",
                 self.id
@@ -442,24 +454,52 @@ impl<M: Clone + 'static> Program<M> {
         path: &str,
         asking: async_channel::Sender<Asked>,
         validators: HashMap<String, TargetValidator>,
-        service: bool,
-        arguments: &[String],
-        token: Option<&str>,
+        launch: &LaunchArgs,
     ) -> Result<Option<zbus::Connection>, ExitCode> {
         if self.multi_instance {
             return Ok(None);
         }
         match zbus::block_on(serve(&self.id, path, asking, validators)) {
             Ok(Served::Owner(bus)) => Ok(Some(bus)),
-            Ok(Served::Running(bus)) if service => {
+            Ok(Served::Running(bus)) if launch.service => {
                 drop(bus);
                 Err(ExitCode::SUCCESS)
             }
-            Ok(Served::Running(bus)) => Err(hand_over(&bus, &self.id, path, arguments, token)),
+            Ok(Served::Running(bus)) => Err(hand_over(
+                &bus,
+                &self.id,
+                path,
+                &launch.arguments,
+                launch.cwd.as_deref().and_then(|dir| dir.to_str()),
+                launch.token.as_deref(),
+            )),
             Err(error) => {
                 tracing::warn!("{} runs without one instance kept: {error}", self.id);
                 Ok(None)
             }
+        }
+    }
+}
+
+struct LaunchArgs {
+    arguments: Vec<String>,
+    service: bool,
+    cwd: Option<PathBuf>,
+    token: Option<String>,
+}
+
+impl LaunchArgs {
+    fn from_env() -> Self {
+        let mut arguments: Vec<String> = std::env::args().skip(1).collect();
+        let service = arguments.first().is_some_and(|first| first == SERVICE);
+        if service {
+            arguments.remove(0);
+        }
+        Self {
+            arguments,
+            service,
+            cwd: std::env::current_dir().ok(),
+            token: std::env::var("XDG_ACTIVATION_TOKEN").ok(),
         }
     }
 }
@@ -505,24 +545,40 @@ async fn serve(
     }
 }
 
+fn command_line_options<'a>(
+    token: Option<&'a str>,
+    cwd: Option<&'a str>,
+) -> HashMap<&'static str, Value<'a>> {
+    let mut options = HashMap::new();
+    if let Some(token) = token {
+        options.insert(TOKEN, Value::from(token));
+    }
+    if let Some(cwd) = cwd
+        && !cwd.is_empty()
+    {
+        options.insert(CWD, Value::from(cwd));
+    }
+    options
+}
+
 fn hand_over(
     bus: &zbus::Connection,
     id: &str,
     path: &str,
     arguments: &[String],
+    cwd: Option<&str>,
     token: Option<&str>,
 ) -> ExitCode {
-    let options: HashMap<&str, Value<'_>> = token
-        .map(|token| HashMap::from([(TOKEN, Value::from(token))]))
-        .unwrap_or_default();
-    let sent = zbus::Message::method_call(path, "CommandLine")
-        .and_then(|call| call.destination(id))
-        .and_then(|call| call.interface(PROGRAM))
-        .and_then(|call| call.with_flags(Flags::NoReplyExpected))
-        .and_then(|call| call.build(&(arguments, options)))
-        .and_then(|call| zbus::block_on(bus.send(&call)));
+    let options = command_line_options(token, cwd);
+    let sent = zbus::block_on(bus.call_method(
+        Some(id),
+        path,
+        Some(PROGRAM),
+        "CommandLine",
+        &(arguments, options),
+    ));
     match sent {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(_) => ExitCode::SUCCESS,
         Err(error) => {
             report_fatal(&format!(
                 "cannot hand the arguments to {id} running: {error}"
@@ -533,7 +589,7 @@ fn hand_over(
 }
 
 enum Asked {
-    CommandLine(Vec<String>, Option<String>),
+    CommandLine(Vec<String>, Option<PathBuf>, Option<String>),
     Activate(Option<String>),
     Open(Vec<String>, Option<String>),
     Action(String, Option<OwnedValue>, Option<String>),
@@ -543,6 +599,38 @@ fn token_in(data: &HashMap<String, OwnedValue>) -> Option<String> {
     [TOKEN, "desktop-startup-id"]
         .iter()
         .find_map(|key| String::try_from(data.get(*key)?.try_clone().ok()?).ok())
+}
+
+fn cwd_in(data: &HashMap<String, OwnedValue>) -> Option<PathBuf> {
+    let path = String::try_from(data.get(CWD)?.try_clone().ok()?).ok()?;
+    (!path.is_empty()).then(|| PathBuf::from(path))
+}
+
+fn targets_from_arguments(arguments: &[String], cwd: Option<&Path>) -> Vec<OpenTarget> {
+    let mut targets = Vec::new();
+    let mut literal = false;
+    for arg in arguments {
+        if !literal {
+            if arg == "--" {
+                literal = true;
+                continue;
+            }
+            if arg.starts_with('-') {
+                continue;
+            }
+        }
+        if !arg.is_empty() {
+            targets.push(OpenTarget::of_argument_in(arg, cwd));
+        }
+    }
+    targets
+}
+
+fn targets_from_uris(uris: &[String]) -> Vec<OpenTarget> {
+    uris.iter()
+        .filter(|uri| !uri.is_empty())
+        .map(|uri| OpenTarget::of_uri(uri))
+        .collect()
 }
 
 struct Application {
@@ -597,31 +685,96 @@ struct CommandLine {
 #[zbus::interface(name = "io.github.meridian_de.Program")]
 impl CommandLine {
     /// Takes the arguments a second start was given, with the activation
-    /// token it had.
+    /// token and working directory it had.
     async fn command_line(&self, arguments: Vec<String>, options: HashMap<String, OwnedValue>) {
         let token = token_in(&options);
-        let _ = self.asking.send(Asked::CommandLine(arguments, token)).await;
+        let cwd = cwd_in(&options);
+        let _ = self
+            .asking
+            .send(Asked::CommandLine(arguments, cwd, token))
+            .await;
+    }
+}
+
+struct Handlers<M> {
+    arguments: Option<OnArguments<M>>,
+    open: Option<OnOpen<M>>,
+    started: Option<M>,
+    actions: HashMap<String, OnAction<M>>,
+}
+
+impl<M: Clone> Handlers<M> {
+    fn messages_for_start(&self, arguments: &[String], cwd: Option<&Path>) -> Vec<M> {
+        let mut messages = Vec::new();
+        if let Some(told) = &self.arguments {
+            messages.extend(told(arguments));
+        }
+        if let Some(told) = &self.open {
+            let targets = targets_from_arguments(arguments, cwd);
+            if !targets.is_empty() {
+                messages.extend(told(&targets));
+            }
+        }
+        if let Some(message) = &self.started {
+            messages.push(message.clone());
+        }
+        messages
+    }
+
+    fn messages_for_open(&self, uris: &[String]) -> Vec<M> {
+        let mut messages = Vec::new();
+        if let Some(told) = &self.open {
+            let targets = targets_from_uris(uris);
+            if !targets.is_empty() {
+                messages.extend(told(&targets));
+            }
+        } else if let Some(told) = &self.arguments {
+            messages.extend(told(uris));
+        }
+        if let Some(message) = &self.started {
+            messages.push(message.clone());
+        }
+        messages
+    }
+
+    fn messages_for_activate(&self) -> Vec<M> {
+        let mut messages = Vec::new();
+        if let Some(told) = &self.arguments {
+            messages.extend(told(&[]));
+        }
+        if let Some(message) = &self.started {
+            messages.push(message.clone());
+        }
+        messages
     }
 }
 
 struct Told<C: Component, M> {
     app: Running<C>,
     sender: Sender<M>,
-    arguments: Option<OnArguments<M>>,
-    started: Option<M>,
-    actions: HashMap<String, OnAction<M>>,
+    handlers: Handlers<M>,
     running: MainLoop,
 }
 
 impl<C: Component + 'static, M: Clone + 'static> Told<C, M> {
     fn answer(&self, asked: Asked) {
         match asked {
-            Asked::CommandLine(arguments, token) | Asked::Open(arguments, token) => {
-                self.start(&arguments, token);
+            Asked::CommandLine(arguments, cwd, token) => {
+                self.start(&arguments, cwd.as_deref(), token);
             }
-            Asked::Activate(token) => self.start(&[], token),
+            Asked::Open(uris, token) => {
+                self.deliver(self.handlers.messages_for_open(&uris), token);
+            }
+            Asked::Activate(token) => {
+                self.deliver(self.handlers.messages_for_activate(), token);
+            }
             Asked::Action(name, target, token) => {
-                if let Some(message) = self.actions.get(&name).and_then(|told| told(target)) {
+                if let Some(message) = self
+                    .handlers
+                    .actions
+                    .get(&name)
+                    .and_then(|told| told(target))
+                {
                     self.sender.send(message);
                 }
                 if token.is_some() {
@@ -632,15 +785,13 @@ impl<C: Component + 'static, M: Clone + 'static> Told<C, M> {
         }
     }
 
-    fn start(&self, arguments: &[String], token: Option<String>) {
-        let sender = &self.sender;
-        if let Some(told) = &self.arguments {
-            for message in told(arguments) {
-                sender.send(message);
-            }
-        }
-        if let Some(message) = &self.started {
-            sender.send(message.clone());
+    fn start(&self, arguments: &[String], cwd: Option<&Path>, token: Option<String>) {
+        self.deliver(self.handlers.messages_for_start(arguments, cwd), token);
+    }
+
+    fn deliver(&self, messages: Vec<M>, token: Option<String>) {
+        for message in messages {
+            self.sender.send(message);
         }
         self.app.present(token);
         self.hold_until_idle();
@@ -733,5 +884,123 @@ mod tests {
         .resizable(false);
         assert!(!extra.options.resizable);
         assert_eq!(extra.options.max_size, (500, 400));
+    }
+
+    #[test]
+    fn command_line_options_marshal_token_and_cwd() {
+        let raw = command_line_options(Some("tok-123"), Some("/tmp/work"));
+        let owned: HashMap<String, OwnedValue> = raw
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.try_to_owned().expect("owned value")))
+            .collect();
+        assert_eq!(token_in(&owned).as_deref(), Some("tok-123"));
+        assert_eq!(cwd_in(&owned).as_deref(), Some(Path::new("/tmp/work")));
+
+        let empty = command_line_options(None, Some(""));
+        let owned_empty: HashMap<String, OwnedValue> = empty
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.try_to_owned().expect("owned value")))
+            .collect();
+        assert_eq!(token_in(&owned_empty), None);
+        assert_eq!(cwd_in(&owned_empty), None);
+
+        let fallback = HashMap::from([(
+            "desktop-startup-id".to_owned(),
+            Value::from("startup-456")
+                .try_to_owned()
+                .expect("owned value"),
+        )]);
+        assert_eq!(token_in(&fallback).as_deref(), Some("startup-456"));
+    }
+
+    #[test]
+    fn targets_from_arguments_and_uris_normalize_paths_flags_and_schemes() {
+        let args = vec![
+            "--verbose".to_owned(),
+            "./movie.mkv".to_owned(),
+            "file:///tmp/My%20File.torrent".to_owned(),
+            "magnet:?xt=urn:btih:0123456789abcdef".to_owned(),
+            "--".to_owned(),
+            "-leading-dash.txt".to_owned(),
+        ];
+        let targets = targets_from_arguments(&args, Some(Path::new("/home/user/dl")));
+        assert_eq!(
+            targets,
+            vec![
+                OpenTarget::Path(PathBuf::from("/home/user/dl/./movie.mkv")),
+                OpenTarget::Path(PathBuf::from("/tmp/My File.torrent")),
+                OpenTarget::Uri("magnet:?xt=urn:btih:0123456789abcdef".to_owned()),
+                OpenTarget::Path(PathBuf::from("/home/user/dl/-leading-dash.txt")),
+            ]
+        );
+
+        let uris = vec![
+            "file:///tmp/track%201.flac".to_owned(),
+            "magnet:?xt=urn:btih:deadbeef".to_owned(),
+            String::new(),
+        ];
+        assert_eq!(
+            targets_from_uris(&uris),
+            vec![
+                OpenTarget::Path(PathBuf::from("/tmp/track 1.flac")),
+                OpenTarget::Uri("magnet:?xt=urn:btih:deadbeef".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn handlers_dispatch_open_command_line_and_activate_cleanly() {
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        enum Msg {
+            Args(Vec<String>),
+            Open(Vec<OpenTarget>),
+            Started,
+        }
+
+        let with_open = Handlers {
+            arguments: Some(Box::new(|args| vec![Msg::Args(args.to_vec())])),
+            open: Some(Box::new(|targets| vec![Msg::Open(targets.to_vec())])),
+            started: Some(Msg::Started),
+            actions: HashMap::new(),
+        };
+
+        assert_eq!(
+            with_open.messages_for_open(&[
+                "file:///tmp/a%20b.torrent".to_owned(),
+                "magnet:?xt=urn:btih:abc".to_owned(),
+            ]),
+            vec![
+                Msg::Open(vec![
+                    OpenTarget::Path(PathBuf::from("/tmp/a b.torrent")),
+                    OpenTarget::Uri("magnet:?xt=urn:btih:abc".to_owned()),
+                ]),
+                Msg::Started,
+            ]
+        );
+
+        assert_eq!(
+            with_open.messages_for_start(&["rel.torrent".to_owned()], Some(Path::new("/work"))),
+            vec![
+                Msg::Args(vec!["rel.torrent".to_owned()]),
+                Msg::Open(vec![OpenTarget::Path(PathBuf::from("/work/rel.torrent"))]),
+                Msg::Started,
+            ]
+        );
+
+        assert_eq!(
+            with_open.messages_for_activate(),
+            vec![Msg::Args(Vec::new()), Msg::Started]
+        );
+
+        let args_only = Handlers {
+            arguments: Some(Box::new(|args| vec![Msg::Args(args.to_vec())])),
+            open: None,
+            started: None,
+            actions: HashMap::new(),
+        };
+        assert_eq!(
+            args_only.messages_for_open(&["file:///tmp/legacy.txt".to_owned()]),
+            vec![Msg::Args(vec!["file:///tmp/legacy.txt".to_owned()])]
+        );
     }
 }

@@ -23,15 +23,18 @@ impl Target {
     /// What a program's argument names: an absolute path, an address with
     /// a scheme, else a path from the working folder.
     pub fn of_argument(argument: &str) -> Self {
+        Self::of_argument_in(argument, std::env::current_dir().ok().as_deref())
+    }
+
+    /// What a program's argument names relative to `cwd`: an absolute path,
+    /// an address with a scheme, else a path joined onto `cwd` when given.
+    pub fn of_argument_in(argument: &str, cwd: Option<&Path>) -> Self {
         if argument.starts_with('/') {
             Self::Path(PathBuf::from(argument))
         } else if has_scheme(argument) {
             Self::of_uri(argument)
         } else {
-            Self::Path(
-                std::env::current_dir()
-                    .map_or_else(|_| PathBuf::from(argument), |folder| folder.join(argument)),
-            )
+            Self::Path(cwd.map_or_else(|| PathBuf::from(argument), |folder| folder.join(argument)))
         }
     }
 
@@ -513,6 +516,18 @@ mod tests {
         assert_eq!(
             Target::of_argument("a b/c:d"),
             Target::Path(std::env::current_dir().unwrap().join("a b/c:d"))
+        );
+        assert_eq!(
+            Target::of_argument_in("sub/file.torrent", Some(Path::new("/tmp/downloads"))),
+            Target::Path(PathBuf::from("/tmp/downloads/sub/file.torrent"))
+        );
+        assert_eq!(
+            Target::of_argument_in("sub/file.torrent", None),
+            Target::Path(PathBuf::from("sub/file.torrent"))
+        );
+        assert_eq!(
+            Target::of_argument_in("magnet:?xt=urn:btih:abc", Some(Path::new("/tmp/downloads"))),
+            Target::Uri("magnet:?xt=urn:btih:abc".to_owned())
         );
         assert_eq!(path_of_uri("file://server/share"), None);
     }

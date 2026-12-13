@@ -2,7 +2,7 @@ use std::process::Command;
 
 use meridian_testing::{Session, wait_until};
 use meridian_toolkit::{
-    App, Body, Context, Page, Program, Sender, label,
+    App, Body, Context, OpenTarget, Page, Program, Sender, label,
     surface::{Component, Surface, WindowOptions, window},
 };
 
@@ -187,4 +187,138 @@ fn a_program_maps_its_window_without_a_session_bus() {
     compositor.settle();
     compositor.chord(&["Control_L", "w"]);
     assert!(app.wait().success(), "{:?}", app.heard());
+}
+
+const OPENER_ID: &str = "io.github.meridian_de.ToolkitOpenTest";
+const OPENER_PATH: &str = "/io/github/meridian_de/ToolkitOpenTest";
+
+#[derive(Clone)]
+enum OpenerMsg {
+    Opened(Vec<OpenTarget>),
+}
+
+struct Opener {
+    sender: Sender<OpenerMsg>,
+    received: Vec<OpenTarget>,
+}
+
+impl App for Opener {
+    type Message = OpenerMsg;
+
+    fn update(&mut self, OpenerMsg::Opened(targets): OpenerMsg) {
+        for target in targets {
+            let matches = match &target {
+                OpenTarget::Path(path) => path.extension().is_some_and(|ext| ext == "torrent"),
+                OpenTarget::Uri(uri) => uri.starts_with("magnet:"),
+            };
+            if matches {
+                self.received.push(target);
+            }
+        }
+        if self.received.len() >= 2 {
+            if let Ok(log) = std::env::var("MERIDIAN_TOOLKIT_OPEN_LOG") {
+                let lines: Vec<String> = self
+                    .received
+                    .iter()
+                    .map(|target| match target {
+                        OpenTarget::Path(path) => format!("path:{}", path.display()),
+                        OpenTarget::Uri(uri) => format!("uri:{uri}"),
+                    })
+                    .collect();
+                let _ = std::fs::write(log, lines.join("\n"));
+            }
+            self.sender.close();
+        }
+    }
+
+    fn body(&self, _: &Context) -> Body<OpenerMsg> {
+        Body::page(Page::new(label("Opener")))
+    }
+}
+
+#[test]
+fn opener() {
+    if std::env::var_os(AS_PROGRAM).is_none_or(|test| test != "program::opener") {
+        return;
+    }
+    let ran = Program::new(OPENER_ID)
+        .name("Opener")
+        .size(300, 200)
+        .on_open(|targets| vec![OpenerMsg::Opened(targets.to_vec())])
+        .run(|sender| Opener {
+            sender,
+            received: Vec::new(),
+        });
+    assert_eq!(ran, std::process::ExitCode::SUCCESS);
+}
+
+#[test]
+fn second_instance_forwards_relative_files_and_uris_to_on_open() {
+    let session = Session::start();
+    let work_dir = tempfile::tempdir().expect("temp working dir");
+    let log_path = work_dir.path().join("opened.txt");
+
+    let mut primary_cmd = started_as(&session, "program::opener", &[]);
+    primary_cmd.env("MERIDIAN_TOOLKIT_OPEN_LOG", &log_path);
+    let mut first = session.client(primary_cmd);
+    wait_until("opener window", || {
+        !session.compositor().windows().is_empty()
+    });
+
+    let mut second_cmd = started_as(
+        &session,
+        "program::opener",
+        &["sample.torrent", "magnet:?xt=urn:btih:deadbeef"],
+    );
+    second_cmd.current_dir(work_dir.path());
+    let mut again = session.client(second_cmd);
+    assert!(again.wait().success(), "{:?}", again.heard());
+    assert!(first.wait().success(), "{:?}", first.heard());
+
+    let recorded = std::fs::read_to_string(&log_path).expect("recorded opened targets");
+    let expected_path = work_dir.path().join("sample.torrent");
+    assert_eq!(
+        recorded,
+        format!(
+            "path:{}\nuri:magnet:?xt=urn:btih:deadbeef",
+            expected_path.display()
+        )
+    );
+}
+
+#[test]
+fn dbus_open_forwards_file_and_magnet_uris_to_on_open() {
+    let session = Session::start();
+    let work_dir = tempfile::tempdir().expect("temp working dir");
+    let log_path = work_dir.path().join("opened-dbus.txt");
+
+    let mut primary_cmd = started_as(&session, "program::opener", &[]);
+    primary_cmd.env("MERIDIAN_TOOLKIT_OPEN_LOG", &log_path);
+    let mut first = session.client(primary_cmd);
+    wait_until("opener window", || {
+        !session.compositor().windows().is_empty()
+    });
+
+    let bus = session.session_bus().connect();
+    bus.call_method(
+        Some(OPENER_ID),
+        OPENER_PATH,
+        Some("org.freedesktop.Application"),
+        "Open",
+        &(
+            vec![
+                "file:///tmp/my%20file.torrent",
+                "magnet:?xt=urn:btih:01234567",
+            ],
+            std::collections::HashMap::<&str, zbus::zvariant::Value<'_>>::new(),
+        ),
+    )
+    .expect("D-Bus Open call");
+    assert!(first.wait().success(), "{:?}", first.heard());
+
+    let recorded = std::fs::read_to_string(&log_path).expect("recorded dbus targets");
+    assert_eq!(
+        recorded,
+        "path:/tmp/my file.torrent\nuri:magnet:?xt=urn:btih:01234567"
+    );
 }
