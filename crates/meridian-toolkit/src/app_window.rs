@@ -18,10 +18,11 @@ pub use self::{
     toolbar::ToolbarItem,
 };
 
+#[cfg(test)]
+use std::hash::Hash;
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
-    hash::Hash,
     rc::Rc,
     time::Duration,
 };
@@ -33,14 +34,14 @@ use crate::Sender;
 use crate::{
     WidgetInput, WidgetLayout, WidgetMotion,
     about::About,
-    app::{Surface, window},
+    app::{Surface, window_keyed},
     display::Display,
     navigation,
     preferences::{ButtonLayout, Following},
     sender::{NotOpened, ToastAsk},
     shortcuts::ShortcutSection,
     surface::{WindowOptions, WindowState},
-    view::{Axis, Drag, Insets, Sink, View, Widget, empty},
+    view::{Axis, Drag, Insets, Key, Sink, View, Widget, empty},
 };
 
 use self::{
@@ -543,7 +544,7 @@ impl AppWindow {
         corner_scale: f32,
     ) -> Surface<M> {
         self.build_window(
-            key,
+            Key::of(key),
             options,
             body,
             Dispatch::Tell(Rc::new(told)),
@@ -554,7 +555,7 @@ impl AppWindow {
 
     pub(crate) fn managed_window<M: Clone + 'static>(
         &self,
-        key: impl Hash,
+        key: Key,
         options: WindowOptions,
         body: Body<M>,
         run: Rc<dyn Fn(AppWindowMessage)>,
@@ -573,7 +574,7 @@ impl AppWindow {
 
     fn build_window<M: Clone + 'static>(
         &self,
-        key: impl Hash,
+        key: Key,
         mut options: WindowOptions,
         body: Body<M>,
         told: Dispatch<M>,
@@ -677,7 +678,7 @@ impl AppWindow {
             keys,
         };
         let root = self.attach_window_shortcuts(root, bindings, &told, &close);
-        bind_window_surface(window(key, options, root), close, told, taken_back)
+        bind_window_surface(window_keyed(key, options, root), close, told, taken_back)
     }
 
     fn sidebar_visibility<M>(

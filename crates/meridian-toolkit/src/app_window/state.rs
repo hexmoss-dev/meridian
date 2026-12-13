@@ -606,7 +606,7 @@ mod tests {
             action: None,
         });
         let surface = win.managed_window(
-            "main",
+            Key::of("main"),
             WindowOptions::default(),
             body,
             noop_run(),

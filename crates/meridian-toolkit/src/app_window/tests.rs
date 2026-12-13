@@ -54,7 +54,7 @@ fn page_new_clears_toolbar_pinned_and_action_pill() {
             .action_pill([PillAction::new("user-trash-symbolic", "End", Some(()))]),
     );
     let surface = win.managed_window(
-        "main",
+        Key::of("main"),
         WindowOptions::default(),
         body,
         noop_run(),
@@ -95,7 +95,7 @@ fn page_scrolled_offsets_content_below_pinned_header() {
             .pinned(empty().min_size(0.0, 44.0).key("pinned")),
     );
     let surface = win.managed_window(
-        "main",
+        Key::of("main"),
         WindowOptions::default(),
         body,
         noop_run(),
@@ -133,7 +133,7 @@ fn page_scrolled_with_below_width_pinned_keeps_content_on_screen() {
             .pinned(pinned),
     );
     let surface = win.managed_window(
-        "main",
+        Key::of("main"),
         WindowOptions::default(),
         body,
         noop_run(),
@@ -215,7 +215,7 @@ fn page_pinned_preserves_caller_horizontal_alignment() {
     ] {
         let win = AppWindow::on_run(None, About::default(), &noop_run());
         let surface = win.managed_window(
-            "main",
+            Key::of("main"),
             WindowOptions::default(),
             Body::page(page),
             noop_run(),
@@ -255,7 +255,7 @@ fn toolbar_text_buttons_overflow_before_shrinking_across_widths() {
                 .action(button("Export Report").on_press(())),
         );
         let surface = win.managed_window(
-            "main",
+            Key::of("main"),
             WindowOptions::default(),
             body,
             noop_run(),
@@ -329,7 +329,7 @@ fn page_background_and_toolbar_hidden_collapse_inset() {
         .background(bg);
     let body = Body::page(page);
     let surface = win.managed_window(
-        "translucent",
+        Key::of("translucent"),
         WindowOptions::default(),
         body,
         noop_run(),
@@ -359,7 +359,7 @@ fn resize_skips_rebuild_when_layout_facts_are_unchanged() {
     // Plain page without sidebars: initial size triggers rebuild, later resizes do not
     // until narrow threshold is crossed or size() is read.
     let _: crate::surface::Surface<()> = win.managed_window(
-        "plain",
+        Key::of("plain"),
         WindowOptions::default(),
         Body::page(Page::new(label("Body"))),
         noop_run(),
@@ -383,7 +383,7 @@ fn resize_skips_rebuild_when_layout_facts_are_unchanged() {
     // Sidebar window rebuilds only when rounded sidebar width changes (or breakpoint crosses).
     win.reset_size_read();
     let _: crate::surface::Surface<()> = win.managed_window(
-        "sidebar",
+        Key::of("sidebar"),
         WindowOptions::default(),
         Body::sidebar(label("Nav"), Page::new(label("Main"))),
         noop_run(),
@@ -419,7 +419,7 @@ fn page_leading_controls_are_preserved_after_back_button() {
         .leading(button("Filter").on_press(2))
         .leading(button("Refresh").on_press(3));
     let surface = win.managed_window(
-        "detail",
+        Key::of("detail"),
         WindowOptions::default(),
         Body::page(page),
         noop_run(),
@@ -448,7 +448,7 @@ fn page_leading_controls_are_preserved_after_back_button() {
         1,
     );
     let list_surface = win.managed_window(
-        "narrow-list",
+        Key::of("narrow-list"),
         WindowOptions::default(),
         list_body,
         noop_run(),
@@ -601,7 +601,7 @@ fn page_subtitle_pill_and_toolbar_clear_pinned_and_content_across_text_scales() 
     let mut win = AppWindow::on_run(None, About::default(), &run);
 
     let plain = win.managed_window(
-        "plain",
+        Key::of("plain"),
         WindowOptions::default(),
         Body::page(
             Page::new(empty::<()>().expand().key("content"))
@@ -630,7 +630,7 @@ fn page_subtitle_pill_and_toolbar_clear_pinned_and_content_across_text_scales() 
                 .subtitle("142 running")
                 .pinned(empty().min_size(0.0, 40.0).key("pinned"));
                 win.managed_window(
-                    "sub",
+                    Key::of("sub"),
                     WindowOptions::default(),
                     Body::page(page),
                     Rc::clone(&run),

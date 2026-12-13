@@ -2,9 +2,9 @@ use meridian_testing::{Session, wait_until};
 use std::cell::Cell;
 
 use meridian_toolkit::{
-    About, App, Axis, Body, ButtonLayout, Context, Display, MenuItem, Page, PillAction, Placed,
-    Program, Widget, WidgetInput, WidgetLayout, WidgetLook, column, empty, icon_button, lazy_grid,
-    overlay, scroll, style::Choices, surface::Running, windowed::Windowed,
+    About, App, Axis, Body, ButtonLayout, Context, Display, ExtraWindow, MenuItem, Page,
+    PillAction, Placed, Program, Widget, WidgetInput, WidgetLayout, WidgetLook, column, empty,
+    icon_button, lazy_grid, overlay, scroll, style::Choices, surface::Running, windowed::Windowed,
 };
 
 const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
@@ -1210,6 +1210,87 @@ fn component_window_skips_view_rebuilds_on_same_breakpoint_resizes() {
         compositor.resize_window(id, 500, 560);
         run_until("narrow breakpoint rebuilds view", || {
             app.with(|shown| shown.app().narrow.get() && shown.app().views.get() > baseline_views)
+        });
+    })
+    .expect("on_loop");
+}
+
+struct PlayerKeyApp;
+
+impl App for PlayerKeyApp {
+    type Message = ();
+
+    fn update(&mut self, (): ()) {}
+
+    fn body(&self, _: &Context) -> Body<()> {
+        Body::page(Page::new(empty().background(GREEN).expand()).title("Main"))
+    }
+
+    fn windows(&self) -> Vec<ExtraWindow<()>> {
+        vec![
+            ExtraWindow::new("player", "Player", |_| {
+                Body::page(Page::new(empty().background(BLUE).expand()).title("Player"))
+            })
+            .size(500, 360),
+        ]
+    }
+}
+
+#[test]
+fn extra_window_key_targets_fullscreen_activation_and_close() {
+    let session = Session::start();
+    let compositor = session.compositor();
+    crate::looping::on_loop(|| {
+        let display = Display::from_socket(compositor.connect()).expect("connect");
+        let app = Program::new("org.example.PlayerKey")
+            .name("Main")
+            .size(700, 500)
+            .show_on(&display, |_, _| PlayerKeyApp);
+        let mut main_id = None;
+        let mut player_id = None;
+        run_until("main and player windows mapped", || {
+            let windows = compositor.windows();
+            main_id = windows
+                .iter()
+                .find(|w| w.app_id == "org.example.PlayerKey" && w.title == "Main")
+                .map(|w| w.id);
+            player_id = windows
+                .iter()
+                .find(|w| w.app_id == "org.example.PlayerKey" && w.title == "Player")
+                .map(|w| w.id);
+            main_id.is_some() && player_id.is_some()
+        });
+        let main_id = main_id.expect("main window");
+        let player_id = player_id.expect("player window");
+
+        assert!(
+            app.wl_surface("player").is_some(),
+            "wl_surface must resolve ExtraWindow by its unhashed key"
+        );
+
+        app.sender().fullscreen_window("player", true);
+        run_until("player window enters fullscreen", || {
+            compositor.window(player_id).fullscreen
+        });
+        assert!(!compositor.window(main_id).fullscreen);
+
+        app.sender().fullscreen_window("player", false);
+        run_until("player window leaves fullscreen", || {
+            !compositor.window(player_id).fullscreen
+        });
+
+        compositor.focus(main_id);
+        run_until("main window focused", || compositor.window(main_id).focused);
+        app.sender().activate_window("player", "");
+        run_until("player window receives activation", || {
+            let info = compositor.window(player_id);
+            info.focused || info.attention
+        });
+
+        app.sender().close_window("player");
+        run_until("player window closes while main stays open", || {
+            let windows = compositor.windows();
+            windows.iter().any(|w| w.id == main_id) && !windows.iter().any(|w| w.id == player_id)
         });
     })
     .expect("on_loop");
