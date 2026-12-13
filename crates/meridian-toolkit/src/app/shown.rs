@@ -5,7 +5,7 @@ use meridian_text::Typesetter;
 
 use super::{
     On, Popup, Role, Shell, Shown, Surface,
-    describe::{chosen, least, sized},
+    describe::{chosen, limits, sized},
 };
 use crate::{
     access,
@@ -338,12 +338,12 @@ impl<M: 'static> Shown<M> {
                 chosen: kept,
                 surface,
             } => {
-                let least = least(options, &mut self.root, typesetter);
+                let (least, most) = limits(options, &mut self.root, typesetter);
                 if options != sent || self.drawn.size.is_none() {
-                    surface.reconfigure(sent, options, least);
+                    surface.reconfigure(sent, options, least, most);
                     *sent = options.clone();
                 } else {
-                    surface.set_least(least);
+                    surface.set_limits(least, most);
                 }
                 let configured = surface.configured()?;
                 // Along an axis left to its view, it takes the room the view

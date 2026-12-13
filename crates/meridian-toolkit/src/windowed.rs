@@ -103,6 +103,21 @@ impl<M> ExtraWindow<M> {
         self
     }
 
+    /// Maximum window size in logical pixels; 0 along an axis leaves that axis
+    /// unbounded.
+    pub fn max_size(mut self, width: u32, height: u32) -> Self {
+        self.options.max_size = (width, height);
+        self
+    }
+
+    /// Controls whether the window can be resized interactively. When `false`,
+    /// both `min_size` and `max_size` lock to the resolved size and maximizing
+    /// is disabled.
+    pub fn resizable(mut self, resizable: bool) -> Self {
+        self.options.resizable = resizable;
+        self
+    }
+
     /// Opens the window maximized when `maximized` is true.
     pub fn maximized(mut self, maximized: bool) -> Self {
         self.options.maximized = maximized;
@@ -1342,5 +1357,83 @@ mod tests {
                 .collect()
         });
         assert_eq!(keys, vec![Key::of("main"), Key::of("extra")]);
+    }
+
+    #[test]
+    fn fixed_size_windows_omit_maximize_button_and_keep_close_and_minimize() {
+        fn has_key<M>(node: &crate::tree::Node<M>, target: Key) -> bool {
+            node.key == Some(target) || node.children.iter().any(|child| has_key(child, target))
+        }
+
+        struct NoWake;
+
+        impl crate::sender::Wake for NoWake {
+            fn wake(self: Rc<Self>) {}
+        }
+
+        struct FixedExtraApp;
+
+        impl App for FixedExtraApp {
+            type Message = ();
+
+            fn update(&mut self, (): ()) {}
+
+            fn body(&self, _: &Context) -> Body<()> {
+                Body::page(Page::new(label("Main")))
+            }
+
+            fn windows(&self) -> Vec<ExtraWindow<()>> {
+                vec![
+                    ExtraWindow::new("tool", "Tool", |_| Body::page(Page::new(label("Tool"))))
+                        .size(320, 240)
+                        .resizable(false),
+                ]
+            }
+        }
+
+        let _loop = meridian_loop::Loop::new().expect("loop");
+        let layout = crate::ButtonLayout::parse("appmenu:minimize,maximize,close");
+        let style = meridian_style::Style::new(Choices::default());
+        let cx = Context::of(&style);
+
+        let inspect = |options: WindowOptions| -> Vec<(bool, bool, bool)> {
+            let sender = Sender::<()>::new(Rc::default(), std::rc::Weak::<NoWake>::new());
+            let mut windowed = Windowed::new(
+                &sender,
+                None,
+                Made {
+                    options,
+                    about: About::default(),
+                    shortcuts: Vec::new(),
+                    keeps_running: false,
+                },
+                |_| FixedExtraApp,
+            );
+            windowed
+                .window
+                .update(AppWindowMessage::Layout(layout.clone()));
+            let _ = windowed.view(&cx);
+            for extra in windowed.extras.borrow_mut().values_mut() {
+                extra.update(AppWindowMessage::Layout(layout.clone()));
+            }
+            windowed
+                .view(&cx)
+                .into_iter()
+                .map(|surface| {
+                    let root = crate::tree::Node::new(surface.into_root());
+                    (
+                        has_key(&root, Key::of("window-close-symbolic")),
+                        has_key(&root, Key::of("window-minimize-symbolic")),
+                        has_key(&root, Key::of("window-maximize-symbolic")),
+                    )
+                })
+                .collect()
+        };
+
+        let resizable = inspect(WindowOptions::new().size(420, 560));
+        assert_eq!(resizable, [(true, true, true), (true, true, false)]);
+
+        let fixed = inspect(WindowOptions::new().size(420, 560).resizable(false));
+        assert_eq!(fixed, [(true, true, false), (true, true, false)]);
     }
 }

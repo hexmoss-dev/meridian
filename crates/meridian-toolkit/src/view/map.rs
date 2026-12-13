@@ -380,6 +380,7 @@ fn handlers<M: 'static, N: 'static>(
         dynamic_cursor: handlers.dynamic_cursor,
         direct: handlers.direct,
         moves_window: handlers.moves_window,
+        no_maximize: handlers.no_maximize,
         backdrop: handlers.backdrop,
         reach: handlers.reach,
         window: handlers.window,

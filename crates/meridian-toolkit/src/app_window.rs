@@ -170,6 +170,7 @@ pub struct AppWindow {
     layout: ButtonLayout,
     _following: Following,
     state: WindowState,
+    fixed_size: Cell<bool>,
     width: Option<f32>,
     height: Option<f32>,
     sidebar_hidden: bool,
@@ -403,6 +404,7 @@ impl AppWindow {
             layout: ButtonLayout::default(),
             _following: following,
             state: WindowState::default(),
+            fixed_size: Cell::new(false),
             width: None,
             height: None,
             sidebar_hidden: false,
@@ -580,6 +582,7 @@ impl AppWindow {
         corner_scale: f32,
     ) -> Surface<M> {
         self.inset.set(window_inset(corner_scale));
+        self.fixed_size.set(options.is_fixed_size());
         let width = self.width.unwrap_or(options.size.0 as f32);
         let Body {
             mut panel,

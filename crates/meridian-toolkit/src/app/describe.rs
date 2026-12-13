@@ -234,21 +234,45 @@ pub(super) fn least<M>(
     (width, height)
 }
 
+pub(super) fn limits<M>(
+    options: &WindowOptions,
+    root: &mut Node<M>,
+    typesetter: &mut Typesetter,
+) -> ((u32, u32), (u32, u32)) {
+    let clamp = |value: u32, max: u32| if max > 0 { value.min(max) } else { value };
+    let measured = least(options, root, typesetter);
+    if !options.resizable {
+        let picked = chosen(options, measured, root, typesetter);
+        let fixed = (
+            clamp(picked.0, options.max_size.0),
+            clamp(picked.1, options.max_size.1),
+        );
+        return (fixed, fixed);
+    }
+    let most = options.max_size;
+    let min = (clamp(measured.0, most.0), clamp(measured.1, most.1));
+    (min, most)
+}
+
 pub(super) fn chosen<M>(
     options: &WindowOptions,
     least: (u32, u32),
     root: &mut Node<M>,
     typesetter: &mut Typesetter,
 ) -> (u32, u32) {
+    let clamp = |value: u32, min: u32, max: u32| {
+        let value = value.max(min);
+        if max > 0 { value.min(max) } else { value }
+    };
     let (mut width, mut height) = options.size;
     if width == 0 {
         width = whole(root.measure(Axis::Across, None, typesetter).1);
     }
-    width = width.max(least.0);
+    width = clamp(width, least.0, options.max_size.0);
     if height == 0 {
         height = whole(root.measure(Axis::Down, Some(width as f32), typesetter).1);
     }
-    (width, height.max(least.1))
+    (width, clamp(height, least.1, options.max_size.1))
 }
 
 pub(super) fn placement<M>(
@@ -378,5 +402,36 @@ mod tests {
         assert_eq!(told, []);
         assert_eq!(shown.as_ptr(), ptr);
         assert_eq!(shown.capacity(), cap);
+    }
+
+    #[test]
+    fn limits_lock_both_axes_when_not_resizable_and_clamp_max_size() {
+        use crate::{WidgetLayout, view::empty};
+
+        let mut typesetter = Typesetter::default();
+        let mut root = Node::new(empty::<()>().min_size(200.0, 150.0));
+
+        let fixed = WindowOptions::new().size(420, 560).resizable(false);
+        assert_eq!(
+            limits(&fixed, &mut root, &mut typesetter),
+            ((420, 560), (420, 560))
+        );
+
+        let auto_fixed = WindowOptions::new().resizable(false);
+        assert_eq!(
+            limits(&auto_fixed, &mut root, &mut typesetter),
+            ((200, 150), (200, 150))
+        );
+
+        let bounded = WindowOptions::new()
+            .size(900, 700)
+            .min_size(180, 120)
+            .max_size(500, 400);
+        let (min, max) = limits(&bounded, &mut root, &mut typesetter);
+        assert_eq!((min, max), ((180, 120), (500, 400)));
+        assert_eq!(
+            chosen(&bounded, min, &mut root, &mut typesetter),
+            (500, 400)
+        );
     }
 }
