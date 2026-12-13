@@ -48,3 +48,5 @@ quality = Качество
 buffering = Буферизация
 expand = Развернуть
 collapse = Свернуть
+unsaved-changes = Несохранённые изменения
+pinned = Закреплено
