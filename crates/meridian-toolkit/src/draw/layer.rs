@@ -386,6 +386,10 @@ impl Drawing<'_> {
             Shown::Entry(field) if node.touched.typing && !field.read_only => {
                 (self.caret(field, place), field.text.as_str().len())
             }
+            Shown::CodeEditor(editor) if node.touched.typing && !editor.spec.read_only => (
+                crate::code_editor::paint_code_editor_caret(self, editor, place),
+                editor.caret_revision(),
+            ),
             _ => (None, 0),
         };
         let sent = &mut node.sent;
