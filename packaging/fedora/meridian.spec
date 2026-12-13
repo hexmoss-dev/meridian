@@ -8,7 +8,7 @@
 %global __provides_exclude_from ^%{_libdir}/security/.*\\.so$
 
 Name:           meridian
-Version:        0.2.1
+Version:        0.3.0
 Release:        1%{?dist}
 Summary:        Wayland desktop environment and compositor
 
@@ -682,6 +682,14 @@ test -s %{buildroot}%{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 %{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 
 %changelog
+* Mon Dec 14 2026 sachesi <xsachesi@pm.me> - 0.3.0-1
+- Add CodeEditor, selectable RichText, multi-document TabBar and TabItem controls, system font picker, mixed checkbox state, and single-instance file and URI forwarding to meridian-toolkit
+- Support inline boxes, strikethrough metrics, single-paragraph editing, and line height on Editable in meridian-text
+- Preserve queued frames across LiveVideoDecoder resizes, cap VBR peak bitrate at the requested rate, specialize 8-bit 4:2:0 YUV to BGRX conversion, pool SHM video pixel buffers, and keep CPU buffer preference during camera modifier fixation
+- Auto-hide video_player controls during playback, keep toolbar pills single-line with readable inline subtitles, avoid clipping sliding-out carousel pages, clamp configured window sizes, require canvas wire v11 with own-drawing fallback on older compositors, keep pinned scroll subtrees mounted, skip redundant LazyRows re-layout, and drop meridian-loop tasks before clearing running state
+- Preserve virtual display steer shifts across compositor ticks, align scaled stream dimensions to multiples of four, retry unturned GPU encoding before CPU fallback, gate trial samples, and batch UDP shard reads in meridian-stream
+- Widen shell calendar day cells for long localized month headers, cap dock context menu widths, disable own-drawing on internal session binaries, wire core desktop applications into meridian-mimeapps.list, and recommend xdg-user-dirs and the desktop suite from the main package
+
 * Sun Dec 13 2026 sachesi <xsachesi@pm.me> - 0.2.1-1
 - Migrate D-Bus names, object paths, and application IDs to io.github.meridian_de
 - Add max_size and resizable window options to meridian-toolkit and enforce fixed and maximum window size limits in the compositor
