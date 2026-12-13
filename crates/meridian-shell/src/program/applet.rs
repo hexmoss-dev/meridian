@@ -63,6 +63,8 @@ const GAUGE_TRACK: f32 = 0.25;
 const SLID_KEPT: Duration = Duration::from_millis(500);
 
 const RESTART: &str = "restart";
+/// Maximum width of a program applet popup menu card, in logical pixels.
+pub(crate) const MENU_MAX_WIDTH: f32 = 310.0;
 
 /// What a program applet hears.
 #[derive(Debug, Clone)]
@@ -293,10 +295,9 @@ impl<M: Clone + 'static> Applet<M> {
                         json!({"id": RESTART, "label": tr!("restart")}),
                     ]
                 });
-                Some(described_menu(
+                Some(popup_menu(
                     broken.as_deref().unwrap_or(&state.menu),
                     &self.submenu,
-                    None,
                     &move |picked| wrap(Event::Menu(picked)),
                 ))
             }
@@ -553,6 +554,15 @@ impl<M: Clone + 'static> Applet<M> {
     fn pressed(&self, described: &Value, told: Event) -> M {
         (self.wrap)(Opened::of(described).map_or(told, Event::Open))
     }
+}
+
+/// Popup menu for a program applet, capped and ellipsized to [`MENU_MAX_WIDTH`].
+pub(crate) fn popup_menu<M: Clone + 'static>(
+    items: &[Value],
+    shown: &[usize],
+    picked: &dyn Fn(Picked) -> M,
+) -> View<M> {
+    described_menu(items, shown, Some(MENU_MAX_WIDTH), picked)
 }
 
 /// The menu `items` describe, or the submenu at `shown` in its place, what

@@ -99,19 +99,30 @@ pub fn menu_head<M: 'static>(
         return None;
     }
     let (newest, more) = shell.notifications.newest_of(entry)?;
+    Some(menu_head_view(style, &newest, more, dragged, heard))
+}
+
+pub(crate) fn menu_head_view<M: 'static>(
+    style: &Style,
+    newest: &Notice,
+    more: usize,
+    dragged: Option<f32>,
+    heard: impl Fn(Event) -> M + 'static,
+) -> View<M> {
     let heard: Rc<dyn Fn(Event) -> M> = Rc::new(heard);
     let shown = Shown {
         dragged,
         sideways: true,
         ..Shown::default()
     };
-    let mut rows = vec![view(style, &newest, shown, MENU_HEAD, &heard)];
+    let mut rows = vec![view(style, newest, shown, MENU_HEAD, &heard)];
     if more > 0 {
         let count = u32::try_from(more).unwrap_or(u32::MAX);
         rows.push(
             label(tr!("count-more", count = count))
                 .font(SMALL_FONT)
                 .opacity(SMALL_OPACITY)
+                .ellipsize()
                 .align(Align::Start, Align::Center)
                 .margin(Insets {
                     left: PADDING.left,
@@ -120,7 +131,10 @@ pub fn menu_head<M: 'static>(
                 .into(),
         );
     }
-    Some(column(rows).spacing(LINE_SPACING * 2.0).into())
+    column(rows)
+        .spacing(LINE_SPACING * 2.0)
+        .max_width(MENU_HEAD)
+        .into()
 }
 
 /// Does what a press on the notification `id` asks: what it offers as

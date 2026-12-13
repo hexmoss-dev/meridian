@@ -5,7 +5,8 @@
 
 use meridian_locale::tr;
 use meridian_toolkit::{
-    Keystroke, Keysym, MenuItem, View, WidgetInput, headed_menu, menu, style::Style,
+    Keystroke, Keysym, MenuItem, View, WidgetInput, WidgetLayout, fitted, headed_menu, menu,
+    style::Style,
 };
 
 use super::{
@@ -18,9 +19,9 @@ use crate::{
     notice,
 };
 
-/// How wide an item of a menu gets, a long window title say, before the
-/// rest is cut off.
-const MENU_ITEM_WIDTH: f32 = 280.0;
+/// Maximum width of a dock context menu card, matching the notification head
+/// (`notice::MENU_HEAD`) plus menu card padding so long labels ellipsize cleanly.
+const MENU_MAX_WIDTH: f32 = 310.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Choice {
@@ -185,10 +186,7 @@ impl Row {
                 )
             })
             .flatten();
-        let menu = match head {
-            Some(head) => headed_menu(head, sections),
-            None => menu(sections),
-        };
+        let menu = dock_menu(head, sections);
         Some(menu.on_key(escaped))
     }
 
@@ -205,7 +203,6 @@ impl Row {
                     &window.title
                 };
                 MenuItem::new(title.clone(), chose(Choice::Focus(window.id)))
-                    .cut_short(MENU_ITEM_WIDTH)
             })
             .collect();
         let quit = if windows.len() > 1 {
@@ -224,5 +221,164 @@ impl Row {
         apps::app_menu_items(app, focusing, pinned, quitting, move |choice| {
             chose(Choice::App(choice))
         })
+    }
+}
+
+fn dock_menu<M: Clone + 'static>(
+    head: Option<View<M>>,
+    sections: Vec<Vec<MenuItem<M>>>,
+) -> View<M> {
+    let sections = fitted(MENU_MAX_WIDTH, sections);
+    let shown = match head {
+        Some(head) => headed_menu(head, sections),
+        None => menu(sections),
+    };
+    shown.max_width(MENU_MAX_WIDTH)
+}
+
+#[cfg(test)]
+mod tests {
+    use meridian_toolkit::{
+        Align, Context, MenuItem, Placed, View, WidgetLayout,
+        surface::{Component, Surface, WindowOptions, window},
+        testing::Driver,
+    };
+    use serde_json::json;
+
+    use super::*;
+    use crate::{
+        notifications::{Notice, Stay},
+        program::popup_menu,
+    };
+
+    #[derive(Clone)]
+    enum ProbeMsg {
+        Placed(Placed),
+        Picked,
+    }
+
+    struct MenuProbe<F> {
+        build: F,
+        placed: Option<Placed>,
+    }
+
+    impl<F: Fn(&Style) -> View<ProbeMsg> + 'static> Component for MenuProbe<F> {
+        type Message = ProbeMsg;
+
+        fn update(&mut self, message: ProbeMsg) {
+            if let ProbeMsg::Placed(placed) = message {
+                self.placed = Some(placed);
+            }
+        }
+
+        fn view(&self, cx: &Context) -> Vec<Surface<ProbeMsg>> {
+            let menu_view = (self.build)(cx.style())
+                .align(Align::Start, Align::Start)
+                .on_placed(ProbeMsg::Placed);
+            vec![window("probe", WindowOptions::default(), menu_view)]
+        }
+    }
+
+    fn measure_menu(build: impl Fn(&Style) -> View<ProbeMsg> + 'static) -> Placed {
+        let driver = Driver::with_size(1200.0, 800.0, |_| MenuProbe {
+            build,
+            placed: None,
+        });
+        driver
+            .with(|probe| probe.placed)
+            .expect("menu must be placed")
+    }
+
+    #[test]
+    fn dock_menu_caps_long_window_titles_and_desktop_actions() {
+        let long_title = format!("Window {}", "LongTitleSegment ".repeat(30));
+        let long_action = format!("Action {}", "VeryLongDesktopEntryActionLabel ".repeat(25));
+        let keyfile = meridian_desktop::KeyFile::parse(&format!(
+            "[Desktop Entry]\nType=Application\nName=LongApp\nExec=true\nActions=long;\n\n[Desktop Action long]\nName={long_action}\nExec=true\n"
+        ));
+        let desktop = meridian_desktop::DesktopEntry::of(
+            "org.example.LongActions",
+            std::path::Path::new("org.example.LongActions.desktop"),
+            keyfile,
+        )
+        .expect("parse desktop entry");
+        let placed = measure_menu(move |_| {
+            let lead = vec![MenuItem::new(long_title.clone(), ProbeMsg::Picked)];
+            let sections =
+                apps::app_menu_items(&desktop, lead, Some(true), Vec::new(), |_| ProbeMsg::Picked);
+            dock_menu(None, sections)
+        });
+        assert!(
+            placed.width <= MENU_MAX_WIDTH + 0.5,
+            "dock menu must cap long labels at {MENU_MAX_WIDTH} px, got {}",
+            placed.width
+        );
+        let compact = measure_menu(|_| {
+            dock_menu(
+                None,
+                vec![vec![
+                    MenuItem::new("Open", ProbeMsg::Picked),
+                    MenuItem::new("Quit", ProbeMsg::Picked),
+                ]],
+            )
+        });
+        assert!(
+            compact.width < 200.0,
+            "compact dock menu must keep natural width, got {}",
+            compact.width
+        );
+    }
+
+    #[test]
+    fn dock_headed_menu_caps_long_notification_head() {
+        let long_notice = Notice {
+            id: 1,
+            app: "Very Long Application Name That Keeps Going Beyond Normal Menu Width".to_owned(),
+            summary: format!("https://example.invalid/{}", "x".repeat(200)),
+            body: "Detailed notification body content that stretches far past a popup width "
+                .repeat(15),
+            body_links: Vec::new(),
+            links: Vec::new(),
+            icon: String::new(),
+            image: None,
+            actions: vec![(
+                "open".to_owned(),
+                "Open Very Long Notification Action Button Label ".repeat(8),
+            )],
+            code: None,
+            time: 0,
+            stays: Stay::Usual,
+            reply: None,
+        };
+        let placed = measure_menu(move |style| {
+            let head = notice::menu_head_view(style, &long_notice, 4, None, |_| ProbeMsg::Picked);
+            dock_menu(
+                Some(head),
+                vec![vec![MenuItem::new(
+                    "Open Another Long Action Label ".repeat(15),
+                    ProbeMsg::Picked,
+                )]],
+            )
+        });
+        assert!(
+            placed.width <= MENU_MAX_WIDTH + 0.5,
+            "headed dock menu must cap long notification head at {MENU_MAX_WIDTH} px, got {}",
+            placed.width
+        );
+    }
+
+    #[test]
+    fn dock_program_popup_caps_long_item_labels() {
+        let long_label = "Program Applet Menu Entry With Extremely Long Label ".repeat(15);
+        let items = vec![
+            json!({"id": "a", "label": long_label}),
+            json!({"id": "b", "label": "Short"}),
+        ];
+        let placed = measure_menu(move |_| popup_menu(&items, &[], &|_| ProbeMsg::Picked));
+        assert!(
+            placed.width <= MENU_MAX_WIDTH + 0.5,
+            "program popup menu must cap long labels at {MENU_MAX_WIDTH} px, got {}",
+            placed.width
+        );
     }
 }

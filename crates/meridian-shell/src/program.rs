@@ -34,6 +34,8 @@ mod notice;
 mod scope;
 mod session;
 
+#[cfg(test)]
+pub(crate) use applet::popup_menu;
 pub use applet::{Applet, Event, Picked, Popup, applet_card, described_menu, gauge};
 use journal::ErrorLog;
 use scope::Scope;
