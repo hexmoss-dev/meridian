@@ -640,6 +640,7 @@ impl<M> Node<M> {
                 }
             }
             Shown::Label(text) => text.fit(width, typesetter),
+            Shown::RichText(rich) => rich.fit(width, typesetter),
             Shown::Entry(field) => field.fit_scroll(width, height, self.touched.typing, typesetter),
             Shown::CodeEditor(editor) => {
                 let _ = editor.sync_viewport(width, height, self.touched.typing, typesetter);

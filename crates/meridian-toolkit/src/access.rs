@@ -49,6 +49,8 @@ pub enum Role {
     /// Views that go together under a name.
     Group,
     Heading,
+    Label,
+    Document,
     Image,
     Dialog,
     AlertDialog,
@@ -87,6 +89,8 @@ impl Role {
             Self::ListItem => accesskit::Role::ListItem,
             Self::Group => accesskit::Role::Group,
             Self::Heading => accesskit::Role::Heading,
+            Self::Label => accesskit::Role::Label,
+            Self::Document => accesskit::Role::Document,
             Self::Image => accesskit::Role::Image,
             Self::Dialog => accesskit::Role::Dialog,
             Self::AlertDialog => accesskit::Role::AlertDialog,
@@ -315,7 +319,7 @@ fn role_of<M>(node: &Node<M>) -> Option<accesskit::Role> {
         }
     }
     match &node.shown {
-        Shown::Label(_) => return Some(accesskit::Role::Label),
+        Shown::Label(_) | Shown::RichText(_) => return Some(accesskit::Role::Label),
         Shown::Entry(field) if field.secret => return Some(accesskit::Role::PasswordInput),
         Shown::Entry(_) => return Some(accesskit::Role::TextInput),
         Shown::CodeEditor(_) => return Some(accesskit::Role::MultilineTextInput),
@@ -708,6 +712,7 @@ fn describe<M>(node: &Node<M>, described: &mut Described, insensitive: bool) {
     }
     match &node.shown {
         Shown::Label(text) => described.set_value(text.label.text.as_str()),
+        Shown::RichText(rich) => described.set_value(rich.plain_text()),
         Shown::Entry(field) => {
             // A password is never read out.
             if !field.secret {
@@ -782,11 +787,16 @@ fn describe<M>(node: &Node<M>, described: &mut Described, insensitive: bool) {
 }
 
 fn text_in<M>(node: &Node<M>, words: &mut String) {
-    if let Shown::Label(text) = &node.shown {
+    let text = match &node.shown {
+        Shown::Label(text) => Some(text.label.text.as_str()),
+        Shown::RichText(rich) => Some(rich.plain_text()),
+        _ => None,
+    };
+    if let Some(text) = text {
         if !words.is_empty() {
             words.push(' ');
         }
-        words.push_str(&text.label.text);
+        words.push_str(text);
     }
     for child in node.children.iter().filter(|child| node.shown.shows(child)) {
         text_in(child, words);

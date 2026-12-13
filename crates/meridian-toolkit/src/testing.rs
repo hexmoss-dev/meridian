@@ -62,6 +62,8 @@ use crate::{
     clipboard::{ClipboardFiles, ClipboardImage},
     draw::{Ids, unseen},
     focus::{Clip, Focus},
+    input::Fingers,
+    seat::Input,
     sender::{Command, Sender, Wake},
     subscription::Subscribed,
     surface::WindowOptions,
@@ -110,6 +112,7 @@ struct Laid<M> {
     root: Node<M>,
     ids: Ids,
     focus: Focus,
+    fingers: Fingers,
     popover_focus: Option<(meridian_canvas::NodeId, Focus)>,
 }
 
@@ -772,6 +775,102 @@ impl<C: Component + 'static> Driver<C> {
         self.settle();
     }
 
+    /// Moves the pointer to `(x, y)` on the primary surface and settles.
+    pub fn pointer_move(&mut self, x: f32, y: f32) {
+        self.dispatch_pointer(&Input::Moved {
+            by: crate::Finger::Pointer,
+            x,
+            y,
+        });
+    }
+
+    /// Presses the primary pointer button at `(x, y)` on the primary surface and settles.
+    pub fn pointer_down(&mut self, x: f32, y: f32) {
+        self.dispatch_pointer(&Input::Down {
+            by: crate::Finger::Pointer,
+            x,
+            y,
+            keys: Modifiers::default(),
+        });
+    }
+
+    /// Releases the primary pointer button on the primary surface and settles.
+    pub fn pointer_up(&mut self) {
+        self.dispatch_pointer(&Input::Up {
+            by: crate::Finger::Pointer,
+        });
+    }
+
+    /// Moves the pointer off the primary surface and settles.
+    pub fn pointer_leave(&mut self) {
+        self.dispatch_pointer(&Input::Left);
+    }
+
+    /// Clicks the primary pointer button at `(x, y)` on the primary surface and settles.
+    pub fn click_at(&mut self, x: f32, y: f32) {
+        self.pointer_move(x, y);
+        self.pointer_down(x, y);
+        self.pointer_up();
+    }
+
+    /// Presses at `from`, drags to `to`, releases on the primary surface, and settles.
+    pub fn drag_pointer(&mut self, from: (f32, f32), to: (f32, f32)) {
+        self.pointer_move(from.0, from.1);
+        self.pointer_down(from.0, from.1);
+        self.pointer_move(to.0, to.1);
+        self.pointer_up();
+    }
+
+    /// Active pointer cursor shape on the primary surface, if the pointer is inside it.
+    #[must_use]
+    pub fn cursor(&self) -> Option<crate::Cursor> {
+        self.surfaces
+            .first()
+            .and_then(|laid| laid.fingers.cursor(&laid.root))
+    }
+
+    fn dispatch_pointer(&mut self, input: &Input) {
+        assert!(!self.surfaces.is_empty(), "pointer: no open surface");
+        let now = Instant::now();
+        let mut told = Vec::new();
+        {
+            let laid = &mut self.surfaces[0];
+            match *input {
+                Input::Down { by, x, y, keys } => {
+                    laid.focus.pressed(
+                        &mut laid.root,
+                        (x, y),
+                        by == crate::Finger::Pointer,
+                        keys.shift,
+                        now,
+                        &mut self.typesetter,
+                    );
+                }
+                Input::Moved {
+                    by: crate::Finger::Pointer,
+                    x,
+                    y,
+                } => laid
+                    .focus
+                    .pointed(&mut laid.root, (x, y), &mut self.typesetter),
+                Input::Up {
+                    by: crate::Finger::Pointer,
+                }
+                | Input::Left => laid.focus.let_go(),
+                _ => {}
+            }
+            let mut lifts = Vec::new();
+            let _ = laid
+                .fingers
+                .take(&mut laid.root, input, now, now, &mut told, &mut lifts);
+            laid.focus.tell(&mut laid.root, &mut told);
+            laid.focus.mark(&mut laid.root);
+            unseen(&mut laid.root, &mut self.typesetter, &mut laid.ids);
+        }
+        self.inbox.borrow_mut().extend(told);
+        self.settle();
+    }
+
     fn described(&self) -> impl Iterator<Item = (usize, AccessId, Described)> + '_ {
         self.surfaces.iter().enumerate().flat_map(|(at, laid)| {
             let focus = access::focus_of(laid.focus.focused(), std::iter::empty());
@@ -1050,6 +1149,7 @@ impl<C: Component + 'static> Driver<C> {
                     root,
                     ids: Ids::default(),
                     focus,
+                    fingers: Fingers::default(),
                     popover_focus: None,
                 }
             };

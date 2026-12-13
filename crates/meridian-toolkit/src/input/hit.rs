@@ -604,10 +604,31 @@ fn linked<M>(root: &Node<M>, at: (f32, f32)) -> Option<NodeId> {
     let id = deepest(root, Frame::SURFACE, at, &|node| {
         node.handlers.get().is_some_and(|h| {
             h.gestures() || h.link.is_some() || h.run.as_deref().is_some_and(|r| r.link.is_some())
-        })
+        }) || matches!(&node.shown, Shown::RichText(rich) if rich.has_link_handler())
     })?;
     let (node, frame) = find(root, id, Frame::SURFACE)?;
-    link_under(node, frame, at).map(|_| id)
+    (link_under(node, frame, at).is_some() || rich_link_under(node, frame, at).is_some())
+        .then_some(id)
+}
+
+pub(super) fn rich_link_under<M>(node: &Node<M>, frame: Frame, at: (f32, f32)) -> Option<&str> {
+    let (Shown::RichText(rich), Some((x, y))) = (&node.shown, frame.local(at)) else {
+        return None;
+    };
+    rich.spec.on_link.as_ref()?;
+    let (left, top) = rich.origin(node.place.width, node.place.height, node.layout.align)?;
+    rich.link_href_at((x - left, y - top))
+}
+
+fn rich_hovered_link<M>(node: &Node<M>, frame: Frame, at: (f32, f32)) -> bool {
+    let (Shown::RichText(rich), Some((x, y))) = (&node.shown, frame.local(at)) else {
+        return false;
+    };
+    let Some((left, top)) = rich.origin(node.place.width, node.place.height, node.layout.align)
+    else {
+        return false;
+    };
+    rich.link_at((x - left, y - top)).is_some()
 }
 
 pub(super) fn link_under<M>(node: &Node<M>, frame: Frame, at: (f32, f32)) -> Option<usize> {
@@ -628,13 +649,21 @@ pub(super) fn cursor<M>(root: &Node<M>, at: (f32, f32)) -> Cursor {
             .get()
             .is_some_and(|h| h.cursor.is_some() || h.dynamic_cursor.is_some())
             || matches!(node.shown, Shown::Entry(_) | Shown::CodeEditor(_))
+            || matches!(&node.shown, Shown::RichText(rich) if rich.spec.selectable || rich.has_links())
     }) else {
         return Cursor::Default;
     };
     find(root, id, Frame::SURFACE)
         .and_then(|(node, frame)| {
-            if link_under(node, frame, at).is_some() {
+            if link_under(node, frame, at).is_some() || rich_hovered_link(node, frame, at) {
                 return Some(Cursor::Pointer);
+            }
+            if let Shown::RichText(rich) = &node.shown {
+                return Some(if rich.spec.selectable {
+                    Cursor::Text
+                } else {
+                    Cursor::Default
+                });
             }
             let handlers = node.handlers.get()?;
             handlers
@@ -649,6 +678,7 @@ pub(super) fn cursor<M>(root: &Node<M>, at: (f32, f32)) -> Cursor {
 pub(super) fn takes_text_pointer<M>(node: &Node<M>) -> bool {
     matches!(node.shown, Shown::Entry(_) | Shown::CodeEditor(_))
         || matches!(&node.shown, Shown::Label(text) if text.label.selectable)
+        || matches!(&node.shown, Shown::RichText(rich) if rich.spec.selectable)
 }
 
 pub(super) fn pressable<M>(root: &Node<M>, at: (f32, f32)) -> Option<NodeId> {

@@ -487,11 +487,11 @@ impl Text {
     }
 }
 
-fn is_word_char(c: char) -> bool {
+pub(crate) fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-fn prev_word_boundary(text: &str, caret: usize) -> usize {
+pub(crate) fn prev_word_boundary(text: &str, caret: usize) -> usize {
     let mut chars = text[..caret].char_indices().rev().peekable();
     while chars.peek().is_some_and(|&(_, c)| !is_word_char(c)) {
         chars.next();
@@ -506,7 +506,7 @@ fn prev_word_boundary(text: &str, caret: usize) -> usize {
     boundary
 }
 
-fn next_word_boundary(text: &str, caret: usize) -> usize {
+pub(crate) fn next_word_boundary(text: &str, caret: usize) -> usize {
     let mut chars = text[caret..].char_indices().peekable();
     while chars.peek().is_some_and(|&(_, c)| !is_word_char(c)) {
         chars.next();

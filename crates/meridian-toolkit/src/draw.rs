@@ -16,7 +16,10 @@ mod scroll;
 mod tests;
 mod traverse;
 
-pub(crate) use self::look::DrawnFrom;
+pub(crate) use self::{
+    content::push_bucket as push_spot_bucket,
+    look::{DrawnFrom, decoration_lines},
+};
 
 use std::{
     num::NonZeroU32,

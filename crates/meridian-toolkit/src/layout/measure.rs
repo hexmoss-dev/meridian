@@ -143,6 +143,7 @@ impl<M> Node<M> {
             ),
             Shown::Spinner => (SPINNER, SPINNER),
             Shown::Label(text) => text.measure(axis, for_size, typesetter),
+            Shown::RichText(rich) => rich.measure(axis, for_size, typesetter),
             Shown::Entry(field) => field.measure(axis, for_size, typesetter),
             Shown::CodeEditor(_) => match axis {
                 Axis::Across => (
