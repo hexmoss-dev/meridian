@@ -123,6 +123,19 @@ impl Editable {
         self.content_height
     }
 
+    /// Single-line height for this editable's font in logical pixels.
+    #[must_use]
+    pub const fn line_height(&self) -> f32 {
+        self.line_height
+    }
+
+    /// Returns the shaped [`Set`] directly when this editable contains a single
+    /// paragraph, avoiding a clone of its runs and cluster spots.
+    #[must_use]
+    pub fn single_set(&self) -> Option<&Set> {
+        (self.paragraphs.len() == 1).then(|| &self.paragraphs[0].set)
+    }
+
     /// Incrementally updates `self` for `text`, `font`, and `width`,
     /// re-shaping only paragraphs whose text changed when `font` and `width`
     /// are unchanged. Returns the number of paragraphs shaped.
@@ -813,5 +826,19 @@ mod tests {
                 .all(|run| (run.glyphs[0].y - baseline).abs() > 0.5),
             "middle line must be culled when band starts past its line bottom"
         );
+    }
+
+    #[test]
+    fn single_paragraph_exposes_line_height_and_borrowed_set() {
+        let mut typesetter = Typesetter::default();
+        let single = typesetter.editable_in("fn main() {}", &Font::MONOSPACE, None);
+        assert!(single.line_height() > 0.0);
+        let borrowed = single.single_set().expect("single paragraph exposes set");
+        let copied = single.runs_in_band(None);
+        assert_eq!(borrowed.runs.len(), copied.runs.len());
+        assert_eq!(borrowed.spots.len(), copied.spots.len());
+
+        let multi = typesetter.editable_in("a\nb", &Font::MONOSPACE, None);
+        assert!(multi.single_set().is_none());
     }
 }
