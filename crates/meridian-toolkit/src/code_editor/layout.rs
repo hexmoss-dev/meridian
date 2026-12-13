@@ -895,6 +895,8 @@ fn map_code_spans(
                 weight: span.bold.then_some(Weight::BOLD),
                 italic: span.italic,
                 monospace: false,
+                font_family: None,
+                font_size: None,
             });
         }
         if span.color.is_some() || span.underline {

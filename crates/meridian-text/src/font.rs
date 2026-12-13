@@ -66,6 +66,23 @@ pub struct StyleSpan {
     pub weight: Option<Weight>,
     pub italic: bool,
     pub monospace: bool,
+    pub font_family: Option<String>,
+    pub font_size: Option<f32>,
+}
+
+impl StyleSpan {
+    /// Creates an unstyled span covering UTF-8 byte `range`.
+    #[must_use]
+    pub const fn new(range: Range<usize>) -> Self {
+        Self {
+            range,
+            weight: None,
+            italic: false,
+            monospace: false,
+            font_family: None,
+            font_size: None,
+        }
+    }
 }
 
 /// A font: the interface font, the session's monospace or families a
@@ -141,24 +158,7 @@ impl Font {
     /// typesetter its own.
     #[must_use]
     pub fn family(mut self, families: &str) -> Self {
-        let families: Vec<_> = families
-            .split(',')
-            .map(str::trim)
-            .filter(|family| !family.is_empty())
-            .map(family)
-            .collect();
-        // Sans-serif goes before the emoji, which have digits and spaces of
-        // their own: a family not installed would otherwise have those
-        // drawn as emoji.
-        let emoji = FontFamilyName::Generic(GenericFamily::Emoji);
-        let sans = FontFamilyName::Generic(GenericFamily::SansSerif);
-        let mut stack = families.clone();
-        if !stack.is_empty() && !stack.contains(&emoji) {
-            if !stack.contains(&sans) {
-                stack.push(sans);
-            }
-            stack.push(emoji);
-        }
+        let (families, stack) = parse_family_stack(families);
         self.families = Cow::Owned(families);
         self.stack = Cow::Owned(stack);
         self.role = Role::Custom;
@@ -475,6 +475,34 @@ fn feature(setting: &str) -> Option<FontFeature> {
     Some(FontFeature::new(Tag::new(&tag), value.parse().ok()?))
 }
 
+pub(crate) fn family_stack(families: &str) -> Vec<FontFamilyName<'static>> {
+    parse_family_stack(families).1
+}
+
+fn parse_family_stack(
+    families: &str,
+) -> (Vec<FontFamilyName<'static>>, Vec<FontFamilyName<'static>>) {
+    let families: Vec<_> = families
+        .split(',')
+        .map(str::trim)
+        .filter(|family| !family.is_empty())
+        .map(family)
+        .collect();
+    // Sans-serif goes before the emoji, which have digits and spaces of
+    // their own: a family not installed would otherwise have those
+    // drawn as emoji.
+    let emoji = FontFamilyName::Generic(GenericFamily::Emoji);
+    let sans = FontFamilyName::Generic(GenericFamily::SansSerif);
+    let mut stack = families.clone();
+    if !stack.is_empty() && !stack.contains(&emoji) {
+        if !stack.contains(&sans) {
+            stack.push(sans);
+        }
+        stack.push(emoji);
+    }
+    (families, stack)
+}
+
 fn family(name: &str) -> FontFamilyName<'static> {
     let generic = match name.to_ascii_lowercase().as_str() {
         "sans" | "sans-serif" => Some(GenericFamily::SansSerif),
@@ -744,6 +772,10 @@ impl SessionFonts {
 
     pub(crate) fn monospace_stack(&self) -> &[FontFamilyName<'static>] {
         &self.monospace.stack
+    }
+
+    pub(crate) const fn scale(&self) -> f32 {
+        self.scale
     }
 
     pub(crate) fn resolve<'a>(&'a self, font: &'a Font) -> ResolvedFont<'a> {

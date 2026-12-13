@@ -17,6 +17,8 @@ pub(crate) fn style_spans(spans: &[TextSpan]) -> Vec<StyleSpan> {
             weight: span.weight,
             italic: span.italic,
             monospace: span.monospace,
+            font_family: None,
+            font_size: None,
         })
         .collect()
 }
