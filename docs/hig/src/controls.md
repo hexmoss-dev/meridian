@@ -64,8 +64,10 @@ A check is one of a few things that may each be chosen; a radio is one choice
 among others, of which only one can be chosen. Both are
 {{#include values.txt:check}} across: a faint outline
 {{#include values.txt:check-ring}} wide while not chosen, and filled in the
-accent with a tick or a dot in it while chosen. Checks use continuous
-corners that follow the configured corner size, while radios stay circular.
+accent with a tick or a dot in it while chosen. A check representing a group
+with only some items chosen shows a centered horizontal bar in the accent.
+Checks use continuous corners that follow the configured corner size, while
+radios stay circular.
 
 Use a switch for one setting that takes effect at once, checks for a list of
 things to include, and radios for a choice of two to five that are all worth
