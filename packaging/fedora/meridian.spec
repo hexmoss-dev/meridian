@@ -8,7 +8,7 @@
 %global __provides_exclude_from ^%{_libdir}/security/.*\\.so$
 
 Name:           meridian
-Version:        0.2.0
+Version:        0.2.1
 Release:        1%{?dist}
 Summary:        Wayland desktop environment and compositor
 
@@ -672,6 +672,12 @@ test -s %{buildroot}%{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 %{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 
 %changelog
+* Sun Dec 13 2026 sachesi <xsachesi@pm.me> - 0.2.1-1
+- Migrate D-Bus names, object paths, and application IDs to io.github.meridian_de
+- Add max_size and resizable window options to meridian-toolkit and enforce fixed and maximum window size limits in the compositor
+- Keep toolbar buttons, capsules, path bars, tab bars, and view switchers at fixed pointer dimensions under touch density
+- Preserve ExtraWindow surface keys without double-hashing so targeted Sender methods find secondary windows
+
 * Sun Dec 13 2026 sachesi <xsachesi@pm.me> - 0.2.0-1
 - Rename meridian-video to meridian-media with feature-gated video, audio, opt-in symphonia codecs, HTTP range and HLS streaming, subtitles, MPRIS, and sleep inhibition
 - Add GPU-rendered levels bar meter, opens_menu_with hover switching, and event and output constructors to meridian-toolkit
