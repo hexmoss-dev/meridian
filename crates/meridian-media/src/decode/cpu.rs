@@ -80,6 +80,10 @@ impl SlotPool {
         })
     }
 
+    fn can_accept_frame(&self) -> bool {
+        !self.free.is_empty() && (!self.auto_resize || self.done.is_empty())
+    }
+
     fn write_planes(&mut self, planes: &Planes<'_>, pts: u64) -> Result<bool, DecodeError> {
         let actual = (planes.luma.width, planes.luma.height);
         if actual != self.size {
@@ -176,7 +180,7 @@ impl CpuDecoder {
             return Ok(false);
         };
         let mut produced = false;
-        while !self.slots.free.is_empty() {
+        while self.slots.can_accept_frame() {
             let Some(picture) = decoder.picture()? else {
                 break;
             };
@@ -388,7 +392,7 @@ fn drain_avcodec_slots(
 ) -> Result<bool, DecodeError> {
     let fallback_i64 = i64::try_from(fallback_pts).unwrap_or(i64::MAX);
     let mut produced = false;
-    while !slots.free.is_empty() {
+    while slots.can_accept_frame() {
         let Some(wrote) = decoder.receive_frame(fallback_i64, |planes, out_pts| {
             let out_number = u64::try_from(out_pts).unwrap_or(fallback_pts);
             slots.write_planes(planes, out_number)
@@ -410,13 +414,13 @@ fn feed_avcodec(
     picture: &[u8],
 ) -> Result<Fed, DecodeError> {
     drain_avcodec_slots(decoder, slots, number)?;
-    if slots.free.is_empty() {
+    if !slots.can_accept_frame() {
         return Ok(Fed::Full);
     }
     let pts = i64::try_from(number).unwrap_or(i64::MAX);
     if decoder.send_packet(pts, picture)? == SendStatus::Full {
         drain_avcodec_slots(decoder, slots, number)?;
-        if slots.free.is_empty() || decoder.send_packet(pts, picture)? == SendStatus::Full {
+        if !slots.can_accept_frame() || decoder.send_packet(pts, picture)? == SendStatus::Full {
             return Ok(Fed::Full);
         }
     }
@@ -430,7 +434,7 @@ fn feed_vpx(
     number: u64,
     picture: &[u8],
 ) -> Result<Fed, DecodeError> {
-    if slots.free.is_empty() {
+    if !slots.can_accept_frame() {
         return Ok(Fed::Full);
     }
     let mut produced = false;
@@ -471,7 +475,7 @@ impl Decoder for CpuDecoder {
                 feed_avcodec(decoder, &mut self.slots, number, picture)
             }
             Backend::H264Openh264(decoder) => {
-                if self.slots.free.is_empty() {
+                if !self.slots.can_accept_frame() {
                     return Ok(Fed::Full);
                 }
                 match decoder
@@ -484,7 +488,7 @@ impl Decoder for CpuDecoder {
                 }
             }
             Backend::H265(decoder) => {
-                if self.slots.free.is_empty() {
+                if !self.slots.can_accept_frame() {
                     return Ok(Fed::Full);
                 }
                 let pts = i64::try_from(number).unwrap_or(i64::MAX);
@@ -495,7 +499,7 @@ impl Decoder for CpuDecoder {
                 Ok(Fed::Accepted)
             }
             Backend::Av1(decoder) => {
-                if self.slots.free.is_empty() {
+                if !self.slots.can_accept_frame() {
                     return Ok(Fed::Full);
                 }
                 match decoder.decode(picture) {

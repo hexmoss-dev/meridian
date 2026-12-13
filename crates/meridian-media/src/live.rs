@@ -689,6 +689,95 @@ mod tests {
     }
 
     #[test]
+    fn live_decoder_preserves_buffered_frames_across_midstream_resolution_switch() {
+        // 128x64 High-profile H.264 GOP with B-frames (reorder buffer holds trailing
+        // 128x64 frames until the next IDR at 64x48 arrives).
+        const HIGH_PROFILE_NALS: &[&[u8]] = &[
+            &[
+                0x67, 0x64, 0x00, 0x0a, 0xac, 0xd9, 0x42, 0x09, 0xb0, 0x11, 0x00, 0x00, 0x03, 0x00,
+                0x01, 0x00, 0x00, 0x03, 0x00, 0x3c, 0x0f, 0x12, 0x25, 0x96,
+            ],
+            &[0x68, 0xea, 0xe3, 0xcb, 0x30, 0x02, 0xc0],
+            &[
+                0x65, 0x88, 0x84, 0x00, 0x33, 0xff, 0xfe, 0xdf, 0x32, 0xf8, 0x14, 0xb7, 0xc9, 0x07,
+                0x43, 0x67, 0xb8, 0x5b, 0x36, 0x64, 0xc2, 0x5c, 0x76, 0x37, 0x17, 0x72, 0xac, 0x52,
+                0xfc, 0xd9, 0xe1, 0x6d, 0xb6, 0x82, 0x5f, 0x23, 0x94, 0x30, 0x99, 0x4b, 0x33, 0x7a,
+                0x2f, 0xe4, 0xd9, 0x73, 0x0e, 0xa5, 0x43, 0xcc, 0x61, 0x82, 0x4d, 0xf4, 0x82, 0x64,
+                0x92, 0x4e, 0xb7, 0x2b, 0xb1,
+            ],
+            &[0x41, 0x9a, 0x23, 0x6c, 0x42, 0xbf, 0xfe, 0x38, 0x41, 0x23],
+            &[0x41, 0x9e, 0x41, 0x78, 0x85, 0x7f, 0x03, 0x47],
+            &[0x01, 0x9e, 0x62, 0x44, 0x27, 0xff, 0x04, 0x1c],
+            &[
+                0x41, 0x9a, 0x64, 0x5e, 0xa1, 0x05, 0x26, 0x53, 0x08, 0x4f, 0xff, 0xfd, 0xf1, 0x02,
+                0x8b,
+            ],
+        ];
+        if !crate::avcodec::h264_available()
+            || !supported_live_encoders().contains(&VideoCodec::H264)
+        {
+            return;
+        }
+        let annex_b = |units: &[&[u8]]| {
+            let mut out = Vec::new();
+            for unit in units {
+                out.extend_from_slice(&[0, 0, 0, 1]);
+                out.extend_from_slice(unit);
+            }
+            out
+        };
+        let mut packets = vec![
+            (Duration::from_millis(0), annex_b(&HIGH_PROFILE_NALS[0..3])),
+            (Duration::from_millis(30), annex_b(&[HIGH_PROFILE_NALS[3]])),
+            (Duration::from_millis(10), annex_b(&[HIGH_PROFILE_NALS[4]])),
+            (Duration::from_millis(20), annex_b(&[HIGH_PROFILE_NALS[5]])),
+            (Duration::from_millis(40), annex_b(&[HIGH_PROFILE_NALS[6]])),
+        ];
+
+        // Append a 64x48 H.264 IDR immediately without flushing.
+        let mut encoder = LiveVideoEncoder::open(LiveEncoderConfig {
+            codec: VideoCodec::H264,
+            width: 64,
+            height: 48,
+            fps: 30,
+            bitrate_bps: 300_000,
+        })
+        .expect("64x48 encoder opens");
+        let rgba = vec![140u8; 64 * 48 * 4];
+        let resized = encoder
+            .encode_rgba(&rgba, 64 * 4, Duration::from_millis(50))
+            .expect("encode 64x48 IDR");
+        packets.push((resized.pts, resized.data));
+
+        let mut decoder = LiveVideoDecoder::open(VideoCodec::H264, 128, 64).expect("decoder opens");
+        let mut frames = Vec::new();
+        for (pts, data) in &packets {
+            if let Some(frame) = decoder.decode(*pts, data).expect("decode packet") {
+                frames.push((frame.pts, frame.width, frame.height));
+            }
+            while let Some(frame) = decoder.next_frame().expect("next_frame") {
+                frames.push((frame.pts, frame.width, frame.height));
+            }
+        }
+        while let Some(frame) = decoder.flush().expect("flush") {
+            frames.push((frame.pts, frame.width, frame.height));
+        }
+
+        assert_eq!(
+            frames,
+            vec![
+                (Duration::from_millis(0), 128, 64),
+                (Duration::from_millis(10), 128, 64),
+                (Duration::from_millis(20), 128, 64),
+                (Duration::from_millis(30), 128, 64),
+                (Duration::from_millis(40), 128, 64),
+                (Duration::from_millis(50), 64, 48),
+            ],
+            "mid-stream resolution switch must not drop buffered frames from the previous resolution"
+        );
+    }
+
+    #[test]
     fn rejects_odd_or_oversized_dimensions() {
         assert!(matches!(
             LiveVideoEncoder::open(LiveEncoderConfig {
