@@ -219,7 +219,7 @@ pub(crate) struct Access<M> {
     pub(crate) description: Option<String>,
     pub(crate) hidden: bool,
     pub(crate) shows: Option<String>,
-    pub(crate) toggled: Option<bool>,
+    pub(crate) toggled: Option<Toggled>,
     pub(crate) expanded: Option<bool>,
     pub(crate) selected: Option<bool>,
     pub(crate) value: Option<Value<M>>,
@@ -483,7 +483,7 @@ impl Within<'_> {
 #[derive(Clone, Copy)]
 struct Toggle {
     role: Role,
-    on: bool,
+    state: Toggled,
 }
 
 impl Toggle {
@@ -496,7 +496,7 @@ impl Toggle {
             && handlers.run.as_deref().is_none_or(|r| r.press.is_none());
         drawn.then_some(Self {
             role,
-            on: access.toggled?,
+            state: access.toggled?,
         })
     }
 }
@@ -603,11 +603,7 @@ fn apply_fallback_labels<M>(
         described.set_label(field.placeholder.as_str());
     }
     if let Some(flipped) = flipped {
-        described.set_toggled(if flipped.on {
-            Toggled::True
-        } else {
-            Toggled::False
-        });
+        described.set_toggled(flipped.state);
         if described.label().is_none_or(str::is_empty) {
             let mut words = String::new();
             text_in(node, &mut words);
@@ -730,8 +726,8 @@ fn describe<M>(node: &Node<M>, described: &mut Described, insensitive: bool) {
     if let Some(shows) = access.and_then(|access| access.shows.as_deref()) {
         described.set_value(shows);
     }
-    if let Some(on) = access.and_then(|access| access.toggled) {
-        described.set_toggled(if on { Toggled::True } else { Toggled::False });
+    if let Some(state) = access.and_then(|access| access.toggled) {
+        described.set_toggled(state);
     }
     if let Some(selected) = access.and_then(|access| access.selected) {
         described.set_selected(selected);
@@ -1151,6 +1147,41 @@ mod tests {
         assert_eq!(boxes[0].label(), Some("Bold"));
         assert_eq!(boxes[0].toggled(), Some(Toggled::False));
         assert_eq!(with(&nodes, Kind::Button), [] as [&Described; 0]);
+    }
+
+    #[test]
+    fn a_mixed_check_exposes_mixed_toggled_state_standalone_and_in_a_row() {
+        use crate::controls::{CheckState, check_state};
+
+        let standalone = check_state::<Told>(CheckState::Mixed)
+            .accessible_name("Documents")
+            .on_press(Told::Flipped)
+            .styled_in(&style());
+        let (root, nodes) = described(standalone);
+        let boxes = with(&nodes, Kind::CheckBox);
+        assert_eq!(boxes.len(), 1);
+        assert_eq!(boxes[0].label(), Some("Documents"));
+        assert_eq!(boxes[0].toggled(), Some(Toggled::Mixed));
+        assert_eq!(
+            asked(&root, Kind::CheckBox, Action::Click, None),
+            Some(Told::Flipped)
+        );
+
+        let row = View::from(
+            list_row("Media")
+                .prefix(check_state(CheckState::Mixed))
+                .on_press(Told::Flipped),
+        )
+        .styled_in(&style());
+        let (row_root, row_nodes) = described(row);
+        let row_boxes = with(&row_nodes, Kind::CheckBox);
+        assert_eq!(row_boxes.len(), 1);
+        assert_eq!(row_boxes[0].label(), Some("Media"));
+        assert_eq!(row_boxes[0].toggled(), Some(Toggled::Mixed));
+        assert_eq!(
+            asked(&row_root, Kind::CheckBox, Action::Click, None),
+            Some(Told::Flipped)
+        );
     }
 
     #[test]

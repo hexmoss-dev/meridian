@@ -620,6 +620,17 @@ impl<C: Component + 'static> Driver<C> {
         described.value().map(str::to_owned)
     }
 
+    /// The toggled state of the one view called `name`, as a checkbox, switch,
+    /// or radio button reports it; none when the view is not toggleable.
+    ///
+    /// # Panics
+    ///
+    /// No view, or more than one, is called so.
+    pub fn check_state(&self, name: &str) -> Option<crate::CheckState> {
+        let (_, _, described) = self.only("check_state", name, None, None);
+        described.toggled().map(crate::CheckState::from_accesskit)
+    }
+
     /// The links and files the component asked to open, in order.
     pub fn opened(&self) -> &[String] {
         &self.opened
@@ -1788,5 +1799,74 @@ mod tests {
             ["https://example.invalid"],
             "open command must be drained even when update_changed returns false"
         );
+    }
+
+    #[test]
+    fn driver_reports_and_activates_tri_state_checkboxes() {
+        use crate::{CheckState, Role, check_state, list_row};
+
+        #[derive(Clone)]
+        enum Msg {
+            ToggleFolder,
+            ToggleFirst,
+        }
+
+        struct FileSelection {
+            items: [bool; 2],
+        }
+
+        impl FileSelection {
+            fn folder_state(&self) -> CheckState {
+                match self.items {
+                    [false, false] => CheckState::Unchecked,
+                    [true, true] => CheckState::Checked,
+                    _ => CheckState::Mixed,
+                }
+            }
+        }
+
+        impl App for FileSelection {
+            type Message = Msg;
+
+            fn update(&mut self, message: Msg) {
+                match message {
+                    Msg::ToggleFolder => {
+                        let next = self.folder_state() != CheckState::Checked;
+                        self.items = [next, next];
+                    }
+                    Msg::ToggleFirst => self.items[0] = !self.items[0],
+                }
+            }
+
+            fn body(&self, _: &Context) -> Body<Msg> {
+                Body::page(Page::new(crate::col![
+                    list_row("Archive")
+                        .prefix(check_state(self.folder_state()))
+                        .on_press(Msg::ToggleFolder),
+                    list_row("Track 1")
+                        .prefix(crate::check(self.items[0]))
+                        .on_press(Msg::ToggleFirst),
+                ]))
+            }
+        }
+
+        let mut driver = AppDriver::new(|_| FileSelection {
+            items: [true, false],
+        });
+        assert_eq!(driver.check_state("Archive"), Some(CheckState::Mixed));
+        assert_eq!(driver.check_state("Track 1"), Some(CheckState::Checked));
+
+        driver.press_as(Role::CheckBox, "Archive");
+        assert_eq!(driver.check_state("Archive"), Some(CheckState::Checked));
+
+        driver.press("Track 1");
+        assert_eq!(driver.check_state("Track 1"), Some(CheckState::Unchecked));
+        assert_eq!(driver.check_state("Archive"), Some(CheckState::Mixed));
+
+        driver.focus("Archive");
+        driver.shortcut("Return");
+        assert_eq!(driver.check_state("Archive"), Some(CheckState::Checked));
+        driver.shortcut("Return");
+        assert_eq!(driver.check_state("Archive"), Some(CheckState::Unchecked));
     }
 }
