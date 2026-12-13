@@ -177,6 +177,30 @@ impl Fingers {
         }
     }
 
+    pub(super) fn notify_touch_activity<M>(root: &Node<M>, at: (f32, f32)) {
+        if !root.holds.direct_pointer {
+            return;
+        }
+        let Some(target) = deepest(root, Frame::SURFACE, at, &|node| {
+            node.handlers
+                .get()
+                .and_then(|h| h.run.as_deref())
+                .and_then(|r| r.touch_activity.as_ref())
+                .is_some()
+        }) else {
+            return;
+        };
+        if let Some((node, _)) = find(root, target, Frame::SURFACE)
+            && let Some(activity) = node
+                .handlers
+                .get()
+                .and_then(|h| h.run.as_deref())
+                .and_then(|r| r.touch_activity.as_ref())
+        {
+            activity();
+        }
+    }
+
     pub(super) fn direct_scroll_end<M>(&self, root: &Node<M>, pointer: (f32, f32)) {
         let Some(target) = deepest(root, Frame::SURFACE, pointer, &|node| {
             node.handlers

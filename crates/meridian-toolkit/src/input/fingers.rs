@@ -213,6 +213,9 @@ impl Fingers {
                     self.direct_consumed = true;
                     return None;
                 }
+                if by != Finger::Pointer {
+                    Self::notify_touch_activity(root, (x, y));
+                }
                 return self.put_down(root, by, (x, y), keys, (at, now), told);
             }
             Input::Up { by } => {

@@ -700,7 +700,11 @@ impl Focus {
         }
         for node in path {
             let handlers = node.handlers.get();
-            let reads = handlers.is_some_and(|h| h.focus.is_some() || h.read.is_some());
+            let reads = handlers.is_some_and(|h| {
+                h.focus.is_some()
+                    || h.read.is_some()
+                    || h.run.as_deref().is_some_and(|r| r.focus.is_some())
+            });
             if let Some(id) = id_of(node).filter(|_| reads) {
                 within.push(id);
                 if !self.within.contains(&id) {
@@ -709,6 +713,12 @@ impl Focus {
                             .and_then(|h| h.focus.as_ref())
                             .map(|focused| focused(true)),
                     );
+                    if let Some(run_focus) = handlers
+                        .and_then(|h| h.run.as_deref())
+                        .and_then(|r| r.focus.as_ref())
+                    {
+                        run_focus(true);
+                    }
                 }
             }
         }
@@ -720,6 +730,14 @@ impl Focus {
                         .and_then(|h| h.focus.as_ref())
                         .map(|focused| focused(false)),
                 );
+                if let Some(run_focus) = node
+                    .handlers
+                    .get()
+                    .and_then(|h| h.run.as_deref())
+                    .and_then(|r| r.focus.as_ref())
+                {
+                    run_focus(false);
+                }
                 told.extend(node.read_field());
             }
         }
