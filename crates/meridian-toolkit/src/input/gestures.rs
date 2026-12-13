@@ -8,8 +8,8 @@ use super::{
     Away, Fingers, Frame, Held, Lift, NEAR, PINCH_STEP, Pinching, Press, Pressed, RECENT,
     band::{band, band_moved, banded},
     hit::{
-        self, dragger, find, handle_under, handled, link_under, pinch_taker, pressable, scrolled,
-        takes_text_pointer, zoomed,
+        self, dragger, find, handle_under, handled, link_under, pinch_taker, pressable,
+        rich_link_under, scrolled, takes_text_pointer, zoomed,
     },
     latest_span,
     scroll::{fling, rest, scroll_with, scrolls, speed},
@@ -380,11 +380,20 @@ fn activate_gesture_release<M: Clone>(
     felt: &mut Vec<Haptic>,
     pressed: &mut Pressed,
 ) {
+    let near = f32::hypot(press.at.0 - press.from.0, press.at.1 - press.from.1) <= NEAR;
+    if let Shown::RichText(rich) = &node.shown
+        && near
+        && !(rich.spec.selectable && rich.selected_range().is_some())
+        && let Some(href) = rich_link_under(node, frame, press.at)
+        && let Some(on_link) = &rich.spec.on_link
+    {
+        told.push(on_link(href.to_owned()));
+        return;
+    }
     let Some(handlers) = node.handlers.get() else {
         return;
     };
     let telling = told.len();
-    let near = f32::hypot(press.at.0 - press.from.0, press.at.1 - press.from.1) <= NEAR;
     told.extend(handlers.tap.as_ref().filter(|_| near).cloned());
     let ran = fire_gesture_action(node, frame, press, handlers, told);
     if handlers.opens_popover {

@@ -123,6 +123,9 @@ impl Focus {
                 }
                 return true;
             }
+            if self.press_rich_text(root, id, (x, y), selects, extend, time) {
+                return true;
+            }
             return custom_ime_of(root, id).is_some();
         };
         let (across, down) = field_point(field, place, (x, y), typesetter);
@@ -163,7 +166,42 @@ impl Focus {
                 .origin(place.width, place.height, aligned)
                 .unwrap_or((0.0, 0.0));
             text.point((place.across(x) - origin_x, place.down(y) - origin_y), true);
+        } else if let Some((rich, place, aligned)) = selectable_rich_text(root, id) {
+            let (origin_x, origin_y) = rich
+                .origin(place.width, place.height, aligned)
+                .unwrap_or((0.0, 0.0));
+            rich.point((place.across(x) - origin_x, place.down(y) - origin_y), true);
         }
+    }
+
+    fn press_rich_text<M>(
+        &mut self,
+        root: &mut Node<M>,
+        id: NodeId,
+        (x, y): (f32, f32),
+        selects: bool,
+        extend: bool,
+        time: Instant,
+    ) -> bool {
+        let Some((rich, place, aligned)) = selectable_rich_text(root, id) else {
+            return false;
+        };
+        let (origin_x, origin_y) = rich
+            .origin(place.width, place.height, aligned)
+            .unwrap_or((0.0, 0.0));
+        let local = (place.across(x) - origin_x, place.down(y) - origin_y);
+        rich.point(local, extend);
+        let clicks = next_click_count(&mut self.clicked, id, extend, selects, time, (x, y));
+        if selects && clicks >= 3 {
+            rich.select_all();
+            self.selecting = None;
+        } else if selects && clicks == 2 {
+            rich.select_word();
+            self.selecting = None;
+        } else {
+            self.selecting = selects.then_some(id);
+        }
+        true
     }
 
     pub(crate) fn let_go(&mut self) {
@@ -850,6 +888,20 @@ fn field_key<M>(
                 }
             };
         }
+        if let Shown::RichText(rich) = &mut node.shown
+            && rich.spec.selectable
+        {
+            return match rich.key(keystroke) {
+                crate::layout::LabelKey::Passed => ControlFlow::Continue(()),
+                crate::layout::LabelKey::Changed => {
+                    node.sent.subtree_clean = false;
+                    ControlFlow::Break(None)
+                }
+                crate::layout::LabelKey::Copy(copied) => {
+                    ControlFlow::Break(Some(Clip::Copy(copied)))
+                }
+            };
+        }
         return ControlFlow::Continue(());
     };
     let completing = field.completes();
@@ -1163,7 +1215,8 @@ fn mark<M>(
     let was = node.touched;
     let has = focused.is_some() && id_of(node) == focused;
     let editable = matches!(node.shown, Shown::Entry(_) | Shown::CodeEditor(_));
-    let selectable = matches!(&node.shown, Shown::Label(text) if text.label.selectable);
+    let selectable = matches!(&node.shown, Shown::Label(text) if text.label.selectable)
+        || matches!(&node.shown, Shown::RichText(rich) if rich.spec.selectable);
     let shows = has && (visible || editable);
     node.touched.typing = has && (editable || selectable);
     let ringed = within || node.look.focus_within;
@@ -1433,6 +1486,31 @@ fn selectable_label<M>(
     };
     text.label.selectable.then_some((
         text,
+        Framed {
+            frame,
+            width,
+            height,
+        },
+        aligned,
+    ))
+}
+
+fn selectable_rich_text<M>(
+    root: &mut Node<M>,
+    id: NodeId,
+) -> Option<(
+    &mut crate::rich_text::RichTextNode<M>,
+    Framed,
+    [crate::view::Align; 2],
+)> {
+    let (node, frame) = find_mut(root, id, Frame::SURFACE)?;
+    let Place { width, height, .. } = node.place;
+    let aligned = node.layout.align;
+    let Shown::RichText(rich) = &mut node.shown else {
+        return None;
+    };
+    rich.spec.selectable.then_some((
+        rich,
         Framed {
             frame,
             width,

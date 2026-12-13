@@ -22,6 +22,7 @@ use meridian_canvas::Color;
 use meridian_style::Style;
 use meridian_text::Typesetter;
 
+pub(crate) use buffer::find_literal_ranges;
 pub use buffer::{CodeBuffer, CodeMatch, CodePos, CodeSelection, LineEnding, SearchOptions};
 pub use highlight::{CodeSpan, NoHighlighter, SyntaxHighlighter};
 pub(crate) use input::CodeAction;

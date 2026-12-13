@@ -285,6 +285,7 @@ pub(super) fn steady<M>(node: &Node<M>) -> bool {
         Shown::Label(text) if text.label.selectable => false,
         Shown::Entry(_)
         | Shown::CodeEditor(_)
+        | Shown::RichText(_)
         | Shown::Scroll(_)
         | Shown::LazyGrid(_)
         | Shown::LazyList(_)
@@ -303,10 +304,14 @@ pub(super) fn transition_settled<M>(node: &Node<M>) -> bool {
     explicit && node.sent.fold_transition.is_none()
 }
 
-pub(super) fn underlines(spots: &[&Spot]) -> Vec<(f32, f32, f32, f32)> {
+pub(crate) fn decoration_lines(
+    spots: &[&Spot],
+    metric: impl Fn(&Spot) -> (f32, f32),
+) -> Vec<(f32, f32, f32, f32)> {
     let mut lines: Vec<(f32, f32, f32, f32)> = Vec::new();
     for spot in spots {
-        let (top, size) = (spot.underline.round(), spot.underline_size.round().max(1.0));
+        let (raw_y, raw_h) = metric(spot);
+        let (top, size) = (raw_y.round(), raw_h.round().max(1.0));
         match lines.last_mut() {
             Some(line) if line.2.to_bits() == top.to_bits() && (line.1 - spot.left).abs() < 0.5 => {
                 line.1 = spot.right;
@@ -315,6 +320,10 @@ pub(super) fn underlines(spots: &[&Spot]) -> Vec<(f32, f32, f32, f32)> {
         }
     }
     lines
+}
+
+pub(super) fn underlines(spots: &[&Spot]) -> Vec<(f32, f32, f32, f32)> {
+    decoration_lines(spots, |spot| (spot.underline, spot.underline_size))
 }
 
 pub(super) fn covered((width, height): (u32, u32), place: Place) -> Rect {
