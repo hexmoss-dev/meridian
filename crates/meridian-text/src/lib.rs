@@ -17,7 +17,10 @@ use parley::{
 };
 
 pub use editable::Editable;
-pub use font::{Font, StyleSpan, families, register_font_file, registered_font_files};
+pub use font::{
+    Font, FontFamilyInfo, StyleSpan, families, monospace_font_families, register_font_file,
+    registered_font_files, system_font_families,
+};
 pub use parley::{FontData, FontWeight as Weight, fontique::Blob};
 pub use set::{Glyph, Run, Set, Spot};
 pub use wrap::{Breaks, Justify};

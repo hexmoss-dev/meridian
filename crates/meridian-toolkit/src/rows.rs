@@ -54,7 +54,7 @@ pub(crate) const SEARCHED_MENU_WIDTH: f32 = 280.0;
 pub(crate) const MENU_PADDING: f32 = crate::menu::PADDING;
 pub(crate) const MENU_ROW_SIDES: f32 = crate::menu::ITEM_SIDES;
 
-fn fill_line<M>(mut line: View<M>, content: View<M>) -> View<M> {
+pub(crate) fn fill_line<M>(mut line: View<M>, content: View<M>) -> View<M> {
     let ends = row_ends();
     line.kind = Kind::Overlay(vec![
         content
@@ -256,7 +256,7 @@ fn ellipsized_titles<M>(title: String, subtitle: String) -> View<M> {
         .into()
 }
 
-fn form_line<M>(title: String, subtitle: String, control: impl IntoView<M>) -> View<M> {
+pub(crate) fn form_line<M>(title: String, subtitle: String, control: impl IntoView<M>) -> View<M> {
     // Broken only between words, the title takes the room of its longest
     // word before the control does.
     let title = label(title).wrap_words().align(Align::Start, Align::Center);
@@ -283,7 +283,7 @@ pub fn suffix<M>(content: impl IntoView<M>) -> View<M> {
         .into()
 }
 
-fn error_label<M>(message: String) -> View<M> {
+pub(crate) fn error_label<M>(message: String) -> View<M> {
     label(message)
         .font(Font::SMALL)
         .color(paint::ERROR_TEXT)
@@ -757,7 +757,7 @@ impl<M: 'static> Widget for Dropdown<M> {
 }
 
 #[track_caller]
-fn opening_line<M>() -> View<M> {
+pub(crate) fn opening_line<M>() -> View<M> {
     let mut line: View<M> = crate::overlay(Vec::<View<M>>::new()).into();
     line.handlers_mut().opens_popover = true;
     line
