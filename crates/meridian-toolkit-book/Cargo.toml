@@ -9,7 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-meridian-toolkit.workspace = true
+meridian-toolkit = { workspace = true, default-features = true }
 serde.workspace = true
 
 [dev-dependencies]

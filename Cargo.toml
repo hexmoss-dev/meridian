@@ -95,7 +95,7 @@ meridian-tailscale = { path = "crates/meridian-tailscale" }
 meridian-testing = { path = "crates/meridian-testing" }
 meridian-text = { path = "crates/meridian-text", version = "0.2.1" }
 meridian-time = { path = "crates/meridian-time", version = "0.2.1" }
-meridian-toolkit = { path = "crates/meridian-toolkit", version = "0.2.1" }
+meridian-toolkit = { path = "crates/meridian-toolkit", version = "0.2.1", default-features = false }
 meridian-typing = { path = "crates/meridian-typing" }
 meridian-words = { path = "crates/meridian-words" }
 meridian-vulkan = { path = "crates/meridian-vulkan", version = "0.2.1" }

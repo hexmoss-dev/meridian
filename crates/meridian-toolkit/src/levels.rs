@@ -659,6 +659,10 @@ mod tests {
             wire
         };
         let initial_wire = encode(&initial);
+        let decoded_initial: Vec<Edit> = meridian_canvas::Decoder::new(&initial_wire)
+            .collect::<Result<_, _>>()
+            .expect("initial wire edits decode");
+        assert_eq!(decoded_initial.len(), initial.len());
         let delta_wire = encode(&delta);
         let decoded_delta: Vec<Edit> = meridian_canvas::Decoder::new(&delta_wire)
             .collect::<Result<_, _>>()

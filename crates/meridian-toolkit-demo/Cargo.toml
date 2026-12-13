@@ -13,7 +13,7 @@ name = "meridian-toolkit-demo"
 path = "src/main.rs"
 
 [dependencies]
-meridian-toolkit.workspace = true
+meridian-toolkit = { workspace = true, default-features = true }
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
