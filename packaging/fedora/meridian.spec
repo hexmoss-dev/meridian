@@ -75,12 +75,22 @@ Requires:       vulkan-loader%{?_isa}
 
 Recommends:     %{name}-stream%{?_isa} = %{version}-%{release}
 Recommends:     NetworkManager
+Recommends:     blink
 Recommends:     bluez
+Recommends:     caret
+Recommends:     chord
+Recommends:     frame
 Recommends:     google-noto-color-emoji-fonts
+Recommends:     locus
 Recommends:     mesa-vulkan-drivers%{?_isa}
+Recommends:     pixiee
 Recommends:     power-profiles-daemon
+Recommends:     pulse
+Recommends:     reel
+Recommends:     spiral
 Recommends:     upower
 Recommends:     wireplumber
+Recommends:     xdg-user-dirs
 Recommends:     xorg-x11-server-Xwayland >= 22.1
 
 Suggests:       %{name}-dm%{?_isa} = %{version}-%{release}
@@ -242,15 +252,15 @@ Supplements:    (%{name} and fish)
 Fish shell completion definitions for the meridian command.
 
 %package spiral-integration
-Summary:        File manager menu entries and directory association for Meridian
+Summary:        File manager menu entries for Meridian
 License:        GPL-3.0-or-later
 BuildArch:      noarch
 Requires:       %{name} = %{version}-%{release}
 Supplements:    (%{name} and spiral)
 
 %description spiral-integration
-Desktop and item context menu entries under %{_datadir}/spiral and the
-inode/directory MIME association connecting Meridian settings with spiral.
+Desktop and item context menu entries under %{_datadir}/spiral connecting
+Meridian settings with spiral.
 
 %prep
 %autosetup -n %{name}-%{version} -b 1
@@ -548,6 +558,7 @@ test -s %{buildroot}%{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 %endif
 %{_datadir}/wayland-sessions/meridian.desktop
 %{_datadir}/applications/io.github.meridian_de.settings.desktop
+%{_datadir}/applications/meridian-mimeapps.list
 %{_datadir}/dbus-1/services/io.github.meridian_de.Daemon.service
 
 %files dm
@@ -663,7 +674,6 @@ test -s %{buildroot}%{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 %{fish_completions_dir}/meridian.fish
 
 %files spiral-integration
-%{_datadir}/applications/meridian-mimeapps.list
 %dir %{_datadir}/spiral
 %dir %{_datadir}/spiral/desktop-menu
 %{_datadir}/spiral/desktop-menu/meridian-background.desktop
