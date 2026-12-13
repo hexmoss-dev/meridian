@@ -84,6 +84,7 @@ pub(crate) enum Shown<M> {
     Path(Path),
     Levels(Box<crate::levels::LevelsSpec>),
     CodeEditor(Box<crate::code_editor::CodeEditorNode<M>>),
+    RichText(Box<crate::rich_text::RichTextNode<M>>),
     Marquee(f32),
     Entry(Box<Field>),
     Empty,
@@ -853,7 +854,8 @@ impl<M> Node<M> {
         self.handlers.focusable().unwrap_or(
             self.handlers.pressable()
                 || matches!(self.shown, Shown::Entry(_) | Shown::CodeEditor(_))
-                || matches!(&self.shown, Shown::Label(text) if text.label.selectable),
+                || matches!(&self.shown, Shown::Label(text) if text.label.selectable)
+                || matches!(&self.shown, Shown::RichText(rich) if rich.spec.selectable),
         )
     }
 
@@ -1112,6 +1114,7 @@ impl<M> Node<M> {
             }
             Shown::Entry(field) => field.retypeset(),
             Shown::CodeEditor(editor) => editor.retypeset(),
+            Shown::RichText(rich) => rich.retypeset(),
             _ => {}
         }
         for child in &mut self.children {

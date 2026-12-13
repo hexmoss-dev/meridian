@@ -42,6 +42,7 @@ impl<M> Node<M> {
             Shown::LazyList(_) => 18,
             Shown::Levels(_) => 19,
             Shown::CodeEditor(_) => 20,
+            Shown::RichText(_) => 21,
         }
     }
 
@@ -178,6 +179,7 @@ impl<M> Node<M> {
             || self.layout.aspect_fit.is_some()
             || match &self.shown {
                 Shown::Label(text) => text.label.wrap,
+                Shown::RichText(rich) => rich.spec.wrap,
                 Shown::Entry(field) => field.lines,
                 Shown::LazyGrid(lazy) => lazy.fit.is_some(),
                 Shown::Columns { .. } | Shown::Wrap { .. } | Shown::Form(_) => true,
@@ -201,13 +203,15 @@ impl<M> Node<M> {
             modal: self.handlers.modal(),
             autofocus: self.handlers.autofocus(),
             take_focus: self.handlers.take_focus(),
-            pointer_hover: handlers.is_some_and(|h| h.pointer.is_some() || h.hover.is_some()),
+            pointer_hover: handlers.is_some_and(|h| h.pointer.is_some() || h.hover.is_some())
+                || matches!(&self.shown, Shown::RichText(rich) if rich.has_links() || rich.spec.on_hover_link.is_some()),
             tooltip: handlers.is_some_and(|h| h.tooltip.is_some()),
             laid_out,
             scroll: matches!(self.shown, Shown::Scroll(_)),
             lazy_list: matches!(self.shown, Shown::LazyList(_)),
             entry: matches!(self.shown, Shown::Entry(_) | Shown::CodeEditor(_))
-                || matches!(&self.shown, Shown::Label(text) if text.label.selectable),
+                || matches!(&self.shown, Shown::Label(text) if text.label.selectable)
+                || matches!(&self.shown, Shown::RichText(rich) if rich.spec.selectable),
             submenu: self.has_submenu_popover(),
             direct_pointer: handlers.is_some_and(|h| {
                 h.direct.as_deref().is_some_and(|d| d.pointer.is_some())
@@ -339,7 +343,6 @@ impl<M> Node<M> {
     fn update_self(&mut self, view: View<M>, gone: &mut Vec<Self>) -> (bool, Option<Vec<View<M>>>) {
         self.site = view.site;
         let (kind, as_it_was) = self.unkept(view.kind);
-        let (shown, children) = split(kind);
         let (mut changed, look_changed) =
             self.reshape(view.layout, view.look.into_look(), view.alternate);
         match self.look.owned_turn {
@@ -373,7 +376,7 @@ impl<M> Node<M> {
             || cleared_tooltip
             || was_insensitive != self.handlers.insensitive()
             || was_popover_owned != self.popover.as_ref().is_some_and(|p| p.options.owned);
-        let (shown_changed, shown_dirty) = self.update_shown(shown, &children, gone);
+        let (shown_changed, shown_dirty, children) = self.update_kind(kind, gone);
         changed |= shown_changed;
         draw_dirty |= shown_dirty;
         if draw_dirty {
@@ -387,6 +390,20 @@ impl<M> Node<M> {
         (changed, children)
     }
 
+    fn update_kind(&mut self, kind: Kind<M>, gone: &mut Vec<Self>) -> (bool, bool, Vec<View<M>>) {
+        match (&mut self.shown, kind) {
+            (Shown::RichText(rich), Kind::RichText(spec)) => {
+                let (changed, dirty) = rich.update_spec(*spec);
+                (changed, dirty, Vec::new())
+            }
+            (_, kind) => {
+                let (shown, children) = split(kind);
+                let (changed, dirty) = self.update_shown(shown, &children, gone);
+                (changed, dirty, children)
+            }
+        }
+    }
+
     fn update_shown(
         &mut self,
         shown: Shown<M>,
@@ -398,6 +415,7 @@ impl<M> Node<M> {
         }
         match (&mut self.shown, shown) {
             (Shown::Label(text), Shown::Label(new)) => update_label(text, *new),
+            (Shown::RichText(rich), Shown::RichText(new)) => rich.update_spec(new.spec),
             (Shown::Entry(field), Shown::Entry(new)) => (field.redescribed(&new), true),
             (Shown::CodeEditor(editor), Shown::CodeEditor(new)) => editor.update_spec(new.spec),
             (Shown::Scroll(scrolled), Shown::Scroll(new)) => update_scroll(scrolled, &new),
@@ -606,6 +624,7 @@ fn sort<M>(kind: &Kind<M>) -> u8 {
         Kind::LazyList(_) => 18,
         Kind::Levels(_) => 19,
         Kind::CodeEditor(_) => 20,
+        Kind::RichText(_) => 21,
     }
 }
 
@@ -972,6 +991,10 @@ fn split<M>(kind: Kind<M>) -> (Shown<M>, Vec<View<M>>) {
         Kind::Levels(spec) => (Shown::Levels(spec), Vec::new()),
         Kind::CodeEditor(spec) => (
             Shown::CodeEditor(Box::new(crate::code_editor::CodeEditorNode::new(*spec))),
+            Vec::new(),
+        ),
+        Kind::RichText(spec) => (
+            Shown::RichText(Box::new(crate::rich_text::RichTextNode::new(*spec))),
             Vec::new(),
         ),
         Kind::Marquee(content, widest) => (Shown::Marquee(widest), vec![*content]),

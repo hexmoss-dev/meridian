@@ -65,6 +65,16 @@ fn pointed_in<M>(
             told.push(hover(over));
         }
     }
+    if let crate::tree::Shown::RichText(rich) = &mut node.shown {
+        let local = pointer.filter(|_| over).and_then(|at| frame.local(at));
+        let (visual_changed, hovered_msg) = rich.update_hover(local, node.place, node.layout.align);
+        if visual_changed {
+            node.sent.subtree_clean = false;
+        }
+        if let Some(msg) = hovered_msg {
+            told.push(msg);
+        }
+    }
     let pointer_inside = pointer.filter(|&at| frame.may_hold(node, at));
     let taken = pointer_inside.and_then(|_| path.and_then(|p| p.first().copied()));
     let rest = path.and_then(|p| p.get(1..));

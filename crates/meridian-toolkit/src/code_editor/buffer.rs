@@ -1,7 +1,7 @@
 //! Line-indexed UTF-8 code document buffer with incremental undo/redo,
 //! caret and selection navigation, indentation, and literal search.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, ops::Range};
 
 /// Maximum grouped undo entries retained per buffer, bounding memory while
 /// covering long editing sessions.
@@ -1423,6 +1423,25 @@ fn right_word_boundary(line: &str, byte_end: usize) -> bool {
         .is_none_or(|ch| !is_word_char(ch))
 }
 
+pub(crate) fn find_literal_ranges(
+    haystack: &str,
+    query: &str,
+    options: SearchOptions,
+) -> Vec<Range<usize>> {
+    if query.is_empty() || haystack.is_empty() {
+        return Vec::new();
+    }
+    let mut ranges = Vec::new();
+    if options.case_sensitive {
+        find_case_sensitive(haystack, query, options.whole_word, &mut ranges);
+    } else if haystack.is_ascii() && query.is_ascii() {
+        find_ascii_case_insensitive(haystack, query, options.whole_word, &mut ranges);
+    } else {
+        find_unicode_case_insensitive(haystack, query, options.whole_word, &mut ranges);
+    }
+    ranges
+}
+
 fn find_in_line(
     line: &str,
     query: &str,
@@ -1430,31 +1449,25 @@ fn find_in_line(
     line_idx: usize,
     out: &mut Vec<CodeMatch>,
 ) {
-    if options.case_sensitive {
-        find_case_sensitive(line, query, options.whole_word, line_idx, out);
-    } else if line.is_ascii() && query.is_ascii() {
-        find_ascii_case_insensitive(line, query, options.whole_word, line_idx, out);
-    } else {
-        find_unicode_case_insensitive(line, query, options.whole_word, line_idx, out);
-    }
+    out.extend(
+        find_literal_ranges(line, query, options)
+            .into_iter()
+            .map(|range| {
+                CodeMatch::new(
+                    CodePos::new(line_idx, range.start),
+                    CodePos::new(line_idx, range.end),
+                )
+            }),
+    );
 }
 
-fn find_case_sensitive(
-    line: &str,
-    query: &str,
-    whole_word: bool,
-    line_idx: usize,
-    out: &mut Vec<CodeMatch>,
-) {
+fn find_case_sensitive(line: &str, query: &str, whole_word: bool, out: &mut Vec<Range<usize>>) {
     let mut offset = 0_usize;
     while let Some(rel) = line[offset..].find(query) {
         let start = offset + rel;
         let end = start + query.len();
         if !whole_word || (left_word_boundary(line, start) && right_word_boundary(line, end)) {
-            out.push(CodeMatch::new(
-                CodePos::new(line_idx, start),
-                CodePos::new(line_idx, end),
-            ));
+            out.push(start..end);
             offset = end;
         } else {
             offset = start + line[start..].chars().next().map_or(1, char::len_utf8);
@@ -1466,8 +1479,7 @@ fn find_ascii_case_insensitive(
     line: &str,
     query: &str,
     whole_word: bool,
-    line_idx: usize,
-    out: &mut Vec<CodeMatch>,
+    out: &mut Vec<Range<usize>>,
 ) {
     let hay = line.as_bytes();
     let needle = query.as_bytes();
@@ -1479,10 +1491,7 @@ fn find_ascii_case_insensitive(
         if hay[at..at + needle.len()].eq_ignore_ascii_case(needle) {
             let end = at + needle.len();
             if !whole_word || (left_word_boundary(line, at) && right_word_boundary(line, end)) {
-                out.push(CodeMatch::new(
-                    CodePos::new(line_idx, at),
-                    CodePos::new(line_idx, end),
-                ));
+                out.push(at..end);
                 at = end;
             } else {
                 at += 1;
@@ -1510,8 +1519,7 @@ fn find_unicode_case_insensitive(
     line: &str,
     query: &str,
     whole_word: bool,
-    line_idx: usize,
-    out: &mut Vec<CodeMatch>,
+    out: &mut Vec<Range<usize>>,
 ) {
     let needle: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
     if needle.is_empty() {
@@ -1529,10 +1537,7 @@ fn find_unicode_case_insensitive(
             if !whole_word
                 || (left_word_boundary(line, byte_start) && right_word_boundary(line, byte_end))
             {
-                out.push(CodeMatch::new(
-                    CodePos::new(line_idx, byte_start),
-                    CodePos::new(line_idx, byte_end),
-                ));
+                out.push(byte_start..byte_end);
                 idx += needle.len();
             } else {
                 idx += 1;

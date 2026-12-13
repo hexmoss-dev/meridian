@@ -128,6 +128,9 @@ impl Drawing<'_> {
             Shown::CodeEditor(editor) => {
                 crate::code_editor::paint_code_editor(self, editor, typing, place)
             }
+            Shown::RichText(rich) => {
+                crate::rich_text::paint_rich_text(self, rich, typing, place, node.layout.align)
+            }
             Shown::Icon(icon) if icon.names.is_empty() => Vec::new(),
             Shown::Icon(icon) => vec![NodeData::Icon(Icon {
                 rect: Rect {
@@ -736,7 +739,7 @@ fn visible_byte_range(spots: &[Spot]) -> Option<(usize, usize)> {
         })
 }
 
-fn push_bucket<'a>(buckets: &mut Vec<ColorBucket<'a>>, color: Color, spot: &'a Spot) {
+pub(crate) fn push_bucket<'a>(buckets: &mut Vec<ColorBucket<'a>>, color: Color, spot: &'a Spot) {
     let key = color.map(f32::to_bits);
     if let Some((_, list)) = buckets
         .iter_mut()
