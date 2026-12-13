@@ -32,6 +32,7 @@ pub struct Content {
     /// focus changes.
     pub active: f32,
     pub maximized: bool,
+    pub can_maximize: bool,
     /// How much the top corners are cut to the window's radius, from none
     /// to whole.
     pub round: f32,
@@ -145,7 +146,7 @@ impl Titlebar {
         let width = f64::from(content.width);
         let (mut start, mut end) = (SIDES, width - SIDES);
         let half = f64::from(CIRCLE) / 2.0;
-        for (button, center) in slots(look, content.width) {
+        for (button, center) in slots(look, content.width, content.can_maximize) {
             let slot = match button {
                 WindowButton::Close => &mut paint.close,
                 WindowButton::Maximize => &mut paint.maximize,
@@ -176,8 +177,14 @@ impl Titlebar {
     }
 
     /// The button under a point on the bar, in its own coordinates.
-    pub fn button_at(look: &Look, width: i32, x: f64, y: f64) -> Option<WindowButton> {
-        slots(look, width)
+    pub fn button_at(
+        look: &Look,
+        width: i32,
+        can_maximize: bool,
+        x: f64,
+        y: f64,
+    ) -> Option<WindowButton> {
+        slots(look, width, can_maximize)
             .into_iter()
             .find_map(|(button, center)| slot(center).contains((x, y)).then_some(button))
     }
@@ -186,9 +193,10 @@ impl Titlebar {
     pub fn button_area(
         look: &Look,
         width: i32,
+        can_maximize: bool,
         button: WindowButton,
     ) -> Option<Rectangle<f64, Logical>> {
-        slots(look, width)
+        slots(look, width, can_maximize)
             .into_iter()
             .find_map(|(shown, center)| (shown == button).then(|| slot(center)))
     }
@@ -210,13 +218,14 @@ fn slot(center: f64) -> Rectangle<f64, Logical> {
     )
 }
 
-fn slots(look: &Look, width: i32) -> Vec<(WindowButton, f64)> {
+fn slots(look: &Look, width: i32, can_maximize: bool) -> Vec<(WindowButton, f64)> {
     let step = f64::from(CIRCLE + SPACING);
     let first = BUTTONS_IN + f64::from(CIRCLE) / 2.0;
-    let left = (look.buttons.left.iter())
+    let shown = move |&&button: &&WindowButton| button != WindowButton::Maximize || can_maximize;
+    let left = (look.buttons.left.iter().filter(shown))
         .zip(0..)
         .map(|(&button, at)| (button, first + step * f64::from(at)));
-    let right = (look.buttons.right.iter())
+    let right = (look.buttons.right.iter().filter(shown))
         .zip(0..)
         .map(|(&button, at)| (button, f64::from(width) - first - step * f64::from(at)));
     left.chain(right).collect()
@@ -249,6 +258,7 @@ mod tests {
             title: title.to_owned(),
             active,
             maximized: false,
+            can_maximize: true,
             round: 1.0,
             buttons,
         }
@@ -263,11 +273,11 @@ mod tests {
         let width = Titlebar::minimum_width(&look);
         assert_eq!(width, 18 + 14 + 8 + 18 + 14 + 9 + 14 + 8);
         assert_eq!(
-            Titlebar::button_at(&look, width, 18.0 + 7.0, 20.0),
+            Titlebar::button_at(&look, width, true, 18.0 + 7.0, 20.0),
             Some(WindowButton::Minimize)
         );
         assert_eq!(
-            Titlebar::button_at(&look, width, f64::from(width) - 18.0 - 7.0, 20.0),
+            Titlebar::button_at(&look, width, true, f64::from(width) - 18.0 - 7.0, 20.0),
             Some(WindowButton::Close)
         );
     }
@@ -350,6 +360,43 @@ mod tests {
     #[test]
     fn the_middle_of_the_bar_is_no_button() {
         let look = Look::default();
-        assert_eq!(Titlebar::button_at(&look, 400, 200.0, 20.0), None);
+        assert_eq!(Titlebar::button_at(&look, 400, true, 200.0, 20.0), None);
+    }
+
+    #[test]
+    fn non_maximizable_titlebar_omits_maximize_button_slot() {
+        let look = Look {
+            buttons: ButtonLayout::parse(":minimize,maximize,close"),
+            ..Look::default()
+        };
+        assert!(Titlebar::button_area(&look, 400, true, WindowButton::Maximize).is_some());
+        assert_eq!(
+            Titlebar::button_area(&look, 400, false, WindowButton::Maximize),
+            None
+        );
+        let close = Titlebar::button_area(&look, 400, false, WindowButton::Close)
+            .expect("close button slot");
+        let minimize = Titlebar::button_area(&look, 400, false, WindowButton::Minimize)
+            .expect("minimize button slot");
+        assert_eq!(
+            Titlebar::button_at(
+                &look,
+                400,
+                false,
+                close.loc.x + close.size.w / 2.0,
+                close.loc.y + close.size.h / 2.0,
+            ),
+            Some(WindowButton::Close)
+        );
+        assert_eq!(
+            Titlebar::button_at(
+                &look,
+                400,
+                false,
+                minimize.loc.x + minimize.size.w / 2.0,
+                minimize.loc.y + minimize.size.h / 2.0,
+            ),
+            Some(WindowButton::Minimize)
+        );
     }
 }

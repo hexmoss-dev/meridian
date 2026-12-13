@@ -649,7 +649,10 @@ impl State {
             if !outer.to_f64().contains(point) {
                 continue;
             }
-            if window.holds(point) || window.fills() || self.shell.modal_child(window.id).is_some()
+            if window.holds(point)
+                || window.fills()
+                || !window.can_resize()
+                || self.shell.modal_child(window.id).is_some()
             {
                 return None;
             }
@@ -778,7 +781,9 @@ impl State {
         edges: Edges,
         start: Point<f64, Logical>,
     ) -> Option<ResizeGrab> {
-        self.shell.window(id).filter(|window| !window.fills())?;
+        self.shell
+            .window(id)
+            .filter(|window| !window.fills() && window.can_resize())?;
         let (mut edges, neighbours) = self.resized_edges(id, edges)?;
         for &(neighbour, edges, grabbed) in &neighbours {
             if let Some(window) = self.shell.window_mut(neighbour) {
@@ -975,7 +980,7 @@ impl State {
             && self
                 .shell
                 .window(id)
-                .is_some_and(|window| !window.picture_in_picture);
+                .is_some_and(|window| !window.picture_in_picture && !window.is_fixed_size());
         let snap = tiles.then(|| self.snap_at(id, point)).flatten();
         let Some((output, snap)) = snap else {
             self.shell.snapping = None;
@@ -1011,7 +1016,13 @@ impl State {
         let snap = match tiling::snap_at(point, output_area(output), |beyond| on(beyond).is_some())?
         {
             Snap::Tile(tile) => Snap::Tile(self.tile_beside(dragged, output, tile)),
-            Snap::Maximize => Snap::Maximize,
+            Snap::Maximize => {
+                let window = self.shell.window(dragged)?;
+                if !self.can_maximize_window(window, Some(output)) {
+                    return None;
+                }
+                Snap::Maximize
+            }
         };
         Some((output.clone(), snap))
     }
@@ -1042,8 +1053,22 @@ impl State {
         };
         let output = snapping.output;
         let fit = match snapping.snap {
-            Snap::Maximize => Fit::Maximized { output, from: None },
-            Snap::Tile(tile) => Fit::Tiled { output, tile },
+            Snap::Maximize => {
+                if self
+                    .shell
+                    .window(id)
+                    .is_none_or(|window| !self.can_maximize_window(window, Some(&output)))
+                {
+                    return;
+                }
+                Fit::Maximized { output, from: None }
+            }
+            Snap::Tile(tile) => {
+                if self.shell.window(id).is_some_and(Window::is_fixed_size) {
+                    return;
+                }
+                Fit::Tiled { output, tile }
+            }
         };
         self.arrange(id, fit, None);
         if let Some(floating) = self

@@ -2042,6 +2042,7 @@ impl<'a> Painter<'a> {
             title: window.title(),
             active: window.in_use.value(self.now) as f32,
             maximized: window.maximized(),
+            can_maximize: !window.no_maximize,
             round: framing.pose.round as f32,
             buttons: window.buttons.map(|button| button.value(self.now) as f32),
         };

@@ -204,6 +204,8 @@ pub struct Window {
     pub reshaped: Option<Reshaped>,
     /// Pre-reshape layout state awaiting snapshot capture in the frame pass.
     pub pending_reshape: Option<PendingReshape>,
+    /// Whether maximizing is disallowed by this window's size limits on its output.
+    pub(crate) no_maximize: bool,
 }
 
 /// What the parts Meridian draws around a window are known by from frame to
@@ -314,6 +316,7 @@ impl Window {
             lamp: None,
             reshaped: None,
             pending_reshape: None,
+            no_maximize: false,
         }
     }
 
@@ -938,6 +941,33 @@ impl Window {
         self.toplevel()
             .map(Toplevel::size_limits)
             .unwrap_or_default()
+    }
+
+    /// Whether both axes are locked to identical positive minimum and maximum limits.
+    pub fn is_fixed_size(&self) -> bool {
+        let (min, max) = self.size_limits();
+        min.w > 0 && max.w > 0 && min.w == max.w && min.h > 0 && max.h > 0 && min.h == max.h
+    }
+
+    /// Whether the window can be resized interactively along at least one axis.
+    pub fn can_resize(&self) -> bool {
+        !self.is_fixed_size()
+    }
+
+    /// Whether the window's size limits allow maximizing into `work_area`
+    /// (logical frame dimensions, titlebar included).
+    pub fn can_maximize(&self, work_area: Option<Size<i32, Logical>>) -> bool {
+        if self.is_fixed_size() {
+            return false;
+        }
+        let (_, max) = self.size_limits();
+        if let Some(area) = work_area {
+            let content_h = (area.h - self.titlebar_height()).max(1);
+            if (max.w > 0 && max.w < area.w) || (max.h > 0 && max.h < content_h) {
+                return false;
+            }
+        }
+        true
     }
 
     /// A size for the client's surface within what it allows, so that one
