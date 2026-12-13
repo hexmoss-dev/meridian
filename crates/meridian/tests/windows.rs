@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use meridian::control::{KeyAction, PointerAction, Request, Switch};
 
 use support::{
-    BACKGROUND, BLUE, Decorations, RED, Session, Solid, assert_color,
+    BACKGROUND, BLUE, Decorations, Heard, RED, Session, Solid, assert_color,
     bus::Bus,
     close_to, frame,
     locker::Locker,
@@ -1096,4 +1096,133 @@ fn a_popup_with_a_zero_size_anchor_rect_is_placed() {
     let popup = window.popup((40, 30, 0, 0), (100, 60), ConstraintAdjustment::empty());
     assert_eq!(window.placed(&popup), (40, 30, 100, 60));
     assert!(window.ended().is_none());
+}
+
+#[test]
+fn fixed_size_window_refuses_maximize_tiling_resize_and_omits_maximize_capability() {
+    let session = Session::start();
+    let (client, window) = session.open_window(
+        Solid::new("fixed-tool", 0x336699)
+            .with_input()
+            .size(360, 260)
+            .min_size(360, 260)
+            .max_size(360, 260),
+    );
+    let id = window.id;
+    client
+        .heard()
+        .wait_for("non-maximizable capability", |heard| {
+            matches!(heard, Heard::Maximizable(false))
+        });
+    session.move_window(id, 180, 140);
+    session.settle();
+    let initial = session.window(id);
+
+    session.maximize(id, Switch::On);
+    session.settle();
+    let after_max = session.window(id);
+    assert!(!after_max.maximized);
+    assert_eq!(
+        (after_max.width, after_max.height),
+        (initial.width, initial.height)
+    );
+
+    session.chord(&["Super_L", "Left"]);
+    session.settle();
+    let after_tile = session.window(id);
+    assert_eq!(
+        (after_tile.width, after_tile.height),
+        (initial.width, initial.height)
+    );
+
+    let right_edge = initial.x + initial.width + 2;
+    let mid_y = initial.y + initial.height / 2;
+    session.drag((right_edge, mid_y), (right_edge + 120, mid_y));
+    session.settle();
+    let after_resize = session.window(id);
+    assert_eq!(
+        (after_resize.width, after_resize.height),
+        (initial.width, initial.height)
+    );
+}
+
+#[test]
+fn max_size_below_work_area_omits_maximize_capability_and_allows_bounded_resize() {
+    let session = Session::start();
+    let (client, window) = session.open_window(
+        Solid::new("bounded-tool", 0x339966)
+            .with_input()
+            .size(360, 260)
+            .min_size(240, 200)
+            .max_size(500, 400),
+    );
+    let id = window.id;
+    client
+        .heard()
+        .wait_for("non-maximizable capability", |heard| {
+            matches!(heard, Heard::Maximizable(false))
+        });
+    session.move_window(id, 120, 100);
+    session.settle();
+
+    session.maximize(id, Switch::On);
+    session.settle();
+    assert!(!session.window(id).maximized);
+
+    let before = session.window(id);
+    let right_edge = before.x + before.width + 2;
+    let mid_y = before.y + before.height / 2;
+    session.drag((right_edge, mid_y), (right_edge + 300, mid_y));
+    session.settle();
+    let after = session.window(id);
+    assert!(after.width > before.width);
+    assert!(after.width <= 500);
+}
+
+#[test]
+fn resizable_window_keeps_maximize_capability_tiling_and_resize() {
+    let session = Session::start();
+    let (client, window) = session.open_window(
+        Solid::new("normal-app", 0x996633)
+            .with_input()
+            .size(360, 260),
+    );
+    let id = window.id;
+    client.heard().wait_for("maximizable capability", |heard| {
+        matches!(heard, Heard::Maximizable(true))
+    });
+    session.move_window(id, 180, 140);
+    session.settle();
+
+    session.maximize(id, Switch::On);
+    session.settle();
+    assert!(session.window(id).maximized);
+
+    session.maximize(id, Switch::Off);
+    session.settle();
+    assert!(!session.window(id).maximized);
+
+    let floating = session.window(id);
+    session.chord(&["Super_L", "Left"]);
+    session.settle();
+    let tiled = session.window(id);
+    assert_ne!(tiled.width, floating.width);
+
+    let (client2, window2) = session.open_window(
+        Solid::new("normal-resize", 0x663399)
+            .with_input()
+            .size(360, 260),
+    );
+    let id2 = window2.id;
+    client2.heard().wait_for("maximizable capability", |heard| {
+        matches!(heard, Heard::Maximizable(true))
+    });
+    session.move_window(id2, 180, 140);
+    session.settle();
+    let before = session.window(id2);
+    let right_edge = before.x + before.width + 2;
+    let mid_y = before.y + before.height / 2;
+    session.drag((right_edge, mid_y), (right_edge + 100, mid_y));
+    session.settle();
+    assert!(session.window(id2).width > before.width);
 }

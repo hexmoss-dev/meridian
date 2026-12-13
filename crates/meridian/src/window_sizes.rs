@@ -220,11 +220,12 @@ impl State {
     }
 
     pub(crate) fn maximize_as_opening(&mut self, id: WindowId) {
-        let Some(window) = self
-            .shell
-            .window(id)
-            .filter(|window| !window.fitted() && window.parent().is_none() && !window.modal())
-        else {
+        let Some(window) = self.shell.window(id).filter(|window| {
+            !window.fitted()
+                && window.parent().is_none()
+                && !window.modal()
+                && self.can_maximize_window(window, None)
+        }) else {
             return;
         };
         let as_last = kept_app(window).is_some_and(|key| {

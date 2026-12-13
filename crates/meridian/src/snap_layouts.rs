@@ -188,10 +188,17 @@ impl State {
         let Some(window) = self.shell.window(id).filter(|window| !window.fullscreen()) else {
             return;
         };
+        let can_maximize = self.can_maximize_window(window, None);
+        if !can_maximize {
+            return;
+        }
         let look = &self.shell.desktop.look;
-        let Some(button) =
-            Titlebar::button_area(look, window.frame().size.w, WindowButton::Maximize)
-        else {
+        let Some(button) = Titlebar::button_area(
+            look,
+            window.frame().size.w,
+            can_maximize,
+            WindowButton::Maximize,
+        ) else {
             return;
         };
         let button = Rectangle::new(button.loc + window.location.to_f64(), button.size);

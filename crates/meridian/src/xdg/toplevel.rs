@@ -77,6 +77,8 @@ pub struct ToplevelState {
     pub states: States,
     /// Who draws its frame, told to a toplevel that asked about it.
     pub decoration: Option<Mode>,
+    /// Whether `wm_capabilities` omits `Maximize`.
+    pub no_maximize: bool,
 }
 
 /// An app's window, from its `xdg_toplevel`'s creation until its client
@@ -276,12 +278,14 @@ impl Toplevel {
     /// Tells it its size and states, changed or not.
     pub fn send_configure(&self) -> Serial {
         let serial = Serial::next();
-        let (asked, first, bounds_changed, decoration) = {
+        let (asked, bounds_changed, capabilities_changed, decoration) = {
             let mut inner = self.inner();
             let asked = inner.asked;
             let told = inner.configures.told();
             let first = !inner.configures.configured;
             let bounds_changed = told.is_none_or(|told| told.bounds != asked.bounds);
+            let capabilities_changed =
+                told.is_none_or(|told| told.no_maximize != asked.no_maximize);
             let decoration = inner
                 .decoration
                 .as_ref()
@@ -294,7 +298,12 @@ impl Toplevel {
                 inner.decoration_told = true;
             }
             inner.configures.sent(serial, asked);
-            (asked, first, first || bounds_changed, decoration)
+            (
+                asked,
+                first || bounds_changed,
+                first || capabilities_changed,
+                decoration,
+            )
         };
         let Some(object) = self.object() else {
             return serial;
@@ -310,14 +319,15 @@ impl Toplevel {
             let bounds = to_client(asked.bounds.unwrap_or_default());
             object.configure_bounds(bounds.w, bounds.h);
         }
-        if first && version >= xdg_toplevel::EVT_WM_CAPABILITIES_SINCE {
+        if capabilities_changed && version >= xdg_toplevel::EVT_WM_CAPABILITIES_SINCE {
             use xdg_toplevel::WmCapabilities;
-            let capabilities = [
-                WmCapabilities::WindowMenu,
-                WmCapabilities::Maximize,
-                WmCapabilities::Fullscreen,
-                WmCapabilities::Minimize,
-            ];
+            let mut capabilities = Vec::with_capacity(4);
+            capabilities.push(WmCapabilities::WindowMenu);
+            if !asked.no_maximize {
+                capabilities.push(WmCapabilities::Maximize);
+            }
+            capabilities.push(WmCapabilities::Fullscreen);
+            capabilities.push(WmCapabilities::Minimize);
             object.wm_capabilities(
                 capabilities
                     .into_iter()

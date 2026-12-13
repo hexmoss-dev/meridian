@@ -216,8 +216,13 @@ impl State {
             }
             return;
         }
+        let capabilities_changed = self.sync_window_capabilities(id);
         // Glass a window takes on after it opened gives it its own shape.
-        if let Some(window) = self.shell.window(id).filter(|window| window.tell_states()) {
+        if let Some(window) = self
+            .shell
+            .window(id)
+            .filter(|window| window.tell_states() || capabilities_changed)
+        {
             window.configure();
         }
         self.forget_floating(id);
@@ -259,6 +264,13 @@ impl State {
 
     pub(crate) fn open(&mut self, id: WindowId) {
         self.apply_titlebar_rule(id);
+        if self
+            .shell
+            .window(id)
+            .is_some_and(|window| window.maximized() && !self.can_maximize_window(window, None))
+        {
+            self.set_maximized(id, false);
+        }
         let in_place_of = self.terminal_to_swallow(id);
         if let Some(window) = self.shell.window_mut(id) {
             window.in_place_of = in_place_of;
@@ -280,6 +292,7 @@ impl State {
         let bounds = self
             .output_at(self.shell.pointer)
             .map(|output| zones_leave(&output).size - Size::from((0, titlebar)));
+        self.sync_window_capabilities(id);
         let Some(window) = self.shell.window(id) else {
             return;
         };
@@ -1044,12 +1057,45 @@ impl State {
         }
     }
 
+    pub(crate) fn can_maximize_window(&self, window: &Window, output: Option<&Output>) -> bool {
+        let work_area = output
+            .cloned()
+            .or_else(|| self.home_output(window))
+            .map(|output| usable_area(&output).size);
+        window.can_maximize(work_area)
+    }
+
+    pub(crate) fn sync_window_capabilities(&mut self, id: WindowId) -> bool {
+        let Some(no_maximize) = self
+            .shell
+            .window(id)
+            .map(|window| !self.can_maximize_window(window, None))
+        else {
+            return false;
+        };
+        let Some(window) = self.shell.window_mut(id) else {
+            return false;
+        };
+        let changed = window.no_maximize != no_maximize;
+        window.no_maximize = no_maximize;
+        if let Some(toplevel) = window.toplevel() {
+            toplevel.with_asked(|state| state.no_maximize = no_maximize);
+        }
+        changed
+    }
+
     /// Maximizes a window over the output it is on, or puts it back: in
     /// the tile it was maximized from, else floating.
     pub fn set_maximized(&mut self, id: WindowId, maximized: bool) {
         let Some(window) = self.shell.window(id) else {
             return;
         };
+        if maximized && !self.can_maximize_window(window, None) {
+            if window.configured() {
+                window.configure_anyway();
+            }
+            return;
+        }
         let fit = match (&window.fit, maximized) {
             (Fit::Maximized { .. }, true) | (Fit::Floating | Fit::Tiled { .. }, false) => {
                 window.fit.clone()
@@ -1089,6 +1135,9 @@ impl State {
     }
 
     pub(crate) fn tile(&mut self, id: WindowId, output: &Output, tile: Tile) {
+        if self.shell.window(id).is_some_and(Window::is_fixed_size) {
+            return;
+        }
         let fit = Fit::Tiled {
             output: output.clone(),
             tile,
@@ -1333,6 +1382,7 @@ impl State {
         Titlebar::button_at(
             &self.shell.desktop.look,
             window.frame().size.w,
+            self.can_maximize_window(window, None),
             local.x,
             local.y,
         )
