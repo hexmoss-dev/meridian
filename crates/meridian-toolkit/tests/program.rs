@@ -8,7 +8,7 @@ use meridian_toolkit::{
 
 const AS_PROGRAM: &str = "MERIDIAN_TOOLKIT_PROGRAM";
 
-const ID: &str = "org.meridian.ToolkitTest";
+const ID: &str = "io.github.meridian_de.ToolkitTest";
 
 #[derive(Clone, Debug)]
 enum Told {
@@ -130,7 +130,7 @@ fn a_program_is_told_the_actions_asked_of_it() {
     let ask = |action: &str| {
         bus.call_method(
             Some(ID),
-            "/org/meridian/ToolkitTest",
+            "/io/github/meridian_de/ToolkitTest",
             Some("org.freedesktop.Application"),
             "ActivateAction",
             &(

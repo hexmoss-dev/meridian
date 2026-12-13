@@ -81,7 +81,7 @@ fn keyring(address: &str) -> Service {
                 value(HashMap::from([
                     ("key", "token"),
                     ("instance", "someone/x#1"),
-                    ("xdg:schema", "org.meridian.Applet"),
+                    ("xdg:schema", "io.github.meridian_de.Applet"),
                 ])),
             )],
             |_, _| Ok(Reply::with((path("/"),))),
@@ -154,7 +154,10 @@ fn secrets_are_read_through_the_unlock_prompt_and_stored() {
         searched,
         HashMap::from([
             ("instance".to_owned(), "someone/x#1".to_owned()),
-            ("xdg:schema".to_owned(), "org.meridian.Applet".to_owned()),
+            (
+                "xdg:schema".to_owned(),
+                "io.github.meridian_de.Applet".to_owned()
+            ),
         ])
     );
     assert_eq!(keyring.calls_to("Close").len(), 1);
@@ -193,7 +196,10 @@ fn secrets_are_read_through_the_unlock_prompt_and_stored() {
         Some(HashMap::from([
             ("key".to_owned(), "token".to_owned()),
             ("instance".to_owned(), "someone/x#1".to_owned()),
-            ("xdg:schema".to_owned(), "org.meridian.Applet".to_owned()),
+            (
+                "xdg:schema".to_owned(),
+                "io.github.meridian_de.Applet".to_owned()
+            ),
         ]))
     );
     assert_eq!(

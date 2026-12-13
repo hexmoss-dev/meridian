@@ -813,8 +813,10 @@ const SHELL_XML: &str = r#"<node><interface name="org.gtk.Actions">
 fn a_handheld_s_power_button_held_opens_the_power_menu() {
     let directory = tempfile::tempdir().expect("a directory");
     let bus = Bus::start(directory.path());
-    let shell = Service::builder("org.meridian.Shell")
-        .object("/org/meridian/Shell", SHELL_XML, |_| Ok(Reply::empty()))
+    let shell = Service::builder("io.github.meridian_de.Shell")
+        .object("/io/github/meridian_de/Shell", SHELL_XML, |_| {
+            Ok(Reply::empty())
+        })
         .start(&bus.address);
     let address = bus.address.clone();
     let session = Session::configured(|config| {

@@ -158,16 +158,19 @@ fn a_sandboxed_window_goes_by_its_sandbox_s_app_id() {
     let sandbox = Sandbox::new(session.connect(), &directory.path().join("boxed.sock"));
     let under = format!("{APP_ID}.Viewer");
     let beside = format!("{APP_ID}Fake");
-    let _posing = Solid::new("org.meridian.Settings", 0x0000FF).run(sandbox.connect());
+    let _posing = Solid::new("io.github.meridian_de.settings", 0x0000FF).run(sandbox.connect());
     let _under = Solid::new(&under, 0x00FF00).run(sandbox.connect());
     let _beside = Solid::new(&beside, 0x00FFFF).run(sandbox.connect());
-    let _plain = session.open(Solid::new("org.meridian.Files", 0xFF0000));
-    assert_eq!(session.wait_window("org.meridian.Settings").app_id, APP_ID);
+    let _plain = session.open(Solid::new("io.github.meridian_de.spiral", 0xFF0000));
+    assert_eq!(
+        session.wait_window("io.github.meridian_de.settings").app_id,
+        APP_ID
+    );
     assert_eq!(session.wait_window(".Viewer").app_id, under);
     assert_eq!(session.wait_window("BoxedFake").app_id, APP_ID);
     assert_eq!(
-        session.wait_window("org.meridian.Files").app_id,
-        "org.meridian.Files"
+        session.wait_window("io.github.meridian_de.spiral").app_id,
+        "io.github.meridian_de.spiral"
     );
 }
 

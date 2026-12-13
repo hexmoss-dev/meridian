@@ -915,7 +915,7 @@ fn mpris_controls_video_player_over_dbus() {
         });
         let bus_name = app.with(|a| {
             a.player.as_ref().expect("player").enable_mpris_on_bus(
-                MprisIdentity::new("Reel", "org.meridian.Reel"),
+                MprisIdentity::new("Reel", "io.github.meridian_de.reel"),
                 connect_async(&bus),
             )
         });
@@ -927,7 +927,7 @@ fn mpris_controls_video_player_over_dbus() {
         );
         assert_eq!(
             get_dbus_prop::<String>(&client, &bus_name, root, "DesktopEntry"),
-            "org.meridian.Reel"
+            "io.github.meridian_de.reel"
         );
         assert_eq!(
             get_dbus_prop::<String>(&client, &bus_name, player_iface, "PlaybackStatus"),

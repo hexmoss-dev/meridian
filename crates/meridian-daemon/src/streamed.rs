@@ -1,6 +1,6 @@
 //! The display a stream shows, lit by the screen of the device streaming: its
 //! brightness is that screen's, told and set by the stream's server while it
-//! is on the bus as `org.meridian.StreamDisplay`.
+//! is on the bus as `io.github.meridian_de.StreamDisplay`.
 
 use std::{
     cell::RefCell,
@@ -16,9 +16,9 @@ use zbus::{
 
 use meridian_loop::Task;
 
-const NAME: &str = "org.meridian.StreamDisplay";
-const PATH: &str = "/org/meridian/StreamDisplay";
-const INTERFACE: &str = "org.meridian.StreamDisplay";
+const NAME: &str = "io.github.meridian_de.StreamDisplay";
+const PATH: &str = "/io/github/meridian_de/StreamDisplay";
+const INTERFACE: &str = "io.github.meridian_de.StreamDisplay";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 
 pub struct Streamed {

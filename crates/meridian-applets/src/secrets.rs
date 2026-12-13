@@ -20,7 +20,7 @@ const ITEM: &str = "org.freedesktop.Secret.Item";
 const PROMPT: &str = "org.freedesktop.Secret.Prompt";
 const SESSION: &str = "org.freedesktop.Secret.Session";
 /// The schema the applets' secrets are kept under in the keyring.
-pub const SCHEMA: &str = "org.meridian.Applet";
+pub const SCHEMA: &str = "io.github.meridian_de.Applet";
 const INSTANCE: &str = "instance";
 const KEY: &str = "key";
 

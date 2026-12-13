@@ -71,7 +71,7 @@ impl Searching {
         let bus = session.session_bus();
         let connection = bus.connect();
         wait_until("the shell on the bus", || {
-            bus.has_owner(&connection, "org.meridian.Shell")
+            bus.has_owner(&connection, "io.github.meridian_de.Shell")
         });
         session.compositor().settle();
         Self {
@@ -558,7 +558,7 @@ fn a_page_of_settings_is_found_and_opened() {
     let opened = searching.session.directory().join("settings-page");
     install(
         &searching.session,
-        "org.meridian.Settings",
+        "io.github.meridian_de.settings",
         &format!("echo $1 >> {}", opened.display()),
         "",
     );
@@ -577,7 +577,7 @@ fn a_page_of_settings_is_found_by_a_row_on_it() {
     let opened = searching.session.directory().join("settings-page");
     install(
         &searching.session,
-        "org.meridian.Settings",
+        "io.github.meridian_de.settings",
         &format!("echo $1 >> {}", opened.display()),
         "",
     );

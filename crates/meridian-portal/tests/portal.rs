@@ -299,23 +299,23 @@ mod settings {
     #[test]
     fn the_groups_apps_may_read_are_told_under_meridian_s_namespaces() {
         let portal = Portal::start();
-        let namespaces = portal.read_all(&["org.meridian.*"]);
+        let namespaces = portal.read_all(&["io.github.meridian_de.*"]);
         let mut names: Vec<&str> = namespaces.keys().map(String::as_str).collect();
         names.sort_unstable();
         assert_eq!(
             names,
             [
-                "org.meridian.appearance",
-                "org.meridian.fonts",
-                "org.meridian.glass",
-                "org.meridian.motion",
-                "org.meridian.panel",
-                "org.meridian.surfaces",
-                "org.meridian.themes",
-                "org.meridian.wallpaper-accent",
+                "io.github.meridian_de.appearance",
+                "io.github.meridian_de.fonts",
+                "io.github.meridian_de.glass",
+                "io.github.meridian_de.motion",
+                "io.github.meridian_de.panel",
+                "io.github.meridian_de.surfaces",
+                "io.github.meridian_de.themes",
+                "io.github.meridian_de.wallpaper-accent",
             ]
         );
-        let appearance = &namespaces["org.meridian.appearance"];
+        let appearance = &namespaces["io.github.meridian_de.appearance"];
         assert_eq!(
             get::<String>(&appearance["style"]).as_deref(),
             Some("light")
@@ -326,8 +326,8 @@ mod settings {
             Some("large")
         );
         assert_eq!(get::<bool>(&appearance["simple-corners"]), Some(false));
-        assert!(get::<f64>(&namespaces["org.meridian.motion"]["speed"]).is_some());
-        let mut panel: Vec<&str> = namespaces["org.meridian.panel"]
+        assert!(get::<f64>(&namespaces["io.github.meridian_de.motion"]["speed"]).is_some());
+        let mut panel: Vec<&str> = namespaces["io.github.meridian_de.panel"]
             .keys()
             .map(String::as_str)
             .collect();
@@ -365,7 +365,7 @@ mod settings {
                     .body()
                     .deserialize::<(String, String, OwnedValue)>()
                     .is_ok_and(|(namespace, key, val)| {
-                        namespace == "org.meridian.motion"
+                        namespace == "io.github.meridian_de.motion"
                             && key == "speed"
                             && get::<f64>(&val) == Some(2.0)
                     })
@@ -1218,10 +1218,10 @@ mod authorization {
 
         let controlled = call_raw(
             &other,
-            "/org/meridian/Sharing",
+            "/io/github/meridian_de/Sharing",
             "org.freedesktop.DBus.Properties",
             "Get",
-            &("org.meridian.Sharing", "Controlled"),
+            &("io.github.meridian_de.Sharing", "Controlled"),
         );
         assert!(
             controlled.is_ok(),
@@ -1229,8 +1229,8 @@ mod authorization {
         );
         let stopped = call_raw(
             &other,
-            "/org/meridian/Sharing",
-            "org.meridian.Sharing",
+            "/io/github/meridian_de/Sharing",
+            "io.github.meridian_de.Sharing",
             "Stop",
             &(),
         );
@@ -1296,12 +1296,12 @@ def expect_denied(path, iface, method, params=None):
     except GLib.Error as err:
         assert 'AccessDenied' in err.message, f'{iface}.{method}: {err.message}'
 
-expect_denied('/org/meridian/Sharing', 'org.meridian.Sharing', 'Stop')
+expect_denied('/io/github/meridian_de/Sharing', 'io.github.meridian_de.Sharing', 'Stop')
 expect_denied(
-    '/org/meridian/Sharing',
+    '/io/github/meridian_de/Sharing',
     'org.freedesktop.DBus.Properties',
     'Get',
-    GLib.Variant('(ss)', ('org.meridian.Sharing', 'Controlled')),
+    GLib.Variant('(ss)', ('io.github.meridian_de.Sharing', 'Controlled')),
 )
 expect_denied(
     '/org/freedesktop/portal/desktop',

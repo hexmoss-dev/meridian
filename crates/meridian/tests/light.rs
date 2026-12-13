@@ -17,9 +17,9 @@ const SENSORS_XML: &str = r#"<node><interface name="net.hadess.SensorProxy">
   <property name="LightLevelUnit" type="s" access="read"/>
   <property name="LightLevel" type="d" access="read"/>
 </interface></node>"#;
-const DAEMON: &str = "org.meridian.Daemon";
-const BRIGHTNESS_PATH: &str = "/org/meridian/Brightness";
-const BRIGHTNESS_XML: &str = r#"<node><interface name="org.meridian.Brightness">
+const DAEMON: &str = "io.github.meridian_de.Daemon";
+const BRIGHTNESS_PATH: &str = "/io/github/meridian_de/Brightness";
+const BRIGHTNESS_XML: &str = r#"<node><interface name="io.github.meridian_de.Brightness">
   <method name="SetBrightness"><arg type="d" direction="in"/></method>
   <method name="SetAutomaticBrightness">
     <arg type="d" direction="in"/><arg type="u" direction="in"/>
@@ -141,7 +141,7 @@ fn slide(session: &Session, level: f64) {
         .call_method(
             Some(DAEMON),
             BRIGHTNESS_PATH,
-            Some("org.meridian.Brightness"),
+            Some("io.github.meridian_de.Brightness"),
             "SetBrightness",
             &(level,),
         )

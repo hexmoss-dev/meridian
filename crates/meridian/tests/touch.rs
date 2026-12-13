@@ -611,8 +611,10 @@ impl WithShell {
     fn configured(change: impl FnOnce(&mut Config)) -> Self {
         let directory = tempfile::tempdir().expect("a directory for the bus");
         let bus = support::bus::Bus::start(directory.path());
-        let shell = meridian_testing::Service::builder("org.meridian.Shell")
-            .object("/org/meridian/Shell", SHELL_XML, |_| Ok(Reply::empty()))
+        let shell = meridian_testing::Service::builder("io.github.meridian_de.Shell")
+            .object("/io/github/meridian_de/Shell", SHELL_XML, |_| {
+                Ok(Reply::empty())
+            })
             .start(&bus.address);
         let address = bus.address.clone();
         let probe = Probe::configured(|config| {

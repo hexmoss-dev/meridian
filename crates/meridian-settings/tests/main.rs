@@ -116,7 +116,7 @@ impl Settings {
         command.env("XDG_DATA_DIRS", system_data(&session));
         command.envs(environment.iter().cloned());
         let app = session.client(command);
-        let window = compositor.wait_window("org.meridian.Settings").id;
+        let window = compositor.wait_window("io.github.meridian_de.settings").id;
         compositor.move_window(window, 0, 0);
         let beside_window = Window::open_decorated(compositor, "beside");
         let beside = compositor.wait_window("beside").id;

@@ -1435,8 +1435,8 @@ fn a_cover_at_a_plain_web_address_is_not_fetched() {
 
 const NOTIFICATIONS_NAME: &str = "org.freedesktop.Notifications";
 const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
-const NOTIFICATIONS: &str = "org.meridian.Notifications";
-const NOTIFICATIONS_XML: &str = r#"<node><interface name="org.meridian.Notifications">
+const NOTIFICATIONS: &str = "io.github.meridian_de.Notifications";
+const NOTIFICATIONS_XML: &str = r#"<node><interface name="io.github.meridian_de.Notifications">
   <method name="LockScreen"><arg type="a(ssu)" direction="out"/></method>
   <signal name="Changed"/>
 </interface></node>"#;

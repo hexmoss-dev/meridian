@@ -640,15 +640,15 @@ mod tests {
     use super::*;
     use crate::{Bus, wait_until};
 
-    const NAME: &str = "org.meridian.Test";
-    const PATH: &str = "/org/meridian/Test";
-    const XML: &str = "<node><interface name='org.meridian.Test'>\
+    const NAME: &str = "io.github.meridian_de.Test";
+    const PATH: &str = "/io/github/meridian_de/Test";
+    const XML: &str = "<node><interface name='io.github.meridian_de.Test'>\
                        <method name='Echo'><arg type='s' direction='in'/><arg type='s' direction='out'/></method>\
                        <method name='Pipe'><arg type='h' direction='out'/></method>\
                        <method name='Fail'/>\
                        <property name='Shown' type='b' access='readwrite'/>\
                        </interface></node>";
-    const EXTRA_XML: &str = r#"<node><interface name="org.meridian.Extra">
+    const EXTRA_XML: &str = r#"<node><interface name="io.github.meridian_de.Extra">
                        <method name="PingExtra"/>
                        <property name="Count" type="u" access="read"/>
                        </interface></node>"#;
@@ -688,7 +688,7 @@ mod tests {
             .body()
             .deserialize()
             .expect("root xml");
-        assert!(root_xml.contains("<node name=\"org\"/>"), "{root_xml}");
+        assert!(root_xml.contains("<node name=\"io\"/>"), "{root_xml}");
 
         let obj_xml: String = client
             .call_method(Some(NAME), PATH, Some(INTROSPECTABLE), "Introspect", &())
@@ -696,8 +696,8 @@ mod tests {
             .body()
             .deserialize()
             .expect("object xml");
-        assert!(obj_xml.contains("org.meridian.Test"), "{obj_xml}");
-        assert!(obj_xml.contains("org.meridian.Extra"), "{obj_xml}");
+        assert!(obj_xml.contains("io.github.meridian_de.Test"), "{obj_xml}");
+        assert!(obj_xml.contains("io.github.meridian_de.Extra"), "{obj_xml}");
 
         let all: HashMap<String, OwnedValue> = client
             .call_method(Some(NAME), PATH, Some(PROPERTIES), "GetAll", &(NAME,))
@@ -713,7 +713,7 @@ mod tests {
                 PATH,
                 Some(PROPERTIES),
                 "Get",
-                &("org.meridian.Extra", "Count"),
+                &("io.github.meridian_de.Extra", "Count"),
             )
             .expect("Get Count")
             .body()
@@ -770,7 +770,10 @@ mod tests {
                     file.write_all(b"fd-ok").expect("write pipe");
                     Ok(Reply::with((OwnedFd::from(reader),)))
                 }
-                "Fail" => Err(("org.meridian.Error.Refused".to_owned(), "nope".to_owned())),
+                "Fail" => Err((
+                    "io.github.meridian_de.Error.Refused".to_owned(),
+                    "nope".to_owned(),
+                )),
                 _ => Ok(Reply::empty()),
             })
             .start(bus.address());
@@ -804,7 +807,8 @@ mod tests {
             .call_method(Some(NAME), PATH, Some(NAME), "Fail", &())
             .expect_err("Fail errors");
         assert!(
-            err.to_string().contains("org.meridian.Error.Refused"),
+            err.to_string()
+                .contains("io.github.meridian_de.Error.Refused"),
             "{err}"
         );
 

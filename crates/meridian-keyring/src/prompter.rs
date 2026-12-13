@@ -127,7 +127,7 @@ impl Prompter {
             .await
             .map_err(|_| PrompterError::Missing)?;
         let prompter = owner.to_string();
-        let path = format!("/org/meridian/keyring/prompt/p{number}");
+        let path = format!("/io/github/meridian_de/keyring/prompt/p{number}");
         let (sender, events) = mpsc::unbounded();
         let heard = prompter.clone();
         let answer = move |call: &Call<'_>| -> Answer {

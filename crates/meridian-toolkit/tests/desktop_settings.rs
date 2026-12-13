@@ -65,7 +65,7 @@ fn the_desktop_s_settings_are_read_whatever_waits_unread_on_the_shared_connectio
             }
             let panel: HashMap<&str, OwnedValue> = HashMap::from([("clock-seconds", value(true))]);
             Ok(Reply::with((HashMap::from([(
-                "org.meridian.panel",
+                "io.github.meridian_de.panel",
                 panel,
             )]),)))
         })

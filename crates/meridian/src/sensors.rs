@@ -22,9 +22,9 @@ use crate::{session, state::State};
 const SENSORS: &str = "net.hadess.SensorProxy";
 const SENSORS_PATH: &str = "/net/hadess/SensorProxy";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
-const DAEMON: &str = "org.meridian.Daemon";
-const BRIGHTNESS_PATH: &str = "/org/meridian/Brightness";
-const BRIGHTNESS: &str = "org.meridian.Brightness";
+const DAEMON: &str = "io.github.meridian_de.Daemon";
+const BRIGHTNESS_PATH: &str = "/io/github/meridian_de/Brightness";
+const BRIGHTNESS: &str = "io.github.meridian_de.Brightness";
 
 /// Sensor state kept by the compositor across ambient light, rotation, and
 /// proximity.

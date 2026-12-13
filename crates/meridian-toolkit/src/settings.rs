@@ -42,7 +42,7 @@
 //! the kind of device, as its own parts read them. A sandboxed app, or one
 //! on a desktop whose files are not there, reads them through the Settings
 //! portal instead, which tells the groups apps may read under
-//! `org.meridian.GROUP`; there they are read only.
+//! `io.github.meridian_de.GROUP`; there they are read only.
 
 use std::{
     any::Any,
@@ -80,7 +80,7 @@ pub enum SettingsError {
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
 const PORTAL_SETTINGS: &str = "org.freedesktop.portal.Settings";
-const NAMESPACES: &str = "org.meridian.*";
+const NAMESPACES: &str = "io.github.meridian_de.*";
 
 /// The preferences of one app, by its id, or the desktop's own settings.
 #[derive(Clone, PartialEq, Eq)]

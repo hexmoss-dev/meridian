@@ -47,7 +47,7 @@ fn the_mark_is_drawn_the_same_in_the_light_style_and_the_dark() {
     let mut command = session.command(SETTINGS);
     command.arg("about");
     let _app = session.client(command);
-    let window = compositor.wait_window("org.meridian.Settings").id;
+    let window = compositor.wait_window("io.github.meridian_de.settings").id;
     compositor.move_window(window, 0, 0);
     let shows = |gap: [u8; 3]| {
         let image = compositor.screenshot();

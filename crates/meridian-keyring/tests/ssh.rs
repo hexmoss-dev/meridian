@@ -188,7 +188,14 @@ fn a_kept_passphrase_unlocks_the_key_without_asking() {
     let user = User::answering(&home, &[("keep", Some(PASSPHRASE))]);
     assert!(sign(&home, "locked"));
     assert_eq!(user.asked().len(), 1);
-    let kept = home.secret_tool(&["search", "xdg:schema", "org.meridian.keyring.SshKey"], "");
+    let kept = home.secret_tool(
+        &[
+            "search",
+            "xdg:schema",
+            "io.github.meridian_de.keyring.SshKey",
+        ],
+        "",
+    );
     assert!(kept.contains("locked@test"), "{kept}");
     drop(user);
     home.restart();

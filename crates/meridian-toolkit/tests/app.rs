@@ -7253,7 +7253,7 @@ fn the_desktop_s_settings_are_read_and_followed_through_the_portal() {
                 ("height", value(4000u32)),
             ]);
             Ok(Reply::with((HashMap::from([(
-                "org.meridian.panel",
+                "io.github.meridian_de.panel",
                 panel,
             )]),)))
         })
@@ -7291,7 +7291,7 @@ fn the_desktop_s_settings_are_read_and_followed_through_the_portal() {
             PORTAL_PATH,
             "org.freedesktop.portal.Settings",
             "SettingChanged",
-            &("org.meridian.panel", "clock-seconds", value(false)),
+            &("io.github.meridian_de.panel", "clock-seconds", value(false)),
         );
         run_until("told the change", || {
             app.with(|reader| !reader.panel.clock_seconds && reader.panel.world_clocks.len() == 1)
@@ -7334,7 +7334,11 @@ fn changes_the_portal_says_before_answering_a_read_do_not_stall_it() {
             let connection = said.get().expect("the portal's connection");
             // More than a stream left unread holds, the last what it answers.
             for said in 0..100 {
-                let change = ("org.meridian.panel", "clock-seconds", value(said % 2 == 1));
+                let change = (
+                    "io.github.meridian_de.panel",
+                    "clock-seconds",
+                    value(said % 2 == 1),
+                );
                 connection
                     .emit_signal(
                         None::<&str>,
@@ -7347,7 +7351,7 @@ fn changes_the_portal_says_before_answering_a_read_do_not_stall_it() {
             }
             let panel: HashMap<&str, OwnedValue> = HashMap::from([("clock-seconds", value(true))]);
             Ok(Reply::with((HashMap::from([(
-                "org.meridian.panel",
+                "io.github.meridian_de.panel",
                 panel,
             )]),)))
         })
@@ -7412,7 +7416,7 @@ fn portal_settings_do_not_block_ui_thread_while_portal_is_slow() {
             std::thread::sleep(Duration::from_millis(600));
             let panel: HashMap<&str, OwnedValue> = HashMap::from([("clock-seconds", value(true))]);
             Ok(Reply::with((HashMap::from([(
-                "org.meridian.panel",
+                "io.github.meridian_de.panel",
                 panel,
             )]),)))
         })

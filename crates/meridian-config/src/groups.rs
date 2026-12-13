@@ -131,7 +131,7 @@ impl Default for Dock {
         Self {
             favorite_apps: [
                 "default:browser",
-                "io.github.sachesi.spiral.desktop",
+                "io.github.meridian_de.spiral.desktop",
                 "default:terminal",
             ]
             .map(ToOwned::to_owned)
@@ -2227,7 +2227,7 @@ impl Group for Appearance {
 }
 
 /// Corner shape for toolkit apps running under another compositor, where
-/// the Settings portal does not serve `org.meridian.appearance`.
+/// the Settings portal does not serve `io.github.meridian_de.appearance`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Keys)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct StandaloneAppearance {

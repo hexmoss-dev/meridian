@@ -32,9 +32,9 @@ use crate::{
     window::{Message as Shown, Page, Ui},
 };
 
-const DAEMON: &str = "org.meridian.Daemon";
-const AUDIO_PATH: &str = "/org/meridian/Audio";
-const AUDIO: &str = "org.meridian.Audio";
+const DAEMON: &str = "io.github.meridian_de.Daemon";
+const AUDIO_PATH: &str = "/io/github/meridian_de/Audio";
+const AUDIO: &str = "io.github.meridian_de.Audio";
 const LOUDER: f64 = 1.5;
 /// A volume the user moved is not moved back by what the daemon said
 /// before for this long.

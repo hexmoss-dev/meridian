@@ -48,7 +48,7 @@ use crate::{
 };
 
 /// The schema of the passphrases kept in the login keyring.
-pub const SCHEMA: &str = "org.meridian.keyring.SshKey";
+pub const SCHEMA: &str = "io.github.meridian_de.keyring.SshKey";
 const MAX_CLIENTS: usize = 64;
 const MAX_KEYS: usize = 64;
 const MAX_PUBLIC_KEY: u64 = 16 * 1024;
@@ -263,9 +263,9 @@ struct Load {
 }
 
 /// What Settings shows of the ssh keys, on the daemon's connection.
-pub const KEYRING_PATH: &str = "/org/meridian/Keyring";
-pub const KEYRING: &str = "org.meridian.Keyring1";
-const KEYRING_XML: &str = r#"<interface name="org.meridian.Keyring1">
+pub const KEYRING_PATH: &str = "/io/github/meridian_de/Keyring";
+pub const KEYRING: &str = "io.github.meridian_de.Keyring1";
+const KEYRING_XML: &str = r#"<interface name="io.github.meridian_de.Keyring1">
   <method name="SshKeys"><arg type="a(ssb)" name="keys" direction="out"/></method>
   <method name="LockSshKey"><arg type="s" name="path" direction="in"/></method>
   <signal name="SshKeysChanged"/>
@@ -715,7 +715,7 @@ fn export_keys(daemon: &Daemon, keys: &Path, agent: &Path) {
         if !call.caller.is_session() {
             return Err(Refusal::new(
                 crate::service::ACCESS_DENIED,
-                "sandboxed applications cannot access org.meridian.Keyring1".to_owned(),
+                "sandboxed applications cannot access io.github.meridian_de.Keyring1".to_owned(),
             ));
         }
         match call.member {

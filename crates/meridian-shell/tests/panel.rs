@@ -167,7 +167,7 @@ impl Panel {
         let bus = panel.session.session_bus();
         let connection = bus.connect();
         wait_until("the shell on the bus", || {
-            bus.has_owner(&connection, "org.meridian.Shell")
+            bus.has_owner(&connection, "io.github.meridian_de.Shell")
         });
         panel.session.compositor().settle();
         (panel, started)
@@ -190,8 +190,8 @@ impl Panel {
             .session_bus()
             .connect()
             .call_method(
-                Some("org.meridian.Shell"),
-                "/org/meridian/Shell",
+                Some("io.github.meridian_de.Shell"),
+                "/io/github/meridian_de/Shell",
                 Some("org.gtk.Actions"),
                 "Activate",
                 &(action, parameters, HashMap::<String, OwnedValue>::new()),
@@ -2959,15 +2959,15 @@ fn the_on_screen_keyboard_toggle_shows_while_there_are_keys_and_brings_them_up_a
     wait_until("the keys down", || !compositor.on_screen_keyboard(None));
 }
 
-const PRIVACY_PATH: &str = "/org/meridian/Privacy";
-const PRIVACY_XML: &str = r#"<node><interface name="org.meridian.Privacy">
+const PRIVACY_PATH: &str = "/io/github/meridian_de/Privacy";
+const PRIVACY_XML: &str = r#"<node><interface name="io.github.meridian_de.Privacy">
   <property name="Recording" type="as" access="read"/>
   <property name="Filming" type="b" access="read"/>
   <property name="SharingScreen" type="b" access="read"/>
 </interface></node>"#;
 
 fn privacy(panel: &Panel) -> Service {
-    Service::builder("org.meridian.Daemon")
+    Service::builder("io.github.meridian_de.Daemon")
         .properties(
             PRIVACY_PATH,
             PRIVACY_XML,
@@ -3116,8 +3116,8 @@ fn over_a_fullscreen_window_a_chip_shows_while_an_app_records() {
     wait_until("the chip gone with the window", || !chip());
 }
 
-const SHARING_PATH: &str = "/org/meridian/Sharing";
-const SHARING_XML: &str = r#"<node><interface name="org.meridian.Sharing">
+const SHARING_PATH: &str = "/io/github/meridian_de/Sharing";
+const SHARING_XML: &str = r#"<node><interface name="io.github.meridian_de.Sharing">
   <method name="Stop"/>
   <property name="Controlled" type="b" access="read"/>
 </interface></node>"#;
@@ -3495,7 +3495,7 @@ fn an_applet_card_drops_sliders_with_invalid_bounds_without_panicking() {
     let bus = panel.session.session_bus();
     let connection = bus.connect();
     assert!(
-        bus.has_owner(&connection, "org.meridian.Shell"),
+        bus.has_owner(&connection, "io.github.meridian_de.Shell"),
         "meridian-shell crashed on invalid slider"
     );
     wait_until("the button heard", || {
@@ -3756,7 +3756,7 @@ fn an_applet_card_opens_its_settings() {
             let applications = session.directory().join("data/applications");
             fs::create_dir_all(&applications).expect("the folder of apps");
             fs::write(
-                applications.join("org.meridian.Settings.desktop"),
+                applications.join("io.github.meridian_de.settings.desktop"),
                 format!(
                     "[Desktop Entry]\nType=Application\nName=Settings\n\
                      Exec=sh -c \"echo $1 $2 ${{XDG_ACTIVATION_TOKEN:-none}} >> {}\" settings\n",
@@ -3895,7 +3895,10 @@ fn keyring(
     const OPENED: &str = "/org/freedesktop/secrets/session/s1";
     let path = |path: &str| OwnedObjectPath::try_from(path).expect("a path");
     let attributes = HashMap::from([
-        ("xdg:schema".to_owned(), "org.meridian.Applet".to_owned()),
+        (
+            "xdg:schema".to_owned(),
+            "io.github.meridian_de.Applet".to_owned(),
+        ),
         ("instance".to_owned(), instance.to_owned()),
         ("key".to_owned(), key.to_owned()),
     ]);

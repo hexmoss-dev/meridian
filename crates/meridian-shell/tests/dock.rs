@@ -1410,7 +1410,7 @@ fn the_overview_keeps_its_card_above_the_dock_that_comes_out_for_it() {
     );
 }
 
-const SPIRAL: &str = "io.github.sachesi.spiral";
+const SPIRAL: &str = "io.github.meridian_de.spiral";
 
 /// How wide the plate is with `pinned`, or the pins the schema gives, Alpha
 /// being the default browser and Beta the default terminal; the default file

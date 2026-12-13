@@ -60,7 +60,7 @@ const MAX_SESSIONS: usize = 64;
 const MAX_PROMPTS: usize = 16;
 const MAX_PENDING_CALLS: usize = 64;
 /// Attribute tagging items owned by a sandboxed app on `org.freedesktop.secrets`.
-pub const APP_ATTRIBUTE: &str = "org.meridian.app_id";
+pub const APP_ATTRIBUTE: &str = "io.github.meridian_de.app_id";
 
 /// Who made a D-Bus call to the keyring.
 #[derive(Debug, Clone, PartialEq, Eq)]

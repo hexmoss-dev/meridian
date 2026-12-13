@@ -74,8 +74,8 @@ check:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --locked -- -D warnings
     mkdir -p {{check_dir}}
-    {{paths}} data/org.meridian.Settings.desktop.in > {{check_dir}}/org.meridian.Settings.desktop
-    desktop-file-validate {{check_dir}}/org.meridian.Settings.desktop
+    {{paths}} data/io.github.meridian_de.settings.desktop.in > {{check_dir}}/io.github.meridian_de.settings.desktop
+    desktop-file-validate {{check_dir}}/io.github.meridian_de.settings.desktop
 
 # Every crate's tests, each in a process of its own (cargo-nextest, settings in
 # .config/nextest.toml). They run a headless compositor on the GPU's render node.
@@ -172,10 +172,10 @@ install:
     for socket in meridian-keyring meridian-keyring-ssh; do install -Dm644 data/$socket.socket {{userunitdir}}/$socket.socket; ln -sf ../$socket.socket {{userunitdir}}/sockets.target.wants/$socket.socket; done
     # Display managers list the sessions they can start from wayland-sessions.
     {{paths}} data/meridian.desktop.in | install -Dm644 /dev/stdin {{datadir}}/wayland-sessions/meridian.desktop
-    {{paths}} data/org.meridian.Settings.desktop.in | install -Dm644 /dev/stdin {{datadir}}/applications/org.meridian.Settings.desktop
-    # A stream from a PC is started from the Control Center or Settings; the
-    # entry an earlier install left runs a command that is no longer there.
-    rm -f {{datadir}}/applications/org.meridian.Stream.desktop
+    {{paths}} data/io.github.meridian_de.settings.desktop.in | install -Dm644 /dev/stdin {{datadir}}/applications/io.github.meridian_de.settings.desktop
+    # Remove desktop entries and icons left by earlier installs under old IDs.
+    rm -f {{datadir}}/applications/org.meridian.Settings.desktop {{datadir}}/applications/org.meridian.Stream.desktop
+    rm -f {{datadir}}/icons/hicolor/scalable/apps/org.meridian.Settings.svg {{datadir}}/icons/hicolor/symbolic/apps/org.meridian.Settings-symbolic.svg
     # Search shows Screen Time's icon as an app's.
     install -Dm644 data/icons/screen-time-symbolic.svg {{datadir}}/icons/hicolor/scalable/apps/screen-time-symbolic.svg
     # The desktop's own icons, found by name as the compositor draws its
@@ -200,7 +200,8 @@ install:
     {{paths}} data/item-menu/meridian-wallpaper.desktop.in | install -Dm644 /dev/stdin {{datadir}}/spiral/item-menu/meridian-wallpaper.desktop
     # The top bar's sound, the volume keys and the desktop's sounds go through
     # the daemon over D-Bus, which starts it when first asked.
-    {{paths}} data/org.meridian.Daemon.service.in | install -Dm644 /dev/stdin {{datadir}}/dbus-1/services/org.meridian.Daemon.service
+    {{paths}} data/io.github.meridian_de.Daemon.service.in | install -Dm644 /dev/stdin {{datadir}}/dbus-1/services/io.github.meridian_de.Daemon.service
+    rm -f {{datadir}}/dbus-1/services/org.meridian.Daemon.service
     {{paths}} data/org.freedesktop.impl.portal.desktop.meridian.service.in | install -Dm644 /dev/stdin {{datadir}}/dbus-1/services/org.freedesktop.impl.portal.desktop.meridian.service
     # The English is built in; each translation is a catalog in its language's folder.
     for file in {{translations}}; do install -Dm644 $file {{datadir}}/locale/$(basename $(dirname $file))/$(basename $file); done
@@ -228,7 +229,7 @@ uninstall:
     rm -f {{pamdir}}/pam_meridian_keyring.so
     rm -f {{sysusersdir}}/meridian-dm.conf {{tmpfilesdir}}/meridian-dm.conf {{systemunitdir}}/meridian-dm.service {{systemunitdir}}/meridian-dmem.service {{systemunitdir}}/meridian-ddc.socket {{systemunitdir}}/meridian-ddc.service {{systemunitdir}}/meridian-uinput.socket {{systemunitdir}}/meridian-uinput.service
     rm -f {{sysconfdir}}/udev/rules.d/60-meridian-i2c.rules {{sysconfdir}}/udev/rules.d/60-meridian-uinput.rules {{sysconfdir}}/modules-load.d/meridian-i2c.conf
-    rm -f {{datadir}}/wayland-sessions/meridian.desktop {{datadir}}/applications/org.meridian.Settings.desktop {{datadir}}/applications/org.meridian.Stream.desktop {{datadir}}/applications/meridian-mimeapps.list
+    rm -f {{datadir}}/wayland-sessions/meridian.desktop {{datadir}}/applications/io.github.meridian_de.settings.desktop {{datadir}}/applications/org.meridian.Settings.desktop {{datadir}}/applications/org.meridian.Stream.desktop {{datadir}}/applications/meridian-mimeapps.list
     rm -f {{datadir}}/spiral/desktop-menu/meridian-background.desktop {{datadir}}/spiral/desktop-menu/meridian-displays.desktop
     rm -f {{datadir}}/spiral/item-menu/meridian-wallpaper.desktop
     rm -f {{datadir}}/meridian/locale-data.postcard {{datadir}}/meridian/locale-data-LICENSE.txt
@@ -237,7 +238,7 @@ uninstall:
     rm -f {{datadir}}/icons/hicolor/scalable/apps/screen-time-symbolic.svg
     for icon in data/icons/*.svg; do rm -f {{datadir}}/icons/hicolor/scalable/actions/$(basename $icon); done
     rm -f {{datadir}}/icons/hicolor/scalable/apps/meridian.svg {{datadir}}/icons/hicolor/scalable/apps/meridian-light.svg {{datadir}}/icons/hicolor/symbolic/apps/meridian-symbolic.svg
-    rm -f {{datadir}}/icons/hicolor/scalable/apps/org.meridian.Settings.svg {{datadir}}/icons/hicolor/symbolic/apps/org.meridian.Settings-symbolic.svg
+    rm -f {{datadir}}/icons/hicolor/scalable/apps/io.github.meridian_de.settings.svg {{datadir}}/icons/hicolor/symbolic/apps/io.github.meridian_de.settings-symbolic.svg {{datadir}}/icons/hicolor/scalable/apps/org.meridian.Settings.svg {{datadir}}/icons/hicolor/symbolic/apps/org.meridian.Settings-symbolic.svg
     rm -rf {{datadir}}/icons/Meridian
     for theme in {{cursor_themes}}; do rm -rf {{datadir}}/icons/$theme; done
     rm -rf {{datadir}}/sounds/Meridian
@@ -246,7 +247,7 @@ uninstall:
     for part in meridian-shell meridian-lock meridian-polkit-agent meridian-keyboard meridian-daemon meridian-portal meridian-stream; do rm -f {{userunitdir}}/$part.service; done
     rm -f {{userunitdir}}/meridian-keyring.service
     for socket in meridian-keyring meridian-keyring-ssh; do rm -f {{userunitdir}}/$socket.socket {{userunitdir}}/sockets.target.wants/$socket.socket; done
-    rm -f {{datadir}}/dbus-1/services/org.meridian.Daemon.service {{datadir}}/dbus-1/services/org.freedesktop.impl.portal.desktop.meridian.service
+    rm -f {{datadir}}/dbus-1/services/io.github.meridian_de.Daemon.service {{datadir}}/dbus-1/services/org.meridian.Daemon.service {{datadir}}/dbus-1/services/org.freedesktop.impl.portal.desktop.meridian.service
     for file in {{translations}}; do rm -f {{datadir}}/locale/$(basename $(dirname $file))/$(basename $file); done
     [ -n "{{destdir}}" ] || glib-compile-schemas {{datadir}}/glib-2.0/schemas || true
     [ -n "{{destdir}}" ] || update-desktop-database -q {{datadir}}/applications || true

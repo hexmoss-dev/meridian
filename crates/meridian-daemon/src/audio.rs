@@ -1,8 +1,8 @@
-//! org.meridian.Audio: the sound outputs and inputs, the default ones'
+//! `io.github.meridian_de.Audio`: the sound outputs and inputs, the default ones'
 //! volumes, and the apps playing sound with theirs, for the top bar, the
 //! volume keys and Settings; and the desktop's sounds, played as asked.
 //! How loud both are, told in `Levels` every moment to those who asked.
-//! org.meridian.Privacy: which apps record sound, and whether a camera
+//! `io.github.meridian_de.Privacy`: which apps record sound, and whether a camera
 //! films or the screen is shared, for the top bar to show. What changes is announced by `PropertiesChanged`.
 
 use std::{
@@ -28,8 +28,8 @@ use crate::{
     sounds::{self, Sounds},
 };
 
-const PATH: &str = "/org/meridian/Audio";
-const INTERFACE: &str = "org.meridian.Audio";
+const PATH: &str = "/io/github/meridian_de/Audio";
+const INTERFACE: &str = "io.github.meridian_de.Audio";
 const PROPERTY_NAMES: [&str; 18] = [
     "Available",
     "Volume",
@@ -50,8 +50,8 @@ const PROPERTY_NAMES: [&str; 18] = [
     "InputProfiles",
     "InputProfile",
 ];
-const PRIVACY_PATH: &str = "/org/meridian/Privacy";
-const PRIVACY: &str = "org.meridian.Privacy";
+const PRIVACY_PATH: &str = "/io/github/meridian_de/Privacy";
+const PRIVACY: &str = "io.github.meridian_de.Privacy";
 const PRIVACY_PROPERTY_NAMES: [&str; 3] = ["Recording", "Filming", "SharingScreen"];
 const MAX_VOLUME: f64 = 1.5;
 const LEVELS_EVERY: Duration = Duration::from_millis(50);
@@ -110,7 +110,7 @@ fn finite(value: f64) -> fdo::Result<f64> {
         .ok_or_else(|| fdo::Error::InvalidArgs(format!("{value} is not finite")))
 }
 
-#[zbus::interface(name = "org.meridian.Audio")]
+#[zbus::interface(name = "io.github.meridian_de.Audio")]
 impl Served {
     async fn set_volume(&self, volume: f64) -> fdo::Result<()> {
         self.set(Set::Volume(finite(volume)?)).await
@@ -321,7 +321,7 @@ impl PrivacyServed {
     }
 }
 
-#[zbus::interface(name = "org.meridian.Privacy")]
+#[zbus::interface(name = "io.github.meridian_de.Privacy")]
 impl PrivacyServed {
     #[zbus(property)]
     fn recording(&self) -> fdo::Result<Vec<String>> {

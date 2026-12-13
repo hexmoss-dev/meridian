@@ -1,4 +1,4 @@
-//! The shell on the session bus, at `org.meridian.Shell`: the actions the
+//! The shell on the session bus, at `io.github.meridian_de.Shell`: the actions the
 //! compositor and the other parts of the session call, over the
 //! `org.gtk.Actions` interface, and the objects others read there.
 
@@ -17,8 +17,8 @@ use zbus::{
     zvariant::OwnedValue,
 };
 
-pub const NAME: &str = "org.meridian.Shell";
-const PATH: &str = "/org/meridian/Shell";
+pub const NAME: &str = "io.github.meridian_de.Shell";
+const PATH: &str = "/io/github/meridian_de/Shell";
 const INTROSPECTION: &str = r#"<node><interface name="org.gtk.Actions">
   <method name="Activate">
     <arg type="s" direction="in"/><arg type="av" direction="in"/>

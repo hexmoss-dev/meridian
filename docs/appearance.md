@@ -38,7 +38,7 @@ each corner as a plain circular arc in place of the curve that eases into its
 sides.
 
 In a Meridian session, both keys live in `appearance.toml`. On another
-compositor whose Settings portal does not serve `org.meridian.appearance`,
+compositor whose Settings portal does not serve `io.github.meridian_de.appearance`,
 toolkit apps follow the active portal's light/dark style and accent color,
 default to `default` corners (15 px window corners) with circular arcs
 (`simple-corners = true`), and read an optional

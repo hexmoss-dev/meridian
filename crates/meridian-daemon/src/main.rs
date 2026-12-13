@@ -1,5 +1,5 @@
 //! meridian-daemon: the session's sound, the desktop's sounds and the
-//! displays' brightness on D-Bus, as org.meridian.Daemon, for the top bar,
+//! displays' brightness on D-Bus, as `io.github.meridian_de.Daemon`, for the top bar,
 //! the keys and the shell. D-Bus starts it when first asked.
 
 mod audio;
@@ -24,7 +24,7 @@ use meridian_loop::Loop;
 
 use crate::{audio::Audio, brightness::Brightness};
 
-const NAME: &str = "org.meridian.Daemon";
+const NAME: &str = "io.github.meridian_de.Daemon";
 
 fn main() -> ExitCode {
     meridian_malloc::share_arenas();

@@ -1,4 +1,4 @@
 [D-BUS Service]
-Name=org.meridian.Daemon
+Name=io.github.meridian_de.Daemon
 Exec=@libexecdir@/meridian-daemon
 SystemdService=meridian-daemon.service
