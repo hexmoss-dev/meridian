@@ -20,6 +20,49 @@ const SEEK_BAR_MIN_WIDTH: f32 = 120.0;
 const SEEK_BAR_NARROW_MIN_WIDTH: f32 = 72.0;
 const VOLUME_SLIDER_WIDTH: f32 = 64.0;
 const SPEED_PRESETS: &[f32] = &[0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+pub(super) const CONTROLS_HIDE_DELAY: Duration = Duration::from_secs(3);
+
+pub(super) struct ControlsAutoHide {
+    pub(super) hidden: bool,
+    pub(super) hovered: bool,
+    pub(super) focused: bool,
+    pub(super) scrubbing: bool,
+    pub(super) timer: Option<meridian_loop::Source>,
+    pub(super) delay: Duration,
+}
+
+impl ControlsAutoHide {
+    pub(super) fn new() -> Self {
+        Self {
+            hidden: false,
+            hovered: false,
+            focused: false,
+            scrubbing: false,
+            timer: None,
+            delay: CONTROLS_HIDE_DELAY,
+        }
+    }
+
+    pub(super) fn can_auto_hide(state: &VideoState) -> bool {
+        state.playing && !state.ended && !state.buffering && state.error.is_none()
+    }
+
+    pub(super) fn is_held(&self) -> bool {
+        self.hovered || self.focused || self.scrubbing
+    }
+
+    pub(super) fn cancel(&mut self) {
+        self.timer = None;
+    }
+
+    pub(super) fn reset_on_unmount(&mut self) {
+        self.timer = None;
+        self.hovered = false;
+        self.focused = false;
+        self.scrubbing = false;
+        self.hidden = false;
+    }
+}
 
 #[track_caller]
 pub(super) fn controls_view<M: Clone + 'static>(

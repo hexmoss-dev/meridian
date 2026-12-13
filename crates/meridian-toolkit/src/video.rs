@@ -25,18 +25,14 @@ mod stream;
 mod subtitles;
 mod worker;
 
-#[cfg(feature = "streaming")]
-use std::cell::Cell;
-#[cfg(feature = "streaming")]
-use std::rc::Weak;
 use std::{
     any::Any,
-    cell::RefCell,
+    cell::{Cell, RefCell},
     fmt,
     hash::{Hash, Hasher},
     io,
     path::Path,
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::{
         Arc, Mutex, PoisonError,
         atomic::Ordering,
@@ -60,6 +56,7 @@ pub use meridian_media::{
     subtitles::{Cue, SubtitleError, Subtitles},
     vpx::available as vpx_available,
 };
+use meridian_motion::Spring;
 
 #[cfg(feature = "streaming")]
 pub use self::stream::{QualityOption, StreamOptions};
@@ -74,7 +71,10 @@ use crate::{
     error::ArcError,
     sender::Sender as AppSender,
     subscription::Subscription,
-    view::{Align, Insets, WidgetInput, WidgetLayout, WidgetLook, frame_sink_contain},
+    view::{
+        Align, Insets, PointerEvent, Widget, WidgetInput, WidgetLayout, WidgetLook, WidgetMotion,
+        frame_sink_contain,
+    },
 };
 
 const KEYBOARD_SEEK_STEP: Duration = Duration::from_secs(5);
@@ -196,6 +196,7 @@ struct VideoPlayerInner {
     inhibitor: Arc<inhibit::SleepInhibitor>,
     metadata: Arc<Mutex<(VideoMetadata, u64)>>,
     mpris: RefCell<Option<mpris::MprisHandle>>,
+    controls: RefCell<controls::ControlsAutoHide>,
     #[cfg(feature = "streaming")]
     app_qualities: Option<stream::AppQualities>,
     #[cfg(feature = "streaming")]
@@ -226,11 +227,126 @@ impl VideoPlayerInner {
             inhibitor,
             metadata: Arc::new(Mutex::new((VideoMetadata::default(), 0))),
             mpris: RefCell::new(None),
+            controls: RefCell::new(controls::ControlsAutoHide::new()),
             #[cfg(feature = "streaming")]
             app_qualities,
             #[cfg(feature = "streaming")]
             swap_gen: Cell::new(0),
         })
+    }
+
+    fn state(&self) -> VideoState {
+        let position_ms = self
+            .shared
+            .scrub_position_ms()
+            .unwrap_or_else(|| self.shared.position_ms.load(Ordering::Acquire));
+        let position = Duration::from_millis(position_ms);
+        let coded_size = *self
+            .shared
+            .coded_size
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let (audio_tracks, active_audio_track, qualities, active_quality) = {
+            let catalog = self
+                .shared
+                .catalog
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            (
+                catalog.audio_tracks.clone(),
+                catalog.active_audio_track,
+                catalog.qualities.clone(),
+                catalog.active_quality,
+            )
+        };
+        let (subtitle_tracks, active_subtitle_track, subtitle_lines) =
+            self.shared.subtitle_snapshot(position);
+        VideoState {
+            playing: self.shared.playing.load(Ordering::Acquire),
+            ended: self.shared.ended.load(Ordering::Acquire),
+            buffering: self.shared.buffering.load(Ordering::Acquire),
+            buffered: Duration::from_millis(self.shared.buffered_ms.load(Ordering::Acquire)),
+            muted: self.shared.muted.load(Ordering::Acquire),
+            volume: self.shared.volume(),
+            rate: self.shared.rate(),
+            has_audio: self.shared.has_audio.load(Ordering::Acquire),
+            position,
+            duration: Duration::from_millis(self.shared.duration_ms.load(Ordering::Acquire)),
+            coded_size,
+            transform: *self.transform.borrow(),
+            audio_tracks,
+            active_audio_track,
+            subtitle_tracks,
+            active_subtitle_track,
+            subtitle_lines,
+            qualities,
+            active_quality,
+            error: self.shared.error_message(),
+        }
+    }
+
+    fn show_controls_and_cancel(&self) {
+        let was_hidden = {
+            let mut controls = self.controls.borrow_mut();
+            let was_hidden = controls.hidden;
+            controls.hidden = false;
+            controls.scrubbing = false;
+            controls.cancel();
+            was_hidden
+        };
+        if was_hidden {
+            self.shared.signal();
+        }
+    }
+
+    fn note_controls_activity(self: &Rc<Self>) {
+        let was_hidden = {
+            let mut controls = self.controls.borrow_mut();
+            let was_hidden = controls.hidden;
+            controls.hidden = false;
+            controls.cancel();
+            if !controls.is_held() && controls::ControlsAutoHide::can_auto_hide(&self.state()) {
+                let delay = controls.delay;
+                controls.timer = Some(arm_controls_hide_timer(self, delay));
+            }
+            was_hidden
+        };
+        if was_hidden {
+            self.shared.signal();
+        }
+    }
+
+    fn update_controls_hold(self: &Rc<Self>, update: impl FnOnce(&mut controls::ControlsAutoHide)) {
+        let revealed = {
+            let mut controls = self.controls.borrow_mut();
+            let was_hidden = controls.hidden;
+            update(&mut controls);
+            if controls.is_held() {
+                controls.hidden = false;
+                controls.cancel();
+            } else if !controls.hidden && controls::ControlsAutoHide::can_auto_hide(&self.state()) {
+                let delay = controls.delay;
+                controls.timer = Some(arm_controls_hide_timer(self, delay));
+            }
+            was_hidden && !controls.hidden
+        };
+        if revealed {
+            self.shared.signal();
+        }
+    }
+
+    fn sync_controls_visibility(self: &Rc<Self>, state: &VideoState) -> bool {
+        let mut controls = self.controls.borrow_mut();
+        if !controls::ControlsAutoHide::can_auto_hide(state) || controls.is_held() {
+            controls.hidden = false;
+            controls.cancel();
+            return true;
+        }
+        if !controls.hidden && controls.timer.is_none() {
+            let delay = controls.delay;
+            controls.timer = Some(arm_controls_hide_timer(self, delay));
+        }
+        !controls.hidden
     }
 
     fn mpris_context(&self) -> mpris::MprisContext {
@@ -457,12 +573,14 @@ impl VideoPlayer {
     pub fn play(&self) {
         self.0.shared.stopped.store(false, Ordering::Release);
         self.0.inhibitor.ensure_started();
+        self.0.note_controls_activity();
         self.send_cmd(Command::Play);
     }
 
     /// Pauses playback at the current frame.
     pub fn pause(&self) {
         self.0.shared.stopped.store(false, Ordering::Release);
+        self.0.show_controls_and_cancel();
         self.send_cmd(Command::Pause);
     }
 
@@ -471,6 +589,7 @@ impl VideoPlayer {
         self.0.shared.playing.store(false, Ordering::Release);
         self.0.shared.buffering.store(false, Ordering::Release);
         self.0.shared.stopped.store(true, Ordering::Release);
+        self.0.show_controls_and_cancel();
         self.0.shared.signal();
         self.send_cmd(Command::Stop);
     }
@@ -487,11 +606,18 @@ impl VideoPlayer {
     /// Previews a scrub position while dragging the seek bar without seeking the
     /// underlying decoder until [`Self::seek`] is called.
     pub fn scrub(&self, position: Duration) {
+        self.0.update_controls_hold(|controls| {
+            controls.scrubbing = true;
+        });
         let _ = self.0.shared.set_scrub(position);
     }
 
     /// Seeks to `position` (clamped to the video's duration).
     pub fn seek(&self, position: Duration) {
+        self.0.update_controls_hold(|controls| {
+            controls.scrubbing = false;
+        });
+        self.0.note_controls_activity();
         // Hold the target position in `scrub` until the worker finishes `seek_to`
         // so the seek bar does not snap back to the pre-seek timestamp mid-decode.
         let generation = self.0.shared.set_scrub(position);
@@ -500,6 +626,7 @@ impl VideoPlayer {
 
     /// Mutes or unmutes audio playback without altering [`Self::volume`].
     pub fn set_muted(&self, muted: bool) {
+        self.0.note_controls_activity();
         self.send_cmd(Command::SetMuted(muted));
     }
 
@@ -511,6 +638,7 @@ impl VideoPlayer {
 
     /// Sets audio volume in `0.0..=1.0`, independent of mute state.
     pub fn set_volume(&self, volume: f32) {
+        self.0.note_controls_activity();
         let clamped = self.0.shared.set_volume(volume);
         self.send_cmd(Command::SetVolume(clamped));
     }
@@ -522,6 +650,7 @@ impl VideoPlayer {
 
     /// Sets playback speed clamped to [`PLAYBACK_RATES`] (`0.5..=2.0`).
     pub fn set_rate(&self, rate: f32) {
+        self.0.note_controls_activity();
         let clamped = self.0.shared.set_rate(rate);
         self.send_cmd(Command::SetRate(clamped));
     }
@@ -533,6 +662,7 @@ impl VideoPlayer {
 
     /// Selects an audio track by its index in [`VideoState::audio_tracks`].
     pub fn select_audio_track(&self, index: usize) {
+        self.0.note_controls_activity();
         self.send_cmd(Command::SelectAudioTrack(index));
     }
 
@@ -560,6 +690,7 @@ impl VideoPlayer {
 
     /// Selects a subtitle track by its index, or `None` to hide subtitles.
     pub fn select_subtitle_track(&self, index: Option<usize>) {
+        self.0.note_controls_activity();
         let changed = self
             .0
             .shared
@@ -602,6 +733,7 @@ impl VideoPlayer {
     /// preserving the current playback position and play/pause state.
     #[cfg(feature = "streaming")]
     pub fn select_quality(&self, index: usize) {
+        self.0.note_controls_activity();
         if let Some(app_q) = &self.0.app_qualities {
             self.swap_app_quality(app_q, index);
             return;
@@ -731,56 +863,7 @@ impl VideoPlayer {
 
     /// Current playback state snapshot.
     pub fn state(&self) -> VideoState {
-        let position_ms = self
-            .0
-            .shared
-            .scrub_position_ms()
-            .unwrap_or_else(|| self.0.shared.position_ms.load(Ordering::Acquire));
-        let position = Duration::from_millis(position_ms);
-        let coded_size = *self
-            .0
-            .shared
-            .coded_size
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let (audio_tracks, active_audio_track, qualities, active_quality) = {
-            let catalog = self
-                .0
-                .shared
-                .catalog
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            (
-                catalog.audio_tracks.clone(),
-                catalog.active_audio_track,
-                catalog.qualities.clone(),
-                catalog.active_quality,
-            )
-        };
-        let (subtitle_tracks, active_subtitle_track, subtitle_lines) =
-            self.0.shared.subtitle_snapshot(position);
-        VideoState {
-            playing: self.0.shared.playing.load(Ordering::Acquire),
-            ended: self.0.shared.ended.load(Ordering::Acquire),
-            buffering: self.0.shared.buffering.load(Ordering::Acquire),
-            buffered: Duration::from_millis(self.0.shared.buffered_ms.load(Ordering::Acquire)),
-            muted: self.0.shared.muted.load(Ordering::Acquire),
-            volume: self.0.shared.volume(),
-            rate: self.0.shared.rate(),
-            has_audio: self.0.shared.has_audio.load(Ordering::Acquire),
-            position,
-            duration: Duration::from_millis(self.0.shared.duration_ms.load(Ordering::Acquire)),
-            coded_size,
-            transform: *self.0.transform.borrow(),
-            audio_tracks,
-            active_audio_track,
-            subtitle_tracks,
-            active_subtitle_track,
-            subtitle_lines,
-            qualities,
-            active_quality,
-            error: self.0.shared.error_message(),
-        }
+        self.0.state()
     }
 
     /// The underlying [`FrameSink`] displaying decoded video frames.
@@ -1073,37 +1156,578 @@ fn watch_updates(player: VideoPlayer, sender: AppSender<VideoState>) -> Option<B
     Some(Box::new(task))
 }
 
+fn arm_controls_hide_timer(inner: &Rc<VideoPlayerInner>, delay: Duration) -> meridian_loop::Source {
+    let weak = Rc::downgrade(inner);
+    meridian_loop::after(delay, move || {
+        let Some(inner) = weak.upgrade() else {
+            return;
+        };
+        let hid = {
+            let mut controls = inner.controls.borrow_mut();
+            controls.timer = None;
+            if controls.is_held() || !controls::ControlsAutoHide::can_auto_hide(&inner.state()) {
+                false
+            } else if !controls.hidden {
+                controls.hidden = true;
+                true
+            } else {
+                false
+            }
+        };
+        if hid {
+            inner.shared.signal();
+        }
+    })
+}
+
+struct ControlsMount {
+    inner: Weak<VideoPlayerInner>,
+    armed: Cell<bool>,
+}
+
+impl PartialEq for ControlsMount {
+    fn eq(&self, other: &Self) -> bool {
+        self.inner.ptr_eq(&other.inner)
+    }
+}
+
+impl Drop for ControlsMount {
+    fn drop(&mut self) {
+        if self.armed.get()
+            && let Some(inner) = self.inner.upgrade()
+        {
+            inner.controls.borrow_mut().reset_on_unmount();
+        }
+    }
+}
+
+fn mount_controls_guard<M>(mount: &ControlsMount) -> View<M> {
+    mount.armed.set(true);
+    crate::empty()
+}
+
+#[track_caller]
+fn auto_hide_controls<M: Clone + 'static>(
+    inner: &Rc<VideoPlayerInner>,
+    state: &VideoState,
+    map: &Rc<dyn Fn(VideoEvent) -> M>,
+) -> View<M> {
+    let controls_map = Rc::clone(map);
+    let event_inner = Rc::clone(inner);
+    let hover_inner = Rc::clone(inner);
+    let focus_inner = Rc::clone(inner);
+    let mut bar = controls::controls_view(state, move |event| {
+        match event {
+            VideoEvent::Scrub(_) => event_inner.update_controls_hold(|c| c.scrubbing = true),
+            VideoEvent::Seek(_) => {
+                event_inner.update_controls_hold(|c| c.scrubbing = false);
+                event_inner.note_controls_activity();
+            }
+            _ => event_inner.note_controls_activity(),
+        }
+        controls_map(event)
+    })
+    .align(Align::Fill, Align::End)
+    .margin(Insets::all(12.0))
+    .on_pointer_direct(move |event| {
+        let hovered = !matches!(event, PointerEvent::Leave);
+        hover_inner.update_controls_hold(|c| c.hovered = hovered);
+        false
+    })
+    .fade_transition(Spring::QUICK)
+    .key("video-controls");
+    bar.run_mut().focus = Some(Rc::new(move |focused| {
+        focus_inner.update_controls_hold(|c| c.focused = focused);
+    }));
+    bar
+}
+
 /// Complete video player widget combining [`VideoPlayer::surface`], timed
-/// subtitle cues, overlaid floating transport controls, and non-conflicting
-/// keyboard shortcuts (`Space` play/pause, `m` mute, `Left`/`Right` seek ±5 s,
-/// `Up`/`Down` volume ±5%).
+/// subtitle cues, overlaid floating transport controls that auto-hide after
+/// idle playback, and non-conflicting keyboard shortcuts (`Space` play/pause,
+/// `m` mute, `Left`/`Right` seek ±5 s, `Up`/`Down` volume ±5%).
 #[track_caller]
 pub fn video_player<M: Clone + 'static>(
     player: &VideoPlayer,
     map: impl Fn(VideoEvent) -> M + 'static,
 ) -> View<M> {
     let state = player.state();
+    let visible = player.0.sync_controls_visibility(&state);
     let map: Rc<dyn Fn(VideoEvent) -> M> = Rc::new(map);
     let back = state.position.saturating_sub(KEYBOARD_SEEK_STEP);
     let forward = (state.position + KEYBOARD_SEEK_STEP).min(state.duration);
     let louder = (state.volume + KEYBOARD_VOLUME_STEP).clamp(0.0, 1.0);
     let quieter = (state.volume - KEYBOARD_VOLUME_STEP).clamp(0.0, 1.0);
-    let controls_map = Rc::clone(&map);
-    let controls = controls::controls_view(&state, move |event| controls_map(event))
-        .align(Align::Fill, Align::End)
-        .margin(Insets::all(12.0));
+    let mount_guard = crate::view::memo(
+        ControlsMount {
+            inner: Rc::downgrade(&player.0),
+            armed: Cell::new(false),
+        },
+        mount_controls_guard,
+    )
+    .key("video-controls-mount");
+    let controls = visible.then(|| auto_hide_controls(&player.0, &state, &map));
     let subs = subtitles::subtitle_overlay(&state.subtitle_lines);
-    let view = crate::overlay![player.surface(), ..subs, controls]
+    let pointer_inner = Rc::clone(&player.0);
+    let touch_inner = Rc::clone(&player.0);
+    let key_inner = Rc::clone(&player.0);
+    let mut view: View<M> = crate::overlay![player.surface(), mount_guard, ..subs, ..controls]
         .expand()
+        .on_pointer_direct(move |event| {
+            if !matches!(event, PointerEvent::Leave) {
+                pointer_inner.note_controls_activity();
+            }
+            false
+        })
+        .on_key_direct(move |keystroke| {
+            if keystroke.pressed {
+                key_inner.note_controls_activity();
+            }
+            false
+        })
         .shortcut("Space", map(VideoEvent::TogglePlay))
         .shortcut("m", map(VideoEvent::ToggleMute))
         .shortcut("Left", map(VideoEvent::Seek(back)))
-        .shortcut("Right", map(VideoEvent::Seek(forward)));
+        .shortcut("Right", map(VideoEvent::Seek(forward)))
+        .into();
+    view.run_mut().touch_activity = Some(Rc::new(move || {
+        touch_inner.note_controls_activity();
+    }));
     if state.has_audio {
         view.shortcut("Up", map(VideoEvent::SetVolume(louder)))
             .shortcut("Down", map(VideoEvent::SetVolume(quieter)))
-            .into()
     } else {
-        view.into()
+        view
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use meridian_style::{Choices, Style};
+
+    use super::*;
+    use crate::{
+        App, Body, Context, Page, button,
+        input::Fingers,
+        testing::AppDriver,
+        view::{Finger, Key, Modifiers},
+    };
+
+    const SHORT_HIDE_DELAY: Duration = Duration::from_millis(30);
+
+    fn test_player() -> VideoPlayer {
+        let shared = Arc::new(SharedState::new(
+            (640, 360),
+            Duration::from_secs(45),
+            vec![AudioTrackInfo {
+                index: 0,
+                label: "English".to_owned(),
+                language: Some("en".to_owned()),
+                codec: "AAC".to_owned(),
+                channels: 2,
+            }],
+            Vec::new(),
+            None,
+        ));
+        let (tx, _rx) = mpsc::channel();
+        let worker = thread::spawn(|| {});
+        let inner = VideoPlayerInner::new(
+            FrameSink::headless(),
+            Transform::Normal,
+            shared,
+            tx,
+            worker,
+            "Test".to_owned(),
+            #[cfg(feature = "streaming")]
+            None,
+        );
+        inner.controls.borrow_mut().delay = SHORT_HIDE_DELAY;
+        VideoPlayer(inner)
+    }
+
+    fn set_playback(
+        player: &VideoPlayer,
+        playing: bool,
+        ended: bool,
+        buffering: bool,
+        error: Option<&str>,
+    ) {
+        player.0.shared.playing.store(playing, Ordering::Release);
+        player.0.shared.ended.store(ended, Ordering::Release);
+        player
+            .0
+            .shared
+            .buffering
+            .store(buffering, Ordering::Release);
+        if let Some(message) = error {
+            player.0.shared.set_error(message.to_owned());
+        } else {
+            player.0.shared.clear_error();
+            player.0.shared.signal();
+        }
+    }
+
+    fn spin_driver(driver: &mut AppDriver<AutoHideApp>, duration: Duration) {
+        let deadline = Instant::now() + duration;
+        while Instant::now() < deadline {
+            driver.settle();
+            thread::sleep(Duration::from_millis(5));
+        }
+        driver.settle();
+    }
+
+    #[derive(Clone)]
+    enum AutoHideMsg {
+        Video(VideoEvent),
+        State,
+        Outside,
+        SetMounted(bool),
+    }
+
+    struct AutoHideApp {
+        player: VideoPlayer,
+        mounted: bool,
+    }
+
+    impl App for AutoHideApp {
+        type Message = AutoHideMsg;
+
+        fn update(&mut self, message: AutoHideMsg) {
+            match message {
+                AutoHideMsg::Video(event) => self.player.apply(event),
+                AutoHideMsg::State | AutoHideMsg::Outside => {}
+                AutoHideMsg::SetMounted(mounted) => self.mounted = mounted,
+            }
+        }
+
+        fn subscriptions(&self, _cx: &Context) -> Vec<Subscription<AutoHideMsg>> {
+            vec![self.player.updates().map(|_| AutoHideMsg::State)]
+        }
+
+        fn body(&self, _cx: &Context) -> Body<AutoHideMsg> {
+            let content: View<AutoHideMsg> = if self.mounted {
+                crate::column![
+                    button("Outside").on_press(AutoHideMsg::Outside),
+                    video_player(&self.player, AutoHideMsg::Video).expand(),
+                ]
+                .expand()
+                .into()
+            } else {
+                button("Outside").on_press(AutoHideMsg::Outside).into()
+            };
+            Body::page(Page::new(content).title("Player"))
+        }
+    }
+
+    fn keyed_bounds<M>(
+        root: &crate::tree::Node<M>,
+        name: &'static str,
+    ) -> Option<(f32, f32, f32, f32)> {
+        fn find_key<M>(node: &crate::tree::Node<M>, key: Key) -> Option<&crate::tree::Node<M>> {
+            if node.key == Some(key) {
+                return Some(node);
+            }
+            node.children
+                .iter()
+                .filter(|child| node.shown.shows(child))
+                .find_map(|child| find_key(child, key))
+        }
+        let id = find_key(root, Key::of(name)).and_then(crate::input::id_of)?;
+        let (node, frame) = crate::input::find(root, id, crate::input::Frame::SURFACE)?;
+        Some((frame.x, frame.y, node.place.width, node.place.height))
+    }
+
+    fn spin_loop(event_loop: &mut meridian_loop::Loop, duration: Duration) {
+        let deadline = Instant::now() + duration;
+        while Instant::now() < deadline {
+            event_loop
+                .turn(Some(Duration::from_millis(5)))
+                .expect("loop turns");
+        }
+    }
+
+    #[test]
+    fn controls_stay_visible_when_paused_loading_ended_or_errored() {
+        let player = test_player();
+        let tracked = player.clone();
+        let mut driver = AppDriver::new(move |_| AutoHideApp {
+            player: tracked,
+            mounted: true,
+        });
+
+        for (label, playing, ended, buffering, error, expected_button) in [
+            ("paused", false, false, false, None, "Play"),
+            ("buffering", true, false, true, None, "Pause"),
+            ("ended", false, true, false, None, "Replay"),
+            (
+                "errored",
+                false,
+                false,
+                false,
+                Some("decode failed"),
+                "Play",
+            ),
+        ] {
+            set_playback(&player, playing, ended, buffering, error);
+            spin_driver(&mut driver, SHORT_HIDE_DELAY * 3);
+            assert!(
+                driver.shows(expected_button),
+                "{label}: controls must stay visible"
+            );
+            assert!(
+                player.0.controls.borrow().timer.is_none(),
+                "{label}: idle hide timer must not stay armed"
+            );
+        }
+        // Even if playing stays true alongside an error, auto-hide stays disabled.
+        player.0.shared.set_error("stream error".to_owned());
+        player.0.shared.playing.store(true, Ordering::Release);
+        player.0.shared.signal();
+        spin_driver(&mut driver, SHORT_HIDE_DELAY * 3);
+        assert!(driver.shows("Pause"));
+        assert!(player.0.controls.borrow().timer.is_none());
+    }
+
+    #[test]
+    fn controls_auto_hide_while_playing_and_reappear_on_key_or_pause() {
+        let player = test_player();
+        let tracked = player.clone();
+        let mut driver = AppDriver::new(move |_| AutoHideApp {
+            player: tracked,
+            mounted: true,
+        });
+
+        set_playback(&player, true, false, false, None);
+        driver.settle();
+        assert!(driver.shows("Pause"), "controls start visible when playing");
+
+        driver.run_until("controls auto-hide after idle", |app| !app.shows("Pause"));
+        assert!(
+            player.0.controls.borrow().timer.is_none(),
+            "hide timer must be cleared once hidden"
+        );
+
+        driver.shortcut("Right");
+        assert!(
+            driver.shows("Pause"),
+            "keyboard shortcut must immediately reveal controls"
+        );
+        driver.run_until("controls hide again after key idle", |app| {
+            !app.shows("Pause")
+        });
+
+        player.pause();
+        set_playback(&player, false, false, false, None);
+        driver.settle();
+        assert!(
+            driver.shows("Play"),
+            "pausing must immediately restore controls"
+        );
+        assert!(player.0.controls.borrow().timer.is_none());
+    }
+
+    #[test]
+    fn controls_stay_visible_while_focused_or_scrubbing() {
+        let player = test_player();
+        let tracked = player.clone();
+        let mut driver = AppDriver::new(move |_| AutoHideApp {
+            player: tracked,
+            mounted: true,
+        });
+
+        set_playback(&player, true, false, false, None);
+        driver.settle();
+        driver.focus("Pause");
+        spin_driver(&mut driver, SHORT_HIDE_DELAY * 3);
+        assert!(
+            driver.shows("Pause"),
+            "controls must stay visible while a control has keyboard focus"
+        );
+
+        driver.focus("Outside");
+        driver.run_until("controls hide after focus leaves", |app| {
+            !app.shows("Pause")
+        });
+
+        player.scrub(Duration::from_secs(10));
+        driver.settle();
+        assert!(driver.shows("Pause"), "scrubbing must show controls");
+        spin_driver(&mut driver, SHORT_HIDE_DELAY * 3);
+        assert!(
+            driver.shows("Pause"),
+            "controls must stay visible while scrubbing"
+        );
+
+        player.seek(Duration::from_secs(10));
+        driver.run_until("controls hide after seek finishes", |app| {
+            !app.shows("Pause")
+        });
+    }
+
+    fn build_stage_player(player: &VideoPlayer, style: &Style) -> crate::tree::Node<&'static str> {
+        let view: View<&'static str> = crate::overlay![
+            crate::empty().expand().on_press("stage"),
+            video_player(player, |_| "video"),
+        ]
+        .expand()
+        .into();
+        crate::draw::drawn(view.styled_in(style), 640.0, 360.0)
+    }
+
+    fn send_input<M: Clone>(
+        fingers: &mut Fingers,
+        root: &mut crate::tree::Node<M>,
+        input: &crate::seat::Input,
+    ) -> Vec<M> {
+        let now = Instant::now();
+        let mut told = Vec::new();
+        fingers.take(root, input, now, now, &mut told, &mut Vec::new());
+        told
+    }
+
+    #[test]
+    fn controls_stay_visible_while_hovered_and_pass_clicks_when_hidden() {
+        let mut event_loop = meridian_loop::Loop::new().expect("loop");
+        let style = Style::new(Choices::default());
+        let player = test_player();
+        set_playback(&player, true, false, false, None);
+
+        let mut root = build_stage_player(&player, &style);
+        let (cx, cy, cw, ch) = keyed_bounds(&root, "video-controls").expect("controls visible");
+        let controls_pt = (cx + cw / 2.0, cy + ch / 2.0);
+        let mut fingers = Fingers::default();
+
+        send_input(
+            &mut fingers,
+            &mut root,
+            &crate::seat::Input::Moved {
+                by: Finger::Pointer,
+                x: controls_pt.0,
+                y: controls_pt.1,
+            },
+        );
+        spin_loop(&mut event_loop, SHORT_HIDE_DELAY * 3);
+        assert!(
+            !player.0.controls.borrow().hidden,
+            "controls must stay visible while pointer hovers controls bar"
+        );
+
+        send_input(
+            &mut fingers,
+            &mut root,
+            &crate::seat::Input::Moved {
+                by: Finger::Pointer,
+                x: 100.0,
+                y: 100.0,
+            },
+        );
+        spin_loop(&mut event_loop, SHORT_HIDE_DELAY * 3);
+        assert!(
+            player.0.controls.borrow().hidden,
+            "controls must auto-hide after pointer leaves controls bar"
+        );
+
+        root = build_stage_player(&player, &style);
+        assert!(
+            keyed_bounds(&root, "video-controls").is_none(),
+            "hidden controls must not remain in hit-test tree"
+        );
+        let mut told = send_input(
+            &mut fingers,
+            &mut root,
+            &crate::seat::Input::Down {
+                by: Finger::Pointer,
+                x: controls_pt.0,
+                y: controls_pt.1,
+                keys: Modifiers::default(),
+            },
+        );
+        told.extend(send_input(
+            &mut fingers,
+            &mut root,
+            &crate::seat::Input::Up {
+                by: Finger::Pointer,
+            },
+        ));
+        assert_eq!(
+            told,
+            vec!["stage"],
+            "hidden controls must not intercept clicks meant for the stage"
+        );
+        assert!(
+            !player.0.controls.borrow().hidden,
+            "clicking while hidden must re-reveal controls"
+        );
+    }
+
+    #[test]
+    fn controls_reappear_on_pointer_move_and_touch_tap() {
+        let mut event_loop = meridian_loop::Loop::new().expect("loop");
+        let style = Style::new(Choices::default());
+        let player = test_player();
+        set_playback(&player, true, false, false, None);
+
+        let _initial = build_stage_player(&player, &style);
+        spin_loop(&mut event_loop, SHORT_HIDE_DELAY * 3);
+        assert!(player.0.controls.borrow().hidden);
+
+        let mut fingers = Fingers::default();
+        let mut root = build_stage_player(&player, &style);
+        send_input(
+            &mut fingers,
+            &mut root,
+            &crate::seat::Input::Moved {
+                by: Finger::Pointer,
+                x: 110.0,
+                y: 100.0,
+            },
+        );
+        assert!(
+            !player.0.controls.borrow().hidden,
+            "pointer movement must immediately re-reveal controls"
+        );
+
+        spin_loop(&mut event_loop, SHORT_HIDE_DELAY * 3);
+        assert!(player.0.controls.borrow().hidden);
+        root = build_stage_player(&player, &style);
+        send_input(
+            &mut fingers,
+            &mut root,
+            &crate::seat::Input::Down {
+                by: Finger::Touch(1),
+                x: 100.0,
+                y: 100.0,
+                keys: Modifiers::default(),
+            },
+        );
+        assert!(
+            !player.0.controls.borrow().hidden,
+            "touch tap must immediately re-reveal controls"
+        );
+    }
+
+    #[test]
+    fn unmounting_video_player_cancels_hide_timer() {
+        let player = test_player();
+        let tracked = player.clone();
+        let mut driver = AppDriver::new(move |_| AutoHideApp {
+            player: tracked,
+            mounted: true,
+        });
+
+        set_playback(&player, true, false, false, None);
+        driver.settle();
+        assert!(
+            player.0.controls.borrow().timer.is_some(),
+            "hide timer must be armed while playing"
+        );
+
+        driver.send(AutoHideMsg::SetMounted(false));
+        assert!(
+            player.0.controls.borrow().timer.is_none(),
+            "unmounting video_player must immediately cancel the hide timer"
+        );
     }
 }

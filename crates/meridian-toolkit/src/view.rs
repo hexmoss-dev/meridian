@@ -1626,6 +1626,8 @@ pub(crate) struct RunHandlers {
     pub(crate) left_out: Option<Rc<dyn Fn(Vec<usize>)>>,
     pub(crate) middle_fit: Option<Rc<dyn Fn(f32, f32)>>,
     pub(crate) expires: Option<(Duration, Rc<dyn Fn()>)>,
+    pub(crate) focus: Option<Rc<dyn Fn(bool)>>,
+    pub(crate) touch_activity: Option<Rc<dyn Fn()>>,
 }
 
 pub(crate) struct LazyPopover<M> {

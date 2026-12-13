@@ -207,9 +207,10 @@ impl<M> Node<M> {
             entry: matches!(self.shown, Shown::Entry(_))
                 || matches!(&self.shown, Shown::Label(text) if text.label.selectable),
             submenu: self.has_submenu_popover(),
-            direct_pointer: handlers
-                .and_then(|h| h.direct.as_deref())
-                .is_some_and(|d| d.pointer.is_some()),
+            direct_pointer: handlers.is_some_and(|h| {
+                h.direct.as_deref().is_some_and(|d| d.pointer.is_some())
+                    || h.run.as_deref().is_some_and(|r| r.touch_activity.is_some())
+            }),
             height_for_width,
             live_aspect: self.layout.aspect_fit.is_some()
                 && matches!(self.shown, Shown::Picture(Pictured::Live { .. })),
