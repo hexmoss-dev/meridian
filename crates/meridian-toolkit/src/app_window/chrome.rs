@@ -613,7 +613,7 @@ mod tests {
         let _loop = meridian_loop::Loop::new().expect("loop");
         let win = AppWindow::on_run(None, About::default(), &noop_run());
         let surface = win.managed_window(
-            "main",
+            Key::of("main"),
             WindowOptions::default(),
             Body::page(page),
             noop_run(),

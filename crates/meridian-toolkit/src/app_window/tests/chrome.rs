@@ -39,7 +39,7 @@ fn body_pages_and_narrow_list_use_animated_page_carousels() {
         |left| left,
     );
     let pages_surface = win.managed_window(
-        "pages",
+        Key::of("pages"),
         WindowOptions::default(),
         pages_body,
         noop_run(),
@@ -78,7 +78,7 @@ fn body_pages_and_narrow_list_use_animated_page_carousels() {
         "back",
     );
     let list_surface = win.managed_window(
-        "list",
+        Key::of("list"),
         WindowOptions::default(),
         list_body,
         noop_run(),
@@ -109,7 +109,7 @@ fn toolbar_and_sidebar_align_across_corner_presets() {
                 .leading(icon_button("go-previous-symbolic", "Back").on_press(())),
         );
         let surface = win.managed_window(
-            "main",
+            Key::of("main"),
             WindowOptions::default(),
             body,
             noop_run(),
@@ -164,7 +164,7 @@ fn toolbar_and_sidebar_align_across_corner_presets() {
         let _ = title_x;
 
         let plain_surface = win.managed_window(
-            "plain",
+            Key::of("plain"),
             WindowOptions::default(),
             Body::page(
                 Page::new(empty::<()>().expand())
@@ -200,7 +200,7 @@ fn left_buttons_panel_top_and_right_edge_align_across_corner_presets() {
             "close,minimize,maximize:",
         )));
         let panel_action_surface = left_win.managed_window(
-            "left",
+            Key::of("left"),
             WindowOptions::default(),
             Body::sidebar(
                 empty().expand(),
@@ -268,7 +268,7 @@ fn floating_info_sidebar_blocks_scrim_clicks_traps_modal_and_has_close_button() 
         .expand(),
     );
     let surface = win.managed_window(
-        "main",
+        Key::of("main"),
         WindowOptions::default(),
         body,
         run,
@@ -378,7 +378,7 @@ fn body_list_supports_leading_title_tight_narrow_top_and_animated_slide() {
                 .key("list-add"),
         );
         let surface = win.managed_window(
-            "list",
+            Key::of("list"),
             WindowOptions::default(),
             body,
             noop_run(),
@@ -447,7 +447,7 @@ fn body_list_animates_sidebar_slide_across_narrow_resize() {
             "back",
         );
         win.managed_window(
-            "list",
+            Key::of("list"),
             WindowOptions::default(),
             body,
             noop_run(),
@@ -569,7 +569,7 @@ fn panel_of_sets_scrollbar_corner_clearance_on_list_and_info_scrolls() {
         )
         .info(info_content);
         let surface = win.managed_window(
-            "panel-scrolls",
+            Key::of("panel-scrolls"),
             WindowOptions::default(),
             body,
             noop_run(),
@@ -620,7 +620,7 @@ fn body_list_crossfades_keyed_detail_page_and_slides_out_info_sidebar_when_clear
             body = body.info(empty().min_size(180.0, 200.0));
         }
         win.managed_window(
-            "main",
+            Key::of("main"),
             WindowOptions::default(),
             body,
             noop_run(),
@@ -699,7 +699,7 @@ fn body_sidebar_crossfades_keyed_detail_page_in_wide_and_narrow_modes() {
                 body = body.info(empty().min_size(180.0, 200.0));
             }
             win.managed_window(
-                "main",
+                Key::of("main"),
                 WindowOptions::default(),
                 body,
                 noop_run(),
@@ -757,7 +757,7 @@ fn body_page_crossfades_when_page_key_changes() {
 
     let build = |win: &mut AppWindow, page: Page<&'static str>| {
         win.managed_window(
-            "main",
+            Key::of("main"),
             WindowOptions::default(),
             Body::page(page),
             noop_run(),
@@ -825,7 +825,7 @@ fn touch_density_enlarges_panel_top_and_narrow_list_top_to_capsule_height() {
         let mut wide = AppWindow::on_run(None, About::default(), &noop_run());
         wide.update(AppWindowMessage::Sized(900.0, 600.0));
         let wide_surface = wide.managed_window(
-            "wide",
+            Key::of("wide"),
             WindowOptions::default(),
             Body::sidebar(empty().expand(), Page::new(empty::<()>().expand())).list_title("Places"),
             noop_run(),
@@ -844,7 +844,7 @@ fn touch_density_enlarges_panel_top_and_narrow_list_top_to_capsule_height() {
         let mut narrow = AppWindow::on_run(None, About::default(), &noop_run());
         narrow.update(AppWindowMessage::Sized(420.0, 600.0));
         let narrow_surface = narrow.managed_window(
-            "narrow",
+            Key::of("narrow"),
             WindowOptions::default(),
             Body::list(empty().expand(), None, ()).list_title("Places"),
             noop_run(),
@@ -867,7 +867,7 @@ fn resizing_from_narrow_to_medium_keeps_floating_info_sidebar_open() {
     let _loop = meridian_loop::Loop::new().expect("loop");
     let build_sidebar = |win: &AppWindow| {
         let _ = win.managed_window(
-            "main",
+            Key::of("main"),
             WindowOptions::default(),
             Body::sidebar(empty().expand(), Page::new(empty::<()>().expand()))
                 .info(empty().expand()),
@@ -903,7 +903,7 @@ fn resizing_from_narrow_to_medium_keeps_floating_info_sidebar_open() {
 
     let build_list = |win: &AppWindow| {
         let _ = win.managed_window(
-            "list",
+            Key::of("list"),
             WindowOptions::default(),
             Body::list(
                 empty().expand(),
@@ -940,7 +940,7 @@ fn body_pages_hides_offscreen_lower_pages_from_focus_and_access() {
         |left| left + 100,
     );
     let surface = win.managed_window(
-        "pages",
+        Key::of("pages"),
         WindowOptions::default(),
         body,
         noop_run(),
@@ -982,7 +982,7 @@ fn draw_window_buttons_root(
         Body::page(page)
     };
     let surface = win.managed_window(
-        "main",
+        Key::of("main"),
         WindowOptions::default(),
         body,
         noop_run(),
@@ -1420,7 +1420,7 @@ fn narrow_body_list_scroll_has_top_fade_and_header_clearance() {
     )
     .list_title("Threads");
     let surface = win.managed_window(
-        "list",
+        Key::of("list"),
         WindowOptions::default(),
         body,
         noop_run(),

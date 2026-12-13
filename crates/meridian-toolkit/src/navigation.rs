@@ -1471,7 +1471,7 @@ mod tests {
         let bar = tab_bar_items([TabItem::new("First")], 0, |_| 1_u8, |_| 2_u8).on_new_tab(3);
         let body = Body::page(Page::new(empty::<u8>().expand()).middle(bar));
         let surface = window.managed_window(
-            "main",
+            crate::view::Key::of("main"),
             crate::surface::WindowOptions::default(),
             body,
             noop,

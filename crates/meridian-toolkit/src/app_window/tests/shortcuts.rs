@@ -11,7 +11,7 @@ use crate::{
     menu::MenuItem,
     shortcuts::ShortcutSection,
     surface::WindowOptions,
-    view::{Keystroke, Keysym, Modifiers, empty, label},
+    view::{Key, Keystroke, Keysym, Modifiers, empty, label},
 };
 
 #[test]
@@ -26,7 +26,7 @@ fn body_shortcut_in_registers_key_and_merges_duplicate_sections() {
         .shortcut_in(tr!("general"), "Save", "<Control>s", "save")
         .shortcut_in("View", "Refresh", "<Control>r", "refresh");
     let surface = win.managed_window(
-        "main",
+        Key::of("main"),
         WindowOptions::default(),
         body,
         noop_run(),
@@ -108,7 +108,7 @@ fn body_shortcuts_overrides_startup_sections_live_while_dialog_is_open() {
     let render_labels = |win: &AppWindow, body: Body<&'static str>| {
         let root = drawn(
             win.managed_window(
-                "main",
+                Key::of("main"),
                 WindowOptions::default(),
                 body,
                 noop_run(),
@@ -184,7 +184,7 @@ fn body_default_shortcuts_false_omits_builtin_window_shortcuts() {
     let win = AppWindow::on_run(None, About::default(), &noop_run());
     let body = Body::page(Page::new(empty::<&'static str>().expand())).default_shortcuts(false);
     let surface = win.managed_window(
-        "no_defaults",
+        Key::of("no_defaults"),
         WindowOptions::default(),
         body,
         noop_run(),
@@ -205,7 +205,7 @@ fn body_default_shortcuts_false_omits_builtin_window_shortcuts() {
         }]);
     let body = Body::page(Page::new(empty::<&'static str>().expand())).default_shortcuts(false);
     let surface = localized.managed_window(
-        "localized",
+        Key::of("localized"),
         WindowOptions::default(),
         body,
         noop_run(),
@@ -238,7 +238,7 @@ fn overriding_ctrl_w_omits_builtin_close_window_while_keeping_f10_and_details_la
         .shortcut_in("Tabs", "Close Tab", "<Control>w", "close-tab")
         .shortcut_in("General", "Close Window", "<Control><Shift>w", "close-win");
     let surface = win.managed_window(
-        "tabs",
+        Key::of("tabs"),
         WindowOptions::default(),
         body,
         noop_run(),
@@ -314,7 +314,7 @@ fn window_menu_false_still_shows_app_supplied_menu_items() {
         .menu(vec![vec![MenuItem::new("Export", ())]])
         .window_menu(false);
     let surface: crate::surface::Surface<()> = win.managed_window(
-        "custom-menu",
+        Key::of("custom-menu"),
         WindowOptions::default(),
         body,
         noop_run(),

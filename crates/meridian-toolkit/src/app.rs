@@ -539,10 +539,18 @@ impl<M: 'static> Surface<M> {
 /// nor a text field is, it moves. It is filled in the window's color
 /// unless its view has a fill or glass of its own.
 pub fn window<M>(key: impl Hash, options: WindowOptions, root: impl IntoView<M>) -> Surface<M> {
+    window_keyed(Key::of(key), options, root)
+}
+
+pub(crate) fn window_keyed<M>(
+    key: Key,
+    options: WindowOptions,
+    root: impl IntoView<M>,
+) -> Surface<M> {
     let mut root = root.into();
     root.handlers_mut().backdrop = true;
     Surface {
-        key: Key::of(key),
+        key,
         role: Role::Window(options),
         root,
         fading: None,

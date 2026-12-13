@@ -644,7 +644,7 @@ impl<A: App> Component for Windowed<A> {
             surfaces.push(
                 self.window
                     .managed_window(
-                        "main",
+                        main_key,
                         self.options.clone(),
                         body,
                         main_run,
@@ -1312,5 +1312,35 @@ mod tests {
             1,
             "Ctrl+Q must not route through Body::on_close when keeps_running is set"
         );
+    }
+
+    #[test]
+    fn extra_window_surface_preserves_key_without_double_hashing() {
+        let driver = Driver::new(|sender| {
+            Windowed::new(
+                &sender,
+                None,
+                Made {
+                    options: WindowOptions::default(),
+                    about: About::default(),
+                    shortcuts: Vec::new(),
+                    keeps_running: false,
+                },
+                |_| HideableApp {
+                    shown: true,
+                    extra: true,
+                },
+            )
+        });
+        let style = meridian_style::Style::new(Choices::default());
+        let cx = Context::of(&style);
+        let keys: Vec<Key> = driver.with(|windowed| {
+            windowed
+                .view(&cx)
+                .into_iter()
+                .map(|surface| surface.laid_out(&style).key)
+                .collect()
+        });
+        assert_eq!(keys, vec![Key::of("main"), Key::of("extra")]);
     }
 }
