@@ -50,3 +50,5 @@ expand = Розгорнути
 collapse = Згорнути
 unsaved-changes = Незбережені зміни
 pinned = Закріплено
+use-system-default = Використовувати системний
+search-font-name = Пошук шрифтів

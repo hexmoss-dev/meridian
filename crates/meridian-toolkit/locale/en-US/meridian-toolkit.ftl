@@ -50,3 +50,5 @@ expand = Expand
 collapse = Collapse
 unsaved-changes = Unsaved changes
 pinned = Pinned
+use-system-default = Use System Default
+search-font-name = Search fonts
