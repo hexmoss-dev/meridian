@@ -132,7 +132,7 @@ install:
     # packages them.
     install -Dm644 -t {{datadir}}/meridian/fonts data/fonts/*
     {{paths}} data/meridian-fonts.conf.in | install -Dm644 /dev/stdin {{sysconfdir}}/fonts/conf.d/60-meridian-fonts.conf
-    # Spiral opens folders in a Meridian session, below whatever the user chose.
+    # Default session handlers, below whatever the user chose.
     install -Dm644 data/meridian-mimeapps.list {{datadir}}/applications/meridian-mimeapps.list
     install -Dm644 data/meridian-lock.pam {{sysconfdir}}/pam.d/meridian-lock
     install -Dm644 data/meridian-stream.pam {{sysconfdir}}/pam.d/meridian-stream
