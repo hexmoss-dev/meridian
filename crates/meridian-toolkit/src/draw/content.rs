@@ -125,6 +125,9 @@ impl Drawing<'_> {
             Shown::Label(text) => self.text(text, typing, place, node.layout.align[0], label_dim),
             Shown::Path(path) => vec![self.path(path, place)],
             Shown::Levels(spec) => crate::levels::levels_nodes(spec, place, self.foreground),
+            Shown::CodeEditor(editor) => {
+                crate::code_editor::paint_code_editor(self, editor, typing, place)
+            }
             Shown::Icon(icon) if icon.names.is_empty() => Vec::new(),
             Shown::Icon(icon) => vec![NodeData::Icon(Icon {
                 rect: Rect {
@@ -346,7 +349,7 @@ impl Drawing<'_> {
         nodes
     }
 
-    fn styled_glyphs(
+    pub(crate) fn styled_glyphs(
         &mut self,
         set: &Set,
         origin: Point,
@@ -602,7 +605,7 @@ impl Drawing<'_> {
         }))
     }
 
-    fn glyphs(&mut self, set: &Set, origin: Point, color: Color) -> Vec<NodeData> {
+    pub(crate) fn glyphs(&mut self, set: &Set, origin: Point, color: Color) -> Vec<NodeData> {
         let mut nodes = Vec::new();
         for run in set.runs.iter().filter(|run| !run.glyphs.is_empty()) {
             let Some(font) = self.fonts.font(self.typesetter, &run.font, &run.coords) else {

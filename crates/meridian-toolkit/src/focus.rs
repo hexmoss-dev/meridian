@@ -31,7 +31,7 @@ pub(crate) struct Focus {
     keyboard: bool,
     spaced: Option<NodeId>,
     selecting: Option<NodeId>,
-    clicked: Option<(NodeId, Instant, (f32, f32))>,
+    clicked: Option<(NodeId, Instant, (f32, f32), u8)>,
     within: Vec<NodeId>,
     revealing: bool,
     in_modal: bool,
@@ -95,26 +95,30 @@ impl Focus {
         self.node = Some(id);
         self.visible = false;
         let Some((field, place)) = entry(root, id) else {
+            if let Some((editor, place)) = code_editor(root, id) {
+                let local = (place.across(x), place.down(y));
+                let clicks = next_click_count(&mut self.clicked, id, extend, selects, time, (x, y));
+                let editor_place = Place {
+                    x: 0.0,
+                    y: 0.0,
+                    width: place.width,
+                    height: place.height,
+                };
+                editor.handle_pointer_press(local, editor_place, clicks, extend, typesetter);
+                self.selecting = (selects && clicks == 1).then_some(id);
+                return true;
+            }
             if let Some((text, place, aligned)) = selectable_label(root, id) {
                 let (origin_x, origin_y) = text
                     .origin(place.width, place.height, aligned)
                     .unwrap_or((0.0, 0.0));
                 let local = (place.across(x) - origin_x, place.down(y) - origin_y);
                 text.point(local, extend);
-                let again = !extend
-                    && self
-                        .clicked
-                        .take()
-                        .is_some_and(|(clicked, when, (from_x, from_y))| {
-                            clicked == id
-                                && time.saturating_duration_since(when) <= DOUBLE_CLICK
-                                && f32::hypot(x - from_x, y - from_y) <= NEAR
-                        });
-                if selects && again {
+                let clicks = next_click_count(&mut self.clicked, id, extend, selects, time, (x, y));
+                if selects && clicks >= 2 {
                     text.select_word();
                     self.selecting = None;
                 } else {
-                    self.clicked = selects.then_some((id, time, (x, y)));
                     self.selecting = selects.then_some(id);
                 }
                 return true;
@@ -123,20 +127,11 @@ impl Focus {
         };
         let (across, down) = field_point(field, place, (x, y), typesetter);
         field.point(across, down, extend, typesetter);
-        let again = !extend
-            && self
-                .clicked
-                .take()
-                .is_some_and(|(clicked, when, (from_x, from_y))| {
-                    clicked == id
-                        && time.saturating_duration_since(when) <= DOUBLE_CLICK
-                        && f32::hypot(x - from_x, y - from_y) <= NEAR
-                });
-        if selects && again {
+        let clicks = next_click_count(&mut self.clicked, id, extend, selects, time, (x, y));
+        if selects && clicks >= 2 {
             field.select_word(typesetter);
             self.selecting = None;
         } else {
-            self.clicked = selects.then_some((id, time, (x, y)));
             self.selecting = selects.then_some(id);
         }
         true
@@ -154,6 +149,15 @@ impl Focus {
         if let Some((field, place)) = entry(root, id) {
             let (across, down) = field_point(field, place, (x, y), typesetter);
             field.point(across, down, true, typesetter);
+        } else if let Some((editor, place)) = code_editor(root, id) {
+            let local = (place.across(x), place.down(y));
+            let editor_place = Place {
+                x: 0.0,
+                y: 0.0,
+                width: place.width,
+                height: place.height,
+            };
+            editor.handle_pointer_drag(local, editor_place, typesetter);
         } else if let Some((text, place, aligned)) = selectable_label(root, id) {
             let (origin_x, origin_y) = text
                 .origin(place.width, place.height, aligned)
@@ -401,11 +405,16 @@ impl Focus {
         if self.node != Some(id) {
             return;
         }
-        if let Some((node, _)) = find_mut(root, id, Frame::SURFACE)
-            && let Shown::Entry(field) = &mut node.shown
-            && field.paste(pasted)
-        {
-            edited(&node.handlers, &field.text, told);
+        if let Some((node, _)) = find_mut(root, id, Frame::SURFACE) {
+            match &mut node.shown {
+                Shown::Entry(field) => {
+                    if field.paste(pasted) {
+                        edited(&node.handlers, &field.text, told);
+                    }
+                }
+                Shown::CodeEditor(editor) => editor.handle_paste(pasted, told),
+                _ => {}
+            }
         }
     }
 
@@ -414,10 +423,14 @@ impl Focus {
         let Some((node, _)) = self.node.and_then(|id| find_mut(root, id, Frame::SURFACE)) else {
             return;
         };
-        if let Shown::Entry(field) = &mut node.shown
-            && field.compose(composed)
-        {
-            edited(&node.handlers, &field.text, told);
+        match &mut node.shown {
+            Shown::Entry(field) => {
+                if field.compose(composed) {
+                    edited(&node.handlers, &field.text, told);
+                }
+            }
+            Shown::CodeEditor(editor) => editor.handle_compose(composed, told),
+            _ => {}
         }
     }
 
@@ -427,6 +440,18 @@ impl Focus {
     ) -> Option<(NodeId, &'a mut Field, Framed)> {
         let id = self.node.filter(|_| self.keyboard)?;
         entry(root, id).map(|(field, place)| (id, field, place))
+    }
+
+    pub(crate) fn code_editor<'a, M>(
+        &self,
+        root: &'a mut Node<M>,
+    ) -> Option<(
+        NodeId,
+        &'a mut crate::code_editor::CodeEditorNode<M>,
+        Framed,
+    )> {
+        let id = self.node.filter(|_| self.keyboard)?;
+        code_editor(root, id).map(|(editor, place)| (id, editor, place))
     }
 
     pub(crate) fn custom_ime<M>(
@@ -743,6 +768,11 @@ impl Focus {
         }
         told.append(&mut came);
         self.within = within;
+        if let Some(id) = self.node
+            && let Some((editor, _)) = code_editor(root, id)
+        {
+            editor.emit_callbacks(told);
+        }
         self.node != was
     }
 }
@@ -799,6 +829,16 @@ fn field_key<M>(
         return ControlFlow::Continue(());
     };
     let Shown::Entry(field) = &mut node.shown else {
+        if let Shown::CodeEditor(editor) = &mut node.shown {
+            return match editor.handle_key(keystroke, typesetter, told) {
+                crate::code_editor::CodeAction::Passed => ControlFlow::Continue(()),
+                crate::code_editor::CodeAction::Handled => ControlFlow::Break(None),
+                crate::code_editor::CodeAction::Paste => ControlFlow::Break(Some(Clip::Paste(id))),
+                crate::code_editor::CodeAction::Copy(copied) => {
+                    ControlFlow::Break(Some(Clip::Copy(copied)))
+                }
+            };
+        }
         if let Shown::Label(text) = &mut node.shown
             && text.label.selectable
         {
@@ -1122,7 +1162,7 @@ fn mark<M>(
     }
     let was = node.touched;
     let has = focused.is_some() && id_of(node) == focused;
-    let editable = matches!(node.shown, Shown::Entry(_));
+    let editable = matches!(node.shown, Shown::Entry(_) | Shown::CodeEditor(_));
     let selectable = matches!(&node.shown, Shown::Label(text) if text.label.selectable);
     let shows = has && (visible || editable);
     node.touched.typing = has && (editable || selectable);
@@ -1253,7 +1293,8 @@ impl<M: Clone> FocusedAction<M> {
                 .is_some_and(|node| node.handlers.get().is_some_and(|h| h.toggle_reveal)),
             toggle_expand: node
                 .is_some_and(|node| node.handlers.get().is_some_and(|h| h.toggle_expand)),
-            field: node.is_some_and(|node| matches!(node.shown, Shown::Entry(_))),
+            field: node
+                .is_some_and(|node| matches!(node.shown, Shown::Entry(_) | Shown::CodeEditor(_))),
         }
     }
 
@@ -1299,12 +1340,54 @@ fn framed_field<M>(root: &Node<M>, at: (f32, f32), focusable: Option<NodeId>) ->
 }
 
 fn fields_in<M>(node: &Node<M>, fields: &mut Vec<NodeId>) {
-    if matches!(node.shown, Shown::Entry(_)) {
+    if matches!(node.shown, Shown::Entry(_) | Shown::CodeEditor(_)) {
         fields.extend(id_of(node));
     }
     for child in &node.children {
         fields_in(child, fields);
     }
+}
+
+pub(crate) fn code_editor<M>(
+    root: &mut Node<M>,
+    id: NodeId,
+) -> Option<(&mut crate::code_editor::CodeEditorNode<M>, Framed)> {
+    let (node, frame) = find_mut(root, id, Frame::SURFACE)?;
+    let Place { width, height, .. } = node.place;
+    let Shown::CodeEditor(editor) = &mut node.shown else {
+        return None;
+    };
+    Some((
+        editor,
+        Framed {
+            frame,
+            width,
+            height,
+        },
+    ))
+}
+
+fn next_click_count(
+    slot: &mut Option<(NodeId, Instant, (f32, f32), u8)>,
+    id: NodeId,
+    extend: bool,
+    selects: bool,
+    time: Instant,
+    at: (f32, f32),
+) -> u8 {
+    let prev = slot.take();
+    if extend || !selects {
+        return 1;
+    }
+    let count = prev
+        .filter(|&(clicked, when, (from_x, from_y), _)| {
+            clicked == id
+                && time.saturating_duration_since(when) <= DOUBLE_CLICK
+                && f32::hypot(at.0 - from_x, at.1 - from_y) <= NEAR
+        })
+        .map_or(1, |(_, _, _, prev_count)| (prev_count % 3) + 1);
+    *slot = Some((id, time, at, count));
+    count
 }
 
 pub(crate) fn entry<M>(root: &mut Node<M>, id: NodeId) -> Option<(&mut Field, Framed)> {

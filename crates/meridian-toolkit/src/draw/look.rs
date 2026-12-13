@@ -106,7 +106,10 @@ pub(super) fn group_of<M>(
     };
     let turn = effective_turn(node);
     let own_clip = look.clip && !casts_out(node)
-        || matches!(node.shown, Shown::Entry(_) | Shown::Marquee(_))
+        || matches!(
+            node.shown,
+            Shown::Entry(_) | Shown::CodeEditor(_) | Shown::Marquee(_)
+        )
         || matches!(&node.shown, Shown::Scroll(scrolled) if scrolled.paged.is_some());
     NodeData::Group(Group {
         translation,
@@ -204,7 +207,7 @@ pub(super) fn casts_out<M>(node: &Node<M>) -> bool {
         && node.window.is_none()
         && !matches!(
             node.shown,
-            Shown::Scroll(_) | Shown::Entry(_) | Shown::Marquee(_)
+            Shown::Scroll(_) | Shown::Entry(_) | Shown::CodeEditor(_) | Shown::Marquee(_)
         )
 }
 
@@ -281,6 +284,7 @@ pub(super) fn steady<M>(node: &Node<M>) -> bool {
         Shown::Picture(crate::view::Pictured::Held { .. }) => true,
         Shown::Label(text) if text.label.selectable => false,
         Shown::Entry(_)
+        | Shown::CodeEditor(_)
         | Shown::Scroll(_)
         | Shown::LazyGrid(_)
         | Shown::LazyList(_)

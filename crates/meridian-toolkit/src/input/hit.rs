@@ -627,7 +627,7 @@ pub(super) fn cursor<M>(root: &Node<M>, at: (f32, f32)) -> Cursor {
         node.handlers
             .get()
             .is_some_and(|h| h.cursor.is_some() || h.dynamic_cursor.is_some())
-            || matches!(node.shown, Shown::Entry(_))
+            || matches!(node.shown, Shown::Entry(_) | Shown::CodeEditor(_))
     }) else {
         return Cursor::Default;
     };
@@ -647,7 +647,7 @@ pub(super) fn cursor<M>(root: &Node<M>, at: (f32, f32)) -> Cursor {
 }
 
 pub(super) fn takes_text_pointer<M>(node: &Node<M>) -> bool {
-    matches!(node.shown, Shown::Entry(_))
+    matches!(node.shown, Shown::Entry(_) | Shown::CodeEditor(_))
         || matches!(&node.shown, Shown::Label(text) if text.label.selectable)
 }
 

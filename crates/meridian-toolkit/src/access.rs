@@ -42,6 +42,7 @@ pub enum Role {
     /// A row showing which of a few is chosen, a menu of them opening.
     ComboBox,
     TextInput,
+    MultilineTextInput,
     SearchInput,
     List,
     ListItem,
@@ -80,6 +81,7 @@ impl Role {
             Self::Slider => accesskit::Role::Slider,
             Self::ComboBox => accesskit::Role::ComboBox,
             Self::TextInput => accesskit::Role::TextInput,
+            Self::MultilineTextInput => accesskit::Role::MultilineTextInput,
             Self::SearchInput => accesskit::Role::SearchInput,
             Self::List => accesskit::Role::List,
             Self::ListItem => accesskit::Role::ListItem,
@@ -316,6 +318,7 @@ fn role_of<M>(node: &Node<M>) -> Option<accesskit::Role> {
         Shown::Label(_) => return Some(accesskit::Role::Label),
         Shown::Entry(field) if field.secret => return Some(accesskit::Role::PasswordInput),
         Shown::Entry(_) => return Some(accesskit::Role::TextInput),
+        Shown::CodeEditor(_) => return Some(accesskit::Role::MultilineTextInput),
         _ => {}
     }
     // Pressed around others, as a card closing when pressed beside what is
@@ -339,7 +342,7 @@ fn role_of<M>(node: &Node<M>) -> Option<accesskit::Role> {
 
 fn pressable_in<M>(node: &Node<M>) -> bool {
     node.handlers.pressable()
-        || matches!(node.shown, Shown::Entry(_))
+        || matches!(node.shown, Shown::Entry(_) | Shown::CodeEditor(_))
         || node.children.iter().any(pressable_in)
 }
 
@@ -591,7 +594,7 @@ fn apply_fallback_labels<M>(
     }
     // A slider or a field in a row is called by the row's title.
     let set = access.is_some_and(|access| access.value.is_some())
-        || matches!(node.shown, Shown::Entry(_));
+        || matches!(node.shown, Shown::Entry(_) | Shown::CodeEditor(_));
     if let Some(row) = row_name.filter(|_| set && described.label().is_none()) {
         described.set_label(row);
     }
@@ -688,6 +691,9 @@ pub(crate) fn bind_handles<M>(node: &Node<M>, on_access: &Rc<dyn Fn()>, on_widge
     if let Shown::Levels(spec) = &node.shown {
         spec.handle.bind(Rc::clone(on_widget));
     }
+    if let Shown::CodeEditor(editor) = &node.shown {
+        editor.spec.handle.bind(Rc::clone(on_widget));
+    }
     for child in &node.children {
         bind_handles(child, on_access, on_widget);
     }
@@ -714,6 +720,12 @@ fn describe<M>(node: &Node<M>, described: &mut Described, insensitive: bool) {
                 && node.handlers.get().is_some_and(|h| h.input.is_some())
                 && !insensitive
             {
+                described.add_action(Action::SetValue);
+            }
+        }
+        Shown::CodeEditor(editor) => {
+            described.set_value(editor.accessible_value());
+            if !editor.spec.read_only && !insensitive {
                 described.add_action(Action::SetValue);
             }
         }
@@ -909,6 +921,17 @@ pub(crate) fn act<M: Clone>(root: &Node<M>, request: &ActionRequest) -> Option<A
         // The focus on a popup is its own.
         (Action::Focus, _) => id_of(node).filter(|_| space == 0).map(Asked::Focus),
         (Action::SetValue, Some(ActionData::Value(text))) => {
+            if let Shown::CodeEditor(editor) = &node.shown {
+                if editor.spec.read_only {
+                    return None;
+                }
+                let messages = editor.set_accessible_value(text);
+                return Some(if messages.is_empty() {
+                    Asked::Ran
+                } else {
+                    Asked::Told(messages)
+                });
+            }
             if matches!(&node.shown, Shown::Entry(field) if field.read_only) {
                 return None;
             }

@@ -203,6 +203,7 @@ fn kind<M: 'static, N: 'static>(kind: Kind<M>, told: &Told<M, N>, meta: MapperMe
         Kind::Spinner => Kind::Spinner,
         Kind::Path(path) => Kind::Path(path),
         Kind::Levels(spec) => Kind::Levels(spec),
+        Kind::CodeEditor(spec) => Kind::CodeEditor(Box::new(spec.map_messages(told))),
         Kind::Marquee(content, widest) => {
             Kind::Marquee(Box::new(content.mapped_meta(told, meta)), widest)
         }

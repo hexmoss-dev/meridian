@@ -14,8 +14,9 @@ use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::{
 };
 
 use crate::{
+    code_editor::CodeEditorNode,
     entry::{Composed, Field},
-    focus::{Focus, Framed, entry},
+    focus::{Focus, Framed, code_editor, entry},
     input::Frame,
     seat,
     tree::Node,
@@ -116,6 +117,14 @@ impl TextInput {
             focus.field(root).filter(|(_, field, _)| !field.read_only)
         {
             (Some((id, Told::of(field, place, typesetter))), None)
+        } else if let Some((id, editor, place)) = focus
+            .code_editor(root)
+            .filter(|(_, editor, _)| !editor.spec.read_only)
+        {
+            (
+                Some((id, Told::of_code_editor(editor, place, typesetter))),
+                None,
+            )
         } else if let Some((id, direct, place)) = focus.custom_ime(root) {
             (
                 Some((id, Told::of_custom(direct.purpose, &direct.handle, place))),
@@ -166,11 +175,13 @@ impl TextInput {
         if let Some(on_ime) = self.custom.take() {
             on_ime(ImeEvent::Disabled);
         }
-        if let Some((id, _)) = self.told.take()
-            && let Some((field, place)) = entry(root, id)
-        {
-            field.compose(Composed::default());
-            field.follow_caret(place.width, place.height, typesetter);
+        if let Some((id, _)) = self.told.take() {
+            if let Some((field, place)) = entry(root, id) {
+                field.compose(Composed::default());
+                field.follow_caret(place.width, place.height, typesetter);
+            } else if let Some((editor, _)) = code_editor(root, id) {
+                editor.clear_preedit();
+            }
         }
         self.held = false;
     }
@@ -203,6 +214,32 @@ impl Told {
         Self {
             surrounding: field.surrounding(),
             purpose,
+            caret,
+        }
+    }
+
+    fn of_code_editor<M>(
+        editor: &mut CodeEditorNode<M>,
+        place: Framed,
+        typesetter: &mut Typesetter,
+    ) -> Self {
+        let snapshot = editor.ime_state(place.width, place.height, typesetter);
+        let (x, y, height) = snapshot.caret;
+        let Frame {
+            x: left,
+            y: above,
+            scale,
+            ..
+        } = place.frame;
+        let caret = (
+            (left + x * scale).round() as i32,
+            (above + y * scale).round() as i32,
+            1,
+            ((height * scale).ceil() as i32).max(1),
+        );
+        Self {
+            surrounding: snapshot.surrounding,
+            purpose: TextPurpose::Normal,
             caret,
         }
     }

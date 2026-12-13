@@ -83,6 +83,7 @@ pub(crate) enum Shown<M> {
     Spinner,
     Path(Path),
     Levels(Box<crate::levels::LevelsSpec>),
+    CodeEditor(Box<crate::code_editor::CodeEditorNode<M>>),
     Marquee(f32),
     Entry(Box<Field>),
     Empty,
@@ -203,6 +204,7 @@ impl<M> Shown<M> {
             | (Self::Spinner, Self::Spinner)
             | (Self::Path(_), Self::Path(_))
             | (Self::Levels(_), Self::Levels(_))
+            | (Self::CodeEditor(_), Self::CodeEditor(_))
             | (Self::Empty, Self::Empty) => true,
             (Self::Picture(a), Self::Picture(b)) => a.intrinsic_size() == b.intrinsic_size(),
             (Self::Form(fitted), Self::Form(other)) => fitted.same_part(*other),
@@ -850,15 +852,16 @@ impl<M> Node<M> {
     pub(crate) fn focusable(&self) -> bool {
         self.handlers.focusable().unwrap_or(
             self.handlers.pressable()
-                || matches!(self.shown, Shown::Entry(_))
+                || matches!(self.shown, Shown::Entry(_) | Shown::CodeEditor(_))
                 || matches!(&self.shown, Shown::Label(text) if text.label.selectable),
         )
     }
 
     pub(crate) fn tab_focusable(&self) -> bool {
-        self.handlers
-            .focusable()
-            .unwrap_or(self.handlers.pressable() || matches!(self.shown, Shown::Entry(_)))
+        self.handlers.focusable().unwrap_or(
+            self.handlers.pressable()
+                || matches!(self.shown, Shown::Entry(_) | Shown::CodeEditor(_)),
+        )
     }
 
     pub(crate) fn tell_laid_out(&mut self, told: &mut Vec<M>) {
@@ -926,45 +929,55 @@ impl<M> Node<M> {
                     told,
                 );
             }
-            if let (Shown::Scroll(scrolled), Some(scrolled_to)) =
-                (&mut self.shown, &handlers.scrolled)
-                && scrolled.told.map(f32::to_bits) != Some(scrolled.offset.to_bits())
-            {
-                scrolled.told = Some(scrolled.offset);
-                told.push(scrolled_to(scrolled.offset));
+            if let Shown::Scroll(scrolled) = &mut self.shown {
+                Self::tell_scroll(scrolled, handlers, told);
             }
-            if let (Shown::Scroll(scrolled), Some(bounds_cb)) =
-                (&mut self.shown, &handlers.scrolled_bounds)
-            {
-                let key = (
-                    scrolled.offset.to_bits(),
-                    scrolled.shown.to_bits(),
-                    scrolled.most.to_bits(),
-                );
-                if scrolled.told_bounds != Some(key) {
-                    scrolled.told_bounds = Some(key);
-                    told.push(bounds_cb(crate::view::ScrollBounds {
-                        offset: scrolled.offset,
-                        viewport: scrolled.shown,
-                        content: scrolled.shown + scrolled.most,
-                        max_offset: scrolled.most,
-                        at_end: scrolled.offset >= scrolled.most - 0.5,
-                    }));
-                }
-            }
-            if let (Shown::Scroll(scrolled), Some(turned)) = (&mut self.shown, &handlers.turned)
-                && let Some(paged) = &mut scrolled.paged
-                && paged.told != paged.page
-            {
-                paged.told = paged.page;
-                told.push(turned(paged.page));
-            }
+        }
+        if let Shown::CodeEditor(editor) = &mut self.shown {
+            editor.emit_callbacks(told);
         }
         for child in &mut self.children {
             child.tell_laid_out_in(told, (place.x, place.y));
         }
         if let Some(popover) = &mut self.popover {
             popover.root.tell_laid_out(told);
+        }
+    }
+
+    fn tell_scroll(
+        scrolled: &mut Scrolled,
+        handlers: &crate::view::Handlers<M>,
+        told: &mut Vec<M>,
+    ) {
+        if let Some(scrolled_to) = &handlers.scrolled
+            && scrolled.told.map(f32::to_bits) != Some(scrolled.offset.to_bits())
+        {
+            scrolled.told = Some(scrolled.offset);
+            told.push(scrolled_to(scrolled.offset));
+        }
+        if let Some(bounds_cb) = &handlers.scrolled_bounds {
+            let key = (
+                scrolled.offset.to_bits(),
+                scrolled.shown.to_bits(),
+                scrolled.most.to_bits(),
+            );
+            if scrolled.told_bounds != Some(key) {
+                scrolled.told_bounds = Some(key);
+                told.push(bounds_cb(crate::view::ScrollBounds {
+                    offset: scrolled.offset,
+                    viewport: scrolled.shown,
+                    content: scrolled.shown + scrolled.most,
+                    max_offset: scrolled.most,
+                    at_end: scrolled.offset >= scrolled.most - 0.5,
+                }));
+            }
+        }
+        if let Some(turned) = &handlers.turned
+            && let Some(paged) = &mut scrolled.paged
+            && paged.told != paged.page
+        {
+            paged.told = paged.page;
+            told.push(turned(paged.page));
         }
     }
 
@@ -1098,6 +1111,7 @@ impl<M> Node<M> {
                 text.fitted = None;
             }
             Shown::Entry(field) => field.retypeset(),
+            Shown::CodeEditor(editor) => editor.retypeset(),
             _ => {}
         }
         for child in &mut self.children {

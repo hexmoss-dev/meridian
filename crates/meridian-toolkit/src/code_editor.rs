@@ -1,0 +1,1334 @@
+//! Viewport-virtualized code editor widget with line-indexed UTF-8 buffer,
+//! pluggable syntax highlighting, line-number gutter, search match highlights,
+//! soft wrap or horizontal scrolling, undo/redo, and IME/AT-SPI support.
+
+mod buffer;
+mod highlight;
+mod input;
+mod layout;
+mod paint;
+#[cfg(test)]
+mod tests;
+
+use std::{
+    cell::{Ref, RefCell, RefMut},
+    fmt,
+    hash::{Hash, Hasher},
+    ops::Range,
+    rc::Rc,
+};
+
+use meridian_canvas::Color;
+use meridian_style::Style;
+use meridian_text::Typesetter;
+
+pub use buffer::{CodeBuffer, CodeMatch, CodePos, CodeSelection, LineEnding, SearchOptions};
+pub use highlight::{CodeSpan, NoHighlighter, SyntaxHighlighter};
+pub(crate) use input::CodeAction;
+pub(crate) use paint::{paint_code_editor, paint_code_editor_caret};
+
+use highlight::HighlightCache;
+use layout::{LineLayoutCache, RevealCaret, ViewportMetrics, build_editor_font};
+
+use crate::{
+    IntoView, Widget, WidgetLayout, WidgetLook,
+    entry::{Composed, Preedit, Secret},
+    tree::Place,
+    view::{Keystroke, Kind, Modifiers, Paint, View},
+};
+
+/// Minimum and natural default size for a [`CodeEditor`] widget.
+pub(crate) const MIN_WIDTH: f32 = 120.0;
+pub(crate) const NATURAL_WIDTH: f32 = 480.0;
+pub(crate) const MIN_HEIGHT: f32 = 60.0;
+pub(crate) const NATURAL_HEIGHT: f32 = 320.0;
+
+/// Cap on document text returned via AT-SPI `value` so screen readers and test
+/// queries stay responsive on very large files.
+const MAX_ACCESSIBLE_VALUE_BYTES: usize = 64 * 1024;
+
+pub(crate) struct CodeEditorState {
+    pub(crate) buffer: CodeBuffer,
+    pub(crate) scroll_x: f32,
+    pub(crate) scroll_y: f32,
+    pub(crate) reveal_caret: RevealCaret,
+    pub(crate) scroll_target_line: Option<usize>,
+    pub(crate) visible_lines: Range<usize>,
+    pub(crate) viewport_size: (f32, f32),
+    pub(crate) highlight_generation: u64,
+    pub(crate) preedit: Option<Preedit>,
+    on_widget: Option<Rc<dyn Fn()>>,
+}
+
+impl CodeEditorState {
+    fn from_buffer(buffer: CodeBuffer) -> Self {
+        Self {
+            buffer,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+            reveal_caret: RevealCaret::None,
+            scroll_target_line: None,
+            visible_lines: 0..1,
+            viewport_size: (0.0, 0.0),
+            highlight_generation: 0,
+            preedit: None,
+            on_widget: None,
+        }
+    }
+
+    fn wake_handle(&self) -> Option<Rc<dyn Fn()>> {
+        self.on_widget.clone()
+    }
+}
+
+/// Shared document, caret, selection, and viewport handle for a [`CodeEditor`].
+///
+/// Keystrokes, pointer selections, and handle methods mutate the buffer in
+/// place without cloning document text into application messages, while
+/// lightweight callbacks notify `App::update` when content, cursor, or scroll
+/// position changes.
+#[derive(Clone)]
+pub struct CodeEditorHandle(Rc<RefCell<CodeEditorState>>);
+
+impl Default for CodeEditorHandle {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PartialEq for CodeEditorHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for CodeEditorHandle {}
+
+impl Hash for CodeEditorHandle {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        Rc::as_ptr(&self.0).hash(state);
+    }
+}
+
+impl fmt::Debug for CodeEditorHandle {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let state = self.0.borrow();
+        formatter
+            .debug_struct("CodeEditorHandle")
+            .field("lines", &state.buffer.line_count())
+            .field("cursor", &state.buffer.cursor())
+            .field("version", &state.buffer.version())
+            .finish()
+    }
+}
+
+impl CodeEditorHandle {
+    /// Creates a handle with an empty [`CodeBuffer`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self::from_buffer(CodeBuffer::new())
+    }
+
+    /// Creates a handle initialized from `text`, preserving its detected line ending.
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "infallible editor handle construction from a string slice"
+    )]
+    #[must_use]
+    pub fn from_str(text: &str) -> Self {
+        Self::from_buffer(CodeBuffer::from_str(text))
+    }
+
+    /// Creates a handle wrapping an existing [`CodeBuffer`].
+    #[must_use]
+    pub fn from_buffer(buffer: CodeBuffer) -> Self {
+        Self(Rc::new(RefCell::new(CodeEditorState::from_buffer(buffer))))
+    }
+
+    /// Runs `read` with shared access to the underlying [`CodeBuffer`].
+    pub fn with_buffer<R>(&self, read: impl FnOnce(&CodeBuffer) -> R) -> R {
+        let state = self.0.borrow();
+        read(&state.buffer)
+    }
+
+    /// Runs `edit` with mutable access to the underlying [`CodeBuffer`] and
+    /// schedules a redraw.
+    pub fn mutate_buffer<R>(&self, edit: impl FnOnce(&mut CodeBuffer) -> R) -> R {
+        let (out, wake) = {
+            let mut state = self.0.borrow_mut();
+            let out = edit(&mut state.buffer);
+            (out, state.wake_handle())
+        };
+        if let Some(wake) = wake {
+            wake();
+        }
+        out
+    }
+
+    /// Replaces the document as freshly loaded text, clearing undo history,
+    /// resetting scroll to `(0, 0)`, and marking it unmodified.
+    pub fn load_text(&self, text: &str) {
+        let wake = {
+            let mut state = self.0.borrow_mut();
+            state.buffer.load_text(text);
+            state.scroll_x = 0.0;
+            state.scroll_y = 0.0;
+            state.reveal_caret = RevealCaret::None;
+            state.scroll_target_line = None;
+            state.preedit = None;
+            state.wake_handle()
+        };
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+
+    /// Exports the full document text joined with its active [`LineEnding`].
+    #[must_use]
+    pub fn text(&self) -> String {
+        self.0.borrow().buffer.text()
+    }
+
+    /// Reports whether the document contains a single empty line.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.borrow().buffer.is_empty()
+    }
+
+    /// Number of logical lines in the document (always at least `1`).
+    #[must_use]
+    pub fn line_count(&self) -> usize {
+        self.0.borrow().buffer.line_count()
+    }
+
+    /// Returns an owned copy of 0-based line `idx`, if in bounds.
+    #[must_use]
+    pub fn line(&self, idx: usize) -> Option<String> {
+        self.0.borrow().buffer.line(idx).map(str::to_owned)
+    }
+
+    /// Active line ending convention.
+    #[must_use]
+    pub fn line_ending(&self) -> LineEnding {
+        self.0.borrow().buffer.line_ending()
+    }
+
+    /// Sets the line ending convention used when exporting text.
+    pub fn set_line_ending(&self, ending: LineEnding) {
+        self.mutate_buffer(|buffer| buffer.set_line_ending(ending));
+    }
+
+    /// Monotonic revision counter incremented on every content change.
+    #[must_use]
+    pub fn version(&self) -> u64 {
+        self.0.borrow().buffer.version()
+    }
+
+    /// Current caret position.
+    #[must_use]
+    pub fn cursor(&self) -> CodePos {
+        self.0.borrow().buffer.cursor()
+    }
+
+    /// Current caret as 1-based `(line, char_column)`.
+    #[must_use]
+    pub fn cursor_line_col(&self) -> (usize, usize) {
+        self.0.borrow().buffer.cursor_line_col()
+    }
+
+    /// Ordered active selection `(start, end)`, or `None` when empty.
+    #[must_use]
+    pub fn selection(&self) -> Option<(CodePos, CodePos)> {
+        self.0.borrow().buffer.selection()
+    }
+
+    /// Selected text, or `None` when nothing is selected.
+    #[must_use]
+    pub fn selected_text(&self) -> Option<String> {
+        self.0.borrow().buffer.selected_text()
+    }
+
+    /// Moves the caret to 0-based `(line, col)` and scrolls it into view.
+    pub fn set_cursor(&self, line: usize, col: usize) {
+        let wake = {
+            let mut state = self.0.borrow_mut();
+            state.buffer.set_cursor(line, col);
+            state.reveal_caret = RevealCaret::EnsureVisible;
+            state.wake_handle()
+        };
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+
+    /// Sets selection `anchor` and `focus` and scrolls `focus` into view.
+    pub fn set_selection(&self, anchor: CodePos, focus: CodePos) {
+        let wake = {
+            let mut state = self.0.borrow_mut();
+            state.buffer.set_selection(anchor, focus);
+            state.reveal_caret = RevealCaret::EnsureVisible;
+            state.wake_handle()
+        };
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+
+    /// Moves the caret to 1-based `(line_1based, col_1based)` (clamped) and
+    /// centers the line in the viewport.
+    pub fn go_to_line(&self, line_1based: usize, col_1based: usize) {
+        let wake = {
+            let mut state = self.0.borrow_mut();
+            state.buffer.go_to_line(line_1based, col_1based);
+            state.reveal_caret = RevealCaret::Center;
+            state.scroll_target_line = None;
+            state.wake_handle()
+        };
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+
+    /// Selects the entire document.
+    pub fn select_all(&self) {
+        self.mutate_buffer(CodeBuffer::select_all);
+    }
+
+    /// Inserts `text` at the caret (replacing any selection) and reveals the caret.
+    pub fn insert(&self, text: &str) {
+        let wake = {
+            let mut state = self.0.borrow_mut();
+            state.buffer.insert(text);
+            state.reveal_caret = RevealCaret::EnsureVisible;
+            state.wake_handle()
+        };
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+
+    /// Replaces `start..end` with `replacement`, returning the new end position.
+    pub fn replace_range(&self, start: CodePos, end: CodePos, replacement: &str) -> CodePos {
+        let (pos, wake) = {
+            let mut state = self.0.borrow_mut();
+            let pos = state.buffer.replace_range(start, end, replacement);
+            state.reveal_caret = RevealCaret::EnsureVisible;
+            (pos, state.wake_handle())
+        };
+        if let Some(wake) = wake {
+            wake();
+        }
+        pos
+    }
+
+    /// Replaces all non-overlapping `matches` in one undoable transaction.
+    pub fn replace_all(&self, matches: &[CodeMatch], replacement: &str) -> usize {
+        let (count, wake) = {
+            let mut state = self.0.borrow_mut();
+            let count = state.buffer.replace_all(matches, replacement);
+            if count > 0 {
+                state.reveal_caret = RevealCaret::EnsureVisible;
+            }
+            (count, state.wake_handle())
+        };
+        if let Some(wake) = wake {
+            wake();
+        }
+        count
+    }
+
+    /// Finds and replaces all literal occurrences of `query` in one undoable transaction.
+    pub fn replace_all_query(
+        &self,
+        query: &str,
+        replacement: &str,
+        options: SearchOptions,
+    ) -> usize {
+        let (count, wake) = {
+            let mut state = self.0.borrow_mut();
+            let count = state.buffer.replace_all_query(query, replacement, options);
+            if count > 0 {
+                state.reveal_caret = RevealCaret::EnsureVisible;
+            }
+            (count, state.wake_handle())
+        };
+        if let Some(wake) = wake {
+            wake();
+        }
+        count
+    }
+
+    /// Undoes the most recent edit group.
+    pub fn undo(&self) -> bool {
+        let (changed, wake) = {
+            let mut state = self.0.borrow_mut();
+            let changed = state.buffer.undo();
+            if changed {
+                state.reveal_caret = RevealCaret::EnsureVisible;
+            }
+            (changed, changed.then(|| state.wake_handle()).flatten())
+        };
+        if let Some(wake) = wake {
+            wake();
+        }
+        changed
+    }
+
+    /// Reapplies the most recently undone edit group.
+    pub fn redo(&self) -> bool {
+        let (changed, wake) = {
+            let mut state = self.0.borrow_mut();
+            let changed = state.buffer.redo();
+            if changed {
+                state.reveal_caret = RevealCaret::EnsureVisible;
+            }
+            (changed, changed.then(|| state.wake_handle()).flatten())
+        };
+        if let Some(wake) = wake {
+            wake();
+        }
+        changed
+    }
+
+    /// Whether an edit can be undone.
+    #[must_use]
+    pub fn can_undo(&self) -> bool {
+        self.0.borrow().buffer.can_undo()
+    }
+
+    /// Whether an undone edit can be redone.
+    #[must_use]
+    pub fn can_redo(&self) -> bool {
+        self.0.borrow().buffer.can_redo()
+    }
+
+    /// Marks the current buffer state as saved.
+    pub fn mark_saved(&self) {
+        self.0.borrow_mut().buffer.mark_saved();
+    }
+
+    /// Reports whether the document has unsaved edits.
+    #[must_use]
+    pub fn is_modified(&self) -> bool {
+        self.0.borrow().buffer.is_modified()
+    }
+
+    /// Configures whether Tab inserts spaces (`true`) or `\t` (`false`).
+    pub fn set_indent_with_spaces(&self, spaces: bool) {
+        self.0.borrow_mut().buffer.set_indent_with_spaces(spaces);
+    }
+
+    /// Configures tab stop width (`1..=16`).
+    pub fn set_tab_width(&self, width: usize) {
+        self.mutate_buffer(|buffer| buffer.set_tab_width(width));
+    }
+
+    /// Configures automatic indentation on Enter.
+    pub fn set_auto_indent(&self, enabled: bool) {
+        self.0.borrow_mut().buffer.set_auto_indent(enabled);
+    }
+
+    /// Finds all literal matches for `query` under `options`.
+    #[must_use]
+    pub fn find_matches(&self, query: &str, options: SearchOptions) -> Vec<CodeMatch> {
+        self.0.borrow().buffer.find_matches(query, options)
+    }
+
+    /// Current viewport scroll offset `(scroll_x, scroll_y)` in logical pixels.
+    #[must_use]
+    pub fn scroll_offset(&self) -> (f32, f32) {
+        let state = self.0.borrow();
+        (state.scroll_x, state.scroll_y)
+    }
+
+    /// Sets the viewport scroll offset in logical pixels (clamped on next layout).
+    pub fn set_scroll_offset(&self, x: f32, y: f32) {
+        let wake = {
+            let mut state = self.0.borrow_mut();
+            state.scroll_x = if x.is_finite() { x.max(0.0) } else { 0.0 };
+            state.scroll_y = if y.is_finite() { y.max(0.0) } else { 0.0 };
+            state.reveal_caret = RevealCaret::None;
+            state.scroll_target_line = None;
+            state.wake_handle()
+        };
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+
+    /// Scrolls the viewport so 0-based `line` is brought near the top without
+    /// moving the caret.
+    pub fn scroll_to_line(&self, line: usize) {
+        let wake = {
+            let mut state = self.0.borrow_mut();
+            let clamped = line.min(state.buffer.line_count().saturating_sub(1));
+            state.scroll_target_line = Some(clamped);
+            state.reveal_caret = RevealCaret::None;
+            state.wake_handle()
+        };
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+
+    /// Range of 0-based logical lines last laid out in the visible viewport
+    /// (including overscan).
+    #[must_use]
+    pub fn visible_line_range(&self) -> Range<usize> {
+        self.0.borrow().visible_lines.clone()
+    }
+
+    /// Invalidates cached syntax highlights and schedules a redraw.
+    pub fn invalidate_highlights(&self) {
+        let wake = {
+            let mut state = self.0.borrow_mut();
+            state.highlight_generation = state.highlight_generation.wrapping_add(1);
+            state.wake_handle()
+        };
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+
+    pub(crate) fn bind(&self, notify: Rc<dyn Fn()>) {
+        self.0.borrow_mut().on_widget = Some(notify);
+    }
+
+    pub(crate) fn borrow(&self) -> Ref<'_, CodeEditorState> {
+        self.0.borrow()
+    }
+
+    pub(crate) fn borrow_mut(&self) -> RefMut<'_, CodeEditorState> {
+        self.0.borrow_mut()
+    }
+}
+
+pub(crate) struct CodeEditorSpec<M> {
+    pub(crate) handle: CodeEditorHandle,
+    pub(crate) highlighter: Option<Rc<dyn SyntaxHighlighter>>,
+    pub(crate) show_line_numbers: bool,
+    pub(crate) shade_alternate_lines: bool,
+    pub(crate) highlight_current_line: bool,
+    pub(crate) highlights: Vec<CodeMatch>,
+    pub(crate) active_match: Option<usize>,
+    pub(crate) font_family: Option<String>,
+    pub(crate) font_size: f32,
+    pub(crate) color: Option<Paint>,
+    pub(crate) word_wrap: bool,
+    pub(crate) read_only: bool,
+    pub(crate) indent_with_spaces: Option<bool>,
+    pub(crate) tab_width: Option<usize>,
+    pub(crate) auto_indent: Option<bool>,
+    pub(crate) on_change: Option<Rc<dyn Fn(u64) -> M>>,
+    pub(crate) on_cursor: Option<Rc<dyn Fn(CodePos) -> M>>,
+    pub(crate) on_scroll: Option<Rc<dyn Fn(f32, f32) -> M>>,
+    pub(crate) dark_mode: bool,
+    pub(crate) accent_color: Color,
+    pub(crate) warning_color: Color,
+}
+
+impl<M> CodeEditorSpec<M> {
+    pub(crate) fn in_style(&mut self, style: &Style) {
+        if let Some(paint) = &mut self.color {
+            *paint = paint.in_style(style);
+        }
+        self.dark_mode = style.scheme == meridian_style::Scheme::Dark;
+        self.accent_color = style.accent.color;
+        self.warning_color = style.warning.color;
+    }
+
+    pub(crate) fn has_callbacks(&self) -> bool {
+        self.on_change.is_some() || self.on_cursor.is_some() || self.on_scroll.is_some()
+    }
+
+    pub(crate) fn map_messages<N: 'static>(self, told: &Rc<dyn Fn(M) -> N>) -> CodeEditorSpec<N>
+    where
+        M: 'static,
+    {
+        let on_change = self.on_change.map(|cb| {
+            let told = Rc::clone(told);
+            Rc::new(move |version| told(cb(version))) as Rc<dyn Fn(u64) -> N>
+        });
+        let on_cursor = self.on_cursor.map(|cb| {
+            let told = Rc::clone(told);
+            Rc::new(move |pos| told(cb(pos))) as Rc<dyn Fn(CodePos) -> N>
+        });
+        let on_scroll = self.on_scroll.map(|cb| {
+            let told = Rc::clone(told);
+            Rc::new(move |x, y| told(cb(x, y))) as Rc<dyn Fn(f32, f32) -> N>
+        });
+        CodeEditorSpec {
+            handle: self.handle,
+            highlighter: self.highlighter,
+            show_line_numbers: self.show_line_numbers,
+            shade_alternate_lines: self.shade_alternate_lines,
+            highlight_current_line: self.highlight_current_line,
+            highlights: self.highlights,
+            active_match: self.active_match,
+            font_family: self.font_family,
+            font_size: self.font_size,
+            color: self.color,
+            word_wrap: self.word_wrap,
+            read_only: self.read_only,
+            indent_with_spaces: self.indent_with_spaces,
+            tab_width: self.tab_width,
+            auto_indent: self.auto_indent,
+            on_change,
+            on_cursor,
+            on_scroll,
+            dark_mode: self.dark_mode,
+            accent_color: self.accent_color,
+            warning_color: self.warning_color,
+        }
+    }
+
+    fn sync_buffer_options(&self) {
+        if self.indent_with_spaces.is_none()
+            && self.tab_width.is_none()
+            && self.auto_indent.is_none()
+        {
+            return;
+        }
+        let mut state = self.handle.borrow_mut();
+        if let Some(spaces) = self.indent_with_spaces {
+            state.buffer.set_indent_with_spaces(spaces);
+        }
+        if let Some(width) = self.tab_width {
+            state.buffer.set_tab_width(width);
+        }
+        if let Some(auto) = self.auto_indent {
+            state.buffer.set_auto_indent(auto);
+        }
+    }
+}
+
+/// Interactive, viewport-virtualized code editor view created by [`code_editor`].
+#[must_use]
+pub struct CodeEditor<M>(View<M>);
+
+/// Creates a [`CodeEditor`] view bound to `handle`.
+#[doc(alias = "editor")]
+#[doc(alias = "source")]
+#[track_caller]
+pub fn code_editor<M>(handle: &CodeEditorHandle) -> CodeEditor<M> {
+    let spec = CodeEditorSpec {
+        handle: handle.clone(),
+        highlighter: None,
+        show_line_numbers: true,
+        shade_alternate_lines: false,
+        highlight_current_line: true,
+        highlights: Vec::new(),
+        active_match: None,
+        font_family: None,
+        font_size: 11.0,
+        color: None,
+        word_wrap: false,
+        read_only: false,
+        indent_with_spaces: None,
+        tab_width: None,
+        auto_indent: None,
+        on_change: None,
+        on_cursor: None,
+        on_scroll: None,
+        dark_mode: false,
+        accent_color: [0.2, 0.55, 0.85, 1.0],
+        warning_color: [0.9, 0.65, 0.04, 1.0],
+    };
+    CodeEditor(
+        crate::view::view_of(Kind::CodeEditor(Box::new(spec)))
+            .expand()
+            .no_focus_ring(),
+    )
+}
+
+impl<M> CodeEditor<M> {
+    fn edit_spec(mut self, edit: impl FnOnce(&mut CodeEditorSpec<M>)) -> Self {
+        if let Kind::CodeEditor(spec) = &mut self.0.kind {
+            edit(spec);
+        }
+        self
+    }
+
+    /// Attaches a syntax highlighter to color and style visible lines.
+    pub fn highlighter(self, highlighter: impl SyntaxHighlighter + 'static) -> Self {
+        self.highlighter_rc(Rc::new(highlighter))
+    }
+
+    /// Attaches a shared syntax highlighter without reallocating on view rebuilds.
+    pub fn highlighter_rc(self, highlighter: Rc<dyn SyntaxHighlighter>) -> Self {
+        self.edit_spec(|spec| spec.highlighter = Some(highlighter))
+    }
+
+    /// Shows or hides the right-aligned line-number gutter (default `true`).
+    pub fn show_line_numbers(self, show: bool) -> Self {
+        self.edit_spec(|spec| spec.show_line_numbers = show)
+    }
+
+    /// Enables subtle alternating row shading below the text (default `false`).
+    pub fn shade_alternate_lines(self, shade: bool) -> Self {
+        self.edit_spec(|spec| spec.shade_alternate_lines = shade)
+    }
+
+    /// Highlights the line holding the active caret (default `true`).
+    pub fn highlight_current_line(self, highlight: bool) -> Self {
+        self.edit_spec(|spec| spec.highlight_current_line = highlight)
+    }
+
+    /// Sets search match highlight ranges and the optional active match index.
+    pub fn highlights(self, matches: Vec<CodeMatch>, active_match: Option<usize>) -> Self {
+        self.edit_spec(|spec| {
+            spec.highlights = matches;
+            spec.active_match = active_match;
+        })
+    }
+
+    /// Overrides the editor font family (`None` uses the session monospace font).
+    pub fn font_family(self, family: Option<String>) -> Self {
+        self.edit_spec(|spec| spec.font_family = family)
+    }
+
+    /// Sets the editor font size in typographic points (default `11.0`, clamped `6.0..=72.0`).
+    pub fn font_size(self, points: f32) -> Self {
+        self.edit_spec(|spec| spec.font_size = points)
+    }
+
+    /// Overrides the base text ink paint.
+    pub fn color(self, color: impl Into<Paint>) -> Self {
+        let paint = color.into();
+        self.edit_spec(|spec| spec.color = Some(paint))
+    }
+
+    /// Enables soft word wrap (`true`) or horizontal scrolling (`false`, default).
+    pub fn word_wrap(self, wrap: bool) -> Self {
+        self.edit_spec(|spec| spec.word_wrap = wrap)
+    }
+
+    /// Disables editing while keeping navigation, selection, copy, and scrolling enabled.
+    pub fn read_only(self, read_only: bool) -> Self {
+        self.edit_spec(|spec| spec.read_only = read_only)
+    }
+
+    /// Configures whether Tab inserts spaces (`true`) or `\t` (`false`).
+    pub fn indent_with_spaces(self, spaces: bool) -> Self {
+        self.edit_spec(|spec| spec.indent_with_spaces = Some(spaces))
+    }
+
+    /// Configures tab stop width in columns (`1..=16`).
+    pub fn tab_width(self, width: usize) -> Self {
+        self.edit_spec(|spec| spec.tab_width = Some(width))
+    }
+
+    /// Configures automatic indentation on newline insertion.
+    pub fn auto_indent(self, enabled: bool) -> Self {
+        self.edit_spec(|spec| spec.auto_indent = Some(enabled))
+    }
+
+    /// Emits a message with the new buffer revision whenever user editing changes text.
+    pub fn on_change(self, on_change: impl Fn(u64) -> M + 'static) -> Self {
+        self.edit_spec(|spec| spec.on_change = Some(Rc::new(on_change)))
+    }
+
+    /// Emits a message with the new [`CodePos`] whenever the caret moves.
+    pub fn on_cursor(self, on_cursor: impl Fn(CodePos) -> M + 'static) -> Self {
+        self.edit_spec(|spec| spec.on_cursor = Some(Rc::new(on_cursor)))
+    }
+
+    /// Emits a message with `(scroll_x, scroll_y)` whenever the viewport scrolls.
+    pub fn on_scroll(self, on_scroll: impl Fn(f32, f32) -> M + 'static) -> Self {
+        self.edit_spec(|spec| spec.on_scroll = Some(Rc::new(on_scroll)))
+    }
+}
+
+impl<M> From<CodeEditor<M>> for View<M> {
+    fn from(editor: CodeEditor<M>) -> Self {
+        editor.0
+    }
+}
+
+impl<M> IntoView<M> for CodeEditor<M> {}
+
+impl<M> Widget for CodeEditor<M> {
+    type Message = M;
+
+    fn with_view(self, change: impl FnOnce(View<M>) -> View<M>) -> Self {
+        Self(change(self.0))
+    }
+}
+
+pub(crate) struct ImeSnapshot {
+    pub(crate) surrounding: Option<(String, usize, usize)>,
+    pub(crate) caret: (f32, f32, f32),
+}
+
+pub(crate) struct CodeEditorNode<M> {
+    pub(crate) spec: CodeEditorSpec<M>,
+    pub(crate) layout: LineLayoutCache,
+    pub(crate) highlights: HighlightCache,
+    told_version: u64,
+    told_cursor: CodePos,
+    told_scroll: (u32, u32),
+}
+
+impl<M> CodeEditorNode<M> {
+    pub(crate) fn new(spec: CodeEditorSpec<M>) -> Self {
+        spec.sync_buffer_options();
+        let (version, cursor, sx, sy) = {
+            let state = spec.handle.borrow();
+            (
+                state.buffer.version(),
+                state.buffer.cursor(),
+                state.scroll_x.to_bits(),
+                state.scroll_y.to_bits(),
+            )
+        };
+        Self {
+            spec,
+            layout: LineLayoutCache::default(),
+            highlights: HighlightCache::default(),
+            told_version: version,
+            told_cursor: cursor,
+            told_scroll: (sx, sy),
+        }
+    }
+
+    pub(crate) fn update_spec(&mut self, new_spec: CodeEditorSpec<M>) -> (bool, bool) {
+        let same_handle = self.spec.handle == new_spec.handle;
+        let font_changed = self.spec.font_family != new_spec.font_family
+            || self.spec.font_size.to_bits() != new_spec.font_size.to_bits();
+        let wrap_changed = self.spec.word_wrap != new_spec.word_wrap;
+        let gutter_changed = self.spec.show_line_numbers != new_spec.show_line_numbers;
+        self.spec = new_spec;
+        self.spec.sync_buffer_options();
+        if !same_handle {
+            self.layout.clear();
+            self.highlights.clear();
+            let state = self.spec.handle.borrow();
+            self.told_version = state.buffer.version();
+            self.told_cursor = state.buffer.cursor();
+            self.told_scroll = (state.scroll_x.to_bits(), state.scroll_y.to_bits());
+        } else if font_changed || wrap_changed {
+            self.layout.clear();
+        }
+        (
+            font_changed || wrap_changed || gutter_changed || !same_handle,
+            true,
+        )
+    }
+
+    pub(crate) fn retypeset(&mut self) {
+        self.layout.clear();
+    }
+
+    pub(crate) fn visible_lines(&self) -> Range<usize> {
+        self.spec.handle.borrow().visible_lines.clone()
+    }
+
+    pub(crate) fn scroll_offset(&self) -> (f32, f32) {
+        self.spec.handle.scroll_offset()
+    }
+
+    pub(crate) fn caret_revision(&self) -> usize {
+        let state = self.spec.handle.borrow();
+        let pos = state.buffer.cursor();
+        (state.buffer.version() as usize) ^ pos.line.rotate_left(13) ^ pos.col.rotate_left(27)
+    }
+
+    pub(crate) fn current_metrics(
+        &mut self,
+        width: f32,
+        height: f32,
+        typesetter: &mut Typesetter,
+    ) -> ViewportMetrics {
+        let font = build_editor_font(self.spec.font_family.as_deref(), self.spec.font_size);
+        let state = self.spec.handle.borrow();
+        self.layout.sync_font_and_viewport(
+            &font,
+            &state.buffer,
+            (width, height),
+            self.spec.show_line_numbers,
+            self.spec.word_wrap,
+            typesetter,
+        )
+    }
+
+    pub(crate) fn sync_viewport(
+        &mut self,
+        width: f32,
+        height: f32,
+        _typing: bool,
+        typesetter: &mut Typesetter,
+    ) -> ViewportMetrics {
+        let mut metrics = self.current_metrics(width, height, typesetter);
+        let handle = self.spec.handle.clone();
+        let mut state = handle.borrow_mut();
+        state.viewport_size = (width, height);
+        if let Some(target_line) = state.scroll_target_line.take() {
+            let line_top = self.layout.line_top(
+                &state.buffer,
+                target_line,
+                self.spec.word_wrap,
+                metrics.text_width,
+            );
+            state.scroll_y = (line_top - layout::PAD_Y).clamp(0.0, metrics.max_scroll_y);
+        }
+        let reveal = std::mem::take(&mut state.reveal_caret);
+        if reveal != RevealCaret::None {
+            metrics =
+                self.apply_caret_reveal(&mut state, (width, height), metrics, reveal, typesetter);
+        }
+        self.converge_visible_viewport(&mut state, (width, height), metrics, typesetter)
+    }
+
+    fn converge_visible_viewport(
+        &mut self,
+        state: &mut CodeEditorState,
+        viewport: (f32, f32),
+        mut metrics: ViewportMetrics,
+        typesetter: &mut Typesetter,
+    ) -> ViewportMetrics {
+        for _ in 0..4 {
+            let probe_y = state.scroll_y.clamp(0.0, metrics.max_scroll_y);
+            let visible = self.layout.visible_range(
+                &state.buffer,
+                probe_y,
+                viewport.1,
+                self.spec.word_wrap,
+                metrics.text_width,
+            );
+            self.shape_visible_range(state, visible.clone(), typesetter);
+            if let Some(updated) =
+                self.sync_wrapped_scrollbar(&state.buffer, viewport, metrics, typesetter)
+            {
+                metrics = updated;
+                continue;
+            }
+            let next_metrics = self.layout.metrics(
+                &state.buffer,
+                viewport,
+                self.spec.show_line_numbers,
+                self.spec.word_wrap,
+                typesetter,
+            );
+            let next_x = if self.spec.word_wrap {
+                0.0
+            } else {
+                state.scroll_x.clamp(0.0, next_metrics.max_scroll_x)
+            };
+            let next_y = state.scroll_y.clamp(0.0, next_metrics.max_scroll_y);
+            let next_visible = self.layout.visible_range(
+                &state.buffer,
+                next_y,
+                viewport.1,
+                self.spec.word_wrap,
+                next_metrics.text_width,
+            );
+            let settled = next_visible == visible
+                && next_x.to_bits() == state.scroll_x.to_bits()
+                && next_y.to_bits() == state.scroll_y.to_bits();
+            state.scroll_x = next_x;
+            state.scroll_y = next_y;
+            state.visible_lines = next_visible;
+            metrics = next_metrics;
+            if settled {
+                break;
+            }
+        }
+        metrics
+    }
+
+    fn sync_wrapped_scrollbar(
+        &mut self,
+        buffer: &CodeBuffer,
+        viewport: (f32, f32),
+        metrics: ViewportMetrics,
+        typesetter: &mut Typesetter,
+    ) -> Option<ViewportMetrics> {
+        if !self.spec.word_wrap {
+            return None;
+        }
+        let exact_h = self.layout.total_height(buffer, true, metrics.text_width);
+        let needs_vbar = layout::has_vertical_scrollbar(exact_h, viewport.1);
+        if needs_vbar == self.layout.vbar_reserved() {
+            return None;
+        }
+        Some(self.layout.set_vbar_reserved(
+            needs_vbar,
+            buffer,
+            viewport,
+            self.spec.show_line_numbers,
+            typesetter,
+        ))
+    }
+
+    fn shape_visible_range(
+        &mut self,
+        state: &CodeEditorState,
+        visible: Range<usize>,
+        typesetter: &mut Typesetter,
+    ) {
+        let center = usize::midpoint(visible.start, visible.end);
+        self.highlights.prepare(
+            self.spec.highlighter.as_ref(),
+            &state.buffer,
+            visible.clone(),
+            self.spec.dark_mode,
+            state.highlight_generation,
+        );
+        for line_idx in visible {
+            let _ = self.layout.ensure_line(
+                &state.buffer,
+                line_idx,
+                self.spec.highlighter.as_ref(),
+                &mut self.highlights,
+                state.preedit.as_ref(),
+                center,
+                typesetter,
+            );
+        }
+    }
+
+    fn apply_caret_reveal(
+        &mut self,
+        state: &mut CodeEditorState,
+        viewport: (f32, f32),
+        metrics: ViewportMetrics,
+        reveal: RevealCaret,
+        typesetter: &mut Typesetter,
+    ) -> ViewportMetrics {
+        let caret = self.layout.caret_geometry(
+            &state.buffer,
+            self.spec.word_wrap,
+            metrics.text_width,
+            self.spec.highlighter.as_ref(),
+            &mut self.highlights,
+            state.preedit.as_ref(),
+            typesetter,
+        );
+        let updated = self.layout.metrics(
+            &state.buffer,
+            viewport,
+            self.spec.show_line_numbers,
+            self.spec.word_wrap,
+            typesetter,
+        );
+        let (next_x, next_y) = layout::reveal_scroll_targets(
+            (state.scroll_x, state.scroll_y),
+            caret,
+            updated,
+            reveal,
+            self.spec.word_wrap,
+        );
+        state.scroll_x = next_x;
+        state.scroll_y = next_y;
+        updated
+    }
+
+    pub(crate) fn handle_key(
+        &mut self,
+        keystroke: &Keystroke,
+        typesetter: &mut Typesetter,
+        told: &mut Vec<M>,
+    ) -> CodeAction {
+        let viewport = self.spec.handle.borrow().viewport_size;
+        let line_h = self.layout.line_height().max(1.0);
+        let page_lines = ((viewport.1 / line_h).floor() as usize)
+            .saturating_sub(1)
+            .max(1);
+        let (action, wake) = {
+            let mut state = self.spec.handle.borrow_mut();
+            let (action, reveal) = input::handle_key(
+                &mut state.buffer,
+                keystroke,
+                self.spec.read_only,
+                page_lines,
+            );
+            if reveal != RevealCaret::None {
+                state.reveal_caret = reveal;
+            }
+            let wake = (action != CodeAction::Passed)
+                .then(|| state.wake_handle())
+                .flatten();
+            (action, wake)
+        };
+        if action != CodeAction::Passed {
+            if viewport.0 > 0.0 && viewport.1 > 0.0 {
+                let _ = self.sync_viewport(viewport.0, viewport.1, true, typesetter);
+            }
+            self.emit_callbacks(told);
+            if let Some(wake) = wake {
+                wake();
+            }
+        }
+        action
+    }
+
+    pub(crate) fn handle_paste(&mut self, pasted: &Secret, told: &mut Vec<M>) {
+        let wake = {
+            let mut state = self.spec.handle.borrow_mut();
+            if !input::apply_paste(&mut state.buffer, pasted, self.spec.read_only) {
+                return;
+            }
+            state.reveal_caret = RevealCaret::EnsureVisible;
+            state.wake_handle()
+        };
+        self.emit_callbacks(told);
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+
+    pub(crate) fn handle_compose(&mut self, composed: Composed, told: &mut Vec<M>) {
+        let wake = {
+            let mut guard = self.spec.handle.borrow_mut();
+            let state = &mut *guard;
+            let changed = input::apply_compose(
+                &mut state.buffer,
+                &mut state.preedit,
+                composed,
+                self.spec.read_only,
+            );
+            if changed {
+                state.reveal_caret = RevealCaret::EnsureVisible;
+            }
+            state.wake_handle()
+        };
+        self.emit_callbacks(told);
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+
+    pub(crate) fn clear_preedit(&mut self) {
+        self.spec.handle.borrow_mut().preedit = None;
+    }
+
+    pub(crate) fn handle_pointer_press(
+        &mut self,
+        local: (f32, f32),
+        place: Place,
+        click_count: u8,
+        extend: bool,
+        typesetter: &mut Typesetter,
+    ) {
+        let metrics = self.current_metrics(place.width, place.height, typesetter);
+        let wake = {
+            let mut state = self.spec.handle.borrow_mut();
+            let scroll = (state.scroll_x, state.scroll_y);
+            let pos = self.layout.point_to_pos(
+                &state.buffer,
+                local,
+                scroll,
+                metrics.text_x,
+                metrics.text_width,
+                self.spec.word_wrap,
+                self.spec.highlighter.as_ref(),
+                &mut self.highlights,
+                typesetter,
+            );
+            match click_count {
+                2 if !extend => state.buffer.select_word_at(pos),
+                3 if !extend => state.buffer.select_line(pos.line),
+                _ => state.buffer.set_cursor_extending(pos, extend),
+            }
+            state.reveal_caret = RevealCaret::EnsureVisible;
+            state.wake_handle()
+        };
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+
+    pub(crate) fn handle_pointer_drag(
+        &mut self,
+        local: (f32, f32),
+        place: Place,
+        typesetter: &mut Typesetter,
+    ) {
+        let metrics = self.current_metrics(place.width, place.height, typesetter);
+        let wake = {
+            let mut state = self.spec.handle.borrow_mut();
+            let scroll = (state.scroll_x, state.scroll_y);
+            let pos = self.layout.point_to_pos(
+                &state.buffer,
+                local,
+                scroll,
+                metrics.text_x,
+                metrics.text_width,
+                self.spec.word_wrap,
+                self.spec.highlighter.as_ref(),
+                &mut self.highlights,
+                typesetter,
+            );
+            state.buffer.set_cursor_extending(pos, true);
+            state.reveal_caret = RevealCaret::EnsureVisible;
+            state.wake_handle()
+        };
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+
+    pub(crate) fn handle_wheel(
+        &mut self,
+        delta: (f32, f32),
+        notches: bool,
+        keys: Modifiers,
+        place: Place,
+        told: &mut Vec<M>,
+    ) -> bool {
+        let (changed, wake) = {
+            let mut state = self.spec.handle.borrow_mut();
+            let metrics = self.layout.cached_metrics(
+                &state.buffer,
+                (place.width, place.height),
+                self.spec.show_line_numbers,
+                self.spec.word_wrap,
+            );
+            let before = (state.scroll_x, state.scroll_y);
+            let (next_x, next_y) = input::apply_wheel_delta(
+                before,
+                delta,
+                notches,
+                keys,
+                self.spec.word_wrap,
+                metrics,
+            );
+            let changed =
+                before.0.to_bits() != next_x.to_bits() || before.1.to_bits() != next_y.to_bits();
+            state.scroll_x = next_x;
+            state.scroll_y = next_y;
+            state.visible_lines = self.layout.visible_range(
+                &state.buffer,
+                next_y,
+                place.height,
+                self.spec.word_wrap,
+                metrics.text_width,
+            );
+            (changed, changed.then(|| state.wake_handle()).flatten())
+        };
+        if changed {
+            self.emit_callbacks(told);
+            if let Some(wake) = wake {
+                wake();
+            }
+        }
+        true
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn scroll_by_y(&mut self, dy: f32, place: Place, told: &mut Vec<M>) -> bool {
+        self.handle_wheel((0.0, dy), false, Modifiers::default(), place, told)
+    }
+
+    pub(crate) fn ime_state(
+        &mut self,
+        width: f32,
+        height: f32,
+        typesetter: &mut Typesetter,
+    ) -> ImeSnapshot {
+        let metrics = self.sync_viewport(width, height, true, typesetter);
+        let state = self.spec.handle.borrow();
+        let surrounding = input::surrounding_for_ime(&state.buffer);
+        let (caret_x, caret_y, caret_h) = self.layout.caret_geometry(
+            &state.buffer,
+            self.spec.word_wrap,
+            metrics.text_width,
+            self.spec.highlighter.as_ref(),
+            &mut self.highlights,
+            state.preedit.as_ref(),
+            typesetter,
+        );
+        let local_x = metrics.text_x + caret_x - state.scroll_x;
+        let local_y = caret_y - state.scroll_y;
+        ImeSnapshot {
+            surrounding,
+            caret: (local_x, local_y, caret_h),
+        }
+    }
+
+    pub(crate) fn set_accessible_value(&self, text: &str) -> Vec<M> {
+        if self.spec.read_only {
+            return Vec::new();
+        }
+        let (version, cursor, wake) = {
+            let mut state = self.spec.handle.borrow_mut();
+            let last_line = state.buffer.line_count().saturating_sub(1);
+            let last_col = state.buffer.line(last_line).map_or(0, str::len);
+            state
+                .buffer
+                .replace_range(CodePos::new(0, 0), CodePos::new(last_line, last_col), text);
+            state.reveal_caret = RevealCaret::EnsureVisible;
+            (
+                state.buffer.version(),
+                state.buffer.cursor(),
+                state.wake_handle(),
+            )
+        };
+        if let Some(wake) = wake {
+            wake();
+        }
+        let mut messages = Vec::new();
+        if let Some(on_change) = &self.spec.on_change {
+            messages.push(on_change(version));
+        }
+        if let Some(on_cursor) = &self.spec.on_cursor {
+            messages.push(on_cursor(cursor));
+        }
+        messages
+    }
+
+    pub(crate) fn accessible_value(&self) -> String {
+        let state = self.spec.handle.borrow();
+        let sep = state.buffer.line_ending().as_str();
+        let mut out = String::new();
+        for idx in 0..state.buffer.line_count() {
+            let line = state.buffer.line(idx).unwrap_or("");
+            let needed = line.len() + if idx > 0 { sep.len() } else { 0 };
+            if out.len() + needed > MAX_ACCESSIBLE_VALUE_BYTES {
+                let remaining = MAX_ACCESSIBLE_VALUE_BYTES.saturating_sub(out.len());
+                if idx > 0 && remaining >= sep.len() {
+                    out.push_str(sep);
+                }
+                let room = MAX_ACCESSIBLE_VALUE_BYTES.saturating_sub(out.len());
+                out.push_str(&line[..line.floor_char_boundary(room.min(line.len()))]);
+                break;
+            }
+            if idx > 0 {
+                out.push_str(sep);
+            }
+            out.push_str(line);
+        }
+        out
+    }
+
+    pub(crate) fn emit_callbacks(&mut self, told: &mut Vec<M>) {
+        let (version, cursor, sx, sy) = {
+            let state = self.spec.handle.borrow();
+            (
+                state.buffer.version(),
+                state.buffer.cursor(),
+                state.scroll_x,
+                state.scroll_y,
+            )
+        };
+        if version != self.told_version {
+            self.told_version = version;
+            if let Some(on_change) = &self.spec.on_change {
+                told.push(on_change(version));
+            }
+        }
+        if cursor != self.told_cursor {
+            self.told_cursor = cursor;
+            if let Some(on_cursor) = &self.spec.on_cursor {
+                told.push(on_cursor(cursor));
+            }
+        }
+        let scroll_bits = (sx.to_bits(), sy.to_bits());
+        if scroll_bits != self.told_scroll {
+            self.told_scroll = scroll_bits;
+            if let Some(on_scroll) = &self.spec.on_scroll {
+                told.push(on_scroll(sx, sy));
+            }
+        }
+    }
+}
