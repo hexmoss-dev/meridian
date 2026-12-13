@@ -53,11 +53,11 @@ const EMPTY_OPACITY: f32 = 0.7;
 const EMPTY_ENDS: f32 = 24.0;
 const DOT: f32 = 16.0;
 const DOT_GAP: f32 = 12.0;
-const PATH: &str = "/org/meridian/Shell/ClipboardHistory";
-const READER: &str = "org.meridian.Keyboard";
-const INTERFACE: &str = "org.meridian.ClipboardHistory";
+const PATH: &str = "/io/github/meridian_de/Shell/ClipboardHistory";
+const READER: &str = "io.github.meridian_de.Keyboard";
+const INTERFACE: &str = "io.github.meridian_de.ClipboardHistory";
 const INTROSPECTION: &str = r#"<node>
-  <interface name="org.meridian.ClipboardHistory">
+  <interface name="io.github.meridian_de.ClipboardHistory">
     <method name="Entries"><arg type="as" direction="out"/></method>
     <method name="Clear"/>
     <signal name="Changed"/>

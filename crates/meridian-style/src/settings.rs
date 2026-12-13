@@ -66,7 +66,7 @@ fn surface_tint(tint: bool, strength: f64) -> f32 {
 /// portal, which an app reads them through in a sandbox or under another
 /// compositor.
 ///
-/// When the portal does not serve `org.meridian.appearance` (on another
+/// When the portal does not serve `io.github.meridian_de.appearance` (on another
 /// compositor), corner shape comes from
 /// `$XDG_CONFIG_HOME/meridian/standalone-appearance.toml` (or
 /// `~/.config/meridian/standalone-appearance.toml`), defaulting to
@@ -114,10 +114,10 @@ pub struct Rendering {
 
 const INTERFACE: &str = "org.gnome.desktop.interface";
 const APPEARANCE: &str = "org.freedesktop.appearance";
-const MERIDIAN_APPEARANCE: &str = "org.meridian.appearance";
-const MERIDIAN_GLASS: &str = "org.meridian.glass";
-const MERIDIAN_MOTION: &str = "org.meridian.motion";
-const MERIDIAN_SURFACES: &str = "org.meridian.surfaces";
+const MERIDIAN_APPEARANCE: &str = "io.github.meridian_de.appearance";
+const MERIDIAN_GLASS: &str = "io.github.meridian_de.glass";
+const MERIDIAN_MOTION: &str = "io.github.meridian_de.motion";
+const MERIDIAN_SURFACES: &str = "io.github.meridian_de.surfaces";
 const LOOK_KEYS: [&str; 20] = [
     "color-scheme",
     "accent-color",
@@ -826,9 +826,9 @@ mod tests {
         let reply = HashMap::from([
             ("org.freedesktop.appearance".to_owned(), appearance),
             ("org.gnome.desktop.interface".to_owned(), interface),
-            ("org.meridian.appearance".to_owned(), meridian),
-            ("org.meridian.motion".to_owned(), motion),
-            ("org.meridian.surfaces".to_owned(), surfaces),
+            ("io.github.meridian_de.appearance".to_owned(), meridian),
+            ("io.github.meridian_de.motion".to_owned(), motion),
+            ("io.github.meridian_de.surfaces".to_owned(), surfaces),
         ]);
         let session = Session(Source::Portal(Rc::new(Portal::of(reply))));
         let chosen = session.choices();
@@ -1195,11 +1195,11 @@ mod tests {
             ("tint", true.into()),
             ("tint-strength", 1.0_f64.into()),
         ]);
-        let reply = HashMap::from([("org.meridian.glass".to_owned(), glass)]);
+        let reply = HashMap::from([("io.github.meridian_de.glass".to_owned(), glass)]);
         let chosen = Portal::of(reply).choices();
         assert!(
             !chosen.glass,
-            "portal org.meridian.glass enabled must apply"
+            "portal io.github.meridian_de.glass enabled must apply"
         );
         assert!((chosen.glass_clarity - 0.25).abs() < 1e-6);
         assert!((chosen.glass_refraction - 0.75).abs() < 1e-6);

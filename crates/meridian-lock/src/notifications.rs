@@ -14,7 +14,7 @@ use meridian_toolkit::{
 
 const SERVER: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
-const INTERFACE: &str = "org.meridian.Notifications";
+const INTERFACE: &str = "io.github.meridian_de.Notifications";
 const ICON_SIZE: f32 = 24.0;
 const NO_ICON: &str = "preferences-system-notifications-symbolic";
 const NAME_WIDTH: f32 = 170.0;

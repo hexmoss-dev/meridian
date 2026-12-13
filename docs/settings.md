@@ -182,7 +182,7 @@ their own defaults for them. The session sets `GTK_USE_PORTAL=1`, which has
 GTK 3 apps read the portal as GTK 4 apps do by themselves. X11 apps are told
 the same look over XSETTINGS.
 
-The portal also tells some groups whole, each under `org.meridian.GROUP`
+The portal also tells some groups whole, each under `io.github.meridian_de.GROUP`
 with its keys named as in its file: `appearance`, `fonts`, `glass`,
 `motion`, `surfaces`, `themes` and `wallpaper-accent`, and of `panel` only the
 clock's keys. Apps built on Meridian's toolkit read the desktop's settings
@@ -194,7 +194,7 @@ themselves.
 ### Standalone appearance on another compositor
 
 When a toolkit app runs under another compositor whose Settings portal does
-not serve `org.meridian.appearance`, color scheme and accent color still
+not serve `io.github.meridian_de.appearance`, color scheme and accent color still
 follow the portal's `org.freedesktop.appearance` keys. Corner shape does not
 read `appearance.toml`, so machines running more than one session keep
 independent settings. Without a file of its own, corners default to

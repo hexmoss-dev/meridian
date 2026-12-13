@@ -21,7 +21,7 @@ use crate::{
     screen::{Asker, Screen},
 };
 
-const PATH: &str = "/org/meridian/PolicyKit1/AuthenticationAgent";
+const PATH: &str = "/io/github/meridian_de/PolicyKit1/AuthenticationAgent";
 const INTROSPECTION: &str = r#"
 <node>
   <interface name="org.freedesktop.PolicyKit1.AuthenticationAgent">

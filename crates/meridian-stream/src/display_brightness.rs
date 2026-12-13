@@ -10,8 +10,8 @@ use zbus::{
     object_server::SignalEmitter,
 };
 
-const NAME: &str = "org.meridian.StreamDisplay";
-const PATH: &str = "/org/meridian/StreamDisplay";
+const NAME: &str = "io.github.meridian_de.StreamDisplay";
+const PATH: &str = "/io/github/meridian_de/StreamDisplay";
 
 /// The stream display's brightness, on the bus while kept.
 pub struct DisplayBrightness {
@@ -106,7 +106,7 @@ struct StreamDisplay {
     wake: OwnedFd,
 }
 
-#[zbus::interface(name = "org.meridian.StreamDisplay")]
+#[zbus::interface(name = "io.github.meridian_de.StreamDisplay")]
 impl StreamDisplay {
     async fn set_brightness(
         &mut self,

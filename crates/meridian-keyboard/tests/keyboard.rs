@@ -9,7 +9,7 @@ use meridian_testing::{
     Window, wait_until,
 };
 
-const HISTORY_PATH: &str = "/org/meridian/Shell/ClipboardHistory";
+const HISTORY_PATH: &str = "/io/github/meridian_de/Shell/ClipboardHistory";
 
 const Q: (usize, f64) = (0, 2.0);
 const W: (usize, f64) = (0, 6.0);
@@ -1110,10 +1110,10 @@ fn the_clipboard_page_types_what_the_shell_s_history_holds() {
     let keyboard = Keyboard::start();
     let held = std::sync::Arc::new(std::sync::Mutex::new(vec!["copied last", "copied first"]));
     let holding = std::sync::Arc::clone(&held);
-    let shell = Service::builder("org.meridian.Shell")
+    let shell = Service::builder("io.github.meridian_de.Shell")
         .object(
             HISTORY_PATH,
-            r#"<node><interface name="org.meridian.ClipboardHistory">
+            r#"<node><interface name="io.github.meridian_de.ClipboardHistory">
                 <method name="Entries"><arg type="as" direction="out"/></method>
                 <method name="Clear"/>
                 <signal name="Changed"/>
@@ -1139,7 +1139,7 @@ fn the_clipboard_page_types_what_the_shell_s_history_holds() {
     held.lock().unwrap().insert(0, " and now");
     shell.emit(
         HISTORY_PATH,
-        "org.meridian.ClipboardHistory",
+        "io.github.meridian_de.ClipboardHistory",
         "Changed",
         &(),
     );

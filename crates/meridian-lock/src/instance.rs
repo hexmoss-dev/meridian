@@ -4,8 +4,8 @@
 
 use zbus::fdo::{self, RequestNameFlags};
 
-const NAME: &str = "org.meridian.Lock";
-const PATH: &str = "/org/meridian/Lock";
+const NAME: &str = "io.github.meridian_de.Lock";
+const PATH: &str = "/io/github/meridian_de/Lock";
 
 /// What a start of meridian-lock asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,7 +75,7 @@ struct Lock {
     requests: async_channel::Sender<Request>,
 }
 
-#[zbus::interface(name = "org.meridian.Lock")]
+#[zbus::interface(name = "io.github.meridian_de.Lock")]
 impl Lock {
     /// Locks the session, answering once it is unlocked.
     async fn lock(&self) -> fdo::Result<()> {

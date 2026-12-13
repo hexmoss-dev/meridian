@@ -8,7 +8,7 @@
 
 use std::{fs, path::Path, process::Command};
 
-const SPIRAL: &str = "io.github.sachesi.spiral.desktop";
+const SPIRAL: &str = "io.github.meridian_de.spiral.desktop";
 const OTHER: &str = "org.example.Other.desktop";
 
 fn entry(directory: &Path, id: &str) {

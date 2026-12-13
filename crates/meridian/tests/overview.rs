@@ -2109,8 +2109,8 @@ impl Searching {
     fn start() -> Self {
         let directory = tempfile::tempdir().unwrap();
         let bus = support::bus::Bus::start(directory.path());
-        let shell = meridian_testing::Service::builder("org.meridian.Shell")
-            .object("/org/meridian/Shell", SHELL_XML, |_| {
+        let shell = meridian_testing::Service::builder("io.github.meridian_de.Shell")
+            .object("/io/github/meridian_de/Shell", SHELL_XML, |_| {
                 Ok(meridian_testing::Reply::empty())
             })
             .start(&bus.address);

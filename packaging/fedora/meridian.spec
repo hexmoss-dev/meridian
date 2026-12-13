@@ -246,7 +246,7 @@ Summary:        File manager menu entries and directory association for Meridian
 License:        GPL-3.0-or-later
 BuildArch:      noarch
 Requires:       %{name} = %{version}-%{release}
-Supplements:    (%{name} and (spiral or spiral-meridian))
+Supplements:    (%{name} and spiral)
 
 %description spiral-integration
 Desktop and item context menu entries under %{_datadir}/spiral and the
@@ -412,8 +412,8 @@ install -Dpm 0644 %{SOURCE5} %{buildroot}%{_userpresetdir}/90-meridian-stream.pr
 
 render_template data/meridian.desktop.in \
   %{buildroot}%{_datadir}/wayland-sessions/meridian.desktop
-render_template data/org.meridian.Settings.desktop.in \
-  %{buildroot}%{_datadir}/applications/org.meridian.Settings.desktop
+render_template data/io.github.meridian_de.settings.desktop.in \
+  %{buildroot}%{_datadir}/applications/io.github.meridian_de.settings.desktop
 install -Dpm 0644 data/meridian-mimeapps.list \
   %{buildroot}%{_datadir}/applications/meridian-mimeapps.list
 
@@ -453,8 +453,8 @@ install -dpm 0755 %{buildroot}%{_datadir}/sounds
 cp -a target/rpm/sounds/. %{buildroot}%{_datadir}/sounds/
 chmod -R u=rwX,go=rX %{buildroot}%{_datadir}/sounds/Meridian
 
-render_template data/org.meridian.Daemon.service.in \
-  %{buildroot}%{_datadir}/dbus-1/services/org.meridian.Daemon.service
+render_template data/io.github.meridian_de.Daemon.service.in \
+  %{buildroot}%{_datadir}/dbus-1/services/io.github.meridian_de.Daemon.service
 render_template data/org.freedesktop.impl.portal.desktop.meridian.service.in \
   %{buildroot}%{_datadir}/dbus-1/services/org.freedesktop.impl.portal.desktop.meridian.service
 
@@ -472,7 +472,7 @@ sort -u -o meridian-data.lang meridian-data.lang
 find %{buildroot} -type d ! -path '%{buildroot}%{_sharedstatedir}/meridian-*' -exec chmod 00755 {} +
 
 %check
-desktop-file-validate %{buildroot}%{_datadir}/applications/org.meridian.Settings.desktop
+desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.meridian_de.settings.desktop
 test -s %{buildroot}%{_datadir}/wayland-sessions/meridian.desktop
 test -s %{buildroot}%{_datadir}/spiral/desktop-menu/meridian-background.desktop
 test -s %{buildroot}%{_datadir}/spiral/desktop-menu/meridian-displays.desktop
@@ -547,8 +547,8 @@ test -s %{buildroot}%{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 %{_presetdir}/90-meridian.preset
 %endif
 %{_datadir}/wayland-sessions/meridian.desktop
-%{_datadir}/applications/org.meridian.Settings.desktop
-%{_datadir}/dbus-1/services/org.meridian.Daemon.service
+%{_datadir}/applications/io.github.meridian_de.settings.desktop
+%{_datadir}/dbus-1/services/io.github.meridian_de.Daemon.service
 
 %files dm
 %license LICENSE
@@ -628,10 +628,10 @@ test -s %{buildroot}%{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 %{_datadir}/icons/hicolor/scalable/actions/system-monitor-symbolic.svg
 %{_datadir}/icons/hicolor/scalable/actions/torch-symbolic.svg
 %{_datadir}/icons/hicolor/scalable/apps/meridian.svg
-%{_datadir}/icons/hicolor/scalable/apps/org.meridian.Settings.svg
+%{_datadir}/icons/hicolor/scalable/apps/io.github.meridian_de.settings.svg
 %{_datadir}/icons/hicolor/scalable/apps/screen-time-symbolic.svg
 %{_datadir}/icons/hicolor/symbolic/apps/meridian-symbolic.svg
-%{_datadir}/icons/hicolor/symbolic/apps/org.meridian.Settings-symbolic.svg
+%{_datadir}/icons/hicolor/symbolic/apps/io.github.meridian_de.settings-symbolic.svg
 %{_datadir}/icons/Meridian/
 %exclude %{_datadir}/icons/Meridian/cursors
 %ghost %attr(0644,root,root) %{_datadir}/icons/Meridian/icon-theme.cache

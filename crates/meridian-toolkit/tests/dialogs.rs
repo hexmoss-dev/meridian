@@ -49,7 +49,7 @@ impl Component for Shown {
         let shown = match self.which {
             "about" => about_dialog(
                 &About::default()
-                    .icon("org.meridian.Test")
+                    .icon("io.github.meridian_de.Test")
                     .name("Test")
                     .version("1.0")
                     .developer("Someone")

@@ -21,9 +21,9 @@ use zbus::{
     zvariant::{OwnedValue, Value},
 };
 
-const DAEMON: &str = "org.meridian.Daemon";
-const PATH: &str = "/org/meridian/Brightness";
-const INTERFACE: &str = "org.meridian.Brightness";
+const DAEMON: &str = "io.github.meridian_de.Daemon";
+const PATH: &str = "/io/github/meridian_de/Brightness";
+const INTERFACE: &str = "io.github.meridian_de.Brightness";
 const STEP: f64 = 0.05;
 
 pub const USAGE: &str = "Usage: meridian output [current|all|DISPLAY] brightness \
@@ -132,8 +132,8 @@ fn show(bus: &Connection, level: f64) {
         HashMap::<String, Value<'_>>::new(),
     );
     let shell = zbus::blocking::proxy::Builder::<zbus::blocking::Proxy<'_>>::new(bus)
-        .destination("org.meridian.Shell")
-        .and_then(|builder| builder.path("/org/meridian/Shell"))
+        .destination("io.github.meridian_de.Shell")
+        .and_then(|builder| builder.path("/io/github/meridian_de/Shell"))
         .and_then(|builder| builder.interface("org.gtk.Actions"))
         .map(|builder| builder.cache_properties(CacheProperties::No))
         .and_then(zbus::blocking::proxy::Builder::build);

@@ -24,7 +24,7 @@ impl Menu {
         let bus = session.session_bus();
         let connection = bus.connect();
         wait_until("the shell on the bus", || {
-            bus.has_owner(&connection, "org.meridian.Shell")
+            bus.has_owner(&connection, "io.github.meridian_de.Shell")
         });
         let window = Window::open(session.compositor(), "Green");
         window.paint(GREEN);

@@ -1054,8 +1054,8 @@ fn the_pcs_sound_plays_on_the_client_and_its_speakers_come_back() {
     pc.wait_for_default_sink("speakers");
 }
 
-const AUDIO_PATH: &str = "/org/meridian/Audio";
-const AUDIO_XML: &str = r#"<node><interface name="org.meridian.Audio">
+const AUDIO_PATH: &str = "/io/github/meridian_de/Audio";
+const AUDIO_XML: &str = r#"<node><interface name="io.github.meridian_de.Audio">
   <method name="SetVolume"><arg type="d" direction="in"/></method>
   <method name="SetMuted"><arg type="b" direction="in"/></method>
   <property name="Volume" type="d" access="read"/>
@@ -1063,15 +1063,15 @@ const AUDIO_XML: &str = r#"<node><interface name="org.meridian.Audio">
   <property name="DefaultOutput" type="s" access="read"/>
 </interface></node>"#;
 
-const BRIGHTNESS_PATH: &str = "/org/meridian/Brightness";
-const BRIGHTNESS_XML: &str = r#"<node><interface name="org.meridian.Brightness">
+const BRIGHTNESS_PATH: &str = "/io/github/meridian_de/Brightness";
+const BRIGHTNESS_XML: &str = r#"<node><interface name="io.github.meridian_de.Brightness">
   <method name="SetBrightness"><arg type="d" direction="in"/></method>
   <property name="Available" type="b" access="read"/>
   <property name="Brightness" type="d" access="read"/>
 </interface></node>"#;
 
 fn levels_daemon(machine: &Machine, volume: f64, brightness: f64) -> Service {
-    Service::builder("org.meridian.Daemon")
+    Service::builder("io.github.meridian_de.Daemon")
         .object_with_properties(
             BRIGHTNESS_PATH,
             BRIGHTNESS_XML,
@@ -1206,8 +1206,8 @@ fn the_pc_and_the_client_play_at_the_clients_volume() {
     wait_for_volume_set(&daemon, 0.4);
 }
 
-const STREAM_DISPLAY: &str = "org.meridian.StreamDisplay";
-const STREAM_DISPLAY_PATH: &str = "/org/meridian/StreamDisplay";
+const STREAM_DISPLAY: &str = "io.github.meridian_de.StreamDisplay";
+const STREAM_DISPLAY_PATH: &str = "/io/github/meridian_de/StreamDisplay";
 
 fn wait_for_stream_display(pc: &Machine, wanted: f64) -> String {
     let bus = pc.session.session_bus().connect();

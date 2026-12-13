@@ -23,7 +23,7 @@ impl History {
         let bus = session.session_bus();
         let connection = bus.connect();
         wait_until("the shell on the bus", || {
-            bus.has_owner(&connection, "org.meridian.Shell")
+            bus.has_owner(&connection, "io.github.meridian_de.Shell")
         });
         let copier = Copier::new(session.compositor());
         Self {
@@ -95,7 +95,7 @@ fn entries(session: &Session) -> Vec<String> {
             "/org/freedesktop/DBus",
             Some("org.freedesktop.DBus"),
             "RequestName",
-            &("org.meridian.Keyboard", 3_u32),
+            &("io.github.meridian_de.Keyboard", 3_u32),
         )
         .expect("the keyboard's name");
     read_entries(&keyboard).expect("the entries")
@@ -103,9 +103,9 @@ fn entries(session: &Session) -> Vec<String> {
 
 fn read_entries(connection: &zbus::blocking::Connection) -> Result<Vec<String>, zbus::Error> {
     let reply = connection.call_method(
-        Some("org.meridian.Shell"),
-        "/org/meridian/Shell/ClipboardHistory",
-        Some("org.meridian.ClipboardHistory"),
+        Some("io.github.meridian_de.Shell"),
+        "/io/github/meridian_de/Shell/ClipboardHistory",
+        Some("io.github.meridian_de.ClipboardHistory"),
         "Entries",
         &(),
     )?;

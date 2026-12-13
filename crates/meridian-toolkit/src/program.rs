@@ -7,7 +7,7 @@
 //! call [`Program::run_component`].
 //!
 //! The running instance owns its application id on the session bus and serves
-//! `org.freedesktop.Application` alongside `org.meridian.Program`, whose
+//! `org.freedesktop.Application` alongside `io.github.meridian_de.Program`, whose
 //! `CommandLine` method forwards arguments from a second launch.
 
 use std::{
@@ -33,7 +33,7 @@ use crate::{
 };
 
 const SERVICE: &str = "--service";
-const PROGRAM: &str = "org.meridian.Program";
+const PROGRAM: &str = "io.github.meridian_de.Program";
 const TOKEN: &str = "activation-token";
 
 type OnArguments<M> = Box<dyn Fn(&[String]) -> Vec<M>>;
@@ -569,7 +569,7 @@ struct CommandLine {
     asking: async_channel::Sender<Asked>,
 }
 
-#[zbus::interface(name = "org.meridian.Program")]
+#[zbus::interface(name = "io.github.meridian_de.Program")]
 impl CommandLine {
     /// Takes the arguments a second start was given, with the activation
     /// token it had.

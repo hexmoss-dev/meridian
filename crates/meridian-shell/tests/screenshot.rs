@@ -30,7 +30,7 @@ const FILE_MANAGER_XML: &str = r#"<node><interface name="org.freedesktop.FileMan
     <arg type="as" direction="in"/><arg type="s" direction="in"/>
   </method>
 </interface></node>"#;
-const AUDIO_XML: &str = r#"<node><interface name="org.meridian.Audio">
+const AUDIO_XML: &str = r#"<node><interface name="io.github.meridian_de.Audio">
   <method name="Play"><arg type="s" direction="in"/></method>
 </interface></node>"#;
 
@@ -79,7 +79,7 @@ impl Shots {
         let bus = session.session_bus();
         let connection = bus.connect();
         wait_until("the shell on the bus", || {
-            bus.has_owner(&connection, "org.meridian.Shell")
+            bus.has_owner(&connection, "io.github.meridian_de.Shell")
         });
         let window = Window::open(session.compositor(), "Green");
         window.paint(GREEN);
@@ -387,8 +387,10 @@ fn shots_are_smaller_when_asked() {
 #[test]
 fn a_shot_taken_is_heard() {
     let shots = Shots::start();
-    let daemon = Service::builder("org.meridian.Daemon")
-        .object("/org/meridian/Audio", AUDIO_XML, |_| Ok(Reply::empty()))
+    let daemon = Service::builder("io.github.meridian_de.Daemon")
+        .object("/io/github/meridian_de/Audio", AUDIO_XML, |_| {
+            Ok(Reply::empty())
+        })
         .start(shots.session.session_bus().address());
     shots.session.compositor().chord(&["Control_L", "Print"]);
     wait_until("the shutter", || {

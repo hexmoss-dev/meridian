@@ -4,7 +4,7 @@ use meridian_config::groups::Sound;
 use meridian_testing::{Reply, Service, Session, Window, wait_until};
 
 const SHELL: &str = env!("CARGO_BIN_EXE_meridian-shell");
-const AUDIO_XML: &str = r#"<node><interface name="org.meridian.Audio">
+const AUDIO_XML: &str = r#"<node><interface name="io.github.meridian_de.Audio">
   <method name="Play"><arg type="s" direction="in"/></method>
 </interface></node>"#;
 
@@ -19,14 +19,16 @@ fn rings(daemon: &Service) -> usize {
 #[test]
 fn a_bell_rung_by_an_app_is_heard() {
     let session = Session::start();
-    let daemon = Service::builder("org.meridian.Daemon")
-        .object("/org/meridian/Audio", AUDIO_XML, |_| Ok(Reply::empty()))
+    let daemon = Service::builder("io.github.meridian_de.Daemon")
+        .object("/io/github/meridian_de/Audio", AUDIO_XML, |_| {
+            Ok(Reply::empty())
+        })
         .start(session.session_bus().address());
     let _shell = session.client(session.command(SHELL));
     let bus = session.session_bus();
     let connection = bus.connect();
     wait_until("the shell on the bus", || {
-        bus.has_owner(&connection, "org.meridian.Shell")
+        bus.has_owner(&connection, "io.github.meridian_de.Shell")
     });
     let terminal = Window::open(session.compositor(), "Terminal");
     terminal.ring_bell();
@@ -43,14 +45,16 @@ fn a_bell_turned_off_is_not_heard() {
     let session = Session::builder()
         .config::<Sound>(|sound| sound.audible_bell = false)
         .start();
-    let daemon = Service::builder("org.meridian.Daemon")
-        .object("/org/meridian/Audio", AUDIO_XML, |_| Ok(Reply::empty()))
+    let daemon = Service::builder("io.github.meridian_de.Daemon")
+        .object("/io/github/meridian_de/Audio", AUDIO_XML, |_| {
+            Ok(Reply::empty())
+        })
         .start(session.session_bus().address());
     let _shell = session.client(session.command(SHELL));
     let bus = session.session_bus();
     let connection = bus.connect();
     wait_until("the shell on the bus", || {
-        bus.has_owner(&connection, "org.meridian.Shell")
+        bus.has_owner(&connection, "io.github.meridian_de.Shell")
     });
     let terminal = Window::open(session.compositor(), "Terminal");
     for _ in 0..3 {

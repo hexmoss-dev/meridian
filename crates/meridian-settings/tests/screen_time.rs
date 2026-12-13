@@ -51,7 +51,7 @@ const CHOSEN: [u8; 3] = [0x0F, 0x8B, 0x8D];
 
 fn two_days() -> Settings {
     kept(&[
-        &[("org.meridian.Settings", 5400), ("beside", 1800)],
+        &[("io.github.meridian_de.settings", 5400), ("beside", 1800)],
         &[("beside", 3600)],
     ])
 }

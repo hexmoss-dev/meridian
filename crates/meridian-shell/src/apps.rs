@@ -286,7 +286,7 @@ pub fn opens_more_windows(app: &DesktopEntry) -> bool {
     new_window_action(app).is_some() || !app.dbus_activatable()
 }
 
-const SETTINGS: &str = "org.meridian.Settings.desktop";
+const SETTINGS: &str = "io.github.meridian_de.settings.desktop";
 
 /// Opens Settings.
 pub fn open_settings() {

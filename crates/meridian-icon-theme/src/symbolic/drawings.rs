@@ -1133,7 +1133,7 @@ pub const APPS: &[(&str, &str)] = &[
         r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" opacity=".3"><path d="M8 6.75A3.375 4.59 0 0 1 14.75 6.75V14" /></g><g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1.25 14V6.75A3.375 4.59 0 0 1 8 6.75V14" /></g>"##,
     ),
     (
-        "org.meridian.Settings",
+        "io.github.meridian_de.settings",
         r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.065 6.702L14.719 6.933L14.719 9.067L13.065 9.298L12.5 10.669L13.505 11.998L11.998 13.505L10.669 12.5L9.298 13.065L9.067 14.719L6.933 14.719L6.702 13.065L5.331 12.5L4.002 13.505L2.495 11.998L3.5 10.669L2.935 9.298L1.281 9.067L1.281 6.933L2.935 6.702L3.5 5.331L2.495 4.002L4.002 2.495L5.331 3.5L6.702 2.935L6.933 1.281L9.067 1.281L9.298 2.935L10.669 3.5L11.998 2.495L13.505 4.002L12.5 5.331Z" /><circle cx="8" cy="8" r="2" /></g>"##,
     ),
 ];

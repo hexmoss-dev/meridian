@@ -23,9 +23,9 @@ pub(crate) fn play(
             .and_then(zbus::blocking::connection::Builder::build)
             .and_then(|bus| {
                 bus.call_method(
-                    Some("org.meridian.Daemon"),
-                    "/org/meridian/Audio",
-                    Some("org.meridian.Audio"),
+                    Some("io.github.meridian_de.Daemon"),
+                    "/io/github/meridian_de/Audio",
+                    Some("io.github.meridian_de.Audio"),
                     "Play",
                     &(name,),
                 )

@@ -24,9 +24,9 @@ use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
 const SHELL: &str = env!("CARGO_BIN_EXE_meridian-shell");
 
-const DAEMON: &str = "org.meridian.Daemon";
-const AUDIO_PATH: &str = "/org/meridian/Audio";
-const AUDIO_XML: &str = r#"<node><interface name="org.meridian.Audio">
+const DAEMON: &str = "io.github.meridian_de.Daemon";
+const AUDIO_PATH: &str = "/io/github/meridian_de/Audio";
+const AUDIO_XML: &str = r#"<node><interface name="io.github.meridian_de.Audio">
   <method name="SetVolume"><arg type="d" direction="in"/></method>
   <method name="SetMuted"><arg type="b" direction="in"/></method>
   <method name="SetDefaultOutput"><arg type="s" direction="in"/></method>
@@ -51,14 +51,14 @@ const AUDIO_XML: &str = r#"<node><interface name="org.meridian.Audio">
   <property name="DefaultInput" type="s" access="read"/>
   <property name="Streams" type="a(usssdbs)" access="read"/>
 </interface></node>"#;
-const PRIVACY_PATH: &str = "/org/meridian/Privacy";
-const PRIVACY_XML: &str = r#"<node><interface name="org.meridian.Privacy">
+const PRIVACY_PATH: &str = "/io/github/meridian_de/Privacy";
+const PRIVACY_XML: &str = r#"<node><interface name="io.github.meridian_de.Privacy">
   <property name="Recording" type="as" access="read"/>
   <property name="Filming" type="b" access="read"/>
   <property name="SharingScreen" type="b" access="read"/>
 </interface></node>"#;
-const BRIGHTNESS_PATH: &str = "/org/meridian/Brightness";
-const BRIGHTNESS_XML: &str = r#"<node><interface name="org.meridian.Brightness">
+const BRIGHTNESS_PATH: &str = "/io/github/meridian_de/Brightness";
+const BRIGHTNESS_XML: &str = r#"<node><interface name="io.github.meridian_de.Brightness">
   <method name="SetBrightness"><arg type="d" direction="in"/></method>
   <method name="SetDisplayBrightness">
     <arg type="s" direction="in"/><arg type="d" direction="in"/>
@@ -1194,7 +1194,7 @@ impl Center {
         let bus = center.session.session_bus();
         let connection = bus.connect();
         wait_until("the shell on the bus", || {
-            bus.has_owner(&connection, "org.meridian.Shell")
+            bus.has_owner(&connection, "io.github.meridian_de.Shell")
         });
         // The card lays its tiles out as the shell reads what they are
         // for, and the places the tests click are those of every tile
@@ -3407,7 +3407,7 @@ fn settings_writing_down(session: &Session) -> std::path::PathBuf {
     let applications = session.directory().join("data/applications");
     fs::create_dir_all(&applications).expect("a place for apps");
     fs::write(
-        applications.join("org.meridian.Settings.desktop"),
+        applications.join("io.github.meridian_de.settings.desktop"),
         format!(
             "[Desktop Entry]\nType=Application\nName=Settings\nExec={}\n",
             program.display()
@@ -4361,8 +4361,8 @@ fn a_brightness_set_elsewhere_shows_on_the_osd() {
         .session_bus()
         .connect()
         .call_method(
-            Some("org.meridian.Shell"),
-            "/org/meridian/Shell",
+            Some("io.github.meridian_de.Shell"),
+            "/io/github/meridian_de/Shell",
             Some("org.gtk.Actions"),
             "Activate",
             &(
@@ -5421,7 +5421,7 @@ fn the_lock_screen_is_told_how_many_wait_from_the_apps_it_may_show() {
             .call_method(
                 Some("org.freedesktop.Notifications"),
                 "/org/freedesktop/Notifications",
-                Some("org.meridian.Notifications"),
+                Some("io.github.meridian_de.Notifications"),
                 "LockScreen",
                 &(),
             )
@@ -6615,8 +6615,8 @@ fn settings_connects_to_a_pc_through_the_shell() {
     let bus = center.session.session_bus();
     bus.connect()
         .call_method(
-            Some("org.meridian.Shell"),
-            "/org/meridian/Shell",
+            Some("io.github.meridian_de.Shell"),
+            "/io/github/meridian_de/Shell",
             Some("org.gtk.Actions"),
             "Activate",
             &(
@@ -6657,12 +6657,12 @@ def notify(replaces, hints):
     return call("Notify", GLib.Variant("(susssasa{{sv}}i)",
         ("", replaces, "", "Boxed", "", [], hints, -1)), "(u)").unpack()[0]
 call("CloseNotification", GLib.Variant("(u)", ({id},)))
-claimed = {{"desktop-entry": GLib.Variant("s", "org.meridian.Settings")}}
+claimed = {{"desktop-entry": GLib.Variant("s", "io.github.meridian_de.settings")}}
 new = notify({id}, claimed)
 own = notify(new, {{}})
 try:
     bus.call_sync("org.freedesktop.Notifications", "/org/freedesktop/Notifications",
-        "org.meridian.Notifications", "LockScreen", None, None, Gio.DBusCallFlags.NONE, -1, None)
+        "io.github.meridian_de.Notifications", "LockScreen", None, None, Gio.DBusCallFlags.NONE, -1, None)
     waiting = "told"
 except GLib.Error as error:
     waiting = Gio.dbus_error_get_remote_error(error)
@@ -6728,7 +6728,7 @@ bus.close_sync(None)
             .call_method(
                 Some("org.freedesktop.Notifications"),
                 "/org/freedesktop/Notifications",
-                Some("org.meridian.Notifications"),
+                Some("io.github.meridian_de.Notifications"),
                 "LockScreen",
                 &(),
             )

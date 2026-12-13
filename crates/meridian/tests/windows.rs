@@ -949,8 +949,8 @@ const MENU_BTN_LEFT: u32 = 0x110;
 fn shell_session() -> (tempfile::TempDir, Bus, meridian_testing::Service, Session) {
     let directory = tempfile::tempdir().expect("a temp dir");
     let bus = Bus::start(directory.path());
-    let shell = meridian_testing::Service::builder("org.meridian.Shell")
-        .object("/org/meridian/Shell", SHELL_ACTIONS_XML, |_| {
+    let shell = meridian_testing::Service::builder("io.github.meridian_de.Shell")
+        .object("/io/github/meridian_de/Shell", SHELL_ACTIONS_XML, |_| {
             Ok(meridian_testing::Reply::empty())
         })
         .start(&bus.address);

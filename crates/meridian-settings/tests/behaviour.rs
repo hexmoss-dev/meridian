@@ -221,7 +221,7 @@ fn spiral_desktop_installed(session: &Session) {
     let autostart = session.directory().join("config").join("autostart");
     std::fs::create_dir_all(&autostart).unwrap();
     std::fs::write(
-        autostart.join("io.github.sachesi.spiral.Desktop.desktop"),
+        autostart.join("io.github.meridian_de.spiral.Desktop.desktop"),
         "[Desktop Entry]\nType=Application\nName=Desktop Icons\nExec=spiral-desktop\nOnlyShowIn=meridian;\n",
     )
     .unwrap();
@@ -245,7 +245,7 @@ fn desktop_icons_toggled_and_hidden_in_the_overview() {
             settings
                 .session
                 .directory()
-                .join("config/autostart/io.github.sachesi.spiral.Desktop.desktop"),
+                .join("config/autostart/io.github.meridian_de.spiral.Desktop.desktop"),
         )
         .is_ok_and(|entry| entry.contains("Hidden=true"))
     });

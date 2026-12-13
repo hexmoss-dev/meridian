@@ -259,8 +259,8 @@ const BUS: Destination = Destination {
 };
 
 const SHELL: Destination = Destination {
-    name: "org.meridian.Shell",
-    path: "/org/meridian/Shell",
+    name: "io.github.meridian_de.Shell",
+    path: "/io/github/meridian_de/Shell",
     interface: "org.gtk.Actions",
 };
 

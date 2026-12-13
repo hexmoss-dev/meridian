@@ -288,7 +288,10 @@ fn secret_store_round_trips_store_lookup_delete_and_master_secret_over_secret_se
             // Duplicate items matching the same key are all deleted.
             {
                 let attrs = HashMap::from([
-                    ("xdg:schema".to_owned(), "org.meridian.AppSecret".to_owned()),
+                    (
+                        "xdg:schema".to_owned(),
+                        "io.github.meridian_de.AppSecret".to_owned(),
+                    ),
                     ("app_id".to_owned(), "org.example.Chat".to_owned()),
                     ("key".to_owned(), "dup".to_owned()),
                 ]);

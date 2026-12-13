@@ -38,8 +38,8 @@ const ITEM: &str = "org.freedesktop.Secret.Item";
 const PROMPT: &str = "org.freedesktop.Secret.Prompt";
 const LOGIN: &str = "/org/freedesktop/secrets/collection/login";
 const SESSION: &str = "/org/freedesktop/secrets/collection/session";
-const KEYRING_PATH: &str = "/org/meridian/Keyring";
-const KEYRING: &str = "org.meridian.Keyring1";
+const KEYRING_PATH: &str = "/io/github/meridian_de/Keyring";
+const KEYRING: &str = "io.github.meridian_de.Keyring1";
 const APP_SECRET: &str = "org.freedesktop.impl.portal.Secret";
 
 #[derive(Debug, Clone)]
@@ -454,7 +454,7 @@ fn saved_row(saved: &Saved) -> View<Shown> {
 
 fn app_of(attributes: &HashMap<String, String>) -> String {
     match attributes.get("xdg:schema").map(String::as_str) {
-        Some("org.meridian.keyring.SshKey") => tr!("ssh-key-passphrase"),
+        Some("io.github.meridian_de.keyring.SshKey") => tr!("ssh-key-passphrase"),
         Some(APP_SECRET) => attributes
             .get("app_id")
             .map(|app_id| {

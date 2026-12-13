@@ -74,9 +74,9 @@ pub(super) fn follow(sender: &Sender<Message>) -> Following {
         sender,
         &watched,
         (
-            "org.meridian.Daemon",
-            "/org/meridian/Privacy",
-            "org.meridian.Privacy",
+            "io.github.meridian_de.Daemon",
+            "/io/github/meridian_de/Privacy",
+            "io.github.meridian_de.Privacy",
         ),
         true,
         |watched, daemon| watched.daemon = Some(daemon),
@@ -85,7 +85,11 @@ pub(super) fn follow(sender: &Sender<Message>) -> Following {
     follow_service(
         sender,
         &watched,
-        (PORTAL, "/org/meridian/Sharing", "org.meridian.Sharing"),
+        (
+            PORTAL,
+            "/io/github/meridian_de/Sharing",
+            "io.github.meridian_de.Sharing",
+        ),
         false,
         |watched, portal| watched.portal = Some(portal),
     );

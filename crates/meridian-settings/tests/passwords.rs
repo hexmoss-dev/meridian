@@ -25,7 +25,7 @@ const ITEM: &str = r#"<node><interface name="org.freedesktop.Secret.Item">
   <property name="Attributes" type="a{ss}" access="read"/>
   <property name="Modified" type="t" access="read"/>
 </interface></node>"#;
-const KEYRING: &str = r#"<node><interface name="org.meridian.Keyring1">
+const KEYRING: &str = r#"<node><interface name="io.github.meridian_de.Keyring1">
   <method name="SshKeys"><arg type="a(ssb)" direction="out"/></method>
   <method name="LockSshKey"><arg type="s" direction="in"/></method>
 </interface></node>"#;
@@ -84,8 +84,10 @@ fn keyring(session: &Session, locks_keys: bool) -> Service {
             },
         )
         .object(NEW_PASSWORD, PROMPT, |_| Ok(Reply::empty()))
-        .object("/org/meridian/Keyring", KEYRING, move |call| {
-            match call.method.as_str() {
+        .object(
+            "/io/github/meridian_de/Keyring",
+            KEYRING,
+            move |call| match call.method.as_str() {
                 "SshKeys" => Ok(Reply::with((vec![(
                     "/home/me/.ssh/id_ed25519",
                     "me@host",
@@ -96,8 +98,8 @@ fn keyring(session: &Session, locks_keys: bool) -> Service {
                     "the agent did not answer".to_owned(),
                 )),
                 _ => Ok(Reply::empty()),
-            }
-        })
+            },
+        )
         .start(session.session_bus().address())
 }
 

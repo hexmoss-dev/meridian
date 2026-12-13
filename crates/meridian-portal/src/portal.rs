@@ -42,7 +42,7 @@ pub const OBJECT_PATH: &str = "/org/freedesktop/portal/desktop";
 const DESKTOP_PORTAL: &str = "org.freedesktop.portal.Desktop";
 const ACCESS_INTERFACE: &str = "org.freedesktop.impl.portal.Access";
 const REQUEST_INTERFACE: &str = "org.freedesktop.impl.portal.Request";
-const SHARING_INTERFACE: &str = "org.meridian.Sharing";
+const SHARING_INTERFACE: &str = "io.github.meridian_de.Sharing";
 
 /// What a call that asked the user answers with, as the Request interface
 /// numbers it.
@@ -300,7 +300,7 @@ async fn authorize(
         return unsandboxed_pid(bus, sender)
             .await
             .map(CallerAuth::Unsandboxed)
-            .ok_or_else(|| denied("sandboxed caller cannot access org.meridian.Sharing"));
+            .ok_or_else(|| denied("sandboxed caller cannot access io.github.meridian_de.Sharing"));
     }
     if is_desktop_owner(bus, sender).await {
         return Ok(CallerAuth::Desktop);

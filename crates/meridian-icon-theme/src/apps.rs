@@ -64,5 +64,8 @@ fn settings() -> String {
 /// Writes both into `apps`.
 pub fn write(apps: &Path) -> io::Result<()> {
     fs::write(apps.join("meridian.svg"), svg(&mark(), 64))?;
-    fs::write(apps.join("org.meridian.Settings.svg"), svg(&settings(), 64))
+    fs::write(
+        apps.join("io.github.meridian_de.settings.svg"),
+        svg(&settings(), 64),
+    )
 }

@@ -26,9 +26,9 @@ use zbus::{
 };
 
 const DAEMON: &str = env!("CARGO_BIN_EXE_meridian-daemon");
-const NAME: &str = "org.meridian.Daemon";
-const PATH: &str = "/org/meridian/Brightness";
-const INTERFACE: &str = "org.meridian.Brightness";
+const NAME: &str = "io.github.meridian_de.Daemon";
+const PATH: &str = "/io/github/meridian_de/Brightness";
+const INTERFACE: &str = "io.github.meridian_de.Brightness";
 const LOGIND_XML: &str = r#"<node><interface name="org.freedesktop.login1.Session">
   <method name="SetBrightness">
     <arg type="s" direction="in"/>
@@ -458,8 +458,8 @@ fn a_display_left_alone_is_not_offered() {
     wait_until("the built-in display back", || displays() == Some(1));
 }
 
-const STREAMED: &str = "/org/meridian/StreamDisplay";
-const STREAMED_XML: &str = r#"<node><interface name="org.meridian.StreamDisplay">
+const STREAMED: &str = "/io/github/meridian_de/StreamDisplay";
+const STREAMED_XML: &str = r#"<node><interface name="io.github.meridian_de.StreamDisplay">
   <method name="SetBrightness"><arg type="d" direction="in"/></method>
   <property name="Display" type="s" access="read"/>
   <property name="Brightness" type="d" access="read"/>
@@ -468,7 +468,7 @@ const STREAMED_XML: &str = r#"<node><interface name="org.meridian.StreamDisplay"
 #[test]
 fn a_display_a_stream_shows_is_the_only_one_and_lit_by_the_device_streaming() {
     let daemon = Daemon::start();
-    let streamed = Service::builder("org.meridian.StreamDisplay")
+    let streamed = Service::builder("io.github.meridian_de.StreamDisplay")
         .object_with_properties(
             STREAMED,
             STREAMED_XML,
