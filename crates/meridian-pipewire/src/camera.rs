@@ -488,6 +488,7 @@ fn setup_camera_stream(
         alive,
     };
     let quit_stream = main_loop.clone();
+    let prefer_cpu = config.prefer_cpu;
 
     let listener = stream
         .add_local_listener()
@@ -498,7 +499,7 @@ fn setup_camera_stream(
             }
         })
         .param_changed(move |stream, (), id, param| {
-            handle_camera_param_changed(stream, id, param, &neg_param);
+            handle_camera_param_changed(stream, id, param, &neg_param, prefer_cpu);
         })
         .remove_buffer(move |_stream, (), raw_buf| {
             if let Some(ptr) = NonNull::new(raw_buf) {
@@ -517,11 +518,7 @@ fn setup_camera_stream(
     let shm_bytes = video_enum_format_pod(pref_w, pref_h, pref_fps);
     let dmabuf_pod = Pod::from_bytes(&dmabuf_bytes).ok_or(pipewire::Error::CreationFailed)?;
     let shm_pod = Pod::from_bytes(&shm_bytes).ok_or(pipewire::Error::CreationFailed)?;
-    let mut params = if config.prefer_cpu {
-        [shm_pod, dmabuf_pod]
-    } else {
-        [dmabuf_pod, shm_pod]
-    };
+    let mut params = format_offer_order(prefer_cpu, shm_pod, dmabuf_pod);
     stream.connect(
         Direction::Input,
         None,
@@ -607,11 +604,20 @@ fn handle_camera_process(
     on_frame(frame);
 }
 
+fn format_offer_order<T>(prefer_cpu: bool, shm: T, dmabuf: T) -> [T; 2] {
+    if prefer_cpu {
+        [shm, dmabuf]
+    } else {
+        [dmabuf, shm]
+    }
+}
+
 fn handle_camera_param_changed(
     stream: &pipewire::stream::Stream,
     id: u32,
     param: Option<&Pod>,
     negotiated: &Cell<Option<NegotiatedVideo>>,
+    prefer_cpu: bool,
 ) {
     if id != ParamType::Format.as_raw() {
         return;
@@ -644,7 +650,8 @@ fn handle_camera_param_changed(
         if let (Some(fixated_pod), Some(shm_pod)) =
             (Pod::from_bytes(&fixated_bytes), Pod::from_bytes(&shm_bytes))
         {
-            let _ = stream.update_params(&mut [fixated_pod, shm_pod]);
+            let mut params = format_offer_order(prefer_cpu, shm_pod, fixated_pod);
+            let _ = stream.update_params(&mut params);
         }
         return;
     }
@@ -1312,6 +1319,41 @@ mod tests {
                 .flags()
                 .contains(VideoFlags::MODIFIER_FIXATION_REQUIRED)
         );
+    }
+
+    #[test]
+    fn format_offer_order_respects_prefer_cpu_for_initial_and_fixated_pods() {
+        assert!(!CameraConfig::default().prefer_cpu);
+
+        let shm = video_enum_format_pod(1280, 720, 30);
+        let dmabuf = video_enum_format_dmabuf_pod(1280, 720, 30);
+        let has_modifier = |bytes: &[u8]| {
+            object_of(Pod::from_bytes(bytes)).is_some_and(|obj| {
+                obj.properties
+                    .iter()
+                    .any(|p| p.key == spa_sys::SPA_FORMAT_VIDEO_modifier)
+            })
+        };
+
+        let dmabuf_first = format_offer_order(false, shm.as_slice(), dmabuf.as_slice());
+        assert!(has_modifier(dmabuf_first[0]));
+        assert!(!has_modifier(dmabuf_first[1]));
+
+        let cpu_first = format_offer_order(true, shm.as_slice(), dmabuf.as_slice());
+        assert!(!has_modifier(cpu_first[0]));
+        assert!(has_modifier(cpu_first[1]));
+
+        let mut info = VideoInfoRaw::new();
+        info.set_format(VideoFormat::NV12);
+        info.set_size(Rectangle {
+            width: 1280,
+            height: 720,
+        });
+        info.set_framerate(Fraction { num: 30, denom: 1 });
+        let fixated = fixated_dmabuf_format_pod(&info);
+        let fixated_cpu_first = format_offer_order(true, shm.as_slice(), fixated.as_slice());
+        assert!(!has_modifier(fixated_cpu_first[0]));
+        assert!(has_modifier(fixated_cpu_first[1]));
     }
 
     #[test]
