@@ -815,19 +815,27 @@ fn body_page_crossfades_when_page_key_changes() {
 }
 
 #[test]
-fn touch_density_enlarges_panel_top_and_narrow_list_top_to_capsule_height() {
+fn touch_density_keeps_toolbar_panel_top_and_narrow_list_top_at_capsule_height() {
     let _loop = meridian_loop::Loop::new().expect("loop");
     let style = meridian_style::Style::new(meridian_style::Choices::default());
     crate::density::with_touch(true, || {
-        let expected = navigation::capsule_height();
-        assert!(expected > navigation::CAPSULE);
+        assert!((navigation::capsule_height() - navigation::CAPSULE).abs() < 1e-4);
+        assert!((toolbar_height(1.0) - crate::TOOLBAR).abs() < 1e-4);
 
         let mut wide = AppWindow::on_run(None, About::default(), &noop_run());
         wide.update(AppWindowMessage::Sized(900.0, 600.0));
         let wide_surface = wide.managed_window(
             Key::of("wide"),
             WindowOptions::default(),
-            Body::sidebar(empty().expand(), Page::new(empty::<()>().expand())).list_title("Places"),
+            Body::sidebar(
+                empty().expand(),
+                Page::new(empty::<()>().expand()).title("Files").action(
+                    icon_button("list-add-symbolic", "Add")
+                        .on_press(())
+                        .key("add"),
+                ),
+            )
+            .list_title("Places"),
             noop_run(),
             Rc::new(|| {}),
             1.0,
@@ -836,9 +844,24 @@ fn touch_density_enlarges_panel_top_and_narrow_list_top_to_capsule_height() {
         let (panel_top, _, _) =
             find_key(&wide_node, Key::of("panel-top")).expect("panel-top present");
         assert!(
-            (panel_top.place.height - expected).abs() < 0.5,
-            "touch panel-top height {} must match capsule_height {expected}",
-            panel_top.place.height
+            (panel_top.place.height - navigation::CAPSULE).abs() < 0.5,
+            "touch panel-top height {} must stay CAPSULE ({})",
+            panel_top.place.height,
+            navigation::CAPSULE
+        );
+        let (toolbar, _, _) = find_key(&wide_node, Key::of("toolbar")).expect("toolbar present");
+        assert!(
+            (toolbar.place.height - crate::TOOLBAR).abs() < 0.5,
+            "touch toolbar height {} must stay TOOLBAR ({})",
+            toolbar.place.height,
+            crate::TOOLBAR
+        );
+        let (add_btn, _, _) = find_key(&wide_node, Key::of("add")).expect("add button present");
+        assert!(
+            (add_btn.place.height - crate::button::SMALL).abs() < 0.5,
+            "touch toolbar button height {} must stay SMALL ({})",
+            add_btn.place.height,
+            crate::button::SMALL
         );
 
         let mut narrow = AppWindow::on_run(None, About::default(), &noop_run());
@@ -855,9 +878,10 @@ fn touch_density_enlarges_panel_top_and_narrow_list_top_to_capsule_height() {
         let (narrow_top, _, _) =
             find_key(&narrow_node, Key::of("narrow-list-top")).expect("narrow-list-top present");
         assert!(
-            (narrow_top.place.height - expected).abs() < 0.5,
-            "touch narrow-list-top height {} must match capsule_height {expected}",
-            narrow_top.place.height
+            (narrow_top.place.height - navigation::CAPSULE).abs() < 0.5,
+            "touch narrow-list-top height {} must stay CAPSULE ({})",
+            narrow_top.place.height,
+            navigation::CAPSULE
         );
     });
 }
