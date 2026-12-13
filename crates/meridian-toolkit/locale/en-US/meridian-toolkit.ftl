@@ -48,3 +48,5 @@ quality = Quality
 buffering = Buffering
 expand = Expand
 collapse = Collapse
+unsaved-changes = Unsaved changes
+pinned = Pinned

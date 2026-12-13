@@ -224,6 +224,7 @@ pub mod subscription;
 pub mod surface;
 mod syncobj;
 mod table;
+mod tabs;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 mod text_input;
@@ -291,9 +292,8 @@ pub use meridian_motion::Spring;
 pub use meridian_style as style;
 pub use meridian_text::{Font, Weight};
 pub use navigation::{
-    Crumb, EmptyState, PillAction, TabBar, TabItem, action_pill, capsule, empty_state, index_bar,
-    list_section, navigation, path_bar, path_bar_with, path_bar_with_menu, pill, tab_bar,
-    tab_bar_items, view_switcher,
+    Crumb, EmptyState, PillAction, action_pill, capsule, empty_state, index_bar, list_section,
+    navigation, path_bar, path_bar_with, path_bar_with_menu, pill, view_switcher,
 };
 pub use picture::KeptPicture;
 pub use portal::PortalError;
@@ -318,6 +318,7 @@ pub use shortcuts::{ShortcutSection, keycaps, shortcuts_dialog};
 pub use subscription::{Stream, Subscription};
 pub use surface::WindowState;
 pub use table::{ColumnResize, Sorted, Table, TableColumn, TreeRow, table};
+pub use tabs::{TabBar, TabItem, tab_bar, tab_bar_items};
 pub use view::{
     __extend_views, __into_view, __views_vec, Align, Axis, Band, BoxShadow, Cursor, CursorHandle,
     Drag, DragData, DragPhase, DragPreview, DropAction, DropData, DropEvent, DropPhase, Fellow,

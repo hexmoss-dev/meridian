@@ -611,8 +611,8 @@ fn containers(cited: &mut Cited) {
         "How wide a tab is, from its least to its most",
         format!(
             "{} to {}",
-            px(navigation::TAB_LEAST),
-            px(navigation::TAB_MOST)
+            px(crate::tabs::TAB_LEAST),
+            px(crate::tabs::TAB_MOST)
         ),
     );
     cited.value(
@@ -692,7 +692,7 @@ fn room(cited: &mut Cited) {
     cited.value(
         "tabs-spacing",
         "Room between the capsules of a tab bar",
-        px(navigation::TABS_SPACING),
+        px(crate::tabs::TABS_SPACING),
     );
     cited.value(
         "index-width",
