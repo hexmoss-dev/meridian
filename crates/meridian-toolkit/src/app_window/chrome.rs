@@ -452,11 +452,18 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         [faded_shade(out, away).key("info shade"), panel.key("info")]
     }
 
+    #[track_caller]
     fn stack_with_pinned(pinned: Option<View<M>>, content: View<M>) -> View<M> {
-        match pinned {
-            Some(pinned) => crate::column![align_pinned(pinned), content.expand()].into(),
-            None => content,
-        }
+        let pinned = pinned.map(|view| {
+            let view = align_pinned(view);
+            if view.key.is_some() {
+                view
+            } else {
+                view.key("page-pinned")
+            }
+        });
+        // Keep the column wrapper when pinned is absent so toggling a pinned bar does not remount content.
+        crate::column![..pinned, content.expand()].into()
     }
 
     #[track_caller]

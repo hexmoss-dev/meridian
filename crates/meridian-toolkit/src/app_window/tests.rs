@@ -648,3 +648,118 @@ fn page_subtitle_pill_and_toolbar_clear_pinned_and_content_across_text_scales() 
         }
     }
 }
+
+#[derive(Clone)]
+enum SwitcherScrollMsg {
+    Window(AppWindowMessage),
+    Tab(usize),
+    Scrolled(f32),
+    Close,
+}
+
+struct SwitcherScrollHost {
+    window: AppWindow,
+    tab: usize,
+    offset: f32,
+}
+
+impl crate::surface::Component for SwitcherScrollHost {
+    type Message = SwitcherScrollMsg;
+
+    fn update(&mut self, message: SwitcherScrollMsg) {
+        let _ = self.update_changed(message);
+    }
+
+    fn update_changed(&mut self, message: SwitcherScrollMsg) -> bool {
+        match message {
+            SwitcherScrollMsg::Window(msg) => self.window.update_changed(msg),
+            SwitcherScrollMsg::Tab(tab) => {
+                self.tab = tab;
+                true
+            }
+            SwitcherScrollMsg::Scrolled(offset) => {
+                self.offset = offset;
+                false
+            }
+            SwitcherScrollMsg::Close => true,
+        }
+    }
+
+    fn view(&self, cx: &crate::Context) -> Vec<crate::surface::Surface<SwitcherScrollMsg>> {
+        let scroller = crate::view::scroll(
+            Axis::Down,
+            empty().min_size(0.0, 2000.0).key("tall-content"),
+        )
+        .on_scrolled(SwitcherScrollMsg::Scrolled);
+        let mut page = Page::new(scroller).title("Library");
+        if !self.window.narrow() {
+            page = page.middle(navigation::view_switcher(
+                [
+                    "Overview",
+                    "Subscriptions",
+                    "Recommendations",
+                    "Downloads",
+                    "Watch History",
+                ],
+                self.tab,
+                SwitcherScrollMsg::Tab,
+            ));
+        }
+        vec![self.window.window(
+            "main",
+            WindowOptions::default(),
+            Body::page(page),
+            SwitcherScrollMsg::Window,
+            SwitcherScrollMsg::Close,
+            cx.style.corner_scale,
+        )]
+    }
+}
+
+#[test]
+fn scroll_offset_survives_cramped_switcher_and_split_width_resizes() {
+    let mut driver =
+        crate::testing::Driver::with_size(1000.0, 600.0, |sender| SwitcherScrollHost {
+            window: AppWindow::new(None, About::default(), &sender, SwitcherScrollMsg::Window),
+            tab: 0,
+            offset: 0.0,
+        });
+    assert!(
+        !driver.with(|host| host.window.switcher_dropped.contains_key("Library")),
+        "switcher must fit in toolbar at 1000 px"
+    );
+
+    driver.scroll(400.0);
+    assert!(
+        (driver.with(|host| host.offset) - 400.0).abs() < 1.0,
+        "initial scroll offset must reach 400 px, got {}",
+        driver.with(|host| host.offset)
+    );
+
+    let steps = [
+        (640.0, false, true, "switcher drops to pinned bar"),
+        (520.0, true, true, "crossing SPLIT_WIDTH into narrow"),
+        (640.0, false, true, "returning from narrow to pinned bar"),
+        (1000.0, false, false, "restoring switcher to toolbar"),
+    ];
+    for (width, expect_narrow, expect_dropped, stage) in steps {
+        driver.resize(width, 600.0);
+        assert_eq!(
+            driver.with(|host| host.window.narrow()),
+            expect_narrow,
+            "{stage}"
+        );
+        if !expect_narrow {
+            assert_eq!(
+                driver.with(|host| host.window.switcher_dropped.contains_key("Library")),
+                expect_dropped,
+                "{stage}"
+            );
+        }
+        let offset = driver.with(|host| host.offset);
+        assert!(
+            (offset - 400.0).abs() < 1.0,
+            "scroll offset must survive {stage}, got {offset}"
+        );
+    }
+}
