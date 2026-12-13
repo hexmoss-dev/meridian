@@ -936,6 +936,7 @@ pub(crate) enum Kind<M> {
     Spinner,
     Path(Box<Path>),
     Levels(Box<crate::levels::LevelsSpec>),
+    CodeEditor(Box<crate::code_editor::CodeEditorSpec<M>>),
     Marquee(Box<View<M>>, f32),
     Entry(Box<Entry>),
     Empty,
@@ -1249,6 +1250,7 @@ impl<M: 'static> View<M> {
                 };
             }
             Kind::Levels(spec) => spec.in_style(&style),
+            Kind::CodeEditor(spec) => spec.in_style(&style),
             Kind::Picture(_) | Kind::Spinner | Kind::Empty => {}
             Kind::Boxed(_)
             | Kind::Overlay(_)

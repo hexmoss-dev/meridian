@@ -288,7 +288,11 @@ impl<M> Node<M> {
         self.laid_in = Some(size);
         self.restless = matches!(
             self.shown,
-            Shown::Scroll(_) | Shown::Entry(_) | Shown::LazyGrid(_) | Shown::LazyList(_)
+            Shown::Scroll(_)
+                | Shown::Entry(_)
+                | Shown::CodeEditor(_)
+                | Shown::LazyGrid(_)
+                | Shown::LazyList(_)
         ) || self.children.iter().any(|child| child.restless);
         // The cells a lazy grid made, and what a scroll view brought into
         // sight.
@@ -335,6 +339,9 @@ impl<M> Node<M> {
                     self.sent.subtree_clean = false;
                     Restless::Updated
                 };
+            }
+            Shown::CodeEditor(_) => {
+                return self.lay_out_restless_code_editor(inner_w, inner_h, typesetter);
             }
             Shown::LazyGrid(lazy) => {
                 let columns = lazy.columns_in(Some(inner_w));
@@ -392,6 +399,28 @@ impl<M> Node<M> {
             self.sum();
         }
         result
+    }
+
+    fn lay_out_restless_code_editor(
+        &mut self,
+        inner_w: f32,
+        inner_h: f32,
+        typesetter: &mut Typesetter,
+    ) -> Restless {
+        let Shown::CodeEditor(editor) = &mut self.shown else {
+            return Restless::Clean;
+        };
+        let was = editor.scroll_offset();
+        let was_bits = (was.0.to_bits(), was.1.to_bits());
+        let _ = editor.sync_viewport(inner_w, inner_h, self.touched.typing, typesetter);
+        let now = editor.scroll_offset();
+        let now_bits = (now.0.to_bits(), now.1.to_bits());
+        if was_bits == now_bits {
+            Restless::Clean
+        } else {
+            self.sent.subtree_clean = false;
+            Restless::Updated
+        }
     }
 
     pub(crate) fn allocate_root(&mut self, given: Place, typesetter: &mut Typesetter) {
@@ -612,6 +641,9 @@ impl<M> Node<M> {
             }
             Shown::Label(text) => text.fit(width, typesetter),
             Shown::Entry(field) => field.fit_scroll(width, height, self.touched.typing, typesetter),
+            Shown::CodeEditor(editor) => {
+                let _ = editor.sync_viewport(width, height, self.touched.typing, typesetter);
+            }
             Shown::Overlay | Shown::Stack { .. } => self.allocate_layered(whole, typesetter),
             Shown::Centred(_) => self.allocate_centred(whole, typesetter),
             &mut Shown::Columns { count, spacing } => {

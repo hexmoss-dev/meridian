@@ -41,6 +41,7 @@ impl<M> Node<M> {
             Shown::Wrap { .. } => 17,
             Shown::LazyList(_) => 18,
             Shown::Levels(_) => 19,
+            Shown::CodeEditor(_) => 20,
         }
     }
 
@@ -157,6 +158,7 @@ impl<M> Node<M> {
         let handlers = self.handlers.get();
         let run = handlers.and_then(|h| h.run.as_deref());
         let laid_out = self.popover.is_some()
+            || matches!(&self.shown, Shown::CodeEditor(editor) if editor.spec.has_callbacks())
             || handlers.is_some_and(|h| {
                 h.placed.is_some()
                     || h.sized.is_some()
@@ -204,7 +206,7 @@ impl<M> Node<M> {
             laid_out,
             scroll: matches!(self.shown, Shown::Scroll(_)),
             lazy_list: matches!(self.shown, Shown::LazyList(_)),
-            entry: matches!(self.shown, Shown::Entry(_))
+            entry: matches!(self.shown, Shown::Entry(_) | Shown::CodeEditor(_))
                 || matches!(&self.shown, Shown::Label(text) if text.label.selectable),
             submenu: self.has_submenu_popover(),
             direct_pointer: handlers.is_some_and(|h| {
@@ -397,6 +399,7 @@ impl<M> Node<M> {
         match (&mut self.shown, shown) {
             (Shown::Label(text), Shown::Label(new)) => update_label(text, *new),
             (Shown::Entry(field), Shown::Entry(new)) => (field.redescribed(&new), true),
+            (Shown::CodeEditor(editor), Shown::CodeEditor(new)) => editor.update_spec(new.spec),
             (Shown::Scroll(scrolled), Shown::Scroll(new)) => update_scroll(scrolled, &new),
             (Shown::LazyGrid(lazy), Shown::LazyGrid(new)) => (update_lazy_grid(lazy, *new), true),
             (Shown::LazyList(lazy), Shown::LazyList(new)) => (update_lazy_list(lazy, *new), true),
@@ -602,6 +605,7 @@ fn sort<M>(kind: &Kind<M>) -> u8 {
         Kind::Wrap(_) => 17,
         Kind::LazyList(_) => 18,
         Kind::Levels(_) => 19,
+        Kind::CodeEditor(_) => 20,
     }
 }
 
@@ -966,6 +970,10 @@ fn split<M>(kind: Kind<M>) -> (Shown<M>, Vec<View<M>>) {
         Kind::Spinner => (Shown::Spinner, Vec::new()),
         Kind::Path(path) => (Shown::Path(*path), Vec::new()),
         Kind::Levels(spec) => (Shown::Levels(spec), Vec::new()),
+        Kind::CodeEditor(spec) => (
+            Shown::CodeEditor(Box::new(crate::code_editor::CodeEditorNode::new(*spec))),
+            Vec::new(),
+        ),
         Kind::Marquee(content, widest) => (Shown::Marquee(widest), vec![*content]),
         Kind::Scroll(scroll) => split_scroll(*scroll),
         Kind::LazyGrid(grid) => (split_lazy_grid(*grid), Vec::new()),

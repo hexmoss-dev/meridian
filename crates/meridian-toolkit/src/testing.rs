@@ -100,6 +100,7 @@ pub struct Driver<C: Component> {
     clipboard_text: Option<String>,
     clipboard_image: Option<ClipboardImage>,
     clipboard_files: Option<ClipboardFiles>,
+    handle_dirty: Rc<Cell<bool>>,
 }
 
 struct Laid<M> {
@@ -170,6 +171,7 @@ impl<C: Component + 'static> Driver<C> {
             clipboard_text: None,
             clipboard_image: None,
             clipboard_files: None,
+            handle_dirty: Rc::new(Cell::new(false)),
         };
         driver.settle();
         driver
@@ -209,6 +211,13 @@ impl<C: Component + 'static> Driver<C> {
             changed |= self.component.poll_internal();
             if changed || !self.described {
                 self.describe();
+            } else if self.handle_dirty.replace(false) {
+                for at in 0..self.surfaces.len() {
+                    self.relayout(at);
+                    let mut told = Vec::new();
+                    self.surfaces[at].root.tell_laid_out(&mut told);
+                    self.inbox.borrow_mut().extend(told);
+                }
             } else if !self.drain_commands() && !had_messages {
                 return;
             }
@@ -1062,6 +1071,10 @@ impl<C: Component + 'static> Driver<C> {
             laid.focus.mark(&mut laid.root);
             sync_popover_focus(&mut laid, &mut told);
             laid.root.tell_laid_out(&mut told);
+            let noop: Rc<dyn Fn()> = Rc::new(|| {});
+            let dirty = Rc::clone(&self.handle_dirty);
+            let on_widget: Rc<dyn Fn()> = Rc::new(move || dirty.set(true));
+            access::bind_handles(&laid.root, &noop, &on_widget);
             self.inbox.borrow_mut().extend(told);
             laid_out.push(laid);
         }
@@ -1208,6 +1221,10 @@ fn parse_shortcut(accelerator: &str) -> Keystroke {
 }
 
 fn scroll_node<M>(node: &mut Node<M>, by: f32, told: &mut Vec<M>) -> bool {
+    if let Shown::CodeEditor(editor) = &mut node.shown {
+        let place = node.place;
+        return editor.scroll_by_y(by, place, told);
+    }
     let Shown::Scroll(scrolled) = &mut node.shown else {
         return false;
     };

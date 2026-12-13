@@ -135,6 +135,7 @@ mod button;
 pub mod camera;
 mod carry;
 pub mod clipboard;
+mod code_editor;
 mod controls;
 mod density;
 mod dialog;
@@ -180,23 +181,25 @@ pub mod prelude {
     pub use crate::{
         About, Alert, Align, Answer, App, Avatar, Axis, BadgeKind, Band, Banner, Body, BoxShadow,
         BusyDialog, Button, CardList, Carousel, Charge, CheckState, Choice, ClipboardFiles,
-        ClipboardImage, Column, ColumnResize, Columns, ComboRow, Context, Crumb, Cursor, Dialog,
-        Drag, DragData, DragPhase, DragPreview, DropAction, DropData, DropEvent, DropPhase,
+        ClipboardImage, CodeBuffer, CodeEditor, CodeEditorHandle, CodeMatch, CodePos,
+        CodeSelection, CodeSpan, Column, ColumnResize, Columns, ComboRow, Context, Crumb, Cursor,
+        Dialog, Drag, DragData, DragPhase, DragPreview, DropAction, DropData, DropEvent, DropPhase,
         Dropdown, EmptyState, Entry, EntryRow, ExpanderRow, ExtraWindow, Fellow, Fill, Finger,
         Font, FontFamilyInfo, FontPickerRow, FormDialog, FrameFit, FramePusher, FrameSink, Grid,
         Haptic, Icon, Image, ImeEvent, Insets, IntoView, Key, Keystroke, Keysym, Label, LazyGrid,
-        LazyList, Length, LevelBar, Levels, LevelsHandle, Lightbox, ListRow, MenuItem, Modifiers,
-        OpenTarget, Overlay, Page, Paint, Phase, PillAction, Pinch, Pixels, Placed, PointerButton,
-        PointerEvent, Program, ProgressRow, RemoteSender, Reorder, ReorderDrop, ReorderEvent,
-        ReorderItem, ReorderTarget, Role, Row, Scroll, ScrollBounds, ScrollDelta, ScrollSource,
-        SearchComboRow, SearchEntry, Secret, Section, Sections, Segment, Selection, Sender,
-        SettingsDialog, ShortcutSection, Side, Sorted, SpinButton, SpinRow, Spring, Stack, Steps,
-        Subscription, SwitchRow, TabBar, TabItem, Table, TableColumn, Task, TextArea, TextPurpose,
-        TextSpan, Timer, Tint, Toast, Toggle, ToolbarItem, Touch, Trace, Transform, TreeRow, View,
-        Weight, Widget, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook, WidgetMotion,
-        WindowGeometry, WindowState, WrapBox, about, action_pill, alert, avatar, badge,
-        balance_slider, banner, battery, busy_dialog, button, capsule, card_list, carousel,
-        centered_row, check, check_state, col, color_chooser, columns, combo_row, count_badge,
+        LazyList, Length, LevelBar, Levels, LevelsHandle, Lightbox, LineEnding, ListRow, MenuItem,
+        Modifiers, NoHighlighter, OpenTarget, Overlay, Page, Paint, Phase, PillAction, Pinch,
+        Pixels, Placed, PointerButton, PointerEvent, Program, ProgressRow, RemoteSender, Reorder,
+        ReorderDrop, ReorderEvent, ReorderItem, ReorderTarget, Role, Row, Scroll, ScrollBounds,
+        ScrollDelta, ScrollSource, SearchComboRow, SearchEntry, SearchOptions, Secret, Section,
+        Sections, Segment, Selection, Sender, SettingsDialog, ShortcutSection, Side, Sorted,
+        SpinButton, SpinRow, Spring, Stack, Steps, Subscription, SwitchRow, SyntaxHighlighter,
+        TabBar, TabItem, Table, TableColumn, Task, TextArea, TextPurpose, TextSpan, Timer, Tint,
+        Toast, Toggle, ToolbarItem, Touch, Trace, Transform, TreeRow, View, Weight, Widget,
+        WidgetAccess, WidgetInput, WidgetLayout, WidgetLook, WidgetMotion, WindowGeometry,
+        WindowState, WrapBox, about, action_pill, alert, avatar, badge, balance_slider, banner,
+        battery, busy_dialog, button, capsule, card_list, carousel, centered_row, check,
+        check_state, code_editor, col, color_chooser, columns, combo_row, count_badge,
         desktop_icon, dialog, drag_handle, dropdown, empty, empty_state, entry, entry_row,
         expander_row, first_fitting, fitted, fitted_image, fitted_picture, fitted_picture_bytes,
         font_picker_row, form_dialog, frame_sink, frame_sink_contain, frame_sink_exact,
@@ -265,6 +268,10 @@ pub use app_window::{Body, Page, TOOLBAR, ToolbarItem, WindowGeometry, toolbar_h
 pub use avatar::{Avatar, avatar};
 pub use button::{Button, button, icon_button};
 pub use clipboard::{ClipboardFiles, ClipboardImage};
+pub use code_editor::{
+    CodeBuffer, CodeEditor, CodeEditorHandle, CodeMatch, CodePos, CodeSelection, CodeSpan,
+    LineEnding, NoHighlighter, SearchOptions, SyntaxHighlighter, code_editor,
+};
 pub use controls::{
     BadgeKind, CardList, Charge, CheckState, LevelBar, Tint, badge, balance_slider, battery,
     card_list, check, check_state, count_badge, level, level_bar, level_slider, progress, radio,

@@ -747,6 +747,17 @@ impl Fingers {
             }
             return;
         }
+        if let Some(target) = deepest(root, Frame::SURFACE, pointer, &|node| {
+            matches!(node.shown, crate::tree::Shown::CodeEditor(_))
+        }) && let Some((node, _)) = super::hit::find_mut(root, target, Frame::SURFACE)
+        {
+            let place = node.place;
+            if let crate::tree::Shown::CodeEditor(editor) = &mut node.shown
+                && editor.handle_wheel((dx, dy), notches, keys, place, told)
+            {
+                return;
+            }
+        }
         // Shift turns a wheel turning up and down into one turning across.
         let (dx, dy, across) = if keys.shift && dx == 0.0 {
             (dy, 0.0, true)
