@@ -322,6 +322,7 @@ impl Editable {
             height: self.content_height,
             runs,
             spots,
+            inline_boxes: Vec::new(),
         }
     }
 
@@ -558,6 +559,8 @@ fn shift_spot(
             text: (spot.text.start + byte_start)..(spot.text.end + byte_start),
             underline: spot.underline + y_top,
             underline_size: spot.underline_size,
+            strikethrough: spot.strikethrough + y_top,
+            strikethrough_size: spot.strikethrough_size,
         })
 }
 
@@ -592,6 +595,8 @@ fn partition_paragraph_spans(slices: &[&str], spans: &[StyleSpan]) -> Vec<Vec<St
                     weight: span.weight,
                     italic: span.italic,
                     monospace: span.monospace,
+                    font_family: span.font_family.clone(),
+                    font_size: span.font_size,
                 });
             }
         }
@@ -750,6 +755,8 @@ mod tests {
             weight: Some(Weight::BOLD),
             italic: false,
             monospace: false,
+            font_family: None,
+            font_size: None,
         };
         let mut editable =
             typesetter.editable_in_styled(text, &Font::BODY, None, std::slice::from_ref(&span));
@@ -771,6 +778,8 @@ mod tests {
             weight: None,
             italic: false,
             monospace: true,
+            font_family: None,
+            font_size: None,
         };
         assert_eq!(
             editable.update_styled(&mut typesetter, text, &Font::BODY, None, &[mono_span]),

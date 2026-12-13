@@ -857,6 +857,7 @@ fn color_bucket_index(buckets: &mut Vec<(Color, Set)>, color: Color, template: &
             height: template.height,
             runs: Vec::new(),
             spots: Vec::new(),
+            inline_boxes: Vec::new(),
         },
     ));
     buckets.len() - 1
@@ -885,6 +886,7 @@ fn partition_runs(
         height: set.height,
         runs: Vec::new(),
         spots: Vec::new(),
+        inline_boxes: Vec::new(),
     };
     let mut colored: Vec<(Color, Set)> = Vec::new();
     let mut cursor = 0_usize;
