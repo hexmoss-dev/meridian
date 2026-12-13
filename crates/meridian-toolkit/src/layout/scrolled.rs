@@ -715,14 +715,15 @@ pub(super) fn lay_out_rows<M>(
             lazy.count
         );
     }
-    if lazy.laid_width != Some(width.to_bits()) {
-        lazy.clear_heights();
-        lazy.laid_width = Some(width.to_bits());
-    }
     let wanted = match window {
         Some((Axis::Down, start, end)) => lazy.visible_range(start, end),
         _ => 0..lazy.count,
     };
+    if lazy.laid_width != Some(width.to_bits()) {
+        // Keep visible slots so set_height only flags convergence when a measured height changes.
+        lazy.clear_heights_outside(&wanted);
+        lazy.laid_width = Some(width.to_bits());
+    }
     let same_rows = !lazy.rebuild
         && lazy.built.len() == wanted.len()
         && lazy.built.iter().all(|at| wanted.contains(at));
@@ -1017,6 +1018,119 @@ mod tests {
             lazy.built.len() <= 10,
             "expected virtualized cells, got {}",
             lazy.built.len()
+        );
+    }
+
+    #[test]
+    fn lazy_rows_resize_skips_reconvergence_when_heights_match() {
+        let mut typesetter = Typesetter::default();
+        let win = Some((Axis::Down, 0.0, 240.0));
+
+        let mut estimated_node =
+            Node::new(lazy_list(40, 40.0, |at| empty::<()>().min_size(0.0, 40.0).key(at)).into());
+        let Shown::LazyList(lazy) = &mut estimated_node.shown else {
+            unreachable!("lazy list");
+        };
+        lay_out_rows(
+            lazy,
+            &mut estimated_node.children,
+            &mut estimated_node.dropped,
+            win,
+            400.0,
+            &mut typesetter,
+        );
+        assert!(!lazy.heights_changed);
+        lay_out_rows(
+            lazy,
+            &mut estimated_node.children,
+            &mut estimated_node.dropped,
+            win,
+            380.0,
+            &mut typesetter,
+        );
+        assert!(
+            !lazy.heights_changed,
+            "constant rows matching estimated must not flag heights_changed on width resize"
+        );
+
+        let mut taller_node =
+            Node::new(lazy_list(40, 40.0, |at| empty::<()>().min_size(0.0, 60.0).key(at)).into());
+        let Shown::LazyList(lazy) = &mut taller_node.shown else {
+            unreachable!("lazy list");
+        };
+        for width in [400.0_f32, 390.0_f32] {
+            lay_out_rows(
+                lazy,
+                &mut taller_node.children,
+                &mut taller_node.dropped,
+                win,
+                width,
+                &mut typesetter,
+            );
+            lazy.heights_changed = false;
+        }
+        for width in [380.0_f32, 370.0_f32] {
+            lay_out_rows(
+                lazy,
+                &mut taller_node.children,
+                &mut taller_node.dropped,
+                win,
+                width,
+                &mut typesetter,
+            );
+            assert!(
+                !lazy.heights_changed,
+                "width={width}: unchanged non-estimated row heights must not flag heights_changed"
+            );
+        }
+    }
+
+    #[test]
+    fn lazy_rows_resize_reconverges_when_wrapped_rows_grow() {
+        let mut typesetter = Typesetter::default();
+        let text = "Long wrapping row label that spans multiple lines once the viewport narrows";
+        let view: crate::view::View<()> = crate::view::scroll(
+            Axis::Down,
+            lazy_list(20, 40.0, move |at| crate::view::label(text).wrap().key(at)),
+        )
+        .into();
+        let mut root = Node::new(view);
+        root.allocate_root(
+            Place {
+                x: 0.0,
+                y: 0.0,
+                width: 600.0,
+                height: 200.0,
+            },
+            &mut typesetter,
+        );
+        let wide_most = match &root.shown {
+            Shown::Scroll(scrolled) => scrolled.most,
+            _ => unreachable!("scroll root"),
+        };
+        let wide_row_height = root.children[0].children[0].place.height;
+
+        root.allocate_root(
+            Place {
+                x: 0.0,
+                y: 0.0,
+                width: 120.0,
+                height: 200.0,
+            },
+            &mut typesetter,
+        );
+        let narrow_most = match &root.shown {
+            Shown::Scroll(scrolled) => scrolled.most,
+            _ => unreachable!("scroll root"),
+        };
+        let narrow_row_height = root.children[0].children[0].place.height;
+        assert!(
+            narrow_row_height > wide_row_height + 5.0,
+            "wrapped row must grow when narrowed: wide={wide_row_height} narrow={narrow_row_height}"
+        );
+        assert!(
+            narrow_most > wide_most + 5.0,
+            "scroll extent must re-converge when wrapped rows grow: wide={wide_most} narrow={narrow_most}"
         );
     }
 }

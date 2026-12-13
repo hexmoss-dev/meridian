@@ -392,6 +392,7 @@ impl<M> LazyRows<M> {
         if slot.map(f32::to_bits) == Some(height.to_bits()) {
             return false;
         }
+        let prev_effective = slot.unwrap_or(self.estimated);
         if let Some(prev) = *slot {
             self.known_sum += height - prev;
         } else {
@@ -399,14 +400,40 @@ impl<M> LazyRows<M> {
             self.known_count += 1;
         }
         *slot = Some(height);
-        self.heights_changed = true;
-        true
+        if prev_effective.to_bits() != height.to_bits() {
+            self.heights_changed = true;
+            return true;
+        }
+        false
     }
 
-    pub(crate) fn clear_heights(&mut self) {
-        self.heights.fill(None);
-        self.known_sum = 0.0;
-        self.known_count = 0;
+    pub(crate) fn clear_heights_outside(&mut self, keep: &std::ops::Range<usize>) {
+        let len = self.heights.len();
+        let start = keep.start.min(len);
+        let end = keep.end.min(len).max(start);
+        let (before, rest) = self.heights.split_at_mut(start);
+        let (kept, after) = rest.split_at_mut(end - start);
+        let mut cleared_any = false;
+        let mut effective_changed = false;
+        for slot in before.iter_mut().chain(after.iter_mut()) {
+            if let Some(prev) = slot.take() {
+                cleared_any = true;
+                effective_changed |= prev.to_bits() != self.estimated.to_bits();
+            }
+        }
+        if cleared_any {
+            let mut sum = 0.0_f32;
+            let mut known = 0_usize;
+            for height in kept.iter().flatten() {
+                sum += *height;
+                known += 1;
+            }
+            self.known_sum = sum;
+            self.known_count = known;
+            if effective_changed {
+                self.heights_changed = true;
+            }
+        }
     }
 
     pub(crate) fn recompute_known(&mut self) {
