@@ -21,8 +21,8 @@ use std::{
 };
 
 use calloop::{
-    EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, RegistrationToken,
-    futures::Scheduler,
+    Dispatcher, EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, RegistrationToken,
+    futures::{Executor, Scheduler},
     generic::Generic,
     ping::Ping,
     signals::{Signal, Signals},
@@ -51,7 +51,10 @@ fn with<T>(act: impl FnOnce(&Running) -> T) -> T {
 }
 
 /// The loop of the thread that made it, which the functions here add to.
-pub struct Loop(EventLoop<'static, ()>);
+pub struct Loop {
+    event_loop: EventLoop<'static, ()>,
+    executor: Option<(RegistrationToken, Dispatcher<'static, Executor<()>, ()>)>,
+}
 
 impl Loop {
     /// Makes the loop of this thread.
@@ -62,10 +65,11 @@ impl Loop {
     pub fn new() -> io::Result<Self> {
         let event_loop = EventLoop::try_new().map_err(io::Error::other)?;
         let (executor, scheduler) = calloop::futures::executor().map_err(io::Error::other)?;
-        event_loop
+        let dispatcher = Dispatcher::new(executor, |(), (), ()| {});
+        let executor_token = event_loop
             .handle()
-            .insert_source(executor, |(), (), ()| {})
-            .map_err(|error| io::Error::other(error.error))?;
+            .register_dispatcher(dispatcher.clone())
+            .map_err(io::Error::other)?;
         let (wake, woken) = calloop::ping::make_ping()?;
         event_loop
             .handle()
@@ -77,7 +81,10 @@ impl Loop {
             signal: event_loop.get_signal(),
             wake,
         }));
-        Ok(Self(event_loop))
+        Ok(Self {
+            event_loop,
+            executor: Some((executor_token, dispatcher)),
+        })
     }
 
     /// Runs until `quit`.
@@ -86,7 +93,9 @@ impl Loop {
     ///
     /// Waiting for what is ready failed.
     pub fn run(&mut self) -> io::Result<()> {
-        self.0.run(None, &mut (), |()| {}).map_err(io::Error::other)
+        self.event_loop
+            .run(None, &mut (), |()| {})
+            .map_err(io::Error::other)
     }
 
     /// Turns the loop once: runs what is ready, waiting up to `wait` for
@@ -96,7 +105,9 @@ impl Loop {
     ///
     /// Waiting for what is ready failed.
     pub fn turn(&mut self, wait: Option<Duration>) -> io::Result<()> {
-        self.0.dispatch(wait, &mut ()).map_err(io::Error::other)
+        self.event_loop
+            .dispatch(wait, &mut ())
+            .map_err(io::Error::other)
     }
 
     /// Turns the loop until nothing is ready: what is, and what running it
@@ -108,7 +119,7 @@ impl Loop {
     pub fn settle(&mut self) -> io::Result<()> {
         loop {
             self.turn(Some(Duration::ZERO))?;
-            let mut ready = [PollFd::new(&self.0, PollFlags::IN)];
+            let mut ready = [PollFd::new(&self.event_loop, PollFlags::IN)];
             let polled = rustix::event::poll(&mut ready, Some(&Timespec::default()))?;
             if polled == 0 {
                 return Ok(());
@@ -126,7 +137,7 @@ impl Loop {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while !done() {
             assert!(std::time::Instant::now() < deadline, "it did not settle");
-            self.0
+            self.event_loop
                 .dispatch(Duration::from_millis(1), &mut ())
                 .expect("the loop turns");
         }
@@ -135,11 +146,22 @@ impl Loop {
 
 impl Drop for Loop {
     fn drop(&mut self) {
-        RUNNING.set(None);
-        let stale = FOLLOWED
-            .try_with(|followed| std::mem::take(&mut *followed.borrow_mut()))
-            .unwrap_or_default();
-        drop(stale);
+        struct ClearRunning;
+        impl Drop for ClearRunning {
+            fn drop(&mut self) {
+                RUNNING.set(None);
+                let stale = FOLLOWED
+                    .try_with(|followed| std::mem::take(&mut *followed.borrow_mut()))
+                    .unwrap_or_default();
+                drop(stale);
+            }
+        }
+        let _clear = ClearRunning;
+        // Detach the executor before dropping it so task destructors see RUNNING with sources unborrowed.
+        if let Some((token, executor)) = self.executor.take() {
+            self.event_loop.handle().remove(token);
+            drop(executor);
+        }
     }
 }
 
@@ -1062,6 +1084,40 @@ mod tests {
             drop(running);
         }
         quit();
+    }
+
+    #[test]
+    fn task_drop_during_loop_teardown_sees_running_loop() {
+        struct LoopCallOnDrop {
+            ran: Rc<Cell<bool>>,
+            source: Option<Source>,
+        }
+        impl Drop for LoopCallOnDrop {
+            fn drop(&mut self) {
+                let _ = self.source.take();
+                idle(|| {});
+                let timer = after(Duration::from_secs(1), || {});
+                drop(timer);
+                spawn(async {});
+                self.ran.set(true);
+            }
+        }
+
+        let ran = Rc::new(Cell::new(false));
+        let mut running = Loop::new().expect("a loop");
+        let source = after(Duration::from_secs(10), || {});
+        let guard = LoopCallOnDrop {
+            ran: Rc::clone(&ran),
+            source: Some(source),
+        };
+        spawn(async move {
+            let _guard = guard;
+            std::future::pending::<()>().await;
+        });
+        running.turn(Some(Duration::ZERO)).expect("the loop turns");
+        drop(running);
+        assert!(ran.get(), "task drop ran during loop teardown");
+        assert!(RUNNING.with_borrow(Option::is_none));
     }
 
     fn nonblocking_pipe() -> (OwnedFd, OwnedFd) {
