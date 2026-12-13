@@ -457,6 +457,10 @@ impl Fingers {
         if let Some(control) = handlers.window {
             self.asks.push(WindowAsk::Control(control));
         } else if handlers.moves_window && !handlers.pressable() {
+            if handlers.no_maximize {
+                self.clicked = None;
+                return;
+            }
             let again = self.clicked.take().is_some_and(|(when, (x, y))| {
                 now.saturating_duration_since(when) <= DOUBLE_CLICK
                     && f32::hypot(press.at.0 - x, press.at.1 - y) <= NEAR

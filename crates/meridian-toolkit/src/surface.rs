@@ -185,7 +185,7 @@ impl Default for LayerOptions {
 }
 
 /// What a window is and how it opens.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
 #[non_exhaustive]
 pub struct WindowOptions {
@@ -202,6 +202,13 @@ pub struct WindowOptions {
     /// The least it can be made, in logical pixels; 0 along an axis for
     /// the least its view takes.
     pub min_size: (u32, u32),
+    /// The most it can be made, in logical pixels; 0 along an axis leaves
+    /// that axis unbounded.
+    pub max_size: (u32, u32),
+    /// Whether the window can be resized interactively. When `false`, both
+    /// `min_size` and `max_size` lock to the window's resolved size and
+    /// maximizing is disabled.
+    pub resizable: bool,
     /// Opens maximized when true.
     pub maximized: bool,
     /// The window of another program it is a dialog of, by the handle that
@@ -217,6 +224,25 @@ pub struct WindowOptions {
     /// a window whose view is a card rounded so; 0 for as Meridian rounds
     /// windows.
     pub corners: u32,
+}
+
+impl Default for WindowOptions {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            app_id: String::new(),
+            tag: None,
+            size: (0, 0),
+            min_size: (0, 0),
+            max_size: (0, 0),
+            resizable: true,
+            maximized: false,
+            parent: None,
+            parent_window: None,
+            modal: false,
+            corners: 0,
+        }
+    }
 }
 
 impl WindowOptions {
@@ -250,6 +276,21 @@ impl WindowOptions {
     pub fn min_size(mut self, width: u32, height: u32) -> Self {
         self.min_size = (width, height);
         self
+    }
+
+    pub fn max_size(mut self, width: u32, height: u32) -> Self {
+        self.max_size = (width, height);
+        self
+    }
+
+    pub fn resizable(mut self, resizable: bool) -> Self {
+        self.resizable = resizable;
+        self
+    }
+
+    pub(crate) fn is_fixed_size(&self) -> bool {
+        !self.resizable
+            || (self.max_size.0 > 0 && self.max_size.1 > 0 && self.min_size == self.max_size)
     }
 
     pub fn maximized(mut self, maximized: bool) -> Self {
@@ -584,6 +625,8 @@ pub(crate) struct WindowSurface {
     painted: Painted,
     corners: Cell<u32>,
     least: Cell<(u32, u32)>,
+    most: Cell<(u32, u32)>,
+    resizable: Cell<bool>,
     content: Cell<(u32, u32)>,
     geometry: Cell<Option<(i32, i32, i32, i32)>>,
     cursor: Cell<Option<Cursor>>,

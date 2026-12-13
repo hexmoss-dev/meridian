@@ -28,7 +28,7 @@ use wayland_client::protocol::wl_surface::WlSurface;
 #[cfg(any(test, feature = "testing"))]
 pub(crate) use self::drawn::anchor_of;
 use self::{
-    describe::{least, sized, whole},
+    describe::{sized, whole},
     runtime::schedule,
 };
 pub use crate::sender::{Sender, Task, Timer};
@@ -897,17 +897,21 @@ impl<M> Shell<M> {
                 surface: CopySurface::new(display, size, scale),
                 copied,
             },
-            Role::Window(options) => Shell::Window {
-                surface: Box::new(WindowSurface::new(
-                    display,
-                    &options,
-                    least(&options, root, typesetter),
-                    parent_toplevel,
-                )),
-                sent: options.clone(),
-                options,
-                chosen: None,
-            },
+            Role::Window(options) => {
+                let (least, most) = describe::limits(&options, root, typesetter);
+                Shell::Window {
+                    surface: Box::new(WindowSurface::new(
+                        display,
+                        &options,
+                        least,
+                        most,
+                        parent_toplevel,
+                    )),
+                    sent: options.clone(),
+                    options,
+                    chosen: None,
+                }
+            }
         })
     }
 

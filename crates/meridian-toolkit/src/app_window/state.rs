@@ -346,11 +346,18 @@ impl AppWindow {
         }
     }
 
+    pub(super) fn effective_state(&self) -> crate::surface::WindowState {
+        crate::surface::WindowState {
+            no_maximize: self.state.no_maximize || self.fixed_size.get(),
+            ..self.state
+        }
+    }
+
     pub(super) fn shown_of<'a>(
         &self,
         buttons: &'a [WindowButton],
     ) -> impl Iterator<Item = WindowButton> + 'a {
-        let no_maximize = self.state.no_maximize;
+        let no_maximize = self.effective_state().no_maximize;
         buttons
             .iter()
             .copied()

@@ -124,11 +124,18 @@ fn first_label<M>(view: &View<M>) -> Option<String> {
 impl<M: Clone + 'static> Chrome<'_, M> {
     #[track_caller]
     fn circles(&self, buttons: &[WindowButton], backdrop: Backdrop) -> Option<View<M>> {
+        let state = self.window.effective_state();
         self.window
             .shown_of(buttons)
             .next()
             .is_some()
-            .then(|| window_buttons_sink(buttons, self.window.state, &self.close, backdrop))
+            .then(|| window_buttons_sink(buttons, state, &self.close, backdrop))
+    }
+
+    fn as_window_handle(&self, view: impl Into<View<M>>) -> View<M> {
+        let mut view = view.into().window_handle();
+        view.handlers_mut().no_maximize = self.window.effective_state().no_maximize;
+        view
     }
 
     #[track_caller]
@@ -151,28 +158,28 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             .flatten()
         {
             return Some(
-                crate::row![empty().expand_width(), end]
-                    .margin(Insets {
-                        right: PANEL_SIDES,
-                        ..Insets::default()
-                    })
-                    .min_size(0.0, navigation::capsule_height())
-                    .window_handle()
-                    .into(),
+                self.as_window_handle(
+                    crate::row![empty().expand_width(), end]
+                        .margin(Insets {
+                            right: PANEL_SIDES,
+                            ..Insets::default()
+                        })
+                        .min_size(0.0, navigation::capsule_height()),
+                ),
             );
         }
         floating.then(|| {
             let close = crate::window_buttons::close_button_sink(away.clone())
                 .align(Align::End, Align::Center)
                 .key("info-close");
-            crate::row![empty().expand_width(), close]
-                .margin(Insets {
-                    right: PANEL_SIDES,
-                    ..Insets::default()
-                })
-                .min_size(0.0, navigation::capsule_height())
-                .window_handle()
-                .into()
+            self.as_window_handle(
+                crate::row![empty().expand_width(), close]
+                    .margin(Insets {
+                        right: PANEL_SIDES,
+                        ..Insets::default()
+                    })
+                    .min_size(0.0, navigation::capsule_height()),
+            )
         })
     }
 
@@ -289,10 +296,11 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             .into(),
         };
         Some(
-            top.margin(Insets::x(PANEL_SIDES))
-                .min_size(0.0, navigation::capsule_height())
-                .window_handle()
-                .key("panel-top"),
+            self.as_window_handle(
+                top.margin(Insets::x(PANEL_SIDES))
+                    .min_size(0.0, navigation::capsule_height()),
+            )
+            .key("panel-top"),
         )
     }
 
@@ -327,17 +335,18 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             .align(Align::Center, Align::Center)
             .margin(Insets::x(TOOLBAR_SPACING))
             .key("list-title");
-        crate::centered_row(leading_lane, middle, trailing_lane)
-            .margin(Insets {
-                top: inset,
-                right,
-                bottom: 0.0,
-                left,
-            })
-            .min_size(0.0, navigation::capsule_height())
-            .align(Align::Fill, Align::Start)
-            .window_handle()
-            .key("narrow-list-top")
+        self.as_window_handle(
+            crate::centered_row(leading_lane, middle, trailing_lane)
+                .margin(Insets {
+                    top: inset,
+                    right,
+                    bottom: 0.0,
+                    left,
+                })
+                .min_size(0.0, navigation::capsule_height())
+                .align(Align::Fill, Align::Start),
+        )
+        .key("narrow-list-top")
     }
 
     #[track_caller]
@@ -558,14 +567,16 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             Align::End,
         );
         let middle = Self::page_middle(page.middle.take(), page.title.clone(), subtitle);
-        let mut bar = crate::centered_row(leading_lane, middle, trailing_lane)
-            .margin(Insets {
-                right,
-                left,
-                ..Insets::default()
-            })
-            .min_size(0.0, toolbar)
-            .window_handle()
+        let mut bar = self
+            .as_window_handle(
+                crate::centered_row(leading_lane, middle, trailing_lane)
+                    .margin(Insets {
+                        right,
+                        left,
+                        ..Insets::default()
+                    })
+                    .min_size(0.0, toolbar),
+            )
             .align(Align::Fill, Align::Start)
             .key("toolbar");
         bar.layout.padding = Insets::y(inset);

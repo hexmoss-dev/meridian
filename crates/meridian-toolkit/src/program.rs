@@ -92,6 +92,8 @@ pub struct Program<M> {
     name: Option<String>,
     size: (u32, u32),
     min_size: (u32, u32),
+    max_size: (u32, u32),
+    resizable: bool,
     maximized: bool,
     about: Option<About>,
     shortcuts: Vec<ShortcutSection>,
@@ -110,6 +112,8 @@ impl<M: Clone + 'static> Program<M> {
             name: None,
             size: (0, 0),
             min_size: (0, 0),
+            max_size: (0, 0),
+            resizable: true,
             maximized: false,
             about: None,
             shortcuts: Vec::new(),
@@ -135,6 +139,21 @@ impl<M: Clone + 'static> Program<M> {
     /// along an axis for the least its body takes.
     pub fn min_size(mut self, width: u32, height: u32) -> Self {
         self.min_size = (width, height);
+        self
+    }
+
+    /// The most the app's main window can be made, in logical pixels; 0 along
+    /// an axis leaves that axis unbounded.
+    pub fn max_size(mut self, width: u32, height: u32) -> Self {
+        self.max_size = (width, height);
+        self
+    }
+
+    /// Controls whether the app's main window can be resized interactively.
+    /// When `false`, both `min_size` and `max_size` lock to the window's
+    /// resolved size and maximizing is disabled.
+    pub fn resizable(mut self, resizable: bool) -> Self {
+        self.resizable = resizable;
         self
     }
 
@@ -276,15 +295,21 @@ impl<M: Clone + 'static> Program<M> {
         if about.icon.is_empty() {
             about.icon.clone_from(&self.id);
         }
+        let mut options = WindowOptions {
+            title: name,
+            app_id: self.id.clone(),
+            size: self.size,
+            min_size: self.min_size,
+            max_size: self.max_size,
+            resizable: self.resizable,
+            maximized: self.maximized,
+            ..WindowOptions::default()
+        };
+        if options.is_fixed_size() {
+            options.maximized = false;
+        }
         Made {
-            options: WindowOptions {
-                title: name,
-                app_id: self.id.clone(),
-                size: self.size,
-                min_size: self.min_size,
-                maximized: self.maximized,
-                ..WindowOptions::default()
-            },
+            options,
             about,
             shortcuts: std::mem::take(&mut self.shortcuts),
             keeps_running: self.keeps_running,
@@ -687,5 +712,26 @@ mod tests {
         let fallback = Program::<()>::new("org.example.Fallback").made();
         assert_eq!(fallback.about.name, "org.example.Fallback");
         assert_eq!(fallback.about.icon, "org.example.Fallback");
+        assert!(fallback.options.resizable);
+        assert_eq!(fallback.options.max_size, (0, 0));
+
+        let fixed = Program::<()>::new("org.example.Fixed")
+            .size(420, 560)
+            .max_size(420, 560)
+            .resizable(false)
+            .maximized(true)
+            .made();
+        assert!(!fixed.options.resizable);
+        assert_eq!(fixed.options.max_size, (420, 560));
+        assert!(!fixed.options.maximized);
+
+        let extra = crate::ExtraWindow::new("tool", "Tool", |_| {
+            crate::Body::page(crate::Page::new(crate::empty::<()>()))
+        })
+        .size(320, 240)
+        .max_size(500, 400)
+        .resizable(false);
+        assert!(!extra.options.resizable);
+        assert_eq!(extra.options.max_size, (500, 400));
     }
 }

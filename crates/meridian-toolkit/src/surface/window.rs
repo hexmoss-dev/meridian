@@ -134,6 +134,7 @@ impl WindowSurface {
         display: &Display,
         options: &WindowOptions,
         least: (u32, u32),
+        most: (u32, u32),
         parent_toplevel: Option<&XdgToplevel>,
     ) -> Self {
         let mut painted = Painted::new(display);
@@ -152,7 +153,8 @@ impl WindowSurface {
         }
         let pixels = |length: u32| i32::try_from(length).unwrap_or(i32::MAX);
         toplevel.set_min_size(pixels(least.0), pixels(least.1));
-        if options.maximized {
+        toplevel.set_max_size(pixels(most.0), pixels(most.1));
+        if options.maximized && !is_fixed_limits(options.resizable, least, most) {
             toplevel.set_maximized();
         }
         let heard = shared.heard.borrow();
@@ -196,6 +198,8 @@ impl WindowSurface {
             painted,
             corners: Cell::new(options.corners),
             least: Cell::new(least),
+            most: Cell::new(most),
+            resizable: Cell::new(options.resizable),
             content: Cell::default(),
             geometry: Cell::default(),
             cursor: Cell::default(),
@@ -260,38 +264,56 @@ impl WindowSurface {
         }
     }
 
+    fn is_fixed_size(&self) -> bool {
+        is_fixed_limits(self.resizable.get(), self.least.get(), self.most.get())
+    }
+
     fn edge_at(&self, (x, y): (f32, f32)) -> Option<xdg_toplevel::ResizeEdge> {
         use xdg_toplevel::ResizeEdge;
+        if self.is_fixed_size() {
+            return None;
+        }
         let room = self.frame_room() as f32;
         if room == 0.0 {
             return None;
         }
+        let least = self.least.get();
+        let most = self.most.get();
+        let fixed_x = most.0 > 0 && least.0 == most.0;
+        let fixed_y = most.1 > 0 && least.1 == most.1;
         let (width, height) = self.content.get();
         let (width, height) = (width as f32, height as f32);
         let (x, y) = (x - room, y - room);
-        let (left, right, top, bottom) = (x < 0.0, x >= width, y < 0.0, y >= height);
+        let (left, right, top, bottom) = (
+            !fixed_x && x < 0.0,
+            !fixed_x && x >= width,
+            !fixed_y && y < 0.0,
+            !fixed_y && y >= height,
+        );
         let reach = self.corner_reach();
         let near = |at: f32, length: f32| (at < reach, at >= length - reach);
         let ((near_left, near_right), (near_top, near_bottom)) = (near(x, width), near(y, height));
-        Some(if (top && near_left) || (left && near_top) {
-            ResizeEdge::TopLeft
-        } else if (top && near_right) || (right && near_top) {
-            ResizeEdge::TopRight
-        } else if (bottom && near_left) || (left && near_bottom) {
-            ResizeEdge::BottomLeft
-        } else if (bottom && near_right) || (right && near_bottom) {
-            ResizeEdge::BottomRight
-        } else if top {
-            ResizeEdge::Top
-        } else if bottom {
-            ResizeEdge::Bottom
-        } else if left {
-            ResizeEdge::Left
-        } else if right {
-            ResizeEdge::Right
-        } else {
-            return None;
-        })
+        Some(
+            if (top && near_left && !fixed_x) || (left && near_top && !fixed_y) {
+                ResizeEdge::TopLeft
+            } else if (top && near_right && !fixed_x) || (right && near_top && !fixed_y) {
+                ResizeEdge::TopRight
+            } else if (bottom && near_left && !fixed_x) || (left && near_bottom && !fixed_y) {
+                ResizeEdge::BottomLeft
+            } else if (bottom && near_right && !fixed_x) || (right && near_bottom && !fixed_y) {
+                ResizeEdge::BottomRight
+            } else if top {
+                ResizeEdge::Top
+            } else if bottom {
+                ResizeEdge::Bottom
+            } else if left {
+                ResizeEdge::Left
+            } else if right {
+                ResizeEdge::Right
+            } else {
+                return None;
+            },
+        )
     }
 
     pub(crate) fn keep_shortcuts(&self, keep: bool) {
@@ -333,7 +355,11 @@ impl WindowSurface {
     }
 
     pub(crate) fn state(&self) -> WindowState {
-        self.painted.told().window.unwrap_or_default()
+        let mut state = self.painted.told().window.unwrap_or_default();
+        if self.is_fixed_size() {
+            state.no_maximize = true;
+        }
+        state
     }
 
     pub(crate) fn take_close_asked(&self) -> bool {
@@ -341,7 +367,13 @@ impl WindowSurface {
         std::mem::take(&mut told.close_asked) | std::mem::take(&mut told.orphaned)
     }
 
-    pub(crate) fn reconfigure(&self, was: &WindowOptions, now: &WindowOptions, least: (u32, u32)) {
+    pub(crate) fn reconfigure(
+        &self,
+        was: &WindowOptions,
+        now: &WindowOptions,
+        least: (u32, u32),
+        most: (u32, u32),
+    ) {
         if was.title != now.title {
             self.toplevel.set_title(now.title.clone());
         }
@@ -350,17 +382,27 @@ impl WindowSurface {
             self.corners.set(now.corners);
         }
         self.least.set(least);
+        self.most.set(most);
+        self.resizable.set(now.resizable);
         let pixels = |length: u32| i32::try_from(length).unwrap_or(i32::MAX);
         self.toplevel.set_min_size(pixels(least.0), pixels(least.1));
+        self.toplevel.set_max_size(pixels(most.0), pixels(most.1));
         self.painted.told().uncommitted = true;
     }
 
-    pub(crate) fn set_least(&self, least: (u32, u32)) {
-        if self.least.replace(least) == least {
+    pub(crate) fn set_limits(&self, least: (u32, u32), most: (u32, u32)) {
+        let min_changed = self.least.replace(least) != least;
+        let max_changed = self.most.replace(most) != most;
+        if !min_changed && !max_changed {
             return;
         }
         let pixels = |length: u32| i32::try_from(length).unwrap_or(i32::MAX);
-        self.toplevel.set_min_size(pixels(least.0), pixels(least.1));
+        if min_changed {
+            self.toplevel.set_min_size(pixels(least.0), pixels(least.1));
+        }
+        if max_changed {
+            self.toplevel.set_max_size(pixels(most.0), pixels(most.1));
+        }
         self.painted.told().uncommitted = true;
     }
 
@@ -380,9 +422,10 @@ impl WindowSurface {
     }
 
     pub(crate) fn toggle_maximized(&self) {
-        if self.state().maximized {
+        let state = self.state();
+        if state.maximized {
             self.toplevel.unset_maximized();
-        } else {
+        } else if !state.no_maximize {
             self.toplevel.set_maximized();
         }
     }
@@ -419,6 +462,10 @@ impl Drop for WindowSurface {
         self.toplevel.destroy();
         self.xdg.destroy();
     }
+}
+
+fn is_fixed_limits(resizable: bool, least: (u32, u32), most: (u32, u32)) -> bool {
+    !resizable || (most.0 > 0 && most.1 > 0 && least == most)
 }
 
 fn edge_cursor(edge: xdg_toplevel::ResizeEdge) -> Cursor {

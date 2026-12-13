@@ -1561,3 +1561,76 @@ fn body_sidebar_hidden_by_default_and_sidebar_open_control_visibility() {
     driver.shortcut("Escape");
     assert_eq!(driver.with(|app| (app.open, app.toggles)), (false, 6));
 }
+
+#[test]
+fn fixed_size_window_omits_maximize_button_and_ignores_toolbar_double_click() {
+    use std::time::{Duration, Instant};
+
+    use crate::{
+        input::{Fingers, WindowAsk},
+        seat::Input,
+        view::WindowControl,
+    };
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+
+    let run_case = |options: WindowOptions| -> (bool, Vec<WindowAsk>) {
+        let mut win = AppWindow::on_run(None, About::default(), &noop_run());
+        win.update(AppWindowMessage::Layout(ButtonLayout::parse(
+            "appmenu:minimize,maximize,close",
+        )));
+        let surface = win.managed_window(
+            Key::of("main"),
+            options,
+            Body::page(Page::new(empty::<()>().expand()).title("Tool")),
+            noop_run(),
+            Rc::new(|| {}),
+            1.0,
+        );
+        let mut root = drawn(surface.into_root(), 500.0, 400.0);
+        let has_maximize = find_key(&root, Key::of("window-maximize-symbolic")).is_some();
+        let (toolbar, tx, ty) = find_key(&root, Key::of("toolbar")).expect("toolbar");
+        let (cx, cy) = (
+            tx + toolbar.place.width * 0.25,
+            ty + toolbar.place.height * 0.5,
+        );
+        let mut fingers = Fingers::default();
+        let (mut told, mut lifts) = (Vec::new(), Vec::new());
+        let t0 = Instant::now();
+        for dt in [0, 80] {
+            let at = t0 + Duration::from_millis(dt);
+            let down = Input::Down {
+                by: Finger::Pointer,
+                x: cx,
+                y: cy,
+                keys: Modifiers::default(),
+            };
+            let up = Input::Up {
+                by: Finger::Pointer,
+            };
+            fingers.take(&mut root, &down, at, at, &mut told, &mut lifts);
+            fingers.take(&mut root, &up, at, at, &mut told, &mut lifts);
+        }
+        (has_maximize, std::mem::take(&mut fingers.asks))
+    };
+
+    let (resizable_btn, resizable_asks) = run_case(WindowOptions::new().size(500, 400));
+    assert!(resizable_btn);
+    assert_eq!(
+        resizable_asks,
+        [WindowAsk::Control(WindowControl::Maximize)]
+    );
+
+    let (fixed_btn, fixed_asks) = run_case(WindowOptions::new().size(500, 400).resizable(false));
+    assert!(!fixed_btn);
+    assert_eq!(fixed_asks, [] as [WindowAsk; 0]);
+
+    let (equal_btn, equal_asks) = run_case(
+        WindowOptions::new()
+            .size(500, 400)
+            .min_size(500, 400)
+            .max_size(500, 400),
+    );
+    assert!(!equal_btn);
+    assert_eq!(equal_asks, [] as [WindowAsk; 0]);
+}
