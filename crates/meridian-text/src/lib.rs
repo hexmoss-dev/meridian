@@ -13,7 +13,8 @@ use std::{borrow::Cow, collections::HashMap, path::PathBuf};
 
 use parley::{
     Alignment, AlignmentOptions, FontContext, FontFamily, FontFeatures, FontStyle, FontVariations,
-    Layout, LayoutContext, OverflowWrap, RangedBuilder, StyleProperty,
+    InlineBox, InlineBoxKind, Layout, LayoutContext, OverflowWrap, RangedBuilder, StyleProperty,
+    VerticalAlign,
 };
 
 pub use editable::Editable;
@@ -22,7 +23,7 @@ pub use font::{
     registered_font_files, system_font_families,
 };
 pub use parley::{FontData, FontWeight as Weight, fontique::Blob};
-pub use set::{Glyph, Run, Set, Spot};
+pub use set::{Glyph, InlineBoxSpec, PlacedInlineBox, Run, Set, Spot};
 pub use wrap::{Breaks, Justify};
 
 use cache::SetCache;
@@ -115,6 +116,62 @@ impl Typesetter {
         set
     }
 
+    /// Sets `text` in `font` with inline typographic `spans` and baseline-aligned
+    /// `inline_boxes` (each pointing to a `U+FFFC` placeholder in `text`),
+    /// wrapped to `width` when given one.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "rich layout takes text, base font, wrap width, wrap rules, style spans, and inline boxes"
+    )]
+    pub fn set_rich(
+        &mut self,
+        text: &str,
+        font: &Font,
+        width: Option<f32>,
+        breaks: Breaks,
+        justify: Justify,
+        spans: &[StyleSpan],
+        inline_boxes: &[InlineBoxSpec],
+    ) -> Set {
+        let alignment = match justify {
+            Justify::Start => Alignment::Start,
+            Justify::Centre => Alignment::Center,
+        };
+        let laid = self.lay_out_rich(text, font, width, breaks, alignment, spans, inline_boxes);
+        let mut set = Set::default();
+        set.add_with_boxes(&laid, Kept::Whole, 0, inline_boxes);
+        set
+    }
+
+    /// Narrowest width `text` with `spans` and `inline_boxes` wraps into under
+    /// `breaks` without overflowing a word or an inline box.
+    pub fn narrowest_rich(
+        &mut self,
+        text: &str,
+        font: &Font,
+        breaks: Breaks,
+        spans: &[StyleSpan],
+        inline_boxes: &[InlineBoxSpec],
+    ) -> f32 {
+        let min_text = self
+            .lay_out_rich(
+                text,
+                font,
+                None,
+                breaks,
+                Alignment::Start,
+                spans,
+                inline_boxes,
+            )
+            .calculate_content_widths()
+            .min;
+        let max_box = inline_boxes
+            .iter()
+            .map(|spec| spec.width.max(0.0))
+            .fold(0.0_f32, f32::max);
+        min_text.max(max_box)
+    }
+
     /// Whether `font`, or the fonts falling back for it, have glyphs for
     /// all of `text`.
     pub fn draws(&mut self, text: &str, font: &Font) -> bool {
@@ -162,9 +219,28 @@ impl Typesetter {
         alignment: Alignment,
         spans: &[StyleSpan],
     ) -> Layout<()> {
+        self.lay_out_rich(line, font, width, breaks, alignment, spans, &[])
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal parley layout setup receives base font, wrapping options, spans, and inline boxes"
+    )]
+    pub(crate) fn lay_out_rich(
+        &mut self,
+        line: &str,
+        font: &Font,
+        width: Option<f32>,
+        breaks: Breaks,
+        alignment: Alignment,
+        spans: &[StyleSpan],
+        inline_boxes: &[InlineBoxSpec],
+    ) -> Layout<()> {
         let resolved = self.session.resolve(font);
         let presentation = emoji::presentation(line);
-        let has_monospace_span = spans.iter().any(|span| span.monospace);
+        let has_family_span = spans
+            .iter()
+            .any(|span| span.monospace || span.font_family.is_some());
         let emoji_stack = match &presentation {
             emoji::Presentation::None => None,
             emoji::Presentation::Whole | emoji::Presentation::Ranges(_) => {
@@ -172,51 +248,83 @@ impl Typesetter {
             }
         };
         let default_stack = match (&presentation, emoji_stack.as_deref()) {
-            (emoji::Presentation::Whole, Some(emoji_stack)) if !has_monospace_span => emoji_stack,
+            (emoji::Presentation::Whole, Some(emoji_stack)) if !has_family_span => emoji_stack,
             _ => resolved.stack,
         };
         let mut builder = self
             .layouts
             .ranged_builder(&mut self.fonts, line, 1.0, true);
-        builder.push_default(StyleProperty::FontFamily(FontFamily::List(Cow::Borrowed(
-            default_stack,
-        ))));
-        builder.push_default(StyleProperty::FontSize(resolved.size));
-        builder.push_default(StyleProperty::FontWeight(resolved.weight));
-        builder.push_default(StyleProperty::FontStyle(resolved.style));
-        builder.push_default(StyleProperty::FontWidth(resolved.width));
-        builder.push_default(StyleProperty::FontVariations(FontVariations::List(
-            Cow::Borrowed(&resolved.variations),
-        )));
-        builder.push_default(StyleProperty::FontFeatures(FontFeatures::List(
-            Cow::Borrowed(&resolved.features),
-        )));
-        builder.push_default(StyleProperty::OverflowWrap(match breaks {
-            Breaks::Anywhere => OverflowWrap::Anywhere,
-            Breaks::BetweenWords => OverflowWrap::Normal,
-        }));
-        push_style_spans(&mut builder, line, spans, self.session.monospace_stack());
-        match (presentation, emoji_stack.as_deref()) {
-            (emoji::Presentation::Whole, Some(emoji_stack)) if has_monospace_span => {
-                builder.push(
-                    StyleProperty::FontFamily(FontFamily::List(Cow::Borrowed(emoji_stack))),
-                    0..line.len(),
-                );
-            }
-            (emoji::Presentation::Ranges(ranges), Some(emoji_stack)) => {
-                for range in ranges {
-                    builder.push(
-                        StyleProperty::FontFamily(FontFamily::List(Cow::Borrowed(emoji_stack))),
-                        range,
-                    );
-                }
-            }
-            _ => {}
-        }
+        push_default_font_styles(&mut builder, default_stack, &resolved, breaks);
+        push_style_spans(
+            &mut builder,
+            line,
+            spans,
+            self.session.monospace_stack(),
+            self.session.scale(),
+        );
+        push_inline_boxes(&mut builder, line, inline_boxes);
+        apply_emoji_presentation(
+            &mut builder,
+            line.len(),
+            presentation,
+            emoji_stack.as_deref(),
+            has_family_span,
+        );
         let mut layout = builder.build(line);
         layout.set_alignment(alignment, AlignmentOptions::default());
         layout.break_all_lines(width);
         layout
+    }
+}
+
+fn push_default_font_styles(
+    builder: &mut RangedBuilder<'_, ()>,
+    default_stack: &[parley::FontFamilyName<'static>],
+    resolved: &font::ResolvedFont<'_>,
+    breaks: Breaks,
+) {
+    builder.push_default(StyleProperty::FontFamily(FontFamily::List(Cow::Borrowed(
+        default_stack,
+    ))));
+    builder.push_default(StyleProperty::FontSize(resolved.size));
+    builder.push_default(StyleProperty::FontWeight(resolved.weight));
+    builder.push_default(StyleProperty::FontStyle(resolved.style));
+    builder.push_default(StyleProperty::FontWidth(resolved.width));
+    builder.push_default(StyleProperty::FontVariations(FontVariations::List(
+        Cow::Borrowed(&resolved.variations),
+    )));
+    builder.push_default(StyleProperty::FontFeatures(FontFeatures::List(
+        Cow::Borrowed(&resolved.features),
+    )));
+    builder.push_default(StyleProperty::OverflowWrap(match breaks {
+        Breaks::Anywhere => OverflowWrap::Anywhere,
+        Breaks::BetweenWords => OverflowWrap::Normal,
+    }));
+}
+
+fn apply_emoji_presentation(
+    builder: &mut RangedBuilder<'_, ()>,
+    len: usize,
+    presentation: emoji::Presentation,
+    emoji_stack: Option<&[parley::FontFamilyName<'static>]>,
+    has_family_span: bool,
+) {
+    match (presentation, emoji_stack) {
+        (emoji::Presentation::Whole, Some(emoji_stack)) if has_family_span => {
+            builder.push(
+                StyleProperty::FontFamily(FontFamily::List(Cow::Borrowed(emoji_stack))),
+                0..len,
+            );
+        }
+        (emoji::Presentation::Ranges(ranges), Some(emoji_stack)) => {
+            for range in ranges {
+                builder.push(
+                    StyleProperty::FontFamily(FontFamily::List(Cow::Borrowed(emoji_stack))),
+                    range,
+                );
+            }
+        }
+        _ => {}
     }
 }
 
@@ -225,6 +333,7 @@ fn push_style_spans(
     line: &str,
     spans: &[StyleSpan],
     monospace: &[parley::FontFamilyName<'static>],
+    scale: f32,
 ) {
     for span in spans {
         let start = line.floor_char_boundary(span.range.start.min(line.len()));
@@ -238,12 +347,62 @@ fn push_style_spans(
         if span.italic {
             builder.push(StyleProperty::FontStyle(FontStyle::Italic), start..end);
         }
-        if span.monospace {
+        if let Some(family_name) = &span.font_family {
+            let stack = font::family_stack(family_name);
+            if !stack.is_empty() {
+                builder.push(
+                    StyleProperty::FontFamily(FontFamily::List(Cow::Owned(stack))),
+                    start..end,
+                );
+            }
+        } else if span.monospace {
             builder.push(
                 StyleProperty::FontFamily(FontFamily::List(Cow::Borrowed(monospace))),
                 start..end,
             );
         }
+        if let Some(size) = span.font_size
+            && size.is_finite()
+            && size > 0.0
+        {
+            builder.push(StyleProperty::FontSize(size * scale), start..end);
+        }
+    }
+}
+
+fn push_inline_boxes(
+    builder: &mut RangedBuilder<'_, ()>,
+    line: &str,
+    inline_boxes: &[InlineBoxSpec],
+) {
+    if inline_boxes.is_empty() {
+        return;
+    }
+    let mut valid: Vec<InlineBoxSpec> = inline_boxes
+        .iter()
+        .copied()
+        .filter(|spec| {
+            line.is_char_boundary(spec.index)
+                && line[spec.index..].starts_with('\u{FFFC}')
+                && spec.width.is_finite()
+                && spec.ascent.is_finite()
+                && spec.descent.is_finite()
+        })
+        .collect();
+    valid.sort_by_key(|spec| spec.index);
+    valid.dedup_by_key(|spec| spec.index);
+    for spec in valid {
+        let ascent = spec.ascent.max(0.0);
+        let descent = spec.descent.max(0.0);
+        builder.push_inline_box(InlineBox {
+            id: spec.id,
+            kind: InlineBoxKind::InFlow,
+            index: spec.index,
+            width: spec.width.max(0.0),
+            height: ascent + descent,
+            baseline: Some(ascent),
+            vertical_align: VerticalAlign::BASELINE,
+        });
     }
 }
 
@@ -339,5 +498,185 @@ mod tests {
 
         assert!(typesetter.follow_session("Serif 11", 1.5));
         assert!(typesetter.sets.get(sample, &Font::BODY).is_none());
+    }
+
+    #[test]
+    fn set_rich_places_inline_box_on_text_baseline_and_emits_spot() {
+        let mut typesetter = Typesetter::default();
+        let text = "a \u{FFFC} b";
+        let box_index = "a ".len();
+        let spec = InlineBoxSpec {
+            id: 7,
+            index: box_index,
+            width: 32.0,
+            ascent: 14.0,
+            descent: 6.0,
+        };
+        let set = typesetter.set_rich(
+            text,
+            &Font::BODY,
+            None,
+            Breaks::Anywhere,
+            Justify::Start,
+            &[],
+            &[spec],
+        );
+        assert_eq!(set.inline_boxes.len(), 1);
+        let placed = set.inline_boxes[0];
+        assert_eq!(placed.id, 7);
+        assert_eq!(placed.index, box_index);
+        assert!((placed.width - 32.0).abs() < 0.01);
+        assert!((placed.height - 20.0).abs() < 0.01);
+        assert!((placed.baseline - 14.0).abs() < 0.01);
+        assert!(placed.x > 0.0, "inline box should sit after leading text");
+
+        let glyph_baseline = set
+            .runs
+            .iter()
+            .flat_map(|run| &run.glyphs)
+            .next()
+            .expect("at least one glyph")
+            .y;
+        assert!(
+            ((placed.y + placed.baseline) - glyph_baseline).abs() < 1.5,
+            "inline box baseline ({}) should align with text baseline ({glyph_baseline})",
+            placed.y + placed.baseline
+        );
+        assert!(
+            set.spots.iter().any(|spot| {
+                spot.text == (box_index..(box_index + '\u{FFFC}'.len_utf8()))
+                    && (spot.left - placed.x).abs() < 0.01
+                    && (spot.right - (placed.x + 32.0)).abs() < 0.01
+            }),
+            "inline box must emit a matching cluster spot"
+        );
+    }
+
+    #[test]
+    fn set_rich_wraps_inline_boxes_and_applies_font_size_and_strikethrough() {
+        let mut typesetter = Typesetter::default();
+        let text = "hello \u{FFFC} world";
+        let box_index = "hello ".len();
+        let spec = InlineBoxSpec {
+            id: 1,
+            index: box_index,
+            width: 60.0,
+            ascent: 12.0,
+            descent: 4.0,
+        };
+        let narrow =
+            typesetter.narrowest_rich(text, &Font::BODY, Breaks::BetweenWords, &[], &[spec]);
+        assert!(
+            narrow >= 60.0,
+            "narrowest_rich must be at least inline box width, got {narrow}"
+        );
+
+        let wrapped = typesetter.set_rich(
+            text,
+            &Font::BODY,
+            Some(70.0),
+            Breaks::Anywhere,
+            Justify::Start,
+            &[],
+            &[spec],
+        );
+        let unwrapped = typesetter.set_rich(
+            text,
+            &Font::BODY,
+            None,
+            Breaks::Anywhere,
+            Justify::Start,
+            &[],
+            &[spec],
+        );
+        assert!(wrapped.height > unwrapped.height);
+        assert_eq!(wrapped.inline_boxes.len(), 1);
+
+        let styled = typesetter.set_rich(
+            "small BIG",
+            &Font::BODY,
+            None,
+            Breaks::Anywhere,
+            Justify::Start,
+            &[StyleSpan {
+                range: 6..9,
+                weight: Some(Weight::BOLD),
+                italic: false,
+                monospace: false,
+                font_family: Some(String::from("serif")),
+                font_size: Some(28.0),
+            }],
+            &[],
+        );
+        let max_size = styled.runs.iter().map(|r| r.size).fold(0.0_f32, f32::max);
+        assert!(
+            (max_size - 28.0).abs() < 0.1,
+            "expected 28px run, got {max_size}"
+        );
+        for spot in &styled.spots {
+            assert!(spot.strikethrough_size > 0.0);
+            assert!(
+                spot.strikethrough > spot.top && spot.strikethrough < spot.bottom,
+                "strikethrough {} must sit inside line {}..{}",
+                spot.strikethrough,
+                spot.top,
+                spot.bottom
+            );
+        }
+    }
+
+    #[test]
+    fn set_rich_skips_malformed_inline_box_specs_without_panicking() {
+        let mut typesetter = Typesetter::default();
+        let text = "abc \u{FFFC} def";
+        let valid_idx = "abc ".len();
+        let specs = [
+            InlineBoxSpec {
+                id: 1,
+                index: 0,
+                width: 10.0,
+                ascent: 8.0,
+                descent: 2.0,
+            },
+            InlineBoxSpec {
+                id: 2,
+                index: 999,
+                width: 10.0,
+                ascent: 8.0,
+                descent: 2.0,
+            },
+            InlineBoxSpec {
+                id: 3,
+                index: valid_idx,
+                width: f32::NAN,
+                ascent: 8.0,
+                descent: 2.0,
+            },
+            InlineBoxSpec {
+                id: 4,
+                index: valid_idx,
+                width: 20.0,
+                ascent: 10.0,
+                descent: 4.0,
+            },
+            InlineBoxSpec {
+                id: 5,
+                index: valid_idx,
+                width: 30.0,
+                ascent: 10.0,
+                descent: 4.0,
+            },
+        ];
+        let set = typesetter.set_rich(
+            text,
+            &Font::BODY,
+            None,
+            Breaks::Anywhere,
+            Justify::Start,
+            &[],
+            &specs,
+        );
+        assert_eq!(set.inline_boxes.len(), 1);
+        assert_eq!(set.inline_boxes[0].id, 4);
     }
 }
