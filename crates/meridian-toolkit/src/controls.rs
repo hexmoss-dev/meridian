@@ -24,6 +24,8 @@ pub(crate) const RADIO_DOT: f32 = 6.0;
 pub(crate) const RING: f32 = 1.5;
 pub(crate) const RADIO_RING: f32 = 0.12;
 pub(crate) const CHECK_TICK: f32 = 14.0;
+pub(crate) const CHECK_DASH_WIDTH: f32 = 10.0;
+pub(crate) const CHECK_DASH_HEIGHT: f32 = 2.0;
 const SWATCH_RING: Color = [1.0, 1.0, 1.0, 0.18];
 pub(crate) const LEVEL: f32 = 6.0;
 pub(crate) const LEVEL_TRACK: f32 = 0.15;
@@ -455,24 +457,98 @@ pub fn radio<M>(chosen: bool) -> View<M> {
     }
 }
 
+/// Visual and accessible state of a checkbox ([`check`] or [`check_state`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CheckState {
+    #[default]
+    Unchecked,
+    Checked,
+    Mixed,
+}
+
+impl CheckState {
+    /// Whether the state is [`Self::Checked`].
+    #[must_use]
+    pub const fn is_checked(self) -> bool {
+        matches!(self, Self::Checked)
+    }
+
+    /// Whether the state is [`Self::Mixed`].
+    #[must_use]
+    pub const fn is_mixed(self) -> bool {
+        matches!(self, Self::Mixed)
+    }
+
+    pub(crate) const fn to_accesskit(self) -> accesskit::Toggled {
+        match self {
+            Self::Unchecked => accesskit::Toggled::False,
+            Self::Checked => accesskit::Toggled::True,
+            Self::Mixed => accesskit::Toggled::Mixed,
+        }
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) const fn from_accesskit(toggled: accesskit::Toggled) -> Self {
+        match toggled {
+            accesskit::Toggled::False => Self::Unchecked,
+            accesskit::Toggled::True => Self::Checked,
+            accesskit::Toggled::Mixed => Self::Mixed,
+        }
+    }
+}
+
+impl From<bool> for CheckState {
+    fn from(checked: bool) -> Self {
+        if checked {
+            Self::Checked
+        } else {
+            Self::Unchecked
+        }
+    }
+}
+
 /// One of a few that may each be chosen: a faint ring, or, checked, a
 /// disc in the accent with a tick in it.
+///
+/// For a tri-state checkbox that also represents a partial selection, see
+/// [`check_state`].
 #[doc(alias = "checkbox")]
 #[track_caller]
 pub fn check<M>(checked: bool) -> View<M> {
+    check_state(CheckState::from(checked))
+}
+
+/// A checkbox in `state`: a faint outline when [`CheckState::Unchecked`],
+/// filled in the accent with a tick when [`CheckState::Checked`], or filled
+/// in the accent with a centered horizontal bar when [`CheckState::Mixed`].
+#[doc(alias = "checkbox")]
+#[doc(alias = "indeterminate")]
+#[track_caller]
+pub fn check_state<M>(state: CheckState) -> View<M> {
+    let filled = state != CheckState::Unchecked;
+    let checked = state == CheckState::Checked;
+    let mixed = state == CheckState::Mixed;
     let tick = icon("object-select-symbolic", CHECK_TICK)
         .align(Align::Center, Align::Center)
         .scale(if checked { 1.0 } else { 0.5 })
         .opacity(if checked { 1.0 } else { 0.0 })
         .animate(Spring::QUICK);
-    let disc = crate::overlay![tick]
+    let dash = empty()
+        .min_size(CHECK_DASH_WIDTH, CHECK_DASH_HEIGHT)
+        .radius(CHECK_DASH_HEIGHT / 2.0)
+        .background(Paint::Foreground(1.0))
+        .align(Align::Center, Align::Center)
+        .scale(if mixed { 1.0 } else { 0.5 })
+        .opacity(if mixed { 1.0 } else { 0.0 })
+        .animate(Spring::QUICK);
+    let disc = crate::overlay![tick, dash]
         .min_size(RADIO, RADIO)
         .align(Align::Center, Align::Center)
         .radius(meridian_style::control_radius(RADIO))
         .color_transition(Spring::QUICK)
         .role(Role::CheckBox)
-        .toggled(checked);
-    if checked {
+        .toggled_state(state);
+    if filled {
         disc.background(paint::ACCENT)
             .foreground(paint::ON_ACCENT)
             .into()
@@ -2125,5 +2201,65 @@ mod tests {
             .expect("LevelBar ProgressIndicator");
         assert_eq!(nan_bar.numeric_value(), Some(0.0));
         assert_eq!(nan_bar.max_numeric_value(), Some(1.0));
+    }
+
+    #[test]
+    fn check_state_renders_unchecked_checked_and_mixed_visuals() {
+        let dark = style(false);
+        let unchecked = crate::draw::drawn(
+            super::check_state::<()>(super::CheckState::Unchecked).styled_in(&dark),
+            40.0,
+            40.0,
+        );
+        assert!(unchecked.look.fill.is_none());
+        assert!(unchecked.look.border.is_some());
+        assert_eq!(unchecked.children.len(), 2);
+        assert_eq!(unchecked.children[0].look.opacity, 0.0);
+        assert_eq!(unchecked.children[1].look.opacity, 0.0);
+
+        let checked_edits = drawn_edits(
+            super::check_state::<()>(super::CheckState::Checked).styled_in(&dark),
+            40.0,
+            40.0,
+        );
+        let checked_rects = rectangles(&checked_edits);
+        assert_eq!(checked_rects[0].color, dark.accent.background);
+        let checked = crate::draw::drawn(
+            super::check_state::<()>(super::CheckState::Checked).styled_in(&dark),
+            40.0,
+            40.0,
+        );
+        assert_eq!(checked.look.border, None);
+        assert_eq!(checked.children[0].look.opacity, 1.0);
+        assert_eq!(checked.children[0].look.scale, 1.0);
+        assert_eq!(checked.children[1].look.opacity, 0.0);
+
+        let mixed_edits = drawn_edits(
+            super::check_state::<()>(super::CheckState::Mixed).styled_in(&dark),
+            40.0,
+            40.0,
+        );
+        let mixed_rects = rectangles(&mixed_edits);
+        assert_eq!(mixed_rects.len(), 2);
+        assert_eq!(mixed_rects[0].color, dark.accent.background);
+        assert_eq!(mixed_rects[1].color, dark.accent.foreground);
+        assert_eq!(mixed_rects[1].rect.width, super::CHECK_DASH_WIDTH);
+        assert_eq!(mixed_rects[1].rect.height, super::CHECK_DASH_HEIGHT);
+
+        let mixed = crate::draw::drawn(
+            super::check_state::<()>(super::CheckState::Mixed).styled_in(&dark),
+            40.0,
+            40.0,
+        );
+        assert_eq!(mixed.look.border, None);
+        assert_eq!(mixed.children[0].look.opacity, 0.0);
+        assert_eq!(mixed.children[1].look.opacity, 1.0);
+        assert_eq!(mixed.children[1].look.scale, 1.0);
+
+        assert_eq!(super::CheckState::from(false), super::CheckState::Unchecked);
+        assert_eq!(super::CheckState::from(true), super::CheckState::Checked);
+        assert!(!super::CheckState::Mixed.is_checked());
+        assert!(super::CheckState::Mixed.is_mixed());
+        assert!(super::CheckState::Checked.is_checked());
     }
 }

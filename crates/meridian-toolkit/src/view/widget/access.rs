@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use crate::{
     access::{AccessHandle, AccessibleTerminal, Role, Value},
+    controls::CheckState,
     view::Widget,
 };
 
@@ -82,8 +83,15 @@ pub trait WidgetAccess: Widget {
     /// check box is.
     #[must_use]
     fn toggled(self, on: bool) -> Self {
+        self.toggled_state(CheckState::from(on))
+    }
+
+    /// Tells assistive technologies its tri-state toggle status
+    /// (`Unchecked`, `Checked`, or `Mixed`), as a checkbox does.
+    #[must_use]
+    fn toggled_state(self, state: CheckState) -> Self {
         self.with_view(move |mut view| {
-            view.access().toggled = Some(on);
+            view.access().toggled = Some(state.to_accesskit());
             view
         })
     }
