@@ -549,7 +549,7 @@ fn owned_tab_switcher<M: 'static>(names: &[String], active: usize) -> View<M> {
         .iter()
         .enumerate()
         .map(|(at, name)| {
-            let tab = crate::button::button(name.clone());
+            let tab = crate::button::button(name.clone()).fixed_size();
             let tab = if at == active { tab } else { tab.flat() };
             let mut view: View<M> = tab
                 .role(Role::Tab)

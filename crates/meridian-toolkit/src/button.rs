@@ -18,7 +18,7 @@ pub(crate) const SMALL: f32 = 28.0;
 pub(crate) const SMALL_RADIUS: f32 = 7.0;
 const REGULAR_TOUCH: f32 = LARGE;
 const REGULAR_RADIUS_TOUCH: f32 = LARGE_RADIUS;
-pub(crate) const SMALL_TOUCH: f32 = 36.0;
+const SMALL_TOUCH: f32 = 36.0;
 const SMALL_RADIUS_TOUCH: f32 = 9.0;
 pub(crate) const SIDES: f32 = 10.0;
 pub(crate) const SYMBOL: f32 = 16.0;
@@ -40,6 +40,7 @@ pub struct Button<M> {
     on_glass: bool,
     large: bool,
     small: bool,
+    fixed: bool,
     square: bool,
     text: Option<String>,
     icon_name: Option<String>,
@@ -102,6 +103,7 @@ impl<M> Button<M> {
             on_glass: false,
             large: false,
             small: false,
+            fixed: false,
             square,
             text,
             icon_name,
@@ -192,6 +194,16 @@ impl<M> Button<M> {
         .shaped()
     }
 
+    /// Keeps pointer dimensions regardless of touch density, for buttons inside
+    /// fixed-height toolbars and capsules.
+    pub(crate) fn fixed_size(self) -> Self {
+        Self {
+            fixed: true,
+            ..self
+        }
+        .shaped()
+    }
+
     /// As one on a toolbar: small, flat unless it is suggested or
     /// destructive, concentric with its capsule, and keeping its full label
     /// width so overflow moves it into the window menu before its text clips.
@@ -205,7 +217,7 @@ impl<M> Button<M> {
         } else {
             self
         };
-        button.small().radius_within(
+        button.fixed_size().small().radius_within(
             crate::navigation::capsule_radius(),
             crate::navigation::CAPSULE_ROOM,
         )
@@ -215,10 +227,16 @@ impl<M> Button<M> {
         let (height, radius) = if self.large {
             (LARGE, LARGE_RADIUS)
         } else if self.small {
-            (
-                crate::density::density_sized(SMALL, SMALL_TOUCH),
-                crate::density::density_sized(SMALL_RADIUS, SMALL_RADIUS_TOUCH),
-            )
+            if self.fixed {
+                (SMALL, SMALL_RADIUS)
+            } else {
+                (
+                    crate::density::density_sized(SMALL, SMALL_TOUCH),
+                    crate::density::density_sized(SMALL_RADIUS, SMALL_RADIUS_TOUCH),
+                )
+            }
+        } else if self.fixed {
+            (REGULAR, REGULAR_RADIUS)
         } else {
             (
                 crate::density::density_sized(REGULAR, REGULAR_TOUCH),
@@ -384,12 +402,14 @@ mod tests {
     }
 
     #[test]
-    fn touch_density_enlarges_regular_and_small_buttons_and_toolbar_capsule() {
+    fn touch_density_enlarges_content_buttons_while_keeping_toolbar_buttons_fixed() {
         assert!(!crate::touch_density());
         assert_eq!(crate::density_sized(10.0, 20.0), 10.0);
 
         let style = meridian_style::Style::new(meridian_style::Choices::default());
         let pointer_toolbar = View::from(button::<()>("Save").on_toolbar()).styled_in(&style);
+        let pointer_icon = View::from(icon_button::<()>("list-add-symbolic", "Add").on_toolbar())
+            .styled_in(&style);
 
         crate::density::with_touch(true, || {
             assert!(crate::touch_density());
@@ -404,12 +424,23 @@ mod tests {
             assert_eq!(small.look.radii, [9.0; 4]);
 
             let toolbar = View::from(button::<()>("Save").on_toolbar()).styled_in(&style);
-            assert_eq!(toolbar.layout.least[1], super::SMALL_TOUCH);
-            assert!(
-                toolbar.look.radii[0] > pointer_toolbar.look.radii[0],
-                "touch toolbar button radius should scale with touch capsule"
+            assert_eq!(toolbar.layout.least[1], super::SMALL);
+            assert_eq!(toolbar.look.radii, pointer_toolbar.look.radii);
+
+            let toolbar_icon =
+                View::from(icon_button::<()>("list-add-symbolic", "Add").on_toolbar())
+                    .styled_in(&style);
+            assert_eq!(toolbar_icon.layout.least, [super::SMALL, super::SMALL]);
+            assert_eq!(toolbar_icon.look.radii, pointer_icon.look.radii);
+
+            assert_eq!(
+                crate::navigation::capsule_height(),
+                crate::navigation::CAPSULE
             );
-            assert_eq!(crate::navigation::capsule_height(), 42.0);
+            assert_eq!(
+                crate::navigation::capsule_radius(),
+                crate::navigation::CAPSULE_RADIUS
+            );
         });
     }
 }

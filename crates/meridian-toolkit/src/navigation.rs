@@ -33,14 +33,13 @@ pub(crate) const EMPTY_STATE_WIDTH: f32 = 360.0;
 pub(crate) const CAPSULE_ROOM: f32 = 3.0;
 pub(crate) const CAPSULE: f32 = crate::button::SMALL + 2.0 * CAPSULE_ROOM;
 pub(crate) const CAPSULE_RADIUS: f32 = crate::button::REGULAR_RADIUS;
-const CAPSULE_RADIUS_TOUCH: f32 = 11.0;
 
-pub(crate) fn capsule_height() -> f32 {
-    crate::density::density_sized(CAPSULE, crate::button::SMALL_TOUCH + 2.0 * CAPSULE_ROOM)
+pub(crate) const fn capsule_height() -> f32 {
+    CAPSULE
 }
 
-pub(crate) fn capsule_radius() -> f32 {
-    crate::density::density_sized(CAPSULE_RADIUS, CAPSULE_RADIUS_TOUCH)
+pub(crate) const fn capsule_radius() -> f32 {
+    CAPSULE_RADIUS
 }
 pub(crate) const TAB_HEIGHT: f32 = crate::button::SMALL;
 pub(crate) const TAB_LEAST: f32 = 120.0;
@@ -424,7 +423,7 @@ pub fn view_switcher<M: 'static>(
         .enumerate()
         .map(|(at, name)| {
             let name: String = name.into();
-            let tab = button(name.clone()).on_press(choose(at));
+            let tab = button(name.clone()).fixed_size().on_press(choose(at));
             let tab = if at == chosen { tab } else { tab.flat() };
             tab.role(Role::Tab)
                 .accessible_name(name)
@@ -438,8 +437,7 @@ pub fn view_switcher<M: 'static>(
 }
 
 pub(crate) fn switcher_capsule<M: 'static>(tabs: Vec<View<M>>) -> View<M> {
-    let inner_radius =
-        crate::density::density_sized(crate::button::REGULAR_RADIUS, crate::button::LARGE_RADIUS);
+    let inner_radius = crate::button::REGULAR_RADIUS;
     let mut view = capsule(tabs)
         .styled(move |look, style| {
             let radius = if style.corner_scale <= 0.0 {
@@ -1004,6 +1002,7 @@ fn steps<M: Clone + 'static>(
                 None => button(crumb.name.clone()),
             },
         }
+        .fixed_size()
         .small()
         .radius_within(capsule_radius(), CAPSULE_ROOM);
         let step = if at == last { step } else { step.flat() };
@@ -1030,6 +1029,7 @@ fn steps<M: Clone + 'static>(
             .collect();
         button("…")
             .flat()
+            .fixed_size()
             .small()
             .radius_within(capsule_radius(), CAPSULE_ROOM)
             .accessible_name(tr!("folded-steps"))
@@ -1853,11 +1853,22 @@ mod tests {
     }
 
     #[test]
-    fn touch_density_keeps_path_bar_and_tab_bar_radii_concentric_with_touch_pill() {
+    fn touch_density_keeps_path_bar_tab_bar_and_view_switcher_fixed_and_concentric() {
         use crate::{WidgetLayout, view::Align};
 
         let style = Style::new(Choices::default());
         let divisor = meridian_style::CONTINUOUS;
+        let pointer_switcher = crate::draw::drawn(
+            super::view_switcher(["One", "Two"], 0, |i| i)
+                .align(Align::Start, Align::Start)
+                .styled_in(&style),
+            300.0,
+            60.0,
+        );
+        let pointer_switcher_outer = pointer_switcher
+            .look
+            .drawn_radii(pointer_switcher.place.width, pointer_switcher.place.height)[0];
+
         crate::density::with_touch(true, || {
             let bar_view = super::path_bar(vec![
                 Crumb {
@@ -1874,6 +1885,11 @@ mod tests {
             .align(Align::Start, Align::Start)
             .styled_in(&style);
             let bar_node = crate::draw::drawn(bar_view, 300.0, 60.0);
+            assert!(
+                (bar_node.place.height - CAPSULE).abs() < 0.01,
+                "touch path_bar height must stay CAPSULE ({CAPSULE}), got {}",
+                bar_node.place.height
+            );
             let bar_outer = bar_node
                 .look
                 .drawn_radii(bar_node.place.width, bar_node.place.height)[0];
@@ -1890,6 +1906,11 @@ mod tests {
             .styled_in(&style);
             let tab_node = crate::draw::drawn(tab_view, 300.0, 60.0);
             let tab_pill = &tab_node.children[0].children[0].children[0].children[0];
+            assert!(
+                (tab_pill.place.height - CAPSULE).abs() < 0.01,
+                "touch tab_bar pill height must stay CAPSULE ({CAPSULE}), got {}",
+                tab_pill.place.height
+            );
             let tab_outer = tab_pill
                 .look
                 .drawn_radii(tab_pill.place.width, tab_pill.place.height)[0];
@@ -1900,6 +1921,27 @@ mod tests {
             assert!(
                 ((tab_outer - tab_inner) - super::CAPSULE_ROOM / divisor).abs() < 1e-4,
                 "touch tab_bar: outer={tab_outer} inner={tab_inner}"
+            );
+
+            let touch_switcher = crate::draw::drawn(
+                super::view_switcher(["One", "Two"], 0, |i| i)
+                    .align(Align::Start, Align::Start)
+                    .styled_in(&style),
+                300.0,
+                60.0,
+            );
+            assert!(
+                (touch_switcher.place.height - pointer_switcher.place.height).abs() < 0.01,
+                "touch view_switcher height {} must match pointer {}",
+                touch_switcher.place.height,
+                pointer_switcher.place.height
+            );
+            let touch_switcher_outer = touch_switcher
+                .look
+                .drawn_radii(touch_switcher.place.width, touch_switcher.place.height)[0];
+            assert!(
+                (touch_switcher_outer - pointer_switcher_outer).abs() < 1e-4,
+                "touch view_switcher radius {touch_switcher_outer} must match pointer {pointer_switcher_outer}"
             );
         });
     }

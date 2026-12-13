@@ -68,9 +68,7 @@ pub(crate) fn window_inset(corner_scale: f32) -> f32 {
     (INSET * corner_scale.max(0.5)).round()
 }
 
-/// How tall the toolbar over a page is at `corner_scale` in the current
-/// touch density; call during view description so [`crate::touch_density`]
-/// reflects the component being described.
+/// How tall the toolbar over a page is at `corner_scale`.
 pub fn toolbar_height(corner_scale: f32) -> f32 {
     navigation::capsule_height() + 2.0 * window_inset(corner_scale)
 }
