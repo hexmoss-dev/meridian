@@ -2240,7 +2240,7 @@ impl<M> Toggle<M> {
     pub fn text(text: impl Into<String>, pressed: M) -> Self {
         let text = text.into();
         Self {
-            content: label(text.clone()).into(),
+            content: label(text.clone()).ellipsize().into(),
             accessible_name: text,
             tooltip: String::new(),
             pressed,
@@ -2353,6 +2353,7 @@ pub fn toggle_group<M>(
             let toggle = crate::overlay![content.align(Align::Center, Align::Center)]
                 .min_size(TOGGLE, TOGGLE - 2.0 * TOGGLE_PADDING)
                 .radius_within(TOGGLE_RADIUS, TOGGLE_PADDING)
+                .clip()
                 .color_transition(Spring::QUICK)
                 .on_press(pressed)
                 .role(Role::RadioButton)
@@ -2914,6 +2915,50 @@ mod tests {
             );
             assert!((thumb.place.width - active.place.width).abs() < 0.01);
             assert!((thumb.place.height - active.place.height).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn toggle_group_ellipsizes_and_clips_long_labels_within_narrow_pills() {
+        let group = super::toggle_group(
+            [
+                super::Toggle::text("Automatically Follow System", 0),
+                super::Toggle::text("Always Light Appearance", 1),
+                super::Toggle::text("Always Dark Appearance", 2),
+            ],
+            Some(0),
+        );
+        let root = drawn(group, 220.0, 60.0);
+        assert!(
+            root.place.width <= 220.0 + 0.01,
+            "narrow toggle_group exceeded container width: {}",
+            root.place.width
+        );
+        let buttons = keyed(&root, Key::of("buttons")).expect("buttons");
+        assert_eq!(buttons.children.len(), 3);
+        for (idx, segment) in buttons.children.iter().enumerate() {
+            assert!(
+                segment.look.clip,
+                "toggle segment {idx} must clip content to pill bounds"
+            );
+            let label = &segment.children[0];
+            assert!(
+                label.place.x >= -0.01
+                    && label.place.x + label.place.width <= segment.place.width + 0.01,
+                "segment {idx} label {:?} overflowed pill width {}",
+                label.place,
+                segment.place.width
+            );
+            let crate::tree::Shown::Label(text) = &label.shown else {
+                panic!("expected label child in text toggle");
+            };
+            let set = text.shown().expect("laid out toggle label");
+            assert!(
+                set.width <= segment.place.width + 0.01,
+                "segment {idx} shaped text width {} overflowed pill width {}",
+                set.width,
+                segment.place.width
+            );
         }
     }
 
