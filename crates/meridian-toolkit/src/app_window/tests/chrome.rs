@@ -1634,3 +1634,64 @@ fn fixed_size_window_omits_maximize_button_and_ignores_toolbar_double_click() {
     assert!(!equal_btn);
     assert_eq!(equal_asks, [] as [WindowAsk; 0]);
 }
+
+#[cfg(feature = "testing")]
+#[test]
+fn info_label_overrides_default_window_menu_item_label() {
+    use crate::{App, Context, testing::AppDriver};
+
+    struct InfoApp {
+        custom_label: Option<&'static str>,
+        open: bool,
+    }
+
+    impl App for InfoApp {
+        type Message = ();
+
+        fn update(&mut self, (): ()) {
+            self.open = !self.open;
+        }
+
+        fn body(&self, _: &Context) -> Body<()> {
+            let body = Body::page(Page::new(label("Main")).title("Player"))
+                .info(label("Up Next"))
+                .info_open(self.open, ());
+            match self.custom_label {
+                Some(text) => body.info_label(text),
+                None => body,
+            }
+        }
+    }
+
+    let mut default_driver = AppDriver::with_size(800.0, 600.0, |_| InfoApp {
+        custom_label: None,
+        open: false,
+    });
+    default_driver.shortcut("F10");
+    assert!(
+        default_driver.shows("Show Details"),
+        "default info menu item must show Show Details, got {:?}",
+        default_driver.texts()
+    );
+
+    let mut custom_driver = AppDriver::with_size(800.0, 600.0, |_| InfoApp {
+        custom_label: Some("Show Queue"),
+        open: false,
+    });
+    custom_driver.shortcut("F10");
+    assert!(
+        custom_driver.shows("Show Queue"),
+        "custom info_label must appear in window menu, got {:?}",
+        custom_driver.texts()
+    );
+    assert!(!custom_driver.shows("Show Details"));
+    custom_driver.press("Show Queue");
+    assert!(custom_driver.with(|app| app.open));
+
+    let mut empty_driver = AppDriver::with_size(800.0, 600.0, |_| InfoApp {
+        custom_label: Some(""),
+        open: false,
+    });
+    empty_driver.shortcut("F10");
+    assert!(empty_driver.shows("Show Details"));
+}

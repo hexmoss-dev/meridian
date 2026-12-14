@@ -210,7 +210,11 @@ impl<M: Clone + 'static> Chrome<'_, M> {
                 MenuItem::with_sink(name, self.sidebar_toggle.clone())
             });
             let info = info.map(|shown| {
-                let name = if shown {
+                let name = if let Some(custom) =
+                    self.info_label.as_deref().filter(|text| !text.is_empty())
+                {
+                    custom.to_owned()
+                } else if shown {
                     tr!("hide-details")
                 } else {
                     tr!("show-details")
