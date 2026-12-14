@@ -22,7 +22,10 @@ use std::cell::Cell as Shared;
 use meridian_text::Typesetter;
 
 use self::{
-    containers::{Grows, Lines, column_width, edges, in_columns, share, spanned, wrap_places},
+    containers::{
+        Grows, Lines, column_width, edges, in_columns, share, share_with_limits, spanned,
+        wrap_places,
+    },
     scrolled::{lay_out_cells, lay_out_rows, lay_out_scrolled},
 };
 use crate::{

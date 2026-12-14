@@ -5,7 +5,7 @@ use meridian_text::Typesetter;
 
 use super::{
     Grows, Lines, MEASURES, SPINNER, clamped, column_width, edges, in_columns, index, largest,
-    share, shown_by_width, spanned, wrap_places,
+    share_with_limits, shown_by_width, spanned, wrap_places,
 };
 use crate::{
     tree::{Node, Shown},
@@ -477,6 +477,16 @@ impl<M> Node<M> {
             .filter(|child| is_in(child))
             .map(|child| child.measure(along, across, typesetter))
             .collect();
+        let limits: Vec<Option<f32>> = self
+            .children
+            .iter()
+            .filter(|child| is_in(child))
+            .map(|child| {
+                (along == Axis::Across)
+                    .then_some(child.layout.shrink_limit)
+                    .flatten()
+            })
+            .collect();
         let expand: Vec<Grows> = self
             .children
             .iter_mut()
@@ -491,7 +501,7 @@ impl<M> Node<M> {
                 }
             })
             .collect();
-        share(free, &measures, &expand)
+        share_with_limits(free, &measures, &limits, &expand)
     }
 
     pub(super) fn grows_to(

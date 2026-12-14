@@ -297,6 +297,8 @@ pub fn pill<M>(content: impl IntoView<M>, room: impl Into<Insets>) -> View<M> {
     let size = capsule_height();
     over_page(crate::overlay![content.into().margin(room)])
         .min_size(size, size)
+        .max_height(size)
+        .visible_height(size)
         .radius(capsule_radius())
 }
 
@@ -429,24 +431,30 @@ pub fn view_switcher<M: 'static>(
 
 pub(crate) fn switcher_capsule<M: 'static>(tabs: Vec<View<M>>) -> View<M> {
     let inner_radius = crate::button::REGULAR_RADIUS;
-    let mut view = capsule(tabs)
-        .styled(move |look, style| {
-            let radius = if style.corner_scale <= 0.0 {
-                0.0
+    let size = crate::button::REGULAR + 2.0 * CAPSULE_ROOM;
+    let mut view = over_page(crate::overlay![
+        crate::row(tabs)
+            .spacing(CAPSULE_ROOM)
+            .margin(Insets::all(CAPSULE_ROOM))
+    ])
+    .min_size(size, size)
+    .styled(move |look, style| {
+        let radius = if style.corner_scale <= 0.0 {
+            0.0
+        } else {
+            let gap = if style.simple_corners {
+                CAPSULE_ROOM
             } else {
-                let gap = if style.simple_corners {
-                    CAPSULE_ROOM
-                } else {
-                    CAPSULE_ROOM / meridian_style::CONTINUOUS
-                };
-                inner_radius * style.corner_scale + gap
+                CAPSULE_ROOM / meridian_style::CONTINUOUS
             };
-            look.radii = [radius; 4];
-            look.corner_scale = Some(crate::view::CornerScaling::Concentric {
-                simple: style.simple_corners,
-            });
-        })
-        .role(Role::TabList);
+            inner_radius * style.corner_scale + gap
+        };
+        look.radii = [radius; 4];
+        look.corner_scale = Some(crate::view::CornerScaling::Concentric {
+            simple: style.simple_corners,
+        });
+    })
+    .role(Role::TabList);
     view.layout.is_switcher = true;
     view
 }
