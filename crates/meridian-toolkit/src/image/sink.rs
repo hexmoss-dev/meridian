@@ -1,13 +1,11 @@
 #[cfg(feature = "own-drawing")]
 use std::any::Any;
-#[cfg(feature = "own-drawing")]
-use std::rc::Weak;
 use std::{
     cell::RefCell,
     collections::HashMap,
     fmt, io,
     os::fd::OwnedFd,
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::{Arc, Mutex, atomic::AtomicBool},
 };
 
@@ -16,7 +14,7 @@ use meridian_canvas::ImageId;
 use meridian_renderer::scene;
 #[cfg(feature = "own-drawing")]
 use meridian_vulkan::{Texture, vk};
-use wayland_client::{Connection, Proxy, protocol::wl_buffer::WlBuffer};
+use wayland_client::{Proxy, protocol::wl_buffer::WlBuffer};
 
 #[cfg(feature = "own-drawing")]
 use super::present::{OwnRelease, populate_own_slot, present_own};
@@ -91,7 +89,7 @@ pub(super) enum FrameSlotInner {
         object: MeridianCanvasImageV1,
         buffer: Option<WlBuffer>,
         release: Rc<RefCell<Option<CompositorTimeline>>>,
-        connection: Connection,
+        display: Weak<crate::display::Shared>,
     },
     #[cfg(feature = "own-drawing")]
     Own { size: (u32, u32), texture: Texture },
@@ -121,7 +119,7 @@ impl Drop for FrameSlot {
             object,
             buffer,
             release,
-            connection,
+            display,
             ..
         } = &mut self.0
         {
@@ -130,7 +128,9 @@ impl Drop for FrameSlot {
             if let Some(buffer) = buffer.take() {
                 buffer.destroy();
             }
-            let _ = connection.flush();
+            if let Some(shared) = display.upgrade() {
+                Display(shared).flush();
+            }
         }
     }
 }
@@ -381,7 +381,8 @@ impl FrameSink {
             Ok(id) => id,
             Err(error) => {
                 buffer.destroy();
-                let _ = display.0.connection.flush();
+                drop(pictures);
+                display.flush();
                 return Err(io::Error::other(error).into());
             }
         };
@@ -393,15 +394,15 @@ impl FrameSink {
             &pictures.handle,
             (dmabuf.width, dmabuf.height),
         );
-        let connection = display.0.connection.clone();
-        let _ = connection.flush();
+        drop(pictures);
+        display.flush();
         Ok(FrameSlot(FrameSlotInner::Compositor {
             id,
             size: (dmabuf.width, dmabuf.height),
             object,
             buffer: Some(buffer),
             release: Rc::new(RefCell::new(None)),
-            connection,
+            display: Rc::downgrade(&display.0),
         }))
     }
 

@@ -13,10 +13,10 @@ mod sink;
 mod tests;
 
 #[cfg(feature = "own-drawing")]
-use std::{cell::RefCell, rc::Weak};
+use std::cell::RefCell;
 use std::{
     fmt, io,
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -67,7 +67,7 @@ pub(super) struct Held {
     pub(super) id: ImageId,
     pub(super) size: (u32, u32),
     pub(super) object: Handed,
-    pub(super) connection: Connection,
+    pub(super) display: Weak<crate::display::Shared>,
 }
 
 pub(crate) enum Handed {
@@ -131,7 +131,9 @@ impl fmt::Debug for Image {
 impl Drop for Held {
     fn drop(&mut self) {
         self.object.destroy();
-        let _ = self.connection.flush();
+        if let Some(shared) = self.display.upgrade() {
+            Display(shared).flush();
+        }
     }
 }
 
@@ -206,7 +208,7 @@ fn hand_over_pictures(
 #[cfg(feature = "own-drawing")]
 fn take_own_image(
     pictures: &RefCell<crate::picture::Pictures>,
-    connection: &Connection,
+    display: Weak<crate::display::Shared>,
     drawing: &Rc<OwnDrawing>,
     size: (u32, u32),
     take: impl FnOnce(&OwnDrawing, u32) -> Result<(), meridian_vulkan::VulkanError>,
@@ -229,7 +231,7 @@ fn take_own_image(
             drawing: Rc::downgrade(drawing),
             released: RefCell::new(released.take().map(|cb| cb as Box<dyn FnOnce()>)),
         },
-        connection: connection.clone(),
+        display,
     })))
 }
 
@@ -318,7 +320,7 @@ impl Display {
                     id,
                     size,
                     object: Handed::Compositor(object.clone()),
-                    connection: self.0.connection.clone(),
+                    display: Rc::downgrade(&self.0),
                 }))
             });
             if image.is_none() {
@@ -356,7 +358,7 @@ impl Display {
             id,
             size: (width, height),
             object,
-            connection: self.0.connection.clone(),
+            display: Rc::downgrade(&self.0),
         })))
     }
 
@@ -370,7 +372,7 @@ impl Display {
     ) -> Option<Image> {
         take_own_image(
             &self.0.pictures,
-            &self.0.connection,
+            Rc::downgrade(&self.0),
             drawing,
             size,
             take,

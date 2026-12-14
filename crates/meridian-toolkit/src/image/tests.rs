@@ -479,7 +479,7 @@ fn inert_slot(connection: &wayland_client::Connection, id: u32) -> FrameSlot {
         object: MeridianCanvasImageV1::inert(connection.backend().downgrade()),
         buffer: None,
         release: std::rc::Rc::new(std::cell::RefCell::new(None)),
-        connection: connection.clone(),
+        display: std::rc::Weak::new(),
     })
 }
 
@@ -738,7 +738,7 @@ fn test_own_context() -> (
 fn take_own_image_runs_release_callback_on_import_error_and_drop() {
     use std::{os::fd::AsFd, sync::atomic::Ordering};
 
-    let (connection, _server, drawing, pictures) = test_own_context();
+    let (_connection, _server, drawing, pictures) = test_own_context();
     let memfd =
         rustix::fs::memfd_create("bad-dmabuf", rustix::fs::MemfdFlags::CLOEXEC).expect("memfd");
     let plane = super::DmabufPlane {
@@ -758,7 +758,7 @@ fn take_own_image_runs_release_callback_on_import_error_and_drop() {
     let (fired_err, cb_err) = flag_callback();
     let failed = super::take_own_image(
         &pictures,
-        &connection,
+        std::rc::Weak::new(),
         &drawing,
         (16, 16),
         |drawing, id| drawing.image_of_dmabuf(id, bad_dmabuf),
@@ -773,7 +773,7 @@ fn take_own_image_runs_release_callback_on_import_error_and_drop() {
     let (fired_ok, cb_ok) = flag_callback();
     let image = super::take_own_image(
         &pictures,
-        &connection,
+        std::rc::Weak::new(),
         &drawing,
         (2, 2),
         |drawing, id| drawing.image(id, (2, 2), 8, &[0xFF; 16]),
