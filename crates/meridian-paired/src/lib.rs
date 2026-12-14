@@ -157,9 +157,10 @@ pub fn directory() -> Option<PathBuf> {
         .map(|data| data.join("meridian-stream"))
 }
 
-/// A side of a part of the panel, in pixels: even, as coders work on blocks.
+/// A side of a part of the panel, in pixels: a multiple of four so both
+/// halves of a dual-mixer display keep even chroma boundaries in 4:2:0.
 pub fn part_of(side: u32, (over, under): (u32, u32)) -> u32 {
-    (side * over / under) & !1
+    (side * over / under) & !3
 }
 
 /// A name as another machine gave it, fit to show and to keep line by line.
@@ -345,10 +346,10 @@ mod tests {
     }
 
     #[test]
-    fn parts_are_even() {
+    fn parts_are_multiples_of_four() {
         assert_eq!(part_of(1921, (1, 1)), 1920);
-        assert_eq!(part_of(1800, (3, 4)), 1350);
-        assert_eq!(part_of(1438, (1, 2)), 718);
+        assert_eq!(part_of(1800, (3, 4)), 1348);
+        assert_eq!(part_of(1438, (1, 2)), 716);
     }
 
     #[test]
