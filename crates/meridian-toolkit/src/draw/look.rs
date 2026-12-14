@@ -111,6 +111,7 @@ pub(super) fn group_of<M>(
             Shown::Entry(_) | Shown::CodeEditor(_) | Shown::Marquee(_)
         )
         || matches!(&node.shown, Shown::Scroll(scrolled) if scrolled.paged.is_some());
+    let has_slide_out = node.departing.iter().any(|departing| departing.slide_out);
     NodeData::Group(Group {
         translation,
         scale,
@@ -129,8 +130,9 @@ pub(super) fn group_of<M>(
         opacity,
         // A scroll view's content is cut in a group of its own, under its
         // bar; pages come and go whole. Scroll-window descendants only report
-        // rectangular bounds for edge fades unless they clip themselves.
-        clip: (own_clip || node.window.is_some()).then_some(Clip {
+        // rectangular bounds for edge fades unless they clip themselves, and
+        // skip that clip while a popped carousel page slides out past `whole`.
+        clip: (own_clip || (node.window.is_some() && !has_slide_out)).then_some(Clip {
             rect: whole,
             radii: if own_clip {
                 look.drawn_radii(whole.width, whole.height)
