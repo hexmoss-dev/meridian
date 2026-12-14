@@ -171,6 +171,26 @@ impl DrawnFor {
     pub fn refresh(&self) -> Option<Instant> {
         self.refresh
     }
+
+    pub fn shift(&mut self, shift_ns: i64) {
+        if shift_ns == 0 {
+            return;
+        }
+        let delta = Duration::from_nanos(shift_ns.unsigned_abs());
+        let moved = |instant: Instant| {
+            if shift_ns < 0 {
+                instant.checked_sub(delta).unwrap_or(instant)
+            } else {
+                instant + delta
+            }
+        };
+        if let Some(refresh) = &mut self.refresh {
+            *refresh = moved(*refresh);
+        }
+        if let Some(given_way) = &mut self.given_way {
+            *given_way = moved(*given_way);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
