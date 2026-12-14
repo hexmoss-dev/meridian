@@ -374,6 +374,11 @@ impl Window {
         self.state.released.clear();
     }
 
+    /// Updates how incoming buffers are turned, taking effect on the next commit.
+    pub fn set_turn(&self, turn: Transform) {
+        self.surface.set_buffer_transform(turn);
+    }
+
     /// Shows buffer `index` as picture `picture`, asking to hear when another
     /// can follow it.
     pub fn show(&mut self, index: usize, picture: u64) -> Result<(), WindowError> {
