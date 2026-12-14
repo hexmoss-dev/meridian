@@ -140,6 +140,32 @@ impl IconTheme {
         loaded
     }
 
+    /// The theme called `name`, reused across calls until
+    /// [`Self::invalidate_cache`] advances [`Self::revision`], without
+    /// stat-polling watched paths on every lookup. Callers watching theme
+    /// folders with inotify use this to avoid per-icon filesystem scans.
+    pub fn cached_trusted(name: &str) -> Arc<Self> {
+        let cache = CACHE.get_or_init(Mutex::default);
+        let existing = cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(name)
+            .cloned();
+        if let Some(theme) = existing
+            && theme.revision == Self::revision()
+        {
+            return theme;
+        }
+        let loaded = Arc::new(Self::load(name));
+        if loaded.revision == Self::revision() {
+            cache
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(name.to_owned(), Arc::clone(&loaded));
+        }
+        loaded
+    }
+
     /// Monotonic counter that advances whenever cached themes are invalidated
     /// or reloaded after an on-disk change.
     pub fn revision() -> u64 {
@@ -347,6 +373,7 @@ impl Directory {
 fn directories_for(specs: &[Spec], roots: &[PathBuf]) -> Vec<Directory> {
     specs
         .iter()
+        .filter(|spec| is_relative_subpath(Path::new(&spec.path)))
         .filter_map(|spec| {
             let folders: Vec<Folder> = roots
                 .iter()
@@ -976,5 +1003,30 @@ mod tests {
         assert_eq!(folder(64, 2), "symbolic-24@2");
         assert_eq!(folder(24, 3), "symbolic-24@3");
         assert_eq!(folder(64, 3), "symbolic-24@3");
+    }
+
+    #[test]
+    fn directories_for_rejects_parent_and_absolute_paths_in_index_theme() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outside = dir.path().join("outside");
+        let theme_root = dir.path().join("icons/Evil");
+        std::fs::create_dir_all(&outside).expect("outside dir");
+        std::fs::create_dir_all(&theme_root).expect("theme root");
+        std::fs::write(outside.join("escaped.svg"), "<svg/>").expect("write outside icon");
+
+        let index = format!(
+            "[Icon Theme]\nName=Evil\nDirectories=../../outside,{abs}\n\n\
+             [../../outside]\nSize=16\nType=Fixed\n\n\
+             [{abs}]\nSize=16\nType=Fixed\n",
+            abs = outside.display(),
+        );
+        std::fs::write(theme_root.join("index.theme"), index).expect("write index.theme");
+
+        let theme = IconTheme::load_in(vec![dir.path().join("icons")], "Evil");
+        assert_eq!(
+            theme.find("escaped", 16, 1),
+            None,
+            "path traversal entries in index.theme must not escape the theme root"
+        );
     }
 }
