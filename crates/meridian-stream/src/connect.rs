@@ -451,7 +451,7 @@ struct Arrived {
 enum FromNetwork {
     Picture(Arrived),
     Signal(u32),
-    Accepted(u32, u32, nal::Codec),
+    Accepted(u32, u32, nal::Codec, Transform),
     EncodeTook(u32),
     InputHeard {
         through: u32,
@@ -826,7 +826,49 @@ impl Listening {
         plain: &mut [u8],
         heard: &mut Instant,
     ) -> Result<Option<SessionEnd>, ConnectError> {
-        match self.receive(wait, datagram) {
+        const MAX_RECV_BATCH: usize = 64;
+        if let Some(ended) =
+            self.handle_received(self.receive(wait, datagram), datagram, plain, heard)?
+        {
+            return Ok(Some(ended));
+        }
+        if !self.whole.is_empty() {
+            return Ok(None);
+        }
+        for _ in 1..MAX_RECV_BATCH {
+            match net::try_receive(&self.link.socket, datagram) {
+                Ok(got) => {
+                    if let Some(ended) = self.handle_received(Ok(got), datagram, plain, heard)? {
+                        return Ok(Some(ended));
+                    }
+                    if !self.whole.is_empty() {
+                        break;
+                    }
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock
+                            | io::ErrorKind::TimedOut
+                            | io::ErrorKind::ConnectionRefused
+                    ) =>
+                {
+                    break;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(None)
+    }
+
+    fn handle_received(
+        &mut self,
+        received: io::Result<(usize, SocketAddr, Instant)>,
+        datagram: &[u8],
+        plain: &mut [u8],
+        heard: &mut Instant,
+    ) -> Result<Option<SessionEnd>, ConnectError> {
+        match received {
             Ok((length, from, came)) if from == self.way.pc => {
                 let [wire::SEALED, sealed @ ..] = &datagram[..length] else {
                     return Ok(None);
@@ -895,6 +937,7 @@ impl Listening {
                     accepted.width,
                     accepted.height,
                     codec_from_wire(accepted.codec),
+                    turn,
                 ));
                 None
             }
@@ -1091,6 +1134,7 @@ struct Counts {
 #[derive(Clone, Copy)]
 struct Line {
     refines: bool,
+    warming: bool,
     told_us: u64,
     after_input: u32,
     committed_us: u64,
@@ -1453,6 +1497,7 @@ impl Player {
             log: open_log(cli.log.as_deref())?,
             counts: Counts::default(),
             decoder: None,
+            warming_since: None,
             queue: VecDeque::new(),
             name: reached.machine.name.clone(),
             shown: true,
@@ -1466,6 +1511,7 @@ impl Player {
         if self.codec != codec {
             self.codec = codec;
             self.decoder = None;
+            self.warming_since = None;
             self.window.forget_buffers();
         }
         self.steering = Steering::new(
@@ -1481,6 +1527,7 @@ impl Player {
             at: 0,
             millihertz: reached.millihertz,
             choosing_quality,
+            awaiting_accept: false,
             encode_us: Vec::new(),
             decode_us: Vec::new(),
             since: None,
@@ -1523,17 +1570,23 @@ impl Player {
                         self.queue.push_back(arrived);
                     }
                     FromNetwork::Signal(bars) => self.window.set_signal(bars),
-                    FromNetwork::Accepted(width, height, codec) => {
+                    FromNetwork::Accepted(width, height, codec, turn) => {
                         tracing::info!("pictures of {width}x{height} ({codec:?}) from now on");
-                        if self.codec != codec {
+                        self.window.set_turn(turn);
+                        if self.codec != codec || self.size != (width, height) {
                             self.codec = codec;
+                            self.size = (width, height);
                             self.decoder = None;
+                            self.warming_since = None;
                             self.window.forget_buffers();
+                        }
+                        if self.trying.as_mut().is_some_and(Trial::accepted) {
+                            let _ = self.asks.send(Message::TryPictures);
                         }
                     }
                     FromNetwork::EncodeTook(took) => {
                         if let Some(trying) = &mut self.trying {
-                            trying.encode_us.push(took);
+                            trying.record_encode(took);
                         }
                     }
                     FromNetwork::InputHeard {
@@ -1688,6 +1741,9 @@ struct Player {
     log: Option<io::BufWriter<std::fs::File>>,
     counts: Counts,
     decoder: Option<Box<dyn Decoder>>,
+    /// When the first picture was fed to a decoder whose capture buffers are
+    /// not exported yet, so later pictures do not pile up behind initial setup.
+    warming_since: Option<Instant>,
     queue: VecDeque<Arrived>,
     name: String,
     shown: bool,
@@ -1700,6 +1756,7 @@ struct Trial {
     at: usize,
     millihertz: u32,
     choosing_quality: bool,
+    awaiting_accept: bool,
     encode_us: Vec<u32>,
     decode_us: Vec<u32>,
     since: Option<Instant>,
@@ -1710,7 +1767,33 @@ const TRIAL_PICTURES: usize = 4;
 const TRIAL_FOR: Duration = Duration::from_secs(2);
 
 impl Trial {
+    fn record_encode(&mut self, took_us: u32) {
+        if !self.awaiting_accept {
+            self.encode_us.push(took_us);
+        }
+    }
+
+    fn record_decode(&mut self, took_us: u32, warming: bool) {
+        if !self.awaiting_accept && !warming {
+            self.decode_us.push(took_us);
+        }
+    }
+
+    fn accepted(&mut self) -> bool {
+        if !self.awaiting_accept {
+            return false;
+        }
+        self.awaiting_accept = false;
+        self.encode_us.clear();
+        self.decode_us.clear();
+        self.since = None;
+        true
+    }
+
     fn judge(&mut self, now: Instant) -> Option<Verdict> {
+        if self.awaiting_accept {
+            return None;
+        }
         let since = *self.since.get_or_insert(now);
         let enough =
             self.encode_us.len() >= TRIAL_PICTURES && self.decode_us.len() >= TRIAL_PICTURES;
@@ -1753,6 +1836,7 @@ impl Trial {
         let Some(&part) = self.parts.get(self.at) else {
             return Some(Verdict::Stay);
         };
+        self.awaiting_accept = true;
         self.encode_us.clear();
         self.decode_us.clear();
         self.since = None;
@@ -1760,6 +1844,7 @@ impl Trial {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum Verdict {
     Stay,
     Faster,
@@ -1782,7 +1867,6 @@ impl Player {
             Some(Verdict::Fit(wanted)) => {
                 tracing::info!("trying {}x{}", wanted.width, wanted.height);
                 let _ = self.asks.send(Message::Fit(wanted));
-                let _ = self.asks.send(Message::TryPictures);
             }
         }
     }
@@ -1803,14 +1887,16 @@ impl Player {
                 Ok(Some((index, number))) => {
                     if !self.window.has_buffers() {
                         self.window.take_buffers(decoder.buffers());
+                        self.warming_since = None;
                     }
                     if let Some(line) = self.counts.lines.get_mut(&number) {
                         line.decoded_us = clock_us();
                         if let Some(trying) = &mut self.trying {
                             let took = line.decoded_us.saturating_sub(line.fed_us);
-                            trying
-                                .decode_us
-                                .push(u32::try_from(took).unwrap_or(u32::MAX));
+                            trying.record_decode(
+                                u32::try_from(took).unwrap_or(u32::MAX),
+                                line.warming,
+                            );
                         }
                         line.committed_us = clock_us();
                     }
@@ -1822,6 +1908,7 @@ impl Player {
                 Ok(None) => return Ok(false),
                 Err(error) if Self::is_size_changed(&error) => {
                     self.decoder = None;
+                    self.warming_since = None;
                     self.window.forget_buffers();
                     return Ok(true);
                 }
@@ -1831,8 +1918,16 @@ impl Player {
     }
 
     fn decode(&mut self) -> Result<(), ConnectError> {
+        const WARMUP_WAIT: Duration = Duration::from_millis(100);
         let mut retried = false;
         while let Some(next) = self.queue.front() {
+            if !self.window.has_buffers()
+                && self
+                    .warming_since
+                    .is_some_and(|since| since.elapsed() < WARMUP_WAIT)
+            {
+                break;
+            }
             let mut sets = nal::ParameterSets::default();
             sets.hear_ahead(self.codec, &next.bytes);
             let told = sets
@@ -1844,6 +1939,7 @@ impl Player {
                 && told != self.size
             {
                 self.decoder = None;
+                self.warming_since = None;
                 self.window.forget_buffers();
             }
             if self.decoder.is_none() {
@@ -1857,6 +1953,7 @@ impl Player {
                     largest,
                     self.rgb,
                 )?);
+                self.warming_since = None;
             }
             let number = u64::from(next.number);
             let fed = {
@@ -1878,10 +1975,15 @@ impl Player {
                         let floor = number.saturating_sub(256);
                         self.counts.lines.retain(|&n, _| n >= floor);
                     }
+                    let warming = !self.window.has_buffers();
+                    if warming {
+                        self.warming_since = Some(Instant::now());
+                    }
                     self.counts.lines.insert(
                         number,
                         Line {
                             refines: next.refines,
+                            warming,
                             told_us: next.told_us,
                             after_input: next.after_input,
                             committed_us: 0,
@@ -1897,6 +1999,7 @@ impl Player {
                 Err(error) if Self::is_size_changed(&error) && !retried => {
                     retried = true;
                     self.decoder = None;
+                    self.warming_since = None;
                     self.window.forget_buffers();
                 }
                 Err(error) => return Err(error.into()),
@@ -2011,5 +2114,57 @@ mod tests {
         signal.round_trip_us = Some(5_000);
         assert_eq!(signal.changed(started + SIGNAL_EVERY, 20, 0), None);
         assert_eq!(signal.changed(started + 2 * SIGNAL_EVERY, 30, 0), Some(3));
+    }
+
+    fn tablet_trial(parts: &'static [(u32, u32)]) -> Trial {
+        Trial {
+            panel: Panel {
+                name: "DSI-1".to_owned(),
+                width: 2880,
+                height: 1800,
+                scale: 240,
+                millihertz: 120_000,
+                turn: Transform::_270,
+            },
+            parts,
+            at: 0,
+            millihertz: 120_000,
+            choosing_quality: true,
+            awaiting_accept: false,
+            encode_us: Vec::new(),
+            decode_us: Vec::new(),
+            since: None,
+        }
+    }
+
+    #[test]
+    fn trial_ignores_warmup_decode_and_samples_before_accept() {
+        let now = Instant::now();
+        let mut trial = tablet_trial(&[(1, 1), (3, 4), (1, 2)]);
+        // Initial size fails encode -> steps down to 3/4 and awaits Accepted.
+        for _ in 0..TRIAL_PICTURES {
+            trial.record_encode(15_000);
+            trial.record_decode(30_000, true);
+            trial.record_decode(3_000, false);
+        }
+        assert!(matches!(trial.judge(now), Some(Verdict::Fit(_))));
+        assert!(trial.awaiting_accept);
+        // Stale samples from the old size must be ignored until Accepted.
+        for _ in 0..TRIAL_PICTURES {
+            trial.record_encode(15_000);
+            trial.record_decode(15_000, false);
+        }
+        assert_eq!(trial.judge(now + TRIAL_FOR * 2), None);
+        assert!(trial.accepted());
+        assert!(!trial.accepted());
+        // Warmup V4L2 buffer-allocation frames (30 ms) must not trigger downgrade.
+        for _ in 0..TRIAL_PICTURES {
+            trial.record_decode(30_000, true);
+        }
+        for _ in 0..TRIAL_PICTURES {
+            trial.record_encode(3_500);
+            trial.record_decode(2_900, false);
+        }
+        assert_eq!(trial.judge(now + TRIAL_FOR * 3), Some(Verdict::Stay));
     }
 }

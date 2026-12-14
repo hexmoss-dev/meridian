@@ -178,6 +178,7 @@ struct Active {
     source: FrameSource,
     encoder: Option<Encoder>,
     codecs: u32,
+    panel_turn: Transform,
     turn: Transform,
     pictures_a_second: u32,
     millihertz: u32,
@@ -521,6 +522,7 @@ impl Server<'_> {
                         wanted,
                         device.and_then(|dev| Encoder::largest(dev, active.codecs)),
                     );
+                    active.to_try = 0;
                     active.source.fit(&wanted);
                 }
                 Some(Message::TryPictures) => {
@@ -687,7 +689,7 @@ impl Server<'_> {
         Ok(())
     }
 
-    fn take_over(&mut self, address: SocketAddr, talking: Talking) -> Result<(), ServeError> {
+    fn replace_active(&mut self, address: SocketAddr) -> Result<(), ServeError> {
         if let Some(mut old) = self.active.take() {
             tracing::info!("{address} takes the stream over from {}", old.address);
             old.control.send(&Message::Bye(
@@ -699,6 +701,11 @@ impl Server<'_> {
             }
         }
         self.pictures.clear_kept();
+        Ok(())
+    }
+
+    fn take_over(&mut self, address: SocketAddr, talking: Talking) -> Result<(), ServeError> {
+        self.replace_active(address)?;
         let wanted = talking.wanted.unwrap_or(WantedDisplay {
             width: 1920,
             height: 1080,
@@ -756,6 +763,7 @@ impl Server<'_> {
             source,
             encoder: None,
             codecs,
+            panel_turn: turn,
             turn,
             pictures_a_second: self.cli.rate.unwrap_or_else(|| pictures_of(&wanted)),
             millihertz: wanted.millihertz,
@@ -1138,7 +1146,11 @@ impl Active {
                     refines: false,
                 });
         }
-        if self.hidden.is_none() && self.refinement.is_due(now) && self.kept_frame.is_some() {
+        if self.to_try == 0
+            && self.hidden.is_none()
+            && self.refinement.is_due(now)
+            && self.kept_frame.is_some()
+        {
             return self
                 .encode_kept(plan, None, true)
                 .map(|picture| PickedEncode {
@@ -1246,32 +1258,40 @@ impl Active {
         let asked = Asked {
             codecs: self.codecs,
             pictures: rate,
-            turn: self.turn,
+            turn: self.panel_turn,
             rate: Rate::Bits(MIN_START),
             kept: 3,
             range: Range::Limited,
             sharper: self.sharper,
         };
-        let mut encoder = match Encoder::new(device, self.source.images(), asked) {
-            // The client's window is turned for the first pictures; later ones
-            // keep to that.
-            Err(error) if !self.accepted && self.turn != Transform::Normal => {
-                tracing::info!(
-                    "pictures go in the display's rows, as they cannot be coded turned for the \
-                     client's panel: {error}"
-                );
-                self.turn = Transform::Normal;
-                Encoder::new(
-                    device,
-                    self.source.images(),
-                    Asked {
-                        turn: Transform::Normal,
-                        ..asked
-                    },
-                )?
+        let (mut encoder, chosen_turn) = match Encoder::new_gpu(device, self.source.images(), asked)
+        {
+            Ok(encoder) => (encoder, self.panel_turn),
+            Err(turned_error) if self.panel_turn != Transform::Normal => {
+                let unturned = Asked {
+                    turn: Transform::Normal,
+                    ..asked
+                };
+                match Encoder::new_gpu(device, self.source.images(), unturned) {
+                    Ok(encoder) => {
+                        tracing::info!(
+                            "pictures go in the display's rows, as they cannot be coded turned for \
+                             the client's panel: {turned_error}"
+                        );
+                        (encoder, Transform::Normal)
+                    }
+                    Err(_) => (
+                        Encoder::new(device, self.source.images(), asked)?,
+                        self.panel_turn,
+                    ),
+                }
             }
-            made => made?,
+            Err(_) => (
+                Encoder::new(device, self.source.images(), asked)?,
+                self.panel_turn,
+            ),
         };
+        self.turn = chosen_turn;
         let codec_bit = match encoder.codec() {
             nal::Codec::H265 => wire::CODEC_H265,
             nal::Codec::H264 => wire::CODEC_H264,

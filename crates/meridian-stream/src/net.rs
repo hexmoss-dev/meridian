@@ -303,6 +303,26 @@ pub fn stamp_arrivals(socket: &UdpSocket) {
 /// # Errors
 /// As reading from the socket fails.
 pub fn receive(socket: &UdpSocket, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr, Instant)> {
+    receive_with_flags(socket, buffer, 0)
+}
+
+/// Reads an already queued datagram without blocking, returning `WouldBlock`
+/// when none is waiting.
+///
+/// # Errors
+/// As reading from the socket fails.
+pub fn try_receive(
+    socket: &UdpSocket,
+    buffer: &mut [u8],
+) -> io::Result<(usize, SocketAddr, Instant)> {
+    receive_with_flags(socket, buffer, libc::MSG_DONTWAIT)
+}
+
+fn receive_with_flags(
+    socket: &UdpSocket,
+    buffer: &mut [u8],
+    flags: libc::c_int,
+) -> io::Result<(usize, SocketAddr, Instant)> {
     // SAFETY: all-zero is a valid value of these plain C structures.
     let mut address: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
     let mut vector = libc::iovec {
@@ -321,7 +341,7 @@ pub fn receive(socket: &UdpSocket, buffer: &mut [u8]) -> io::Result<(usize, Sock
     message.msg_controllen = size_of_val(&control) as _;
     // SAFETY: every pointer in the message is to memory that lives through the
     // call, with its length beside it.
-    let read = unsafe { libc::recvmsg(socket.as_raw_fd(), &raw mut message, 0) };
+    let read = unsafe { libc::recvmsg(socket.as_raw_fd(), &raw mut message, flags) };
     let now = Instant::now();
     let read = usize::try_from(read).map_err(|_| io::Error::last_os_error())?;
     let mut came = now;
