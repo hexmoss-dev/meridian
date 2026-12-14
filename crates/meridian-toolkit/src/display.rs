@@ -338,7 +338,7 @@ impl Display {
         let wm_base = globals
             .bind(&handle, 3..=7, ())
             .map_err(|_| Error::Missing("xdg_wm_base (v3..=7)"))?;
-        let manager: Option<MeridianCanvasManagerV1> = globals.bind(&handle, 1..=12, ()).ok();
+        let manager = bind_canvas_manager(&globals, &handle);
         let shm: Option<WlShm> = globals.bind(&handle, 1..=1, ()).ok();
         let dmabuf: Option<ZwpLinuxDmabufV1> = globals.bind(&handle, 3..=5, ()).ok();
         #[cfg_attr(
@@ -369,7 +369,7 @@ impl Display {
             #[cfg(not(feature = "own-drawing"))]
             {
                 return Err(Error::Missing(
-                    "meridian_canvas_manager_v1 (enable the own-drawing feature to draw on other compositors)",
+                    "meridian_canvas_manager_v1 (v11..=12; enable the own-drawing feature to draw on older or other compositors)",
                 ));
             }
         };
@@ -1404,5 +1404,57 @@ impl Dispatch<XdgWmBase, ()> for Heard {
         if let xdg_wm_base::Event::Ping { serial } = event {
             wm_base.pong(serial);
         }
+    }
+}
+
+const CANVAS_MIN_VERSION: u32 = meridian_canvas::WIRE_PROTOCOL_VERSION;
+const CANVAS_MAX_VERSION: u32 = 12;
+
+fn negotiated_canvas_version(advertised: u32) -> Option<u32> {
+    (advertised >= CANVAS_MIN_VERSION).then(|| advertised.min(CANVAS_MAX_VERSION))
+}
+
+fn bind_canvas_manager(
+    globals: &GlobalList,
+    handle: &QueueHandle<Heard>,
+) -> Option<MeridianCanvasManagerV1> {
+    let advertised = globals.contents().with_list(|list| {
+        list.iter()
+            .find(|global| global.interface == "meridian_canvas_manager_v1")
+            .map(|global| global.version)
+    })?;
+    let Some(version) = negotiated_canvas_version(advertised) else {
+        tracing::warn!(
+            "compositor meridian_canvas_manager_v1 v{advertised} is older than required wire v{CANVAS_MIN_VERSION}; falling back to own drawing"
+        );
+        return None;
+    };
+    globals.bind(handle, version..=version, ()).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CANVAS_MAX_VERSION, CANVAS_MIN_VERSION, negotiated_canvas_version};
+
+    #[test]
+    fn canvas_manager_version_check_rejects_older_wire_and_clamps_newer() {
+        const {
+            assert!(CANVAS_MIN_VERSION >= 11);
+            assert!(CANVAS_MAX_VERSION >= CANVAS_MIN_VERSION);
+        }
+        assert_eq!(negotiated_canvas_version(0), None);
+        assert_eq!(negotiated_canvas_version(CANVAS_MIN_VERSION - 1), None);
+        assert_eq!(
+            negotiated_canvas_version(CANVAS_MIN_VERSION),
+            Some(CANVAS_MIN_VERSION)
+        );
+        assert_eq!(
+            negotiated_canvas_version(CANVAS_MAX_VERSION),
+            Some(CANVAS_MAX_VERSION)
+        );
+        assert_eq!(
+            negotiated_canvas_version(CANVAS_MAX_VERSION + 5),
+            Some(CANVAS_MAX_VERSION)
+        );
     }
 }

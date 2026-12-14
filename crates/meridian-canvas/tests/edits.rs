@@ -1296,3 +1296,20 @@ fn plain_text_keeps_opcode_20_and_synthesized_text_uses_opcode_25() {
     };
     assert!((text.skew - limits::SKEW).abs() < f32::EPSILON);
 }
+
+#[test]
+fn wire_opcodes_keep_backward_compatible_tags_and_minimum_version() {
+    const {
+        assert!(meridian_canvas::WIRE_PROTOCOL_VERSION >= 11);
+    }
+    let mut tags: Vec<u8> = every_kind()
+        .iter()
+        .map(|edit| bytes(std::slice::from_ref(edit))[0])
+        .collect();
+    tags.sort_unstable();
+    tags.dedup();
+    assert_eq!(
+        tags,
+        [1, 2, 3, 4, 5, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]
+    );
+}
