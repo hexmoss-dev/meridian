@@ -305,8 +305,11 @@ impl FramePusher {
         if !state.registered_slots.contains_key(&slot_key) {
             return false;
         }
-        state.pending_frame = Some(PendingFrame::PresentSlot(pending));
+        let replaced = state
+            .pending_frame
+            .replace(PendingFrame::PresentSlot(pending));
         drop(state);
+        drop(replaced);
         self.notify_main()
     }
 
@@ -335,8 +338,9 @@ impl FramePusher {
         if let Some((key, size)) = valid_slot {
             state.registered_slots.insert(key, size);
         }
-        state.pending_frame = Some(PendingFrame::Dmabuf(pending));
+        let replaced = state.pending_frame.replace(PendingFrame::Dmabuf(pending));
         drop(state);
+        drop(replaced);
         self.notify_main()
     }
 
@@ -344,13 +348,15 @@ impl FramePusher {
     /// (for example when a decoder or capture ring buffer reallocates its pool).
     pub fn invalidate_slots(&self) {
         self.slot_epoch.fetch_add(1, Ordering::Release);
+        let mut replaced = None;
         if let Ok(mut state) = self.state.lock() {
             state.pending_registrations.clear();
             state.registered_slots.clear();
             if matches!(state.pending_frame, Some(PendingFrame::PresentSlot(_))) {
-                state.pending_frame = None;
+                replaced = state.pending_frame.take();
             }
         }
+        drop(replaced);
         let _ = self.notify_main();
     }
 
@@ -363,8 +369,9 @@ impl FramePusher {
         let Ok(mut state) = self.state.lock() else {
             return false;
         };
-        state.pending_frame = Some(PendingFrame::Clear);
+        let replaced = state.pending_frame.replace(PendingFrame::Clear);
         drop(state);
+        drop(replaced);
         self.notify_main()
     }
 

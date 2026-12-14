@@ -843,3 +843,55 @@ fn hand_over_pictures_rejects_non_compositor_backend() {
     );
     assert!(outcome.is_err());
 }
+
+#[test]
+fn frame_pusher_drops_replaced_callbacks_outside_mutex() {
+    use std::{sync::mpsc, thread, time::Duration};
+
+    let (done_tx, done_rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _main_loop = meridian_loop::Loop::new().expect("event loop");
+        let sink = FrameSink::headless();
+        let pusher = sink.pusher();
+
+        let fd = rustix::fs::memfd_create("slot", rustix::fs::MemfdFlags::CLOEXEC).expect("memfd");
+        let make_dmabuf = || OwnedDmabuf {
+            width: 16,
+            height: 16,
+            fourcc: drm_fourcc::DrmFourcc::Argb8888 as u32,
+            modifier: 0,
+            planes: vec![OwnedDmabufPlane {
+                fd: fd.try_clone().expect("clone fd"),
+                offset: 0,
+                stride: 64,
+            }],
+            encoding: ColorEncoding::default(),
+        };
+
+        assert!(pusher.register_dmabuf_slot(1, make_dmabuf()));
+        let p_slot = pusher.clone();
+        assert!(pusher.present_dmabuf_slot(1, None, move || {
+            let _ = p_slot.clear();
+        }));
+        // Replacing a pending PresentSlot must not hold the mutex while dropping its callback.
+        pusher.invalidate_slots();
+
+        let p_dmabuf = pusher.clone();
+        assert!(pusher.push_dmabuf(make_dmabuf(), None, move || {
+            let _ = p_dmabuf.clear();
+        }));
+        assert!(pusher.push_dmabuf(make_dmabuf(), None, || {}));
+
+        let p_clear = pusher.clone();
+        assert!(pusher.push_dmabuf(make_dmabuf(), None, move || {
+            p_clear.invalidate_slots();
+        }));
+        assert!(pusher.clear());
+
+        let _ = done_tx.send(());
+    });
+
+    done_rx
+        .recv_timeout(Duration::from_millis(400))
+        .expect("FramePusher deadlocked by dropping user released callback while holding mutex");
+}
