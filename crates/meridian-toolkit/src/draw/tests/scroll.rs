@@ -361,6 +361,67 @@ fn carousel_pop_keeps_popped_page_until_slide_back_settles() {
 }
 
 #[test]
+fn carousel_pop_does_not_clip_sliding_out_page_until_settled() {
+    let pages = |two: bool| -> View<()> {
+        let mut list: Vec<View<()>> = vec![empty().background([1.0, 0.0, 0.0, 1.0]).key("p0")];
+        if two {
+            list.push(empty().background([0.0, 0.0, 1.0, 1.0]).key("p1"));
+        }
+        crate::carousel(crate::Axis::Across, list)
+            .page(usize::from(two))
+            .into()
+    };
+    let mut canvas = Canvas::new(pages(true));
+    let mut tree: meridian_canvas::Tree = meridian_canvas::Tree::default();
+    let mut effects = Vec::new();
+    for edit in canvas.draw(None) {
+        tree.apply(edit, &mut effects).unwrap();
+    }
+    let content_id = canvas.root.children[0]
+        .sent
+        .group
+        .as_ref()
+        .expect("carousel content drawn")
+        .0;
+    let page_width = canvas.root.place.width;
+
+    let popping = canvas.draw(Some(pages(false)));
+    let glide_cookie = popping
+        .iter()
+        .find_map(|e| match e {
+            Edit::Animate(a) if a.channel == Channel::Translation && a.cookie != 0 => {
+                Some(a.cookie)
+            }
+            _ => None,
+        })
+        .expect("carousel glides back with settle cookie");
+    for edit in popping {
+        tree.apply(edit, &mut effects).unwrap();
+    }
+    let NodeData::Group(popping_group) = &tree.get(content_id).expect("content node").data else {
+        panic!("expected content group");
+    };
+    assert!(
+        popping_group.clip.is_none(),
+        "sliding-out departing page must not be clipped by content group: {:?}",
+        popping_group.clip
+    );
+
+    canvas.settle(glide_cookie);
+    for edit in canvas.draw(None) {
+        tree.apply(edit, &mut effects).unwrap();
+    }
+    let NodeData::Group(settled_group) = &tree.get(content_id).expect("content node").data else {
+        panic!("expected content group");
+    };
+    let clip = settled_group
+        .clip
+        .as_ref()
+        .expect("content window clip must restore once slide-out settles");
+    assert!((clip.rect.width - page_width).abs() < 0.5);
+}
+
+#[test]
 fn repeated_scroll_target_does_not_abort_active_programmatic_glide() {
     let view = |gen_scroll: Option<u64>| -> View<()> {
         let mut list = crate::lazy_list(30, 20.0, |_| empty().min_size(0.0, 20.0));
