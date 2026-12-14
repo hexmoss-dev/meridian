@@ -32,10 +32,10 @@ const BESIDE: f32 = 6.0;
 const DATE_BELOW: f32 = 10.0;
 const HEADING_BELOW: f32 = 6.0;
 const CONTROL: f32 = 28.0;
-const CONTROL_SIDES: f32 = 12.0;
+const CONTROL_SIDES: f32 = 8.0;
 const HEADING_SPACING: f32 = 4.0;
 /// A day: as wide as tall, and the room around it.
-const DAY: f32 = 36.0;
+const DAY: f32 = 40.0;
 const DAY_MARGIN: f32 = 1.0;
 /// Of a day of another month, how much of the color drawn on it.
 const OTHER_MONTH: f32 = 0.35;
