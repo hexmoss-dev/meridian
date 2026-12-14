@@ -88,6 +88,7 @@ pub struct Body<M> {
     pub(super) documented_shortcuts: Vec<(String, String, String)>,
     pub(super) shortcut_sections: Option<Vec<ShortcutSection>>,
     pub(super) info: Option<View<M>>,
+    pub(super) info_label: Option<String>,
     pub(super) sidebar_width: Option<(f32, f32)>,
     pub(super) info_width: Option<(f32, f32)>,
     pub(super) sidebar_hidden_default: bool,
@@ -123,6 +124,7 @@ impl<M> Body<M> {
             documented_shortcuts: Vec::new(),
             shortcut_sections: None,
             info: None,
+            info_label: None,
             sidebar_width: None,
             info_width: None,
             sidebar_hidden_default: false,
@@ -209,6 +211,13 @@ impl<M> Body<M> {
     /// in the window menu hide and show it.
     pub fn info(mut self, info: impl IntoView<M>) -> Self {
         self.info = Some(info.into());
+        self
+    }
+
+    /// Overrides the window menu label for the trailing [`Self::info`] sidebar
+    /// (defaulting to the localized `"Show Details"` / `"Hide Details"` labels).
+    pub fn info_label(mut self, label: impl Into<String>) -> Self {
+        self.info_label = Some(label.into());
         self
     }
 
