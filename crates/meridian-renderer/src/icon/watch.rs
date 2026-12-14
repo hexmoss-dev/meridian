@@ -53,15 +53,21 @@ struct Watcher {
 
 type RawEvent = (i32, ReadFlags, Option<OsString>);
 
-pub(super) fn follow(theme: &str, icons: &IconTheme, wake: Option<&Wake>) {
+fn global_watcher() -> Option<&'static Arc<Watcher>> {
     static GLOBAL: OnceLock<Option<Arc<Watcher>>> = OnceLock::new();
-    let Some(watcher) = GLOBAL
+    GLOBAL
         .get_or_init(|| Watcher::start(Arc::new(IconTheme::invalidate_cache), true))
         .as_ref()
-    else {
-        return;
-    };
-    watcher.follow_theme(theme, icons, wake);
+}
+
+pub(super) fn active() -> bool {
+    global_watcher().is_some()
+}
+
+pub(super) fn follow(theme: &str, icons: &IconTheme, wake: Option<&Wake>) {
+    if let Some(watcher) = global_watcher() {
+        watcher.follow_theme(theme, icons, wake);
+    }
 }
 
 impl Watcher {
@@ -95,9 +101,12 @@ impl Watcher {
         if let Some(wake) = wake {
             register_wake(&mut state.wakes, wake);
         }
-        let known_theme = !state.themes.insert(theme.to_owned());
+        let known_theme = state.themes.contains(theme);
         if known_theme && state.watched_revision == Some(revision) {
             return;
+        }
+        if !known_theme {
+            state.themes.insert(theme.to_owned());
         }
         state.watched_revision = Some(revision);
         drop(state);
