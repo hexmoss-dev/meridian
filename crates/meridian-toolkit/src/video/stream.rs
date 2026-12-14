@@ -5,7 +5,7 @@ use std::{
     collections::VecDeque,
     io::{self, Read, Seek, SeekFrom},
     sync::{
-        Arc, PoisonError,
+        Arc, Mutex, PoisonError,
         atomic::Ordering,
         mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
     },
@@ -31,7 +31,10 @@ use super::{
         Command, MediaStream, SharedState, coalesce_commands, open_decoder_for, push_decoded_slot,
     },
 };
-use crate::{error::ArcError, image::FramePusher};
+use crate::{
+    error::ArcError,
+    image::{FramePusher, PixelBufferPool},
+};
 
 const AUDIO_LEAD_TARGET: Duration = Duration::from_millis(200);
 const LATE_DROP_THRESHOLD: Duration = Duration::from_millis(80);
@@ -442,7 +445,7 @@ fn init_hls_worker(
         clock,
         last_notify: now,
         pcm_buf: Vec::new(),
-        shm_buf: Vec::new(),
+        shm_pool: Arc::new(Mutex::new(Vec::new())),
     }
 }
 
@@ -497,7 +500,7 @@ struct HlsWorker {
     clock: PlaybackClock,
     last_notify: Instant,
     pcm_buf: Vec<f32>,
-    shm_buf: Vec<u8>,
+    shm_pool: PixelBufferPool,
 }
 
 impl HlsWorker {
@@ -1130,7 +1133,7 @@ impl HlsWorker {
             self.decoder_gen,
             &self.pusher,
             &self.release_tx,
-            &mut self.shm_buf,
+            &self.shm_pool,
         );
     }
 }
