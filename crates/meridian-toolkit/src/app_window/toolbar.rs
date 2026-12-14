@@ -434,36 +434,41 @@ impl<M: Clone + 'static> Chrome<'_, M> {
 
     #[track_caller]
     fn title(title: Option<String>, subtitle: Option<String>) -> View<M> {
+        // Reserve enough room for short badges ("3 tracks", "1 of 3") beside a
+        // long title while still ellipsizing long paths before the title.
+        const SUBTITLE_PROTECTED: f32 = 56.0;
+
         let Some(title) = title else {
             return empty();
         };
-        let (content, room): (View<M>, Insets) = match subtitle.filter(|sub| !sub.is_empty()) {
-            Some(sub) => (
-                crate::column![
-                    label(title)
-                        .font(Font::HEADING)
-                        .ellipsize()
-                        .align(Align::Center, Align::Center),
-                    label(sub)
-                        .font(Font::SMALL)
-                        .opacity(meridian_style::DIM)
-                        .ellipsize()
-                        .align(Align::Center, Align::Center),
-                ]
-                .align(Align::Center, Align::Center)
-                .into(),
-                Insets::xy(TITLE_SIDES, navigation::CAPSULE_ROOM),
-            ),
-            None => (
+        let content: View<M> = match subtitle.filter(|sub| !sub.is_empty()) {
+            Some(sub) => crate::row![
                 label(title)
                     .font(Font::HEADING)
                     .ellipsize()
-                    .align(Align::Center, Align::Center)
-                    .into(),
-                Insets::x(TITLE_SIDES),
-            ),
+                    .shrink_limit(f32::INFINITY)
+                    .align(Align::Center, Align::Center),
+                label("·")
+                    .font(Font::SMALL)
+                    .opacity(meridian_style::DIM)
+                    .align(Align::Center, Align::Center),
+                label(sub)
+                    .font(Font::SMALL)
+                    .opacity(meridian_style::DIM)
+                    .ellipsize()
+                    .shrink_limit(SUBTITLE_PROTECTED)
+                    .align(Align::Center, Align::Center),
+            ]
+            .spacing(6.0)
+            .align(Align::Center, Align::Center)
+            .into(),
+            None => label(title)
+                .font(Font::HEADING)
+                .ellipsize()
+                .align(Align::Center, Align::Center)
+                .into(),
         };
-        navigation::pill(content, room)
+        navigation::pill(content, Insets::x(TITLE_SIDES))
     }
 
     #[track_caller]
@@ -529,10 +534,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         let toolbar_key = page.title.clone().unwrap_or_default();
         let has_switcher = self.drop_cramped_switcher(page, &toolbar_key);
         let subtitle = page.subtitle.take();
-        let has_subtitle = page.middle.is_none()
-            && page.title.is_some()
-            && subtitle.as_deref().is_some_and(|s| !s.is_empty());
-        let bar_clearance = self.window.toolbar_height_for(&toolbar_key, has_subtitle);
+        let bar_clearance = self.window.toolbar_height_for(&toolbar_key);
         let docked_start = !start;
         let backdrop = if page.under_toolbar {
             Backdrop::Floating

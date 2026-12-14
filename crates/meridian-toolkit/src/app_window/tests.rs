@@ -562,15 +562,17 @@ fn assert_subtitle_clearance<M>(root: &crate::tree::Node<M>, scale: f64, scrolle
     let (title, _, title_y) = find_key(root, Key::of("title")).expect("title pill");
     let (pinned, _, pinned_y) = find_key(root, Key::of("pinned")).expect("pinned");
     let (_, _, content_y) = find_key(root, Key::of("content")).expect("content");
-    let title_text = &title.children[0];
+    let capsule = navigation::capsule_height();
 
     assert!(
-        title_text.place.y >= navigation::CAPSULE_ROOM - 0.5
-            && title.place.height >= title_text.place.height + 2.0 * navigation::CAPSULE_ROOM - 0.5,
-        "scale={scale} scrolled={scrolled}: subtitle pill lacks vertical inset: pill_h={} text_h={} text_y={}",
-        title.place.height,
-        title_text.place.height,
-        title_text.place.y
+        (title.place.height - capsule).abs() < 0.5,
+        "scale={scale} scrolled={scrolled}: subtitle pill height {} must match capsule height {capsule}",
+        title.place.height
+    );
+    assert!(
+        (bar.place.height - TOOLBAR).abs() < 0.5,
+        "scale={scale} scrolled={scrolled}: toolbar height {} must stay at {TOOLBAR}",
+        bar.place.height
     );
     assert!(
         title_y >= INSET - 0.5 && bar.place.height >= title_y + title.place.height + INSET - 0.5,
@@ -589,6 +591,96 @@ fn assert_subtitle_clearance<M>(root: &crate::tree::Node<M>, scale: f64, scrolle
         "scale={scale} scrolled={scrolled}: content ({content_y}) overlaps pinned ({} + {})",
         pinned_y,
         pinned.place.height
+    );
+}
+
+#[test]
+fn inline_subtitle_pill_shrinks_subtitle_first_and_clamps_pill_height() {
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let oversized = navigation::pill(empty::<()>().min_size(60.0, 60.0), Insets::default());
+    let oversized_root = lay_out_at_text_scale(oversized, 200.0, 200.0, 1.0);
+    assert!(
+        (oversized_root.place.height - navigation::capsule_height()).abs() < 0.5,
+        "toolbar pill must clamp height to {}, got {}",
+        navigation::capsule_height(),
+        oversized_root.place.height
+    );
+
+    let win = AppWindow::on_run(None, About::default(), &noop_run());
+    let build = |win: &AppWindow| {
+        let page = Page::new(empty::<()>().expand())
+            .title("Architecture Overview")
+            .subtitle("Secondary Status Summary");
+        win.managed_window(
+            Key::of("inline-sub"),
+            WindowOptions::default(),
+            Body::page(page),
+            noop_run(),
+            Rc::new(|| {}),
+            1.0,
+        )
+    };
+    let wide = lay_out_at_text_scale(build(&win).into_root(), 900.0, 400.0, 1.0);
+    let (wide_pill, _, _) = find_key(&wide, Key::of("title")).expect("wide title pill");
+    let wide_row = &wide_pill.children[0];
+    assert_eq!(wide_row.children.len(), 3, "title + dot + subtitle row");
+    let natural_title_w = wide_row.children[0].place.width;
+    let natural_sub_w = wide_row.children[2].place.width;
+    assert!((wide_pill.place.height - navigation::capsule_height()).abs() < 0.5);
+
+    // Constrain window width so title + subtitle cannot both fit at natural width,
+    // while title alone still fits comfortably.
+    let narrow = lay_out_at_text_scale(build(&win).into_root(), 380.0, 400.0, 1.0);
+    let (narrow_pill, _, _) = find_key(&narrow, Key::of("title")).expect("narrow title pill");
+    let narrow_row = &narrow_pill.children[0];
+    let narrow_title_w = narrow_row.children[0].place.width;
+    let narrow_sub_w = narrow_row.children[2].place.width;
+    assert!((narrow_pill.place.height - navigation::capsule_height()).abs() < 0.5);
+    assert!(
+        (narrow_title_w - natural_title_w).abs() < 1.0,
+        "title must keep full width ({narrow_title_w} vs {natural_title_w}) while subtitle shrinks"
+    );
+    assert!(
+        narrow_sub_w < natural_sub_w - 5.0,
+        "subtitle must shrink first ({narrow_sub_w} vs {natural_sub_w})"
+    );
+}
+
+#[test]
+fn inline_subtitle_pill_keeps_short_subtitle_readable_beside_long_title() {
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let win = AppWindow::on_run(None, About::default(), &noop_run());
+    let make = |title: &str, sub: &str| {
+        let page = Page::new(empty::<()>().expand()).title(title).subtitle(sub);
+        win.managed_window(
+            Key::of("long-title-short-sub"),
+            WindowOptions::default(),
+            Body::page(page),
+            noop_run(),
+            Rc::new(|| {}),
+            1.0,
+        )
+        .into_root()
+    };
+
+    let short = lay_out_at_text_scale(make("Title", "3 tracks"), 900.0, 400.0, 1.0);
+    let (short_pill, _, _) = find_key(&short, Key::of("title")).expect("short title pill");
+    let natural_sub_w = short_pill.children[0].children[2].place.width;
+
+    let long = lay_out_at_text_scale(
+        make(
+            "A Very Long Classical Symphony Movement Title That Should Ellipsize Cleanly",
+            "3 tracks",
+        ),
+        620.0,
+        400.0,
+        1.0,
+    );
+    let (long_pill, _, _) = find_key(&long, Key::of("title")).expect("long title pill");
+    let long_sub_w = long_pill.children[0].children[2].place.width;
+    assert!(
+        (long_sub_w - natural_sub_w).abs() < 1.0,
+        "short subtitle must stay intact ({long_sub_w} vs {natural_sub_w}) instead of collapsing to ellipsis"
     );
 }
 

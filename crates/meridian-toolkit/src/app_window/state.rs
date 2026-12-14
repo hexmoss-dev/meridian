@@ -12,7 +12,7 @@ use crate::{
 use super::{
     ActiveToast, AppWindow, AppWindowMessage, Dispatch, INFO_KEY, LIST_LEAST, LIST_MOST,
     LIST_SHARE, PAGE_LEAST, Rooms, SIDEBAR_KEY, SIDEBAR_LEAST, SIDEBAR_MOST, SIDEBAR_SHARE,
-    SUBTITLE_CAPSULE, SWIPE_FAR, Shown, TOAST_FOR,
+    SWIPE_FAR, Shown, TOAST_FOR,
 };
 
 impl AppWindow {
@@ -334,16 +334,12 @@ impl AppWindow {
         navigation::capsule_height() + 2.0 * self.inset()
     }
 
-    pub(super) fn toolbar_height_for(&self, title: &str, has_subtitle: bool) -> f32 {
+    pub(super) fn toolbar_height_for(&self, title: &str) -> f32 {
         let base = self.toolbar_height();
-        if let Some(&measured) = self.toolbar_heights.get(title) {
-            return measured.max(base);
-        }
-        if has_subtitle {
-            base.max(SUBTITLE_CAPSULE + 2.0 * self.inset())
-        } else {
-            base
-        }
+        self.toolbar_heights
+            .get(title)
+            .copied()
+            .map_or(base, |measured| measured.max(base))
     }
 
     pub(super) fn effective_state(&self) -> crate::surface::WindowState {

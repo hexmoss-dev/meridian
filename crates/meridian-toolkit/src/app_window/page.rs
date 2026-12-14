@@ -126,7 +126,7 @@ impl<M> Page<M> {
         self
     }
 
-    /// Secondary context shown dimmed under the page's title without changing
+    /// Secondary context shown dimmed beside the page's title without changing
     /// scroll-position keying.
     pub fn subtitle(mut self, subtitle: impl Into<String>) -> Self {
         self.subtitle = Some(subtitle.into());
