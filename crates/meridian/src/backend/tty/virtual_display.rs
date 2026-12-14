@@ -48,6 +48,19 @@ struct Clock {
     refreshed: Instant,
     sequence: u64,
     told: Option<Instant>,
+    pending_shift_ns: i64,
+}
+
+fn shift_instant(instant: Instant, shift_ns: i64) -> Instant {
+    if shift_ns == 0 {
+        return instant;
+    }
+    let delta = Duration::from_nanos(shift_ns.unsigned_abs());
+    if shift_ns < 0 {
+        instant.checked_sub(delta).unwrap_or(instant)
+    } else {
+        instant + delta
+    }
 }
 
 impl Clock {
@@ -62,10 +75,28 @@ impl Clock {
         at
     }
 
-    fn ticked(&mut self, at: Instant, period: Duration) -> u64 {
+    fn steer(&mut self, shift_ns: i32, queued: bool) -> i64 {
+        let shift = i64::from(shift_ns);
+        if queued {
+            self.pending_shift_ns = self.pending_shift_ns.saturating_add(shift);
+            0
+        } else {
+            self.refreshed = shift_instant(self.refreshed, shift);
+            shift
+        }
+    }
+
+    fn take_pending_shift(&mut self) -> i64 {
+        let shift = std::mem::take(&mut self.pending_shift_ns);
+        self.refreshed = shift_instant(self.refreshed, shift);
+        shift
+    }
+
+    fn ticked(&mut self, at: Instant, period: Duration) -> (u64, i64) {
         self.sequence = sequence_at(self.sequence, self.refreshed, at, period);
-        self.refreshed = at;
-        self.sequence
+        let shift = std::mem::take(&mut self.pending_shift_ns);
+        self.refreshed = shift_instant(at, shift);
+        (self.sequence, shift)
     }
 }
 
@@ -80,6 +111,7 @@ impl VirtualDisplay {
                 refreshed: now,
                 sequence: 0,
                 told: None,
+                pending_shift_ns: 0,
             },
             queued: None,
             feedback: None,
@@ -92,6 +124,8 @@ impl VirtualDisplay {
 
     pub fn drop_gpu_caches(&mut self) {
         self.queued = None;
+        let shift = self.clock.take_pending_shift();
+        self.drawn_for.shift(shift);
         self.screen.drop_gpu_caches();
     }
 
@@ -106,24 +140,12 @@ impl VirtualDisplay {
     /// not zero, and `shift_ns` later.
     pub fn steer(&mut self, period_ns: u32, shift_ns: i32) {
         self.screen.steer(period_ns, shift_ns);
-        let shift = Duration::from_nanos(u64::from(shift_ns.unsigned_abs()));
-        self.clock.refreshed = if shift_ns < 0 {
-            self.clock
-                .refreshed
-                .checked_sub(shift)
-                .unwrap_or(self.clock.refreshed)
-        } else {
-            self.clock.refreshed + shift
-        };
+        let applied = self.clock.steer(shift_ns, self.queued.is_some());
+        self.drawn_for.shift(applied);
     }
 
     pub fn is_queued(&self) -> bool {
         self.queued.is_some()
-    }
-
-    /// The tick a frame drawn at `now` is shown at.
-    pub fn shown_at(&self, now: Instant) -> Instant {
-        shown_at(now, self.clock.refreshed, self.period(), false)
     }
 
     /// The tick a frame started at `now` with `lead` is drawn for.
@@ -185,7 +207,8 @@ impl VirtualDisplay {
             mut flip,
         } = self.queued.take()?;
         let period = self.period();
-        let sequence = self.clock.ticked(at, period);
+        let (sequence, shift) = self.clock.ticked(at, period);
+        self.drawn_for.shift(shift);
         flip.fenced = ended.sync_file().and_then(vulkan::signalled_at);
         let late = ended.sync_file().is_some() && flip.fenced.is_none_or(|done| done > at);
         if let Some(feedback) = self.feedback.take() {
@@ -213,11 +236,12 @@ mod tests {
             refreshed: start,
             sequence: 7,
             told: None,
+            pending_shift_ns: 0,
         };
         let (at, sequence) = clock.next_refresh(start + PERIOD * 3 + PERIOD / 2, PERIOD);
         assert_eq!(at, start + PERIOD * 4);
         assert_eq!(sequence, 11);
-        assert_eq!(clock.ticked(at, PERIOD), 11);
+        assert_eq!(clock.ticked(at, PERIOD), (11, 0));
         assert_eq!(clock.next_refresh(at, PERIOD), (at + PERIOD, 12));
     }
 
@@ -228,10 +252,74 @@ mod tests {
             refreshed: start,
             sequence: 0,
             told: None,
+            pending_shift_ns: 0,
         };
         let now = start + PERIOD * 2 + PERIOD / 2;
         let first = clock.callback_time(now, PERIOD);
         assert_eq!(first, start + PERIOD * 2);
         assert!(clock.callback_time(now, PERIOD) > first);
+    }
+
+    #[test]
+    fn steering_while_queued_keeps_the_phase_shift_after_tick() {
+        let start = Instant::now();
+        let mut clock = Clock {
+            refreshed: start,
+            sequence: 0,
+            told: None,
+            pending_shift_ns: 0,
+        };
+        let mut drawn_for = DrawnFor::default();
+        let queued_at = start + PERIOD;
+        drawn_for.drawn(queued_at, true);
+        let shift_ns = -3_000_000_i32;
+        let shift = Duration::from_millis(3);
+        assert_eq!(clock.steer(shift_ns, true), 0);
+        let (_, applied) = clock.ticked(queued_at, PERIOD);
+        assert_eq!(applied, i64::from(shift_ns));
+        drawn_for.shift(applied);
+        let now = queued_at + Duration::from_micros(100);
+        let expected_next = start + (PERIOD * 2).saturating_sub(shift);
+        let (next, _) = clock.next_refresh(now, PERIOD);
+        assert_eq!(next, expected_next);
+        let lead = Lead {
+            ahead: Duration::from_millis(3),
+            least: Duration::from_millis(1),
+        };
+        let due = deadline(
+            now,
+            clock.refreshed,
+            drawn_for.refresh(),
+            PERIOD,
+            lead,
+            false,
+            false,
+        );
+        assert_eq!(
+            due,
+            start
+                + (PERIOD * 2)
+                    .saturating_sub(shift)
+                    .saturating_sub(lead.ahead)
+        );
+    }
+
+    #[test]
+    fn steering_while_idle_shifts_immediately() {
+        let start = Instant::now();
+        let mut clock = Clock {
+            refreshed: start,
+            sequence: 0,
+            told: None,
+            pending_shift_ns: 0,
+        };
+        let mut drawn_for = DrawnFor::default();
+        drawn_for.drawn(start, true);
+        let shift = Duration::from_millis(2);
+        let applied = clock.steer(2_000_000, false);
+        assert_eq!(applied, 2_000_000);
+        drawn_for.shift(applied);
+        assert_eq!(clock.refreshed, start + shift);
+        assert_eq!(drawn_for.refresh(), Some(start + shift));
     }
 }
