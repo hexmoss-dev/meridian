@@ -313,14 +313,24 @@ fn text_contrast(color: u32) -> f32 {
 /// How much of the accent is laid over glass' tint, from
 /// `glass-tint-strength`: slight at most, and still seen at the least.
 pub fn glass_tint(strength: f64) -> f32 {
-    (0.04 + 0.12 * strength.clamp(0.0, 1.0)) as f32
+    let clamped = if strength.is_finite() {
+        strength.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (0.04 + 0.12 * clamped) as f32
 }
 
 /// How much of the accent is mixed into plain surfaces, from
 /// `surface-tint-strength`: less than glass takes, as a surface hides what
 /// is behind it and shows all the tint.
 pub fn surface_tint(strength: f64) -> f32 {
-    (0.02 + 0.06 * strength.clamp(0.0, 1.0)) as f32
+    let clamped = if strength.is_finite() {
+        strength.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (0.02 + 0.06 * clamped) as f32
 }
 
 fn channels(color: u32) -> [f32; 3] {
@@ -518,7 +528,15 @@ impl Oklab {
     }
 
     fn in_gamut(l: f32, chroma: f32, hue: f32) -> u32 {
-        let mut chroma = chroma;
+        if !l.is_finite() || !chroma.is_finite() || !hue.is_finite() {
+            return Self {
+                l: if l.is_finite() { l } else { 0.0 },
+                a: 0.0,
+                b: 0.0,
+            }
+            .color();
+        }
+        let mut chroma = chroma.max(0.0);
         loop {
             let lab = Self {
                 l,
@@ -753,5 +771,24 @@ mod tests {
         let blue = vec![[15, 20, 70]; 1600];
         let lightness = |dark| Oklab::of(from_pixels(&blue, 40, dark).unwrap()).l;
         assert!(lightness(false) + 0.2 < lightness(true));
+    }
+
+    #[test]
+    fn non_finite_inputs_return_finite_tints_and_terminate_in_gamut() {
+        use std::{sync::mpsc, thread, time::Duration};
+
+        assert!(glass_tint(f64::NAN).is_finite());
+        assert!(surface_tint(f64::NAN).is_finite());
+
+        let (done_tx, done_rx) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = grey(0x336699, 0.5, f32::NAN);
+            let _ = grey(0x336699, 0.5, f32::INFINITY);
+            let _ = grey(0x336699, f32::NAN, 0.1);
+            let _ = done_tx.send(());
+        });
+        done_rx
+            .recv_timeout(Duration::from_millis(300))
+            .expect("in_gamut must terminate on non-finite chroma");
     }
 }
