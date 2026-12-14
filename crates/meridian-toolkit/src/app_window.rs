@@ -357,6 +357,17 @@ struct WindowBindings<M> {
     keys: Option<Keys<M>>,
 }
 
+#[derive(Clone, Copy)]
+struct PanelConfig {
+    has_info: bool,
+    sidebar_width: Option<(f32, f32)>,
+    info_width: Option<(f32, f32)>,
+    sidebar_hidden_default: bool,
+    controlled_sidebar: Option<bool>,
+    info_hidden_default: bool,
+    controlled_info: Option<bool>,
+}
+
 impl AppWindow {
     /// A window on `display`, or with none under a test's driver, for a
     /// [`crate::surface::Component`] that manages one or more windows of its own.
@@ -598,6 +609,7 @@ impl AppWindow {
             documented_shortcuts,
             shortcut_sections,
             info,
+            info_label,
             sidebar_width,
             info_width,
             sidebar_hidden_default,
@@ -635,20 +647,18 @@ impl AppWindow {
             AppWindowMessage::Info,
             AppWindowMessage::InfoAway,
         );
-        self.has_sidebar
-            .set(matches!(panel, Some(Panel::Sidebar(_))));
-        self.has_list.set(matches!(panel, Some(Panel::List { .. })));
-        self.has_info.set(info.is_some());
-        self.sidebar_bounds.set(sidebar_width);
-        self.info_bounds.set(info_width);
-        self.sidebar_hidden_default.set(sidebar_hidden_default);
-        self.sidebar_controlled.set(controlled_sidebar);
-        let rooms = self.rooms(
+        let rooms = self.record_panel_rooms(
             width,
-            sidebar_hidden_default,
-            controlled_sidebar,
-            info_hidden_default,
-            controlled_info,
+            panel.as_ref(),
+            PanelConfig {
+                has_info: info.is_some(),
+                sidebar_width,
+                info_width,
+                sidebar_hidden_default,
+                controlled_sidebar,
+                info_hidden_default,
+                controlled_info,
+            },
         );
         let chrome = Chrome {
             window: self,
@@ -664,6 +674,7 @@ impl AppWindow {
             actions: RefCell::new(actions),
             end_on_info: rooms.right > 0.0,
             sidebars: self.sidebar_visibility(panel.as_ref(), &rooms),
+            info_label,
             show_window_menu: window_menu,
         };
         let shown = self.compose_body(&chrome, panel, page, info, &rooms, info_away);
@@ -680,6 +691,30 @@ impl AppWindow {
         };
         let root = self.attach_window_shortcuts(root, bindings, &told, &close);
         bind_window_surface(window_keyed(key, options, root), close, told, taken_back)
+    }
+
+    fn record_panel_rooms<M>(
+        &self,
+        width: f32,
+        panel: Option<&Panel<M>>,
+        config: PanelConfig,
+    ) -> Rooms {
+        self.has_sidebar
+            .set(matches!(panel, Some(Panel::Sidebar(_))));
+        self.has_list.set(matches!(panel, Some(Panel::List { .. })));
+        self.has_info.set(config.has_info);
+        self.sidebar_bounds.set(config.sidebar_width);
+        self.info_bounds.set(config.info_width);
+        self.sidebar_hidden_default
+            .set(config.sidebar_hidden_default);
+        self.sidebar_controlled.set(config.controlled_sidebar);
+        self.rooms(
+            width,
+            config.sidebar_hidden_default,
+            config.controlled_sidebar,
+            config.info_hidden_default,
+            config.controlled_info,
+        )
     }
 
     fn sidebar_visibility<M>(

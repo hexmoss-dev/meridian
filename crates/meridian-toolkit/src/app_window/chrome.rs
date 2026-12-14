@@ -30,6 +30,7 @@ pub(super) struct Chrome<'a, M> {
     pub(super) actions: RefCell<Vec<View<M>>>,
     pub(super) end_on_info: bool,
     pub(super) sidebars: (Option<bool>, Option<bool>),
+    pub(super) info_label: Option<String>,
     pub(super) show_window_menu: bool,
 }
 
