@@ -1371,13 +1371,9 @@ impl VideoEncoder {
         if self.rate_mode == vk::VideoEncodeRateControlModeFlagsKHR::DISABLED {
             return Vec::new();
         }
-        let max_bitrate = if self.rate_mode == vk::VideoEncodeRateControlModeFlagsKHR::VBR {
-            bits.saturating_add(bits / 2)
-        } else {
-            bits
-        };
+        let (average_bitrate, max_bitrate) = rate_bounds(bits, self.rate_mode);
         let layer = vk::VideoEncodeRateControlLayerInfoKHR::default()
-            .average_bitrate(bits)
+            .average_bitrate(average_bitrate)
             .max_bitrate(max_bitrate)
             .frame_rate_numerator(self.pictures.max(1))
             .frame_rate_denominator(1);
@@ -2133,5 +2129,34 @@ impl Drop for VideoEncoder {
                 device.free_memory(memory, None);
             }
         }
+    }
+}
+
+fn rate_bounds(bits: u64, mode: vk::VideoEncodeRateControlModeFlagsKHR) -> (u64, u64) {
+    let max_bitrate = bits.max(1);
+    let average_bitrate = if mode == vk::VideoEncodeRateControlModeFlagsKHR::VBR {
+        (max_bitrate * 4 / 5).max(1)
+    } else {
+        max_bitrate
+    };
+    (average_bitrate, max_bitrate)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vbr_caps_peak_at_asked_rate() {
+        let (avg, max) = rate_bounds(70_000_000, vk::VideoEncodeRateControlModeFlagsKHR::VBR);
+        assert_eq!(max, 70_000_000);
+        assert_eq!(avg, 56_000_000);
+        assert!(avg <= max);
+    }
+
+    #[test]
+    fn cbr_keeps_average_and_peak_equal() {
+        let (avg, max) = rate_bounds(35_000_000, vk::VideoEncodeRateControlModeFlagsKHR::CBR);
+        assert_eq!((avg, max), (35_000_000, 35_000_000));
     }
 }
