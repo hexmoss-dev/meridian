@@ -417,7 +417,6 @@ impl V4l2 {
             .into_iter()
             .find_map(|path| open_decoder(&path, codec).map(|file| (file, path)))
             .ok_or(DecodeError::NoDecoder)?;
-        tracing::info!("decoding {codec:?} on {}", path.display());
         let mut decoder = Self {
             file,
             path,
@@ -428,6 +427,7 @@ impl V4l2 {
             fed: 0,
         };
         decoder.start_output(codec, size, largest)?;
+        tracing::info!("decoding {codec:?} on {}", decoder.path.display());
         Ok(decoder)
     }
 
