@@ -8,10 +8,12 @@ bottom, a back button in a corner.
 ## A page
 
 The toolbar is {{#include values.txt:toolbar}} tall, with no ground of its
-own: its parts are flat pills over the page. The page's actions sit at its
-end as plain round icons on a pill, the window menu on the next, and a
-pushed page has its back button at its start. Content scrolls on under the
-pills. Content scrolling
+own: its parts are flat pills over the page. Every pill on the toolbar keeps
+the same single-line capsule height ({{#include values.txt:capsule}}). A
+page's subtitle sits inline after the title with a dim separator on that
+single line. The page's actions sit at its end as plain round icons on a pill,
+the window menu on the next, and a pushed page has its back button at its
+start. Content scrolls on under the pills. Content scrolling
 under the bottom controls fades out at the bottom edge.
 
 A page the person went to from another one, a pushed page, has a back button

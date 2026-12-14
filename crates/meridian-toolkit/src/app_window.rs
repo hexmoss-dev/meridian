@@ -59,7 +59,6 @@ pub(crate) const TOOLBAR_SPACING: f32 = 8.0;
 /// beside it, gets before the actions leave for the window menu.
 pub(crate) const MIDDLE_LEAST: f32 = 240.0;
 const TITLE_SIDES: f32 = 14.0;
-const SUBTITLE_CAPSULE: f32 = 43.0;
 pub(crate) const INSET: f32 = 5.0;
 /// Room before the window's buttons on the panel's top row.
 pub(crate) const PANEL_SIDES: f32 = 13.0;

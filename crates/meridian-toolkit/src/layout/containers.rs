@@ -394,6 +394,41 @@ pub(super) fn share(free: f32, measures: &[(f32, f32)], expand: &[Grows]) -> Vec
     sizes
 }
 
+pub(super) fn share_with_limits(
+    free: f32,
+    measures: &[(f32, f32)],
+    limits: &[Option<f32>],
+    expand: &[Grows],
+) -> Vec<f32> {
+    if limits.iter().all(Option::is_none) {
+        return share(free, measures, expand);
+    }
+    let mut sizes: Vec<f32> = measures.iter().map(|&(least, _)| least).collect();
+    let mut extra = (free - sizes.iter().sum::<f32>()).max(0.0);
+    let mut protected: Vec<(usize, f32)> = limits
+        .iter()
+        .enumerate()
+        .filter_map(|(at, limit)| {
+            let target = measures[at].1.min((*limit)?.max(measures[at].0));
+            let need = (target - sizes[at]).max(0.0);
+            (need > 0.0).then_some((at, need))
+        })
+        .collect();
+    protected.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+    for (given, &(at, need)) in protected.iter().enumerate() {
+        let share = (extra / (protected.len() - given) as f32).min(need);
+        sizes[at] += share;
+        extra -= share;
+    }
+    let remaining: Vec<(f32, f32)> = sizes
+        .iter()
+        .copied()
+        .zip(measures.iter().map(|&(_, natural)| natural))
+        .map(|(cur, natural)| (cur, natural.max(cur)))
+        .collect();
+    share(free, &remaining, expand)
+}
+
 /// Where each of `sizes` starts and ends, `spacing` between them, rounded
 /// as they add up so that they meet on whole pixels with nothing lost
 /// between them.
