@@ -356,6 +356,94 @@ fn yuv_planes_to_bgrx(
         validate_plane_bounds(v, chroma_rows, chroma_cols, bytes_per_sample)?;
     }
     let coeff = yuv_coefficients(planes.colour);
+    if width == 0 || height == 0 {
+        return Ok(());
+    }
+    if shift == 0
+        && planes.layout == Chroma::Half
+        && let Some([u, v]) = &planes.chroma
+    {
+        yuv420_8bit_to_bgrx(&planes.luma, u, v, target, (width, height), &coeff);
+        return Ok(());
+    }
+    yuv_planes_to_bgrx_generic(
+        planes,
+        target,
+        (width, height),
+        shift,
+        (sub_x, sub_y),
+        &coeff,
+    );
+    Ok(())
+}
+
+fn yuv420_8bit_to_bgrx(
+    luma: &Plane<'_>,
+    u: &Plane<'_>,
+    v: &Plane<'_>,
+    target: &mut [u8],
+    (width, height): (usize, usize),
+    coeff: &YuvCoefficients,
+) {
+    let pairs = width / 2;
+    let chroma_cols = width.div_ceil(2);
+    let row_bytes = width * 4;
+    for row in 0..height {
+        let y_off = row * luma.stride;
+        let y_row = &luma.samples[y_off..y_off + width];
+        let chroma_row = row >> 1;
+        let u_off = chroma_row * u.stride;
+        let u_row = &u.samples[u_off..u_off + chroma_cols];
+        let v_off = chroma_row * v.stride;
+        let v_row = &v.samples[v_off..v_off + chroma_cols];
+        let dst_row = &mut target[row * row_bytes..(row + 1) * row_bytes];
+        for (((y_pair, &u_sample), &v_sample), dst_pair) in y_row
+            .chunks_exact(2)
+            .zip(&u_row[..pairs])
+            .zip(&v_row[..pairs])
+            .zip(dst_row.chunks_exact_mut(8))
+        {
+            let cb = i32::from(u_sample) - 128;
+            let cr = i32::from(v_sample) - 128;
+            let r_off = coeff.red_from_v * cr + 128;
+            let g_off = 128 - coeff.green_from_u * cb - coeff.green_from_v * cr;
+            let b_off = coeff.blue_from_u * cb + 128;
+
+            let base0 = coeff.luma_scale * (i32::from(y_pair[0]) - coeff.luma_offset);
+            let base1 = coeff.luma_scale * (i32::from(y_pair[1]) - coeff.luma_offset);
+
+            dst_pair[0] = ((base0 + b_off) >> 8).clamp(0, 255) as u8;
+            dst_pair[1] = ((base0 + g_off) >> 8).clamp(0, 255) as u8;
+            dst_pair[2] = ((base0 + r_off) >> 8).clamp(0, 255) as u8;
+            dst_pair[3] = 0xff;
+            dst_pair[4] = ((base1 + b_off) >> 8).clamp(0, 255) as u8;
+            dst_pair[5] = ((base1 + g_off) >> 8).clamp(0, 255) as u8;
+            dst_pair[6] = ((base1 + r_off) >> 8).clamp(0, 255) as u8;
+            dst_pair[7] = 0xff;
+        }
+        if width & 1 != 0 {
+            let last_col = width - 1;
+            let cb = i32::from(u_row[pairs]) - 128;
+            let cr = i32::from(v_row[pairs]) - 128;
+            let base = coeff.luma_scale * (i32::from(y_row[last_col]) - coeff.luma_offset) + 128;
+            let at = last_col * 4;
+            dst_row[at] = ((base + coeff.blue_from_u * cb) >> 8).clamp(0, 255) as u8;
+            dst_row[at + 1] = ((base - coeff.green_from_u * cb - coeff.green_from_v * cr) >> 8)
+                .clamp(0, 255) as u8;
+            dst_row[at + 2] = ((base + coeff.red_from_v * cr) >> 8).clamp(0, 255) as u8;
+            dst_row[at + 3] = 0xff;
+        }
+    }
+}
+
+fn yuv_planes_to_bgrx_generic(
+    planes: &Planes<'_>,
+    target: &mut [u8],
+    (width, height): (usize, usize),
+    shift: u8,
+    (sub_x, sub_y): (usize, usize),
+    coeff: &YuvCoefficients,
+) {
     for row in 0..height {
         let dst_row = &mut target[row * width * 4..(row + 1) * width * 4];
         let chroma_row = row >> sub_y;
@@ -382,7 +470,6 @@ fn yuv_planes_to_bgrx(
             dst_row[at + 3] = 0xff;
         }
     }
-    Ok(())
 }
 
 fn drain_avcodec_slots(
@@ -656,5 +743,107 @@ mod tests {
             yuv_planes_to_bgrx(&high_depth, &mut target, (2, 2)),
             Err(DecodeError::SizeChanged)
         ));
+    }
+
+    #[test]
+    fn yuv420_8bit_fast_path_matches_scalar_reference() {
+        let sizes = [(1u32, 1u32), (2, 2), (3, 3), (5, 4), (17, 13), (32, 18)];
+        let colours = [
+            Colour {
+                matrix: 1,
+                full_range: false,
+                ..Colour::default()
+            },
+            Colour {
+                matrix: 1,
+                full_range: true,
+                ..Colour::default()
+            },
+            Colour {
+                matrix: 6,
+                full_range: false,
+                ..Colour::default()
+            },
+            Colour {
+                matrix: 6,
+                full_range: true,
+                ..Colour::default()
+            },
+        ];
+
+        for (width, height) in sizes {
+            let luma_w = width as usize;
+            let luma_h = height as usize;
+            let y_stride = luma_w + 7;
+            let chroma_w = luma_w.div_ceil(2);
+            let chroma_h = luma_h.div_ceil(2);
+            let c_stride = chroma_w + 5;
+
+            let mut luma_buf = vec![0xaa; y_stride * luma_h];
+            let mut chroma_blue = vec![0x55; c_stride * chroma_h];
+            let mut chroma_red = vec![0x33; c_stride * chroma_h];
+            for row in 0..luma_h {
+                for col in 0..luma_w {
+                    luma_buf[row * y_stride + col] = ((row * 37 + col * 53) & 0xff) as u8;
+                }
+            }
+            for row in 0..chroma_h {
+                for col in 0..chroma_w {
+                    chroma_blue[row * c_stride + col] = ((row * 71 + col * 97 + 19) & 0xff) as u8;
+                    chroma_red[row * c_stride + col] = ((row * 131 + col * 29 + 211) & 0xff) as u8;
+                }
+            }
+
+            for colour in colours {
+                let planes = Planes {
+                    luma: Plane {
+                        samples: &luma_buf,
+                        stride: y_stride,
+                        width,
+                        height,
+                    },
+                    chroma: Some([
+                        Plane {
+                            samples: &chroma_blue,
+                            stride: c_stride,
+                            width: chroma_w as u32,
+                            height: chroma_h as u32,
+                        },
+                        Plane {
+                            samples: &chroma_red,
+                            stride: c_stride,
+                            width: chroma_w as u32,
+                            height: chroma_h as u32,
+                        },
+                    ]),
+                    layout: Chroma::Half,
+                    depth: 8,
+                    siting: crate::planes::Siting::Left,
+                    colour,
+                };
+                let coeff = yuv_coefficients(colour);
+                let mut fast = vec![0u8; luma_w * luma_h * 4];
+                let mut scalar = vec![0u8; luma_w * luma_h * 4];
+                yuv_planes_to_bgrx(&planes, &mut fast, (width, height))
+                    .expect("fast path converts");
+                yuv_planes_to_bgrx_generic(
+                    &planes,
+                    &mut scalar,
+                    (luma_w, luma_h),
+                    0,
+                    (1, 1),
+                    &coeff,
+                );
+                assert_eq!(
+                    fast, scalar,
+                    "mismatch for {width}x{height} matrix={} full_range={}",
+                    colour.matrix, colour.full_range
+                );
+                assert!(
+                    fast.as_chunks::<4>().0.iter().all(|px| px[3] == 0xff),
+                    "alpha must be 0xff on every pixel for {width}x{height}"
+                );
+            }
+        }
     }
 }
