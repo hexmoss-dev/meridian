@@ -54,6 +54,18 @@ impl DrawnFrom {
     }
 }
 
+fn has_box_paint(look: &Look) -> bool {
+    look.fill.is_some()
+        || look.hovered.is_some()
+        || look.pressed.is_some()
+        || look.drop_fill.is_some()
+        || look.focused.is_some()
+        || look.border.is_some()
+        || look.drop_border.is_some()
+        || look.glass.is_some()
+        || look.box_shadow.is_some()
+}
+
 pub(super) fn dims_text_only<M>(node: &Node<M>) -> bool {
     let look = &node.look;
     matches!(node.shown, Shown::Label(_))
@@ -61,15 +73,7 @@ pub(super) fn dims_text_only<M>(node: &Node<M>) -> bool {
         && !node.handlers.insensitive()
         && look.opacity > 0.0
         && look.opacity < 1.0
-        && look.fill.is_none()
-        && look.hovered.is_none()
-        && look.pressed.is_none()
-        && look.drop_fill.is_none()
-        && look.focused.is_none()
-        && look.border.is_none()
-        && look.drop_border.is_none()
-        && look.glass.is_none()
-        && look.box_shadow.is_none()
+        && !has_box_paint(look)
         && look.drop_shadows.is_empty()
         && look.spring.is_none()
         && !look.pulse
@@ -247,15 +251,7 @@ fn width_free_label<M>(node: &Node<M>) -> bool {
         && !text.label.selectable
         && text.fitted.is_none()
         && !look.clip
-        && look.fill.is_none()
-        && look.hovered.is_none()
-        && look.pressed.is_none()
-        && look.drop_fill.is_none()
-        && look.focused.is_none()
-        && look.border.is_none()
-        && look.drop_border.is_none()
-        && look.glass.is_none()
-        && look.box_shadow.is_none()
+        && !has_box_paint(look)
         && look.turn == 0.0
         && !node.sent.turned
         && look.owned_turn.is_none()
