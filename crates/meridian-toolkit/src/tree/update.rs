@@ -203,6 +203,19 @@ impl<M> Node<M> {
             modal: self.handlers.modal(),
             autofocus: self.handlers.autofocus(),
             take_focus: self.handlers.take_focus(),
+            shortcuts: handlers.is_some_and(|h| {
+                !h.shortcuts.is_empty() || h.run.as_deref().is_some_and(|r| !r.shortcuts.is_empty())
+            }),
+            opened_by: handlers.is_some_and(|h| h.opened_by.is_some()),
+            handles: self.popover.is_some()
+                || matches!(self.shown, Shown::Levels(_) | Shown::CodeEditor(_))
+                || handlers.is_some_and(|h| {
+                    h.dynamic_cursor.is_some()
+                        || h.access.as_deref().is_some_and(|a| a.terminal.is_some())
+                        || h.direct.as_deref().is_some_and(|d| d.ime.is_some())
+                }),
+            pressable: self.handlers.pressable()
+                || matches!(self.shown, Shown::Entry(_) | Shown::CodeEditor(_)),
             pointer_hover: handlers.is_some_and(|h| h.pointer.is_some() || h.hover.is_some())
                 || matches!(&self.shown, Shown::RichText(rich) if rich.has_links() || rich.spec.on_hover_link.is_some()),
             tooltip: handlers.is_some_and(|h| h.tooltip.is_some()),
@@ -913,14 +926,16 @@ fn update_lazy_list<M>(lazy: &mut LazyRows<M>, new: LazyRows<M>) -> bool {
     let changed = !lazy.lays_out_as(&new) || new.scroll_to.map(|(key, _)| key) != lazy.scrolled;
     let built = std::mem::take(&mut lazy.built);
     let mut heights = std::mem::take(&mut lazy.heights);
+    let old_len = heights.len();
+    let (known_sum, known_count) = (lazy.known_sum, lazy.known_count);
     heights.resize(new.count, None);
     *lazy = LazyRows {
         built,
         rebuild: true,
         scrolled: lazy.scrolled,
         heights,
-        known_sum: 0.0,
-        known_count: 0,
+        known_sum,
+        known_count,
         laid_width: lazy.laid_width,
         laid_window: None,
         heights_changed: false,
@@ -928,7 +943,9 @@ fn update_lazy_list<M>(lazy: &mut LazyRows<M>, new: LazyRows<M>) -> bool {
         warned_unbounded: lazy.warned_unbounded,
         ..new
     };
-    lazy.recompute_known();
+    if new.count < old_len {
+        lazy.recompute_known();
+    }
     changed
 }
 

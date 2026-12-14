@@ -107,6 +107,11 @@ impl Ids {
         self.cookie = self.cookie.checked_add(1).unwrap_or(1);
         self.cookie
     }
+
+    #[cfg(test)]
+    pub(crate) fn fill_to_limit(&mut self) {
+        self.last = (limits::NODES - ROOM + 1) as u32;
+    }
 }
 
 const MARQUEE_FADE: f32 = 12.0;

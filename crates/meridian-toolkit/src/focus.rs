@@ -1046,7 +1046,7 @@ fn topmost_shortcut<M: Clone>(
     node: &Node<M>,
     keystroke: &Keystroke,
 ) -> Option<crate::view::Sink<M>> {
-    if node.handlers.insensitive() || node.leaving.is_some() {
+    if !node.holds.shortcuts || node.handlers.insensitive() || node.leaving.is_some() {
         return None;
     }
     node.children
@@ -1058,7 +1058,7 @@ fn topmost_shortcut<M: Clone>(
 }
 
 fn opened_by<M>(node: &Node<M>, keystroke: &Keystroke) -> Option<NodeId> {
-    if node.handlers.insensitive() || node.leaving.is_some() {
+    if !node.holds.opened_by || node.handlers.insensitive() || node.leaving.is_some() {
         return None;
     }
     node.children
@@ -1162,15 +1162,23 @@ fn preceding<M>(node: &Node<M>, id: NodeId, before: &mut usize) -> bool {
 /// Whether a view the focus may go to on `root` came since it was drawn:
 /// drawn as no node yet, keys cannot reach it.
 pub(crate) fn awaits_drawing<M>(root: &Node<M>) -> bool {
-    undrawn_focusable(scope(root))
+    let scoped = scope(root);
+    #[cfg(test)]
+    debug_assert_eq!(
+        scoped.sent.subtree_undrawn_focusable,
+        undrawn_focusable(scoped),
+        "subtree_undrawn_focusable drifted from recursive traversal"
+    );
+    scoped.sent.subtree_undrawn_focusable
 }
 
+#[cfg(test)]
 fn undrawn_focusable<M>(node: &Node<M>) -> bool {
     if node.handlers.insensitive() {
         return false;
     }
     let takes = node.focusable() || node.handlers.autofocus() || node.focus_asked;
-    (takes && id_of(node).is_none())
+    (takes && id_of(node).is_none() && !node.sent.budget_skipped)
         || node
             .children
             .iter()
@@ -3063,6 +3071,35 @@ mod tests {
         assert!(
             focus.outside.is_none(),
             "pre-modal focus slot must be drained on modal exit"
+        );
+    }
+
+    #[test]
+    fn awaits_drawing_does_not_loop_forever_when_node_budget_skips_focusable() {
+        let view: View<Told> = crate::column![
+            empty().min_size(10.0, 10.0).on_press(Told::Pressed(0)),
+            empty().min_size(10.0, 10.0).on_press(Told::Pressed(1)),
+        ]
+        .into();
+        let mut root = Node::new(view);
+        assert!(super::awaits_drawing(&root));
+
+        let mut typesetter = Typesetter::default();
+        let mut ids = crate::draw::Ids::default();
+        ids.fill_to_limit();
+        root.allocate(
+            Place {
+                x: 0.0,
+                y: 0.0,
+                width: 100.0,
+                height: 100.0,
+            },
+            &mut typesetter,
+        );
+        crate::draw::unseen(&mut root, &mut typesetter, &mut ids);
+        assert!(
+            !super::awaits_drawing(&root),
+            "budget-skipped focusable children must not leave awaits_drawing permanently true"
         );
     }
 }

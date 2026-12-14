@@ -163,8 +163,12 @@ impl<M> Node<M> {
         if self.place != was {
             self.sent.subtree_clean = false;
         }
-        if self.sent.index.is_some() && LAYOUT_CHILDREN_CHANGED.with(|flag| flag.replace(false)) {
-            self.sent.invalidate_index();
+        if LAYOUT_CHILDREN_CHANGED.with(Shared::get) {
+            self.sent.subtree_undrawn_focusable = self.compute_undrawn_focusable();
+            if self.sent.index.is_some() {
+                self.sent.invalidate_index();
+                LAYOUT_CHILDREN_CHANGED.with(|flag| flag.set(false));
+            }
         }
     }
 
@@ -528,6 +532,10 @@ impl<M> Node<M> {
     }
 
     fn allocate_layered(&mut self, whole: Place, typesetter: &mut Typesetter) {
+        let before = match self.shown {
+            Shown::Stack { shown, .. } => Some(shown),
+            _ => None,
+        };
         if let Shown::Stack {
             shown,
             narrow: Some(below),
@@ -537,6 +545,13 @@ impl<M> Node<M> {
             *shown = shown_by_width(*below);
         }
         self.show_fitting(whole, typesetter);
+        if match self.shown {
+            Shown::Stack { shown, .. } => Some(shown),
+            _ => None,
+        } != before
+        {
+            LAYOUT_CHILDREN_CHANGED.with(|flag| flag.set(true));
+        }
         #[cfg(debug_assertions)]
         if let Shown::Stack {
             shown,

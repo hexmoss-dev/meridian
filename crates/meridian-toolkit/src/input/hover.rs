@@ -158,7 +158,9 @@ fn left_tooltips_in<M>(
         showed |= child_showed;
         rests |= child_rests;
     }
-    node.sum();
+    if showed {
+        node.sum();
+    }
     (showed, rests)
 }
 
@@ -243,6 +245,9 @@ fn rested_in<M>(
 }
 
 pub(super) fn rested_long<M>(node: &mut Node<M>, now: Instant) -> Option<Instant> {
+    if !node.holds.tooltip {
+        return None;
+    }
     let mut due = None;
     if let Some(Rest::Since(since)) = node.rest {
         if since + TOOLTIP_WAIT <= now {

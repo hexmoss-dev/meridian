@@ -298,6 +298,7 @@ impl Drawing<'_> {
         self.pop_inherited(saved);
         node.sent.subtree_clean = steady(node) && children_clean;
         node.sent.subtree_settled_now = node.sent.settled_now || children_settled;
+        node.sent.subtree_undrawn_focusable = node.compute_undrawn_focusable();
         node.sent.starting_fold = None;
         Some(group)
     }
@@ -339,6 +340,7 @@ impl Drawing<'_> {
                 .children
                 .iter()
                 .any(|child| child.sent.subtree_settled_now);
+        node.sent.subtree_undrawn_focusable = node.compute_undrawn_focusable();
         node.sent.starting_fold = None;
         drawn
     }
@@ -615,8 +617,11 @@ impl Drawing<'_> {
             child.sent.listed = false;
             if shown.shows(child) {
                 if child.sent.group.is_none() && !self.ids.fit() {
+                    child.sent.budget_skipped = true;
+                    child.sent.subtree_undrawn_focusable = false;
                     continue;
                 }
+                child.sent.budget_skipped = false;
                 if let Some(pending) = children_out.as_deref_mut()
                     && let Some(cf) = child.look.fade
                 {
@@ -669,6 +674,7 @@ impl Drawing<'_> {
                     ids,
                 );
             } else {
+                child.sent.budget_skipped = false;
                 child.leaving = None;
             }
         }

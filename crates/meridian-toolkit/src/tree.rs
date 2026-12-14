@@ -507,6 +507,8 @@ pub(crate) struct Sent {
     pub(crate) settled_armed: bool,
     pub(crate) settled_now: bool,
     pub(crate) subtree_settled_now: bool,
+    pub(crate) subtree_undrawn_focusable: bool,
+    pub(crate) budget_skipped: bool,
     pub(crate) content: Vec<(NodeId, NodeData)>,
     pub(crate) ring_group: Option<(NodeId, NodeData)>,
     pub(crate) ring: Option<(NodeId, NodeData)>,
@@ -622,6 +624,10 @@ pub(crate) struct Holds {
     pub(crate) modal: bool,
     pub(crate) autofocus: bool,
     pub(crate) take_focus: bool,
+    pub(crate) shortcuts: bool,
+    pub(crate) opened_by: bool,
+    pub(crate) handles: bool,
+    pub(crate) pressable: bool,
     pub(crate) pointer_hover: bool,
     pub(crate) tooltip: bool,
     pub(crate) laid_out: bool,
@@ -649,6 +655,10 @@ impl Holds {
             modal: self.modal || other.modal,
             autofocus: self.autofocus || other.autofocus,
             take_focus: self.take_focus || other.take_focus,
+            shortcuts: self.shortcuts || other.shortcuts,
+            opened_by: self.opened_by || other.opened_by,
+            handles: self.handles || other.handles,
+            pressable: self.pressable || other.pressable,
             pointer_hover: self.pointer_hover || other.pointer_hover,
             tooltip: self.tooltip || other.tooltip,
             laid_out: self.laid_out || other.laid_out,
@@ -1035,8 +1045,23 @@ impl<M> Node<M> {
         holds
     }
 
+    pub(crate) fn compute_undrawn_focusable(&self) -> bool {
+        if self.handlers.insensitive() {
+            return false;
+        }
+        let takes = self.focusable() || self.handlers.autofocus() || self.focus_asked;
+        if takes && self.sent.group.is_none() && !self.sent.budget_skipped {
+            return true;
+        }
+        self.children
+            .iter()
+            .filter(|child| self.shown.shows(child))
+            .any(|child| child.sent.subtree_undrawn_focusable)
+    }
+
     pub(crate) fn sum(&mut self) {
         self.holds = self.computed_holds();
+        self.sent.subtree_undrawn_focusable = self.compute_undrawn_focusable();
     }
 
     #[cfg(any(test, feature = "verify-layout"))]
@@ -1049,6 +1074,10 @@ impl<M> Node<M> {
             && covers(self.holds.modal, afresh.modal)
             && covers(self.holds.autofocus, afresh.autofocus)
             && covers(self.holds.take_focus, afresh.take_focus)
+            && covers(self.holds.shortcuts, afresh.shortcuts)
+            && covers(self.holds.opened_by, afresh.opened_by)
+            && covers(self.holds.handles, afresh.handles)
+            && covers(self.holds.pressable, afresh.pressable)
             && covers(self.holds.pointer_hover, afresh.pointer_hover)
             && covers(self.holds.tooltip, afresh.tooltip)
             && covers(self.holds.laid_out, afresh.laid_out)
@@ -1307,6 +1336,7 @@ impl<M> Node<M> {
                 self.sent.subtree_clean = false;
             }
         }
+        self.sent.subtree_undrawn_focusable = self.compute_undrawn_focusable();
     }
 
     pub(crate) fn toggle_reveal(&mut self, target: NodeId) -> bool {
@@ -1712,6 +1742,7 @@ impl<M> Node<M> {
         for child in &mut self.children {
             child.unsend();
         }
+        self.sent.subtree_undrawn_focusable = self.compute_undrawn_focusable();
     }
 
     pub(crate) fn settle(&mut self, cookie: u32, gone: &mut Vec<Self>, told: &mut Vec<M>)
