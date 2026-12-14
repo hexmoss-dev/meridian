@@ -1145,6 +1145,32 @@ fn popover<M>(node: &mut Node<M>, anchor: NodeId) -> Option<&mut Popover<M>> {
 }
 
 pub(crate) fn anchor_of<M>(node: &mut Node<M>, anchor: NodeId) -> Option<&mut Node<M>> {
+    if let Some(steps) = node
+        .sent
+        .index
+        .as_deref()
+        .filter(|index| index.valid)
+        .and_then(|index| index.path(anchor))
+        && steps.len() <= 32
+    {
+        let mut buf = [0_usize; 32];
+        let len = steps.len();
+        buf[..len].copy_from_slice(steps);
+        let mut cursor = node;
+        for &step in &buf[..len] {
+            cursor = cursor.children.get_mut(step)?;
+        }
+        return cursor
+            .sent
+            .group
+            .as_ref()
+            .is_some_and(|(id, _)| *id == anchor)
+            .then_some(cursor);
+    }
+    anchor_of_scan(node, anchor)
+}
+
+fn anchor_of_scan<M>(node: &mut Node<M>, anchor: NodeId) -> Option<&mut Node<M>> {
     if node
         .sent
         .group
@@ -1155,15 +1181,19 @@ pub(crate) fn anchor_of<M>(node: &mut Node<M>, anchor: NodeId) -> Option<&mut No
     }
     node.children
         .iter_mut()
-        .find_map(|child| anchor_of(child, anchor))
+        .find_map(|child| anchor_of_scan(child, anchor))
 }
 
-fn tooltips<M: 'static>(node: &mut Node<M>, style: &Style) {
+fn tooltips<M: 'static>(node: &mut Node<M>, style: &Style) -> bool {
+    if !node.holds.tooltip && node.tooltip.is_none() {
+        return false;
+    }
     let tip = |text: &str| {
         let mut tip = controls::tooltip(text);
         tip.in_style(style);
         tip
     };
+    let had_tooltip = node.tooltip.is_some();
     let text = node
         .handlers
         .tooltip()
@@ -1177,10 +1207,14 @@ fn tooltips<M: 'static>(node: &mut Node<M>, style: &Style) {
         }
         (None, tooltip) => *tooltip = None,
     }
+    let mut changed = node.tooltip.is_some() != had_tooltip;
     for child in &mut node.children {
-        tooltips(child, style);
+        changed |= tooltips(child, style);
     }
-    node.sum();
+    if changed {
+        node.sum();
+    }
+    changed
 }
 
 fn bounds<M>(frame: Frame, node: &Node<M>) -> Bounds {

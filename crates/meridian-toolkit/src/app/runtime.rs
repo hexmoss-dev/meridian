@@ -392,6 +392,9 @@ impl<C: Component + 'static> Runtime<C> {
             told,
         );
         for shown in &state.shown {
+            if !shown.root.holds.handles {
+                continue;
+            }
             let pushed = Rc::clone(&shown.access_pushed);
             let active = shown.access.as_ref().map(access::Window::active);
             let rendering = Rc::clone(&self.rendering);

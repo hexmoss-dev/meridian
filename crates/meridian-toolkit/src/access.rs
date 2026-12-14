@@ -328,7 +328,7 @@ fn role_of<M>(node: &Node<M>) -> Option<accesskit::Role> {
     // Pressed around others, as a card closing when pressed beside what is
     // on it, expose it as a container instead of a button.
     if node.handlers.pressable() {
-        return Some(if node.children.iter().any(pressable_in) {
+        return Some(if node.children.iter().any(|child| child.holds.pressable) {
             accesskit::Role::Group
         } else {
             accesskit::Role::Button
@@ -342,12 +342,6 @@ fn role_of<M>(node: &Node<M>) -> Option<accesskit::Role> {
         Shown::Levels(_) if name_of(node).is_some() => Some(accesskit::Role::Meter),
         _ => None,
     }
-}
-
-fn pressable_in<M>(node: &Node<M>) -> bool {
-    node.handlers.pressable()
-        || matches!(node.shown, Shown::Entry(_) | Shown::CodeEditor(_))
-        || node.children.iter().any(pressable_in)
 }
 
 fn name_of<M>(node: &Node<M>) -> Option<&str> {
@@ -681,6 +675,9 @@ fn append_terminal_runs(
 }
 
 pub(crate) fn bind_handles<M>(node: &Node<M>, on_access: &Rc<dyn Fn()>, on_widget: &Rc<dyn Fn()>) {
+    if !node.holds.handles {
+        return;
+    }
     if let Some(handlers) = node.handlers.get() {
         if let Some((handle, _)) = handlers.access.as_deref().and_then(|a| a.terminal.as_ref()) {
             handle.bind(Rc::clone(on_access));
