@@ -4,7 +4,7 @@ use std::{
     os::fd::OwnedFd,
     rc::Rc,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
@@ -17,6 +17,49 @@ use super::{
 };
 
 pub(super) const MAX_PUSHED_DMABUF_SLOTS: usize = 16;
+
+pub(crate) type PixelBufferPool = Arc<Mutex<Vec<Vec<u8>>>>;
+
+const PIXEL_POOL_CAPACITY: usize = 3;
+
+#[cfg(any(feature = "video", test))]
+pub(crate) fn take_pixel_buffer(pool: &PixelBufferPool, len: usize) -> Vec<u8> {
+    let mut buf = pool
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .pop()
+        .unwrap_or_default();
+    buf.resize(len, 0);
+    buf
+}
+
+pub(crate) fn return_pixel_buffer(pool: &PixelBufferPool, buf: Vec<u8>) {
+    if buf.capacity() == 0 {
+        return;
+    }
+    let mut guard = pool.lock().unwrap_or_else(PoisonError::into_inner);
+    if guard.len() < PIXEL_POOL_CAPACITY {
+        guard.push(buf);
+    }
+}
+
+struct PendingPixels {
+    width: u32,
+    height: u32,
+    stride: u32,
+    pixels: Vec<u8>,
+    damage: Vec<DamageRect>,
+    recycle: Option<PixelBufferPool>,
+}
+
+impl Drop for PendingPixels {
+    fn drop(&mut self) {
+        if let Some(pool) = self.recycle.take() {
+            let buf = std::mem::take(&mut self.pixels);
+            return_pixel_buffer(&pool, buf);
+        }
+    }
+}
 
 struct PendingDmabuf {
     slot_key: Option<u64>,
@@ -48,16 +91,34 @@ impl Drop for PendingSlotPresent {
 }
 
 enum PendingFrame {
-    Pixels {
-        width: u32,
-        height: u32,
-        stride: u32,
-        pixels: Vec<u8>,
-        damage: Vec<DamageRect>,
-    },
+    Pixels(PendingPixels),
     Dmabuf(PendingDmabuf),
     PresentSlot(PendingSlotPresent),
     Clear,
+}
+
+fn merge_pixel_damage(
+    existing: Option<&PendingFrame>,
+    width: u32,
+    height: u32,
+    damage: Vec<DamageRect>,
+) -> Vec<DamageRect> {
+    match existing {
+        Some(PendingFrame::Pixels(prev))
+            if prev.width == width
+                && prev.height == height
+                && !prev.damage.is_empty()
+                && !damage.is_empty()
+                && prev.damage.len() + damage.len() <= MAX_PENDING_DAMAGE_RECTS =>
+        {
+            let mut combined = prev.damage.clone();
+            combined.extend(damage);
+            combined
+        }
+        Some(_) => Vec::new(),
+        None if damage.len() > MAX_PENDING_DAMAGE_RECTS => Vec::new(),
+        None => damage,
+    }
 }
 
 #[derive(Default)]
@@ -112,44 +173,51 @@ impl FramePusher {
         pixels: Vec<u8>,
         damage: Vec<DamageRect>,
     ) -> bool {
+        self.queue_pixels(width, height, stride, pixels, damage, None)
+    }
+
+    #[cfg(any(feature = "video", test))]
+    pub(crate) fn push_pixels_pooled(
+        &self,
+        width: u32,
+        height: u32,
+        stride: u32,
+        pixels: Vec<u8>,
+        pool: PixelBufferPool,
+    ) -> bool {
+        self.queue_pixels(width, height, stride, pixels, Vec::new(), Some(pool))
+    }
+
+    fn queue_pixels(
+        &self,
+        width: u32,
+        height: u32,
+        stride: u32,
+        pixels: Vec<u8>,
+        damage: Vec<DamageRect>,
+        recycle: Option<PixelBufferPool>,
+    ) -> bool {
+        let mut pending = PendingPixels {
+            width,
+            height,
+            stride,
+            pixels,
+            damage: Vec::new(),
+            recycle,
+        };
         if self.wake.is_closed() {
             return false;
         }
         let Ok(mut state) = self.state.lock() else {
             return false;
         };
-        let slot = &mut state.pending_frame;
         // Merge partial damage rects up to MAX_PENDING_DAMAGE_RECTS when frame
         // dimensions match; otherwise collapse to a full upload so coalesced
         // frames never leave stale regions behind.
-        let merged_damage = match slot.as_ref() {
-            Some(PendingFrame::Pixels {
-                width: prev_w,
-                height: prev_h,
-                damage: prev_damage,
-                ..
-            }) if *prev_w == width
-                && *prev_h == height
-                && !prev_damage.is_empty()
-                && !damage.is_empty()
-                && prev_damage.len() + damage.len() <= MAX_PENDING_DAMAGE_RECTS =>
-            {
-                let mut combined = prev_damage.clone();
-                combined.extend(damage);
-                combined
-            }
-            Some(_) => Vec::new(),
-            None if damage.len() > MAX_PENDING_DAMAGE_RECTS => Vec::new(),
-            None => damage,
-        };
-        *slot = Some(PendingFrame::Pixels {
-            width,
-            height,
-            stride,
-            pixels,
-            damage: merged_damage,
-        });
+        pending.damage = merge_pixel_damage(state.pending_frame.as_ref(), width, height, damage);
+        let replaced = state.pending_frame.replace(PendingFrame::Pixels(pending));
         drop(state);
+        drop(replaced);
         self.notify_main()
     }
 
@@ -471,14 +539,14 @@ impl FrameSink {
                 };
                 match frame {
                     PendingFrame::Clear => sink.clear(),
-                    PendingFrame::Pixels {
-                        width,
-                        height,
-                        stride,
-                        pixels,
-                        damage,
-                    } => {
-                        sink.update_pixels_damaged(width, height, stride, &pixels, &damage);
+                    PendingFrame::Pixels(pending) => {
+                        sink.update_pixels_damaged(
+                            pending.width,
+                            pending.height,
+                            pending.stride,
+                            &pending.pixels,
+                            &pending.damage,
+                        );
                     }
                     PendingFrame::Dmabuf(pending) => {
                         sink.deliver_pushed_dmabuf(pending, &state);

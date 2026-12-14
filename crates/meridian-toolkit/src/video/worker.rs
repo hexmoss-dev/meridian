@@ -31,7 +31,10 @@ use super::{
 };
 use crate::{
     error::ArcError,
-    image::{ColorEncoding, FramePusher, OwnedDmabuf, OwnedDmabufPlane},
+    image::{
+        ColorEncoding, FramePusher, OwnedDmabuf, OwnedDmabufPlane, PixelBufferPool,
+        return_pixel_buffer, take_pixel_buffer,
+    },
 };
 
 const AUDIO_LEAD_TARGET: Duration = Duration::from_millis(200);
@@ -329,7 +332,7 @@ struct Worker<R: MediaStream> {
     packet_buf: Vec<u8>,
     audio_buf: Vec<u8>,
     pcm_buf: Vec<f32>,
-    shm_buf: Vec<u8>,
+    shm_pool: PixelBufferPool,
 }
 
 pub(super) struct RunOptions {
@@ -457,7 +460,7 @@ fn init_worker<R: MediaStream>(
         packet_buf: Vec::new(),
         audio_buf: Vec::new(),
         pcm_buf: Vec::new(),
-        shm_buf: Vec::new(),
+        shm_pool: Arc::new(Mutex::new(Vec::new())),
     }
 }
 
@@ -1164,7 +1167,7 @@ impl<R: MediaStream> Worker<R> {
             self.decoder_gen,
             &self.pusher,
             &self.release_tx,
-            &mut self.shm_buf,
+            &self.shm_pool,
         );
     }
 }
@@ -1175,7 +1178,7 @@ pub(super) fn push_decoded_slot(
     decoder_gen: u64,
     pusher: &FramePusher,
     release_tx: &Sender<(u64, usize)>,
-    shm_buf: &mut Vec<u8>,
+    shm_pool: &PixelBufferPool,
 ) {
     match decoder.buffers() {
         DecodeBuffers::Dmabuf(planes_list) => {
@@ -1203,10 +1206,17 @@ pub(super) fn push_decoded_slot(
         DecodeBuffers::Shm(buffers) => {
             if let Some(shm) = buffers.get(slot) {
                 let total = (shm.stride as usize).saturating_mul(shm.height as usize);
-                shm_buf.resize(total, 0);
-                if shm.read_into(shm_buf).is_ok() {
-                    set_opaque_alpha_in_place(shm_buf);
-                    pusher.push_pixels(shm.width, shm.height, shm.stride, shm_buf.clone());
+                let mut buf = take_pixel_buffer(shm_pool, total);
+                if shm.read_into(&mut buf).is_ok() {
+                    pusher.push_pixels_pooled(
+                        shm.width,
+                        shm.height,
+                        shm.stride,
+                        buf,
+                        Arc::clone(shm_pool),
+                    );
+                } else {
+                    return_pixel_buffer(shm_pool, buf);
                 }
             }
             let _ = decoder.give_back(slot);
@@ -1255,12 +1265,6 @@ fn clone_owned_dmabuf(planes: &Planes) -> std::io::Result<OwnedDmabuf> {
     })
 }
 
-pub(super) fn set_opaque_alpha_in_place(bytes: &mut [u8]) {
-    for pixel in bytes.as_chunks_mut::<4>().0 {
-        pixel[3] = 0xff;
-    }
-}
-
 pub(super) fn bgrx_to_rgba_in_place(bytes: &mut [u8]) {
     for pixel in bytes.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
@@ -1299,14 +1303,109 @@ mod tests {
     }
 
     #[test]
-    fn bgrx_and_alpha_helpers_preserve_channel_order() {
+    fn bgrx_to_rgba_preserves_channel_order_and_sets_opaque_alpha() {
         let mut bgrx = [0x10u8, 0x20, 0x30, 0x00, 0xaa, 0xbb, 0xcc, 0x05];
         bgrx_to_rgba_in_place(&mut bgrx);
         assert_eq!(bgrx, [0x30, 0x20, 0x10, 0xff, 0xcc, 0xbb, 0xaa, 0xff]);
+    }
 
-        let mut shm = [0x10u8, 0x20, 0x30, 0x00, 0xaa, 0xbb, 0xcc, 0x05];
-        set_opaque_alpha_in_place(&mut shm);
-        assert_eq!(shm, [0x10, 0x20, 0x30, 0xff, 0xaa, 0xbb, 0xcc, 0xff]);
+    #[test]
+    fn push_decoded_slot_recycles_shm_buffers_and_preserves_opaque_alpha() {
+        use std::io::Write;
+
+        struct ShmStubDecoder {
+            buffers: Vec<meridian_media::decode::ShmBuffer>,
+            returned: Vec<usize>,
+        }
+
+        impl Decoder for ShmStubDecoder {
+            fn ready_on(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+                None
+            }
+            fn ready_for(&self) -> PollFlags {
+                PollFlags::empty()
+            }
+            fn feed(&mut self, _: u64, _: &[u8]) -> Result<Fed, DecodeError> {
+                Ok(Fed::Accepted)
+            }
+            fn buffers(&self) -> DecodeBuffers<'_> {
+                DecodeBuffers::Shm(&self.buffers)
+            }
+            fn take(&mut self) -> Result<Option<(usize, u64)>, DecodeError> {
+                Ok(None)
+            }
+            fn give_back(&mut self, slot: usize) -> Result<(), DecodeError> {
+                self.returned.push(slot);
+                Ok(())
+            }
+        }
+
+        let pixels = [
+            0x10u8, 0x20, 0x30, 0xff, 0x40, 0x50, 0x60, 0xff, 0x70, 0x80, 0x90, 0xff, 0xa0, 0xb0,
+            0xc0, 0xff,
+        ];
+        let fd =
+            rustix::fs::memfd_create("shm-test", rustix::fs::MemfdFlags::CLOEXEC).expect("memfd");
+        let mut file = File::from(fd);
+        file.write_all(&pixels).expect("write shm pixels");
+        let shm = meridian_media::decode::ShmBuffer {
+            fd: file.into(),
+            width: 2,
+            height: 2,
+            stride: 8,
+        };
+        let mut decoder = ShmStubDecoder {
+            buffers: vec![shm],
+            returned: Vec::new(),
+        };
+        let mut driver = crate::testing::AppDriver::new(|sender| {
+            struct SinkApp(crate::image::FrameSink);
+            impl crate::App for SinkApp {
+                type Message = ();
+                fn update(&mut self, (): ()) {}
+                fn body(&self, _: &crate::Context) -> crate::Body<()> {
+                    crate::Body::page(crate::Page::new(crate::frame_sink(&self.0)))
+                }
+            }
+            SinkApp(sender.frame_sink())
+        });
+        let pusher = driver.with(|app| app.0.pusher());
+        let (release_tx, _release_rx) = mpsc::channel();
+        let pool: PixelBufferPool = Arc::new(Mutex::new(Vec::new()));
+
+        // Pushing two frames back-to-back supersedes the first and recycles its buffer immediately.
+        push_decoded_slot(&mut decoder, 0, 1, &pusher, &release_tx, &pool);
+        assert_eq!(pool.lock().expect("pool").len(), 0);
+        push_decoded_slot(&mut decoder, 0, 1, &pusher, &release_tx, &pool);
+        let recycled_ptr = {
+            let guard = pool.lock().expect("pool");
+            assert_eq!(guard.len(), 1);
+            assert_eq!(guard[0].as_slice(), &pixels);
+            assert!(guard[0].as_chunks::<4>().0.iter().all(|px| px[3] == 0xff));
+            guard[0].as_ptr()
+        };
+
+        // The next push reuses the pooled buffer allocation and supersedes the previous frame back into the pool.
+        push_decoded_slot(&mut decoder, 0, 1, &pusher, &release_tx, &pool);
+        driver.run_until("shm frame delivered", |d| {
+            d.with(|app| app.0.size()) == Some((2, 2))
+        });
+
+        let guard = pool.lock().expect("pool");
+        assert_eq!(guard.len(), 2);
+        assert!(
+            guard.iter().any(|buf| buf.as_ptr() == recycled_ptr),
+            "delivered frame must return the reused buffer allocation to the pool"
+        );
+        assert!(guard.iter().all(|buf| buf.as_slice() == pixels));
+        assert_eq!(decoder.returned, vec![0, 0, 0]);
+        drop(guard);
+
+        // Pool stays bounded at 3 even if more buffers are returned.
+        for _ in 0..5 {
+            return_pixel_buffer(&pool, vec![0u8; 16]);
+        }
+        assert_eq!(pool.lock().expect("pool").len(), 3);
     }
 
     #[test]
@@ -1415,7 +1514,7 @@ mod tests {
             packet_buf: Vec::new(),
             audio_buf: Vec::new(),
             pcm_buf: Vec::new(),
-            shm_buf: Vec::new(),
+            shm_pool: Arc::new(Mutex::new(Vec::new())),
         };
         TestHarness {
             _loop: event_loop,

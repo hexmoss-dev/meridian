@@ -34,6 +34,8 @@ use wayland_protocols::wp::linux_dmabuf::zv1::client::{
 };
 
 use self::dmabuf::{create_dmabuf_wl_buffer, validate_dmabuf_planes};
+#[cfg(any(feature = "video", test))]
+pub(crate) use self::pusher::{PixelBufferPool, return_pixel_buffer, take_pixel_buffer};
 #[cfg(feature = "own-drawing")]
 use self::sink::ReleaseGuard;
 pub use self::{
