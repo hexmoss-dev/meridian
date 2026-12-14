@@ -111,7 +111,7 @@ use std::num::NonZeroU32;
 
 pub use motion::Motion;
 pub use tree::{Effect, Invalid, Node, Tree};
-pub use wire::{Decoder, Malformed};
+pub use wire::{Decoder, Malformed, WIRE_PROTOCOL_VERSION};
 
 /// A node, named by the client.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

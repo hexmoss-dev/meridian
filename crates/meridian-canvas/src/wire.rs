@@ -11,6 +11,15 @@ use crate::{
     Transform, limits,
 };
 
+/// Minimum `meridian_canvas_manager_v1` protocol version whose edit decoder
+/// accepts every opcode this crate writes.
+///
+/// Existing opcode layouts stay backward-compatible so older clients keep
+/// rendering on newer compositors. Add new visual features as new opcodes and
+/// bump this constant so newer toolkits fall back to client-side drawing on
+/// older compositors instead of sending unrecognized edits.
+pub const WIRE_PROTOCOL_VERSION: u32 = 11;
+
 const SIZE: u8 = 1;
 const ROOT: u8 = 2;
 const DESTROY: u8 = 3;
