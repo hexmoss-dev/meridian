@@ -80,21 +80,19 @@ impl Tty {
     fn render_virtuals(
         &mut self,
         shell: &mut Shell,
-        now: Instant,
-        asked: Option<Instant>,
+        ctx: &RenderPass,
         later: &[Output],
         changed: &mut Vec<Output>,
     ) {
-        let active = self.session.is_active();
         for display in &mut self.virtuals {
             let shown =
                 shell.outputs.contains(display.output()) && !shell.unlit.contains(display.output());
-            display.dark = !active || !shown;
+            display.dark = !ctx.active || !shown;
             if display.dark {
                 display.screen.fail_captures("the output is turned off");
                 continue;
             }
-            if let Some(first) = asked {
+            if let Some(first) = ctx.asked.first {
                 display.asked = Some(display.asked.map_or(first, |kept| kept.min(first)));
             }
             let free = !display.is_queued();
@@ -102,8 +100,10 @@ impl Tty {
                 continue;
             }
             let started = Instant::now();
-            let at = display.shown_at(now);
-            let ended = display.screen.draw(&mut self.gpu, shell, now, at);
+            let lead = super::pacing::lead(ctx.draws.longest, ctx.wait, display.period());
+            let at = display.drawn_for(ctx.now, lead);
+            let ended = display.screen.draw(&mut self.gpu, shell, ctx.now, at);
+            let asked = display.asked;
             if free {
                 display.drawn_for.drawn(at, ended.is_some());
                 display.asked = None;
@@ -116,12 +116,16 @@ impl Tty {
             if !free {
                 continue;
             }
-            let mut flip = Flip::new(now);
+            let mut flip = Flip::new(ctx.now);
             flip.started = started;
             flip.listed = started;
             flip.ended = Instant::now();
             flip.submitted = Some(flip.ended);
             flip.aimed = Some(at);
+            flip.asked = asked;
+            flip.due = ctx.asked.due;
+            flip.lead = Some(lead.ahead);
+            flip.wait = Some(ctx.wait);
             display.queue(Queued { at, ended, flip });
             let inserted =
                 self.handle
@@ -172,7 +176,7 @@ impl Tty {
             }
         }
         let before_virtuals = changed.len();
-        self.render_virtuals(shell, now, asked.first, later, &mut changed);
+        self.render_virtuals(shell, &ctx, later, &mut changed);
         handed |= changed.len() > before_virtuals;
         if let Some(period) = moved_on_planes.filter(|_| !handed) {
             self.keep_gpu_awake(now + period);
