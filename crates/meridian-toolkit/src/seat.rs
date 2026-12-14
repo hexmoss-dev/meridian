@@ -161,11 +161,18 @@ fn happened(time: u32, stamped: Option<Duration>) -> Instant {
             .unwrap_or(read);
     }
     let millis = now.tv_sec.cast_unsigned() * 1000 + now.tv_nsec.cast_unsigned() / 1_000_000;
-    let whole = (millis as u32).wrapping_sub(time);
+    let Some(whole) = elapsed_millis(millis as u32, time) else {
+        return read;
+    };
     // From the start of the millisecond it was stamped in.
     let ago = Duration::from_millis(whole.into())
         + Duration::from_nanos(now.tv_nsec.cast_unsigned() % 1_000_000);
     read.checked_sub(ago).unwrap_or(read)
+}
+
+fn elapsed_millis(now_ms: u32, stamped_ms: u32) -> Option<u32> {
+    let delta = now_ms.wrapping_sub(stamped_ms).cast_signed();
+    (delta >= 0).then(|| delta.cast_unsigned())
 }
 
 #[derive(Debug, Default)]
@@ -1747,5 +1754,14 @@ mod tests {
         assert!(!harness.heard.initial_touch());
         harness.remove_global(3);
         assert!(harness.heard.initial_touch());
+    }
+
+    #[test]
+    fn elapsed_millis_handles_wraparound_and_clamps_future_timestamps() {
+        assert_eq!(elapsed_millis(1_000, 995), Some(5));
+        assert_eq!(elapsed_millis(5, u32::MAX - 4), Some(10));
+        assert_eq!(elapsed_millis(1_000, 1_001), None);
+        assert_eq!(elapsed_millis(0, 1), None);
+        assert_eq!(elapsed_millis(u32::MAX, 0), None);
     }
 }
