@@ -275,6 +275,31 @@ pub(super) fn chosen<M>(
     (width, clamp(height, least.1, options.max_size.1))
 }
 
+pub(super) fn resolve_window_size(
+    configured: (u32, u32),
+    picked: (u32, u32),
+    least: (u32, u32),
+    most: (u32, u32),
+    resizable: bool,
+) -> (u32, u32) {
+    let axis = |configured: u32, picked: u32, min: u32, max: u32| {
+        let mut size = if configured == 0 { picked } else { configured };
+        if !resizable || max > 0 {
+            if min > 0 {
+                size = size.max(min);
+            }
+            if max > 0 {
+                size = size.min(max);
+            }
+        }
+        size
+    };
+    (
+        axis(configured.0, picked.0, least.0, most.0),
+        axis(configured.1, picked.1, least.1, most.1),
+    )
+}
+
 pub(super) fn placement<M>(
     popover: &mut Popover<M>,
     anchor: Bounds,
@@ -432,6 +457,49 @@ mod tests {
         assert_eq!(
             chosen(&bounded, min, &mut root, &mut typesetter),
             (500, 400)
+        );
+    }
+
+    #[test]
+    fn resolve_window_size_clamps_configured_size_to_fixed_and_max_limits() {
+        use crate::{WidgetLayout, view::empty};
+
+        let mut typesetter = Typesetter::default();
+        let mut root = Node::new(empty::<()>().min_size(200.0, 150.0));
+
+        let fixed = WindowOptions::new().size(420, 560).resizable(false);
+        let (min, max) = limits(&fixed, &mut root, &mut typesetter);
+        let picked = chosen(&fixed, min, &mut root, &mut typesetter);
+        assert_eq!(
+            resolve_window_size((1920, 1080), picked, min, max, fixed.resizable),
+            (420, 560)
+        );
+        assert_eq!(
+            resolve_window_size((180, 120), picked, min, max, fixed.resizable),
+            (420, 560)
+        );
+
+        let bounded = WindowOptions::new()
+            .size(360, 300)
+            .min_size(180, 120)
+            .max_size(500, 400);
+        let (min, max) = limits(&bounded, &mut root, &mut typesetter);
+        let picked = chosen(&bounded, min, &mut root, &mut typesetter);
+        assert_eq!(
+            resolve_window_size((1920, 1080), picked, min, max, bounded.resizable),
+            (500, 400)
+        );
+        assert_eq!(
+            resolve_window_size((360, 300), picked, min, max, bounded.resizable),
+            (360, 300)
+        );
+
+        let free = WindowOptions::new().size(600, 400);
+        let (min, max) = limits(&free, &mut root, &mut typesetter);
+        let picked = chosen(&free, min, &mut root, &mut typesetter);
+        assert_eq!(
+            resolve_window_size((1920, 1080), picked, min, max, free.resizable),
+            (1920, 1080)
         );
     }
 }

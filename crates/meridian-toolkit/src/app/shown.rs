@@ -5,7 +5,7 @@ use meridian_text::Typesetter;
 
 use super::{
     On, Popup, Role, Shell, Shown, Surface,
-    describe::{chosen, limits, sized},
+    describe::{chosen, limits, resolve_window_size, sized},
 };
 use crate::{
     access,
@@ -353,18 +353,7 @@ impl<M: 'static> Shown<M> {
                 } else {
                     *kept.get_or_insert_with(|| chosen(options, least, &mut self.root, typesetter))
                 };
-                let size = (
-                    if configured.0 == 0 {
-                        picked.0
-                    } else {
-                        configured.0
-                    },
-                    if configured.1 == 0 {
-                        picked.1
-                    } else {
-                        configured.1
-                    },
-                );
+                let size = resolve_window_size(configured, picked, least, most, options.resizable);
                 surface.set_geometry(size);
                 let room = surface.frame_room();
                 (size.0 + 2 * room, size.1 + 2 * room)
