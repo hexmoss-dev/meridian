@@ -387,21 +387,21 @@ impl Icons {
             let icon = match drawn.pixels {
                 Some((Picture::Pixels(pixmap), symbolic)) => {
                     let (width, height) = (pixmap.width(), pixmap.height());
-                    renderer
-                        .import_memory(
-                            pixmap.data(),
-                            DrmFourcc::Abgr8888 as u32,
-                            (width, height),
-                            width as usize * 4,
-                            false,
-                        )
-                        .inspect_err(|error| {
+                    match renderer.import_memory(
+                        pixmap.data(),
+                        DrmFourcc::Abgr8888 as u32,
+                        (width, height),
+                        width as usize * 4,
+                        false,
+                    ) {
+                        Ok(texture) => Some(Icon { texture, symbolic }),
+                        Err(error) => {
                             if !error.is_device_lost() {
                                 warn!("icon {}: {error}", names.join(" "));
                             }
-                        })
-                        .ok()
-                        .map(|texture| Icon { texture, symbolic })
+                            continue;
+                        }
+                    }
                 }
                 Some((Picture::Painted(painted), symbolic)) => {
                     let size = painted.bounds.size;
@@ -414,7 +414,7 @@ impl Icons {
                             if !error.is_device_lost() {
                                 warn!("icon {}: {error}", names.join(" "));
                             }
-                            None
+                            continue;
                         }
                     }
                 }
@@ -445,13 +445,13 @@ impl Icons {
             .collect();
         if let Err(error) = color_glyphs::draw(renderer, rasterizer, &jobs) {
             warn!("icons cannot be drawn: {error}");
-            for loaded in kept.loaded.values_mut() {
-                loaded.icon.take_if(|icon| {
+            kept.loaded.retain(|_, loaded| {
+                !loaded.icon.as_ref().is_some_and(|icon| {
                     painting
                         .iter()
                         .any(|(_, texture)| texture.same(&icon.texture))
-                });
-            }
+                })
+            });
         }
         (taken, painting.len())
     }
@@ -593,7 +593,11 @@ fn draw_wanted(wanted: &Wanted, sender: &mpsc::Sender<Drawn>, wake: Option<&Wake
                     .unwrap_or_else(PoisonError::into_inner);
             }
         };
-        let icons = IconTheme::cached(&theme);
+        let icons = if watch::active() {
+            IconTheme::cached_trusted(&theme)
+        } else {
+            IconTheme::cached(&theme)
+        };
         watch::follow(&theme, &icons, wake);
         let revision = icons.loaded_revision();
         let widget = names
@@ -654,8 +658,10 @@ fn drawn(
     symbolic: bool,
     accent: u32,
 ) -> Result<(Picture, bool), DrawError> {
+    if width == 0 || height == 0 {
+        return Err(DrawError::NoPixels(width, height));
+    }
     let data = std::fs::read(file)?;
-    let mut pixmap = Pixmap::new(width, height).ok_or(DrawError::NoPixels(width, height))?;
     if file.extension().is_some_and(|extension| extension == "svg") {
         let accented = !symbolic && marks_accent(&data);
         let style_sheet = if symbolic {
@@ -676,12 +682,14 @@ fn drawn(
         if let Ok(painted) = svg::painted(&tree, (width, height)) {
             return Ok((Picture::Painted(painted), accented));
         }
+        let mut pixmap = Pixmap::new(width, height).ok_or(DrawError::NoPixels(width, height))?;
         let size = tree.size();
         let scale =
             Transform::from_scale(width as f32 / size.width(), height as f32 / size.height());
         resvg::render(&tree, scale, &mut pixmap.as_mut());
         return Ok((Picture::Pixels(pixmap), accented));
     }
+    let mut pixmap = Pixmap::new(width, height).ok_or(DrawError::NoPixels(width, height))?;
     let image = Pixmap::decode_png(&data)?;
     pixmap.draw_pixmap(
         0,
