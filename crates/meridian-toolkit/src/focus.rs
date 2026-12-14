@@ -33,6 +33,7 @@ pub(crate) struct Focus {
     selecting: Option<NodeId>,
     clicked: Option<(NodeId, Instant, (f32, f32), u8)>,
     within: Vec<NodeId>,
+    visible_within: Vec<NodeId>,
     revealing: bool,
     in_modal: bool,
     outside: Option<NodeId>,
@@ -757,17 +758,14 @@ impl Focus {
         self.settle(root);
         let mut came = Vec::new();
         let mut within = Vec::new();
+        let mut visible_within = Vec::new();
         let mut path = Vec::new();
         if let Some(id) = self.node.filter(|_| self.keyboard) {
             holding(root, id, &mut path);
         }
         for node in path {
             let handlers = node.handlers.get();
-            let reads = handlers.is_some_and(|h| {
-                h.focus.is_some()
-                    || h.read.is_some()
-                    || h.run.as_deref().is_some_and(|r| r.focus.is_some())
-            });
+            let reads = handlers.is_some_and(|h| h.focus.is_some() || h.read.is_some());
             if let Some(id) = id_of(node).filter(|_| reads) {
                 within.push(id);
                 if !self.within.contains(&id) {
@@ -776,12 +774,18 @@ impl Focus {
                             .and_then(|h| h.focus.as_ref())
                             .map(|focused| focused(true)),
                     );
-                    if let Some(run_focus) = handlers
+                }
+            }
+            let tracks_visible = self.visible
+                && handlers.is_some_and(|h| h.run.as_deref().is_some_and(|r| r.focus.is_some()));
+            if let Some(id) = id_of(node).filter(|_| tracks_visible) {
+                visible_within.push(id);
+                if !self.visible_within.contains(&id)
+                    && let Some(run_focus) = handlers
                         .and_then(|h| h.run.as_deref())
                         .and_then(|r| r.focus.as_ref())
-                    {
-                        run_focus(true);
-                    }
+                {
+                    run_focus(true);
                 }
             }
         }
@@ -793,19 +797,27 @@ impl Focus {
                         .and_then(|h| h.focus.as_ref())
                         .map(|focused| focused(false)),
                 );
-                if let Some(run_focus) = node
+                told.extend(node.read_field());
+            }
+        }
+        for &id in self
+            .visible_within
+            .iter()
+            .filter(|id| !visible_within.contains(id))
+        {
+            if let Some((node, _)) = find_mut(root, id, Frame::SURFACE)
+                && let Some(run_focus) = node
                     .handlers
                     .get()
                     .and_then(|h| h.run.as_deref())
                     .and_then(|r| r.focus.as_ref())
-                {
-                    run_focus(false);
-                }
-                told.extend(node.read_field());
+            {
+                run_focus(false);
             }
         }
         told.append(&mut came);
         self.within = within;
+        self.visible_within = visible_within;
         if let Some(id) = self.node
             && let Some((editor, _)) = code_editor(root, id)
         {
