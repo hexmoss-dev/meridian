@@ -23,6 +23,7 @@ pub use events::{
     Fellow, Finger, ImeEvent, ImeHandle, Keystroke, Modifiers, Phase, Pinch, PointerButton,
     PointerEvent, ScrollDelta, ScrollSource, TextPurpose, Touch,
 };
+pub(crate) use map::MapperMeta;
 
 pub(crate) use widget::with_alternate;
 pub use widget::{

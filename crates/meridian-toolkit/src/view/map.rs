@@ -19,18 +19,13 @@ type Told<M, N> = Rc<dyn Fn(M) -> N>;
 type Maybe<A, M> = Rc<dyn Fn(&A) -> Option<M>>;
 
 #[derive(Clone, Copy)]
-struct MapperMeta {
+pub(crate) struct MapperMeta {
     zst: bool,
     type_id: Option<TypeId>,
 }
 
 impl MapperMeta {
-    const ERASED: Self = Self {
-        zst: false,
-        type_id: None,
-    };
-
-    fn of<F: 'static>() -> Self {
+    pub(crate) fn of<F: 'static>() -> Self {
         Self {
             zst: std::mem::size_of::<F>() == 0,
             type_id: Some(TypeId::of::<F>()),
@@ -39,17 +34,13 @@ impl MapperMeta {
 }
 
 impl<M: 'static> View<M> {
-    pub(crate) fn mapped<N: 'static>(self, told: &Told<M, N>) -> View<N> {
-        self.mapped_meta(told, MapperMeta::ERASED)
-    }
-
     pub(crate) fn mapped_fn<N: 'static, F: Fn(M) -> N + 'static>(self, told: F) -> View<N> {
         let meta = MapperMeta::of::<F>();
         let told: Told<M, N> = Rc::new(told);
         self.mapped_meta(&told, meta)
     }
 
-    fn mapped_meta<N: 'static>(self, told: &Told<M, N>, meta: MapperMeta) -> View<N> {
+    pub(crate) fn mapped_meta<N: 'static>(self, told: &Told<M, N>, meta: MapperMeta) -> View<N> {
         View {
             key: self.key,
             site: self.site,

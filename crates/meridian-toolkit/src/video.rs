@@ -320,11 +320,15 @@ impl VideoPlayerInner {
         let revealed = {
             let mut controls = self.controls.borrow_mut();
             let was_hidden = controls.hidden;
+            let was_held = controls.is_held();
             update(&mut controls);
             if controls.is_held() {
                 controls.hidden = false;
                 controls.cancel();
-            } else if !controls.hidden && controls::ControlsAutoHide::can_auto_hide(&self.state()) {
+            } else if (was_held || controls.timer.is_none())
+                && !controls.hidden
+                && controls::ControlsAutoHide::can_auto_hide(&self.state())
+            {
                 let delay = controls.delay;
                 controls.timer = Some(arm_controls_hide_timer(self, delay));
             }
@@ -567,6 +571,12 @@ impl VideoPlayer {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .send(cmd);
+    }
+
+    /// Whether the overlaid transport controls are currently visible rather than
+    /// auto-hidden during idle playback.
+    pub fn controls_visible(&self) -> bool {
+        !self.0.controls.borrow().hidden
     }
 
     /// Starts or resumes playback.
@@ -1212,30 +1222,21 @@ fn auto_hide_controls<M: Clone + 'static>(
     state: &VideoState,
     map: &Rc<dyn Fn(VideoEvent) -> M>,
 ) -> View<M> {
+    // Keep the event mapper pure: controls_view evaluates it eagerly for button
+    // messages on every rebuild, while VideoPlayer::apply records real activity.
     let controls_map = Rc::clone(map);
-    let event_inner = Rc::clone(inner);
     let hover_inner = Rc::clone(inner);
     let focus_inner = Rc::clone(inner);
-    let mut bar = controls::controls_view(state, move |event| {
-        match event {
-            VideoEvent::Scrub(_) => event_inner.update_controls_hold(|c| c.scrubbing = true),
-            VideoEvent::Seek(_) => {
-                event_inner.update_controls_hold(|c| c.scrubbing = false);
-                event_inner.note_controls_activity();
-            }
-            _ => event_inner.note_controls_activity(),
-        }
-        controls_map(event)
-    })
-    .align(Align::Fill, Align::End)
-    .margin(Insets::all(12.0))
-    .on_pointer_direct(move |event| {
-        let hovered = !matches!(event, PointerEvent::Leave);
-        hover_inner.update_controls_hold(|c| c.hovered = hovered);
-        false
-    })
-    .fade_transition(Spring::QUICK)
-    .key("video-controls");
+    let mut bar = controls::controls_view(state, move |event| controls_map(event))
+        .align(Align::Fill, Align::End)
+        .margin(Insets::all(12.0))
+        .on_pointer_direct(move |event| {
+            let hovered = !matches!(event, PointerEvent::Leave);
+            hover_inner.update_controls_hold(|c| c.hovered = hovered);
+            false
+        })
+        .fade_transition(Spring::QUICK)
+        .key("video-controls");
     bar.run_mut().focus = Some(Rc::new(move |focused| {
         focus_inner.update_controls_hold(|c| c.focused = focused);
     }));
@@ -1728,6 +1729,64 @@ mod tests {
         assert!(
             player.0.controls.borrow().timer.is_none(),
             "unmounting video_player must immediately cancel the hide timer"
+        );
+    }
+
+    #[test]
+    fn controls_auto_hide_when_video_player_is_sole_page_child() {
+        struct SoloPlayerApp {
+            player: VideoPlayer,
+        }
+
+        impl App for SoloPlayerApp {
+            type Message = AutoHideMsg;
+
+            fn update(&mut self, message: AutoHideMsg) {
+                if let AutoHideMsg::Video(event) = message {
+                    self.player.apply(event);
+                }
+            }
+
+            fn subscriptions(&self, _cx: &Context) -> Vec<Subscription<AutoHideMsg>> {
+                vec![self.player.updates().map(|_| AutoHideMsg::State)]
+            }
+
+            fn body(&self, _cx: &Context) -> Body<AutoHideMsg> {
+                Body::page(
+                    Page::new(video_player(&self.player, AutoHideMsg::Video).expand())
+                        .title("Solo"),
+                )
+            }
+        }
+
+        let player = test_player();
+        let tracked = player.clone();
+        let mut driver = AppDriver::new(move |_| SoloPlayerApp { player: tracked });
+
+        set_playback(&player, true, false, false, None);
+        driver.settle();
+        assert!(driver.shows("Pause"), "controls start visible when playing");
+        let start = Instant::now();
+        let mut tick_ms = 10_u64;
+        while start.elapsed() < SHORT_HIDE_DELAY * 6 {
+            player.0.shared.set_position(Duration::from_millis(tick_ms));
+            player.0.shared.signal();
+            tick_ms += 10;
+            driver.settle();
+            if !driver.shows("Pause") {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let controls = player.0.controls.borrow();
+        assert!(
+            !driver.shows("Pause"),
+            "controls must auto-hide during continuous position ticks: hidden={} hovered={} focused={} scrubbing={} timer={}",
+            controls.hidden,
+            controls.hovered,
+            controls.focused,
+            controls.scrubbing,
+            controls.timer.is_some()
         );
     }
 }
