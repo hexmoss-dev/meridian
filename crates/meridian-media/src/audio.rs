@@ -882,7 +882,7 @@ fn run_pipewire(
             parts
         }
         Err(error) => {
-            tracing::warn!("video audio playback unavailable: {error}");
+            tracing::warn!("audio playback unavailable: {error}");
             let _ = ready.send(Err(error));
             return;
         }
