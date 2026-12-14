@@ -293,6 +293,7 @@ impl Session {
                 let scale = self
                     .value(INTERFACE, "text-scaling-factor")
                     .and_then(|value| f64::try_from(value).ok())
+                    .filter(|value| value.is_finite() && *value > 0.0)
                     .unwrap_or(1.0);
                 (font, scale)
             }
@@ -572,7 +573,8 @@ impl Portal {
             .and_then(|value| bool::try_from(value).ok());
         let strength = self
             .value(MERIDIAN_SURFACES, "tint-strength")
-            .and_then(|value| f64::try_from(value).ok());
+            .and_then(|value| f64::try_from(value).ok())
+            .filter(|value| value.is_finite());
         let shadows = self
             .value(MERIDIAN_SURFACES, "shadows")
             .and_then(|value| bool::try_from(value).ok());
@@ -615,7 +617,8 @@ impl Portal {
             .and_then(|value| bool::try_from(value).ok());
         let tint_strength = self
             .value(MERIDIAN_GLASS, "tint-strength")
-            .and_then(|value| f64::try_from(value).ok());
+            .and_then(|value| f64::try_from(value).ok())
+            .filter(|value| value.is_finite());
         if enabled.is_none()
             && clarity.is_none()
             && refraction.is_none()
@@ -1341,5 +1344,67 @@ mod tests {
         let updated = session.choices();
         assert!((updated.corner_scale - 0.5).abs() < f32::EPSILON);
         assert!(!updated.simple_corners);
+    }
+
+    #[test]
+    fn portal_ignores_non_finite_tint_strength_and_text_scale() {
+        use std::collections::HashMap;
+
+        use meridian_config::Store;
+        use zbus::zvariant::{OwnedValue, Value};
+
+        use super::{
+            Cell, INTERFACE, MERIDIAN_GLASS, MERIDIAN_SURFACES, Portal, Rc, RefCell, Session,
+            Source,
+        };
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Store::at(dir.path());
+        let surfaces = HashMap::from([
+            (
+                "tint".to_owned(),
+                OwnedValue::try_from(Value::from(true)).expect("zvariant"),
+            ),
+            (
+                "tint-strength".to_owned(),
+                OwnedValue::try_from(Value::from(f64::NAN)).expect("zvariant"),
+            ),
+        ]);
+        let glass = HashMap::from([
+            (
+                "tint".to_owned(),
+                OwnedValue::try_from(Value::from(true)).expect("zvariant"),
+            ),
+            (
+                "tint-strength".to_owned(),
+                OwnedValue::try_from(Value::from(f64::NAN)).expect("zvariant"),
+            ),
+        ]);
+        let iface = HashMap::from([(
+            "text-scaling-factor".to_owned(),
+            OwnedValue::try_from(Value::from(f64::NAN)).expect("zvariant"),
+        )]);
+        let portal = Portal::of(HashMap::from([
+            (MERIDIAN_SURFACES.to_owned(), surfaces),
+            (MERIDIAN_GLASS.to_owned(), glass),
+            (INTERFACE.to_owned(), iface),
+        ]));
+        let chosen = portal.choices_with(&store);
+        assert!(chosen.surface_tint.is_finite());
+        assert!(chosen.glass_tint.is_finite());
+
+        let live = Rc::new(Portal {
+            ready: Cell::new(true),
+            failed: Cell::new(false),
+            fallback: store,
+            following: RefCell::default(),
+            cached: RefCell::default(),
+            values: portal.values,
+            told: RefCell::default(),
+            changes: RefCell::default(),
+        });
+        let session = Session(Source::Portal(live));
+        let (_, scale) = session.text();
+        assert!(scale.is_finite() && scale > 0.0);
     }
 }
