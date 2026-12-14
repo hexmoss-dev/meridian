@@ -478,8 +478,9 @@ pub(super) fn open_decoder_for(
     first_keyframe: &[u8],
 ) -> Result<Box<dyn Decoder>, VideoError> {
     if let Some(nal_codec) = codec.as_nal_codec() {
-        if let Ok(v4l2) = V4l2::open(nal_codec, size, largest) {
-            return Ok(Box::new(v4l2));
+        match V4l2::open(nal_codec, size, largest) {
+            Ok(v4l2) => return Ok(Box::new(v4l2)),
+            Err(err) => tracing::debug!(%err, "v4l2 video decode unavailable"),
         }
         if let Some(vulkan) = open_vulkan_decoder(nal_codec, first_keyframe, largest, Output::Yuv) {
             return Ok(Box::new(vulkan));
