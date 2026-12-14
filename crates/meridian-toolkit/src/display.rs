@@ -176,6 +176,7 @@ pub(crate) struct Shared {
     #[cfg(feature = "own-drawing")]
     resting: RefCell<Option<meridian_loop::Source>>,
     reading: RefCell<Option<meridian_loop::Source>>,
+    writing: Rc<RefCell<Option<meridian_loop::Source>>>,
     canvases: RefCell<HashMap<ObjectId, (WlSurface, MeridianCanvasV1)>>,
     dmabuf_feedback: RefCell<Option<DmabufFeedback>>,
 }
@@ -411,6 +412,7 @@ impl Display {
             #[cfg(feature = "own-drawing")]
             resting: RefCell::default(),
             reading: RefCell::default(),
+            writing: Rc::default(),
             canvases: RefCell::default(),
             dmabuf_feedback: RefCell::default(),
         }));
@@ -691,12 +693,12 @@ impl Display {
         if self.0.lost.get() {
             return;
         }
-        if let Err(error) = self.0.connection.flush() {
-            tracing::warn!("cannot reach the compositor: {error}");
-            if connection_lost(&error) {
-                self.lose();
+        let weak = Rc::downgrade(&self.0);
+        flush_or_arm(&self.0.connection, &self.0.writing, move || {
+            if let Some(shared) = weak.upgrade() {
+                Self(shared).lose();
             }
-        }
+        });
     }
 
     fn lose(&self) {
@@ -705,6 +707,7 @@ impl Display {
         }
         tracing::error!("lost the compositor");
         self.0.reading.take();
+        self.0.writing.borrow_mut().take();
         tell_each(&self.0.lost_told, |lost| lost());
     }
 
@@ -771,10 +774,6 @@ impl Display {
                 return false;
             }
             let display = Self(shared);
-            if hung_up(&display.0.connection) {
-                display.lose();
-                return false;
-            }
             display.read();
             if display.0.lost.get() {
                 return false;
@@ -782,6 +781,10 @@ impl Display {
             // Taken at once, before the loop's idle callbacks run: a
             // component drawing now draws with what was read.
             display.take_events();
+            if !display.0.lost.get() && hung_up(&display.0.connection) {
+                display.lose();
+                return false;
+            }
             !display.0.lost.get()
         });
         match reading {
@@ -1004,6 +1007,75 @@ fn tell_each<F: ?Sized>(listeners: &RefCell<Vec<Box<F>>>, tell: impl Fn(&F)) {
     listeners.extend(added);
 }
 
+fn flush_or_arm(
+    connection: &Connection,
+    writing: &Rc<RefCell<Option<meridian_loop::Source>>>,
+    on_lost: impl Fn() + 'static,
+) {
+    match connection.flush() {
+        Ok(()) => {
+            writing.borrow_mut().take();
+        }
+        Err(WaylandError::Io(io)) if io.kind() == std::io::ErrorKind::WouldBlock => {
+            arm_flush_retry(connection, writing, on_lost);
+        }
+        Err(error) => {
+            tracing::warn!("cannot reach the compositor: {error}");
+            if connection_lost(&error) {
+                on_lost();
+            }
+        }
+    }
+}
+
+fn arm_flush_retry(
+    connection: &Connection,
+    writing: &Rc<RefCell<Option<meridian_loop::Source>>>,
+    on_lost: impl Fn() + 'static,
+) {
+    if writing.borrow().is_some() {
+        return;
+    }
+    let fd = match connection.backend().poll_fd().try_clone_to_owned() {
+        Ok(fd) => fd,
+        Err(error) => {
+            tracing::warn!("cannot wait to flush to the compositor: {error}");
+            return;
+        }
+    };
+    let conn = connection.clone();
+    let slot = Rc::downgrade(writing);
+    match meridian_loop::writable(fd, move || {
+        let Some(slot) = slot.upgrade() else {
+            return false;
+        };
+        match conn.flush() {
+            Ok(()) => {
+                if let Some(source) = slot.borrow_mut().take() {
+                    source.keep();
+                }
+                false
+            }
+            Err(WaylandError::Io(io)) if io.kind() == std::io::ErrorKind::WouldBlock => true,
+            Err(error) => {
+                tracing::warn!("cannot reach the compositor: {error}");
+                if let Some(source) = slot.borrow_mut().take() {
+                    source.keep();
+                }
+                if connection_lost(&error) {
+                    on_lost();
+                }
+                false
+            }
+        }
+    }) {
+        Ok(source) => {
+            writing.borrow_mut().replace(source);
+        }
+        Err(error) => tracing::warn!("cannot wait to flush to the compositor: {error}"),
+    }
+}
+
 fn hung_up(connection: &Connection) -> bool {
     let backend = connection.backend();
     let fd = backend.poll_fd();
@@ -1179,7 +1251,11 @@ pub(crate) fn dispatch_until<S>(
         if done(state) {
             return Ok(());
         }
-        connection.flush()?;
+        let need_flush = match connection.flush() {
+            Ok(()) => false,
+            Err(WaylandError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock => true,
+            Err(error) => return Err(error.into()),
+        };
         let Some(guard) = connection.prepare_read() else {
             continue;
         };
@@ -1187,15 +1263,27 @@ pub(crate) fn dispatch_until<S>(
             continue;
         }
         let fd = guard.connection_fd();
-        let mut fds = [PollFd::new(&fd, PollFlags::IN)];
+        let events = if need_flush {
+            PollFlags::IN | PollFlags::OUT
+        } else {
+            PollFlags::IN
+        };
+        let mut fds = [PollFd::new(&fd, events)];
         match rustix::event::poll(&mut fds, None) {
             Ok(_) | Err(rustix::io::Errno::INTR) => {}
             Err(error) => return Err(WaylandError::Io(error.into()).into()),
         }
-        match guard.read() {
-            Ok(_) => {}
-            Err(WaylandError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {}
-            Err(error) => return Err(error.into()),
+        if fds[0]
+            .revents()
+            .intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR)
+        {
+            match guard.read() {
+                Ok(_) => {}
+                Err(WaylandError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(error) => return Err(error.into()),
+            }
+        } else {
+            drop(guard);
         }
     }
 }
@@ -1434,7 +1522,179 @@ fn bind_canvas_manager(
 
 #[cfg(test)]
 mod tests {
-    use super::{CANVAS_MAX_VERSION, CANVAS_MIN_VERSION, negotiated_canvas_version};
+    use std::{
+        cell::RefCell,
+        io::{ErrorKind, Read, Write},
+        os::unix::net::UnixStream,
+        rc::Rc,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    use wayland_client::{
+        Connection, Dispatch, QueueHandle,
+        backend::WaylandError,
+        protocol::wl_callback::{self, WlCallback},
+    };
+
+    use super::{
+        CANVAS_MAX_VERSION, CANVAS_MIN_VERSION, dispatch_until, flush_or_arm,
+        negotiated_canvas_version,
+    };
+
+    struct SyncState {
+        done: bool,
+    }
+
+    impl Dispatch<WlCallback, bool> for SyncState {
+        fn event(
+            state: &mut Self,
+            _: &WlCallback,
+            event: wl_callback::Event,
+            is_last: &bool,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let wl_callback::Event::Done { .. } = event
+                && *is_last
+            {
+                state.done = true;
+            }
+        }
+    }
+
+    #[test]
+    fn dispatch_until_retries_flush_on_would_block() {
+        let (client, mut server) = UnixStream::pair().expect("socketpair");
+        let connection = Connection::from_socket(client).expect("wayland connection");
+        let mut queue = connection.new_event_queue::<SyncState>();
+        let handle = queue.handle();
+        let display = connection.display();
+
+        // Fill the client->server Unix socket buffer until flush hits WouldBlock.
+        let mut blocked = false;
+        let mut sent = 0usize;
+        for _ in 0..400 {
+            for _ in 0..256 {
+                display.sync(&handle, false);
+                sent += 1;
+            }
+            match connection.flush() {
+                Ok(()) => {}
+                Err(WaylandError::Io(io)) if io.kind() == ErrorKind::WouldBlock => {
+                    blocked = true;
+                    break;
+                }
+                Err(error) => panic!("unexpected flush error: {error}"),
+            }
+        }
+        assert!(
+            blocked,
+            "expected socket buffer to fill and return WouldBlock"
+        );
+
+        // Queue one final sync whose callback id we will answer after draining.
+        display.sync(&handle, true);
+        sent += 1;
+        let expected_bytes = sent * 12;
+
+        let responder = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(15));
+            let mut received = Vec::with_capacity(expected_bytes);
+            let mut chunk = [0u8; 8192];
+            while received.len() < expected_bytes {
+                let n = server.read(&mut chunk).expect("server read");
+                if n == 0 {
+                    return;
+                }
+                received.extend_from_slice(&chunk[..n]);
+            }
+            let last_offset = expected_bytes - 12;
+            let last_cb_id = u32::from_ne_bytes(
+                received[last_offset + 8..last_offset + 12]
+                    .try_into()
+                    .unwrap(),
+            );
+            let mut reply = [0u8; 24];
+            // wl_callback@last_cb_id.done(0)
+            reply[0..4].copy_from_slice(&last_cb_id.to_ne_bytes());
+            reply[4..8].copy_from_slice(&(12u32 << 16).to_ne_bytes());
+            reply[8..12].copy_from_slice(&0u32.to_ne_bytes());
+            // wl_display@1.delete_id(last_cb_id)
+            reply[12..16].copy_from_slice(&1u32.to_ne_bytes());
+            reply[16..20].copy_from_slice(&((12u32 << 16) | 1).to_ne_bytes());
+            reply[20..24].copy_from_slice(&last_cb_id.to_ne_bytes());
+            let _ = server.write_all(&reply);
+        });
+
+        let mut state = SyncState { done: false };
+        let result = dispatch_until(&connection, &mut queue, &mut state, |s| s.done);
+        drop(display);
+        drop(handle);
+        drop(queue);
+        drop(connection);
+        responder.join().expect("responder thread");
+        result.expect("dispatch_until must retry flush on WouldBlock");
+        assert!(state.done);
+    }
+
+    #[test]
+    fn flush_or_arm_retries_on_writable_after_would_block() {
+        let mut main_loop = meridian_loop::Loop::new().expect("event loop");
+        let (client, mut server) = UnixStream::pair().expect("socketpair");
+        let connection = Connection::from_socket(client).expect("wayland connection");
+        let queue = connection.new_event_queue::<SyncState>();
+        let handle = queue.handle();
+        let display = connection.display();
+
+        let writing = Rc::new(RefCell::new(None));
+        let mut sent = 0usize;
+        for _ in 0..400 {
+            for _ in 0..256 {
+                display.sync(&handle, false);
+                sent += 1;
+            }
+            flush_or_arm(&connection, &writing, || {});
+            if writing.borrow().is_some() {
+                break;
+            }
+        }
+        assert!(
+            writing.borrow().is_some(),
+            "expected flush_or_arm to register writable retry source on WouldBlock"
+        );
+
+        let expected_bytes = sent * 12;
+        let reader = thread::spawn(move || {
+            let mut total = 0usize;
+            let mut chunk = [0u8; 8192];
+            while total < expected_bytes {
+                let n = server.read(&mut chunk).expect("server read");
+                if n == 0 {
+                    break;
+                }
+                total += n;
+            }
+            total
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while writing.borrow().is_some() && Instant::now() < deadline {
+            main_loop
+                .turn(Some(Duration::from_millis(20)))
+                .expect("loop turn");
+        }
+        assert!(
+            writing.borrow().is_none(),
+            "writable callback must clear writing slot after flushing"
+        );
+        drop(display);
+        drop(handle);
+        drop(queue);
+        drop(connection);
+        let received = reader.join().expect("reader thread");
+        assert_eq!(received, expected_bytes);
+    }
 
     #[test]
     fn canvas_manager_version_check_rejects_older_wire_and_clamps_newer() {

@@ -61,6 +61,7 @@ impl Display {
             tracing::warn!("the compositor gave no activation token: {error}");
         }
         token.destroy();
+        self.flush();
         given.0
     }
 

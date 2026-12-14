@@ -283,7 +283,7 @@ fn commit_shm_image(
         id: source_id,
         size,
         object: Handed::Compositor(image_object),
-        connection: display.0.connection.clone(),
+        display: Rc::downgrade(&display.0),
     }));
     if let Some((_, object)) = live.compositor_slot.take() {
         object.destroy();
