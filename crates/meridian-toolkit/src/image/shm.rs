@@ -114,7 +114,7 @@ pub(super) fn copy_damaged_rows(
     Ok(written)
 }
 
-pub(super) fn validate_shm_geometry(
+pub(crate) fn validate_shm_geometry(
     width: u32,
     height: u32,
     stride: u32,

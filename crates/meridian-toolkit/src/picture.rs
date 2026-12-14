@@ -319,9 +319,14 @@ impl Pictures {
             return;
         }
         let cancelled_again = kept.again.take().is_some();
+        let prev_queue_len = self.picture_queue.len();
         self.picture_queue.retain(|&(queued, ..)| queued != id);
+        let pruned_again = self.picture_queue.len() < prev_queue_len;
         match kept.picture {
             Picture::Read { memory, .. } => {
+                if cancelled_again || pruned_again {
+                    kept.side = None;
+                }
                 if cancelled_again {
                     self.picture_in_flight = self.picture_in_flight.saturating_sub(1);
                     self.pump_pictures();
@@ -1193,16 +1198,18 @@ impl Pictures {
             .shm
             .as_ref()
             .ok_or_else(|| io::Error::other("no wl_shm"))?;
-        let too_large = || io::Error::other(format!("{width}x{height} is too large"));
-        let length =
-            i32::try_from(u64::from(stride) * u64::from(height)).map_err(|_| too_large())?;
-        let (Ok(shown_width), Ok(shown_height), Ok(row)) = (
-            i32::try_from(width),
-            i32::try_from(height),
-            i32::try_from(stride),
-        ) else {
-            return Err(too_large());
-        };
+        let (shown_width, shown_height, row, length) =
+            crate::image::validate_shm_geometry(width, height, stride)?;
+        let min_bytes = (u64::from(height - 1) * u64::from(stride) + u64::from(width) * 4) as usize;
+        if pixels.len() < min_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "pixel buffer too short: {} bytes for {width}x{height} stride {stride}",
+                    pixels.len()
+                ),
+            ));
+        }
         let mut file = File::from(rustix::fs::memfd_create(name, MemfdFlags::CLOEXEC)?);
         file.set_len(length.unsigned_abs().into())?;
         // The last row can stop short of the stride.
@@ -1995,6 +2002,56 @@ mod tests {
         }
         assert_eq!(shown.thumbnails.len(), 1);
         assert_eq!(pictures.id_to_path[&id].1, 2);
+    }
+
+    #[test]
+    fn let_go_clears_side_when_cancelling_in_flight_upscale() {
+        use crate::draw::Pictures as _;
+
+        let (_event_loop, connection, mut pictures) = test_pictures();
+        let path = Path::new("/tmp/upscale_cancel.svg");
+        let id = insert_read_picture(&mut pictures, &connection, path, (32, 32), 2048, true);
+
+        let mut shown = Shown::default();
+        {
+            let mut asking = shown.begin(&mut pictures);
+            assert!(asking.picture(path, (128.0, 128.0), false).is_some());
+            asking.commit();
+        }
+        assert_eq!(pictures.kept[&id].side, Some(128));
+        assert!(pictures.kept[&id].again.is_some());
+
+        // Hide the picture while the upscale re-decode is still in flight.
+        {
+            let mut asking = shown.begin(&mut pictures);
+            asking.commit();
+        }
+        assert!(pictures.kept[&id].again.is_none());
+        assert_eq!(
+            pictures.kept[&id].side, None,
+            "hiding during an in-flight upscale must reset requested side"
+        );
+    }
+
+    #[test]
+    fn shm_buffer_rejects_empty_narrow_stride_and_short_pixels() {
+        use wayland_client::Proxy;
+
+        let (_event_loop, connection, mut pictures) = test_pictures();
+        pictures.shm = Some(WlShm::inert(connection.backend().downgrade()));
+
+        assert!(pictures.shm_buffer("empty-w", 0, 4, 16, &[0; 64]).is_err());
+        assert!(pictures.shm_buffer("empty-h", 4, 0, 16, &[0; 64]).is_err());
+        assert!(
+            pictures
+                .shm_buffer("bad-stride", 4, 4, 12, &[0; 64])
+                .is_err()
+        );
+        assert!(
+            pictures
+                .shm_buffer("short-buf", 4, 4, 16, &[0; 32])
+                .is_err()
+        );
     }
 }
 
