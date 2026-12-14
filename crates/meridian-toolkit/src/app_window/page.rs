@@ -262,14 +262,19 @@ impl<M> Page<M> {
 
 impl<M: 'static> Page<M> {
     /// The same page, mapping its messages through `told`.
-    pub fn map<N: 'static>(self, told: impl Fn(M) -> N + 'static) -> Page<N> {
+    pub fn map<N: 'static, F: Fn(M) -> N + 'static>(self, told: F) -> Page<N> {
+        let meta = crate::view::MapperMeta::of::<F>();
         let told: Rc<dyn Fn(M) -> N> = Rc::new(told);
-        self.mapped(&told)
+        self.mapped_meta(&told, meta)
     }
 
-    fn mapped<N: 'static>(self, told: &Rc<dyn Fn(M) -> N>) -> Page<N> {
+    fn mapped_meta<N: 'static>(
+        self,
+        told: &Rc<dyn Fn(M) -> N>,
+        meta: crate::view::MapperMeta,
+    ) -> Page<N> {
         Page {
-            content: self.content.mapped(told),
+            content: self.content.mapped_meta(told, meta),
             key: self.key,
             scrolled: self.scrolled,
             under_toolbar: self.under_toolbar,
@@ -279,15 +284,15 @@ impl<M: 'static> Page<M> {
             subtitle: self.subtitle,
             back: self.back.map(&**told),
             leading: (self.leading.into_iter())
-                .map(|view| view.mapped(told))
+                .map(|view| view.mapped_meta(told, meta))
                 .collect(),
-            up: self.up.map(|view| view.mapped(told)),
-            middle: self.middle.map(|view| view.mapped(told)),
+            up: self.up.map(|view| view.mapped_meta(told, meta)),
+            middle: self.middle.map(|view| view.mapped_meta(told, meta)),
             actions: (self.actions.into_iter())
-                .map(|view| view.mapped(told))
+                .map(|view| view.mapped_meta(told, meta))
                 .collect(),
             menu: (self.menu.into_iter())
-                .map(|item| item.mapped(told))
+                .map(|item| item.mapped_meta(told, meta))
                 .collect(),
             submenu: self.submenu.map(|submenu| Submenu {
                 title: submenu.title,
@@ -295,22 +300,22 @@ impl<M: 'static> Page<M> {
                 sections: (submenu.sections.into_iter())
                     .map(|section| {
                         (section.into_iter())
-                            .map(|item| item.mapped(told))
+                            .map(|item| item.mapped_meta(told, meta))
                             .collect()
                     })
                     .collect(),
             }),
-            pinned: self.pinned.map(|view| view.mapped(told)),
-            sticky_overlay: self.sticky_overlay.map(|view| view.mapped(told)),
+            pinned: self.pinned.map(|view| view.mapped_meta(told, meta)),
+            sticky_overlay: self.sticky_overlay.map(|view| view.mapped_meta(told, meta)),
             placed: self.placed.map(|placed| {
                 let told = Rc::clone(told);
                 Rc::new(move |at| told(placed(at))) as Rc<dyn Fn(Placed) -> N>
             }),
-            pill: self.pill.map(|view| view.mapped(told)),
+            pill: self.pill.map(|view| view.mapped_meta(told, meta)),
             over: self
                 .over
                 .into_iter()
-                .map(|view| view.mapped(told))
+                .map(|view| view.mapped_meta(told, meta))
                 .collect(),
         }
     }

@@ -61,15 +61,20 @@ pub struct MenuItem<M> {
 impl<M> MenuItem<M> {
     /// Transforms the message produced by this item and any nested submenu or
     /// strip items using `told`.
-    pub fn map<N: 'static>(self, told: impl Fn(M) -> N + 'static) -> MenuItem<N>
+    pub fn map<N: 'static, F: Fn(M) -> N + 'static>(self, told: F) -> MenuItem<N>
     where
         M: 'static,
     {
+        let meta = crate::view::MapperMeta::of::<F>();
         let told: std::rc::Rc<dyn Fn(M) -> N> = std::rc::Rc::new(told);
-        self.mapped(&told)
+        self.mapped_meta(&told, meta)
     }
 
-    pub(crate) fn mapped<N: 'static>(self, told: &std::rc::Rc<dyn Fn(M) -> N>) -> MenuItem<N>
+    pub(crate) fn mapped_meta<N: 'static>(
+        self,
+        told: &std::rc::Rc<dyn Fn(M) -> N>,
+        meta: crate::view::MapperMeta,
+    ) -> MenuItem<N>
     where
         M: 'static,
     {
@@ -86,18 +91,26 @@ impl<M> MenuItem<M> {
             submenu: self.submenu.map(|sections| {
                 sections
                     .into_iter()
-                    .map(|items| items.into_iter().map(|item| item.mapped(told)).collect())
+                    .map(|items| {
+                        items
+                            .into_iter()
+                            .map(|item| item.mapped_meta(told, meta))
+                            .collect()
+                    })
                     .collect()
             }),
             inline_submenu: self.inline_submenu,
-            leading: self.leading.map(|view| view.mapped(told)),
+            leading: self.leading.map(|view| view.mapped_meta(told, meta)),
             shortcut: self.shortcut,
             enabled: self.enabled,
             heading: self.heading,
             destructive: self.destructive,
-            strip: self
-                .strip
-                .map(|items| items.into_iter().map(|item| item.mapped(told)).collect()),
+            strip: self.strip.map(|items| {
+                items
+                    .into_iter()
+                    .map(|item| item.mapped_meta(told, meta))
+                    .collect()
+            }),
         }
     }
 
