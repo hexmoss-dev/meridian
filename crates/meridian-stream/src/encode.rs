@@ -153,6 +153,12 @@ struct FrameGeometry {
     range: Range,
 }
 
+struct Setup {
+    gpu: Rc<Gpu>,
+    imported: Vec<Imported>,
+    geometry: FrameGeometry,
+}
+
 impl Encoder {
     /// An encoder of `images` on the GPU numbered `device`, falling back from
     /// Vulkan Video H.265 to Vulkan Video H.264 to openh264 on the CPU within
@@ -162,6 +168,31 @@ impl Encoder {
     /// When the GPU does not take the images, or no accepted codec encodes at
     /// their size.
     pub fn new(device: u64, images: &[Planes], asked: Asked) -> Result<Self, EncodeError> {
+        let setup = Self::prepare(device, images, asked)?;
+        match Self::try_gpu(setup, asked) {
+            Ok(encoder) => Ok(encoder),
+            Err((Some(setup), error)) => {
+                if asked.codecs & wire::CODEC_H264 != 0 {
+                    return Self::with_cpu(setup.gpu, setup.imported, setup.geometry, asked);
+                }
+                Err(error)
+            }
+            Err((None, error)) => Err(error),
+        }
+    }
+
+    /// A GPU encoder of `images` on `device` within `asked.codecs`, without
+    /// falling back to the CPU.
+    ///
+    /// # Errors
+    /// When the GPU does not take the images, or no accepted codec encodes on
+    /// the GPU at their size.
+    pub fn new_gpu(device: u64, images: &[Planes], asked: Asked) -> Result<Self, EncodeError> {
+        let setup = Self::prepare(device, images, asked)?;
+        Self::try_gpu(setup, asked).map_err(|(_, error)| error)
+    }
+
+    fn prepare(device: u64, images: &[Planes], asked: Asked) -> Result<Setup, EncodeError> {
         let first = images.first().ok_or(EncodeError::NoImage(0))?;
         let size = (first.width, first.height);
         // A picture coded in the panel's rows takes each upright pixel from
@@ -175,6 +206,19 @@ impl Encoder {
             .iter()
             .map(|image| Imported::new(&gpu, image))
             .collect::<Result<_, _>>()?;
+        Ok(Setup {
+            gpu,
+            imported,
+            geometry: FrameGeometry {
+                from_panel,
+                size,
+                picture,
+                range: asked.range,
+            },
+        })
+    }
+
+    fn try_gpu(setup: Setup, asked: Asked) -> Result<Self, (Option<Setup>, EncodeError)> {
         let settings = video::Settings {
             quality: Quality::Standard,
             pictures: asked.pictures,
@@ -185,12 +229,6 @@ impl Encoder {
             kept: asked.kept,
             quality_level: if asked.sharper { BEST_LEVEL } else { 0 },
         };
-        let geometry = FrameGeometry {
-            from_panel,
-            size,
-            picture,
-            range: asked.range,
-        };
         let mut gpu_error = None;
         for (bit, codec) in [
             (wire::CODEC_H265, nal::Codec::H265),
@@ -199,18 +237,21 @@ impl Encoder {
             if asked.codecs & bit == 0 {
                 continue;
             }
-            match VideoEncoder::new_codec(&gpu, codec, picture, settings) {
-                Ok(encoder) => return Self::with_gpu(gpu, imported, geometry, encoder),
+            match VideoEncoder::new_codec(&setup.gpu, codec, setup.geometry.picture, settings) {
+                Ok(encoder) => {
+                    return Self::with_gpu(setup.gpu, setup.imported, setup.geometry, encoder)
+                        .map_err(|error| (None, error));
+                }
                 Err(error) => {
                     tracing::info!("not encoding {codec:?} on the GPU: {error}");
                     gpu_error = Some(error);
                 }
             }
         }
-        if asked.codecs & wire::CODEC_H264 != 0 {
-            return Self::with_cpu(gpu, imported, geometry, asked);
-        }
-        Err(gpu_error.map_or(EncodeError::NoCodec, EncodeError::Gpu))
+        Err((
+            Some(setup),
+            gpu_error.map_or(EncodeError::NoCodec, EncodeError::Gpu),
+        ))
     }
 
     fn with_gpu(
