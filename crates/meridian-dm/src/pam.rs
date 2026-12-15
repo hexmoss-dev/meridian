@@ -11,10 +11,11 @@ use std::{
 
 use libpam_sys::{
     PAM_BUF_ERR, PAM_CHANGE_EXPIRED_AUTHTOK, PAM_CONV_ERR, PAM_DELETE_CRED, PAM_ERROR_MSG,
-    PAM_ESTABLISH_CRED, PAM_NEW_AUTHTOK_REQD, PAM_PROMPT_ECHO_OFF, PAM_PROMPT_ECHO_ON, PAM_SUCCESS,
-    PAM_TEXT_INFO, PAM_TTY, PAM_USER, pam_acct_mgmt, pam_authenticate, pam_chauthtok,
-    pam_close_session, pam_conv, pam_end, pam_get_item, pam_getenvlist, pam_handle, pam_message,
-    pam_open_session, pam_putenv, pam_response, pam_set_item, pam_setcred, pam_start, pam_strerror,
+    PAM_ESTABLISH_CRED, PAM_NEW_AUTHTOK_REQD, PAM_PROMPT_ECHO_OFF, PAM_PROMPT_ECHO_ON,
+    PAM_REFRESH_CRED, PAM_SUCCESS, PAM_TEXT_INFO, PAM_TTY, PAM_USER, pam_acct_mgmt,
+    pam_authenticate, pam_chauthtok, pam_close_session, pam_conv, pam_end, pam_get_item,
+    pam_getenvlist, pam_handle, pam_message, pam_open_session, pam_putenv, pam_response,
+    pam_set_item, pam_setcred, pam_start, pam_strerror,
 };
 
 use zeroize::Zeroize;
@@ -119,6 +120,23 @@ impl Pam {
         // SAFETY: the handle is PAM's, started in `start`.
         let result = unsafe { pam_authenticate(self.handle, 0) };
         self.check(result)
+    }
+
+    /// Checks that whoever answers the conversation is the user and refreshes
+    /// PAM credentials so session unlock modules (such as keyring unlock) run.
+    ///
+    /// # Errors
+    /// Why they are not.
+    pub fn verify_and_unlock(&mut self) -> Result<(), PamError> {
+        self.verify()?;
+        // SAFETY: the handle is PAM's, started in `start`; refreshing
+        // credentials triggers unlock modules without establishing credentials
+        // that Drop would delete.
+        let result = unsafe { pam_setcred(self.handle, PAM_REFRESH_CRED) };
+        if result != PAM_SUCCESS {
+            tracing::debug!("pam_setcred(PAM_REFRESH_CRED) returned {result}");
+        }
+        Ok(())
     }
 
     /// Checks that whoever answers the conversation is the user, and that
