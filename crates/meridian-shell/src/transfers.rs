@@ -5,6 +5,7 @@ use std::{
     cell::{Cell, RefCell},
     f32::consts::FRAC_PI_2,
     rc::{Rc, Weak},
+    time::{Duration, Instant},
 };
 
 use futures_util::StreamExt;
@@ -35,6 +36,8 @@ const MAX_APP_ID_BYTES: usize = 256;
 const MAX_JOBS_PER_SENDER: usize = 32;
 /// Caps total rows kept and rendered across all reporting applications.
 const MAX_TOTAL_JOBS: usize = 128;
+/// Caps progress-only redraw notifications to 20 Hz during rapid bursts.
+const PROGRESS_COALESCE: Duration = Duration::from_millis(50);
 
 const CARD_MIN_WIDTH: f32 = 300.0;
 const CARD_MAX_WIDTH: f32 = 360.0;
@@ -122,17 +125,54 @@ pub struct Summary {
     pub failed: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChangeKind {
+    None,
+    Progress,
+    Immediate,
+}
+
+fn progress_percent(progress: Option<f32>) -> Option<u8> {
+    progress.map(|fraction| (fraction.clamp(0.0, 1.0) * 100.0).round() as u8)
+}
+
+fn visible_change(previous: &Transfer, next: &Transfer) -> ChangeKind {
+    if previous.state != next.state
+        || previous.cancellable != next.cancellable
+        || previous.can_open != next.can_open
+    {
+        return ChangeKind::Immediate;
+    }
+    if previous.title != next.title
+        || previous.detail != next.detail
+        || progress_percent(previous.progress) != progress_percent(next.progress)
+    {
+        return ChangeKind::Progress;
+    }
+    ChangeKind::None
+}
+
 #[derive(Default)]
 struct Registry {
     entries: Vec<Transfer>,
 }
 
 impl Registry {
-    fn report(&mut self, sender: &str, id: String, info: &Properties) -> Result<(), Refusal> {
+    fn report(
+        &mut self,
+        sender: &str,
+        id: String,
+        info: &Properties,
+    ) -> Result<ChangeKind, Refusal> {
         let entry = parse_transfer(sender, id, info)?;
         if let Some(existing) = self.entries.iter_mut().find(|kept| kept.key == entry.key) {
+            let change = visible_change(existing, &entry);
+            if change == ChangeKind::None {
+                existing.app_id = entry.app_id;
+                return Ok(ChangeKind::None);
+            }
             *existing = entry;
-            return Ok(());
+            return Ok(change);
         }
         let by_sender = self
             .entries
@@ -146,7 +186,7 @@ impl Registry {
             ));
         }
         self.entries.push(entry);
-        Ok(())
+        Ok(ChangeKind::Immediate)
     }
 
     fn remove(&mut self, sender: &str, id: &str) -> bool {
@@ -282,27 +322,106 @@ fn truncate_utf8(text: &str, limit: usize) -> String {
 
 type Changed = Rc<dyn Fn()>;
 
-pub struct Transfers {
-    registry: RefCell<Registry>,
+#[derive(Default)]
+struct Notifier {
     followers: RefCell<Vec<(u64, Changed)>>,
     next_follower: Cell<u64>,
+    last_notified: Cell<Option<Instant>>,
+    pending: RefCell<Option<meridian_loop::Source>>,
+}
+
+impl Notifier {
+    fn follow(&self, changed: impl Fn() + 'static) -> u64 {
+        let id = self.next_follower.get();
+        self.next_follower.set(id + 1);
+        self.followers.borrow_mut().push((id, Rc::new(changed)));
+        id
+    }
+
+    fn unfollow(&self, id: u64) {
+        self.followers.borrow_mut().retain(|(kept, _)| *kept != id);
+    }
+
+    fn emit(&self) {
+        let followers: Vec<Changed> = self
+            .followers
+            .borrow()
+            .iter()
+            .map(|(_, changed)| Rc::clone(changed))
+            .collect();
+        for changed in followers {
+            changed();
+        }
+    }
+
+    fn notify(self: &Rc<Self>, kind: ChangeKind, coalesce: Duration) {
+        match kind {
+            ChangeKind::None => {}
+            ChangeKind::Immediate => {
+                self.pending.borrow_mut().take();
+                self.last_notified.set(Some(Instant::now()));
+                self.emit();
+            }
+            ChangeKind::Progress => {
+                let now = Instant::now();
+                let remaining = self
+                    .last_notified
+                    .get()
+                    .and_then(|last| coalesce.checked_sub(now.saturating_duration_since(last)))
+                    .filter(|delay| !delay.is_zero());
+                let Some(delay) = remaining else {
+                    self.pending.borrow_mut().take();
+                    self.last_notified.set(Some(now));
+                    self.emit();
+                    return;
+                };
+                if self.pending.borrow().is_some() {
+                    return;
+                }
+                let weak = Rc::downgrade(self);
+                let timer = meridian_loop::after(delay, move || {
+                    if let Some(notifier) = weak.upgrade() {
+                        notifier.pending.borrow_mut().take();
+                        notifier.last_notified.set(Some(Instant::now()));
+                        notifier.emit();
+                    }
+                });
+                self.pending.replace(Some(timer));
+            }
+        }
+    }
+}
+
+pub struct Transfers {
+    registry: RefCell<Registry>,
+    notifier: Rc<Notifier>,
+    dock_placed: Rc<Cell<bool>>,
+    _dock_config: config::Following,
     actions: Actions,
     watching: RefCell<Option<meridian_loop::Task>>,
 }
 
 impl Transfers {
     pub fn serve(application: &Actions) -> Rc<Self> {
+        let dock_placed = Rc::new(Cell::new(dock_applet_placed_in(
+            &config::get::<groups::Dock>(),
+        )));
+        let placed_flag = Rc::clone(&dock_placed);
+        let dock_config = config::follow::<groups::Dock>(move |dock| {
+            placed_flag.set(dock_applet_placed_in(&dock));
+        });
         let transfers = Rc::new(Self {
             registry: RefCell::default(),
-            followers: RefCell::default(),
-            next_follower: Cell::new(0),
+            notifier: Rc::default(),
+            dock_placed,
+            _dock_config: dock_config,
             actions: application.clone(),
             watching: RefCell::default(),
         });
         let weak = Rc::downgrade(&transfers);
         application.serve(PATH, INTROSPECTION, move |actions, call| {
             let answered = match weak.upgrade() {
-                Some(transfers) => transfers.handle_call(&call, dock_applet_placed),
+                Some(transfers) => transfers.handle_call(&call, || transfers.dock_placed.get()),
                 None => Err((bus::error::FAILED, "shell is shutting down".to_owned())),
             };
             actions.reply(&call, answered);
@@ -315,14 +434,11 @@ impl Transfers {
     }
 
     pub fn follow(&self, changed: impl Fn() + 'static) -> u64 {
-        let id = self.next_follower.get();
-        self.next_follower.set(id + 1);
-        self.followers.borrow_mut().push((id, Rc::new(changed)));
-        id
+        self.notifier.follow(changed)
     }
 
     pub fn unfollow(&self, id: u64) {
-        self.followers.borrow_mut().retain(|(kept, _)| *kept != id);
+        self.notifier.unfollow(id);
     }
 
     pub fn is_empty(&self) -> bool {
@@ -382,34 +498,21 @@ impl Transfers {
         call: &Message,
         is_shown: impl FnOnce() -> bool,
     ) -> Result<Return, Refusal> {
-        let (reply, changed) = dispatch(&mut self.registry.borrow_mut(), call, is_shown)?;
-        if changed {
-            self.notify();
-        }
+        let (reply, change) = dispatch(&mut self.registry.borrow_mut(), call, is_shown)?;
+        self.notifier.notify(change, PROGRESS_COALESCE);
         Ok(reply.into_return())
     }
 
     fn sender_left(&self, sender: &str) {
         if self.registry.borrow_mut().remove_sender(sender) {
-            self.notify();
-        }
-    }
-
-    fn notify(&self) {
-        let followers: Vec<Changed> = self
-            .followers
-            .borrow()
-            .iter()
-            .map(|(_, changed)| Rc::clone(changed))
-            .collect();
-        for changed in followers {
-            changed();
+            self.notifier
+                .notify(ChangeKind::Immediate, PROGRESS_COALESCE);
         }
     }
 }
 
-fn dock_applet_placed() -> bool {
-    meridian_applets::dock_applets(&config::get::<groups::Dock>())
+fn dock_applet_placed_in(dock: &groups::Dock) -> bool {
+    meridian_applets::dock_applets(dock)
         .iter()
         .any(|instance| meridian_applets::kind(instance) == APPLET_ID)
 }
@@ -433,7 +536,7 @@ fn dispatch(
     registry: &mut Registry,
     call: &Message,
     is_shown: impl FnOnce() -> bool,
-) -> Result<(Reply, bool), Refusal> {
+) -> Result<(Reply, ChangeKind), Refusal> {
     let header = call.header();
     if let Some(interface) = header.interface()
         && interface.as_str() != INTERFACE
@@ -450,13 +553,17 @@ fn dispatch(
     match header.member().map(zbus::names::MemberName::as_str) {
         Some("Report") => {
             let (id, info) = bus::args::<(String, Properties)>(call)?;
-            registry.report(sender, id, &info)?;
-            Ok((Reply::Shown(is_shown()), true))
+            let change = registry.report(sender, id, &info)?;
+            Ok((Reply::Shown(is_shown()), change))
         }
         Some("Remove") => {
             let (id,) = bus::args::<(String,)>(call)?;
-            let changed = registry.remove(sender, &id);
-            Ok((Reply::Empty, changed))
+            let change = if registry.remove(sender, &id) {
+                ChangeKind::Immediate
+            } else {
+                ChangeKind::None
+            };
+            Ok((Reply::Empty, change))
         }
         Some(member) => Err((
             bus::error::UNKNOWN_METHOD,
@@ -844,11 +951,12 @@ mod tests {
             .unwrap()
             .build(&("job-1", props(&[("title", Value::from("Copy"))])))
             .unwrap();
-        let (reply, changed) = dispatch(&mut reg, &report, || true).unwrap();
-        assert!(changed);
+        let (reply, change) = dispatch(&mut reg, &report, || true).unwrap();
+        assert_eq!(change, ChangeKind::Immediate);
         assert_eq!(reply, Reply::Shown(true));
 
-        let (reply, _) = dispatch(&mut reg, &report, || false).unwrap();
+        let (reply, change) = dispatch(&mut reg, &report, || false).unwrap();
+        assert_eq!(change, ChangeKind::None);
         assert_eq!(reply, Reply::Shown(false));
 
         let remove = Message::method_call(PATH, "Remove")
@@ -861,11 +969,11 @@ mod tests {
             .unwrap();
         assert_eq!(
             dispatch(&mut reg, &remove, || true).unwrap(),
-            (Reply::Empty, true)
+            (Reply::Empty, ChangeKind::Immediate)
         );
         assert_eq!(
             dispatch(&mut reg, &remove, || true).unwrap(),
-            (Reply::Empty, false)
+            (Reply::Empty, ChangeKind::None)
         );
 
         let unknown = Message::method_call(PATH, "Pause")
@@ -942,5 +1050,109 @@ mod tests {
             width <= CARD_MAX_WIDTH + 30.0,
             "transfers card must stay capped, got {width}px"
         );
+    }
+
+    #[test]
+    fn report_deduplicates_identical_and_sub_percent_progress_updates() {
+        let mut reg = Registry::default();
+        let initial = props(&[
+            ("title", Value::from("Copying Archive")),
+            ("detail", Value::from("50 MB of 100 MB")),
+            ("progress", Value::from(0.500)),
+        ]);
+        assert_eq!(
+            reg.report(":1.1", "job".into(), &initial).unwrap(),
+            ChangeKind::Immediate
+        );
+
+        // Identical repeat produces no change.
+        assert_eq!(
+            reg.report(":1.1", "job".into(), &initial).unwrap(),
+            ChangeKind::None
+        );
+
+        // Sub-percent progress jitter within the same rounded percent skips redraw.
+        let jitter = props(&[
+            ("title", Value::from("Copying Archive")),
+            ("detail", Value::from("50 MB of 100 MB")),
+            ("progress", Value::from(0.504)),
+        ]);
+        assert_eq!(
+            reg.report(":1.1", "job".into(), &jitter).unwrap(),
+            ChangeKind::None
+        );
+
+        // Crossing into the next percent triggers a coalescable progress update.
+        let next_percent = props(&[
+            ("title", Value::from("Copying Archive")),
+            ("detail", Value::from("50 MB of 100 MB")),
+            ("progress", Value::from(0.506)),
+        ]);
+        assert_eq!(
+            reg.report(":1.1", "job".into(), &next_percent).unwrap(),
+            ChangeKind::Progress
+        );
+
+        // State change notifies immediately.
+        let done = props(&[
+            ("title", Value::from("Copying Archive")),
+            ("detail", Value::from("50 MB of 100 MB")),
+            ("progress", Value::from(1.0)),
+            ("state", Value::from("done")),
+        ]);
+        assert_eq!(
+            reg.report(":1.1", "job".into(), &done).unwrap(),
+            ChangeKind::Immediate
+        );
+    }
+
+    #[test]
+    fn rapid_progress_bursts_coalesce_and_immediate_flushes_pending_timer() {
+        let mut running = meridian_loop::Loop::new().expect("event loop");
+        let notifier = Rc::new(Notifier::default());
+        let calls = Rc::new(Cell::new(0_u32));
+        let calls_cb = Rc::clone(&calls);
+        let _id = notifier.follow(move || calls_cb.set(calls_cb.get() + 1));
+
+        let coalesce = Duration::from_millis(25);
+        // Burst of 10 rapid progress updates emits once immediately and once after coalesce.
+        for _ in 0..10 {
+            notifier.notify(ChangeKind::Progress, coalesce);
+        }
+        assert_eq!(calls.get(), 1);
+        assert!(notifier.pending.borrow().is_some());
+
+        let notifier_check = Rc::clone(&notifier);
+        let calls_check = Rc::clone(&calls);
+        let _finish = meridian_loop::after(Duration::from_millis(90), move || {
+            assert_eq!(calls_check.get(), 2);
+            assert!(notifier_check.pending.borrow().is_none());
+
+            // Arm a new coalesced progress update, then immediately flush with a state change.
+            notifier_check.notify(ChangeKind::Progress, coalesce);
+            assert_eq!(calls_check.get(), 3);
+            notifier_check.notify(ChangeKind::Progress, coalesce);
+            assert_eq!(calls_check.get(), 3);
+            assert!(notifier_check.pending.borrow().is_some());
+
+            notifier_check.notify(ChangeKind::Immediate, coalesce);
+            assert_eq!(calls_check.get(), 4);
+            assert!(notifier_check.pending.borrow().is_none());
+            meridian_loop::quit();
+        });
+
+        running.run().expect("run loop");
+        assert_eq!(calls.get(), 4);
+    }
+
+    #[test]
+    fn dock_applet_placed_tracks_dock_configuration() {
+        let mut dock = groups::Dock::default();
+        assert!(dock_applet_placed_in(&dock));
+        dock.applets = vec![("center".to_owned(), "apps".to_owned())];
+        assert!(!dock_applet_placed_in(&dock));
+        dock.applets
+            .push(("center".to_owned(), APPLET_ID.to_owned()));
+        assert!(dock_applet_placed_in(&dock));
     }
 }
