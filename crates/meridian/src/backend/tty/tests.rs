@@ -3,8 +3,9 @@ use std::time::{Duration, Instant};
 use super::super::rhythm::Rhythm;
 use super::{
     flips::{cadence_for, flip_shown_timestamp, should_arm_idle_refresh},
-    pacing::hitch,
-    render::select_frame_elements,
+    pacing::{Lead, drawn_for, hitch},
+    refresh::{self, FrameActivity, IDLE_DWELL, Policy, TargetInputs},
+    render::{pre_paint_activity, select_frame_elements},
 };
 
 #[test]
@@ -167,4 +168,59 @@ fn enabling_adaptive_refresh_while_still_arms_idle_refresh() {
     assert!(!should_arm_idle_refresh(false, false, false));
     assert!(!should_arm_idle_refresh(true, true, false));
     assert!(!should_arm_idle_refresh(true, false, true));
+}
+
+#[test]
+fn pre_paint_refresh_policy_restores_period_before_target_show_time() {
+    let m120 = refresh::fake_mode(1800, 2880, 120);
+    let m30 = refresh::fake_mode(1800, 2880, 30);
+    let mut policy = Policy::new(m120);
+    policy.set_probed_for_test(vec![m30]);
+
+    let t0 = Instant::now();
+    assert!(policy.note_idle(t0));
+    let stepped_at = t0 + IDLE_DWELL;
+    let base_inputs = TargetInputs {
+        power_saver: false,
+        adaptive_enabled: true,
+        following: false,
+        animating: false,
+        app_cap_hz: None,
+        now: stepped_at,
+    };
+    assert_eq!(policy.target_mode(base_inputs), m30);
+
+    // Passive pre-paint leaves idle step-down intact until scene change is known.
+    assert_eq!(
+        pre_paint_activity(false, false, false),
+        FrameActivity::Passive
+    );
+    assert_eq!(
+        pre_paint_activity(false, false, true),
+        FrameActivity::Visual
+    );
+    assert_eq!(pre_paint_activity(true, false, false), FrameActivity::Input);
+    assert_eq!(pre_paint_activity(false, true, false), FrameActivity::Input);
+
+    // Animating frame restores 120 Hz before pacing timestamp calculation.
+    let wake_at = stepped_at + Duration::from_millis(2);
+    policy.note_frame(pre_paint_activity(true, false, false));
+    let restored = policy.target_mode(TargetInputs {
+        animating: true,
+        now: wake_at,
+        ..base_inputs
+    });
+    assert_eq!(restored, m120);
+
+    let lead = Lead {
+        ahead: Duration::from_millis(2),
+        least: Duration::from_millis(1),
+    };
+    let old_period = Duration::from_nanos(1_000_000_000_000 / 30_000);
+    let restored_period = Duration::from_nanos(1_000_000_000_000 / 120_000);
+    let stale_at = drawn_for(wake_at, stepped_at, old_period, lead, false);
+    let active_at = drawn_for(wake_at, stepped_at, restored_period, lead, false);
+    assert_eq!(stale_at - stepped_at, old_period);
+    assert_eq!(active_at - stepped_at, restored_period);
+    assert!(stale_at - active_at > Duration::from_millis(20));
 }
