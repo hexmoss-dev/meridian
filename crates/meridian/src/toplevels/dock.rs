@@ -111,52 +111,63 @@ impl Dock {
 
 impl State {
     pub(crate) fn publish_dock(&mut self) {
-        let popup_box = self.active_window_popup_box();
-        self.dock.managers.retain_mut(|(manager, told)| {
-            if !manager.is_alive() {
-                return false;
-            }
-            if manager.version() >= 6 && *told != Some(popup_box) {
-                *told = Some(popup_box);
-                manager.popup(
-                    popup_box.loc.x,
-                    popup_box.loc.y,
-                    popup_box.size.w,
-                    popup_box.size.h,
-                );
-            }
-            true
-        });
+        if self.dock.managers.is_empty() && self.dock.boxes.is_empty() && self.dock.icons.is_empty()
+        {
+            return;
+        }
+        if !self.dock.managers.is_empty() {
+            let popup_box = self.active_window_popup_box();
+            self.dock.managers.retain_mut(|(manager, told)| {
+                if !manager.is_alive() {
+                    return false;
+                }
+                if manager.version() >= 6 && *told != Some(popup_box) {
+                    *told = Some(popup_box);
+                    manager.popup(
+                        popup_box.loc.x,
+                        popup_box.loc.y,
+                        popup_box.size.w,
+                        popup_box.size.h,
+                    );
+                }
+                true
+            });
+        }
+        if !self.dock.boxes.is_empty() {
+            let mut boxes = std::mem::take(&mut self.dock.boxes);
+            boxes.retain_mut(|window_box| {
+                let Some(window) = self.shell.window(window_box.window) else {
+                    return false;
+                };
+                self.tell_box(window_box, window);
+                true
+            });
+            self.dock.boxes = boxes;
+        }
+        if !self.dock.icons.is_empty() {
+            self.publish_dock_icons();
+        }
+    }
 
-        let mut boxes = std::mem::take(&mut self.dock.boxes);
-        boxes.retain_mut(|window_box| {
-            let Some(window) = self.shell.window(window_box.window) else {
-                return false;
-            };
-            self.tell_box(window_box, window);
-            true
-        });
-        self.dock.boxes = boxes;
-
+    fn publish_dock_icons(&mut self) {
         // The dock draws what it is given, and is captured as it shows:
         // windows kept out of captures it is given no pictures of, live or
         // not.
-        let kept_out = self.shell.kept_out();
-        let programs = self
-            .x11
-            .as_ref()
-            .map(|x11| x11.icons.clone())
-            .unwrap_or_default();
+        let mut kept_out: Option<Vec<WindowId>> = None;
+        let programs = self.x11.as_ref().map(|x11| &x11.icons);
         let mut icons = std::mem::take(&mut self.dock.icons);
         icons.retain_mut(|window_icon| {
             let Some(window) = self.shell.window(window_icon.window) else {
                 return false;
             };
-            let icon = icon_of(window, &programs);
-            let preview = (window.minimized
-                && window.minimizations != window_icon.previewed
-                && !kept_out.contains(&window.id))
-            .then(|| (window.minimizations, window.preview.clone()));
+            let icon = icon_of(window, programs);
+            let preview = if window.minimized && window.minimizations != window_icon.previewed {
+                let kept_out = kept_out.get_or_insert_with(|| self.shell.kept_out());
+                (!kept_out.contains(&window.id))
+                    .then(|| (window.minimizations, window.preview.clone()))
+            } else {
+                None
+            };
             let attention = window.attention;
             if window_icon.told.as_ref() != Some(&icon) {
                 Self::tell_icon(&window_icon.resource, &icon);
@@ -203,19 +214,23 @@ impl State {
             window_box.told_identifier = true;
             window_box.resource.identifier(identifier);
         }
-        let workspace = self
-            .shell
-            .workspaces
-            .output_of(window.workspace)
-            .map(|output| (output.to_owned(), self.workspace_number(window)));
         if window_box.resource.version() >= 5
-            && let Some(workspace) = workspace
-            && window_box.told_workspace.as_ref() != Some(&workspace)
+            && let Some(output) = self.shell.workspaces.output_of(window.workspace)
         {
-            window_box
-                .resource
-                .workspace(workspace.0.clone(), workspace.1.to_string());
-            window_box.told_workspace = Some(workspace);
+            let number = self.workspace_number(window);
+            let same =
+                window_box
+                    .told_workspace
+                    .as_ref()
+                    .is_some_and(|(told_output, told_number)| {
+                        told_output == output && *told_number == number
+                    });
+            if !same {
+                window_box
+                    .resource
+                    .workspace(output.to_owned(), number.to_string());
+                window_box.told_workspace = Some((output.to_owned(), number));
+            }
         }
         if window_box.told != Some(frame) {
             window_box.told = Some(frame);
@@ -400,10 +415,9 @@ fn give_buffer(resource: &MeridianWindowIconV1, index: u32, dmabuf: &Dmabuf) {
     );
 }
 
-fn icon_of(window: &Window, programs: &HashMap<u32, Arc<Image>>) -> Icon {
-    let program = window
-        .x11()
-        .and_then(|x11| programs.get(&x11.window_id()))
+fn icon_of(window: &Window, programs: Option<&HashMap<u32, Arc<Image>>>) -> Icon {
+    let program = programs
+        .and_then(|programs| window.x11().and_then(|x11| programs.get(&x11.window_id())))
         .cloned();
     Icon {
         set: icon::icon_of(window.wl_surface()),

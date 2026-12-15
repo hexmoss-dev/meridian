@@ -28,6 +28,7 @@ use crate::{
     window::{Window, WindowId, center},
 };
 
+pub(crate) use self::wl_output::bindings_generation as wl_output_generation;
 pub use self::{
     output::{Mode, Output, PhysicalProperties, Subpixel, WeakOutput},
     xdg_output::create_global,

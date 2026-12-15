@@ -599,6 +599,32 @@ impl State {
         }
     }
 
+    pub(crate) fn on_screen_keyboard_matches(&self, event: &Event) -> bool {
+        let Event::OnScreenKeyboard {
+            shown,
+            available,
+            height,
+            output,
+            floating,
+        } = event
+        else {
+            return false;
+        };
+        let keyboard = &self.shell.on_screen_keyboard;
+        let now_shown = keyboard.up();
+        let roomed = keyboard.roomed.as_ref().filter(|_| now_shown);
+        let same_output = match (output.as_deref(), roomed) {
+            (Some(told_name), Some(now_output)) => now_output.has_name(told_name),
+            (None, None) => true,
+            _ => false,
+        };
+        *shown == now_shown
+            && *available == self.keyboard_layer().is_some()
+            && *height == roomed.map_or(0, keyboard_room)
+            && same_output
+            && *floating == keyboard.pull.is_some()
+    }
+
     pub(crate) fn on_screen_keyboard_request(&mut self, switch: Option<Switch>) -> Response {
         if let Some(switch) = switch {
             let up = self.shell.on_screen_keyboard.up();

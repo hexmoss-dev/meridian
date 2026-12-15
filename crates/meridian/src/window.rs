@@ -904,6 +904,13 @@ impl Window {
             .unwrap_or_default()
     }
 
+    pub(crate) fn metadata_generation(&self) -> u64 {
+        if let Some(x11) = self.x11() {
+            return x11.metadata_generation();
+        }
+        self.toplevel().map_or(0, Toplevel::metadata_generation)
+    }
+
     /// What the app calls the window over xdg-toplevel-tag, which stays as
     /// its title changes.
     pub fn tag(&self) -> String {

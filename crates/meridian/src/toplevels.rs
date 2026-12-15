@@ -19,15 +19,68 @@ use self::{
 };
 use crate::{
     animation::{Kind, Spring},
+    outputs::wl_output_generation,
     shell::output_area,
     state::State,
     window::{Window, WindowId},
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PublishedKey {
+    window: WindowId,
+    metadata_generation: u64,
+    activated: bool,
+    maximized: bool,
+    minimized: bool,
+    fullscreen: bool,
+    parent: Option<WindowId>,
+    outputs_mask: u64,
+}
+
+#[derive(Debug, Default)]
+struct PublishGate {
+    published_once: bool,
+    subscribers_generation: u64,
+    last_subscribers: u64,
+    last_output_bindings: u64,
+    last_keys: Vec<PublishedKey>,
+}
+
+impl PublishGate {
+    fn mark_subscribers_changed(&mut self) {
+        self.subscribers_generation += 1;
+    }
+
+    fn matches(&self, output_bindings: u64, keys: impl Iterator<Item = PublishedKey>) -> bool {
+        if !self.published_once
+            || self.last_subscribers != self.subscribers_generation
+            || self.last_output_bindings != output_bindings
+        {
+            return false;
+        }
+        let mut iter = self.last_keys.iter();
+        for key in keys {
+            if iter.next() != Some(&key) {
+                return false;
+            }
+        }
+        iter.next().is_none()
+    }
+
+    fn record(&mut self, output_bindings: u64, keys: impl Iterator<Item = PublishedKey>) {
+        self.published_once = true;
+        self.last_subscribers = self.subscribers_generation;
+        self.last_output_bindings = output_bindings;
+        self.last_keys.clear();
+        self.last_keys.extend(keys);
+    }
+}
+
 #[derive(Debug)]
 pub struct Toplevels {
     list: ToplevelList,
     management: ToplevelManagement,
+    gate: PublishGate,
 }
 
 impl Toplevels {
@@ -36,7 +89,12 @@ impl Toplevels {
         Self {
             list: ToplevelList::new(display),
             management: ToplevelManagement::new(display),
+            gate: PublishGate::default(),
         }
+    }
+
+    pub(super) fn mark_subscribers_changed(&mut self) {
+        self.gate.mark_subscribers_changed();
     }
 
     /// The window a client's handle from the list stands for, until it is
@@ -63,17 +121,64 @@ impl Toplevels {
 
 impl State {
     pub(crate) fn publish_toplevels(&mut self) {
+        let output_bindings = wl_output_generation();
+        let can_gate = self.shell.outputs.len() <= u64::BITS as usize;
+        if can_gate
+            && self
+                .toplevels
+                .gate
+                .matches(output_bindings, self.published_keys())
+        {
+            return;
+        }
+        if can_gate {
+            let keys: Vec<PublishedKey> = self.published_keys().collect();
+            self.toplevels
+                .gate
+                .record(output_bindings, keys.into_iter());
+        } else {
+            self.toplevels.gate.published_once = false;
+        }
         // A stream's window represents another machine's display, so docks
         // and window pickers omit it from app lists.
         let toplevels: Vec<(WindowId, Toplevel)> = self
-            .shell
+            .listed_windows()
+            .map(|window| (window.id, self.toplevel(window)))
+            .collect();
+        self.toplevels.publish(&toplevels);
+    }
+
+    fn listed_windows(&self) -> impl Iterator<Item = &Window> {
+        self.shell
             .windows
             .iter()
             .filter(|window| window.mapped && !window.swallowed)
             .filter(|window| self.shell.streams.of_surface(window.wl_surface()).is_none())
-            .map(|window| (window.id, self.toplevel(window)))
-            .collect();
-        self.toplevels.publish(&toplevels);
+    }
+
+    fn published_keys(&self) -> impl Iterator<Item = PublishedKey> + '_ {
+        self.listed_windows().map(|window| {
+            let frame = window.frame();
+            let mut outputs_mask = 0_u64;
+            for (index, output) in self.shell.outputs.iter().enumerate() {
+                if output_area(output).overlaps(frame) {
+                    outputs_mask |= 1_u64 << index;
+                }
+            }
+            PublishedKey {
+                window: window.id,
+                metadata_generation: window.metadata_generation(),
+                activated: window.activated,
+                maximized: window.maximized(),
+                minimized: window.minimized,
+                fullscreen: window.fullscreen(),
+                parent: window
+                    .parent()
+                    .and_then(|parent| self.shell.window_by_surface(&parent))
+                    .map(|parent| parent.id),
+                outputs_mask,
+            }
+        })
     }
 
     fn toplevel(&self, window: &Window) -> Toplevel {
@@ -143,5 +248,49 @@ impl State {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(id: u32) -> PublishedKey {
+        PublishedKey {
+            window: WindowId(id),
+            metadata_generation: 0,
+            activated: false,
+            maximized: false,
+            minimized: false,
+            fullscreen: false,
+            parent: None,
+            outputs_mask: 1,
+        }
+    }
+
+    #[test]
+    fn publish_gate_skips_unchanged_frames_and_triggers_on_mutations() {
+        let mut gate = PublishGate::default();
+        let initial = [key(1), key(2)];
+        assert!(!gate.matches(1, initial.iter().copied()));
+        gate.record(1, initial.iter().copied());
+        assert!(gate.matches(1, initial.iter().copied()));
+
+        // Metadata generation bump (title/app_id/parent change) triggers republish.
+        let mut retitled = initial;
+        retitled[0].metadata_generation = 1;
+        assert!(!gate.matches(1, retitled.iter().copied()));
+
+        // Output overlap change triggers republish.
+        let mut moved = initial;
+        moved[1].outputs_mask = 0b10;
+        assert!(!gate.matches(1, moved.iter().copied()));
+
+        // Late wl_output binding triggers republish.
+        assert!(!gate.matches(2, initial.iter().copied()));
+
+        // New subscriber binding triggers republish.
+        gate.mark_subscribers_changed();
+        assert!(!gate.matches(1, initial.iter().copied()));
     }
 }
