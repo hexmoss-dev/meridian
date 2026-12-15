@@ -112,6 +112,7 @@ struct Daemon {
     dark: Cell<bool>,
     dark_long: Cell<bool>,
     dark_wait: RefCell<Option<meridian_loop::Source>>,
+    dark_lock_wait: RefCell<Option<meridian_loop::Source>>,
     unused: Cell<bool>,
     players: Rc<Players>,
     logind: RefCell<Option<Rc<Logind>>>,
@@ -229,6 +230,7 @@ impl Locker {
             dark: Cell::new(false),
             dark_long: Cell::new(false),
             dark_wait: RefCell::default(),
+            dark_lock_wait: RefCell::default(),
             unused: Cell::new(false),
             players,
             logind: RefCell::default(),
@@ -386,21 +388,29 @@ impl Locker {
     }
 
     fn wait_in_the_dark(self: &Rc<Self>) {
+        let privacy = self.privacy();
+        let locked = self.locked.get();
         let weak = Rc::downgrade(self);
         self.with_daemon(|daemon| {
             daemon.dark_long.set(false);
             daemon.dark_wait.take();
-            if daemon.dark.get() {
-                let wait = meridian_loop::after(SLEEP_AFTER_DARK, move || {
-                    with_rc(&weak, |locker| {
-                        locker.with_daemon(|daemon| {
-                            daemon.dark_wait.take();
-                            daemon.dark_long.set(true);
-                        });
-                        locker.sleep_when_dark();
+            daemon.dark_lock_wait.take();
+            if !daemon.dark.get() {
+                return;
+            }
+            let wait = meridian_loop::after(SLEEP_AFTER_DARK, move || {
+                with_rc(&weak, |locker| {
+                    locker.with_daemon(|daemon| {
+                        daemon.dark_wait.take();
+                        daemon.dark_long.set(true);
                     });
+                    locker.sleep_when_dark();
                 });
-                daemon.dark_wait.replace(Some(wait));
+            });
+            daemon.dark_wait.replace(Some(wait));
+            if daemon.device.get().handheld() && privacy.automatic_screen_lock && !locked {
+                let delay = std::time::Duration::from_secs(u64::from(privacy.lock_delay));
+                self.arm_dark_lock_wait(daemon, delay);
             }
         });
     }
@@ -408,6 +418,26 @@ impl Locker {
     fn retry_pending_suspend(self: &Rc<Self>) {
         self.suspend_when_quiet();
         self.sleep_when_dark();
+    }
+
+    fn arm_dark_lock_wait(self: &Rc<Self>, daemon: &Daemon, delay: std::time::Duration) {
+        let weak = Rc::downgrade(self);
+        let wait = meridian_loop::after(delay, move || {
+            with_rc(&weak, |locker| {
+                locker.with_daemon(|daemon| {
+                    daemon.dark_lock_wait.take();
+                });
+                let still_dark = locker
+                    .daemon
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|daemon| daemon.dark.get());
+                if still_dark && locker.lock_enabled() && !locker.locked.get() {
+                    locker.lock();
+                }
+            });
+        });
+        daemon.dark_lock_wait.replace(Some(wait));
     }
 
     fn sleep_when_dark(self: &Rc<Self>) {
@@ -634,6 +664,7 @@ impl Locker {
     fn on_locked(&self) {
         self.locked.set(true);
         self.with_daemon(|daemon| {
+            daemon.dark_lock_wait.take();
             if let Some(screensaver) = &daemon.screensaver {
                 screensaver.set_locked(true);
             }
@@ -649,6 +680,7 @@ impl Locker {
     fn on_ended(&self, failed: bool) {
         self.locked.set(false);
         self.with_daemon(|daemon| {
+            daemon.dark_lock_wait.take();
             if let Some(screensaver) = &daemon.screensaver {
                 screensaver.set_locked(false);
             }
