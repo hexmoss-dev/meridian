@@ -306,11 +306,17 @@ pub struct Keys {
     pub output: Option<String>,
     pub height: i32,
     pub floating: bool,
+    pub placed: Option<(i32, i32)>,
 }
 
 impl Keys {
     /// As an `on-screen-keyboard` event tells them.
     pub fn told(told: &serde_json::Value) -> Self {
+        let placed = told["placed"].as_array().and_then(|pair| {
+            let left = i32::try_from(pair.first()?.as_i64()?).ok()?;
+            let bottom = i32::try_from(pair.get(1)?.as_i64()?).ok()?;
+            Some((left, bottom))
+        });
         Self {
             shown: told["shown"].as_bool().unwrap_or(false),
             available: told["available"].as_bool().unwrap_or(false),
@@ -320,6 +326,7 @@ impl Keys {
                 .and_then(|height| i32::try_from(height).ok())
                 .unwrap_or(0),
             floating: told["floating"].as_bool().unwrap_or(false),
+            placed,
         }
     }
 }
@@ -462,5 +469,25 @@ mod tests {
         });
         line.replace(server.join().expect("the server"));
         assert_eq!(line.as_deref(), Some("overview off\n"));
+    }
+
+    #[test]
+    fn keys_event_parses_optional_placed_coordinates() {
+        let with_placed = serde_json::json!({
+            "shown": true,
+            "available": true,
+            "height": 0,
+            "floating": true,
+            "placed": [120, 48]
+        });
+        assert_eq!(Keys::told(&with_placed).placed, Some((120, 48)));
+
+        let without_placed = serde_json::json!({
+            "shown": false,
+            "available": true,
+            "height": 0,
+            "floating": false
+        });
+        assert_eq!(Keys::told(&without_placed).placed, None);
     }
 }

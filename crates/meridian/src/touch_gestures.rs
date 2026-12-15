@@ -440,8 +440,8 @@ impl State {
                 self.edge_followed(start, at, time);
             }
             Some(TouchGesture::Keys { output, .. }) => {
-                let x = at.x - f64::from(output_area(output).loc.x);
-                self.keys_pull_follow(x);
+                let origin = output_area(output).loc.to_f64();
+                self.keys_pull_follow(Point::from((at.x - origin.x, at.y - origin.y)));
             }
             Some(TouchGesture::Standing { at: last, .. }) => {
                 let delta = at - *last;
@@ -459,8 +459,9 @@ impl State {
             return;
         };
         self.release_menus(time);
-        let x = at.x - f64::from(output_area(&output).loc.x);
-        self.keys_pull_begin(output.clone(), edge == Edge::Left, x);
+        let origin = output_area(&output).loc.to_f64();
+        let within = Point::from((at.x - origin.x, at.y - origin.y));
+        self.keys_pull_begin(output.clone(), edge == Edge::Left, within);
         self.touch_gesture = Some(TouchGesture::Keys { finger, output });
     }
 

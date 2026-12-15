@@ -121,6 +121,7 @@ pub enum Message {
     Tool(Tool),
     ModesDismissed,
     Mode(Mode),
+    FloatingWidth(i32),
     SwapSides,
     Resize(Resize),
     /// A finger on the floating plate's handle, or on the frame round it.
@@ -145,9 +146,9 @@ pub enum Message {
     /// A word on the strip tapped, or held.
     Pick(usize),
     Keep(usize),
-    /// Whether the keys were pulled in from a side edge, floating until
-    /// gone whatever the mode.
-    Pulled(bool),
+    /// Compositor on-screen keyboard state update (shown, edge-pulled floating,
+    /// and edge-dropped coordinates).
+    KeyboardState(meridian_control::Keys),
 }
 
 pub struct Keys {
@@ -212,9 +213,7 @@ impl Keys {
         let follower =
             meridian_control::follow(&["keyboard-layout", "on-screen-keyboard"], move |event| {
                 if event["event"] == "on-screen-keyboard" {
-                    told.send(Message::Pulled(
-                        meridian_control::Keys::told(event).floating,
-                    ));
+                    told.send(Message::KeyboardState(meridian_control::Keys::told(event)));
                 } else {
                     told.send(Message::Layouts(Layouts::told(event)));
                 }
@@ -545,6 +544,21 @@ impl Keys {
         }
     }
 
+    fn apply_keyboard_state(&mut self, state: &meridian_control::Keys) {
+        if self.pulled != state.floating {
+            self.pulled = state.floating;
+            self.take_up_kept();
+        }
+        if state.shown {
+            if let Some((left, bottom)) = state.placed {
+                self.apply_placed(left, bottom);
+            }
+        } else {
+            self.let_go_of_presses();
+            self.restore_floating();
+        }
+    }
+
     fn on_delete(&mut self, down: bool) {
         if down {
             self.start_deleting();
@@ -579,6 +593,7 @@ impl Component for Keys {
             }
             Message::ModesDismissed => self.modes_open = false,
             Message::Mode(_)
+            | Message::FloatingWidth(_)
             | Message::SwapSides
             | Message::Resize(_)
             | Message::ClearClipboard
@@ -590,8 +605,15 @@ impl Component for Keys {
                 self.modes_open = false;
                 self.set_mode(mode);
             }
+            Message::FloatingWidth(width) => {
+                self.modes_open = false;
+                self.set_floating_width(width);
+            }
             Message::SwapSides => self.swap_sides(),
-            Message::Resize(step) => self.resize(step),
+            Message::Resize(step) => {
+                self.modes_open = false;
+                self.resize(step);
+            }
             Message::Grip(grip, touch) => self.grip(grip, touch),
             Message::Emoji(emoji) => self.pick_emoji(emoji),
             Message::EmojiGroup(start) => {
@@ -645,12 +667,7 @@ impl Component for Keys {
             Message::ToolbarDragged(drag) => toolbar::dragged(drag),
             Message::Pick(index) => self.pick(index),
             Message::Keep(index) => self.keep(index),
-            Message::Pulled(pulled) => {
-                if self.pulled != pulled {
-                    self.pulled = pulled;
-                    self.take_up_kept();
-                }
-            }
+            Message::KeyboardState(state) => self.apply_keyboard_state(&state),
         }
     }
 

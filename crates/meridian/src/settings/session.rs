@@ -262,7 +262,6 @@ impl Store {
             desktop.behaviour.cpu_for_focused_app = performance.cpu_for_focused_app;
             desktop.behaviour.vram_for_focused_app = performance.vram_for_focused_app;
             let keyboard = config.get::<meridian_config::groups::Keyboard>();
-            desktop.behaviour.on_screen_keyboard_opens = keyboard.opens;
             desktop.input.layout =
                 KeyboardLayout::from_layouts(&keyboard.layouts, &keyboard.xkb_options);
             desktop.input.repeat = KeyRepeat::from_settings(
@@ -274,7 +273,6 @@ impl Store {
                 config.get::<meridian_config::groups::Privacy>().screen_time;
             let toggles = config.get::<meridian_config::groups::Toggles>();
             desktop.behaviour.rotation_locked = toggles.rotation_locked;
-            desktop.behaviour.on_screen_keyboard_pinned = toggles.on_screen_keyboard_pinned;
             read_windows(&mut desktop.behaviour, &config.get());
             desktop.window_rules = super::rules::read_window_rules(&config.get());
             let power = config.get::<meridian_config::groups::Power>();
@@ -757,17 +755,6 @@ mod tests {
         assert!(set.behaviour.performance_overlay);
         assert!(!set.behaviour.cpu_for_focused_app);
         assert!(set.behaviour.vram_for_focused_app);
-    }
-
-    #[test]
-    fn the_keys_opening_by_themselves_follows_the_keyboard_s_file() {
-        use meridian_config::groups::Keyboard;
-        assert!(read().behaviour.on_screen_keyboard_opens);
-        let set = read_configured(|config| {
-            (config.update(|keyboard: &mut Keyboard| keyboard.opens = false))
-                .expect("the keyboard's settings written");
-        });
-        assert!(!set.behaviour.on_screen_keyboard_opens);
     }
 
     #[test]

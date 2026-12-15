@@ -37,9 +37,11 @@ const FLOATING_MARGIN: Insets = Insets {
     left: 12.0,
 };
 const HANDLE: f32 = 20.0;
-const FLOATING_WIDTH: i32 = 380;
-const FLOATING_ROW: i32 = 44;
-const FLOATING_ABOVE: i32 = 96;
+pub const FLOATING_COMPACT: i32 = 520;
+pub const FLOATING_WIDTH: i32 = 580;
+pub const FLOATING_WIDE: i32 = 660;
+const FLOATING_ROW: i32 = 48;
+const FLOATING_ABOVE: i32 = 64;
 const NARROWEST: i32 = TOOLBAR_WIDTH as i32;
 const CENTRED_WIDTH: i32 = 720;
 const ROW_LOWEST: i32 = 32;
@@ -193,6 +195,35 @@ impl Keys {
         (display.width - sides).max(NARROWEST)
     }
 
+    pub(super) fn set_floating_width(&mut self, width: i32) {
+        self.floating.width = Some(width);
+        self.move_floating(0, 0);
+        self.kept.set_floating(self.orientation, self.floating);
+    }
+
+    pub(super) fn floating_width(&self) -> i32 {
+        self.floating.width.unwrap_or(FLOATING_WIDTH)
+    }
+
+    pub(super) fn apply_placed(&mut self, left: i32, bottom: i32) {
+        if self.resizing || self.dragging.is_some() {
+            return;
+        }
+        if self.floating.left == Some(left) && self.floating.bottom == Some(bottom) {
+            return;
+        }
+        self.floating.left = Some(left);
+        self.floating.bottom = Some(bottom);
+        self.move_floating(0, 0);
+        self.kept.set_floating(self.orientation, self.floating);
+    }
+
+    pub(super) fn restore_floating(&mut self) {
+        if !self.resizing && self.dragging.is_none() {
+            self.floating = self.kept.floating(self.orientation);
+        }
+    }
+
     fn move_floating(&mut self, dx: i32, dy: i32) {
         let Some(display) = self.output().cloned() else {
             return;
@@ -203,7 +234,7 @@ impl Keys {
             .dragging
             .as_ref()
             .is_some_and(|dragging| dragging.edges.is_none());
-        let left = if self.pulled && handled {
+        let left = if handled {
             left + dx
         } else {
             (left + dx).clamp(0, (display.width - shown_width).max(0))
