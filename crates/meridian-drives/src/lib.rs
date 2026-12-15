@@ -13,7 +13,7 @@ pub use self::{
         external_volumes_in, has_active_siblings, is_external_drive, is_system_mount,
         pick_mount_point, removable_drives_in,
     },
-    ops::{holders, holders_of, lock, mount, remove},
+    ops::{holders, holders_of, lock, mount, remove, unlock, unlock_and_mount},
 };
 
 pub const UDISKS_SERVICE: &str = "org.freedesktop.UDisks2";
@@ -23,6 +23,14 @@ pub const FILESYSTEM_IFACE: &str = "org.freedesktop.UDisks2.Filesystem";
 pub const DRIVE_IFACE: &str = "org.freedesktop.UDisks2.Drive";
 pub const ENCRYPTED_IFACE: &str = "org.freedesktop.UDisks2.Encrypted";
 pub const DEVICE_BUSY_ERROR: &str = "org.freedesktop.UDisks2.Error.DeviceBusy";
+pub const CANCELLED_ERROR: &str = "org.freedesktop.UDisks2.Error.Cancelled";
+pub const NOT_AUTHORIZED_ERROR: &str = "org.freedesktop.UDisks2.Error.NotAuthorized";
+pub const NOT_AUTHORIZED_CAN_OBTAIN_ERROR: &str =
+    "org.freedesktop.UDisks2.Error.NotAuthorizedCanObtain";
+pub const NOT_AUTHORIZED_DISMISSED_ERROR: &str =
+    "org.freedesktop.UDisks2.Error.NotAuthorizedDismissed";
+pub const ALREADY_MOUNTED_ERROR: &str = "org.freedesktop.UDisks2.Error.AlreadyMounted";
+pub const FAILED_ERROR: &str = "org.freedesktop.UDisks2.Error.Failed";
 
 /// Mount and unlock state of a discovered external volume.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,7 +125,26 @@ pub enum LockOutcome {
     AlreadyLocked,
 }
 
-/// Errors returned by `UDisks2` mount, lock, and safe-removal operations.
+/// Outcome of unlocking an encrypted [`Volume`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnlockOutcome {
+    /// Unlocked the encrypted container, yielding its cleartext block object path.
+    Unlocked(OwnedObjectPath),
+    /// The encrypted container was already unlocked, yielding its cleartext block object path.
+    AlreadyUnlocked(OwnedObjectPath),
+}
+
+impl UnlockOutcome {
+    /// `UDisks2` object path of the unlocked cleartext block device.
+    #[must_use]
+    pub fn cleartext_path(&self) -> &OwnedObjectPath {
+        match self {
+            Self::Unlocked(path) | Self::AlreadyUnlocked(path) => path,
+        }
+    }
+}
+
+/// Errors returned by `UDisks2` mount, unlock, lock, and safe-removal operations.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DriveError {
     #[error("volume is in use by running processes")]
@@ -126,6 +153,12 @@ pub enum DriveError {
     Locked,
     #[error("volume is not an encrypted container")]
     NotEncrypted,
+    #[error("incorrect passphrase")]
+    WrongPassphrase,
+    #[error("operation was canceled")]
+    Canceled,
+    #[error("authorization failed: {0}")]
+    NotAuthorized(String),
     #[error("UDisks2 call failed: {0}")]
     Call(String),
 }
