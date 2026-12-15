@@ -183,6 +183,25 @@ impl Page for Power {
         }
     }
 
+    fn update_changed(&mut self, ui: &Ui, message: &Shown) -> bool {
+        match message {
+            Shown::Power(Message::GraphPointer(pointer)) => {
+                return self.apply_graph_pointer(*pointer);
+            }
+            Shown::Power(Message::GraphPlaced(placed)) => {
+                let next = Some(*placed);
+                if self.graph_placed == next {
+                    return false;
+                }
+                self.graph_placed = next;
+                return true;
+            }
+            _ => {}
+        }
+        self.update(ui, message);
+        true
+    }
+
     fn update(&mut self, _: &Ui, message: &Shown) {
         let Shown::Power(message) = message else {
             return;
@@ -213,7 +232,9 @@ impl Page for Power {
                 history,
             } => self.apply_history(*request, *range, history),
             &Message::GraphPlaced(placed) => self.graph_placed = Some(placed),
-            &Message::GraphPointer(pointer) => self.graph_pointer = pointer,
+            &Message::GraphPointer(pointer) => {
+                let _ = self.apply_graph_pointer(pointer);
+            }
             Message::LimitResult { .. } | Message::ModeResult { .. } => {}
         }
     }
@@ -255,6 +276,12 @@ impl Power {
         }
         groups.push(self.button_or_wake_section(handheld));
         sections(groups).into()
+    }
+    fn apply_graph_pointer(&mut self, pointer: Option<(f32, f32)>) -> bool {
+        let was = graph::hovered_sample(&self.history, self.graph_placed, self.graph_pointer);
+        let next = graph::hovered_sample(&self.history, self.graph_placed, pointer);
+        self.graph_pointer = pointer;
+        was != next
     }
     fn power_mode_section(&self) -> View<Shown> {
         let rows = MODES
@@ -1633,5 +1660,67 @@ mod tests {
         assert!(!app.with(|harness| harness.page.history.has_data()));
         assert!(app.shows("Not enough history yet"));
         assert!(app.shows("Today"));
+    }
+
+    #[test]
+    fn graph_pointer_skips_redraw_when_hovered_sample_is_unchanged() {
+        let now = 100_000;
+        let history = graph::sanitize(
+            vec![(13_600, 20.0, 2), (56_800, 60.0, 1), (100_000, 95.0, 2)],
+            HistoryRange::Day,
+            now,
+        );
+        let driver = AppDriver::new(|sender| PowerHarness {
+            page: Power::new(&sender, None),
+            ui: Ui::default(),
+            ignore_results: false,
+        });
+        let ui = Ui::default();
+        let mut page = Power::new(&driver.sender(), None);
+        page.history = history;
+
+        let rect = Placed {
+            x: 100.0,
+            y: 20.0,
+            width: 400.0,
+            height: 140.0,
+        };
+        assert!(page.update_changed(&ui, &Shown::Power(Message::GraphPlaced(rect))));
+        assert!(!page.update_changed(&ui, &Shown::Power(Message::GraphPlaced(rect))));
+
+        // Outside the plot area while already None triggers no rebuild.
+        assert!(!page.update_changed(&ui, &Shown::Power(Message::GraphPointer(None))));
+        assert!(!page.update_changed(
+            &ui,
+            &Shown::Power(Message::GraphPointer(Some((50.0, 80.0))))
+        ));
+        assert!(!page.update_changed(
+            &ui,
+            &Shown::Power(Message::GraphPointer(Some((300.0, 5.0))))
+        ));
+
+        // Entering the middle sample bucket triggers one rebuild; jitter inside it does not.
+        assert!(page.update_changed(
+            &ui,
+            &Shown::Power(Message::GraphPointer(Some((300.0, 80.0))))
+        ));
+        assert!(!page.update_changed(
+            &ui,
+            &Shown::Power(Message::GraphPointer(Some((305.0, 92.0))))
+        ));
+
+        // Crossing into the newest sample bucket triggers a rebuild; jitter inside it does not.
+        assert!(page.update_changed(
+            &ui,
+            &Shown::Power(Message::GraphPointer(Some((490.0, 80.0))))
+        ));
+        assert!(!page.update_changed(
+            &ui,
+            &Shown::Power(Message::GraphPointer(Some((495.0, 82.0))))
+        ));
+
+        // Leaving the plot clears the hovered sample once; repeated None does not rebuild.
+        assert!(page.update_changed(&ui, &Shown::Power(Message::GraphPointer(None))));
+        assert!(!page.update_changed(&ui, &Shown::Power(Message::GraphPointer(None))));
     }
 }

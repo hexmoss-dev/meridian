@@ -327,14 +327,20 @@ pub(crate) fn view(
     card_list([content]).into()
 }
 
-fn hovered_sample(
+pub(crate) fn hovered_sample(
     history: &History,
     placed: Option<Placed>,
     pointer: Option<(f32, f32)>,
 ) -> Option<Sample> {
     let rect = placed?;
-    let (x, _) = pointer?;
-    if rect.width <= 0.0 {
+    let (x, y) = pointer?;
+    if rect.width <= 0.0
+        || rect.height <= 0.0
+        || x < rect.x
+        || x > rect.x + rect.width
+        || y < rect.y
+        || y > rect.y + rect.height
+    {
         return None;
     }
     let fraction = ((x - rect.x) / rect.width).clamp(0.0, 1.0);
