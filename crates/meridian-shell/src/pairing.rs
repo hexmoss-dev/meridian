@@ -226,13 +226,9 @@ impl Pairing {
                     return;
                 };
                 let text = typed.then(|| entered.as_str().to_owned());
-                let answer = match (text, is_passkey) {
-                    (Some(text), true) => match text.trim().parse::<u32>() {
-                        Ok(passkey) => Ok(Return::with((passkey,))),
-                        Err(_) => Err(("org.bluez.Error.Rejected", "not a passkey".to_owned())),
-                    },
-                    (Some(text), false) => Ok(Return::with((text.trim().to_owned(),))),
-                    (None, _) => Ok(Return::empty()),
+                let answer = match text {
+                    Some(text) => pairing_answer(&text, is_passkey),
+                    None => Ok(Return::empty()),
                 };
                 pairing.reply(&call, answer);
             },
@@ -406,5 +402,36 @@ async fn register(connection: &Connection) {
     };
     if let Err(error) = registered.await {
         tracing::warn!("BlueZ refused the agent: {error}");
+    }
+}
+
+const MAX_PASSKEY: u32 = 999_999;
+
+fn pairing_answer(text: &str, is_passkey: bool) -> Result<Return, bus::Refusal> {
+    let trimmed = text.trim();
+    if is_passkey {
+        match trimmed.parse::<u32>() {
+            Ok(passkey) if passkey <= MAX_PASSKEY => Ok(Return::with((passkey,))),
+            _ => Err(("org.bluez.Error.Rejected", "not a passkey".to_owned())),
+        }
+    } else if trimmed.is_empty() {
+        Err(("org.bluez.Error.Rejected", "empty PIN".to_owned()))
+    } else {
+        Ok(Return::with((trimmed.to_owned(),)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pairing_answer;
+
+    #[test]
+    fn empty_pin_and_out_of_range_passkey_are_rejected() {
+        assert!(pairing_answer("", false).is_err());
+        assert!(pairing_answer("   ", false).is_err());
+        assert!(pairing_answer("1000000", true).is_err());
+        assert!(pairing_answer("abc", true).is_err());
+        assert!(pairing_answer("042918", true).is_ok());
+        assert!(pairing_answer("1234", false).is_ok());
     }
 }

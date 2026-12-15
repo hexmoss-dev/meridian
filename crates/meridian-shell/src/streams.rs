@@ -272,10 +272,12 @@ impl Streams {
                 let Some(streams) = answering.upgrade() else {
                     return;
                 };
+                let Some(line) = password_command(password.as_str()) else {
+                    streams.ask_password(&answered_key, None);
+                    return;
+                };
                 if let Some(stream) = streams.running.borrow_mut().get_mut(&answered_key) {
                     stream.asked = None;
-                    let mut line = Zeroizing::new(b"password ".to_vec());
-                    line.extend_from_slice(password.as_str().as_bytes());
                     tell(stream, &line);
                 }
             },
@@ -377,7 +379,29 @@ fn write_lines(mut input: async_process::ChildStdin) -> async_channel::Sender<Ze
     lines
 }
 
+fn password_command(password: &str) -> Option<Zeroizing<Vec<u8>>> {
+    if password
+        .bytes()
+        .any(|byte| matches!(byte, b'\r' | b'\n' | b'\0'))
+    {
+        return None;
+    }
+    let mut line = Zeroizing::new(b"password ".to_vec());
+    line.extend_from_slice(password.as_bytes());
+    Some(line)
+}
+
 fn tell(stream: &Stream, line: &[u8]) {
+    if line
+        .iter()
+        .any(|byte| matches!(byte, b'\r' | b'\n' | b'\0'))
+    {
+        tracing::warn!(
+            "refused control line with line break or NUL for {}",
+            stream.name
+        );
+        return;
+    }
     let Some(input) = &stream.input else {
         return;
     };
@@ -429,4 +453,20 @@ fn tell_failed(pc: &str, why: &str) {
             tracing::warn!("a stream that failed was not told of: {error}");
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::password_command;
+
+    #[test]
+    fn password_command_rejects_line_breaks_and_nul() {
+        assert!(password_command("secret\nbye").is_none());
+        assert!(password_command("secret\rbye").is_none());
+        assert!(password_command("secret\0bye").is_none());
+        assert_eq!(
+            password_command("s3cr3t").as_deref().map(Vec::as_slice),
+            Some(b"password s3cr3t".as_slice())
+        );
+    }
 }

@@ -5,10 +5,12 @@
 //! it prints shows under the title. A toggle with none stays as it was
 //! last switched.
 
-use std::{collections::HashMap, ffi::OsStr, time::Duration};
+use std::{collections::HashMap, ffi::OsStr, os::unix::process::CommandExt, time::Duration};
 
+use futures_util::AsyncReadExt as _;
 use meridian_config::groups;
 use meridian_toolkit::Sender;
+use rustix::process::{Pid, Signal};
 
 use super::{Event, controls::Control};
 use crate::{
@@ -20,6 +22,9 @@ use crate::{
 const DEFAULT_ICON: &str = "utilities-terminal-symbolic";
 /// How long a check has to tell, before it is stopped.
 const CHECK_TIME: Duration = Duration::from_secs(2);
+// Caps captured stdout per tile check because only the first trimmed line is
+// displayed; reading past this limit would allow unbounded memory growth.
+const MAX_CHECK_STDOUT: u64 = 8 * 1024;
 
 #[derive(Clone)]
 pub(in crate::bar) enum CustomEvent {
@@ -180,25 +185,63 @@ impl Bars {
     }
 }
 
+struct ProcessGroupGuard {
+    child: async_process::Child,
+    finished: bool,
+}
+
+impl Drop for ProcessGroupGuard {
+    fn drop(&mut self) {
+        if !self.finished
+            && let Ok(pid) = i32::try_from(self.child.id())
+            && let Some(pgid) = Pid::from_raw(pid)
+        {
+            let _ = rustix::process::kill_process_group(pgid, Signal::KILL);
+        }
+    }
+}
+
 async fn check(command: &str) -> Option<(bool, String)> {
-    let process = async_process::Command::new("sh")
+    check_within(command, CHECK_TIME).await
+}
+
+async fn check_within(command: &str, timeout: Duration) -> Option<(bool, String)> {
+    let mut std_command = std::process::Command::new("sh");
+    std_command
         .args([OsStr::new("-c"), OsStr::new(command)])
-        .stdout(async_process::Stdio::piped())
-        .stderr(async_process::Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .inspect_err(|error| tracing::warn!("cannot run {command:?}: {error}"))
-        .ok()?;
-    // Dropped unfinished, the process is killed.
-    match meridian_loop::within(CHECK_TIME, process.output()).await {
-        Some(Ok(output)) => {
-            let line = String::from_utf8_lossy(&output.stdout)
+        .process_group(0);
+    let mut guard = ProcessGroupGuard {
+        child: async_process::Command::from(std_command)
+            .stdout(async_process::Stdio::piped())
+            .stderr(async_process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .inspect_err(|error| tracing::warn!("cannot run {command:?}: {error}"))
+            .ok()?,
+        finished: false,
+    };
+    let stdout = guard.child.stdout.take();
+    let run = async {
+        let read_stdout = async {
+            let mut bytes = Vec::new();
+            if let Some(stdout) = stdout {
+                let _ = stdout.take(MAX_CHECK_STDOUT).read_to_end(&mut bytes).await;
+            }
+            bytes
+        };
+        let (status, bytes) = futures_util::future::join(guard.child.status(), read_stdout).await;
+        status.map(|status| (status, bytes))
+    };
+    match meridian_loop::within(timeout, run).await {
+        Some(Ok((status, bytes))) => {
+            guard.finished = true;
+            let line = String::from_utf8_lossy(&bytes)
                 .lines()
                 .next()
                 .unwrap_or_default()
                 .trim()
                 .to_owned();
-            Some((output.status.success(), line))
+            Some((status.success(), line))
         }
         Some(Err(error)) => {
             tracing::warn!("cannot hear from {command:?}: {error}");
@@ -234,4 +277,78 @@ fn run(command: &str, ended: impl FnOnce() + 'static) {
         let _ = process.status().await;
         ended();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        cell::Cell,
+        rc::Rc,
+        time::{Duration, Instant},
+    };
+
+    use super::check_within;
+
+    fn process_running(pid: i32) -> bool {
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return false;
+        };
+        let Some((_, rest)) = stat.rsplit_once(") ") else {
+            return false;
+        };
+        !matches!(rest.as_bytes().first(), Some(b'Z' | b'X' | b'x'))
+    }
+
+    #[test]
+    fn timed_out_custom_check_kills_grandchild_process_group() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pid_file = dir.path().join("child.pid");
+        let script = format!("sleep 30 & echo $! > '{}'; wait", pid_file.display());
+
+        let mut running = meridian_loop::Loop::new().expect("event loop");
+        let done = Rc::new(Cell::new(false));
+        let mark_done = Rc::clone(&done);
+        meridian_loop::spawn(async move {
+            let result = check_within(&script, Duration::from_millis(250)).await;
+            assert!(result.is_none());
+            mark_done.set(true);
+        });
+        running.turn_until(|| done.get());
+
+        let pid: i32 = std::fs::read_to_string(&pid_file)
+            .expect("grandchild pid written")
+            .trim()
+            .parse()
+            .expect("numeric pid");
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while process_running(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let alive = process_running(pid);
+        if alive && let Some(raw) = rustix::process::Pid::from_raw(pid) {
+            let _ = rustix::process::kill_process(raw, rustix::process::Signal::KILL);
+        }
+        assert!(
+            !alive,
+            "timed-out custom check left grandchild {pid} running"
+        );
+    }
+
+    #[test]
+    fn custom_check_caps_stdout_and_returns_first_line() {
+        let mut running = meridian_loop::Loop::new().expect("event loop");
+        let got = Rc::new(std::cell::RefCell::new(None));
+        let store = Rc::clone(&got);
+        meridian_loop::spawn(async move {
+            let outcome = check_within(
+                "printf 'ready\\n'; head -c 262144 /dev/zero | tr '\\0' 'x'",
+                Duration::from_secs(2),
+            )
+            .await;
+            *store.borrow_mut() = Some(outcome);
+        });
+        running.turn_until(|| got.borrow().is_some());
+        let outcome = got.borrow().clone().expect("completed");
+        assert_eq!(outcome.map(|(_, line)| line), Some("ready".to_owned()));
+    }
 }

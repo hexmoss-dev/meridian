@@ -51,6 +51,7 @@ pub(super) struct Notices {
     going: HashMap<u32, (f32, Option<Timer>)>,
     copied: Option<u32>,
     clearing: Vec<Timer>,
+    clearing_ids: Vec<u32>,
 }
 
 fn heard(heard: NoticesEvent) -> Message {
@@ -74,7 +75,8 @@ impl Bars {
                 let notices = &mut self.center.notices;
                 notices.going.clear();
                 notices.clearing.clear();
-                notifications.clear();
+                let ids = std::mem::take(&mut notices.clearing_ids);
+                notifications.clear_ids(&ids);
             }
             NoticesEvent::More(app) => {
                 let expanded = &mut self.center.notices.expanded;
@@ -139,6 +141,10 @@ impl Bars {
         }
         let groups = self.shell.notifications.notices();
         let expanded = &self.center.notices.expanded;
+        let all_ids: Vec<u32> = groups
+            .iter()
+            .flat_map(|(_, group)| group.iter().map(|notice| notice.id))
+            .collect();
         let shown: Vec<u32> = groups
             .iter()
             .flat_map(|(app, group)| {
@@ -164,6 +170,7 @@ impl Bars {
                 .after(last + motion::lingers(GLIDE), heard(NoticesEvent::Cleared)),
         );
         self.center.notices.clearing = clearing;
+        self.center.notices.clearing_ids = all_ids;
     }
 
     pub(super) fn notices_view(&self, style: &Style) -> Option<View<Message>> {

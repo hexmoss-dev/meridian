@@ -166,6 +166,8 @@ impl Showing {
                 DragPhase::Ended | DragPhase::Refused => {
                     self.dragged = None;
                     if drag.phase == DragPhase::Ended && notice::thrown(drag.dx, drag.vx, WIDTH) {
+                        notifications.calm(id);
+                        notifications.expire(id);
                         let toward = if drag.dx == 0.0 {
                             drag.vx.signum()
                         } else {

@@ -769,12 +769,13 @@ impl Notifications {
             return id;
         }
         notification.fill_from_entry(&entry);
-        notification.png = get::<Image>(&hints, "image-data")
-            .or_else(|| get::<Image>(&hints, "image_data"))
-            .and_then(png_of);
+        let image_data =
+            get::<Image>(&hints, "image-data").or_else(|| get::<Image>(&hints, "image_data"));
 
         self.take_in(&mut notification, replaces, poster);
-        if notification.png.is_none()
+        if let Some(image) = image_data {
+            self.encode_image_data(notification.id, notification.time, image, shared_icon);
+        } else if notification.png.is_none()
             && notification.picture.is_none()
             && let Some((app, path)) = shared_icon
         {
@@ -793,6 +794,72 @@ impl Notifications {
         }
         self.changed();
         notification.id
+    }
+
+    fn encode_image_data(
+        self: &Rc<Self>,
+        id: u32,
+        time: i64,
+        image: Image,
+        shared_icon: Option<(String, PathBuf)>,
+    ) {
+        let weak = Rc::downgrade(self);
+        meridian_loop::spawn(async move {
+            let Ok((png, staged)) = meridian_loop::off_thread(move || {
+                if let Some(png) = png_of(image) {
+                    let staged = write_picture(id, time, &png);
+                    return (Some(png), staged);
+                }
+                let fallback =
+                    shared_icon.and_then(|(app, path)| stage_shared_icon(&app, &path, id, time));
+                (None, fallback)
+            })
+            .await
+            else {
+                return;
+            };
+            if png.is_none() && staged.is_none() {
+                return;
+            }
+            let attached = weak.upgrade().is_some_and(|notifications| {
+                notifications.attach_encoded_image(id, time, png, staged.clone())
+            });
+            if !attached && let Some(staged) = staged {
+                let _ = meridian_loop::off_thread(move || fs::remove_file(&staged)).await;
+            }
+        });
+    }
+
+    fn attach_encoded_image(
+        self: &Rc<Self>,
+        id: u32,
+        time: i64,
+        png: Option<Vec<u8>>,
+        staged: Option<PathBuf>,
+    ) -> bool {
+        let has_png = png.is_some();
+        let attached = {
+            let mut list = self.notifications_mut();
+            list.iter_mut()
+                .find(|n| n.id == id && n.time == time && n.picture.is_none())
+                .map(|n| {
+                    if let Some(png) = png {
+                        n.png = Some(png);
+                    }
+                    if let Some(staged) = staged {
+                        n.picture = Some(staged);
+                    }
+                })
+                .is_some()
+        };
+        if attached {
+            if has_png {
+                self.keep();
+            }
+            self.tell(Banner::Updated(id));
+            self.changed();
+        }
+        attached
     }
 
     fn stage_png(self: &Rc<Self>, id: u32, time: i64, png: Vec<u8>) {
@@ -869,7 +936,7 @@ impl Notifications {
         }
     }
 
-    fn calm(&self, id: u32) {
+    pub fn calm(&self, id: u32) {
         if self.urgent.get().is_some_and(|(active, _)| active == id) {
             self.urgent.set(None);
             self.display.stop_feeling();
@@ -1017,9 +1084,16 @@ impl Notifications {
         self.tell_poster(&removed, "NotificationClosed", &(id, reason as u32));
     }
 
-    /// Closes every notification at once, the list going as one.
-    pub fn clear(self: &Rc<Self>) {
-        let gone = std::mem::take(&mut *self.notifications_mut());
+    /// Closes the notifications whose ids are listed, leaving any newer ones
+    /// untouched.
+    pub fn clear_ids(self: &Rc<Self>, ids: &[u32]) {
+        if ids.is_empty() {
+            return;
+        }
+        let gone = take_matching_ids(&mut self.notifications_mut(), ids);
+        if gone.is_empty() {
+            return;
+        }
         for notification in &gone {
             forget_picture(notification);
             self.calm(notification.id);
@@ -1108,6 +1182,19 @@ fn quiet_hours() -> (Rc<Schedule>, config::Following) {
     (schedule, following)
 }
 
+fn take_matching_ids(notifications: &mut Vec<Notification>, ids: &[u32]) -> Vec<Notification> {
+    let mut gone = Vec::new();
+    let mut kept = Vec::with_capacity(notifications.len());
+    for notification in notifications.drain(..) {
+        if ids.contains(&notification.id) {
+            gone.push(notification);
+        } else {
+            kept.push(notification);
+        }
+    }
+    *notifications = kept;
+    gone
+}
 fn by_app(notifications: &[Notification]) -> Vec<(String, Vec<Notification>)> {
     let mut groups: Vec<(String, Vec<Notification>)> = Vec::new();
     for notification in notifications
@@ -1636,12 +1723,11 @@ fn png_of((width, height, stride, alpha, bits, given, pixels): Image) -> Option<
     );
     let channels: u8 = if alpha { 4 } else { 3 };
     let rows = usize::try_from(height).ok()?;
-    let row = usize::try_from(width).ok()? * usize::from(channels);
-    if bits != 8
-        || given != i32::from(channels)
-        || stride < row
-        || pixels.len() < stride * (rows - 1) + row
-    {
+    let row = usize::try_from(width)
+        .ok()?
+        .checked_mul(usize::from(channels))?;
+    let needed = stride.checked_mul(rows - 1)?.checked_add(row)?;
+    if bits != 8 || given != i32::from(channels) || stride < row || pixels.len() < needed {
         return None;
     }
     let factor = width.max(height).div_ceil(MAX_PICTURE_SIDE).max(1);
@@ -2082,5 +2168,22 @@ mod tests {
             fs::metadata(&path).expect("file metadata").mode() & 0o777,
             0o600
         );
+    }
+
+    #[test]
+    fn png_of_rejects_overflowing_dimensions() {
+        assert!(png_of((i32::MAX, i32::MAX, i32::MAX, true, 8, 4, Vec::new())).is_none());
+        assert!(png_of((0, 1, 4, true, 8, 4, Vec::new())).is_none());
+        assert!(png_of((1, 0, 4, true, 8, 4, Vec::new())).is_none());
+    }
+
+    #[test]
+    fn take_matching_ids_preserves_unlisted_notifications() {
+        let mut notifications = vec![from(1, "Mail"), from(2, "Chat"), from(3, "Mail")];
+        let gone = take_matching_ids(&mut notifications, &[1, 2]);
+        let gone_ids: Vec<u32> = gone.iter().map(|n| n.id).collect();
+        let kept_ids: Vec<u32> = notifications.iter().map(|n| n.id).collect();
+        assert_eq!(gone_ids, vec![1, 2]);
+        assert_eq!(kept_ids, vec![3]);
     }
 }

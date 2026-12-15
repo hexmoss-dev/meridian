@@ -162,6 +162,7 @@ pub(super) enum Event {
     Custom(custom::CustomEvent),
     Notices(notices::NoticesEvent),
     TorchSet,
+    LightClaimFailed,
     OsdSlid(osd::Sets, f64, bool),
 }
 
@@ -532,6 +533,7 @@ impl Bars {
         meridian_loop::spawn(async move {
             if let Err(error) = sensors.ask::<()>("ClaimLight", &()).await {
                 tracing::debug!("the light sensor was not claimed: {error}");
+                sender.send(Message::Center(Event::LightClaimFailed));
                 return;
             }
             if let Ok(has) = sensors.read("HasAmbientLight").await {
@@ -653,6 +655,7 @@ impl Bars {
             Event::Custom(heard) => self.custom_heard(heard),
             Event::Notices(heard) => self.notices_heard(heard),
             Event::TorchSet => self.refresh_torch(),
+            Event::LightClaimFailed => self.center.asking_for_light = false,
             Event::OsdSlid(sets, value, held) => self.osd_slid(sets, value, held),
         }
     }
