@@ -208,13 +208,22 @@ impl Pixels for Reading {
     }
 }
 
+fn retry_intr<T>(mut op: impl FnMut() -> rustix::io::Result<T>) -> rustix::io::Result<T> {
+    loop {
+        match op() {
+            Err(rustix::io::Errno::INTR) => {}
+            outcome => return outcome,
+        }
+    }
+}
+
 fn read_all(
     file: BorrowedFd<'_>,
     mut slices: &mut [IoSliceMut<'_>],
     mut at: u64,
 ) -> io::Result<()> {
     while !slices.is_empty() {
-        let read = rustix::io::preadv(file, slices, at)?;
+        let read = retry_intr(|| rustix::io::preadv(file, slices, at))?;
         if read == 0 {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
@@ -226,7 +235,7 @@ fn read_all(
 
 fn write_all(file: BorrowedFd<'_>, mut slices: &mut [IoSlice<'_>], mut at: u64) -> io::Result<()> {
     while !slices.is_empty() {
-        let written = rustix::io::pwritev(file, slices, at)?;
+        let written = retry_intr(|| rustix::io::pwritev(file, slices, at))?;
         if written == 0 {
             return Err(io::ErrorKind::WriteZero.into());
         }
@@ -273,7 +282,7 @@ impl Requests<WlShm> for Shm {
             return;
         };
         // A file that cannot be read fails even to read nothing.
-        let readable = rustix::io::pread(&fd, &mut [0_u8; 0], 0);
+        let readable = retry_intr(|| rustix::io::pread(&fd, &mut [0_u8; 0], 0));
         let pool = Arc::new(Pool {
             file: Some(fd),
             size: AtomicUsize::new(usize::try_from(size).unwrap_or(0)),
@@ -428,5 +437,53 @@ impl Requests<WlBuffer> for ShmBuffer {
         _display: &DisplayHandle,
         _data_init: &mut DataInit<'_, State>,
     ) {
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_intr_retries_eintr_and_propagates_other_errors() {
+        let mut attempts = 0usize;
+        let value = retry_intr(|| {
+            attempts += 1;
+            if attempts < 3 {
+                Err(rustix::io::Errno::INTR)
+            } else {
+                Ok(42usize)
+            }
+        })
+        .expect("should succeed after EINTR retries");
+        assert_eq!((attempts, value), (3, 42));
+
+        let mut err_attempts = 0usize;
+        let err = retry_intr::<usize>(|| {
+            err_attempts += 1;
+            if err_attempts == 1 {
+                Err(rustix::io::Errno::INTR)
+            } else {
+                Err(rustix::io::Errno::INVAL)
+            }
+        })
+        .expect_err("non-EINTR error must propagate");
+        assert_eq!((err_attempts, err), (2, rustix::io::Errno::INVAL));
+    }
+
+    #[test]
+    fn read_all_and_write_all_round_trip_vectored_slices() {
+        let file = tempfile::tempfile().expect("tempfile");
+        let a = b"hello ";
+        let b = b"world!";
+        let mut out = [IoSlice::new(a), IoSlice::new(b)];
+        write_all(file.as_fd(), &mut out, 4).expect("write_all");
+
+        let mut head = [0u8; 6];
+        let mut tail = [0u8; 6];
+        let mut input = [IoSliceMut::new(&mut head), IoSliceMut::new(&mut tail)];
+        read_all(file.as_fd(), &mut input, 4).expect("read_all");
+        assert_eq!(&head, b"hello ");
+        assert_eq!(&tail, b"world!");
     }
 }
