@@ -45,6 +45,26 @@ impl Waking {
         }
     }
 
+    /// Records a resume reported by logind so subsequent idle polls do not
+    /// misclassify a later power press as the waking press.
+    pub fn resumed(&mut self, now: InputTime) {
+        let boot = duration(clock_gettime(ClockId::Boottime));
+        self.record_resume(
+            boot.saturating_sub(Duration::from_micros(now.micros())),
+            now,
+        );
+    }
+
+    fn record_resume(&mut self, asleep: Duration, now: InputTime) {
+        self.asleep = Some(asleep);
+        self.woke = Some(now);
+    }
+
+    /// Ends the post-wake grace window once non-power input wakes the screen.
+    pub fn clear_wake(&mut self) {
+        self.woke = None;
+    }
+
     /// Whether input at `time` came as the machine woke.
     pub fn woke_by(&mut self, time: InputTime) -> bool {
         self.look();
@@ -111,5 +131,28 @@ mod tests {
         let mut waking = Waking::default();
         waking.looked(BOOTED + Duration::from_mins(1), at(100));
         assert!(!waking.waking_at(at(100)));
+    }
+
+    #[test]
+    fn record_resume_advances_baseline_so_later_power_press_is_not_swallowed() {
+        let mut waking = Waking::default();
+        waking.looked(BOOTED, at(10));
+        let slept = BOOTED + Duration::from_mins(5);
+        waking.record_resume(slept, at(12));
+        assert!(waking.waking_at(at(13)));
+        waking.looked(slept, at(20));
+        assert!(!waking.waking_at(at(20)));
+    }
+
+    #[test]
+    fn clear_wake_allows_immediate_power_press_after_non_power_wake() {
+        let mut waking = Waking::default();
+        waking.looked(BOOTED, at(10));
+        let slept = BOOTED + Duration::from_mins(5);
+        waking.record_resume(slept, at(12));
+        assert!(waking.waking_at(at(12)));
+        waking.clear_wake();
+        waking.looked(slept, at(13));
+        assert!(!waking.waking_at(at(13)));
     }
 }

@@ -83,6 +83,7 @@ impl State {
         if !again {
             self.dark_taps.tapped = Some((down.from, lifted));
         } else if self.shell.desktop.behaviour.double_tap_to_wake && self.displays_dark() {
+            self.waking.clear_wake();
             self.wake_unless_near();
         }
         true
@@ -97,6 +98,7 @@ impl State {
         if self.displays_dark() {
             self.cancel_touches();
             self.touch_gesture = None;
+            self.pen = crate::tablet::Pen::default();
         }
     }
 }

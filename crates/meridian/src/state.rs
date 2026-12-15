@@ -1097,7 +1097,9 @@ impl State {
         }
         // After the settings, which tell whether automatic brightness and the
         // rotation lock are on, so sensors are not claimed only to be released.
-        if (config.accelerometer || system_bus.is_some())
+        if (config.accelerometer
+            || matches!(config.backend, BackendKind::Tty)
+            || system_bus.is_some())
             && let Some(asked) = crate::sensors::watch(
                 &self.loop_handle,
                 system_bus,

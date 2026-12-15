@@ -16,9 +16,14 @@ use super::{
     LEAVING, Tty,
     color::adopt,
     console, input, insert, motor,
+    pacing::Wake,
     session::{Change, Session},
 };
-use crate::{seat::keyboard::LedState, settings::Input, state::State};
+use crate::{
+    seat::{events::InputTime, keyboard::LedState},
+    settings::Input,
+    state::State,
+};
 
 impl Tty {
     fn came_back(&mut self, device: &libinput::Device) -> bool {
@@ -222,29 +227,51 @@ impl State {
                 for device in &gone {
                     self.input_device_gone(device);
                 }
-                let Some(tty) = self.tty() else {
-                    return;
-                };
-                let objects = tty.device.objects().ok();
-                for screen in &mut tty.screens {
-                    screen.taken_back();
-                    screen.refresh_policy.invalidate_probe();
-                    if let Some(objects) = &objects {
-                        screen.read_again(objects);
-                    }
-                    adopt(screen, tty.sdr_white, tty.warmth);
-                }
-                self.tty_scan();
+                self.resync_tty_screens();
                 self.curtain_returning();
-                // Another session may have left the link otherwise, and one
-                // started away from the front could not set it.
-                self.restore_ten_bit();
-                self.restore_hdr();
-                self.reconsider_light();
-                self.reconsider_accelerometer();
-                self.queue_frame();
+                self.finish_tty_restore();
             }
         }
+    }
+
+    pub(crate) fn system_sleep(&mut self, starting: bool) {
+        if starting {
+            return;
+        }
+        self.waking.resumed(InputTime::now());
+        if !self.in_front() || self.tty().is_none() {
+            return;
+        }
+        self.resync_tty_screens();
+        self.finish_tty_restore();
+    }
+
+    fn resync_tty_screens(&mut self) {
+        let Some(tty) = self.tty() else {
+            return;
+        };
+        tty.wake = Wake::default();
+        let objects = tty.device.objects().ok();
+        for screen in &mut tty.screens {
+            screen.taken_back();
+            screen.refresh_policy.invalidate_probe();
+            screen.grid.forget();
+            screen.flipped = None;
+            if let Some(objects) = &objects {
+                screen.read_again(objects);
+            }
+            adopt(screen, tty.sdr_white, tty.warmth);
+        }
+        self.tty_scan();
+    }
+
+    fn finish_tty_restore(&mut self) {
+        // Another session or sleep may have reset link properties.
+        self.restore_ten_bit();
+        self.restore_hdr();
+        self.reconsider_light();
+        self.reconsider_accelerometer();
+        self.queue_frame();
     }
 }
 

@@ -161,6 +161,9 @@ pub enum Request {
     /// Dims every display, as they are before they turn off when idle, or
     /// brings them back; any input brings them back too.
     Dim(bool),
+    /// Marks the seat active as input does, waking idle timers and dark or
+    /// dimmed displays.
+    Activity,
     /// How far up from the bottom of its output the dock's plate reaches at
     /// rest, in logical pixels, headroom for magnified icons left out; 0
     /// when the dock is gone. The overview leaves room for it.

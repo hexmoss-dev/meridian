@@ -116,6 +116,10 @@ impl State {
                 self.set_dim(dimmed);
                 Response::Done
             }
+            Request::Activity => {
+                self.seat_used();
+                Response::Done
+            }
             Request::OnScreenKeyboard(switch) => self.on_screen_keyboard_request(switch),
             Request::Fake(Fake::Touchscreen(true)) => {
                 self.add_touchscreen();

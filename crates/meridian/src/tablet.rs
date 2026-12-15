@@ -178,6 +178,10 @@ impl State {
         across + bounds.loc.to_f64()
     }
 
+    fn pen_suppressed_dark(&self) -> bool {
+        self.shell.desktop.behaviour.handheld && self.displays_dark()
+    }
+
     fn pen_near(
         &mut self,
         tablet: &Tablet,
@@ -186,6 +190,9 @@ impl State {
         axes: Axes,
         time: InputTime,
     ) {
+        if self.pen_suppressed_dark() {
+            return;
+        }
         self.tool_near(tool, tablet);
         self.pointer_device_used();
         self.pointer_moved(at, time);
@@ -194,6 +201,9 @@ impl State {
     }
 
     fn pen_moved(&mut self, tool: &Tool, at: Point<f64, Logical>, axes: Axes, time: InputTime) {
+        if self.pen_suppressed_dark() {
+            return;
+        }
         self.pointer_device_used();
         self.pointer_moved(at, time);
         // A tip clicking as the pointer drags through whatever is under it.
@@ -206,6 +216,9 @@ impl State {
     }
 
     fn pen_tip(&mut self, tool: &Tool, down: bool, time: InputTime) {
+        if self.pen_suppressed_dark() {
+            return;
+        }
         if down {
             let at = self.shell.pointer;
             let drawn = self.drawn_on(tool, at).is_some()
@@ -229,7 +242,7 @@ impl State {
     }
 
     fn pen_button(&mut self, tool: &Tool, button: u32, state: ButtonState, time: InputTime) {
-        if !self.tablets.knows(tool) {
+        if self.pen_suppressed_dark() || !self.tablets.knows(tool) {
             return;
         }
         let held = if state == ButtonState::Pressed {
@@ -267,6 +280,9 @@ impl State {
 
     fn pen_away(&mut self, tool: &Tool, time: InputTime) {
         let pen = std::mem::take(&mut self.pen);
+        if self.pen_suppressed_dark() {
+            return;
+        }
         for held in pen
             .tip
             .into_iter()

@@ -22,6 +22,9 @@ use crate::{session, state::State};
 const SENSORS: &str = "net.hadess.SensorProxy";
 const SENSORS_PATH: &str = "/net/hadess/SensorProxy";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
+const LOGIND: &str = "org.freedesktop.login1";
+const LOGIND_PATH: &str = "/org/freedesktop/login1";
+const LOGIND_MANAGER: &str = "org.freedesktop.login1.Manager";
 const DAEMON: &str = "io.github.meridian_de.Daemon";
 const BRIGHTNESS_PATH: &str = "/io/github/meridian_de/Brightness";
 const BRIGHTNESS: &str = "io.github.meridian_de.Brightness";
@@ -49,12 +52,14 @@ enum SensorUpdate {
     Light(light::LightEvent),
     Orientation(Option<rotation::Orientation>),
     Proximity(Option<bool>),
+    Sleep(bool),
 }
 
 enum SensorEvent {
     Asked(Asked),
     Sensors(bool),
     Sensed(Properties),
+    Sleep(bool),
     SystemGone,
     Brightness(Properties),
     Daemon,
@@ -77,6 +82,7 @@ pub fn watch(
             state.orientation_told(orientation);
         }
         channel::Event::Msg(SensorUpdate::Proximity(near)) => state.proximity_read(near),
+        channel::Event::Msg(SensorUpdate::Sleep(starting)) => state.system_sleep(starting),
         channel::Event::Closed => state.proximity_gone(),
     });
     if let Err(error) = inserted {
@@ -220,6 +226,9 @@ impl Follower {
                 self.reconsider_accelerometer().await;
             }
             SensorEvent::Sensed(changed) => self.sensed(&changed),
+            SensorEvent::Sleep(starting) => {
+                let _ = self.sender.send(SensorUpdate::Sleep(starting));
+            }
             SensorEvent::SystemGone => return false,
             SensorEvent::Brightness(changed) => {
                 if let Some((times, level)) = dbus::get::<(u32, f64)>(&changed, "SetByHand") {
@@ -371,7 +380,27 @@ async fn subscribe_system(system: &Connection) -> zbus::Result<Vec<SensorStream>
     let sensors = dbus::owners(system, SENSORS)
         .await?
         .map(|owner| SensorEvent::Sensors(owner.is_some()));
-    Ok(vec![Box::pin(sensed), Box::pin(sensors)])
+    let mut streams: Vec<SensorStream> = vec![Box::pin(sensed), Box::pin(sensors)];
+    match dbus::signals(
+        system,
+        (Some(LOGIND), LOGIND_PATH, LOGIND_MANAGER),
+        Some("PrepareForSleep"),
+    )
+    .await
+    {
+        Ok(sleeps) => {
+            let sleeps = sleeps.filter_map(|signal| {
+                std::future::ready(
+                    dbus::body::<(bool,)>(&signal).map(|(starting,)| SensorEvent::Sleep(starting)),
+                )
+            });
+            streams.push(Box::pin(sleeps));
+        }
+        Err(error) => {
+            tracing::warn!("cannot follow PrepareForSleep: {error}");
+        }
+    }
+    Ok(streams)
 }
 
 async fn subscribe_session(session: &Connection) -> zbus::Result<Vec<SensorStream>> {
