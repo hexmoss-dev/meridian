@@ -766,6 +766,13 @@ impl Graph {
     }
 
     fn own(&self, id: u32) -> bool {
+        if self
+            .nodes
+            .get(&id)
+            .is_some_and(|node| is_internal_stream_name(node.facts.name.as_deref()))
+        {
+            return true;
+        }
         self.made
             .borrow()
             .iter()
@@ -784,46 +791,12 @@ impl Graph {
         })
     }
 
-    fn readers(&self, group: &str, id: u32) -> Vec<u32> {
-        let source = |node: u32| {
-            self.nodes.get(&node).is_some_and(|node| {
-                node.facts.link_group.as_deref() == Some(group)
-                    && is_audio_input(&node.facts.media_class)
-            })
-        };
-        self.links
-            .values()
-            .filter(|&&(output, _)| source(output))
-            .map(|&(_, reader)| reader)
-            .filter(|&reader| reader != id && !self.own(reader))
-            .filter(|reader| self.nodes.get(reader).is_some_and(|node| node.running))
-            .collect()
-    }
-
     fn recorded_further(&self, id: u32) -> bool {
-        let mut seen = vec![id];
-        let mut next = vec![id];
-        while let Some(node) = next.pop() {
-            let Some(group) = self
-                .nodes
+        recorded_further_in(id, self.links.values().copied(), |node| {
+            self.nodes
                 .get(&node)
-                .and_then(|node| node.facts.link_group.clone())
-            else {
-                continue;
-            };
-            for reader in self.readers(&group, node) {
-                if seen.contains(&reader) {
-                    continue;
-                }
-                let further = self.nodes[&reader].facts.link_group.as_deref();
-                if further.is_none_or(|further| self.readers(further, reader).is_empty()) {
-                    return true;
-                }
-                seen.push(reader);
-                next.push(reader);
-            }
-        }
-        false
+                .map(|entry| (&entry.facts, entry.running))
+        })
     }
 
     fn target_name(&self, value: &str) -> Option<String> {
@@ -1054,6 +1027,62 @@ fn stream_keeps_awake(class: &str, media_role: Option<&str>) -> bool {
         RECORDING => true,
         _ => false,
     }
+}
+
+fn is_internal_stream_name(name: Option<&str>) -> bool {
+    matches!(
+        name,
+        Some(crate::levels::NODE_NAME | crate::sounds::NODE_NAME)
+    )
+}
+
+fn group_readers<'a>(
+    group: &str,
+    id: u32,
+    links: &[(u32, u32)],
+    node: &impl Fn(u32) -> Option<(&'a NodeFacts, bool)>,
+) -> Vec<u32> {
+    let source = |node_id: u32| {
+        node(node_id).is_some_and(|(facts, _)| {
+            facts.link_group.as_deref() == Some(group) && is_audio_input(&facts.media_class)
+        })
+    };
+    links
+        .iter()
+        .copied()
+        .filter(|&(output, _)| source(output))
+        .map(|(_, reader)| reader)
+        .filter(|&reader| reader != id && node(reader).is_some_and(|(_, running)| running))
+        .collect()
+}
+
+fn recorded_further_in<'a>(
+    id: u32,
+    links: impl IntoIterator<Item = (u32, u32)>,
+    node: impl Fn(u32) -> Option<(&'a NodeFacts, bool)>,
+) -> bool {
+    let links: Vec<(u32, u32)> = links.into_iter().collect();
+    let mut seen = vec![id];
+    let mut next = vec![id];
+    while let Some(current) = next.pop() {
+        let Some(group) = node(current).and_then(|(facts, _)| facts.link_group.as_deref()) else {
+            continue;
+        };
+        for reader in group_readers(group, current, &links, &node) {
+            if seen.contains(&reader) {
+                continue;
+            }
+            let further = node(reader).and_then(|(facts, _)| facts.link_group.as_deref());
+            if further
+                .is_none_or(|further| group_readers(further, reader, &links, &node).is_empty())
+            {
+                return true;
+            }
+            seen.push(reader);
+            next.push(reader);
+        }
+    }
+    false
 }
 
 fn recording_label(
@@ -1496,5 +1525,84 @@ mod tests {
         assert!(stream_keeps_awake(RECORDING, None));
         assert!(stream_keeps_awake(RECORDING, Some("Notification")));
         assert!(!stream_keeps_awake(SINK, None));
+    }
+
+    #[test]
+    fn level_meter_and_its_filter_chain_are_not_reported_as_recordings() {
+        assert!(is_internal_stream_name(Some(crate::levels::NODE_NAME)));
+        assert!(is_internal_stream_name(Some(crate::sounds::NODE_NAME)));
+        assert!(!is_internal_stream_name(Some("voice-recorder")));
+        assert!(!is_internal_stream_name(None));
+
+        let mut nodes = HashMap::new();
+        // Hardware microphone (1) -> filter-chain capture (2) + virtual source (3) -> level meter (4).
+        nodes.insert(
+            1_u32,
+            (
+                NodeFacts {
+                    media_class: SOURCE.to_owned(),
+                    ..NodeFacts::default()
+                },
+                true,
+            ),
+        );
+        nodes.insert(
+            2_u32,
+            (
+                NodeFacts {
+                    media_class: RECORDING.to_owned(),
+                    link_group: Some("dsp-mic".to_owned()),
+                    ..NodeFacts::default()
+                },
+                true,
+            ),
+        );
+        nodes.insert(
+            3_u32,
+            (
+                NodeFacts {
+                    media_class: "Audio/Source/Virtual".to_owned(),
+                    link_group: Some("dsp-mic".to_owned()),
+                    ..NodeFacts::default()
+                },
+                true,
+            ),
+        );
+        nodes.insert(
+            4_u32,
+            (
+                NodeFacts {
+                    name: Some(crate::levels::NODE_NAME.to_owned()),
+                    media_class: RECORDING.to_owned(),
+                    ..NodeFacts::default()
+                },
+                true,
+            ),
+        );
+        nodes.insert(
+            5_u32,
+            (
+                NodeFacts {
+                    name: Some("voice-recorder".to_owned()),
+                    media_class: RECORDING.to_owned(),
+                    ..NodeFacts::default()
+                },
+                true,
+            ),
+        );
+
+        let meter_only_links = [(1, 2), (3, 4)];
+        let lookup = |id: u32| nodes.get(&id).map(|(facts, running)| (facts, *running));
+
+        // Filter-chain capture (2) is read further by level meter (4), so it is skipped,
+        // and level meter (4) itself is excluded by is_internal_stream_name.
+        assert!(recorded_further_in(2, meter_only_links, lookup));
+        assert!(is_internal_stream_name(nodes[&4].0.name.as_deref()));
+
+        // A real recording app (5) attached to the same virtual source is still reported.
+        let with_app_links = [(1, 2), (3, 4), (3, 5)];
+        assert!(recorded_further_in(2, with_app_links, lookup));
+        assert!(!recorded_further_in(5, with_app_links, lookup));
+        assert!(!is_internal_stream_name(nodes[&5].0.name.as_deref()));
     }
 }
