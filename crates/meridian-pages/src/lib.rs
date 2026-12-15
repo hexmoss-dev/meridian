@@ -174,6 +174,7 @@ pub const PAGES: &[Page] = &[
             row(tr_noop!("input-sources"), "sources"),
             row(tr_noop!("typing"), "typing"),
             row(tr_noop!("on-screen-keyboard"), "on-screen"),
+            row(tr_noop!("key-press-sound"), "key-sound"),
             row(tr_noop!("number-row"), "number-row"),
             row(tr_noop!("glide-typing"), "glide"),
             row(tr_noop!("word-suggestions"), "completions"),

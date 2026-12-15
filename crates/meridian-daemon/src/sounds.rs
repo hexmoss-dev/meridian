@@ -6,7 +6,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     fs::{File, OpenOptions},
     io::{Cursor, Read},
     os::unix::fs::OpenOptionsExt,
@@ -61,6 +61,14 @@ const MAX_CACHED_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PLAYING: usize = 8;
 // Caps concurrent off-thread decodes so burst calls cannot exhaust memory.
 const MAX_PENDING_DECODES: usize = 8;
+// Caps polyphonic overlapping key pops mixed on the persistent low-latency stream.
+const MAX_KEY_VOICES: usize = 8;
+// Caps cached key-press clips by (theme, name) to bound resident daemon memory.
+const MAX_KEY_CLIPS: usize = 8;
+// Low-latency PipeWire quantum (~5.3 ms at 48 kHz) for responsive typing feedback.
+const KEY_STREAM_LATENCY: &str = "256/48000";
+// Disconnects the persistent key stream after this much silence so audio hardware sleeps.
+const KEY_STREAM_IDLE_SECS: usize = 5;
 
 /// A sound decoded: interleaved samples, one or two channels.
 #[derive(Debug, PartialEq)]
@@ -79,6 +87,25 @@ impl Clip {
                 .samples
                 .chunks_exact(self.channels)
                 .map(|frame| frame.iter().sum::<f32>() / self.channels as f32)
+                .collect(),
+        }
+    }
+
+    fn stereo(&self) -> Self {
+        if self.channels == 2 {
+            return Self {
+                rate: self.rate,
+                channels: 2,
+                samples: self.samples.clone(),
+            };
+        }
+        Self {
+            rate: self.rate,
+            channels: 2,
+            samples: self
+                .samples
+                .iter()
+                .flat_map(|&sample| [sample, sample])
                 .collect(),
         }
     }
@@ -214,9 +241,95 @@ struct Place {
     draining: bool,
 }
 
+struct Voice {
+    clip: Rc<Clip>,
+    gain: f32,
+    at: usize,
+}
+
+struct VoiceMixer {
+    rate: u32,
+    voices: VecDeque<Voice>,
+    idle_frames: usize,
+    closing: bool,
+}
+
+impl VoiceMixer {
+    fn new(rate: u32) -> Self {
+        Self {
+            rate,
+            voices: VecDeque::with_capacity(MAX_KEY_VOICES),
+            idle_frames: 0,
+            closing: false,
+        }
+    }
+
+    fn push(&mut self, clip: Rc<Clip>, gain: f32) {
+        if self.voices.len() >= MAX_KEY_VOICES {
+            self.voices.pop_front();
+        }
+        self.voices.push_back(Voice { clip, gain, at: 0 });
+        self.idle_frames = 0;
+        self.closing = false;
+    }
+
+    fn fill(&mut self, bytes: &mut [u8], requested: usize) -> (usize, bool) {
+        const CHANNELS: usize = 2;
+        let max_frames = bytes.len() / (BYTES_PER_SAMPLE * CHANNELS);
+        let frames = if requested > 0 {
+            max_frames.min(requested)
+        } else {
+            max_frames
+        };
+        let chunks = &mut bytes.as_chunks_mut::<BYTES_PER_SAMPLE>().0[..frames * CHANNELS];
+        for frame in 0..frames {
+            let mut left = 0.0_f32;
+            let mut right = 0.0_f32;
+            for voice in &mut self.voices {
+                if voice.at + 1 < voice.clip.samples.len() {
+                    left += voice.clip.samples[voice.at] * voice.gain;
+                    right += voice.clip.samples[voice.at + 1] * voice.gain;
+                    voice.at += CHANNELS;
+                }
+            }
+            let base = frame * CHANNELS;
+            chunks[base].copy_from_slice(&left.clamp(-1.0, 1.0).to_le_bytes());
+            chunks[base + 1].copy_from_slice(&right.clamp(-1.0, 1.0).to_le_bytes());
+        }
+        self.voices
+            .retain(|voice| voice.at + 1 < voice.clip.samples.len());
+        if self.voices.is_empty() {
+            self.idle_frames = self.idle_frames.saturating_add(frames);
+        } else {
+            self.idle_frames = 0;
+        }
+        let idle_limit = (self.rate as usize).saturating_mul(KEY_STREAM_IDLE_SECS);
+        let should_close = !self.closing && idle_limit > 0 && self.idle_frames >= idle_limit;
+        if should_close {
+            self.closing = true;
+        }
+        (frames, should_close)
+    }
+}
+
+struct KeyStream {
+    id: u64,
+    rate: u32,
+    mixer: Rc<RefCell<VoiceMixer>>,
+    _stream: StreamRc,
+    _listener: StreamListener<Rc<RefCell<VoiceMixer>>>,
+}
+
+pub fn key_gain(volume: f64) -> f32 {
+    let level = volume.clamp(0.0, 1.0);
+    (level * level) as f32
+}
+
 pub struct Sounds {
     decoded: RefCell<Cache>,
     playing: Rc<RefCell<Vec<Playing>>>,
+    key_clips: RefCell<HashMap<(String, String), Rc<Clip>>>,
+    key_stream: Rc<RefCell<Option<KeyStream>>>,
     pending_decodes: Rc<Cell<usize>>,
     next_id: Cell<u64>,
 }
@@ -226,9 +339,60 @@ impl Sounds {
         Self {
             decoded: RefCell::default(),
             playing: Rc::default(),
+            key_clips: RefCell::default(),
+            key_stream: Rc::default(),
             pending_decodes: Rc::default(),
             next_id: Cell::new(0),
         }
+    }
+
+    pub fn cached_key_clip(&self, theme: &str, name: &str) -> Option<Rc<Clip>> {
+        self.key_clips
+            .borrow()
+            .get(&(theme.to_owned(), name.to_owned()))
+            .cloned()
+    }
+
+    pub fn cache_key_clip(&self, theme: String, name: String, clip: &Clip) -> Rc<Clip> {
+        let stereo = Rc::new(clip.stereo());
+        let mut clips = self.key_clips.borrow_mut();
+        if clips.len() >= MAX_KEY_CLIPS {
+            clips.clear();
+        }
+        clips.insert((theme, name), Rc::clone(&stereo));
+        stereo
+    }
+
+    pub fn play_key_clip(&self, core: &Core, clip: Rc<Clip>, volume: f64) {
+        let gain = key_gain(volume);
+        if gain <= 0.0 || clip.samples.is_empty() {
+            return;
+        }
+        let needs_open = self
+            .key_stream
+            .borrow()
+            .as_ref()
+            .is_none_or(|stream| stream.rate != clip.rate);
+        if needs_open {
+            let id = self.next_id.get();
+            self.next_id.set(id + 1);
+            match open_key_stream(core, clip.rate, id, Rc::downgrade(&self.key_stream)) {
+                Ok(stream) => {
+                    self.key_stream.replace(Some(stream));
+                }
+                Err(error) => {
+                    tracing::warn!("could not open key sound stream: {error}");
+                    return;
+                }
+            }
+        }
+        if let Some(stream) = self.key_stream.borrow().as_ref() {
+            stream.mixer.borrow_mut().push(clip, gain);
+        }
+    }
+
+    pub fn stop_key_stream(&self) {
+        self.key_stream.borrow_mut().take();
     }
 
     /// Whether a sound of its own other than `name` is still playing.
@@ -474,6 +638,92 @@ fn stream(
         _stream: stream,
         _listener: listener,
         _timeout: timeout,
+    })
+}
+
+fn close_key_stream_later(slot: &Weak<RefCell<Option<KeyStream>>>, id: u64, only_if_empty: bool) {
+    let slot = slot.clone();
+    meridian_loop::idle(move || {
+        let Some(slot) = slot.upgrade() else {
+            return;
+        };
+        let mut guard = slot.borrow_mut();
+        let drop_it = guard.as_ref().is_some_and(|stream| {
+            stream.id == id && (!only_if_empty || stream.mixer.borrow().voices.is_empty())
+        });
+        if drop_it {
+            *guard = None;
+        }
+    });
+}
+
+fn fill_key_buffer(stream: &pipewire::stream::Stream, mixer: &RefCell<VoiceMixer>) -> bool {
+    let Some(mut buffer) = stream.dequeue_buffer() else {
+        return false;
+    };
+    let requested = usize::try_from(buffer.requested()).unwrap_or_default();
+    let stride = BYTES_PER_SAMPLE * 2;
+    let Some(data) = buffer.datas_mut().first_mut() else {
+        return false;
+    };
+    let (frames, should_close) = data.data().map_or((0, false), |bytes| {
+        mixer.borrow_mut().fill(bytes, requested)
+    });
+    let chunk = data.chunk_mut();
+    *chunk.offset_mut() = 0;
+    *chunk.stride_mut() = i32::try_from(stride).unwrap_or_default();
+    *chunk.size_mut() = (frames * stride) as u32;
+    should_close
+}
+
+fn open_key_stream(
+    core: &Core,
+    rate: u32,
+    id: u64,
+    slot: Weak<RefCell<Option<KeyStream>>>,
+) -> Result<KeyStream, pipewire::Error> {
+    let properties = properties! {
+        *keys::MEDIA_TYPE => "Audio",
+        *keys::MEDIA_CATEGORY => "Playback",
+        *keys::MEDIA_ROLE => "Notification",
+        *keys::MEDIA_NAME => "keyboard-key-press",
+        *keys::APP_NAME => "Meridian",
+        *keys::NODE_NAME => NODE_NAME,
+        *keys::NODE_LATENCY => KEY_STREAM_LATENCY,
+    };
+    let stream = core.stream(NODE_NAME, properties)?;
+    let mixer = Rc::new(RefCell::new(VoiceMixer::new(rate)));
+    let idle_slot = slot.clone();
+    let format = meridian_pipewire::f32_format(
+        rate,
+        &[spa_sys::SPA_AUDIO_CHANNEL_FL, spa_sys::SPA_AUDIO_CHANNEL_FR],
+    );
+    let listener = stream
+        .add_local_listener_with_user_data(Rc::clone(&mixer))
+        .process(move |stream, mixer| {
+            if fill_key_buffer(stream, mixer) {
+                close_key_stream_later(&idle_slot, id, true);
+            }
+        })
+        .state_changed(move |_, _, _, state| {
+            if matches!(state, StreamState::Error(_) | StreamState::Unconnected) {
+                close_key_stream_later(&slot, id, false);
+            }
+        })
+        .register()?;
+    let format = Pod::from_bytes(&format).ok_or(pipewire::Error::CreationFailed)?;
+    stream.connect(
+        Direction::Output,
+        None,
+        StreamFlags::AUTOCONNECT | StreamFlags::MAP_BUFFERS,
+        &mut [format],
+    )?;
+    Ok(KeyStream {
+        id,
+        rate,
+        mixer,
+        _stream: stream,
+        _listener: listener,
     })
 }
 
@@ -1033,5 +1283,47 @@ mod tests {
         assert!(sounds.begin_decode().is_none());
         slots.pop();
         assert!(sounds.begin_decode().is_some());
+    }
+
+    #[test]
+    fn voice_mixer_mixes_polyphonically_clamps_and_closes_when_idle() {
+        let mut mixer = VoiceMixer::new(100);
+        let clip = Rc::new(Clip {
+            rate: 100,
+            channels: 2,
+            samples: vec![0.8, 0.8, 0.4, 0.4],
+        });
+        mixer.push(Rc::clone(&clip), 1.0);
+        mixer.push(Rc::clone(&clip), 1.0);
+        let mut bytes = vec![0_u8; 4 * 2 * BYTES_PER_SAMPLE];
+        let (frames, close) = mixer.fill(&mut bytes, 4);
+        assert_eq!(frames, 4);
+        assert!(!close);
+        let written: Vec<f32> = bytes
+            .as_chunks::<BYTES_PER_SAMPLE>()
+            .0
+            .iter()
+            .map(|&b| f32::from_le_bytes(b))
+            .collect();
+        // Frame 0: 0.8 + 0.8 clamped to 1.0; frame 1: 0.4 + 0.4 = 0.8; frames 2..4: silence.
+        assert!((written[0] - 1.0).abs() < 1e-6);
+        assert!((written[2] - 0.8).abs() < 1e-6);
+        assert!(written[4].abs() < 1e-6);
+
+        // Idle frames accumulate up to rate * KEY_STREAM_IDLE_SECS and trigger close once.
+        let mut big = vec![0_u8; 100 * KEY_STREAM_IDLE_SECS * 2 * BYTES_PER_SAMPLE];
+        let (_, should_close) = mixer.fill(&mut big, 0);
+        assert!(should_close);
+        let (_, again) = mixer.fill(&mut bytes, 4);
+        assert!(!again);
+    }
+
+    #[test]
+    fn key_gain_uses_quadratic_taper_and_clamps_range() {
+        assert!(key_gain(-0.5).abs() < 1e-6);
+        assert!(key_gain(0.0).abs() < 1e-6);
+        assert!((key_gain(0.5) - 0.25).abs() < 1e-6);
+        assert!((key_gain(1.0) - 1.0).abs() < 1e-6);
+        assert!((key_gain(2.0) - 1.0).abs() < 1e-6);
     }
 }

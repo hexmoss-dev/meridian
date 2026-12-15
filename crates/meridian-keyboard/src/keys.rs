@@ -329,8 +329,11 @@ impl Keys {
         )
     }
 
-    pub(super) fn feel(&self, haptic: Haptic) {
+    pub(super) fn feedback(&self, haptic: Haptic, sound_name: &'static str) {
         self.display.feel(haptic);
+        if self.kept.key_sound() {
+            crate::sound::play(sound_name, self.kept.key_sound_volume());
+        }
     }
 
     fn show_page(&mut self) {
@@ -565,7 +568,7 @@ impl Keys {
         } else {
             self.repeat_ticks = self.repeat_ticks.saturating_add(1);
         }
-        self.feel(Haptic::Key);
+        self.feedback(Haptic::Key, crate::sound::for_action(&action));
         match action {
             Action::Backspace if self.repeat_ticks >= BACKSPACE_ACCEL_TICKS => {
                 if self.repeat_ticks == BACKSPACE_ACCEL_TICKS {
@@ -645,7 +648,7 @@ impl Keys {
 
     fn on_delete(&mut self, down: bool) {
         if down {
-            self.feel(Haptic::Key);
+            self.feedback(Haptic::Key, crate::sound::ACTION);
             self.backspace_once();
             self.start_repeat(Action::Backspace);
         } else {

@@ -30,6 +30,12 @@ const LAYOUT: f32 = 44.0;
 const DELAY: (f64, f64) = (100.0, 2000.0);
 const INTERVAL: (f64, f64) = (10.0, 110.0);
 const REPEAT: &str = "repeat-keys";
+const KEY_SOUND: &str = "key-sound";
+const KEY_SOUND_VOLUME: &str = "key-sound-volume";
+const DAEMON: &str = "io.github.meridian_de.Daemon";
+const AUDIO_PATH: &str = "/io/github/meridian_de/Audio";
+const AUDIO: &str = "io.github.meridian_de.Audio";
+const KEY_SOUND_PREVIEW: &str = "keyboard-key-press";
 
 type Edit = Rc<dyn Fn(&mut Vec<String>)>;
 
@@ -44,6 +50,8 @@ pub enum Message {
     Close,
     /// One of the user's words taken out.
     Forget(String),
+    /// The on-screen keyboard key-press sound volume let go at.
+    KeySoundVolume(f64),
 }
 
 struct Keyboard {
@@ -216,6 +224,13 @@ impl Page for Keyboard {
                     keyboard.words.retain(|kept| *kept != word);
                 });
             }
+            &Message::KeySoundVolume(volume) => {
+                let volume = volume.clamp(0.0, 1.0);
+                config::change::<groups::Keyboard>(move |keyboard| {
+                    keyboard.key_sound_volume = volume;
+                });
+                preview_key_sound(volume);
+            }
         }
     }
 
@@ -224,6 +239,7 @@ impl Page for Keyboard {
         groups.push(self.sources_group());
         groups.push(Self::typing_group(ui));
         let on_screen = vec![
+            key_sound_row(ui),
             config::switch::<groups::Keyboard>(
                 |keyboard| &mut keyboard.number_row,
                 "number-row",
@@ -313,6 +329,66 @@ impl Page for Keyboard {
             .into(),
         )
     }
+}
+
+fn key_sound_row(ui: &Ui) -> View<Shown> {
+    let keyboard = config::get::<groups::Keyboard>();
+    let enabled = keyboard.key_sound;
+    let expanded = ui.is_expanded(KEY_SOUND);
+    let flip = config::changing::<groups::Keyboard>(move |keyboard| keyboard.key_sound = !enabled);
+    let enable = if enabled {
+        flip
+    } else {
+        Shown::Both(Rc::from([flip, Shown::Expand(KEY_SOUND.to_owned(), true)]))
+    };
+    let volume = ui
+        .sliding(KEY_SOUND_VOLUME)
+        .unwrap_or(keyboard.key_sound_volume)
+        .clamp(0.0, 1.0);
+    let volume_row: View<Shown> = list_row(tr!("volume"))
+        .in_form()
+        .suffix(slider(volume as f32, |share, held| {
+            let volume = f64::from(share).clamp(0.0, 1.0);
+            if held {
+                Shown::Sliding(KEY_SOUND_VOLUME, Some(volume))
+            } else {
+                Shown::Both(Rc::from([
+                    Shown::Sliding(KEY_SOUND_VOLUME, None),
+                    Shown::Keyboard(Message::KeySoundVolume(volume)),
+                ]))
+            }
+        }))
+        .key(KEY_SOUND_VOLUME)
+        .into();
+    expander_row(tr!("key-press-sound"), [volume_row])
+        .on_expand(expanded, Shown::Expand(KEY_SOUND.to_owned(), !expanded))
+        .subtitle(tr!("play-a-short-pop-when-tapping"))
+        .enable_switch(enabled, enable)
+        .key(KEY_SOUND)
+        .into()
+}
+
+fn preview_key_sound(volume: f64) {
+    if volume <= 0.0 {
+        return;
+    }
+    meridian_loop::spawn(async move {
+        let asked = async {
+            meridian_loop::bus::session()
+                .await?
+                .call_method(
+                    Some(DAEMON),
+                    AUDIO_PATH,
+                    Some(AUDIO),
+                    "PlayKey",
+                    &(KEY_SOUND_PREVIEW, volume),
+                )
+                .await
+        };
+        if let Err(error) = asked.await {
+            tracing::debug!("key sound preview failed: {error}");
+        }
+    });
 }
 
 fn own_words_group() -> Option<View<Shown>> {

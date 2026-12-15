@@ -1086,8 +1086,36 @@ fn a_sound_name_with_a_path_is_refused() {
     assert!(session.try_call("Play", &(absolute.as_str(),)).is_err());
     assert!(session.try_call("PlayIfQuiet", &("../outside",)).is_err());
     assert!(session.try_call("Play", &("../../outside",)).is_err());
+    assert!(
+        session
+            .try_call("PlayKey", &("../outside", 0.5_f64))
+            .is_err()
+    );
+    assert!(
+        session
+            .try_call("PlayKey", &("keyboard-key-press", f64::NAN))
+            .is_err()
+    );
     thread::sleep(Duration::from_millis(300));
     assert_eq!(session.sounds_playing(), [""; 0]);
+}
+
+#[test]
+fn a_key_sound_plays_even_when_event_sounds_are_off() {
+    let mut session = Session::start();
+    session.start_sound();
+    let root = session.directory.path().to_owned();
+    meridian_config::Store::desktop_in(&root.join("config"), &root.join("state"))
+        .update::<meridian_config::groups::Sound>(|sound| sound.event_sounds = false)
+        .unwrap();
+    session.start_daemon();
+    wait_until("an output", || session.get::<bool>("Available"));
+    session.add_sound("keyboard-key-press", 1);
+    session.call("PlayKey", &("keyboard-key-press", 0.5_f64));
+    wait_until("the key sound stream active", || {
+        !session.sounds_playing().is_empty()
+    });
+    assert_eq!(session.sounds_playing(), ["Notification"]);
 }
 
 #[test]

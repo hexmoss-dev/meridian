@@ -9,6 +9,7 @@ mod kept;
 mod keys;
 mod layout;
 mod seat;
+mod sound;
 
 use std::process::ExitCode;
 
