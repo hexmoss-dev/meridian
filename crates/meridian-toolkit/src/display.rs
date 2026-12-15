@@ -1280,7 +1280,13 @@ pub(crate) fn dispatch_until<S>(
             match guard.read() {
                 Ok(_) => {}
                 Err(WaylandError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(error) => return Err(error.into()),
+                Err(error) => {
+                    queue.dispatch_pending(state)?;
+                    if done(state) {
+                        return Ok(());
+                    }
+                    return Err(error.into());
+                }
             }
         } else {
             drop(guard);
@@ -1563,6 +1569,18 @@ mod tests {
         }
     }
 
+    fn sync_done_reply(cb_id: u32) -> [u8; 24] {
+        let mut reply = [0u8; 24];
+        // wl_callback@cb_id.done(0)
+        reply[0..4].copy_from_slice(&cb_id.to_ne_bytes());
+        reply[4..8].copy_from_slice(&(12u32 << 16).to_ne_bytes());
+        // wl_display@1.delete_id(cb_id)
+        reply[12..16].copy_from_slice(&1u32.to_ne_bytes());
+        reply[16..20].copy_from_slice(&((12u32 << 16) | 1).to_ne_bytes());
+        reply[20..24].copy_from_slice(&cb_id.to_ne_bytes());
+        reply
+    }
+
     #[test]
     fn dispatch_until_retries_flush_on_would_block() {
         let (client, mut server) = UnixStream::pair().expect("socketpair");
@@ -1615,16 +1633,10 @@ mod tests {
                     .try_into()
                     .unwrap(),
             );
-            let mut reply = [0u8; 24];
-            // wl_callback@last_cb_id.done(0)
-            reply[0..4].copy_from_slice(&last_cb_id.to_ne_bytes());
-            reply[4..8].copy_from_slice(&(12u32 << 16).to_ne_bytes());
-            reply[8..12].copy_from_slice(&0u32.to_ne_bytes());
-            // wl_display@1.delete_id(last_cb_id)
-            reply[12..16].copy_from_slice(&1u32.to_ne_bytes());
-            reply[16..20].copy_from_slice(&((12u32 << 16) | 1).to_ne_bytes());
-            reply[20..24].copy_from_slice(&last_cb_id.to_ne_bytes());
+            let reply = sync_done_reply(last_cb_id);
             let _ = server.write_all(&reply);
+            // Keep the peer open until the client finishes dispatching and drops its socket.
+            let _ = server.read(&mut [0u8; 1]);
         });
 
         let mut state = SyncState { done: false };
@@ -1635,6 +1647,30 @@ mod tests {
         drop(connection);
         responder.join().expect("responder thread");
         result.expect("dispatch_until must retry flush on WouldBlock");
+        assert!(state.done);
+    }
+
+    #[test]
+    fn dispatch_until_reads_buffered_event_on_peer_hup() {
+        let (client, mut server) = UnixStream::pair().expect("socketpair");
+        let connection = Connection::from_socket(client).expect("wayland connection");
+        let mut queue = connection.new_event_queue::<SyncState>();
+        let handle = queue.handle();
+        let display = connection.display();
+
+        display.sync(&handle, true);
+        connection.flush().expect("initial sync flushes");
+        let mut request = [0u8; 12];
+        server.read_exact(&mut request).expect("server reads sync");
+        let cb_id = u32::from_ne_bytes(request[8..12].try_into().unwrap());
+
+        let reply = sync_done_reply(cb_id);
+        server.write_all(&reply).expect("server writes reply");
+        drop(server);
+
+        let mut state = SyncState { done: false };
+        dispatch_until(&connection, &mut queue, &mut state, |s| s.done)
+            .expect("dispatch_until should read the buffered event even after peer HUP");
         assert!(state.done);
     }
 
