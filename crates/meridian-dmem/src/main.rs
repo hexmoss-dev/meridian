@@ -16,7 +16,10 @@ use std::{
 };
 
 use meridian_dmem::{Places, children, lift_users_clamps, set_up_users};
-use rustix::fs::inotify;
+use rustix::{
+    event::{PollFd, PollFlags, poll},
+    fs::inotify,
+};
 use sessions::SessionProtector;
 
 fn follow_dir(watcher: impl AsFd, cgroup: &Path) -> rustix::io::Result<i32> {
@@ -47,13 +50,31 @@ fn register_watches(watcher: impl AsFd, users: &Path) {
     }
 }
 
-fn wait_for_event<T>(mut next: impl FnMut() -> rustix::io::Result<T>) -> rustix::io::Result<T> {
+fn wait_and_drain<T>(
+    mut wait: impl FnMut() -> rustix::io::Result<()>,
+    mut next: impl FnMut() -> rustix::io::Result<T>,
+) -> rustix::io::Result<usize> {
     loop {
-        match next() {
+        match wait() {
+            Ok(()) => break,
             Err(rustix::io::Errno::INTR) => {}
-            other => return other,
+            Err(error) => return Err(error),
         }
     }
+    let mut drained = 0;
+    loop {
+        match next() {
+            Ok(_) => drained += 1,
+            Err(rustix::io::Errno::INTR) => {}
+            Err(rustix::io::Errno::AGAIN) => return Ok(drained),
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn poll_readable(fd: impl AsFd) -> rustix::io::Result<()> {
+    let mut fds = [PollFd::new(&fd, PollFlags::IN)];
+    poll(&mut fds, None).map(|_| ())
 }
 
 fn main() -> ExitCode {
@@ -67,13 +88,14 @@ fn main() -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
-    let watcher = match inotify::init(inotify::CreateFlags::CLOEXEC) {
-        Ok(watcher) => watcher,
-        Err(error) => {
-            tracing::error!("cannot follow the cgroups: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let watcher =
+        match inotify::init(inotify::CreateFlags::CLOEXEC | inotify::CreateFlags::NONBLOCK) {
+            Ok(watcher) => watcher,
+            Err(error) => {
+                tracing::error!("cannot follow the cgroups: {error}");
+                return ExitCode::FAILURE;
+            }
+        };
     let users = places.cgroups.join("user.slice");
     if let Err(error) = follow_dir(&watcher, &users) {
         tracing::error!("cannot follow user.slice: {error}");
@@ -93,7 +115,7 @@ fn main() -> ExitCode {
             protector.sync(&places);
         }
         register_watches(&watcher, &users);
-        if let Err(error) = wait_for_event(|| events.next().map(drop)) {
+        if let Err(error) = wait_and_drain(|| poll_readable(&watcher), || events.next().map(drop)) {
             tracing::error!("lost track of the cgroups: {error}");
             return ExitCode::FAILURE;
         }
@@ -105,20 +127,54 @@ mod tests {
     use super::*;
 
     #[test]
-    fn retries_cgroup_event_wait_on_eintr() {
-        let mut attempts = 0;
-        let result = wait_for_event(|| {
-            attempts += 1;
-            if attempts < 3 {
-                Err(rustix::io::Errno::INTR)
-            } else {
-                Ok(42)
-            }
-        });
-        assert_eq!(result, Ok(42));
-        assert_eq!(attempts, 3);
+    fn retries_wait_and_drains_queued_events() {
+        let mut wait_attempts = 0;
+        let mut reads = 0;
+        let result = wait_and_drain(
+            || {
+                wait_attempts += 1;
+                if wait_attempts < 3 {
+                    Err(rustix::io::Errno::INTR)
+                } else {
+                    Ok(())
+                }
+            },
+            || {
+                reads += 1;
+                match reads {
+                    1 | 2 | 4 => Ok(()),
+                    3 => Err(rustix::io::Errno::INTR),
+                    _ => Err(rustix::io::Errno::AGAIN),
+                }
+            },
+        );
+        assert_eq!(result, Ok(3));
+        assert_eq!(wait_attempts, 3);
+        assert_eq!(reads, 5);
 
-        let fatal = wait_for_event::<()>(|| Err(rustix::io::Errno::BADF));
-        assert_eq!(fatal, Err(rustix::io::Errno::BADF));
+        let fatal_wait = wait_and_drain::<()>(|| Err(rustix::io::Errno::BADF), || Ok(()));
+        assert_eq!(fatal_wait, Err(rustix::io::Errno::BADF));
+
+        let fatal_read = wait_and_drain::<()>(|| Ok(()), || Err(rustix::io::Errno::BADF));
+        assert_eq!(fatal_read, Err(rustix::io::Errno::BADF));
+    }
+
+    #[test]
+    fn drains_burst_inotify_events_in_one_pass() {
+        let dir = tempfile::tempdir().unwrap();
+        let watcher =
+            inotify::init(inotify::CreateFlags::CLOEXEC | inotify::CreateFlags::NONBLOCK).unwrap();
+        follow_dir(&watcher, dir.path()).unwrap();
+
+        for i in 0..5 {
+            std::fs::create_dir(dir.path().join(format!("user-{i}.slice"))).unwrap();
+        }
+
+        let mut buffer = [MaybeUninit::uninit(); 4096];
+        let mut events = inotify::Reader::new(&watcher, &mut buffer);
+        let drained =
+            wait_and_drain(|| poll_readable(&watcher), || events.next().map(drop)).unwrap();
+        assert_eq!(drained, 5);
+        assert_eq!(events.next().map(drop), Err(rustix::io::Errno::AGAIN));
     }
 }

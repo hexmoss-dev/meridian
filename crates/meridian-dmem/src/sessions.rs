@@ -8,9 +8,8 @@ use std::{
 
 use meridian_dmem::{
     MEMORY_LOW_BEFORE, Places, children, is_meridian_session, memory_low_for_holder,
-    total_ram_bytes,
+    total_ram_bytes, xattr,
 };
-use rustix::fs::XattrFlags;
 use tracing::{debug, warn};
 use zbus::{
     blocking::Connection,
@@ -29,6 +28,13 @@ const LOGIN1_MANAGER: &str = "org.freedesktop.login1.Manager";
 const LOGIN1_SESSION: &str = "org.freedesktop.login1.Session";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const NO_SUCH_UNIT: &str = "org.freedesktop.systemd1.NoSuchUnit";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WriteOutcome {
+    Applied,
+    NoSuchUnit,
+    Failed,
+}
 
 #[derive(Default)]
 struct HolderFloor {
@@ -59,17 +65,26 @@ impl HolderFloor {
             return;
         };
         let desired = wanted.max(floor);
-        if self.applied != Some(desired) && set_memory_low(bus, unit, desired) {
+        if self.applied != Some(desired)
+            && set_memory_low(bus, unit, desired) == WriteOutcome::Applied
+        {
             self.applied = Some(desired);
         }
     }
 
-    fn restore(&mut self, bus: &Connection, cgroup: &Path, unit: &str) {
-        let prior = self.saved.take().or_else(|| read_saved_low(cgroup));
-        self.applied = None;
-        if let Some(bytes) = prior {
-            let _ = set_memory_low(bus, unit, bytes);
-            let _ = rustix::fs::removexattr(cgroup, MEMORY_LOW_BEFORE);
+    fn restore(&mut self, bus: &Connection, cgroup: &Path, unit: &str) -> bool {
+        let Some(bytes) = self.saved.or_else(|| read_saved_low(cgroup)) else {
+            self.applied = None;
+            return true;
+        };
+        match set_memory_low(bus, unit, bytes) {
+            WriteOutcome::Applied | WriteOutcome::NoSuchUnit => {
+                self.saved = None;
+                self.applied = None;
+                xattr::remove(cgroup, MEMORY_LOW_BEFORE);
+                true
+            }
+            WriteOutcome::Failed => false,
         }
     }
 }
@@ -202,7 +217,7 @@ impl SessionProtector {
         if saved_oom.is_some() {
             props.push(("ManagedOOMPreference", Value::from("avoid")));
         }
-        if !props.is_empty() && !set_properties(&self.bus, scope, props) {
+        if !props.is_empty() && set_properties(&self.bus, scope, props) != WriteOutcome::Applied {
             return;
         }
         self.scopes.insert(
@@ -252,10 +267,14 @@ impl SessionProtector {
             let slice_name = format!("user-{uid}.slice");
             let manager_name = format!("user@{uid}.service");
             let slice_dir = places.cgroups.join("user.slice").join(&slice_name);
-            saved
-                .manager
-                .restore(&self.bus, &slice_dir.join(&manager_name), &manager_name);
-            saved.slice.restore(&self.bus, &slice_dir, &slice_name);
+            let manager_ok =
+                saved
+                    .manager
+                    .restore(&self.bus, &slice_dir.join(&manager_name), &manager_name);
+            let slice_ok = saved.slice.restore(&self.bus, &slice_dir, &slice_name);
+            if !manager_ok || !slice_ok {
+                self.users.insert(uid, saved);
+            }
         }
     }
 
@@ -286,19 +305,11 @@ impl SessionProtector {
 }
 
 fn read_saved_low(cgroup: &Path) -> Option<u64> {
-    let mut buffer = [0; 24];
-    let length = rustix::fs::getxattr(cgroup, MEMORY_LOW_BEFORE, &mut buffer[..]).ok()?;
-    std::str::from_utf8(&buffer[..length]).ok()?.parse().ok()
+    xattr::read_u64(cgroup, MEMORY_LOW_BEFORE)
 }
 
 fn write_saved_low(cgroup: &Path, bytes: u64) {
-    if let Err(error) = rustix::fs::setxattr(
-        cgroup,
-        MEMORY_LOW_BEFORE,
-        bytes.to_string().as_bytes(),
-        XattrFlags::CREATE,
-    ) && error != rustix::io::Errno::EXIST
-    {
+    if let Err(error) = xattr::save_once(cgroup, MEMORY_LOW_BEFORE, &bytes.to_string()) {
         debug!(
             "could not stash {MEMORY_LOW_BEFORE} on {}: {error}",
             cgroup.display()
@@ -397,11 +408,15 @@ fn unit_property<T: TryFrom<OwnedValue>>(
     T::try_from(value).ok()
 }
 
-fn set_memory_low(bus: &Connection, unit: &str, bytes: u64) -> bool {
+fn set_memory_low(bus: &Connection, unit: &str, bytes: u64) -> WriteOutcome {
     set_properties(bus, unit, vec![("MemoryLow", Value::from(bytes))])
 }
 
-fn set_properties(bus: &Connection, unit: &str, properties: Vec<(&str, Value<'_>)>) -> bool {
+fn set_properties(
+    bus: &Connection,
+    unit: &str,
+    properties: Vec<(&str, Value<'_>)>,
+) -> WriteOutcome {
     match bus.call_method(
         Some(SYSTEMD),
         SYSTEMD_PATH,
@@ -409,14 +424,14 @@ fn set_properties(bus: &Connection, unit: &str, properties: Vec<(&str, Value<'_>
         "SetUnitProperties",
         &(unit, true, properties),
     ) {
-        Ok(_) => true,
+        Ok(_) => WriteOutcome::Applied,
         Err(zbus::Error::MethodError(name, _, _)) if name.as_str() == NO_SUCH_UNIT => {
             debug!("{unit} ended before runtime properties were applied");
-            false
+            WriteOutcome::NoSuchUnit
         }
         Err(error) => {
             warn!("could not set runtime properties on {unit}: {error}");
-            false
+            WriteOutcome::Failed
         }
     }
 }
@@ -498,8 +513,11 @@ mod tests {
         memory_low: HashMap<String, u64>,
         oom_pref: HashMap<String, String>,
         fail_reads: HashSet<String>,
+        fail_writes: HashSet<String>,
+        missing_units: HashSet<String>,
         fail_list_sessions: bool,
         writes: Vec<(String, String, String)>,
+        set_calls: Vec<String>,
     }
 
     struct FakeLogin1(Arc<Mutex<FakeState>>);
@@ -567,6 +585,15 @@ mod tests {
         }
     }
 
+    #[derive(Debug, zbus::DBusError)]
+    #[zbus(prefix = "org.freedesktop.systemd1")]
+    enum FakeSystemdError {
+        #[zbus(error)]
+        ZBus(zbus::Error),
+        NoSuchUnit(String),
+        Failed(String),
+    }
+
     struct FakeSystemd(Arc<Mutex<FakeState>>);
 
     #[interface(name = "org.freedesktop.systemd1.Manager")]
@@ -589,9 +616,18 @@ mod tests {
             name: &str,
             runtime: bool,
             properties: Vec<(String, OwnedValue)>,
-        ) {
+        ) -> Result<(), FakeSystemdError> {
             assert!(runtime);
             let mut guard = self.0.lock().unwrap();
+            guard.set_calls.push(name.to_owned());
+            if guard.missing_units.contains(name) {
+                return Err(FakeSystemdError::NoSuchUnit(format!("{name} not loaded")));
+            }
+            if guard.fail_writes.contains(name) {
+                return Err(FakeSystemdError::Failed(
+                    "transient write failure".to_owned(),
+                ));
+            }
             for (key, value) in properties {
                 if key == "MemoryLow" {
                     let bytes = u64::try_from(value).unwrap();
@@ -603,6 +639,7 @@ mod tests {
                     guard.writes.push((name.to_owned(), key, pref));
                 }
             }
+            Ok(())
         }
     }
 
@@ -945,5 +982,97 @@ mod tests {
         assert_eq!(guard.memory_low.get("user.slice"), Some(&50));
         assert_eq!(guard.memory_low.get("user-1000.slice"), Some(&25));
         assert_eq!(guard.memory_low.get("user@1000.service"), Some(&0));
+    }
+
+    #[test]
+    fn preserves_saved_xattr_when_restore_write_fails_and_retries() {
+        let state = Arc::new(Mutex::new(FakeState::default()));
+        {
+            let mut guard = state.lock().unwrap();
+            guard.sessions.push((
+                "s1".to_owned(),
+                1000,
+                "session-1.scope".to_owned(),
+                "wayland".to_owned(),
+                "meridian".to_owned(),
+            ));
+            guard.memory_low.insert("user.slice".to_owned(), 50);
+            guard.memory_low.insert("user-1000.slice".to_owned(), 25);
+        }
+        let (_bus, _server, client) = setup_bus(&state);
+        let (_dir, places) = fake_places();
+        let mut protector = SessionProtector::with_bus(client, 100);
+
+        protector.sync(&places);
+        let user_slice_dir = places.cgroups.join("user.slice");
+        let user_1000_dir = user_slice_dir.join("user-1000.slice");
+        assert_eq!(read_saved_low(&user_slice_dir), Some(50));
+        assert_eq!(read_saved_low(&user_1000_dir), Some(25));
+
+        {
+            let mut guard = state.lock().unwrap();
+            guard.sessions.clear();
+            guard.fail_writes.insert("user.slice".to_owned());
+            guard.fail_writes.insert("user-1000.slice".to_owned());
+        }
+        protector.sync(&places);
+        assert_eq!(read_saved_low(&user_slice_dir), Some(50));
+        assert_eq!(read_saved_low(&user_1000_dir), Some(25));
+        {
+            let guard = state.lock().unwrap();
+            assert_eq!(guard.memory_low.get("user.slice"), Some(&200));
+            assert_eq!(guard.memory_low.get("user-1000.slice"), Some(&200));
+        }
+
+        state.lock().unwrap().fail_writes.clear();
+        protector.sync(&places);
+        assert_eq!(read_saved_low(&user_slice_dir), None);
+        assert_eq!(read_saved_low(&user_1000_dir), None);
+        let guard = state.lock().unwrap();
+        assert_eq!(guard.memory_low.get("user.slice"), Some(&50));
+        assert_eq!(guard.memory_low.get("user-1000.slice"), Some(&25));
+    }
+
+    #[test]
+    fn clears_saved_state_and_does_not_requeue_when_unit_is_gone() {
+        let state = Arc::new(Mutex::new(FakeState::default()));
+        {
+            let mut guard = state.lock().unwrap();
+            guard.sessions.push((
+                "s1".to_owned(),
+                1000,
+                "session-1.scope".to_owned(),
+                "wayland".to_owned(),
+                "meridian".to_owned(),
+            ));
+            guard.memory_low.insert("user.slice".to_owned(), 50);
+            guard.memory_low.insert("user-1000.slice".to_owned(), 25);
+        }
+        let (_bus, _server, client) = setup_bus(&state);
+        let (_dir, places) = fake_places();
+        let mut protector = SessionProtector::with_bus(client, 100);
+
+        protector.sync(&places);
+        let user_1000_dir = places.cgroups.join("user.slice/user-1000.slice");
+        assert_eq!(read_saved_low(&user_1000_dir), Some(25));
+
+        {
+            let mut guard = state.lock().unwrap();
+            guard.sessions.clear();
+            guard.missing_units.insert("user-1000.slice".to_owned());
+            guard.missing_units.insert("user@1000.service".to_owned());
+            guard.set_calls.clear();
+        }
+        protector.sync(&places);
+        assert_eq!(read_saved_low(&user_1000_dir), None);
+        assert!(protector.users.is_empty());
+
+        state.lock().unwrap().set_calls.clear();
+        protector.sync(&places);
+        assert_eq!(
+            state.lock().unwrap().set_calls,
+            Vec::<String>::new(),
+            "gone user with NoSuchUnit should not be retried on later syncs"
+        );
     }
 }
