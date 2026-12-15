@@ -3666,6 +3666,7 @@ dependencies = [
  "meridian-device",
  "meridian-dirs",
  "meridian-displays",
+ "meridian-drives",
  "meridian-emoji",
  "meridian-files",
  "meridian-icons",

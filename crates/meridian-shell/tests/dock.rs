@@ -2371,6 +2371,7 @@ const UDISKS_MANAGER_XML: &str = r#"<node><interface name="org.freedesktop.DBus.
   <signal name="InterfacesRemoved"><arg type="o"/><arg type="as"/></signal>
 </interface></node>"#;
 const FILESYSTEM_XML: &str = r#"<node><interface name="org.freedesktop.UDisks2.Filesystem">
+  <method name="Mount"><arg type="a{sv}" direction="in"/><arg type="s" direction="out"/></method>
   <method name="Unmount"><arg type="a{sv}" direction="in"/></method>
 </interface></node>"#;
 const DRIVE_XML: &str = r#"<node><interface name="org.freedesktop.UDisks2.Drive">
@@ -2430,15 +2431,13 @@ impl Stick {
         }
     }
 
-    fn interfaces(&self) -> [(&'static str, Interfaces); 2] {
+    fn interfaces_with_mounts(mounts: Vec<Vec<u8>>) -> [(&'static str, Interfaces); 2] {
         let properties = |pairs: Vec<(&str, OwnedValue)>| {
             pairs
                 .into_iter()
                 .map(|(name, prop)| (name.to_owned(), prop))
                 .collect::<HashMap<_, _>>()
         };
-        let mut mount_point = self.root.as_os_str().as_encoded_bytes().to_vec();
-        mount_point.push(0);
         let drive = OwnedObjectPath::try_from(STICK_DRIVE).expect("an object path");
         [
             (
@@ -2465,15 +2464,29 @@ impl Stick {
                     ),
                     (
                         "org.freedesktop.UDisks2.Filesystem".to_owned(),
-                        properties(vec![("MountPoints", value(vec![mount_point]))]),
+                        properties(vec![("MountPoints", value(mounts))]),
                     ),
                 ]),
             ),
         ]
     }
 
+    fn interfaces(&self) -> [(&'static str, Interfaces); 2] {
+        let mut mount_point = self.root.as_os_str().as_encoded_bytes().to_vec();
+        mount_point.push(0);
+        Self::interfaces_with_mounts(vec![mount_point])
+    }
+
     fn plug(&self) {
-        for (path, interfaces) in self.interfaces() {
+        self.plug_interfaces(self.interfaces());
+    }
+
+    fn plug_unmounted(&self) {
+        self.plug_interfaces(Self::interfaces_with_mounts(Vec::new()));
+    }
+
+    fn plug_interfaces(&self, items: [(&'static str, Interfaces); 2]) {
+        for (path, interfaces) in items {
             let path = OwnedObjectPath::try_from(path).expect("an object path");
             self.objects
                 .lock()
@@ -2614,6 +2627,41 @@ fn a_drive_that_cannot_be_taken_out_says_why() {
     wait_until("a banner", || {
         dock.screenshot().pixel(banner.0, banner.1) != backdrop
     });
+}
+
+#[test]
+fn an_unmounted_drive_joins_the_dock_and_mounts_and_opens_on_click() {
+    let dock = Dock::start_with(Dock::builder().system_bus());
+    let mount_path = dock.session.directory().join("media/STICK");
+    let reply_path = mount_path.to_string_lossy().into_owned();
+    let stick = Stick::start(&dock.session, move |call| {
+        if call.method == "Mount" {
+            Ok(Reply::with((reply_path.clone(),)))
+        } else {
+            Ok(Reply::empty())
+        }
+    });
+    install(
+        &dock.session,
+        "org.example.Files",
+        &mark(&dock.session, "files"),
+        "MimeType=inode/directory;\n",
+    );
+    handle(&dock.session, "inode/directory", "org.example.Files");
+    let before = dock.plate_ends();
+
+    stick.plug_unmounted();
+    wait_until("unmounted drive joins the dock", || {
+        let (left, right) = dock.plate_ends();
+        right - left > before.1 - before.0
+    });
+    dock.settle();
+    let (_, right) = dock.plate_ends();
+    dock.click((right - 30, dock.dock_centre().1));
+    wait_until("unmounted drive mounts via UDisks2", || {
+        stick.udisks.calls_to("Mount").len() == 1
+    });
+    dock.wait_launched("files");
 }
 
 struct Stack {

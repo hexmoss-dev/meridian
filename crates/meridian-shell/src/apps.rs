@@ -682,6 +682,16 @@ pub fn open_uri(uri: &str) {
     }
 }
 
+/// Launches the default file manager for `inode/directory`.
+pub fn open_file_manager() {
+    let all = installed();
+    if let Some(app) = default_for("inode/directory", &all) {
+        launch(app, false);
+    } else {
+        tracing::warn!("no default file manager for inode/directory");
+    }
+}
+
 /// Runs the action of `app`'s desktop entry named `action`.
 pub fn run_action(app: &DesktopEntry, action: &str) {
     let offered = app

@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use meridian_toolkit::{
     Align, Image, Insets, Paint, Spring, View, WidgetAccess, WidgetLayout, WidgetLook,
-    WidgetMotion, column, empty, image, label, overlay, paint, row, style::Tier,
+    WidgetMotion, canvas::Filter, column, empty, image, label, overlay, paint, row, style::Tier,
     surface::WidgetMaterial,
 };
 
@@ -42,6 +42,12 @@ const LINE: f32 = 1.0;
 const LINE_BESIDE: f32 = 5.0;
 const LINE_ENDS: f32 = 10.0;
 const LINE_OPACITY: f32 = 0.2;
+const DIMMED_OPACITY: f32 = 0.55;
+const DIMMED_FILTER: Filter = Filter {
+    blur: 0.0,
+    brightness: 1.0,
+    saturation: 0.0,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -98,6 +104,8 @@ pub(super) struct Item {
     pub coming: bool,
     /// Gone, fading where it was before its room closes.
     pub leaving: bool,
+    /// Rendered desaturated and dimmed (used for unmounted or locked drives).
+    pub dimmed: bool,
     /// How wide an applet wider than an icon is whole, as it was last laid
     /// out.
     pub wide: Option<f32>,
@@ -125,6 +133,7 @@ impl Item {
             launched: None,
             coming: true,
             leaving: false,
+            dimmed: false,
             wide: None,
             lane: Lane::Center,
         }
@@ -237,7 +246,12 @@ impl Item {
                         .align(Align::Center, Align::Center),
                 ];
                 layers.extend(self.badge.as_ref().map(badge));
-                overlay(layers).min_size(size, size).into()
+                let view: View<M> = overlay(layers).min_size(size, size).into();
+                if self.dimmed {
+                    view.filter(DIMMED_FILTER).opacity(DIMMED_OPACITY)
+                } else {
+                    view
+                }
             }
             (_, Kind::Launcher) => {
                 let symbolic =
@@ -254,7 +268,12 @@ impl Item {
                     program::gauge(gauge, size * GAUGE_WIDTH, size * GAUGE_HEIGHT)
                         .align(Align::Center, Align::End)
                 }));
-                overlay(layers).min_size(size, size).into()
+                let view: View<M> = overlay(layers).min_size(size, size).into();
+                if self.dimmed {
+                    view.filter(DIMMED_FILTER).opacity(DIMMED_OPACITY)
+                } else {
+                    view
+                }
             }
         }
     }

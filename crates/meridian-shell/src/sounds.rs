@@ -9,10 +9,7 @@ use std::{
     rc::Rc,
 };
 
-use crate::{
-    control_center::bus,
-    drives::{self, Drives},
-};
+use crate::{control_center::bus, drives::Drives};
 
 use meridian_services::{nm::SERVICE as NETWORK_MANAGER, upower::SERVICE as UPOWER};
 
@@ -115,7 +112,10 @@ impl Changes {
             if before.is_empty() || now.is_empty() {
                 return;
             }
-            let (before, now) = (drives::removable(before), drives::removable(now));
+            let (before, now) = (
+                meridian_drives::removable_drives_in(before),
+                meridian_drives::removable_drives_in(now),
+            );
             if now.iter().any(|drive| !before.contains(drive)) {
                 play("device-added");
             }
