@@ -1826,6 +1826,32 @@ impl<M> Node<M> {
         }
     }
 
+    pub(crate) fn settle_departing(&mut self, cookie: u32, gone: &mut Vec<Self>) {
+        let mut changed = false;
+        let mut at = 0;
+        while at < self.departing.len() {
+            if self.departing[at].cookie == Some(cookie) {
+                gone.push(self.departing.remove(at).node);
+                changed = true;
+            } else {
+                at += 1;
+            }
+        }
+        for child in &mut self.children {
+            if child.leaving == Some(cookie) {
+                child.leaving = None;
+                changed = true;
+            }
+            child.settle_departing(cookie, gone);
+            if !child.sent.subtree_clean {
+                changed = true;
+            }
+        }
+        if changed {
+            self.sent.subtree_clean = false;
+        }
+    }
+
     pub(crate) fn rebuild_index(&mut self) {
         let mut index = self.sent.index.take().unwrap_or_default();
         index.rebuild(self);

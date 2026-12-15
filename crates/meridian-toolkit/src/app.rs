@@ -687,7 +687,6 @@ struct Carrying<M> {
     /// Current drag hotspot in logical pixels from the surface's top-left corner.
     hotspot: (i32, i32),
     drawn_once: bool,
-    pending_arrivals: Vec<u32>,
     snap_next_draw: bool,
     // Before the surface, as the popups of the others.
     drawn: Drawn,
@@ -762,7 +761,6 @@ impl<M: 'static> Carrying<M> {
             size,
             hotspot,
             drawn_once: false,
-            pending_arrivals: Vec::new(),
             snap_next_draw: false,
             drawn: Drawn::default(),
             surface,
@@ -772,12 +770,15 @@ impl<M: 'static> Carrying<M> {
     fn follow(&mut self, typesetter: &mut Typesetter) {
         let settled_cookies = self.surface.take_settled();
         if !settled_cookies.is_empty() {
-            self.pending_arrivals
-                .retain(|cookie| !settled_cookies.contains(cookie));
+            self.drawn.settle_arrivals(&settled_cookies);
+            for &cookie in &settled_cookies {
+                self.root.settle_departing(cookie, &mut self.gone);
+            }
         }
         let taken = self.lifted.taken();
         let action = self.lifted.action();
-        let settled = self.lifting.settled || (self.drawn_once && self.pending_arrivals.is_empty());
+        let settled =
+            self.lifting.settled || (self.drawn_once && !self.drawn.has_pending_arrivals());
         if taken == self.lifting.taken
             && action == self.lifting.action
             && settled == self.lifting.settled
@@ -798,7 +799,7 @@ impl<M: 'static> Carrying<M> {
         self.size = new_size;
     }
 
-    fn draw(&mut self, display: &Display, typesetter: &mut Typesetter, style: &Style) {
+    fn draw_once(&mut self, display: &Display, typesetter: &mut Typesetter, style: &Style) {
         let (width, height) = self.size;
         let on = On {
             surface: &self.surface,
@@ -824,8 +825,20 @@ impl<M: 'static> Carrying<M> {
             typesetter,
             style,
         );
-        self.pending_arrivals.extend(self.drawn.take_arrivals());
         self.drawn_once = true;
+    }
+
+    fn draw(&mut self, display: &Display, typesetter: &mut Typesetter, style: &Style) {
+        self.draw_once(display, typesetter, style);
+        // `meridian_canvas_v1` omits `settled` for animations replaced, snapped,
+        // or destroyed before finishing. If this draw cleared the last pending
+        // arrival (or started none), shrink the icon surface immediately.
+        if !self.lifting.settled && !self.drawn.has_pending_arrivals() {
+            self.follow(typesetter);
+            if self.lifting.settled {
+                self.draw_once(display, typesetter, style);
+            }
+        }
     }
 }
 
@@ -1535,7 +1548,7 @@ mod tests {
 
         carrying.draw(&display, &mut typesetter, &style);
         display.roundtrip();
-        assert!(!carrying.pending_arrivals.is_empty());
+        assert!(carrying.drawn.has_pending_arrivals());
 
         let icon_id = wayland_client::Proxy::id(carrying.surface.wl_surface()).protocol_id();
         let offsets_for_icon = || -> Vec<(i32, i32)> {
@@ -1549,7 +1562,7 @@ mod tests {
         };
         assert_eq!(offsets_for_icon(), [(-180, -140)]);
 
-        let pending = carrying.pending_arrivals.clone();
+        let pending = carrying.drawn.pending_arrival_cookies();
         carrying.surface.push_settled_for_test(&pending);
         carrying.follow(&mut typesetter);
         assert!(carrying.lifting.settled);
@@ -1580,6 +1593,169 @@ mod tests {
 
         drop(carrying);
         drop(reduced);
+        drop(origin);
+        drop(display);
+        server.join().expect("server thread");
+    }
+
+    fn test_drag_lift(icon: MakesIcon<()>) -> Lift<()> {
+        Lift {
+            carried: crate::view::DropData::Files(vec!["file:///tmp/a".into()]),
+            thrown_away: false,
+            icon,
+            lifting: DragPreview {
+                taken: false,
+                action: None,
+                settled: false,
+                from: (30.0, 30.0),
+                size: (60.0, 60.0),
+                cell: Some(0),
+                fellows: Vec::new(),
+                by_touch: false,
+            },
+            ended: None,
+            refused: None,
+            detach: None,
+            turned_down: Rc::new(Cell::new(false)),
+        }
+    }
+
+    fn shrinking_drag_preview(preview: &DragPreview, content: crate::View<()>) -> crate::View<()> {
+        use crate::{WidgetInput, WidgetLayout};
+
+        let (side_w, side_h, hx, hy) = if preview.settled {
+            (100.0, 100.0, 50.0, 50.0)
+        } else {
+            (300.0, 240.0, 180.0, 140.0)
+        };
+        crate::overlay![content]
+            .min_size(side_w, side_h)
+            .max_width(side_w)
+            .max_height(side_h)
+            .drag_hotspot(hx, hy)
+            .into()
+    }
+
+    fn opacity_replace_drag_icon(phase: Rc<Cell<u8>>) -> MakesIcon<()> {
+        use crate::{
+            Widget, WidgetLayout, WidgetLook, WidgetMotion,
+            view::{Align, Insets, empty},
+        };
+
+        Rc::new(move |preview: &DragPreview| {
+            let (origin_x, origin_y) = if preview.settled {
+                (20.0, 20.0)
+            } else {
+                (150.0, 110.0)
+            };
+            let opacity = if phase.get() == 1 { 0.6 } else { 1.0 };
+            let content = empty()
+                .min_size(60.0, 60.0)
+                .margin(Insets {
+                    top: origin_y,
+                    left: origin_x,
+                    ..Insets::default()
+                })
+                .align(Align::Start, Align::Start)
+                .opacity(opacity)
+                .animate(meridian_motion::Spring::SWIFT)
+                .enter_from(-90.0, -60.0, 1)
+                .enter_opacity(0.0, 1)
+                .key(1);
+            shrinking_drag_preview(preview, content)
+        })
+    }
+
+    fn unmount_drag_icon(unmounted: Rc<Cell<bool>>) -> MakesIcon<()> {
+        use crate::{
+            Widget, WidgetLayout, WidgetMotion,
+            view::{Align, empty},
+        };
+
+        Rc::new(move |preview: &DragPreview| {
+            let content = if unmounted.get() {
+                empty().min_size(60.0, 60.0).key(2)
+            } else {
+                empty()
+                    .min_size(60.0, 60.0)
+                    .align(Align::Start, Align::Start)
+                    .enter_from(-90.0, -60.0, 1)
+                    .key(1)
+            };
+            shrinking_drag_preview(preview, content)
+        })
+    }
+
+    #[test]
+    fn carrying_shrinks_when_mid_arrival_rebuild_replaces_or_unmounts_arriving_node() {
+        use crate::surface::Shared as SurfaceShared;
+
+        let _loop = meridian_loop::Loop::new().expect("loop");
+        let (client, _offsets, server) = spawn_offset_stub_server();
+        let display = Display::from_socket(client).expect("display");
+        let shared = display.shared();
+        let origin = shared
+            .globals
+            .compositor
+            .create_surface(&shared.handle, SurfaceShared::default());
+        {
+            let mut heard = shared.heard.borrow_mut();
+            let seat = heard.seats[0].clone();
+            heard.pressed = Some((seat, 1));
+        }
+
+        let phase = Rc::new(Cell::new(0u8));
+        let mut typesetter = Typesetter::default();
+        let style = Style::new(meridian_style::Choices::default());
+        let mut carrying = Carrying::lift(
+            &display,
+            test_drag_lift(opacity_replace_drag_icon(Rc::clone(&phase))),
+            &origin,
+            &mut typesetter,
+            false,
+        )
+        .expect("carrying lift");
+        carrying.draw(&display, &mut typesetter, &style);
+        assert_eq!(carrying.drawn.pending_arrival_cookies().len(), 2);
+
+        phase.set(1);
+        carrying
+            .root
+            .update((carrying.icon)(&carrying.lifting), &mut carrying.gone);
+        carrying.draw(&display, &mut typesetter, &style);
+        assert!(!carrying.lifting.settled);
+        let remaining = carrying.drawn.pending_arrival_cookies();
+        assert_eq!(remaining.len(), 1);
+
+        carrying.surface.push_settled_for_test(&remaining);
+        carrying.follow(&mut typesetter);
+        assert!(carrying.lifting.settled);
+        assert_eq!(carrying.size, (100, 100));
+        assert_eq!(carrying.hotspot, (50, 50));
+
+        let unmounted = Rc::new(Cell::new(false));
+        let mut unmounting = Carrying::lift(
+            &display,
+            test_drag_lift(unmount_drag_icon(Rc::clone(&unmounted))),
+            &origin,
+            &mut typesetter,
+            false,
+        )
+        .expect("unmounting lift");
+        unmounting.draw(&display, &mut typesetter, &style);
+        assert_eq!(unmounting.drawn.pending_arrival_cookies().len(), 1);
+        unmounted.set(true);
+        unmounting
+            .root
+            .update((unmounting.icon)(&unmounting.lifting), &mut unmounting.gone);
+        unmounting.draw(&display, &mut typesetter, &style);
+        assert!(unmounting.lifting.settled);
+        assert!(!unmounting.drawn.has_pending_arrivals());
+        assert_eq!(unmounting.size, (100, 100));
+        assert_eq!(unmounting.hotspot, (50, 50));
+
+        drop(unmounting);
+        drop(carrying);
         drop(origin);
         drop(display);
         server.join().expect("server thread");
