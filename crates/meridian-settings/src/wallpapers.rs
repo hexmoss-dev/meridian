@@ -53,10 +53,11 @@ pub async fn thumbnail(uri: &str) -> Result<PathBuf, PictureError> {
     let (width, height) = (picture.width, picture.height);
     let uri = uri.to_owned();
     meridian_loop::off_thread(move || {
-        let (width, height, pixels) = shrunk(
+        let (width, height, pixels) = meridian_picture::shrunk(
             width,
             height,
             width as usize * 4,
+            4,
             &picture.pixels,
             THUMBNAIL,
         );
@@ -84,49 +85,6 @@ fn is_thumbnail_of(cached: &Path, (uri, modified): &(String, String)) -> bool {
     };
     text("Thumb::URI").as_deref() == Some(uri.as_str())
         && text("Thumb::MTime").as_deref() == Some(modified.as_str())
-}
-
-/// RGBA pixels `width` by `height`, rows `stride` bytes apart, shrunk to
-/// fit in `most` each way, each pixel the mean of those it covers.
-pub fn shrunk(
-    width: u32,
-    height: u32,
-    stride: usize,
-    pixels: &[u8],
-    most: u32,
-) -> (u32, u32, Vec<u8>) {
-    let largest = width.max(height).max(1);
-    if largest <= most {
-        let rows = (0..height as usize)
-            .flat_map(|row| &pixels[row * stride..row * stride + width as usize * 4])
-            .copied()
-            .collect();
-        return (width, height, rows);
-    }
-    let side = |length: u32| (u64::from(length) * u64::from(most) / u64::from(largest)).max(1);
-    let (shown_width, shown_height) = (side(width) as u32, side(height) as u32);
-    let mut shown = Vec::with_capacity(shown_width as usize * shown_height as usize * 4);
-    for y in 0..shown_height {
-        let rows = (y * height / shown_height)
-            ..((y + 1) * height / shown_height).max(y * height / shown_height + 1);
-        for x in 0..shown_width {
-            let columns = (x * width / shown_width)
-                ..((x + 1) * width / shown_width).max(x * width / shown_width + 1);
-            let mut sum = [0u64; 4];
-            let mut count = 0u64;
-            for row in rows.clone() {
-                for column in columns.clone() {
-                    let at = row as usize * stride + column as usize * 4;
-                    for (channel, value) in sum.iter_mut().zip(&pixels[at..at + 4]) {
-                        *channel += u64::from(*value);
-                    }
-                    count += 1;
-                }
-            }
-            shown.extend(sum.map(|channel| (channel / count.max(1)) as u8));
-        }
-    }
-    (shown_width, shown_height, shown)
 }
 
 fn keep(

@@ -238,7 +238,7 @@ pub async fn shaped_picture(chosen: PathBuf) -> Result<PathBuf, PictureError> {
         let (left, top) = ((width - side) / 2, (height - side) / 2);
         let start = top as usize * stride + left as usize * 4;
         let (shown, _, square) =
-            crate::wallpapers::shrunk(side, side, stride, &pixels[start..], PICTURE);
+            meridian_picture::shrunk(side, side, stride, 4, &pixels[start..], PICTURE);
         let mut png = Vec::new();
         {
             let mut encoder = png::Encoder::new(&mut png, shown, shown);
