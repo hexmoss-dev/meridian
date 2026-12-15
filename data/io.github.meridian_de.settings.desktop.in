@@ -1,6 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=Settings
+Name[uk]=Налаштування
+Name[ru]=Настройки
 Comment=Configure displays, networks, sound, power, input, appearance, privacy, and system settings
 Exec=@bindir@/meridian-settings
 Icon=io.github.meridian_de.settings
