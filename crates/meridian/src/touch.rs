@@ -86,7 +86,7 @@ impl State {
     }
 
     pub(crate) fn touch_down(&mut self, id: u32, at: Point<f64, Logical>, time: InputTime) {
-        if self.dark_touch_down(id, at, time) {
+        if self.lid.is_closed() || self.dark_touch_down(id, at, time) {
             return;
         }
         self.input_mode_explicit = true;
@@ -144,7 +144,7 @@ impl State {
     }
 
     pub(crate) fn touch_moved(&mut self, id: u32, at: Point<f64, Logical>, time: InputTime) {
-        if self.dark_touch_moved(id, at) {
+        if self.lid.is_closed() || self.dark_touch_moved(id, at) {
             return;
         }
         self.seat_used();
@@ -200,7 +200,7 @@ impl State {
     }
 
     pub(crate) fn touch_up(&mut self, id: u32, time: InputTime) {
-        if self.dark_touch_up(id, time) {
+        if self.lid.is_closed() || self.dark_touch_up(id, time) {
             return;
         }
         self.seat_used();
@@ -234,7 +234,7 @@ impl State {
     /// that all their touches were canceled, so every finger on a surface
     /// goes.
     pub(crate) fn touch_cancelled(&mut self, id: u32) {
-        if self.dark_touch_cancelled(id) {
+        if self.lid.is_closed() || self.dark_touch_cancelled(id) {
             return;
         }
         if self.touch_gesture_cancelled(id) {

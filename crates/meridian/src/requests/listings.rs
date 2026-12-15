@@ -7,7 +7,7 @@ use crate::{
     settings::{ACTION_NAMES, Modifiers, WindowRule},
     state::State,
 };
-use input::{Device, DeviceCapability};
+use input::{Device, DeviceCapability, event::switch::Switch as LibinputSwitch};
 
 fn keys(modifiers: Modifiers, keysym: Keysym) -> String {
     [
@@ -66,6 +66,8 @@ pub(crate) fn device_info(device: &Device) -> DeviceInfo {
     } else {
         "pointer"
     };
+    let has_lid =
+        has(DeviceCapability::Switch) && device.switch_has_switch(LibinputSwitch::Lid) == Ok(true);
     let kinds = [
         (has(DeviceCapability::Keyboard), "keyboard"),
         (has(DeviceCapability::Pointer), pointer),
@@ -73,6 +75,7 @@ pub(crate) fn device_info(device: &Device) -> DeviceInfo {
         (has(DeviceCapability::TabletTool), "tablet"),
         (has(DeviceCapability::TabletPad), "tablet-pad"),
         (has(DeviceCapability::Switch), "switch"),
+        (has_lid, "lid"),
     ]
     .into_iter()
     .filter(|&(is, _)| is)

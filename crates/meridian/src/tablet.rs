@@ -101,6 +101,9 @@ fn tool(event: &impl TabletToolEventTrait) -> Tool {
 
 impl State {
     pub(crate) fn pen_input(&mut self, event: TabletToolEvent) {
+        if self.built_in_pen_suppressed(event.device().sysname()) {
+            return;
+        }
         let time = InputTime::from_micros(event.time_usec());
         match event {
             TabletToolEvent::Proximity(event) => match event.proximity_state() {

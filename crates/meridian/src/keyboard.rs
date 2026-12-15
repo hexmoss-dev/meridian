@@ -35,6 +35,7 @@ const KEYCODES: std::ops::RangeInclusive<u32> = 8..=767;
 const ABOVE_TAB: u32 = 49;
 const MUTE: u32 = 121;
 const POWER: u32 = 124;
+const SLEEP: u32 = 150;
 const WAKE_UP: u32 = 151;
 const NEXT_SONG: u32 = 171;
 const PLAY_PAUSE: u32 = 172;
@@ -109,7 +110,11 @@ impl State {
         // after the machine was told to sleep and turned them off. The
         // sound's keys set it in the dark, as while music plays on with the
         // screen off, without using the seat.
-        if dark && sound_key(code) {
+        if dark
+            && (sound_key(code)
+                || code.raw() == SLEEP
+                || (self.lid.is_closed() && code.raw() == WAKE_UP))
+        {
         } else if pressed {
             self.wake_to_key(code);
         } else if !dark {
@@ -167,9 +172,10 @@ impl State {
         match taken {
             Taken::Quit => self.stop(),
             Taken::SwitchVt(vt) => self.backend.change_vt(vt),
-            Taken::Shortcut(Action::Shell(ShellAction::PowerButton), _)
-                if self.waking.woke_by(time) =>
-            {
+            Taken::Shortcut(
+                Action::Shell(ShellAction::PowerButton | ShellAction::SuspendKey),
+                _,
+            ) if self.waking.woke_by(time) => {
                 tracing::debug!("the press that woke the machine is not taken");
             }
             Taken::Shortcut(Action::Shell(ShellAction::PowerButton), _) if self.power_waits() => {
@@ -410,6 +416,8 @@ impl State {
             Action::Shell(ShellAction::ClipboardHistory | ShellAction::EmojiPicker)
                 if self.overview_active() => {}
             Action::Shell(ShellAction::PowerButton) => self.power_button(),
+            Action::Shell(ShellAction::SuspendKey) => self.suspend_key(),
+            Action::Shell(ShellAction::LidClose) => self.lid_close_action(),
             Action::Shell(action) => self.shell_actions.activate(action.name()),
         }
     }
@@ -608,6 +616,9 @@ fn typed_keysym(character: char) -> Keysym {
 
 impl State {
     fn wake_to_key(&mut self, code: Keycode) {
+        if self.lid.is_closed() && code.raw() == WAKE_UP {
+            return;
+        }
         let behaviour = &self.shell.desktop.behaviour;
         if code.raw() != WAKE_UP || !behaviour.handheld {
             if code.raw() != POWER {
@@ -641,6 +652,11 @@ fn taken_from_anyone(keysyms: &[Keysym], origin: KeyOrigin, held: Modifiers) -> 
     } else if origin == KeyOrigin::Local && keysyms.contains(&Keysym::XF86_PowerOff) {
         Some(Taken::Shortcut(
             Action::Shell(ShellAction::PowerButton),
+            held,
+        ))
+    } else if origin == KeyOrigin::Local && keysyms.contains(&Keysym::XF86_Sleep) {
+        Some(Taken::Shortcut(
+            Action::Shell(ShellAction::SuspendKey),
             held,
         ))
     } else {

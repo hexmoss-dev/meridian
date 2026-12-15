@@ -39,6 +39,20 @@ pub struct Sensors {
     proximity: proximity::Proximity,
 }
 
+#[cfg(test)]
+impl Sensors {
+    pub(crate) fn set_asked_for_test(&mut self, asked: async_channel::Sender<Asked>) {
+        self.asked = Some(asked);
+    }
+}
+
+#[cfg(test)]
+impl State {
+    pub(crate) fn proximity_read_for_test(&mut self, near: Option<bool>) {
+        self.proximity_read(near);
+    }
+}
+
 /// Requests sent from the compositor loop to the shared sensor thread.
 pub enum Asked {
     LightWanted(bool),

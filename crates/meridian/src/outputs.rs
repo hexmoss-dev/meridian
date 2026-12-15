@@ -145,6 +145,7 @@ impl State {
         self.enable(output);
         self.rehome_layers();
         self.publish_outputs();
+        self.lid_outputs_changed();
     }
 
     pub(crate) fn output_unplugged(&mut self, output: &Output) {
@@ -156,6 +157,7 @@ impl State {
         info!(name = output.name(), "output removed");
         self.restore_layout();
         self.publish_outputs();
+        self.lid_outputs_changed();
     }
 
     pub(crate) fn restore_layout(&mut self) {

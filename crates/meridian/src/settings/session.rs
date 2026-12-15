@@ -279,6 +279,8 @@ impl Store {
             desktop.window_rules = super::rules::read_window_rules(&config.get());
             let power = config.get::<meridian_config::groups::Power>();
             desktop.behaviour.power_button = power.power_button;
+            desktop.behaviour.lid_close = power.lid_close;
+            desktop.behaviour.sleep_on_cover_close = power.sleep_on_cover_close;
             desktop.idle_refresh_step_down = power.idle_refresh_step_down;
             let workspaces = config.get::<meridian_config::groups::Workspaces>();
             if !workspaces.dynamic {
