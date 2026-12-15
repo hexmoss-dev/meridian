@@ -1045,3 +1045,39 @@ fn unplugging_a_layer_surfaces_output_dismisses_its_popups() {
     assert!(layer.popup_done(&menu));
     assert!(layer.popup_done(&submenu));
 }
+
+#[test]
+fn floating_keyboard_anchors_to_full_output_despite_bottom_dock_zone() {
+    let session = Session::start();
+    let (width, height) = session.size;
+    let _dock = layer(
+        &session,
+        "dock",
+        72,
+        Layered {
+            anchor: Anchor::Bottom | Anchor::Left | Anchor::Right,
+            zone: 72,
+            ..Layered::default()
+        },
+    );
+    wait_usable(&session, (0, 0, width, height - 72));
+    let margin_left = 100;
+    let margin_bottom = 64;
+    let key_h = 200;
+    let mut keys = Placed::new(
+        session.connect(),
+        "keyboard",
+        Layer::Overlay,
+        Asked {
+            size: (580, key_h as u32),
+            anchor: Anchor::Left | Anchor::Bottom,
+            margin: [0, 0, margin_bottom, margin_left],
+            ..Asked::default()
+        },
+    );
+    keys.draw((580, key_h));
+    session.settle();
+    let placed = shown(&session, "keyboard");
+    assert_eq!(placed.x, margin_left);
+    assert_eq!(placed.y, height - margin_bottom - key_h);
+}

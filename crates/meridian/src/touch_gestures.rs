@@ -302,12 +302,17 @@ impl State {
 
     fn keys_at(&self, output: &Output, at: Point<f64, Logical>) -> bool {
         let within = at - output.current_location().to_f64();
+        let now = Instant::now();
         self.shell.on_screen_keyboard.up()
             && stacked(&map_of(output), Layer::Overlay)
                 .iter()
                 .filter(|layer| layer.namespace() == on_screen_keyboard::NAMESPACE)
-                .filter_map(layer_geometry)
-                .any(|area| area.to_f64().contains(within))
+                .filter_map(|layer| {
+                    let area = layer_geometry(layer)?.to_f64();
+                    let slid = self.shell.on_screen_keyboard.slid(layer, output, now)?;
+                    Some(Rectangle::new(area.loc + slid, area.size))
+                })
+                .any(|area| area.contains(within))
     }
 
     fn dock_rises_at(&self, start: Point<f64, Logical>) -> bool {

@@ -603,13 +603,20 @@ impl Grid {
     pub(super) fn key_place(&self, index: usize) -> Option<(f32, f32, f32, f32)> {
         let placed = self.keys.get(index)?;
         let (width, height) = self.size;
-        let column = width / self.columns.max(1) as f32;
-        let row = height / self.rows.max(1) as f32;
+        if width <= 0.0 || height <= 0.0 || self.columns == 0 || self.rows == 0 {
+            return None;
+        }
+        let col_w = width / self.columns as f32;
+        let row_h = height / self.rows as f32;
+        let left = (placed.column as f32 * col_w).round();
+        let right = ((placed.column + placed.span) as f32 * col_w).round();
+        let top = (placed.row as f32 * row_h).round();
+        let bottom = ((placed.row + 1) as f32 * row_h).round();
         Some((
-            placed.column as f32 * column + look::KEY_MARGIN,
-            placed.row as f32 * row + look::KEY_MARGIN,
-            placed.span as f32 * column - 2.0 * look::KEY_MARGIN,
-            row - 2.0 * look::KEY_MARGIN,
+            left + look::KEY_MARGIN,
+            top + look::KEY_MARGIN,
+            (right - left) - 2.0 * look::KEY_MARGIN,
+            (bottom - top) - 2.0 * look::KEY_MARGIN,
         ))
     }
 
@@ -849,5 +856,76 @@ mod tests {
         );
         assert_eq!(accent_choice_at(10, origin, bottom_left), Some(0));
         assert_eq!(accent_choice_at(10, origin, top_second), Some(6));
+    }
+
+    #[test]
+    fn key_hit_test_matches_drawn_rects_across_modes_layouts_and_extras() {
+        use crate::{
+            keys::build_grid,
+            layout::{Extras, Page, letters, page},
+        };
+        use xkbcommon::xkb;
+
+        let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        for layout_name in ["us", "ua"] {
+            let keymap = xkb::Keymap::new_from_names(
+                &ctx,
+                "evdev",
+                "pc105",
+                layout_name,
+                "",
+                None,
+                xkb::KEYMAP_COMPILE_NO_FLAGS,
+            )
+            .expect("keymap compiles");
+            let letter_rows = letters(&keymap, 0);
+            for (split, width, row_h) in [
+                (false, 520.0_f32, 48.0_f32),
+                (false, 580.0, 48.0),
+                (false, 660.0, 48.0),
+                (false, 480.0, 56.0),
+                (false, 1646.0, 64.0),
+                (true, 1646.0, 64.0),
+            ] {
+                for digits in [false, true] {
+                    for extra_keys in [false, true] {
+                        let extras = Extras {
+                            keys: extra_keys,
+                            digits,
+                        };
+                        let rows = page(Page::Letters, &letter_rows, 2, extras);
+                        let height = rows.len() as f32 * row_h;
+                        let grid = build_grid(&rows, split, (width, height));
+                        let col_w = width / grid.columns as f32;
+                        let cell_h = height / grid.rows as f32;
+                        for (index, placed) in grid.keys.iter().enumerate() {
+                            let (x, y, w, h) = grid.key_place(index).expect("placed rect");
+                            let expected_left =
+                                (placed.column as f32 * col_w).round() + look::KEY_MARGIN;
+                            let expected_right = ((placed.column + placed.span) as f32 * col_w)
+                                .round()
+                                - look::KEY_MARGIN;
+                            let expected_top =
+                                (placed.row as f32 * cell_h).round() + look::KEY_MARGIN;
+                            let expected_bottom =
+                                ((placed.row + 1) as f32 * cell_h).round() - look::KEY_MARGIN;
+                            assert_eq!(
+                                (x, y, x + w, y + h),
+                                (expected_left, expected_top, expected_right, expected_bottom),
+                                "{layout_name} split={split} w={width} key {index}"
+                            );
+                            let center = (x + w / 2.0, y + h / 2.0);
+                            assert_eq!(
+                                hit_test_grid(&grid, center),
+                                Some(index),
+                                "center hit mismatch for {layout_name} split={split} w={width} extras={extras:?} key {index}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let empty = Grid::default();
+        assert_eq!(empty.key_place(0), None);
     }
 }
