@@ -12,6 +12,61 @@ use crate::{
 
 const GROUP: &str = "Desktop Entry";
 
+pub const START_IN_BACKGROUND_KEY: &str = "X-Meridian-Start-In-Background";
+pub const LAUNCH_ARGS_KEY: &str = "X-Meridian-Launch-Args";
+
+/// Initial window behavior for an autostart entry at session login.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StartupWindowMode {
+    #[default]
+    Normal,
+    Minimized,
+    Hidden,
+}
+
+impl StartupWindowMode {
+    #[must_use]
+    pub fn parse(value: &str) -> Self {
+        let trimmed = value.trim();
+        if trimmed.eq_ignore_ascii_case("hidden") {
+            Self::Hidden
+        } else if trimmed.eq_ignore_ascii_case("minimized") || trimmed.eq_ignore_ascii_case("true")
+        {
+            Self::Minimized
+        } else {
+            Self::Normal
+        }
+    }
+
+    #[must_use]
+    pub const fn as_key_value(self) -> Option<&'static str> {
+        match self {
+            Self::Normal => None,
+            Self::Minimized => Some("minimized"),
+            Self::Hidden => Some("hidden"),
+        }
+    }
+}
+
+/// Writes `mode` into `[Desktop Entry]`, omitting the key for normal startup.
+pub fn set_startup_window_mode(keyfile: &mut KeyFile, mode: StartupWindowMode) {
+    match mode.as_key_value() {
+        Some(value) => keyfile.set_raw(GROUP, START_IN_BACKGROUND_KEY, value),
+        None => keyfile.remove(GROUP, START_IN_BACKGROUND_KEY),
+    }
+}
+
+/// Writes custom autostart arguments into `[Desktop Entry]`, removing the key
+/// when blank.
+pub fn set_launch_args(keyfile: &mut KeyFile, args: &str) {
+    let trimmed = args.trim();
+    if trimmed.is_empty() {
+        keyfile.remove(GROUP, LAUNCH_ARGS_KEY);
+    } else {
+        keyfile.set_string(GROUP, LAUNCH_ARGS_KEY, trimmed);
+    }
+}
+
 /// An app's desktop entry, by its desktop file id. Clones share the file
 /// read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -214,6 +269,26 @@ impl DesktopEntry {
     pub fn startup_wm_class(&self) -> Option<String> {
         self.string("StartupWMClass")
             .filter(|class| !class.is_empty())
+    }
+
+    #[must_use]
+    pub fn startup_window_mode(&self) -> StartupWindowMode {
+        self.string(START_IN_BACKGROUND_KEY)
+            .map_or(StartupWindowMode::Normal, |value| {
+                StartupWindowMode::parse(&value)
+            })
+    }
+
+    #[must_use]
+    pub fn launch_args(&self) -> Option<String> {
+        self.string(LAUNCH_ARGS_KEY)
+            .map(|args| args.trim().to_owned())
+            .filter(|args| !args.is_empty())
+    }
+
+    #[must_use]
+    pub fn launch_args_split(&self) -> Option<Vec<String>> {
+        exec::split(&self.launch_args()?)
     }
 
     /// The actions its `Actions` key names that have a group of their
@@ -506,5 +581,51 @@ mod tests {
             Icon::from_notification("file://remote-host/tmp/icon.png"),
             Icon::Named(Icon::NOTIFICATION_FALLBACK.to_owned())
         );
+    }
+
+    #[test]
+    fn startup_window_mode_and_launch_args_round_trip() {
+        assert_eq!(
+            StartupWindowMode::parse("minimized"),
+            StartupWindowMode::Minimized
+        );
+        assert_eq!(
+            StartupWindowMode::parse("TRUE"),
+            StartupWindowMode::Minimized
+        );
+        assert_eq!(
+            StartupWindowMode::parse(" hidden "),
+            StartupWindowMode::Hidden
+        );
+        assert_eq!(StartupWindowMode::parse("false"), StartupWindowMode::Normal);
+        assert_eq!(
+            StartupWindowMode::parse("normal"),
+            StartupWindowMode::Normal
+        );
+
+        let mut file = KeyFile::parse("[Desktop Entry]\nType=Application\nName=Chat\nExec=chat\n");
+        set_startup_window_mode(&mut file, StartupWindowMode::Hidden);
+        set_launch_args(&mut file, r#" --tray "with space" "#);
+        let parsed = DesktopEntry::of(
+            "org.example.Chat.desktop",
+            Path::new("/tmp/org.example.Chat.desktop"),
+            KeyFile::parse(&file.to_string()),
+        )
+        .unwrap();
+        assert_eq!(parsed.startup_window_mode(), StartupWindowMode::Hidden);
+        assert_eq!(
+            parsed.launch_args().as_deref(),
+            Some(r#"--tray "with space""#)
+        );
+        assert_eq!(
+            parsed.launch_args_split(),
+            Some(vec!["--tray".to_owned(), "with space".to_owned()])
+        );
+
+        set_startup_window_mode(&mut file, StartupWindowMode::Normal);
+        set_launch_args(&mut file, "   ");
+        let cleared = file.to_string();
+        assert!(!cleared.contains(START_IN_BACKGROUND_KEY));
+        assert!(!cleared.contains(LAUNCH_ARGS_KEY));
     }
 }

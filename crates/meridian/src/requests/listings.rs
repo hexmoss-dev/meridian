@@ -150,6 +150,18 @@ impl State {
                 self.queue_frame();
                 Response::Done
             }
+            Request::AutostartBackground {
+                mode,
+                app_id,
+                wm_class,
+                pid,
+                scope,
+            } => self.register_autostart_background(mode, app_id, wm_class, pid, scope),
+            Request::AutostartAttach { app_id, pid, scope } => {
+                self.attach_autostart_background(&app_id, pid, scope)
+            }
+            Request::TrayItem(update) => self.tray_item_update(update),
+            Request::AutostartReveal(app_id) => self.reveal_autostart_app(&app_id),
             other => Response::error(format!("{other:?} is not answered here")),
         }
     }

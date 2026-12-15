@@ -431,6 +431,12 @@ const TERMINALS: [&str; 7] = [
     "xterm.desktop",
 ];
 
+#[derive(serde::Deserialize)]
+struct RevealedReply {
+    #[serde(default)]
+    revealed: bool,
+}
+
 /// Starts `app` as `how` says, with an activation token for it even when
 /// its entry does not say it takes one, so that an app that does use the
 /// token comes forward. Each process it starts as goes into a scope of its own, and
@@ -445,6 +451,14 @@ fn start(app: DesktopEntry, how: Start) {
         })
         .flatten();
     meridian_loop::spawn(async move {
+        if matches!(&how, Start::Open(targets) if targets.is_empty())
+            && std::env::var_os("MERIDIAN_SOCKET").is_some()
+            && meridian_control::ask_json::<RevealedReply>(&["autostart-reveal", app.app_id()])
+                .await
+                .is_ok_and(|reply| reply.revealed)
+        {
+            return;
+        }
         let bus = meridian_loop::bus::session()
             .await
             .inspect_err(|error| tracing::warn!("no session bus to start apps on: {error}"))
@@ -458,6 +472,7 @@ fn start(app: DesktopEntry, how: Start) {
             terminal: terminal.as_ref(),
             bus: bus.as_ref(),
             scope: true,
+            extra_args: Vec::new(),
         };
         let started = match how {
             Start::Open(targets) => launch::launch(&app, &targets, &launching).await,

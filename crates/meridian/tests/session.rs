@@ -200,6 +200,34 @@ fn the_autostart_programs_for_this_desktop_start() {
 }
 
 #[test]
+fn autostart_passes_custom_launch_args_and_bypasses_dbus_activation() {
+    let directory = tempfile::tempdir().unwrap();
+    let script = directory.path().join("record.sh");
+    let out = directory.path().join("args.txt");
+    fs::write(
+        &script,
+        format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", out.display()),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let desktop_entry = format!(
+        "[Desktop Entry]\nType=Application\nName=ArgsApp\nDBusActivatable=true\nExec={} --base %U\nX-Meridian-Launch-Args=--tray \"hello world\"\n",
+        script.display()
+    );
+    let entries = [("home", "org.example.ArgsApp", desktop_entry.as_str())];
+    let _desktop = Desktop::start(&entries, |_, _| {});
+    wait_until(|| out.exists(), "custom args written");
+    assert_eq!(
+        fs::read_to_string(&out).unwrap(),
+        "--base\n--tray\nhello world\n"
+    );
+}
+
+#[test]
 fn an_autostart_program_runs_in_a_scope_of_its_own() {
     let (tx, rx) = mpsc::channel();
     let entries = [("first", "org.example.Starter", entry("true", ""))];

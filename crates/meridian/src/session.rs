@@ -4,12 +4,14 @@
 use std::{
     collections::HashMap,
     ffi::OsString,
-    path::PathBuf,
+    io::{BufRead, BufReader, Write},
+    os::unix::net::UnixStream,
+    path::{Path, PathBuf},
     sync::{Mutex, PoisonError, mpsc},
 };
 
 use calloop::RegistrationToken;
-use meridian_desktop::{DesktopEntry, launch::Launch, terminal};
+use meridian_desktop::{DesktopEntry, StartupWindowMode, launch::Launch, terminal};
 use serde::Serialize;
 use tracing::{debug, warn};
 use zbus::{
@@ -469,12 +471,13 @@ fn autostart(exported: &[(String, String)]) {
 const PROCESS_GONE: &str = "org.freedesktop.DBus.Error.UnixProcessIdUnknown";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 
-pub(crate) fn put_in_scope(bus: &Connection, id: &str, pid: u32) {
+pub(crate) fn put_in_scope(bus: &Connection, id: &str, pid: u32) -> String {
     let name = format!(
         "app-meridian-{}-{pid}.scope",
         meridian_desktop::system::unit_escape(id)
     );
     put_in_slice_scope(bus, "app.slice", &name, pid);
+    name
 }
 
 pub(crate) fn put_in_slice_scope(bus: &Connection, slice: &str, name: &str, pid: u32) {
@@ -516,6 +519,9 @@ fn launch(
     if !entry.startable() || entry.hidden() || !entry.shown_in(desktops) {
         return;
     }
+    let mode = entry.startup_window_mode();
+    let control = control_socket_in(&launching.environment);
+    register_background(control.as_deref(), &entry, mode);
     let terminal = entry
         .terminal()
         .then(|| {
@@ -529,18 +535,108 @@ fn launch(
         environment: launching.environment.clone(),
         bus: launching.bus,
         scope: true,
+        extra_args: extra_launch_args(&entry, path),
     };
     match zbus::block_on(meridian_desktop::launch::launch(&entry, &[], &launching)) {
         Ok(started) => {
-            if let Some(bus) = bus {
-                for launched in started {
-                    if !launched.scoped {
-                        put_in_scope(bus, entry.app_id(), launched.pid);
-                    }
-                }
+            for launched in started {
+                let scope_unit = if launched.scoped {
+                    launched.scope_unit
+                } else {
+                    bus.map(|bus| put_in_scope(bus, entry.app_id(), launched.pid))
+                };
+                attach_background(
+                    control.as_deref(),
+                    &entry,
+                    mode,
+                    launched.pid,
+                    scope_unit.as_deref(),
+                );
             }
         }
         Err(error) => warn!("cannot autostart {}: {error}", path.display()),
+    }
+}
+
+fn extra_launch_args(entry: &DesktopEntry, path: &Path) -> Vec<String> {
+    match (entry.launch_args(), entry.launch_args_split()) {
+        (Some(_), Some(args)) => args,
+        (Some(raw), None) => {
+            warn!(
+                "ignoring malformed X-Meridian-Launch-Args in {}: {raw}",
+                path.display()
+            );
+            Vec::new()
+        }
+        (None, _) => Vec::new(),
+    }
+}
+
+fn register_background(socket: Option<&Path>, entry: &DesktopEntry, mode: StartupWindowMode) {
+    let (Some(socket), Some(mode_name)) = (socket, mode.as_key_value()) else {
+        return;
+    };
+    let wm_class = entry.startup_wm_class();
+    tell_compositor(
+        socket,
+        &[
+            "autostart-background",
+            "register",
+            mode_name,
+            entry.app_id(),
+            wm_class.as_deref().unwrap_or("-"),
+            "0",
+            "-",
+        ],
+    );
+}
+
+fn attach_background(
+    socket: Option<&Path>,
+    entry: &DesktopEntry,
+    mode: StartupWindowMode,
+    pid: u32,
+    scope: Option<&str>,
+) {
+    let Some(socket) = socket.filter(|_| mode != StartupWindowMode::Normal) else {
+        return;
+    };
+    let pid = pid.to_string();
+    tell_compositor(
+        socket,
+        &[
+            "autostart-background",
+            "attach",
+            entry.app_id(),
+            &pid,
+            scope.unwrap_or("-"),
+        ],
+    );
+}
+
+fn control_socket_in(environment: &[(String, Option<String>)]) -> Option<PathBuf> {
+    environment
+        .iter()
+        .rev()
+        .find(|(name, _)| name == "MERIDIAN_SOCKET")
+        .and_then(|(_, value)| value.as_deref())
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+fn tell_compositor(socket: &Path, words: &[&str]) {
+    let timeout = Some(std::time::Duration::from_secs(1));
+    let line = format!("{}\n", words.join("\u{1f}"));
+    let sent = UnixStream::connect(socket).and_then(|mut stream| {
+        stream.set_read_timeout(timeout)?;
+        stream.set_write_timeout(timeout)?;
+        stream.write_all(line.as_bytes())?;
+        let mut reply = String::new();
+        BufReader::new(stream).read_line(&mut reply)?;
+        Ok(())
+    });
+    if let Err(error) = sent {
+        debug!("autostart compositor registration skipped: {error}");
     }
 }
 

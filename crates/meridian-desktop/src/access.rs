@@ -16,6 +16,25 @@ pub fn app_id(pid: u32) -> Option<String> {
     app_id_at(&Path::new("/proc").join(pid.to_string()))
 }
 
+/// The systemd app scope unit (`app-*.scope`) containing `pid`, when present.
+#[must_use]
+pub fn scope_unit(pid: u32) -> Option<String> {
+    let cgroup =
+        std::fs::read_to_string(Path::new("/proc").join(pid.to_string()).join("cgroup")).ok()?;
+    scope_unit_in(&cgroup)
+}
+
+/// Extracts the `app-*.scope` segment from a `/proc/<pid>/cgroup` listing.
+#[must_use]
+pub fn scope_unit_in(cgroup: &str) -> Option<String> {
+    cgroup.lines().find_map(|line| {
+        line.rsplit('/').find_map(|segment| {
+            (segment.starts_with("app-") && segment.strip_suffix(".scope").is_some())
+                .then(|| segment.to_owned())
+        })
+    })
+}
+
 fn app_id_at(process: &Path) -> Option<String> {
     if let Ok(info) = crate::KeyFile::load(&process.join("root/.flatpak-info")) {
         return info
@@ -184,7 +203,7 @@ impl Lookups {
 
 #[cfg(test)]
 mod tests {
-    use super::{Lookups, app_id_at, sandboxed, sandboxed_at, uid_owns_active_seat};
+    use super::{Lookups, app_id_at, sandboxed, sandboxed_at, scope_unit_in, uid_owns_active_seat};
 
     fn host_proc_dir() -> tempfile::TempDir {
         let process = tempfile::tempdir().unwrap();
@@ -390,6 +409,33 @@ mod tests {
         assert_eq!(
             app_id_at(process.path()).as_deref(),
             Some("org.example.My-App")
+        );
+    }
+
+    #[test]
+    fn scope_unit_in_extracts_meridian_and_flatpak_scopes() {
+        assert_eq!(
+            scope_unit_in(
+                "0::/user.slice/user-1000.slice/user@1000.service/app.slice/\
+                 app-meridian-org.example.App-123-1.scope\n"
+            )
+            .as_deref(),
+            Some("app-meridian-org.example.App-123-1.scope")
+        );
+        assert_eq!(
+            scope_unit_in(
+                "0::/user.slice/user-1000.slice/user@1000.service/app.slice/\
+                 app-flatpak-org.example.App-42.scope/app/child\n"
+            )
+            .as_deref(),
+            Some("app-flatpak-org.example.App-42.scope")
+        );
+        assert_eq!(
+            scope_unit_in(
+                "0::/user.slice/user-1000.slice/user@1000.service/session.slice/\
+                 meridian-shell.service\n"
+            ),
+            None
         );
     }
 }

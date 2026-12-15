@@ -175,6 +175,7 @@ impl State {
         }
         let terminal = self.give_terminal_back(id);
         self.stream_window_unmapped(id);
+        self.forget_hidden_window(id);
         let Some(index) = self.shell.windows.iter().position(|window| window.id == id) else {
             return;
         };
@@ -496,9 +497,31 @@ impl State {
                 window.set_out(appearing.as_ref());
             }
         }
+        let background = (opening && parent.is_none() && !stream)
+            .then(|| self.take_autostart_on_map(id))
+            .flatten();
+        if let Some(mode) = background {
+            self.map_in_background(id, mode);
+            return;
+        }
         self.shell.focus_order.insert(0, id);
         self.notify(WindowChange::Open, id);
         self.focus_mapped(id, opening, stream);
+        self.tidy_workspaces();
+    }
+
+    fn map_in_background(&mut self, id: WindowId, mode: meridian_desktop::StartupWindowMode) {
+        let hidden = mode == meridian_desktop::StartupWindowMode::Hidden;
+        self.take_preview(id);
+        if let Some(window) = self.shell.window_mut(id) {
+            window.minimized = true;
+            window.tray_hidden = hidden;
+            window.sync_x11_hidden();
+        }
+        self.shell.find_covering();
+        self.shell.focus_order.retain(|&other| other != id);
+        self.shell.focus_order.push(id);
+        self.notify(WindowChange::Open, id);
         self.tidy_workspaces();
     }
 
@@ -577,12 +600,14 @@ impl State {
         if let Some(window) = self.shell.window_mut(id) {
             window.mapped = false;
             window.minimized = false;
+            window.tray_hidden = false;
             // Taken up again from the start once it maps again.
             window.activated = false;
             window.in_use = Animated::at(0.0);
             window.pending_reshape = None;
             window.resize_configure = false;
         }
+        self.forget_hidden_window(id);
         self.overview_forget(id);
         self.switcher_forget(id);
         self.stream_window_unmapped(id);
@@ -714,6 +739,7 @@ impl State {
             self.tty_refresh_policy();
             return;
         };
+        self.forget_hidden_window(id);
         self.fetch_minimized(id);
         self.show_workspace_of(id);
         self.heed(id);
@@ -900,12 +926,14 @@ impl State {
     }
 
     fn unminimize(&mut self, id: WindowId) {
+        self.forget_hidden_window(id);
         if !self.shell.window(id).is_some_and(|window| window.minimized) {
             return;
         }
         if self.turn_back(id) {
             if let Some(window) = self.shell.window_mut(id) {
                 window.minimized = false;
+                window.sync_x11_hidden();
             }
             return;
         }
@@ -922,6 +950,7 @@ impl State {
         let motion = from.and_then(|from| self.shell.motion(kind, from, None));
         if let Some(window) = self.shell.window_mut(id) {
             window.minimized = false;
+            window.sync_x11_hidden();
             window.lamp = lamp.filter(|_| motion.is_some());
             window.set_out(motion.as_ref());
         }
@@ -998,6 +1027,7 @@ impl State {
             return;
         };
         window.minimized = true;
+        window.sync_x11_hidden();
         self.overview_forget(id);
         let was_focused = self.focused() == Some(id);
         self.shell.focus_order.retain(|&other| other != id);

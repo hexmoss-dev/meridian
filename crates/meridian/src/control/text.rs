@@ -8,10 +8,10 @@ use serde_json::{Value, json};
 
 use super::{
     Action, Fake, KeyAction, LayoutSwitch, Pattern, PlugMode, PointerAction, Request, Response,
-    SearchSignal, Shot, StyleAsk, StyleKind, StyleSide, Switch, TouchAction, WindowMatch,
-    WorkspaceTarget, notation,
+    SearchSignal, Shot, StyleAsk, StyleKind, StyleSide, Switch, TouchAction, TrayItemUpdate,
+    WindowMatch, WorkspaceTarget, notation,
 };
-use crate::window::WindowId;
+use crate::{autostart::MAX_FIELD_BYTES, window::WindowId};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 // evdev button codes.
@@ -160,6 +160,12 @@ pub fn parse(
             _ => Err(format!("dock-reach takes a number of pixels, not {pixels}").into()),
         },
         ("dock-reach", _) => Err("dock-reach takes a number of pixels".into()),
+        ("autostart-background", rest) => autostart_background(rest),
+        ("tray-item", rest) => tray_item(rest),
+        ("autostart-reveal", [app_id]) => {
+            single(Request::AutostartReveal(bounded_field(app_id, "app id")?))
+        }
+        ("autostart-reveal", _) => Err("autostart-reveal takes an app id".into()),
         ("home", []) => single(Request::Home),
         ("home", _) => Err("home takes nothing".into()),
         (
@@ -759,7 +765,73 @@ pub fn encode(response: &Response) -> Value {
         }
         Response::OnScreenKeyboard { shown } => json!({ "ok": true, "shown": shown }),
         Response::Felt(felt) => json!({ "ok": true, "felt": felt }),
+        Response::Revealed(revealed) => json!({ "ok": true, "revealed": revealed }),
         Response::Error(message) => json!({ "ok": false, "error": message }),
+    }
+}
+
+fn bounded_field(value: &str, kind: &str) -> Result<String, ParseError> {
+    if value.is_empty() || value.len() > MAX_FIELD_BYTES {
+        return Err(format!("{kind} must be 1..={MAX_FIELD_BYTES} bytes").into());
+    }
+    Ok(value.to_owned())
+}
+
+fn optional_field(value: &str, kind: &str) -> Result<Option<String>, ParseError> {
+    if value == "-" {
+        return Ok(None);
+    }
+    Ok(Some(bounded_field(value, kind)?))
+}
+
+fn optional_pid(value: &str) -> Result<Option<u32>, ParseError> {
+    let pid: u32 = value.parse().map_err(|_| format!("{value} is no pid"))?;
+    Ok((pid > 0).then_some(pid))
+}
+
+fn autostart_background(arguments: &[&str]) -> Result<Line, ParseError> {
+    match arguments {
+        ["register", mode, app_id, wm_class, pid, scope] => {
+            let mode = match *mode {
+                "minimized" => meridian_desktop::StartupWindowMode::Minimized,
+                "hidden" => meridian_desktop::StartupWindowMode::Hidden,
+                _ => {
+                    return Err(format!(
+                        "autostart-background mode must be minimized or hidden, not {mode}"
+                    )
+                    .into());
+                }
+            };
+            Ok(Line::of(Request::AutostartBackground {
+                mode,
+                app_id: bounded_field(app_id, "app id")?,
+                wm_class: optional_field(wm_class, "wm class")?,
+                pid: optional_pid(pid)?,
+                scope: optional_field(scope, "scope")?,
+            }))
+        }
+        ["attach", app_id, pid, scope] => Ok(Line::of(Request::AutostartAttach {
+            app_id: bounded_field(app_id, "app id")?,
+            pid: optional_pid(pid)?,
+            scope: optional_field(scope, "scope")?,
+        })),
+        _ => Err("autostart-background takes register or attach".into()),
+    }
+}
+
+fn tray_item(arguments: &[&str]) -> Result<Line, ParseError> {
+    match arguments {
+        ["add", key, pid, app_id, scope] => Ok(Line::of(Request::TrayItem(TrayItemUpdate::Add {
+            key: bounded_field(key, "tray key")?,
+            pid: optional_pid(pid)?,
+            app_id: optional_field(app_id, "app id")?,
+            scope: optional_field(scope, "scope")?,
+        }))),
+        ["remove", key] => Ok(Line::of(Request::TrayItem(TrayItemUpdate::Remove(
+            bounded_field(key, "tray key")?,
+        )))),
+        ["clear"] => Ok(Line::of(Request::TrayItem(TrayItemUpdate::Clear))),
+        _ => Err("tray-item takes add, remove or clear".into()),
     }
 }
 
@@ -1391,5 +1463,55 @@ mod tests {
             requests("input type hello world"),
             [Request::Type("hello world".to_owned())]
         );
+    }
+
+    #[test]
+    fn autostart_and_tray_requests_parse_and_enforce_bounds() {
+        assert_eq!(
+            requests(
+                "autostart-background register hidden org.example.Chat Chat 42 app-meridian-chat-1.scope"
+            ),
+            [Request::AutostartBackground {
+                mode: meridian_desktop::StartupWindowMode::Hidden,
+                app_id: "org.example.Chat".to_owned(),
+                wm_class: Some("Chat".to_owned()),
+                pid: Some(42),
+                scope: Some("app-meridian-chat-1.scope".to_owned()),
+            }]
+        );
+        assert_eq!(
+            requests("autostart-background attach org.example.Chat 42 -"),
+            [Request::AutostartAttach {
+                app_id: "org.example.Chat".to_owned(),
+                pid: Some(42),
+                scope: None,
+            }]
+        );
+        assert_eq!(
+            requests("tray-item add :1.5/StatusNotifierItem 100 chat -"),
+            [Request::TrayItem(TrayItemUpdate::Add {
+                key: ":1.5/StatusNotifierItem".to_owned(),
+                pid: Some(100),
+                app_id: Some("chat".to_owned()),
+                scope: None,
+            })]
+        );
+        assert_eq!(
+            requests("tray-item remove :1.5/StatusNotifierItem"),
+            [Request::TrayItem(TrayItemUpdate::Remove(
+                ":1.5/StatusNotifierItem".to_owned()
+            ))]
+        );
+        assert_eq!(
+            requests("tray-item clear"),
+            [Request::TrayItem(TrayItemUpdate::Clear)]
+        );
+        assert_eq!(
+            requests("autostart-reveal org.example.Chat"),
+            [Request::AutostartReveal("org.example.Chat".to_owned())]
+        );
+        let oversized = "a".repeat(MAX_FIELD_BYTES + 1);
+        assert!(parse_line(&format!("autostart-reveal {oversized}")).is_err());
+        assert!(parse_line("autostart-background register normal app - 0 -").is_err());
     }
 }

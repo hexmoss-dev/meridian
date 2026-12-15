@@ -2,6 +2,7 @@ mod access;
 mod alpha;
 mod animations;
 mod applet;
+mod autostart;
 mod brightness;
 mod buffers;
 mod canvas;

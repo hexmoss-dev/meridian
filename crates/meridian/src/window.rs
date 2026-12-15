@@ -102,6 +102,9 @@ pub struct Window {
     pub location: Point<i32, Logical>,
     pub mapped: bool,
     pub minimized: bool,
+    /// Omitted from foreign toplevel lists and the dock while a matching tray
+    /// icon represents this autostart window.
+    pub tray_hidden: bool,
     /// Moved aside to show the desktop; not minimized, so the dock and the
     /// tiles go on as they are.
     pub aside: bool,
@@ -274,6 +277,7 @@ impl Window {
             location: Point::default(),
             mapped: false,
             minimized: false,
+            tray_hidden: false,
             aside: false,
             swallowed: false,
             in_place_of: None,
@@ -488,6 +492,14 @@ impl Window {
             States::MAXIMIZED | States::FULLSCREEN | States::FOCUSED,
         );
         x11.configure(self.x11_place(x11));
+    }
+
+    pub(crate) fn sync_x11_hidden(&self) {
+        if let Some(x11) = self.x11().filter(|x11| !x11.is_override_redirect()) {
+            let mut states = States::empty();
+            states.set(States::HIDDEN, self.minimized);
+            x11.set_states(states, States::HIDDEN);
+        }
     }
 
     fn x11_place(&self, x11: &X11Window) -> Rectangle<i32, Logical> {
