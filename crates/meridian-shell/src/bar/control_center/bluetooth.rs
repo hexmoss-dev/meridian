@@ -7,7 +7,8 @@ use meridian_locale::tr;
 use std::rc::Rc;
 
 use futures_util::StreamExt;
-use meridian_loop::bus::{Objects, Properties, get};
+use meridian_loop::bus::Objects;
+use meridian_services::bluez::{self, Device, SERVICE};
 use meridian_toolkit::{
     Align, Sender, View, WidgetInput, WidgetLayout, style::Style, switch, symbol,
 };
@@ -23,8 +24,6 @@ use crate::{
     control_center::layout::Size,
 };
 
-use meridian_services::bluez::{ADAPTER, BATTERY, DEVICE, SERVICE};
-
 #[derive(Clone)]
 pub(in crate::bar) enum BluetoothEvent {
     Connected(Connection, Rc<Objects>),
@@ -32,14 +31,6 @@ pub(in crate::bar) enum BluetoothEvent {
     Switch,
     Device(String),
     Open,
-}
-
-struct Device {
-    path: String,
-    name: String,
-    icon: String,
-    connected: bool,
-    battery: Option<u8>,
 }
 
 struct Shown {
@@ -105,46 +96,17 @@ impl Bluetooth {
         self.shown.as_ref()
     }
 
-    fn interface(&self, path: &str, name: &str) -> Option<&Properties> {
-        let (_, interfaces) = self
-            .objects
-            .iter()
-            .find(|(object, _)| object.as_str() == path)?;
-        interfaces.get(name)
-    }
-
     fn read(&self) -> Option<Shown> {
-        let (adapter, powered) = self.objects.iter().find_map(|(path, interfaces)| {
-            let adapter = interfaces.get(ADAPTER)?;
-            Some((
-                path.to_string(),
-                get::<bool>(adapter, "Powered").unwrap_or(false),
-            ))
-        })?;
-        let mut devices: Vec<Device> = self
-            .objects
-            .iter()
-            .filter_map(|(path, interfaces)| Some((path, interfaces.get(DEVICE)?, interfaces)))
-            .filter(|(_, device, _)| get::<bool>(device, "Paired").unwrap_or(false))
-            .map(|(path, device, interfaces)| {
-                let icon: Option<String> = get(device, "Icon");
-                Device {
-                    path: path.to_string(),
-                    battery: interfaces
-                        .get(BATTERY)
-                        .and_then(|battery| get(battery, "Percentage")),
-                    name: get(device, "Alias").unwrap_or_default(),
-                    icon: icon.filter(|icon| !icon.is_empty()).map_or_else(
-                        || "bluetooth-active-symbolic".to_owned(),
-                        |icon| format!("{icon}-symbolic"),
-                    ),
-                    connected: get::<bool>(device, "Connected").unwrap_or(false),
-                }
-            })
+        let snap = bluez::snapshot_from_objects(&self.objects);
+        let adapter = snap.adapter?;
+        let mut devices: Vec<Device> = snap
+            .devices
+            .into_iter()
+            .filter(|device| device.paired)
             .collect();
         devices.sort_by(|a, b| a.name.cmp(&b.name));
         Some(Shown {
-            powered: self.switched.unwrap_or(powered),
+            powered: self.switched.unwrap_or(snap.powered),
             adapter,
             devices,
         })
@@ -160,12 +122,7 @@ impl Bluetooth {
 
     pub(super) fn set_powered(&mut self, on: bool) {
         if let (Some(shown), Some(connection)) = (&self.shown, &self.connection) {
-            meridian_loop::bus::set_property(
-                connection,
-                (SERVICE, &shown.adapter, ADAPTER),
-                "Powered",
-                meridian_loop::bus::owned(on),
-            );
+            bluez::set_powered(connection, &shown.adapter, on);
             self.switched = Some(on);
         }
         self.shown = self.read();
@@ -194,15 +151,13 @@ impl Bars {
             // Connecting can take a while; the list follows once `BlueZ`
             // says.
             BluetoothEvent::Device(path) => {
-                let device = bluetooth.interface(&path, DEVICE);
-                if let (Some(device), Some(connection)) = (device, &bluetooth.connection) {
-                    let connected = get::<bool>(device, "Connected").unwrap_or(false);
-                    meridian_loop::bus::call(
-                        connection,
-                        (SERVICE, &path, DEVICE),
-                        if connected { "Disconnect" } else { "Connect" },
-                        (),
-                    );
+                let connected = bluetooth
+                    .shown
+                    .as_ref()
+                    .and_then(|shown| shown.devices.iter().find(|device| device.path == path))
+                    .map(|device| device.connected);
+                if let (Some(connected), Some(connection)) = (connected, &bluetooth.connection) {
+                    bluez::set_connected(connection, &path, !connected);
                 }
             }
             BluetoothEvent::Open => self.turn_to(Page::Bluetooth),
@@ -256,9 +211,10 @@ impl Bars {
                     ),
                     _ => device.name.clone(),
                 };
+                let icon = device.icon_name("bluetooth-active-symbolic");
                 choice(
                     style,
-                    Some(&device.icon),
+                    Some(&icon),
                     &text,
                     device.connected,
                     heard(BluetoothEvent::Device(device.path.clone())),
