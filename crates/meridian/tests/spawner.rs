@@ -121,3 +121,53 @@ fn a_spawner_slow_to_answer_runs_nothing_twice_and_stays_in_use() {
     wait_until(|| fs::read_to_string(&ran).is_ok(), "the late program run");
     assert_eq!(fs::read_to_string(&ran).unwrap(), "late\n");
 }
+
+#[test]
+fn dispatch_returns_immediately_while_spawner_is_paused_and_start_fd_reaps_child() {
+    let (fd, mut child) = Spawner::start_fd(env!("CARGO_BIN_EXE_meridian").as_ref()).unwrap();
+    drop(fd);
+    let status = child.wait().expect("reaped spawner child");
+    assert!(status.success(), "spawner exited with {status}");
+
+    let spawner = Spawner::start(env!("CARGO_BIN_EXE_meridian").as_ref()).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let (parent, ran) = (
+        directory.path().join("parent"),
+        directory.path().join("ran"),
+    );
+    spawner::run(
+        Some(&spawner),
+        sh(format!("echo $PPID > {}", parent.display())),
+    )
+    .unwrap()
+    .wait();
+    let pid = fs::read_to_string(&parent)
+        .unwrap()
+        .trim()
+        .parse::<i32>()
+        .unwrap();
+    let stopped = Pid::from_raw(pid).unwrap();
+
+    kill_process(stopped, Signal::STOP).unwrap();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let started = std::time::Instant::now();
+    spawner::dispatch(
+        Some(&spawner),
+        sh(format!("echo async > {}", ran.display())),
+        move |res| {
+            let _ = done_tx.send(res.map(|s| s.pid));
+        },
+    );
+    let elapsed = started.elapsed();
+    kill_process(stopped, Signal::CONT).unwrap();
+    assert!(
+        elapsed < std::time::Duration::from_millis(200),
+        "dispatch blocked caller for {elapsed:?}"
+    );
+    let result = done_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("dispatch callback ran");
+    assert!(result.is_ok(), "{result:?}");
+    wait_until(|| fs::read_to_string(&ran).is_ok(), "the async program ran");
+    assert_eq!(fs::read_to_string(&ran).unwrap(), "async\n");
+}

@@ -139,11 +139,22 @@ pub fn exec_or_run(cli: CompositorArgs, raw_args: &[String]) -> ExitCode {
         return run(cli);
     };
     let mut kept_fd = None;
+    let mut spawner_child = None;
     if cli.spawner_fd.is_none() {
         match Spawner::start_fd(Path::new("/proc/self/exe")) {
-            Ok(fd) => match rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::empty()) {
-                Ok(()) => kept_fd = Some(fd),
-                Err(error) => eprintln!("meridian: could not share spawner socket: {error}"),
+            Ok((fd, mut child)) => match rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::empty())
+            {
+                Ok(()) => {
+                    kept_fd = Some(fd);
+                    spawner_child = Some(child);
+                }
+                Err(error) => {
+                    drop(fd);
+                    if let Err(wait_error) = child.wait() {
+                        eprintln!("meridian: could not reap spawner: {wait_error}");
+                    }
+                    eprintln!("meridian: could not share spawner socket: {error}");
+                }
             },
             Err(error) => eprintln!("meridian: no spawner started before exec: {error}"),
         }
@@ -161,6 +172,11 @@ pub fn exec_or_run(cli: CompositorArgs, raw_args: &[String]) -> ExitCode {
         )]
         // SAFETY: `raw` came from `kept_fd.into_raw_fd()` above and `exec` failed.
         let _ = unsafe { Spawner::from_inherited_fd(raw) };
+    }
+    if let Some(mut child) = spawner_child
+        && let Err(wait_error) = child.wait()
+    {
+        eprintln!("meridian: could not reap spawner: {wait_error}");
     }
     eprintln!(
         "meridian: could not exec {}: {error}; running in-process",

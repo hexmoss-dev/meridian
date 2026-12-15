@@ -25,7 +25,7 @@ use rustix::{
 };
 use tracing::warn;
 
-use crate::spawner::{self, Program, Spawner, Started};
+use crate::spawner::{Program, Started};
 
 /// Where X11 clients look for a display's socket.
 pub const SOCKETS: &str = "/tmp/.X11-unix";
@@ -266,15 +266,13 @@ pub enum Readiness {
 }
 
 impl Server {
-    /// Starts Xwayland through `spawner` (when present, keeping clean rlimits
-    /// and unstripped environment) on `display`, listening on `sockets`, and
-    /// hands back its Wayland connection for Meridian to take as a client.
-    pub fn start(
-        spawner: Option<&Spawner>,
+    /// Prepares Xwayland's descriptors, arguments, and Wayland connection for
+    /// launching through the spawner without blocking the compositor loop.
+    pub fn prepare(
         display: &Display,
         sockets: &[OwnedFd],
         authority: &Authority,
-    ) -> io::Result<(Self, UnixStream)> {
+    ) -> io::Result<(Program, Self, UnixStream)> {
         let (wm_theirs, wm_ours) = UnixStream::pair()?;
         let (wayland_theirs, wayland_ours) = UnixStream::pair()?;
         let (ready, ready_theirs) =
@@ -310,10 +308,10 @@ impl Server {
             null_stdio: true,
             fds,
         };
-        let started = spawner::run(spawner, program)?;
         Ok((
+            program,
             Self {
-                started: Some(started),
+                started: None,
                 ready: Some(ready),
                 wm: Some(wm_ours),
             },
@@ -321,8 +319,18 @@ impl Server {
         ))
     }
 
-    pub fn pid(&self) -> Option<u32> {
-        self.started.as_ref().map(|started| started.pid)
+    pub fn attach(&mut self, started: Started) {
+        self.started = Some(started);
+    }
+
+    /// Terminates an Xwayland process whose compositor state ended before
+    /// attachment completed.
+    pub fn terminate(started: Started) {
+        drop(Self {
+            started: Some(started),
+            ready: None,
+            wm: None,
+        });
     }
 
     /// The pipe to watch for readiness.
