@@ -682,11 +682,22 @@ struct Carrying<M> {
     lifting: DragPreview,
     root: Node<M>,
     gone: Vec<Node<M>>,
-    /// What it measured as it was taken up.
+    /// What it measured as it was last laid out.
     size: (u32, u32),
+    /// Current drag hotspot in logical pixels from the surface's top-left corner.
+    hotspot: (i32, i32),
+    drawn_once: bool,
+    pending_arrivals: Vec<u32>,
+    snap_next_draw: bool,
     // Before the surface, as the popups of the others.
     drawn: Drawn,
     surface: IconSurface,
+}
+
+fn measure_icon<M>(root: &mut Node<M>, typesetter: &mut Typesetter) -> (u32, u32) {
+    let width = whole(root.measure(Axis::Across, None, typesetter).1);
+    let height = whole(root.measure(Axis::Down, Some(width as f32), typesetter).1);
+    (width, height)
 }
 
 const TOUCH_DRAG_CLEARANCE: f32 = 24.0;
@@ -716,9 +727,10 @@ impl<M: 'static> Carrying<M> {
     /// says otherwise: what to tell at once when the drag cannot begin.
     fn lift(
         display: &Display,
-        lift: Lift<M>,
+        mut lift: Lift<M>,
         origin: &WlSurface,
         typesetter: &mut Typesetter,
+        reduced_motion: bool,
     ) -> Result<Self, Option<M>> {
         let surface = IconSurface::new(display);
         let Some(lifted) = display.lift(
@@ -730,14 +742,11 @@ impl<M: 'static> Carrying<M> {
         ) else {
             return Err(lift.ended);
         };
+        lift.lifting.settled = reduced_motion;
         let mut root = Node::new((lift.icon)(&lift.lifting));
-        let width = whole(root.measure(Axis::Across, None, typesetter).1);
-        let height = whole(root.measure(Axis::Down, Some(width as f32), typesetter).1);
-        surface.hold_by(drag_hotspot(
-            (width, height),
-            root.look.held,
-            lift.lifting.by_touch,
-        ));
+        let size = measure_icon(&mut root, typesetter);
+        let hotspot = drag_hotspot(size, root.look.held, lift.lifting.by_touch);
+        surface.hold_by(hotspot);
         Ok(Self {
             lifted,
             ended: lift.ended,
@@ -750,21 +759,43 @@ impl<M: 'static> Carrying<M> {
             lifting: lift.lifting,
             root,
             gone: Vec::new(),
-            size: (width, height),
+            size,
+            hotspot,
+            drawn_once: false,
+            pending_arrivals: Vec::new(),
+            snap_next_draw: false,
             drawn: Drawn::default(),
             surface,
         })
     }
 
-    fn follow(&mut self) {
+    fn follow(&mut self, typesetter: &mut Typesetter) {
+        let settled_cookies = self.surface.take_settled();
+        if !settled_cookies.is_empty() {
+            self.pending_arrivals
+                .retain(|cookie| !settled_cookies.contains(cookie));
+        }
         let taken = self.lifted.taken();
         let action = self.lifted.action();
-        if taken == self.lifting.taken && action == self.lifting.action {
+        let settled = self.lifting.settled || (self.drawn_once && self.pending_arrivals.is_empty());
+        if taken == self.lifting.taken
+            && action == self.lifting.action
+            && settled == self.lifting.settled
+        {
             return;
         }
         self.lifting.taken = taken;
         self.lifting.action = action;
+        self.lifting.settled = settled;
         self.root.update((self.icon)(&self.lifting), &mut self.gone);
+        let new_size = measure_icon(&mut self.root, typesetter);
+        let new_hotspot = drag_hotspot(new_size, self.root.look.held, self.lifting.by_touch);
+        if new_hotspot != self.hotspot {
+            self.hotspot = new_hotspot;
+            self.surface.hold_by(new_hotspot);
+            self.snap_next_draw = true;
+        }
+        self.size = new_size;
     }
 
     fn draw(&mut self, display: &Display, typesetter: &mut Typesetter, style: &Style) {
@@ -781,6 +812,8 @@ impl<M: 'static> Carrying<M> {
             },
             solid: None,
             shows: self.carried_window.is_none(),
+            track_arrivals: !self.lifting.settled,
+            snap_layout: std::mem::take(&mut self.snap_next_draw),
         };
         self.drawn.draw(
             on,
@@ -791,6 +824,8 @@ impl<M: 'static> Carrying<M> {
             typesetter,
             style,
         );
+        self.pending_arrivals.extend(self.drawn.take_arrivals());
+        self.drawn_once = true;
     }
 }
 
@@ -1224,6 +1259,8 @@ struct On<'a> {
     content: Place,
     solid: Option<&'a LayerSurface>,
     shows: bool,
+    track_arrivals: bool,
+    snap_layout: bool,
 }
 
 impl<M> crate::meridian::LayerEvents<M> for Surface<M> {
@@ -1311,6 +1348,241 @@ mod tests {
             ),
             (10, 12)
         );
+    }
+
+    #[test]
+    fn hotspot_offset_delta_preserves_screen_anchor_across_shrink() {
+        use crate::surface::hotspot_offset_delta;
+
+        let first = hotspot_offset_delta((0, 0), (260, 210));
+        assert_eq!(first, (-260, -210));
+        let shrink = hotspot_offset_delta((260, 210), (64, 64));
+        assert_eq!(shrink, (196, 146));
+        assert_eq!((first.0 + shrink.0, first.1 + shrink.1), (-64, -64));
+    }
+
+    fn write_wl_string(buf: &mut Vec<u8>, text: &str) {
+        let len = text.len() + 1;
+        let padded = (len + 3) & !3;
+        buf.extend_from_slice(&u32::try_from(len).expect("str len").to_ne_bytes());
+        buf.extend_from_slice(text.as_bytes());
+        buf.resize(buf.len() + (padded - text.len()), 0);
+    }
+
+    fn write_wl_global(
+        stream: &mut std::os::unix::net::UnixStream,
+        registry: u32,
+        name: u32,
+        interface: &str,
+        version: u32,
+    ) {
+        use std::io::Write;
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&name.to_ne_bytes());
+        write_wl_string(&mut payload, interface);
+        payload.extend_from_slice(&version.to_ne_bytes());
+        let size = u32::try_from(8 + payload.len()).expect("msg size");
+        let mut msg = Vec::with_capacity(size as usize);
+        msg.extend_from_slice(&registry.to_ne_bytes());
+        msg.extend_from_slice(&(size << 16).to_ne_bytes());
+        msg.extend_from_slice(&payload);
+        let _ = stream.write_all(&msg);
+    }
+
+    type RecordedOffsets = std::sync::Arc<std::sync::Mutex<Vec<(u32, i32, i32)>>>;
+
+    fn spawn_offset_stub_server() -> (
+        std::os::unix::net::UnixStream,
+        RecordedOffsets,
+        std::thread::JoinHandle<()>,
+    ) {
+        use std::io::{Read, Write};
+        let offsets: RecordedOffsets = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let offsets_server = std::sync::Arc::clone(&offsets);
+        let (client, mut sock) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+        let handle = std::thread::spawn(move || {
+            let mut header = [0_u8; 8];
+            let mut payload = Vec::new();
+            let mut reg_id = None;
+            while sock.read_exact(&mut header).is_ok() {
+                let object = u32::from_ne_bytes([header[0], header[1], header[2], header[3]]);
+                let word = u32::from_ne_bytes([header[4], header[5], header[6], header[7]]);
+                let size = (word >> 16) as usize;
+                let opcode = word & 0xFFFF;
+                if size < 8 {
+                    break;
+                }
+                payload.resize(size - 8, 0);
+                if sock.read_exact(&mut payload).is_err() {
+                    break;
+                }
+                if object == 1 && opcode == 1 && payload.len() >= 4 {
+                    let reg = u32::from_ne_bytes([payload[0], payload[1], payload[2], payload[3]]);
+                    reg_id = Some(reg);
+                    for (id, iface, ver) in [
+                        (1, "wl_compositor", 5),
+                        (2, "xdg_wm_base", 3),
+                        (3, "meridian_canvas_manager_v1", 1),
+                        (4, "wl_seat", 5),
+                        (5, "wl_data_device_manager", 3),
+                    ] {
+                        write_wl_global(&mut sock, reg, id, iface, ver);
+                    }
+                } else if object == 1 && opcode == 0 && payload.len() >= 4 {
+                    let cb = u32::from_ne_bytes([payload[0], payload[1], payload[2], payload[3]]);
+                    let mut reply = Vec::with_capacity(24);
+                    reply.extend_from_slice(&cb.to_ne_bytes());
+                    reply.extend_from_slice(&(12_u32 << 16).to_ne_bytes());
+                    reply.extend_from_slice(&0_u32.to_ne_bytes());
+                    reply.extend_from_slice(&1_u32.to_ne_bytes());
+                    reply.extend_from_slice(&((12_u32 << 16) | 1).to_ne_bytes());
+                    reply.extend_from_slice(&cb.to_ne_bytes());
+                    let _ = sock.write_all(&reply);
+                } else if Some(object) != reg_id && opcode == 10 && payload.len() == 8 {
+                    let dx = i32::from_ne_bytes([payload[0], payload[1], payload[2], payload[3]]);
+                    let dy = i32::from_ne_bytes([payload[4], payload[5], payload[6], payload[7]]);
+                    offsets_server
+                        .lock()
+                        .expect("offsets")
+                        .push((object, dx, dy));
+                }
+            }
+        });
+        (client, offsets, handle)
+    }
+
+    fn shrinking_drag_lift() -> Lift<()> {
+        use crate::{
+            Widget, WidgetInput, WidgetLayout, WidgetMotion,
+            view::{Align, DropData, Insets, empty},
+        };
+        let icon: MakesIcon<()> = Rc::new(|preview: &DragPreview| {
+            let (side_w, side_h, origin_x, origin_y, hx, hy) = if preview.settled {
+                (100.0, 100.0, 20.0, 20.0, 50.0, 50.0)
+            } else {
+                (300.0, 240.0, 150.0, 110.0, 180.0, 140.0)
+            };
+            let card = empty()
+                .min_size(60.0, 60.0)
+                .margin(Insets {
+                    top: origin_y,
+                    left: origin_x,
+                    ..Insets::default()
+                })
+                .align(Align::Start, Align::Start)
+                .animate(meridian_motion::Spring::SWIFT)
+                .enter_from(-90.0, -60.0, 1)
+                .key(1);
+            crate::overlay![card]
+                .min_size(side_w, side_h)
+                .max_width(side_w)
+                .max_height(side_h)
+                .drag_hotspot(hx, hy)
+                .into()
+        });
+        Lift {
+            carried: DropData::Files(vec!["file:///tmp/a".into(), "file:///tmp/b".into()]),
+            thrown_away: false,
+            icon,
+            lifting: DragPreview {
+                taken: false,
+                action: None,
+                settled: false,
+                from: (30.0, 30.0),
+                size: (60.0, 60.0),
+                cell: Some(0),
+                fellows: Vec::new(),
+                by_touch: false,
+            },
+            ended: None,
+            refused: None,
+            detach: None,
+            turned_down: Rc::new(Cell::new(false)),
+        }
+    }
+
+    #[test]
+    fn carrying_shrinks_icon_surface_and_shifts_offset_after_arrival_settles() {
+        use crate::surface::Shared as SurfaceShared;
+
+        let _loop = meridian_loop::Loop::new().expect("loop");
+        let (client, offsets, server) = spawn_offset_stub_server();
+        let display = Display::from_socket(client).expect("display");
+        let shared = display.shared();
+        let origin = shared
+            .globals
+            .compositor
+            .create_surface(&shared.handle, SurfaceShared::default());
+        {
+            let mut heard = shared.heard.borrow_mut();
+            let seat = heard.seats[0].clone();
+            heard.pressed = Some((seat, 1));
+        }
+
+        let mut typesetter = Typesetter::default();
+        let style = Style::new(meridian_style::Choices::default());
+        let mut carrying = Carrying::lift(
+            &display,
+            shrinking_drag_lift(),
+            &origin,
+            &mut typesetter,
+            false,
+        )
+        .expect("carrying lift");
+        assert_eq!(carrying.size, (300, 240));
+        assert_eq!(carrying.hotspot, (180, 140));
+        assert!(!carrying.lifting.settled);
+
+        carrying.draw(&display, &mut typesetter, &style);
+        display.roundtrip();
+        assert!(!carrying.pending_arrivals.is_empty());
+
+        let icon_id = wayland_client::Proxy::id(carrying.surface.wl_surface()).protocol_id();
+        let offsets_for_icon = || -> Vec<(i32, i32)> {
+            offsets
+                .lock()
+                .expect("offsets")
+                .iter()
+                .filter(|&&(id, _, _)| id == icon_id)
+                .map(|&(_, x, y)| (x, y))
+                .collect()
+        };
+        assert_eq!(offsets_for_icon(), [(-180, -140)]);
+
+        let pending = carrying.pending_arrivals.clone();
+        carrying.surface.push_settled_for_test(&pending);
+        carrying.follow(&mut typesetter);
+        assert!(carrying.lifting.settled);
+        assert_eq!(carrying.size, (100, 100));
+        assert_eq!(carrying.hotspot, (50, 50));
+        assert!(carrying.snap_next_draw);
+
+        carrying.draw(&display, &mut typesetter, &style);
+        display.roundtrip();
+        let all_offsets = offsets_for_icon();
+        assert_eq!(all_offsets, [(-180, -140), (130, 90)]);
+        let cumulative = all_offsets
+            .iter()
+            .fold((0, 0), |(ax, ay), &(dx, dy)| (ax + dx, ay + dy));
+        assert_eq!(cumulative, (-50, -50));
+
+        let reduced = Carrying::lift(
+            &display,
+            shrinking_drag_lift(),
+            &origin,
+            &mut typesetter,
+            true,
+        )
+        .expect("reduced motion lift");
+        assert!(reduced.lifting.settled);
+        assert_eq!(reduced.size, (100, 100));
+        assert_eq!(reduced.hotspot, (50, 50));
+
+        drop(carrying);
+        drop(reduced);
+        drop(origin);
+        drop(display);
+        server.join().expect("server thread");
     }
 
     #[test]

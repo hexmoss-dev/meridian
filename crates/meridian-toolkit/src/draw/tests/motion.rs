@@ -532,6 +532,54 @@ fn enter_opacity_and_arrival_snap_immediately_under_reduced_motion() {
 }
 
 #[test]
+fn track_arrivals_collects_cookies_and_snap_layout_snaps_translation_without_stopping_scale() {
+    let scene = |left: f32, top: f32, scale: f32| -> View<()> {
+        crate::overlay![
+            empty()
+                .min_size(40.0, 40.0)
+                .margin(Insets {
+                    top,
+                    left,
+                    ..Insets::default()
+                })
+                .align(Align::Start, Align::Start)
+                .scale(scale)
+                .animate(Spring::SWIFT)
+                .enter_from(90.0, 60.0, 1)
+                .key(1)
+        ]
+        .into()
+    };
+    let mut canvas = Canvas::new(scene(140.0, 100.0, 1.0));
+    canvas.mode.track_arrivals = true;
+    let first_edits = canvas.draw(None);
+    let cookies = canvas.ids.take_arrivals();
+    assert_eq!(
+        cookies.len(),
+        1,
+        "tracked arrival must record its translation cookie: {first_edits:?}"
+    );
+    assert!(
+        animations(&first_edits)
+            .iter()
+            .any(|a| a.channel == Channel::Translation && a.cookie == cookies[0])
+    );
+
+    canvas.mode.track_arrivals = false;
+    canvas.mode.snap_layout = true;
+    let shrunk_edits = canvas.draw(Some(scene(20.0, 20.0, 0.94)));
+    let anims = animations(&shrunk_edits);
+    assert!(
+        !anims.iter().any(|a| a.channel == Channel::Translation),
+        "snap_layout must not spring-animate translation across a surface shift: {anims:?}"
+    );
+    assert!(
+        anims.iter().any(|a| a.channel == Channel::Scale),
+        "snap_layout keeps scale transitions smooth: {anims:?}"
+    );
+}
+
+#[test]
 fn turn_keeps_centre_pivot_when_returning_to_zero() {
     let chevron = |angle: f32| -> View<()> {
         empty()

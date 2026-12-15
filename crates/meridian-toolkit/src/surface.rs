@@ -387,7 +387,7 @@ pub(crate) struct Told {
     tinted: Option<Tint>,
     placed: Option<Bounds>,
     /// Its role's state was set since it last committed.
-    uncommitted: bool,
+    pub(crate) uncommitted: bool,
     pub(crate) entered: Vec<WlOutput>,
     pub(crate) preferred_scale: Option<i32>,
     pub(crate) fractional_scale: Option<u32>,
@@ -665,24 +665,49 @@ impl Drop for LockSurface {
     }
 }
 
+pub(crate) fn hotspot_offset_delta(committed: (i32, i32), target: (i32, i32)) -> (i32, i32) {
+    (
+        committed.0.saturating_sub(target.0),
+        committed.1.saturating_sub(target.1),
+    )
+}
+
 pub(crate) struct IconSurface {
     painted: Painted,
+    committed_hotspot: Cell<(i32, i32)>,
+    sent_hotspot: Cell<(i32, i32)>,
 }
 
 impl IconSurface {
     pub(crate) fn new(display: &Display) -> Self {
         let mut painted = Painted::new(display);
         painted.paint();
-        Self { painted }
+        Self {
+            painted,
+            committed_hotspot: Cell::new((0, 0)),
+            sent_hotspot: Cell::new((0, 0)),
+        }
     }
 
-    pub(crate) fn hold_by(&self, (x, y): (i32, i32)) {
-        let surface = &self.painted.surface;
-        // Moved from where it was, by the offset its first commit gives.
-        if surface.version() >= 5 {
-            surface.offset(-x, -y);
+    pub(crate) fn hold_by(&self, hotspot: (i32, i32)) {
+        if !self.pending() {
+            self.committed_hotspot.set(self.sent_hotspot.get());
         }
+        let delta = hotspot_offset_delta(self.committed_hotspot.get(), hotspot);
+        let surface = &self.painted.surface;
+        // Wayland wl_surface::offset overwrites pending offset within a commit
+        // and accumulates across commits, so delta is always relative to the
+        // last committed hotspot.
+        if surface.version() >= 5 {
+            surface.offset(delta.0, delta.1);
+        }
+        self.sent_hotspot.set(hotspot);
         self.painted.told().uncommitted = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn push_settled_for_test(&self, cookies: &[u32]) {
+        self.painted.told().settled.extend_from_slice(cookies);
     }
 }
 
@@ -711,6 +736,9 @@ impl Showing for IconSurface {
 
     fn edit(&self, edits: &[Edit]) {
         self.painted.edit(edits, |_| {});
+        if !self.pending() {
+            self.committed_hotspot.set(self.sent_hotspot.get());
+        }
     }
 
     fn take_frame(&self) -> bool {

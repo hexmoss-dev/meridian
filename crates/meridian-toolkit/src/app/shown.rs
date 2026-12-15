@@ -442,6 +442,8 @@ impl<M: 'static> Shown<M> {
             },
             solid,
             shows,
+            track_arrivals: false,
+            snap_layout: false,
         };
         let fade = match (self.fading, self.leaving) {
             (Some(fading), Some(cookie)) => Some(Fade::Out(
