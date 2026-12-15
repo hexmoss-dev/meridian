@@ -12,7 +12,7 @@ use std::{
         fd::OwnedFd,
         unix::{
             ffi::{OsStrExt, OsStringExt},
-            fs::{DirBuilderExt, MetadataExt, PermissionsExt},
+            fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
         },
     },
     path::{Component, Path, PathBuf},
@@ -212,7 +212,7 @@ fn move_unless_taken(from: &Path, to: &Path) -> io::Result<()> {
     use rustix::fs::{CWD, RenameFlags, renameat_with};
     match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
         // Some file systems cannot be asked not to replace.
-        Err(rustix::io::Errno::INVAL) => {
+        Err(rustix::io::Errno::INVAL | rustix::io::Errno::NOSYS | rustix::io::Errno::OPNOTSUPP) => {
             if to.symlink_metadata().is_ok() {
                 Err(io::Error::from(io::ErrorKind::AlreadyExists))
             } else {
@@ -297,6 +297,42 @@ fn make_folder(folder: &Path) -> io::Result<()> {
     DirBuilder::new().recursive(true).mode(0o700).create(folder)
 }
 
+// Linux NAME_MAX (255) minus ".trashinfo" (10 bytes).
+const MAX_TRASH_NAME_BYTES: usize = 255 - ".trashinfo".len();
+
+fn truncate_bytes(bytes: &[u8], limit: usize) -> &[u8] {
+    if bytes.len() <= limit {
+        return bytes;
+    }
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        &bytes[..text.floor_char_boundary(limit)]
+    } else {
+        &bytes[..limit]
+    }
+}
+
+fn trash_candidate_name(stem: &[u8], extension: &[u8], number: u32) -> OsString {
+    let suffix = if number == 1 {
+        String::new()
+    } else {
+        format!(".{number}")
+    };
+    let suffix_bytes = suffix.as_bytes();
+    let max_ext = MAX_TRASH_NAME_BYTES.saturating_sub(suffix_bytes.len() + 1);
+    let kept_ext = if extension.len() <= max_ext {
+        extension
+    } else {
+        &[]
+    };
+    let max_stem = MAX_TRASH_NAME_BYTES.saturating_sub(suffix_bytes.len() + kept_ext.len());
+    let kept_stem = truncate_bytes(stem, max_stem);
+    let mut name = Vec::with_capacity(kept_stem.len() + suffix_bytes.len() + kept_ext.len());
+    name.extend_from_slice(kept_stem);
+    name.extend_from_slice(suffix_bytes);
+    name.extend_from_slice(kept_ext);
+    OsString::from_vec(name)
+}
+
 fn move_into_trash(trash: &Path, path: &Path, info: &str) -> io::Result<PathBuf> {
     let name = path.file_name().unwrap_or_default();
     let (stem, extension) = match name.as_bytes().iter().rposition(|byte| *byte == b'.') {
@@ -304,20 +340,14 @@ fn move_into_trash(trash: &Path, path: &Path, info: &str) -> io::Result<PathBuf>
         _ => (name.as_bytes(), &[][..]),
     };
     for number in 1_u32.. {
-        let name = if number == 1 {
-            name.to_owned()
-        } else {
-            let mut numbered = stem.to_vec();
-            numbered.extend_from_slice(format!(".{number}").as_bytes());
-            numbered.extend_from_slice(extension);
-            OsString::from_vec(numbered)
-        };
+        let name = trash_candidate_name(stem, extension, number);
         let mut info_name = name.clone();
         info_name.push(".trashinfo");
         let info_file = trash.join("info").join(info_name);
         let mut file = match OpenOptions::new()
             .write(true)
             .create_new(true)
+            .mode(0o600)
             .open(&info_file)
         {
             Ok(file) => file,
@@ -553,6 +583,28 @@ pub fn empty(trashes: &[PathBuf]) {
     }
 }
 
+fn make_owned_dirs_writable(folder: &Path, uid: u32) {
+    let Ok(meta) = folder.symlink_metadata() else {
+        return;
+    };
+    if !meta.is_dir() || meta.uid() != uid {
+        return;
+    }
+    let mode = meta.permissions().mode();
+    if mode & 0o700 != 0o700 {
+        let _ = fs::set_permissions(folder, fs::Permissions::from_mode(mode | 0o700));
+    }
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            make_owned_dirs_writable(&path, uid);
+        }
+    }
+}
+
 fn delete_inside(folder: &Path, uid: u32) {
     if !owned(folder, uid) {
         return;
@@ -563,7 +615,13 @@ fn delete_inside(folder: &Path, uid: u32) {
     for entry in entries.flatten() {
         let path = entry.path();
         let removed = if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            fs::remove_dir_all(&path)
+            match fs::remove_dir_all(&path) {
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                    make_owned_dirs_writable(&path, uid);
+                    fs::remove_dir_all(&path)
+                }
+                other => other,
+            }
         } else {
             fs::remove_file(&path)
         };
@@ -902,5 +960,44 @@ mod tests {
             assert!(put_back(&item).is_err(), "{linked} linked");
             assert!(item.exists(), "{linked} linked");
         }
+    }
+
+    #[test]
+    fn long_filename_trashing_fits_within_255_bytes_and_sets_0600_info() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let trash = root.path().join("trash");
+        fs::create_dir_all(trash.join("files")).expect("files dir");
+        fs::create_dir_all(trash.join("info")).expect("info dir");
+        let long_name = format!("{}.txt", "a".repeat(246));
+        let source = root.path().join(&long_name);
+        fs::write(&source, "hello").expect("write source");
+        let info = "[Trash Info]\nPath=a\nDeletionDate=2026-12-15T00:00:00\n";
+        let trashed = move_into_trash(&trash, &source, info).expect("move_into_trash");
+        let trashed_name = trashed.file_name().unwrap().to_str().unwrap();
+        let info_path = trash.join("info").join(format!("{trashed_name}.trashinfo"));
+        assert!(info_path.exists());
+        assert!(info_path.file_name().unwrap().as_bytes().len() <= 255);
+        let mode = fs::metadata(&info_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn emptying_trash_removes_owned_read_only_subdirectories() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let trash = root.path().join("trash");
+        let readonly_dir = trash.join("files/locked");
+        fs::create_dir_all(&readonly_dir).expect("create locked dir");
+        fs::create_dir_all(trash.join("info")).expect("create info dir");
+        fs::write(readonly_dir.join("child"), "data").expect("write child");
+        fs::set_permissions(&readonly_dir, fs::Permissions::from_mode(0o500)).expect("chmod 500");
+        empty(std::slice::from_ref(&trash));
+        let still_there = readonly_dir.exists();
+        if still_there {
+            let _ = fs::set_permissions(&readonly_dir, fs::Permissions::from_mode(0o700));
+        }
+        assert!(
+            !still_there,
+            "empty() must remove owned read-only subdirectories in trash"
+        );
     }
 }
