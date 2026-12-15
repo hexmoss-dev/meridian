@@ -195,7 +195,10 @@ impl Tty {
         let screen = &mut self.screens[index];
         let shown = shell.outputs.contains(&screen.output) && !shell.unlit.contains(&screen.output);
         if !ctx.active || !shown {
-            turn_off_screen(screen, &self.device, ctx.active);
+            if turn_off_screen(screen, &self.device, ctx.active) {
+                let retry = ctx.now + Duration::from_millis(50);
+                self.held = Some(self.held.map_or(retry, |held| held.min(retry)));
+            }
             return ScreenOutcome::default();
         }
         if let Some(first) = ctx.asked.first {
@@ -454,14 +457,27 @@ impl Tty {
     }
 }
 
-fn turn_off_screen(screen: &mut Screen, device: &kms::Device, active: bool) {
+fn turn_off_screen(screen: &mut Screen, device: &kms::Device, active: bool) -> bool {
     for capture in screen.captures.drain(..) {
         capture.fail("the output is turned off");
     }
     if active && !screen.dark {
-        screen.dark = true;
-        if let Err(error) = screen.turn_off(device) {
-            warn!("{} did not turn off: {error}", screen.output.name());
+        let outcome = screen.turn_off(device);
+        let name = screen.output.name();
+        return apply_turn_off(&mut screen.dark, outcome, &name);
+    }
+    false
+}
+
+fn apply_turn_off(dark: &mut bool, outcome: Result<(), kms::KmsError>, output: &str) -> bool {
+    match outcome {
+        Ok(()) => {
+            *dark = true;
+            false
+        }
+        Err(error) => {
+            warn!("{output} did not turn off: {error}");
+            true
         }
     }
 }
@@ -671,4 +687,32 @@ fn record_screen_flip(
         }
     }
     screen.picture = picture;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apply_turn_off_keeps_screen_lit_and_requests_retry_on_error() {
+        let mut dark = false;
+        let retry = apply_turn_off(
+            &mut dark,
+            Err(kms::KmsError::Call(
+                "atomic commit",
+                std::io::Error::from_raw_os_error(libc::EBUSY),
+            )),
+            "DSI-1",
+        );
+        assert!(retry);
+        assert!(!dark);
+    }
+
+    #[test]
+    fn apply_turn_off_marks_screen_dark_on_success() {
+        let mut dark = false;
+        let retry = apply_turn_off(&mut dark, Ok(()), "DSI-1");
+        assert!(!retry);
+        assert!(dark);
+    }
 }

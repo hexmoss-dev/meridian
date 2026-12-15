@@ -12,7 +12,7 @@ use meridian::{
 use meridian_config::groups::PowerButton;
 use meridian_testing::{Reply, Service};
 
-use support::{Heard, Session, Solid, bus::Bus, solid::Running, wait_until};
+use support::{Heard, Session, Solid, bus::Bus, locker::Locker, solid::Running, wait_until};
 
 const KEY_Y: u32 = 21;
 const KEY_Z: u32 = 44;
@@ -866,4 +866,44 @@ fn a_suspend_logind_refuses_leaves_the_displays_dark() {
     session.key("XF86PowerOff", KeyAction::Release);
     session.settle();
     assert!(dark(), "letting go of the button lit the displays");
+}
+
+#[test]
+fn locked_handheld_power_button_acts_on_release_and_skips_power_menu() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let bus = Bus::start(directory.path());
+    let shell = Service::builder("io.github.meridian_de.Shell")
+        .object("/io/github/meridian_de/Shell", SHELL_XML, |_| {
+            Ok(Reply::empty())
+        })
+        .start(&bus.address);
+    let address = bus.address.clone();
+    let session = Session::configured(|config| {
+        config.desktop.behaviour.handheld = true;
+        config
+            .environment
+            .push(("DBUS_SESSION_BUS_ADDRESS".into(), address.into()));
+    });
+    let locker = Locker::lock(session.connect(), 0xC01C28);
+    locker.wait_locked();
+    let dark = || session.outputs().iter().all(|output| !output.powered);
+
+    session.key("XF86PowerOff", KeyAction::Press);
+    std::thread::sleep(std::time::Duration::from_millis(1150));
+    session.settle();
+    assert!(
+        shell.calls_to("Activate").is_empty(),
+        "power menu opened while locked"
+    );
+    assert!(!dark(), "screen darkened before power button release");
+
+    session.key("XF86PowerOff", KeyAction::Release);
+    wait_until(dark, "screen darkened on release");
+    session.settle();
+    assert!(dark(), "screen woke after release");
+    assert!(
+        shell.calls_to("Activate").is_empty(),
+        "shell action activated on locked handheld power button"
+    );
+    locker.unlock();
 }

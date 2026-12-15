@@ -153,6 +153,8 @@ pub fn parse(
         ("dim", ["on"]) => single(Request::Dim(true)),
         ("dim", ["off"]) => single(Request::Dim(false)),
         ("dim", _) => Err("dim takes on or off".into()),
+        ("activity", []) => single(Request::Activity),
+        ("activity", _) => Err("activity takes nothing".into()),
         ("dock-reach", [pixels]) => match pixels.parse::<i32>() {
             Ok(pixels) if pixels >= 0 => single(Request::DockReach(pixels)),
             _ => Err(format!("dock-reach takes a number of pixels, not {pixels}").into()),
@@ -1375,6 +1377,12 @@ mod tests {
             }]
         );
         assert_eq!(mistake("output power dim"), "power is on or off, not dim");
+    }
+
+    #[test]
+    fn activity_request_parses_with_no_arguments() {
+        assert_eq!(requests("activity"), [Request::Activity]);
+        assert_eq!(mistake("activity now"), "activity takes nothing");
     }
 
     #[test]

@@ -36,6 +36,12 @@ const ABOVE_TAB: u32 = 49;
 const MUTE: u32 = 121;
 const POWER: u32 = 124;
 const WAKE_UP: u32 = 151;
+const NEXT_SONG: u32 = 171;
+const PLAY_PAUSE: u32 = 172;
+const PREVIOUS_SONG: u32 = 173;
+const STOP_CD: u32 = 174;
+const PLAY_CD: u32 = 208;
+const PAUSE_CD: u32 = 209;
 const COMPOSE: u32 = 135;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,7 +112,7 @@ impl State {
         if dark && sound_key(code) {
         } else if pressed {
             self.wake_to_key(code);
-        } else {
+        } else if !dark {
             self.seat_stirred();
         }
         if let Some(repeat) = self.shell_actions.repeat.take() {
@@ -604,15 +610,24 @@ impl State {
     fn wake_to_key(&mut self, code: Keycode) {
         let behaviour = &self.shell.desktop.behaviour;
         if code.raw() != WAKE_UP || !behaviour.handheld {
+            if code.raw() != POWER {
+                self.waking.clear_wake();
+            }
             self.seat_used();
         } else if behaviour.double_tap_to_wake {
+            self.waking.clear_wake();
             self.wake_unless_near();
         }
     }
 }
 
 fn sound_key(code: Keycode) -> bool {
-    (MUTE..POWER).contains(&code.raw())
+    let raw = code.raw();
+    (MUTE..POWER).contains(&raw)
+        || matches!(
+            raw,
+            NEXT_SONG | PLAY_PAUSE | PREVIOUS_SONG | STOP_CD | PLAY_CD | PAUSE_CD
+        )
 }
 
 fn typing_key(code: Keycode) -> bool {

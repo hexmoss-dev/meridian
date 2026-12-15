@@ -6,7 +6,7 @@ use zbus::zvariant::OwnedValue;
 
 use meridian::{
     Config,
-    control::{Fake, KeyAction, PointerAction, Request, Response, Switch, TouchAction},
+    control::{Fake, KeyAction, PenAction, PointerAction, Request, Response, Switch, TouchAction},
     settings::WorkspaceCount,
 };
 
@@ -987,6 +987,18 @@ fn a_finger_never_lifted_from_the_dark_screen_keeps_no_double_tap_from_lighting_
 }
 
 #[test]
+fn key_wake_clears_unfinished_dark_screen_touch() {
+    let probe = darkened(true, true);
+    probe.down(3, probe.at(200, 200));
+    probe.session.key("a", KeyAction::Tap);
+    wait_until(|| !dark(&probe.session), "the screen lit by a key");
+    power(&probe, false);
+    tap(&probe, probe.at(50, 50));
+    tap(&probe, probe.at(55, 50));
+    wait_until(|| !dark(&probe.session), "the screen lit by a double tap");
+}
+
+#[test]
 fn a_finger_lights_a_computer_s_dark_screen() {
     let probe = darkened(false, false);
     tap(&probe, probe.at(50, 50));
@@ -1000,6 +1012,9 @@ fn the_sound_s_keys_leave_a_dark_screen_dark() {
         "XF86AudioRaiseVolume",
         "XF86AudioLowerVolume",
         "XF86AudioMute",
+        "XF86AudioPlay",
+        "XF86AudioNext",
+        "XF86AudioPrev",
     ] {
         probe.session.key(key, KeyAction::Tap);
     }
@@ -1007,6 +1022,30 @@ fn the_sound_s_keys_leave_a_dark_screen_dark() {
     assert!(dark(&probe.session), "lit by a key for the sound");
     probe.session.key("a", KeyAction::Tap);
     wait_until(|| !dark(&probe.session), "the screen lit");
+}
+
+#[test]
+fn pen_input_on_a_handheld_s_dark_screen_leaves_it_dark() {
+    let probe = darkened(true, true);
+    let mark = probe.client.heard().mark();
+    let (x, y) = probe.at(50, 50);
+    probe
+        .session
+        .request(Request::Pen(PenAction::Near { x, y }));
+    probe.session.request(Request::Pen(PenAction::Tip(true)));
+    probe.session.request(Request::Pen(PenAction::MoveTo {
+        x: x + 10.0,
+        y: y + 10.0,
+        pressure: 0.5,
+    }));
+    probe.session.request(Request::Pen(PenAction::Tip(false)));
+    probe.session.request(Request::Pen(PenAction::Away));
+    probe.session.settle();
+    assert!(dark(&probe.session), "stylus lit a dark handheld screen");
+    assert!(
+        probe.heard_since(mark).is_empty(),
+        "stylus input reached a client while dark"
+    );
 }
 
 #[test]

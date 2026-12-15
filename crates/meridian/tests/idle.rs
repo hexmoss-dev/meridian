@@ -206,3 +206,54 @@ fn dimmed_the_displays_show_a_quarter_as_bright_until_input() {
     session.settle();
     assert!(close_to(middle(), BACKGROUND));
 }
+
+#[test]
+fn activity_request_resumes_idle_and_wakes_dark_displays() {
+    let session = Session::start();
+    let watcher = watching(&session, false);
+    watcher
+        .heard()
+        .wait_for("idle", |heard| *heard == Idleness::Idled);
+
+    session.request(Request::OutputPower {
+        output: None,
+        on: false,
+    });
+    session.settle();
+    assert!(session.outputs().iter().all(|output| !output.powered));
+
+    let mark = watcher.heard().mark();
+    session.request(Request::Activity);
+    watcher
+        .heard()
+        .wait_since(mark, "activity resuming idle", |heard| {
+            *heard == Idleness::Resumed
+        });
+    assert!(session.outputs().iter().all(|output| output.powered));
+}
+
+#[test]
+fn ignored_wakeup_key_release_on_dark_handheld_does_not_resume_idle() {
+    let session = Session::configured(|config| {
+        config.desktop.behaviour.handheld = true;
+        config.desktop.behaviour.double_tap_to_wake = false;
+    });
+    session.request(Request::OutputPower {
+        output: None,
+        on: false,
+    });
+    session.settle();
+    let watcher = watching(&session, false);
+    watcher
+        .heard()
+        .wait_for("idle", |heard| *heard == Idleness::Idled);
+
+    let mark = watcher.heard().mark();
+    session.key("XF86WakeUp", KeyAction::Tap);
+    session.settle();
+    assert!(
+        !watcher.heard().heard()[mark..].contains(&Idleness::Resumed),
+        "ignored wake-up key release resumed idle"
+    );
+    assert!(session.outputs().iter().all(|output| !output.powered));
+}

@@ -23,6 +23,7 @@ const HELD_FOR_MENU: Duration = Duration::from_secs(1);
 pub struct PowerHeld {
     code: Keycode,
     waiting: Option<RegistrationToken>,
+    menu_opened: bool,
 }
 
 const LOGIND: &str = "org.freedesktop.login1";
@@ -126,6 +127,7 @@ impl State {
                     .presses
                     .send(self.shell.desktop.behaviour.power_button);
             }
+            None if handheld && self.locked() => self.darken(),
             None => self.shell_actions.activate(ShellAction::PowerButton.name()),
         }
     }
@@ -133,20 +135,28 @@ impl State {
     pub(crate) fn power_waits(&self) -> bool {
         self.shell.desktop.behaviour.handheld
             && self.power_key.is_none()
-            && !self.locked()
             && !self.idle.pressed_in_the_dark
     }
 
     pub(crate) fn power_pressed(&mut self, code: Keycode) {
-        let waiting = self
-            .loop_handle
-            .insert_source(Timer::from_duration(HELD_FOR_MENU), |_, (), state| {
-                state.power_held_long();
-                TimeoutAction::Drop
-            })
-            .inspect_err(|error| tracing::warn!("the power button's hold is not timed: {error}"))
-            .ok();
-        let held = PowerHeld { code, waiting };
+        let waiting = if self.locked() {
+            None
+        } else {
+            self.loop_handle
+                .insert_source(Timer::from_duration(HELD_FOR_MENU), |_, (), state| {
+                    state.power_held_long();
+                    TimeoutAction::Drop
+                })
+                .inspect_err(|error| {
+                    tracing::warn!("the power button's hold is not timed: {error}");
+                })
+                .ok()
+        };
+        let held = PowerHeld {
+            code,
+            waiting,
+            menu_opened: false,
+        };
         if let Some(waiting) = self.power_held.replace(held).and_then(|held| held.waiting) {
             self.loop_handle.remove(waiting);
         }
@@ -155,6 +165,7 @@ impl State {
     fn power_held_long(&mut self) {
         if let Some(held) = &mut self.power_held {
             held.waiting = None;
+            held.menu_opened = true;
             self.shell_actions.activate(ShellAction::PowerMenu.name());
         }
     }
@@ -165,6 +176,8 @@ impl State {
         };
         if let Some(waiting) = held.waiting {
             self.loop_handle.remove(waiting);
+        }
+        if !held.menu_opened {
             self.power_button();
         }
     }

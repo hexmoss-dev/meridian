@@ -96,6 +96,7 @@ impl State {
 
     fn switch_input(&mut self, switch: Option<Switch>, state: SwitchState) {
         if switch == Some(Switch::Lid) && state == SwitchState::Off {
+            self.waking.clear_wake();
             if self.stream_session.is_some() {
                 self.input_at_pc();
             } else {
