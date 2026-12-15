@@ -557,16 +557,21 @@ impl Model {
         for edit in Decoder::new(bytes) {
             let applied = edit.map_err(Refused::from).and_then(|edit| {
                 effects.clear();
-                if let Edit::Node { id, node } = &edit {
-                    if matches!(node, NodeData::Spinner(_)) {
+                let spinner_update = match &edit {
+                    Edit::Node { id, node } => Some((*id, matches!(node, NodeData::Spinner(_)))),
+                    _ => None,
+                };
+                self.tree.apply(edit, &mut effects).map_err(Refused::from)?;
+                if let Some((id, is_spinner)) = spinner_update {
+                    if is_spinner {
                         self.spinners
-                            .entry(*id)
+                            .entry(id)
                             .or_insert_with(|| SpinnerClock::start(now));
                     } else {
-                        self.spinners.remove(id);
+                        self.spinners.remove(&id);
                     }
                 }
-                self.tree.apply(edit, &mut effects).map_err(Refused::from)
+                Ok(())
             });
             if let Err(refused) = applied {
                 return (started, Some(refused));

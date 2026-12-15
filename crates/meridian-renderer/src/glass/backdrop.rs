@@ -124,6 +124,7 @@ impl Backdrop {
         let mut frame = renderer.frame(&self.behind, self.behind.size())?;
         scene::draw(&mut frame, &drawn, self.area.size, Transform::Normal, clear)?;
         frame.record()?;
+        let blurred = self.chain.blur(renderer, &self.behind, &drawn.damage)?;
         self.drawn = true;
         self.behind_history.changed(
             drawn
@@ -137,7 +138,6 @@ impl Backdrop {
                 })
                 .collect(),
         );
-        let blurred = self.chain.blur(renderer, &self.behind, &drawn.damage)?;
         self.history.changed(
             blurred
                 .into_iter()
