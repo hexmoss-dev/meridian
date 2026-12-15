@@ -80,65 +80,219 @@ pub(crate) struct Pictures {
     next_path_id: u64,
     path_to_id: HashMap<PathBuf, PathId>,
     id_to_path: HashMap<PathId, (PathBuf, usize)>,
-    kept: HashMap<PathId, Kept>,
-    picture_queue: VecDeque<(PathId, Option<u32>, bool)>,
-    picture_in_flight: usize,
-    picture_lru: VecDeque<PathId>,
-    picture_lru_memory: usize,
+    pictures: PictureCache<PathId, Option<u32>, FileExtra>,
     largest: Option<u32>,
     pub(crate) picturing: HashMap<ImageId, Picturing>,
     next: u32,
     files: Option<Files>,
-    thumbnails: HashMap<(PathId, u32), KeptThumb>,
-    thumb_queue: VecDeque<(PathId, u32)>,
-    thumb_in_flight: usize,
-    thumb_lru: VecDeque<(PathId, u32)>,
-    bytes_kept: HashMap<BytesKey, KeptBytes>,
+    thumbnails: PictureCache<(PathId, u32), (), ()>,
+    bytes: PictureCache<BytesKey, BytesJob, ()>,
     /// Fast pointer-to-digest cache avoiding repeated hashing of the same `Arc<[u8]>`.
     bytes_ptr_ids: HashMap<usize, (std::sync::Weak<[u8]>, BytesKey)>,
-    bytes_queue: VecDeque<QueuedBytes>,
-    bytes_in_flight: usize,
-    bytes_lru: VecDeque<BytesKey>,
-    bytes_lru_memory: usize,
 }
 
-type QueuedBytes = (BytesKey, Arc<[u8]>, Option<u32>, bool);
+type BytesJob = (Arc<[u8]>, Option<u32>);
 type DecodedPicture = (ImageId, (u32, u32));
 
-struct KeptBytes {
+struct PictureCache<K, Q, E> {
+    entries: HashMap<K, CacheEntry<E>>,
+    queue: VecDeque<(K, Q, bool)>,
+    in_flight: usize,
+    lru: VecDeque<K>,
+    lru_memory: usize,
+    max_in_flight: usize,
+    max_entries: usize,
+    max_memory: Option<usize>,
+}
+
+struct CacheEntry<E> {
     shown: usize,
     drawing: bool,
     side: Option<u32>,
     again: Option<meridian_loop::Task>,
-    state: BytesState,
+    state: DecodeState,
+    extra: E,
 }
 
-enum BytesState {
-    Queued,
-    Reading(#[expect(dead_code, reason = "held for cancellation on drop")] meridian_loop::Task),
-    Read {
-        id: ImageId,
-        size: (u32, u32),
-        memory: usize,
-        object: Handed,
-    },
-    Unreadable,
+struct LetGo<K, E> {
+    removed: Vec<(K, CacheEntry<E>)>,
+    needs_pump: bool,
 }
 
-struct KeptThumb {
-    shown: usize,
-    state: ThumbState,
-}
+impl<K: Eq + std::hash::Hash + Copy, Q, E> PictureCache<K, Q, E> {
+    fn new(max_in_flight: usize, max_entries: usize, max_memory: Option<usize>) -> Self {
+        Self {
+            entries: HashMap::new(),
+            queue: VecDeque::new(),
+            in_flight: 0,
+            lru: VecDeque::new(),
+            lru_memory: 0,
+            max_in_flight,
+            max_entries,
+            max_memory,
+        }
+    }
 
-enum ThumbState {
-    Queued,
-    Reading(#[expect(dead_code, reason = "held for cancellation on drop")] meridian_loop::Task),
-    Read {
-        id: ImageId,
-        size: (u32, u32),
-        object: Handed,
-    },
-    Unreadable,
+    fn claim_from_lru(&mut self, key: &K) {
+        let Some(entry) = self.entries.get(key) else {
+            return;
+        };
+        let prev_len = self.lru.len();
+        self.lru.retain(|cached| cached != key);
+        if self.lru.len() < prev_len
+            && let DecodeState::Read { memory, .. } = entry.state
+        {
+            self.lru_memory = self.lru_memory.saturating_sub(memory);
+        }
+    }
+
+    fn enqueue(&mut self, key: K, job: Q, again: bool) {
+        self.queue
+            .retain(|(queued, _, queued_again)| !(*queued == key && *queued_again == again));
+        self.queue.push_back((key, job, again));
+    }
+
+    fn next_to_start(&mut self) -> Option<(K, Q, bool)> {
+        while self.in_flight < self.max_in_flight {
+            let (key, job, again) = self.queue.pop_front()?;
+            let should_start = self.entries.get(&key).is_some_and(|entry| {
+                if again {
+                    matches!(entry.state, DecodeState::Read { .. })
+                } else {
+                    matches!(entry.state, DecodeState::Queued)
+                }
+            });
+            if should_start {
+                return Some((key, job, again));
+            }
+        }
+        None
+    }
+
+    fn mark_started(&mut self, key: &K, task: meridian_loop::Task, again: bool) {
+        self.in_flight += 1;
+        let Some(entry) = self.entries.get_mut(key) else {
+            self.in_flight = self.in_flight.saturating_sub(1);
+            return;
+        };
+        if again {
+            if entry.again.replace(task).is_some() {
+                self.in_flight = self.in_flight.saturating_sub(1);
+            }
+        } else {
+            entry.state = DecodeState::Reading(task);
+        }
+    }
+
+    fn let_go(&mut self, key: K) -> LetGo<K, E> {
+        let Some(entry) = self.entries.get_mut(&key) else {
+            return LetGo {
+                removed: Vec::new(),
+                needs_pump: false,
+            };
+        };
+        entry.shown = entry.shown.saturating_sub(1);
+        if entry.shown > 0 {
+            return LetGo {
+                removed: Vec::new(),
+                needs_pump: false,
+            };
+        }
+        let canceled_again = entry.again.take().is_some();
+        let prev_queue_len = self.queue.len();
+        self.queue.retain(|(queued, ..)| *queued != key);
+        let pruned_again = self.queue.len() < prev_queue_len;
+        let mut removed = Vec::new();
+        let mut needs_pump = false;
+        match entry.state {
+            DecodeState::Read { memory, .. } => {
+                if canceled_again || pruned_again {
+                    entry.side = None;
+                }
+                if canceled_again {
+                    self.in_flight = self.in_flight.saturating_sub(1);
+                    needs_pump = true;
+                }
+                let prev_len = self.lru.len();
+                self.lru.retain(|cached| *cached != key);
+                if self.lru.len() == prev_len {
+                    self.lru_memory = self.lru_memory.saturating_add(memory);
+                }
+                self.lru.push_back(key);
+                self.evict_into(&mut removed);
+            }
+            DecodeState::Queued | DecodeState::Unreadable => {
+                if let Some(entry) = self.entries.remove(&key) {
+                    removed.push((key, entry));
+                }
+            }
+            DecodeState::Reading(_) => {
+                if let Some(entry) = self.entries.remove(&key) {
+                    removed.push((key, entry));
+                }
+                self.in_flight = self
+                    .in_flight
+                    .saturating_sub(1 + usize::from(canceled_again));
+                needs_pump = true;
+            }
+        }
+        LetGo {
+            removed,
+            needs_pump,
+        }
+    }
+
+    fn evict(&mut self) -> Vec<(K, CacheEntry<E>)> {
+        let mut removed = Vec::new();
+        self.evict_into(&mut removed);
+        removed
+    }
+
+    fn evict_into(&mut self, removed: &mut Vec<(K, CacheEntry<E>)>) {
+        while self.lru.len() > self.max_entries
+            || self.max_memory.is_some_and(|cap| self.lru_memory > cap)
+        {
+            let Some(oldest) = self.lru.pop_front() else {
+                self.lru_memory = 0;
+                break;
+            };
+            if self
+                .entries
+                .get(&oldest)
+                .is_some_and(|entry| entry.shown == 0)
+                && let Some(entry) = self.entries.remove(&oldest)
+            {
+                if let DecodeState::Read { memory, .. } = entry.state {
+                    self.lru_memory = self.lru_memory.saturating_sub(memory);
+                }
+                removed.push((oldest, entry));
+            }
+        }
+    }
+
+    fn is_pending(&self, key: &K) -> bool {
+        matches!(
+            self.entries.get(key).map(|entry| &entry.state),
+            Some(DecodeState::Queued | DecodeState::Reading(_))
+        )
+    }
+
+    fn adjust_lru_memory(
+        &mut self,
+        key: &K,
+        old_memory: usize,
+        next_memory: Option<usize>,
+    ) -> bool {
+        let in_lru =
+            self.entries.get(key).is_some_and(|entry| entry.shown == 0) && self.lru.contains(key);
+        if in_lru {
+            self.lru_memory = self.lru_memory.saturating_sub(old_memory);
+            if let Some(added) = next_memory {
+                self.lru_memory = self.lru_memory.saturating_add(added);
+            }
+        }
+        in_lru
+    }
 }
 
 struct Files {
@@ -146,16 +300,12 @@ struct Files {
     _source: meridian_loop::Source,
 }
 
-struct Kept {
-    shown: usize,
-    picture: Picture,
+#[derive(Default)]
+struct FileExtra {
     waiting: Vec<Ready>,
     generation: u64,
     drawn: usize,
     earlier: Vec<(u64, Handed, usize)>,
-    again: Option<meridian_loop::Task>,
-    drawing: bool,
-    side: Option<u32>,
 }
 
 type Ready = Box<dyn FnOnce(bool)>;
@@ -165,9 +315,9 @@ pub(crate) struct Picturing {
     pub(crate) ready: Box<dyn FnOnce(Option<crate::Image>)>,
 }
 
-enum Picture {
+enum DecodeState {
     Queued,
-    Reading(#[expect(dead_code, reason = "held for its drop")] meridian_loop::Task),
+    Reading(#[expect(dead_code, reason = "held for cancellation on drop")] meridian_loop::Task),
     Read {
         id: ImageId,
         size: (u32, u32),
@@ -175,6 +325,14 @@ enum Picture {
         object: Handed,
     },
     Unreadable,
+}
+
+impl DecodeState {
+    fn destroy(self) {
+        if let Self::Read { object, .. } = self {
+            object.destroy();
+        }
+    }
 }
 
 impl Pictures {
@@ -193,25 +351,22 @@ impl Pictures {
             next_path_id: 0,
             path_to_id: HashMap::new(),
             id_to_path: HashMap::new(),
-            kept: HashMap::new(),
-            picture_queue: VecDeque::new(),
-            picture_in_flight: 0,
-            picture_lru: VecDeque::new(),
-            picture_lru_memory: 0,
+            pictures: PictureCache::new(
+                MAX_IN_FLIGHT_PICTURES,
+                MAX_CACHED_PICTURES,
+                Some(MAX_CACHED_PICTURES_MEMORY),
+            ),
             largest: None,
             picturing: HashMap::new(),
             next: 0,
             files: None,
-            thumbnails: HashMap::new(),
-            thumb_queue: VecDeque::new(),
-            thumb_in_flight: 0,
-            thumb_lru: VecDeque::new(),
-            bytes_kept: HashMap::new(),
+            thumbnails: PictureCache::new(MAX_IN_FLIGHT_THUMBNAILS, MAX_CACHED_THUMBNAILS, None),
+            bytes: PictureCache::new(
+                MAX_IN_FLIGHT_BYTES_PICTURES,
+                MAX_CACHED_BYTES_PICTURES,
+                Some(MAX_CACHED_BYTES_MEMORY),
+            ),
             bytes_ptr_ids: HashMap::new(),
-            bytes_queue: VecDeque::new(),
-            bytes_in_flight: 0,
-            bytes_lru: VecDeque::new(),
-            bytes_lru_memory: 0,
         }
     }
 
@@ -246,36 +401,23 @@ impl Pictures {
         self.id_to_path.get(&id).map(|(path, _)| path.as_path())
     }
 
-    fn claim_from_lru(&mut self, id: PathId) {
-        let Some(kept) = self.kept.get(&id) else {
-            return;
-        };
-        let prev_len = self.picture_lru.len();
-        self.picture_lru.retain(|&cached| cached != id);
-        if self.picture_lru.len() < prev_len
-            && let Picture::Read { memory, .. } = kept.picture
-        {
-            self.picture_lru_memory = self.picture_lru_memory.saturating_sub(memory);
-        }
-    }
-
     fn shown(&mut self, before: &HashMap<PathId, u64>, now: &HashMap<PathId, u64>) {
         for (&id, &generation) in now {
-            let became_shown = if let Some(kept) = self.kept.get_mut(&id) {
+            let became_shown = if let Some(kept) = self.pictures.entries.get_mut(&id) {
                 let was_unshown = kept.shown == 0;
                 let was_present = before.contains_key(&id);
                 if !was_present {
                     kept.shown += 1;
                 }
-                if before.get(&id) != Some(&generation) && kept.generation == generation {
-                    kept.drawn += 1;
+                if before.get(&id) != Some(&generation) && kept.extra.generation == generation {
+                    kept.extra.drawn += 1;
                 }
                 !was_present && was_unshown
             } else {
                 false
             };
             if became_shown {
-                self.claim_from_lru(id);
+                self.pictures.claim_from_lru(&id);
             }
         }
         for (&id, &generation) in before {
@@ -289,151 +431,76 @@ impl Pictures {
     }
 
     fn undrawn(&mut self, id: PathId, generation: u64) {
-        let Some(kept) = self.kept.get_mut(&id) else {
+        let Some(kept) = self.pictures.entries.get_mut(&id) else {
             return;
         };
-        if kept.generation == generation {
-            kept.drawn = kept.drawn.saturating_sub(1);
+        if kept.extra.generation == generation {
+            kept.extra.drawn = kept.extra.drawn.saturating_sub(1);
             return;
         }
         let Some(at) = kept
+            .extra
             .earlier
             .iter()
             .position(|(earlier, ..)| *earlier == generation)
         else {
             return;
         };
-        let surfaces = &mut kept.earlier[at].2;
+        let surfaces = &mut kept.extra.earlier[at].2;
         *surfaces = surfaces.saturating_sub(1);
         if *surfaces == 0 {
-            kept.earlier.remove(at).1.destroy();
+            kept.extra.earlier.remove(at).1.destroy();
         }
     }
 
     fn let_go(&mut self, id: PathId) {
-        let Some(kept) = self.kept.get_mut(&id) else {
-            return;
-        };
-        kept.shown = kept.shown.saturating_sub(1);
-        if kept.shown > 0 {
-            return;
+        let outcome = self.pictures.let_go(id);
+        for (removed_id, entry) in outcome.removed {
+            self.retire_file_entry(removed_id, entry);
         }
-        let cancelled_again = kept.again.take().is_some();
-        let prev_queue_len = self.picture_queue.len();
-        self.picture_queue.retain(|&(queued, ..)| queued != id);
-        let pruned_again = self.picture_queue.len() < prev_queue_len;
-        match kept.picture {
-            Picture::Read { memory, .. } => {
-                if cancelled_again || pruned_again {
-                    kept.side = None;
-                }
-                if cancelled_again {
-                    self.picture_in_flight = self.picture_in_flight.saturating_sub(1);
-                    self.pump_pictures();
-                }
-                let prev_len = self.picture_lru.len();
-                self.picture_lru.retain(|&cached| cached != id);
-                if self.picture_lru.len() == prev_len {
-                    self.picture_lru_memory = self.picture_lru_memory.saturating_add(memory);
-                }
-                self.picture_lru.push_back(id);
-                self.evict_pictures();
-            }
-            Picture::Queued | Picture::Unreadable => {
-                self.remove_picture(id);
-            }
-            Picture::Reading(_) => {
-                self.remove_picture(id);
-                self.picture_in_flight = self
-                    .picture_in_flight
-                    .saturating_sub(1 + usize::from(cancelled_again));
-                self.pump_pictures();
-            }
+        if outcome.needs_pump {
+            self.pump_pictures();
         }
     }
 
-    fn remove_picture(&mut self, id: PathId) {
-        let Some(kept) = self.kept.remove(&id) else {
-            return;
-        };
+    fn retire_file_entry(&mut self, id: PathId, entry: CacheEntry<FileExtra>) {
         if let Some(files) = &mut self.files
             && let Some((path, _)) = self.id_to_path.get(&id)
         {
             files.watch.forget(path);
         }
-        if let Picture::Read { object, .. } = kept.picture {
-            object.destroy();
-        }
-        for (_, object, _) in kept.earlier {
+        entry.state.destroy();
+        for (_, object, _) in entry.extra.earlier {
             object.destroy();
         }
         self.intern_release(id);
     }
 
-    fn evict_pictures(&mut self) {
-        while self.picture_lru.len() > MAX_CACHED_PICTURES
-            || self.picture_lru_memory > MAX_CACHED_PICTURES_MEMORY
-        {
-            let Some(oldest) = self.picture_lru.pop_front() else {
-                self.picture_lru_memory = 0;
-                break;
-            };
-            if let Some(kept) = self.kept.get(&oldest)
-                && kept.shown == 0
-                && let Picture::Read { memory, .. } = kept.picture
-            {
-                self.picture_lru_memory = self.picture_lru_memory.saturating_sub(memory);
-                self.remove_picture(oldest);
-            }
-        }
-    }
-
     fn enqueue_picture(&mut self, id: PathId, side: Option<u32>, again: bool) {
-        self.picture_queue
-            .retain(|&(queued, _, queued_again)| !(queued == id && queued_again == again));
-        self.picture_queue.push_back((id, side, again));
+        self.pictures.enqueue(id, side, again);
         self.pump_pictures();
     }
 
     fn pump_pictures(&mut self) {
-        while self.picture_in_flight < MAX_IN_FLIGHT_PICTURES {
-            let Some((id, side, again)) = self.picture_queue.pop_front() else {
-                break;
-            };
-            let should_start = self.kept.get(&id).is_some_and(|kept| {
-                if again {
-                    matches!(kept.picture, Picture::Read { .. })
-                } else {
-                    matches!(kept.picture, Picture::Queued)
-                }
-            });
-            if !should_start {
-                continue;
-            }
+        while let Some((id, side, again)) = self.pictures.next_to_start() {
             let Some(path) = self.path_of(id).map(Path::to_path_buf) else {
                 continue;
             };
-            self.picture_in_flight += 1;
             let task = self.read(id, path, again, side);
-            if let Some(kept) = self.kept.get_mut(&id) {
-                if again {
-                    if kept.again.replace(task).is_some() {
-                        self.picture_in_flight = self.picture_in_flight.saturating_sub(1);
-                    }
-                } else {
-                    kept.picture = Picture::Reading(task);
-                }
-            }
+            self.pictures.mark_started(&id, task, again);
         }
     }
 
     fn shown_thumbnails(&mut self, before: &HashSet<(PathId, u32)>, now: &HashSet<(PathId, u32)>) {
         for &key in now {
             if !before.contains(&key)
-                && let Some(kept) = self.thumbnails.get_mut(&key)
+                && let Some(kept) = self.thumbnails.entries.get_mut(&key)
             {
+                let was_unshown = kept.shown == 0;
                 kept.shown += 1;
-                self.thumb_lru.retain(|&cached| cached != key);
+                if was_unshown {
+                    self.thumbnails.claim_from_lru(&key);
+                }
             }
         }
         for &key in before {
@@ -443,79 +510,24 @@ impl Pictures {
         }
     }
 
-    fn remove_thumbnail(&mut self, key: (PathId, u32)) {
-        let Some(kept) = self.thumbnails.remove(&key) else {
-            return;
-        };
-        if let ThumbState::Read { object, .. } = kept.state {
-            object.destroy();
-        }
-        self.intern_release(key.0);
-    }
-
     fn let_go_thumbnail(&mut self, key: (PathId, u32)) {
-        let Some(kept) = self.thumbnails.get_mut(&key) else {
-            return;
-        };
-        kept.shown = kept.shown.saturating_sub(1);
-        if kept.shown > 0 {
-            return;
+        let outcome = self.thumbnails.let_go(key);
+        for (removed_key, entry) in outcome.removed {
+            entry.state.destroy();
+            self.intern_release(removed_key.0);
         }
-        match kept.state {
-            ThumbState::Queued => {
-                self.remove_thumbnail(key);
-                self.thumb_queue.retain(|&queued| queued != key);
-            }
-            ThumbState::Reading(_) => {
-                self.remove_thumbnail(key);
-                self.thumb_in_flight = self.thumb_in_flight.saturating_sub(1);
-                self.pump_thumbnails();
-            }
-            ThumbState::Read { .. } => {
-                self.thumb_lru.retain(|&cached| cached != key);
-                self.thumb_lru.push_back(key);
-                self.evict_thumbnails();
-            }
-            ThumbState::Unreadable => {
-                self.remove_thumbnail(key);
-            }
-        }
-    }
-
-    fn evict_thumbnails(&mut self) {
-        while self.thumb_lru.len() > MAX_CACHED_THUMBNAILS {
-            let Some(oldest) = self.thumb_lru.pop_front() else {
-                break;
-            };
-            if self
-                .thumbnails
-                .get(&oldest)
-                .is_some_and(|kept| kept.shown == 0)
-            {
-                self.remove_thumbnail(oldest);
-            }
+        if outcome.needs_pump {
+            self.pump_thumbnails();
         }
     }
 
     fn pump_thumbnails(&mut self) {
-        while self.thumb_in_flight < MAX_IN_FLIGHT_THUMBNAILS {
-            let Some(key) = self.thumb_queue.pop_front() else {
-                break;
-            };
-            let Some(kept) = self.thumbnails.get(&key) else {
-                continue;
-            };
-            if !matches!(kept.state, ThumbState::Queued) {
-                continue;
-            }
+        while let Some((key, (), again)) = self.thumbnails.next_to_start() {
             let Some(path) = self.path_of(key.0).map(Path::to_path_buf) else {
                 continue;
             };
-            self.thumb_in_flight += 1;
             let task = self.read_thumbnail(key.0, path, key.1);
-            if let Some(kept) = self.thumbnails.get_mut(&key) {
-                kept.state = ThumbState::Reading(task);
-            }
+            self.thumbnails.mark_started(&key, task, again);
         }
     }
 
@@ -528,21 +540,18 @@ impl Pictures {
             };
             {
                 let mut pictures = shared.pictures.borrow_mut();
-                pictures.thumb_in_flight = pictures.thumb_in_flight.saturating_sub(1);
+                pictures.thumbnails.in_flight = pictures.thumbnails.in_flight.saturating_sub(1);
                 let key = (id, max_side);
-                if pictures.thumbnails.contains_key(&key) {
+                if pictures.thumbnails.entries.contains_key(&key) {
                     let state = match decoded {
                         Ok(pixels) => match pictures.hand_over(&path, &pixels) {
-                            Ok(Picture::Read {
-                                id, size, object, ..
-                            }) => ThumbState::Read { id, size, object },
-                            Ok(_) => ThumbState::Unreadable,
+                            Ok(state) => state,
                             Err(error) => {
                                 tracing::debug!(
                                     "cannot hand thumbnail {} over: {error}",
                                     path.display()
                                 );
-                                ThumbState::Unreadable
+                                DecodeState::Unreadable
                             }
                         },
                         Err(error) => {
@@ -551,10 +560,10 @@ impl Pictures {
                                 &error,
                                 true,
                             );
-                            ThumbState::Unreadable
+                            DecodeState::Unreadable
                         }
                     };
-                    if let Some(kept) = pictures.thumbnails.get_mut(&key) {
+                    if let Some(kept) = pictures.thumbnails.entries.get_mut(&key) {
                         kept.state = state;
                     }
                 }
@@ -574,7 +583,7 @@ impl Pictures {
     ) -> Option<((PathId, u32), Option<DecodedPicture>)> {
         let side = max_side.max(1);
         let key = if let Some(&id) = self.path_to_id.get(path)
-            && self.thumbnails.contains_key(&(id, side))
+            && self.thumbnails.entries.contains_key(&(id, side))
         {
             (id, side)
         } else {
@@ -583,20 +592,24 @@ impl Pictures {
             }
             let id = self.intern_retain(path);
             let key = (id, side);
-            self.thumbnails.insert(
+            self.thumbnails.entries.insert(
                 key,
-                KeptThumb {
+                CacheEntry {
                     shown: 0,
-                    state: ThumbState::Queued,
+                    drawing: false,
+                    side: None,
+                    again: None,
+                    state: DecodeState::Queued,
+                    extra: (),
                 },
             );
-            self.thumb_queue.push_back(key);
+            self.thumbnails.enqueue(key, (), false);
             self.pump_thumbnails();
             key
         };
-        let decoded = match self.thumbnails.get(&key)?.state {
-            ThumbState::Read { id, size, .. } => Some((id, size)),
-            ThumbState::Queued | ThumbState::Reading(_) | ThumbState::Unreadable => None,
+        let decoded = match self.thumbnails.entries.get(&key)?.state {
+            DecodeState::Read { id, size, .. } => Some((id, size)),
+            DecodeState::Queued | DecodeState::Reading(_) | DecodeState::Unreadable => None,
         };
         Some((key, decoded))
     }
@@ -620,18 +633,12 @@ impl Pictures {
     fn shown_bytes(&mut self, before: &HashSet<BytesKey>, now: &HashSet<BytesKey>) {
         for &key in now {
             if !before.contains(&key)
-                && let Some(kept) = self.bytes_kept.get_mut(&key)
+                && let Some(kept) = self.bytes.entries.get_mut(&key)
             {
                 let was_unshown = kept.shown == 0;
                 kept.shown += 1;
                 if was_unshown {
-                    let prev_len = self.bytes_lru.len();
-                    self.bytes_lru.retain(|&cached| cached != key);
-                    if self.bytes_lru.len() < prev_len
-                        && let BytesState::Read { memory, .. } = kept.state
-                    {
-                        self.bytes_lru_memory = self.bytes_lru_memory.saturating_sub(memory);
-                    }
+                    self.bytes.claim_from_lru(&key);
                 }
             }
         }
@@ -643,101 +650,24 @@ impl Pictures {
     }
 
     fn let_go_bytes(&mut self, key: BytesKey) {
-        let Some(kept) = self.bytes_kept.get_mut(&key) else {
-            return;
-        };
-        kept.shown = kept.shown.saturating_sub(1);
-        if kept.shown > 0 {
-            return;
+        let outcome = self.bytes.let_go(key);
+        for (_, entry) in outcome.removed {
+            entry.state.destroy();
         }
-        let canceled_again = kept.again.take().is_some();
-        let prev_queue_len = self.bytes_queue.len();
-        self.bytes_queue.retain(|(queued, ..)| *queued != key);
-        let pruned_again = self.bytes_queue.len() < prev_queue_len;
-        match kept.state {
-            BytesState::Read { memory, .. } => {
-                if canceled_again || pruned_again {
-                    kept.side = None;
-                }
-                if canceled_again {
-                    self.bytes_in_flight = self.bytes_in_flight.saturating_sub(1);
-                    self.pump_bytes_queue();
-                }
-                let prev_len = self.bytes_lru.len();
-                self.bytes_lru.retain(|&cached| cached != key);
-                if self.bytes_lru.len() == prev_len {
-                    self.bytes_lru_memory = self.bytes_lru_memory.saturating_add(memory);
-                }
-                self.bytes_lru.push_back(key);
-                self.evict_bytes();
-            }
-            BytesState::Queued | BytesState::Unreadable => {
-                self.bytes_kept.remove(&key);
-            }
-            BytesState::Reading(_) => {
-                self.bytes_kept.remove(&key);
-                self.bytes_in_flight = self
-                    .bytes_in_flight
-                    .saturating_sub(1 + usize::from(canceled_again));
-                self.pump_bytes_queue();
-            }
-        }
-    }
-
-    fn evict_bytes(&mut self) {
-        while self.bytes_lru.len() > MAX_CACHED_BYTES_PICTURES
-            || self.bytes_lru_memory > MAX_CACHED_BYTES_MEMORY
-        {
-            let Some(oldest) = self.bytes_lru.pop_front() else {
-                self.bytes_lru_memory = 0;
-                break;
-            };
-            if self
-                .bytes_kept
-                .get(&oldest)
-                .is_some_and(|kept| kept.shown == 0)
-                && let Some(kept) = self.bytes_kept.remove(&oldest)
-                && let BytesState::Read { memory, object, .. } = kept.state
-            {
-                self.bytes_lru_memory = self.bytes_lru_memory.saturating_sub(memory);
-                object.destroy();
-            }
+        if outcome.needs_pump {
+            self.pump_bytes_queue();
         }
     }
 
     fn enqueue_bytes(&mut self, key: BytesKey, bytes: Arc<[u8]>, side: Option<u32>, again: bool) {
-        self.bytes_queue
-            .retain(|(queued, _, _, queued_again)| !(*queued == key && *queued_again == again));
-        self.bytes_queue.push_back((key, bytes, side, again));
+        self.bytes.enqueue(key, (bytes, side), again);
         self.pump_bytes_queue();
     }
 
     fn pump_bytes_queue(&mut self) {
-        while self.bytes_in_flight < MAX_IN_FLIGHT_BYTES_PICTURES {
-            let Some((key, bytes, side, again)) = self.bytes_queue.pop_front() else {
-                break;
-            };
-            let should_start = self.bytes_kept.get(&key).is_some_and(|kept| {
-                if again {
-                    matches!(kept.state, BytesState::Read { .. })
-                } else {
-                    matches!(kept.state, BytesState::Queued)
-                }
-            });
-            if !should_start {
-                continue;
-            }
-            self.bytes_in_flight += 1;
+        while let Some((key, (bytes, side), again)) = self.bytes.next_to_start() {
             let task = self.read_bytes(key, bytes, side, again);
-            if let Some(kept) = self.bytes_kept.get_mut(&key) {
-                if again {
-                    if kept.again.replace(task).is_some() {
-                        self.bytes_in_flight = self.bytes_in_flight.saturating_sub(1);
-                    }
-                } else {
-                    kept.state = BytesState::Reading(task);
-                }
-            }
+            self.bytes.mark_started(&key, task, again);
         }
     }
 
@@ -756,7 +686,7 @@ impl Pictures {
             };
             {
                 let mut pictures = shared.pictures.borrow_mut();
-                pictures.bytes_in_flight = pictures.bytes_in_flight.saturating_sub(1);
+                pictures.bytes.in_flight = pictures.bytes.in_flight.saturating_sub(1);
                 pictures.finish_bytes_decode(key, decoded, again);
                 pictures.pump_bytes_queue();
             }
@@ -773,72 +703,54 @@ impl Pictures {
         decoded: Result<Pixels, meridian_picture::LoadError>,
         again: bool,
     ) {
-        if !self.bytes_kept.contains_key(&key) {
+        if !self.bytes.entries.contains_key(&key) {
             return;
         }
         let drawing = decoded.as_ref().is_ok_and(|pixels| pixels.drawing);
         let label = PathBuf::from(format!("memory:{:016x}", key.0));
         let next = match decoded {
-            Ok(pixels) => {
-                let memory = pixels.bytes.len();
-                match self.hand_over(&label, &pixels) {
-                    Ok(Picture::Read {
-                        id, size, object, ..
-                    }) => BytesState::Read {
-                        id,
-                        size,
-                        memory,
-                        object,
-                    },
-                    Ok(_) => BytesState::Unreadable,
-                    Err(error) => {
-                        tracing::warn!("cannot hand memory image {:016x} over: {error}", key.0);
-                        BytesState::Unreadable
-                    }
+            Ok(pixels) => match self.hand_over(&label, &pixels) {
+                Ok(state) => state,
+                Err(error) => {
+                    tracing::warn!("cannot hand memory image {:016x} over: {error}", key.0);
+                    DecodeState::Unreadable
                 }
-            }
+            },
             Err(error) => {
                 warn_decode_error(&format!("memory image {:016x}", key.0), &error, false);
-                BytesState::Unreadable
+                DecodeState::Unreadable
             }
         };
-        let Some(kept) = self.bytes_kept.get_mut(&key) else {
-            if let BytesState::Read { object, .. } = next {
-                object.destroy();
-            }
+        let Some(kept) = self.bytes.entries.get_mut(&key) else {
+            next.destroy();
             return;
         };
         if again {
             kept.again = None;
-            if !matches!(next, BytesState::Read { .. }) {
+            if !matches!(next, DecodeState::Read { .. }) {
                 return;
             }
         }
         let next_memory = match next {
-            BytesState::Read { memory, .. } => {
+            DecodeState::Read { memory, .. } => {
                 kept.drawing = drawing;
                 Some(memory)
             }
             _ => None,
         };
-        let in_lru = kept.shown == 0 && self.bytes_lru.contains(&key);
         let old = std::mem::replace(&mut kept.state, next);
-        if let BytesState::Read {
+        if let DecodeState::Read {
             memory: old_memory,
             object,
             ..
         } = old
         {
-            if in_lru {
-                self.bytes_lru_memory = self.bytes_lru_memory.saturating_sub(old_memory);
-                if let Some(added) = next_memory {
-                    self.bytes_lru_memory = self.bytes_lru_memory.saturating_add(added);
+            object.destroy();
+            if self.bytes.adjust_lru_memory(&key, old_memory, next_memory) {
+                for (_, entry) in self.bytes.evict() {
+                    entry.state.destroy();
                 }
             }
-            object.destroy();
-        }
-        if in_lru {
-            self.evict_bytes();
         }
     }
 
@@ -849,29 +761,30 @@ impl Pictures {
         covering: bool,
     ) -> (BytesKey, Option<DecodedPicture>) {
         let key = self.bytes_key(bytes);
-        if !self.bytes_kept.contains_key(&key) {
+        if !self.bytes.entries.contains_key(&key) {
             if self.shm.is_none() && matches!(self.canvases, Canvases::Compositor(_)) {
                 return (key, None);
             }
             let side = drawn_side(None, room, covering);
-            self.bytes_kept.insert(
+            self.bytes.entries.insert(
                 key,
-                KeptBytes {
+                CacheEntry {
                     shown: 0,
                     drawing: false,
                     side,
                     again: None,
-                    state: BytesState::Queued,
+                    state: DecodeState::Queued,
+                    extra: (),
                 },
             );
             self.enqueue_bytes(key, Arc::clone(bytes), side, false);
         }
-        let Some(kept) = self.bytes_kept.get_mut(&key) else {
+        let Some(kept) = self.bytes.entries.get_mut(&key) else {
             return (key, None);
         };
         let (id, size) = match kept.state {
-            BytesState::Read { id, size, .. } => (id, size),
-            BytesState::Queued | BytesState::Reading(_) | BytesState::Unreadable => {
+            DecodeState::Read { id, size, .. } => (id, size),
+            DecodeState::Queued | DecodeState::Reading(_) | DecodeState::Unreadable => {
                 return (key, None);
             }
         };
@@ -891,32 +804,34 @@ impl Pictures {
         let Some(&id) = self.path_to_id.get(path) else {
             return;
         };
-        let Some(kept) = self.kept.get(&id) else {
+        let Some(kept) = self.pictures.entries.get(&id) else {
             return;
         };
         if kept.shown == 0 {
-            let cancelled = usize::from(matches!(kept.picture, Picture::Reading(_)))
+            let cancelled = usize::from(matches!(kept.state, DecodeState::Reading(_)))
                 + usize::from(kept.again.is_some());
-            self.claim_from_lru(id);
-            self.picture_queue.retain(|&(queued, ..)| queued != id);
-            self.remove_picture(id);
+            self.pictures.claim_from_lru(&id);
+            self.pictures.queue.retain(|&(queued, ..)| queued != id);
+            if let Some(entry) = self.pictures.entries.remove(&id) {
+                self.retire_file_entry(id, entry);
+            }
             if cancelled > 0 {
-                self.picture_in_flight = self.picture_in_flight.saturating_sub(cancelled);
+                self.pictures.in_flight = self.pictures.in_flight.saturating_sub(cancelled);
                 self.pump_pictures();
             }
             return;
         }
-        let read = matches!(kept.picture, Picture::Read { .. });
+        let read = matches!(kept.state, DecodeState::Read { .. });
         let side = kept.side;
-        if let Some(kept) = self.kept.get_mut(&id) {
+        if let Some(kept) = self.pictures.entries.get_mut(&id) {
             if !read {
-                let was_reading = matches!(kept.picture, Picture::Reading(_));
-                kept.picture = Picture::Queued;
+                let was_reading = matches!(kept.state, DecodeState::Reading(_));
+                kept.state = DecodeState::Queued;
                 if was_reading {
-                    self.picture_in_flight = self.picture_in_flight.saturating_sub(1);
+                    self.pictures.in_flight = self.pictures.in_flight.saturating_sub(1);
                 }
             } else if kept.again.take().is_some() {
-                self.picture_in_flight = self.picture_in_flight.saturating_sub(1);
+                self.pictures.in_flight = self.pictures.in_flight.saturating_sub(1);
             }
         }
         self.enqueue_picture(id, side, read);
@@ -956,8 +871,8 @@ impl Pictures {
         decoded: Result<Pixels, meridian_picture::LoadError>,
         again: bool,
     ) -> (bool, Vec<Ready>) {
-        self.picture_in_flight = self.picture_in_flight.saturating_sub(1);
-        if !self.kept.contains_key(&id) {
+        self.pictures.in_flight = self.pictures.in_flight.saturating_sub(1);
+        if !self.pictures.entries.contains_key(&id) {
             self.pump_pictures();
             return (false, Vec::new());
         }
@@ -967,12 +882,12 @@ impl Pictures {
                 Ok(picture) => picture,
                 Err(error) => {
                     tracing::warn!("cannot hand {} over: {error}", path.display());
-                    Picture::Unreadable
+                    DecodeState::Unreadable
                 }
             },
             Err(error) => {
                 warn_decode_error(&path.display().to_string(), &error, false);
-                Picture::Unreadable
+                DecodeState::Unreadable
             }
         };
         let (read, waiting) = self.apply_decoded(id, picture, drawing, again);
@@ -983,66 +898,81 @@ impl Pictures {
     fn apply_decoded(
         &mut self,
         id: PathId,
-        picture: Picture,
+        picture: DecodeState,
         drawing: bool,
         again: bool,
     ) -> (bool, Vec<Ready>) {
-        let read = matches!(picture, Picture::Read { .. });
-        let Some(kept) = self.kept.get_mut(&id) else {
-            if let Picture::Read { object, .. } = picture {
-                object.destroy();
-            }
+        let read = matches!(picture, DecodeState::Read { .. });
+        let Some(kept) = self.pictures.entries.get_mut(&id) else {
+            picture.destroy();
             return (false, Vec::new());
         };
         if read {
             kept.drawing = drawing;
         }
         if !again {
-            kept.picture = picture;
-            return (read, std::mem::take(&mut kept.waiting));
+            kept.state = picture;
+            return (read, std::mem::take(&mut kept.extra.waiting));
         }
         kept.again = None;
         if !read {
             return (false, Vec::new());
         }
-        if let Picture::Read { object, .. } = std::mem::replace(&mut kept.picture, picture) {
-            if kept.drawn > 0 {
-                kept.earlier.push((kept.generation, object, kept.drawn));
+        let next_memory = match picture {
+            DecodeState::Read { memory, .. } => Some(memory),
+            _ => None,
+        };
+        let old_memory = if let DecodeState::Read { object, memory, .. } =
+            std::mem::replace(&mut kept.state, picture)
+        {
+            if kept.extra.drawn > 0 {
+                kept.extra
+                    .earlier
+                    .push((kept.extra.generation, object, kept.extra.drawn));
             } else {
                 object.destroy();
             }
+            Some(memory)
+        } else {
+            None
+        };
+        kept.extra.generation += 1;
+        kept.extra.drawn = 0;
+        if let Some(old_memory) = old_memory
+            && self
+                .pictures
+                .adjust_lru_memory(&id, old_memory, next_memory)
+        {
+            for (evicted_id, entry) in self.pictures.evict() {
+                self.retire_file_entry(evicted_id, entry);
+            }
         }
-        kept.generation += 1;
-        kept.drawn = 0;
         (true, Vec::new())
     }
 
     fn ensure_kept(&mut self, path: &Path, side: Option<u32>) -> PathId {
         if let Some(&id) = self.path_to_id.get(path)
-            && self.kept.contains_key(&id)
+            && self.pictures.entries.contains_key(&id)
         {
             return id;
         }
         let unreadable = self.shm.is_none() && matches!(self.canvases, Canvases::Compositor(_));
-        let picture = if unreadable {
+        let state = if unreadable {
             tracing::warn!("cannot hand {} over without wl_shm", path.display());
-            Picture::Unreadable
+            DecodeState::Unreadable
         } else {
-            Picture::Queued
+            DecodeState::Queued
         };
         let id = self.intern_retain(path);
-        self.kept.insert(
+        self.pictures.entries.insert(
             id,
-            Kept {
+            CacheEntry {
                 shown: 0,
-                picture,
-                waiting: Vec::new(),
-                generation: 0,
-                drawn: 0,
-                earlier: Vec::new(),
-                again: None,
                 drawing: false,
                 side,
+                again: None,
+                state,
+                extra: FileExtra::default(),
             },
         );
         if !unreadable {
@@ -1058,16 +988,16 @@ impl Pictures {
         ready: impl FnOnce(bool) + 'static,
     ) -> (PathId, Option<(bool, impl FnOnce(bool) + 'static)>) {
         let id = self.ensure_kept(path, None);
-        self.claim_from_lru(id);
-        let kept = self.kept.get_mut(&id).expect("kept");
+        self.pictures.claim_from_lru(&id);
+        let kept = self.pictures.entries.get_mut(&id).expect("kept");
         kept.shown += 1;
-        let immediate = match kept.picture {
-            Picture::Queued | Picture::Reading(_) => {
-                kept.waiting.push(Box::new(ready));
+        let immediate = match kept.state {
+            DecodeState::Queued | DecodeState::Reading(_) => {
+                kept.extra.waiting.push(Box::new(ready));
                 None
             }
-            Picture::Read { .. } => Some((true, ready)),
-            Picture::Unreadable => Some((false, ready)),
+            DecodeState::Read { .. } => Some((true, ready)),
+            DecodeState::Unreadable => Some((false, ready)),
         };
         (id, immediate)
     }
@@ -1079,11 +1009,11 @@ impl Pictures {
         covering: bool,
     ) -> (PathId, u64, Option<DecodedPicture>) {
         let id = self.ensure_kept(path, drawn_side(None, room, covering));
-        let kept = self.kept.get_mut(&id).expect("kept");
-        let generation = kept.generation;
-        let (image_id, size) = match kept.picture {
-            Picture::Read { id, size, .. } => (id, size),
-            Picture::Queued | Picture::Reading(_) | Picture::Unreadable => {
+        let kept = self.pictures.entries.get_mut(&id).expect("kept");
+        let generation = kept.extra.generation;
+        let (image_id, size) = match kept.state {
+            DecodeState::Read { id, size, .. } => (id, size),
+            DecodeState::Queued | DecodeState::Reading(_) | DecodeState::Unreadable => {
                 return (id, generation, None);
             }
         };
@@ -1151,7 +1081,7 @@ impl Pictures {
         Ok(ImageId(std::mem::replace(&mut self.next, next)))
     }
 
-    fn hand_over(&mut self, path: &Path, pixels: &Pixels) -> io::Result<Picture> {
+    fn hand_over(&mut self, path: &Path, pixels: &Pixels) -> io::Result<DecodeState> {
         let (width, height, stride) = (pixels.width, pixels.height, pixels.stride);
         let manager = match &self.canvases {
             Canvases::Compositor(manager) => manager.clone(),
@@ -1162,7 +1092,7 @@ impl Pictures {
                 drawing
                     .image(id.0, (width, height), stride, &pixels.bytes)
                     .map_err(|error| io::Error::other(error.to_string()))?;
-                return Ok(Picture::Read {
+                return Ok(DecodeState::Read {
                     id,
                     size: (width, height),
                     memory: pixels.bytes.len(),
@@ -1178,7 +1108,7 @@ impl Pictures {
         let id = self.next_handle()?;
         let object = manager.create_image(id.0, &buffer, &self.handle, path.to_owned());
         buffer.destroy();
-        Ok(Picture::Read {
+        Ok(DecodeState::Read {
             id,
             size: (width, height),
             memory: pixels.bytes.len(),
@@ -1320,9 +1250,9 @@ impl Display {
     pub fn picture_size(&self, path: &Path) -> Option<(u32, u32)> {
         let pictures = self.0.pictures.borrow();
         let &id = pictures.path_to_id.get(path)?;
-        match pictures.kept.get(&id)?.picture {
-            Picture::Read { size, .. } => Some(size),
-            Picture::Queued | Picture::Reading(_) | Picture::Unreadable => None,
+        match pictures.pictures.entries.get(&id)?.state {
+            DecodeState::Read { size, .. } => Some(size),
+            DecodeState::Queued | DecodeState::Reading(_) | DecodeState::Unreadable => None,
         }
     }
 }
@@ -1501,24 +1431,15 @@ impl Shown {
 impl Shown {
     pub(crate) fn read(&self, display: &Display) -> bool {
         let pictures = display.shared().pictures.borrow();
-        let full = self.paths.keys().all(|id| {
-            !matches!(
-                pictures.kept.get(id).map(|kept| &kept.picture),
-                Some(Picture::Queued | Picture::Reading(_))
-            )
-        });
-        let thumbs = self.thumbnails.iter().all(|key| {
-            !matches!(
-                pictures.thumbnails.get(key).map(|kept| &kept.state),
-                Some(ThumbState::Queued | ThumbState::Reading(_))
-            )
-        });
-        let bytes = self.bytes.iter().all(|key| {
-            !matches!(
-                pictures.bytes_kept.get(key).map(|kept| &kept.state),
-                Some(BytesState::Queued | BytesState::Reading(_))
-            )
-        });
+        let full = self
+            .paths
+            .keys()
+            .all(|id| !pictures.pictures.is_pending(id));
+        let thumbs = self
+            .thumbnails
+            .iter()
+            .all(|key| !pictures.thumbnails.is_pending(key));
+        let bytes = self.bytes.iter().all(|key| !pictures.bytes.is_pending(key));
         full && thumbs && bytes
     }
 }
@@ -1653,19 +1574,20 @@ mod tests {
         let object = Handed::Compositor(MeridianCanvasImageV1::inert(
             connection.backend().downgrade(),
         ));
-        pictures.bytes_kept.insert(
+        pictures.bytes.entries.insert(
             key,
-            KeptBytes {
+            CacheEntry {
                 shown: 1,
                 drawing: true,
                 side: Some(side),
                 again: None,
-                state: BytesState::Read {
+                state: DecodeState::Read {
                     id,
                     size: (side, side),
                     memory,
                     object,
                 },
+                extra: (),
             },
         );
         key
@@ -1679,12 +1601,12 @@ mod tests {
             let key = insert_read_vector(&mut pictures, &connection, &bytes, 32, 1024);
             let _ = pictures.request_bytes(&bytes, (128.0, 128.0), false);
             assert!(
-                pictures.bytes_kept[&key].again.is_some(),
+                pictures.bytes.entries[&key].again.is_some(),
                 "vector re-decode {index} should start immediately"
             );
             pictures.let_go_bytes(key);
             assert_eq!(
-                pictures.bytes_in_flight, 0,
+                pictures.bytes.in_flight, 0,
                 "canceling in-flight re-decode {index} must release its slot"
             );
         }
@@ -1696,15 +1618,15 @@ mod tests {
             let _ = pictures.request_bytes(&bytes, (128.0, 128.0), false);
             active_keys.push(key);
         }
-        assert_eq!(pictures.bytes_in_flight, MAX_IN_FLIGHT_BYTES_PICTURES);
+        assert_eq!(pictures.bytes.in_flight, MAX_IN_FLIGHT_BYTES_PICTURES);
 
         let queued_bytes: Arc<[u8]> = Arc::from([20_u8; 8]);
         let queued_key = insert_read_vector(&mut pictures, &connection, &queued_bytes, 32, 1024);
         let _ = pictures.request_bytes(&queued_bytes, (128.0, 128.0), false);
-        assert!(pictures.bytes_queue.iter().any(|(q, ..)| *q == queued_key));
+        assert!(pictures.bytes.queue.iter().any(|(q, ..)| *q == queued_key));
         pictures.let_go_bytes(queued_key);
         assert!(
-            !pictures.bytes_queue.iter().any(|(q, ..)| *q == queued_key),
+            !pictures.bytes.queue.iter().any(|(q, ..)| *q == queued_key),
             "hiding an entry must prune its queued re-decode"
         );
 
@@ -1713,7 +1635,7 @@ mod tests {
         let _ = pictures.request_bytes(&waiting_bytes, (128.0, 128.0), false);
         pictures.let_go_bytes(active_keys[0]);
         assert!(
-            pictures.bytes_kept[&waiting_key].again.is_some(),
+            pictures.bytes.entries[&waiting_key].again.is_some(),
             "releasing an active re-decode slot must pump queued work"
         );
     }
@@ -1721,29 +1643,34 @@ mod tests {
     #[test]
     fn request_bytes_deduplicates_queue_and_pump_decrements_replaced_again() {
         let (_event_loop, connection, mut pictures) = test_pictures();
-        pictures.bytes_in_flight = MAX_IN_FLIGHT_BYTES_PICTURES;
+        pictures.bytes.in_flight = MAX_IN_FLIGHT_BYTES_PICTURES;
         let bytes: Arc<[u8]> = Arc::from([30_u8; 8]);
         let key = insert_read_vector(&mut pictures, &connection, &bytes, 32, 1024);
 
         let _ = pictures.request_bytes(&bytes, (128.0, 128.0), false);
         let _ = pictures.request_bytes(&bytes, (256.0, 256.0), false);
         assert_eq!(
-            pictures.bytes_queue.len(),
+            pictures.bytes.queue.len(),
             1,
-            "repeated re-decode requests must deduplicate bytes_queue"
+            "repeated re-decode requests must deduplicate bytes queue"
         );
-        assert_eq!(pictures.bytes_queue[0].2, Some(256));
+        assert_eq!(pictures.bytes.queue[0].1.1, Some(256));
 
-        pictures.bytes_queue.clear();
-        pictures.bytes_kept.get_mut(&key).expect("kept entry").again =
-            Some(meridian_loop::Task::start(async {}));
-        pictures.bytes_in_flight = 1;
+        pictures.bytes.queue.clear();
         pictures
-            .bytes_queue
-            .push_back((key, Arc::clone(&bytes), Some(512), true));
+            .bytes
+            .entries
+            .get_mut(&key)
+            .expect("kept entry")
+            .again = Some(meridian_loop::Task::start(async {}));
+        pictures.bytes.in_flight = 1;
+        pictures
+            .bytes
+            .queue
+            .push_back((key, (Arc::clone(&bytes), Some(512)), true));
         pictures.pump_bytes_queue();
         assert_eq!(
-            pictures.bytes_in_flight, 1,
+            pictures.bytes.in_flight, 1,
             "replacing an existing again task must not leak a decoder slot"
         );
     }
@@ -1754,7 +1681,7 @@ mod tests {
         let bytes: Arc<[u8]> = Arc::from([40_u8; 8]);
         let key = insert_read_vector(&mut pictures, &connection, &bytes, 32, 1000);
         pictures.let_go_bytes(key);
-        assert_eq!(pictures.bytes_lru_memory, 1000);
+        assert_eq!(pictures.bytes.lru_memory, 1000);
 
         pictures.finish_bytes_decode(
             key,
@@ -1767,18 +1694,18 @@ mod tests {
             }),
             true,
         );
-        let current_memory = match pictures.bytes_kept.get(&key).map(|kept| &kept.state) {
-            Some(BytesState::Read { memory, .. }) => *memory,
+        let current_memory = match pictures.bytes.entries.get(&key).map(|kept| &kept.state) {
+            Some(DecodeState::Read { memory, .. }) => *memory,
             _ => unreachable!("cached read entry"),
         };
         assert_eq!(
-            pictures.bytes_lru_memory, current_memory,
-            "bytes_lru_memory must stay synchronized with cached Read entry memory"
+            pictures.bytes.lru_memory, current_memory,
+            "bytes lru_memory must stay synchronized with cached Read entry memory"
         );
 
         pictures.shown_bytes(&HashSet::new(), &HashSet::from([key]));
         assert_eq!(
-            pictures.bytes_lru_memory, 0,
+            pictures.bytes.lru_memory, 0,
             "reclaiming the entry from LRU must subtract its full current memory"
         );
     }
@@ -1798,23 +1725,20 @@ mod tests {
         let object = Handed::Compositor(MeridianCanvasImageV1::inert(
             connection.backend().downgrade(),
         ));
-        pictures.kept.insert(
+        pictures.pictures.entries.insert(
             id,
-            Kept {
+            CacheEntry {
                 shown: 0,
-                picture: Picture::Read {
+                drawing,
+                side: Some(size.0.max(size.1)),
+                again: None,
+                state: DecodeState::Read {
                     id: image_id,
                     size,
                     memory,
                     object,
                 },
-                waiting: Vec::new(),
-                generation: 0,
-                drawn: 0,
-                earlier: Vec::new(),
-                again: None,
-                drawing,
-                side: Some(size.0.max(size.1)),
+                extra: FileExtra::default(),
             },
         );
         id
@@ -1838,10 +1762,10 @@ mod tests {
             assert!(asking.paths_changed);
             asking.commit();
         }
-        assert_eq!(pictures.kept[&id_a].shown, 1);
-        assert_eq!(pictures.kept[&id_a].drawn, 1);
-        assert_eq!(pictures.kept[&id_b].shown, 1);
-        assert_eq!(pictures.kept[&id_b].drawn, 1);
+        assert_eq!(pictures.pictures.entries[&id_a].shown, 1);
+        assert_eq!(pictures.pictures.entries[&id_a].extra.drawn, 1);
+        assert_eq!(pictures.pictures.entries[&id_b].shown, 1);
+        assert_eq!(pictures.pictures.entries[&id_b].extra.drawn, 1);
 
         // Steady frames with the same paths skip diffing and reuse scratch map capacity.
         let mut steady_capacity = 0;
@@ -1858,8 +1782,8 @@ mod tests {
                 assert_eq!(shown.asked_paths.capacity(), steady_capacity);
             }
         }
-        assert_eq!(pictures.kept[&id_a].shown, 1);
-        assert_eq!(pictures.kept[&id_a].drawn, 1);
+        assert_eq!(pictures.pictures.entries[&id_a].shown, 1);
+        assert_eq!(pictures.pictures.entries[&id_a].extra.drawn, 1);
 
         // Reloading path_a advances its generation and parks the previous object in `earlier`.
         let replacement = {
@@ -1868,7 +1792,7 @@ mod tests {
             let object = Handed::Compositor(MeridianCanvasImageV1::inert(
                 connection.backend().downgrade(),
             ));
-            Picture::Read {
+            DecodeState::Read {
                 id: image_id,
                 size: (128, 128),
                 memory: 16384,
@@ -1876,9 +1800,9 @@ mod tests {
             }
         };
         pictures.apply_decoded(id_a, replacement, false, true);
-        assert_eq!(pictures.kept[&id_a].generation, 1);
-        assert_eq!(pictures.kept[&id_a].earlier.len(), 1);
-        assert_eq!(pictures.kept[&id_a].drawn, 0);
+        assert_eq!(pictures.pictures.entries[&id_a].extra.generation, 1);
+        assert_eq!(pictures.pictures.entries[&id_a].extra.earlier.len(), 1);
+        assert_eq!(pictures.pictures.entries[&id_a].extra.drawn, 0);
 
         // Drawing the next frame detects the generation change and retires the earlier object.
         {
@@ -1888,9 +1812,9 @@ mod tests {
             assert!(asking.paths_changed);
             asking.commit();
         }
-        assert_eq!(pictures.kept[&id_a].shown, 1);
-        assert_eq!(pictures.kept[&id_a].drawn, 1);
-        assert!(pictures.kept[&id_a].earlier.is_empty());
+        assert_eq!(pictures.pictures.entries[&id_a].shown, 1);
+        assert_eq!(pictures.pictures.entries[&id_a].extra.drawn, 1);
+        assert!(pictures.pictures.entries[&id_a].extra.earlier.is_empty());
     }
 
     #[test]
@@ -1924,36 +1848,36 @@ mod tests {
             assert!(asking.picture(path_a, (64.0, 64.0), false).is_some());
             asking.commit();
         }
-        assert_eq!(pictures.kept[&id_a].shown, 1);
-        assert!(pictures.picture_lru.is_empty());
+        assert_eq!(pictures.pictures.entries[&id_a].shown, 1);
+        assert!(pictures.pictures.lru.is_empty());
 
         {
             let mut asking = shown.begin(&mut pictures);
             assert!(asking.picture(path_b, (64.0, 64.0), false).is_some());
             asking.commit();
         }
-        assert_eq!(pictures.kept[&id_a].shown, 0);
-        assert_eq!(pictures.kept[&id_b].shown, 1);
-        assert_eq!(pictures.picture_lru_memory, half_cap);
+        assert_eq!(pictures.pictures.entries[&id_a].shown, 0);
+        assert_eq!(pictures.pictures.entries[&id_b].shown, 1);
+        assert_eq!(pictures.pictures.lru_memory, half_cap);
 
         {
             let mut asking = shown.begin(&mut pictures);
             asking.commit();
         }
-        assert!(!pictures.kept.contains_key(&id_a));
+        assert!(!pictures.pictures.entries.contains_key(&id_a));
         assert!(!pictures.path_to_id.contains_key(path_a));
         assert!(!pictures.id_to_path.contains_key(&id_a));
-        assert!(pictures.kept.contains_key(&id_b));
-        assert_eq!(pictures.picture_lru_memory, half_cap);
+        assert!(pictures.pictures.entries.contains_key(&id_b));
+        assert_eq!(pictures.pictures.lru_memory, half_cap);
 
         {
             let mut asking = shown.begin(&mut pictures);
             assert!(asking.picture(path_b, (64.0, 64.0), false).is_some());
             asking.commit();
         }
-        assert_eq!(pictures.kept[&id_b].shown, 1);
-        assert_eq!(pictures.picture_lru_memory, 0);
-        assert!(pictures.picture_lru.is_empty());
+        assert_eq!(pictures.pictures.entries[&id_b].shown, 1);
+        assert_eq!(pictures.pictures.lru_memory, 0);
+        assert!(pictures.pictures.lru.is_empty());
     }
 
     #[test]
@@ -1977,8 +1901,8 @@ mod tests {
         }
         assert_eq!(shown.paths.len(), 1);
         assert_eq!(shown.thumbnails.len(), 2);
-        assert_eq!(pictures.kept[&id].side, Some(128));
-        assert!(pictures.kept[&id].again.is_some());
+        assert_eq!(pictures.pictures.entries[&id].side, Some(128));
+        assert!(pictures.pictures.entries[&id].again.is_some());
         assert_eq!(pictures.path_to_id.len(), 1);
         assert_eq!(pictures.id_to_path[&id].1, 3);
 
@@ -2005,35 +1929,6 @@ mod tests {
     }
 
     #[test]
-    fn let_go_clears_side_when_cancelling_in_flight_upscale() {
-        use crate::draw::Pictures as _;
-
-        let (_event_loop, connection, mut pictures) = test_pictures();
-        let path = Path::new("/tmp/upscale_cancel.svg");
-        let id = insert_read_picture(&mut pictures, &connection, path, (32, 32), 2048, true);
-
-        let mut shown = Shown::default();
-        {
-            let mut asking = shown.begin(&mut pictures);
-            assert!(asking.picture(path, (128.0, 128.0), false).is_some());
-            asking.commit();
-        }
-        assert_eq!(pictures.kept[&id].side, Some(128));
-        assert!(pictures.kept[&id].again.is_some());
-
-        // Hide the picture while the upscale re-decode is still in flight.
-        {
-            let mut asking = shown.begin(&mut pictures);
-            asking.commit();
-        }
-        assert!(pictures.kept[&id].again.is_none());
-        assert_eq!(
-            pictures.kept[&id].side, None,
-            "hiding during an in-flight upscale must reset requested side"
-        );
-    }
-
-    #[test]
     fn shm_buffer_rejects_empty_narrow_stride_and_short_pixels() {
         use wayland_client::Proxy;
 
@@ -2052,6 +1947,32 @@ mod tests {
                 .shm_buffer("short-buf", 4, 4, 16, &[0; 32])
                 .is_err()
         );
+    }
+
+    #[test]
+    fn picture_cache_resets_side_when_hiding_during_upscale() {
+        let (_event_loop, connection, mut pictures) = test_pictures();
+        let path = Path::new("/tmp/upscale_cancel.svg");
+        let id = insert_read_picture(&mut pictures, &connection, path, (32, 32), 1024, true);
+        pictures.pictures.entries.get_mut(&id).expect("entry").shown = 1;
+
+        let _ = pictures.request_picture(path, (128.0, 128.0), false);
+        assert_eq!(pictures.pictures.entries[&id].side, Some(128));
+        assert!(pictures.pictures.entries[&id].again.is_some());
+
+        pictures.let_go(id);
+        assert_eq!(
+            pictures.pictures.entries[&id].side, None,
+            "canceling an in-flight upscale must clear requested side so reshown entry retries"
+        );
+        assert_eq!(pictures.pictures.in_flight, 0);
+
+        // Reshowing at 128px triggers a fresh upscale decode.
+        pictures.pictures.claim_from_lru(&id);
+        pictures.pictures.entries.get_mut(&id).expect("entry").shown = 1;
+        let _ = pictures.request_picture(path, (128.0, 128.0), false);
+        assert_eq!(pictures.pictures.entries[&id].side, Some(128));
+        assert!(pictures.pictures.entries[&id].again.is_some());
     }
 }
 
