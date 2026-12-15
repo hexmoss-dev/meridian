@@ -1558,8 +1558,22 @@ pub(crate) type MakesIcon<M> = Rc<dyn Fn(&DragPreview) -> View<M>>;
 
 pub(crate) type Steps<M> = (Option<usize>, Rc<dyn Fn(usize, Modifiers) -> M>);
 
+pub(crate) enum CarriedData {
+    Ready(DropData),
+    LazyFiles(Rc<dyn Fn() -> Vec<String>>),
+}
+
+impl CarriedData {
+    pub(crate) fn resolve(&self) -> DropData {
+        match self {
+            Self::Ready(data) => data.clone(),
+            Self::LazyFiles(uris) => DropData::Files(uris()),
+        }
+    }
+}
+
 pub(crate) struct Carries<M> {
-    pub(crate) carried: DropData,
+    pub(crate) carried: CarriedData,
     pub(crate) icon: MakesIcon<M>,
     pub(crate) thrown_away: bool,
     pub(crate) detach: Option<M>,

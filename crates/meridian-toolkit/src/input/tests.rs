@@ -173,6 +173,67 @@ fn bar(surface: &Surface) -> crate::tree::Bar {
     }
 }
 
+#[test]
+fn draggable_files_lazy_resolves_uris_only_when_drag_starts() {
+    use crate::view::Widget;
+
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    let count = std::rc::Rc::clone(&calls);
+    let view: View<Told> = empty::<Told>()
+        .min_size(100.0, 100.0)
+        .draggable_files_lazy(
+            move || {
+                count.set(count.get() + 1);
+                vec!["file:///a.txt".to_owned(), "file:///b.txt".to_owned()]
+            },
+            |_| empty(),
+        )
+        .map(|msg| msg);
+    let mut surface = Surface::new(view);
+    assert_eq!(
+        calls.get(),
+        0,
+        "view build and layout must not resolve URIs"
+    );
+
+    let mut told = Vec::new();
+    let mut lifts = Vec::new();
+    surface.fingers.take(
+        &mut surface.root,
+        &Input::Down {
+            by: Finger::Pointer,
+            x: 50.0,
+            y: 50.0,
+            keys: Modifiers::default(),
+        },
+        surface.now,
+        surface.now,
+        &mut told,
+        &mut lifts,
+    );
+    assert!(lifts.is_empty());
+    assert_eq!(calls.get(), 0, "pointer down must not resolve URIs");
+
+    surface.fingers.take(
+        &mut surface.root,
+        &Input::Moved {
+            by: Finger::Pointer,
+            x: 80.0,
+            y: 50.0,
+        },
+        surface.now,
+        surface.now,
+        &mut told,
+        &mut lifts,
+    );
+    assert_eq!(calls.get(), 1, "starting drag must resolve URIs once");
+    assert_eq!(lifts.len(), 1);
+    assert_eq!(
+        lifts[0].carried,
+        crate::view::DropData::Files(vec!["file:///a.txt".to_owned(), "file:///b.txt".to_owned()])
+    );
+}
+
 fn knobs_held(node: &Node<Told>, held: &mut Vec<bool>) {
     if node.look.held_scale.is_some() {
         held.push(node.touched.held);
