@@ -1,6 +1,9 @@
 use super::{
-    cursor::{cursor_size_for, cursor_sizes, unheld_cursor_moved},
+    cursor::{
+        CursorFit, FitResult, cursor_size_for, cursor_sizes, fit_cursor_state, unheld_cursor_moved,
+    },
     direct::direct_source_rect,
+    swapchain::raw_damage_bounds,
     *,
 };
 use crate::geometry::Buffer;
@@ -213,13 +216,24 @@ fn vrr_transition_resets_async_flip_refusal() {
 #[test]
 fn transient_kms_errors_are_not_treated_as_permanent_refusals() {
     let call = |errno| KmsError::Call("checking", std::io::Error::from_raw_os_error(errno));
-    assert!(is_transient_kms_error(&call(libc::EBUSY)));
-    assert!(is_transient_kms_error(&call(libc::EAGAIN)));
-    assert!(is_transient_kms_error(&call(libc::EINTR)));
-    assert!(is_transient_kms_error(&call(libc::ENOMEM)));
-    assert!(!is_transient_kms_error(&call(libc::EINVAL)));
-    assert!(!is_transient_kms_error(&call(libc::ENOSPC)));
-    assert!(!is_transient_kms_error(&KmsError::Missing("modifier")));
+    assert!(is_transient_kms_error(&call(libc::EBUSY), true));
+    assert!(is_transient_kms_error(&call(libc::EAGAIN), true));
+    assert!(is_transient_kms_error(&call(libc::EINTR), true));
+    assert!(is_transient_kms_error(&call(libc::ENOMEM), true));
+    assert!(!is_transient_kms_error(&call(libc::EINVAL), true));
+    assert!(!is_transient_kms_error(&call(libc::ENOSPC), true));
+    assert!(!is_transient_kms_error(&call(libc::EACCES), true));
+    assert!(!is_transient_kms_error(&call(libc::EPERM), true));
+    assert!(is_transient_kms_error(&call(libc::EACCES), false));
+    assert!(is_transient_kms_error(&call(libc::EPERM), false));
+    assert!(!is_transient_kms_error(
+        &KmsError::Missing("modifier"),
+        true
+    ));
+    assert!(!is_transient_kms_error(
+        &KmsError::Missing("modifier"),
+        false
+    ));
 }
 
 #[test]
@@ -340,25 +354,122 @@ fn pending_failure_action_classifies_transient_async_direct_and_layout_errors() 
     };
     let busy = KmsError::Call("commit", std::io::Error::from_raw_os_error(libc::EBUSY));
     let invalid = KmsError::Call("commit", std::io::Error::from_raw_os_error(libc::EINVAL));
+    let denied = KmsError::Call("commit", std::io::Error::from_raw_os_error(libc::EACCES));
+    let perm = KmsError::Call("commit", std::io::Error::from_raw_os_error(libc::EPERM));
 
     assert_eq!(
-        make(true, true).failure_action(&busy),
+        make(true, true).failure_action(&busy, true),
         FailureAction::Transient
     );
     assert_eq!(
-        make(true, false).failure_action(&busy),
+        make(true, false).failure_action(&busy, true),
         FailureAction::Transient
     );
     assert_eq!(
-        make(true, true).failure_action(&invalid),
+        make(true, true).failure_action(&invalid, true),
         FailureAction::RefuseAsync
     );
     assert_eq!(
-        make(true, false).failure_action(&invalid),
+        make(true, false).failure_action(&invalid, true),
         FailureAction::RefuseDirect
     );
     assert_eq!(
-        make(false, false).failure_action(&invalid),
+        make(false, false).failure_action(&invalid, true),
         FailureAction::RetryLayout
     );
+    // Permission errors while inactive are transient and must not poison scanout or async state.
+    assert_eq!(
+        make(true, true).failure_action(&denied, false),
+        FailureAction::Transient
+    );
+    assert_eq!(
+        make(true, false).failure_action(&perm, false),
+        FailureAction::Transient
+    );
+    assert_eq!(
+        make(false, false).failure_action(&denied, false),
+        FailureAction::Transient
+    );
+    // While active, permission errors still classify normally.
+    assert_eq!(
+        make(true, true).failure_action(&denied, true),
+        FailureAction::RefuseAsync
+    );
+}
+
+#[test]
+fn fit_cursor_validates_candidate_before_replacing_or_retiring() {
+    let mut sizes = vec![(64, 64), (128, 128), (256, 256)];
+    let mut swapchain = (64_u32, 64_u32);
+    let mut targets = 1_usize;
+    let mut retired = Vec::new();
+    let mut checked = true;
+
+    // Transient check error leaves current swapchain and retired untouched.
+    let mut fit = CursorFit {
+        sizes: &mut sizes,
+        swapchain: &mut swapchain,
+        targets: &mut targets,
+        retired: &mut retired,
+        checked: &mut checked,
+    };
+    let result = fit_cursor_state(
+        &mut fit,
+        (Size::from((100, 100)), Transform::Normal, true),
+        |&size| size,
+        |size| Some((size, 2)),
+        |_| None,
+    );
+    assert_eq!(result, FitResult::Unavailable);
+    assert_eq!(swapchain, (64, 64));
+    assert_eq!(retired, []);
+    assert!(checked);
+
+    // Rejected 128x128 is dropped without retiring, then accepted 256x256 replaces 64x64 once.
+    let mut fit = CursorFit {
+        sizes: &mut sizes,
+        swapchain: &mut swapchain,
+        targets: &mut targets,
+        retired: &mut retired,
+        checked: &mut checked,
+    };
+    let result = fit_cursor_state(
+        &mut fit,
+        (Size::from((100, 100)), Transform::Normal, true),
+        |&size| size,
+        |size| Some((size, 3)),
+        |&size| Some(size != (128, 128)),
+    );
+    assert_eq!(result, FitResult::Replaced);
+    assert_eq!(swapchain, (256, 256));
+    assert_eq!(retired, vec![((64, 64), 1)]);
+    assert_eq!(sizes, vec![(64, 64), (256, 256)]);
+    assert!(checked);
+}
+
+#[test]
+fn software_swapchain_damage_is_inverse_transformed_into_raw_buffer_coordinates() {
+    let raw = (1800_u32, 2880_u32);
+    let damage = [Rectangle::<i32, Physical>::new(
+        (2000, 200).into(),
+        (800, 400).into(),
+    )];
+    assert_eq!(
+        raw_damage_bounds(&damage, raw, Transform::_270),
+        Some(Rectangle::<i32, Physical>::new(
+            (1200, 2000).into(),
+            (400, 800).into(),
+        ))
+    );
+    for transform in Transform::ALL {
+        let raw_size = Size::<i32, Physical>::from((1800, 2880));
+        let shown = transform.transform_size(raw_size);
+        let rect = Rectangle::<i32, Physical>::new((100, 50).into(), (300, 200).into());
+        let expected = transform.invert().transform_rect_in(rect, &shown);
+        assert_eq!(
+            raw_damage_bounds(&[rect], raw, transform),
+            Some(expected),
+            "{transform:?}"
+        );
+    }
 }

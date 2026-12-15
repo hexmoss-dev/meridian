@@ -187,18 +187,22 @@ impl State {
             Change::Paused => {
                 info!("the session is paused");
                 tty.libinput.suspend();
-                if let Some(motor) = tty.motor.take() {
-                    tty.session.close_device(motor.into_fd());
-                }
+                tty.motor = None;
                 self.tell_motor();
                 let Some(tty) = self.tty() else {
                     return;
                 };
                 tty.let_go(false);
+                for screen in &tty.screens {
+                    screen.wait_for_commits();
+                }
                 tty.leases.offer(&[]);
                 self.read_input_now();
                 self.reconsider_light();
                 self.reconsider_accelerometer();
+                if let Some(tty) = self.tty() {
+                    tty.session.ack_disable();
+                }
             }
             Change::Activated => {
                 info!("the session is back");
@@ -339,8 +343,6 @@ pub(super) fn open_motor(session: &Session, strength: f64) -> Option<motor::Moto
         .inspect_err(|error| warn!("the motor at {} is not opened: {error}", path.display()))
         .ok()?;
     motor::Motor::open(fd, path, &drive, gain, strength)
-        .map_err(|fd| session.close_device(fd))
-        .ok()
 }
 
 fn udev_property(syspath: &Path, key: &str) -> Option<String> {

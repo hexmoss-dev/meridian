@@ -10,12 +10,13 @@ use std::{
     f64::consts::{PI, TAU},
     fs,
     ops::RangeInclusive,
-    os::fd::{AsRawFd, OwnedFd},
+    os::fd::{AsFd, AsRawFd, BorrowedFd},
     path::{Path, PathBuf},
 };
 
 use tracing::warn;
 
+use super::session::SeatFd;
 use crate::haptics::Feel;
 
 const EV_KEY: usize = 0x01;
@@ -234,7 +235,7 @@ struct Effect {
 }
 
 pub struct Motor {
-    fd: OwnedFd,
+    fd: SeatFd,
     path: PathBuf,
     gain: bool,
     strength: f64,
@@ -246,14 +247,14 @@ pub struct Motor {
 impl Motor {
     /// The motor at `path`, opened as `fd` and played as `drive` says,
     /// scaling by a gain of its own if `gain`, as strong as `strength` of
-    /// the most; its descriptor back where it takes none of its effects.
+    /// the most; none where it takes none of its effects.
     pub fn open(
-        fd: OwnedFd,
+        fd: SeatFd,
         path: PathBuf,
         drive: &Drive,
         gain: bool,
         strength: f64,
-    ) -> Result<Self, OwnedFd> {
+    ) -> Option<Self> {
         let mut motor = Self {
             fd,
             path,
@@ -287,12 +288,12 @@ impl Motor {
             }
         }
         if motor.effects.iter().all(|effect| effect.id.is_none()) {
-            return Err(motor.fd);
+            return None;
         }
         if gain {
             motor.set_strength(strength);
         }
-        Ok(motor)
+        Some(motor)
     }
 
     /// Plays `feel`, uploading its effect first where the driver has not
@@ -322,7 +323,7 @@ impl Motor {
         self.strength = strength.clamp(0.0, 1.0);
         if self.gain {
             let gain = (self.strength * f64::from(u16::MAX)).round() as i32;
-            if let Err(error) = write_event(&self.fd, FF_GAIN, gain) {
+            if let Err(error) = write_event(self.fd.as_fd(), FF_GAIN, gain) {
                 warn!(
                     "the motor at {} keeps its gain: {error}",
                     self.path.display()
@@ -341,11 +342,6 @@ impl Motor {
                 );
             }
         }
-    }
-
-    /// Its device, to be given back to the seat.
-    pub fn into_fd(self) -> OwnedFd {
-        self.fd
     }
 
     fn effect_of(&self, feel: Feel) -> Option<usize> {
@@ -371,7 +367,7 @@ impl Motor {
                 .min_by_key(|&other| self.effects[other].played)
             && let Some(id) = self.effects[oldest].id
         {
-            uploaded = erase(&self.fd, id).and_then(|()| {
+            uploaded = erase(self.fd.as_fd(), id).and_then(|()| {
                 self.effects[oldest].id = None;
                 self.upload(at, -1)
             });
@@ -415,7 +411,7 @@ impl Motor {
             }
         };
         effect.id = id;
-        upload(&self.fd, &mut effect)?;
+        upload(self.fd.as_fd(), &mut effect)?;
         Ok(effect.id)
     }
 
@@ -423,7 +419,7 @@ impl Motor {
         let Ok(code) = u16::try_from(id) else {
             return;
         };
-        if let Err(error) = write_event(&self.fd, code, value) {
+        if let Err(error) = write_event(self.fd.as_fd(), code, value) {
             warn!(
                 "the motor at {} did not {doing}: {error}",
                 self.path.display()
@@ -580,7 +576,7 @@ fn words(bytes: &[u8; 32]) -> [u32; 7] {
 }
 
 #[expect(unsafe_code, reason = "effects are uploaded by ioctl")]
-fn upload(fd: &OwnedFd, effect: &mut libc::ff_effect) -> std::io::Result<()> {
+fn upload(fd: BorrowedFd<'_>, effect: &mut libc::ff_effect) -> std::io::Result<()> {
     // SAFETY: EVIOCSFF reads and writes back a `struct ff_effect`, which
     // `effect` is, on a descriptor open for an evdev device. Its union holds
     // no pointer but a null one or, for custom data, one to samples the
@@ -592,7 +588,7 @@ fn upload(fd: &OwnedFd, effect: &mut libc::ff_effect) -> std::io::Result<()> {
 }
 
 #[expect(unsafe_code, reason = "effects are erased by ioctl")]
-fn erase(fd: &OwnedFd, id: i16) -> std::io::Result<()> {
+fn erase(fd: BorrowedFd<'_>, id: i16) -> std::io::Result<()> {
     // SAFETY: EVIOCRMFF takes the effect's id as its argument, by value.
     if unsafe { libc::ioctl(fd.as_raw_fd(), EVIOCRMFF, libc::c_long::from(id)) } < 0 {
         return Err(std::io::Error::last_os_error());
@@ -600,7 +596,7 @@ fn erase(fd: &OwnedFd, id: i16) -> std::io::Result<()> {
     Ok(())
 }
 
-fn write_event(fd: &OwnedFd, code: u16, value: i32) -> std::io::Result<()> {
+fn write_event(fd: BorrowedFd<'_>, code: u16, value: i32) -> std::io::Result<()> {
     let mut event = vec![0u8; size_of::<libc::input_event>()];
     let tail = event.len() - 8;
     event[tail..tail + 2].copy_from_slice(&EV_FF.to_ne_bytes());

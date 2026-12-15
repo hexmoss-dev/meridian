@@ -22,6 +22,7 @@ impl State {
         let Some(tty) = self.tty() else {
             return;
         };
+        let active = tty.session.is_active();
         let Some(screen) = tty.screens.iter_mut().find(|screen| {
             screen.crtc.handle == failed.crtc
                 && screen
@@ -31,17 +32,29 @@ impl State {
         }) else {
             return;
         };
-        warn!(
-            "{} did not take its frame ({}): {}",
-            screen.output.name(),
-            screen
-                .pending
-                .as_ref()
-                .map_or("", |pending| pending.what.as_str()),
-            failed.error,
-        );
-        screen.commit_failed(&failed.error);
-        self.queue_frame();
+        let what = screen
+            .pending
+            .as_ref()
+            .map_or("", |pending| pending.what.as_str());
+        if active || !screen::is_inactive_kms_error(&failed.error) {
+            warn!(
+                "{} did not take its frame ({}): {}",
+                screen.output.name(),
+                what,
+                failed.error,
+            );
+        } else {
+            tracing::debug!(
+                "{} ignored inactive commit error ({}): {}",
+                screen.output.name(),
+                what,
+                failed.error,
+            );
+        }
+        screen.commit_failed(&failed.error, active);
+        if active {
+            self.queue_frame();
+        }
     }
 
     pub(super) fn tty_power_saver(&mut self, saving: bool) {

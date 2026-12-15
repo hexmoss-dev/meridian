@@ -215,45 +215,36 @@ impl Screen {
         let Some(cursor) = &mut self.cursor else {
             return false;
         };
-        loop {
-            let Some(size) = cursor_size_for(&cursor.sizes, area, turn) else {
-                return false;
-            };
-            if size == cursor.swapchain.size() && cursor.checked {
-                return true;
-            }
-            let last = cursor.sizes.last() == Some(&size);
-            if !last && !lit {
-                return false;
-            }
-            if size != cursor.swapchain.size() {
-                let (swapchain, targets) = match cursor_buffers(device, gpu, size) {
-                    Ok(made) => made,
-                    Err(error) => {
-                        warn!("no {size:?} buffers for the cursor: {error:#}");
-                        cursor.sizes.retain(|&kept| kept != size);
-                        continue;
-                    }
-                };
-                let swapchain = std::mem::replace(&mut cursor.swapchain, swapchain);
-                let targets = std::mem::replace(&mut cursor.targets, targets);
-                cursor.retired.push((swapchain, targets));
+        let plane = &cursor.plane;
+        let mut fit = CursorFit {
+            sizes: &mut cursor.sizes,
+            swapchain: &mut cursor.swapchain,
+            targets: &mut cursor.targets,
+            retired: &mut cursor.retired,
+            checked: &mut cursor.checked,
+        };
+        match fit_cursor_state(
+            &mut fit,
+            (area, turn, lit),
+            Swapchain::size,
+            |size| match cursor_buffers(device, gpu, size) {
+                Ok(made) => Some(made),
+                Err(error) => {
+                    warn!("no {size:?} buffers for the cursor: {error:#}");
+                    None
+                }
+            },
+            |candidate| takes_cursor(device, crtc, plane, candidate),
+        ) {
+            FitResult::Kept => true,
+            FitResult::Replaced => {
                 cursor.images = vec![Vec::new(); cursor.swapchain.len()];
                 cursor.fence = None;
                 // What the plane shows is of the buffers before.
                 self.committed_cursor = CursorShown::Unknown;
+                true
             }
-            // The card's own size is taken as it says.
-            let taken = last
-                || match takes_cursor(device, crtc, &cursor.plane, &cursor.swapchain) {
-                    Some(taken) => taken,
-                    None => return false,
-                };
-            cursor.checked = taken;
-            if taken {
-                return true;
-            }
-            cursor.sizes.retain(|&kept| kept != size);
+            FitResult::Unavailable => false,
         }
     }
 
@@ -405,6 +396,74 @@ impl Screen {
             request.set(plane, props, "IN_FENCE_FD", u64::from(fd))?;
         }
         Ok(fence)
+    }
+}
+
+pub(super) struct CursorFit<'a, S, T> {
+    pub sizes: &'a mut Vec<(u32, u32)>,
+    pub swapchain: &'a mut S,
+    pub targets: &'a mut T,
+    pub retired: &'a mut Vec<(S, T)>,
+    pub checked: &'a mut bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FitResult {
+    Kept,
+    Replaced,
+    Unavailable,
+}
+
+pub(super) fn fit_cursor_state<S, T>(
+    fit: &mut CursorFit<'_, S, T>,
+    (area, turn, lit): (Size<i32, Physical>, Transform, bool),
+    size_of: impl Fn(&S) -> (u32, u32),
+    mut allocate: impl FnMut((u32, u32)) -> Option<(S, T)>,
+    mut accepts: impl FnMut(&S) -> Option<bool>,
+) -> FitResult {
+    loop {
+        let Some(size) = cursor_size_for(fit.sizes, area, turn) else {
+            return FitResult::Unavailable;
+        };
+        if size == size_of(fit.swapchain) && *fit.checked {
+            return FitResult::Kept;
+        }
+        let last = fit.sizes.last() == Some(&size);
+        if !last && !lit {
+            return FitResult::Unavailable;
+        }
+        if size == size_of(fit.swapchain) {
+            let taken = last
+                || match accepts(fit.swapchain) {
+                    Some(taken) => taken,
+                    None => return FitResult::Unavailable,
+                };
+            *fit.checked = taken;
+            if taken {
+                return FitResult::Kept;
+            }
+            fit.sizes.retain(|&kept| kept != size);
+            continue;
+        }
+        let Some((candidate, candidate_targets)) = allocate(size) else {
+            fit.sizes.retain(|&kept| kept != size);
+            continue;
+        };
+        // The card's own size is taken as it says.
+        let taken = last
+            || match accepts(&candidate) {
+                Some(taken) => taken,
+                None => return FitResult::Unavailable,
+            };
+        if !taken {
+            fit.sizes.retain(|&kept| kept != size);
+            continue;
+        }
+        let previous = std::mem::replace(fit.swapchain, candidate);
+        let previous_targets = std::mem::replace(fit.targets, candidate_targets);
+        fit.retired.push((previous, previous_targets));
+        *fit.checked = true;
+        return FitResult::Replaced;
     }
 }
 

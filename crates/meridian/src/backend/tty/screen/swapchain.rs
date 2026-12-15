@@ -4,7 +4,7 @@ use tracing::warn;
 
 use super::{super::super::gpu::Gpu, Screen, XR24, renders};
 use crate::{
-    geometry::{Physical, Rectangle},
+    geometry::{Physical, Rectangle, Size, Transform},
     outputs::Output,
 };
 
@@ -217,13 +217,34 @@ pub(super) fn copied(
     let Some(swapchain) = swapchain.filter(|swapchain| swapchain.is_in_memory()) else {
         return true;
     };
-    copy_out(gpu, target, swapchain, slot, damage)
-        .inspect_err(|error| {
-            if !gpu.renderer.device_lost() {
-                warn!("{} could not be handed its frame: {error:#}", output.name());
-            }
-        })
-        .is_ok()
+    copy_out(
+        gpu,
+        target,
+        swapchain,
+        slot,
+        output.current_transform(),
+        damage,
+    )
+    .inspect_err(|error| {
+        if !gpu.renderer.device_lost() {
+            warn!("{} could not be handed its frame: {error:#}", output.name());
+        }
+    })
+    .is_ok()
+}
+
+pub(super) fn raw_damage_bounds(
+    damage: &[Rectangle<i32, Physical>],
+    raw_size: (u32, u32),
+    transform: Transform,
+) -> Option<Rectangle<i32, Physical>> {
+    let bounds = damage.iter().copied().reduce(Rectangle::merge)?;
+    let raw = Size::from((raw_size.0.cast_signed(), raw_size.1.cast_signed()));
+    let shown = transform.transform_size(raw);
+    let mapped = transform.invert().transform_rect_in(bounds, &shown);
+    Rectangle::from_size(raw)
+        .intersection(mapped)
+        .filter(|rect| !rect.is_empty())
 }
 
 fn copy_out(
@@ -231,24 +252,18 @@ fn copy_out(
     target: &Texture,
     swapchain: &mut Swapchain,
     slot: usize,
+    transform: Transform,
     damage: &[Rectangle<i32, Physical>],
 ) -> anyhow::Result<()> {
-    let Some(bounds) = damage.iter().copied().reduce(Rectangle::merge) else {
+    let Some(bounds) = raw_damage_bounds(damage, target.size(), transform) else {
         return Ok(());
     };
-    let image = crate::renderer::read(&mut gpu.renderer, target, bounds)?;
-    // RGBA as read back to the little-endian XRGB words of the buffer.
-    let pixels: Vec<u8> = image
-        .pixels
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .flat_map(|pixel| [pixel[2], pixel[1], pixel[0], u8::MAX])
-        .collect();
+    let mut image = crate::renderer::read(&mut gpu.renderer, target, bounds)?;
+    crate::renderer::rgba_to_bgra_in_place(&mut image.pixels, true);
     let at = (
         bounds.loc.x.max(0).cast_unsigned(),
         bounds.loc.y.max(0).cast_unsigned(),
     );
-    swapchain.write(slot, at, image.width, &pixels)?;
+    swapchain.write(slot, at, image.width, &image.pixels)?;
     Ok(())
 }

@@ -51,7 +51,7 @@ use self::{
     pacing::Wake,
     screen::Screen,
     seat::{open_motor, watch_seat},
-    session::Session,
+    session::{SeatFd, Session},
     virtual_display::VirtualDisplay,
 };
 use super::{
@@ -119,6 +119,8 @@ pub struct Tty {
     /// Whether the system power profile is `power-saver` (caps refresh <= 60 Hz seamlessly).
     power_saver: bool,
     idle_refresh_armed: bool,
+    /// Declared after `device` and `screens` so KMS handles drop before libseat closes the card.
+    _card_device: SeatFd,
 }
 
 impl Tty {
@@ -201,13 +203,7 @@ impl Tty {
             DrmNode::from_path(&path).with_context(|| format!("{} is no GPU", path.display()))?;
         info!(gpu = %path.display(), seat, "taking over the displays");
 
-        let fd = session
-            .open_device(&path)
-            .with_context(|| format!("opening {}", path.display()))?;
-        let card = rustix::fs::fstat(&fd)
-            .with_context(|| format!("reading {}", path.display()))?
-            .st_rdev;
-        let device = kms::Device::new(fd).context("driving the displays")?;
+        let (card_device, card, device) = open_card(&session, &path)?;
         // Started away from the terminal in front, as a login screen starts
         // a session, what is shown is another session's, not the console's.
         let console = match device.objects() {
@@ -299,6 +295,7 @@ impl Tty {
             failed,
             power_saver: false,
             idle_refresh_armed: false,
+            _card_device: card_device,
         })
     }
 
@@ -614,6 +611,24 @@ impl Drop for Tty {
             }
         }
     }
+}
+
+fn open_card(
+    session: &Session,
+    path: &std::path::Path,
+) -> anyhow::Result<(SeatFd, libc::dev_t, kms::Device)> {
+    let card_device = session
+        .open_device(path)
+        .with_context(|| format!("opening {}", path.display()))?;
+    let card = rustix::fs::fstat(&card_device)
+        .with_context(|| format!("reading {}", path.display()))?
+        .st_rdev;
+    let device_fd = card_device
+        .as_fd()
+        .try_clone_to_owned()
+        .with_context(|| format!("duplicating {}", path.display()))?;
+    let device = kms::Device::new(device_fd).context("driving the displays")?;
+    Ok((card_device, card, device))
 }
 
 fn fourccs_for(ten_bit: bool) -> &'static [u32] {
