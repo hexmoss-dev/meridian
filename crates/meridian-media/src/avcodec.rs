@@ -273,6 +273,7 @@ unsafe impl Send for Session {}
 )]
 struct FrameFields {
     data: [*mut u8; 8],
+    data_ptr: *const *mut u8,
     linesize: [c_int; 8],
     extended_data: *mut *mut u8,
     width: c_int,
@@ -429,6 +430,7 @@ impl Session {
                     let f = &*self.frame.cast::<AvFrameHeadV60>();
                     FrameFields {
                         data: f.data,
+                        data_ptr: ptr::addr_of!(f.data).cast(),
                         linesize: f.linesize,
                         extended_data: f.extended_data,
                         width: f.width,
@@ -442,6 +444,7 @@ impl Session {
                     let f = &*self.frame.cast::<AvFrameHeadV59>();
                     FrameFields {
                         data: f.data,
+                        data_ptr: ptr::addr_of!(f.data).cast(),
                         linesize: f.linesize,
                         extended_data: f.extended_data,
                         width: f.width,
