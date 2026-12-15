@@ -1,15 +1,25 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
-use meridian_loop::bus::{self, OBJECT_MANAGER, Objects};
-use zbus::zvariant::{OwnedObjectPath, Value};
+use meridian_loop::bus::{self, OBJECT_MANAGER, Objects, PROPERTIES};
+use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
 use crate::{
-    DEVICE_BUSY_ERROR, DRIVE_IFACE, DriveError, ENCRYPTED_IFACE, FILESYSTEM_IFACE, LockOutcome,
-    RemoveOutcome, UDISKS_ROOT, UDISKS_SERVICE, Volume, classify::has_active_siblings,
+    ALREADY_MOUNTED_ERROR, CANCELLED_ERROR, DEVICE_BUSY_ERROR, DRIVE_IFACE, DriveError,
+    ENCRYPTED_IFACE, FAILED_ERROR, FILESYSTEM_IFACE, LockOutcome, NOT_AUTHORIZED_CAN_OBTAIN_ERROR,
+    NOT_AUTHORIZED_DISMISSED_ERROR, NOT_AUTHORIZED_ERROR, RemoveOutcome, UDISKS_ROOT,
+    UDISKS_SERVICE, UnlockOutcome, Volume,
+    classify::{decode_nul_path, has_active_siblings, pick_mount_point},
 };
+
+const CLEARTEXT_MOUNT_RETRIES: usize = 15;
+const CLEARTEXT_MOUNT_DELAY: Duration = Duration::from_millis(100);
+const DBUS_UNKNOWN_INTERFACE: &str = "org.freedesktop.DBus.Error.UnknownInterface";
+const DBUS_UNKNOWN_METHOD: &str = "org.freedesktop.DBus.Error.UnknownMethod";
+const DBUS_UNKNOWN_OBJECT: &str = "org.freedesktop.DBus.Error.UnknownObject";
 
 /// Mounts `volume` via `UDisks2.Filesystem.Mount` and returns its mount path.
 ///
@@ -26,22 +36,203 @@ pub async fn mount(volume: &Volume) -> Result<PathBuf, DriveError> {
     let system = bus::system()
         .await
         .map_err(|error| DriveError::Call(error.to_string()))?;
+    call_mount(&system, &volume.object_path)
+        .await
+        .map_err(map_zbus_error)
+}
+
+/// Unlocks an encrypted `volume` with `passphrase` via `UDisks2.Encrypted.Unlock`,
+/// returning the cleartext block object path.
+///
+/// # Errors
+/// Returns [`DriveError::NotEncrypted`] when `volume` has no encrypted backing
+/// block, [`DriveError::WrongPassphrase`] when the passphrase is rejected,
+/// [`DriveError::Canceled`] when canceled or dismissed, [`DriveError::NotAuthorized`]
+/// when authorization is denied, [`DriveError::Busy`] when the device is busy, or
+/// [`DriveError::Call`] on other D-Bus failures.
+pub async fn unlock(volume: &Volume, passphrase: &str) -> Result<UnlockOutcome, DriveError> {
+    if volume.encrypted.is_none() {
+        return Err(DriveError::NotEncrypted);
+    }
+    if !volume.is_locked() {
+        return Ok(UnlockOutcome::AlreadyUnlocked(volume.object_path.clone()));
+    }
+    let system = bus::system()
+        .await
+        .map_err(|error| DriveError::Call(error.to_string()))?;
+    unlock_on(&system, volume, passphrase).await
+}
+
+/// Unlocks an encrypted `volume` with `passphrase`, resolves its cleartext block
+/// device, and mounts the resulting filesystem via `UDisks2.Filesystem.Mount`.
+///
+/// # Errors
+/// Returns [`DriveError::NotEncrypted`] for plain volumes, [`DriveError::WrongPassphrase`]
+/// for rejected passphrases, [`DriveError::Canceled`] or [`DriveError::NotAuthorized`] on
+/// auth cancellation/denial, [`DriveError::Busy`] when busy, or [`DriveError::Call`] on
+/// other D-Bus failures.
+pub async fn unlock_and_mount(volume: &Volume, passphrase: &str) -> Result<PathBuf, DriveError> {
+    if volume.encrypted.is_none() {
+        return Err(DriveError::NotEncrypted);
+    }
+    if let Some(existing) = volume.mount_point() {
+        return Ok(existing.to_path_buf());
+    }
+    let system = bus::system()
+        .await
+        .map_err(|error| DriveError::Call(error.to_string()))?;
+    unlock_and_mount_on(
+        &system,
+        volume,
+        passphrase,
+        CLEARTEXT_MOUNT_RETRIES,
+        CLEARTEXT_MOUNT_DELAY,
+    )
+    .await
+}
+
+async fn unlock_on(
+    system: &zbus::Connection,
+    volume: &Volume,
+    passphrase: &str,
+) -> Result<UnlockOutcome, DriveError> {
+    let Some(encrypted) = &volume.encrypted else {
+        return Err(DriveError::NotEncrypted);
+    };
+    if !volume.is_locked() {
+        return Ok(UnlockOutcome::AlreadyUnlocked(volume.object_path.clone()));
+    }
+    let options: HashMap<&str, Value<'_>> = HashMap::new();
+    match system
+        .call_method(
+            Some(UDISKS_SERVICE),
+            encrypted,
+            Some(ENCRYPTED_IFACE),
+            "Unlock",
+            &(passphrase, options),
+        )
+        .await
+    {
+        Ok(reply) => {
+            let (cleartext,): (OwnedObjectPath,) = reply
+                .body()
+                .deserialize()
+                .map_err(|error| DriveError::Call(error.to_string()))?;
+            Ok(UnlockOutcome::Unlocked(cleartext))
+        }
+        Err(error) => {
+            if is_already_unlocked_error(&error)
+                && let Some(cleartext) = read_cleartext_device(system, encrypted).await
+            {
+                return Ok(UnlockOutcome::AlreadyUnlocked(cleartext));
+            }
+            Err(map_unlock_error(error))
+        }
+    }
+}
+
+async fn unlock_and_mount_on(
+    system: &zbus::Connection,
+    volume: &Volume,
+    passphrase: &str,
+    retries: usize,
+    delay: Duration,
+) -> Result<PathBuf, DriveError> {
+    if volume.encrypted.is_none() {
+        return Err(DriveError::NotEncrypted);
+    }
+    if let Some(existing) = volume.mount_point() {
+        return Ok(existing.to_path_buf());
+    }
+    let outcome = unlock_on(system, volume, passphrase).await?;
+    mount_cleartext_on(system, outcome.cleartext_path(), retries, delay).await
+}
+
+async fn mount_cleartext_on(
+    system: &zbus::Connection,
+    cleartext: &OwnedObjectPath,
+    retries: usize,
+    delay: Duration,
+) -> Result<PathBuf, DriveError> {
+    for attempt in 0..=retries {
+        match call_mount(system, cleartext).await {
+            Ok(path) => return Ok(path),
+            Err(error) if is_already_mounted_error(&error) => {
+                if let Some(existing) = read_existing_mount_point(system, cleartext).await {
+                    return Ok(existing);
+                }
+                return Err(map_zbus_error(error));
+            }
+            Err(error) if is_pending_filesystem_error(&error) && attempt < retries => {
+                let _ = meridian_loop::off_thread(move || std::thread::sleep(delay)).await;
+            }
+            Err(error) => return Err(map_zbus_error(error)),
+        }
+    }
+    Err(DriveError::Call(
+        "unlocked filesystem did not appear on UDisks2".to_owned(),
+    ))
+}
+
+async fn call_mount(
+    system: &zbus::Connection,
+    object_path: &OwnedObjectPath,
+) -> Result<PathBuf, zbus::Error> {
     let options: HashMap<&str, Value<'_>> = HashMap::new();
     let reply = system
         .call_method(
             Some(UDISKS_SERVICE),
-            &volume.object_path,
+            object_path,
             Some(FILESYSTEM_IFACE),
             "Mount",
             &(options,),
         )
-        .await
-        .map_err(map_zbus_error)?;
-    let (mount_path,): (String,) = reply
-        .body()
-        .deserialize()
-        .map_err(|error| DriveError::Call(error.to_string()))?;
+        .await?;
+    let (mount_path,): (String,) = reply.body().deserialize()?;
     Ok(PathBuf::from(mount_path))
+}
+
+async fn read_cleartext_device(
+    system: &zbus::Connection,
+    encrypted: &OwnedObjectPath,
+) -> Option<OwnedObjectPath> {
+    let reply = system
+        .call_method(
+            Some(UDISKS_SERVICE),
+            encrypted,
+            Some(PROPERTIES),
+            "Get",
+            &(ENCRYPTED_IFACE, "CleartextDevice"),
+        )
+        .await
+        .ok()?;
+    let (value,): (OwnedValue,) = reply.body().deserialize().ok()?;
+    let path = OwnedObjectPath::try_from(value).ok()?;
+    (path.as_str() != "/").then_some(path)
+}
+
+async fn read_existing_mount_point(
+    system: &zbus::Connection,
+    cleartext: &OwnedObjectPath,
+) -> Option<PathBuf> {
+    let reply = system
+        .call_method(
+            Some(UDISKS_SERVICE),
+            cleartext,
+            Some(PROPERTIES),
+            "Get",
+            &(FILESYSTEM_IFACE, "MountPoints"),
+        )
+        .await
+        .ok()?;
+    let (value,): (OwnedValue,) = reply.body().deserialize().ok()?;
+    let raw = Vec::<Vec<u8>>::try_from(value).ok()?;
+    let points: Vec<PathBuf> = raw
+        .into_iter()
+        .map(decode_nul_path)
+        .filter(|path| !path.as_os_str().is_empty())
+        .collect();
+    pick_mount_point(&points)
 }
 
 /// Safely removes `volume`: unmounts if mounted, locks its `Encrypted` backing
@@ -232,12 +423,61 @@ async fn call_void(
 
 fn map_zbus_error(error: zbus::Error) -> DriveError {
     match error {
-        zbus::Error::MethodError(name, ..) if name.as_str() == DEVICE_BUSY_ERROR => {
-            DriveError::Busy(Vec::new())
-        }
-        zbus::Error::MethodError(_, Some(message), _) => DriveError::Call(message),
+        zbus::Error::MethodError(name, message, _) => match name.as_str() {
+            DEVICE_BUSY_ERROR => DriveError::Busy(Vec::new()),
+            CANCELLED_ERROR | NOT_AUTHORIZED_DISMISSED_ERROR => DriveError::Canceled,
+            NOT_AUTHORIZED_ERROR | NOT_AUTHORIZED_CAN_OBTAIN_ERROR => {
+                DriveError::NotAuthorized(message.unwrap_or_else(|| name.to_string()))
+            }
+            _ => DriveError::Call(message.unwrap_or_else(|| name.to_string())),
+        },
         other => DriveError::Call(other.to_string()),
     }
+}
+
+fn map_unlock_error(error: zbus::Error) -> DriveError {
+    if let zbus::Error::MethodError(ref name, Some(ref message), _) = error
+        && name.as_str() == FAILED_ERROR
+        && is_wrong_passphrase_message(message)
+    {
+        return DriveError::WrongPassphrase;
+    }
+    map_zbus_error(error)
+}
+
+fn is_wrong_passphrase_message(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("incorrect passphrase")
+        || lower.contains("wrong passphrase")
+        || lower.contains("no key available")
+        || lower.contains("operation not permitted")
+}
+
+fn is_already_unlocked_error(error: &zbus::Error) -> bool {
+    matches!(
+        error,
+        zbus::Error::MethodError(name, Some(message), _)
+            if name.as_str() == FAILED_ERROR
+                && message.to_ascii_lowercase().contains("already unlocked")
+    )
+}
+
+fn is_already_mounted_error(error: &zbus::Error) -> bool {
+    matches!(
+        error,
+        zbus::Error::MethodError(name, ..) if name.as_str() == ALREADY_MOUNTED_ERROR
+    )
+}
+
+fn is_pending_filesystem_error(error: &zbus::Error) -> bool {
+    matches!(
+        error,
+        zbus::Error::MethodError(name, ..)
+            if matches!(
+                name.as_str(),
+                DBUS_UNKNOWN_INTERFACE | DBUS_UNKNOWN_METHOD | DBUS_UNKNOWN_OBJECT
+            )
+    )
 }
 
 /// Processes holding an open file descriptor, working directory, root, or
@@ -359,6 +599,31 @@ mod tests {
         ZBus(zbus::Error),
         DeviceBusy(String),
         Failed(String),
+        Cancelled(String),
+        NotAuthorized(String),
+        NotAuthorizedDismissed(String),
+        AlreadyMounted(String),
+    }
+
+    #[derive(Clone)]
+    enum FakeUnlockBehavior {
+        Succeed {
+            expected_passphrase: String,
+            cleartext: String,
+        },
+        AlreadyUnlocked {
+            cleartext: String,
+        },
+        Cancelled,
+        NotAuthorizedDismissed,
+        NotAuthorized,
+        OtherFailure(String),
+    }
+
+    #[derive(Clone)]
+    enum FakeMountBehavior {
+        Succeed(String),
+        AlreadyMounted(Vec<Vec<u8>>),
     }
 
     struct PrivateBus {
@@ -395,10 +660,37 @@ mod tests {
     struct FakeFs {
         log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
         busy: bool,
+        mount_behavior: FakeMountBehavior,
     }
 
     #[zbus::interface(name = "org.freedesktop.UDisks2.Filesystem")]
     impl FakeFs {
+        #[zbus(property)]
+        fn mount_points(&self) -> Vec<Vec<u8>> {
+            match &self.mount_behavior {
+                FakeMountBehavior::AlreadyMounted(points) => points.clone(),
+                FakeMountBehavior::Succeed(_) => Vec::new(),
+            }
+        }
+
+        #[expect(
+            clippy::needless_pass_by_value,
+            reason = "zbus interface macro deserializes D-Bus method arguments by value"
+        )]
+        fn mount(
+            &self,
+            options: HashMap<String, zbus::zvariant::OwnedValue>,
+        ) -> Result<String, FakeUdisksError> {
+            let _ = options;
+            self.log.lock().unwrap().push("Mount".to_owned());
+            match &self.mount_behavior {
+                FakeMountBehavior::Succeed(path) => Ok(path.clone()),
+                FakeMountBehavior::AlreadyMounted(_) => Err(FakeUdisksError::AlreadyMounted(
+                    "Device is already mounted".to_owned(),
+                )),
+            }
+        }
+
         #[expect(
             clippy::needless_pass_by_value,
             reason = "zbus interface macro deserializes D-Bus method arguments by value"
@@ -425,10 +717,65 @@ mod tests {
     struct FakeEncrypted {
         log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
         fail: bool,
+        unlock_behavior: FakeUnlockBehavior,
     }
 
     #[zbus::interface(name = "org.freedesktop.UDisks2.Encrypted")]
     impl FakeEncrypted {
+        #[zbus(property)]
+        fn cleartext_device(&self) -> OwnedObjectPath {
+            match &self.unlock_behavior {
+                FakeUnlockBehavior::AlreadyUnlocked { cleartext } => {
+                    OwnedObjectPath::try_from(cleartext.clone()).unwrap()
+                }
+                _ => OwnedObjectPath::try_from("/".to_owned()).unwrap(),
+            }
+        }
+
+        #[expect(
+            clippy::needless_pass_by_value,
+            reason = "zbus interface macro deserializes D-Bus method arguments by value"
+        )]
+        fn unlock(
+            &self,
+            passphrase: String,
+            options: HashMap<String, zbus::zvariant::OwnedValue>,
+        ) -> Result<OwnedObjectPath, FakeUdisksError> {
+            let _ = options;
+            self.log.lock().unwrap().push("Unlock".to_owned());
+            match &self.unlock_behavior {
+                FakeUnlockBehavior::Succeed {
+                    expected_passphrase,
+                    cleartext,
+                } => {
+                    if passphrase == *expected_passphrase {
+                        Ok(OwnedObjectPath::try_from(cleartext.clone()).unwrap())
+                    } else {
+                        Err(FakeUdisksError::Failed(
+                            "Error unlocking /dev/sdb1: Failed to activate device: Operation not permitted"
+                                .to_owned(),
+                        ))
+                    }
+                }
+                FakeUnlockBehavior::AlreadyUnlocked { .. } => Err(FakeUdisksError::Failed(
+                    "Error unlocking /dev/sdb1: Device /dev/sdb1 is already unlocked as /dev/dm-0"
+                        .to_owned(),
+                )),
+                FakeUnlockBehavior::Cancelled => {
+                    Err(FakeUdisksError::Cancelled("Operation canceled".to_owned()))
+                }
+                FakeUnlockBehavior::NotAuthorizedDismissed => Err(
+                    FakeUdisksError::NotAuthorizedDismissed("Authentication dismissed".to_owned()),
+                ),
+                FakeUnlockBehavior::NotAuthorized => Err(FakeUdisksError::NotAuthorized(
+                    "Not authorized to perform operation".to_owned(),
+                )),
+                FakeUnlockBehavior::OtherFailure(message) => {
+                    Err(FakeUdisksError::Failed(message.clone()))
+                }
+            }
+        }
+
         #[expect(
             clippy::needless_pass_by_value,
             reason = "zbus interface macro deserializes D-Bus method arguments by value"
@@ -480,6 +827,28 @@ mod tests {
         zbus::Connection,
         std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     ) {
+        fake_udisks_bus_with(
+            fs_busy,
+            lock_fail,
+            FakeUnlockBehavior::Succeed {
+                expected_passphrase: "secret".to_owned(),
+                cleartext: "/org/freedesktop/UDisks2/block_devices/dm_0".to_owned(),
+            },
+            FakeMountBehavior::Succeed("/run/media/alice/Vault".to_owned()),
+        )
+    }
+
+    fn fake_udisks_bus_with(
+        fs_busy: bool,
+        lock_fail: bool,
+        unlock_behavior: FakeUnlockBehavior,
+        mount_behavior: FakeMountBehavior,
+    ) -> (
+        PrivateBus,
+        zbus::Connection,
+        zbus::Connection,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
         let bus = PrivateBus::start();
         let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let (server, client) = zbus::block_on(async {
@@ -492,6 +861,7 @@ mod tests {
                     FakeFs {
                         log: std::sync::Arc::clone(&log),
                         busy: fs_busy,
+                        mount_behavior,
                     },
                 )
                 .unwrap()
@@ -500,6 +870,7 @@ mod tests {
                     FakeEncrypted {
                         log: std::sync::Arc::clone(&log),
                         fail: lock_fail,
+                        unlock_behavior,
                     },
                 )
                 .unwrap()
@@ -521,6 +892,32 @@ mod tests {
             (server, client)
         });
         (bus, server, client, log)
+    }
+
+    fn locked_luks_volume() -> Volume {
+        let enc_path =
+            OwnedObjectPath::try_from("/org/freedesktop/UDisks2/block_devices/sdb1".to_owned())
+                .unwrap();
+        Volume {
+            object_path: enc_path.clone(),
+            device: PathBuf::from("/dev/sdb1"),
+            uuid: String::new(),
+            label: "Vault".to_owned(),
+            fs_type: "crypto_LUKS".to_owned(),
+            size: 0,
+            name: "Vault".to_owned(),
+            icon: "drive-removable-media-encrypted".to_owned(),
+            state: VolumeState::Locked,
+            drive: Some(
+                OwnedObjectPath::try_from("/org/freedesktop/UDisks2/drives/usb".to_owned())
+                    .unwrap(),
+            ),
+            encrypted: Some(enc_path),
+            removable: true,
+            ejectable: false,
+            can_power_off: true,
+            read_only: false,
+        }
     }
 
     fn unlocked_luks_volume(state: VolumeState, ejectable: bool) -> Volume {
@@ -675,5 +1072,257 @@ mod tests {
                 other => panic!("{op}: expected DriveError::Busy, got {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn unlock_rejects_plain_volume_and_short_circuits_already_unlocked() {
+        let plain = sample_volume(VolumeState::Unmounted);
+        assert_eq!(
+            zbus::block_on(unlock(&plain, "secret")),
+            Err(DriveError::NotEncrypted)
+        );
+        assert_eq!(
+            zbus::block_on(unlock_and_mount(&plain, "secret")),
+            Err(DriveError::NotEncrypted)
+        );
+
+        let unlocked = unlocked_luks_volume(VolumeState::Unmounted, false);
+        assert_eq!(
+            zbus::block_on(unlock(&unlocked, "secret")),
+            Ok(UnlockOutcome::AlreadyUnlocked(unlocked.object_path.clone()))
+        );
+
+        let mounted = unlocked_luks_volume(
+            VolumeState::Mounted {
+                mount_point: PathBuf::from("/run/media/alice/Vault"),
+                mount_points: vec![PathBuf::from("/run/media/alice/Vault")],
+            },
+            false,
+        );
+        assert_eq!(
+            zbus::block_on(unlock_and_mount(&mounted, "secret")),
+            Ok(PathBuf::from("/run/media/alice/Vault"))
+        );
+    }
+
+    #[test]
+    fn unlock_succeeds_and_rejects_wrong_passphrase() {
+        let (_bus, _server, client, log) = fake_udisks_bus(false, false);
+        let locked = locked_luks_volume();
+
+        let wrong = zbus::block_on(unlock_on(&client, &locked, "bad-pass"));
+        assert_eq!(wrong, Err(DriveError::WrongPassphrase));
+
+        let ok = zbus::block_on(unlock_on(&client, &locked, "secret"));
+        assert_eq!(
+            ok,
+            Ok(UnlockOutcome::Unlocked(
+                OwnedObjectPath::try_from("/org/freedesktop/UDisks2/block_devices/dm_0".to_owned())
+                    .unwrap()
+            ))
+        );
+        assert_eq!(*log.lock().unwrap(), vec!["Unlock", "Unlock"]);
+    }
+
+    #[test]
+    fn unlock_distinguishes_canceled_not_authorized_and_other_errors() {
+        let locked = locked_luks_volume();
+
+        let (_bus, _server, client, _) = fake_udisks_bus_with(
+            false,
+            false,
+            FakeUnlockBehavior::Cancelled,
+            FakeMountBehavior::Succeed("/run/media/alice/Vault".to_owned()),
+        );
+        assert_eq!(
+            zbus::block_on(unlock_on(&client, &locked, "secret")),
+            Err(DriveError::Canceled)
+        );
+
+        let (_bus, _server, client, _) = fake_udisks_bus_with(
+            false,
+            false,
+            FakeUnlockBehavior::NotAuthorizedDismissed,
+            FakeMountBehavior::Succeed("/run/media/alice/Vault".to_owned()),
+        );
+        assert_eq!(
+            zbus::block_on(unlock_on(&client, &locked, "secret")),
+            Err(DriveError::Canceled)
+        );
+
+        let (_bus, _server, client, _) = fake_udisks_bus_with(
+            false,
+            false,
+            FakeUnlockBehavior::NotAuthorized,
+            FakeMountBehavior::Succeed("/run/media/alice/Vault".to_owned()),
+        );
+        assert!(matches!(
+            zbus::block_on(unlock_on(&client, &locked, "secret")),
+            Err(DriveError::NotAuthorized(_))
+        ));
+
+        let (_bus, _server, client, _) = fake_udisks_bus_with(
+            false,
+            false,
+            FakeUnlockBehavior::OtherFailure("I/O error reading LUKS header".to_owned()),
+            FakeMountBehavior::Succeed("/run/media/alice/Vault".to_owned()),
+        );
+        assert!(matches!(
+            zbus::block_on(unlock_on(&client, &locked, "secret")),
+            Err(DriveError::Call(ref msg)) if msg.contains("I/O error")
+        ));
+    }
+
+    #[test]
+    fn unlock_resolves_cleartext_when_bus_reports_already_unlocked() {
+        let cleartext = "/org/freedesktop/UDisks2/block_devices/dm_0".to_owned();
+        let (_bus, _server, client, _) = fake_udisks_bus_with(
+            false,
+            false,
+            FakeUnlockBehavior::AlreadyUnlocked {
+                cleartext: cleartext.clone(),
+            },
+            FakeMountBehavior::Succeed("/run/media/alice/Vault".to_owned()),
+        );
+        let locked = locked_luks_volume();
+        let outcome = zbus::block_on(unlock_on(&client, &locked, "secret"));
+        assert_eq!(
+            outcome,
+            Ok(UnlockOutcome::AlreadyUnlocked(
+                OwnedObjectPath::try_from(cleartext).unwrap()
+            ))
+        );
+    }
+
+    #[test]
+    fn unlock_and_mount_unlocks_then_mounts_cleartext_and_stops_on_wrong_passphrase() {
+        let (_bus, _server, client, log) = fake_udisks_bus(false, false);
+        let locked = locked_luks_volume();
+
+        let wrong = zbus::block_on(unlock_and_mount_on(
+            &client,
+            &locked,
+            "nope",
+            2,
+            Duration::from_millis(1),
+        ));
+        assert_eq!(wrong, Err(DriveError::WrongPassphrase));
+        assert_eq!(*log.lock().unwrap(), vec!["Unlock"]);
+
+        log.lock().unwrap().clear();
+        let mounted = zbus::block_on(unlock_and_mount_on(
+            &client,
+            &locked,
+            "secret",
+            2,
+            Duration::from_millis(1),
+        ));
+        assert_eq!(mounted, Ok(PathBuf::from("/run/media/alice/Vault")));
+        assert_eq!(*log.lock().unwrap(), vec!["Unlock", "Mount"]);
+    }
+
+    struct FakePendingFs {
+        log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        pending_attempts: usize,
+        attempts: std::sync::atomic::AtomicUsize,
+        mount_path: String,
+    }
+
+    #[zbus::interface(name = "org.freedesktop.UDisks2.Filesystem")]
+    impl FakePendingFs {
+        #[expect(
+            clippy::needless_pass_by_value,
+            reason = "zbus interface macro deserializes D-Bus method arguments by value"
+        )]
+        fn mount(
+            &self,
+            options: HashMap<String, zbus::zvariant::OwnedValue>,
+        ) -> Result<String, zbus::fdo::Error> {
+            let _ = options;
+            let attempt = self
+                .attempts
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.log.lock().unwrap().push("Mount".to_owned());
+            if attempt < self.pending_attempts {
+                return Err(zbus::fdo::Error::UnknownInterface(
+                    "interface not yet registered".to_owned(),
+                ));
+            }
+            Ok(self.mount_path.clone())
+        }
+    }
+
+    #[test]
+    fn unlock_and_mount_retries_pending_filesystem_and_handles_already_mounted() {
+        let locked = locked_luks_volume();
+
+        let bus = PrivateBus::start();
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (_server, client) = zbus::block_on(async {
+            let server = zbus::connection::Builder::address(bus.address.as_str())
+                .unwrap()
+                .name(UDISKS_SERVICE)
+                .unwrap()
+                .serve_at(
+                    "/org/freedesktop/UDisks2/block_devices/dm_0",
+                    FakePendingFs {
+                        log: std::sync::Arc::clone(&log),
+                        pending_attempts: 2,
+                        attempts: std::sync::atomic::AtomicUsize::new(0),
+                        mount_path: "/run/media/alice/Vault".to_owned(),
+                    },
+                )
+                .unwrap()
+                .serve_at(
+                    "/org/freedesktop/UDisks2/block_devices/sdb1",
+                    FakeEncrypted {
+                        log: std::sync::Arc::clone(&log),
+                        fail: false,
+                        unlock_behavior: FakeUnlockBehavior::Succeed {
+                            expected_passphrase: "secret".to_owned(),
+                            cleartext: "/org/freedesktop/UDisks2/block_devices/dm_0".to_owned(),
+                        },
+                    },
+                )
+                .unwrap()
+                .build()
+                .await
+                .unwrap();
+            let client = zbus::connection::Builder::address(bus.address.as_str())
+                .unwrap()
+                .build()
+                .await
+                .unwrap();
+            (server, client)
+        });
+        let mounted = zbus::block_on(unlock_and_mount_on(
+            &client,
+            &locked,
+            "secret",
+            4,
+            Duration::from_millis(1),
+        ));
+        assert_eq!(mounted, Ok(PathBuf::from("/run/media/alice/Vault")));
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec!["Unlock", "Mount", "Mount", "Mount"]
+        );
+
+        let (_bus, _server, client, _) = fake_udisks_bus_with(
+            false,
+            false,
+            FakeUnlockBehavior::AlreadyUnlocked {
+                cleartext: "/org/freedesktop/UDisks2/block_devices/dm_0".to_owned(),
+            },
+            FakeMountBehavior::AlreadyMounted(vec![b"/run/media/alice/Vault\0".to_vec()]),
+        );
+        let existing = zbus::block_on(unlock_and_mount_on(
+            &client,
+            &locked,
+            "secret",
+            1,
+            Duration::from_millis(1),
+        ));
+        assert_eq!(existing, Ok(PathBuf::from("/run/media/alice/Vault")));
     }
 }

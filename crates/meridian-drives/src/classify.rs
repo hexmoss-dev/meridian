@@ -275,7 +275,7 @@ fn flag(properties: &Properties, key: &str) -> bool {
     bus::get::<bool>(properties, key).unwrap_or(false)
 }
 
-fn decode_nul_path(mut bytes: Vec<u8>) -> PathBuf {
+pub(crate) fn decode_nul_path(mut bytes: Vec<u8>) -> PathBuf {
     if bytes.last() == Some(&0) {
         bytes.pop();
     }
