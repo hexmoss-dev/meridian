@@ -291,7 +291,7 @@ pub(super) fn ask_for_icons_and_fonts(state: &mut State, surface: &WlSurface) {
 }
 
 impl State {
-    pub(crate) fn show_canvases_drawn(&mut self) {
+    pub(crate) fn show_canvases_drawn(&mut self) -> bool {
         let theme = &self.shell.desktop.look.icon_theme;
         let icons = &self.backend.gpu().assets.theme_icons;
         let mut ready = Vec::new();
@@ -314,10 +314,12 @@ impl State {
             }
             !drawn
         });
+        let unblocked = !ready.is_empty();
         for (id, client) in ready {
             self.backend
                 .log_event("icons", format_args!("surface={id}"));
             crate::compositor::blocker_cleared(self, &client);
         }
+        unblocked
     }
 }

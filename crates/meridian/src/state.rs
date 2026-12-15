@@ -1062,17 +1062,23 @@ impl State {
             .insert_source(icons, |(), (), state| {
                 let started = Instant::now();
                 let gpu = state.backend.gpu_mut();
+                let before = gpu.assets.theme_icons.changes();
                 let (taken, painted) = gpu
                     .assets
                     .theme_icons
                     .take_up(&mut gpu.renderer, &mut gpu.assets.raster.borrow_mut());
-                let ms = started.elapsed().as_secs_f64() * 1000.0;
-                state.backend.log_event(
-                    "taken",
-                    format_args!("icons={taken} painted={painted} ms={ms:.2}"),
-                );
-                state.show_canvases_drawn();
-                state.queue_frame();
+                let changed = gpu.assets.theme_icons.changes() != before;
+                if taken > 0 || changed {
+                    let ms = started.elapsed().as_secs_f64() * 1000.0;
+                    state.backend.log_event(
+                        "taken",
+                        format_args!("icons={taken} painted={painted} ms={ms:.2}"),
+                    );
+                }
+                let unblocked = state.show_canvases_drawn();
+                if taken > 0 || changed || unblocked {
+                    state.queue_frame();
+                }
             })
             .map_err(|error| anyhow::anyhow!("watching icons decoded: {}", error.error))?;
         let icon_wake = Arc::clone(&self.icon_wake);
