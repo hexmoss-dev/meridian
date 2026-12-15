@@ -70,15 +70,37 @@ impl State {
     }
 
     pub(crate) fn tty_refresh_policy(&mut self) {
-        let idle_enabled = self.shell.desktop.idle_refresh_step_down;
-        let now = Instant::now();
-        let Some(tty) = self.tty() else {
+        self.apply_tty_refresh_policy(Instant::now(), false);
+    }
+
+    pub(crate) fn tty_note_input(&mut self, now: Instant) {
+        self.apply_tty_refresh_policy(now, true);
+    }
+
+    fn apply_tty_refresh_policy(&mut self, now: Instant, note_input: bool) {
+        let crate::backend::Backend::Tty(tty) = &mut self.backend else {
             return;
         };
         let saving = tty.power_saver;
+        let adaptive_enabled = self.shell.desktop.idle_refresh_step_down;
+        let animating = self.shell.animating();
         let mut changed = false;
         for screen in &mut tty.screens {
-            changed |= screen.apply_refresh_policy(&tty.device, saving, idle_enabled, now);
+            if note_input {
+                screen.refresh_policy.note_input();
+            }
+            let app_cap_hz = self.shell.refresh_cap_on(&screen.output);
+            changed |= screen.apply_refresh_policy(
+                &tty.device,
+                refresh::TargetInputs {
+                    power_saver: saving,
+                    adaptive_enabled,
+                    following: screen.following() || screen.wanted.vrr,
+                    animating,
+                    app_cap_hz,
+                    now,
+                },
+            );
         }
         if changed {
             self.queue_frame();
@@ -89,34 +111,39 @@ impl State {
         let Some(tty) = self.tty() else {
             return;
         };
-        let mut any_idle = false;
+        let mut next_due: Option<Duration> = None;
         for screen in &mut tty.screens {
             if !screen.queued && !screen.dark {
                 screen.refresh_policy.note_idle(now);
-                any_idle = true;
+                if let Some(remaining) = screen.refresh_policy.next_deadline(now) {
+                    next_due = Some(next_due.map_or(remaining, |best| best.min(remaining)));
+                }
             }
         }
-        if !any_idle || tty.idle_refresh_armed {
+        let Some(delay) = next_due else {
+            return;
+        };
+        if tty.idle_refresh_armed {
             return;
         }
         tty.idle_refresh_armed = true;
-        let _ =
-            tty.handle
-                .insert_source(Timer::from_duration(refresh::IDLE_DWELL), |_, (), state| {
-                    state.tty_idle_refresh();
-                    TimeoutAction::Drop
-                });
+        let _ = tty
+            .handle
+            .insert_source(Timer::from_duration(delay), |_, (), state| {
+                state.tty_idle_refresh();
+                TimeoutAction::Drop
+            });
     }
 
     fn tty_idle_refresh(&mut self) {
-        let idle_enabled = self.shell.desktop.idle_refresh_step_down;
-        let animating = self.shell.animating();
         let now = Instant::now();
-        let Some(tty) = self.tty() else {
+        let crate::backend::Backend::Tty(tty) = &mut self.backend else {
             return;
         };
         tty.idle_refresh_armed = false;
-        if !idle_enabled || animating {
+        let adaptive_enabled = self.shell.desktop.idle_refresh_step_down;
+        let animating = self.shell.animating();
+        if !adaptive_enabled || animating {
             return;
         }
         let saving = tty.power_saver;
@@ -124,8 +151,19 @@ impl State {
         let mut next_due: Option<Duration> = None;
         for screen in &mut tty.screens {
             if !screen.queued && !screen.dark {
-                changed |= screen.apply_refresh_policy(&tty.device, saving, true, now);
-                if let Some(remaining) = screen.refresh_policy.idle_remaining(now) {
+                let app_cap_hz = self.shell.refresh_cap_on(&screen.output);
+                changed |= screen.apply_refresh_policy(
+                    &tty.device,
+                    refresh::TargetInputs {
+                        power_saver: saving,
+                        adaptive_enabled: true,
+                        following: screen.following() || screen.wanted.vrr,
+                        animating: false,
+                        app_cap_hz,
+                        now,
+                    },
+                );
+                if let Some(remaining) = screen.refresh_policy.next_deadline(now) {
                     next_due = Some(next_due.map_or(remaining, |best| best.min(remaining)));
                 }
             }
@@ -271,11 +309,7 @@ impl State {
             if let Some(feedback) = screen.feedback.take() {
                 send_flip_feedback(feedback, screen, flip.sequence, hw_clock);
             }
-            if !screen.dark && !screen.refresh_policy.probed() {
-                screen
-                    .refresh_policy
-                    .probe(&tty.device, &screen.crtc, &screen.modes);
-            }
+            screen.ensure_seamless_probed(&tty.device);
             let drawn = screen.flip.ended;
             let hitch = screen.flip.hitch;
             let followed = tty.session.is_active() && screen.commit_ahead(&tty.device);

@@ -154,6 +154,7 @@ impl State {
                 self.follow_rule(id, &was, &rule);
             }
         }
+        self.tty_refresh_policy();
     }
 
     fn follow_rule(&mut self, id: WindowId, was: &WindowRule, rule: &WindowRule) {

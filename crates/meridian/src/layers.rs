@@ -12,12 +12,14 @@ use std::{
     time::Instant,
 };
 
+use wayland_protocols::wp::content_type::v1::server::wp_content_type_v1::Type as ContentType;
 use wayland_protocols_wlr::layer_shell::v1::server::zwlr_layer_surface_v1::Anchor;
 use wayland_server::protocol::wl_surface::WlSurface;
 
 use crate::{
     animation::{Kind, Pose},
     compositor::{TraversalAction, with_surface_tree_downward},
+    content_type::window_content,
     geometry::{Logical, Point, Rectangle, Size},
     glass::pictured_glass,
     on_screen_keyboard,
@@ -26,7 +28,7 @@ use crate::{
     scene,
     shell::output_area,
     state::{Leaving, Shell, State},
-    window::Window,
+    window::{Window, WindowId, center},
     xdg::popups_of,
 };
 
@@ -124,6 +126,36 @@ pub fn layer_location(output: &Output, layer: &LayerSurface) -> Option<Point<i32
     Some(geometry.loc + output.current_location())
 }
 
+/// A visible window eligible for automatic seamless video cadence step-down.
+#[derive(Debug, Clone, Copy)]
+pub struct VideoCandidate {
+    pub id: WindowId,
+    pub frames: u64,
+    pub committed: Instant,
+    pub explicit_video: bool,
+}
+
+fn dominant_on(window: &Window, area: Rectangle<i32, Logical>) -> bool {
+    if window.fullscreen() || window.covering.is_some() || window.maximized() {
+        return true;
+    }
+    let Some(overlap) = window.frame().intersection(area) else {
+        return false;
+    };
+    let output_px = i64::from(area.size.w.max(0)) * i64::from(area.size.h.max(0));
+    let overlap_px = i64::from(overlap.size.w.max(0)) * i64::from(overlap.size.h.max(0));
+    output_px > 0 && overlap_px * 10 >= output_px * 6
+}
+
+fn candidate_from(window: &Window, explicit_video: bool) -> VideoCandidate {
+    VideoCandidate {
+        id: window.id,
+        frames: window.frames,
+        committed: window.committed,
+        explicit_video,
+    }
+}
+
 impl Shell {
     /// The layers shown over the windows on an output, topmost first: a
     /// fullscreen window in front covers all but the overlay, unless the
@@ -179,6 +211,82 @@ impl Shell {
                     && (window.fullscreen() || window.covering.is_some() || window.maximized())
             })
             .filter(|window| window.fullscreen() || window.covering.is_some())
+    }
+
+    fn window_on_output(&self, window: &Window, area: Rectangle<i32, Logical>) -> bool {
+        let frame = window.frame();
+        let mid = center(frame).to_i32_round();
+        if area.contains(mid) {
+            return true;
+        }
+        frame.overlaps(area)
+            && self
+                .outputs
+                .iter()
+                .all(|other| !output_area(other).contains(mid))
+    }
+
+    /// Visible foreground or covering video window on `output`, preferring
+    /// `wp_content_type_v1` `Type::Video` and excluding `Type::Game`.
+    pub fn video_candidate(&self, output: &Output) -> Option<VideoCandidate> {
+        if self.overview.is_some() || self.locked.is_some() {
+            return None;
+        }
+        if let Some(cover) = self.covering_in_front(output) {
+            return match window_content(cover.wl_surface()) {
+                ContentType::Game | ContentType::Photo => None,
+                ContentType::Video => Some(candidate_from(cover, true)),
+                _ => Some(candidate_from(cover, false)),
+            };
+        }
+        let area = output_area(output);
+        if self.windows.iter().any(|window| {
+            window.activated
+                && self.shows(window)
+                && self.window_on_output(window, area)
+                && window_content(window.wl_surface()) == ContentType::Game
+        }) {
+            return None;
+        }
+        let mut dominant_fallback = None;
+        for window in self.windows.iter().rev().filter(|window| {
+            self.shows(window) && window.frame().overlaps(area) && !self.covered(window)
+        }) {
+            match window_content(window.wl_surface()) {
+                ContentType::Video => return Some(candidate_from(window, true)),
+                ContentType::None if dominant_fallback.is_none() && dominant_on(window, area) => {
+                    dominant_fallback = Some(candidate_from(window, false));
+                }
+                _ => {}
+            }
+        }
+        dominant_fallback
+    }
+
+    /// Seamless per-app refresh-rate cap in hertz active on `output`, if any.
+    pub fn refresh_cap_on(&self, output: &Output) -> Option<u32> {
+        if self.overview.is_some() || self.locked.is_some() || self.desktop.window_rules.is_empty()
+        {
+            return None;
+        }
+        let area = output_area(output);
+        if let Some(focused) = self.windows.iter().find(|window| {
+            window.activated && self.shows(window) && self.window_on_output(window, area)
+        }) {
+            return self.window_refresh_cap(focused);
+        }
+        self.covering_in_front(output)
+            .and_then(|window| self.window_refresh_cap(window))
+    }
+
+    fn window_refresh_cap(&self, window: &Window) -> Option<u32> {
+        crate::settings::window_rule(
+            &self.desktop.window_rules,
+            &window.app_id(),
+            &window.title(),
+            &window.tag(),
+        )
+        .and_then(|rule| rule.refresh_cap)
     }
 
     /// The window whose frames a display's refresh follows where it varies:

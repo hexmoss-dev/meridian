@@ -41,6 +41,7 @@ fn does(rule: &WindowRule) -> Vec<String> {
             .map(|shadow| format!("shadow {}", on_off(shadow))),
         rule.hidden_from_captures
             .then(|| "hidden from captures".to_owned()),
+        rule.refresh_cap.map(|hz| format!("refresh cap {hz} Hz")),
     ]
     .into_iter()
     .flatten()

@@ -33,6 +33,8 @@ pub struct WindowRule {
     pub shadow: Option<bool>,
     /// Black in screenshots, recordings and screen sharing.
     pub hidden_from_captures: bool,
+    /// Seamless refresh-rate cap in hertz while this window is active.
+    pub refresh_cap: Option<u32>,
 }
 
 /// The least opacity a rule can give, so a window is never lost.
@@ -67,6 +69,7 @@ impl WindowRule {
             titlebar: kept.titlebar,
             shadow: kept.shadow,
             hidden_from_captures: kept.hidden_from_captures,
+            refresh_cap: kept.refresh_cap.filter(|&hz| hz > 0),
         }
     }
 }
@@ -99,6 +102,7 @@ pub fn window_rule(
             titlebar: later.titlebar.or(earlier.titlebar),
             shadow: later.shadow.or(earlier.shadow),
             hidden_from_captures: later.hidden_from_captures || earlier.hidden_from_captures,
+            refresh_cap: later.refresh_cap.or(earlier.refresh_cap),
             ..later
         })
 }
@@ -201,5 +205,38 @@ mod tests {
         assert!(matched("Re: Lunch", "composer"));
         assert!(!matched("Inbox", "main window"));
         assert!(!matched("Inbox", ""));
+    }
+
+    #[test]
+    fn refresh_cap_ignores_zero_and_later_rule_wins() {
+        let kept = groups::WindowRules {
+            rules: vec![
+                groups::WindowRule {
+                    app_id: "org.example.Game".to_owned(),
+                    refresh_cap: Some(60),
+                    ..groups::WindowRule::default()
+                },
+                groups::WindowRule {
+                    title: "Cutscene".to_owned(),
+                    refresh_cap: Some(30),
+                    ..groups::WindowRule::default()
+                },
+                groups::WindowRule {
+                    title: "Invalid".to_owned(),
+                    refresh_cap: Some(0),
+                    ..groups::WindowRule::default()
+                },
+            ],
+        };
+        let rules = read_window_rules(&kept);
+        assert_eq!(rules[0].refresh_cap, Some(60));
+        assert_eq!(rules[1].refresh_cap, Some(30));
+        assert_eq!(rules[2].refresh_cap, None);
+
+        let merged = window_rule(&rules, "org.example.Game", "Cutscene", "").unwrap();
+        assert_eq!(merged.refresh_cap, Some(30));
+
+        let fallback = window_rule(&rules, "org.example.Game", "Invalid", "").unwrap();
+        assert_eq!(fallback.refresh_cap, Some(60));
     }
 }

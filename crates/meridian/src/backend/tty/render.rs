@@ -229,15 +229,7 @@ impl Tty {
                 return ScreenOutcome::default();
             }
         }
-        if ctx.asked.first.is_some() || ctx.animating || ctx.pointing.moved {
-            screen.refresh_policy.note_activity();
-        }
-        screen.apply_refresh_policy(
-            &self.device,
-            self.power_saver,
-            shell.desktop.idle_refresh_step_down,
-            ctx.now,
-        );
+        update_screen_refresh_policy(screen, &self.device, self.power_saver, shell, ctx);
         if screen.dark {
             screen.dark = false;
             screen.forget_queued();
@@ -455,6 +447,43 @@ impl Tty {
             Err(_) => {}
         }
     }
+}
+
+fn update_screen_refresh_policy(
+    screen: &mut Screen,
+    device: &kms::Device,
+    power_saver: bool,
+    shell: &Shell,
+    ctx: &RenderPass,
+) {
+    let video_advanced = if let Some(candidate) = shell.video_candidate(&screen.output) {
+        screen.refresh_policy.note_video_candidate(
+            candidate.id,
+            candidate.frames,
+            candidate.committed,
+            candidate.explicit_video,
+        )
+    } else {
+        screen.refresh_policy.clear_video();
+        false
+    };
+    if ctx.animating || ctx.pointing.moved {
+        screen.refresh_policy.note_input();
+    } else if ctx.asked.first.is_some() || video_advanced {
+        screen.refresh_policy.note_activity();
+    }
+    let app_cap_hz = shell.refresh_cap_on(&screen.output);
+    screen.apply_refresh_policy(
+        device,
+        super::refresh::TargetInputs {
+            power_saver,
+            adaptive_enabled: shell.desktop.idle_refresh_step_down,
+            following: screen.following() || screen.wanted.vrr,
+            animating: ctx.animating,
+            app_cap_hz,
+            now: ctx.now,
+        },
+    );
 }
 
 fn turn_off_screen(screen: &mut Screen, device: &kms::Device, active: bool) -> bool {

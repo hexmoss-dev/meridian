@@ -90,6 +90,7 @@ impl State {
             self.backend.log_event("input", format_args!(""));
         }
         self.tell_idle();
+        self.tty_note_input(self.idle.used);
         self.frame_early(true);
     }
 

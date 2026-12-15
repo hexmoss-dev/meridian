@@ -10,7 +10,7 @@ use wayland_server::{
 };
 
 use crate::{
-    compositor::{Cacheable, with_states},
+    compositor::{Cacheable, TraversalAction, with_states, with_surface_tree_downward},
     dispatch::{Binds, Requests},
     extension::attach,
     state::State,
@@ -42,6 +42,31 @@ pub fn content_of(surface: &WlSurface) -> Type {
     with_states(surface, |states| {
         states.cached_state.get::<Content>().current().0
     })
+}
+
+/// Effective content type across a window's root surface and subsurfaces.
+/// `Type::Game` takes precedence over `Type::Video` so games with subsurfaces
+/// are never auto-stepped down.
+pub fn window_content(root: &WlSurface) -> Type {
+    let mut found = content_of(root);
+    if found == Type::Game {
+        return Type::Game;
+    }
+    with_surface_tree_downward(
+        root,
+        &(),
+        |_, _, ()| TraversalAction::DoChildren(()),
+        |surface, _, ()| {
+            let kind = content_of(surface);
+            if kind == Type::Game {
+                found = Type::Game;
+            } else if kind == Type::Video && found != Type::Game {
+                found = Type::Video;
+            }
+        },
+        |_, _, ()| true,
+    );
+    found
 }
 
 /// How a window's info names what it shows.
