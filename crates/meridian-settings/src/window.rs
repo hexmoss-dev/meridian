@@ -763,7 +763,7 @@ impl Settings {
                             place == self.shown,
                             Message::Show(entry.name.to_owned()),
                         )
-                        .key(entry.name)
+                        .key(("sidebar", entry.name))
                     })
                 })
                 .collect();
@@ -969,6 +969,11 @@ impl Settings {
             .unwrap_or(name);
         if let Some(at) = in_order().position(|entry| entry.name == name) {
             self.show(at);
+            if self.search.trim().is_empty()
+                && let Some(entry) = in_order().nth(at)
+            {
+                self.sender.reveal(("sidebar", entry.name));
+            }
         } else {
             tracing::warn!("no page {name}");
         }
