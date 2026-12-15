@@ -17,7 +17,9 @@ use meridian_text::{Breaks, Font, Justify, Set, Typesetter};
 
 pub(crate) use paint::paint_rich_text;
 
-use layout::{PreparedDoc, layout_equal, merged_spot_boxes, select_word_range, spot_byte_at};
+use layout::{
+    PreparedDoc, SpotIndex, layout_equal, merged_spot_boxes, select_word_range, spot_byte_at,
+};
 
 use crate::{
     IntoView, SearchOptions, Widget, WidgetLayout, WidgetLook,
@@ -669,7 +671,9 @@ pub(crate) struct RichTextNode<M> {
     pub(crate) spec: RichTextSpec<M>,
     pub(crate) doc: PreparedDoc,
     pub(crate) whole: Option<Set>,
+    pub(crate) whole_spots: SpotIndex,
     pub(crate) fitted: Option<(f32, Set)>,
+    pub(crate) fitted_spots: SpotIndex,
     pub(crate) selection: Option<(usize, usize)>,
     pub(crate) hovered_link: Option<usize>,
     pub(crate) hovered_href: Option<String>,
@@ -682,7 +686,9 @@ impl<M> RichTextNode<M> {
             spec,
             doc,
             whole: None,
+            whole_spots: SpotIndex::default(),
             fitted: None,
+            fitted_spots: SpotIndex::default(),
             selection: None,
             hovered_link: None,
             hovered_href: None,
@@ -751,10 +757,14 @@ impl<M> RichTextNode<M> {
 
     fn whole(&mut self, typesetter: &mut Typesetter) -> &Set {
         let Self {
-            spec, doc, whole, ..
+            spec,
+            doc,
+            whole,
+            whole_spots,
+            ..
         } = self;
         whole.get_or_insert_with(|| {
-            typesetter.set_rich(
+            let set = typesetter.set_rich(
                 &doc.shaped_text,
                 &spec.font,
                 None,
@@ -762,7 +772,9 @@ impl<M> RichTextNode<M> {
                 Justify::Start,
                 &doc.style_spans,
                 &doc.inline_boxes,
-            )
+            );
+            *whole_spots = SpotIndex::from_spots(&set.spots);
+            set
         })
     }
 
@@ -829,6 +841,7 @@ impl<M> RichTextNode<M> {
                 &self.doc.style_spans,
                 &self.doc.inline_boxes,
             );
+            self.fitted_spots = SpotIndex::from_spots(&set.spots);
             self.fitted = Some((width, set));
         }
     }
@@ -838,6 +851,14 @@ impl<M> RichTextNode<M> {
             .as_ref()
             .map(|(_, set)| set)
             .or(self.whole.as_ref())
+    }
+
+    pub(crate) fn shown_spots(&self) -> Option<(&Set, &SpotIndex)> {
+        if let Some((_, set)) = &self.fitted {
+            Some((set, &self.fitted_spots))
+        } else {
+            self.whole.as_ref().map(|set| (set, &self.whole_spots))
+        }
     }
 
     pub(crate) fn origin(
@@ -951,10 +972,11 @@ impl<M> RichTextNode<M> {
     }
 
     pub(crate) fn selection_boxes(&self) -> Vec<[f32; 4]> {
-        let (Some(range), Some(set)) = (self.selected_range(), self.shown()) else {
+        let (Some(range), Some((set, spot_index))) = (self.selected_range(), self.shown_spots())
+        else {
             return Vec::new();
         };
-        merged_spot_boxes(&set.spots, &[range])
+        merged_spot_boxes(&set.spots, spot_index, &[range])
     }
 
     pub(crate) fn key(&mut self, keystroke: &Keystroke) -> LabelKey {

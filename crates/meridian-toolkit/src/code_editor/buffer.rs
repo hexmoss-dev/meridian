@@ -176,6 +176,7 @@ pub struct CodeBuffer {
     anchor: CodePos,
     preferred_char_col: Option<usize>,
     version: u64,
+    last_single_line_edit: Option<(u64, u64, usize)>,
     next_line_version: u64,
     current_state: u64,
     next_state: u64,
@@ -219,6 +220,7 @@ impl CodeBuffer {
             anchor: CodePos::default(),
             preferred_char_col: None,
             version: 0,
+            last_single_line_edit: None,
             next_line_version: 2,
             current_state: 0,
             next_state: 1,
@@ -268,6 +270,7 @@ impl CodeBuffer {
         self.undos.clear();
         self.redos.clear();
         self.version = self.version.wrapping_add(1);
+        self.last_single_line_edit = None;
         self.current_state = self.alloc_state_id();
         self.saved_state = Some(self.current_state);
     }
@@ -332,6 +335,7 @@ impl CodeBuffer {
         if self.line_ending != ending {
             self.line_ending = ending;
             self.version = self.version.wrapping_add(1);
+            self.last_single_line_edit = None;
         }
     }
 
@@ -339,6 +343,12 @@ impl CodeBuffer {
     #[must_use]
     pub const fn version(&self) -> u64 {
         self.version
+    }
+
+    pub(crate) fn single_line_edit_from(&self, from_version: u64) -> Option<usize> {
+        self.last_single_line_edit
+            .filter(|&(from, to, _)| from == from_version && to == self.version)
+            .map(|(_, _, line)| line)
     }
 
     /// Current caret position.
@@ -942,6 +952,7 @@ impl CodeBuffer {
         }
         self.current_state = entry.before_state;
         self.version = self.version.wrapping_add(1);
+        self.last_single_line_edit = None;
         self.preferred_char_col = None;
         self.redos.push(entry);
         true
@@ -959,6 +970,7 @@ impl CodeBuffer {
         }
         self.current_state = entry.after_state;
         self.version = self.version.wrapping_add(1);
+        self.last_single_line_edit = None;
         self.preferred_char_col = None;
         self.undos.push_back(entry);
         true
@@ -1262,8 +1274,12 @@ impl CodeBuffer {
             (entries, CodePos::new(start.line + parts.len() - 1, end_col))
         };
 
+        let single_line = start.line == end.line && replacement_lines.len() == 1;
         self.lines.splice(start.line..=end.line, replacement_lines);
+        let prev_version = self.version;
         self.version = self.version.wrapping_add(1);
+        self.last_single_line_edit =
+            single_line.then_some((prev_version, self.version, start.line));
         new_end
     }
 
