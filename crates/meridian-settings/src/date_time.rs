@@ -69,7 +69,7 @@ struct DateTime {
     timedated: Properties,
     zones: Option<Rc<[String]>>,
     open: Option<Open>,
-    _clock: Timer,
+    clock: Option<Timer>,
 }
 
 pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
@@ -86,7 +86,7 @@ pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
         timedated: Properties::new(),
         zones: None,
         open: None,
-        _clock: sender.every(Duration::from_secs(1), Shown::DateTime(Message::Tick)),
+        clock: None,
     })
 }
 
@@ -132,6 +132,13 @@ impl DateTime {
 }
 
 impl Page for DateTime {
+    fn showing(&mut self, shown: bool) {
+        self.clock = shown.then(|| {
+            self.sender
+                .every(Duration::from_secs(1), Shown::DateTime(Message::Tick))
+        });
+    }
+
     fn update(&mut self, _: &Ui, message: &Shown) {
         let message = match message {
             Shown::DateTime(message) => message,
@@ -535,5 +542,39 @@ pub fn describe_zone(zone: &str) -> String {
     match offset {
         Some(offset) => format!("{place} ({offset})"),
         None => place,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use meridian_toolkit::surface::{Component, Surface};
+    use meridian_toolkit::testing::Driver;
+
+    use super::*;
+
+    struct Empty;
+    impl Component for Empty {
+        type Message = Shown;
+        fn update(&mut self, _: Shown) {}
+        fn view(&self, _: &meridian_toolkit::Context) -> Vec<Surface<Shown>> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn clock_timer_runs_only_while_date_time_page_is_showing() {
+        let driver = Driver::new(|_| Empty);
+        let mut page = DateTime {
+            sender: driver.sender(),
+            timedated: Properties::new(),
+            zones: None,
+            open: None,
+            clock: None,
+        };
+        assert!(page.clock.is_none());
+        page.showing(true);
+        assert!(page.clock.is_some());
+        page.showing(false);
+        assert!(page.clock.is_none());
     }
 }

@@ -951,6 +951,59 @@ impl Settings {
 impl App for Settings {
     type Message = Message;
 
+    fn update_changed(&mut self, message: Message) -> bool {
+        match message {
+            Message::Appearance(appearance::Message::DropHover) => false,
+            Message::DateTime(date_time::Message::Tick) => in_order()
+                .nth(self.shown)
+                .is_some_and(|entry| entry.name == "date-time"),
+            Message::SearchFocused(focused) => {
+                if self.search_focused == focused && (focused || !self.searching) {
+                    return false;
+                }
+                self.update(Message::SearchFocused(focused));
+                true
+            }
+            Message::Editing(id, true) => {
+                if self.ui.editing.as_ref() == Some(&id) {
+                    return false;
+                }
+                self.ui.editing = Some(id);
+                true
+            }
+            Message::Editing(id, false) => {
+                if self.ui.editing.as_ref() != Some(&id) {
+                    return false;
+                }
+                self.ui.editing = None;
+                true
+            }
+            Message::Dismiss => self.ui.open.take().is_some(),
+            Message::Undraft(id) => self.ui.drafts.remove(&id).is_some(),
+            Message::ToastGone(count) => {
+                let active = self
+                    .toast
+                    .as_ref()
+                    .is_some_and(|(shown, _)| *shown == count);
+                if active {
+                    self.end_toast(count, false);
+                }
+                active
+            }
+            Message::Both(messages) => {
+                let mut changed = false;
+                for message in messages.iter() {
+                    changed |= self.update_changed(message.clone());
+                }
+                changed
+            }
+            other => {
+                self.update(other);
+                true
+            }
+        }
+    }
+
     fn update(&mut self, message: Message) {
         match message {
             Message::Show(name) => self.show_named(&name),

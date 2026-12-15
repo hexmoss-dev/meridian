@@ -6,7 +6,7 @@
 
 use meridian_locale::tr;
 use meridian_toolkit::Widget;
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
 use meridian_toolkit::{Sender, View, expander_row, icon, list_row};
 
@@ -115,14 +115,24 @@ impl VirtualNetworks {
     }
 }
 
+// Caps each virsh query so an unresponsive libvirtd does not wedge the page.
+const VIRSH_TIMEOUT: Duration = Duration::from_secs(5);
+
 async fn virsh(arguments: &[&str]) -> Option<String> {
-    let output = async_process::Command::new("virsh")
-        .args(["-r", "-c", "qemu:///system"])
-        .args(arguments)
+    let mut args = vec!["-r", "-c", "qemu:///system"];
+    args.extend_from_slice(arguments);
+    run_command_within("virsh", &args, VIRSH_TIMEOUT).await
+}
+
+async fn run_command_within(program: &str, args: &[&str], timeout: Duration) -> Option<String> {
+    let child = async_process::Command::new(program)
+        .args(args)
+        .stdout(async_process::Stdio::piped())
         .stderr(async_process::Stdio::null())
-        .output()
-        .await
+        .kill_on_drop(true)
+        .spawn()
         .ok()?;
+    let output = meridian_loop::within(timeout, child.output()).await?.ok()?;
     output
         .status
         .success()
@@ -244,5 +254,23 @@ mod tests {
                      vnet0       network   default   virtio   52:54:00:12:34:56\n \
                      vnet1       bridge    br0       e1000    52:54:00:65:43:21\n";
         assert_eq!(sources(table), [("network", "default"), ("bridge", "br0")]);
+    }
+
+    #[test]
+    fn hung_virsh_helper_times_out_and_returns_none() {
+        use std::cell::Cell;
+
+        let mut running = meridian_loop::Loop::new().expect("event loop");
+        let done = Rc::new(Cell::new(false));
+        let mark = Rc::clone(&done);
+        meridian_loop::spawn(async move {
+            let output =
+                run_command_within("sh", &["-c", "sleep 30"], Duration::from_millis(150)).await;
+            assert!(output.is_none());
+            mark.set(true);
+            meridian_loop::quit();
+        });
+        running.run().expect("run loop");
+        assert!(done.get());
     }
 }
