@@ -40,7 +40,7 @@ const ONE: (usize, f64) = (0, 6.0);
 const TWO: (usize, f64) = (0, 10.0);
 const F5: (usize, f64) = (0, 19.0);
 const CONTROL_SHIFT: (usize, f64) = (2, 3.5);
-const LEFT: (usize, f64) = (2, 30.0);
+const LEFT: (usize, f64) = (2, 32.5);
 const LETTERS: (f64, f64) = (50.0, 4.0);
 const CONTROL_KEYS: (f64, f64) = (50.0, 4.0);
 /// Between the plate's edges and the keys: its padding, and above them the
@@ -1736,6 +1736,28 @@ fn resized_floating_keys_stay_within_display_bounds() {
         kept.bottom.is_some_and(|bottom| bottom >= 0),
         "persisted negative bottom margin: {kept:?}"
     );
+}
+
+#[test]
+fn saved_floating_landscape_position_is_honored_on_open() {
+    let keyboard = Keyboard::start_with(
+        Session::builder()
+            .size(1646, 1029)
+            .config::<groups::Keyboard>(|keyboard| {
+                keyboard.mode_landscape = KeysMode::Floating;
+                keyboard.extra_keys = true;
+                keyboard.floating_landscape = groups::FloatingKeys {
+                    left: Some(699),
+                    bottom: Some(18),
+                    width: Some(603),
+                    row: Some(61),
+                };
+            }),
+    );
+    keyboard.bring_up();
+    let surface = keyboard.surface().expect("floating keyboard surface");
+    assert_eq!(surface.x, 699);
+    assert_eq!(surface.y, 1029 - 18 - surface.height);
 }
 
 #[test]

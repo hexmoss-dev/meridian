@@ -381,15 +381,14 @@ fn controls() -> Vec<Vec<Key>> {
         Key::new(Action::Backspace, 8),
     ];
     let held = vec![
-        Key::new(Action::Shift, 7),
+        Key::new(Action::Shift, 8),
         modifier(Modifier::Control, 7),
         modifier(Modifier::Alt, 7),
-        modifier(Modifier::Super, 7),
-        control(Control::Left, LETTER),
-        control(Control::Down, LETTER),
-        control(Control::Up, LETTER),
-        control(Control::Right, LETTER),
-        Key::new(Action::Enter, 6),
+        modifier(Modifier::Super, 8),
+        control(Control::Left, 5),
+        control(Control::Up, 5),
+        control(Control::Down, 5),
+        control(Control::Right, 5),
     ];
     vec![
         (1..=12)
@@ -635,5 +634,21 @@ mod tests {
                 .flatten()
                 .any(|key| key.action == Action::Shift)
         );
+        let enter_count = controls
+            .iter()
+            .flatten()
+            .filter(|key| key.action == Action::Enter)
+            .count();
+        assert_eq!(
+            enter_count, 1,
+            "controls page must have exactly one Enter key"
+        );
+        for (idx, row) in controls.iter().enumerate() {
+            assert!(
+                width(row) <= 50,
+                "controls row {idx} width {} overflowed",
+                width(row)
+            );
+        }
     }
 }

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use meridian_toolkit::{
     Align, Finger, Haptic, Insets, Phase, Placed as PopoverPlaced, Side, Timer, Touch, View,
-    WidgetInput, WidgetLayout, WidgetLook, column, label, row,
+    WidgetInput, WidgetLayout, WidgetLook, column, label, overlay, row,
     style::{Style, Tier, alpha},
     surface::{Output, WidgetMaterial},
 };
@@ -540,27 +540,46 @@ impl Keys {
         }
         let index = self.previewed?;
         let text = previewed(&self.grid.keys.get(index)?.key, self.upper())?;
-        let (kx, ky, kw, kh) = self.key_place(index)?;
-        let pw = (kw * 1.25).clamp(46.0, 68.0).round();
-        let ph = (kh * 1.35).clamp(52.0, 74.0).round();
-        let origin_x = self.grid_origin_x(display);
-        let origin_y = TOOLBAR_HEIGHT + TOOLBAR_BELOW;
-        let max_x = (self.content_width(display) - pw).max(0.0);
-        let px = (origin_x + kx + (kw - pw) / 2.0).clamp(0.0, max_x).round();
-        let py = (origin_y + ky - ph + kh * 0.25).max(0.0).round();
-        Some(
-            label(text)
-                .font(look::font(28.0).bold())
-                .align(Align::Center, Align::Center)
-                .min_size(pw, ph)
-                .radius(look::CARD_RADIUS)
-                .part(Tier::Menu)
-                .border(1.0, alpha(style.accent.background, 0.45))
-                .position(px, py)
-                .align(Align::Start, Align::Start)
-                .into(),
-        )
+        let key_rect = self.key_place(index)?;
+        let origin = (self.grid_origin_x(display), TOOLBAR_HEIGHT + TOOLBAR_BELOW);
+        let rect = preview_rect(key_rect, origin, self.content_width(display));
+        Some(preview_bubble(preview_label(text), rect, style))
     }
+}
+
+fn preview_rect(
+    (kx, ky, kw, kh): (f32, f32, f32, f32),
+    (origin_x, origin_y): (f32, f32),
+    content_width: f32,
+) -> (f32, f32, f32, f32) {
+    let pw = (kw * 1.25).clamp(46.0, 68.0).round();
+    let ph = (kh * 1.35).clamp(52.0, 74.0).round();
+    let max_x = (content_width - pw).max(0.0);
+    let px = (origin_x + kx + (kw - pw) / 2.0).clamp(0.0, max_x).round();
+    let py = (origin_y + ky - ph + kh * 0.25).max(0.0).round();
+    (px, py, pw, ph)
+}
+
+fn preview_label<M: 'static>(text: String) -> View<M> {
+    label(text)
+        .font(look::font(28.0).bold())
+        .align(Align::Center, Align::Center)
+        .into()
+}
+
+fn preview_bubble<M: 'static>(
+    inner: View<M>,
+    (px, py, pw, ph): (f32, f32, f32, f32),
+    style: &Style,
+) -> View<M> {
+    overlay![inner]
+        .min_size(pw, ph)
+        .radius(look::CARD_RADIUS)
+        .part(Tier::Menu)
+        .border(1.0, alpha(style.accent.background, 0.45))
+        .position(px, py)
+        .align(Align::Start, Align::Start)
+        .into()
 }
 
 pub(super) fn offering(key: View<Message>, offered: &Offered) -> View<Message> {
@@ -568,12 +587,14 @@ pub(super) fn offering(key: View<Message>, offered: &Offered) -> View<Message> {
     let build_row = |indices: std::ops::Range<usize>| {
         row(indices.map(|index| {
             let text = &offered.choices[index];
-            let choice = label(text.clone())
-                .font(look::font(20.0))
-                .align(Align::Center, Align::Center)
-                .min_size(ACCENT.0, ACCENT.1)
-                .margin(Insets::all(ACCENT_MARGIN))
-                .radius(look::KEY_RADIUS);
+            let choice = overlay![
+                label(text.clone())
+                    .font(look::font(20.0))
+                    .align(Align::Center, Align::Center)
+            ]
+            .min_size(ACCENT.0, ACCENT.1)
+            .margin(Insets::all(ACCENT_MARGIN))
+            .radius(look::KEY_RADIUS);
             let choice = if offered.picked == Some(index) {
                 choice.held_control(true, true)
             } else {
@@ -927,5 +948,92 @@ mod tests {
         }
         let empty = Grid::default();
         assert_eq!(empty.key_place(0), None);
+    }
+
+    #[test]
+    fn preview_rect_centers_over_key_and_clamps_to_plate_bounds() {
+        let origin = (0.0, TOOLBAR_HEIGHT + TOOLBAR_BELOW);
+        // Interior key on row 1.
+        let (px, py, pw, ph) = preview_rect((200.0, 51.0, 40.0, 42.0), origin, 580.0);
+        assert_eq!((pw, ph), (50.0, 57.0));
+        assert!(((px + pw / 2.0) - (200.0 + 20.0)).abs() <= 0.5);
+        assert!(py > 0.0 && py < origin.1 + 51.0);
+
+        // Left-edge key clamps x to 0; top-row key clamps y to 0.
+        let (left_x, top_y, _, _) = preview_rect((3.0, 3.0, 40.0, 42.0), origin, 580.0);
+        assert!(left_x.abs() < f32::EPSILON);
+        assert!(top_y.abs() < f32::EPSILON);
+
+        // Right-edge key clamps x to content_width - pw.
+        let (right_x, _, right_w, _) = preview_rect((537.0, 51.0, 40.0, 42.0), origin, 580.0);
+        assert!((right_x - (580.0 - right_w)).abs() < f32::EPSILON);
+
+        // Right-side one-handed mode offsets preview by grid_origin_x.
+        let (oh_x, _, oh_w, _) = preview_rect((100.0, 51.0, 40.0, 42.0), (200.0, origin.1), 680.0);
+        assert!(((oh_x + oh_w / 2.0) - (200.0 + 100.0 + 20.0)).abs() <= 0.5);
+    }
+
+    #[test]
+    fn preview_bubble_centers_label_horizontally_and_vertically_in_layout() {
+        use meridian_toolkit::{
+            Context,
+            surface::{Component, LayerOptions, Surface, layer},
+            testing::Driver,
+        };
+
+        #[derive(Clone)]
+        enum ProbeMsg {
+            Label(PopoverPlaced),
+        }
+
+        struct PreviewProbe {
+            text: String,
+            rect: (f32, f32, f32, f32),
+            placed: Option<PopoverPlaced>,
+        }
+
+        impl Component for PreviewProbe {
+            type Message = ProbeMsg;
+
+            fn update(&mut self, message: ProbeMsg) {
+                let ProbeMsg::Label(rect) = message;
+                self.placed = Some(rect);
+            }
+
+            fn view(&self, cx: &Context) -> Vec<Surface<ProbeMsg>> {
+                let inner = preview_label::<ProbeMsg>(self.text.clone()).on_placed(ProbeMsg::Label);
+                let bubble = preview_bubble(inner, self.rect, cx.style());
+                vec![layer("probe", LayerOptions::new(), overlay![bubble])]
+            }
+        }
+
+        let rect = (120.0, 24.0, 56.0, 64.0);
+        for glyph in ["i", "q", "W", "g", "@", "?", "ж"] {
+            let mut driver = Driver::with_size(580.0, 230.0, |_| PreviewProbe {
+                text: glyph.to_owned(),
+                rect,
+                placed: None,
+            });
+            driver.settle();
+            let placed = driver
+                .with(|probe| probe.placed)
+                .unwrap_or_else(|| panic!("label not placed for {glyph:?}"));
+            let center_x = placed.x + placed.width / 2.0;
+            let center_y = placed.y + placed.height / 2.0;
+            let expected_x = rect.2 / 2.0;
+            let expected_y = rect.3 / 2.0;
+            assert!(
+                placed.x > 0.0,
+                "{glyph:?}: label must not be flush-left ({placed:?})"
+            );
+            assert!(
+                (center_x - expected_x).abs() <= 1.0,
+                "{glyph:?}: horizontal center {center_x} != {expected_x} ({placed:?})"
+            );
+            assert!(
+                (center_y - expected_y).abs() <= 1.0,
+                "{glyph:?}: vertical center {center_y} != {expected_y} ({placed:?})"
+            );
+        }
     }
 }
