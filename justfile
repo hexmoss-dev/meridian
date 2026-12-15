@@ -117,7 +117,7 @@ install:
     # Permitted-only CAP_SYS_NICE for cross-vendor GPU queue priority and RT
     # uclamp on live installs; staged DESTDIR installs leave capabilities to
     # package metadata.
-    [ -n "{{destdir}}" ] || setcap cap_sys_nice=p {{libexecdir}}/meridian-compositor {{libexecdir}}/meridian-stream-serve || true
+    [ -n "{{destdir}}" ] || setcap cap_sys_nice=p {{libexecdir}}/meridian-compositor cap_sys_nice=p {{libexecdir}}/meridian-stream-serve || true
     # Shell completions, which ask meridian itself what to offer as they go.
     {{release}}/meridian completions bash | install -Dm644 /dev/stdin {{datadir}}/bash-completion/completions/meridian
     {{release}}/meridian completions zsh | install -Dm644 /dev/stdin {{datadir}}/zsh/site-functions/_meridian
