@@ -74,6 +74,8 @@ impl EmojiPicker {
                 shell: Rc::clone(shell),
                 sender,
                 groups: None,
+                recent: RecentCache::new(),
+                loading: false,
                 open: None,
                 opened: 0,
                 picked: None,
@@ -90,11 +92,7 @@ impl EmojiPicker {
         let sender = picker.app.sender();
         meridian_loop::spawn(async move {
             meridian_loop::sleep(READ_AFTER).await;
-            if let Ok(groups) =
-                meridian_loop::off_thread(|| meridian_emoji::read_drawn_in(&EMOJI_FONT)).await
-            {
-                sender.send(Message::Read(Rc::new(groups)));
-            }
+            sender.send(Message::Preload);
         });
         picker
     }
@@ -111,7 +109,9 @@ impl EmojiPicker {
 
 #[derive(Clone)]
 enum Message {
-    Read(Rc<Vec<Group>>),
+    Preload,
+    Loaded(Rc<Vec<Group>>, Vec<String>),
+    Recent(u64, Vec<String>),
     Open(At),
     Typed(String),
     Scrolled(f32),
@@ -141,21 +141,97 @@ struct Open {
     scroll: (ScrollTo, u64),
 }
 
+struct RecentCache {
+    items: Vec<String>,
+    generation: u64,
+    writer: meridian_emoji::RecentWriter,
+}
+
+impl RecentCache {
+    fn new() -> Self {
+        Self::with_writer(meridian_emoji::RecentWriter::new())
+    }
+
+    fn with_writer(writer: meridian_emoji::RecentWriter) -> Self {
+        Self {
+            items: Vec::new(),
+            generation: 0,
+            writer,
+        }
+    }
+
+    fn seed(&mut self, recent: Vec<String>) {
+        if self.generation == 0 && self.items.is_empty() && !self.writer.has_pending() {
+            self.items = recent;
+        }
+    }
+
+    fn record_pick(&mut self, text: &str) {
+        meridian_emoji::record_recent(&mut self.items, text);
+        self.generation = self.generation.wrapping_add(1);
+        self.writer.keep(text);
+    }
+
+    fn start_refresh(&mut self) -> Option<u64> {
+        if self.writer.has_pending() {
+            return None;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        Some(self.generation)
+    }
+
+    fn apply_read(&mut self, generation: u64, recent: Vec<String>) -> bool {
+        if generation != self.generation || self.writer.has_pending() || self.items == recent {
+            return false;
+        }
+        self.items = recent;
+        true
+    }
+}
+
 struct Card {
     shell: Rc<Shell>,
     sender: Sender<Message>,
     groups: Option<Rc<Vec<Group>>>,
+    recent: RecentCache,
+    loading: bool,
     open: Option<Open>,
     opened: u64,
     picked: Option<String>,
 }
 
 impl Card {
-    fn groups(&mut self) -> Rc<Vec<Group>> {
-        Rc::clone(
-            self.groups
-                .get_or_insert_with(|| Rc::new(meridian_emoji::read_drawn_in(&EMOJI_FONT))),
-        )
+    fn ensure_loaded(&mut self) {
+        if self.groups.is_some() || self.loading {
+            return;
+        }
+        self.loading = true;
+        let sender = self.sender.clone();
+        meridian_loop::spawn(async move {
+            let loaded = meridian_loop::off_thread(|| {
+                (
+                    meridian_emoji::read_drawn_in(&EMOJI_FONT),
+                    meridian_emoji::recent(),
+                )
+            })
+            .await;
+            match loaded {
+                Ok((groups, recent)) => sender.send(Message::Loaded(Rc::new(groups), recent)),
+                Err(_) => sender.send(Message::Loaded(Rc::default(), Vec::new())),
+            }
+        });
+    }
+
+    fn refresh_recent(&mut self) {
+        let Some(generation) = self.recent.start_refresh() else {
+            return;
+        };
+        let sender = self.sender.clone();
+        meridian_loop::spawn(async move {
+            if let Ok(recent) = meridian_loop::off_thread(meridian_emoji::recent).await {
+                sender.send(Message::Recent(generation, recent));
+            }
+        });
     }
 
     fn close(&mut self) {
@@ -164,7 +240,7 @@ impl Card {
         }
     }
 
-    fn fill(open: &mut Open, groups: &[Group], query: String) {
+    fn fill(open: &mut Open, groups: &[Group], recent: &[String], query: String) {
         let mut lines = Vec::new();
         let mut titles = Vec::new();
         let mut rows = Vec::new();
@@ -183,10 +259,9 @@ impl Card {
             lines.push(Line::Title(name));
         };
         if query.trim().is_empty() {
-            let recent = meridian_emoji::recent();
             if !recent.is_empty() && !groups.is_empty() {
                 title(&mut lines, "emoji-recent-symbolic", tr!("recent"));
-                add(&mut lines, recent);
+                add(&mut lines, recent.to_vec());
             }
             for group in groups {
                 title(&mut lines, group.icon, tr!(&group.name));
@@ -218,9 +293,97 @@ impl Card {
         if text.is_empty() {
             return;
         }
-        meridian_emoji::keep_picked(&text);
+        self.recent.record_pick(&text);
         self.picked = Some(text);
         self.close();
+    }
+
+    fn apply_loaded(&mut self, groups: Rc<Vec<Group>>, recent: Vec<String>) -> bool {
+        self.loading = false;
+        self.groups.get_or_insert(groups);
+        self.recent.seed(recent);
+        if let (Some(open), Some(groups)) = (&mut self.open, &self.groups) {
+            let query = open.query.clone();
+            Card::fill(open, groups, &self.recent.items, query);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn apply_recent(&mut self, generation: u64, recent: Vec<String>) -> bool {
+        if !self.recent.apply_read(generation, recent) {
+            return false;
+        }
+        if let (Some(open), Some(groups)) = (&mut self.open, &self.groups)
+            && open.query.trim().is_empty()
+        {
+            Card::fill(open, groups, &self.recent.items, String::new());
+            true
+        } else {
+            false
+        }
+    }
+
+    fn open_at(&mut self, at: At) {
+        let sender = self.sender.clone();
+        self.shell
+            .overlays
+            .opening(ACTION, move || sender.send(Message::Close));
+        let mut open = Open {
+            at,
+            query: String::new(),
+            lines: Rc::default(),
+            rows: Vec::new(),
+            titles: Vec::new(),
+            bar: Vec::new(),
+            chosen: None,
+            top: 0,
+            scroll: (ScrollTo::Top(0), 0),
+        };
+        if let Some(groups) = self.groups.clone() {
+            Card::fill(&mut open, &groups, &self.recent.items, String::new());
+            self.refresh_recent();
+        } else {
+            self.ensure_loaded();
+        }
+        self.open = Some(open);
+        self.opened += 1;
+    }
+
+    fn navigate(&mut self, message: Message) -> Option<bool> {
+        let changed = match message {
+            Message::Typed(query) => {
+                if let (Some(open), Some(groups)) = (&mut self.open, &self.groups) {
+                    Card::fill(open, groups, &self.recent.items, query);
+                    true
+                } else {
+                    false
+                }
+            }
+            Message::Scrolled(offset) => {
+                self.open.as_mut().is_some_and(|open| open.scrolled(offset))
+            }
+            Message::Move(across, down) => {
+                if let Some(open) = &mut self.open {
+                    open.move_by(across, down);
+                    true
+                } else {
+                    false
+                }
+            }
+            Message::Group(line) => {
+                if let (Some(open), Some(groups)) = (&mut self.open, &self.groups) {
+                    Card::fill(open, groups, &self.recent.items, String::new());
+                    open.scroll = (ScrollTo::Top(line), open.scroll.1 + 1);
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => return None,
+        };
+        Some(changed)
     }
 }
 
@@ -289,75 +452,46 @@ impl Component for Card {
     }
 
     fn update(&mut self, message: Message) {
+        let _ = self.update_changed(message);
+    }
+
+    fn update_changed(&mut self, message: Message) -> bool {
         match message {
-            Message::Read(groups) => {
-                self.groups.get_or_insert(groups);
+            Message::Preload => {
+                self.ensure_loaded();
+                false
             }
+            Message::Loaded(groups, recent) => self.apply_loaded(groups, recent),
+            Message::Recent(generation, recent) => self.apply_recent(generation, recent),
             Message::Open(at) => {
-                let sender = self.sender.clone();
-                self.shell
-                    .overlays
-                    .opening(ACTION, move || sender.send(Message::Close));
-                let groups = self.groups();
-                let mut open = Open {
-                    at,
-                    query: String::new(),
-                    lines: Rc::default(),
-                    rows: Vec::new(),
-                    titles: Vec::new(),
-                    bar: Vec::new(),
-                    chosen: None,
-                    top: 0,
-                    scroll: (ScrollTo::Top(0), 0),
-                };
-                Card::fill(&mut open, &groups, String::new());
-                self.open = Some(open);
-                self.opened += 1;
-            }
-            Message::Typed(query) => {
-                let groups = self.groups();
-                if let Some(open) = &mut self.open {
-                    Card::fill(open, &groups, query);
-                }
-            }
-            Message::Scrolled(offset) => {
-                if let Some(open) = &mut self.open {
-                    open.scrolled(offset);
-                }
-            }
-            Message::Move(across, down) => {
-                if let Some(open) = &mut self.open {
-                    open.move_by(across, down);
-                }
+                self.open_at(at);
+                true
             }
             Message::PickChosen => {
                 if let Some(text) = self.open.as_ref().and_then(Open::chosen_text) {
                     self.picked(text);
+                    true
+                } else {
+                    false
                 }
             }
-            Message::Pick(text) => self.picked(text),
-            Message::Group(line) => {
-                let groups = self.groups();
-                if let Some(open) = &mut self.open {
-                    Card::fill(open, &groups, String::new());
-                    open.scroll = (ScrollTo::Top(line), open.scroll.1 + 1);
-                }
+            Message::Pick(text) => {
+                self.picked(text);
+                true
             }
-            Message::Close => self.close(),
+            Message::Close => {
+                let was_open = self.open.is_some();
+                self.close();
+                was_open
+            }
             Message::Gone => {
                 if let Some(text) = self.picked.take() {
                     self.shell.wayland.type_text(&text);
                 }
+                false
             }
+            other => self.navigate(other).unwrap_or(false),
         }
-    }
-
-    fn update_changed(&mut self, message: Message) -> bool {
-        if let Message::Scrolled(offset) = message {
-            return self.open.as_mut().is_some_and(|open| open.scrolled(offset));
-        }
-        self.update(message);
-        true
     }
 
     fn view(&self, _: &Context) -> Vec<Surface<Message>> {
@@ -373,23 +507,27 @@ impl Component for Card {
             content.push(field(&open.query));
         }
         content.push(if open.lines.is_empty() {
-            let none = if drawn {
-                tr!("no-emoji-found")
+            if self.loading {
+                meridian_toolkit::empty().min_size(0.0, LINES as f32 * LINE)
             } else {
-                tr!("no-emoji-to-show")
-            };
-            label(none)
-                .wrap()
-                .centered()
-                .opacity(NONE_OPACITY)
-                .align(Align::Center, Align::Center)
-                .min_size(0.0, LINES as f32 * LINE)
-                .margin(Insets {
-                    right: NONE_SIDES,
-                    left: NONE_SIDES,
-                    ..Insets::default()
-                })
-                .into()
+                let none = if drawn {
+                    tr!("no-emoji-found")
+                } else {
+                    tr!("no-emoji-to-show")
+                };
+                label(none)
+                    .wrap()
+                    .centered()
+                    .opacity(NONE_OPACITY)
+                    .align(Align::Center, Align::Center)
+                    .min_size(0.0, LINES as f32 * LINE)
+                    .margin(Insets {
+                        right: NONE_SIDES,
+                        left: NONE_SIDES,
+                        ..Insets::default()
+                    })
+                    .into()
+            }
         } else {
             list(open)
         });
@@ -598,5 +736,57 @@ mod tests {
         assert_eq!(open.top, 3);
         assert!(!open.scrolled(9.0 * LINE));
         assert_eq!(open.top, 9);
+    }
+
+    #[test]
+    fn fill_uses_supplied_in_memory_recent_emoji() {
+        let mut open = open_with_groups(&[]);
+        let groups = vec![Group {
+            name: "smileys-emotion".to_owned(),
+            icon: "emoji-people-symbolic",
+            emoji: vec![meridian_emoji::Emoji {
+                text: "😀".to_owned(),
+                name: "grinning face".to_owned(),
+            }],
+        }];
+        let recent = vec!["🎉".to_owned(), "🔥".to_owned()];
+        Card::fill(&mut open, &groups, &recent, String::new());
+        assert_eq!(open.titles.len(), 2);
+        assert_eq!(open.titles[0].icon, "emoji-recent-symbolic");
+        assert!(matches!(&open.lines[1], Line::Emoji(items) if items == &recent));
+    }
+
+    #[test]
+    fn stale_recent_read_does_not_clobber_newer_local_pick() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let writer = meridian_emoji::RecentWriter::in_store(meridian_config::Store::at(dir.path()));
+        let mut cache = RecentCache::with_writer(writer);
+        cache.seed(vec!["😀".to_owned()]);
+        let stale_gen = cache.start_refresh().expect("refresh generation");
+
+        cache.record_pick("🎉");
+        assert_eq!(cache.items, vec!["🎉".to_owned(), "😀".to_owned()]);
+
+        assert!(
+            !cache.apply_read(stale_gen, vec!["😀".to_owned()]),
+            "stale disk read must not overwrite a newer local pick"
+        );
+        assert_eq!(cache.items, vec!["🎉".to_owned(), "😀".to_owned()]);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while cache.writer.has_pending() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let fresh_gen = cache
+            .start_refresh()
+            .expect("refresh allowed once writer settles");
+        assert!(cache.apply_read(
+            fresh_gen,
+            vec!["🔥".to_owned(), "🎉".to_owned(), "😀".to_owned()],
+        ));
+        assert_eq!(
+            cache.items,
+            vec!["🔥".to_owned(), "🎉".to_owned(), "😀".to_owned()]
+        );
     }
 }

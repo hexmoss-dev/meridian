@@ -574,10 +574,10 @@ impl Bars {
 
     fn menu_closed(&mut self) {
         self.window_menu = None;
+        self.tray.closed();
         let Some(open) = self.open.take() else {
             return;
         };
-        self.tray.closed();
         self.center_closed();
         if self.looks.contains_key(&open.instance) {
             self.playback.closed();
@@ -732,10 +732,11 @@ impl Component for Bars {
     }
 
     fn update_changed(&mut self, message: Message) -> bool {
-        if let Message::Switcher(event) = message {
-            return self.switcher_heard(event);
+        match message {
+            Message::Switcher(event) => return self.switcher_heard(event),
+            Message::Center(event) => return self.center_heard(event),
+            other => self.update(other),
         }
-        self.update(message);
         true
     }
 
@@ -818,7 +819,9 @@ impl Component for Bars {
             Message::Today => self.show_today(),
             Message::Choose(index) => self.choose(index),
             Message::Tray(event) => self.tray_heard(event),
-            Message::Center(event) => self.center_heard(event),
+            Message::Center(event) => {
+                let _ = self.center_heard(event);
+            }
             Message::Action(name, confirmed) => self.run_action(&name, confirmed),
             Message::BrightnessShown(level) => {
                 self.show_level("display-brightness-symbolic", level, 1.0);

@@ -315,6 +315,11 @@ impl Center {
         self.card_placed = None;
         self.tile_page = 0;
         self.editing.end();
+        self.network.set_watching_strengths(false);
+    }
+
+    pub(super) fn showing_network(&self) -> bool {
+        self.page == Page::Network
     }
 
     pub(super) fn top_row_backed() -> bool {
@@ -560,8 +565,9 @@ impl Bars {
         Some((percentage, charge))
     }
 
-    pub(super) fn center_heard(&mut self, event: Event) {
+    pub(super) fn center_heard(&mut self, event: Event) -> bool {
         match event {
+            Event::Network(heard) => return self.network_heard(heard),
             Event::Connected(service, watched) => {
                 *self.center.services.of(service) = Some(watched);
                 self.ask_for_light_sensor();
@@ -589,7 +595,7 @@ impl Bars {
             Event::Faded => self.page_faded(),
             Event::Screenshot => {
                 let Some(open) = self.open.clone() else {
-                    return;
+                    return false;
                 };
                 self.menu_closed();
                 // Wait for the closed card to unmap on the compositor and finish
@@ -643,7 +649,6 @@ impl Bars {
             Event::PutBack(id) => self.put_back(&id),
             Event::TilesTurned(page) => self.center.tile_page = page,
             Event::EdgeTurn => self.edge_turn(),
-            Event::Network(heard) => self.network_heard(heard),
             Event::Bluetooth(heard) => self.bluetooth_heard(heard),
             Event::Stream(heard) => self.stream_heard(heard),
             Event::HdrSwitch(name) => {
@@ -658,6 +663,7 @@ impl Bars {
             Event::LightClaimFailed => self.center.asking_for_light = false,
             Event::OsdSlid(sets, value, held) => self.osd_slid(sets, value, held),
         }
+        true
     }
 
     fn turn_to(&mut self, page: Page) {
@@ -667,6 +673,7 @@ impl Bars {
         }
         center.leaving = Some(center.leaving.unwrap_or(center.page));
         center.page = page;
+        center.network.set_watching_strengths(page == Page::Network);
         center.faded = Some(
             self.sender
                 .after(motion::lingers(TURN), Message::Center(Event::Faded)),
