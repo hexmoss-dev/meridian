@@ -697,7 +697,10 @@ fn power_button_pressed(panel: &Panel) {
     let (what, _, _, mode): (String, String, String, String) = inhibit[0].args();
     assert_eq!(
         (what.as_str(), mode.as_str()),
-        ("handle-power-key", "block")
+        (
+            "handle-power-key:handle-suspend-key:handle-lid-switch",
+            "block"
+        )
     );
     panel
         .session
@@ -757,6 +760,47 @@ fn the_power_button_powers_off_when_set_to() {
     power_button_pressed(&panel);
     panel.wait_called("PowerOff");
     assert!(panel.logind.calls_to("Suspend").is_empty());
+}
+
+#[test]
+fn the_sleep_key_suspends() {
+    let panel = Panel::start_in(Panel::builder().config::<groups::Power>(|power| {
+        power.power_button = groups::PowerButton::PowerOff;
+    }));
+    panel.wait_called("Inhibit");
+    panel.session.compositor().key("XF86Sleep", KeyAction::Tap);
+    panel.wait_called("Suspend");
+    assert!(panel.logind.calls_to("PowerOff").is_empty());
+}
+
+#[test]
+fn lid_close_action_follows_configured_policy() {
+    let panel = Panel::start();
+    panel.activate("lid-close");
+    panel.wait_called("Suspend");
+
+    let panel_lock = Panel::start_in(Panel::builder().config::<groups::Power>(|power| {
+        power.lid_close = groups::LidClose::Lock;
+    }));
+    panel_lock.activate("lid-close");
+    panel_lock.wait_called("Lock");
+    wait_until("the displays dark", || {
+        panel_lock
+            .session
+            .compositor()
+            .outputs()
+            .iter()
+            .all(|output| !output.powered)
+    });
+    assert!(panel_lock.logind.calls_to("Suspend").is_empty());
+
+    let panel_nothing = Panel::start_in(Panel::builder().config::<groups::Power>(|power| {
+        power.lid_close = groups::LidClose::Nothing;
+    }));
+    panel_nothing.activate("lid-close");
+    panel_nothing.session.compositor().settle();
+    assert!(panel_nothing.logind.calls_to("Suspend").is_empty());
+    assert!(panel_nothing.logind.calls_to("Lock").is_empty());
 }
 
 fn search_shown(panel: &Panel) -> bool {
