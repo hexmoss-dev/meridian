@@ -13,6 +13,9 @@ use std::{
 
 use futures_util::StreamExt;
 use meridian_loop::bus::object_path;
+use meridian_services::secret::{
+    self, COLLECTION, ITEM, SERVICE as SECRETS, SERVICE_IFACE as SERVICE, SERVICE_PATH,
+};
 use meridian_toolkit::{
     Align, Sender, View, Widget, WidgetLayout, WidgetLook, card_list, label, list_row, section,
     style::DIM,
@@ -21,7 +24,7 @@ use meridian_toolkit::{
 use serde::Serialize;
 use zbus::{
     Connection,
-    zvariant::{DynamicType, OwnedObjectPath, Structure, Value},
+    zvariant::{DynamicType, OwnedObjectPath},
 };
 
 use crate::{
@@ -31,12 +34,6 @@ use crate::{
     window::Message as Shown,
 };
 
-const SECRETS: &str = "org.freedesktop.secrets";
-const SERVICE_PATH: &str = "/org/freedesktop/secrets";
-const SERVICE: &str = "org.freedesktop.Secret.Service";
-const COLLECTION: &str = "org.freedesktop.Secret.Collection";
-const ITEM: &str = "org.freedesktop.Secret.Item";
-const PROMPT: &str = "org.freedesktop.Secret.Prompt";
 const LOGIN: &str = "/org/freedesktop/secrets/collection/login";
 const SESSION: &str = "/org/freedesktop/secrets/collection/session";
 const KEYRING_PATH: &str = "/io/github/meridian_de/Keyring";
@@ -298,17 +295,11 @@ impl Passwords {
                 }
             };
             // Each answers with a prompt last, "/" when it needs none.
-            let body = reply.body();
-            let prompt = body
-                .deserialize::<Structure<'_>>()
-                .ok()
-                .and_then(|answer| match answer.fields().last() {
-                    Some(Value::ObjectPath(prompt)) => Some(prompt.to_string()),
-                    _ => None,
-                })
-                .filter(|prompt| prompt != "/");
-            if let Some(prompt) = prompt {
-                passwords.call(&prompt, PROMPT, "Prompt", &("",)).await;
+            if let Some(prompt) = secret::prompt_from_reply(&reply)
+                && let Err(error) = secret::prompted(&passwords.connection, &prompt).await
+                && !matches!(error, secret::SecretError::Dismissed)
+            {
+                tracing::warn!("secret prompt at {prompt}: {error}");
             }
             passwords.show();
         });

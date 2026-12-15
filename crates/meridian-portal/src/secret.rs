@@ -4,13 +4,13 @@
 //! the first time the app asks, and written to the descriptor the app
 //! passed.
 
-use std::{cell::RefCell, collections::HashMap, io::Write, os::fd::OwnedFd, rc::Rc};
+use std::{cell::RefCell, io::Write, os::fd::OwnedFd, rc::Rc};
 
-use futures_util::{StreamExt, lock::Mutex};
-use serde::{Serialize, de::DeserializeOwned};
+use futures_util::lock::Mutex;
+use meridian_services::secret::{self, SecretError};
 use zbus::{
     Connection,
-    zvariant::{self, DynamicType, ObjectPath, OwnedObjectPath, OwnedValue, Type, Value},
+    zvariant::{self, OwnedObjectPath},
 };
 use zeroize::Zeroizing;
 
@@ -35,28 +35,9 @@ const INTERFACE: &str = r#"<node>
 </node>"#;
 const VERSION: u32 = 1;
 
-const SECRETS: &str = "org.freedesktop.secrets";
-const SERVICE_PATH: &str = "/org/freedesktop/secrets";
-const SERVICE: &str = "org.freedesktop.Secret.Service";
-const COLLECTION: &str = "org.freedesktop.Secret.Collection";
-const ITEM: &str = "org.freedesktop.Secret.Item";
-const SESSION: &str = "org.freedesktop.Secret.Session";
-const PROMPT: &str = "org.freedesktop.Secret.Prompt";
 /// The schema of the apps' secrets in the keyring.
 pub const SCHEMA: &str = "org.freedesktop.impl.portal.Secret";
 const SECRET_LEN: usize = 64;
-
-type Encoded = (OwnedObjectPath, Vec<u8>, Vec<u8>, String);
-
-#[derive(Debug, thiserror::Error)]
-enum SecretError {
-    #[error(transparent)]
-    Bus(#[from] zbus::Error),
-    #[error("prompt canceled")]
-    Cancelled,
-    #[error("{0}")]
-    Failed(String),
-}
 
 pub struct Secret {
     _registration: Registration,
@@ -96,8 +77,8 @@ async fn retrieve(call: Call, turn: Rc<Mutex<()>>) {
 
 #[derive(Default)]
 struct Active {
-    session: Option<String>,
-    prompt: Option<String>,
+    session: RefCell<Option<String>>,
+    prompt: RefCell<Option<String>>,
 }
 
 async fn answer(
@@ -129,7 +110,7 @@ async fn retrieve_secret(
     let Some(_turn) = request.unless_closed(turn.lock()).await else {
         return Response::Cancelled;
     };
-    let active = RefCell::new(Active::default());
+    let active = Active::default();
     let outcome = request
         .unless_closed(secret_for(connection, app_id, &active))
         .await;
@@ -144,7 +125,7 @@ async fn retrieve_secret(
         },
         Some(Err(error)) => {
             tracing::warn!("no secret for {app_id}: {error}");
-            if matches!(error, SecretError::Cancelled) {
+            if matches!(error, SecretError::Dismissed) {
                 Response::Cancelled
             } else {
                 Response::Other
@@ -154,16 +135,14 @@ async fn retrieve_secret(
     }
 }
 
-async fn cleanup(connection: &Connection, active: &RefCell<Active>) {
-    let (prompt, session) = {
-        let mut active = active.borrow_mut();
-        (active.prompt.take(), active.session.take())
-    };
+async fn cleanup(connection: &Connection, active: &Active) {
+    let prompt = active.prompt.borrow_mut().take();
+    let session = active.session.borrow_mut().take();
     if let Some(prompt) = prompt {
-        let _ = call::<()>(connection, &prompt, PROMPT, "Dismiss", &()).await;
+        secret::dismiss_prompt(connection, &prompt).await;
     }
     if let Some(session) = session {
-        let _ = call::<()>(connection, &session, SESSION, "Close", &()).await;
+        secret::close_session(connection, &session).await;
     }
 }
 
@@ -173,175 +152,54 @@ fn hand_over(fd: OwnedFd, secret: &[u8]) -> std::io::Result<()> {
     std::fs::File::from(fd).write_all(secret)
 }
 
-async fn call<R: DeserializeOwned + Type>(
-    connection: &Connection,
-    path: &str,
-    interface: &str,
-    method: &str,
-    body: &(impl Serialize + DynamicType),
-) -> Result<R, SecretError> {
-    let reply = connection
-        .call_method(Some(SECRETS), path, Some(interface), method, body)
-        .await?;
-    Ok(reply.body().deserialize()?)
-}
-
-fn object(path: &str) -> ObjectPath<'_> {
-    ObjectPath::try_from(path).unwrap_or_else(|_| ObjectPath::from_static_str_unchecked("/"))
-}
-
 async fn secret_for(
     connection: &Connection,
     app_id: &str,
-    active: &RefCell<Active>,
+    active: &Active,
 ) -> Result<Zeroizing<Vec<u8>>, SecretError> {
-    let (_, session): (OwnedValue, OwnedObjectPath) = call(
-        connection,
-        SERVICE_PATH,
-        SERVICE,
-        "OpenSession",
-        &("plain", Value::from("")),
-    )
-    .await?;
-    active.borrow_mut().session = Some(session.as_str().to_owned());
-    kept_or_made(connection, session.as_str(), app_id, active).await
+    let session = secret::open_session(connection).await?;
+    *active.session.borrow_mut() = Some(session.clone());
+    kept_or_made(connection, &session, app_id, &active.prompt).await
 }
 
 async fn kept_or_made(
     connection: &Connection,
     session: &str,
     app_id: &str,
-    active: &RefCell<Active>,
+    active_prompt: &RefCell<Option<String>>,
 ) -> Result<Zeroizing<Vec<u8>>, SecretError> {
-    let collection = default_collection(connection, active).await?;
-    let (_, prompt): (Vec<OwnedObjectPath>, OwnedObjectPath) = call(
-        connection,
-        SERVICE_PATH,
-        SERVICE,
-        "Unlock",
-        &(vec![object(&collection)],),
-    )
-    .await?;
-    if prompt.as_str() != "/" {
-        prompted(connection, prompt.as_str(), active).await?;
-    }
-    let attributes = HashMap::from([("xdg:schema", SCHEMA), ("app_id", app_id)]);
-    let found: Vec<OwnedObjectPath> = call(
-        connection,
-        &collection,
-        COLLECTION,
-        "SearchItems",
-        &(&attributes,),
-    )
-    .await?;
+    let collection = secret::default_collection(connection, true, Some(active_prompt))
+        .await?
+        .ok_or(SecretError::NoKeyring)?;
+    secret::unlock(connection, &collection, Some(active_prompt)).await?;
+    let attributes = [("xdg:schema", SCHEMA), ("app_id", app_id)];
+    let found = secret::search_items(connection, &collection, &attributes).await?;
     if let Some(item) = found.first() {
-        let secrets: HashMap<OwnedObjectPath, Encoded> = call(
-            connection,
-            SERVICE_PATH,
-            SERVICE,
-            "GetSecrets",
-            &(vec![item.as_ref()], object(session)),
-        )
-        .await?;
+        let secrets = secret::get_secrets(connection, session, std::slice::from_ref(item)).await?;
         let (_, _, value, _) = secrets
             .into_iter()
             .find(|(path, _)| path == item)
             .map(|(_, secret)| secret)
-            .ok_or_else(|| failed("GetSecrets answered without the secret"))?;
+            .ok_or_else(|| {
+                SecretError::Failed("GetSecrets answered without the secret".to_owned())
+            })?;
         return Ok(Zeroizing::new(value));
     }
-    let mut secret = Zeroizing::new(vec![0; SECRET_LEN]);
-    getrandom::fill(&mut secret).map_err(|error| failed(&error.to_string()))?;
-    let properties = HashMap::from([
-        (
-            format!("{ITEM}.Label"),
-            Value::from(meridian_locale::tr!("secret-of-app", app = app_id)),
-        ),
-        (format!("{ITEM}.Attributes"), Value::from(attributes)),
-    ]);
-    let encoded = (
-        object(session),
-        Vec::<u8>::new(),
-        &secret[..],
-        "application/octet-stream",
-    );
-    let (_, prompt) = call::<(OwnedObjectPath, OwnedObjectPath)>(
+    let mut bytes = Zeroizing::new(vec![0; SECRET_LEN]);
+    getrandom::fill(&mut bytes).map_err(|error| SecretError::Failed(error.to_string()))?;
+    let label = meridian_locale::tr!("secret-of-app", app = app_id);
+    secret::create_item(
         connection,
         &collection,
-        COLLECTION,
-        "CreateItem",
-        &(properties, encoded, true),
+        session,
+        &label,
+        &attributes,
+        &bytes,
+        "application/octet-stream",
+        Some(active_prompt),
     )
     .await?;
-    if prompt.as_str() != "/" {
-        prompted(connection, prompt.as_str(), active).await?;
-    }
-    Ok(secret)
-}
-
-async fn default_collection(
-    connection: &Connection,
-    active: &RefCell<Active>,
-) -> Result<String, SecretError> {
-    let alias: OwnedObjectPath = call(
-        connection,
-        SERVICE_PATH,
-        SERVICE,
-        "ReadAlias",
-        &("default",),
-    )
-    .await?;
-    if alias.as_str() != "/" {
-        return Ok(alias.as_str().to_owned());
-    }
-    let label = HashMap::from([(
-        "org.freedesktop.Secret.Collection.Label",
-        Value::from(meridian_locale::tr!("login")),
-    )]);
-    let (made, prompt): (OwnedObjectPath, OwnedObjectPath) = call(
-        connection,
-        SERVICE_PATH,
-        SERVICE,
-        "CreateCollection",
-        &(label, "default"),
-    )
-    .await?;
-    if made.as_str() != "/" {
-        return Ok(made.as_str().to_owned());
-    }
-    OwnedObjectPath::try_from(prompted(connection, prompt.as_str(), active).await?)
-        .ok()
-        .map(|collection| collection.as_str().to_owned())
-        .filter(|collection| collection != "/")
-        .ok_or_else(|| failed("no default keyring was made"))
-}
-
-async fn prompted(
-    connection: &Connection,
-    path: &str,
-    active: &RefCell<Active>,
-) -> Result<OwnedValue, SecretError> {
-    active.borrow_mut().prompt = Some(path.to_owned());
-    let completed =
-        meridian_loop::bus::signals(connection, (Some(SECRETS), path, PROMPT), Some("Completed"))
-            .await?;
-    call::<()>(connection, path, PROMPT, "Prompt", &("",)).await?;
-    let completed = std::pin::pin!(completed)
-        .next()
-        .await
-        .and_then(|signal| meridian_loop::bus::body::<(bool, OwnedValue)>(&signal));
-    if completed.is_some() {
-        active.borrow_mut().prompt = None;
-    }
-    match completed {
-        Some((false, result)) => Ok(result),
-        Some((true, _)) => Err(SecretError::Cancelled),
-        None => Err(failed("the prompt never completed")),
-    }
-}
-
-fn failed(message: &str) -> SecretError {
-    SecretError::Failed(message.to_owned())
+    Ok(bytes)
 }
 
 #[cfg(test)]

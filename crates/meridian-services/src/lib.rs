@@ -2,6 +2,7 @@
 //! shared across Meridian crates.
 
 pub mod login1;
+pub mod secret;
 
 pub mod nm {
     use meridian_locale::tr;
