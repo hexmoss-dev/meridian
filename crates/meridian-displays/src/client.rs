@@ -543,7 +543,10 @@ impl Dispatch<ZwlrOutputHeadV1, ()> for State {
         use zwlr_output_head_v1::Event;
         if let Event::Finished = event {
             if let Some(index) = state.heads.iter().position(|entry| entry.proxy == *proxy) {
-                state.heads.remove(index);
+                let entry = state.heads.remove(index);
+                if let Some(display) = entry.hdr {
+                    display.destroy();
+                }
                 if proxy.version() >= 3 {
                     proxy.release();
                 }

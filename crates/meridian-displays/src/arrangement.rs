@@ -65,7 +65,7 @@ impl Head {
     }
 
     fn lists_sizes(&self) -> bool {
-        self.modes.len() > 1
+        !self.modes.is_empty()
     }
 
     fn has_size(&self, width: i32, height: i32) -> bool {
@@ -296,7 +296,11 @@ pub fn mirror(setups: &mut [Setup]) -> bool {
         let common = enabled
             .iter()
             .all(|setup| setup.head.has_size(width, height));
-        if common && best.is_none_or(|(w, h)| width * height > w * h) {
+        if common
+            && best.is_none_or(|(w, h)| {
+                i64::from(width) * i64::from(height) > i64::from(w) * i64::from(h)
+            })
+        {
             best = Some((width, height));
         }
     }
@@ -427,5 +431,35 @@ mod tests {
         setups[0].x = 10;
         join(&mut setups);
         assert_eq!((setups[1].x, setups[0].x), (0, 1920));
+    }
+
+    #[test]
+    fn mirroring_rejects_single_mode_panel_without_common_size() {
+        let panel = head("DSI-1", vec![mode(1800, 2880, 120_000, true)], 0);
+        let mut setups = vec![Setup::of(&panel), Setup::of(&wide())];
+        assert!(!mirror(&mut setups));
+    }
+
+    #[test]
+    fn mirroring_handles_large_dimensions_without_area_overflow() {
+        let first = head(
+            "DP-1",
+            vec![
+                mode(50_000, 50_000, 60_000, false),
+                mode(60_000, 60_000, 60_000, true),
+            ],
+            0,
+        );
+        let second = head(
+            "DP-2",
+            vec![
+                mode(50_000, 50_000, 60_000, false),
+                mode(60_000, 60_000, 60_000, true),
+            ],
+            50_000,
+        );
+        let mut setups = vec![Setup::of(&first), Setup::of(&second)];
+        assert!(mirror(&mut setups));
+        assert_eq!((setups[0].width, setups[0].height), (60_000, 60_000));
     }
 }
