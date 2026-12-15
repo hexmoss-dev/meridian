@@ -214,6 +214,8 @@ pub enum ChangeError {
     Locked(String),
     #[error("the keyring {0} is gone")]
     Gone(String),
+    #[error("the keyring {0} already exists")]
+    Exists(String),
     #[error("there is no login password to start over with")]
     NoLoginPassword,
     #[error(transparent)]
@@ -274,6 +276,8 @@ pub struct Daemon {
     pub outbox: Outbox,
     pub store: Store,
     pub keyrings: RefCell<Vec<Keyring>>,
+    creating: RefCell<BTreeSet<String>>,
+    pub(crate) control_turn: futures_util::lock::Mutex<()>,
     aliases: RefCell<Vec<(String, String)>>,
     sessions: RefCell<Vec<Session>>,
     pub prompts: RefCell<Vec<Rc<Prompt>>>,
@@ -313,6 +317,8 @@ impl Daemon {
             bus,
             store,
             keyrings: RefCell::new(keyrings),
+            creating: RefCell::default(),
+            control_turn: futures_util::lock::Mutex::new(()),
             aliases: RefCell::new(aliases),
             sessions: RefCell::default(),
             prompts: RefCell::default(),
@@ -457,6 +463,20 @@ impl Daemon {
             .borrow()
             .iter()
             .any(|keyring| keyring.id() == id)
+    }
+
+    pub fn has_or_creating_keyring(&self, id: &str) -> bool {
+        self.has_keyring(id) || self.creating.borrow().contains(id)
+    }
+
+    pub(crate) fn reserve_keyring(self: &Rc<Self>, id: &str) -> Option<CreatingKeyring> {
+        if self.has_keyring(id) || !self.creating.borrow_mut().insert(id.to_owned()) {
+            return None;
+        }
+        Some(CreatingKeyring {
+            daemon: Rc::clone(self),
+            id: id.to_owned(),
+        })
     }
 
     pub fn with_keyring<T>(&self, id: &str, read: impl FnOnce(&Keyring) -> T) -> Option<T> {
@@ -1623,6 +1643,17 @@ impl Daemon {
             &(object_path(&collection_path(&id)),),
         );
         self.collections_changed();
+    }
+}
+
+pub(crate) struct CreatingKeyring {
+    daemon: Rc<Daemon>,
+    id: String,
+}
+
+impl Drop for CreatingKeyring {
+    fn drop(&mut self) {
+        self.daemon.creating.borrow_mut().remove(&self.id);
     }
 }
 
