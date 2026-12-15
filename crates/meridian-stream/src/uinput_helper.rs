@@ -45,6 +45,26 @@ const SEAT_CHECK_TICK: Duration = Duration::from_secs(1);
 /// checks or force-feedback handling.
 const MAX_READS_PER_TICK: usize = 64;
 
+/// Releases an active pad slot even if the worker thread panics.
+struct ActiveSlot(Arc<AtomicUsize>);
+
+impl ActiveSlot {
+    fn acquire(active: &Arc<AtomicUsize>, limit: usize) -> Option<Self> {
+        let count = Arc::clone(active);
+        if count.fetch_add(1, Ordering::AcqRel) >= limit {
+            count.fetch_sub(1, Ordering::AcqRel);
+            return None;
+        }
+        Some(Self(count))
+    }
+}
+
+impl Drop for ActiveSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 fn main() -> ExitCode {
     meridian_log::init();
     let (listener, activated) =
@@ -75,22 +95,20 @@ fn main() -> ExitCode {
         }
         match listener.accept() {
             Ok((stream, _)) => {
-                let count = Arc::clone(&active);
-                if count.fetch_add(1, Ordering::AcqRel) >= MAX_ACTIVE_PADS {
-                    count.fetch_sub(1, Ordering::AcqRel);
+                let Some(slot) = ActiveSlot::acquire(&active, MAX_ACTIVE_PADS) else {
                     let mut stream = stream;
                     let _ = write_reply(&mut stream, Err("too many active virtual gamepads"));
                     continue;
-                }
-                if thread::Builder::new()
-                    .name("uinput-pad".to_owned())
-                    .spawn(move || {
-                        serve_pad(stream);
-                        count.fetch_sub(1, Ordering::AcqRel);
-                    })
-                    .is_err()
+                };
+                if let Err(error) =
+                    thread::Builder::new()
+                        .name("uinput-pad".to_owned())
+                        .spawn(move || {
+                            let _slot = slot;
+                            serve_pad(stream);
+                        })
                 {
-                    active.fetch_sub(1, Ordering::AcqRel);
+                    tracing::warn!("uinput helper could not spawn worker: {error}");
                 }
             }
             Err(error) => tracing::warn!("uinput helper accept failed: {error}"),
@@ -363,5 +381,30 @@ impl FrameBuffer {
             self.len = rem.len();
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn active_slot_releases_on_worker_panic_and_enforces_limit() {
+        let active = Arc::new(AtomicUsize::new(0));
+        let slot = ActiveSlot::acquire(&active, 1).expect("first slot acquired");
+        assert!(ActiveSlot::acquire(&active, 1).is_none());
+        assert_eq!(active.load(Ordering::Acquire), 1);
+
+        let handle = thread::spawn(move || {
+            let _slot = slot;
+            panic!("simulated worker panic");
+        });
+        assert!(handle.join().is_err());
+        assert_eq!(active.load(Ordering::Acquire), 0);
+
+        let reacquired = ActiveSlot::acquire(&active, 1).expect("slot available after panic");
+        assert_eq!(active.load(Ordering::Acquire), 1);
+        drop(reacquired);
+        assert_eq!(active.load(Ordering::Acquire), 0);
     }
 }

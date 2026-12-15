@@ -37,7 +37,7 @@ use crate::{
     hands::Link,
     net::{
         input::Input,
-        wire::{MAX_PAD_NAME, Message, PadAxis, PadDescription, Rumble},
+        wire::{Message, PadAxis, PadDescription, Rumble},
     },
     uinput_device::{ForceFeedback, build_virtual_device},
     uinput_protocol::{self, is_a_pad, is_a_pads_button},
@@ -449,9 +449,9 @@ impl Mirror {
                         resolution: axis.resolution,
                     })
                     .collect();
-                let name = &description.name.as_bytes()[..description.name.len().min(MAX_PAD_NAME)];
+                let name = uinput_protocol::sanitize_pad_name(&description.name);
                 let device = build_virtual_device(
-                    name,
+                    name.as_bytes(),
                     description.ids,
                     &codes,
                     &axis_configs,
@@ -873,7 +873,10 @@ mod tests {
             .unwrap()
             .unwrap();
         let seen = evdev::Device::open(node).unwrap();
-        assert_eq!(seen.name().map(str::len), Some(MAX_PAD_NAME));
+        assert_eq!(
+            seen.name().map(str::len),
+            Some(uinput_protocol::MAX_PAD_NAME)
+        );
         let keys: Vec<KeyCode> = seen.supported_keys().unwrap().iter().collect();
         assert_eq!(keys, [KeyCode::BTN_SOUTH]);
     }

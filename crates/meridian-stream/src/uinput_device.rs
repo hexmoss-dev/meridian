@@ -13,7 +13,7 @@ use evdev::{
     InputEvent, InputId, KeyCode, UInputCode, UinputAbsSetup, uinput::VirtualDevice,
 };
 
-use crate::uinput_protocol::AxisConfig;
+use crate::uinput_protocol::{AxisConfig, MAX_PAD_NAME};
 
 /// Maximum simultaneous force-feedback effects supported on a virtual gamepad.
 pub const MAX_EFFECTS: u32 = 16;
@@ -57,6 +57,12 @@ pub fn build_virtual_device(
     axes: &[AxisConfig],
     rumble: bool,
 ) -> io::Result<VirtualDevice> {
+    if name.len() > MAX_PAD_NAME {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "gamepad name exceeds kernel uinput limit",
+        ));
+    }
     let key_set: AttributeSet<KeyCode> = keys.iter().map(|key| KeyCode(*key)).collect();
     let (bus, vendor, product, version) = ids;
     let mut builder = VirtualDevice::builder()?

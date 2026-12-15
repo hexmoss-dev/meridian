@@ -17,8 +17,8 @@ pub const MAX_HANDSHAKE_BYTES: usize = 16_384;
 pub const MAX_KEYS: usize = 128;
 /// Caps the axis list on a virtual gamepad.
 pub const MAX_AXES: usize = 64;
-/// Kernel `UINPUT_MAX_NAME_SIZE` minus NUL terminator.
-pub const MAX_PAD_NAME: usize = 79;
+/// Fits `evdev`'s `name.len() + 1 < UINPUT_MAX_NAME_SIZE` (80) assertion.
+pub const MAX_PAD_NAME: usize = 78;
 pub const EVENT_BYTES: usize = 8;
 pub const RUMBLE_BYTES: usize = 4;
 
@@ -97,6 +97,19 @@ pub enum PadValidationError {
     NoCapabilities(String),
 }
 
+/// Strips control characters and caps `raw` to [`MAX_PAD_NAME`] UTF-8 bytes on
+/// a character boundary.
+pub fn sanitize_pad_name(raw: &str) -> String {
+    let mut name = String::new();
+    for ch in raw.chars().filter(|ch| !ch.is_control()) {
+        if name.len() + ch.len_utf8() > MAX_PAD_NAME {
+            break;
+        }
+        name.push(ch);
+    }
+    name
+}
+
 /// Validates and filters `config` down to strictly gamepad/joystick
 /// capabilities.
 ///
@@ -132,12 +145,7 @@ pub fn validate_pad(config: &PadConfig) -> Result<ValidatedPad, PadValidationErr
     if !is_a_pad(&keys, &filtered_axes) {
         return Err(PadValidationError::NoCapabilities(config.name.clone()));
     }
-    let name: String = config
-        .name
-        .chars()
-        .filter(|ch| !ch.is_control())
-        .take(MAX_PAD_NAME)
-        .collect();
+    let name = sanitize_pad_name(&config.name);
     let name = if name.is_empty() {
         "Gamepad".to_owned()
     } else {
@@ -319,5 +327,26 @@ mod tests {
         let mut touch = basic_pad();
         touch.keys.push(KeyCode::BTN_TOUCH.0);
         assert!(validate_pad(&touch).is_err());
+    }
+
+    #[test]
+    fn validate_pad_caps_name_bytes_for_evdev_limit() {
+        let mut ascii = basic_pad();
+        ascii.name = "a".repeat(79);
+        let valid_ascii = validate_pad(&ascii).expect("79-byte ascii accepted");
+        assert!(
+            valid_ascii.name.len() <= 78,
+            "name must stay <= 78 bytes for evdev UINPUT_MAX_NAME_SIZE assertion, got {}",
+            valid_ascii.name.len()
+        );
+
+        let mut utf8 = basic_pad();
+        utf8.name = "é".repeat(45);
+        let valid_utf8 = validate_pad(&utf8).expect("multi-byte utf8 accepted");
+        assert!(
+            valid_utf8.name.len() <= 78,
+            "utf8 name must stay <= 78 bytes, got {}",
+            valid_utf8.name.len()
+        );
     }
 }

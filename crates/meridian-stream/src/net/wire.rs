@@ -372,9 +372,6 @@ pub struct Level {
 
 const MAX_VOLUME: f32 = 2.0;
 
-/// As much of a gamepad's name as a device made on the PC can have, in bytes.
-pub const MAX_PAD_NAME: usize = 78;
-
 /// A gamepad, as the kernel tells of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PadDescription {
@@ -436,9 +433,9 @@ fn readable(said: &[u8]) -> String {
 impl PadDescription {
     fn write(&self, out: &mut Vec<u8>) {
         out.push(self.pad);
-        let name = &self.name.as_bytes()[..self.name.len().min(MAX_PAD_NAME)];
+        let name = crate::uinput_protocol::sanitize_pad_name(&self.name);
         out.push(name.len() as u8);
-        out.extend_from_slice(name);
+        out.extend_from_slice(name.as_bytes());
         for id in [self.ids.0, self.ids.1, self.ids.2, self.ids.3] {
             out.extend_from_slice(&id.to_le_bytes());
         }
@@ -471,7 +468,7 @@ impl PadDescription {
         }
         let (name, rest) = reader.0.split_at(name_length);
         reader.0 = rest;
-        let name = readable(name);
+        let name = crate::uinput_protocol::sanitize_pad_name(&readable(name));
         let ids = (reader.u16()?, reader.u16()?, reader.u16()?, reader.u16()?);
         let keys = (0..reader.u16()?)
             .map(|_| reader.u16())
@@ -900,5 +897,57 @@ mod tests {
     fn a_cut_message_is_refused() {
         assert_eq!(Message::read(&[0, 1]), None);
         assert_eq!(Report::read(&[REPORT, 0, 1]), None);
+    }
+
+    #[test]
+    fn pad_description_bounds_name_bytes_on_write_and_read() {
+        let pad = PadDescription {
+            pad: 1,
+            name: format!("{}{}", "a".repeat(77), "é"),
+            ids: (3, 1, 2, 3),
+            keys: vec![304],
+            axes: Vec::new(),
+            rumble: false,
+        };
+        let encoded = Message::PadAdded(pad).to_bytes();
+        let Some(Message::PadAdded(decoded)) = Message::read(&encoded) else {
+            panic!("valid pad message should decode");
+        };
+        assert_eq!(decoded.name, "a".repeat(77));
+        assert!(decoded.name.len() <= crate::uinput_protocol::MAX_PAD_NAME);
+
+        // Wire payload with 100 bytes and invalid trailing UTF-8 at byte 78.
+        let mut raw = vec![10, 1, 78];
+        raw.extend(std::iter::repeat_n(b'a', 77));
+        raw.push(0xc3); // truncated UTF-8 lead byte expands to 3-byte U+FFFD
+        raw.extend_from_slice(&[0u8; 8]); // ids
+        raw.extend_from_slice(&0u16.to_le_bytes()); // keys len
+        raw.push(0); // axes len
+        raw.push(0); // rumble
+        let Some(Message::PadAdded(lossy)) = Message::read(&raw) else {
+            panic!("lossy pad name should decode");
+        };
+        assert!(
+            lossy.name.len() <= crate::uinput_protocol::MAX_PAD_NAME,
+            "decoded lossy name must fit in {} bytes, got {}",
+            crate::uinput_protocol::MAX_PAD_NAME,
+            lossy.name.len()
+        );
+
+        let mut oversized = vec![10, 1, 100];
+        oversized.extend(std::iter::repeat_n(b'x', 100));
+        oversized.extend_from_slice(&[0u8; 8]);
+        oversized.extend_from_slice(&0u16.to_le_bytes());
+        oversized.push(0);
+        oversized.push(0);
+        let Some(Message::PadAdded(capped)) = Message::read(&oversized) else {
+            panic!("oversized pad name should decode");
+        };
+        assert!(
+            capped.name.len() <= crate::uinput_protocol::MAX_PAD_NAME,
+            "decoded oversized name must fit in {} bytes, got {}",
+            crate::uinput_protocol::MAX_PAD_NAME,
+            capped.name.len()
+        );
     }
 }
