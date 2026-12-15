@@ -17,10 +17,13 @@ use wayland_client::{
         wl_keyboard::{self, WlKeyboard},
         wl_output::WlOutput,
         wl_pointer::{self, WlPointer},
+        wl_region::WlRegion,
         wl_registry,
         wl_seat::{self, WlSeat},
         wl_shm::{self, WlShm},
         wl_shm_pool::WlShmPool,
+        wl_subcompositor::WlSubcompositor,
+        wl_subsurface::WlSubsurface,
         wl_surface::WlSurface,
     },
 };
@@ -48,6 +51,10 @@ pub enum Locking {
     Modifiers(u32),
     /// A pointer button went down on one of its surfaces.
     Button,
+    /// The pointer entered a surface (`subsurface`, surface-local x/y).
+    PointerEnter { subsurface: bool, x: i32, y: i32 },
+    /// Keyboard focus entered a surface (`subsurface`).
+    KeyboardEnter { subsurface: bool },
     /// It was ended for a protocol error: the interface and the code.
     Error(String, u32),
 }
@@ -77,6 +84,8 @@ pub enum Manner {
     UnlocksAtOnce,
     /// Covers displays that come while it holds the lock too.
     FollowsDisplays,
+    /// Keeps the right half transparent to input and places a 40x40 subsurface at (20, 20).
+    SubsurfaceAndHole,
 }
 
 pub struct Locker {
@@ -108,10 +117,12 @@ impl Locker {
         let lock = manager.lock(&handle, ());
         let mut client = Client {
             compositor: globals.bind(&handle, 4..=6, ()).expect("wl_compositor"),
+            subcompositor: globals.bind(&handle, 1..=1, ()).expect("wl_subcompositor"),
             shm: globals.bind(&handle, 1..=1, ()).expect("wl_shm"),
             color,
             manner,
             drawn: Vec::new(),
+            subsurfaces: Vec::new(),
             heard: None,
             lock: lock.clone(),
             _seat: seat,
@@ -235,10 +246,12 @@ impl Locker {
 struct Client {
     lock: ExtSessionLockV1,
     compositor: WlCompositor,
+    subcompositor: WlSubcompositor,
     shm: WlShm,
     color: u32,
     manner: Manner,
     drawn: Vec<WlSurface>,
+    subsurfaces: Vec<WlSurface>,
     heard: Option<Sender<Locking>>,
     _seat: WlSeat,
 }
@@ -321,11 +334,22 @@ impl Dispatch<ExtSessionLockSurfaceV1, WlSurface> for Client {
                 lock_surface.ack_configure(serial);
             }
             let wider = i32::from(client.manner == Manner::Oversized);
-            client.draw(
-                surface,
-                (width.cast_signed() + wider, height.cast_signed()),
-                handle,
-            );
+            let w = width.cast_signed() + wider;
+            let h = height.cast_signed();
+            if client.manner == Manner::SubsurfaceAndHole {
+                let region = client.compositor.create_region(handle, ());
+                region.add(0, 0, w / 2, h);
+                surface.set_input_region(Some(&region));
+                region.destroy();
+                let child = client.compositor.create_surface(handle, ());
+                let sub = client
+                    .subcompositor
+                    .get_subsurface(&child, surface, handle, ());
+                sub.set_position(20, 20);
+                client.draw(&child, (40, 40), handle);
+                client.subsurfaces.push(child);
+            }
+            client.draw(surface, (w, h), handle);
             if client.manner == Manner::Unmaps {
                 surface.attach(None, 0, 0);
                 surface.commit();
@@ -367,6 +391,10 @@ impl Dispatch<WlKeyboard, ()> for Client {
         _: &QueueHandle<Self>,
     ) {
         match event {
+            wl_keyboard::Event::Enter { surface, .. } => {
+                let subsurface = client.subsurfaces.contains(&surface);
+                client.hear(Locking::KeyboardEnter { subsurface });
+            }
             wl_keyboard::Event::Key {
                 key,
                 state: WEnum::Value(wl_keyboard::KeyState::Pressed),
@@ -394,12 +422,27 @@ impl Dispatch<WlPointer, ()> for Client {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_pointer::Event::Button {
-            state: WEnum::Value(wl_pointer::ButtonState::Pressed),
-            ..
-        } = event
-        {
-            client.hear(Locking::Button);
+        match event {
+            wl_pointer::Event::Enter {
+                surface,
+                surface_x,
+                surface_y,
+                ..
+            } => {
+                let subsurface = client.subsurfaces.contains(&surface);
+                client.hear(Locking::PointerEnter {
+                    subsurface,
+                    x: surface_x.round() as i32,
+                    y: surface_y.round() as i32,
+                });
+            }
+            wl_pointer::Event::Button {
+                state: WEnum::Value(wl_pointer::ButtonState::Pressed),
+                ..
+            } => {
+                client.hear(Locking::Button);
+            }
+            _ => {}
         }
     }
 }
@@ -453,8 +496,11 @@ macro_rules! ignore_events {
 
 ignore_events!(
     WlCompositor,
+    WlRegion,
     WlShm,
     WlShmPool,
+    WlSubcompositor,
+    WlSubsurface,
     WlSurface,
     WlOutput,
     ExtSessionLockManagerV1
