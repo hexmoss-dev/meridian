@@ -4,11 +4,20 @@
 //! chosen by hand, copied into the backgrounds folder of the user's. Lists
 //! other desktops install are not read: their pictures are added by hand.
 
-use std::path::{Path, PathBuf};
+use std::{
+    fs::File,
+    io::{self, Read as _},
+    os::unix::fs::OpenOptionsExt as _,
+    path::{Path, PathBuf},
+};
 
 use serde::Deserialize;
 
 const LISTS: &str = "meridian/wallpapers";
+/// Matches the sandboxed picture loader's 64 MiB encoded input budget while
+/// leaving headroom for high-DPI wallpapers.
+pub const MAX_WALLPAPER_BYTES: u64 = 64 * 1024 * 1024;
+const SVG_HEADER_SCAN_BYTES: usize = 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Wallpaper {
@@ -180,15 +189,86 @@ pub fn set_wallpaper(path: &Path, store: &meridian_config::Store) -> Result<(), 
 /// stays when the one chosen is moved or deleted; where the copy is.
 ///
 /// # Errors
-/// When the folder cannot be made or the picture cannot be copied.
-pub fn add(path: &Path) -> std::io::Result<PathBuf> {
+/// When `path` is not a regular supported image within [`MAX_WALLPAPER_BYTES`],
+/// the folder cannot be made, or writing fails.
+pub fn add(path: &Path) -> io::Result<PathBuf> {
+    let bytes = read_wallpaper_bytes(path, MAX_WALLPAPER_BYTES)?;
     let folder = added_folder();
     if path.parent() == Some(folder.as_path()) {
         return Ok(path.to_owned());
     }
     let copy = copy_name(path);
-    meridian_files::copy_whole(path, &copy, meridian_files::WriteOptions::DEFAULT_SYNCED)
+    meridian_files::write_whole(&copy, &bytes, meridian_files::WriteOptions::PRIVATE_SYNCED)
         .map(|()| copy)
+}
+
+fn read_wallpaper_bytes(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    // O_NONBLOCK prevents FIFOs from blocking a worker thread in open(2).
+    let file = File::options()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "wallpaper source is not a regular file",
+        ));
+    }
+    if metadata.len() > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "wallpaper file exceeds size limit",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "wallpaper file exceeds size limit",
+        ));
+    }
+    if !is_supported_image(&bytes) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "wallpaper file is not a supported image",
+        ));
+    }
+    Ok(bytes)
+}
+
+fn is_supported_image(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+        || (bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
+        || bytes.starts_with(b"GIF87a")
+        || bytes.starts_with(b"GIF89a")
+        || bytes.starts_with(b"BM")
+        || bytes.starts_with(b"II*\0")
+        || bytes.starts_with(b"MM\0*")
+        || bytes.starts_with(&[0xFF, 0x0A])
+        || bytes.starts_with(b"\x00\x00\x00\x0cJXL \r\n\x87\n")
+        || is_iso_image(bytes)
+        || is_svg(bytes)
+}
+
+fn is_iso_image(bytes: &[u8]) -> bool {
+    let Some(brand) = bytes.get(8..12) else {
+        return false;
+    };
+    bytes.get(4..8) == Some(b"ftyp".as_slice())
+        && matches!(
+            brand,
+            b"avif" | b"avis" | b"heic" | b"heix" | b"hevc" | b"hevx" | b"mif1" | b"msf1"
+        )
+}
+
+fn is_svg(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(SVG_HEADER_SCAN_BYTES)];
+    let trimmed = String::from_utf8_lossy(head);
+    let trimmed = trimmed.trim_start_matches('\u{feff}').trim_start();
+    trimmed.starts_with("<svg") || (trimmed.starts_with("<?xml") && trimmed.contains("<svg"))
 }
 
 /// A name in the added folder for a copy of `path`, which is its own name
@@ -281,5 +361,41 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn read_wallpaper_bytes_rejects_special_oversized_and_non_image_files() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let dev_zero = read_wallpaper_bytes(Path::new("/dev/zero"), 1024).unwrap_err();
+        assert_eq!(dev_zero.kind(), io::ErrorKind::InvalidInput);
+
+        let fifo = dir.path().join("pipe.png");
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            &fifo,
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+            0,
+        )
+        .unwrap();
+        let fifo_err = read_wallpaper_bytes(&fifo, 1024).unwrap_err();
+        assert_eq!(fifo_err.kind(), io::ErrorKind::InvalidInput);
+
+        let text = dir.path().join("secret.txt");
+        std::fs::write(&text, b"not an image").unwrap();
+        let text_err = read_wallpaper_bytes(&text, 1024).unwrap_err();
+        assert_eq!(text_err.kind(), io::ErrorKind::InvalidData);
+
+        let oversized = dir.path().join("big.png");
+        let mut big_png = b"\x89PNG\r\n\x1a\n".to_vec();
+        big_png.resize(2048, 0);
+        std::fs::write(&oversized, &big_png).unwrap();
+        let size_err = read_wallpaper_bytes(&oversized, 1024).unwrap_err();
+        assert_eq!(size_err.kind(), io::ErrorKind::InvalidInput);
+
+        let valid = dir.path().join("ok.png");
+        std::fs::write(&valid, b"\x89PNG\r\n\x1a\nrest").unwrap();
+        assert_eq!(read_wallpaper_bytes(&valid, 1024).unwrap().len(), 12);
     }
 }
