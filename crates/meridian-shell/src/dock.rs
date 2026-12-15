@@ -247,8 +247,7 @@ enum Message {
     Dropped(meridian_toolkit::DropData, f32, f32),
     Rested(String),
     FileDragged(meridian_toolkit::DragPhase),
-    DeviceBusy(String, Option<devices::DeviceOp>),
-    UnlockPromptClosed(String),
+    Device(devices::DeviceMessage),
 }
 
 struct Row {
@@ -307,7 +306,7 @@ struct Row {
     playback: Option<now_playing::Playback<Message>>,
     programs: HashMap<String, program::Applet<Message>>,
     busy_devices: devices::BusyDevices,
-    unlock_prompts: HashMap<String, crate::question::Asked>,
+    device_prompts: devices::DevicePrompts,
 }
 
 impl Row {
@@ -368,7 +367,7 @@ impl Row {
             playback: None,
             programs: HashMap::new(),
             busy_devices: devices::BusyDevices::default(),
-            unlock_prompts: HashMap::new(),
+            device_prompts: devices::DevicePrompts::default(),
         };
         row.refresh();
         row
@@ -889,6 +888,46 @@ impl Row {
         }
         changed
     }
+
+    fn update_interaction(&mut self, message: Message) {
+        match message {
+            Message::Pointer(at) => self.pointed(at),
+            Message::Zoomed => self.zooming = None,
+            Message::Hovered(key, over) => self.hovered(key, over),
+            Message::Pressed(key) => self.pressed(&key),
+            Message::Rested(key) => self.rested(&key),
+            Message::Secondary(key) => self.open_menu(key),
+            Message::Middle(key) => match self.item(&key).map(|item| item.kind) {
+                Some(Kind::App) => self.launch(&key, true),
+                Some(Kind::Applet) => self.play_pause(&key),
+                Some(Kind::Program) => self.press_program(&key, 2),
+                _ => {}
+            },
+            Message::Wheel(dx, dy) => self.step(dx, dy),
+            Message::MenuClosed | Message::FileDragged(meridian_toolkit::DragPhase::Began) => {
+                self.menu_closed();
+            }
+            Message::Chose(key, choice) => self.chose(&key, choice),
+            Message::Notice(heard) => self.notice_heard(heard),
+            Message::Overview(open) => self.overview(open),
+            Message::RevealAWhile => self.reveal_a_while(),
+            Message::Risen(rise) => self.follow_finger(rise),
+            Message::OverApps(shown) => self.show_over_apps(shown),
+            Message::CardMoved => self.give_way_to_card(),
+            Message::HideNow => self.hide_now(),
+            Message::Closed(key) => self.closed(&key),
+            Message::Landed(key) => self.landed(&key),
+            Message::WaitedFor(key) => self.land_leap(&key),
+            Message::Lifted(key, x, y) => self.lift(&key, x, y),
+            Message::Ended => self.put_down(),
+            Message::PutBack => self.put_back(),
+            Message::CarriedOver(app, x, y) => self.carried_over(app, x, y),
+            Message::CarriedOff => self.carried_off(),
+            Message::Dropped(dropped, x, y) => self.dropped(dropped, x, y),
+            Message::Device(message) => self.handle_device_message(message),
+            _ => {}
+        }
+    }
 }
 
 impl Component for Row {
@@ -957,42 +996,7 @@ impl Component for Row {
                     item.coming = false;
                 }
             }
-            Message::Pointer(at) => self.pointed(at),
-            Message::Zoomed => self.zooming = None,
-            Message::Hovered(key, over) => self.hovered(key, over),
-            Message::Pressed(key) => self.pressed(&key),
-            Message::Rested(key) => self.rested(&key),
-            Message::Secondary(key) => self.open_menu(key),
-            Message::Middle(key) => match self.item(&key).map(|item| item.kind) {
-                Some(Kind::App) => self.launch(&key, true),
-                Some(Kind::Applet) => self.play_pause(&key),
-                Some(Kind::Program) => self.press_program(&key, 2),
-                _ => {}
-            },
-            Message::Wheel(dx, dy) => self.step(dx, dy),
-            Message::MenuClosed | Message::FileDragged(meridian_toolkit::DragPhase::Began) => {
-                self.menu_closed();
-            }
-            Message::Chose(key, choice) => self.chose(&key, choice),
-            Message::Notice(heard) => self.notice_heard(heard),
-            Message::Overview(open) => self.overview(open),
-            Message::RevealAWhile => self.reveal_a_while(),
-            Message::Risen(rise) => self.follow_finger(rise),
-            Message::OverApps(shown) => self.show_over_apps(shown),
-            Message::CardMoved => self.give_way_to_card(),
-            Message::HideNow => self.hide_now(),
-            Message::Closed(key) => self.closed(&key),
-            Message::Landed(key) => self.landed(&key),
-            Message::WaitedFor(key) => self.land_leap(&key),
-            Message::Lifted(key, x, y) => self.lift(&key, x, y),
-            Message::Ended => self.put_down(),
-            Message::FileDragged(_) | Message::Notified => {}
-            Message::PutBack => self.put_back(),
-            Message::CarriedOver(app, x, y) => self.carried_over(app, x, y),
-            Message::CarriedOff => self.carried_off(),
-            Message::Dropped(dropped, x, y) => self.dropped(dropped, x, y),
-            Message::DeviceBusy(path, op) => self.set_device_busy(path, op),
-            Message::UnlockPromptClosed(path) => self.unlock_prompt_closed(&path),
+            other => self.update_interaction(other),
         }
         self.settle();
     }

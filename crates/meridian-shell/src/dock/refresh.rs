@@ -224,7 +224,7 @@ impl Row {
         let row = &self.row;
         self.folders
             .retain(|key, _| row.iter().any(|item| item.key == *key));
-        self.prune_unlock_prompts();
+        self.prune_device_state();
         self.close_later(leaving);
         self.show_row();
     }
