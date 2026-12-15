@@ -604,8 +604,10 @@ fn read_in_background(connection: Connection) {
                     &fd,
                     rustix::event::PollFlags::IN,
                 )];
-                if rustix::event::poll(&mut fds, None).is_err() {
-                    continue;
+                match rustix::event::poll(&mut fds, None) {
+                    Ok(_) => {}
+                    Err(rustix::io::Errno::INTR) => continue,
+                    Err(_) => return,
                 }
                 match guard.read() {
                     Ok(_) => {}

@@ -582,25 +582,39 @@ async fn picture_window(
     if small {
         words.insert(1, "--small");
     }
-    let reply: WindowShotReply = meridian_control::ask_json(&words).await?;
+    let reply: WindowShotReply = match meridian_control::ask_json(&words).await {
+        Ok(reply) => reply,
+        Err(error) => {
+            remove_part_file(part).await;
+            return Err(error.into());
+        }
+    };
     if !reply.ok {
+        remove_part_file(part).await;
         let refused = reply
             .error
             .unwrap_or_else(|| "no picture of the window".to_owned());
         return Err(ShotError::Refused(refused));
     }
-    let frame = reply
-        .frame
-        .ok_or_else(|| ShotError::Refused("missing window frame in screenshot reply".to_owned()))?;
+    let Some(frame) = reply.frame else {
+        remove_part_file(part).await;
+        return Err(ShotError::Refused(
+            "missing window frame in screenshot reply".to_owned(),
+        ));
+    };
     let read = part.clone();
-    let png = meridian_loop::off_thread(move || std::fs::read(&read))
+    let png = match meridian_loop::off_thread(move || std::fs::read(&read))
         .await
         .map_err(|_| std::io::Error::other("screenshot read panicked"))
         .and_then(|res| res)
-        .map_err(|source| ShotError::Unsaved {
-            shown: part.display().to_string(),
-            source,
-        })?;
+    {
+        Ok(png) => png,
+        Err(source) => {
+            let shown = part.display().to_string();
+            remove_part_file(part).await;
+            return Err(ShotError::Unsaved { shown, source });
+        }
+    };
     let written = Written {
         png: Arc::from(png),
         part,
@@ -660,11 +674,18 @@ fn name_new(part: &Path, name: &str) -> std::io::Result<PathBuf> {
             Ok(()) => return Ok(path),
             // Where the file system cannot keep a name from being taken,
             // looking first is the best there is.
-            Err(rustix::io::Errno::INVAL) if !path.exists() => {
+            Err(
+                rustix::io::Errno::INVAL | rustix::io::Errno::NOSYS | rustix::io::Errno::OPNOTSUPP,
+            ) if !path.exists() => {
                 std::fs::rename(part, &path)?;
                 return Ok(path);
             }
-            Err(rustix::io::Errno::EXIST | rustix::io::Errno::INVAL) => {}
+            Err(
+                rustix::io::Errno::EXIST
+                | rustix::io::Errno::INVAL
+                | rustix::io::Errno::NOSYS
+                | rustix::io::Errno::OPNOTSUPP,
+            ) => {}
             Err(error) => return Err(error.into()),
         }
     }
@@ -700,21 +721,32 @@ async fn encode(pixels: Pixels, small: bool) -> Result<Arc<[u8]>, ShotError> {
     Ok(Arc::from(png))
 }
 
+async fn remove_part_file(part: PathBuf) {
+    let _ = meridian_loop::off_thread(move || std::fs::remove_file(part)).await;
+}
+
 async fn write_aside(png: Arc<[u8]>, folder: &Path) -> Result<Written, ShotError> {
     let part = part_in(folder, "screenshot").await?;
     let shown = part.display().to_string();
     let (written, path) = (png.to_vec(), part.clone());
-    meridian_loop::off_thread(move || {
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)?
-            .write_all(&written)
-    })
-    .await
-    .map_err(|_| std::io::Error::other("screenshot write panicked"))
-    .and_then(|res| res)
-    .map_err(|source| ShotError::Unsaved { shown, source })?;
+    meridian_loop::off_thread(move || write_part_file(&path, &written))
+        .await
+        .map_err(|_| std::io::Error::other("screenshot write panicked"))
+        .and_then(|res| res)
+        .map_err(|source| ShotError::Unsaved { shown, source })?;
     Ok(Written { png, part })
+}
+
+fn write_part_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    if let Err(error) = file.write_all(bytes) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(())
 }
