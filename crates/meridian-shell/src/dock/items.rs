@@ -7,8 +7,8 @@ use std::time::Instant;
 
 use meridian_toolkit::{
     Align, Image, Insets, Paint, Spring, View, WidgetAccess, WidgetLayout, WidgetLook,
-    WidgetMotion, canvas::Filter, column, empty, image, label, overlay, paint, row, style::Tier,
-    surface::WidgetMaterial,
+    WidgetMotion, canvas::Filter, column, empty, image, label, overlay, paint, row, spinner,
+    style::Tier, surface::WidgetMaterial,
 };
 
 use meridian_applets::Lane;
@@ -106,6 +106,8 @@ pub(super) struct Item {
     pub leaving: bool,
     /// Rendered desaturated and dimmed (used for unmounted or locked drives).
     pub dimmed: bool,
+    /// Shows an animated spinner badge while a drive operation is in progress.
+    pub spinning: bool,
     /// How wide an applet wider than an icon is whole, as it was last laid
     /// out.
     pub wide: Option<f32>,
@@ -134,6 +136,7 @@ impl Item {
             coming: true,
             leaving: false,
             dimmed: false,
+            spinning: false,
             wide: None,
             lane: Lane::Center,
         }
@@ -234,25 +237,8 @@ impl Item {
     }
 
     fn shown<M: 'static>(&self, size: f32) -> View<M> {
-        let badge = |face: &Face| face.view(size * BADGE_SIZE).align(Align::End, Align::End);
         match (&self.picture, self.kind) {
-            (Some(picture), Kind::Minimized) => {
-                let (shown_width, shown_height) = picture_size(picture, size);
-                let mut layers = vec![
-                    image(picture)
-                        .min_size(shown_width, shown_height)
-                        .radius(shown_width.min(shown_height) * PICTURE_ROUNDING)
-                        .clip()
-                        .align(Align::Center, Align::Center),
-                ];
-                layers.extend(self.badge.as_ref().map(badge));
-                let view: View<M> = overlay(layers).min_size(size, size).into();
-                if self.dimmed {
-                    view.filter(DIMMED_FILTER).opacity(DIMMED_OPACITY)
-                } else {
-                    view
-                }
-            }
+            (Some(picture), Kind::Minimized) => self.shown_minimized(picture, size),
             (_, Kind::Launcher) => {
                 let symbolic =
                     matches!(&self.face, Face::Named(name) if name.ends_with("-symbolic"));
@@ -261,20 +247,57 @@ impl Item {
                     .min_size(size, size)
                     .into()
             }
-            _ => {
-                let mut layers = vec![self.face.view(size)];
-                layers.extend(self.badge.as_ref().map(badge));
-                layers.extend(self.gauge.map(|gauge| {
-                    program::gauge(gauge, size * GAUGE_WIDTH, size * GAUGE_HEIGHT)
-                        .align(Align::Center, Align::End)
-                }));
-                let view: View<M> = overlay(layers).min_size(size, size).into();
-                if self.dimmed {
-                    view.filter(DIMMED_FILTER).opacity(DIMMED_OPACITY)
-                } else {
-                    view
-                }
-            }
+            _ => self.shown_icon(size),
+        }
+    }
+
+    fn shown_minimized<M: 'static>(&self, picture: &Image, size: f32) -> View<M> {
+        let (shown_width, shown_height) = picture_size(picture, size);
+        let mut layers = vec![
+            image(picture)
+                .min_size(shown_width, shown_height)
+                .radius(shown_width.min(shown_height) * PICTURE_ROUNDING)
+                .clip()
+                .align(Align::Center, Align::Center),
+        ];
+        layers.extend(
+            self.badge
+                .as_ref()
+                .map(|face| face.view(size * BADGE_SIZE).align(Align::End, Align::End)),
+        );
+        let view: View<M> = overlay(layers).min_size(size, size).into();
+        if self.dimmed {
+            view.filter(DIMMED_FILTER).opacity(DIMMED_OPACITY)
+        } else {
+            view
+        }
+    }
+
+    fn shown_icon<M: 'static>(&self, size: f32) -> View<M> {
+        let mut layers = vec![self.face.view(size)];
+        if !self.spinning {
+            layers.extend(
+                self.badge
+                    .as_ref()
+                    .map(|face| face.view(size * BADGE_SIZE).align(Align::End, Align::End)),
+            );
+        }
+        layers.extend(self.gauge.map(|gauge| {
+            program::gauge(gauge, size * GAUGE_WIDTH, size * GAUGE_HEIGHT)
+                .align(Align::Center, Align::End)
+        }));
+        let base: View<M> = overlay(layers).min_size(size, size).into();
+        let base = if self.dimmed {
+            base.filter(DIMMED_FILTER).opacity(DIMMED_OPACITY)
+        } else {
+            base
+        };
+        if self.spinning {
+            overlay![base, spinner_badge(size)]
+                .min_size(size, size)
+                .into()
+        } else {
+            base
         }
     }
 
@@ -381,4 +404,19 @@ pub(super) fn name_pill<M: 'static>(name: &str) -> View<M> {
         .radius(NAME_RADIUS)
         .part(Tier::Bar)
         .into()
+}
+
+fn spinner_badge<M: 'static>(size: f32) -> View<M> {
+    let badge_size = (size * BADGE_SIZE).round().max(18.0);
+    let ring = (badge_size * 0.65).round().max(12.0);
+    overlay![
+        spinner()
+            .min_size(ring, ring)
+            .align(Align::Center, Align::Center)
+    ]
+    .min_size(badge_size, badge_size)
+    .radius(badge_size / 2.0)
+    .part(Tier::Bar)
+    .align(Align::End, Align::End)
+    .into()
 }
