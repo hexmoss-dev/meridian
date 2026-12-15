@@ -42,6 +42,9 @@ const ABOVE_CURSOR: i32 = 16;
 /// How long the keys keep a height before windows are fitted to it, so a
 /// height dragged is not fitted to frame by frame.
 const ROOM_SETTLES: Duration = Duration::from_millis(250);
+// Bounds how long PullPhase::Settling waits for meridian-keyboard to commit
+// dropped margins after the settling spring finishes.
+const PULL_SETTLE_TIMEOUT: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Default)]
 struct KeyboardRoom(AtomicI32);
@@ -74,6 +77,8 @@ enum PullPhase {
     Settling {
         x: Animated,
         y: Animated,
+        origin: Point<i32, Logical>,
+        settled_at: Option<Instant>,
     },
     Placed,
     SlidingOut {
@@ -117,10 +122,23 @@ impl Pull {
 
     fn animating(&self, now: Instant) -> bool {
         match &self.phase {
-            PullPhase::Settling { x, y } => !x.done(now) || !y.done(now),
+            PullPhase::Settling { x, y, .. } => !x.done(now) || !y.done(now),
             PullPhase::SlidingOut { x, .. } => !x.done(now),
             PullPhase::Held { .. } | PullPhase::Placed => false,
         }
+    }
+
+    fn is_settled(&self, now: Instant) -> bool {
+        let PullPhase::Settling {
+            x, y, settled_at, ..
+        } = &self.phase
+        else {
+            return false;
+        };
+        x.done(now)
+            && y.done(now)
+            && (self.committed_placed
+                || settled_at.is_some_and(|since| now.duration_since(since) >= PULL_SETTLE_TIMEOUT))
     }
 
     fn draw_pos(
@@ -129,9 +147,12 @@ impl Pull {
         area: Size<i32, Logical>,
         now: Instant,
     ) -> Point<f64, Logical> {
+        if self.is_settled(now) {
+            return place.loc.to_f64();
+        }
         match &self.phase {
             PullPhase::Held { at, .. } => self.held_pos(*at, place.size, area),
-            PullPhase::Settling { x, y } => Point::from((x.value(now), y.value(now))),
+            PullPhase::Settling { x, y, .. } => Point::from((x.value(now), y.value(now))),
             PullPhase::Placed => place.loc.to_f64(),
             PullPhase::SlidingOut { x, y } => Point::from((x.value(now), *y)),
         }
@@ -170,6 +191,8 @@ impl Pull {
                     now,
                 ),
                 y: Animated::landing(draw.y, velocity.y, f64::from(final_top), settle_spring, now),
+                origin: place.loc,
+                settled_at: None,
             };
         } else {
             let out_x = f64::from(if self.from_left {
@@ -254,15 +277,15 @@ impl OnScreenKeyboard {
         if let (Some((left, bottom)), Some(place)) = (pull.placed, geometry) {
             let area = output_area(&pull.output).size;
             let top = (area.h - bottom - place.size.h).max(0);
-            if place.loc.x == left && place.loc.y == top {
+            let moved_from_origin = matches!(
+                pull.phase,
+                PullPhase::Settling { origin, .. } if place.loc != origin
+            );
+            if (place.loc.x == left && place.loc.y == top) || moved_from_origin {
                 pull.committed_placed = true;
             }
         }
-        if let PullPhase::Settling { x, y } = &pull.phase
-            && pull.committed_placed
-            && x.done(now)
-            && y.done(now)
-        {
+        if pull.is_settled(now) {
             pull.placed = None;
             pull.phase = PullPhase::Placed;
         }
@@ -274,14 +297,19 @@ impl OnScreenKeyboard {
         let Some(pull) = &mut self.pull else {
             return;
         };
-        match &pull.phase {
+        match &mut pull.phase {
             PullPhase::SlidingOut { x, .. } if x.done(now) => {
                 self.shown = Animated::at(0.0);
                 self.pull = None;
             }
-            PullPhase::Settling { x, y } if pull.committed_placed && x.done(now) && y.done(now) => {
-                pull.placed = None;
-                pull.phase = PullPhase::Placed;
+            PullPhase::Settling {
+                x, y, settled_at, ..
+            } if x.done(now) && y.done(now) => {
+                let since = *settled_at.get_or_insert(now);
+                if pull.committed_placed || now.duration_since(since) >= PULL_SETTLE_TIMEOUT {
+                    pull.placed = None;
+                    pull.phase = PullPhase::Placed;
+                }
             }
             _ if self.shown.target() == 0.0 && self.shown.done(now) => {
                 self.pull = None;
@@ -726,5 +754,109 @@ impl State {
         Response::OnScreenKeyboard {
             shown: self.shell.on_screen_keyboard.up(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::outputs::{Mode, PhysicalProperties, Subpixel};
+
+    fn test_output(width: i32, height: i32) -> Output {
+        let output = Output::new(
+            "DSI-1".to_owned(),
+            PhysicalProperties {
+                size: Size::from((0, 0)),
+                subpixel: Subpixel::Unknown,
+                make: String::new(),
+                model: String::new(),
+                serial_number: String::new(),
+            },
+        );
+        let mode = Mode {
+            size: Size::from((width, height)),
+            refresh: 60_000,
+        };
+        output.change_current_state(Some(mode), None, None, Some(Point::from((0, 0))));
+        output
+    }
+
+    fn settling_keyboard(
+        output: &Output,
+        origin: Point<i32, Logical>,
+        size: Size<i32, Logical>,
+    ) -> OnScreenKeyboard {
+        let area = output_area(output).size;
+        let mut pull = Pull {
+            output: output.clone(),
+            from_left: true,
+            phase: PullPhase::Held {
+                at: Point::from((500.0, 260.0)),
+                last: None,
+                velocity: Point::from((0.0, 0.0)),
+            },
+            floated: true,
+            placed: None,
+            committed_placed: false,
+        };
+        let place = Rectangle::new(origin, size);
+        pull.release(place, area, false, Spring::QUICK, Spring::SWIFT);
+        assert!(matches!(pull.phase, PullPhase::Settling { .. }));
+        OnScreenKeyboard {
+            shown: Animated::at(1.0),
+            pull: Some(pull),
+            ..OnScreenKeyboard::default()
+        }
+    }
+
+    #[test]
+    fn pull_settling_completes_when_client_commits_slightly_clamped_position() {
+        let output = test_output(1200, 800);
+        let size = Size::from((300, 160));
+        let origin = Point::from((450, 580));
+        let mut osk = settling_keyboard(&output, origin, size);
+        let (target_left, target_bottom) =
+            osk.pull.as_ref().and_then(|p| p.placed).expect("placed");
+        let target_top = 800 - target_bottom - size.h;
+
+        // Client clamps position by 1 px differently than target (e.g. extra row / edge clamp).
+        let clamped = Rectangle::new(Point::from((target_left + 1, target_top)), size);
+        let after_spring = Instant::now() + Duration::from_secs(5);
+        osk.reconcile_pull(false, Some(clamped), after_spring);
+        osk.finish(after_spring);
+
+        assert!(
+            matches!(osk.pull.as_ref().map(|p| &p.phase), Some(PullPhase::Placed)),
+            "clamped commit must leave PullPhase::Settling so subsequent drags work"
+        );
+    }
+
+    #[test]
+    fn pull_settling_unwedges_via_timeout_when_client_skips_apply_placed() {
+        let output = test_output(1200, 800);
+        let size = Size::from((300, 160));
+        let origin = Point::from((450, 580));
+        let mut osk = settling_keyboard(&output, origin, size);
+
+        // First finish after spring ends (client never applied placement).
+        let spring_done = Instant::now() + Duration::from_secs(5);
+        // A stale commit at the pre-release origin must not prematurely clear Settling.
+        osk.reconcile_pull(false, Some(Rectangle::new(origin, size)), spring_done);
+        osk.finish(spring_done);
+        assert!(
+            matches!(
+                osk.pull.as_ref().map(|p| &p.phase),
+                Some(PullPhase::Settling { .. })
+            ),
+            "stale origin commit must hold Settling during grace window"
+        );
+        // After the settle grace window, Settling must transition to Placed without wedging.
+        let past_timeout = spring_done + Duration::from_millis(600);
+        osk.finish(past_timeout);
+
+        assert!(
+            matches!(osk.pull.as_ref().map(|p| &p.phase), Some(PullPhase::Placed)),
+            "skipped apply_placed must not wedge PullPhase::Settling indefinitely"
+        );
     }
 }
