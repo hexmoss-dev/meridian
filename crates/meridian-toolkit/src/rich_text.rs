@@ -873,20 +873,34 @@ impl<M> RichTextNode<M> {
             (room_x / 2.0).floor()
         } else {
             match aligned[0] {
-                Align::Start | Align::Fill => 0.0,
+                Align::Start | Align::Fill | Align::Baseline => 0.0,
                 Align::End => room_x.floor(),
                 Align::Center => (room_x / 2.0).floor(),
                 Align::Fraction(share) => (room_x * share.clamp(0.0, 1.0)).floor(),
             }
         };
         let room_y = (height - set.height).max(0.0);
-        let y = match aligned[1] {
-            Align::Start | Align::Fill => 0.0,
-            Align::End => room_y.floor(),
-            Align::Center => (room_y / 2.0).floor(),
-            Align::Fraction(share) => (room_y * share.clamp(0.0, 1.0)).floor(),
-        };
+        let y = vertical_origin(aligned[1], room_y);
         Some((x, y))
+    }
+
+    pub(crate) fn baseline(
+        &mut self,
+        width: Option<f32>,
+        height: f32,
+        aligned: [Align; 2],
+        typesetter: &mut Typesetter,
+    ) -> Option<f32> {
+        let set = match width {
+            Some(width) => {
+                self.fit(width, typesetter);
+                self.shown()?
+            }
+            None => self.whole(typesetter),
+        };
+        let baseline = set.baseline?;
+        let room_y = (height - set.height).max(0.0);
+        Some(vertical_origin(aligned[1], room_y) + baseline)
     }
 
     pub(crate) fn link_at(&self, (x, y): (f32, f32)) -> Option<usize> {
@@ -1030,5 +1044,14 @@ impl<M> RichTextNode<M> {
         };
         self.selection = Some((anchor, next));
         LabelKey::Changed
+    }
+}
+
+fn vertical_origin(align: Align, room_y: f32) -> f32 {
+    match align {
+        Align::Start | Align::Fill | Align::Baseline => 0.0,
+        Align::End => room_y.floor(),
+        Align::Center => (room_y / 2.0).floor(),
+        Align::Fraction(share) => (room_y * share.clamp(0.0, 1.0)).floor(),
     }
 }

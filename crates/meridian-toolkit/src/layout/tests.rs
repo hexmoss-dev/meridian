@@ -1,3 +1,4 @@
+mod baseline;
 mod boxes;
 mod overflow;
 mod scrolling;

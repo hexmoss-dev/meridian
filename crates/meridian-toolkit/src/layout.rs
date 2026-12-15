@@ -1,6 +1,7 @@
 //! Laying views out: each asked how much room it takes, then given its
 //! place, a width first and the height it takes at that width.
 
+mod baseline;
 mod centred;
 mod containers;
 pub(crate) mod form;
@@ -172,7 +173,7 @@ impl<M> Node<M> {
         }
     }
 
-    fn resolve_width(
+    pub(super) fn resolve_width(
         &mut self,
         room_width: f32,
         margin: Insets,
@@ -206,7 +207,7 @@ impl<M> Node<M> {
         (natural.min(room_width), 0.0)
     }
 
-    fn resolve_height(
+    pub(super) fn resolve_height(
         &mut self,
         room_height: f32,
         width: f32,
@@ -725,9 +726,9 @@ fn clamped(room: f32, least: f32, most: f32, tightening: f32) -> f32 {
 }
 
 /// Where something aligned `align` starts in room `spare` larger than it.
-fn offset(align: Align, spare: f32) -> f32 {
+pub(super) fn offset(align: Align, spare: f32) -> f32 {
     match align {
-        Align::Fill | Align::Start => 0.0,
+        Align::Fill | Align::Start | Align::Baseline => 0.0,
         Align::Center => (spare / 2.0).floor(),
         Align::End => spare,
         Align::Fraction(fraction) => spare * fraction.clamp(0.0, 1.0),

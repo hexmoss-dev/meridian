@@ -183,6 +183,10 @@ pub enum Align {
     Start,
     Center,
     End,
+    /// Aligned on its first text baseline with sibling views in a horizontal
+    /// [`row`]. On the horizontal axis or in containers without baseline
+    /// alignment, falls back to [`Align::Start`].
+    Baseline,
     /// This share of the way from the start to the end, from 0 to 1: a
     /// slider's knob.
     Fraction(f32),

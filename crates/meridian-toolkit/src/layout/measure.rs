@@ -382,7 +382,7 @@ impl<M> Node<M> {
         if axis == along {
             self.measure_boxed_along(axis, (spacing, homogeneous), count, for_size, typesetter)
         } else {
-            let sizes = match for_size {
+            let sizes: Vec<Option<f32>> = match for_size {
                 Some(room) => self
                     .distribute(
                         along,
@@ -397,6 +397,9 @@ impl<M> Node<M> {
                     .collect(),
                 None => vec![None; count],
             };
+            if along == Axis::Across {
+                return self.measure_row_height(&sizes, typesetter);
+            }
             self.children
                 .iter_mut()
                 .filter(|child| counted(child))
@@ -404,6 +407,44 @@ impl<M> Node<M> {
                 .map(|(child, size)| child.measure(axis, size, typesetter))
                 .fold((0.0, 0.0), largest)
         }
+    }
+
+    fn measure_row_height(
+        &mut self,
+        widths: &[Option<f32>],
+        typesetter: &mut Typesetter,
+    ) -> (f32, f32) {
+        let mut size = (0.0_f32, 0.0_f32);
+        let mut least = (0.0_f32, 0.0_f32);
+        let mut natural = (0.0_f32, 0.0_f32);
+        let mut has_baseline = false;
+        for (child, &width) in self
+            .children
+            .iter_mut()
+            .filter(|child| !child.left_out)
+            .zip(widths)
+        {
+            let child_size = child.measure(Axis::Down, width, typesetter);
+            size = largest(size, child_size);
+            if child.layout.align[1] == Align::Baseline
+                && let Some(baseline) = child.baseline(width, typesetter)
+            {
+                has_baseline = true;
+                let ascent = baseline.max(0.0);
+                let least_ascent = ascent.min(child_size.0);
+                least = largest(
+                    least,
+                    (least_ascent, (child_size.0 - least_ascent).max(0.0)),
+                );
+                natural = largest(natural, (ascent, (child_size.1 - ascent).max(0.0)));
+            }
+        }
+        if has_baseline {
+            let base_least = (least.0 + least.1 - 1e-4).ceil().max(0.0);
+            let base_nat = (natural.0 + natural.1 - 1e-4).ceil().max(0.0);
+            size = largest(size, (base_least, base_nat));
+        }
+        size
     }
 
     fn measure_boxed_along(
