@@ -11,33 +11,38 @@ use meridian_testing::{
 
 const HISTORY_PATH: &str = "/io/github/meridian_de/Shell/ClipboardHistory";
 
-const Q: (usize, f64) = (0, 2.0);
-const W: (usize, f64) = (0, 6.0);
-const E: (usize, f64) = (0, 10.0);
-const T: (usize, f64) = (0, 18.0);
-const R: (usize, f64) = (0, 14.0);
-const O: (usize, f64) = (0, 34.0);
-const S: (usize, f64) = (1, 8.0);
-const D: (usize, f64) = (1, 12.0);
-const H: (usize, f64) = (1, 24.0);
-const L: (usize, f64) = (1, 36.0);
+const Q: (usize, f64) = (0, 6.0);
+const W: (usize, f64) = (0, 10.0);
+const E: (usize, f64) = (0, 14.0);
+const R: (usize, f64) = (0, 18.0);
+const T: (usize, f64) = (0, 22.0);
+const I: (usize, f64) = (0, 34.0);
+const O: (usize, f64) = (0, 38.0);
+const A: (usize, f64) = (1, 8.0);
+const S: (usize, f64) = (1, 12.0);
+const D: (usize, f64) = (1, 16.0);
+const H: (usize, f64) = (1, 28.0);
+const L: (usize, f64) = (1, 40.0);
 const SHIFT: (usize, f64) = (2, 3.0);
-const BACKSPACE: (usize, f64) = (2, 37.0);
-const NUMBERS: (usize, f64) = (3, 3.0);
-const SPACE: (usize, f64) = (3, 20.0);
-const COMMA: (usize, f64) = (3, 8.0);
-const PERIOD: (usize, f64) = (3, 32.0);
-const HELLO: [(usize, f64); 5] = [H, (0, 10.0), L, L, O];
+const N: (usize, f64) = (2, 28.0);
+const M: (usize, f64) = (2, 32.0);
+const COMMA: (usize, f64) = (2, 36.0);
+const PERIOD: (usize, f64) = (2, 40.0);
+const SLASH: (usize, f64) = (2, 44.0);
+const BACKSPACE: (usize, f64) = (0, 47.0);
+const NUMBERS: (usize, f64) = (3, 2.5);
+const CTRL: (usize, f64) = (3, 7.0);
+const SPACE: (usize, f64) = (3, 23.5);
+const CONTROLS: (usize, f64) = (3, 36.0);
+const HELLO: [(usize, f64); 5] = [H, E, L, L, O];
 const WORLD: [(usize, f64); 5] = [W, O, R, L, D];
-const ONE: (usize, f64) = (0, 2.0);
-const TWO: (usize, f64) = (0, 6.0);
-const CONTROLS: (usize, f64) = (3, 8.0);
-const F5: (usize, f64) = (0, 14.5);
-const CONTROL_SHIFT: (usize, f64) = (2, 2.0);
-const LEFT: (usize, f64) = (2, 18.0);
-const EXTRA_CONTROL: (usize, f64) = (0, 10.0);
-const LETTERS: (f64, f64) = (40.0, 4.0);
-const CONTROL_KEYS: (f64, f64) = (38.0, 4.0);
+const ONE: (usize, f64) = (0, 6.0);
+const TWO: (usize, f64) = (0, 10.0);
+const F5: (usize, f64) = (0, 19.0);
+const CONTROL_SHIFT: (usize, f64) = (2, 3.5);
+const LEFT: (usize, f64) = (2, 30.0);
+const LETTERS: (f64, f64) = (50.0, 4.0);
+const CONTROL_KEYS: (f64, f64) = (50.0, 4.0);
 /// Between the plate's edges and the keys: its padding, and above them the
 /// toolbar.
 const SIDE: i32 = 6;
@@ -47,22 +52,17 @@ const TOOL: i32 = 44;
 const FIRST_TOOL: i32 = 29;
 const TOOLS_DOWN: i32 = 22;
 const MODES: i32 = 0;
-const RESIZE: i32 = 1;
-const EMOJI: i32 = 2;
-const CLIPBOARD: i32 = 3;
-const EXTRA_KEYS: i32 = 4;
-const FIRST_MODE: i32 = -150;
+const EMOJI: i32 = 1;
+const CLIPBOARD: i32 = 2;
 const MODE: i32 = 32;
-const FIRST_OF_E: i32 = 200;
 const FIRST_OF_S: i32 = 75;
 const ACCENT: i32 = 50;
 const ACCENTS_UP: i32 = 60;
 const DOCKED_GAP: i32 = 8;
-/// Floating, the room round the plate for its shadow, and its handle.
-const FLOATING_MARGIN: (i32, i32, i32) = (12, 12, 20);
-const HANDLE: i32 = 20;
+/// Floating, the room round the plate for its shadow.
+const FLOATING_MARGIN: (i32, i32, i32) = (12, 12, 16);
 const ONE_HANDED: i32 = 480;
-const NARROWEST: i32 = 314;
+const NARROWEST: i32 = 384;
 const CENTRED: i32 = 720;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,7 +96,25 @@ struct Keyboard {
 
 impl Keyboard {
     fn start() -> Self {
+        Self::start_docked_with(Session::builder())
+    }
+
+    fn start_default() -> Self {
         Self::start_with(Session::builder())
+    }
+
+    fn start_with_words() -> Self {
+        Self::start_docked_with(Session::builder().config::<groups::Keyboard>(|keyboard| {
+            keyboard.glide = true;
+            keyboard.completions = true;
+            keyboard.autocorrect = true;
+        }))
+    }
+
+    fn start_docked_with(builder: SessionBuilder) -> Self {
+        Self::start_with(builder.config::<groups::Keyboard>(|keyboard| {
+            keyboard.mode_landscape = KeysMode::Docked;
+        }))
     }
 
     fn start_with(builder: SessionBuilder) -> Self {
@@ -197,13 +215,12 @@ impl Keyboard {
 
     fn keys(&self, mode: Mode) -> (i32, i32, i32, i32) {
         let (left, top, right, bottom) = self.plate();
-        let handle = if mode == Mode::Floating { HANDLE } else { 0 };
         let (x, width) = if mode == Mode::OneHanded {
             (right - SIDE - ONE_HANDED, ONE_HANDED)
         } else {
             (left + SIDE, right - left - 2 * SIDE)
         };
-        (x, top + ABOVE, width, bottom - top - ABOVE - BELOW - handle)
+        (x, top + ABOVE, width, bottom - top - ABOVE - BELOW)
     }
 
     fn at_in(&self, mode: Mode, (row, across): (usize, f64)) -> (i32, i32) {
@@ -244,13 +261,43 @@ impl Keyboard {
         (right - FIRST_TOOL - 8, top + TOOLS_DOWN)
     }
 
-    fn choose(&self, mode: Mode) {
+    fn drag_handle(&self) -> (i32, i32) {
+        let (left, top, right, _) = self.plate();
+        (i32::midpoint(left, right), top + TOOLS_DOWN)
+    }
+
+    fn modes_menu_count(&self) -> i32 {
+        if self.width() < self.display_width() {
+            8
+        } else {
+            7
+        }
+    }
+
+    fn tap_modes_item(&self, index: i32) {
+        let total = self.modes_menu_count();
         self.tap_at(self.tool(MODES));
         std::thread::sleep(Duration::from_millis(300));
         let (left, top, _, _) = self.plate();
-        self.tap_at((left + 60, top + FIRST_MODE + MODE * mode.item()));
+        let menu_bottom = top - 8;
+        let y = menu_bottom - (total - index) * MODE + MODE / 2;
+        self.tap_at((left + 60, y));
         std::thread::sleep(Duration::from_millis(300));
         self.session.compositor().settle();
+    }
+
+    fn choose(&self, mode: Mode) {
+        self.tap_modes_item(mode.item());
+    }
+
+    fn start_resize(&self) {
+        let index = self.modes_menu_count() - 1;
+        self.tap_modes_item(index);
+    }
+
+    fn toggle_extra_keys(&self) {
+        let index = self.modes_menu_count() - 2;
+        self.tap_modes_item(index);
     }
 
     fn hold(&self, key: (usize, f64)) {
@@ -306,7 +353,8 @@ impl Keyboard {
 
     fn strip_word(&self, index: i32) -> (i32, i32) {
         let (left, top, right, _) = self.plate();
-        let (from, to) = (left + SIDE + 3, right - SIDE - 3);
+        let from = left + SIDE + 3 + 3 * TOOL;
+        let to = right - SIDE - 3 - TOOL;
         (from + (to - from) * (2 * index + 1) / 6, top + TOOLS_DOWN)
     }
 
@@ -367,16 +415,14 @@ impl Keyboard {
     }
 
     fn show_extra_keys(&self) {
-        self.tap_at(self.tool(EXTRA_KEYS));
-        std::thread::sleep(Duration::from_millis(300));
-        self.session.compositor().settle();
+        self.toggle_extra_keys();
         let (widest, rows) = LETTERS;
         self.grid.set((widest, rows + 1.0));
     }
 
     fn pull_in(&self) {
         let compositor = self.session.compositor();
-        let (width, y) = (self.display_width(), compositor.outputs()[0].height / 2);
+        let (width, y) = (self.display_width(), compositor.outputs()[0].height * 3 / 4);
         compositor.touch_drag(&[((2, y), (width * 3 / 4, y))], true);
         wait_until("the keys floating", || self.width() < width);
         compositor.touch(TouchAction::Up { finger: 0 });
@@ -456,8 +502,24 @@ fn a_key_types_as_the_finger_lifts_though_it_drifted_onto_another() {
 }
 
 #[test]
+fn default_mode_starts_floating_and_types_deterministically() {
+    let keyboard = Keyboard::start_default();
+    let editor = Window::open_with_text_field(keyboard.session.compositor(), "editor");
+    keyboard.bring_up();
+    assert!(
+        keyboard.width() < keyboard.display_width(),
+        "default mode did not start floating"
+    );
+    keyboard.tap_in(Mode::Floating, T);
+    keyboard.tap_in(Mode::Floating, E);
+    keyboard.tap_in(Mode::Floating, H);
+    keyboard.tap_in(Mode::Floating, SPACE);
+    editor.wait_typed("teh ");
+}
+
+#[test]
 fn a_finger_glided_over_the_letters_types_the_word_and_a_space() {
-    let keyboard = Keyboard::start();
+    let keyboard = Keyboard::start_with_words();
     let editor = Window::open_with_text_field(keyboard.session.compositor(), "editor");
     keyboard.bring_up();
     keyboard.glide(&HELLO, false);
@@ -468,7 +530,7 @@ fn a_finger_glided_over_the_letters_types_the_word_and_a_space() {
 
 #[test]
 fn a_glide_after_a_tapped_word_puts_a_space_first_and_shift_gives_it_a_capital() {
-    let keyboard = Keyboard::start();
+    let keyboard = Keyboard::start_with_words();
     let editor = Window::open_with_text_field(keyboard.session.compositor(), "editor");
     keyboard.bring_up();
     keyboard.tap(Q);
@@ -481,7 +543,7 @@ fn a_glide_after_a_tapped_word_puts_a_space_first_and_shift_gives_it_a_capital()
 
 #[test]
 fn backspace_right_after_a_glide_deletes_the_word_and_then_a_character() {
-    let keyboard = Keyboard::start();
+    let keyboard = Keyboard::start_with_words();
     let editor = Window::open_with_text_field(keyboard.session.compositor(), "editor");
     keyboard.bring_up();
     keyboard.glide(&HELLO, false);
@@ -495,7 +557,7 @@ fn backspace_right_after_a_glide_deletes_the_word_and_then_a_character() {
 
 #[test]
 fn punctuation_right_after_a_glide_takes_the_place_of_its_space() {
-    let keyboard = Keyboard::start();
+    let keyboard = Keyboard::start_with_words();
     let editor = Window::open_with_text_field(keyboard.session.compositor(), "editor");
     keyboard.bring_up();
     keyboard.glide(&HELLO, false);
@@ -508,7 +570,7 @@ fn punctuation_right_after_a_glide_takes_the_place_of_its_space() {
 
 #[test]
 fn after_a_glide_the_toolbar_offers_other_words_and_a_tap_swaps_one_in() {
-    let keyboard = Keyboard::start();
+    let keyboard = Keyboard::start_with_words();
     let editor = Window::open_with_text_field(keyboard.session.compositor(), "editor");
     keyboard.bring_up();
     keyboard.glide(&HELLO, false);
@@ -524,8 +586,8 @@ fn after_a_glide_the_toolbar_offers_other_words_and_a_tap_swaps_one_in() {
 }
 
 #[test]
-fn the_toolbar_s_buttons_come_back_with_the_next_key() {
-    let keyboard = Keyboard::start();
+fn the_toolbar_s_buttons_stay_pinned_and_hide_works_after_a_glide() {
+    let keyboard = Keyboard::start_with_words();
     let editor = Window::open_with_text_field(keyboard.session.compositor(), "editor");
     keyboard.bring_up();
     keyboard.glide(&HELLO, false);
@@ -541,18 +603,10 @@ fn the_toolbar_s_buttons_come_back_with_the_next_key() {
 
 #[test]
 fn the_user_s_words_glide_until_taken_out() {
-    const MERIDIAN: [(usize, f64); 8] = [
-        (2, 32.0),
-        (0, 10.0),
-        R,
-        (0, 30.0),
-        D,
-        (0, 30.0),
-        (1, 4.0),
-        (2, 28.0),
-    ];
+    const MERIDIAN: [(usize, f64); 8] = [M, E, R, I, D, I, A, N];
     let keyboard =
-        Keyboard::start_with(Session::builder().config::<groups::Keyboard>(|keyboard| {
+        Keyboard::start_docked_with(Session::builder().config::<groups::Keyboard>(|keyboard| {
+            keyboard.glide = true;
             keyboard.words = vec!["Meridian".to_owned()];
         }));
     let editor = Window::open_with_text_field(keyboard.session.compositor(), "editor");
@@ -566,10 +620,10 @@ fn the_user_s_words_glide_until_taken_out() {
 
 #[test]
 fn a_word_typed_is_offered_others_and_a_tap_types_one_in_its_place() {
-    let keyboard = Keyboard::start();
+    let keyboard = Keyboard::start_with_words();
     let editor = Window::open_with_text_field(keyboard.session.compositor(), "editor");
     keyboard.bring_up();
-    keyboard.type_word(&editor, &[H, (0, 10.0), L], "hel");
+    keyboard.type_word(&editor, &[H, E, L], "hel");
     keyboard.tap_at(keyboard.strip_word(0));
     wait_until("a word typed in place of it", || {
         let typed = editor.typed();
@@ -581,10 +635,10 @@ fn a_word_typed_is_offered_others_and_a_tap_types_one_in_its_place() {
 
 #[test]
 fn space_corrects_a_mistyped_word_and_backspace_right_after_puts_it_back() {
-    let keyboard = Keyboard::start();
+    let keyboard = Keyboard::start_with_words();
     let editor = Window::open_with_text_field(keyboard.session.compositor(), "editor");
     keyboard.bring_up();
-    keyboard.type_word(&editor, &[T, (0, 10.0), H], "teh");
+    keyboard.type_word(&editor, &[T, E, H], "teh");
     keyboard.tap(SPACE);
     editor.wait_typed("the ");
     keyboard.tap(BACKSPACE);
@@ -593,20 +647,20 @@ fn space_corrects_a_mistyped_word_and_backspace_right_after_puts_it_back() {
 
 #[test]
 fn the_word_typed_tapped_on_the_strip_is_taken_as_it_is() {
-    let keyboard = Keyboard::start();
+    let keyboard = Keyboard::start_with_words();
     let editor = Window::open_with_text_field(keyboard.session.compositor(), "editor");
     keyboard.bring_up();
-    keyboard.type_word(&editor, &[T, (0, 10.0), H], "teh");
+    keyboard.type_word(&editor, &[T, E, H], "teh");
     keyboard.tap_at(keyboard.strip_word(1));
     editor.wait_typed("teh ");
 }
 
 #[test]
 fn a_word_held_on_the_strip_is_kept_and_no_longer_corrected() {
-    let keyboard = Keyboard::start();
+    let keyboard = Keyboard::start_with_words();
     let editor = Window::open_with_text_field(keyboard.session.compositor(), "editor");
     keyboard.bring_up();
-    keyboard.type_word(&editor, &[T, (0, 10.0), H], "teh");
+    keyboard.type_word(&editor, &[T, E, H], "teh");
     keyboard.hold_at(keyboard.strip_word(1));
     wait_until("the word kept", || keyboard.kept().words == ["teh"]);
     keyboard.tap(SPACE);
@@ -615,21 +669,18 @@ fn a_word_held_on_the_strip_is_kept_and_no_longer_corrected() {
 
 #[test]
 fn with_autocorrect_off_space_corrects_nothing() {
-    let keyboard = Keyboard::start_with(
-        Session::builder().config::<groups::Keyboard>(|keyboard| keyboard.autocorrect = false),
-    );
+    let keyboard = Keyboard::start();
     let editor = Window::open_with_text_field(keyboard.session.compositor(), "editor");
     keyboard.bring_up();
-    keyboard.type_word(&editor, &[T, (0, 10.0), H], "teh");
+    keyboard.type_word(&editor, &[T, E, H], "teh");
     keyboard.tap(SPACE);
     editor.wait_typed("teh ");
 }
 
-/// A terminal's field tells none of its text, so the keys go by what they
-/// typed themselves, and delete with Backspace.
+/// A terminal's field suppresses glide and autocorrect even when enabled in Settings.
 #[test]
-fn in_a_terminal_s_field_a_glide_takes_punctuation_and_backspace_takes_it_back() {
-    let keyboard = Keyboard::start();
+fn in_a_terminal_s_field_glide_and_autocorrect_are_suppressed() {
+    let keyboard = Keyboard::start_with_words();
     let terminal = Window::open_with_terminal_field(keyboard.session.compositor(), "terminal");
     keyboard.bring_up();
     let (widest, rows) = LETTERS;
@@ -640,20 +691,19 @@ fn in_a_terminal_s_field_a_glide_takes_punctuation_and_backspace_takes_it_back()
             .collect()
     };
     keyboard.glide(&below_extras(&HELLO), false);
-    terminal.wait_typed("hello ");
-    keyboard.tap((COMMA.0 + 1, COMMA.1));
-    terminal.wait_typed("hello,");
-    keyboard.glide(&below_extras(&WORLD), false);
-    terminal.wait_typed("hello, world ");
+    terminal.wait_typed("h");
     keyboard.tap((BACKSPACE.0 + 1, BACKSPACE.1));
-    terminal.wait_typed("hello, ");
+    terminal.wait_typed("");
+    keyboard.type_word(&terminal, &below_extras(&[T, E, H]), "teh");
+    keyboard.tap((SPACE.0 + 1, SPACE.1));
+    terminal.wait_typed("teh ");
 }
 
 /// A browser's field tells its text only as edits come, and as it was
 /// before them, so the keys go by the edits it has yet to tell of.
 #[test]
 fn in_a_browser_s_field_a_glide_takes_punctuation_and_backspace_takes_it_back() {
-    let keyboard = Keyboard::start();
+    let keyboard = Keyboard::start_with_words();
     let browser = Window::open_with_browser_field(keyboard.session.compositor(), "browser");
     keyboard.bring_up();
     keyboard.glide(&HELLO, false);
@@ -668,10 +718,10 @@ fn in_a_browser_s_field_a_glide_takes_punctuation_and_backspace_takes_it_back() 
 
 #[test]
 fn in_a_browser_s_field_space_corrects_the_word_just_typed() {
-    let keyboard = Keyboard::start();
+    let keyboard = Keyboard::start_with_words();
     let browser = Window::open_with_browser_field(keyboard.session.compositor(), "browser");
     keyboard.bring_up();
-    keyboard.type_word(&browser, &[T, (0, 10.0), H], "teh");
+    keyboard.type_word(&browser, &[T, E, H], "teh");
     keyboard.tap(SPACE);
     browser.wait_typed("the ");
     keyboard.tap(BACKSPACE);
@@ -682,7 +732,7 @@ fn in_a_browser_s_field_space_corrects_the_word_just_typed() {
 /// tell, so punctuation after it takes no space.
 #[test]
 fn in_a_browser_s_field_punctuation_after_a_press_in_its_window_takes_no_space() {
-    let keyboard = Keyboard::start();
+    let keyboard = Keyboard::start_with_words();
     let compositor = keyboard.session.compositor();
     let browser = Window::open_with_browser_field(compositor, "browser");
     keyboard.bring_up();
@@ -696,20 +746,8 @@ fn in_a_browser_s_field_punctuation_after_a_press_in_its_window_takes_no_space()
 }
 
 #[test]
-fn in_a_terminal_s_field_space_corrects_nothing() {
-    let keyboard = Keyboard::start();
-    let terminal = Window::open_with_terminal_field(keyboard.session.compositor(), "terminal");
-    keyboard.bring_up();
-    let (widest, rows) = LETTERS;
-    keyboard.grid.set((widest, rows + 1.0));
-    keyboard.type_word(&terminal, &[(1, 18.0), (1, 10.0), (2, 24.0)], "teh");
-    keyboard.tap((4, 20.0));
-    terminal.wait_typed("teh ");
-}
-
-#[test]
 fn as_keys_a_glide_is_spaced_after_a_tapped_word_and_backspace_takes_it_back() {
-    let keyboard = Keyboard::start();
+    let keyboard = Keyboard::start_with_words();
     let window = Window::open(keyboard.session.compositor(), "terminal");
     keyboard.bring_up();
     keyboard.tap(Q);
@@ -722,10 +760,10 @@ fn as_keys_a_glide_is_spaced_after_a_tapped_word_and_backspace_takes_it_back() {
 
 #[test]
 fn a_trail_follows_the_gliding_finger_and_fades_once_it_lifts() {
-    let keyboard = Keyboard::start();
+    let keyboard = Keyboard::start_with_words();
     let _editor = Window::open_with_text_field(keyboard.session.compositor(), "editor");
     keyboard.bring_up();
-    let (x, y) = keyboard.at((1, 33.0));
+    let (x, y) = keyboard.at((1, 36.0));
     let pixel = || keyboard.session.compositor().screenshot().pixel(x, y);
     let key = pixel();
     keyboard.glide(&[H, L], true);
@@ -747,7 +785,6 @@ fn with_glides_off_a_finger_moved_across_the_letters_types_the_one_it_came_down_
     let keyboard = Keyboard::start();
     let window = Window::open(keyboard.session.compositor(), "terminal");
     keyboard.bring_up();
-    keyboard.change(|keyboard| keyboard.glide = false);
     keyboard.glide(&HELLO, false);
     window.wait_typed("h");
 }
@@ -792,7 +829,7 @@ fn a_finger_slid_left_from_backspace_deletes_a_word_for_each_key_it_goes() {
         keyboard.tap(key);
     }
     window.wait_typed("qw qw qw");
-    keyboard.swipe(&[(keyboard.at(BACKSPACE), keyboard.at((2, 30.6)))]);
+    keyboard.swipe(&[(keyboard.at(BACKSPACE), keyboard.at((0, 35.0)))]);
     window.wait_typed("qw ");
 }
 
@@ -819,7 +856,8 @@ fn a_finger_slid_along_the_space_bar_moves_the_cursor() {
     keyboard.tap(W);
     window.wait_typed("qw");
     let (x, y) = keyboard.at(SPACE);
-    keyboard.swipe(&[((x, y), (x - 40, y))]);
+    // Past the 26 px deadzone plus one cursor step.
+    keyboard.swipe(&[((x, y), (x - 65, y))]);
     keyboard.tap(W);
     window.wait_typed("wqw");
 }
@@ -831,16 +869,14 @@ fn the_menu_floats_the_keys_and_they_float_still_when_started_again() {
     keyboard.bring_up();
     let display = keyboard.display_width();
     keyboard.choose(Mode::Floating);
-    wait_until("the keyboard floating", || keyboard.width() < display / 2);
+    wait_until("the keyboard floating", || keyboard.width() < display);
     keyboard.tap_in(Mode::Floating, Q);
     editor.wait_typed("q");
     assert_eq!(keyboard.kept().mode_landscape, KeysMode::Floating);
 
     keyboard.restart();
     keyboard.bring_up();
-    wait_until("the keyboard floating again", || {
-        keyboard.width() < display / 2
-    });
+    wait_until("the keyboard floating again", || keyboard.width() < display);
     keyboard.choose(Mode::Docked);
     wait_until("the keyboard docked", || keyboard.width() == display);
 }
@@ -877,10 +913,7 @@ fn pulled_keys_dragged_up_a_little_aside_stay_on_a_narrow_display() {
     let keyboard = Keyboard::start_with(Session::builder().size(432, 960));
     keyboard.pull_in();
     let before = keyboard.surface().expect("the keyboard's surface");
-    let handle = (
-        before.x + before.width / 2,
-        before.y + before.height - FLOATING_MARGIN.2 - BELOW - HANDLE / 2,
-    );
+    let handle = keyboard.drag_handle();
     keyboard.swipe(&[(handle, (handle.0 - 20, handle.1 - 150))]);
     wait_until("the keys moved up", || {
         keyboard
@@ -900,21 +933,39 @@ fn pulled_keys_dragged_up_a_little_aside_stay_on_a_narrow_display() {
 }
 
 #[test]
-fn pulled_keys_dragged_partly_off_a_side_go_down() {
-    let keyboard = Keyboard::start();
-    let kept = keyboard.kept().floating_landscape;
-    keyboard.pull_in();
+fn floating_keys_dragged_off_a_side_dismiss_and_preserve_saved_place() {
+    let keyboard = Keyboard::start_default();
+    keyboard.bring_up();
     let surface = keyboard.surface().expect("the keyboard's surface");
-    let handle = (
-        surface.x + surface.width / 2,
-        surface.y + surface.height - FLOATING_MARGIN.2 - BELOW - HANDLE / 2,
-    );
+    let handle = keyboard.drag_handle();
+    keyboard.swipe(&[(handle, (handle.0 - 60, handle.1 - 40))]);
+    wait_until("saved place recorded", || {
+        keyboard.kept().floating_landscape.left.is_some()
+    });
+    let kept = keyboard.kept().floating_landscape;
+    let handle = keyboard.drag_handle();
     let to = (handle.0 - surface.x - surface.width / 2, handle.1);
     keyboard.swipe(&[(handle, to)]);
     wait_until("the keys down", || {
         !keyboard.session.compositor().on_screen_keyboard(None)
     });
     assert_eq!(keyboard.kept().floating_landscape, kept);
+}
+
+#[test]
+fn floating_keys_dragged_flush_to_bottom_park_without_dismissing() {
+    let keyboard = Keyboard::start_default();
+    keyboard.bring_up();
+    let output_height = keyboard.session.compositor().outputs()[0].height;
+    let handle = keyboard.drag_handle();
+    keyboard.swipe(&[(handle, (handle.0, output_height - 2))]);
+    std::thread::sleep(Duration::from_millis(300));
+    keyboard.session.compositor().settle();
+    assert!(
+        keyboard.session.compositor().on_screen_keyboard(None),
+        "floating keyboard dismissed when dragged flush to bottom"
+    );
+    assert_eq!(keyboard.kept().floating_landscape.bottom, Some(0));
 }
 
 #[test]
@@ -955,8 +1006,9 @@ fn split_the_keys_leave_the_middle_empty() {
     let editor = Window::open_with_text_field(keyboard.session.compositor(), "editor");
     keyboard.bring_up();
     keyboard.choose(Mode::Split);
-    // T, docked, falls in the gap split.
-    keyboard.tap(T);
+    keyboard.grid.set((75.0, 4.0));
+    // Middle of the split gap falls in the dead center void.
+    keyboard.tap((0, 37.5));
     keyboard.tap(Q);
     editor.wait_typed("q");
 }
@@ -982,9 +1034,8 @@ fn one_handed_the_keys_keep_to_a_side_and_go_over_to_the_other() {
     std::thread::sleep(Duration::from_millis(300));
     let (left, ..) = keyboard.plate();
     let (x, y) = keyboard.at_in(Mode::Docked, W);
-    // W, one-handed on the left, is as far in as Q would be on a whole
-    // row a third as wide.
-    let narrowed = left + SIDE + 6 * ONE_HANDED / 40;
+    // W, one-handed on the left (col 10/50 of 480 px).
+    let narrowed = left + SIDE + 10 * ONE_HANDED / 50;
     keyboard.tap_at((narrowed, y));
     editor.wait_typed("qw");
     assert!(x > narrowed, "{x} {narrowed}");
@@ -996,8 +1047,7 @@ fn resized_the_keys_along_the_bottom_grow_taller_and_stay_so() {
     let editor = Window::open_with_text_field(keyboard.session.compositor(), "editor");
     keyboard.bring_up();
     let before = keyboard.height();
-    keyboard.tap_at(keyboard.tool(RESIZE));
-    std::thread::sleep(Duration::from_millis(300));
+    keyboard.start_resize();
     // Nothing types while the plate is framed.
     keyboard.tap(Q);
     // Anywhere on the frame, away from the grip on its top edge.
@@ -1021,8 +1071,7 @@ fn resized_with_the_pointer_the_keys_grow_only_as_far_as_it_went() {
     let keyboard = Keyboard::start();
     keyboard.bring_up();
     let before = keyboard.height();
-    keyboard.tap_at(keyboard.tool(RESIZE));
-    std::thread::sleep(Duration::from_millis(300));
+    keyboard.start_resize();
     let (x, y, width, _) = keyboard.keys(Mode::Docked);
     let handle = (x + width / 2, y + 20);
     let compositor = keyboard.session.compositor();
@@ -1036,14 +1085,10 @@ fn resized_with_the_pointer_the_keys_grow_only_as_far_as_it_went() {
 
 #[test]
 fn resized_the_floating_keys_grow_from_the_corner_dragged() {
-    let keyboard =
-        Keyboard::start_with(Session::builder().config::<groups::Keyboard>(|keyboard| {
-            keyboard.mode_landscape = KeysMode::Floating;
-        }));
+    let keyboard = Keyboard::start_default();
     keyboard.bring_up();
     let (width, height) = (keyboard.width(), keyboard.height());
-    keyboard.tap_at(keyboard.tool(RESIZE));
-    std::thread::sleep(Duration::from_millis(300));
+    keyboard.start_resize();
     // The frame's bottom right corner, at the keys' bottom right.
     let (x, y, keys_width, keys_height) = keyboard.keys(Mode::Floating);
     let corner = (x + keys_width - 20, y + keys_height - 20);
@@ -1067,14 +1112,10 @@ fn resized_the_floating_keys_grow_from_the_corner_dragged() {
 
 #[test]
 fn resized_the_floating_keys_move_from_the_middle_of_the_frame() {
-    let keyboard =
-        Keyboard::start_with(Session::builder().config::<groups::Keyboard>(|keyboard| {
-            keyboard.mode_landscape = KeysMode::Floating;
-        }));
+    let keyboard = Keyboard::start_default();
     keyboard.bring_up();
     let before = keyboard.surface().expect("the keyboard's surface");
-    keyboard.tap_at(keyboard.tool(RESIZE));
-    std::thread::sleep(Duration::from_millis(300));
+    keyboard.start_resize();
     let (x, y, width, height) = keyboard.keys(Mode::Floating);
     let middle = (x + width / 2, y + height / 2);
     keyboard.swipe(&[(middle, (middle.0 - 80, middle.1 - 50))]);
@@ -1183,12 +1224,12 @@ fn a_letter_held_and_slid_onto_an_accent_types_it() {
     let compositor = keyboard.session.compositor();
     let (x, y) = keyboard.at(E);
     keyboard.hold(E);
-    // Past its digit onto the third accent, ê.
-    let left = FIRST_OF_E - 3 * ACCENT;
+    // E wraps 9 choices into 2 rows (bottom row: 3 è é ê ë = 5 items -> center is index 2 = é, index 3 = ê at +1*ACCENT).
+    let target_x = x + ACCENT;
     for step in 1..=5 {
         compositor.touch(TouchAction::Move {
             finger: 0,
-            x: f64::from(x - left * step / 5),
+            x: f64::from(x + (target_x - x) * step / 5),
             y: f64::from(y - ACCENTS_UP * step / 5),
         });
         std::thread::sleep(Duration::from_millis(16));
@@ -1210,8 +1251,7 @@ fn a_window_filling_the_display_is_fitted_once_the_keys_are_resized_not_on_the_w
     compositor.maximize(editor, true);
     keyboard.bring_up();
     let fitted = compositor.window(editor).height;
-    keyboard.tap_at(keyboard.tool(RESIZE));
-    std::thread::sleep(Duration::from_millis(300));
+    keyboard.start_resize();
     let (x, y, width, _) = keyboard.keys(Mode::Docked);
     let (x, y) = (f64::from(x + width / 2), f64::from(y + 20));
     compositor.touch(TouchAction::Down { finger: 0, x, y });
@@ -1243,8 +1283,7 @@ fn keys_typed_on_after_a_resize_do_not_hold_the_window_back_from_fitting() {
     compositor.maximize(editor, true);
     keyboard.bring_up();
     let fitted = compositor.window(editor).height;
-    keyboard.tap_at(keyboard.tool(RESIZE));
-    std::thread::sleep(Duration::from_millis(300));
+    keyboard.start_resize();
     let (x, y, width, _) = keyboard.keys(Mode::Docked);
     let (x, y) = (f64::from(x + width / 2), f64::from(y + 20));
     let done = keyboard.last_tool();
@@ -1274,10 +1313,7 @@ fn keys_typed_on_after_a_resize_do_not_hold_the_window_back_from_fitting() {
 
 #[test]
 fn floating_keys_with_no_place_kept_stand_in_the_middle() {
-    let keyboard =
-        Keyboard::start_with(Session::builder().config::<groups::Keyboard>(|keyboard| {
-            keyboard.mode_landscape = KeysMode::Floating;
-        }));
+    let keyboard = Keyboard::start_default();
     keyboard.bring_up();
     let display = keyboard.display_width();
     let (left, _, right, _) = keyboard.plate();
@@ -1289,14 +1325,10 @@ fn floating_keys_with_no_place_kept_stand_in_the_middle() {
 
 #[test]
 fn the_floating_keys_follow_their_handle_and_stay_where_let_go() {
-    let keyboard =
-        Keyboard::start_with(Session::builder().config::<groups::Keyboard>(|keyboard| {
-            keyboard.mode_landscape = KeysMode::Floating;
-        }));
+    let keyboard = Keyboard::start_default();
     keyboard.bring_up();
     let before = keyboard.surface().expect("the keyboard's surface");
-    let (left, _, right, bottom) = keyboard.plate();
-    let handle = (i32::midpoint(left, right), bottom - HANDLE / 2);
+    let handle = keyboard.drag_handle();
     keyboard.swipe(&[(handle, (handle.0 - 150, handle.1 - 80))]);
     wait_until("the keys moved as far as the finger", || {
         let after = keyboard.surface().expect("the keyboard's surface");
@@ -1309,10 +1341,7 @@ fn the_floating_keys_follow_their_handle_and_stay_where_let_go() {
 
 #[test]
 fn gone_over_to_a_built_in_display_the_floating_keys_still_follow_their_handle() {
-    let keyboard =
-        Keyboard::start_with(Session::builder().config::<groups::Keyboard>(|keyboard| {
-            keyboard.mode_landscape = KeysMode::Floating;
-        }));
+    let keyboard = Keyboard::start_default();
     let compositor = keyboard.session.compositor();
     let built_in = compositor.plug("eDP-1");
     wait_until("the keys on the built-in display", || {
@@ -1322,11 +1351,7 @@ fn gone_over_to_a_built_in_display_the_floating_keys_still_follow_their_handle()
     });
     keyboard.bring_up();
     let before = keyboard.surface().expect("the keyboard's surface");
-    let (_, _, below) = FLOATING_MARGIN;
-    let handle = (
-        before.x + before.width / 2,
-        before.y + before.height - below - HANDLE / 2,
-    );
+    let handle = keyboard.drag_handle();
     compositor.drag(handle, (handle.0 - 150, handle.1 - 80));
     wait_until("the keys moved as far as the pointer", || {
         let after = keyboard.surface().expect("the keyboard's surface");
@@ -1345,7 +1370,7 @@ fn the_extra_keys_go_as_they_came_and_the_keys_are_as_tall_again() {
             .surface()
             .is_some_and(|surface| surface.height > before.height)
     });
-    keyboard.tap_at(keyboard.tool(EXTRA_KEYS));
+    keyboard.toggle_extra_keys();
     wait_until("the row of extra keys gone", || !keyboard.kept().extra_keys);
     wait_until("the keys as tall as before", || {
         keyboard
@@ -1367,8 +1392,8 @@ fn a_terminal_s_field_has_the_extra_keys_and_the_slash() {
     assert!(!keyboard.kept().extra_keys);
     let (widest, rows) = LETTERS;
     keyboard.grid.set((widest, rows + 1.0));
-    keyboard.tap((0, 18.0));
-    keyboard.tap((4, 12.0));
+    keyboard.tap((0, 2.5));
+    keyboard.tap((SLASH.0 + 1, SLASH.1));
     terminal.wait_typed("~/");
 }
 
@@ -1377,16 +1402,13 @@ fn control_held_down_holds_for_every_key_tapped_meanwhile() {
     let keyboard = Keyboard::start();
     let window = Window::open(keyboard.session.compositor(), "terminal");
     keyboard.bring_up();
-    keyboard.show_extra_keys();
-    assert!(keyboard.kept().extra_keys);
-    let below = |(row, across): (usize, f64)| (row + 1, across);
-    keyboard.finger_down(0, EXTRA_CONTROL);
-    keyboard.finger_down(1, below(E));
+    keyboard.finger_down(0, CTRL);
+    keyboard.finger_down(1, E);
     keyboard.finger_up(1);
-    keyboard.finger_down(1, below(W));
+    keyboard.finger_down(1, W);
     keyboard.finger_up(1);
     keyboard.finger_up(0);
-    keyboard.tap(below(Q));
+    keyboard.tap(Q);
     window.wait_pressed(&["Control+e", "Control+w", "q"]);
 }
 
@@ -1395,17 +1417,15 @@ fn control_tapped_holds_for_one_key_and_tapped_twice_until_tapped_again() {
     let keyboard = Keyboard::start();
     let window = Window::open(keyboard.session.compositor(), "terminal");
     keyboard.bring_up();
-    keyboard.show_extra_keys();
-    let below = |(row, across): (usize, f64)| (row + 1, across);
-    keyboard.tap(EXTRA_CONTROL);
-    keyboard.tap(below(Q));
-    keyboard.tap(below(W));
-    keyboard.tap(EXTRA_CONTROL);
-    keyboard.tap(EXTRA_CONTROL);
-    keyboard.tap(below(E));
-    keyboard.tap(below(T));
-    keyboard.tap(EXTRA_CONTROL);
-    keyboard.tap(below(Q));
+    keyboard.tap(CTRL);
+    keyboard.tap(Q);
+    keyboard.tap(W);
+    keyboard.tap(CTRL);
+    keyboard.tap(CTRL);
+    keyboard.tap(E);
+    keyboard.tap(T);
+    keyboard.tap(CTRL);
+    keyboard.tap(Q);
     window.wait_pressed(&["Control+q", "w", "Control+e", "Control+t", "q"]);
 }
 
@@ -1414,7 +1434,6 @@ fn the_control_page_has_the_function_keys_and_shift_for_the_arrows() {
     let keyboard = Keyboard::start();
     let window = Window::open(keyboard.session.compositor(), "terminal");
     keyboard.bring_up();
-    keyboard.tap(NUMBERS);
     keyboard.tap(CONTROLS);
     keyboard.grid.set(CONTROL_KEYS);
     keyboard.tap(F5);
@@ -1433,23 +1452,26 @@ fn a_top_letter_held_types_its_digit_and_the_number_row_types_them_at_once() {
     keyboard.finger_up(0);
     window.wait_typed("1");
     keyboard.change(|keyboard| keyboard.number_row = true);
-    keyboard.grid.set((40.0, 5.0));
-    keyboard.tap((0, 6.0));
-    keyboard.tap((1, 2.0));
+    keyboard.grid.set((50.0, 5.0));
+    keyboard.tap((0, 7.5));
+    keyboard.tap((1, 6.0));
     window.wait_typed("12q");
 }
 
 #[test]
 fn docked_the_keys_keep_the_room_windows_keep_from_the_sides() {
     let keyboard = Keyboard::start();
-    let editor = Window::open_with_text_field(keyboard.session.compositor(), "editor");
+    let window = Window::open(keyboard.session.compositor(), "terminal");
     keyboard.bring_up();
     let (_, y) = keyboard.at(Q);
-    // On Q of a plate reaching the side, in the room kept on this one.
-    let by_the_side = (SIDE + 2, y);
+    // In the 8 px tile gap kept at the display's side, left of Esc.
+    let by_the_side = (1, y);
     keyboard.tap_at(by_the_side);
     std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(editor.typed(), "", "the keys reach the display's side");
+    assert!(
+        window.keys().is_empty(),
+        "the keys reach the display's side"
+    );
 
     (keyboard.session.config())
         .update(|windows: &mut Windows| windows.edge_tiling = false)
@@ -1457,8 +1479,8 @@ fn docked_the_keys_keep_the_room_windows_keep_from_the_sides() {
     keyboard.docked_gap.set(0);
     std::thread::sleep(Duration::from_millis(300));
     keyboard.session.compositor().settle();
-    keyboard.tap_at(by_the_side);
-    editor.wait_typed("q");
+    keyboard.tap_at((SIDE + 10, y));
+    window.wait_pressed(&["Escape"]);
 }
 
 #[test]
@@ -1495,10 +1517,7 @@ fn docked_keys_reaching_the_display_s_edges_are_square() {
 
 #[test]
 fn the_pages_leave_the_floating_keys_their_size_and_they_resize_after_them() {
-    let keyboard =
-        Keyboard::start_with(Session::builder().config::<groups::Keyboard>(|keyboard| {
-            keyboard.mode_landscape = KeysMode::Floating;
-        }));
+    let keyboard = Keyboard::start_default();
     keyboard.bring_up();
     let pages_shown = || {
         let size = (keyboard.width(), keyboard.height());
@@ -1517,12 +1536,11 @@ fn the_pages_leave_the_floating_keys_their_size_and_they_resize_after_them() {
     };
     pages_shown();
     let before = keyboard.width();
-    keyboard.tap_at(keyboard.tool(RESIZE));
-    std::thread::sleep(Duration::from_millis(300));
+    keyboard.start_resize();
     let (x, y, width, height) = keyboard.keys(Mode::Floating);
     let corner = (x + width - 20, y + height - 20);
-    // Past the narrowest the toolbar lets them be.
-    keyboard.swipe(&[(corner, (corner.0 - 200, corner.1))]);
+    // Past the narrowest the resize frame lets them be.
+    keyboard.swipe(&[(corner, (corner.0 - 300, corner.1))]);
     wait_until("the keys at their narrowest", || {
         keyboard.width() == NARROWEST + 2 * SIDE + FLOATING_MARGIN.0 + FLOATING_MARGIN.1
     });
@@ -1552,13 +1570,11 @@ fn centred_the_keys_keep_to_the_middle_and_widen_at_both_sides() {
     keyboard.tap_in(Mode::Centred, Q);
     editor.wait_typed("q");
     assert_eq!(keyboard.kept().mode_landscape, KeysMode::Centred);
-    // The word ended, the toolbar has its buttons again.
     keyboard.tap_in(Mode::Centred, SPACE);
     editor.wait_typed("q ");
 
     let height = keyboard.height();
-    keyboard.tap_at(keyboard.tool(RESIZE));
-    std::thread::sleep(Duration::from_millis(300));
+    keyboard.start_resize();
     let (x, y, width, keys_height) = keyboard.keys(Mode::Centred);
     let side = (x + width - 10, y + keys_height / 2);
     keyboard.swipe(&[(side, (side.0 + 50, side.1))]);
@@ -1583,7 +1599,7 @@ fn centred_the_keys_keep_to_the_middle_and_widen_at_both_sides() {
 
 #[test]
 fn a_window_s_edge_behind_the_keys_does_not_read_through_them() {
-    let keyboard = Keyboard::start_with(Session::builder().size(960, 640).glass());
+    let keyboard = Keyboard::start_docked_with(Session::builder().size(960, 640).glass());
     let compositor = keyboard.session.compositor();
     let _editor = Window::open_with_text_field(compositor, "editor");
     keyboard.bring_up();
@@ -1636,21 +1652,18 @@ fn assert_repeat_stopped(window: &Window, context: &str) {
 }
 
 #[test]
-fn backspace_repeat_stops_on_resize_and_page_switch() {
+fn backspace_repeat_stops_on_page_switch() {
     let keyboard = Keyboard::start();
     let editor = Window::open_with_text_field(keyboard.session.compositor(), "editor");
     keyboard.bring_up();
 
     hold_until_repeating(&keyboard, &editor, keyboard.at(BACKSPACE));
-    tap_second_finger(&keyboard, keyboard.tool(RESIZE));
+    tap_second_finger(&keyboard, keyboard.tool(EMOJI));
     keyboard.finger_up(0);
-    assert_repeat_stopped(&editor, "entering resize");
-    keyboard.tap_at(keyboard.last_tool());
+    assert_repeat_stopped(&editor, "switching to emoji page");
     std::thread::sleep(Duration::from_millis(300));
 
-    keyboard.tap_at(keyboard.tool(EMOJI));
-    std::thread::sleep(Duration::from_millis(300));
-    hold_until_repeating(&keyboard, &editor, keyboard.at((3, 37.0)));
+    hold_until_repeating(&keyboard, &editor, keyboard.at((3, 47.0)));
     tap_second_finger(&keyboard, keyboard.at((3, 3.0)));
     keyboard.finger_up(0);
     assert_repeat_stopped(&editor, "tapping ABC from emoji page");
@@ -1658,7 +1671,7 @@ fn backspace_repeat_stops_on_resize_and_page_switch() {
 
     keyboard.tap_at(keyboard.tool(EMOJI));
     std::thread::sleep(Duration::from_millis(300));
-    hold_until_repeating(&keyboard, &editor, keyboard.at((3, 37.0)));
+    hold_until_repeating(&keyboard, &editor, keyboard.at((3, 47.0)));
     tap_second_finger(&keyboard, keyboard.tool(EMOJI));
     keyboard.finger_up(0);
     assert_repeat_stopped(&editor, "toggling emoji toolbar button");
@@ -1678,32 +1691,6 @@ fn backspace_repeat_stops_when_text_field_loses_focus() {
 }
 
 #[test]
-fn choosing_floating_mode_after_pull_in_clears_pulled_state() {
-    let keyboard = Keyboard::start();
-    keyboard.pull_in();
-    keyboard.choose(Mode::Floating);
-    assert_eq!(keyboard.kept().mode_landscape, KeysMode::Floating);
-    let surface = keyboard.surface().expect("the keyboard's surface");
-    let handle = (
-        surface.x + surface.width / 2,
-        surface.y + surface.height - FLOATING_MARGIN.2 - BELOW - HANDLE / 2,
-    );
-    let to = (handle.0 - surface.x - surface.width / 2, handle.1);
-    keyboard.swipe(&[(handle, to)]);
-    std::thread::sleep(Duration::from_millis(300));
-    keyboard.session.compositor().settle();
-    assert!(
-        keyboard.session.compositor().on_screen_keyboard(None),
-        "explicitly chosen floating mode must not dismiss when dragged to an edge"
-    );
-    let after = keyboard.surface().expect("the keyboard's surface");
-    assert!(
-        after.x >= 0,
-        "floating surface went off left edge: {after:?}"
-    );
-}
-
-#[test]
 fn resized_floating_keys_stay_within_display_bounds() {
     let keyboard =
         Keyboard::start_with(Session::builder().config::<groups::Keyboard>(|keyboard| {
@@ -1711,15 +1698,14 @@ fn resized_floating_keys_stay_within_display_bounds() {
             keyboard.floating_landscape = groups::FloatingKeys {
                 left: Some(20),
                 bottom: Some(20),
-                width: Some(380),
-                row: Some(44),
+                width: Some(520),
+                row: Some(48),
             };
         }));
     let output = &keyboard.session.compositor().outputs()[0];
     let (display_width, display_height) = (output.width, output.height);
     keyboard.bring_up();
-    keyboard.tap_at(keyboard.tool(RESIZE));
-    std::thread::sleep(Duration::from_millis(300));
+    keyboard.start_resize();
 
     let (x, y, _, keys_height) = keyboard.keys(Mode::Floating);
     let corner = (x + 20, y + keys_height - 20);

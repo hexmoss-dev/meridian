@@ -8,7 +8,12 @@
 //! it is offered where a field does not tell its text, nor in fields for
 //! secrets, numbers, addresses or terminals.
 
-use super::{Keys, strip::Strip};
+use std::sync::Arc;
+
+use meridian_typing::Modifiers;
+use meridian_words::{Keys as Letters, Lexicon};
+
+use super::{Keys, Message, strip::Strip};
 use crate::seat::Field;
 
 /// What takes the place of the space after a word given one.
@@ -69,7 +74,7 @@ impl Keys {
         match corrected {
             Some(corrected) => {
                 let word = self.word.clone();
-                self.replace(&word, format!("{corrected} "), format!("{word} "), false);
+                self.replace(&word, format!("{corrected} "), format!("{word} "), true);
             }
             None => self.type_text(" "),
         }
@@ -92,42 +97,70 @@ impl Keys {
     }
 
     pub(super) fn offer(&mut self) {
-        self.strip = None;
+        self.offer_gen = self.offer_gen.wrapping_add(1);
+        let generation = self.offer_gen;
         let completes = self.kept.completes();
         let corrects = self.kept.corrects();
-        if self.word.is_empty() || !(completes || corrects) {
+        if self.word.is_empty()
+            || !(completes || corrects)
+            || self.modifiers_held() != Modifiers::NONE
+        {
+            self.strip = None;
             return;
         }
-        let Some((words, letters)) = self.words.as_ref().zip(self.letters()) else {
+        let Some((words, letters)) = self.words.clone().zip(self.letters()) else {
+            self.strip = None;
             return;
         };
-        let corrections = words.corrections(&self.word, &letters, OFFERED + 1);
-        let correction = corrections
-            .first()
-            .filter(|likeliest| corrects && words.corrects(&self.word) && **likeliest != self.word)
-            .cloned();
-        let mut offered: Vec<String> = correction.iter().cloned().collect();
-        if completes {
-            let likely = corrections
-                .into_iter()
-                .chain(words.complete(&self.word, OFFERED + 1));
-            for word in likely {
-                if offered.len() == OFFERED {
-                    break;
-                }
-                if word.to_lowercase() != self.word.to_lowercase() && !offered.contains(&word) {
-                    offered.push(word);
-                }
-            }
-        } else if correction.is_none() {
-            return;
-        }
-        self.strip = Some(Strip::typed(
-            self.word.clone(),
-            offered,
-            correction.is_some(),
-        ));
+        let word = self.word.clone();
+        let sender = self.sender.clone();
+        meridian_loop::spawn(async move {
+            let strip = meridian_loop::off_thread(move || {
+                compute_word_strip(&words, &letters, &word, completes, corrects)
+            })
+            .await
+            .ok()
+            .flatten();
+            sender.send(Message::Offered(generation, strip));
+        });
     }
+
+    pub(super) fn take_offered(&mut self, generation: u64, strip: Option<Strip>) {
+        if generation == self.offer_gen {
+            self.strip = strip;
+        }
+    }
+}
+
+fn compute_word_strip(
+    words: &Arc<Lexicon>,
+    letters: &Arc<Letters>,
+    word: &str,
+    completes: bool,
+    corrects: bool,
+) -> Option<Strip> {
+    let corrections = words.corrections(word, letters, OFFERED + 1);
+    let correction = corrections
+        .first()
+        .filter(|likeliest| corrects && words.corrects(word) && **likeliest != word)
+        .cloned();
+    let mut offered: Vec<String> = correction.iter().cloned().collect();
+    if completes {
+        let likely = corrections
+            .into_iter()
+            .chain(words.complete(word, OFFERED + 1));
+        for candidate in likely {
+            if offered.len() == OFFERED {
+                break;
+            }
+            if candidate.to_lowercase() != word.to_lowercase() && !offered.contains(&candidate) {
+                offered.push(candidate);
+            }
+        }
+    } else if correction.is_none() {
+        return None;
+    }
+    Some(Strip::typed(word.to_owned(), offered, correction.is_some()))
 }
 
 fn word_before(before: &str) -> String {

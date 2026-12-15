@@ -239,7 +239,7 @@ impl Told {
         );
         Self {
             surrounding: snapshot.surrounding,
-            purpose: TextPurpose::Normal,
+            purpose: TextPurpose::Code,
             caret,
         }
     }
@@ -281,7 +281,15 @@ impl Told {
         }
         if changed(&|before| before.purpose == self.purpose) {
             let (hint, purpose) = match self.purpose {
-                TextPurpose::Normal => (ContentHint::None, ContentPurpose::Normal),
+                TextPurpose::Normal | TextPurpose::Search => {
+                    (ContentHint::None, ContentPurpose::Normal)
+                }
+                TextPurpose::Code => (
+                    ContentHint::Latin | ContentHint::Multiline,
+                    ContentPurpose::Normal,
+                ),
+                TextPurpose::Email => (ContentHint::None, ContentPurpose::Email),
+                TextPurpose::Url => (ContentHint::None, ContentPurpose::Url),
                 TextPurpose::Terminal => (ContentHint::None, ContentPurpose::Terminal),
                 TextPurpose::Password => (
                     ContentHint::SensitiveData | ContentHint::HiddenText,

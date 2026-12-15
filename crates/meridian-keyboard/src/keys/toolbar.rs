@@ -1,13 +1,12 @@
-//! Along the top of the plate: the menu of modes, resize, the emoji, the
-//! clipboard's history, the row of extra keys, the pin keeping the keys up
-//! and the button sending them down, as a finger sliding down it does too;
-//! while resized, Reset and Done instead, and after a glide its words.
-//! Beside the one-handed keys, buttons back to the whole width and over to
-//! the other side.
+//! Along the top of the plate: Modes (opening layout modes, floating width
+//! presets, Extra Keys, and Resize), Emoji, Clipboard, a center lane (the
+//! floating drag handle, or word candidates when word assistance is enabled
+//! and active), and Hide. While resizing, Reset and Done replace the bar.
+//! Beside one-handed keys, buttons return to full width or swap sides.
 
 use meridian_locale::tr;
 use meridian_toolkit::{
-    Align, Axis, Drag, DragPhase, Finger, Insets, Side as PopoverSide, Spring, View, Widget,
+    Align, Axis, Drag, DragPhase, Finger, Insets, Paint, Side as PopoverSide, Spring, View, Widget,
     WidgetInput, WidgetLayout, WidgetLook, column, empty, icon, label, overlay, paint, row, stack,
     style::Tier, surface::WidgetMaterial,
 };
@@ -15,7 +14,7 @@ use meridian_toolkit::{
 use super::{
     Keys, Message, Shown,
     look::{self, TOOL_SPACING, TOOL_WIDTH, tool, worded},
-    place::{FLOATING_COMPACT, FLOATING_WIDE, FLOATING_WIDTH, Resize},
+    place::{FLOATING_COMPACT, FLOATING_WIDE, FLOATING_WIDTH, Grip, Resize},
 };
 use crate::kept::{Mode, Side};
 
@@ -24,7 +23,7 @@ pub const TOOLBAR_HEIGHT: f32 = 36.0;
 pub const TOOLBAR_BELOW: f32 = 2.0;
 const TOOLBAR_ENDS: f32 = 3.0;
 /// How many buttons it has, and so how wide it is at least.
-const TOOLS: f32 = 6.0;
+const TOOLS: f32 = 4.0;
 pub const TOOLBAR_WIDTH: f32 = TOOLS * TOOL_WIDTH + TOOLS * TOOL_SPACING + 2.0 * TOOLBAR_ENDS;
 const SWIPE_DOWN: f32 = 60.0;
 const MODE_HEIGHT: f32 = 32.0;
@@ -34,7 +33,6 @@ const MENU_PADDING: f32 = 4.0;
 enum Bar {
     Tools,
     Resizing,
-    Words,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,7 +53,10 @@ impl Keys {
             Tool::Modes => self.modes_open = !self.modes_open,
             Tool::Emoji => self.turn_to(Shown::Emoji),
             Tool::Clipboard => self.turn_to(Shown::Clipboard),
-            Tool::ExtraKeys => self.kept.set_extra_keys(!self.kept.extras().keys),
+            Tool::ExtraKeys => {
+                self.modes_open = false;
+                self.kept.set_extra_keys(!self.kept.extras().keys);
+            }
             Tool::Hide => meridian_control::tell("on-screen-keyboard off"),
         }
     }
@@ -69,26 +70,26 @@ impl Keys {
         ]
         .spacing(TOOL_SPACING)
         .key(Bar::Resizing);
-        let strip = self
-            .strip
-            .as_ref()
-            .map(|strip| strip.view().key(Bar::Words));
-        let shown = match &self.strip {
-            _ if self.resizing => Bar::Resizing,
-            Some(_) => Bar::Words,
-            None => Bar::Tools,
+        let shown = if self.resizing {
+            Bar::Resizing
+        } else {
+            Bar::Tools
         };
-        stack(shown, [tools, resizing.into()].into_iter().chain(strip))
+        let bar = stack(shown, [tools, resizing.into()])
             .crossfade(Spring::QUICK)
-            .on_drag_along(Axis::Down, Message::ToolbarDragged)
             .min_size(0.0, TOOLBAR_HEIGHT)
             .margin(Insets {
                 top: 0.0,
                 right: TOOLBAR_ENDS,
                 bottom: TOOLBAR_BELOW,
                 left: TOOLBAR_ENDS,
-            })
-            .into()
+            });
+        if self.mode == Mode::Floating {
+            bar.into()
+        } else {
+            bar.on_drag_along(Axis::Down, Message::ToolbarDragged)
+                .into()
+        }
     }
 
     fn tools_row(&self) -> View<Message> {
@@ -96,7 +97,7 @@ impl Keys {
             "face-smile-symbolic",
             tr!("emoji"),
             Message::Tool(Tool::Emoji),
-            false,
+            self.shown == Shown::Emoji,
         );
         let hide = tool(
             "go-down-symbolic",
@@ -121,33 +122,23 @@ impl Keys {
                 .popover(PopoverSide::Top, self.modes_menu())
                 .on_popover_dismissed(Message::ModesDismissed);
         }
-        row([
-            modes,
-            tool(
-                "zoom-fit-best-symbolic",
-                tr!("resize"),
-                Message::Resize(Resize::Start),
-                false,
-            ),
-            emoji,
-            tool(
-                "edit-paste-symbolic",
-                tr!("clipboard-history"),
-                Message::Tool(Tool::Clipboard),
-                false,
-            ),
-            tool(
-                "utilities-terminal-symbolic",
-                tr!("extra-keys"),
-                Message::Tool(Tool::ExtraKeys),
-                self.extras.keys,
-            ),
-            empty().expand_width(),
-            hide,
-        ])
-        .spacing(TOOL_SPACING)
-        .key(Bar::Tools)
-        .into()
+        let clipboard = tool(
+            "edit-paste-symbolic",
+            tr!("clipboard-history"),
+            Message::Tool(Tool::Clipboard),
+            self.shown == Shown::Clipboard,
+        );
+        let center: View<Message> = if let Some(strip) = &self.strip {
+            strip.view().expand_width()
+        } else if self.mode == Mode::Floating {
+            drag_handle()
+        } else {
+            empty().expand_width()
+        };
+        row([modes, emoji, clipboard, center, hide])
+            .spacing(TOOL_SPACING)
+            .key(Bar::Tools)
+            .into()
     }
 
     fn modes_menu(&self) -> View<Message> {
@@ -165,20 +156,14 @@ impl Keys {
             })
             .collect();
         if self.mode == Mode::Floating {
-            let current = self.floating_width();
-            for (label_text, width) in [
-                (tr!("compact"), FLOATING_COMPACT),
-                (tr!("default"), FLOATING_WIDTH),
-                (tr!("wide"), FLOATING_WIDE),
-            ] {
-                items.push(menu_item(
-                    "zoom-fit-best-symbolic",
-                    label_text,
-                    Message::FloatingWidth(width),
-                    current == width,
-                ));
-            }
+            items.push(floating_width_presets(self.floating_width()));
         }
+        items.push(menu_item(
+            "utilities-terminal-symbolic",
+            tr!("extra-keys"),
+            Message::Tool(Tool::ExtraKeys),
+            self.extras.keys,
+        ));
         items.push(menu_item(
             "zoom-fit-best-symbolic",
             tr!("resize"),
@@ -212,6 +197,36 @@ impl Keys {
     }
 }
 
+fn floating_width_presets(current: i32) -> View<Message> {
+    row([
+        (tr!("compact"), FLOATING_COMPACT),
+        (tr!("default"), FLOATING_WIDTH),
+        (tr!("wide"), FLOATING_WIDE),
+    ]
+    .into_iter()
+    .map(|(label_text, width)| {
+        let button = overlay![
+            label(label_text)
+                .font(look::font(13.0))
+                .align(Align::Center, Align::Center)
+                .margin(Insets::x(8.0))
+        ]
+        .min_size(0.0, MODE_HEIGHT)
+        .expand_width()
+        .radius(look::KEY_RADIUS)
+        .flat_control()
+        .on_press(Message::FloatingWidth(width));
+        if current == width {
+            button.foreground(paint::ACCENT_TEXT)
+        } else {
+            button
+        }
+    }))
+    .spacing(4.0)
+    .homogeneous()
+    .into()
+}
+
 fn menu_item(name: &str, text: String, message: Message, active: bool) -> View<Message> {
     let item = overlay![
         row![icon(name, 16.0), label(text)]
@@ -233,6 +248,20 @@ fn menu_item(name: &str, text: String, message: Message, active: bool) -> View<M
     } else {
         item.into()
     }
+}
+
+fn drag_handle() -> View<Message> {
+    overlay![
+        empty()
+            .min_size(52.0, 5.0)
+            .radius(3.0)
+            .background(Paint::Foreground(0.3))
+            .align(Align::Center, Align::Center)
+    ]
+    .expand_width()
+    .min_size(0.0, 32.0)
+    .on_touch(|touch| Some(Message::Grip(Grip::Handle, touch)))
+    .into()
 }
 
 pub(super) fn dragged(drag: Drag) {

@@ -237,6 +237,24 @@ impl Seat {
         {
             tracing::warn!("cannot press {key:?}: {error}");
         }
+        if key == Key::Named(Named::BackSpace) && modifiers == Modifiers::NONE {
+            let deleted = {
+                let heard = self.heard.borrow();
+                if heard.field.active && heard.field.tells_text && !heard.unavailable {
+                    heard
+                        .field
+                        .before
+                        .chars()
+                        .next_back()
+                        .map_or(0, char::len_utf8)
+                } else {
+                    0
+                }
+            };
+            if deleted > 0 {
+                self.edited(deleted, "");
+            }
+        }
         self.flush();
     }
 
@@ -413,7 +431,11 @@ impl Dispatch<ZwpInputMethodV2, ()> for Heard {
                         purpose,
                         WEnum::Value(ContentPurpose::Password | ContentPurpose::Pin)
                     );
+                let code_like = matches!(hint, WEnum::Value(hint)
+                    if hint.contains(ContentHint::Latin)
+                        && !hint.intersects(ContentHint::Spellcheck | ContentHint::Completion));
                 heard.told.words = !heard.told.secret
+                    && !code_like
                     && matches!(
                         purpose,
                         WEnum::Value(

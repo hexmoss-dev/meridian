@@ -193,7 +193,7 @@ fn face(action: &Action, layout_name: &str) -> View<Message> {
 }
 
 fn function(text: &str) -> View<Message> {
-    label(text).font(font(15.0)).into()
+    label(text).font(font(13.5)).into()
 }
 
 /// A round button of the toolbar showing `name`, its tooltip what it

@@ -27,6 +27,7 @@ use std::{
     cell::Cell,
     collections::HashMap,
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -38,7 +39,7 @@ use meridian_toolkit::{
     surface::{Component, Output, Surface, layer},
 };
 use meridian_typing::{Key as Pressed, Modifiers, Named};
-use meridian_words::Lexicon;
+use meridian_words::{Keys as WordKeys, Lexicon};
 
 use crate::{
     clipboard::ClipboardPage,
@@ -104,6 +105,7 @@ struct Grid {
 }
 
 type Built = (Vec<Vec<Key>>, String, bool);
+type GridSignature = (usize, u32, u32, i32, i32);
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -143,7 +145,11 @@ pub enum Message {
     Layouts(Layouts),
     Outputs(Vec<Output>),
     /// The words of the layout described so, read, or none for it.
-    Words(String, Option<Rc<Lexicon>>),
+    Words(String, Option<Arc<Lexicon>>),
+    /// Word suggestions or corrections computed off-thread for a generation.
+    Offered(u64, Option<Strip>),
+    /// Glide word candidates computed off-thread for a generation.
+    Glided(u64, Option<usize>, Vec<String>),
     /// The toolbar dragged.
     ToolbarDragged(Drag),
     /// A word on the strip tapped, or held.
@@ -190,8 +196,11 @@ pub struct Keys {
     repeat_ticks: u32,
     active: bool,
     taken_up: u32,
-    words: Option<Rc<Lexicon>>,
+    words: Option<Arc<Lexicon>>,
     words_of: Option<String>,
+    letter_keys: Option<(GridSignature, Arc<WordKeys>)>,
+    offer_gen: u64,
+    glide_gen: u64,
     replaced: Option<Replaced>,
     word: String,
     strip: Option<Strip>,
@@ -264,6 +273,9 @@ impl Keys {
             taken_up: 0,
             words: None,
             words_of: None,
+            letter_keys: None,
+            offer_gen: 0,
+            glide_gen: 0,
             replaced: None,
             word: String::new(),
             strip: None,
@@ -381,6 +393,7 @@ impl Keys {
         self.grid.keys = keys;
         self.grid.columns = widest + gap;
         self.grid.rows = u32::try_from(rows.len()).unwrap_or(0);
+        self.letter_keys = None;
     }
 
     fn act(&mut self, action: &Action) {
@@ -622,6 +635,44 @@ impl Keys {
         }
     }
 
+    fn update_pages(&mut self, message: Message) {
+        match message {
+            Message::Emoji(emoji) => self.pick_emoji(emoji),
+            Message::EmojiGroup(start) => {
+                if let Some(page) = &mut self.emoji {
+                    page.scroll_to(start);
+                }
+            }
+            Message::EmojiLoaded(groups, recent) => {
+                if let Some(page) = &mut self.emoji {
+                    page.set_loaded(groups, recent);
+                }
+            }
+            Message::EmojiRecent(recent) => {
+                if let Some(page) = &mut self.emoji {
+                    page.set_recent(recent);
+                }
+            }
+            Message::Paste(text) => self.type_text(&text),
+            Message::Entries(entries) => {
+                if let Some(page) = &mut self.clipboard {
+                    page.entries = entries;
+                }
+            }
+            Message::ClipboardChanged => {
+                if let Some(page) = self
+                    .clipboard
+                    .as_ref()
+                    .filter(|_| self.shown == Shown::Clipboard)
+                {
+                    page.show();
+                }
+            }
+            Message::ClearClipboard => crate::clipboard::clear_history(),
+            _ => {}
+        }
+    }
+
     fn on_delete(&mut self, down: bool) {
         if down {
             self.feel(Haptic::Key);
@@ -680,38 +731,14 @@ impl Component for Keys {
                 self.resize(step);
             }
             Message::Grip(grip, touch) => self.grip(grip, touch),
-            Message::Emoji(emoji) => self.pick_emoji(emoji),
-            Message::EmojiGroup(start) => {
-                if let Some(page) = &mut self.emoji {
-                    page.scroll_to(start);
-                }
-            }
-            Message::EmojiLoaded(groups, recent) => {
-                if let Some(page) = &mut self.emoji {
-                    page.set_loaded(groups, recent);
-                }
-            }
-            Message::EmojiRecent(recent) => {
-                if let Some(page) = &mut self.emoji {
-                    page.set_recent(recent);
-                }
-            }
-            Message::Paste(text) => self.type_text(&text),
-            Message::Entries(entries) => {
-                if let Some(page) = &mut self.clipboard {
-                    page.entries = entries;
-                }
-            }
-            Message::ClipboardChanged => {
-                if let Some(page) = self
-                    .clipboard
-                    .as_ref()
-                    .filter(|_| self.shown == Shown::Clipboard)
-                {
-                    page.show();
-                }
-            }
-            Message::ClearClipboard => crate::clipboard::clear_history(),
+            msg @ (Message::Emoji(_)
+            | Message::EmojiGroup(_)
+            | Message::EmojiLoaded(_, _)
+            | Message::EmojiRecent(_)
+            | Message::Paste(_)
+            | Message::Entries(_)
+            | Message::ClipboardChanged
+            | Message::ClearClipboard) => self.update_pages(msg),
             Message::Kept => {
                 if !self.resizing && self.dragging.is_none() {
                     self.take_up_kept();
@@ -729,6 +756,10 @@ impl Component for Keys {
                 self.take_up_kept();
             }
             Message::Words(layout, words) => self.take_words(&layout, words),
+            Message::Offered(generation, strip) => self.take_offered(generation, strip),
+            Message::Glided(generation, fallback, found) => {
+                self.take_glided(generation, fallback, &found);
+            }
             Message::ToolbarDragged(drag) => toolbar::dragged(drag),
             Message::Pick(index) => self.pick(index),
             Message::Keep(index) => self.keep(index),

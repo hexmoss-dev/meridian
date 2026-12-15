@@ -6,7 +6,7 @@
 //! once the word ends. A long press keeps a word the lists do not have
 //! among the user's own.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use meridian_toolkit::{View, WidgetLayout, empty, row};
 
@@ -14,12 +14,14 @@ use super::{Keys, Message, glide::spaced, look};
 
 const TYPED: usize = 1;
 
+#[derive(Debug, Clone)]
 pub struct Strip {
     words: [Option<String>; 3],
     offered: Offered,
     bold: usize,
 }
 
+#[derive(Debug, Clone, Copy)]
 enum Offered {
     Glide { lead: bool },
     Word,
@@ -121,7 +123,7 @@ impl Keys {
         if words.knows(&word) {
             return;
         }
-        Rc::make_mut(words).add(&word);
+        Arc::make_mut(words).add(&word);
         self.kept.keep_word(&word);
         self.offer();
     }
@@ -136,7 +138,7 @@ impl Keys {
         {
             return;
         }
-        let words = Rc::make_mut(words);
+        let words = Arc::make_mut(words);
         for word in own.iter().filter(|word| !kept.contains(word)) {
             words.remove(word);
         }

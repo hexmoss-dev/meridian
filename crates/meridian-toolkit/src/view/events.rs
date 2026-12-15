@@ -663,6 +663,10 @@ pub struct Fellow {
 pub enum TextPurpose {
     #[default]
     Normal,
+    Code,
+    Email,
+    Url,
+    Search,
     Terminal,
     Password,
     Pin,

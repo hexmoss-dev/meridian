@@ -4,7 +4,9 @@ Robyn Speer and are licensed under the Creative Commons Attribution-ShareAlike
 4.0 International License (CC BY-SA 4.0).
 
 Meridian keeps words made of letters, takes their capitalizations from hunspell
-dictionaries, and omits Russian entries mixed into the Ukrainian source list.
+dictionaries, omits bare contraction typos and Russian entries mixed into the
+Ukrainian source list, and supplements the lists with common Linux and
+command-line vocabulary.
 
 Attribution-ShareAlike 4.0 International
 

@@ -13,10 +13,23 @@ impl Lexicon {
     /// Up to `count` words `typed` most likely was, the likeliest first, in
     /// the case it was typed in; itself among them when it is a word.
     pub fn corrections(&self, typed: &str, keys: &Keys, count: usize) -> Vec<String> {
+        if count == 0 {
+            return Vec::new();
+        }
+        if let Some(exact) = self.single_letter_case_fix(typed) {
+            return vec![exact];
+        }
         let mut mistakes = Mistakes::new(typed, keys);
         let length = mistakes.typed.len();
         if length == 0 {
             return Vec::new();
+        }
+        let mut words: Vec<String> = Vec::new();
+        if let Some(contraction) = self.missing_apostrophe_contraction(typed) {
+            words.push(contraction);
+            if words.len() == count {
+                return words;
+            }
         }
         let most = allowed(length);
         let mut found: Vec<(f32, &str)> = Vec::new();
@@ -47,7 +60,6 @@ impl Lexicon {
             next += 1;
         }
         found.sort_by(|one, other| one.0.total_cmp(&other.0));
-        let mut words: Vec<String> = Vec::new();
         for (_, word) in found {
             let cased = cased_as(typed, word);
             if !words.contains(&cased) {
@@ -58,6 +70,32 @@ impl Lexicon {
             }
         }
         words
+    }
+
+    fn single_letter_case_fix(&self, typed: &str) -> Option<String> {
+        if typed != "i" {
+            return None;
+        }
+        let has_upper = self.words.iter().any(|word| word.text == "I");
+        let has_lower = self.words.iter().any(|word| word.text == "i");
+        (has_upper && !has_lower).then(|| "I".to_owned())
+    }
+
+    fn missing_apostrophe_contraction(&self, typed: &str) -> Option<String> {
+        if typed.contains('\'') || self.knows(typed) {
+            return None;
+        }
+        let folded = fold(typed);
+        if folded.chars().count() < 2 {
+            return None;
+        }
+        let best = self
+            .words
+            .iter()
+            .filter(|word| word.folded.contains('\''))
+            .filter(|word| word.folded.replace('\'', "") == folded)
+            .max_by(|one, other| one.weight.total_cmp(&other.weight))?;
+        Some(cased_as(typed, &best.text))
     }
 
     fn beginning_so(&self, from: usize, beginning: &str) -> usize {
@@ -86,8 +124,12 @@ impl Lexicon {
 
     /// Whether `typed` is corrected as it ends, to the likeliest of its
     /// corrections other than itself: not while it is a word, a single
-    /// letter or has more than letters in it.
+    /// letter (except standalone lowercase `i` when `I` is known), or has more
+    /// than letters in it.
     pub fn corrects(&self, typed: &str) -> bool {
+        if self.single_letter_case_fix(typed).is_some() {
+            return true;
+        }
         let letters = typed
             .chars()
             .all(|c| c.is_alphabetic() || c == '\'' || c == '-');
@@ -226,6 +268,22 @@ mod tests {
         assert_eq!(lexicon.correction("hrllo", &keys).as_deref(), Some("hello"));
         assert_eq!(lexicon.correction("Wprld", &keys).as_deref(), Some("World"));
         assert_eq!(lexicon.correction("cafe", &keys).as_deref(), Some("café"));
+    }
+
+    #[test]
+    fn english_contractions_and_standalone_i_normalize_cleanly() {
+        let lexicon = Lexicon::parse(
+            "I\t12300000\ndon't\t1580000\nI'm\t1410000\ncan't\t631000\nwon't\t219000\n\
+             id\t20000\nI'd\t500000\n",
+        );
+        let keys = qwerty();
+        assert_eq!(lexicon.correction("dont", &keys).as_deref(), Some("don't"));
+        assert_eq!(lexicon.correction("im", &keys).as_deref(), Some("I'm"));
+        assert_eq!(lexicon.correction("cant", &keys).as_deref(), Some("can't"));
+        assert_eq!(lexicon.correction("wont", &keys).as_deref(), Some("won't"));
+        assert_eq!(lexicon.correction("i", &keys).as_deref(), Some("I"));
+        // Known words like "id" must not be rewritten into contractions.
+        assert_eq!(lexicon.correction("id", &keys), None);
     }
 
     #[test]

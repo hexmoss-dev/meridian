@@ -8,8 +8,8 @@
 //! larger or smaller there, and further in it moves them.
 
 use meridian_toolkit::{
-    Align, Finger, Insets, Paint, Phase, Touch, View, WidgetInput, WidgetLayout, WidgetLook,
-    column, empty, overlay,
+    Align, Finger, Insets, Phase, Touch, View, WidgetInput, WidgetLayout, WidgetLook, column,
+    empty, overlay,
     style::{Style, Tier, alpha},
     surface::{Anchor, KeyboardInteractivity, Layer, LayerOptions, Output, WidgetMaterial},
 };
@@ -29,20 +29,19 @@ const PADDING: Insets = Insets {
     bottom: 8.0,
     left: 6.0,
 };
-/// Floating, the room round the plate for its shadow, and its handle.
+/// Floating, the room round the plate for its shadow.
 const FLOATING_MARGIN: Insets = Insets {
     top: 12.0,
     right: 12.0,
-    bottom: 20.0,
+    bottom: 16.0,
     left: 12.0,
 };
-const HANDLE: f32 = 20.0;
 pub const FLOATING_COMPACT: i32 = 520;
 pub const FLOATING_WIDTH: i32 = 580;
 pub const FLOATING_WIDE: i32 = 660;
 const FLOATING_ROW: i32 = 48;
 const FLOATING_ABOVE: i32 = 64;
-const NARROWEST: i32 = TOOLBAR_WIDTH as i32;
+const NARROWEST: i32 = 384;
 const CENTRED_WIDTH: i32 = 720;
 const ROW_LOWEST: i32 = 32;
 const ROW_TALLEST: i32 = 72;
@@ -168,7 +167,7 @@ impl Keys {
 
     pub(super) fn floating_now(&self, display: &Output) -> (i32, i32, i32, i32) {
         let floating = self.floating;
-        let widest = (display.width - 2 * CARD_RADIUS as i32).max(NARROWEST);
+        let widest = (display.width - floating_extra_width() - 8).max(NARROWEST);
         let width = floating
             .width
             .unwrap_or(FLOATING_WIDTH)
@@ -253,7 +252,7 @@ impl Keys {
         let row = self.row_height(display) as f32;
         let mut height = PADDING.top + TOOLBAR_HEIGHT + TOOLBAR_BELOW + rows * row + PADDING.bottom;
         let width = if self.mode == Mode::Floating {
-            height += HANDLE + FLOATING_MARGIN.top + FLOATING_MARGIN.bottom;
+            height += FLOATING_MARGIN.top + FLOATING_MARGIN.bottom;
             floating_surface_width(self.floating_now(display).2) as f32
         } else {
             height += self.kept.docked_gap() as f32;
@@ -314,10 +313,7 @@ impl Keys {
     pub(super) fn plate(&self, style: &Style, display: &Output) -> View<Message> {
         let row = self.row_height(display) as f32;
         let floating = self.mode == Mode::Floating;
-        let mut content = vec![self.toolbar_view(), self.body(style, display, row)];
-        if floating {
-            content.push(handle());
-        }
+        let content = vec![self.toolbar_view(), self.body(style, display, row)];
         let mut content = overlay![column(content), ..self.preview_overlay(style, display)];
         if self.mode == Mode::Centred {
             content = content
@@ -626,7 +622,6 @@ fn floating_chrome_height() -> i32 {
         + TOOLBAR_HEIGHT
         + TOOLBAR_BELOW
         + PADDING.bottom
-        + HANDLE
         + FLOATING_MARGIN.top
         + FLOATING_MARGIN.bottom)
         .ceil() as i32
@@ -649,17 +644,4 @@ fn on_display(display: &Output, at: (f32, f32), frame: Frame) -> (f32, f32) {
 
 fn frosted(plate: View<Message>, tier: Tier) -> View<Message> {
     plate.part(tier).frost_of(Tier::Backdrop)
-}
-
-fn handle() -> View<Message> {
-    overlay![
-        empty()
-            .min_size(48.0, 5.0)
-            .radius(3.0)
-            .background(Paint::Foreground(0.3))
-            .align(Align::Center, Align::Center)
-    ]
-    .min_size(0.0, HANDLE)
-    .on_touch(|touch| Some(Message::Grip(Grip::Handle, touch)))
-    .into()
 }

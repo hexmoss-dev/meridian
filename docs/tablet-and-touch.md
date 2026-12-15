@@ -139,121 +139,96 @@ windows and the dock untouched.
 
 ### Typing
 
-The letters are those of the keyboard layout in use, read from the session's
-layouts, so switching layout switches the keys too; with more than one layout,
-a key beside ?123 switches between them. Text goes into apps through the
-input method where the text field takes one, and as key presses everywhere
-else, such as in a terminal.
+The letters come from the active keyboard layout in the session, so switching
+layouts updates the keys as well. When more than one layout is configured, a
+layout button sits beside Ctrl and Alt on the bottom row. Text goes into apps
+through the input method where the text field supports it, and as key presses
+everywhere else, such as in a terminal.
 
-- Shift gives one capital; tapped twice quickly it stays on. A field that
+The main grid keeps Linux editing and navigation keys within reach without
+switching layers: Esc and Tab on the left, Backspace and Enter on the right,
+`,`, `.`, `/`, and `-` beside the bottom letter row, and `?123`, `Ctrl`, `Alt`,
+a centered `Space`, `Controls`, and arrow keys along the bottom row.
+
+- Shift gives one capital; tapped twice quickly it stays on. Holding Shift and
+  sliding onto a key types that shifted key and releases Shift. A field that
   asks for it starts each sentence with a capital.
-- A long press on a letter shows its accented forms, ö or ñ or ł, above
-  it; slide the finger onto one and lift to type it, or lift where it is and
-  tap one. On the top row of letters the digit in the key's corner comes
-  first, and lifting types it.
-- Backspace held goes on deleting.
-- ?123 turns to the numbers and the common symbols, and from there to more
-  symbols and to a page of keys with no text: F1 to F12, Escape, Tab, Home,
-  End, Page Up and Down, Delete, the arrows, and Shift, Ctrl, Alt and Super.
-  A field for numbers or a PIN opens on the numbers.
+- A long press on a letter or punctuation key shows its alternate forms above
+  it (wrapping wide lists into two rows); slide the finger onto one and lift to
+  type it, or lift where it is and tap one. On the top row of letters the digit
+  in the key's corner comes first, and lifting types it.
+- Backspace, Delete, and arrow keys repeat while held; sustained Backspace
+  accelerates to whole-word deletion.
+- `?123` switches to numbers and symbols (holding `?123` and sliding to a key
+  or tapping with a second finger types a single symbol and returns to letters).
+  `Controls` opens F1 through F12, Esc, Tab, Home, End, Page Up and Down,
+  Delete, Super, modifiers, and arrows.
 
-Shift, Ctrl, Alt and Super work alike. Tapped, one holds for the next key, so
+Shift, Ctrl, Alt, and Super work alike. Tapped, one holds for the next key, so
 Ctrl and then C copies, and Shift and then an arrow selects. Tapped twice
-quickly, it stays on, ringed, until tapped again. Held down with one finger,
-it holds for every key the other fingers type meanwhile.
+quickly, it stays on, ringed, until tapped again. Held down with one finger, it
+holds for every key the other fingers type meanwhile.
 
 The Number Row switch in Settings, under Keyboard, puts a row of digits over
 the letters, and the long press on the top row then shows only accents.
 
-A key types as the finger lifts, the one it came down on even if it slid a
-little meanwhile, and a letter shows larger above the finger while it is
-pressed. A finger moving on from a letter across the others glides a word
-(below); from any other key it still types that key as it lifts. A second finger coming down types the first finger's key at once, so
-typing fast with two thumbs keeps the letters in order.
+A key types as the finger lifts, the one it came down on even if it drifted a
+little meanwhile, and a magnified key preview renders immediately above the
+pressed key. A second finger coming down commits the first finger's key right
+away so fast two-thumb typing keeps letters in order.
 
 ### Glide typing and words
 
-A finger drawn across the letters without lifting types the word it traced,
-the likeliest of the words of the layout's language that start and end where
-the finger did. Meridian ships word lists for English and Ukrainian; a layout
-whose language has none glides nothing. A fading line in the accent color
-follows the finger as it glides.
+Glide typing, word suggestions, and autocorrect are off by default for
+deterministic Linux and terminal typing, and can be enabled individually in
+Settings > Keyboard.
 
-Spaces and capitals come by themselves: a glided word gets a space after it,
-and one before it after a word that was tapped out or after punctuation.
-Shift on, or the start of a sentence in a field that asks for capitals, gives
-the word its capital. Backspace right after a glide deletes all of the word,
-and a full stop, comma or other punctuation right after it takes the place of
-its space.
+When enabled, word lists for English and Ukrainian power glide typing,
+completions, and space-triggered autocorrect (undone by Backspace right after).
+Suggestions appear in the center of the top bar without displacing the outer
+buttons. A long press on a candidate saves it to your personal words list in
+Settings. Word assistance is always suppressed in code editors, terminals,
+passwords, PINs, URLs, emails, and while Ctrl, Alt, or Super is held.
 
-After a glide the row of buttons over the keys turns into three words: the
-one typed in the middle, in bold, and the next likeliest beside it. Tapping
-one types it in place of the glided word, and the buttons come back with the
-next key.
+### The top bar
 
-Words tapped out letter by letter get the same row while they are typed: the
-word so far in the middle and words it may become or may have been meant as
-beside it. A word the lists do not have is corrected as space is tapped, to
-the word shown in bold; Backspace right after puts back what was typed.
-Tapping the word in the middle types a space and keeps it as it is, and a
-long press on it keeps it among your own words, which are glided, suggested
-and never corrected from then on. Words are not suggested or corrected in
-password fields, terminals, or fields for numbers, web addresses or email,
-nor where an app does not tell the keyboard the text of its field.
+Along the top of the plate sit Modes, Emoji, Clipboard, a center lane (the
+floating drag handle, or word candidates when word assistance is enabled and
+active), and Hide.
 
-Settings, under Keyboard, has switches for glide typing, its trail, word
-suggestions and autocorrect, and lists the words you kept, to remove.
-
-### The row of buttons
-
-Along the top of the keys is a row of buttons: the keyboard's mode (below), a
-button to resize it, the smiley, the clipboard, the terminal and the arrow
-down.
-
-- The smiley turns to a page of emoji, the ones picked last first, with a
-  button for each group along the bottom. The emoji picked are kept alike with
-  the shell's emoji picker.
-- The clipboard turns to a page of what was copied, the shell's clipboard
-  history, newest first: an entry tapped is typed, and Clear All forgets them.
-  While the session is locked the page stays empty.
-- The terminal shows or hides a row of extra keys over every page but the
-  one of keys with no text: Escape, Tab, Ctrl, Alt, the arrows, and a key
-  turning to that page. It stays as it was left.
+- Modes opens the menu of layout modes, floating width presets (Compact,
+  Default, Wide), the Extra Keys toggle (`~`, `|`, `\`, `_`, Home, End, Page
+  Up, Page Down, Delete, Super, also shown automatically in terminals), and
+  Resize.
+- Emoji opens the emoji page, newest picked first, grouped along the bottom.
+- Clipboard opens the shell's clipboard history, newest first; tapping an entry
+  types it and Clear All clears history. While locked the page stays empty.
 
 ### Swipes on the keys
 
 | On the keys | What it does |
 | --- | --- |
-| A finger moved across the letters | Glides a word |
-| A finger slid left from Backspace | Deletes the word before the cursor, and one more for each key further |
-| A finger slid down the row of buttons | Sends the keyboard down |
-| A finger slid along the space bar | Moves the text cursor a character at a time |
+| A finger moved across letters (when Glide Typing is on) | Glides a word |
+| A finger slid left from Backspace | Deletes whole words without pre-deleting a character |
+| A finger slid down the docked top bar | Hides the keyboard |
+| A finger slid horizontally along the space bar | Moves the text cursor smoothly after a short deadzone |
 
 ### Modes and size
 
-The keyboard button at the left of the row opens a menu of the ways to set
-the keys out:
+The Modes menu switches between five layouts:
 
-- Docked: along the bottom of the screen, as wide as it.
+- Floating (default): a compact keyboard over windows that takes no room from
+  them, dragged anywhere by the handle in its top bar. Width presets (Compact,
+  Default, Wide) sit in the Modes menu alongside Resize.
+- Docked: along the bottom of the screen, full width.
 - Centered: along the bottom, narrower than the screen, in its middle.
-- Floating: a small keyboard over the windows that takes no room from
-  them. The handle under its keys drags it anywhere on the screen.
-- Split: along the bottom in two halves at the sides, for the thumbs.
-- One-handed: along the bottom, the keys narrowed to one side. Beside them,
-  one button makes them full width again and the arrow moves them to the other
-  side.
+- Split: along the bottom in two halves at the sides, for thumbs.
+- One-handed: along the bottom, narrowed to one side, with buttons to return to
+  full width or swap sides.
 
-The resize button puts a frame with handles around the keys, and nothing types
-while it is there. Along the bottom, a finger dragged up or down anywhere on
-the frame makes the keys taller or shorter. Floating, a finger near a corner
-or a side makes the keyboard wider, narrower, taller or shorter there, and one
-further in moves it. Reset puts the size back as it
-was at first, and Done keeps it. Windows fitted above the keys follow once the
-size settles.
-
-The mode, the sizes and where the floating keyboard was are kept in
-`~/.config/meridian/keyboard.toml`, separately for landscape and portrait, so
-a tablet turned round comes back to how its keyboard was that way.
+Resize frames the keyboard with drag handles while blocking typing until Reset
+or Done is tapped. Modes, sizes, and the floating position are stored in
+`~/.config/meridian/keyboard.toml`, separately for landscape and portrait.
 
 From scripts or a shortcut, `meridian on-screen-keyboard on`, `off` or
 `toggle` brings the keyboard up or sends it down. The On-Screen Keyboard applet
