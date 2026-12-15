@@ -271,6 +271,11 @@ impl State {
             if let Some(feedback) = screen.feedback.take() {
                 send_flip_feedback(feedback, screen, flip.sequence, hw_clock);
             }
+            if !screen.dark && !screen.refresh_policy.probed() {
+                screen
+                    .refresh_policy
+                    .probe(&tty.device, &screen.crtc, &screen.modes);
+            }
             let drawn = screen.flip.ended;
             let hitch = screen.flip.hitch;
             let followed = tty.session.is_active() && screen.commit_ahead(&tty.device);
