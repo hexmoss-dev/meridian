@@ -23,7 +23,7 @@ use zbus::{
 };
 
 use super::{
-    inhibit::SleepInhibitor,
+    inhibit::{SleepInhibitor, spawn_bus_task},
     worker::{Command, SharedState},
 };
 
@@ -526,10 +526,16 @@ impl MprisHandle {
             .push(tx.clone());
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&stop);
+        let stop_for_loop = Arc::clone(&stop);
         let name = bus_name.clone();
-        meridian_loop::spawn_off_thread(move || {
-            zbus::block_on(run_mpris_loop(bus_override, name, state, rx, stop_flag));
-        });
+        spawn_bus_task(
+            bus_override,
+            true,
+            "meridian-video-mpris",
+            "MPRIS unavailable",
+            stop_flag,
+            move |bus| run_mpris_loop(bus, name, state, rx, stop_for_loop),
+        );
         (Self { stop, wake: tx }, bus_name)
     }
 }
@@ -542,16 +548,13 @@ impl Drop for MprisHandle {
 }
 
 async fn run_mpris_loop(
-    bus_override: Option<zbus::Connection>,
+    bus: zbus::Connection,
     bus_name: String,
     state: Arc<MprisState>,
     rx: async_channel::Receiver<()>,
     stop: Arc<AtomicBool>,
 ) {
-    let Some(bus) = connect_mpris_bus(bus_override).await else {
-        return;
-    };
-    if !register_interfaces(&bus, &bus_name, &state).await {
+    if stop.load(Ordering::Acquire) || !register_interfaces(&bus, &bus_name, &state).await {
         return;
     }
     let mut prev = state.snapshot();
@@ -564,19 +567,6 @@ async fn run_mpris_loop(
         prev = next;
     }
     unregister_interfaces(&bus, &bus_name).await;
-}
-
-async fn connect_mpris_bus(bus_override: Option<zbus::Connection>) -> Option<zbus::Connection> {
-    if let Some(bus) = bus_override {
-        return Some(bus);
-    }
-    match zbus::Connection::session().await {
-        Ok(bus) => Some(bus),
-        Err(error) => {
-            tracing::debug!("MPRIS unavailable: {error}");
-            None
-        }
-    }
 }
 
 async fn register_interfaces(
@@ -678,5 +668,76 @@ mod tests {
         let name = fallback.bus_name(1);
         assert!(name.starts_with("org.mpris.MediaPlayer2.player.instance"));
         assert!(zbus::names::WellKnownName::try_from(name.as_str()).is_ok());
+    }
+
+    #[test]
+    fn mpris_loop_runs_on_bus_executor() {
+        use std::sync::mpsc;
+
+        use meridian_testing::Bus;
+
+        let dir = tempfile::tempdir().expect("mpris bus dir");
+        let bus = Bus::start(dir.path());
+        let client = bus.connect();
+        let conn = zbus::block_on(
+            zbus::connection::Builder::address(bus.address())
+                .expect("bus address")
+                .internal_executor(false)
+                .build(),
+        )
+        .expect("connect test bus");
+
+        let shared = Arc::new(SharedState::new(
+            (640, 360),
+            Duration::from_secs(10),
+            Vec::new(),
+            Vec::new(),
+            None,
+        ));
+        let (cmd_tx, _cmd_rx) = mpsc::channel();
+        let inhibitor = Arc::new(SleepInhibitor::new(
+            Arc::clone(&shared),
+            "TestApp".to_owned(),
+        ));
+        let context = MprisContext {
+            shared,
+            commands: Arc::new(Mutex::new(cmd_tx)),
+            inhibitor,
+            metadata: Arc::new(Mutex::new((VideoMetadata::new(), 0))),
+            media_name: "Test".to_owned(),
+        };
+        let (handle, bus_name) = MprisHandle::start(
+            context,
+            MprisIdentity::new("Test", "io.github.meridian_de.test"),
+            Some(conn.clone()),
+        );
+
+        std::thread::sleep(Duration::from_millis(50));
+        let registered_early =
+            zbus::block_on(conn.object_server().interface::<_, RootIface>(MPRIS_PATH)).is_ok();
+        assert!(!registered_early, "MPRIS loop ran outside the bus executor");
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        zbus::block_on(async {
+            while !bus.has_owner(&client, &bus_name) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out waiting for MPRIS name on bus executor"
+                );
+                conn.executor().tick().await;
+            }
+        });
+
+        drop(handle);
+        let release_deadline = std::time::Instant::now() + Duration::from_secs(5);
+        zbus::block_on(async {
+            while bus.has_owner(&client, &bus_name) {
+                assert!(
+                    std::time::Instant::now() < release_deadline,
+                    "timed out waiting for MPRIS release on bus executor"
+                );
+                conn.executor().tick().await;
+            }
+        });
     }
 }

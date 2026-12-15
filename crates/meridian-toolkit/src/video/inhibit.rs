@@ -7,6 +7,7 @@
 
 use std::{
     collections::HashMap,
+    future::Future,
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -104,9 +105,15 @@ impl SleepInhibitor {
         let shared = Arc::clone(&self.shared);
         let app_name = self.app_name.clone();
         let stop_flag = Arc::clone(&stop);
-        meridian_loop::spawn_off_thread(move || {
-            zbus::block_on(run_inhibit_loop(bus, shared, app_name, rx, stop_flag));
-        });
+        let stop_for_loop = Arc::clone(&stop);
+        spawn_bus_task(
+            bus,
+            false,
+            "meridian-video-inhibit",
+            "sleep inhibition unavailable",
+            stop_flag,
+            move |bus| run_inhibit_loop(bus, shared, app_name, rx, stop_for_loop),
+        );
         Running { stop, wake: tx }
     }
     /// Stops the watcher and releases any held inhibition immediately.
@@ -124,6 +131,76 @@ impl Drop for SleepInhibitor {
     }
 }
 
+pub(super) fn spawn_bus_task<Fut>(
+    bus_override: Option<zbus::Connection>,
+    dedicated_session: bool,
+    task_name: &'static str,
+    unavailable: &'static str,
+    stop: Arc<AtomicBool>,
+    run: impl FnOnce(zbus::Connection) -> Fut + Send + 'static,
+) where
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    if let Some(bus) = bus_override {
+        let run_bus = bus.clone();
+        bus.executor().spawn(run(run_bus), task_name).detach();
+        return;
+    }
+    let start = Arc::new(Mutex::new(Some(run)));
+    let connect = {
+        let start = Arc::clone(&start);
+        let stop = Arc::clone(&stop);
+        async move {
+            connect_and_spawn_on_bus(dedicated_session, task_name, unavailable, stop, start).await;
+        }
+    };
+    if !meridian_loop::try_spawn(connect) {
+        meridian_loop::spawn_off_thread(move || {
+            zbus::block_on(connect_and_spawn_on_bus(
+                dedicated_session,
+                task_name,
+                unavailable,
+                stop,
+                start,
+            ));
+        });
+    }
+}
+
+async fn connect_and_spawn_on_bus<F, Fut>(
+    dedicated_session: bool,
+    task_name: &'static str,
+    unavailable: &'static str,
+    stop: Arc<AtomicBool>,
+    start: Arc<Mutex<Option<F>>>,
+) where
+    F: FnOnce(zbus::Connection) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    if stop.load(Ordering::Acquire) {
+        return;
+    }
+    let connected = if dedicated_session {
+        zbus::Connection::session().await
+    } else {
+        meridian_loop::bus::session().await
+    };
+    let bus = match connected {
+        Ok(bus) => bus,
+        Err(error) => {
+            tracing::debug!("{unavailable}: {error}");
+            return;
+        }
+    };
+    if stop.load(Ordering::Acquire) {
+        return;
+    }
+    if let Some(run) = start.lock().unwrap_or_else(PoisonError::into_inner).take() {
+        let run_bus = bus.clone();
+        bus.executor().spawn(run(run_bus), task_name).detach();
+    }
+}
+
 #[derive(Default)]
 struct HoldState {
     hold: Option<Hold>,
@@ -131,15 +208,12 @@ struct HoldState {
 }
 
 async fn run_inhibit_loop(
-    bus_override: Option<zbus::Connection>,
+    bus: zbus::Connection,
     shared: Arc<SharedState>,
     app_name: String,
     rx: async_channel::Receiver<()>,
     stop: Arc<AtomicBool>,
 ) {
-    let Some(bus) = connect_bus(bus_override).await else {
-        return;
-    };
     let mut state = HoldState::default();
     while rx.recv().await.is_ok() {
         if stop.load(Ordering::Acquire) {
@@ -148,19 +222,6 @@ async fn run_inhibit_loop(
         sync_hold(&bus, &shared, &app_name, &stop, &mut state).await;
     }
     release_hold(&bus, &mut state.hold).await;
-}
-
-async fn connect_bus(bus_override: Option<zbus::Connection>) -> Option<zbus::Connection> {
-    if let Some(bus) = bus_override {
-        return Some(bus);
-    }
-    match meridian_loop::bus::session().await {
-        Ok(bus) => Some(bus),
-        Err(error) => {
-            tracing::debug!("sleep inhibition unavailable: {error}");
-            None
-        }
-    }
 }
 
 async fn sync_hold(
@@ -342,5 +403,63 @@ mod tests {
             2,
             "resuming after pause must retry acquisition once"
         );
+    }
+
+    #[test]
+    fn watcher_runs_on_bus_executor() {
+        let dir = tempfile::tempdir().expect("bus dir");
+        let bus = Bus::start(dir.path());
+        let screensaver = Service::builder(SCREENSAVER_SERVICE)
+            .object(SCREENSAVER_PATH, FAILING_SCREENSAVER_XML, |_| {
+                Err((
+                    "org.freedesktop.DBus.Error.Failed".to_owned(),
+                    "unavailable".to_owned(),
+                ))
+            })
+            .start(bus.address());
+
+        let conn = zbus::block_on(
+            zbus::connection::Builder::address(bus.address())
+                .expect("bus address")
+                .internal_executor(false)
+                .build(),
+        )
+        .expect("connect test bus");
+        let shared = Arc::new(SharedState::new(
+            (640, 360),
+            Duration::from_secs(10),
+            Vec::new(),
+            Vec::new(),
+            None,
+        ));
+        shared.playing.store(true, Ordering::Release);
+        let inhibitor = SleepInhibitor::new(Arc::clone(&shared), "TestApp".to_owned());
+        inhibitor.attach_bus(conn.clone());
+
+        std::thread::sleep(Duration::from_millis(50));
+        let wake_pending = {
+            let slot = inhibitor
+                .slot
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            slot.running
+                .as_ref()
+                .expect("watcher started")
+                .wake
+                .is_full()
+        };
+        assert!(wake_pending, "inhibit loop ran outside the bus executor");
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        zbus::block_on(async {
+            while screensaver.calls_to("Inhibit").is_empty() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out waiting for Inhibit call on bus executor"
+                );
+                conn.executor().tick().await;
+            }
+        });
+        drop(inhibitor);
     }
 }
