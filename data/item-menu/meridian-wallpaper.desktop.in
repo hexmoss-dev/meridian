@@ -1,6 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=Set as Wallpaper
+Name[uk]=Встановити як шпалери
+Name[ru]=Установить как обои
 Icon=preferences-desktop-wallpaper
 Exec=@bindir@/meridian-settings --set-wallpaper %f
 TryExec=@bindir@/meridian-settings
