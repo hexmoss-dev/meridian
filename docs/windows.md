@@ -133,7 +133,9 @@ each left empty to match anything, and does whatever it has of:
 - give it Meridian's titlebar or none, whatever the app asks;
 - give it shadow and corners or none, for launchers with ornate edges;
 - keep it out of screenshots, recordings and screen sharing, as for a
-  password manager.
+  password manager;
+- cap the display refresh rate seamlessly while the window is active, on
+  displays that support seamless lower refresh modes.
 
 The rule form can pick an open window to fill in its app, title and tag.
 `meridian rule` lists the rules and which windows each matches.
@@ -160,7 +162,8 @@ titlebar = false
 A rule takes `app-id`, `title` and `tag` to match by, and `workspace` (from
 one), `width` and `height`, `x` and `y` (from the top left of what the
 display leaves windows), `maximized`, `above`, `sticky`, `opacity` (below
-one), `titlebar`, `shadow` and `hidden-from-captures` for what it does.
+one), `titlebar`, `shadow`, `hidden-from-captures` and `refresh-cap` (in
+hertz) for what it does.
 
 ## X11 apps
 

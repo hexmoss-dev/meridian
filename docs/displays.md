@@ -38,6 +38,16 @@ panels flicker. A switch under the VRR rows lets the pointer move at the
 display's full rate instead. See [performance](performance.md) for how frames
 are paced.
 
+## Adaptive refresh rate
+
+Displays that support switching to lower refresh rates without a modeset get
+an Adaptive Refresh Rate switch in Settings (off by default). When enabled on
+a fixed-rate display, Meridian lowers the refresh rate while the screen is
+static or playing video at an exact integer multiple of a lower mode, and
+restores the configured rate on input or animation. Under Power Saver,
+compatible displays cap seamlessly to 60 Hz automatically. Per-app seamless
+refresh caps can also be configured in [window rules](windows.md#window-rules).
+
 ## Night light
 
 Night light makes the displays warmer, from 6500 K down to 1700 K, 4000 K by

@@ -708,6 +708,7 @@ impl State {
             }
             self.update_keyboard_focus();
             self.prioritize(None);
+            self.tty_refresh_policy();
             return;
         };
         self.fetch_minimized(id);
@@ -738,6 +739,7 @@ impl State {
         self.prioritize(Some(id));
         if previous != Some(id) {
             self.notify(WindowChange::Focus, id);
+            self.tty_refresh_policy();
         }
     }
 

@@ -525,24 +525,22 @@ impl Screen {
         self.refresh_policy.seamless_lower_millihertz()
     }
 
-    /// Probes seamless modes once lit and applies the current power-saver /
-    /// idle refresh policy. Returns `true` when `wanted.mode` changed.
-    pub fn apply_refresh_policy(
-        &mut self,
-        device: &Device,
-        power_saver: bool,
-        idle_enabled: bool,
-        now: Instant,
-    ) -> bool {
+    pub fn ensure_seamless_probed(&mut self, device: &Device) {
+        if !self.dark && !self.refresh_policy.probed() {
+            self.refresh_policy.probe(device, &self.crtc, &self.modes);
+        }
+    }
+
+    /// Probes seamless modes once lit and applies the current refresh policy.
+    /// Returns `true` when `wanted.mode` changed.
+    pub fn apply_refresh_policy(&mut self, device: &Device, inputs: refresh::TargetInputs) -> bool {
         if self.committed.is_none() || self.dark {
             return false;
         }
         if !self.refresh_policy.probed() {
             self.refresh_policy.probe(device, &self.crtc, &self.modes);
         }
-        let target = self
-            .refresh_policy
-            .target_mode(power_saver, idle_enabled, now);
+        let target = self.refresh_policy.target_mode(inputs);
         if self.wanted.mode == Some(target) {
             return false;
         }
