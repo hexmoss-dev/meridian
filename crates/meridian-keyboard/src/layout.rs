@@ -142,6 +142,16 @@ impl Key {
         Self::text(text, text)
     }
 
+    fn sized_symbol(text: &str, width: u32) -> Self {
+        Self::new(
+            Action::Text {
+                plain: text.to_owned(),
+                shifted: text.to_owned(),
+            },
+            width,
+        )
+    }
+
     /// What a long press on it offers: its digit, then its accents.
     pub fn offers(&self) -> Vec<&'static str> {
         self.digit
@@ -170,8 +180,10 @@ impl Key {
             "u" => &["ù", "ú", "û", "ü", "ū", "ů"],
             "y" => &["ý", "ÿ"],
             "z" => &["ž", "ź", "ż"],
-            "е" => &["ё"],
-            "ь" => &["ъ"],
+            "г" => &["ґ"],
+            "е" => &["є", "ё"],
+            "и" => &["і", "ї"],
+            "ь" => &["ъ", "'"],
             "." => &["!", "?", "*", ">"],
             "," => &[";", ":", "'", "\""],
             "/" => &["~", "\\", "|"],
@@ -263,19 +275,45 @@ fn letter_page(letters: &[Vec<(String, String)>], digits: bool) -> Vec<Vec<Key>>
             .map(|(plain, shifted)| Key::text(plain, shifted))
             .collect()
     };
-    let mut rows: Vec<Vec<Key>> = letters.iter().take(2).map(row).collect();
-    if digits {
-        rows.insert(0, DIGITS.into_iter().map(Key::symbol).collect());
-    } else if let Some(top) = rows.first_mut() {
+    let mut top = letters.first().map(row).unwrap_or_default();
+    if !digits {
         for (key, digit) in top.iter_mut().zip(DIGITS) {
             key.digit = Some(digit);
         }
     }
-    let mut last = vec![Key::new(Action::Shift, LETTER * 3 / 2)];
-    last.extend(letters.get(2).map(row).unwrap_or_default());
-    last.push(Key::new(Action::Backspace, LETTER * 3 / 2));
-    rows.push(last);
-    rows
+    let mut upper_row = Vec::with_capacity(top.len() + 2);
+    upper_row.push(Key::new(Action::Control(Control::Escape), LETTER));
+    upper_row.extend(top);
+    upper_row.push(Key::new(Action::Backspace, LETTER * 3 / 2));
+
+    let middle = letters.get(1).map(row).unwrap_or_default();
+    let mut home_row = Vec::with_capacity(middle.len() + 2);
+    home_row.push(Key::new(Action::Control(Control::Tab), LETTER * 3 / 2));
+    home_row.extend(middle);
+    home_row.push(Key::new(Action::Enter, LETTER * 2));
+
+    let bottom_letters = letters.get(2).map(row).unwrap_or_default();
+    let mut lower_row = Vec::with_capacity(bottom_letters.len() + 5);
+    lower_row.push(Key::new(Action::Shift, LETTER * 3 / 2));
+    lower_row.extend(bottom_letters);
+    lower_row.extend([
+        Key::symbol(","),
+        Key::symbol("."),
+        Key::symbol("/"),
+        Key::symbol("-"),
+    ]);
+
+    let mut page_rows = vec![upper_row, home_row, lower_row];
+    if digits {
+        page_rows.insert(
+            0,
+            DIGITS
+                .into_iter()
+                .map(|digit| Key::sized_symbol(digit, 5))
+                .collect(),
+        );
+    }
+    page_rows
 }
 
 fn symbols_row(text: &str) -> Vec<Key> {
@@ -283,73 +321,79 @@ fn symbols_row(text: &str) -> Vec<Key> {
 }
 
 fn numbers() -> Vec<Vec<Key>> {
-    let mut last = vec![Key::new(Action::Page(Page::Symbols), LETTER * 3 / 2)];
-    last.extend(symbols_row("* \" ' : ; ! ?"));
-    last.push(Key::new(Action::Backspace, LETTER * 3 / 2));
-    vec![
-        symbols_row("1 2 3 4 5 6 7 8 9 0"),
-        symbols_row("@ # $ % & - + ( ) /"),
-        last,
-    ]
+    let mut row0 = vec![Key::new(Action::Control(Control::Escape), LETTER)];
+    row0.extend(symbols_row("1 2 3 4 5 6 7 8 9 0"));
+    row0.push(Key::new(Action::Backspace, LETTER * 3 / 2));
+
+    let mut row1 = vec![Key::new(Action::Control(Control::Tab), LETTER * 3 / 2)];
+    row1.extend(symbols_row("@ # $ % & - + ( )"));
+    row1.push(Key::new(Action::Enter, LETTER * 2));
+
+    let mut row2 = vec![Key::new(Action::Page(Page::Symbols), LETTER * 3 / 2)];
+    row2.extend(symbols_row("* \" ' : ; ! ? / _ = ~"));
+
+    vec![row0, row1, row2]
 }
 
 fn symbols() -> Vec<Vec<Key>> {
-    let mut last = vec![Key::new(Action::Page(Page::Numbers), LETTER * 3 / 2)];
-    last.extend(symbols_row("\\ | < > [ ] _"));
-    last.push(Key::new(Action::Backspace, LETTER * 3 / 2));
-    vec![
-        symbols_row("~ ` ^ = { } € £ ¥ •"),
-        symbols_row("° © ® ™ ✓ § ¶ ÷ × π"),
-        last,
-    ]
+    let mut row0 = vec![Key::new(Action::Control(Control::Escape), LETTER)];
+    row0.extend(symbols_row("~ ` ^ = { } [ ] \\ |"));
+    row0.push(Key::new(Action::Backspace, LETTER * 3 / 2));
+
+    let mut row1 = vec![Key::new(Action::Control(Control::Tab), LETTER * 3 / 2)];
+    row1.extend(symbols_row("< > € £ ¥ § ° • ±"));
+    row1.push(Key::new(Action::Enter, LETTER * 2));
+
+    let mut row2 = vec![Key::new(Action::Page(Page::Numbers), LETTER * 3 / 2)];
+    row2.extend(symbols_row("© ® ™ ✓ ¶ ÷ × π ¡ ¿ «"));
+
+    vec![row0, row1, row2]
 }
 
 fn extra_keys() -> Vec<Key> {
-    let key = |action| Key::new(action, LETTER);
-    // Narrower, so that the row is no wider than the letters.
-    let arrow = |control| Key::new(Action::Control(control), LETTER * 3 / 4);
+    let width = 5;
+    let control = |control| Key::new(Action::Control(control), width);
     vec![
-        key(Action::Control(Control::Escape)),
-        key(Action::Control(Control::Tab)),
-        key(Action::Modifier(Modifier::Control)),
-        key(Action::Modifier(Modifier::Alt)),
-        Key::symbol("~"),
-        Key::symbol("|"),
-        arrow(Control::Left),
-        arrow(Control::Down),
-        arrow(Control::Up),
-        arrow(Control::Right),
-        key(Action::Page(Page::Controls)),
+        Key::sized_symbol("~", width),
+        Key::sized_symbol("|", width),
+        Key::sized_symbol("\\", width),
+        Key::sized_symbol("_", width),
+        control(Control::Home),
+        control(Control::End),
+        control(Control::PageUp),
+        control(Control::PageDown),
+        control(Control::Delete),
+        Key::new(Action::Modifier(Modifier::Super), width),
     ]
 }
 
 fn controls() -> Vec<Vec<Key>> {
     let control = |control, width| Key::new(Action::Control(control), width);
-    let modifier = |modifier| Key::new(Action::Modifier(modifier), LETTER);
-    let moving: Vec<Key> = [
-        Control::Escape,
-        Control::Tab,
-        Control::Home,
-        Control::End,
-        Control::PageUp,
-        Control::PageDown,
-        Control::Delete,
-    ]
-    .map(|key| control(key, LETTER * 5 / 4))
-    .into();
-    let mut held = vec![
-        Key::new(Action::Shift, LETTER),
-        modifier(Modifier::Control),
-        modifier(Modifier::Alt),
-        modifier(Modifier::Super),
+    let modifier = |modifier, width| Key::new(Action::Modifier(modifier), width);
+    let moving = vec![
+        control(Control::Escape, 5),
+        control(Control::Tab, 5),
+        control(Control::Home, 6),
+        control(Control::End, 6),
+        control(Control::PageUp, 7),
+        control(Control::PageDown, 7),
+        control(Control::Delete, 6),
+        Key::new(Action::Backspace, 8),
     ];
-    held.extend(
-        [Control::Left, Control::Down, Control::Up, Control::Right].map(|key| control(key, LETTER)),
-    );
-    held.push(Key::new(Action::Backspace, LETTER * 3 / 2));
+    let held = vec![
+        Key::new(Action::Shift, 7),
+        modifier(Modifier::Control, 7),
+        modifier(Modifier::Alt, 7),
+        modifier(Modifier::Super, 7),
+        control(Control::Left, LETTER),
+        control(Control::Down, LETTER),
+        control(Control::Up, LETTER),
+        control(Control::Right, LETTER),
+        Key::new(Action::Enter, 6),
+    ];
     vec![
         (1..=12)
-            .map(|number| control(Control::Function(number), LETTER * 3 / 4))
+            .map(|number| control(Control::Function(number), LETTER))
             .collect(),
         moving,
         held,
@@ -357,38 +401,38 @@ fn controls() -> Vec<Vec<Key>> {
 }
 
 fn bottom_row(page: Page, layouts: bool) -> Vec<Key> {
-    let wide = |action| Key::new(action, LETTER * 3 / 2);
-    let key = |action| Key::new(action, LETTER);
+    let arrow = |control| Key::new(Action::Control(control), 3);
     let space = Key::new(Action::Space, 0);
     match page {
-        Page::Letters => {
-            let mut row = vec![wide(Action::Page(Page::Numbers))];
+        Page::Letters | Page::Numbers | Page::Symbols => {
+            let toggle = if page == Page::Letters {
+                Action::Page(Page::Numbers)
+            } else {
+                Action::Page(Page::Letters)
+            };
+            let mut row = vec![
+                Key::new(toggle, 5),
+                Key::new(Action::Modifier(Modifier::Control), LETTER),
+                Key::new(Action::Modifier(Modifier::Alt), LETTER),
+            ];
             if layouts {
-                row.push(key(Action::NextLayout));
+                row.push(Key::new(Action::NextLayout, LETTER));
             }
             row.extend([
-                Key::symbol(","),
-                Key::symbol("/"),
                 space,
-                Key::symbol("-"),
-                Key::symbol("."),
-                wide(Action::Enter),
+                Key::new(Action::Page(Page::Controls), LETTER),
+                arrow(Control::Left),
+                arrow(Control::Up),
+                arrow(Control::Down),
+                arrow(Control::Right),
             ]);
             row
         }
-        Page::Numbers | Page::Symbols => vec![
-            wide(Action::Page(Page::Letters)),
-            key(Action::Page(Page::Controls)),
-            Key::symbol(","),
-            space,
-            Key::symbol("."),
-            wide(Action::Enter),
-        ],
         Page::Controls => vec![
-            wide(Action::Page(Page::Letters)),
-            key(Action::Page(Page::Numbers)),
+            Key::new(Action::Page(Page::Letters), LETTER * 3 / 2),
+            Key::new(Action::Page(Page::Numbers), LETTER * 3 / 2),
             space,
-            wide(Action::Enter),
+            Key::new(Action::Enter, LETTER * 2),
         ],
     }
 }
@@ -454,24 +498,73 @@ mod tests {
     }
 
     #[test]
-    fn the_letters_have_a_slash_and_a_dash_and_the_row_over_them_is_no_wider() {
-        let letters = letters(&keymap("us"), 0);
-        let extras = Extras {
-            keys: true,
-            digits: false,
-        };
-        let rows = page(Page::Letters, &letters, 1, extras);
-        let typed = |key: &Key| match &key.action {
-            Action::Text { plain, .. } => plain.clone(),
-            _ => String::new(),
-        };
-        let bottom: Vec<String> = rows[rows.len() - 1].iter().map(typed).collect();
-        assert_eq!(bottom, ["", ",", "/", "", "-", ".", ""]);
-        assert_eq!(width(&rows[0]), width(&rows[1]));
-        let slash = &rows[rows.len() - 1][2];
-        assert_eq!(slash.offers(), ["~", "\\", "|"]);
-        let over: Vec<String> = rows[0].iter().map(typed).collect();
-        assert_eq!(over[4..6], ["~", "|"]);
+    fn linux_first_letters_grid_has_esc_tab_ctrl_alt_arrows_and_zero_overflow() {
+        for (name, expected_width) in [("us", 50), ("ru", 58), ("ua", 58)] {
+            let letters = letters(&keymap(name), 0);
+            for layouts in [1, 2] {
+                let rows = page(Page::Letters, &letters, layouts, Extras::default());
+                assert_eq!(rows.len(), 4);
+                for (idx, row) in rows.iter().enumerate() {
+                    assert_eq!(
+                        width(row),
+                        expected_width,
+                        "{name} layouts={layouts} row {idx} overflowed"
+                    );
+                }
+                assert_eq!(rows[0][0].action, Action::Control(Control::Escape));
+                assert_eq!(rows[0].last().unwrap().action, Action::Backspace);
+                assert_eq!(rows[1][0].action, Action::Control(Control::Tab));
+                assert_eq!(rows[1].last().unwrap().action, Action::Enter);
+                assert_eq!(rows[2][0].action, Action::Shift);
+                let tail: Vec<&str> = rows[2][rows[2].len() - 4..]
+                    .iter()
+                    .map(|k| match &k.action {
+                        Action::Text { plain, .. } => plain.as_str(),
+                        _ => "",
+                    })
+                    .collect();
+                assert_eq!(tail, [",", ".", "/", "-"]);
+                assert_eq!(rows[2][rows[2].len() - 2].offers(), ["~", "\\", "|"]);
+                let bottom = &rows[3];
+                assert!(
+                    bottom
+                        .iter()
+                        .any(|k| k.action == Action::Modifier(Modifier::Control))
+                );
+                assert!(
+                    bottom
+                        .iter()
+                        .any(|k| k.action == Action::Modifier(Modifier::Alt))
+                );
+                assert!(
+                    bottom
+                        .iter()
+                        .any(|k| k.action == Action::Control(Control::Left))
+                );
+                assert!(
+                    bottom
+                        .iter()
+                        .any(|k| k.action == Action::Control(Control::Up))
+                );
+                assert!(
+                    bottom
+                        .iter()
+                        .any(|k| k.action == Action::Control(Control::Down))
+                );
+                assert!(
+                    bottom
+                        .iter()
+                        .any(|k| k.action == Action::Control(Control::Right))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ukrainian_accents_include_ghe_with_upturn_and_missing_letters() {
+        assert_eq!(Key::text("г", "Г").offers(), ["ґ"]);
+        assert_eq!(Key::text("е", "Е").offers(), ["є", "ё"]);
+        assert_eq!(Key::text("и", "И").offers(), ["і", "ї"]);
     }
 
     #[test]
@@ -492,16 +585,25 @@ mod tests {
         let letters = letters(&keymap("us"), 0);
         let without = page(Page::Letters, &letters, 1, Extras::default());
         assert_eq!(without.len(), 4);
-        assert_eq!(without[0][0].offers(), ["1"]);
-        assert_eq!(without[0][2].offers()[..2], ["3", "è"]);
-        assert_eq!(without[0][9].offers(), ["0"]);
-        assert!(without[1][0].digit.is_none());
+        assert!(
+            without[0][0].digit.is_none(),
+            "Esc must not carry a digit hint"
+        );
+        assert_eq!(without[0][1].offers(), ["1"]);
+        assert_eq!(without[0][3].offers()[..2], ["3", "è"]);
+        assert_eq!(without[0][10].offers(), ["0"]);
+        assert!(
+            without[0][11].digit.is_none(),
+            "Backspace must not carry a digit hint"
+        );
+        assert!(without[1][1].digit.is_none());
         let digits = Extras {
             keys: false,
             digits: true,
         };
         let with = page(Page::Letters, &letters, 1, digits);
         assert_eq!(with.len(), digits.rows() as usize);
+        assert_eq!(width(&with[0]), 50);
         assert_eq!(with[0][0].action, Key::symbol("1").action);
         assert!(with.iter().flatten().all(|key| key.digit.is_none()));
     }
@@ -515,8 +617,9 @@ mod tests {
         };
         for shown in [Page::Letters, Page::Numbers, Page::Symbols] {
             let rows = page(shown, &letters, 1, extras);
-            assert_eq!(rows[0][0].action, Action::Control(Control::Escape));
-            assert_eq!(rows[0][2].action, Action::Modifier(Modifier::Control));
+            assert_eq!(width(&rows[0]), 50);
+            assert_eq!(rows[0][0].action, Key::symbol("~").action);
+            assert_eq!(rows[0][9].action, Action::Modifier(Modifier::Super));
             assert!(rows.len() <= extras.rows() as usize);
         }
         let controls = page(Page::Controls, &letters, 1, extras);
