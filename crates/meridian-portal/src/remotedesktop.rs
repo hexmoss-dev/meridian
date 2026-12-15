@@ -178,13 +178,19 @@ fn answer(recorder: &Rc<Recorder>, call: Call) {
                 .args::<(OwnedObjectPath, String, Properties)>()
                 .and_then(|(session, _, _)| connect_to_eis(recorder, &session))
             {
-                Ok(connecting) => {
+                Ok((session, connecting)) => {
                     meridian_loop::spawn(async move {
-                        let answer = connecting.await.map(clipboard::fd_answer).ok_or_else(|| {
-                            portal::failed(
+                        let answer = match connecting.await {
+                            Some(fd) => {
+                                if let Some(started) = session.started.borrow_mut().as_mut() {
+                                    started.eis = true;
+                                }
+                                Ok(clipboard::fd_answer(fd))
+                            }
+                            None => Err(portal::failed(
                                 "the compositor gave no connection to emulate input with",
-                            )
-                        });
+                            )),
+                        };
                         call.reply(answer);
                     });
                     return;
@@ -204,16 +210,24 @@ fn not_started(path: &str) -> Refusal {
 fn connect_to_eis(
     recorder: &Recorder,
     path: &str,
-) -> Result<impl Future<Output = Option<std::os::fd::OwnedFd>> + use<>, Refusal> {
+) -> Result<
+    (
+        Rc<crate::session::Session>,
+        impl Future<Output = Option<std::os::fd::OwnedFd>> + use<>,
+    ),
+    Refusal,
+> {
     let session = recorder
         .sessions
         .find(path)
         .ok_or_else(|| not_started(path))?;
-    let mut started = session.started.borrow_mut();
-    let started = started.as_mut().ok_or_else(|| not_started(path))?;
-    let input = started.input.as_ref().ok_or_else(|| not_started(path))?;
-    started.eis = true;
-    Ok(input.connect())
+    let connecting = {
+        let started = session.started.borrow();
+        let started = started.as_ref().ok_or_else(|| not_started(path))?;
+        let input = started.input.as_ref().ok_or_else(|| not_started(path))?;
+        input.connect()
+    };
+    Ok((session, connecting))
 }
 
 fn notify(recorder: &Recorder, call: &Call) -> Result<(), Refusal> {
@@ -240,6 +254,14 @@ fn notify(recorder: &Recorder, call: &Call) -> Result<(), Refusal> {
     Ok(())
 }
 
+fn finite_pair(x: f64, y: f64) -> Result<(f64, f64), Refusal> {
+    if x.is_finite() && y.is_finite() {
+        Ok((x, y))
+    } else {
+        Err(portal::invalid("input coordinates must be finite"))
+    }
+}
+
 fn parse_notify(started: &Started, call: &Call) -> Result<(u32, Notify), Refusal> {
     type Pair = (OwnedObjectPath, Properties, f64, f64);
     type Pressed = (OwnedObjectPath, Properties, i32, u32);
@@ -251,11 +273,13 @@ fn parse_notify(started: &Started, call: &Call) -> Result<(u32, Notify), Refusal
     Ok(match method.as_str() {
         "NotifyPointerMotion" => {
             let (_, _, dx, dy) = call.args::<Pair>()?;
+            let (dx, dy) = finite_pair(dx, dy)?;
             (DEVICE_POINTER, Notify::Motion { dx, dy })
         }
         "NotifyPointerMotionAbsolute" => {
             let (_, _, stream, x, y) =
                 call.args::<(OwnedObjectPath, Properties, u32, f64, f64)>()?;
+            let (x, y) = finite_pair(x, y)?;
             let mapping = started.mapping(stream);
             (DEVICE_POINTER, Notify::MotionAbsolute { mapping, x, y })
         }
@@ -272,6 +296,7 @@ fn parse_notify(started: &Started, call: &Call) -> Result<(u32, Notify), Refusal
         }
         "NotifyPointerAxis" => {
             let (_, options, dx, dy) = call.args::<Pair>()?;
+            let (dx, dy) = finite_pair(dx, dy)?;
             let finish = options::flag(&options, "finish", false);
             (DEVICE_POINTER, Notify::Axis { dx, dy, finish })
         }
@@ -304,6 +329,7 @@ fn parse_notify(started: &Started, call: &Call) -> Result<(u32, Notify), Refusal
         }
         "NotifyTouchDown" => {
             let (_, _, stream, slot, x, y) = call.args::<Touch>()?;
+            let (x, y) = finite_pair(x, y)?;
             let mapping = started.mapping(stream);
             (
                 DEVICE_TOUCHSCREEN,
@@ -317,6 +343,7 @@ fn parse_notify(started: &Started, call: &Call) -> Result<(u32, Notify), Refusal
         }
         "NotifyTouchMotion" => {
             let (_, _, stream, slot, x, y) = call.args::<Touch>()?;
+            let (x, y) = finite_pair(x, y)?;
             let mapping = started.mapping(stream);
             (
                 DEVICE_TOUCHSCREEN,
@@ -334,4 +361,17 @@ fn parse_notify(started: &Started, call: &Call) -> Result<(u32, Notify), Refusal
         }
         _ => return Err(portal::unknown_method(&method)),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::finite_pair;
+
+    #[test]
+    fn finite_pair_rejects_nan_and_infinity() {
+        assert!(finite_pair(f64::NAN, 0.0).is_err());
+        assert!(finite_pair(0.0, f64::INFINITY).is_err());
+        assert!(finite_pair(f64::NEG_INFINITY, 1.0).is_err());
+        assert_eq!(finite_pair(12.5, -3.25), Ok((12.5, -3.25)));
+    }
 }

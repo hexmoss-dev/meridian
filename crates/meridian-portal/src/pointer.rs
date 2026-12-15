@@ -65,6 +65,21 @@ pub struct Pointer {
     stopped: bool,
 }
 
+// Caps cursor shared-memory allocations at 2048x2048 RGBA so malformed
+// compositor constraints cannot trigger unbounded buffer allocation.
+const MAX_CURSOR_BYTES: i32 = 16 * 1024 * 1024;
+
+fn checked_cursor_layout(width: u32, height: u32) -> Option<(i32, i32)> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let width = i32::try_from(width).ok()?;
+    let height = i32::try_from(height).ok()?;
+    let stride = width.checked_mul(4)?;
+    let size = stride.checked_mul(height)?;
+    (size <= MAX_CURSOR_BYTES).then_some((stride, size))
+}
+
 const LAYOUTS: [(wl_shm::Format, u32); 2] = [
     (wl_shm::Format::Argb8888, spa_sys::SPA_VIDEO_FORMAT_BGRA),
     (wl_shm::Format::Abgr8888, spa_sys::SPA_VIDEO_FORMAT_RGBA),
@@ -180,13 +195,15 @@ impl Pointer {
         }
         self.drop_frame();
         self.release();
-        let stride = width * 4;
-        let size = stride * height;
+        let Some((stride, size)) = checked_cursor_layout(width, height) else {
+            tracing::warn!("cursor dimensions overflow or exceed limit: {width}x{height}");
+            return;
+        };
         let file = rustix::fs::memfd_create("meridian-cursor", rustix::fs::MemfdFlags::CLOEXEC)
             .map(File::from)
             .map_err(std::io::Error::from)
             .and_then(|file| {
-                file.set_len(u64::from(size))?;
+                file.set_len(u64::from(size.unsigned_abs()))?;
                 Ok(file)
             });
         let file = match file {
@@ -197,7 +214,6 @@ impl Pointer {
             }
         };
         let handle = self.wayland.handle();
-        let (stride, size) = (stride.cast_signed(), size.cast_signed());
         let pool = self
             .wayland
             .globals
@@ -257,7 +273,16 @@ impl Pointer {
         let Some(memory) = &self.memory else {
             return;
         };
-        let size = (self.image.stride.unsigned_abs() * self.image.height) as usize;
+        let Some(size) = self
+            .image
+            .stride
+            .unsigned_abs()
+            .checked_mul(self.image.height)
+            .and_then(|bytes| usize::try_from(bytes).ok())
+            .filter(|&bytes| bytes <= MAX_CURSOR_BYTES as usize)
+        else {
+            return;
+        };
         let mut pixels = vec![0; size];
         if memory.file.read_exact_at(&mut pixels, 0).is_ok() {
             self.image.pixels = pixels;
@@ -285,5 +310,19 @@ impl Drop for Pointer {
         self.session.destroy();
         self.release();
         self.wayland.flush();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::checked_cursor_layout;
+
+    #[test]
+    fn checked_cursor_layout_rejects_zero_overflow_and_oversized() {
+        assert_eq!(checked_cursor_layout(0, 32), None);
+        assert_eq!(checked_cursor_layout(u32::MAX, 1), None);
+        assert_eq!(checked_cursor_layout(65536, 65536), None);
+        assert_eq!(checked_cursor_layout(4096, 4096), None);
+        assert_eq!(checked_cursor_layout(64, 64), Some((256, 16_384)));
     }
 }

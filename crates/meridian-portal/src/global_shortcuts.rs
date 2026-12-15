@@ -439,17 +439,8 @@ impl Shortcuts {
         let kept = Self::kept();
         let sessions: Vec<Rc<AppSession>> = self.sessions.borrow().values().cloned().collect();
         for session in sessions {
-            let mut changed = Vec::new();
-            for held in session.held.borrow_mut().iter_mut() {
-                let accelerator = kept
-                    .iter()
-                    .find(|kept| kept.app_id == session.app_id && kept.id == held.id)
-                    .map(|kept| &kept.accelerator);
-                if let Some(accelerator) = accelerator.filter(|&kept| *kept != held.accelerator) {
-                    held.accelerator.clone_from(accelerator);
-                    changed.push(held.id.clone());
-                }
-            }
+            let changed =
+                sync_held_accelerators(&session.app_id, &mut session.held.borrow_mut(), &kept);
             if changed.is_empty() {
                 continue;
             }
@@ -610,5 +601,50 @@ fn open_settings() {
     meridian_loop::unblock_signals(&mut command);
     if let Err(error) = async_process::Command::from(command).spawn() {
         tracing::warn!("cannot open Settings at the shortcuts: {error}");
+    }
+}
+
+fn sync_held_accelerators(app_id: &str, held: &mut [Held], kept: &[AppShortcut]) -> Vec<String> {
+    let mut changed = Vec::new();
+    for entry in held {
+        let next = kept
+            .iter()
+            .find(|kept| kept.app_id == app_id && kept.id == entry.id)
+            .map_or("", |kept| kept.accelerator.as_str());
+        if next != entry.accelerator {
+            entry.accelerator = next.to_owned();
+            changed.push(entry.id.clone());
+        }
+    }
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use meridian_config::groups::AppShortcut;
+
+    use super::{Held, sync_held_accelerators};
+
+    #[test]
+    fn revoked_shortcut_is_cleared_and_marked_changed() {
+        let mut held = vec![Held {
+            id: "mute".to_owned(),
+            description: "Mute".to_owned(),
+            accelerator: "<Control>m".to_owned(),
+            shortcut: None,
+        }];
+        let changed = sync_held_accelerators("org.example.App", &mut held, &[]);
+        assert_eq!(changed, vec!["mute".to_owned()]);
+        assert!(held[0].accelerator.is_empty());
+
+        let updated = vec![AppShortcut {
+            app_id: "org.example.App".to_owned(),
+            id: "mute".to_owned(),
+            description: "Mute".to_owned(),
+            accelerator: "<Alt>m".to_owned(),
+        }];
+        let changed = sync_held_accelerators("org.example.App", &mut held, &updated);
+        assert_eq!(changed, vec!["mute".to_owned()]);
+        assert_eq!(held[0].accelerator, "<Alt>m");
     }
 }

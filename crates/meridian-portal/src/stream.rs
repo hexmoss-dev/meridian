@@ -317,6 +317,7 @@ struct Inner {
     cycling: bool,
     cycle_wanted: bool,
     retry: Option<meridian_loop::Source>,
+    pointer_retry: Option<meridian_loop::Source>,
     pointer_news: bool,
     release_watch: Option<meridian_loop::Source>,
     release_event: Option<OwnedFd>,
@@ -427,6 +428,7 @@ impl Stream {
                 cycling: false,
                 cycle_wanted: false,
                 retry: None,
+                pointer_retry: None,
                 pointer_news: false,
                 release_watch: None,
                 release_event: None,
@@ -845,8 +847,16 @@ impl Inner {
             params.push(params::gpu_buffers(blocks, false));
         } else {
             self.memory = Memory::Shared;
-            let stride = self.size.0 * 4;
-            params.push(params::shared_buffers(stride, stride * self.size.1));
+            let Some((stride, size)) = checked_shm_layout(self.size.0, self.size.1) else {
+                tracing::warn!(
+                    "shared stream dimensions overflow: {}x{}",
+                    self.size.0,
+                    self.size.1
+                );
+                self.end();
+                return;
+            };
+            params.push(params::shared_buffers(stride, size));
         }
         let region = size_of::<spa_sys::spa_meta_region>();
         params.push(params::meta(
@@ -935,13 +945,17 @@ impl Inner {
     fn allocate_shared(&mut self, buffer: &mut RawBuffer) -> Result<Buffer, AllocateError> {
         let layout = self.shm_layout.ok_or(AllocateError::NoShmFormat)?;
         let (width, height) = self.size;
-        let stride = width * 4;
-        let size = stride * height;
         let no_memory = |source| AllocateError::Memory {
             width,
             height,
             source,
         };
+        let (stride, size) = checked_shm_layout(width, height).ok_or_else(|| {
+            no_memory(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "shared buffer dimensions overflow",
+            ))
+        })?;
         let fd = rustix::fs::memfd_create("meridian-screencast", rustix::fs::MemfdFlags::CLOEXEC)
             .map_err(|error| no_memory(error.into()))?;
         File::from(fd.try_clone().map_err(AllocateError::Descriptor)?)
@@ -1365,15 +1379,18 @@ impl Inner {
     }
 
     fn retry_pointer(&mut self) {
+        if self.pointer_retry.is_some() {
+            return;
+        }
         let weak = self.weak.clone();
-        meridian_loop::after(FAILED_RETRY, move || {
+        self.pointer_retry = Some(meridian_loop::after(FAILED_RETRY, move || {
             with_inner(&weak, |inner| {
+                inner.pointer_retry = None;
                 if let Some(pointer) = &mut inner.pointer {
                     pointer.capture();
                 }
             });
-        })
-        .keep();
+        }));
     }
 
     fn process(&mut self) {
@@ -1500,6 +1517,7 @@ impl Inner {
 
     fn shut_down(&mut self) -> Remains {
         self.retry.take();
+        self.pointer_retry.take();
         self.pointer_news = false;
         self.release_watch.take();
         self.drop_frame();
@@ -1539,4 +1557,27 @@ fn cursor_update(pointer: Option<&Pointer>, sent_image: u64) -> Option<(Cursor<'
         },
         new.then_some(image.serial),
     ))
+}
+
+fn checked_shm_layout(width: i32, height: i32) -> Option<(i32, i32)> {
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    let stride = width.checked_mul(4)?;
+    let size = stride.checked_mul(height)?;
+    Some((stride, size))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::checked_shm_layout;
+
+    #[test]
+    fn checked_shm_layout_rejects_non_positive_and_overflow() {
+        assert_eq!(checked_shm_layout(0, 100), None);
+        assert_eq!(checked_shm_layout(100, -1), None);
+        assert_eq!(checked_shm_layout(i32::MAX, 1), None);
+        assert_eq!(checked_shm_layout(65536, 65536), None);
+        assert_eq!(checked_shm_layout(1920, 1080), Some((7680, 8_294_400)));
+    }
 }
