@@ -1,9 +1,12 @@
 //! `xdg_surface`: the base a window or a popup is made on, the configures it
 //! is sent and acks, and what each commit of it must hold to.
 
-use std::sync::{
-    Arc, Mutex, OnceLock,
-    atomic::{AtomicUsize, Ordering},
+use std::{
+    collections::VecDeque,
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use wayland_protocols::xdg::shell::server::{
@@ -180,9 +183,13 @@ pub fn geometry_of(surface: &WlSurface) -> Option<Rectangle<i32, Logical>> {
         .map(|geometry| from_client_rect(geometry, scale))
 }
 
+/// Covers several seconds of rapid interactive resize configures while
+/// bounding memory for clients that stop sending `ack_configure`.
+const MAX_PENDING_CONFIGURES: usize = 1024;
+
 #[derive(Debug)]
 pub(super) struct Configures<T> {
-    sent: Vec<(Serial, T)>,
+    sent: VecDeque<(Serial, T)>,
     acked: Option<T>,
     /// Whether the first went out since it was made or unmapped.
     pub configured: bool,
@@ -191,14 +198,14 @@ pub(super) struct Configures<T> {
 impl<T: Copy> Configures<T> {
     pub(super) fn new() -> Self {
         Self {
-            sent: Vec::new(),
+            sent: VecDeque::new(),
             acked: None,
             configured: false,
         }
     }
 
     pub(super) fn told(&self) -> Option<T> {
-        self.sent.last().map(|(_, sent)| *sent).or(self.acked)
+        self.sent.back().map(|(_, sent)| *sent).or(self.acked)
     }
 
     pub(super) fn acked(&self) -> Option<T> {
@@ -206,7 +213,10 @@ impl<T: Copy> Configures<T> {
     }
 
     pub(super) fn sent(&mut self, serial: Serial, state: T) {
-        self.sent.push((serial, state));
+        if self.sent.len() >= MAX_PENDING_CONFIGURES {
+            self.sent.pop_front();
+        }
+        self.sent.push_back((serial, state));
         self.configured = true;
     }
 
@@ -530,5 +540,29 @@ pub(super) fn is_role_object<T>(xdg: &Shared, data: &Arc<T>) -> bool {
         RoleObject::Toplevel(toplevel) => toplevel.as_ptr().cast() == ptr,
         RoleObject::Popup(popup) => popup.as_ptr().cast() == ptr,
         RoleObject::None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn configures_queue_stays_bounded_when_unacked() {
+        let mut configures = Configures::new();
+        let total = 2048u32;
+        for index in 1..=total {
+            configures.sent(Serial::from(index), index);
+        }
+        assert!(
+            configures.sent.len() <= 1024,
+            "sent queue grew to {}",
+            configures.sent.len()
+        );
+        assert_eq!(configures.told(), Some(total));
+        assert!(!configures.ack(Serial::from(1)));
+        assert!(configures.ack(Serial::from(total)));
+        assert_eq!(configures.acked(), Some(total));
+        assert!(configures.sent.is_empty());
     }
 }
