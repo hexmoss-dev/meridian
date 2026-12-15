@@ -398,7 +398,7 @@ impl AppWindow {
         run: &Rc<dyn Fn(AppWindowMessage)>,
     ) -> Self {
         let laying = Rc::clone(run);
-        let following = ButtonLayout::follow(move |layout| {
+        let (layout, following) = ButtonLayout::initial_and_follow(display, move |layout| {
             laying(AppWindowMessage::Layout(layout));
         });
         let telling = Rc::clone(run);
@@ -411,7 +411,7 @@ impl AppWindow {
             body_shortcut_sections: RefCell::new(None),
             body_shortcuts: RefCell::new(Vec::new()),
             body_bound_shortcuts: RefCell::new(Vec::new()),
-            layout: ButtonLayout::default(),
+            layout,
             _following: following,
             state: WindowState::default(),
             fixed_size: Cell::new(false),

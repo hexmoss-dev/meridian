@@ -19,7 +19,7 @@ pub(super) fn describe<M: 'static>(
     surfaces: Vec<Surface<M>>,
     typesetter: &mut Typesetter,
     told: &mut Vec<M>,
-) {
+) -> bool {
     for shown in shown.iter_mut() {
         shown.access_stale = true;
     }
@@ -70,6 +70,7 @@ pub(super) fn describe<M: 'static>(
     if made {
         display.roundtrip();
     }
+    made
 }
 
 fn make_shown<M: 'static>(

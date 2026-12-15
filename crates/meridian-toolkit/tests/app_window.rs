@@ -1295,3 +1295,138 @@ fn extra_window_key_targets_fullscreen_activation_and_close() {
     })
     .expect("on_loop");
 }
+
+#[test]
+fn first_frame_applies_initial_wm_capabilities_and_configured_size_before_commit() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct Seen {
+        no_maximize: bool,
+        size: Option<(f32, f32)>,
+    }
+
+    struct CappedApp {
+        last_seen: Cell<Option<Seen>>,
+    }
+
+    impl App for CappedApp {
+        type Message = ();
+
+        fn update(&mut self, (): ()) {}
+
+        fn body(&self, cx: &Context) -> Body<()> {
+            self.last_seen.set(Some(Seen {
+                no_maximize: cx.window_state().no_maximize,
+                size: cx.size(),
+            }));
+            Body::page(Page::new(empty().background(GREEN).expand()).title("Capped"))
+        }
+    }
+
+    let session = Session::start();
+    let compositor = session.compositor();
+    crate::looping::on_loop(|| {
+        let display = Display::from_socket(compositor.connect()).expect("connect");
+        let app = Program::new("org.example.CappedFirstFrame")
+            .name("Capped")
+            .size(500, 400)
+            .max_size(600, 480)
+            .show_on(&display, |_, _| CappedApp {
+                last_seen: Cell::new(None),
+            });
+        app.with(|windowed| {
+            windowed.set_button_layout(ButtonLayout::parse("appmenu:minimize,maximize,close"));
+        });
+        // One single loop step commits Frame #1 after describe()'s roundtrip.
+        crate::looping::step();
+        let geometry = app.with(Windowed::window_geometry);
+        let seen = app.with(|windowed| windowed.app().last_seen.get());
+        assert!(
+            geometry
+                .as_ref()
+                .is_some_and(|geo| geo.state.no_maximize && (geo.width, geo.height) == (500.0, 400.0)),
+            "first committed frame must already hold wm_capabilities no_maximize and configured size, got geometry={geometry:?} seen={seen:?}"
+        );
+        assert_eq!(
+            seen,
+            Some(Seen {
+                no_maximize: true,
+                size: Some((500.0, 400.0)),
+            }),
+            "App::body() for the first committed frame must already observe no_maximize=true and configured size"
+        );
+    })
+    .expect("on_loop");
+}
+
+#[test]
+fn first_frame_settles_overflow_menu_before_commit() {
+    struct CrowdedAutoMenu {
+        counted: usize,
+        body_calls: Cell<usize>,
+    }
+
+    impl App for CrowdedAutoMenu {
+        type Message = Told;
+
+        fn update(&mut self, told: Told) {
+            if matches!(told, Told::Counted | Told::Pressed) {
+                self.counted += 1;
+            }
+        }
+
+        fn body(&self, _: &Context) -> Body<Told> {
+            self.body_calls.set(self.body_calls.get() + 1);
+            let page = Page::new(empty().background(GREEN).expand())
+                .title("A title long enough to want its room")
+                .action(icon_button("edit-copy-symbolic", "Copy").on_press(Told::Pressed))
+                .action(icon_button("edit-cut-symbolic", "Cut").on_press(Told::Pressed))
+                .action(icon_button("edit-paste-symbolic", "Paste").on_press(Told::Pressed))
+                .action(icon_button("list-add-symbolic", "Count").on_press(Told::Counted));
+            Body::page(page).window_menu(false).on_close(Told::Close)
+        }
+    }
+
+    let session = Session::builder().size(1000, 700).start();
+    let compositor = session.compositor();
+    crate::looping::on_loop(|| {
+        let display = Display::from_socket(compositor.connect()).expect("connect");
+        let app = Program::new("org.example.CrowdedFirstFrame")
+            .name("Crowded")
+            .size(400, 400)
+            .show_on(&display, |_, _| CrowdedAutoMenu {
+                counted: 0,
+                body_calls: Cell::new(0),
+            });
+        app.with(|windowed| {
+            windowed.set_button_layout(ButtonLayout::parse("appmenu:minimize,maximize,close"));
+        });
+        // One loop step must already settle WindowState, Sized, and ActionsLeftOut
+        // so Frame #1 commits with the overflow menu pill already built.
+        crate::looping::step();
+        let after_first_frame = app.with(|windowed| windowed.app().body_calls.get());
+        assert!(
+            after_first_frame >= 3,
+            "first frame must settle configure state and overflow before commit, calls={after_first_frame}"
+        );
+        let mut id = None;
+        run_until("window mapped and focused", || {
+            id = compositor
+                .windows()
+                .into_iter()
+                .find(|window| window.app_id == "org.example.CrowdedFirstFrame")
+                .map(|window| window.id);
+            id.is_some_and(|id| compositor.window(id).focused)
+        });
+        let id = id.unwrap();
+        compositor.move_window(id, 50, 50);
+        let pixel = |x: i32, y: i32| compositor.screenshot().pixel(50 + x, 50 + y);
+        run_until("the page", || pixel(120, 200) == [0, 0xFF, 0]);
+        compositor.tap("F10");
+        run_until("the overflow menu", || pixel(260, 90) != [0, 0xFF, 0]);
+        compositor.tap("Return");
+        run_until("overflow action activated from auto-shown menu", || {
+            app.with(|windowed| windowed.app().counted) == 1
+        });
+    })
+    .expect("on_loop");
+}

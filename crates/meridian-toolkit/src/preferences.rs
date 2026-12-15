@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use crate::{IntoView, Scroll, Widget};
 use futures_util::StreamExt;
+use meridian_config::Group as _;
 use meridian_loop::bus::Cut;
 use meridian_motion::Spring;
 use meridian_style::{DIM, Style};
@@ -93,10 +94,41 @@ impl ButtonLayout {
         }
     }
 
-    /// The layout the session's settings set.
-    #[must_use]
-    pub fn of_session() -> Self {
-        let store = meridian_config::Store::desktop();
+    /// Reads the initial layout and starts following changes.
+    ///
+    /// In an unsandboxed Meridian session (`!display.draws_itself()`), reads
+    /// `Store::desktop()` synchronously and watches the `windows` config group
+    /// so the first frame already renders the exact button layout with no
+    /// D-Bus startup lag. Sandboxed apps and standalone sessions under other
+    /// compositors fall back to [`Self::follow`] over the Settings portal.
+    pub(crate) fn initial_and_follow(
+        display: Option<&crate::Display>,
+        told: impl Fn(Self) + 'static,
+    ) -> (Self, Following) {
+        if display.is_some_and(|d| !d.draws_itself()) && !crate::portal::sandboxed() {
+            let store = meridian_config::Store::desktop();
+            return Self::initial_and_follow_in(&store, told);
+        }
+        (Self::default(), Self::follow(told))
+    }
+
+    pub(crate) fn initial_and_follow_in(
+        store: &meridian_config::Store,
+        told: impl Fn(Self) + 'static,
+    ) -> (Self, Following) {
+        let initial = Self::from_store(store);
+        let watched_store = store.clone();
+        let source = meridian_loop::follow(
+            store,
+            &[meridian_config::groups::Windows::NAME],
+            move |_| {
+                told(Self::from_store(&watched_store));
+            },
+        );
+        (initial, Following(FollowSource::Config(source)))
+    }
+
+    fn from_store(store: &meridian_config::Store) -> Self {
         Self::parse(
             &store
                 .get::<meridian_config::groups::Windows>()
@@ -104,66 +136,82 @@ impl ButtonLayout {
         )
     }
 
+    /// The layout the session's settings set.
+    #[must_use]
+    pub fn of_session() -> Self {
+        Self::from_store(&meridian_config::Store::desktop())
+    }
+
     /// Tells `told` the layout as the settings portal has it, and again
     /// each time it changes. Without a portal, loads [`Self::of_session`] off
     /// the UI thread and tells `told`. Followed until the handle is dropped.
     pub fn follow(told: impl Fn(Self) + 'static) -> Following {
-        Following(meridian_loop::Task::start(async move {
-            let local = meridian_loop::off_thread(Self::of_session)
+        Following(FollowSource::Portal(meridian_loop::Task::start(
+            async move {
+                let fallback = || async {
+                    meridian_loop::off_thread(Self::of_session)
+                        .await
+                        .unwrap_or_default()
+                };
+                let Ok(bus) = meridian_loop::bus::session().await else {
+                    told(fallback().await);
+                    return;
+                };
+                let Ok(changes) = meridian_loop::bus::signals(
+                    &bus,
+                    (Some(PORTAL), PORTAL_PATH, PORTAL_SETTINGS),
+                    Some("SettingChanged"),
+                )
                 .await
-                .unwrap_or_default();
-            let Ok(bus) = meridian_loop::bus::session().await else {
-                told(local);
-                return;
-            };
-            let Ok(changes) = meridian_loop::bus::signals(
-                &bus,
-                (Some(PORTAL), PORTAL_PATH, PORTAL_SETTINGS),
-                Some("SettingChanged"),
-            )
-            .await
-            else {
-                told(local);
-                return;
-            };
-            let mut changes = std::pin::pin!(changes);
-            let cut = Cut::default();
-            let read_one = bus.call_method(
-                Some(PORTAL),
-                PORTAL_PATH,
-                Some(PORTAL_SETTINGS),
-                "ReadOne",
-                &(WM_PREFERENCES, BUTTON_LAYOUT),
-            );
-            let read = cut
-                .at(read_one, &mut changes)
-                .await
-                .and_then(|read| read.body().deserialize::<OwnedValue>());
-            if let Ok(layout) = read
-                && let Ok(layout) = String::try_from(layout)
-            {
-                told(Self::parse(&layout));
-            } else {
-                told(local);
-            }
-            while let Some(change) = changes.next().await {
-                if cut.passes(&change)
-                    && let Ok((namespace, key, value)) =
-                        change.body().deserialize::<(String, String, OwnedValue)>()
-                    && namespace == WM_PREFERENCES
-                    && key == BUTTON_LAYOUT
-                    && let Ok(layout) = String::try_from(value)
+                else {
+                    told(fallback().await);
+                    return;
+                };
+                let mut changes = std::pin::pin!(changes);
+                let cut = Cut::default();
+                let read_one = bus.call_method(
+                    Some(PORTAL),
+                    PORTAL_PATH,
+                    Some(PORTAL_SETTINGS),
+                    "ReadOne",
+                    &(WM_PREFERENCES, BUTTON_LAYOUT),
+                );
+                let read = cut
+                    .at(read_one, &mut changes)
+                    .await
+                    .and_then(|read| read.body().deserialize::<OwnedValue>());
+                if let Ok(layout) = read
+                    && let Ok(layout) = String::try_from(layout)
                 {
                     told(Self::parse(&layout));
+                } else {
+                    told(fallback().await);
                 }
-            }
-        }))
+                while let Some(change) = changes.next().await {
+                    if cut.passes(&change)
+                        && let Ok((namespace, key, value)) =
+                            change.body().deserialize::<(String, String, OwnedValue)>()
+                        && namespace == WM_PREFERENCES
+                        && key == BUTTON_LAYOUT
+                        && let Ok(layout) = String::try_from(value)
+                    {
+                        told(Self::parse(&layout));
+                    }
+                }
+            },
+        )))
     }
+}
+
+#[expect(dead_code, reason = "held for its drop")]
+enum FollowSource {
+    Portal(meridian_loop::Task),
+    Config(Option<meridian_loop::Source>),
 }
 
 /// The window buttons' layout followed, while held.
 #[must_use]
-pub struct Following(#[expect(dead_code, reason = "held for its drop")] meridian_loop::Task);
+pub struct Following(#[expect(dead_code, reason = "held for its drop")] FollowSource);
 
 impl std::fmt::Debug for Following {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1088,6 +1136,43 @@ mod tests {
             }
         );
         assert_eq!(ButtonLayout::parse("close").end, [WindowButton::Close]);
+    }
+
+    #[test]
+    fn initial_and_follow_reads_session_layout_synchronously_and_tracks_updates() {
+        use std::cell::RefCell;
+
+        let mut running = meridian_loop::Loop::new().expect("loop");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = meridian_config::Store::at(dir.path());
+        store
+            .update::<meridian_config::groups::Windows>(|windows| {
+                windows.button_layout = "appmenu:minimize,maximize,close".to_owned();
+            })
+            .expect("write initial windows.toml");
+
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let seen_cb = Rc::clone(&seen);
+        let (initial, _following) = ButtonLayout::initial_and_follow_in(&store, move |layout| {
+            seen_cb.borrow_mut().push(layout);
+        });
+        assert_eq!(
+            initial,
+            ButtonLayout::parse("appmenu:minimize,maximize,close"),
+            "initial layout must reflect windows.toml synchronously before any event loop turn"
+        );
+        assert!(seen.borrow().is_empty());
+
+        store
+            .update::<meridian_config::groups::Windows>(|windows| {
+                windows.button_layout = "close,minimize:appmenu".to_owned();
+            })
+            .expect("update windows.toml");
+        running.turn_until(|| {
+            seen.borrow()
+                .last()
+                .is_some_and(|layout| *layout == ButtonLayout::parse("close,minimize:appmenu"))
+        });
     }
 
     #[test]

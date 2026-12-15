@@ -379,6 +379,29 @@ impl<M: 'static> Shown<M> {
         false
     }
 
+    /// Lays out a newly configured surface without committing edits so window
+    /// size, toolbar overflow, and fit callbacks can settle before frame one.
+    pub(super) fn pre_layout(&mut self, typesetter: &mut Typesetter, told: &mut Vec<M>) {
+        if self.surface.closed() {
+            return;
+        }
+        let Some(size) = self.size(typesetter) else {
+            return;
+        };
+        let room = match &self.surface {
+            Shell::Window { surface, .. } => surface.frame_room(),
+            _ => 0,
+        };
+        let content = Place {
+            x: room as f32,
+            y: room as f32,
+            width: size.0.saturating_sub(2 * room) as f32,
+            height: size.1.saturating_sub(2 * room) as f32,
+        };
+        self.root.allocate_root(content, typesetter);
+        self.root.tell_laid_out(told);
+    }
+
     pub(super) fn draw(&mut self, display: &Display, typesetter: &mut Typesetter, style: &Style) {
         if self.surface.closed() {
             return;

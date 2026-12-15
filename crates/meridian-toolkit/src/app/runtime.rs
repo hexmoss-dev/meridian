@@ -194,7 +194,12 @@ impl<C: Component + 'static> Runtime<C> {
         let pending_subscriptions = if state.described {
             None
         } else {
-            let listed = self.describe_and_bind(state, &style, &mut told);
+            let (listed, made) = self.describe_and_bind(state, &style, &mut told);
+            let listed = if made {
+                self.settle_initial_configure(state, &style, &mut told, listed)
+            } else {
+                listed
+            };
             let subscribed = std::mem::replace(&mut state.subscribed, Subscribed::new());
             Some((subscribed, listed))
         };
@@ -301,12 +306,76 @@ impl<C: Component + 'static> Runtime<C> {
         (messages, wakes, more, used_by_touch)
     }
 
+    fn apply_initial_messages(&self, state: &mut State<C>, initial: &mut Vec<C::Message>) -> bool {
+        let mut changed = state.component.poll_internal();
+        for message in initial.drain(..) {
+            changed |= state.component.update_changed(message);
+        }
+        let inbox = std::mem::take(&mut *self.inbox.borrow_mut());
+        for message in inbox {
+            changed |= state.component.update_changed(message);
+        }
+        changed |= state.component.poll_internal();
+        changed
+    }
+
+    fn collect_initial_surface_state(
+        &self,
+        state: &mut State<C>,
+        initial: &mut Vec<C::Message>,
+    ) -> bool {
+        let compositor_touch = self.display.compositor_touch();
+        let mut changed = if compositor_touch == state.last_compositor_touch {
+            false
+        } else {
+            state.last_compositor_touch = compositor_touch;
+            state.follow_density(compositor_touch, false)
+        };
+        for shown in &mut state.shown {
+            if !shown.drawn_once && !shown.surface.closed() {
+                initial.extend(shown.window_told());
+                initial.extend(shown.output_told(&self.display));
+            }
+        }
+        changed |= self.apply_initial_messages(state, initial);
+        changed
+    }
+
+    fn settle_initial_configure(
+        &self,
+        state: &mut State<C>,
+        style: &Style,
+        told: &mut Vec<C::Message>,
+        mut listed: Vec<Subscription<C::Message>>,
+    ) -> Vec<Subscription<C::Message>> {
+        // Settle post-roundtrip configure state, capabilities, output/scale, and
+        // initial layout feedback before frame one commits so window controls and
+        // toolbar pills start in their final layout without a frame-two jump.
+        for _ in 0..4 {
+            let mut initial = Vec::new();
+            if self.collect_initial_surface_state(state, &mut initial) {
+                (listed, _) = self.describe_and_bind(state, style, told);
+                continue;
+            }
+            for shown in &mut state.shown {
+                if !shown.drawn_once && !shown.surface.closed() {
+                    shown.pre_layout(&mut state.typesetter, &mut initial);
+                }
+            }
+            if !self.apply_initial_messages(state, &mut initial) {
+                break;
+            }
+            (listed, _) = self.describe_and_bind(state, style, told);
+        }
+        listed
+    }
+
     fn describe_and_bind(
         &self,
         state: &mut State<C>,
         style: &Style,
         told: &mut Vec<C::Message>,
-    ) -> Vec<Subscription<C::Message>> {
+    ) -> (Vec<Subscription<C::Message>>, bool) {
         state.described = true;
         crate::density::describing(state.touch);
         let cx = Context::of(style);
@@ -314,7 +383,7 @@ impl<C: Component + 'static> Runtime<C> {
         for surface in &mut surfaces {
             surface.in_style(style);
         }
-        describe(
+        let made = describe(
             &self.display,
             &self.asked,
             &mut state.shown,
@@ -350,7 +419,7 @@ impl<C: Component + 'static> Runtime<C> {
             });
             access::bind_handles(&shown.root, &on_access, &on_widget);
         }
-        state.component.subscriptions(&cx)
+        (state.component.subscriptions(&cx), made)
     }
 
     fn command(&self, state: &mut State<C>) -> bool {

@@ -557,11 +557,15 @@ impl Dispatch<XdgToplevel, Shared> for Heard {
             }
             xdg_toplevel::Event::WmCapabilities { capabilities } => {
                 let maximize = u32::from(xdg_toplevel::WmCapabilities::Maximize);
-                told.no_maximize = !capabilities
+                let no_maximize = !capabilities
                     .as_chunks::<4>()
                     .0
                     .iter()
                     .any(|&bytes| u32::from_ne_bytes(bytes) == maximize);
+                told.no_maximize = no_maximize;
+                if let Some(window) = &mut told.window {
+                    window.no_maximize = no_maximize;
+                }
             }
             xdg_toplevel::Event::Close => told.close_asked = true,
             _ => return,
