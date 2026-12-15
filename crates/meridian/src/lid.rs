@@ -11,7 +11,7 @@ use calloop::{
 use tracing::{debug, warn};
 
 use crate::{
-    outputs::{Change, Setting},
+    outputs::{Change, Output, Setting},
     state::State,
 };
 
@@ -24,6 +24,9 @@ pub struct Lid {
     closed: bool,
     clamshell_disabled: Option<String>,
     debounce: Option<RegistrationToken>,
+    /// Tracks whether `libinput.resume()` re-asserted `SW_LID = On` while
+    /// reconciling a lid that was closed before seat pause.
+    resuming_closed: Option<bool>,
 }
 
 impl Lid {
@@ -36,7 +39,11 @@ impl State {
     pub(crate) fn lid_switch(&mut self, closed: bool) {
         self.cancel_lid_debounce();
         if closed {
-            if self.lid.closed {
+            if self.lid.resuming_closed.is_some() {
+                self.lid.resuming_closed = Some(true);
+                return;
+            }
+            if !self.in_front() || self.lid.closed {
                 return;
             }
             let behaviour = self.shell.desktop.behaviour;
@@ -62,11 +69,55 @@ impl State {
             }
             return;
         }
+        self.lid.resuming_closed = None;
         if self.lid.closed {
             self.lid.closed = false;
             self.leave_clamshell();
         }
         self.wake_on_lid_open();
+    }
+
+    pub(crate) fn lid_session_paused(&mut self) {
+        self.cancel_lid_debounce();
+        self.lid.resuming_closed = None;
+    }
+
+    pub(crate) fn lid_resume_begin(&mut self) {
+        self.cancel_lid_debounce();
+        self.lid.resuming_closed = self.lid.closed.then_some(false);
+    }
+
+    pub(crate) fn lid_resume_finish(&mut self) {
+        // `libinput.resume()` emits `SwitchEvent::Toggle(Lid, On)` only when
+        // the lid is still closed, never `Off` when opened while paused.
+        if self.lid.resuming_closed.take() == Some(false) && self.lid.closed {
+            self.lid.closed = false;
+            self.leave_clamshell();
+            self.wake_on_lid_open();
+        }
+    }
+
+    pub(crate) fn apply_clamshell_to_layout(&mut self, settings: &mut [(Output, Setting)]) {
+        if !self.lid.closed {
+            return;
+        }
+        let has_enabled_external = settings.iter().any(|(output, setting)| {
+            matches!(setting, Setting::Enabled(_))
+                && !meridian_displays::is_built_in(&output.name())
+        });
+        if !has_enabled_external {
+            return;
+        }
+        for (output, setting) in settings {
+            if meridian_displays::is_built_in(&output.name())
+                && matches!(setting, Setting::Enabled(_))
+            {
+                *setting = Setting::Disabled;
+                if self.lid.clamshell_disabled.is_none() {
+                    self.lid.clamshell_disabled = Some(output.name());
+                }
+            }
+        }
     }
 
     fn wake_on_lid_open(&mut self) {
@@ -80,7 +131,7 @@ impl State {
 
     pub(crate) fn lid_close_settled(&mut self) {
         self.lid.debounce = None;
-        if self.lid.closed {
+        if !self.in_front() || self.lid.closed {
             return;
         }
         let behaviour = self.shell.desktop.behaviour;
@@ -426,5 +477,170 @@ mod tests {
         ));
         state.proximity_read_for_test(Some(false));
         assert!(!state.displays_dark(), "clear proximity should wake screen");
+    }
+
+    fn kept_display(
+        output: &crate::outputs::Output,
+        enabled: bool,
+        x: i32,
+    ) -> crate::settings::displays::Kept {
+        let props = output.physical_properties();
+        crate::settings::displays::Kept {
+            identity: crate::settings::displays::Identity {
+                connector: output.name(),
+                make: props.make,
+                model: props.model,
+                serial: props.serial_number,
+            },
+            enabled,
+            width: 1280,
+            height: 720,
+            refresh: 60_000,
+            x,
+            y: 0,
+            transform: 0,
+            scale: 1.0,
+            primary: x == 0,
+            variable_refresh_rate: false,
+            hdr: false,
+        }
+    }
+
+    #[test]
+    fn restore_layout_while_lid_closed_keeps_built_in_disabled_in_clamshell() {
+        let (mut event_loop, mut state) = test_state(false);
+        state.shell.desktop.behaviour.lid_close = LidClose::Nothing;
+        let built_in = state
+            .add_output(None, None, Some("eDP-1"))
+            .expect("built-in output");
+        let external = state
+            .add_output(None, None, Some("HDMI-A-1"))
+            .expect("external output");
+
+        // Save a layout with both outputs enabled, then unplug external so we
+        // can plug it back in while the lid is closed.
+        state.shell.desktop.layouts = vec![vec![
+            kept_display(&built_in, true, 0),
+            kept_display(&external, true, 1280),
+        ]];
+        state.remove_output(&external).expect("unplug external");
+
+        state.lid_switch(true);
+        pump(&mut event_loop, &mut state, Duration::from_millis(360));
+        assert!(state.lid.is_closed());
+
+        // Mirror `tty_scan()`: `output_plugged` enters clamshell, then
+        // `restore_layout()` applies the saved `(eDP-1, HDMI-A-1)` layout.
+        let external = state
+            .add_output(None, None, Some("HDMI-A-1"))
+            .expect("replug external");
+        assert!(
+            !state.enabled(&built_in),
+            "plugging external while lid is closed enters clamshell"
+        );
+        state.restore_layout();
+        assert!(
+            !state.enabled(&built_in),
+            "restore_layout must not re-enable built-in panel while lid is closed"
+        );
+        assert!(state.enabled(&external));
+
+        // Opening the lid leaves clamshell and restores the built-in panel.
+        state.lid_switch(false);
+        assert!(state.enabled(&built_in));
+        assert!(state.enabled(&external));
+    }
+
+    #[test]
+    fn restore_layout_with_disabled_external_does_not_leave_all_displays_off() {
+        let (mut event_loop, mut state) = test_state(false);
+        state.shell.desktop.behaviour.lid_close = LidClose::Nothing;
+        let built_in = state
+            .add_output(None, None, Some("eDP-1"))
+            .expect("built-in output");
+        let external = state
+            .add_output(None, None, Some("HDMI-A-1"))
+            .expect("external output");
+
+        state.shell.desktop.layouts = vec![vec![
+            kept_display(&built_in, true, 0),
+            kept_display(&external, false, 1280),
+        ]];
+        state.remove_output(&external).expect("unplug external");
+
+        state.lid_switch(true);
+        pump(&mut event_loop, &mut state, Duration::from_millis(360));
+        assert!(state.lid.is_closed());
+
+        let external = state
+            .add_output(None, None, Some("HDMI-A-1"))
+            .expect("replug external");
+        state.restore_layout();
+        state.lid_outputs_changed();
+        assert!(
+            state.enabled(&built_in),
+            "built-in must stay enabled when saved layout disables external display"
+        );
+        assert!(!state.enabled(&external));
+    }
+
+    #[test]
+    fn session_pause_cancels_lid_debounce_timer() {
+        let (mut event_loop, mut state) = test_state(true);
+        state
+            .add_output(None, None, Some("DSI-1"))
+            .expect("built-in output");
+
+        state.lid_switch(true);
+        pump(&mut event_loop, &mut state, Duration::from_millis(80));
+        assert!(!state.lid.is_closed());
+
+        state.lid_session_paused();
+        pump(&mut event_loop, &mut state, Duration::from_millis(360));
+        assert!(
+            !state.lid.is_closed(),
+            "paused session must not let lid debounce settle"
+        );
+        assert!(!state.displays_dark());
+    }
+
+    #[test]
+    fn session_resume_reconciles_lid_opened_while_paused_and_preserves_closed_lid() {
+        let (mut event_loop, mut state) = test_state(false);
+        let built_in = state
+            .add_output(None, None, Some("eDP-1"))
+            .expect("built-in output");
+        let external = state
+            .add_output(None, None, Some("HDMI-A-1"))
+            .expect("external output");
+
+        state.lid_switch(true);
+        pump(&mut event_loop, &mut state, Duration::from_millis(360));
+        assert!(state.lid.is_closed());
+        assert!(!state.enabled(&built_in));
+        assert!(state.enabled(&external));
+
+        // Resume with libinput re-asserting SW_LID = On keeps clamshell intact
+        // without re-arming debounce.
+        state.lid_session_paused();
+        state.lid_resume_begin();
+        state.lid_switch(true);
+        state.lid_resume_finish();
+        assert!(state.lid.is_closed());
+        assert!(!state.enabled(&built_in));
+        assert!(state.lid.debounce.is_none());
+
+        // Resume without SW_LID = On means the lid opened while paused.
+        state.lid_session_paused();
+        state.lid_resume_begin();
+        state.lid_resume_finish();
+        assert!(
+            !state.lid.is_closed(),
+            "lid.closed must clear when libinput does not re-assert closed on resume"
+        );
+        assert!(
+            state.enabled(&built_in),
+            "built-in display must restore when lid opened during VT switch"
+        );
     }
 }

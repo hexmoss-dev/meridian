@@ -116,6 +116,7 @@ impl State {
             self.follow_hdr_levels();
             self.restore_ten_bit();
             self.restore_layout();
+            self.lid_outputs_changed();
         }
     }
 
@@ -184,54 +185,63 @@ impl State {
     }
 
     fn tty_session(&mut self, change: Change) {
+        match change {
+            Change::Paused => self.tty_session_paused(),
+            Change::Activated => self.tty_session_activated(),
+        }
+    }
+
+    fn tty_session_paused(&mut self) {
+        let Some(tty) = self.tty() else {
+            return;
+        };
+        info!("the session is paused");
+        tty.libinput.suspend();
+        tty.motor = None;
+        self.tell_motor();
+        let Some(tty) = self.tty() else {
+            return;
+        };
+        tty.let_go(false);
+        for screen in &tty.screens {
+            screen.wait_for_commits();
+        }
+        tty.leases.offer(&[]);
+        self.read_input_now();
+        self.lid_session_paused();
+        self.reconsider_light();
+        self.reconsider_accelerometer();
+        if let Some(tty) = self.tty() {
+            tty.session.ack_disable();
+        }
+    }
+
+    fn tty_session_activated(&mut self) {
         let strength = self.shell.desktop.vibration.strength;
         let Some(tty) = self.tty() else {
             return;
         };
-        match change {
-            Change::Paused => {
-                info!("the session is paused");
-                tty.libinput.suspend();
-                tty.motor = None;
-                self.tell_motor();
-                let Some(tty) = self.tty() else {
-                    return;
-                };
-                tty.let_go(false);
-                for screen in &tty.screens {
-                    screen.wait_for_commits();
-                }
-                tty.leases.offer(&[]);
-                self.read_input_now();
-                self.reconsider_light();
-                self.reconsider_accelerometer();
-                if let Some(tty) = self.tty() {
-                    tty.session.ack_disable();
-                }
-            }
-            Change::Activated => {
-                info!("the session is back");
-                if let Some(node) = tty.gpu.node() {
-                    console::draw_first(&tty.device, node.dev_id());
-                }
-                if tty.libinput.resume().is_err() {
-                    warn!("the input devices did not come back");
-                }
-                tty.motor = open_motor(&tty.session, strength);
-                self.tell_motor();
-                self.read_input_now();
-                let gone = self
-                    .tty()
-                    .map(|tty| std::mem::take(&mut tty.away_devices))
-                    .unwrap_or_default();
-                for device in &gone {
-                    self.input_device_gone(device);
-                }
-                self.resync_tty_screens();
-                self.curtain_returning();
-                self.finish_tty_restore();
-            }
+        info!("the session is back");
+        if let Some(node) = tty.gpu.node() {
+            console::draw_first(&tty.device, node.dev_id());
         }
+        if tty.libinput.resume().is_err() {
+            warn!("the input devices did not come back");
+        }
+        tty.motor = open_motor(&tty.session, strength);
+        self.tell_motor();
+        self.lid_resume_begin();
+        self.read_input_now();
+        let gone = self
+            .tty()
+            .map(|tty| std::mem::take(&mut tty.away_devices))
+            .unwrap_or_default();
+        for device in &gone {
+            self.input_device_gone(device);
+        }
+        self.resync_tty_screens(true);
+        self.curtain_returning();
+        self.finish_tty_restore();
     }
 
     pub(crate) fn system_sleep(&mut self, starting: bool) {
@@ -242,11 +252,11 @@ impl State {
         if !self.in_front() || self.tty().is_none() {
             return;
         }
-        self.resync_tty_screens();
+        self.resync_tty_screens(false);
         self.finish_tty_restore();
     }
 
-    fn resync_tty_screens(&mut self) {
+    fn resync_tty_screens(&mut self, finish_lid_resume: bool) {
         let Some(tty) = self.tty() else {
             return;
         };
@@ -261,6 +271,9 @@ impl State {
                 screen.read_again(objects);
             }
             adopt(screen, tty.sdr_white, tty.warmth);
+        }
+        if finish_lid_resume {
+            self.lid_resume_finish();
         }
         self.tty_scan();
     }
