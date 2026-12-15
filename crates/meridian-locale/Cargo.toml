@@ -12,7 +12,7 @@ publish = false
 meridian-i18n.workspace = true
 
 [dev-dependencies]
-fluent-syntax = "0.12"
+fluent-syntax.workspace = true
 
 [lints]
 workspace = true

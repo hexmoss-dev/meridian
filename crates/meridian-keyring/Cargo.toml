@@ -14,17 +14,17 @@ name = "meridian-keyring"
 path = "src/main.rs"
 
 [dependencies]
-aes = "0.9"
+aes.workspace = true
 base64ct.workspace = true
 argon2.workspace = true
-cbc = "0.2"
-chacha20poly1305 = "0.11"
-crypto-bigint = { version = "0.7", default-features = false, features = ["zeroize"] }
+cbc.workspace = true
+chacha20poly1305.workspace = true
+crypto-bigint.workspace = true
 futures-channel.workspace = true
 futures-util = { workspace = true, features = ["std"] }
 getrandom.workspace = true
-hkdf = "0.13"
-hmac = "0.13"
+hkdf.workspace = true
+hmac.workspace = true
 jiff.workspace = true
 meridian-desktop.workspace = true
 meridian-dirs.workspace = true
@@ -35,8 +35,8 @@ meridian-malloc.workspace = true
 meridian-watchdog.workspace = true
 rustix = { workspace = true, features = ["fs", "mm", "net", "param", "process"] }
 serde.workspace = true
-sha2 = "0.11"
-subtle = "2.6"
+sha2.workspace = true
+subtle.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 zbus.workspace = true

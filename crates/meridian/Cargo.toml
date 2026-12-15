@@ -19,25 +19,24 @@ name = "meridian-compositor"
 path = "src/bin/meridian-compositor.rs"
 
 [dependencies]
-anyhow = "1.0"
+anyhow.workspace = true
 async-channel.workspace = true
 async-io.workspace = true
 bitflags.workspace = true
 calloop = { workspace = true, features = ["signals"] }
 clap.workspace = true
-clap_complete = { version = "4.6.9", features = ["unstable-dynamic"] }
-clap_complete_nushell = "4.6"
-cursor-icon = "1.2"
+clap_complete.workspace = true
+clap_complete_nushell.workspace = true
+cursor-icon.workspace = true
 foldhash.workspace = true
 futures-util = { workspace = true, features = ["std"] }
 gbm.workspace = true
 drm-ffi.workspace = true
-input = { version = "0.10", default-features = false, features = ["libinput_1_19", "udev"] }
+input.workspace = true
 jiff.workspace = true
 libc.workspace = true
-# The EDID's HDR metadata at its info level needs libdisplay-info 0.2.
-libdisplay-info = { version = "0.3", features = ["v0_2"] }
-libseat = { version = "0.2", default-features = false }
+libdisplay-info.workspace = true
+libseat.workspace = true
 meridian-accent = { workspace = true, features = ["config"] }
 meridian-applets.workspace = true
 meridian-canvas.workspace = true
@@ -66,7 +65,7 @@ meridian-time.workspace = true
 meridian-typing.workspace = true
 meridian-vulkan.workspace = true
 png.workspace = true
-regex = "1.13"
+regex.workspace = true
 reis = { workspace = true, features = ["calloop"] }
 resvg.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "net", "process", "rand", "stdio", "system", "thread", "time"] }
@@ -77,7 +76,7 @@ tempfile.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 tracing.workspace = true
-udev = "0.9"
+udev.workspace = true
 wayland-client.workspace = true
 wayland-protocols = { workspace = true, features = ["server", "staging", "unstable"] }
 wayland-protocols-misc = { workspace = true, features = ["server"] }
@@ -85,7 +84,7 @@ wayland-protocols-wlr = { workspace = true, features = ["server"] }
 wayland-server.workspace = true
 zbus.workspace = true
 x11rb = { workspace = true, features = ["composite", "render", "res", "xfixes"] }
-xcursor = "0.3"
+xcursor.workspace = true
 xkbcommon.workspace = true
 yeslogic-fontconfig-sys.workspace = true
 

@@ -12,10 +12,10 @@ categories = ["internationalization"]
 include = ["src/**", "LICENSE-MIT", "LICENSE-APACHE", "README.md"]
 
 [dependencies]
-fluent-bundle = "0.16"
+fluent-bundle.workspace = true
 meridian-dirs.workspace = true
 tracing.workspace = true
-unic-langid = "0.9"
+unic-langid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
