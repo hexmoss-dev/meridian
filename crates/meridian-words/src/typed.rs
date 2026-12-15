@@ -89,13 +89,8 @@ impl Lexicon {
         if folded.chars().count() < 2 {
             return None;
         }
-        let best = self
-            .words
-            .iter()
-            .filter(|word| word.folded.contains('\''))
-            .filter(|word| word.folded.replace('\'', "") == folded)
-            .max_by(|one, other| one.weight.total_cmp(&other.weight))?;
-        Some(cased_as(typed, &best.text))
+        let &index = self.contractions.get(&folded)?;
+        Some(cased_as(typed, &self.words[index].text))
     }
 
     fn beginning_so(&self, from: usize, beginning: &str) -> usize {
@@ -284,6 +279,19 @@ mod tests {
         assert_eq!(lexicon.correction("i", &keys).as_deref(), Some("I"));
         // Known words like "id" must not be rewritten into contractions.
         assert_eq!(lexicon.correction("id", &keys), None);
+    }
+
+    #[test]
+    fn contraction_index_prefers_highest_weight_and_updates_on_user_add_and_remove() {
+        let mut lexicon = Lexicon::parse("we're\t900000\nwer'e\t1000\n");
+        let keys = qwerty();
+        assert_eq!(lexicon.correction("were", &keys).as_deref(), Some("we're"));
+
+        lexicon.add("y'all");
+        assert_eq!(lexicon.correction("yall", &keys).as_deref(), Some("y'all"));
+
+        lexicon.remove("y'all");
+        assert_eq!(lexicon.correction("yall", &keys), None);
     }
 
     #[test]

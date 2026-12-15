@@ -8,6 +8,7 @@ mod typed;
 
 use std::{
     cmp::Ordering,
+    collections::HashMap,
     io,
     path::{Path, PathBuf},
 };
@@ -23,6 +24,7 @@ const OWN_RANK: usize = 2000;
 pub struct Lexicon {
     words: Vec<Word>,
     folded: Vec<usize>,
+    contractions: HashMap<String, usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -67,6 +69,7 @@ impl Lexicon {
         let mut lexicon = Self {
             words,
             folded: Vec::new(),
+            contractions: HashMap::new(),
         };
         lexicon.sort();
         lexicon
@@ -175,6 +178,20 @@ impl Lexicon {
                 order => order,
             },
         );
+        self.contractions.clear();
+        for (index, word) in self.words.iter().enumerate() {
+            if !word.folded.contains('\'') {
+                continue;
+            }
+            let stripped = word.folded.replace('\'', "");
+            match self.contractions.get_mut(&stripped) {
+                Some(best) if self.words[*best].weight > word.weight => {}
+                Some(best) => *best = index,
+                None => {
+                    self.contractions.insert(stripped, index);
+                }
+            }
+        }
     }
 }
 
