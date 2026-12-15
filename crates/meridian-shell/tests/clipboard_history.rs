@@ -19,7 +19,12 @@ struct History {
 impl History {
     fn start() -> Self {
         let session = Session::builder().dark().start();
-        let shell = session.client(session.command(SHELL));
+        let mut command = session.command(SHELL);
+        command.env(
+            "MERIDIAN_KEYBOARD_EXE",
+            std::env::current_exe().expect("test binary path"),
+        );
+        let shell = session.client(command);
         let bus = session.session_bus();
         let connection = bus.connect();
         wait_until("the shell on the bus", || {
@@ -127,6 +132,53 @@ fn only_the_on_screen_keyboard_is_told_what_was_copied() {
         "{refused}"
     );
     assert_eq!(entries(&history.session), ["secret"]);
+}
+
+#[test]
+fn a_non_keyboard_process_claiming_the_bus_name_is_refused() {
+    let session = Session::builder().dark().start();
+    let _shell = session.client(session.command(SHELL));
+    let bus = session.session_bus();
+    let connection = bus.connect();
+    wait_until("the shell on the bus", || {
+        bus.has_owner(&connection, "io.github.meridian_de.Shell")
+    });
+    let squatter = bus.connect();
+    squatter
+        .call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "RequestName",
+            &("io.github.meridian_de.Keyboard", 3_u32),
+        )
+        .expect("squatter claimed keyboard name");
+    let refused_entries = read_entries(&squatter).expect_err("squatter read clipboard history");
+    assert!(
+        matches!(
+            &refused_entries,
+            zbus::Error::MethodError(name, _, _)
+                if name.as_str() == "org.freedesktop.DBus.Error.AccessDenied"
+        ),
+        "{refused_entries}"
+    );
+    let refused_clear = squatter
+        .call_method(
+            Some("io.github.meridian_de.Shell"),
+            "/io/github/meridian_de/Shell/ClipboardHistory",
+            Some("io.github.meridian_de.ClipboardHistory"),
+            "Clear",
+            &(),
+        )
+        .expect_err("squatter cleared clipboard history");
+    assert!(
+        matches!(
+            &refused_clear,
+            zbus::Error::MethodError(name, _, _)
+                if name.as_str() == "org.freedesktop.DBus.Error.AccessDenied"
+        ),
+        "{refused_clear}"
+    );
 }
 
 #[test]

@@ -13,6 +13,8 @@ use meridian_locale::tr;
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
+    os::unix::fs::MetadataExt as _,
+    path::{Path, PathBuf},
     rc::{Rc, Weak},
 };
 
@@ -55,6 +57,14 @@ const DOT: f32 = 16.0;
 const DOT_GAP: f32 = 12.0;
 const PATH: &str = "/io/github/meridian_de/Shell/ClipboardHistory";
 const READER: &str = "io.github.meridian_de.Keyboard";
+const KEYBOARD_NAME: &str = "meridian-keyboard";
+const LIBEXECDIR: &str = match option_env!("LIBEXECDIR") {
+    Some(directory) => directory,
+    None => "/usr/libexec",
+};
+/// Names the keyboard executable for integration tests; whoever can set the
+/// shell's environment can already replace the shell.
+const KEYBOARD_EXE_ENV: &str = "MERIDIAN_KEYBOARD_EXE";
 const INTERFACE: &str = "io.github.meridian_de.ClipboardHistory";
 const INTROSPECTION: &str = r#"<node>
   <interface name="io.github.meridian_de.ClipboardHistory">
@@ -420,9 +430,8 @@ impl Component for Card {
     }
 }
 
-/// Whether `caller` is the on-screen keyboard: the owner of its name as
-/// the bus has it now, asked as each call comes so that one just taken
-/// counts.
+/// Whether `caller` is the unsandboxed on-screen keyboard process owning its
+/// well-known bus name.
 async fn is_reader(connection: &zbus::Connection, call: &Call) -> bool {
     let header = call.header();
     let Some(caller) = header.sender() else {
@@ -432,10 +441,80 @@ async fn is_reader(connection: &zbus::Connection, call: &Call) -> bool {
         return false;
     };
     let reader = BusName::try_from(READER).expect("the keyboard's name");
-    names
+    let owns_name = names
         .get_name_owner(reader)
         .await
-        .is_ok_and(|owner| owner.as_str() == caller.as_str())
+        .is_ok_and(|owner| owner.as_str() == caller.as_str());
+    if !owns_name {
+        return false;
+    }
+    let Ok(pid) = names
+        .get_connection_unix_process_id(caller.as_ref().into())
+        .await
+    else {
+        return false;
+    };
+    meridian_loop::off_thread(move || is_keyboard_process(pid))
+        .await
+        .unwrap_or(false)
+}
+
+fn is_keyboard_process(pid: u32) -> bool {
+    if meridian_desktop::access::sandboxed(pid) {
+        return false;
+    }
+    let Ok(exe) = std::fs::read_link(format!("/proc/{pid}/exe")) else {
+        return false;
+    };
+    let expected = expected_keyboard_exes(
+        std::env::var_os(KEYBOARD_EXE_ENV).as_deref(),
+        Path::new(LIBEXECDIR),
+        std::env::current_exe().ok().as_deref(),
+        rustix::process::geteuid().as_raw(),
+    );
+    exe_matches_keyboard(&exe, &expected)
+}
+
+const fn is_trusted_dir_metadata(is_dir: bool, uid: u32, mode: u32, euid: u32) -> bool {
+    if !is_dir {
+        return false;
+    }
+    if uid == 0 {
+        (mode & 0o022) == 0
+    } else {
+        uid == euid && (mode & 0o002) == 0
+    }
+}
+
+fn is_trusted_dir(dir: &Path, euid: u32) -> bool {
+    std::fs::metadata(dir)
+        .is_ok_and(|meta| is_trusted_dir_metadata(meta.is_dir(), meta.uid(), meta.mode(), euid))
+}
+
+fn expected_keyboard_exes(
+    env_override: Option<&std::ffi::OsStr>,
+    libexec_dir: &Path,
+    current_exe: Option<&Path>,
+    euid: u32,
+) -> Vec<PathBuf> {
+    if let Some(override_path) = env_override.filter(|value| !value.is_empty()) {
+        return std::fs::canonicalize(override_path).into_iter().collect();
+    }
+    let mut expected = Vec::new();
+    if let Ok(path) = std::fs::canonicalize(libexec_dir.join(KEYBOARD_NAME)) {
+        expected.push(path);
+    }
+    if let Some(dir) = current_exe.and_then(Path::parent)
+        && is_trusted_dir(dir, euid)
+        && let Ok(path) = std::fs::canonicalize(dir.join(KEYBOARD_NAME))
+    {
+        expected.push(path);
+    }
+    expected
+}
+
+fn exe_matches_keyboard(exe: &Path, expected: &[PathBuf]) -> bool {
+    expected.iter().any(|candidate| exe == candidate)
 }
 
 fn answer(kept: &Weak<Kept>, call: &Call) -> Result<Return, Refusal> {
@@ -463,5 +542,50 @@ fn answer(kept: &Weak<Kept>, call: &Call) -> Result<Return, Refusal> {
             Ok(Return::empty())
         }
         _ => Err((bus::error::UNKNOWN_METHOD, method.to_owned())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trusted_dir_rejects_world_writable_and_other_users() {
+        assert!(is_trusted_dir_metadata(true, 0, 0o755, 1000));
+        assert!(!is_trusted_dir_metadata(true, 0, 0o775, 1000));
+        assert!(is_trusted_dir_metadata(true, 1000, 0o775, 1000));
+        assert!(!is_trusted_dir_metadata(true, 1000, 0o777, 1000));
+        assert!(!is_trusted_dir_metadata(true, 1001, 0o755, 1000));
+        assert!(!is_trusted_dir_metadata(false, 1000, 0o755, 1000));
+    }
+
+    #[test]
+    fn expected_keyboard_exes_matches_libexec_and_trusted_sibling_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let libexec = dir.path().join("libexec");
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&libexec).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        let installed = libexec.join(KEYBOARD_NAME);
+        let sibling = bin.join(KEYBOARD_NAME);
+        let shell = bin.join("meridian-shell");
+        let imposter = bin.join("other-app");
+        for file in [&installed, &sibling, &shell, &imposter] {
+            std::fs::write(file, "").unwrap();
+        }
+        let euid = rustix::process::geteuid().as_raw();
+        let expected = expected_keyboard_exes(None, &libexec, Some(&shell), euid);
+        assert!(exe_matches_keyboard(
+            &std::fs::canonicalize(&installed).unwrap(),
+            &expected
+        ));
+        assert!(exe_matches_keyboard(
+            &std::fs::canonicalize(&sibling).unwrap(),
+            &expected
+        ));
+        assert!(!exe_matches_keyboard(
+            &std::fs::canonicalize(&imposter).unwrap(),
+            &expected
+        ));
     }
 }
