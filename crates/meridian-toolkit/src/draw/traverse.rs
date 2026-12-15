@@ -1,4 +1,4 @@
-use meridian_canvas::{Channel, Edit, NodeData, NodeId, Point, Rect};
+use meridian_canvas::{Channel, Color, Edit, NodeData, NodeId, Point, Rect};
 use meridian_motion::Spring;
 
 use super::{
@@ -9,7 +9,7 @@ use super::{
     },
 };
 use crate::{
-    tree::{Node, Place, Shown},
+    tree::{Departing, Node, Place, Shown},
     view::{Axis, Look},
 };
 
@@ -307,12 +307,24 @@ impl Drawing<'_> {
         if let Some(group) = self.passed_over(node, fade) {
             return (group, false);
         }
-        let inherited = self.foreground;
-        let inherited_link = self.link;
-        let inherited_recolor = self.recolor;
-        let inherited_held = self.held;
-        let inherited_hover_revealed = self.hover_revealed;
+        let inherited = InheritedLook {
+            foreground: self.foreground,
+            link: self.link,
+            recolor: self.recolor,
+            held: self.held,
+            hover_revealed: self.hover_revealed,
+        };
         let drawn = self.in_full(node, fade);
+        self.record_node_steadiness(node, fade, inherited);
+        drawn
+    }
+
+    fn record_node_steadiness<M>(
+        &self,
+        node: &mut Node<M>,
+        fade: Option<Fade>,
+        inherited: InheritedLook,
+    ) {
         let steady_own = fade.is_none()
             && self.parent_fade.is_none()
             && steady(node)
@@ -320,11 +332,11 @@ impl Drawing<'_> {
         node.sent.drawn_from = steady_own.then(|| {
             DrawnFrom::of(
                 node,
-                inherited,
-                inherited_link,
-                inherited_recolor,
-                inherited_held,
-                inherited_hover_revealed,
+                inherited.foreground,
+                inherited.link,
+                inherited.recolor,
+                inherited.held,
+                inherited.hover_revealed,
             )
         });
         node.sent.subtree_clean = steady_own
@@ -342,7 +354,6 @@ impl Drawing<'_> {
                 .any(|child| child.sent.subtree_settled_now);
         node.sent.subtree_undrawn_focusable = node.compute_undrawn_focusable();
         node.sent.starting_fold = None;
-        drawn
     }
 
     fn in_full<M>(&mut self, node: &mut Node<M>, fade: Option<Fade>) -> (NodeId, bool) {
@@ -365,13 +376,44 @@ impl Drawing<'_> {
             width: node.place.width,
             height: node.place.height,
         };
-        let turn = effective_turn(node);
-        let keep_pivot = turn != 0.0 || node.sent.turned;
         let hover_shown = !node.look.reveal_on_hover
             || saved.hover_revealed
             || touch.hovered
             || touch.pressed
             || touch.focused;
+        let pose = self.pose_node_group(node, whole, fade, drawn, hover_shown, spring);
+        let (children, children_faded) = self.emit_node_children(
+            node,
+            whole,
+            fade,
+            drawn,
+            pose.opacity,
+            inherited_parent_fade,
+        );
+        if node.sent.children != children {
+            self.edits.push(Edit::Children {
+                group: pose.group,
+                children: children.clone(),
+            });
+            node.sent.children = children;
+        }
+        self.pop_inherited(saved);
+        self.parent_fade = inherited_parent_fade;
+        self.transition = inherited_transition;
+        (pose.group, pose.faded || children_faded)
+    }
+
+    fn pose_node_group<M>(
+        &mut self,
+        node: &mut Node<M>,
+        whole: Rect,
+        fade: Option<Fade>,
+        drawn: bool,
+        hover_shown: bool,
+        spring: Option<Spring>,
+    ) -> GroupPose {
+        let turn = effective_turn(node);
+        let keep_pivot = turn != 0.0 || node.sent.turned;
         let mut group = group_of(node, whole, keep_pivot, hover_shown);
         if turn != 0.0 {
             node.sent.turned = true;
@@ -394,6 +436,22 @@ impl Drawing<'_> {
         self.pulse(node, opacity);
         node.sent.leap = node.look.leap;
         node.sent.slide = node.slide;
+        GroupPose {
+            group,
+            faded,
+            opacity,
+        }
+    }
+
+    fn emit_node_children<M>(
+        &mut self,
+        node: &mut Node<M>,
+        whole: Rect,
+        fade: Option<Fade>,
+        drawn: bool,
+        opacity: [f32; 4],
+        inherited_parent_fade: Option<ParentFade>,
+    ) -> (Vec<NodeId>, bool) {
         let mut children = Vec::new();
         let cut = self.own_cut(node, drawn, &mut children);
         self.fade_loaded_picture(node, drawn, opacity);
@@ -410,22 +468,11 @@ impl Drawing<'_> {
             cut,
             &mut children,
         );
-        let faded = faded || children_out == Some(None);
         self.focus_ring(node, whole, drawn, &mut children);
         self.attention(node, whole, drawn, &mut children);
         let band = self.band(node);
         self.send_some(&mut node.sent.band, band, None, &mut children);
-        if node.sent.children != children {
-            self.edits.push(Edit::Children {
-                group,
-                children: children.clone(),
-            });
-            node.sent.children = children;
-        }
-        self.pop_inherited(saved);
-        self.parent_fade = inherited_parent_fade;
-        self.transition = inherited_transition;
-        (group, faded)
+        (children, children_out == Some(None))
     }
 
     fn apply_group_motion<M>(
@@ -585,10 +632,7 @@ impl Drawing<'_> {
         folds: &Folds,
         ids: &mut Vec<NodeId>,
     ) {
-        let StackTransitions {
-            enter: stack_in,
-            leave: stack_out,
-        } = stack_transitions(node);
+        let transitions = stack_transitions(node);
         // A scroll view's content is cut to its room, which glides as the
         // view does, for what folds or glides in it not to be cut short.
         let cut_spring = node
@@ -596,7 +640,16 @@ impl Drawing<'_> {
             .spring
             .or(self.transition)
             .filter(|_| matches!(node.shown, Shown::Scroll(_)));
-        let room = node.place.height;
+        let pass = ChildrenPass {
+            drawn,
+            is_stack: matches!(node.shown, Shown::Stack { .. }),
+            room: node.place.height,
+            cut_spring,
+            stack_in: transitions.enter,
+            stack_out: transitions.leave,
+            parent_fade,
+            folds,
+        };
         let Node {
             shown,
             children,
@@ -604,79 +657,101 @@ impl Drawing<'_> {
             ..
         } = node;
         for child in children {
-            child.cut_spring = cut_spring;
+            child.cut_spring = pass.cut_spring;
             // A sticky view goes down no further than the bottom of what
             // it is in.
             child.stuck = child.look.sticky.then_some(meridian_canvas::Sticky {
                 top: 0.0,
-                until: room - child.place.height,
+                until: pass.room - child.place.height,
             });
             let attached = child.sent.group.as_ref().is_some_and(|(id, _)| {
                 sent.children.contains(id) || sent.cut_children.contains(id)
             });
             child.sent.listed = false;
             if shown.shows(child) {
-                if child.sent.group.is_none() && !self.ids.fit() {
-                    child.sent.budget_skipped = true;
-                    child.sent.subtree_undrawn_focusable = false;
-                    continue;
-                }
-                child.sent.budget_skipped = false;
-                if let Some(pending) = children_out.as_deref_mut()
-                    && let Some(cf) = child.look.fade
-                {
-                    let cookie = pending.unwrap_or(0);
-                    let fade = if cf.children_only {
-                        Fade::ChildrenOut(cookie)
-                    } else {
-                        Fade::Out(cf.spring, cookie, cf.scale, cf.offset)
-                    };
-                    child.leaving = None;
-                    let (id, faded) = self.node(child, Some(fade));
-                    if faded {
-                        *pending = None;
-                    }
-                    ids.push(id);
-                    child.sent.listed = true;
-                    continue;
-                }
-                // Only a stack drawn before crossfades, and only a view
-                // drawn before has what folds come into it: what first
-                // shows is there at once.
-                let is_stack = matches!(shown, Shown::Stack { .. });
-                let fade = entering_fade(
-                    child,
-                    drawn,
-                    attached,
-                    is_stack,
-                    stack_in,
-                    parent_fade,
-                    folds,
-                );
-                child.leaving = None;
-                ids.push(self.node(child, fade).0);
-                child.sent.listed = true;
-            } else if self.allows_leaving()
-                && attached
-                && let Some(spring) = child.look.folds.then_some(child.look.spring).flatten()
-            {
-                self.leave_child(
-                    child,
-                    |cookie| Fade::Fold(spring, cookie, Point::default()),
-                    ids,
-                );
-            } else if self.allows_leaving()
-                && let Some((spring, leave_offset)) = stack_out.filter(|_| attached)
-            {
-                self.leave_child(
-                    child,
-                    |cookie| Fade::Out(spring, cookie, None, leave_offset),
-                    ids,
-                );
+                self.draw_shown_child(child, attached, &pass, children_out.as_deref_mut(), ids);
             } else {
-                child.sent.budget_skipped = false;
-                child.leaving = None;
+                self.draw_hidden_child(child, attached, pass.stack_out, ids);
             }
+        }
+    }
+
+    fn draw_shown_child<M>(
+        &mut self,
+        child: &mut Node<M>,
+        attached: bool,
+        pass: &ChildrenPass<'_>,
+        children_out: Option<&mut Option<u32>>,
+        ids: &mut Vec<NodeId>,
+    ) {
+        if child.sent.group.is_none() && !self.ids.fit() {
+            child.sent.budget_skipped = true;
+            child.sent.subtree_undrawn_focusable = false;
+            return;
+        }
+        child.sent.budget_skipped = false;
+        if let Some(pending) = children_out
+            && let Some(cf) = child.look.fade
+        {
+            let cookie = pending.unwrap_or(0);
+            let fade = if cf.children_only {
+                Fade::ChildrenOut(cookie)
+            } else {
+                Fade::Out(cf.spring, cookie, cf.scale, cf.offset)
+            };
+            child.leaving = None;
+            let (id, faded) = self.node(child, Some(fade));
+            if faded {
+                *pending = None;
+            }
+            ids.push(id);
+            child.sent.listed = true;
+            return;
+        }
+        // Only a stack drawn before crossfades, and only a view
+        // drawn before has what folds come into it: what first
+        // shows is there at once.
+        let fade = entering_fade(
+            child,
+            pass.drawn,
+            attached,
+            pass.is_stack,
+            pass.stack_in,
+            pass.parent_fade,
+            pass.folds,
+        );
+        child.leaving = None;
+        ids.push(self.node(child, fade).0);
+        child.sent.listed = true;
+    }
+
+    fn draw_hidden_child<M>(
+        &mut self,
+        child: &mut Node<M>,
+        attached: bool,
+        stack_out: Option<(Spring, Point)>,
+        ids: &mut Vec<NodeId>,
+    ) {
+        if self.allows_leaving()
+            && attached
+            && let Some(spring) = child.look.folds.then_some(child.look.spring).flatten()
+        {
+            self.leave_child(
+                child,
+                |cookie| Fade::Fold(spring, cookie, Point::default()),
+                ids,
+            );
+        } else if self.allows_leaving()
+            && let Some((spring, leave_offset)) = stack_out.filter(|_| attached)
+        {
+            self.leave_child(
+                child,
+                |cookie| Fade::Out(spring, cookie, None, leave_offset),
+                ids,
+            );
+        } else {
+            child.sent.budget_skipped = false;
+            child.leaving = None;
         }
     }
 
@@ -716,11 +791,13 @@ impl Drawing<'_> {
                     continue;
                 }
                 let (id, _) = self.node(&mut departing.node, None);
-                if let (true, Some(out)) = (goes_outside, outside.as_deref_mut()) {
-                    out.push(id);
-                } else {
-                    ids.insert((own + departing.at).min(ids.len()), id);
-                }
+                place_departing_id(
+                    id,
+                    own + departing.at,
+                    goes_outside,
+                    outside.as_deref_mut(),
+                    ids,
+                );
                 at += 1;
                 continue;
             }
@@ -729,29 +806,75 @@ impl Drawing<'_> {
                 departing.shift = folds.folding_to(departing.node.place.y);
             }
             let cookie = *departing.cookie.get_or_insert_with(|| self.ids.cookie());
-            let fade = if departing.node.look.folds {
-                Fade::Fold(departing.spring, cookie, departing.shift)
-            } else if let Some(fade) = departing.node.look.fade {
-                if fade.children_only {
-                    Fade::ChildrenOut(cookie)
-                } else {
-                    Fade::Out(fade.spring, cookie, fade.scale, fade.offset)
-                }
-            } else {
-                Fade::Out(departing.spring, cookie, None, Point::default())
-            };
+            let fade = departing_fade(departing, cookie);
             let (id, faded) = self.node(&mut departing.node, Some(fade));
             if starting && !faded {
                 let gone = node.departing.remove(at);
                 self.forget(gone.node);
                 continue;
             }
-            if let (true, Some(out)) = (goes_outside, outside.as_deref_mut()) {
-                out.push(id);
-            } else {
-                ids.insert((own + departing.at).min(ids.len()), id);
-            }
+            place_departing_id(
+                id,
+                own + departing.at,
+                goes_outside,
+                outside.as_deref_mut(),
+                ids,
+            );
             at += 1;
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct InheritedLook {
+    foreground: Color,
+    link: Color,
+    recolor: Option<Spring>,
+    held: bool,
+    hover_revealed: bool,
+}
+
+struct GroupPose {
+    group: NodeId,
+    faded: bool,
+    opacity: [f32; 4],
+}
+
+struct ChildrenPass<'a> {
+    drawn: bool,
+    is_stack: bool,
+    room: f32,
+    cut_spring: Option<Spring>,
+    stack_in: Option<(Spring, Point)>,
+    stack_out: Option<(Spring, Point)>,
+    parent_fade: Option<ParentFade>,
+    folds: &'a Folds,
+}
+
+fn departing_fade<M>(departing: &Departing<M>, cookie: u32) -> Fade {
+    if departing.node.look.folds {
+        Fade::Fold(departing.spring, cookie, departing.shift)
+    } else if let Some(fade) = departing.node.look.fade {
+        if fade.children_only {
+            Fade::ChildrenOut(cookie)
+        } else {
+            Fade::Out(fade.spring, cookie, fade.scale, fade.offset)
+        }
+    } else {
+        Fade::Out(departing.spring, cookie, None, Point::default())
+    }
+}
+
+fn place_departing_id(
+    id: NodeId,
+    index: usize,
+    goes_outside: bool,
+    outside: Option<&mut Vec<NodeId>>,
+    ids: &mut Vec<NodeId>,
+) {
+    if let (true, Some(out)) = (goes_outside, outside) {
+        out.push(id);
+    } else {
+        ids.insert(index.min(ids.len()), id);
     }
 }
