@@ -370,6 +370,29 @@ fn typed(line: &str) -> Result<Option<Value>, NoEvent> {
     Ok(Some(Value::Object(event)))
 }
 
+/// Maximum bytes consumed per iteration when discarding an overlong applet line
+/// so runaway stdout never grows heap memory.
+const DISCARD_STEP: usize = 8192;
+
+fn discard_until_newline(output: &mut impl BufRead) -> std::io::Result<bool> {
+    loop {
+        let available = match output.fill_buf() {
+            Ok(available) => available,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        if available.is_empty() {
+            return Ok(false);
+        }
+        let step = available.len().min(DISCARD_STEP);
+        if let Some(end) = available[..step].iter().position(|&byte| byte == b'\n') {
+            output.consume(end + 1);
+            return Ok(true);
+        }
+        output.consume(step);
+    }
+}
+
 fn show(mut output: impl BufRead) {
     let mut line = Vec::new();
     loop {
@@ -386,11 +409,10 @@ fn show(mut output: impl BufRead) {
         }
         if line.len() > LONGEST_LINE && line.last() != Some(&b'\n') {
             eprintln!("meridian: passed over a line longer than a mebibyte");
-            let mut rest = Vec::new();
-            if output.read_until(b'\n', &mut rest).is_err() {
-                return;
+            match discard_until_newline(&mut output) {
+                Ok(true) => continue,
+                Ok(false) | Err(_) => return,
             }
-            continue;
         }
         let text = String::from_utf8_lossy(&line);
         match serde_json::from_str::<Value>(text.trim()) {
@@ -447,5 +469,21 @@ mod tests {
         assert!(matches!(typed("menu refresh"), Err(NoEvent::Word(_))));
         assert!(matches!(typed("{\"id\": 1}"), Err(NoEvent::Unnamed)));
         assert!(matches!(typed("{\"event\""), Err(NoEvent::Json(_))));
+    }
+
+    #[test]
+    fn discard_until_newline_skips_overlong_line_and_keeps_next_line() {
+        let mut data = vec![b'x'; DISCARD_STEP * 3 + 17];
+        data.push(b'\n');
+        data.extend_from_slice(b"{\"label\":\"ok\"}\n");
+        let mut reader = std::io::BufReader::new(data.as_slice());
+
+        assert!(discard_until_newline(&mut reader).unwrap());
+        let mut next = String::new();
+        reader.read_line(&mut next).unwrap();
+        assert_eq!(next, "{\"label\":\"ok\"}\n");
+
+        let mut unterminated = std::io::BufReader::new(&b"no-newline"[..]);
+        assert!(!discard_until_newline(&mut unterminated).unwrap());
     }
 }
