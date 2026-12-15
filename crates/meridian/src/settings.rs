@@ -249,6 +249,8 @@ pub enum WorkspaceCount {
 pub struct Look {
     pub wallpaper: Wallpaper,
     pub dark: bool,
+    /// Whether shell surfaces stay in the dark style while apps follow `dark`.
+    pub shell_dark: bool,
     pub buttons: ButtonLayout,
     pub title_font: Font,
     /// Configured monospace font description for compositor overlays.
@@ -302,6 +304,7 @@ impl Default for Look {
         Self {
             wallpaper: Wallpaper::default(),
             dark: false,
+            shell_dark: false,
             buttons: ButtonLayout::default(),
             title_font: Font::HEADING,
             monospace_font: String::new(),
@@ -321,6 +324,12 @@ impl Default for Look {
 }
 
 impl Look {
+    /// Whether shell surfaces (overview, switcher, compositor cards) use the dark style.
+    #[must_use]
+    pub const fn shell_is_dark(&self) -> bool {
+        self.dark || self.shell_dark
+    }
+
     /// `radius` as corners are rounded: scaled by the corner size.
     pub fn rounded(&self, radius: f64) -> f64 {
         radius * f64::from(self.corner_scale)

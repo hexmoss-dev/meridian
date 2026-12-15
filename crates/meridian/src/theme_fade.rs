@@ -118,6 +118,7 @@ pub fn turned(before: Transform, after: Transform) -> Option<Transform> {
 
 fn restyled(before: &Look, after: &Look) -> bool {
     before.dark != after.dark
+        || before.shell_is_dark() != after.shell_is_dark()
         || before.accent != after.accent
         || before.icon_theme != after.icon_theme
         || before.corner_scale.to_bits() != after.corner_scale.to_bits()

@@ -1493,7 +1493,7 @@ impl<'a> Painter<'a> {
         self.shape(RoundedRect::new(
             overview.highlight,
             area,
-            overview::highlight_color(self.look.dark),
+            overview::highlight_color(self.look.shell_is_dark()),
             Radii::all(radius),
             shown,
         ));
@@ -1554,7 +1554,7 @@ impl<'a> Painter<'a> {
         } else {
             1.0
         };
-        let color = overview::backdrop_color(self.look.dark, frosted.is_some());
+        let color = overview::backdrop_color(self.look.shell_is_dark(), frosted.is_some());
         self.shape(RoundedRect::new(
             overview.dim,
             Rectangle::from_size(size.to_f64()),
@@ -1681,7 +1681,7 @@ impl<'a> Painter<'a> {
                 continue;
             };
             let color = if ring == 0 {
-                overview::highlight_color(self.look.dark)
+                overview::highlight_color(self.look.shell_is_dark())
             } else {
                 [r, g, b, 1.0]
             };

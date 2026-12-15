@@ -222,6 +222,7 @@ impl Store {
         if let Some(config) = &self.config {
             let appearance = config.get::<meridian_config::groups::Appearance>();
             look.dark = appearance.style == meridian_config::groups::Style::Dark;
+            look.shell_dark = appearance.shell_dark;
             look.accent = meridian_accent::of(&appearance, &config.get());
             look.corner_scale = appearance.corners.scale();
             look.simple_corners = appearance.simple_corners;
@@ -520,6 +521,29 @@ mod tests {
             ),
             (0x445566, true)
         );
+    }
+
+    #[test]
+    fn shell_dark_keeps_shell_dark_without_changing_app_style() {
+        use meridian_config::groups::{Appearance, Style};
+        let read = |style: Style, shell_dark: bool| {
+            let desktop = read_configured(|config| {
+                config
+                    .update(|appearance: &mut Appearance| {
+                        appearance.style = style;
+                        appearance.shell_dark = shell_dark;
+                    })
+                    .expect("appearance written");
+            });
+            (
+                desktop.look.dark,
+                desktop.look.shell_dark,
+                desktop.look.shell_is_dark(),
+            )
+        };
+        assert_eq!(read(Style::Light, false), (false, false, false));
+        assert_eq!(read(Style::Light, true), (false, true, true));
+        assert_eq!(read(Style::Dark, false), (true, false, true));
     }
 
     #[test]

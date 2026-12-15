@@ -108,7 +108,7 @@ impl Switcher {
     /// The glass under the panel, as under the shell's cards, in `look`.
     pub fn glass(&self, look: &crate::settings::Look) -> Glass {
         let radius = look.rounded(PANEL_RADIUS).round() as i32;
-        CardGlass::of(look.dark).under(self.panel.size.to_i32_round(), radius)
+        CardGlass::of(look.shell_is_dark()).under(self.panel.size.to_i32_round(), radius)
     }
 
     pub fn selected_slot(&self) -> Option<Rectangle<f64, Logical>> {
@@ -247,7 +247,7 @@ impl State {
 
     fn title_switcher(&mut self) {
         let font = self.shell.desktop.look.title_font.clone();
-        let ink = if self.shell.desktop.look.dark {
+        let ink = if self.shell.desktop.look.shell_is_dark() {
             WHITE_INK
         } else {
             DARK_INK
