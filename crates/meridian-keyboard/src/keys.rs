@@ -32,8 +32,8 @@ use std::{
 
 use meridian_control::{Follower, Layouts};
 use meridian_toolkit::{
-    Context, Display, Drag, Haptic, Phase, Placed as PopoverPlaced, Sender, Spring, Timer, Touch,
-    View, Widget, WidgetInput, WidgetLayout, grid, overlay, row, stack,
+    Context, Display, Drag, Haptic, Placed as PopoverPlaced, Sender, Spring, Timer, Touch, View,
+    Widget, WidgetInput, WidgetLayout, grid, overlay, row, stack,
     style::{Choices, Style},
     surface::{Component, Output, Surface, layer},
 };
@@ -59,9 +59,12 @@ use self::{
 pub use self::look::{KEY_MARGIN, KEY_RADIUS, font};
 
 const DOUBLE_TAP: Duration = Duration::from_millis(400);
-/// Backspace held deletes again after this, then every `REPEAT`.
-const REPEAT_DELAY: Duration = Duration::from_millis(400);
+/// Repeatable keys (Backspace, Delete, arrows) start repeating after this delay.
+const REPEAT_DELAY: Duration = Duration::from_millis(350);
 const REPEAT: Duration = Duration::from_millis(60);
+const WORD_REPEAT: Duration = Duration::from_millis(120);
+/// After ~1.25 s of sustained Backspace hold, accelerate to whole-word deletion.
+const BACKSPACE_ACCEL_TICKS: u32 = 15;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Shift {
@@ -152,6 +155,7 @@ pub enum Message {
 }
 
 pub struct Keys {
+    display: Display,
     sender: Sender<Message>,
     seat: Rc<Seat>,
     kept: Kept,
@@ -182,6 +186,8 @@ pub struct Keys {
     tapped: Option<(Action, Instant)>,
     modifiers: HashMap<Modifier, Latch>,
     repeating: Option<Timer>,
+    repeating_action: Option<Action>,
+    repeat_ticks: u32,
     active: bool,
     taken_up: u32,
     words: Option<Rc<Lexicon>>,
@@ -221,6 +227,7 @@ impl Keys {
         let mut emoji = EmojiPage::new(sender.clone());
         emoji.preload(!login_screen);
         let mut keys = Self {
+            display: display.clone(),
             sender,
             seat,
             one_handed_side: kept.side(),
@@ -251,6 +258,8 @@ impl Keys {
             tapped: None,
             modifiers: HashMap::new(),
             repeating: None,
+            repeating_action: None,
+            repeat_ticks: 0,
             active: false,
             taken_up: 0,
             words: None,
@@ -306,7 +315,19 @@ impl Keys {
         )
     }
 
+    pub(super) fn feel(&self, haptic: Haptic) {
+        self.display.feel(haptic);
+    }
+
     fn show_page(&mut self) {
+        self.rebuild_page(true);
+    }
+
+    pub(super) fn show_page_keeping_presses(&mut self) {
+        self.rebuild_page(false);
+    }
+
+    fn rebuild_page(&mut self, clear_presses: bool) {
         let (group, layouts, short) = self.group();
         let letters = self.seat.letters(group);
         let field = self.seat.field();
@@ -318,13 +339,15 @@ impl Keys {
         let rows = layout::page(self.page, &letters, layouts, self.extras);
         let built = (rows, short, self.mode == Mode::Split);
         if self.built.as_ref() != Some(&built) {
-            self.build(&built);
+            self.build(&built, clear_presses);
             self.built = Some(built);
         }
     }
 
-    fn build(&mut self, (rows, _, split): &Built) {
-        self.let_go_of_presses();
+    fn build(&mut self, (rows, _, split): &Built, clear_presses: bool) {
+        if clear_presses {
+            self.let_go_of_presses();
+        }
         let widest = rows.iter().map(|row| layout::width(row)).max().unwrap_or(0);
         let middle = widest / 2;
         let gap = if *split { widest / 2 } else { 0 };
@@ -433,12 +456,23 @@ impl Keys {
         self.typed_other();
     }
 
-    fn start_deleting(&mut self) {
+    pub(super) fn backspace_once(&mut self) {
         self.use_held_down();
         if !self.take_back() {
             self.backspace();
         }
+    }
+
+    pub(super) fn start_repeat(&mut self, action: Action) {
+        self.repeating_action = Some(action);
+        self.repeat_ticks = 0;
         self.repeating = Some(self.sender.after(REPEAT_DELAY, Message::Repeating));
+    }
+
+    pub(super) fn stop_repeat(&mut self) {
+        self.repeating = None;
+        self.repeating_action = None;
+        self.repeat_ticks = 0;
     }
 
     fn press(&mut self, named: Named) {
@@ -535,12 +569,41 @@ impl Keys {
     }
 
     fn on_repeating(&mut self, start_repeat: bool) {
+        let Some(action) = self.repeating_action.clone() else {
+            return;
+        };
         if self.repeating.is_none() {
             return;
         }
-        self.backspace();
         if start_repeat {
+            self.mark_repeating_done(&action);
+            self.repeat_ticks = 1;
             self.repeating = Some(self.sender.every(REPEAT, Message::Repeat));
+        } else {
+            self.repeat_ticks = self.repeat_ticks.saturating_add(1);
+        }
+        self.feel(Haptic::Key);
+        match action {
+            Action::Backspace if self.repeat_ticks >= BACKSPACE_ACCEL_TICKS => {
+                if self.repeat_ticks == BACKSPACE_ACCEL_TICKS {
+                    self.repeating = Some(self.sender.every(WORD_REPEAT, Message::Repeat));
+                }
+                self.seat
+                    .press(Pressed::Named(Named::BackSpace), Modifiers::CONTROL);
+                self.typed_other();
+            }
+            Action::Backspace => {
+                if start_repeat {
+                    self.backspace_once();
+                } else {
+                    self.backspace();
+                }
+            }
+            Action::Control(control) => {
+                self.seat.press(Pressed::Named(named(control)), self.held());
+                self.typed_other();
+            }
+            _ => self.stop_repeat(),
         }
     }
 
@@ -561,9 +624,11 @@ impl Keys {
 
     fn on_delete(&mut self, down: bool) {
         if down {
-            self.start_deleting();
+            self.feel(Haptic::Key);
+            self.backspace_once();
+            self.start_repeat(Action::Backspace);
         } else {
-            self.repeating = None;
+            self.stop_repeat();
         }
     }
 }
@@ -719,10 +784,9 @@ impl Keys {
         let upper = self.upper();
         let down = self.held_down();
         let cells = self.grid.keys.iter().enumerate().map(|(index, placed)| {
-            let pressed = self
-                .presses
-                .iter()
-                .any(|press| press.pressed && press.key == Some(index));
+            let pressed = self.presses.iter().any(|press| {
+                (press.pressed && press.key == Some(index)) || press.chord_target == Some(index)
+            });
             let mut key = self
                 .key_view(style, &placed.key, &short, upper, &down, pressed)
                 .key(index)
@@ -732,13 +796,7 @@ impl Keys {
                     placed.span as usize,
                     1,
                 );
-            if let Some(text) =
-                press::previewed(&placed.key, upper).filter(|_| self.previewed == Some(index))
-            {
-                key = self.previewing(index, key, text);
-            } else if let Some(offered) =
-                self.offered.as_ref().filter(|offered| offered.key == index)
-            {
+            if let Some(offered) = self.offered.as_ref().filter(|offered| offered.key == index) {
                 key = press::offering(key, offered);
             }
             key
@@ -750,7 +808,6 @@ impl Keys {
         overlay![keys, ..self.trail(style)]
             .expand()
             .on_touch(|touch| Some(Message::Finger(touch)))
-            .touch_haptic(|touch| (touch.phase == Phase::Down).then_some(Haptic::Key))
             .into()
     }
 

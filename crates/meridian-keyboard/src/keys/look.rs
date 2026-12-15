@@ -3,8 +3,8 @@
 //! buttons along the top.
 
 use meridian_toolkit::{
-    Align, Font, Insets, Phase, View, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook, empty,
-    icon, label, overlay, paint,
+    Align, Font, Insets, Paint, Phase, View, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook,
+    empty, icon, label, overlay, paint,
     style::{Style, alpha},
     surface::WidgetMaterial,
 };
@@ -62,20 +62,8 @@ impl Keys {
             action => face(action, layout_name),
         };
         let mut layers = vec![face.align(Align::Center, Align::Center)];
-        if let (Some(digit), Action::Text { .. }) = (key.digit, &key.action) {
-            layers.push(
-                label(digit)
-                    .font(font(11.0))
-                    .opacity(0.55)
-                    .margin(Insets {
-                        top: 2.0,
-                        right: 5.0,
-                        bottom: 2.0,
-                        left: 5.0,
-                    })
-                    .align(Align::End, Align::Start)
-                    .into(),
-            );
+        if let Some(hint) = key_corner_hint(key) {
+            layers.push(hint);
         }
         // A modifier tapped twice, on until tapped again.
         if locked {
@@ -86,14 +74,82 @@ impl Keys {
                     .border(2.0, alpha(style.accent.foreground, 0.85)),
             );
         }
-        let key = overlay(layers)
+        let base = overlay(layers)
             .margin(Insets::all(KEY_MARGIN))
-            .radius(KEY_RADIUS)
-            .held_control(true, pressed);
-        if on {
-            key.chosen(true).into()
-        } else {
-            key.into()
+            .radius(KEY_RADIUS);
+        style_key(base, style, &key.action, on, pressed)
+    }
+}
+
+fn key_corner_hint(key: &Key) -> Option<View<Message>> {
+    if !matches!(key.action, Action::Text { .. }) {
+        return None;
+    }
+    if let Some(digit) = key.digit {
+        return Some(
+            label(digit)
+                .font(font(11.0))
+                .opacity(0.55)
+                .margin(Insets {
+                    top: 2.0,
+                    right: 5.0,
+                    bottom: 2.0,
+                    left: 5.0,
+                })
+                .align(Align::End, Align::Start)
+                .into(),
+        );
+    }
+    (!key.offers().is_empty()).then(|| {
+        empty()
+            .min_size(4.0, 4.0)
+            .radius(2.0)
+            .background(Paint::Foreground(0.32))
+            .margin(Insets {
+                top: 4.0,
+                right: 5.0,
+                bottom: 0.0,
+                left: 0.0,
+            })
+            .align(Align::End, Align::Start)
+    })
+}
+
+fn style_key(
+    key: meridian_toolkit::Overlay<Message>,
+    style: &Style,
+    action: &Action,
+    on: bool,
+    pressed: bool,
+) -> View<Message> {
+    if on {
+        return key.held_control(true, pressed).chosen(true).into();
+    }
+    match action {
+        Action::Enter => {
+            if pressed {
+                key.held_control(true, true).chosen(true).into()
+            } else {
+                key.background(alpha(style.accent.background, 0.78))
+                    .foreground(style.accent.foreground)
+                    .into()
+            }
+        }
+        Action::Text { .. } | Action::Space => {
+            if pressed {
+                key.background(alpha(style.accent.background, 0.30))
+                    .border(1.0, alpha(style.accent.background, 0.65))
+                    .into()
+            } else {
+                key.held_control(true, false).into()
+            }
+        }
+        _ => {
+            if pressed {
+                key.background(Paint::Foreground(0.24)).into()
+            } else {
+                key.background(Paint::Foreground(0.06)).inset().into()
+            }
         }
     }
 }

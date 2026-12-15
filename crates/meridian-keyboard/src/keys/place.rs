@@ -293,6 +293,24 @@ impl Keys {
             .namespace(NAMESPACE)
     }
 
+    pub(super) fn grid_origin_x(&self, display: &Output) -> f32 {
+        if self.mode == Mode::OneHanded && self.one_handed_side == crate::kept::Side::Right {
+            let content_width =
+                (display.width - 2 * self.kept.docked_gap()) as f32 - PADDING.left - PADDING.right;
+            (content_width - one_handed_width(display) as f32).max(0.0)
+        } else {
+            0.0
+        }
+    }
+
+    pub(super) fn content_width(&self, display: &Output) -> f32 {
+        if self.mode == Mode::OneHanded {
+            (display.width - 2 * self.kept.docked_gap()) as f32 - PADDING.left - PADDING.right
+        } else {
+            self.grid.size.0
+        }
+    }
+
     pub(super) fn plate(&self, style: &Style, display: &Output) -> View<Message> {
         let row = self.row_height(display) as f32;
         let floating = self.mode == Mode::Floating;
@@ -300,7 +318,7 @@ impl Keys {
         if floating {
             content.push(handle());
         }
-        let mut content = column(content);
+        let mut content = overlay![column(content), ..self.preview_overlay(style, display)];
         if self.mode == Mode::Centred {
             content = content
                 .min_size(self.centred_now(display) as f32, 0.0)

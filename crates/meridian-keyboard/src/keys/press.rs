@@ -1,31 +1,38 @@
 //! Presses on the keys, read on the grid for fingers and the pointer alike:
-//! the key a finger came down on types as it lifts, though it drifted
-//! meanwhile, and another finger coming down types it at once, as thumbs
-//! roll from key to key. Moved off a letter, a finger glides a word
-//! instead; slid along the space bar it moves the cursor, and slid left
-//! from Backspace it deletes a word for each key it goes. Held on a letter,
-//! it offers the letter's accents, and slid onto one and lifted types it;
-//! lifted where it was, the accents stay to be tapped, but for a letter's
-//! digit, which is offered first and typed. Held on shift or a modifier, it
-//! holds that for the keys other fingers type.
+//! multi-touch rollover commits the prior non-modifier key immediately as a
+//! second finger lands while keeping modifiers and page chords active; sliding
+//! from Shift or `?123` to a target key enters a single chorded character;
+//! Spacebar horizontal swipes move the cursor after an axis-locked deadzone;
+//! Backspace swipes left for whole words without pre-deleting a character;
+//! long presses open wrapped two-row accent cards with immediate hit-testing.
 
 use std::time::Duration;
 
 use meridian_toolkit::{
-    Align, Finger, Insets, Phase, Placed as PopoverPlaced, Side, Timer, Touch, View, WidgetInput,
-    WidgetLayout, WidgetLook, label, row, style::Tier, surface::WidgetMaterial,
+    Align, Finger, Haptic, Insets, Phase, Placed as PopoverPlaced, Side, Timer, Touch, View,
+    WidgetInput, WidgetLayout, WidgetLook, column, label, row,
+    style::{Style, Tier, alpha},
+    surface::{Output, WidgetMaterial},
 };
 use meridian_typing::{Key as Pressed, Modifiers, Named};
 
-use super::{Keys, Message, holds, look};
-use crate::layout::{Action, Key};
+use super::{
+    Grid, Keys, Message, Shift, Shown, holds, look,
+    toolbar::{TOOLBAR_BELOW, TOOLBAR_HEIGHT},
+};
+use crate::layout::{Action, Control, Key, Page};
 
 const LONG_PRESS: Duration = Duration::from_millis(400);
-const CURSOR_STEP: f32 = 16.0;
 const NEAR: f32 = 8.0;
+const HORIZONTAL_SLOP: f32 = 18.0;
+const VERTICAL_SLOP: f32 = 12.0;
+const SPACE_SWIPE_DEADZONE: f32 = 26.0;
+const SPACE_AXIS_RATIO: f32 = 1.8;
+const BACKSPACE_AXIS_RATIO: f32 = 1.5;
 const ACCENT: (f32, f32) = (44.0, 52.0);
 const ACCENT_MARGIN: f32 = 3.0;
 const CARD_PADDING: f32 = 4.0;
+const ACCENTS_PER_ROW: usize = 6;
 
 /// A finger, or the pointer's button, down on the keys.
 pub struct Press {
@@ -41,6 +48,12 @@ pub struct Press {
     pub(super) gliding: bool,
     pub(super) path: Vec<(f32, f32)>,
     offering: bool,
+    sliding_cursor: bool,
+    slide_anchor_x: f32,
+    chord_page: Option<Page>,
+    chord_used: bool,
+    pub(super) chord_target: Option<usize>,
+    slide_shift: bool,
 }
 
 /// The accents a letter held offers, over it.
@@ -65,33 +78,19 @@ impl Keys {
     }
 
     fn begin(&mut self, finger: Finger, at: (f32, f32)) {
-        // A finger down beside the accents only puts them away.
         if self.put_accents_away() {
             return;
         }
-        // A glide on its way ends as another finger comes down.
         let glides: Vec<Press> = self.presses.extract_if(.., |press| press.gliding).collect();
         for glide in &glides {
             self.end_glide(glide);
         }
-        // The keys under the other fingers type now, before this one's,
-        // but for shift and the modifiers, which go on holding.
-        let mut rolled = Vec::new();
-        for press in &mut self.presses {
-            if press.done || self.grid.holds(press.key) {
-                continue;
-            }
-            press.done = true;
-            press.held = None;
-            if let Some(key) = press.key {
-                rolled.push((key, press.moved));
-            }
-        }
-        for (key, moved) in rolled {
-            self.let_go_of_key(key);
-            self.type_key(key, moved);
-        }
+        self.roll_existing_presses();
+
         let key = self.key_at(at);
+        if key.is_some() {
+            self.feel(Haptic::Key);
+        }
         let id = self.pressed;
         self.pressed += 1;
         let mut press = Press {
@@ -106,102 +105,194 @@ impl Keys {
             gliding: false,
             path: vec![at],
             offering: false,
+            sliding_cursor: false,
+            slide_anchor_x: at.0,
+            chord_page: None,
+            chord_used: false,
+            chord_target: None,
+            slide_shift: false,
         };
         if let Some(index) = key {
-            let placed = &self.grid.keys[index].key;
-            let offers = !placed.offers().is_empty();
-            match placed.action {
-                Action::Backspace => {
-                    press.done = true;
-                    self.start_deleting();
-                }
-                Action::Text { .. } => {
-                    self.previewed = Some(index);
-                    if offers {
-                        press.held = Some(self.sender.after(LONG_PRESS, Message::Held(id)));
-                    }
-                }
-                _ => {
-                    if offers {
-                        press.held = Some(self.sender.after(LONG_PRESS, Message::Held(id)));
-                    }
-                }
-            }
+            self.setup_press_key(&mut press, index, id);
         }
         self.presses.push(press);
     }
 
+    fn roll_existing_presses(&mut self) {
+        let mut rolled = Vec::new();
+        for press in &mut self.presses {
+            if press.chord_page.is_some() {
+                press.chord_used = true;
+                continue;
+            }
+            if press.done || press.offering || press.sliding_cursor || self.grid.holds(press.key) {
+                continue;
+            }
+            press.done = true;
+            press.held = None;
+            if let Some(key) = press.key {
+                rolled.push((key, press.moved));
+            }
+        }
+        for (key, moved) in rolled {
+            self.let_go_of_key(key);
+            if self.grid.keys.get(key).map(|placed| &placed.key.action) == Some(&Action::Backspace)
+            {
+                self.stop_repeat();
+                self.backspace_once();
+            } else {
+                self.type_key(key, moved);
+            }
+        }
+    }
+
+    fn setup_press_key(&mut self, press: &mut Press, index: usize, id: u64) {
+        let placed = &self.grid.keys[index].key;
+        let offers = !placed.offers().is_empty();
+        let action = placed.action.clone();
+        match action {
+            Action::Backspace => self.start_repeat(Action::Backspace),
+            Action::Control(control) if is_repeatable_control(control) => {
+                self.start_repeat(Action::Control(control));
+            }
+            Action::Shift => press.slide_shift = true,
+            Action::Page(target) if is_chordable_page(self.page, target) => {
+                press.chord_page = Some(self.page);
+                press.done = true;
+                press.key = None;
+                press.pressed = false;
+                self.page = target;
+                self.show_page_keeping_presses();
+            }
+            Action::Text { .. } => {
+                self.previewed = Some(index);
+                if offers {
+                    press.held = Some(self.sender.after(LONG_PRESS, Message::Held(id)));
+                }
+            }
+            _ => {
+                if offers {
+                    press.held = Some(self.sender.after(LONG_PRESS, Message::Held(id)));
+                }
+            }
+        }
+    }
+
     fn moved(&mut self, finger: Finger, at: (f32, f32)) {
-        // A glide or a slide is one finger's.
-        let [press] = self.presses.as_mut_slice() else {
+        let Some(idx) = self.presses.iter().position(|press| press.finger == finger) else {
             return;
         };
-        if press.finger != finger {
-            return;
-        }
-        if press.offering {
-            let from = press.from;
+        if self.presses[idx].offering {
+            let from = self.presses[idx].from;
             self.slide_over_accents(from, at);
             return;
         }
-        if press.gliding {
-            press.path.push(at);
+        if self.presses[idx].gliding {
+            self.presses[idx].path.push(at);
             return;
         }
-        let Some(key) = press.key else {
+        if self.presses[idx].chord_page.is_some() || self.presses[idx].slide_shift {
+            self.slide_chord(idx, at);
+            return;
+        }
+        let Some(key) = self.presses[idx].key else {
             return;
         };
-        let (dx, dy) = (at.0 - press.from.0, at.1 - press.from.1);
+        let (dx, dy) = (
+            at.0 - self.presses[idx].from.0,
+            at.1 - self.presses[idx].from.1,
+        );
         if dx.hypot(dy) > NEAR {
-            press.held = None;
+            self.presses[idx].held = None;
         }
-        let done = press.done;
+        let done = self.presses[idx].done;
+        let single_finger = self.presses.len() == 1;
         match self.grid.keys[key].key.action.clone() {
-            Action::Space if !done => self.slide_cursor(dx),
-            Action::Backspace => self.delete_words(key, -dx),
-            Action::Text { .. } if !done && self.glides_from(key, dx.hypot(dy)) => {
+            Action::Space if !done => self.slide_cursor(idx, at.0, dx, dy),
+            Action::Backspace => self.delete_words(idx, key, dx, dy),
+            Action::Text { .. }
+                if single_finger && !done && self.glides_from(key, dx.hypot(dy)) =>
+            {
                 self.begin_glide(at);
             }
             _ => {}
         }
     }
 
-    fn slide_cursor(&mut self, dx: f32) {
-        let steps = (dx / CURSOR_STEP).trunc() as i32;
-        let Some(press) = self.presses.first_mut() else {
-            return;
+    fn slide_chord(&mut self, idx: usize, at: (f32, f32)) {
+        let from = self.presses[idx].from;
+        let moved_enough = (at.0 - from.0).hypot(at.1 - from.1) > NEAR;
+        let origin_key = self.presses[idx].key;
+        let target = moved_enough
+            .then(|| self.key_at(at))
+            .flatten()
+            .filter(|&k| {
+                Some(k) != origin_key
+                    && self.grid.keys.get(k).is_some_and(|placed| {
+                        !matches!(placed.key.action, Action::Shift | Action::Page(_))
+                    })
+            });
+        let changed = self.presses[idx].chord_target != target;
+        self.presses[idx].chord_target = target;
+        if changed {
+            self.previewed = target.filter(|&k| {
+                self.grid
+                    .keys
+                    .get(k)
+                    .is_some_and(|placed| matches!(placed.key.action, Action::Text { .. }))
+            });
+        }
+    }
+
+    fn slide_cursor(&mut self, idx: usize, x: f32, dx: f32, dy: f32) {
+        let step_px = self.space_step_px();
+        let (mut anchor_x, sliding) = {
+            let press = &self.presses[idx];
+            (press.slide_anchor_x, press.sliding_cursor)
         };
-        if press.moved == steps {
+        let delta = if sliding {
+            space_cursor_delta(&mut anchor_x, x, step_px)
+        } else {
+            if !activates_space_swipe(dx, dy) {
+                return;
+            }
+            anchor_x = x;
+            self.presses[idx].sliding_cursor = true;
+            if dx >= 0.0 { 1 } else { -1 }
+        };
+        self.presses[idx].slide_anchor_x = anchor_x;
+        if delta == 0 {
             return;
         }
-        while press.moved != steps {
-            let (named, step) = if press.moved < steps {
-                (Named::Right, 1)
-            } else {
-                (Named::Left, -1)
-            };
+        let named = if delta > 0 { Named::Right } else { Named::Left };
+        for _ in 0..delta.abs() {
             self.seat.press(Pressed::Named(named), Modifiers::NONE);
-            press.moved += step;
+            self.feel(Haptic::Key);
         }
+        self.presses[idx].moved += delta;
         self.typed_other();
     }
 
-    fn delete_words(&mut self, key: usize, left: f32) {
+    fn space_step_px(&self) -> f32 {
+        let letter_width = self.grid.size.0 / self.grid.columns.max(1) as f32 * 4.0;
+        (letter_width * 0.45).clamp(16.0, 28.0)
+    }
+
+    fn delete_words(&mut self, idx: usize, key: usize, dx: f32, dy: f32) {
         let Some(width) = self.key_width(key) else {
             return;
         };
-        let words = (left / width + 0.5).floor() as i32;
-        let Some(press) = self.presses.first_mut() else {
-            return;
-        };
-        if words <= press.moved {
+        let words = backspace_word_count(dx, dy, width);
+        if words <= self.presses[idx].moved {
             return;
         }
-        self.repeating = None;
-        while press.moved < words {
+        self.stop_repeat();
+        self.presses[idx].done = true;
+        while self.presses[idx].moved < words {
             self.seat
                 .press(Pressed::Named(Named::BackSpace), Modifiers::CONTROL);
-            press.moved += 1;
+            self.feel(Haptic::Key);
+            self.presses[idx].moved += 1;
         }
         self.typed_other();
     }
@@ -225,15 +316,74 @@ impl Keys {
             }
             return;
         }
+        if let Some(origin) = press.chord_page {
+            self.finish_page_chord(origin, press.chord_target, press.chord_used, cancelled);
+            return;
+        }
+        if press.slide_shift
+            && let Some(target) = press.chord_target
+        {
+            self.previewed = None;
+            if !cancelled {
+                self.shift = Shift::Once;
+                self.type_key(target, 0);
+            }
+            return;
+        }
+        self.finish_regular_press(&press, cancelled);
+    }
+
+    fn finish_page_chord(
+        &mut self,
+        origin: Page,
+        target: Option<usize>,
+        used: bool,
+        cancelled: bool,
+    ) {
+        self.previewed = None;
+        if !cancelled && let Some(index) = target {
+            self.type_key(index, 0);
+        }
+        if target.is_some() || used || cancelled {
+            self.page = origin;
+            self.show_page_keeping_presses();
+        }
+    }
+
+    fn finish_regular_press(&mut self, press: &Press, cancelled: bool) {
         let Some(key) = press.key else {
             return;
         };
         self.let_go_of_key(key);
-        if self.grid.keys[key].key.action == Action::Backspace {
-            self.repeating = None;
+        let action = self
+            .grid
+            .keys
+            .get(key)
+            .map(|placed| placed.key.action.clone());
+        if action.as_ref().is_some_and(is_repeatable_action) {
+            self.stop_repeat();
         }
-        if !cancelled && !press.done {
+        if cancelled || press.done || press.sliding_cursor {
+            return;
+        }
+        if action == Some(Action::Backspace) {
+            self.backspace_once();
+        } else {
             self.type_key(key, press.moved);
+        }
+    }
+
+    pub(super) fn mark_repeating_done(&mut self, action: &Action) {
+        for press in &mut self.presses {
+            if let Some(key) = press.key
+                && self
+                    .grid
+                    .keys
+                    .get(key)
+                    .is_some_and(|placed| &placed.key.action == action)
+            {
+                press.done = true;
+            }
         }
     }
 
@@ -270,36 +420,18 @@ impl Keys {
     }
 
     pub(super) fn let_go_of_presses(&mut self) {
-        self.repeating = None;
+        self.stop_repeat();
         self.presses.clear();
         self.put_accents_away();
         self.previewed = None;
     }
 
     pub(super) fn key_place(&self, index: usize) -> Option<(f32, f32, f32, f32)> {
-        let placed = self.grid.keys.get(index)?;
-        let (width, height) = self.grid.size;
-        let column = width / self.grid.columns.max(1) as f32;
-        let row = height / self.grid.rows.max(1) as f32;
-        Some((
-            placed.column as f32 * column + look::KEY_MARGIN,
-            placed.row as f32 * row + look::KEY_MARGIN,
-            placed.span as f32 * column - 2.0 * look::KEY_MARGIN,
-            row - 2.0 * look::KEY_MARGIN,
-        ))
+        self.grid.key_place(index)
     }
 
-    fn key_at(&self, (x, y): (f32, f32)) -> Option<usize> {
-        (0..self.grid.keys.len())
-            .filter_map(|index| {
-                let (left, top, width, height) = self.key_place(index)?;
-                let away_x = (left - x).max(x - left - width).max(0.0);
-                let away_y = (top - y).max(y - top - height).max(0.0);
-                Some((index, away_x.hypot(away_y)))
-            })
-            .filter(|&(_, away)| away <= NEAR)
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(index, _)| index)
+    fn key_at(&self, at: (f32, f32)) -> Option<usize> {
+        hit_test_grid(&self.grid, at)
     }
 
     pub(super) fn let_go_of_key(&mut self, key: usize) {
@@ -328,6 +460,7 @@ impl Keys {
             return;
         };
         self.let_go_of_key(key);
+        self.feel(Haptic::Press);
         let upper = self.upper();
         let placed = &self.grid.keys[key].key;
         let choices = placed
@@ -363,26 +496,20 @@ impl Keys {
         }
     }
 
-    fn accent_at(&self, (x, y): (f32, f32)) -> Option<usize> {
+    fn accent_at(&self, at: (f32, f32)) -> Option<usize> {
         let offered = self.offered.as_ref()?;
-        let placed = offered.placed?;
-        let (key_x, key_y, _, _) = self.key_place(offered.key)?;
-        let (left, top) = (key_x + placed.x, key_y + placed.y);
-        let (width, height) = ACCENT;
-        let bottom = top + CARD_PADDING + ACCENT_MARGIN + height;
-        if y > bottom + height {
-            return None;
-        }
-        (0..offered.choices.len())
-            .map(|index| {
-                let from = left
-                    + CARD_PADDING
-                    + ACCENT_MARGIN
-                    + index as f32 * (width + 2.0 * ACCENT_MARGIN);
-                (index, (from - x).max(x - from - width).max(0.0))
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(index, _)| index)
+        let (key_x, key_y, key_w, _) = self.key_place(offered.key)?;
+        let (cols, rows) = accent_grid(offered.choices.len());
+        let origin = if let Some(placed) = offered.placed {
+            (key_x + placed.x, key_y + placed.y)
+        } else {
+            let (card_w, card_h) = accent_card_size(cols, rows);
+            let left =
+                (key_x + (key_w - card_w) / 2.0).clamp(0.0, (self.grid.size.0 - card_w).max(0.0));
+            let top = key_y - card_h - 4.0;
+            (left, top)
+        };
+        accent_choice_at(offered.choices.len(), origin, at)
     }
 
     fn type_picked_accent(&mut self) {
@@ -406,52 +533,86 @@ impl Keys {
         self.offered.take().is_some()
     }
 
-    pub(super) fn previewing(
-        &self,
-        index: usize,
-        key: View<Message>,
-        text: String,
-    ) -> View<Message> {
-        let Some((_, _, width, height)) = self.key_place(index) else {
-            return key;
-        };
-        // As wide as the key and a little more, as tall as it again, its
-        // bottom half way down the key.
-        let preview = label(text)
-            .font(look::font(30.0))
-            .align(Align::Center, Align::Center)
-            .min_size((width * 1.25).max(48.0).round(), (height * 1.4).round())
-            .part(Tier::Menu)
-            .radius(look::CARD_RADIUS);
-        key.popover(Side::Top, preview)
-            .popover_offset(0.0, (height / 2.0).round())
-            .passive_popover()
+    /// In-surface magnified key preview positioned directly above the pressed key.
+    pub(super) fn preview_overlay(&self, style: &Style, display: &Output) -> Option<View<Message>> {
+        if self.shown != Shown::Keys || self.resizing || self.offered.is_some() {
+            return None;
+        }
+        let index = self.previewed?;
+        let text = previewed(&self.grid.keys.get(index)?.key, self.upper())?;
+        let (kx, ky, kw, kh) = self.key_place(index)?;
+        let pw = (kw * 1.25).clamp(46.0, 68.0).round();
+        let ph = (kh * 1.35).clamp(52.0, 74.0).round();
+        let origin_x = self.grid_origin_x(display);
+        let origin_y = TOOLBAR_HEIGHT + TOOLBAR_BELOW;
+        let max_x = (self.content_width(display) - pw).max(0.0);
+        let px = (origin_x + kx + (kw - pw) / 2.0).clamp(0.0, max_x).round();
+        let py = (origin_y + ky - ph + kh * 0.25).max(0.0).round();
+        Some(
+            label(text)
+                .font(look::font(28.0).bold())
+                .align(Align::Center, Align::Center)
+                .min_size(pw, ph)
+                .radius(look::CARD_RADIUS)
+                .part(Tier::Menu)
+                .border(1.0, alpha(style.accent.background, 0.45))
+                .position(px, py)
+                .align(Align::Start, Align::Start)
+                .into(),
+        )
     }
 }
 
 pub(super) fn offering(key: View<Message>, offered: &Offered) -> View<Message> {
-    let choices = offered.choices.iter().enumerate().map(|(index, text)| {
-        let choice = label(text.clone())
-            .font(look::font(20.0))
-            .align(Align::Center, Align::Center)
-            .min_size(ACCENT.0, ACCENT.1)
-            .margin(Insets::all(ACCENT_MARGIN))
-            .radius(look::KEY_RADIUS);
-        let choice = if offered.picked == Some(index) {
-            choice.held_control(true, true)
-        } else {
-            choice.control(true)
-        };
-        choice.on_press(Message::Accent(index))
-    });
-    let card = row![row(choices).margin(Insets::all(CARD_PADDING))]
-        .part(Tier::Menu)
-        .radius(look::CARD_RADIUS);
+    let (cols, rows) = accent_grid(offered.choices.len());
+    let build_row = |indices: std::ops::Range<usize>| {
+        row(indices.map(|index| {
+            let text = &offered.choices[index];
+            let choice = label(text.clone())
+                .font(look::font(20.0))
+                .align(Align::Center, Align::Center)
+                .min_size(ACCENT.0, ACCENT.1)
+                .margin(Insets::all(ACCENT_MARGIN))
+                .radius(look::KEY_RADIUS);
+            let choice = if offered.picked == Some(index) {
+                choice.held_control(true, true)
+            } else {
+                choice.control(true)
+            };
+            choice.on_press(Message::Accent(index))
+        }))
+    };
+    let body: View<Message> = if rows == 1 {
+        build_row(0..offered.choices.len())
+            .margin(Insets::all(CARD_PADDING))
+            .into()
+    } else {
+        // Put the first row (digits and primary accents) on the bottom, closest to the key.
+        let top_row = build_row(cols..offered.choices.len());
+        let bottom_row = build_row(0..cols);
+        column![top_row, bottom_row]
+            .margin(Insets::all(CARD_PADDING))
+            .into()
+    };
+    let card = row![body].part(Tier::Menu).radius(look::CARD_RADIUS);
     key.popover(Side::Top, card)
         .on_popover_placed(Message::AccentsPlaced)
 }
 
-impl super::Grid {
+impl Grid {
+    pub(super) fn key_place(&self, index: usize) -> Option<(f32, f32, f32, f32)> {
+        let placed = self.keys.get(index)?;
+        let (width, height) = self.size;
+        let column = width / self.columns.max(1) as f32;
+        let row = height / self.rows.max(1) as f32;
+        Some((
+            placed.column as f32 * column + look::KEY_MARGIN,
+            placed.row as f32 * row + look::KEY_MARGIN,
+            placed.span as f32 * column - 2.0 * look::KEY_MARGIN,
+            row - 2.0 * look::KEY_MARGIN,
+        ))
+    }
+
     fn holds(&self, key: Option<usize>) -> bool {
         key.and_then(|key| self.keys.get(key))
             .is_some_and(|placed| holds(&placed.key.action))
@@ -462,5 +623,231 @@ pub(super) fn previewed(key: &Key, upper: bool) -> Option<String> {
     match &key.action {
         Action::Text { plain, shifted } => Some(if upper { shifted } else { plain }.clone()),
         _ => None,
+    }
+}
+
+fn is_repeatable_control(control: Control) -> bool {
+    matches!(
+        control,
+        Control::Left | Control::Right | Control::Up | Control::Down | Control::Delete
+    )
+}
+
+fn is_repeatable_action(action: &Action) -> bool {
+    matches!(action, Action::Backspace)
+        || matches!(action, Action::Control(control) if is_repeatable_control(*control))
+}
+
+fn is_chordable_page(from: Page, to: Page) -> bool {
+    matches!(
+        (from, to),
+        (Page::Letters, Page::Numbers) | (Page::Numbers, Page::Symbols)
+    )
+}
+
+fn hit_test_grid(grid: &Grid, (x, y): (f32, f32)) -> Option<usize> {
+    (0..grid.keys.len())
+        .filter_map(|index| {
+            let (left, top, width, height) = grid.key_place(index)?;
+            let away_x = (left - x).max(x - left - width).max(0.0);
+            let away_y = (top - y).max(y - top - height).max(0.0);
+            (away_x <= HORIZONTAL_SLOP && away_y <= VERTICAL_SLOP)
+                .then_some((index, away_x.hypot(away_y * 1.25)))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(index, _)| index)
+}
+
+fn activates_space_swipe(dx: f32, dy: f32) -> bool {
+    dx.abs() >= SPACE_SWIPE_DEADZONE && dx.abs() >= SPACE_AXIS_RATIO * dy.abs()
+}
+
+fn space_cursor_delta(anchor_x: &mut f32, x: f32, step_px: f32) -> i32 {
+    let mut delta = 0;
+    while x - *anchor_x >= step_px {
+        *anchor_x += step_px;
+        delta += 1;
+    }
+    while *anchor_x - x >= step_px {
+        *anchor_x -= step_px;
+        delta -= 1;
+    }
+    delta
+}
+
+fn backspace_word_count(dx: f32, dy: f32, key_width: f32) -> i32 {
+    let left = -dx;
+    if left < key_width * 0.45 || dx.abs() < BACKSPACE_AXIS_RATIO * dy.abs() {
+        return 0;
+    }
+    ((left - key_width * 0.45) / key_width).floor() as i32 + 1
+}
+
+fn accent_grid(count: usize) -> (usize, usize) {
+    if count <= ACCENTS_PER_ROW {
+        (count.max(1), 1)
+    } else {
+        (count.div_ceil(2), 2)
+    }
+}
+
+fn accent_card_size(cols: usize, rows: usize) -> (f32, f32) {
+    let cell_w = ACCENT.0 + 2.0 * ACCENT_MARGIN;
+    let cell_h = ACCENT.1 + 2.0 * ACCENT_MARGIN;
+    (
+        2.0 * CARD_PADDING + cols as f32 * cell_w,
+        2.0 * CARD_PADDING + rows as f32 * cell_h,
+    )
+}
+
+fn accent_choice_at(count: usize, (left, top): (f32, f32), (x, y): (f32, f32)) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    let (cols, rows) = accent_grid(count);
+    let cell_w = ACCENT.0 + 2.0 * ACCENT_MARGIN;
+    let cell_h = ACCENT.1 + 2.0 * ACCENT_MARGIN;
+    let bottom = top + CARD_PADDING + rows as f32 * cell_h;
+    if y > bottom + ACCENT.1 {
+        return None;
+    }
+    (0..count)
+        .map(|index| {
+            let (col, visual_row) = if rows == 1 {
+                (index, 0)
+            } else if index < cols {
+                (index, 1)
+            } else {
+                (index - cols, 0)
+            };
+            let cx = left + CARD_PADDING + ACCENT_MARGIN + col as f32 * cell_w;
+            let cy = top + CARD_PADDING + ACCENT_MARGIN + visual_row as f32 * cell_h;
+            let dx = (cx - x).max(x - cx - ACCENT.0).max(0.0);
+            let dy = (cy - y).max(y - cy - ACCENT.1).max(0.0);
+            (index, dx.hypot(dy))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(index, _)| index)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keys::Placed;
+
+    fn sample_grid(split: bool) -> Grid {
+        let mut keys = vec![
+            Placed {
+                key: Key::new(Action::Control(Control::Escape), 4),
+                column: 0,
+                span: 4,
+                row: 0,
+            },
+            Placed {
+                key: Key::new(
+                    Action::Text {
+                        plain: "q".into(),
+                        shifted: "Q".into(),
+                    },
+                    4,
+                ),
+                column: 4,
+                span: 4,
+                row: 0,
+            },
+        ];
+        let right_col = if split { 40 } else { 8 };
+        keys.push(Placed {
+            key: Key::new(Action::Backspace, 6),
+            column: right_col,
+            span: 6,
+            row: 0,
+        });
+        Grid {
+            keys,
+            columns: if split { 46 } else { 14 },
+            rows: 1,
+            size: (if split { 920.0 } else { 280.0 }, 50.0),
+        }
+    }
+
+    #[test]
+    fn gutter_hit_slop_catches_edge_taps_while_split_center_void_stays_dead() {
+        let docked = sample_grid(false);
+        // 10 px left of the Esc visual rect still hits Esc via horizontal slop.
+        assert_eq!(hit_test_grid(&docked, (-5.0, 25.0)), Some(0));
+        // Right in the 6 px gutter between Esc and Q hits the nearer key.
+        assert_eq!(hit_test_grid(&docked, (79.0, 25.0)), Some(0));
+        assert_eq!(hit_test_grid(&docked, (81.0, 25.0)), Some(1));
+
+        let split = sample_grid(true);
+        // Center void between column 8 (160 px) and column 40 (800 px) stays dead.
+        assert_eq!(hit_test_grid(&split, (480.0, 25.0)), None);
+    }
+
+    #[test]
+    fn space_swipe_requires_deadzone_and_horizontal_axis_lock() {
+        assert!(!activates_space_swipe(20.0, 0.0));
+        assert!(!activates_space_swipe(30.0, 25.0));
+        assert!(activates_space_swipe(28.0, 5.0));
+        assert!(activates_space_swipe(-30.0, -8.0));
+    }
+
+    #[test]
+    fn space_cursor_reversals_across_origin_are_symmetric() {
+        let step = 20.0;
+        let mut anchor = 200.0;
+        // Swipe right 2 steps (200 -> 240).
+        assert_eq!(space_cursor_delta(&mut anchor, 219.0, step), 0);
+        assert_eq!(space_cursor_delta(&mut anchor, 220.0, step), 1);
+        assert_eq!(space_cursor_delta(&mut anchor, 240.0, step), 1);
+        assert!((anchor - 240.0).abs() < f32::EPSILON);
+        // Reverse left 1 px at a time across the origin (240 -> 180): strictly 1 step per 20 px.
+        let mut left_steps = 0;
+        for px in (180..240).rev() {
+            let delta = space_cursor_delta(&mut anchor, px as f32, step);
+            assert!(delta == 0 || delta == -1, "unexpected jump {delta} at {px}");
+            left_steps += delta;
+        }
+        assert_eq!(left_steps, -3);
+        assert!((anchor - 180.0).abs() < f32::EPSILON);
+        // Reverse right again across the origin (180 -> 220): strictly +1 step per 20 px.
+        let mut right_steps = 0;
+        for px in 181..=220 {
+            let delta = space_cursor_delta(&mut anchor, px as f32, step);
+            assert!(delta == 0 || delta == 1, "unexpected jump {delta} at {px}");
+            right_steps += delta;
+        }
+        assert_eq!(right_steps, 2);
+        assert!((anchor - 220.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn backspace_swipe_left_ignores_tiny_jitter_and_counts_words_cleanly() {
+        let width = 60.0;
+        assert_eq!(backspace_word_count(-10.0, 0.0, width), 0);
+        assert_eq!(backspace_word_count(-35.0, 30.0, width), 0);
+        assert_eq!(backspace_word_count(-30.0, 0.0, width), 1);
+        assert_eq!(backspace_word_count(-95.0, 2.0, width), 2);
+    }
+
+    #[test]
+    fn wide_accents_wrap_into_two_rows_with_bottom_row_primary_and_immediate_hit_test() {
+        assert_eq!(accent_grid(4), (4, 1));
+        assert_eq!(accent_grid(10), (5, 2));
+        let origin = (100.0, 20.0);
+        // Choice 0 is at the bottom-left (visual row 1, col 0); choice 5 is at top-left (visual row 0, col 0).
+        let cell_w = ACCENT.0 + 2.0 * ACCENT_MARGIN;
+        let cell_h = ACCENT.1 + 2.0 * ACCENT_MARGIN;
+        let bottom_left = (
+            origin.0 + CARD_PADDING + ACCENT_MARGIN + 10.0,
+            origin.1 + CARD_PADDING + cell_h + ACCENT_MARGIN + 10.0,
+        );
+        let top_second = (
+            origin.0 + CARD_PADDING + cell_w + ACCENT_MARGIN + 10.0,
+            origin.1 + CARD_PADDING + ACCENT_MARGIN + 10.0,
+        );
+        assert_eq!(accent_choice_at(10, origin, bottom_left), Some(0));
+        assert_eq!(accent_choice_at(10, origin, top_second), Some(6));
     }
 }
