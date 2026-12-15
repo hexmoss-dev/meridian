@@ -26,7 +26,7 @@ const CHANGES: WatchFlags = WatchFlags::CLOSE_WRITE
 
 /// Files and folders followed together.
 pub struct Watch {
-    fd: OwnedFd,
+    fd: async_io::Async<OwnedFd>,
     watched: Vec<Watched>,
 }
 
@@ -42,8 +42,9 @@ impl Watch {
     /// # Errors
     /// When inotify cannot be had.
     pub fn new() -> io::Result<Self> {
+        let fd = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK)?;
         Ok(Self {
-            fd: inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK)?,
+            fd: async_io::Async::new(fd)?,
             watched: Vec::new(),
         })
     }
@@ -97,7 +98,7 @@ impl Watch {
                 return;
             }
         }
-        let _ = inotify::remove_watch(&self.fd, watched.descriptor);
+        let _ = inotify::remove_watch(self.fd.get_ref(), watched.descriptor);
         self.watched.remove(at);
     }
 
@@ -112,12 +113,12 @@ impl Watch {
             if !changes.is_empty() {
                 return Ok(changes);
             }
-            async_io::Async::new(self.fd.as_fd())?.readable().await?;
+            self.fd.readable().await?;
         }
     }
 
     fn watch(&mut self, folder: &Path) -> io::Result<&mut Watched> {
-        let descriptor = inotify::add_watch(&self.fd, folder, CHANGES)?;
+        let descriptor = inotify::add_watch(self.fd.get_ref(), folder, CHANGES)?;
         let at = self
             .watched
             .iter()
@@ -138,10 +139,33 @@ impl Watch {
     /// away, which ends following it.
     pub fn changes(&mut self) -> Vec<PathBuf> {
         let mut buffer = [MaybeUninit::<u8>::uninit(); 4096];
-        let mut reader = inotify::Reader::new(&self.fd, &mut buffer);
+        let mut reader = inotify::Reader::new(self.fd.get_ref(), &mut buffer);
         let mut changed: Vec<PathBuf> = Vec::new();
         let mut gone = Vec::new();
-        while let Ok(event) = reader.next() {
+        let mut push_unique = |path: PathBuf| {
+            if !changed.contains(&path) {
+                changed.push(path);
+            }
+        };
+        loop {
+            let event = match reader.next() {
+                Ok(event) => event,
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(_) => break,
+            };
+            if event.events().contains(ReadFlags::QUEUE_OVERFLOW) {
+                for watched in &self.watched {
+                    match &watched.names {
+                        Some(names) => {
+                            for name in names {
+                                push_unique(watched.folder.join(name));
+                            }
+                        }
+                        None => push_unique(watched.folder.clone()),
+                    }
+                }
+                continue;
+            }
             let Some(watched) = self
                 .watched
                 .iter()
@@ -152,7 +176,7 @@ impl Watch {
             if event.events().contains(ReadFlags::IGNORED) {
                 gone.push(event.wd());
             }
-            let path = match event.file_name() {
+            match event.file_name() {
                 Some(name) => {
                     let name = std::ffi::OsStr::from_bytes(name.to_bytes());
                     if watched
@@ -162,13 +186,20 @@ impl Watch {
                     {
                         continue;
                     }
-                    watched.folder.join(name)
+                    push_unique(watched.folder.join(name));
                 }
-                None if watched.names.is_none() => watched.folder.clone(),
-                None => continue,
-            };
-            if !changed.contains(&path) {
-                changed.push(path);
+                None if watched.names.is_none() => push_unique(watched.folder.clone()),
+                None if event.events().intersects(
+                    ReadFlags::DELETE_SELF | ReadFlags::MOVE_SELF | ReadFlags::IGNORED,
+                ) =>
+                {
+                    if let Some(names) = &watched.names {
+                        for name in names {
+                            push_unique(watched.folder.join(name));
+                        }
+                    }
+                }
+                None => {}
             }
         }
         self.watched
@@ -188,7 +219,7 @@ fn folder_and_name(path: &Path) -> Option<(&Path, &OsStr)> {
 
 impl AsFd for Watch {
     fn as_fd(&self) -> BorrowedFd<'_> {
-        self.fd.as_fd()
+        self.fd.get_ref().as_fd()
     }
 }
 
@@ -283,5 +314,22 @@ mod tests {
         watch.folder(folder.path()).unwrap();
         fs::write(folder.path().join("b"), "b").unwrap();
         assert_eq!(watch.changes(), [folder.path().join("b")]);
+    }
+
+    #[test]
+    fn moving_parent_folder_emits_watched_file_path() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("dir");
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join("config.toml");
+        fs::write(&file, "a = 1").unwrap();
+        let mut watch = Watch::new().unwrap();
+        watch.file(&file).unwrap();
+        let moved = root.path().join("moved");
+        fs::rename(&dir, &moved).unwrap();
+        assert!(
+            watch.changes().contains(&file),
+            "moving watched file's parent directory must report the watched file"
+        );
     }
 }
