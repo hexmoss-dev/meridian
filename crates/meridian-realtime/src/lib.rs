@@ -255,39 +255,50 @@ fn prune_gone(keeper: &mut Keeper) {
 /// Called as the loop turns: renews realtime scheduling after a soft-limit
 /// demotion, rtkit watchdog demotion, or newly joined thread.
 pub fn keep() {
-    let mut keeper = keeper();
-    let Some(keeper) = keeper.as_mut() else {
-        return;
+    keep_with(ask);
+}
+
+fn keep_with(request: impl FnOnce(&[i32], u32, Option<Arc<str>>, u64)) {
+    let pending = {
+        let mut keeper = keeper();
+        let Some(keeper) = keeper.as_mut() else {
+            return;
+        };
+        let now = Instant::now();
+        handle_ran_long(keeper, now);
+        if keeper.asking || now < keeper.next_ask {
+            return;
+        }
+        if !keeper.due && now < keeper.looked + LOOK {
+            return;
+        }
+        keeper.looked = now;
+        prune_gone(keeper);
+        let has = !keeper.threads.is_empty()
+            && keeper
+                .threads
+                .iter()
+                .all(|&tid| thread_state(tid) == ThreadState::Realtime);
+        if keeper.had && !has && !keeper.due {
+            warn!("the loop lost realtime priority, asking again");
+            keeper.due = true;
+        }
+        keeper.had = has;
+        if keeper.due && !has && !keeper.threads.is_empty() {
+            keeper.due = false;
+            keeper.asking = true;
+            Some((
+                keeper.threads.clone(),
+                keeper.priority,
+                keeper.bus.clone(),
+                keeper.generation,
+            ))
+        } else {
+            None
+        }
     };
-    let now = Instant::now();
-    handle_ran_long(keeper, now);
-    if keeper.asking || now < keeper.next_ask {
-        return;
-    }
-    if !keeper.due && now < keeper.looked + LOOK {
-        return;
-    }
-    keeper.looked = now;
-    prune_gone(keeper);
-    let has = !keeper.threads.is_empty()
-        && keeper
-            .threads
-            .iter()
-            .all(|&tid| thread_state(tid) == ThreadState::Realtime);
-    if keeper.had && !has && !keeper.due {
-        warn!("the loop lost realtime priority, asking again");
-        keeper.due = true;
-    }
-    keeper.had = has;
-    if keeper.due && !has && !keeper.threads.is_empty() {
-        keeper.due = false;
-        keeper.asking = true;
-        ask(
-            &keeper.threads,
-            keeper.priority,
-            keeper.bus.clone(),
-            keeper.generation,
-        );
+    if let Some((threads, priority, bus, generation)) = pending {
+        request(&threads, priority, bus, generation);
     }
 }
 
@@ -562,6 +573,8 @@ extern "C" fn put_back(_: libc::c_int) {
 mod tests {
     use super::*;
 
+    static KEEPER_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn rtkit_clamps_time_nice_and_priority_without_raising_them() {
         assert_eq!(limits(None, None, None, 2), (200_000, -11, 2));
@@ -576,6 +589,9 @@ mod tests {
 
     #[test]
     fn join_persists_across_stop_and_leave_removes_it() {
+        let _serial = KEEPER_TEST_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let tid = 999_999_001;
         join(tid);
         stop();
@@ -610,6 +626,9 @@ mod tests {
 
     #[test]
     fn stale_rtkit_answer_does_not_clobber_newer_generation() {
+        let _serial = KEEPER_TEST_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
         let new_gen = {
             let mut guard = keeper();
@@ -653,5 +672,50 @@ mod tests {
         assert!(!should_try_direct(Answer::Granted, true));
         assert!(!should_try_direct(Answer::Absent, false));
         assert!(!should_try_direct(Answer::Refused, false));
+    }
+
+    #[test]
+    fn keep_drops_keeper_lock_before_requesting_renewal() {
+        let _serial = KEEPER_TEST_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        let self_tid = rustix::thread::gettid().as_raw_nonzero().get();
+        let generation = {
+            let mut guard = keeper();
+            let generation = GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+            *guard = Some(Keeper {
+                generation,
+                priority: 2,
+                threads: vec![self_tid],
+                bus: None,
+                asking: false,
+                had: false,
+                due: true,
+                next_ask: now,
+                looked: now,
+                ran_long: None,
+                refused: 0,
+            });
+            generation
+        };
+        let mut called = false;
+        keep_with(|_, _, _, req_gen| {
+            called = true;
+            assert_eq!(req_gen, generation);
+            assert!(
+                KEEPER.try_lock().is_ok(),
+                "KEEPER must not be held when spawning the worker"
+            );
+            answered(req_gen, &[], Answer::Refused);
+        });
+        assert!(called);
+        {
+            let guard = keeper();
+            let current = guard.as_ref().expect("keeper active");
+            assert!(!current.asking);
+            assert_eq!(current.refused, 1);
+        }
+        stop();
     }
 }
