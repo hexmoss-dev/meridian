@@ -13,7 +13,7 @@ pub use self::{
         external_volumes_in, has_active_siblings, is_external_drive, is_system_mount,
         pick_mount_point, removable_drives_in,
     },
-    ops::{holders, lock, mount, remove},
+    ops::{holders, holders_of, lock, mount, remove},
 };
 
 pub const UDISKS_SERVICE: &str = "org.freedesktop.UDisks2";
@@ -65,6 +65,14 @@ impl Volume {
         match &self.state {
             VolumeState::Mounted { mount_point, .. } => Some(mount_point.as_path()),
             VolumeState::Unmounted | VolumeState::Locked => None,
+        }
+    }
+
+    /// All active mount points of the volume, empty when unmounted or locked.
+    pub fn mount_points(&self) -> &[PathBuf] {
+        match &self.state {
+            VolumeState::Mounted { mount_points, .. } => mount_points.as_slice(),
+            VolumeState::Unmounted | VolumeState::Locked => &[],
         }
     }
 
