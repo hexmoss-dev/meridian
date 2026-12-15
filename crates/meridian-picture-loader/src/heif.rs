@@ -24,6 +24,9 @@ use crate::{MAX_DECODED, MAX_READ, Picture};
 const BRANDS: &[&[u8; 4]] = &[
     b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"mif1", b"msf1", b"avif",
 ];
+/// Caps total `iloc` extents parsed across all items so crafted headers with
+/// zero-byte extent fields cannot amplify memory or CPU usage.
+const MAX_ILOC_EXTENTS: usize = 16_384;
 
 /// Why a HEIF file was not read or decoded.
 #[derive(Debug, thiserror::Error)]
@@ -79,6 +82,10 @@ pub enum HeifError {
     Depth(u8),
     #[error("a number {0} bytes long")]
     FieldSize(usize),
+    #[error("too many item extents")]
+    TooManyExtents,
+    #[error("multiple item extents with zero length size")]
+    ZeroLengthExtents,
     #[error(transparent)]
     De265(#[from] De265Error),
     #[error(transparent)]
@@ -350,6 +357,7 @@ impl<'a> File<'a> {
         } else {
             reader.u32()?
         };
+        let mut total_extents = 0_usize;
         for _ in 0..count {
             let id = if version < 2 {
                 u32::from(reader.u16()?)
@@ -359,8 +367,16 @@ impl<'a> File<'a> {
             let method = if version == 0 { 0 } else { reader.u16()? & 0xF };
             reader.u16()?;
             let base = reader.number(base_size)?;
-            let mut extents = Vec::new();
-            for _ in 0..reader.u16()? {
+            let extent_count = usize::from(reader.u16()?);
+            if length_size == 0 && extent_count > 1 {
+                return Err(HeifError::ZeroLengthExtents);
+            }
+            total_extents = total_extents
+                .checked_add(extent_count)
+                .filter(|&total| total <= MAX_ILOC_EXTENTS)
+                .ok_or(HeifError::TooManyExtents)?;
+            let mut extents = Vec::with_capacity(extent_count);
+            for _ in 0..extent_count {
                 reader.number(index_size)?;
                 let offset = reader.number(offset_size)?;
                 let length = reader.number(length_size)?;
@@ -1164,6 +1180,43 @@ mod tests {
         assert!(
             matches!(file.bytes(1), Err(HeifError::Bytes(_))),
             "repeated full-file extents should be rejected"
+        );
+    }
+
+    #[test]
+    fn read_locations_rejects_zero_length_multiple_extents() {
+        let pitm = boxed(*b"pitm", &[0, 0, 0, 0, 0, 1]);
+        // version=0, offset_size=0, length_size=0, base_size=0, count=1,
+        // item_id=1, data_ref=0, extent_count=4 (0 bytes per extent).
+        let iloc = [0, 0, 0, 0, 0x00, 0x00, 0, 1, 0, 1, 0, 0, 0, 4];
+        let meta = boxed(
+            *b"meta",
+            &[&[0, 0, 0, 0][..], &pitm, &boxed(*b"iloc", &iloc)].concat(),
+        );
+        assert!(
+            matches!(File::read(&meta), Err(HeifError::ZeroLengthExtents)),
+            "length_size=0 with multiple extents must be rejected"
+        );
+    }
+
+    #[test]
+    fn read_locations_caps_total_extents() {
+        let pitm = boxed(*b"pitm", &[0, 0, 0, 0, 0, 1]);
+        let item_count: u16 = 16_385;
+        let mut iloc = vec![0, 0, 0, 0, 0x00, 0x00];
+        iloc.extend(item_count.to_be_bytes());
+        for id in 1..=item_count {
+            iloc.extend(id.to_be_bytes());
+            iloc.extend([0, 0]);
+            iloc.extend(1_u16.to_be_bytes());
+        }
+        let meta = boxed(
+            *b"meta",
+            &[&[0, 0, 0, 0][..], &pitm, &boxed(*b"iloc", &iloc)].concat(),
+        );
+        assert!(
+            matches!(File::read(&meta), Err(HeifError::TooManyExtents)),
+            "total iloc extents above cap must be rejected"
         );
     }
 
