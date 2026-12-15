@@ -146,15 +146,7 @@ pub struct Machine {
 
 /// Where the lists are kept: under the user's data directory.
 pub fn directory() -> Option<PathBuf> {
-    std::env::var_os("XDG_DATA_HOME")
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .filter(|path| !path.is_empty())
-                .map(|home| PathBuf::from(home).join(".local/share"))
-        })
-        .map(|data| data.join("meridian-stream"))
+    Some(meridian_dirs::data_home().join("meridian-stream"))
 }
 
 /// A side of a part of the panel, in pixels: a multiple of four so both

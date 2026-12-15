@@ -33,6 +33,7 @@ hex.workspace = true
 libc.workspace = true
 meridian-config.workspace = true
 meridian-desktop.workspace = true
+meridian-dirs.workspace = true
 meridian-dm.workspace = true
 meridian-eis.workspace = true
 meridian-locale.workspace = true
