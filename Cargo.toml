@@ -81,6 +81,7 @@ meridian-device = { path = "crates/meridian-device", version = "0.3.0" }
 meridian-desktop = { path = "crates/meridian-desktop", version = "0.3.0" }
 meridian-dirs = { path = "crates/meridian-dirs", version = "0.3.0" }
 meridian-displays = { path = "crates/meridian-displays" }
+meridian-drives = { path = "crates/meridian-drives", version = "0.3.0" }
 meridian-dm = { path = "crates/meridian-dm" }
 meridian-eis = { path = "crates/meridian-eis" }
 meridian-emoji = { path = "crates/meridian-emoji" }
