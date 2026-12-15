@@ -858,6 +858,7 @@ fn color_bucket_index(buckets: &mut Vec<(Color, Set)>, color: Color, template: &
         Set {
             width: template.width,
             height: template.height,
+            baseline: template.baseline,
             runs: Vec::new(),
             spots: Vec::new(),
             inline_boxes: Vec::new(),
@@ -887,6 +888,7 @@ fn partition_runs(
     let mut plain = Set {
         width: set.width,
         height: set.height,
+        baseline: set.baseline,
         runs: Vec::new(),
         spots: Vec::new(),
         inline_boxes: Vec::new(),
