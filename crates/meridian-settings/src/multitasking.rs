@@ -4,7 +4,7 @@ use meridian_config::groups::Workspaces;
 use meridian_locale::tr;
 use meridian_toolkit::{
     Steps, View, Widget, WidgetInput, WidgetLook, card_list, section, sections, spin_row,
-    style::DISABLED, switch_row,
+    style::DISABLED,
 };
 
 use crate::{
@@ -14,7 +14,6 @@ use crate::{
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    Dynamic(bool),
     Count(f64),
 }
 
@@ -30,9 +29,6 @@ impl Page for Multitasking {
             return;
         };
         match *message {
-            Message::Dynamic(dynamic) => {
-                config::change::<Workspaces>(move |workspaces| workspaces.dynamic = dynamic);
-            }
             Message::Count(count) => {
                 config::change::<Workspaces>(move |workspaces| {
                     workspaces.count = count.round() as u32;
@@ -44,15 +40,15 @@ impl Page for Multitasking {
     fn view(&self, _: &Ui) -> View<Shown> {
         let workspaces = config::get::<Workspaces>();
         let dynamic = workspaces.dynamic;
+        let count_locked = config::locked::<Workspaces>(|workspaces| {
+            workspaces.count = workspaces.count.wrapping_add(1);
+        });
         let rows = [
-            View::from(
-                switch_row(
-                    tr!("dynamic-workspaces"),
-                    dynamic,
-                    Shown::Multitasking(Message::Dynamic(!dynamic)),
-                )
-                .subtitle(tr!("one-empty-workspace-is-always-kept"))
-                .key("dynamic"),
+            config::switch::<Workspaces>(
+                |workspaces| &mut workspaces.dynamic,
+                "dynamic",
+                tr!("dynamic-workspaces"),
+                tr!("one-empty-workspace-is-always-kept"),
             ),
             spin_row(
                 tr!("number-of-workspaces"),
@@ -64,7 +60,8 @@ impl Page for Multitasking {
                 ),
                 |count| Shown::Multitasking(Message::Count(count)),
             )
-            .enabled(!dynamic)
+            .subtitle(config::subtitle_of(count_locked, ""))
+            .enabled(!dynamic && !count_locked)
             .opacity(if dynamic { DISABLED } else { 1.0 })
             .key("count")
             .into(),

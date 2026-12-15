@@ -6,7 +6,7 @@ use meridian_config::groups::{self, CustomTile};
 use meridian_locale::tr;
 use meridian_toolkit::{
     Align, Insets, Sender, Steps, View, Widget, WidgetInput, WidgetLayout, WidgetLook, card_list,
-    entry, entry_row, form_dialog, icon, label, list_row, section, sections, spin_row, style::DIM,
+    entry, entry_row, form_dialog, icon, label, list_row, section, sections, style::DIM,
     switch_row,
 };
 
@@ -46,10 +46,6 @@ pub enum Field {
 
 #[derive(Clone)]
 pub enum Message {
-    /// The rows of a page set.
-    Rows(f64),
-    /// A switch of its look flipped.
-    Flip(fn(&mut groups::ControlCenter) -> &mut bool),
     Edit(Option<String>),
     Typed(Field, String),
     Toggles,
@@ -106,43 +102,30 @@ impl ControlCenter {
 
 impl ControlCenter {
     fn look() -> View<Shown> {
-        let center = config::get::<groups::ControlCenter>();
-        let flip = |key, on, flipped, title: String, subtitle: String| {
-            switch_row(title, on, Shown::ControlCenter(Message::Flip(flipped)))
-                .subtitle(subtitle)
-                .key(key)
-        };
         let look = [
-            View::from(
-                spin_row(
-                    tr!("rows-of-tiles"),
-                    f64::from(center.visible_rows),
-                    Steps::new(
-                        f64::from(groups::ControlCenter::FEWEST_ROWS),
-                        f64::from(groups::ControlCenter::MAX_ROWS),
-                        1.0,
-                    ),
-                    |rows| Shown::ControlCenter(Message::Rows(rows)),
-                )
-                .subtitle(tr!("tiles-that-do-not-fit-go"))
-                .key("visible-rows"),
+            config::spin::<groups::ControlCenter>(
+                |center| &mut center.visible_rows,
+                "visible-rows",
+                tr!("rows-of-tiles"),
+                tr!("tiles-that-do-not-fit-go"),
+                Steps::new(
+                    f64::from(groups::ControlCenter::FEWEST_ROWS),
+                    f64::from(groups::ControlCenter::MAX_ROWS),
+                    1.0,
+                ),
             ),
-            flip(
-                "tint-tiles",
-                center.tint_tiles,
+            config::switch::<groups::ControlCenter>(
                 |center| &mut center.tint_tiles,
+                "tint-tiles",
                 tr!("tint-tiles-that-are-on"),
                 tr!("otherwise-only-a-tiles-round-icon"),
-            )
-            .into(),
-            flip(
-                "top-row-glass",
-                center.top_row_glass,
+            ),
+            config::switch::<groups::ControlCenter>(
                 |center| &mut center.top_row_glass,
+                "top-row-glass",
                 tr!("top-row-background"),
                 tr!("behind-its-buttons-and-the-battery"),
-            )
-            .into(),
+            ),
         ];
         section(tr!("layout"))
             .description(tr!("the-control-centers-own-pencil-button"))
@@ -160,16 +143,6 @@ impl Page for ControlCenter {
             _ => return,
         };
         match message {
-            &Message::Rows(rows) => {
-                let rows = rows.round() as u32;
-                config::change::<groups::ControlCenter>(move |center| center.visible_rows = rows);
-            }
-            &Message::Flip(flipped) => {
-                config::change::<groups::ControlCenter>(move |center| {
-                    let on = flipped(center);
-                    *on = !*on;
-                });
-            }
             Message::Edit(id) => {
                 let kept = id.as_ref().and_then(|id| {
                     (config::get::<groups::ControlCenter>().custom_tiles)
