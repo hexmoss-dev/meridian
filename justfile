@@ -41,8 +41,6 @@ cursor_themes := "Meridian-Light Meridian-Classic Meridian-Colour"
 paths := "sed -e 's|@bindir@|" + prefix + "/bin|g' -e 's|@libexecdir@|" + libexec + "|g' -e 's|@datadir@|" + prefix + "/share|g'"
 # The translated catalogs, Meridian's and the toolkit's.
 translations := `ls locale/*/meridian.ftl crates/meridian-toolkit/locale/*/meridian-toolkit.ftl | grep -v /en-US/ | tr '\n' ' ' || true`
-version := `sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1`
-issues := "https://github.com/meridian-de/meridian/issues"
 
 default:
     @just --list
@@ -113,6 +111,7 @@ locale-data:
 # Install the release build. Does not build: run `just build` first.
 install:
     @for program in {{programs}} {{helpers}} {{pam_module}}; do test -x {{release}}/$program || { echo "error: {{release}}/$program missing; run 'just build' first" >&2; exit 1; }; done
+    @for dir in {{release}}/icons {{release}}/sounds; do test -d "$dir" || { echo "error: $dir missing; run 'just build' first" >&2; exit 1; }; done
     for program in {{programs}}; do install -Dm755 {{release}}/$program {{bindir}}/$program; done
     for program in {{helpers}}; do install -Dm755 {{release}}/$program {{libexecdir}}/$program; done
     # Permitted-only CAP_SYS_NICE for cross-vendor GPU queue priority and RT
@@ -184,7 +183,8 @@ install:
     # Meridian's mark and Settings' icon, as apps install theirs.
     for icon in data/icons/apps/*.svg; do case $icon in *-symbolic.svg) kind=symbolic ;; *) kind=scalable ;; esac; install -Dm644 $icon {{datadir}}/icons/hicolor/$kind/apps/$(basename $icon); done
     # Meridian's icon theme, the session's default.
-    (cd data/icons/Meridian && find . -type f -o -type l) | while read -r file; do install -Dm644 data/icons/Meridian/$file {{datadir}}/icons/Meridian/$file; done
+    mkdir -p {{datadir}}/icons/Meridian
+    cp -a data/icons/Meridian/. {{datadir}}/icons/Meridian/
     # Its cursors and the cursor themes beside it; a cursor's other names link to it.
     for theme in Meridian {{cursor_themes}}; do rm -rf {{datadir}}/icons/$theme/cursors; done
     cp -R {{release}}/icons/. {{datadir}}/icons/
