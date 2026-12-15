@@ -413,7 +413,7 @@ impl Audio {
             told_sound: Arc::default(),
             told_watched: Arc::default(),
             mixer: RefCell::default(),
-            sounds: Sounds::new(),
+            sounds: Sounds::watching(),
             levels: RefCell::default(),
             context,
             _loop: pipewire_loop,
@@ -453,7 +453,7 @@ impl Shared {
             return;
         };
         let bases = sounds::bases();
-        let theme = Sounds::theme();
+        let theme = self.sounds.theme();
         let cached = self.sounds.cached_mtimes();
         let shared = Rc::downgrade(self);
         meridian_loop::spawn(async move {
@@ -479,7 +479,7 @@ impl Shared {
     }
 
     fn play_theme(self: &Rc<Self>, name: String, quiet: bool) {
-        if !Sounds::enabled() {
+        if !self.sounds.enabled() {
             return;
         }
         {
@@ -493,7 +493,7 @@ impl Shared {
         }
         let played = name.clone();
         self.resolve_theme(vec![name], move |shared, mixer, clip| {
-            if !Sounds::enabled() {
+            if !shared.sounds.enabled() {
                 return;
             }
             if quiet && (mixer.playing() || shared.sounds.busy_but(&played)) {
@@ -506,11 +506,15 @@ impl Shared {
         });
     }
 
+    fn output_audible(&self) -> bool {
+        output_audible(&self.sound.borrow())
+    }
+
     fn play_key(self: &Rc<Self>, name: String, volume: f64) {
-        if sounds::key_gain(volume) <= 0.0 {
+        if sounds::key_gain(volume) <= 0.0 || !self.output_audible() {
             return;
         }
-        let theme = Sounds::theme();
+        let theme = self.sounds.theme();
         if let Some(clip) = self.sounds.cached_key_clip(&theme, &name) {
             if let Some(mixer) = self.mixer.borrow().as_ref() {
                 self.sounds.play_key_clip(mixer.core(), clip, volume);
@@ -520,10 +524,16 @@ impl Shared {
         if self.mixer.borrow().is_none() {
             return;
         }
+        let Some(decoding) = self.sounds.begin_key_decode(&theme, &name) else {
+            return;
+        };
         let cached_name = name.clone();
         self.resolve_theme(vec![name], move |shared, mixer, clip| {
+            let _decoding = decoding;
             let stereo = shared.sounds.cache_key_clip(theme, cached_name, &clip);
-            shared.sounds.play_key_clip(mixer.core(), stereo, volume);
+            if shared.output_audible() {
+                shared.sounds.play_key_clip(mixer.core(), stereo, volume);
+            }
         });
     }
 
@@ -547,7 +557,7 @@ impl Shared {
     }
 
     fn play_file(self: &Rc<Self>, file: PathBuf) {
-        if !Sounds::enabled() || self.mixer.borrow().is_none() {
+        if !self.sounds.enabled() || self.mixer.borrow().is_none() {
             return;
         }
         let Some(slot) = self.sounds.begin_decode() else {
@@ -667,6 +677,9 @@ impl Shared {
             .unwrap_or_else(PoisonError::into_inner)
             .clone_from(&sound);
         let before = self.sound.replace(sound);
+        if !self.output_audible() {
+            self.sounds.stop_key_stream();
+        }
         self.announce(PATH, INTERFACE, &PROPERTY_NAMES, |name| {
             (
                 value_of(&before, name),
@@ -808,11 +821,37 @@ fn streams_value(streams: &[Stream]) -> Value<'static> {
         .into()
 }
 
+fn output_audible(sound: &Sound) -> bool {
+    sound.default_output.is_some() && !sound.muted && sound.volume > 0.0
+}
+
 fn privacy_value_of(watched: &Watched, name: &str) -> Value<'static> {
     match name {
         "Recording" => watched.recording.clone().into(),
         "Filming" => watched.filming.into(),
         "SharingScreen" => watched.sharing_screen.into(),
         _ => unreachable!("only {PRIVACY}'s own properties are asked for, not {name}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_audible_rejects_muted_zero_volume_and_missing_default_sink() {
+        let mut sound = Sound::default();
+        assert!(!output_audible(&sound), "no default output");
+
+        sound.default_output = Some("alsa_output.speakers".to_owned());
+        sound.volume = 0.0;
+        assert!(!output_audible(&sound), "zero volume");
+
+        sound.volume = 0.5;
+        sound.muted = true;
+        assert!(!output_audible(&sound), "muted output");
+
+        sound.muted = false;
+        assert!(output_audible(&sound), "unmuted positive volume");
     }
 }

@@ -15,7 +15,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use meridian_config::{Store, groups};
+use meridian_config::{Group, Store, groups};
 use pipewire::{
     keys,
     properties::properties,
@@ -224,6 +224,50 @@ impl Drop for DecodeSlot {
     }
 }
 
+pub struct KeyDecodeGuard {
+    pending: Rc<RefCell<HashSet<(String, String)>>>,
+    key: (String, String),
+}
+
+impl Drop for KeyDecodeGuard {
+    fn drop(&mut self) {
+        self.pending.borrow_mut().remove(&self.key);
+    }
+}
+
+struct SoundSettings {
+    store: Store,
+    cached: Rc<RefCell<Option<groups::Sound>>>,
+    watch: Option<meridian_loop::Source>,
+}
+
+impl SoundSettings {
+    fn new(store: Store, watch: bool) -> Self {
+        let cached: Rc<RefCell<Option<groups::Sound>>> = Rc::default();
+        let watch = watch.then(|| {
+            let invalid = Rc::clone(&cached);
+            meridian_loop::follow(&store, &[groups::Sound::NAME], move |_| {
+                invalid.replace(None);
+            })
+        });
+        Self {
+            store,
+            cached,
+            watch: watch.flatten(),
+        }
+    }
+
+    fn get(&self) -> groups::Sound {
+        if self.watch.is_none() {
+            return self.store.get();
+        }
+        self.cached
+            .borrow_mut()
+            .get_or_insert_with(|| self.store.get())
+            .clone()
+    }
+}
+
 struct Playing {
     id: u64,
     name: String,
@@ -329,24 +373,48 @@ pub fn key_gain(volume: f64) -> f32 {
 }
 
 pub struct Sounds {
+    settings: SoundSettings,
     decoded: RefCell<Cache>,
     playing: Rc<RefCell<Vec<Playing>>>,
     key_clips: RefCell<HashMap<(String, String), Rc<Clip>>>,
+    decoding_keys: Rc<RefCell<HashSet<(String, String)>>>,
     key_stream: Rc<RefCell<Option<KeyStream>>>,
     pending_decodes: Rc<Cell<usize>>,
     next_id: Cell<u64>,
 }
 
 impl Sounds {
+    #[cfg(test)]
     pub fn new() -> Self {
+        Self::with_store(Store::desktop(), false)
+    }
+
+    pub fn watching() -> Self {
+        Self::with_store(Store::desktop(), true)
+    }
+
+    fn with_store(store: Store, watch: bool) -> Self {
         Self {
+            settings: SoundSettings::new(store, watch),
             decoded: RefCell::default(),
             playing: Rc::default(),
             key_clips: RefCell::default(),
+            decoding_keys: Rc::default(),
             key_stream: Rc::default(),
             pending_decodes: Rc::default(),
             next_id: Cell::new(0),
         }
+    }
+
+    pub fn begin_key_decode(&self, theme: &str, name: &str) -> Option<KeyDecodeGuard> {
+        let key = (theme.to_owned(), name.to_owned());
+        if !self.decoding_keys.borrow_mut().insert(key.clone()) {
+            return None;
+        }
+        Some(KeyDecodeGuard {
+            pending: Rc::clone(&self.decoding_keys),
+            key,
+        })
     }
 
     pub fn cached_key_clip(&self, theme: &str, name: &str) -> Option<Rc<Clip>> {
@@ -458,34 +526,30 @@ impl Sounds {
         self.start_with(core, name, Rc::new(clip.mono()), 1.0, Some(position));
     }
 
-    pub fn theme() -> String {
-        Self::settings().theme
-    }
-
-    fn settings() -> groups::Sound {
-        Store::desktop().get()
+    pub fn theme(&self) -> String {
+        self.settings.get().theme
     }
 
     /// Plays `clip`, decoded from `file`, as a notification may ask.
     pub fn play_file(&self, core: &Core, file: &Path, clip: Clip) {
-        if !Self::enabled() {
+        if !self.enabled() {
             return;
         }
         let name = file.file_stem().unwrap_or_default().to_string_lossy();
         self.start(core, &name, Rc::new(clip));
     }
 
-    pub fn enabled() -> bool {
-        Self::settings().event_sounds
+    pub fn enabled(&self) -> bool {
+        self.settings.get().event_sounds
     }
 
-    fn gain() -> f32 {
-        let level = Self::settings().alert_volume;
+    fn gain(&self) -> f32 {
+        let level = self.settings.get().alert_volume;
         level.powi(3) as f32
     }
 
     fn start(&self, core: &Core, name: &str, clip: Rc<Clip>) {
-        self.start_with(core, name, clip, Self::gain(), None);
+        self.start_with(core, name, clip, self.gain(), None);
     }
 
     fn start_with(
@@ -1386,11 +1450,10 @@ mod tests {
 
         // Replacing the stream id prevents an older watchdog from closing the new stream.
         let mut event_loop = meridian_loop::Loop::new().expect("second event loop");
-        let stale_watchdog = arm_watchdog(
-            Rc::downgrade(&slot),
-            Duration::from_millis(15),
-            |current| current.id == 1,
-        );
+        let stale_watchdog =
+            arm_watchdog(Rc::downgrade(&slot), Duration::from_millis(15), |current| {
+                current.id == 1
+            });
         let fresh_watchdog = arm_watchdog(
             Rc::downgrade(&slot),
             Duration::from_millis(120),
@@ -1411,5 +1474,66 @@ mod tests {
         drop(kept);
         drop(stale_watchdog);
         slot.replace(None);
+    }
+
+    #[test]
+    fn sound_settings_cache_serves_repeated_reads_and_invalidates_on_write() {
+        let folder = tempfile::tempdir().expect("temp config dir");
+        let store = Store::at(folder.path());
+        store
+            .update(|sound: &mut groups::Sound| {
+                sound.theme = "meridian".to_owned();
+                sound.event_sounds = true;
+            })
+            .expect("write initial sound settings");
+
+        let mut event_loop = meridian_loop::Loop::new().expect("event loop");
+        let sounds = Sounds::with_store(store.clone(), true);
+        assert!(sounds.settings.watch.is_some());
+        assert_eq!(sounds.theme(), "meridian");
+        assert!(sounds.settings.cached.borrow().is_some());
+
+        store
+            .update(|sound: &mut groups::Sound| {
+                sound.theme = "custom-theme".to_owned();
+                sound.event_sounds = false;
+            })
+            .expect("update sound settings");
+        meridian_loop::after(Duration::from_millis(80), meridian_loop::quit).keep();
+        event_loop.run().expect("dispatch config watch");
+
+        assert!(
+            sounds.settings.cached.borrow().is_none(),
+            "watcher did not invalidate cached sound settings"
+        );
+        assert_eq!(sounds.theme(), "custom-theme");
+        assert!(!sounds.enabled());
+    }
+
+    #[test]
+    fn key_decode_guard_deduplicates_concurrent_cold_decodes_and_releases_on_drop() {
+        let sounds = Sounds::new();
+        let guard = sounds
+            .begin_key_decode("meridian", "keyboard-key-press")
+            .expect("first cold decode accepted");
+        assert!(
+            sounds
+                .begin_key_decode("meridian", "keyboard-key-press")
+                .is_none(),
+            "duplicate concurrent cold decode must be skipped"
+        );
+        assert!(
+            sounds
+                .begin_key_decode("meridian", "keyboard-key-action")
+                .is_some(),
+            "distinct key sound may decode concurrently"
+        );
+        drop(guard);
+        assert!(
+            sounds
+                .begin_key_decode("meridian", "keyboard-key-press")
+                .is_some(),
+            "dropping guard must release in-flight slot"
+        );
     }
 }
