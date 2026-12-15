@@ -99,7 +99,7 @@ pub fn check(service: String, password: Zeroizing<Vec<u8>>) -> Receiver<bool> {
             (Some(name), Ok(password)) => {
                 let password = Zeroizing::new(password.to_owned());
                 Pam::start(&service, &name, Box::new(Answering(password)))
-                    .and_then(|mut pam| pam.verify())
+                    .and_then(|mut pam| pam.verify_and_unlock())
                     .inspect_err(|error| tracing::info!("a password was refused: {error}"))
                     .is_ok()
             }
