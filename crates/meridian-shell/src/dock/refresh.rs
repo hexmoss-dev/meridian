@@ -311,9 +311,10 @@ impl Row {
                 }
             }
             Kind::Device => {
-                if let Some((face, name)) = device {
-                    item.face = face;
-                    item.name = name;
+                if let Some(shown) = device {
+                    item.face = shown.face;
+                    item.name = shown.name;
+                    item.dimmed = shown.dimmed;
                 }
             }
             Kind::App | Kind::Minimized => show_app(item, &windows),

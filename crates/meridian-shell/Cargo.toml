@@ -26,6 +26,7 @@ meridian-dirs.workspace = true
 meridian-files.workspace = true
 meridian-device.workspace = true
 meridian-displays.workspace = true
+meridian-drives.workspace = true
 meridian-emoji.workspace = true
 meridian-locale.workspace = true
 meridian-icons.workspace = true

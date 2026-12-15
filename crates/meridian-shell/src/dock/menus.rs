@@ -33,6 +33,7 @@ pub(super) enum Choice {
     OpenFile(String),
     EmptyTrash,
     Remove,
+    Mount,
     Eject,
 }
 
@@ -117,6 +118,7 @@ impl Row {
             Choice::OpenFile(uri) => apps::open_uri(&uri),
             Choice::EmptyTrash => trash::empty_trash(&self.shell),
             Choice::Remove => Self::remove_folder(key),
+            Choice::Mount => devices::mount(&self.shell, key),
             Choice::Eject => devices::eject(&self.shell, key),
         }
     }
@@ -155,11 +157,17 @@ impl Row {
                 entry(tr!("remove-from-dock"), Choice::Remove),
             ]],
             Kind::Device => {
-                let mut items = vec![entry(tr!("open"), Choice::Open)];
-                match devices::ejects(&self.shell, &item.key) {
-                    Some(true) => items.push(entry(tr!("eject"), Choice::Eject)),
-                    Some(false) => items.push(entry(tr!("unmount"), Choice::Eject)),
-                    None => {}
+                let items: Vec<MenuItem<Message>> = devices::menu_entries(&self.shell, &item.key)
+                    .into_iter()
+                    .map(|action| match action {
+                        devices::DeviceMenuEntry::Open => entry(tr!("open"), Choice::Open),
+                        devices::DeviceMenuEntry::Mount => entry(tr!("mount"), Choice::Mount),
+                        devices::DeviceMenuEntry::Eject => entry(tr!("eject"), Choice::Eject),
+                        devices::DeviceMenuEntry::Unmount => entry(tr!("unmount"), Choice::Eject),
+                    })
+                    .collect();
+                if items.is_empty() {
+                    return None;
                 }
                 vec![items]
             }
