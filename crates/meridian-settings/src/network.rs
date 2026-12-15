@@ -11,9 +11,8 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use meridian_loop::bus::object_path;
 use meridian_modem::Gsm;
 use meridian_services::nm::{
-    ACCESS_POINT, ACTIVATED, ACTIVE, BLUETOOTH, BLUETOOTH_DEVICE, CONNECTION, DEVICE, ETHERNET,
-    LinkKind, MANAGER, MODEM, PATH, PREPARING, SERVICE, SETTINGS, SETTINGS_PATH, UNAVAILABLE,
-    VPN_TYPES, WIFI, WIRELESS, WifiSecurity,
+    self, ACTIVE, AccessPoint, DEVICE, Link, LinkKind, MANAGER, PATH, SERVICE, UNAVAILABLE,
+    VPN_TYPES,
 };
 use meridian_toolkit::{
     Align, Sender, View, Widget, WidgetInput, WidgetLayout, card_list, icon, list_row, row,
@@ -22,7 +21,7 @@ use meridian_toolkit::{
 use serde::Serialize;
 use zbus::{
     Connection,
-    zvariant::{DynamicType, OwnedObjectPath, OwnedValue},
+    zvariant::{DynamicType, OwnedValue},
 };
 
 use crate::{
@@ -37,51 +36,6 @@ use crate::{
 };
 use meridian_config::groups;
 use meridian_toolkit::files;
-
-#[derive(Debug, Clone, PartialEq)]
-struct Link {
-    path: String,
-    udi: String,
-    kind: LinkKind,
-    state: u32,
-    connection: Option<String>,
-    saved: Option<String>,
-}
-
-impl Link {
-    fn on(&self) -> bool {
-        self.state == ACTIVATED
-    }
-
-    fn title(&self) -> String {
-        self.kind.title()
-    }
-
-    fn icon(&self) -> &'static str {
-        self.kind.icon()
-    }
-
-    fn status(&self) -> String {
-        self.kind.status(self.state, self.connection.as_deref())
-    }
-}
-
-fn rank(state: u32) -> u8 {
-    match state {
-        ACTIVATED => 3,
-        PREPARING..ACTIVATED => 2,
-        _ if state > UNAVAILABLE => 1,
-        _ => 0,
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct AccessPoint {
-    pub path: String,
-    pub ssid: String,
-    pub strength: u8,
-    pub security: WifiSecurity,
-}
 
 /// A Wi-Fi network joined before.
 #[derive(Debug, Clone, PartialEq)]
@@ -405,107 +359,25 @@ fn vpn_row(vpn: &Vpn) -> View<Shown> {
         .into()
 }
 
-pub fn signal_icon(strength: u8) -> &'static str {
-    match strength {
-        81.. => "network-wireless-signal-excellent-symbolic",
-        56..=80 => "network-wireless-signal-good-symbolic",
-        31..=55 => "network-wireless-signal-ok-symbolic",
-        6..=30 => "network-wireless-signal-weak-symbolic",
-        _ => "network-wireless-signal-none-symbolic",
-    }
-}
-
 async fn properties(connection: &Connection, path: &str, interface: &str) -> Properties {
     bus::properties(connection, SERVICE, path, interface).await
 }
 
 async fn snapshot(connection: &Connection) -> Snapshot {
     let manager = properties(connection, PATH, MANAGER).await;
+    let devices = nm::read_devices(connection, &paths_of(&manager, "Devices")).await;
     let mut snapshot = Snapshot {
         wifi_on: get(&manager, "WirelessEnabled").unwrap_or(false),
+        links: devices.links,
         ..Snapshot::default()
     };
-    // Of more than one Wi-Fi device, the one in use, else one that can be.
-    let mut wifi: Option<(String, u32)> = None;
-    for path in paths_of(&manager, "Devices") {
-        let device = properties(connection, &path, DEVICE).await;
-        if !get(&device, "Managed").unwrap_or(false) {
-            continue;
-        }
-        let state: u32 = get(&device, "State").unwrap_or(0);
-        let udi: String = get(&device, "Udi").unwrap_or_default();
-        let kind = match get::<u32>(&device, "DeviceType").unwrap_or(0) {
-            WIFI => {
-                if wifi
-                    .as_ref()
-                    .is_none_or(|&(_, best)| rank(state) > rank(best))
-                {
-                    wifi = Some((path, state));
-                }
-                continue;
-            }
-            ETHERNET if udi.contains("/usb") => LinkKind::UsbEthernet,
-            ETHERNET => LinkKind::Ethernet,
-            BLUETOOTH_DEVICE => {
-                let bluetooth = properties(connection, &path, BLUETOOTH).await;
-                LinkKind::Bluetooth(
-                    get::<String>(&bluetooth, "Name")
-                        .filter(|name| !name.is_empty())
-                        .unwrap_or_else(|| tr!("bluetooth-tethering")),
-                )
-            }
-            MODEM => LinkKind::Mobile,
-            _ => continue,
-        };
-        let (connection, saved) = if state == ACTIVATED {
-            let active =
-                properties(connection, &path_of(&device, "ActiveConnection"), ACTIVE).await;
-            (get(&active, "Id"), Some(path_of(&active, "Connection")))
-        } else {
-            (None, None)
-        };
-        snapshot.links.push(Link {
-            path,
-            udi,
-            kind,
-            state,
-            connection,
-            saved,
-        });
-    }
-    let mut points = Vec::new();
-    if let Some((path, _)) = wifi {
-        let wireless = properties(connection, &path, WIRELESS).await;
-        snapshot.active_point = path_of(&wireless, "ActiveAccessPoint");
-        for point_path in paths_of(&wireless, "AccessPoints") {
-            let point = properties(connection, &point_path, ACCESS_POINT).await;
-            let Some(ssid) = get::<Vec<u8>>(&point, "Ssid") else {
-                continue;
-            };
-            let flag = |key: &str| get::<u32>(&point, key).unwrap_or(0);
-            points.push(AccessPoint {
-                path: point_path,
-                ssid: String::from_utf8_lossy(&ssid).into_owned(),
-                strength: get(&point, "Strength").unwrap_or(0),
-                security: WifiSecurity::from_ap_flags(
-                    flag("Flags"),
-                    flag("WpaFlags"),
-                    flag("RsnFlags"),
-                ),
-            });
-        }
+    if let Some((path, _)) = devices.wifi_device {
+        let (active_point, in_reach) = nm::read_access_points(connection, &path).await;
+        snapshot.active_point = active_point;
+        snapshot.points = nm::strongest_access_points(&in_reach, &snapshot.active_point);
         snapshot.wifi_device = Some(path);
     }
-    points.sort_by(|a, b| {
-        let active = |point: &AccessPoint| point.path == snapshot.active_point;
-        active(b).cmp(&active(a)).then(b.strength.cmp(&a.strength))
-    });
-    for point in points {
-        if !point.ssid.is_empty() && !snapshot.points.iter().any(|seen| seen.ssid == point.ssid) {
-            snapshot.points.push(point);
-        }
-    }
-    let saved = saved_connections(connection).await;
+    let saved = nm::saved_connections(connection).await;
     snapshot.known = known(&saved);
     snapshot.gsm = Gsm::among(&saved);
     snapshot.vpns = vpns(connection, &saved, &paths_of(&manager, "ActiveConnections")).await;
@@ -581,38 +453,6 @@ async fn vpns(
         .collect();
     vpns.sort_by_cached_key(|vpn| vpn.name.to_lowercase());
     vpns
-}
-
-async fn saved_connections(connection: &Connection) -> Vec<(String, HashMap<String, Properties>)> {
-    let paths = connection
-        .call_method(
-            Some(SERVICE),
-            SETTINGS_PATH,
-            Some(SETTINGS),
-            "ListConnections",
-            &(),
-        )
-        .await
-        .and_then(|reply| reply.body().deserialize::<(Vec<OwnedObjectPath>,)>())
-        .map(|(paths,)| paths)
-        .unwrap_or_default();
-    let mut saved = Vec::new();
-    for path in paths {
-        let settings = connection
-            .call_method(
-                Some(SERVICE),
-                path.as_str(),
-                Some(CONNECTION),
-                "GetSettings",
-                &(),
-            )
-            .await
-            .and_then(|reply| reply.body().deserialize::<(HashMap<String, Properties>,)>());
-        if let Ok((settings,)) = settings {
-            saved.push((path.to_string(), settings));
-        }
-    }
-    saved
 }
 
 fn known(saved: &[(String, HashMap<String, Properties>)]) -> Vec<Known> {
