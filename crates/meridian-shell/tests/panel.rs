@@ -5685,3 +5685,30 @@ fn keep_awake_stays_active_when_its_output_disconnects() {
         "Keep Awake should re-inhibit once a replacement output connects"
     );
 }
+
+#[test]
+fn keep_awake_inhibits_sleep_and_survives_session_lock() {
+    let panel = Panel::start_in(Panel::builder().config::<groups::Panel>(|panel| {
+        panel.layouts = groups::Panel::laid_out(&[("start", "keep-awake")]);
+    }));
+    let compositor = panel.session.compositor();
+    compositor.click(20, 16);
+
+    wait_until("Keep Awake acquires logind sleep block inhibitor", || {
+        panel.logind.calls_to("Inhibit").iter().any(|call| {
+            let (what, _, _, mode): (String, String, String, String) = call.args();
+            what == "sleep" && mode == "block"
+        })
+    });
+
+    let locker = meridian_testing::Locker::lock(compositor, 0x202020);
+    locker.wait_for(meridian_testing::Locking::Locked);
+
+    let mut watch = idle_watch::IdleWatch::start(compositor.connect(), 300);
+    std::thread::sleep(Duration::from_millis(550));
+    assert!(
+        !watch.idled(),
+        "Keep Awake should keep inhibiting idle while the session is locked"
+    );
+    locker.unlock();
+}
