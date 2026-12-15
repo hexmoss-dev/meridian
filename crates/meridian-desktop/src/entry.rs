@@ -31,6 +31,10 @@ pub enum Icon {
 }
 
 impl Icon {
+    /// Fallback icon name used when a notification omits its icon or gives an
+    /// unreadable `file:` URI.
+    pub const NOTIFICATION_FALLBACK: &str = "dialog-information-symbolic";
+
     /// The icon `name` stands for: the picture at an absolute path, else
     /// the theme's icon of that name, without the image file extension
     /// some entries give it.
@@ -43,6 +47,28 @@ impl Icon {
             .find_map(|extension| name.strip_suffix(extension))
             .unwrap_or(name);
         Self::Named(named.to_owned())
+    }
+
+    /// Parses a notification icon specification (empty, absolute path,
+    /// `file:` URI, or icon theme name) into a file path or themed icon name.
+    pub fn from_notification(value: &str) -> Self {
+        if value.is_empty() {
+            return Self::Named(Self::NOTIFICATION_FALLBACK.to_owned());
+        }
+        if value.starts_with('/') {
+            return Self::File(PathBuf::from(value));
+        }
+        if value
+            .get(..5)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:"))
+        {
+            let normalized = format!("file:{}", &value[5..]);
+            return match crate::exec::path_of_uri(&normalized) {
+                Some(path) => Self::File(path),
+                None => Self::Named(Self::NOTIFICATION_FALLBACK.to_owned()),
+            };
+        }
+        Self::Named(value.to_owned())
     }
 }
 
@@ -452,5 +478,33 @@ mod tests {
             assert_eq!(output.stdout, target.as_os_str().as_encoded_bytes());
             assert!(!ran.exists(), "the name ran for {exec}");
         }
+    }
+
+    #[test]
+    fn notification_icon_parses_paths_file_uris_names_and_fallbacks() {
+        assert_eq!(
+            Icon::from_notification(""),
+            Icon::Named(Icon::NOTIFICATION_FALLBACK.to_owned())
+        );
+        assert_eq!(
+            Icon::from_notification("mail-unread"),
+            Icon::Named("mail-unread".to_owned())
+        );
+        assert_eq!(
+            Icon::from_notification("/usr/share/pixmaps/app.png"),
+            Icon::File(PathBuf::from("/usr/share/pixmaps/app.png"))
+        );
+        assert_eq!(
+            Icon::from_notification("file:///tmp/my%20icon.png"),
+            Icon::File(PathBuf::from("/tmp/my icon.png"))
+        );
+        assert_eq!(
+            Icon::from_notification("FILE:///tmp/upper.png"),
+            Icon::File(PathBuf::from("/tmp/upper.png"))
+        );
+        assert_eq!(
+            Icon::from_notification("file://remote-host/tmp/icon.png"),
+            Icon::Named(Icon::NOTIFICATION_FALLBACK.to_owned())
+        );
     }
 }

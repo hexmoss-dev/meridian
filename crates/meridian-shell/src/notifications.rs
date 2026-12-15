@@ -160,24 +160,28 @@ impl Poster {
         if value.is_empty() {
             return IconChoice::Direct(value);
         }
-        let path = if value.starts_with('/') {
-            Some(PathBuf::from(&value))
-        } else if value
+        let is_file_uri = value
             .get(..5)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:"))
-        {
-            meridian_desktop::exec::path_of_uri(&value)
-        } else {
-            return IconChoice::Direct(value);
-        };
-        if let (Some(app), Some(path)) = (app_id.as_ref(), path) {
-            IconChoice::Shared {
-                app: app.clone(),
-                path,
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:"));
+        match meridian_desktop::Icon::from_notification(&value) {
+            meridian_desktop::Icon::File(path) => {
+                if let Some(app) = app_id.as_ref() {
+                    IconChoice::Shared {
+                        app: app.clone(),
+                        path,
+                    }
+                } else {
+                    tracing::debug!(
+                        "dropped notification icon path from sandboxed sender: {value}"
+                    );
+                    IconChoice::Dropped
+                }
             }
-        } else {
-            tracing::debug!("dropped notification icon path from sandboxed sender: {value}");
-            IconChoice::Dropped
+            meridian_desktop::Icon::Named(_) if is_file_uri => {
+                tracing::debug!("dropped notification icon path from sandboxed sender: {value}");
+                IconChoice::Dropped
+            }
+            meridian_desktop::Icon::Named(_) => IconChoice::Direct(value),
         }
     }
 }

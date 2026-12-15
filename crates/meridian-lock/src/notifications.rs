@@ -16,7 +16,6 @@ const SERVER: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
 const INTERFACE: &str = "io.github.meridian_de.Notifications";
 const ICON_SIZE: f32 = 24.0;
-const NO_ICON: &str = "preferences-system-notifications-symbolic";
 const NAME_WIDTH: f32 = 170.0;
 
 /// An app's name, its icon (a name, a path or a URI), and how many wait.
@@ -93,10 +92,8 @@ pub fn card_of<M: 'static>(apps: &[App]) -> Option<View<M>> {
 }
 
 fn icon_of<M>(named: &str) -> View<M> {
-    if (named.starts_with('/') || named.contains("://"))
-        && let Some(path) = meridian_desktop::Target::of_argument(named).local_path()
-    {
-        return picture(path).min_size(ICON_SIZE, ICON_SIZE);
+    match meridian_desktop::Icon::from_notification(named) {
+        meridian_desktop::Icon::File(path) => picture(path).min_size(ICON_SIZE, ICON_SIZE),
+        meridian_desktop::Icon::Named(name) => icon(name, ICON_SIZE).into(),
     }
-    icon(if named.is_empty() { NO_ICON } else { named }, ICON_SIZE).into()
 }

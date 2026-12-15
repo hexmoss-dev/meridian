@@ -324,23 +324,9 @@ fn shown_icon<M>(notice: &Notice) -> View<M> {
 }
 
 fn app_icon<M>(notice: &Notice, size: f32) -> View<M> {
-    if notice.icon.starts_with("file://") {
-        return match meridian_desktop::exec::path_of_uri(&notice.icon) {
-            Some(path) => picture(path).min_size(size, size),
-            None => icon(icon_name(""), size).into(),
-        };
-    }
-    if notice.icon.starts_with('/') {
-        return picture(notice.icon.as_str()).min_size(size, size);
-    }
-    icon(icon_name(&notice.icon), size).into()
-}
-
-fn icon_name(name: &str) -> &str {
-    if name.is_empty() {
-        "dialog-information-symbolic"
-    } else {
-        name
+    match meridian_desktop::Icon::from_notification(&notice.icon) {
+        meridian_desktop::Icon::File(path) => picture(path).min_size(size, size),
+        meridian_desktop::Icon::Named(name) => icon(name, size).into(),
     }
 }
 
