@@ -15,7 +15,7 @@ use meridian_toolkit::{
 use super::{
     Keys, Message, Shown,
     look::{self, TOOL_SPACING, TOOL_WIDTH, tool, worded},
-    place::Resize,
+    place::{FLOATING_COMPACT, FLOATING_WIDE, FLOATING_WIDTH, Resize},
 };
 use crate::kept::{Mode, Side};
 
@@ -24,7 +24,7 @@ pub const TOOLBAR_HEIGHT: f32 = 36.0;
 pub const TOOLBAR_BELOW: f32 = 2.0;
 const TOOLBAR_ENDS: f32 = 3.0;
 /// How many buttons it has, and so how wide it is at least.
-const TOOLS: f32 = 7.0;
+const TOOLS: f32 = 6.0;
 pub const TOOLBAR_WIDTH: f32 = TOOLS * TOOL_WIDTH + TOOLS * TOOL_SPACING + 2.0 * TOOLBAR_ENDS;
 const SWIPE_DOWN: f32 = 60.0;
 const MODE_HEIGHT: f32 = 32.0;
@@ -43,7 +43,6 @@ pub enum Tool {
     Emoji,
     Clipboard,
     ExtraKeys,
-    Pin,
     Hide,
 }
 
@@ -57,7 +56,6 @@ impl Keys {
             Tool::Emoji => self.turn_to(Shown::Emoji),
             Tool::Clipboard => self.turn_to(Shown::Clipboard),
             Tool::ExtraKeys => self.kept.set_extra_keys(!self.kept.extras().keys),
-            Tool::Pin => self.kept.set_pinned(!self.kept.pinned()),
             Tool::Hide => meridian_control::tell("on-screen-keyboard off"),
         }
     }
@@ -145,12 +143,6 @@ impl Keys {
                 self.extras.keys,
             ),
             empty().expand_width(),
-            tool(
-                "view-pin-symbolic",
-                tr!("keep-up"),
-                Message::Tool(Tool::Pin),
-                self.kept.pinned(),
-            ),
             hide,
         ])
         .spacing(TOOL_SPACING)
@@ -159,35 +151,40 @@ impl Keys {
     }
 
     fn modes_menu(&self) -> View<Message> {
-        let items = Mode::ALL.into_iter().map(|mode| {
-            let (name, text) = match mode {
-                Mode::Docked => ("input-keyboard-symbolic", tr!("docked")),
-                Mode::Centred => ("format-justify-center-symbolic", tr!("centred")),
-                Mode::Floating => ("keyboard-floating-symbolic", tr!("floating")),
-                Mode::Split => ("view-dual-symbolic", tr!("split")),
-                Mode::OneHanded => ("sidebar-show-right-symbolic", tr!("one-handed")),
-            };
-            let item = overlay![
-                row![icon(name, 16.0), label(text)]
-                    .spacing(12.0)
-                    .margin(Insets {
-                        top: 0.0,
-                        right: 16.0,
-                        bottom: 0.0,
-                        left: 12.0,
-                    })
-                    .align(Align::Start, Align::Center)
-            ]
-            .min_size(0.0, MODE_HEIGHT)
-            .radius(look::CARD_RADIUS)
-            .flat_control()
-            .on_press(Message::Mode(mode));
-            if mode == self.mode {
-                item.foreground(paint::ACCENT_TEXT)
-            } else {
-                item
+        let mut items: Vec<View<Message>> = Mode::ALL
+            .into_iter()
+            .map(|mode| {
+                let (name, text) = match mode {
+                    Mode::Docked => ("input-keyboard-symbolic", tr!("docked")),
+                    Mode::Centred => ("format-justify-center-symbolic", tr!("centred")),
+                    Mode::Floating => ("keyboard-floating-symbolic", tr!("floating")),
+                    Mode::Split => ("view-dual-symbolic", tr!("split")),
+                    Mode::OneHanded => ("sidebar-show-right-symbolic", tr!("one-handed")),
+                };
+                menu_item(name, text, Message::Mode(mode), mode == self.mode)
+            })
+            .collect();
+        if self.mode == Mode::Floating {
+            let current = self.floating_width();
+            for (label_text, width) in [
+                (tr!("compact"), FLOATING_COMPACT),
+                (tr!("default"), FLOATING_WIDTH),
+                (tr!("wide"), FLOATING_WIDE),
+            ] {
+                items.push(menu_item(
+                    "zoom-fit-best-symbolic",
+                    label_text,
+                    Message::FloatingWidth(width),
+                    current == width,
+                ));
             }
-        });
+        }
+        items.push(menu_item(
+            "zoom-fit-best-symbolic",
+            tr!("resize"),
+            Message::Resize(Resize::Start),
+            false,
+        ));
         column![column(items).margin(Insets::all(MENU_PADDING))]
             .part(Tier::Menu)
             .radius(look::CARD_RADIUS)
@@ -212,6 +209,29 @@ impl Keys {
         .align(Align::Center, Align::Center)
         .expand()
         .into()
+    }
+}
+
+fn menu_item(name: &str, text: String, message: Message, active: bool) -> View<Message> {
+    let item = overlay![
+        row![icon(name, 16.0), label(text)]
+            .spacing(12.0)
+            .margin(Insets {
+                top: 0.0,
+                right: 16.0,
+                bottom: 0.0,
+                left: 12.0,
+            })
+            .align(Align::Start, Align::Center)
+    ]
+    .min_size(0.0, MODE_HEIGHT)
+    .radius(look::CARD_RADIUS)
+    .flat_control()
+    .on_press(message);
+    if active {
+        item.foreground(paint::ACCENT_TEXT).into()
+    } else {
+        item.into()
     }
 }
 

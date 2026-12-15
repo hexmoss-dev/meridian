@@ -171,13 +171,6 @@ pub struct Behaviour {
     pub num_lock_at_start: bool,
     /// The built-in display keeps its orientation as the device turns.
     pub rotation_locked: bool,
-    /// Opens the on-screen keyboard automatically when a text field is
-    /// touched.
-    pub on_screen_keyboard_opens: bool,
-    /// The on-screen keyboard stays up until sent down by hand: a text
-    /// field going out of use or a key typed on a hardware keyboard leaves
-    /// it up.
-    pub on_screen_keyboard_pinned: bool,
     /// The session runs on a phone or a tablet, whose power button turns
     /// the screen off and on instead of suspending.
     pub handheld: bool,
@@ -218,8 +211,6 @@ impl Default for Behaviour {
             vram_for_focused_app: true,
             num_lock_at_start: true,
             rotation_locked: false,
-            on_screen_keyboard_opens: true,
-            on_screen_keyboard_pinned: false,
             handheld: false,
             double_tap_to_wake: false,
             bottom_edge_gestures: false,

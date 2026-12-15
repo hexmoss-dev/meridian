@@ -115,8 +115,6 @@ impl Requests<ZwpTextInputV3> for FieldData {
                 field.serial += 1;
                 state.field_committed(&id);
             }
-            zwp_text_input_v3::Request::ShowInputPanel => state.keys_asked(&id, true),
-            zwp_text_input_v3::Request::HideInputPanel => state.keys_asked(&id, false),
             zwp_text_input_v3::Request::SetAvailableActions { available_actions } => {
                 let actions: Vec<u32> = available_actions
                     .as_chunks::<4>()

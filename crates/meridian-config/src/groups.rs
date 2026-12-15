@@ -906,9 +906,6 @@ impl Group for Privacy {
 pub struct Toggles {
     /// The built-in display keeps its orientation as the device turns.
     pub rotation_locked: bool,
-    /// The on-screen keyboard stays up until sent down by hand, whatever
-    /// text field is in use and whatever is typed on a hardware keyboard.
-    pub on_screen_keyboard_pinned: bool,
     /// Only critical notifications show as banners and make a sound.
     pub do_not_disturb: bool,
     /// Wi-Fi, Bluetooth and the modems are off together while it is set;
@@ -1377,9 +1374,6 @@ pub struct Keyboard {
     pub repeat: bool,
     pub repeat_delay: u32,
     pub repeat_interval: u32,
-    /// The keys come up as a text field is touched; otherwise only when
-    /// asked for, from the bar or with `meridian on-screen-keyboard on`.
-    pub opens: bool,
     pub mode_landscape: KeysMode,
     pub mode_portrait: KeysMode,
     /// How tall the keys along the bottom are, docked, centered, split or
@@ -1431,9 +1425,8 @@ impl Default for Keyboard {
             repeat: true,
             repeat_delay: 500,
             repeat_interval: 30,
-            opens: true,
-            mode_landscape: KeysMode::Docked,
-            mode_portrait: KeysMode::Docked,
+            mode_landscape: KeysMode::Floating,
+            mode_portrait: KeysMode::Floating,
             height_landscape: 1.0,
             height_portrait: 1.0,
             centred_width_landscape: None,
@@ -1443,10 +1436,10 @@ impl Default for Keyboard {
             one_handed_side: Side::Right,
             extra_keys: false,
             number_row: false,
-            glide: true,
+            glide: false,
             glide_trail: true,
-            completions: true,
-            autocorrect: true,
+            completions: false,
+            autocorrect: false,
             words: Vec::new(),
         }
     }

@@ -1494,22 +1494,6 @@ fn docked_keys_reaching_the_display_s_edges_are_square() {
 }
 
 #[test]
-fn the_pin_keeps_the_keys_up_and_lets_them_go() {
-    let keyboard = Keyboard::start();
-    keyboard.bring_up();
-    let pinned = || {
-        (keyboard.session.config())
-            .get::<groups::Toggles>()
-            .on_screen_keyboard_pinned
-    };
-    let (x, y) = keyboard.last_tool();
-    keyboard.tap_at((x - TOOL, y));
-    wait_until("the keys pinned", pinned);
-    keyboard.tap_at((x - TOOL, y));
-    wait_until("the keys let go", || !pinned());
-}
-
-#[test]
 fn the_pages_leave_the_floating_keys_their_size_and_they_resize_after_them() {
     let keyboard =
         Keyboard::start_with(Session::builder().config::<groups::Keyboard>(|keyboard| {
@@ -1779,15 +1763,6 @@ fn login_screen_hides_session_tools_and_never_writes_settings() {
     assert!(
         !keyboard.kept().extra_keys,
         "login screen must not expose or persist extra-keys toggle"
-    );
-
-    let (hide_x, hide_y) = keyboard.last_tool();
-    keyboard.tap_at((hide_x - TOOL, hide_y));
-    std::thread::sleep(Duration::from_millis(200));
-    let toggles: groups::Toggles = keyboard.session.config().get();
-    assert!(
-        !toggles.on_screen_keyboard_pinned,
-        "login screen must not expose or persist pin toggle"
     );
 
     keyboard.tap_at(keyboard.tool(0));

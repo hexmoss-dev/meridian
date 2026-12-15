@@ -1,8 +1,8 @@
 //! What the keyboard keeps of how it was set out: its mode, how tall its
 //! keys are along the bottom, how wide the centered ones are and where the
-//! floating one is, apart for landscape and portrait, the side the one-handed one keeps to and the
-//! rows it adds; the room windows keep from the display's sides, which the
-//! keys along the bottom keep too, and whether the keys are pinned up.
+//! floating one is, apart for landscape and portrait, the side the one-handed
+//! one keeps to and the rows it adds; and the room windows keep from the
+//! display's sides, which the keys along the bottom keep too.
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -85,9 +85,6 @@ type Notify = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 pub struct Kept {
     keyboard: Rc<RefCell<Option<groups::Keyboard>>>,
     windows: Rc<RefCell<Option<groups::Windows>>>,
-    /// Whether the keys are pinned up, among the toggles, read once until
-    /// they change.
-    toggles: Rc<RefCell<Option<groups::Toggles>>>,
     writer: Rc<RefCell<Option<SettingsWriter>>>,
     changed: Notify,
     read_only: bool,
@@ -148,7 +145,6 @@ impl Kept {
         Self {
             keyboard: Rc::default(),
             windows: Rc::default(),
-            toggles: Rc::default(),
             writer: Rc::default(),
             changed: Rc::default(),
             read_only,
@@ -164,13 +160,6 @@ impl Kept {
         keyboard
     }
 
-    fn read_toggles(&self) -> groups::Toggles {
-        self.toggles
-            .borrow_mut()
-            .get_or_insert_with(|| Store::desktop().get())
-            .clone()
-    }
-
     fn notify(&self) {
         let changed = self.changed.borrow().clone();
         if let Some(changed) = changed {
@@ -184,7 +173,6 @@ impl Kept {
             writer
         } else {
             let keyboard = Rc::clone(&self.keyboard);
-            let toggles = Rc::clone(&self.toggles);
             let changed = Rc::clone(&self.changed);
             let started = SettingsWriter::start(move |name, last| {
                 if !last {
@@ -192,8 +180,6 @@ impl Kept {
                 }
                 if name == groups::Keyboard::NAME {
                     keyboard.take();
-                } else if name == groups::Toggles::NAME {
-                    toggles.take();
                 }
                 let notify = changed.borrow().clone();
                 if let Some(notify) = notify {
@@ -355,39 +341,13 @@ impl Kept {
         self.change(move |keyboard| keyboard.extra_keys = shown);
     }
 
-    /// Whether the keys are pinned up, staying until sent down by hand.
-    pub fn pinned(&self) -> bool {
-        self.read_toggles().on_screen_keyboard_pinned
-    }
-
-    pub fn set_pinned(&self, pinned: bool) {
-        if self.read_only {
-            return;
-        }
-        let was = self.read_toggles();
-        let updated = self.with_writer(|writer| {
-            writer.change(
-                Store::desktop(),
-                &was,
-                move |toggles: &mut groups::Toggles| {
-                    toggles.on_screen_keyboard_pinned = pinned;
-                },
-            )
-        });
-        if let Some(now) = updated {
-            self.toggles.replace(Some(now));
-            self.notify();
-        }
-    }
-
     /// Runs `changed` as any of it changes, here or elsewhere.
     pub fn connect_changed(&self, changed: impl Fn() + 'static) {
         let changed: Rc<dyn Fn()> = Rc::new(changed);
         self.changed.replace(Some(Rc::clone(&changed)));
-        let (keyboard, windows, toggles, writer) = (
+        let (keyboard, windows, writer) = (
             Rc::clone(&self.keyboard),
             Rc::clone(&self.windows),
-            Rc::clone(&self.toggles),
             Rc::clone(&self.writer),
         );
         let following = meridian_loop::follow(
@@ -395,7 +355,6 @@ impl Kept {
             &[
                 groups::DeviceSettings::NAME,
                 groups::Keyboard::NAME,
-                groups::Toggles::NAME,
                 groups::Windows::NAME,
             ],
             move |written| {
@@ -417,9 +376,6 @@ impl Kept {
                 }
                 if any(groups::Windows::NAME) {
                     windows.take();
-                }
-                if any(groups::Toggles::NAME) && !pending(groups::Toggles::NAME) {
-                    toggles.take();
                 }
                 changed();
             },
@@ -450,7 +406,6 @@ mod tests {
         let kept = Kept::new(true);
         kept.set_mode(Orientation::Landscape, Mode::Floating);
         kept.set_extra_keys(true);
-        kept.set_pinned(true);
         kept.keep_word("secret");
         assert!(kept.writer.borrow().is_none());
     }

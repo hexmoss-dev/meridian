@@ -1780,7 +1780,7 @@ impl<'a> Painter<'a> {
         }
         let slid = shell.on_screen_keyboard.slid(surface, output, self.now)?;
         Some(Posing {
-            moved: Point::from((slid * self.place.scale.x, 0.0)),
+            moved: Point::from((slid.x * self.place.scale.x, slid.y * self.place.scale.y)),
             ..Posing::default()
         })
     }

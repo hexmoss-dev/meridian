@@ -638,13 +638,16 @@ pub enum Event {
     /// Whether the keys are up, whether there are keys to bring up, and the
     /// display and height they take from the bottom of while docked.
     /// `floating` while keys pulled in from a side edge show, floating
-    /// whatever their mode, until they are gone.
+    /// whatever their mode, until they are gone. `placed` carries `(left, bottom)`
+    /// margins when keys pulled from a side edge are dropped on-screen.
     OnScreenKeyboard {
         shown: bool,
         available: bool,
         output: Option<String>,
         height: i32,
         floating: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        placed: Option<(i32, i32)>,
     },
     /// Home was gone to, whether or not anything was in the way.
     Home,

@@ -1,22 +1,16 @@
 //! The on-screen keyboard: the layer surface meridian-keyboard shows its keys
-//! on, which is there at once as it comes up and fades out going down, as
-//! menus do. Unless set not to, it comes up by itself only as a text
-//! field's app asks for it; a field with keys of its own gets none. A key
-//! pressed on a hardware keyboard sends it down, as does the field going
-//! out of use, or a field of another app coming into use that does not want
-//! it.
+//! on, which appears immediately when opened and fades out when hidden.
+//! Visibility is always manual: text-field focus, focus loss, and hardware
+//! keyboard presses never open or hide it.
 //!
-//! A finger in from a side edge pulls the keys in with it, floating for
-//! that showing whatever their mode, to their place or back out as it lets
-//! go; dragged partly off a side edge, they slide out past it going down.
-//! It is how apps that cannot ask for the keys get them.
+//! A finger inward from either side edge pulls the keys in floating, tracking
+//! 1:1 in X and Y; releasing past a third of their width drops them where
+//! released (clamped on-screen), while releasing short slides them back out.
+//! Dragging floating keys past a side edge slides them out and hides them.
 //!
-//! Up, the room it takes comes off what windows may fill, and windows
-//! filling the display are fitted above it; a floating window in use moves
-//! up as far as keeps its text cursor above the keys. Going down it gives
-//! the room back, and a floating window moved goes back. Made a small
-//! floating keyboard, no longer along the whole bottom, it takes no room and
-//! moves no window.
+//! When docked along the full bottom edge, the room they take comes off what
+//! windows fill and a floating window in use moves up just far enough to keep
+//! its text cursor visible. Floating keys take no room and move no window.
 
 use std::{
     sync::atomic::{AtomicI32, Ordering},
@@ -38,14 +32,13 @@ use calloop::{
     timer::{TimeoutAction, Timer},
 };
 use wayland_protocols_wlr::layer_shell::v1::server::zwlr_layer_surface_v1::Anchor;
-use wayland_server::{Resource, backend::ObjectId, protocol::wl_surface::WlSurface};
+use wayland_server::{Resource, protocol::wl_surface::WlSurface};
 
 use meridian_motion::Animated;
 
 /// The namespace of its layer surface.
 pub const NAMESPACE: &str = "keyboard";
 const ABOVE_CURSOR: i32 = 16;
-const NEXT_FIELD: Duration = Duration::from_millis(150);
 /// How long the keys keep a height before windows are fitted to it, so a
 /// height dragged is not fitted to frame by frame.
 const ROOM_SETTLES: Duration = Duration::from_millis(250);
@@ -64,9 +57,6 @@ pub fn keyboard_room(output: &Output) -> i32 {
 #[derive(Debug)]
 pub struct OnScreenKeyboard {
     shown: Animated,
-    field: Option<ObjectId>,
-    last_field: Option<ObjectId>,
-    next_field: Option<RegistrationToken>,
     moved: Option<(WindowId, i32)>,
     roomed: Option<Output>,
     settling: Option<(RegistrationToken, i32)>,
@@ -75,31 +65,125 @@ pub struct OnScreenKeyboard {
 }
 
 #[derive(Debug)]
+enum PullPhase {
+    Held {
+        at: Point<f64, Logical>,
+        last: Option<(Point<f64, Logical>, Instant)>,
+        velocity: Point<f64, Logical>,
+    },
+    Settling {
+        x: Animated,
+        y: Animated,
+    },
+    Placed,
+    SlidingOut {
+        x: Animated,
+        y: f64,
+    },
+}
+
+#[derive(Debug)]
 struct Pull {
     output: Output,
     from_left: bool,
-    held: Option<f64>,
-    slid: Animated,
-    out: bool,
+    phase: PullPhase,
     floated: bool,
+    placed: Option<(i32, i32)>,
+    committed_placed: bool,
 }
 
 impl Pull {
-    fn held_slid(&self, x: f64, place: Rectangle<i32, Logical>) -> f64 {
-        let place = place.to_f64();
-        if self.from_left {
-            (x - place.loc.x - place.size.w).min(0.0)
+    fn held_pos(
+        &self,
+        at: Point<f64, Logical>,
+        size: Size<i32, Logical>,
+        area: Size<i32, Logical>,
+    ) -> Point<f64, Logical> {
+        let (width, height) = (f64::from(size.w), f64::from(size.h));
+        let max_x = f64::from((area.w - size.w).max(0));
+        let max_y = f64::from((area.h - size.h).max(0));
+        let x = if self.from_left {
+            (at.x - width).min(max_x)
         } else {
-            (x - place.loc.x).max(0.0)
+            at.x.max(0.0)
+        };
+        let y = (at.y - height / 2.0).clamp(0.0, max_y);
+        Point::from((x, y))
+    }
+
+    fn sliding_out(&self) -> bool {
+        matches!(self.phase, PullPhase::SlidingOut { .. })
+    }
+
+    fn animating(&self, now: Instant) -> bool {
+        match &self.phase {
+            PullPhase::Settling { x, y } => !x.done(now) || !y.done(now),
+            PullPhase::SlidingOut { x, .. } => !x.done(now),
+            PullPhase::Held { .. } | PullPhase::Placed => false,
         }
     }
 
-    fn out_slid(&self, place: Rectangle<i32, Logical>, area: Size<i32, Logical>) -> f64 {
-        f64::from(if self.from_left {
-            -(place.loc.x + place.size.w)
+    fn draw_pos(
+        &self,
+        place: Rectangle<i32, Logical>,
+        area: Size<i32, Logical>,
+        now: Instant,
+    ) -> Point<f64, Logical> {
+        match &self.phase {
+            PullPhase::Held { at, .. } => self.held_pos(*at, place.size, area),
+            PullPhase::Settling { x, y } => Point::from((x.value(now), y.value(now))),
+            PullPhase::Placed => place.loc.to_f64(),
+            PullPhase::SlidingOut { x, y } => Point::from((x.value(now), *y)),
+        }
+    }
+    fn release(
+        &mut self,
+        place: Rectangle<i32, Logical>,
+        area: Size<i32, Logical>,
+        cancelled: bool,
+        settle_spring: Spring,
+        dismiss_spring: Spring,
+    ) {
+        let PullPhase::Held { at, velocity, .. } = self.phase else {
+            return;
+        };
+        let came_in = if self.from_left {
+            at.x
         } else {
-            area.w - place.loc.x
-        })
+            f64::from(area.w) - at.x
+        };
+        let stays = !cancelled && came_in >= f64::from(place.size.w) / 3.0;
+        let draw = self.held_pos(at, place.size, area);
+        let now = Instant::now();
+        if stays {
+            let final_left = (draw.x.round() as i32).clamp(0, (area.w - place.size.w).max(0));
+            let final_top = (draw.y.round() as i32).clamp(0, (area.h - place.size.h).max(0));
+            let final_bottom = (area.h - final_top - place.size.h).max(0);
+            self.placed = Some((final_left, final_bottom));
+            self.committed_placed = place.loc.x == final_left && place.loc.y == final_top;
+            self.phase = PullPhase::Settling {
+                x: Animated::landing(
+                    draw.x,
+                    velocity.x,
+                    f64::from(final_left),
+                    settle_spring,
+                    now,
+                ),
+                y: Animated::landing(draw.y, velocity.y, f64::from(final_top), settle_spring, now),
+            };
+        } else {
+            let out_x = f64::from(if self.from_left {
+                -place.size.w
+            } else {
+                area.w
+            });
+            self.placed = None;
+            self.committed_placed = false;
+            self.phase = PullPhase::SlidingOut {
+                x: Animated::landing(draw.x, velocity.x, out_x, dismiss_spring, now),
+                y: draw.y,
+            };
+        }
     }
 }
 
@@ -107,9 +191,6 @@ impl Default for OnScreenKeyboard {
     fn default() -> Self {
         Self {
             shown: Animated::at(0.0),
-            field: None,
-            last_field: None,
-            next_field: None,
             moved: None,
             roomed: None,
             settling: None,
@@ -122,45 +203,88 @@ impl Default for OnScreenKeyboard {
 impl OnScreenKeyboard {
     /// Whether the keys are up: shown, and not sliding out.
     pub fn up(&self) -> bool {
-        self.shown.target() > 0.0 && !self.pull.as_ref().is_some_and(|pull| pull.out)
+        self.shown.target() > 0.0 && !self.pull.as_ref().is_some_and(Pull::sliding_out)
     }
 
     pub fn animating(&self, now: Instant) -> bool {
-        !self.shown.done(now)
-            || self
-                .pull
-                .as_ref()
-                .is_some_and(|pull| pull.held.is_none() && !pull.slid.done(now))
+        !self.shown.done(now) || self.pull.as_ref().is_some_and(|pull| pull.animating(now))
     }
 
-    /// How far across from their place the keys' `surface` on `output` is
-    /// drawn at `now`, in logical pixels; none, pulled in from a side edge,
-    /// while they are still laid out along the bottom, which they leave for
-    /// floating.
-    pub fn slid(&self, surface: &LayerSurface, output: &Output, now: Instant) -> Option<f64> {
+    /// How far from their committed place the keys' `surface` on `output` are
+    /// drawn at `now`, in logical pixels; none while pulled in from a side edge
+    /// before they lay out floating.
+    pub fn slid(
+        &self,
+        surface: &LayerSurface,
+        output: &Output,
+        now: Instant,
+    ) -> Option<Point<f64, Logical>> {
         let Some(pull) = self.pull.as_ref().filter(|pull| pull.output == *output) else {
-            return Some(0.0);
+            return Some(Point::from((0.0, 0.0)));
         };
         if docked(surface) {
             return None;
         }
         let place = layer_geometry(surface)?;
-        Some(match pull.held {
-            Some(x) => pull.held_slid(x, place),
-            None => pull.slid.value(now),
-        })
+        let area = output_area(&pull.output).size;
+        let draw = pull.draw_pos(place, area, now);
+        Some(Point::from((
+            draw.x - f64::from(place.loc.x),
+            draw.y - f64::from(place.loc.y),
+        )))
     }
 
-    /// Lets go of keys pulled in once they are gone: slid out, or faded.
-    pub fn finish(&mut self, now: Instant) {
-        let Some(pull) = &self.pull else {
+    /// Reconciles an active edge-pull against the committed keyboard layer.
+    pub(crate) fn reconcile_pull(
+        &mut self,
+        is_docked: bool,
+        geometry: Option<Rectangle<i32, Logical>>,
+        now: Instant,
+    ) {
+        let Some(pull) = &mut self.pull else {
             return;
         };
-        if pull.out && pull.slid.done(now) {
-            self.shown = Animated::at(0.0);
-            self.pull = None;
-        } else if self.shown.target() == 0.0 && self.shown.done(now) {
-            self.pull = None;
+        if is_docked {
+            if pull.floated && !pull.sliding_out() {
+                self.pull = None;
+            }
+            return;
+        }
+        pull.floated = true;
+        if let (Some((left, bottom)), Some(place)) = (pull.placed, geometry) {
+            let area = output_area(&pull.output).size;
+            let top = (area.h - bottom - place.size.h).max(0);
+            if place.loc.x == left && place.loc.y == top {
+                pull.committed_placed = true;
+            }
+        }
+        if let PullPhase::Settling { x, y } = &pull.phase
+            && pull.committed_placed
+            && x.done(now)
+            && y.done(now)
+        {
+            pull.phase = PullPhase::Placed;
+        }
+    }
+
+    /// Lets go of keys pulled in once they are gone, or settles placed keys
+    /// once their surface has committed the dropped margins.
+    pub fn finish(&mut self, now: Instant) {
+        let Some(pull) = &mut self.pull else {
+            return;
+        };
+        match &pull.phase {
+            PullPhase::SlidingOut { x, .. } if x.done(now) => {
+                self.shown = Animated::at(0.0);
+                self.pull = None;
+            }
+            PullPhase::Settling { x, y } if pull.committed_placed && x.done(now) && y.done(now) => {
+                pull.phase = PullPhase::Placed;
+            }
+            _ if self.shown.target() == 0.0 && self.shown.done(now) => {
+                self.pull = None;
+            }
+            _ => {}
         }
     }
 
@@ -235,7 +359,7 @@ impl State {
         }
         if up {
             let keyboard = &mut self.shell.on_screen_keyboard;
-            keyboard.pull.take_if(|pull| pull.out);
+            keyboard.pull.take_if(|pull| pull.sliding_out());
             keyboard.shown = Animated::at(1.0);
             self.move_out_of_the_way();
             let place = self.keys_place();
@@ -250,78 +374,110 @@ impl State {
         self.queue_frame();
     }
 
+    fn keyboard_output(&self) -> Option<(Output, LayerSurface)> {
+        self.shell.outputs.iter().find_map(|output| {
+            let layer = stacked(&map_of(output), Layer::Overlay)
+                .into_iter()
+                .find(|layer| layer.namespace() == NAMESPACE)?;
+            Some((output.clone(), layer))
+        })
+    }
+
     fn slide_keys_out(&mut self) -> bool {
-        let Some(layer) = self.keyboard_layer() else {
+        let Some((output, layer)) = self.keyboard_output() else {
             return false;
         };
-        let Some(pull) = self.shell.on_screen_keyboard.pull.as_mut() else {
-            return false;
-        };
-        let (Some(place), area) = (layer_geometry(&layer), output_area(&pull.output).size) else {
+        let (Some(place), area) = (layer_geometry(&layer), output_area(&output).size) else {
             return false;
         };
         let (left, right) = (place.loc.x < 0, place.loc.x + place.size.w > area.w);
         if docked(&layer) || left == right {
             return false;
         }
-        pull.from_left = left;
-        pull.held = None;
-        pull.out = true;
+        let out_x = f64::from(if left { -place.size.w } else { area.w });
         let spring = self.shell.desktop.animations.spring(Spring::SWIFT);
-        pull.slid = Animated::at(0.0).toward(pull.out_slid(place, area), spring, Instant::now());
+        self.shell.on_screen_keyboard.pull = Some(Pull {
+            output,
+            from_left: left,
+            phase: PullPhase::SlidingOut {
+                x: Animated::at(f64::from(place.loc.x)).toward(out_x, spring, Instant::now()),
+                y: f64::from(place.loc.y),
+            },
+            floated: true,
+            placed: None,
+            committed_placed: false,
+        });
         true
     }
 
-    pub(crate) fn keys_pull_begin(&mut self, output: Output, from_left: bool, x: f64) {
+    pub(crate) fn keys_pull_begin(
+        &mut self,
+        output: Output,
+        from_left: bool,
+        at: Point<f64, Logical>,
+    ) {
         self.shell.on_screen_keyboard.pull = Some(Pull {
             output,
             from_left,
-            held: Some(x),
-            slid: Animated::at(0.0),
-            out: false,
+            phase: PullPhase::Held {
+                at,
+                last: Some((at, Instant::now())),
+                velocity: Point::from((0.0, 0.0)),
+            },
             floated: false,
+            placed: None,
+            committed_placed: false,
         });
         self.show_on_screen_keyboard(true);
     }
 
-    pub(crate) fn keys_pull_follow(&mut self, x: f64) {
-        if let Some(pull) = self.shell.on_screen_keyboard.pull.as_mut() {
-            pull.held = Some(x);
+    pub(crate) fn keys_pull_follow(&mut self, at: Point<f64, Logical>) {
+        let Some(pull) = self.shell.on_screen_keyboard.pull.as_mut() else {
+            return;
+        };
+        if let PullPhase::Held {
+            at: held,
+            last,
+            velocity,
+        } = &mut pull.phase
+        {
+            let now = Instant::now();
+            if let Some((prev, prev_time)) = *last {
+                let dt = now.duration_since(prev_time).as_secs_f64();
+                if dt > 0.001 {
+                    let (vx, vy) = ((at.x - prev.x) / dt, (at.y - prev.y) / dt);
+                    *velocity =
+                        Point::from((velocity.x * 0.4 + vx * 0.6, velocity.y * 0.4 + vy * 0.6));
+                }
+            }
+            *held = at;
+            *last = Some((at, now));
             self.queue_frame();
         }
     }
 
     pub(crate) fn keys_pull_let_go(&mut self, cancelled: bool) {
         let layer = self.keyboard_layer();
-        let spring = self.shell.desktop.animations.spring(Spring::SWIFT);
+        let settle_spring = self.shell.desktop.animations.spring(Spring::QUICK);
+        let dismiss_spring = self.shell.desktop.animations.spring(Spring::SWIFT);
         let Some(pull) = self.shell.on_screen_keyboard.pull.as_mut() else {
             return;
         };
-        let Some(x) = pull.held.take() else {
+        if !matches!(pull.phase, PullPhase::Held { .. }) {
             return;
-        };
+        }
         let area = output_area(&pull.output).size;
         let floating = layer.filter(|layer| !docked(layer));
         let Some(place) = floating.as_ref().and_then(layer_geometry) else {
             // Gone before they were laid out floating, they never showed.
-            pull.out = true;
-            pull.slid = Animated::at(0.0);
+            pull.phase = PullPhase::SlidingOut {
+                x: Animated::at(0.0),
+                y: 0.0,
+            };
             self.queue_frame();
             return;
         };
-        let came_in = if pull.from_left {
-            x
-        } else {
-            f64::from(area.w) - x
-        };
-        let stays = !cancelled && came_in >= f64::from(place.size.w) / 3.0;
-        let to = if stays {
-            0.0
-        } else {
-            pull.out_slid(place, area)
-        };
-        pull.out = !stays;
-        pull.slid = Animated::at(pull.held_slid(x, place)).toward(to, spring, Instant::now());
+        pull.release(place, area, cancelled, settle_spring, dismiss_spring);
         self.queue_frame();
     }
 
@@ -339,17 +495,15 @@ impl State {
     }
 
     pub(crate) fn keyboard_committed(&mut self) {
-        let docked = self.keyboard_layer().is_some_and(|layer| docked(&layer));
-        let keyboard = &mut self.shell.on_screen_keyboard;
-        if let Some(pull) = &mut keyboard.pull {
-            if !docked {
-                pull.floated = true;
-            } else if pull.floated && !pull.out {
-                keyboard.pull = None;
-            }
-        }
+        let layer = self.keyboard_layer();
+        let is_docked = layer.as_ref().is_some_and(docked);
+        let geometry = layer.as_ref().and_then(layer_geometry);
+        let now = Instant::now();
+        self.shell
+            .on_screen_keyboard
+            .reconcile_pull(is_docked, geometry, now);
         let keyboard = &self.shell.on_screen_keyboard;
-        if !keyboard.up() || keyboard.animating(Instant::now()) {
+        if !keyboard.up() || keyboard.animating(now) {
             return;
         }
         let place = self.keys_place();
@@ -503,84 +657,9 @@ impl State {
 
     pub(crate) fn keyboard_gone(&mut self) {
         self.shell.on_screen_keyboard.shown = Animated::at(0.0);
+        self.shell.on_screen_keyboard.pull = None;
         self.make_room(None);
         self.move_back();
-    }
-
-    pub(crate) fn text_field_in_use(&mut self, field: Option<ObjectId>) {
-        let keyboard = &mut self.shell.on_screen_keyboard;
-        if keyboard.field == field {
-            return;
-        }
-        if let Some(waiting) = keyboard.next_field.take() {
-            self.loop_handle.remove(waiting);
-        }
-        let next = field
-            .as_ref()
-            .zip(keyboard.last_field.as_ref())
-            .is_some_and(|(field, last)| field.same_client_as(last));
-        keyboard.field.clone_from(&field);
-        if field.is_some() {
-            keyboard.last_field = field;
-        }
-        if next || !keyboard.up() || self.shell.desktop.behaviour.on_screen_keyboard_pinned {
-            return;
-        }
-        let timer = self.loop_handle.insert_source(
-            Timer::from_duration(NEXT_FIELD),
-            |_, (), state: &mut State| {
-                state.shell.on_screen_keyboard.next_field = None;
-                state.show_on_screen_keyboard(false);
-                TimeoutAction::Drop
-            },
-        );
-        match timer {
-            Ok(waiting) => self.shell.on_screen_keyboard.next_field = Some(waiting),
-            Err(error) => {
-                tracing::warn!("the keys wait for no next field: {error}");
-                self.show_on_screen_keyboard(false);
-            }
-        }
-    }
-
-    pub(crate) fn keys_asked(&mut self, id: &ObjectId, up: bool) {
-        if self.shell.on_screen_keyboard.field.as_ref() != Some(id) {
-            return;
-        }
-        if !up {
-            self.keys_not_wanted();
-        } else if self.shell.desktop.behaviour.on_screen_keyboard_opens
-            && !self.shell.text_input.active_has_own_keys()
-        {
-            self.keys_wanted();
-        }
-    }
-
-    fn keys_wanted(&mut self) {
-        if let Some(waiting) = self.shell.on_screen_keyboard.next_field.take() {
-            self.loop_handle.remove(waiting);
-        }
-        self.show_on_screen_keyboard(true);
-    }
-
-    /// The keys go down, the field in use not wanting them, unless pinned
-    /// up.
-    pub(crate) fn keys_not_wanted(&mut self) {
-        if self.shell.desktop.behaviour.on_screen_keyboard_pinned {
-            return;
-        }
-        if let Some(waiting) = self.shell.on_screen_keyboard.next_field.take() {
-            self.loop_handle.remove(waiting);
-        }
-        self.show_on_screen_keyboard(false);
-    }
-
-    /// A key pressed on a hardware keyboard, which types instead, unless
-    /// the keys are pinned up.
-    pub(crate) fn hardware_key_pressed(&mut self) {
-        if !self.shell.desktop.behaviour.on_screen_keyboard_pinned {
-            self.show_on_screen_keyboard(false);
-        }
     }
 
     pub(crate) fn on_screen_keyboard_event(&self) -> Event {
@@ -596,6 +675,11 @@ impl State {
             height: roomed.as_ref().map_or(0, |(_, height)| *height),
             output: roomed.map(|(output, _)| output),
             floating: keyboard.pull.is_some(),
+            placed: keyboard
+                .pull
+                .as_ref()
+                .filter(|_| keyboard.up())
+                .and_then(|pull| pull.placed),
         }
     }
 
@@ -606,6 +690,7 @@ impl State {
             height,
             output,
             floating,
+            placed,
         } = event
         else {
             return false;
@@ -618,21 +703,23 @@ impl State {
             (None, None) => true,
             _ => false,
         };
+        let now_placed = keyboard
+            .pull
+            .as_ref()
+            .filter(|_| now_shown)
+            .and_then(|pull| pull.placed);
         *shown == now_shown
             && *available == self.keyboard_layer().is_some()
             && *height == roomed.map_or(0, keyboard_room)
             && same_output
             && *floating == keyboard.pull.is_some()
+            && *placed == now_placed
     }
 
     pub(crate) fn on_screen_keyboard_request(&mut self, switch: Option<Switch>) -> Response {
         if let Some(switch) = switch {
             let up = self.shell.on_screen_keyboard.up();
-            if switch.apply(up) {
-                self.keys_wanted();
-            } else {
-                self.show_on_screen_keyboard(false);
-            }
+            self.show_on_screen_keyboard(switch.apply(up));
         }
         Response::OnScreenKeyboard {
             shown: self.shell.on_screen_keyboard.up(),

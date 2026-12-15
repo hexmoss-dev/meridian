@@ -70,18 +70,18 @@ fn words_settings() -> Settings {
 }
 
 #[test]
-fn the_on_screen_keyboard_s_glides_and_words_turned_off() {
+fn the_on_screen_keyboard_s_glides_and_words_toggle() {
     type Kept = fn(&meridian_config::groups::Keyboard) -> bool;
     let settings = words_settings();
-    let switches: [(&str, Kept); 4] = [
-        ("Glide Typing", |keyboard| keyboard.glide),
-        ("Glide Trail", |keyboard| keyboard.glide_trail),
-        ("Word Suggestions", |keyboard| keyboard.completions),
-        ("Autocorrect", |keyboard| keyboard.autocorrect),
+    let switches: [(&str, Kept, bool); 4] = [
+        ("Glide Typing", |keyboard| keyboard.glide, true),
+        ("Glide Trail", |keyboard| keyboard.glide_trail, false),
+        ("Word Suggestions", |keyboard| keyboard.completions, true),
+        ("Autocorrect", |keyboard| keyboard.autocorrect, true),
     ];
-    for (name, on) in switches {
+    for (name, on, wanted) in switches {
         settings.click_on(Role::ToggleButton, name);
-        wait_until("switched off", || !on(&keyboard(&settings)));
+        wait_until("switched", || on(&keyboard(&settings)) == wanted);
     }
 }
 
@@ -90,13 +90,4 @@ fn one_of_the_user_s_words_taken_out() {
     let settings = words_settings();
     settings.click_within(&[(Role::Panel, "Meridian")], Role::Button, "Remove");
     wait_until("only teh", || keyboard(&settings).words == ["teh"]);
-}
-
-#[test]
-fn the_on_screen_keyboard_opening_by_itself() {
-    let settings = settings();
-    settings.click_on(Role::ToggleButton, "Open Automatically");
-    wait_until("the keys opening only when asked", || {
-        !keyboard(&settings).opens
-    });
 }

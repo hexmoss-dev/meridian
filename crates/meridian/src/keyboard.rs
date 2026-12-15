@@ -43,7 +43,6 @@ const PREVIOUS_SONG: u32 = 173;
 const STOP_CD: u32 = 174;
 const PLAY_CD: u32 = 208;
 const PAUSE_CD: u32 = 209;
-const COMPOSE: u32 = 135;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Taken {
@@ -124,9 +123,6 @@ impl State {
             self.loop_handle.remove(repeat);
         }
         let serial = Serial::next();
-        if pressed && origin == KeyOrigin::Local && typing_key(code) {
-            self.hardware_key_pressed();
-        }
         let keyless_menus = self
             .open_menus()
             .is_some_and(|menus| !menus.takes_keyboard());
@@ -639,11 +635,6 @@ fn sound_key(code: Keycode) -> bool {
             raw,
             NEXT_SONG | PLAY_PAUSE | PREVIOUS_SONG | STOP_CD | PLAY_CD | PAUSE_CD
         )
-}
-
-fn typing_key(code: Keycode) -> bool {
-    let code = code.raw();
-    code < MUTE || (POWER + 1..=COMPOSE).contains(&code)
 }
 
 fn taken_from_anyone(keysyms: &[Keysym], origin: KeyOrigin, held: Modifiers) -> Option<Taken> {

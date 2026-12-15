@@ -3,7 +3,7 @@
 Meridian works on a touchscreen as well as with a mouse. A finger on an app
 reaches it as a touch, and the edges of the screen answer swipes. The desktop
 is the same one either way; on a tablet the screen turns with the device, and
-the on-screen keyboard comes up for a text field a finger touched.
+a finger swiping in from either side edge pulls out the on-screen keyboard.
 
 ## Gestures on the touchscreen
 
@@ -114,22 +114,28 @@ left out with a warning in the log.
 
 ## The on-screen keyboard
 
-`meridian-keyboard` shows the keys on a plate along the bottom of the built-in
-screen (or the first one, with none built in), which is there at once when a
-text field comes into use after a finger touched its app. A key pressed on
-a hardware keyboard sends it down, fading out, as does the text field going
-out of use, the button with the arrow down, or a finger slid down the row of
-buttons over the keys. The pin beside that button keeps it up: pinned, only
-that button, the swipe or the bar's toggle send it down, and it stays pinned the next time it comes up. It also shows over the lock screen, to
-type the password with.
+`meridian-keyboard` opens in Floating mode by default and is always opened and
+hidden manually: text-field focus, focus loss, and hardware keyboard input
+never open or hide it automatically. Open it by pulling inward from either side
+edge, clicking the On-Screen Keyboard panel applet, or running
+`meridian on-screen-keyboard on`. Hide it with the Hide button, a swipe down on
+the top bar, the panel toggle, or by dragging the floating keyboard more than a
+third of its width past a side edge. Dragging the floating keyboard flush to
+the bottom edge parks it cleanly at the bottom without hiding it. It also shows
+over the lock screen, docked in dark theme, to type the password.
 
-As it comes up, a window that fills the screen is fitted into the room above
-the keys, and a floating window in use moves up just far enough to keep its
-text cursor above them. Docked along the bottom, the keys take the dock's
-place, which is gone while they are up, and keep the same room from the
-screen's sides and bottom as windows do while they tile, so their sides line
-up with a window above them. Going down, the room is given back,
-the window goes back where it was and the dock comes back with it.
+Pulling inward from a side edge reveals the floating keyboard directly under
+the finger and tracks it in two dimensions. Releasing past a third of its width
+leaves it where released (clamped on-screen) and saves that position for future
+openings; releasing before that threshold slides it back off the edge.
+
+In Docked mode along the bottom, a window that fills the screen is fitted into
+the room above the keys, and a floating window in use moves up just far enough
+to keep its text cursor above them. Docked keys take the dock's place, which is
+hidden while they are up, and keep the same room from the screen's sides and
+bottom as windows do while they tile. Going down, the room is given back, the
+window goes back where it was, and the dock returns. Floating keys leave
+windows and the dock untouched.
 
 ### Typing
 
@@ -250,14 +256,9 @@ The mode, the sizes and where the floating keyboard was are kept in
 a tablet turned round comes back to how its keyboard was that way.
 
 From scripts or a shortcut, `meridian on-screen-keyboard on`, `off` or
-`toggle` brings the keyboard up or sends it down.
-
-With **Open Automatically** turned off, under On-Screen Keyboard on the
-Keyboard page of Settings, a text field touched leaves the keyboard down, and
-it comes up only when asked for: from a script, or from the On-Screen Keyboard
-applet, which can be added to the bar. The applet shows while the keyboard is
-running, and is lit while the keys are up. The setting is `opens` in the
-`keyboard` group (`meridian settings set keyboard opens false`).
+`toggle` brings the keyboard up or sends it down. The On-Screen Keyboard applet
+can be added to the bar; it shows while the keyboard is running and is lit
+while the keys are up.
 
 ## Turning the screen
 

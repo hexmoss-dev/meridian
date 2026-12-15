@@ -160,7 +160,7 @@ titlebar buttons) and
 A key not set follows the kind of device: a tablet's bar is taller than a
 computer's.
 
-The rotation lock, the on-screen keyboard's pin, Do Not Disturb and Airplane
+The rotation lock, Do Not Disturb and Airplane
 Mode, with the radios it switches back on, are flipped often and are no
 preference, so they are kept apart in `~/.local/state/meridian/toggles.toml`.
 Beside them are the emoji picked last, in `emoji.toml`, and the apps that

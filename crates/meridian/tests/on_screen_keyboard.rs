@@ -126,27 +126,84 @@ fn keys_at(session: &Session, (x, y): (i32, i32)) -> bool {
 }
 
 #[test]
-fn a_finger_in_from_a_side_edge_pulls_the_keys_in_with_it() {
+fn a_finger_in_from_a_side_edge_pulls_the_keys_in_2d_and_drops_where_released() {
     let session = Session::start();
     let _keys = floating_keyboard(&session, Anchor::Bottom, 60);
     let events = session.subscribe(&["on-screen-keyboard"]);
     session.settle();
-    finger_across(&session, (2.0, 300.0), 200.0);
+    let drop_x = 500.0;
+    let drop_y = 260.0;
+    session.request(Request::Touch(TouchAction::Down {
+        finger: 1,
+        x: 2.0,
+        y: 300.0,
+    }));
+    for step in 1..=8 {
+        let t = f64::from(step) / 8.0;
+        session.request(Request::Touch(TouchAction::Move {
+            finger: 1,
+            x: 2.0 + (drop_x - 2.0) * t,
+            y: 300.0 + (drop_y - 300.0) * t,
+        }));
+    }
     session.settle();
-    let y = FLOATING_MIDDLE.1;
-    assert!(keys_at(&session, (150, y)), "the keys not under the finger");
-    assert!(!keys_at(&session, (250, y)), "the keys past the finger");
+    let expected_left = (drop_x as i32) - FLOATING.0;
+    let expected_top = (drop_y as i32) - FLOATING.1 / 2;
+    let expected_center = (
+        expected_left + FLOATING.0 / 2,
+        expected_top + FLOATING.1 / 2,
+    );
+    assert!(
+        keys_at(&session, expected_center),
+        "the keys not tracking 2D under the finger"
+    );
     assert!(
         !keys_at(&session, FLOATING_MIDDLE),
-        "the keys at their place"
+        "the keys still at their old default place"
     );
     lift(&session);
     wait_until(
-        || keys_at(&session, FLOATING_MIDDLE),
-        "the keys at their place",
+        || keys_at(&session, expected_center),
+        "the keys stayed where released",
     );
     assert!(shown(&session), "the keys down");
-    assert_eq!(told_floating(&events).last(), Some(&true));
+    let expected_bottom = SIZE.1 - expected_top - FLOATING.1;
+    let mut heard = Vec::new();
+    while let Ok(event) = events.recv_timeout(Duration::from_millis(300)) {
+        heard.push(event);
+    }
+    assert!(
+        heard.iter().any(|event| matches!(
+            event,
+            Event::OnScreenKeyboard {
+                shown: true,
+                floating: true,
+                placed: Some((left, bottom)),
+                ..
+            } if *left == expected_left && *bottom == expected_bottom
+        )),
+        "never told placed=({expected_left}, {expected_bottom}): {heard:?}"
+    );
+}
+
+#[test]
+fn a_finger_pulling_past_threshold_near_edge_clamps_on_screen_at_finger_y() {
+    let session = Session::start();
+    let _keys = floating_keyboard(&session, Anchor::Bottom, 60);
+    session.settle();
+    finger_across(&session, (2.0, 220.0), 200.0);
+    session.settle();
+    assert!(
+        keys_at(&session, (150, 220)),
+        "the keys not under the finger"
+    );
+    assert!(!keys_at(&session, (250, 220)), "the keys past the finger");
+    lift(&session);
+    wait_until(
+        || keys_at(&session, (FLOATING.0 / 2, 220)),
+        "the keys clamped onto the left edge at finger y",
+    );
+    assert!(shown(&session), "the keys down");
 }
 
 #[test]
@@ -236,13 +293,12 @@ fn pulled_keys_sent_down_partly_off_an_edge_slide_out_past_it() {
     let session = Session::configured(|config| config.desktop.animations.enabled = true);
     let _keys = floating_keyboard(&session, Anchor::Left | Anchor::Bottom, -60);
     session.settle();
-    finger_across(&session, (f64::from(SIZE.0) - 2.0, 300.0), 400.0);
-    lift(&session);
+    session.request(Request::OnScreenKeyboard(Some(Switch::On)));
     let shown_at = (100, SIZE.1 - 50);
     wait_until(|| keys_at(&session, shown_at), "the keys at their place");
     session.settle();
     session.request(Request::OnScreenKeyboard(Some(Switch::Off)));
-    assert!(keys_at(&session, shown_at), "the keys fading");
+    assert!(keys_at(&session, shown_at), "the keys not sliding out");
     wait_until(|| !keys_at(&session, shown_at), "the keys gone");
 }
 
@@ -255,173 +311,42 @@ fn it_stays_down_until_asked_for() {
 }
 
 #[test]
-fn a_text_field_touched_brings_it_up_and_a_key_typed_on_a_keyboard_sends_it_down() {
+fn text_fields_and_hardware_keys_never_open_or_hide_it_automatically() {
     let session = Session::start();
     let _keys = keyboard(&session);
     let (_editor, _) = editor(&session);
-    let (_other, _) = session.open_window(Solid::new("other", 0x3584E4).size(200, 100));
+    let (_other, other) = session.open_window(Solid::new("other", 0x3584E4).size(200, 100));
+    session.move_window(other.id, 600, 200);
     session.settle();
-    assert!(!shown(&session), "up for a field not touched");
+
     tap(&session, 300.0, 140.0);
-    wait_until(|| shown(&session), "the keyboard up");
+    session.settle();
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!shown(&session), "opened automatically on text-field tap");
+
+    session.request(Request::OnScreenKeyboard(Some(Switch::On)));
+    wait_until(|| shown(&session), "the keyboard up when requested");
     session.settle();
     assert!(keys_show(&session));
-    session.key("XF86AudioRaiseVolume", KeyAction::Tap);
-    session.settle();
-    assert!(shown(&session), "sent down by a volume key");
+
     session.key("a", KeyAction::Tap);
     session.settle();
-    assert!(!shown(&session));
-    assert!(!keys_show(&session), "the keys still up");
-}
+    assert!(shown(&session), "hidden automatically by hardware key");
 
-#[test]
-fn a_field_that_cannot_ask_for_it_gets_none_from_a_finger() {
-    let session = Session::start();
-    let _keys = keyboard(&session);
-    let (_other, other) = session.open_window(Solid::new("other", 0x3584E4).size(200, 100));
-    session.move_window(other.id, 600, 400);
-    let (_terminal, terminal) = session.open_window(
-        Solid::new("terminal", EDITOR)
-            .size(400, 200)
-            .with_text_field(),
+    tap(&session, 700.0, 250.0);
+    std::thread::sleep(Duration::from_millis(250));
+    session.settle();
+    assert!(
+        shown(&session),
+        "hidden automatically when field lost focus"
     );
-    session.move_window(terminal.id, 100, 40);
-    session.settle();
-    tap(&session, 700.0, 450.0);
-    session.settle();
-    tap(&session, 300.0, 140.0);
-    session.settle();
-    tap(&session, 300.0, 140.0);
-    session.settle();
-    std::thread::sleep(Duration::from_millis(300));
-    session.settle();
-    assert!(!shown(&session), "up for a field that cannot ask");
-}
 
-#[test]
-fn a_text_field_clicked_leaves_it_down() {
-    let session = Session::start();
-    let _keys = keyboard(&session);
-    let (_editor, _) = editor(&session);
-    session.click(300, 140);
-    session.settle();
-    assert!(!shown(&session));
-}
-
-#[test]
-fn not_opening_by_itself_a_text_field_touched_leaves_it_down_but_it_comes_up_when_asked_for() {
-    let session =
-        Session::configured(|config| config.desktop.behaviour.on_screen_keyboard_opens = false);
-    let _keys = keyboard(&session);
-    let (_editor, _) = editor(&session);
-    tap(&session, 300.0, 140.0);
-    session.settle();
-    assert!(!shown(&session), "up for a field touched");
-    session.request(Request::OnScreenKeyboard(Some(Switch::On)));
-    wait_until(|| shown(&session), "the keyboard up when asked for");
-    session.settle();
-    assert!(keys_show(&session));
-}
-
-#[test]
-fn a_field_coming_into_use_untouched_leaves_it_down() {
-    let session = Session::start();
-    let _keys = keyboard(&session);
-    let (_other, other) =
-        session.open_window(Solid::new("notes", EDITOR).size(400, 200).with_text_field());
-    session.move_window(other.id, 520, 40);
-    let (_touched, touched) = editor(&session);
-    tap(&session, 300.0, 140.0);
-    wait_until(|| shown(&session), "the keyboard up");
     session.request(Request::OnScreenKeyboard(Some(Switch::Off)));
-    session.settle();
-    session.request(Request::Close(touched));
-    session.settle();
-    std::thread::sleep(Duration::from_millis(300));
-    session.settle();
-    assert!(!shown(&session), "up for the field of the window left");
+    wait_until(|| !shown(&session), "the keyboard down when requested");
 }
 
 #[test]
-fn going_from_one_text_field_to_another_it_stays_up() {
-    let session = Session::start();
-    let _keys = keyboard(&session);
-    let (_first, _) = editor(&session);
-    let (_second, second) = session.open_window(
-        Solid::new("other editor", EDITOR)
-            .size(400, 200)
-            .with_newer_text_field()
-            .asking_for_keys(),
-    );
-    session.move_window(second.id, 520, 40);
-    session.settle();
-    tap(&session, 300.0, 140.0);
-    wait_until(|| shown(&session), "the keyboard up");
-    session.settle();
-    tap(&session, 720.0, 140.0);
-    let start = std::time::Instant::now();
-    while start.elapsed() < Duration::from_millis(500) {
-        assert!(shown(&session), "down between the fields");
-    }
-}
-
-#[test]
-fn a_field_of_another_app_coming_into_use_untouched_sends_it_down() {
-    let session = Session::start();
-    let _keys = keyboard(&session);
-    let (_editor, _) = editor(&session);
-    let (_other, other) = session.open_window(Solid::new("other", 0x3584E4).size(200, 100));
-    session.move_window(other.id, 600, 400);
-    session.settle();
-    tap(&session, 300.0, 140.0);
-    wait_until(|| shown(&session), "the keyboard up");
-    let (_opened, opened) = session.open_window(
-        Solid::new("opened editor", EDITOR)
-            .size(400, 200)
-            .with_text_field(),
-    );
-    session.move_window(opened.id, 520, 40);
-    wait_until(
-        || !shown(&session),
-        "the keyboard down for the window opened",
-    );
-}
-
-#[test]
-fn a_field_saying_when_it_wants_it_brings_it_up_and_down_as_it_asks() {
-    let session = Session::start();
-    let _keys = keyboard(&session);
-    let (_asking, asking) = session.open_window(
-        Solid::new("asking", EDITOR)
-            .size(400, 200)
-            .with_newer_text_field(),
-    );
-    session.move_window(asking.id, 100, 40);
-    let (_other, other) = session.open_window(Solid::new("other", 0x3584E4).size(200, 100));
-    session.move_window(other.id, 600, 400);
-    session.settle();
-    tap(&session, 300.0, 140.0);
-    session.settle();
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(!shown(&session), "up for a finger alone");
-
-    let (_editor, editor) = session.open_window(
-        Solid::new("editor", EDITOR)
-            .size(400, 200)
-            .with_newer_text_field()
-            .asking_for_keys(),
-    );
-    session.move_window(editor.id, 520, 40);
-    session.settle();
-    tap(&session, 720.0, 140.0);
-    wait_until(|| shown(&session), "the keyboard up as asked");
-    session.click(720, 140);
-    wait_until(|| !shown(&session), "the keyboard down as asked");
-}
-
-#[test]
-fn a_field_of_the_older_text_input_brings_it_up_and_down_as_it_asks() {
+fn older_text_input_panel_requests_never_open_or_hide_it_automatically() {
     let session = Session::start();
     let _keys = keyboard(&session);
     let (_browser, browser) = session.open_window(
@@ -433,52 +358,13 @@ fn a_field_of_the_older_text_input_brings_it_up_and_down_as_it_asks() {
     session.move_window(browser.id, 100, 40);
     session.settle();
     tap(&session, 300.0, 140.0);
-    wait_until(|| shown(&session), "the keyboard up as asked");
+    session.settle();
+    assert!(!shown(&session), "opened automatically for text-input-v1");
+    session.request(Request::OnScreenKeyboard(Some(Switch::On)));
+    wait_until(|| shown(&session), "the keyboard up when requested");
     session.click(300, 140);
-    wait_until(|| !shown(&session), "the keyboard down as asked");
-}
-
-#[test]
-fn a_field_with_keys_of_its_own_gets_none() {
-    let session = Session::start();
-    let _keys = keyboard(&session);
-    let (_editor, _) = editor(&session);
-    let (_keypad, keypad) = session.open_window(
-        Solid::new("keypad", EDITOR)
-            .size(400, 200)
-            .with_own_keys()
-            .asking_for_keys(),
-    );
-    session.move_window(keypad.id, 520, 40);
     session.settle();
-    tap(&session, 300.0, 140.0);
-    wait_until(|| shown(&session), "the keyboard up for the editor");
-    tap(&session, 720.0, 140.0);
-    wait_until(|| !shown(&session), "the keyboard down for the keypad");
-    std::thread::sleep(Duration::from_millis(300));
-    session.settle();
-    assert!(!shown(&session), "up for the keypad");
-}
-
-#[test]
-fn a_field_with_keys_of_its_own_beside_another_in_its_app_sends_it_down() {
-    let session = Session::start();
-    let _keys = keyboard(&session);
-    let (_calculator, calculator) = session.open_window(
-        Solid::new("calculator", EDITOR)
-            .size(400, 200)
-            .with_keypad_field()
-            .with_newer_text_field()
-            .asking_for_keys(),
-    );
-    session.move_window(calculator.id, 100, 40);
-    session.settle();
-    tap(&session, 200.0, 140.0);
-    wait_until(|| shown(&session), "the keyboard up for the field");
-    tap(&session, 400.0, 140.0);
-    wait_until(|| !shown(&session), "the keyboard down for the keypad");
-    tap(&session, 200.0, 140.0);
-    wait_until(|| shown(&session), "the keyboard up for the field again");
+    assert!(shown(&session), "hidden automatically by text-input-v1");
 }
 
 #[test]
@@ -506,6 +392,7 @@ fn it_is_brought_up_and_sent_down_as_asked_and_subscribers_hear_the_room_it_take
                 output: Some(_),
                 height: KEYS_HEIGHT,
                 floating: false,
+                placed: None,
             }
         )
     });
@@ -515,6 +402,7 @@ fn it_is_brought_up_and_sent_down_as_asked_and_subscribers_hear_the_room_it_take
         output: None,
         height: 0,
         floating: false,
+        placed: None,
     });
     assert!(up && down, "{heard:?}");
 }
@@ -841,29 +729,4 @@ fn a_finger_on_the_bottom_edge_over_the_keys_reaches_them_at_once() {
         .any(|heard| matches!(heard, Heard::Touch(_)));
     session.request(Request::Touch(TouchAction::Up { finger: 1 }));
     assert!(reached, "the finger held back from the keys");
-}
-
-/// Pinned, the keys stay up as a key is typed on a hardware keyboard and
-/// as the text field goes out of use, and go down only when sent down.
-#[test]
-fn pinned_it_stays_up_until_sent_down() {
-    let session =
-        Session::configured(|config| config.desktop.behaviour.on_screen_keyboard_pinned = true);
-    let _keys = keyboard(&session);
-    let (_editor, _) = editor(&session);
-    let (_other, other) = session.open_window(Solid::new("other", 0x3584E4).size(200, 100));
-    session.move_window(other.id, 600, 200);
-    session.settle();
-    tap(&session, 300.0, 140.0);
-    wait_until(|| shown(&session), "the keyboard up");
-    session.key("a", KeyAction::Tap);
-    session.settle();
-    assert!(shown(&session), "sent down by a key typed");
-    tap(&session, 700.0, 250.0);
-    // Past the wait for another field to come into use.
-    std::thread::sleep(Duration::from_millis(400));
-    session.settle();
-    assert!(shown(&session), "sent down as the field went out of use");
-    session.request(Request::OnScreenKeyboard(Some(Switch::Off)));
-    wait_until(|| !shown(&session), "the keyboard sent down");
 }

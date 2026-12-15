@@ -225,12 +225,6 @@ impl Page for Keyboard {
         groups.push(Self::typing_group(ui));
         let on_screen = vec![
             config::switch::<groups::Keyboard>(
-                |keyboard| &mut keyboard.opens,
-                "on-screen-keyboard-opens",
-                tr!("open-automatically"),
-                tr!("comes-up-when-a-text-field"),
-            ),
-            config::switch::<groups::Keyboard>(
                 |keyboard| &mut keyboard.number_row,
                 "number-row",
                 tr!("number-row"),
