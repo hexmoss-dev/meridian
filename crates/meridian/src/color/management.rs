@@ -713,6 +713,20 @@ impl Params {
             resource.post_error(Error::InvalidLuminance, "the light levels are out of order");
             return;
         }
+        if !primaries.is_valid() {
+            let description = data_init.init(
+                image_description,
+                Record {
+                    description: None,
+                    informative: false,
+                },
+            );
+            description.failed(
+                wp_image_description_v1::Cause::Unsupported,
+                "the primaries do not form a valid color space".to_owned(),
+            );
+            return;
+        }
         let mut luminances = self
             .luminances
             .unwrap_or_else(|| transfer.default_luminances());

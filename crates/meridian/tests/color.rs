@@ -5,8 +5,9 @@ use support::{
     Session, Solid, color,
     solid::{ColorSpace, Layered},
 };
-use wayland_protocols::wp::color_management::v1::client::wp_color_manager_v1::{
-    Error as ColorManagerError, Feature, Primaries, TransferFunction,
+use wayland_protocols::wp::color_management::v1::client::{
+    wp_color_manager_v1::{Error as ColorManagerError, Feature, Primaries, TransferFunction},
+    wp_image_description_v1::Cause,
 };
 
 fn middle_of(space: ColorSpace, gray: u32) -> [u8; 3] {
@@ -97,4 +98,28 @@ fn a_surface_has_one_color_manager_at_a_time_and_can_reattach_after_destroy() {
         "expected US spelling in protocol error: {}",
         error.message
     );
+}
+
+#[test]
+fn degenerate_custom_primaries_fail_image_description_creation() {
+    let session = Session::start();
+    let zero_y = color::create_with_primaries(
+        session.connect(),
+        (0, 0),
+        (300_000, 600_000),
+        (150_000, 60_000),
+        (312_700, 329_000),
+    );
+    assert!(!zero_y.ready);
+    assert_eq!(zero_y.failed, Some(Cause::Unsupported));
+
+    let collinear = color::create_with_primaries(
+        session.connect(),
+        (200_000, 200_000),
+        (300_000, 300_000),
+        (400_000, 400_000),
+        (312_700, 329_000),
+    );
+    assert!(!collinear.ready);
+    assert_eq!(collinear.failed, Some(Cause::Unsupported));
 }

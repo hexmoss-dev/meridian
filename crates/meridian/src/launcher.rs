@@ -155,8 +155,12 @@ pub fn exec_or_run(cli: CompositorArgs, raw_args: &[String]) -> ExitCode {
     let raw_to_keep = kept_fd.map(IntoRawFd::into_raw_fd);
     let error = command.exec();
     if let Some(raw) = raw_to_keep {
-        // Close leaked raw fd before falling back in-process.
-        let _ = Spawner::from_inherited_fd(raw);
+        #[expect(
+            unsafe_code,
+            reason = "reclaims raw spawner fd created above when exec fails"
+        )]
+        // SAFETY: `raw` came from `kept_fd.into_raw_fd()` above and `exec` failed.
+        let _ = unsafe { Spawner::from_inherited_fd(raw) };
     }
     eprintln!(
         "meridian: could not exec {}: {error}; running in-process",

@@ -297,7 +297,7 @@ pub(super) struct Screen {
     pub modes: Vec<Mode>,
     commits: Committer,
     swapchain: Option<Swapchain>,
-    retired: Option<Swapchain>,
+    retired: Vec<Swapchain>,
     targets: Vec<Option<Texture>>,
     damage: Tracker<Texture>,
     refused: Vec<Format>,
@@ -417,7 +417,7 @@ impl Screen {
             plane,
             left_lit,
             swapchain: None,
-            retired: None,
+            retired: Vec::new(),
             targets: Vec::new(),
             damage: Tracker::default(),
             refused: Vec::new(),
@@ -736,8 +736,8 @@ impl Screen {
             }
         }
         // The frame shown may be the last of a swapchain replaced since.
-        if swapchain.shown_framebuffer().is_some() {
-            self.retired = None;
+        if swapchain.shown_framebuffer().is_some() || self.direct_shown.is_some() {
+            self.retired.clear();
         }
     }
 
@@ -780,8 +780,13 @@ impl Screen {
     pub fn leave_shown(&mut self) {
         if let Some(scanned) = &self.direct_shown {
             scanned.framebuffer.leave();
-        } else if let Some(swapchain) = &mut self.swapchain {
-            swapchain.leave_shown();
+        } else {
+            if let Some(swapchain) = &mut self.swapchain {
+                swapchain.leave_shown();
+            }
+            for retired in &mut self.retired {
+                retired.leave_shown();
+            }
         }
         for overlay in &self.overlays {
             overlay.leave_shown();
