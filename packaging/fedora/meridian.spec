@@ -8,7 +8,7 @@
 %global __provides_exclude_from ^%{_libdir}/security/.*\\.so$
 
 Name:           meridian
-Version:        0.3.0
+Version:        0.4.0
 Release:        1%{?dist}
 Summary:        Wayland desktop environment and compositor
 
@@ -683,6 +683,13 @@ test -s %{buildroot}%{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 %{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 
 %changelog
+* Wed Dec 16 2026 sachesi <xsachesi@pm.me> - 0.4.0-1
+- Add meridian-drives crate for UDisks2 block devices, mounts, LUKS unlock, and encrypted drive icons
+- Add adaptive seamless refresh switching, lid and cover power policy, and suspend-resume reliability in the compositor and shell
+- Add dock file transfer progress applet, battery charge history graph with power rate reporting, minimized and tray-hidden autostart modes, and grouped keyring dialogs in settings
+- Add toolkit text baseline alignment, Wayland drag-and-drop surfaces, and Linux command-line vocabulary with hardware ergonomics for the on-screen keyboard
+- Unify D-Bus clients across services, guard prompt lifetimes and portal sessions against peer exits, remove notification dots, and skip redundant UI rebuilds while keeping blocking I/O off UI threads
+
 * Mon Dec 14 2026 sachesi <xsachesi@pm.me> - 0.3.0-1
 - Add CodeEditor, selectable RichText, multi-document TabBar and TabItem controls, system font picker, mixed checkbox state, and single-instance file and URI forwarding to meridian-toolkit
 - Support inline boxes, strikethrough metrics, single-paragraph editing, and line height on Editable in meridian-text
