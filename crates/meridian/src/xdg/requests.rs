@@ -62,6 +62,20 @@ impl State {
             .filter(|window| window.mapped)
         {
             self.notify(WindowChange::Title, window.id);
+            if !self.shell.desktop.window_rules.is_empty() {
+                self.tty_refresh_policy();
+            }
+        }
+    }
+
+    pub(super) fn app_id_changed(&mut self, toplevel: &Toplevel) {
+        if self
+            .shell
+            .window_by_surface(toplevel.wl_surface())
+            .is_some_and(|window| window.mapped)
+            && !self.shell.desktop.window_rules.is_empty()
+        {
+            self.tty_refresh_policy();
         }
     }
 

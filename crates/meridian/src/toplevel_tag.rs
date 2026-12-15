@@ -58,7 +58,7 @@ impl Binds<XdgToplevelTagManagerV1> for Tags {
 impl Requests<XdgToplevelTagManagerV1> for Tags {
     fn request(
         &self,
-        _state: &mut State,
+        state: &mut State,
         _client: &Client,
         _resource: &XdgToplevelTagManagerV1,
         request: xdg_toplevel_tag_manager_v1::Request,
@@ -78,5 +78,13 @@ impl Requests<XdgToplevelTagManagerV1> for Tags {
                 *held.0.lock().expect("the tag") = tag;
             }
         });
+        if state
+            .shell
+            .window_by_surface(toplevel.wl_surface())
+            .is_some_and(|window| window.mapped)
+            && !state.shell.desktop.window_rules.is_empty()
+        {
+            state.tty_refresh_policy();
+        }
     }
 }

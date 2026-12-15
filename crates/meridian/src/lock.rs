@@ -181,6 +181,7 @@ impl State {
         });
         if monitors_only {
             self.light_monitors();
+            self.tty_refresh_policy();
             return;
         }
         self.pressed_button = None;
@@ -197,6 +198,7 @@ impl State {
         self.repoint(time);
         self.update_keyboard_focus();
         self.prioritize(None);
+        self.tty_refresh_policy();
     }
 
     fn unlock(&mut self) {
@@ -210,6 +212,7 @@ impl State {
         self.repoint(InputTime::now());
         self.update_keyboard_focus();
         self.prioritize(self.focused());
+        self.tty_refresh_policy();
     }
 
     pub(crate) fn lock_on_monitors(&self) -> Option<WlSurface> {

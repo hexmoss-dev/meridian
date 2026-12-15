@@ -839,8 +839,15 @@ impl State {
         let Some(id) = self.x11_window(x11) else {
             return;
         };
-        if x11.title() != had.title && self.shell.window(id).is_some_and(|window| window.mapped) {
+        let title_changed = x11.title() != had.title;
+        let class_changed = x11.class() != had.class;
+        let mapped = self.shell.window(id).is_some_and(|window| window.mapped);
+        if title_changed && mapped {
             self.notify(WindowChange::Title, id);
+        }
+        if (title_changed || class_changed) && mapped && !self.shell.desktop.window_rules.is_empty()
+        {
+            self.tty_refresh_policy();
         }
         if x11.frameless() != had.frameless
             && let Some(shown) = self.shell.window_mut(id)

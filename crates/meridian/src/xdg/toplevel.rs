@@ -515,11 +515,18 @@ impl Requests<XdgToplevel> for Toplevel {
                 }
             }
             Request::SetAppId { app_id } => {
-                let mut inner = self.inner();
-                if inner.app_id.as_ref() != Some(&app_id) {
-                    inner.metadata_generation += 1;
+                let changed = {
+                    let mut inner = self.inner();
+                    let changed = inner.app_id.as_ref() != Some(&app_id);
+                    if changed {
+                        inner.metadata_generation += 1;
+                    }
+                    inner.app_id = Some(app_id);
+                    changed
+                };
+                if changed {
+                    state.app_id_changed(self);
                 }
-                inner.app_id = Some(app_id);
             }
             Request::ShowWindowMenu { serial, x, y, .. } => {
                 state.window_menu_asked(self, Serial::from(serial), (x, y).into());

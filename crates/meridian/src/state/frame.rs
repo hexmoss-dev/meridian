@@ -470,7 +470,11 @@ impl State {
         self.outputs_drawn(changed);
         self.lock_drawn();
         self.tell_idle();
+        let had_overview = self.shell.overview.is_some();
         self.shell.finish_animations(now);
+        if had_overview && self.shell.overview.is_none() {
+            self.tty_refresh_policy();
+        }
         self.settle_canvases(now);
         let showing = self.backend.showing();
         let live = showing && self.draw_live_pictures();
