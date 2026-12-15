@@ -47,27 +47,65 @@ pub fn create_global(display: &DisplayHandle) {
     display.create_global::<State, ZwpKeyboardShortcutsInhibitManagerV1, _>(VERSION, ManagerGlobal);
 }
 
+type GrantReply = (String, String, bool);
+
 /// Active shortcut inhibitors and in-flight sandbox permission requests.
 pub struct ShortcutInhibitors {
     inhibitors: Vec<ZwpKeyboardShortcutsInhibitorV1>,
     asking: HashMap<String, String>,
-    grants: channel::Sender<(String, String, bool)>,
+    grants: Option<channel::Sender<GrantReply>>,
     next_prompt: AtomicU64,
 }
 
 impl ShortcutInhibitors {
     pub fn new(handle: &LoopHandle<'static, State>) -> Self {
-        let (tx, rx) = channel::channel::<(String, String, bool)>();
-        let _ = handle.insert_source(rx, |event, (), state| {
+        let (tx, rx) = channel::channel::<GrantReply>();
+        let registered = handle.insert_source(rx, |event, (), state| {
             if let channel::Event::Msg((app_id, request_path, allowed)) = event {
                 state.shortcuts_inhibit_answered(&app_id, &request_path, allowed);
             }
         });
+        Self::from_registration(tx, registered.map(|_| ()).map_err(|error| error.error))
+    }
+
+    fn from_registration(
+        tx: channel::Sender<GrantReply>,
+        registered: Result<(), impl std::fmt::Display>,
+    ) -> Self {
+        let grants = match registered {
+            Ok(()) => Some(tx),
+            Err(error) => {
+                warn!("cannot watch shortcut inhibition permission replies: {error}");
+                None
+            }
+        };
         Self {
             inhibitors: Vec::new(),
             asking: HashMap::new(),
-            grants: tx,
+            grants,
             next_prompt: AtomicU64::new(1),
+        }
+    }
+
+    fn begin_ask(&mut self, app_id: &str) -> Option<(String, channel::Sender<GrantReply>)> {
+        if self.asking.contains_key(app_id) {
+            return None;
+        }
+        let Some(grants) = self.grants.clone() else {
+            warn!("shortcut inhibition permission channel is unavailable for {app_id}");
+            return None;
+        };
+        let prompt_id = self.next_prompt.fetch_add(1, Ordering::Relaxed);
+        let request_path = format!(
+            "/org/freedesktop/portal/desktop/request/meridian/shortcuts_inhibit_{prompt_id}"
+        );
+        self.asking.insert(app_id.to_owned(), request_path.clone());
+        Some((request_path, grants))
+    }
+
+    fn finish_ask(&mut self, app_id: &str, request_path: &str) {
+        if self.asking.get(app_id).map(String::as_str) == Some(request_path) {
+            self.asking.remove(app_id);
         }
     }
 }
@@ -231,54 +269,41 @@ impl State {
     }
 
     fn ask_shortcuts_inhibit_grant(&mut self, app_id: &str) {
-        if self.shortcut_inhibitors.asking.contains_key(app_id) {
+        let Some((request_path, grants)) = self.shortcut_inhibitors.begin_ask(app_id) else {
             return;
-        }
+        };
         let bus_address = session::bus_address(&self.environment, BusType::Session);
-        let prompt_id = self
-            .shortcut_inhibitors
-            .next_prompt
-            .fetch_add(1, Ordering::Relaxed);
-        let request_path = format!(
-            "/org/freedesktop/portal/desktop/request/meridian/shortcuts_inhibit_{prompt_id}"
-        );
-        self.shortcut_inhibitors
-            .asking
-            .insert(app_id.to_owned(), request_path.clone());
-        let grants = self.shortcut_inhibitors.grants.clone();
         let thread_app_id = app_id.to_owned();
+        let thread_path = request_path.clone();
         let spawned = thread::Builder::new()
             .name("shortcuts-inhibit-grant".to_owned())
             .spawn(move || {
                 let allowed =
-                    resolve_sandbox_grant(bus_address.as_deref(), &thread_app_id, &request_path);
-                let _ = grants.send((thread_app_id, request_path, allowed));
+                    resolve_sandbox_grant(bus_address.as_deref(), &thread_app_id, &thread_path);
+                if let Err(error) = grants.send((thread_app_id, thread_path, allowed)) {
+                    warn!("cannot deliver shortcut inhibition reply: {error}");
+                }
             });
         if let Err(error) = spawned {
             warn!("cannot check shortcut inhibition permission: {error}");
-            self.shortcut_inhibitors.asking.remove(app_id);
+            self.shortcut_inhibitors.finish_ask(app_id, &request_path);
         }
     }
 
     fn close_shortcuts_inhibit_prompt(&self, request_path: String) {
         let bus_address = session::bus_address(&self.environment, BusType::Session);
-        let _ = thread::Builder::new()
+        if let Err(error) = thread::Builder::new()
             .name("shortcuts-inhibit-close".to_owned())
             .spawn(move || {
                 close_portal_request(bus_address.as_deref(), &request_path);
-            });
+            })
+        {
+            warn!("cannot spawn shortcut inhibition prompt closer: {error}");
+        }
     }
 
     fn shortcuts_inhibit_answered(&mut self, app_id: &str, request_path: &str, allowed: bool) {
-        if self
-            .shortcut_inhibitors
-            .asking
-            .get(app_id)
-            .map(String::as_str)
-            == Some(request_path)
-        {
-            self.shortcut_inhibitors.asking.remove(app_id);
-        }
+        self.shortcut_inhibitors.finish_ask(app_id, request_path);
         if !allowed {
             return;
         }
@@ -322,16 +347,8 @@ impl State {
     }
 }
 
-fn connect_session_bus(bus_address: Option<&str>) -> zbus::Result<zbus::blocking::Connection> {
-    match bus_address {
-        Some(address) => zbus::blocking::connection::Builder::address(address)
-            .and_then(zbus::blocking::connection::Builder::build),
-        None => zbus::blocking::Connection::session(),
-    }
-}
-
 fn close_portal_request(bus_address: Option<&str>, request_path: &str) {
-    let Ok(bus) = connect_session_bus(bus_address) else {
+    let Some(bus) = session::bus(bus_address) else {
         return;
     };
     let Ok(path) = ObjectPath::try_from(request_path) else {
@@ -349,7 +366,7 @@ fn close_portal_request(bus_address: Option<&str>, request_path: &str) {
 }
 
 fn resolve_sandbox_grant(bus_address: Option<&str>, app_id: &str, request_path: &str) -> bool {
-    let Ok(bus) = connect_session_bus(bus_address) else {
+    let Some(bus) = session::bus(bus_address) else {
         warn!("no session bus for shortcut inhibition permission check");
         return false;
     };
@@ -425,5 +442,35 @@ fn prompt_user(bus: &zbus::blocking::Connection, app_id: &str, request_path: &st
         0 => Some(true),
         1 => Some(false),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_source_registration_leaves_asking_empty() {
+        let (tx, _rx) = channel::channel();
+        let mut inhibitors = ShortcutInhibitors::from_registration(tx, Err("loop closed"));
+        assert!(inhibitors.begin_ask("org.example.App").is_none());
+        assert!(inhibitors.asking.is_empty());
+    }
+
+    #[test]
+    fn begin_ask_deduplicates_and_finish_ask_clears_matching_request() {
+        let (tx, _rx) = channel::channel();
+        let mut inhibitors = ShortcutInhibitors::from_registration(tx, Ok::<(), &str>(()));
+        let (path, _) = inhibitors
+            .begin_ask("org.example.App")
+            .expect("first ask starts");
+        assert!(inhibitors.begin_ask("org.example.App").is_none());
+
+        inhibitors.finish_ask("org.example.App", "/wrong/path");
+        assert!(inhibitors.asking.contains_key("org.example.App"));
+
+        inhibitors.finish_ask("org.example.App", &path);
+        assert!(!inhibitors.asking.contains_key("org.example.App"));
+        assert!(inhibitors.begin_ask("org.example.App").is_some());
     }
 }
