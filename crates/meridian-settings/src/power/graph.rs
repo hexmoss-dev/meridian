@@ -16,20 +16,31 @@ pub(crate) const MAX_HISTORY_SAMPLES: usize = 4_096;
 const STATE_UNKNOWN: u32 = 0;
 const STATE_CHARGING: u32 = 1;
 const STATE_FULLY_CHARGED: u32 = 4;
+const STATE_PENDING_CHARGE: u32 = 5;
 
 const DAY_SECS: u64 = 86_400;
 const WEEK_SECS: u64 = 604_800;
 const DAY_RESOLUTION: u32 = 120;
 const WEEK_RESOLUTION: u32 = 168;
-const DAY_MAX_GAP_SECS: u64 = 3_600;
-const WEEK_MAX_GAP_SECS: u64 = 21_600;
+// UPower only records a charge sample on 1% steps or state changes; standby drain
+// routinely spans 8-10 h overnight in 24 h view and ~24 h in 7 d view.
+const DAY_MAX_GAP_SECS: u64 = 12 * 3_600;
+const WEEK_MAX_GAP_SECS: u64 = 36 * 3_600;
 
 const PLOT_HEIGHT: f32 = 140.0;
+// Aligns the 100% and 0% gridlines with the vertical centers of the y-axis labels
+// and leaves room for the stroke width so 100% peaks never overshoot the top guide.
+const PLOT_INSET_Y: f32 = 8.0;
+const GRID_TOP_Y: f32 = PLOT_INSET_Y / PLOT_HEIGHT;
+const GRID_BOT_Y: f32 = 1.0 - GRID_TOP_Y;
+const CURVE_TOP_Y: f32 = GRID_TOP_Y + (STROKE_WIDTH / 2.0) / PLOT_HEIGHT;
+const CURVE_BOT_Y: f32 = GRID_BOT_Y - (STROKE_WIDTH / 2.0) / PLOT_HEIGHT;
 const CARD_PADDING: f32 = 14.0;
 const Y_AXIS_WIDTH: f32 = 36.0;
 const AXIS_GAP: f32 = 8.0;
 const STROKE_WIDTH: f32 = 2.0;
 const GRID_WIDTH: f32 = 1.0;
+const ISOLATED_DOT_RADIUS: f32 = 2.5;
 const HOVER_DOT_RADIUS: f32 = 4.0;
 const LEGEND_DOT: f32 = 8.0;
 const CHARGING_FILL_OPACITY: f32 = 0.16;
@@ -130,13 +141,68 @@ impl History {
     fn normalized(&self, sample: Sample) -> (f32, f32) {
         let span = self.window_end.saturating_sub(self.window_start).max(1) as f64;
         let x = ((sample.time.saturating_sub(self.window_start) as f64) / span).clamp(0.0, 1.0);
-        let y = (1.0 - sample.percentage / 100.0).clamp(0.0, 1.0);
+        let t = (1.0 - sample.percentage / 100.0).clamp(0.0, 1.0);
+        let y = CURVE_TOP_Y + t * (CURVE_BOT_Y - CURVE_TOP_Y);
         (x as f32, y)
     }
 }
 
 pub(crate) fn now_unix() -> u64 {
     u64::try_from(jiff::Timestamp::now().as_second()).unwrap_or(0)
+}
+
+enum TimeEntry {
+    Valid { value: f64, state: u32 },
+    Sentinel,
+    Ignore,
+}
+
+fn pick_time_entry(entries: &[(u32, f64, u32)]) -> TimeEntry {
+    let mut best: Option<(f64, u32)> = None;
+    let mut saw_sentinel = false;
+    for &(_, value, state) in entries {
+        if state == STATE_UNKNOWN && (!value.is_finite() || value <= 0.0) {
+            saw_sentinel = true;
+            continue;
+        }
+        if !value.is_finite() {
+            continue;
+        }
+        let prefers_new =
+            best.is_none_or(|(_, prev)| prev == STATE_UNKNOWN || state != STATE_UNKNOWN);
+        if prefers_new {
+            best = Some((value, state));
+        }
+    }
+    if let Some((value, state)) = best {
+        TimeEntry::Valid { value, state }
+    } else if saw_sentinel {
+        TimeEntry::Sentinel
+    } else {
+        TimeEntry::Ignore
+    }
+}
+
+fn sample_from_entry(
+    time: u64,
+    value: f64,
+    state: u32,
+    gap_pending: bool,
+    current: &[Sample],
+) -> Sample {
+    let charging = if state == STATE_UNKNOWN {
+        !gap_pending && current.last().is_some_and(|last| last.charging)
+    } else {
+        matches!(
+            state,
+            STATE_CHARGING | STATE_FULLY_CHARGED | STATE_PENDING_CHARGE
+        )
+    };
+    Sample {
+        time,
+        percentage: value.clamp(0.0, 100.0) as f32,
+        charging,
+    }
 }
 
 pub(crate) fn sanitize(mut raw: Vec<(u32, f64, u32)>, range: HistoryRange, now: u64) -> History {
@@ -149,28 +215,26 @@ pub(crate) fn sanitize(mut raw: Vec<(u32, f64, u32)>, range: HistoryRange, now: 
     let mut current: Vec<Sample> = Vec::new();
     let mut gap_pending = false;
 
-    for (time, value, state) in raw {
-        if state == STATE_UNKNOWN {
-            gap_pending = true;
+    for group in raw.chunk_by(|a, b| a.0 == b.0) {
+        let time = u64::from(group[0].0);
+        if time == 0 || time < window_start {
             continue;
         }
-        let time = u64::from(time);
-        if time == 0 || time < window_start || !value.is_finite() {
-            continue;
+        match pick_time_entry(group) {
+            TimeEntry::Sentinel => gap_pending = true,
+            TimeEntry::Ignore => {}
+            TimeEntry::Valid { value, state } => {
+                let sample = sample_from_entry(time, value, state, gap_pending, &current);
+                push_sample(
+                    &mut runs,
+                    &mut current,
+                    sample,
+                    gap_pending,
+                    range.max_gap_secs(),
+                );
+                gap_pending = false;
+            }
         }
-        let sample = Sample {
-            time,
-            percentage: value.clamp(0.0, 100.0) as f32,
-            charging: matches!(state, STATE_CHARGING | STATE_FULLY_CHARGED),
-        };
-        push_sample(
-            &mut runs,
-            &mut current,
-            sample,
-            gap_pending,
-            range.max_gap_secs(),
-        );
-        gap_pending = false;
     }
     if !current.is_empty() {
         runs.push(current);
@@ -400,20 +464,48 @@ fn plot_canvas(history: &History, placed: Option<Placed>, hovered: Option<Sample
         );
     }
 
+    append_isolated_dots(&mut layers, history, placed);
+
     if let Some(sample) = hovered {
         append_hover_layers(&mut layers, history, placed, sample);
     }
     overlay(layers).into()
 }
 
+fn append_isolated_dots(layers: &mut Vec<View<Shown>>, history: &History, placed: Option<Placed>) {
+    let Some(rect) = placed else {
+        return;
+    };
+    if rect.width <= 0.0 || rect.height <= 0.0 {
+        return;
+    }
+    for run in &history.runs {
+        if let [sample] = run.as_slice() {
+            let (dx, dy) = history.normalized(*sample);
+            let dot_paint = if sample.charging {
+                paint::SUCCESS
+            } else {
+                paint::ACCENT
+            };
+            layers.push(
+                pixel_path(
+                    circle_segments(dx * rect.width, dy * rect.height, ISOLATED_DOT_RADIUS),
+                    Trace::Fill(dot_paint),
+                )
+                .into(),
+            );
+        }
+    }
+}
+
 fn gridlines() -> View<Shown> {
     let segments = [
-        Segment::Move(0.0, 0.0),
-        Segment::Line(1.0, 0.0),
+        Segment::Move(0.0, GRID_TOP_Y),
+        Segment::Line(1.0, GRID_TOP_Y),
         Segment::Move(0.0, 0.5),
         Segment::Line(1.0, 0.5),
-        Segment::Move(0.0, 1.0),
-        Segment::Line(1.0, 1.0),
+        Segment::Move(0.0, GRID_BOT_Y),
+        Segment::Line(1.0, GRID_BOT_Y),
     ];
     path(
         segments,
@@ -436,12 +528,12 @@ fn stroke_segments(points: &[(f32, f32)]) -> Vec<Segment> {
 fn fill_segments(points: &[(f32, f32)]) -> Vec<Segment> {
     let mut segments = Vec::with_capacity(points.len() + 3);
     if let (Some(&(first_x, first_y)), Some(&(last_x, _))) = (points.first(), points.last()) {
-        segments.push(Segment::Move(first_x, 1.0));
+        segments.push(Segment::Move(first_x, GRID_BOT_Y));
         segments.push(Segment::Line(first_x, first_y));
         for &(px, py) in &points[1..] {
             segments.push(Segment::Line(px, py));
         }
-        segments.push(Segment::Line(last_x, 1.0));
+        segments.push(Segment::Line(last_x, GRID_BOT_Y));
         segments.push(Segment::Close);
     }
     segments
@@ -456,7 +548,7 @@ fn append_hover_layers(
     let (hx, hy) = history.normalized(sample);
     layers.push(
         path(
-            [Segment::Move(hx, 0.0), Segment::Line(hx, 1.0)],
+            [Segment::Move(hx, GRID_TOP_Y), Segment::Line(hx, GRID_BOT_Y)],
             Trace::Line(GRID_WIDTH, Paint::Foreground(HOVER_LINE_OPACITY)),
         )
         .into(),
@@ -534,20 +626,28 @@ fn axis_labels(history: &History) -> Vec<String> {
                 })
                 .collect()
         }
-        HistoryRange::Week => {
-            let steps = 6u64;
-            (0..=steps)
-                .map(|step| {
-                    if step == steps {
-                        tr!("today")
-                    } else {
-                        let ts = history.window_start + span * step / steps;
-                        format_weekday_tick(ts)
-                    }
-                })
-                .collect()
-        }
+        HistoryRange::Week => week_axis_labels(history.window_end, &jiff::tz::TimeZone::system()),
     }
+}
+
+fn week_axis_labels(window_end: u64, tz: &jiff::tz::TimeZone) -> Vec<String> {
+    let Ok(timestamp) = jiff::Timestamp::from_second(i64::try_from(window_end).unwrap_or(0)) else {
+        return Vec::new();
+    };
+    let end_date = timestamp.to_zoned_datetime(tz.clone()).date();
+    let days = 7i64;
+    (0..=days)
+        .map(|step| {
+            if step == days {
+                tr!("today")
+            } else {
+                let date = end_date
+                    .checked_sub(jiff::Span::new().days(days - step))
+                    .unwrap_or(end_date);
+                meridian_time::date(date, Written::ShortWeekday)
+            }
+        })
+        .collect()
 }
 
 fn format_clock_tick(unix_secs: u64, clock: meridian_time::Clock) -> String {
@@ -556,14 +656,6 @@ fn format_clock_tick(unix_secs: u64, clock: meridian_time::Clock) -> String {
     };
     let local = timestamp.to_zoned_datetime(jiff::tz::TimeZone::system());
     meridian_time::time(local.time(), clock, false)
-}
-
-fn format_weekday_tick(unix_secs: u64) -> String {
-    let Ok(timestamp) = jiff::Timestamp::from_second(i64::try_from(unix_secs).unwrap_or(0)) else {
-        return String::new();
-    };
-    let local = timestamp.to_zoned_datetime(jiff::tz::TimeZone::system());
-    meridian_time::date(local.date(), Written::ShortWeekday)
 }
 
 fn format_hover_time(unix_secs: u64, range: HistoryRange) -> String {
@@ -610,19 +702,233 @@ mod tests {
 
     #[test]
     fn sanitize_splits_runs_across_time_gaps() {
-        let now = 200_000;
+        let now = 300_000;
         let raw = vec![
-            (190_000, 80.0, 2),
-            (190_600, 78.0, 2),
-            // 2-hour shutdown gap exceeds DAY_MAX_GAP_SECS (3,600 s).
-            (197_800, 76.0, 2),
-            (198_400, 74.0, 2),
+            (220_000, 80.0, 2),
+            (220_600, 78.0, 2),
+            // 14-hour powered-off gap exceeds DAY_MAX_GAP_SECS (12 h).
+            (271_000, 76.0, 2),
+            (271_600, 74.0, 2),
         ];
 
         let history = sanitize(raw, HistoryRange::Day, now);
         assert_eq!(history.runs().len(), 2);
         assert_eq!(history.runs()[0].len(), 2);
         assert_eq!(history.runs()[1].len(), 2);
+
+        let week_now = 1_000_000;
+        let week_raw = vec![
+            (600_000, 90.0, 2),
+            (603_600, 88.0, 2),
+            // 40-hour powered-off gap exceeds WEEK_MAX_GAP_SECS (36 h).
+            (747_600, 85.0, 2),
+            (751_200, 83.0, 2),
+        ];
+        let week_history = sanitize(week_raw, HistoryRange::Week, week_now);
+        assert_eq!(week_history.runs().len(), 2);
+    }
+
+    #[test]
+    fn sanitize_day_history_keeps_standby_gaps_and_same_second_restart_continuous() {
+        let now = 1_797_340_561;
+        let raw = vec![
+            (1_797_340_561, 77.0, 2),
+            (1_797_340_082, 78.0, 2),
+            (1_797_331_851, 79.0, 2),
+            (1_797_331_606, 80.0, 1),
+            (1_797_331_556, 79.0, 1),
+            (1_797_331_441, 78.0, 1),
+            (1_797_331_345, 77.0, 1),
+            (1_797_331_273, 76.0, 1),
+            (1_797_331_219, 75.0, 1),
+            (1_797_331_146, 74.0, 1),
+            (1_797_330_772, 73.0, 2),
+            (1_797_330_338, 74.0, 2),
+            (1_797_329_940, 75.0, 2),
+            (1_797_329_573, 76.0, 2),
+            (1_797_329_073, 77.0, 2),
+            (1_797_328_734, 78.0, 2),
+            (1_797_316_305, 79.0, 2),
+            (1_797_315_229, 80.0, 2),
+            (1_797_315_103, 79.0, 2),
+            (1_797_315_103, 0.0, 0),
+            (1_797_314_492, 77.0, 2),
+            (1_797_314_362, 78.0, 2),
+            (1_797_282_566, 79.0, 2),
+            (1_797_282_373, 80.0, 1),
+            (1_797_282_331, 79.0, 1),
+            (1_797_282_205, 78.0, 1),
+            (1_797_282_121, 77.0, 1),
+            (1_797_282_037, 76.0, 1),
+            (1_797_281_953, 75.0, 1),
+            (1_797_281_881, 74.0, 1),
+            (1_797_281_787, 73.0, 1),
+            (1_797_281_713, 72.0, 1),
+            (1_797_281_617, 71.0, 1),
+            (1_797_281_533, 70.0, 1),
+            (1_797_281_449, 69.0, 1),
+            (1_797_281_365, 68.0, 1),
+            (1_797_281_280, 67.0, 1),
+            (1_797_281_197, 66.0, 1),
+            (1_797_281_082, 65.0, 1),
+            (1_797_281_029, 64.0, 1),
+            (1_797_280_915, 63.0, 1),
+            (1_797_280_860, 62.0, 1),
+            (1_797_280_747, 61.0, 1),
+            (1_797_280_692, 60.0, 1),
+            (1_797_280_579, 59.0, 1),
+            (1_797_280_482, 58.0, 1),
+            (1_797_280_410, 57.0, 1),
+            (1_797_280_314, 56.0, 1),
+            (1_797_280_241, 55.0, 1),
+            (1_797_280_145, 54.0, 1),
+            (1_797_280_062, 53.0, 1),
+            (1_797_279_977, 52.0, 1),
+            (1_797_279_882, 51.0, 1),
+            (1_797_279_850, 50.0, 1),
+            (1_797_278_170, 49.0, 2),
+            (1_797_277_939, 50.0, 2),
+            (1_797_277_347, 51.0, 2),
+            (1_797_275_104, 52.0, 2),
+            (1_797_266_468, 53.0, 2),
+            (1_797_266_010, 54.0, 2),
+            (1_797_265_754, 55.0, 2),
+            (1_797_265_457, 56.0, 2),
+            (1_797_265_223, 57.0, 2),
+            (1_797_264_961, 58.0, 2),
+            (1_797_264_639, 59.0, 2),
+            (1_797_264_395, 60.0, 2),
+            (1_797_264_105, 61.0, 2),
+            (1_797_263_750, 62.0, 2),
+            (1_797_263_296, 63.0, 2),
+            (1_797_263_196, 64.0, 2),
+        ];
+
+        let history = sanitize(raw, HistoryRange::Day, now);
+        assert_eq!(history.runs().len(), 1);
+        assert_eq!(history.point_count(), 69);
+        assert_eq!(history.runs()[0].first().unwrap().time, 1_797_263_196);
+        assert_eq!(history.runs()[0].last().unwrap().time, 1_797_340_561);
+        assert_eq!(styled_polylines(&history).len(), 5);
+    }
+
+    #[test]
+    fn sanitize_week_history_keeps_nonzero_unknown_bucket_and_pending_charge() {
+        let now = 1_797_340_561;
+        let raw = vec![
+            (1_797_340_561, 77.0, STATE_UNKNOWN),
+            (1_797_340_082, 78.0, 2),
+            (1_797_331_851, 79.0, 2),
+            (1_797_331_369, 80.0, STATE_PENDING_CHARGE),
+            (1_797_329_738, 75.5, 2),
+            (1_797_316_305, 79.0, 2),
+            (1_797_315_229, 80.0, 2),
+            (1_797_315_103, 79.0, 2),
+            (1_797_315_103, 0.0, STATE_UNKNOWN),
+            (1_797_314_427, 77.5, 2),
+            (1_797_282_566, 79.0, 2),
+            (1_797_282_373, 80.0, STATE_CHARGING),
+            (1_797_147_939, 91.5, 2),
+            (1_797_105_925, 99.0, 2),
+            (1_797_098_186, 100.0, STATE_CHARGING),
+            (1_796_971_701, 69.5, 2),
+            (1_796_895_446, 77.0, 2),
+            (1_796_887_305, 78.0, 2),
+            (1_796_885_453, 79.0, 2),
+            (1_796_838_880, 84.0, 2),
+            (1_796_807_371, 93.0, 2),
+        ];
+
+        let history = sanitize(raw, HistoryRange::Week, now);
+        // The 11.7 h, 12.9 h, and 21.2 h standby gaps stay in one run; the 37.3 h gap splits.
+        assert_eq!(history.runs().len(), 2);
+        assert_eq!(history.runs()[0].len(), 9);
+        assert_eq!(history.runs()[0].first().unwrap().time, 1_796_807_371);
+        assert_eq!(history.runs()[0].last().unwrap().time, 1_797_147_939);
+
+        let recent = &history.runs()[1];
+        assert_eq!(recent.len(), 11);
+        let newest = recent.last().unwrap();
+        assert_eq!(newest.time, 1_797_340_561);
+        assert!((newest.percentage - 77.0).abs() < f32::EPSILON);
+        assert!(!newest.charging);
+        let pending = recent.iter().find(|s| s.time == 1_797_331_369).unwrap();
+        assert!(pending.charging);
+    }
+
+    #[test]
+    fn isolated_single_point_run_appends_dot_layer() {
+        let now = 100_000;
+        let raw = vec![
+            (99_900, 80.0, STATE_CHARGING),
+            (99_400, 0.0, STATE_UNKNOWN),
+            (99_300, 60.0, 2),
+            (99_000, 65.0, 2),
+        ];
+        let history = sanitize(raw, HistoryRange::Day, now);
+        assert_eq!(history.runs().len(), 2);
+        assert_eq!(history.runs()[1].len(), 1);
+        let placed = Some(Placed {
+            x: 0.0,
+            y: 0.0,
+            width: 400.0,
+            height: PLOT_HEIGHT,
+        });
+        let mut layers = Vec::new();
+        append_isolated_dots(&mut layers, &history, placed);
+        assert_eq!(layers.len(), 1);
+    }
+
+    #[test]
+    fn normalized_curve_stays_within_gridlines_at_extremes() {
+        let history = History::empty(HistoryRange::Day, 100_000);
+        let (_, y_full) = history.normalized(Sample {
+            time: 100_000,
+            percentage: 100.0,
+            charging: true,
+        });
+        let (_, y_mid) = history.normalized(Sample {
+            time: 50_000,
+            percentage: 50.0,
+            charging: false,
+        });
+        let (_, y_empty) = history.normalized(Sample {
+            time: 13_600,
+            percentage: 0.0,
+            charging: false,
+        });
+        let half_stroke = (STROKE_WIDTH / 2.0) / PLOT_HEIGHT;
+        assert!(y_full - half_stroke >= GRID_TOP_Y - 1e-6);
+        assert!((y_mid - 0.5).abs() < 1e-6);
+        assert!(y_empty + half_stroke <= GRID_BOT_Y + 1e-6);
+    }
+
+    #[test]
+    fn week_axis_lists_seven_consecutive_weekdays_without_skipping() {
+        let tz = jiff::tz::TimeZone::get("UTC").unwrap();
+        // Tuesday, 2026-12-15 13:34:00 UTC -> 7 prior days Tue..Mon + Today.
+        let labels = week_axis_labels(1_797_341_640, &tz);
+        assert_eq!(labels.len(), 8);
+        assert_eq!(labels.last().unwrap(), &tr!("today"));
+        let weekdays = &labels[..7];
+        let unique: std::collections::HashSet<&String> = weekdays.iter().collect();
+        assert_eq!(
+            unique.len(),
+            7,
+            "weekdays must not skip or repeat: {weekdays:?}"
+        );
+
+        // Crosses the 2026-03-08 spring-forward DST boundary in America/New_York.
+        let dst_tz = jiff::tz::TimeZone::get("America/New_York").unwrap();
+        let dst_labels = week_axis_labels(1_773_169_200, &dst_tz);
+        assert_eq!(dst_labels.len(), 8);
+        let dst_unique: std::collections::HashSet<&String> = dst_labels[..7].iter().collect();
+        assert_eq!(
+            dst_unique.len(),
+            7,
+            "DST boundary must not skip or repeat weekdays: {:?}",
+            &dst_labels[..7]
+        );
     }
 
     #[test]
