@@ -125,8 +125,8 @@ enum FailureAction {
 }
 
 impl Pending {
-    fn failure_action(&self, error: &KmsError) -> FailureAction {
-        if is_transient_kms_error(error) {
+    fn failure_action(&self, error: &KmsError, session_active: bool) -> FailureAction {
+        if is_transient_kms_error(error, session_active) {
             return FailureAction::Transient;
         }
         if self.immediate {
@@ -613,12 +613,12 @@ impl Screen {
         }
     }
 
-    pub fn commit_failed(&mut self, error: &KmsError) {
+    pub fn commit_failed(&mut self, error: &KmsError, session_active: bool) {
         let action = self
             .pending
             .as_ref()
             .map_or(FailureAction::RetryLayout, |pending| {
-                pending.failure_action(error)
+                pending.failure_action(error, session_active)
             });
         match action {
             FailureAction::Transient => {}
@@ -811,11 +811,15 @@ fn on_panel(
     on_panel_area(Rectangle::new(at, side), turn, display).loc
 }
 
-fn is_transient_kms_error(error: &KmsError) -> bool {
+pub(super) fn is_inactive_kms_error(error: &KmsError) -> bool {
+    matches!(error.os_error(), Some(libc::EACCES | libc::EPERM))
+}
+
+fn is_transient_kms_error(error: &KmsError, session_active: bool) -> bool {
     matches!(
         error.os_error(),
         Some(libc::EBUSY | libc::EAGAIN | libc::EINTR | libc::ENOMEM)
-    )
+    ) || (!session_active && is_inactive_kms_error(error))
 }
 
 fn on_panel_area(

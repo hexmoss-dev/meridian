@@ -137,7 +137,7 @@ impl Screen {
         let mut async_flip = immediate;
         if immediate && let Err(error) = &committed {
             async_flip = false;
-            if !is_transient_kms_error(error) {
+            if !is_transient_kms_error(error, true) {
                 tracing::info!("{} waits for the refresh: {error}", self.output.name());
                 self.async_refused = true;
             }
@@ -153,7 +153,7 @@ impl Screen {
                     "{} could not show a client's buffer as it is: {error}",
                     self.output.name()
                 );
-                if primary_only && !is_transient_kms_error(&error) {
+                if primary_only && !is_transient_kms_error(&error, true) {
                     self.unscannable.retain(|weak| !weak.is_gone());
                     self.unscannable.push(dmabuf.weak());
                 }
@@ -203,7 +203,7 @@ impl Screen {
             }
             Err(error) => {
                 tracing::debug!("a client's buffer cannot be shown as it is: {error}");
-                if !is_transient_kms_error(&error) {
+                if !is_transient_kms_error(&error, true) {
                     self.unscannable.retain(|known| !known.is_gone());
                     self.unscannable.push(weak);
                 }
