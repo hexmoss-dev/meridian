@@ -389,3 +389,13 @@ fn set_sync(surface: &WlSurface, sync: bool) -> bool {
         .as_mut()
         .is_some_and(|link| std::mem::replace(&mut link.sync, sync))
 }
+
+#[cfg(test)]
+pub(super) fn place_above_current(parent: &WlSurface, child: &WlSurface) {
+    lock(parent)
+        .data
+        .cached_state
+        .stack()
+        .current()
+        .place_above(child, None);
+}

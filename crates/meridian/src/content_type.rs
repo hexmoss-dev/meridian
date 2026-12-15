@@ -44,29 +44,39 @@ pub fn content_of(surface: &WlSurface) -> Type {
     })
 }
 
+fn merge_content(current: Type, next: Type) -> Type {
+    match next {
+        Type::Game => Type::Game,
+        Type::Video if current != Type::Game => Type::Video,
+        Type::Photo if current == Type::None => Type::Photo,
+        _ => current,
+    }
+}
+
 /// Effective content type across a window's root surface and subsurfaces.
 /// `Type::Game` takes precedence over `Type::Video` so games with subsurfaces
 /// are never auto-stepped down.
 pub fn window_content(root: &WlSurface) -> Type {
-    let mut found = content_of(root);
-    if found == Type::Game {
-        return Type::Game;
-    }
+    let found = std::cell::Cell::new(Type::None);
     with_surface_tree_downward(
         root,
         &(),
-        |_, _, ()| TraversalAction::DoChildren(()),
-        |surface, _, ()| {
-            let kind = content_of(surface);
-            if kind == Type::Game {
-                found = Type::Game;
-            } else if kind == Type::Video && found != Type::Game {
-                found = Type::Video;
+        |_, states, ()| {
+            let next = merge_content(
+                found.get(),
+                states.cached_state.get::<Content>().current().0,
+            );
+            found.set(next);
+            if next == Type::Game {
+                TraversalAction::SkipChildren
+            } else {
+                TraversalAction::DoChildren(())
             }
         },
-        |_, _, ()| true,
+        |_, _, ()| {},
+        |_, _, ()| found.get() != Type::Game,
     );
-    found
+    found.get()
 }
 
 /// How a window's info names what it shows.
@@ -154,5 +164,43 @@ impl Requests<WpContentTypeV1> for Marking {
             wp_content_type_v1::Request::Destroy => self.set(Type::None),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compositor::test_surfaces::SurfaceTree;
+
+    fn set_current(surface: &WlSurface, content: Type) {
+        with_states(surface, |states| {
+            states.cached_state.get::<Content>().current().0 = content;
+        });
+    }
+
+    #[test]
+    fn window_content_reads_root_and_subsurfaces_without_reentrant_lock() {
+        let tree = SurfaceTree::new();
+        let root = tree.surface();
+        assert_eq!(window_content(&root), Type::None);
+
+        set_current(&root, Type::Photo);
+        assert_eq!(window_content(&root), Type::Photo);
+
+        set_current(&root, Type::Video);
+        assert_eq!(window_content(&root), Type::Video);
+
+        let video_child = tree.subsurface(&root);
+        set_current(&root, Type::None);
+        set_current(&video_child, Type::Video);
+        assert_eq!(window_content(&root), Type::Video);
+
+        let game_child = tree.subsurface(&video_child);
+        set_current(&game_child, Type::Game);
+        assert_eq!(window_content(&root), Type::Game);
+
+        set_current(&root, Type::Game);
+        set_current(&game_child, Type::Video);
+        assert_eq!(window_content(&root), Type::Game);
     }
 }
