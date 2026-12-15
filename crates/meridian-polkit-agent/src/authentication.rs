@@ -250,31 +250,33 @@ impl Authentication {
         self.asking.changed();
     }
 
-    fn submit(&self) {
+    fn submit(&self) -> bool {
         let helper = self.helper.borrow();
         let Some(helper) = &*helper else {
-            return;
+            return false;
         };
         let mut form = self.form.borrow_mut();
         if form.prompt.is_none() {
-            return;
+            return false;
         }
         // Insensitive while PAM checks the password.
         form.prompt = None;
         form.echo = false;
+        form.focused = false;
         form.revealed = false;
         form.status = None;
         helper.answer(form.password.as_str());
         form.password = Secret::default();
+        true
     }
 
     /// Another of the users chosen: a password typed so far belongs to the
     /// one before, so the conversation starts over for this one.
-    fn choose(self: &Rc<Self>, chosen: usize) {
+    fn choose(self: &Rc<Self>, chosen: usize) -> bool {
         {
             let mut form = self.form.borrow_mut();
             if form.chosen == chosen || chosen >= self.users.len() {
-                return;
+                return false;
             }
             form.chosen = chosen;
             form.prompt = None;
@@ -285,6 +287,7 @@ impl Authentication {
         }
         self.helper.replace(None);
         self.converse();
+        true
     }
 }
 
@@ -380,24 +383,38 @@ impl Card for Authentication {
         self.form.borrow().refusals
     }
 
-    fn heard(self: Rc<Self>, said: overlay::Said) {
+    fn heard(self: Rc<Self>, said: overlay::Said) -> bool {
         match said {
-            overlay::Said::Typed(_, typed) => self.form.borrow_mut().password = typed,
+            overlay::Said::Typed(_, typed) => {
+                self.form.borrow_mut().password = typed;
+                true
+            }
             overlay::Said::Entered(_) | overlay::Said::Pressed(Button::Proceed) => self.submit(),
-            overlay::Said::Focused(_, focused) => self.form.borrow_mut().focused = focused,
+            overlay::Said::Focused(_, focused) => {
+                let mut form = self.form.borrow_mut();
+                if form.focused == focused {
+                    false
+                } else {
+                    form.focused = focused;
+                    true
+                }
+            }
             overlay::Said::Revealed(_) => {
                 let mut form = self.form.borrow_mut();
-                if !form.echo {
+                if form.echo {
+                    false
+                } else {
                     form.revealed = !form.revealed;
+                    true
                 }
             }
             overlay::Said::Picked(chosen) => self.choose(chosen),
             overlay::Said::Pressed(Button::Cancel | Button::Other) | overlay::Said::Escape => {
                 self.finish(Err(&Refusal::DISMISSED));
+                false
             }
-            overlay::Said::Flipped => {}
+            overlay::Said::Flipped => false,
         }
-        self.asking.changed();
     }
 }
 
@@ -579,6 +596,53 @@ mod tests {
         assert_eq!(row_title("Password: "), "Password");
         assert_eq!(row_title("PIN for token:"), "PIN for token");
         assert_eq!(row_title(": "), "Password");
+    }
+
+    #[test]
+    fn typing_and_noop_events_avoid_redundant_overlay_rebuilds() {
+        let mut asking_slot = None;
+        let mut driver = meridian_toolkit::testing::Driver::new(|sender| {
+            let (overlay, asking) = overlay::Overlay::new(sender);
+            asking_slot = Some(asking);
+            overlay
+        });
+        let asking = asking_slot.expect("overlay asking handle");
+        let auth = test_authentication(asking.clone());
+        let views = Rc::new(Cell::new(0));
+        let shown = asking.show(overlay::CountingCard::wrap(
+            Rc::clone(&auth) as Rc<dyn Card>,
+            Rc::clone(&views),
+        ));
+        auth.form.borrow_mut().shown = Some(shown);
+        auth.told(Said::Prompt {
+            text: "Password: ".into(),
+            echo: false,
+        });
+        driver.settle();
+
+        let before = views.get();
+        driver.send(overlay::Message::Said(
+            shown,
+            overlay::Said::Typed(
+                overlay::Field::Password,
+                meridian_toolkit::Secret::from("a"),
+            ),
+        ));
+        assert_eq!(
+            views.get() - before,
+            1,
+            "typing one character should rebuild the overlay once"
+        );
+
+        let before = views.get();
+        driver.send(overlay::Message::Said(shown, overlay::Said::Flipped));
+        driver.send(overlay::Message::CapsLock(false));
+        driver.send(overlay::Message::Leave(shown + 99));
+        assert_eq!(
+            views.get(),
+            before,
+            "no-op overlay events should not trigger a rebuild"
+        );
     }
 
     #[test]
