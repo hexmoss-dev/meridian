@@ -339,6 +339,9 @@ impl Wm {
 
     pub(super) fn destroyed(&mut self, window: XWindow) -> Handled {
         self.selections.window_destroyed(window);
+        if let Some(event) = self.dnd.window_destroyed(window) {
+            self.tell(event);
+        }
         let Some(client) = self.windows.clients.remove(&window) else {
             return Ok(());
         };

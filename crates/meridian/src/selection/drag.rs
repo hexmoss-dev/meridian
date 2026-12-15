@@ -40,6 +40,7 @@ use crate::{
         wm::{Asked, DragAction},
     },
 };
+use x11rb::protocol::xproto::Window as XWindow;
 
 const ROOT_WINDOW_DROP: &str = "application/x-rootwindow-drop";
 
@@ -55,6 +56,7 @@ pub enum DragSource {
 }
 
 struct X11Target {
+    window: XWindow,
     shared: Rc<Shared>,
     accepted: bool,
     action: DndAction,
@@ -524,6 +526,7 @@ impl State {
                         action: session.proposed(),
                     });
                     session.x11_target = Some(X11Target {
+                        window,
                         shared,
                         accepted: false,
                         action: DndAction::empty(),
@@ -839,6 +842,22 @@ impl State {
     pub(crate) fn x11_drag_wanted(&mut self, mime_type: String, fd: OwnedFd) {
         if let Some(session) = self.selections.drags.of_x11_target() {
             session.send(mime_type, fd);
+        }
+    }
+
+    pub(crate) fn x11_drag_target_window_gone(&mut self, window: XWindow) {
+        if self
+            .selections
+            .drags
+            .of_x11_target()
+            .is_some_and(|session| {
+                session
+                    .x11_target
+                    .as_ref()
+                    .is_some_and(|target| target.window == window)
+            })
+        {
+            self.x11_drag_target_gone();
         }
     }
 

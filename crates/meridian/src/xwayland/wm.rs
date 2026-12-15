@@ -190,6 +190,8 @@ pub enum WmEvent {
         accepted: bool,
         action: Option<DragAction>,
     },
+    /// The X11 window a Wayland drag was offered to or dropped on was destroyed.
+    DragTargetGone,
     /// The X11 window a Wayland drag is offered to reads it: what of it
     /// goes into `fd`.
     DragWanted {

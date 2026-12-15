@@ -604,10 +604,7 @@ fn main() -> ExitCode {
         }
         Command::Screenshot(command) => {
             // Written by the compositor, which has a directory of its own.
-            let file = std::path::absolute(&command.file).unwrap_or(command.file.clone());
-            let mut words = words;
-            words.pop();
-            words.push(file.to_string_lossy().into_owned());
+            let words = screenshot_words(&command);
             msg::ask(&command.client, &words)
         }
         Command::Style(command) => {
@@ -672,5 +669,44 @@ fn main() -> ExitCode {
         | Command::Pointer(Plain { client })
         | Command::OnScreenKeyboard(OverviewCommand { client, .. })
         | Command::Test(TestCommand { client, .. }) => msg::ask(&client, &words),
+    }
+}
+
+fn screenshot_words(command: &ScreenshotCommand) -> Vec<String> {
+    let mut words = vec!["screenshot".to_owned()];
+    if let Some(output) = &command.output {
+        words.push("--output".to_owned());
+        words.push(output.clone());
+    } else if let Some(window) = command.window {
+        words.push("--window".to_owned());
+        words.push(window.to_string());
+        if command.alone {
+            words.push("--alone".to_owned());
+        }
+    } else if let Some(at) = &command.window_at {
+        words.push("--window-at".to_owned());
+        words.extend(at.iter().map(ToString::to_string));
+    }
+    let file = std::path::absolute(&command.file).unwrap_or_else(|_| command.file.clone());
+    words.push(file.to_string_lossy().into_owned());
+    words
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn screenshot_words_keep_trailing_flags_before_resolved_path() {
+        let cli = Cli::try_parse_from(["meridian", "screenshot", "out.png", "--output", "DP-1"])
+            .expect("screenshot args parse");
+        let Some(Command::Screenshot(command)) = cli.command else {
+            panic!("expected screenshot command");
+        };
+        let words = screenshot_words(&command);
+        assert_eq!(words[0], "screenshot");
+        assert_eq!(words[1], "--output");
+        assert_eq!(words[2], "DP-1");
+        assert!(words[3].ends_with("/out.png"), "{}", words[3]);
     }
 }

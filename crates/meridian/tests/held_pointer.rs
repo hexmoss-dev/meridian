@@ -121,6 +121,35 @@ fn a_window_let_go_of_puts_the_pointer_where_it_drew_it() {
 }
 
 #[test]
+fn a_locked_pointer_hint_outside_the_layout_is_clamped_on_unlock() {
+    let session = Session::start();
+    let output = session.output("HEADLESS-1");
+    let (client, window) = open(&session, Holding::LockedDrawingAt(50_000.0, -50_000.0));
+    let (x, y) = middle(&window);
+    pointer(&session, PointerAction::MoveTo { x, y });
+    held(&client);
+    let (_other_client, other) = session.open_window(Solid::new("other", 0x0000FF).size(200, 100));
+    session.move_window(other.id, 600, 400);
+    client.heard().wait_for("the pointer let go", |heard| {
+        matches!(heard, Heard::Held(false))
+    });
+    match session.request(Request::PointerPlace) {
+        Response::PointerPlace { x, y, .. } => {
+            assert!(
+                x >= 0.0
+                    && x <= f64::from(output.width - 1)
+                    && y >= 0.0
+                    && y <= f64::from(output.height - 1),
+                "pointer escaped layout: ({x}, {y}) outside {}x{}",
+                output.width,
+                output.height
+            );
+        }
+        other => panic!("pointer place: {other:?}"),
+    }
+}
+
+#[test]
 fn a_window_not_in_use_does_not_hold_the_pointer() {
     let session = Session::start();
     let (client, window) = open(&session, Holding::Locked);

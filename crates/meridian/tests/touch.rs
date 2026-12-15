@@ -909,6 +909,28 @@ fn two_taps_on_a_handheld_s_dark_screen_light_it_and_reach_no_app() {
 }
 
 #[test]
+fn waking_outputs_with_input_clears_dark_tap_tracking() {
+    let probe = darkened(true, true);
+    probe.down(1, probe.at(50, 50));
+    probe.session.settle();
+    probe
+        .session
+        .key("Shift_L", meridian::control::KeyAction::Tap);
+    wait_until(|| !dark(&probe.session), "the screen lit");
+    let mark = probe.client.heard().mark();
+    probe.down(1, probe.at(50, 50));
+    probe.up(1);
+    probe.session.settle();
+    let touches = probe.touches_since(mark);
+    assert!(
+        touches
+            .iter()
+            .any(|touch| matches!(touch, Touching::Up { id: 1 })),
+        "wake_outputs left slot 1 trapped in dark_taps and swallowed touch up: {touches:?}"
+    );
+}
+
+#[test]
 fn taps_apart_or_with_double_tap_off_leave_a_handheld_s_screen_dark() {
     let probe = darkened(true, true);
     tap(&probe, probe.at(20, 20));
