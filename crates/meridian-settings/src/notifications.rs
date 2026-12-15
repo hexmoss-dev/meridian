@@ -13,28 +13,38 @@ use meridian_toolkit::{
 use crate::{
     config,
     rows::{app_name_and_icon, clock, group, schedule_subtitle},
-    window::{Message, Page, Ui},
+    window::{Message as Shown, Page, Ui},
 };
 
 const SCHEDULE: &str = "schedule";
 
 type List = fn(&mut groups::Notifications) -> &mut Vec<String>;
 
-struct App {
+#[derive(Clone)]
+pub enum Message {
+    Apps(u64, Rc<[App]>),
+}
+
+#[derive(Clone)]
+pub struct App {
     child: String,
     name: String,
     icon: Option<meridian_desktop::Icon>,
 }
 
 struct Notifications {
+    sender: Sender<Shown>,
+    reading: u64,
     listed: Vec<NotifyingApp>,
-    apps: Vec<App>,
+    apps: Rc<[App]>,
 }
 
-pub fn page(_: &Sender<Message>) -> Box<dyn Page> {
+pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
     let mut page = Notifications {
+        sender: sender.clone(),
+        reading: 0,
         listed: Vec::new(),
-        apps: Vec::new(),
+        apps: Rc::from([]),
     };
     page.read_apps();
     Box::new(page)
@@ -46,30 +56,46 @@ impl Notifications {
         if listed == self.listed {
             return;
         }
-        self.apps = (listed.iter())
-            .map(|app| {
-                let (name, icon) = name_and_icon(&app.id, &app.name);
-                App {
-                    child: app.name.clone(),
-                    name,
-                    icon,
-                }
-            })
-            .collect();
-        self.listed = listed;
+        self.listed.clone_from(&listed);
+        self.reading = self.reading.wrapping_add(1);
+        let reading = self.reading;
+        let sender = self.sender.clone();
+        meridian_loop::spawn(async move {
+            if let Ok(apps) = meridian_loop::off_thread(move || resolve_apps(&listed)).await {
+                sender.send(Shown::Notifications(Message::Apps(reading, apps.into())));
+            }
+        });
     }
 }
 
+fn resolve_apps(listed: &[NotifyingApp]) -> Vec<App> {
+    listed
+        .iter()
+        .map(|app| {
+            let (name, icon) = name_and_icon(&app.id, &app.name);
+            App {
+                child: app.name.clone(),
+                name,
+                icon,
+            }
+        })
+        .collect()
+}
+
 impl Page for Notifications {
-    fn update(&mut self, _: &Ui, message: &Message) {
-        if let Message::Refresh = message {
-            self.read_apps();
+    fn update(&mut self, _: &Ui, message: &Shown) {
+        match message {
+            Shown::Refresh => self.read_apps(),
+            Shown::Notifications(Message::Apps(reading, apps)) if *reading == self.reading => {
+                self.apps = Rc::clone(apps);
+            }
+            _ => {}
         }
     }
 
-    fn view(&self, ui: &Ui) -> View<Message> {
+    fn view(&self, ui: &Ui) -> View<Shown> {
         let own = config::get::<groups::Notifications>();
-        let mut rows: Vec<View<Message>> = vec![config::switch::<Toggles>(
+        let mut rows: Vec<View<Shown>> = vec![config::switch::<Toggles>(
             |toggles| &mut toggles.do_not_disturb,
             "do-not-disturb",
             tr!("do-not-disturb"),
@@ -82,9 +108,9 @@ impl Page for Notifications {
         let enable = if scheduled {
             schedule
         } else {
-            Message::Both(Rc::from([
+            Shown::Both(Rc::from([
                 schedule,
-                Message::Expand(SCHEDULE.to_owned(), true),
+                Shown::Expand(SCHEDULE.to_owned(), true),
             ]))
         };
         let expanded = ui.is_expanded(SCHEDULE);
@@ -106,7 +132,7 @@ impl Page for Notifications {
                     list_row(tr!("until")).suffix(until.key("do-not-disturb-until")),
                 ],
             )
-            .on_expand(expanded, Message::Expand(SCHEDULE.to_owned(), !expanded))
+            .on_expand(expanded, Shown::Expand(SCHEDULE.to_owned(), !expanded))
             .subtitle(schedule_subtitle(
                 scheduled,
                 own.do_not_disturb_from,
@@ -137,7 +163,7 @@ impl Page for Notifications {
     }
 }
 
-fn app_row(ui: &Ui, app: &App, own: &groups::Notifications) -> View<Message> {
+fn app_row(ui: &Ui, app: &App, own: &groups::Notifications) -> View<Shown> {
     let id = format!("app:{}", app.child);
     let expanded = ui.is_expanded(&id);
     let icon = app.icon.as_ref().map_or_else(
@@ -189,14 +215,14 @@ fn app_row(ui: &Ui, app: &App, own: &groups::Notifications) -> View<Message> {
         switches.insert(3, vibrate.key("apps-without-vibration"));
     }
     expander_row(app.name.clone(), switches)
-        .on_expand(expanded, Message::Expand(id.clone(), !expanded))
+        .on_expand(expanded, Shown::Expand(id.clone(), !expanded))
         .subtitle(subtitle)
         .prefix(icon)
         .key(id)
         .into()
 }
 
-fn unlisted_switch(without: &[String], list: List, title: String, child: &str) -> View<Message> {
+fn unlisted_switch(without: &[String], list: List, title: String, child: &str) -> View<Shown> {
     let on = !without.iter().any(|app| app == child);
     let child = child.to_owned();
     switch_row(
@@ -228,4 +254,56 @@ fn name_and_icon(id: &str, child: &str) -> (String, Option<meridian_desktop::Ico
         }
     });
     (name, icon)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use super::{App, Message, Notifications};
+    use crate::window::{Message as Shown, Page, Ui};
+
+    #[test]
+    fn stale_async_app_resolution_is_ignored() {
+        let mut driver = meridian_toolkit::testing::Driver::new(|sender| {
+            let mut page = Notifications {
+                sender,
+                reading: 2,
+                listed: Vec::new(),
+                apps: Rc::from([]),
+            };
+            let ui = Ui::default();
+            let stale: Rc<[App]> = Rc::from([App {
+                child: "old".to_owned(),
+                name: "Old App".to_owned(),
+                icon: None,
+            }]);
+            page.update(&ui, &Shown::Notifications(Message::Apps(1, stale)));
+            assert!(page.apps.is_empty());
+
+            let fresh: Rc<[App]> = Rc::from([App {
+                child: "new".to_owned(),
+                name: "Current App".to_owned(),
+                icon: None,
+            }]);
+            page.update(&ui, &Shown::Notifications(Message::Apps(2, fresh)));
+            assert_eq!(page.apps.len(), 1);
+            assert_eq!(page.apps[0].name, "Current App");
+            Noop
+        });
+        driver.settle();
+    }
+
+    struct Noop;
+
+    impl meridian_toolkit::surface::Component for Noop {
+        type Message = Shown;
+        fn update(&mut self, _: Self::Message) {}
+        fn view(
+            &self,
+            _: &meridian_toolkit::Context,
+        ) -> Vec<meridian_toolkit::surface::Surface<Self::Message>> {
+            Vec::new()
+        }
+    }
 }

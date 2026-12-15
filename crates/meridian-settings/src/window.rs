@@ -146,12 +146,19 @@ const DIALOG_CLEAR_GROWTH: f32 = 25.0 / 220.0;
 const TOAST_FOR: Duration = Duration::from_secs(5);
 
 type Make = fn(&Sender<Message>) -> Box<dyn Page>;
+type MakeNetwork = fn(&Sender<Message>, Rc<network::Nm>) -> Box<dyn Page>;
+
+#[derive(Clone, Copy)]
+enum Maker {
+    Page(Make),
+    Network(MakeNetwork),
+}
 
 struct Entry {
     name: &'static str,
     title: &'static str,
     icon: &'static str,
-    make: Option<Make>,
+    make: Option<Maker>,
 }
 
 const fn entry(
@@ -164,7 +171,24 @@ const fn entry(
         name,
         title,
         icon,
-        make,
+        make: match make {
+            Some(make) => Some(Maker::Page(make)),
+            None => None,
+        },
+    }
+}
+
+const fn network_entry(
+    name: &'static str,
+    title: &'static str,
+    icon: &'static str,
+    make: MakeNetwork,
+) -> Entry {
+    Entry {
+        name,
+        title,
+        icon,
+        make: Some(Maker::Network(make)),
     }
 }
 
@@ -178,23 +202,23 @@ const SECTIONS: [(&str, &[Entry]); 5] = [
                 "video-display-symbolic",
                 Some(displays::page),
             ),
-            entry(
+            network_entry(
                 "wifi",
                 tr_noop!("wi-fi"),
                 "network-wireless-symbolic",
-                Some(wifi::page),
+                wifi::page,
             ),
-            entry(
+            network_entry(
                 mobile_network::NAME,
                 tr_noop!("mobile-network"),
                 "network-cellular-signal-excellent-symbolic",
-                Some(mobile_network::page),
+                mobile_network::page,
             ),
-            entry(
+            network_entry(
                 "network",
                 tr_noop!("network"),
                 "network-wired-symbolic",
-                Some(network::page),
+                network::page,
             ),
             entry(
                 "bluetooth",
@@ -538,6 +562,7 @@ pub enum Message {
     Sources(applet_sources::Message),
     Panel(edge_style::Message),
     Dock(edge_style::Message),
+    Notifications(notifications::Message),
     ControlCenter(control_center::Message),
     Multitasking(crate::multitasking::Message),
     WindowRules(window_rules::Message),
@@ -571,6 +596,7 @@ pub enum Message {
 pub struct Settings {
     sender: Sender<Message>,
     pages: Vec<Option<Box<dyn Page>>>,
+    nm: Option<Rc<network::Nm>>,
     shown: usize,
     ui: Ui,
     asked: Option<Rc<Asked>>,
@@ -604,6 +630,7 @@ impl Settings {
     pub fn new(sender: Sender<Message>, display: Option<Display>) -> Self {
         let mut settings = Self {
             pages: in_order().map(|_| None).collect(),
+            nm: None,
             sender,
             shown: 0,
             ui: Ui {
@@ -632,6 +659,13 @@ impl Settings {
         wanted || place == self.shown
     }
 
+    fn shared_nm(&mut self) -> Rc<network::Nm> {
+        Rc::clone(
+            self.nm
+                .get_or_insert_with(|| network::Nm::follow(&self.sender)),
+        )
+    }
+
     fn show(&mut self, at: usize) {
         if let Some(page) = self.pages[self.shown].as_mut()
             && self.shown != at
@@ -643,7 +677,14 @@ impl Settings {
         if self.pages[at].is_none()
             && let Some(make) = in_order().nth(at).and_then(|entry| entry.make)
         {
-            self.pages[at] = Some(make(&self.sender));
+            let page = match make {
+                Maker::Page(make) => make(&self.sender),
+                Maker::Network(make) => {
+                    let nm = self.shared_nm();
+                    make(&self.sender, nm)
+                }
+            };
+            self.pages[at] = Some(page);
         }
         if let Some(page) = self.pages[at].as_mut() {
             page.showing(true);
@@ -1172,5 +1213,35 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn network_pages_share_one_network_manager_watcher() {
+        let mut app =
+            meridian_toolkit::testing::AppDriver::new(|sender| super::Settings::new(sender, None));
+        app.send(super::Message::Show("wifi".to_owned()));
+        let first = app.with(|settings| {
+            settings
+                .nm
+                .as_ref()
+                .map(std::rc::Rc::clone)
+                .expect("wifi page initializes shared Nm")
+        });
+        app.send(super::Message::Show("network".to_owned()));
+        app.send(super::Message::Show(super::mobile_network::NAME.to_owned()));
+        let after = app.with(|settings| {
+            settings
+                .nm
+                .as_ref()
+                .map(std::rc::Rc::clone)
+                .expect("shared Nm remains initialized")
+        });
+        assert!(std::rc::Rc::ptr_eq(&first, &after));
+        drop(after);
+        assert_eq!(
+            std::rc::Rc::strong_count(&first),
+            5,
+            "Settings + 3 network pages + test handle share one Nm"
+        );
     }
 }

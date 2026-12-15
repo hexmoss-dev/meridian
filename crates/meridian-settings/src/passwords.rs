@@ -216,19 +216,39 @@ impl Passwords {
     async fn read_saved(&self) -> Vec<Saved> {
         let paths: Vec<OwnedObjectPath> =
             get(&self.properties(LOGIN, COLLECTION).await, "Items").unwrap_or_default();
-        let mut saved = Vec::new();
+        let mut raw = Vec::with_capacity(paths.len());
+        let mut app_ids = Vec::new();
         for path in &paths {
             let properties = self.properties(path.as_str(), ITEM).await;
             let attributes: HashMap<String, String> =
                 get(&properties, "Attributes").unwrap_or_default();
-            saved.push(Saved {
-                path: path.as_str().to_owned(),
-                label: get(&properties, "Label").unwrap_or_default(),
-                app: app_of(&attributes),
-                modified: get(&properties, "Modified").unwrap_or_default(),
-                app_secret: attributes.get("xdg:schema").map(String::as_str) == Some(APP_SECRET),
-            });
+            if attributes.get("xdg:schema").map(String::as_str) == Some(APP_SECRET)
+                && let Some(app_id) = attributes.get("app_id")
+                && !app_ids.contains(app_id)
+            {
+                app_ids.push(app_id.clone());
+            }
+            raw.push((
+                path.as_str().to_owned(),
+                get(&properties, "Label").unwrap_or_default(),
+                attributes,
+                get(&properties, "Modified").unwrap_or_default(),
+            ));
         }
+        let app_names = meridian_loop::off_thread(move || resolve_app_names(app_ids))
+            .await
+            .unwrap_or_default();
+        let ssh_label = tr!("ssh-key-passphrase");
+        let mut saved: Vec<Saved> = raw
+            .into_iter()
+            .map(|(path, label, attributes, modified)| Saved {
+                path,
+                label,
+                app: app_of(&attributes, &app_names, &ssh_label),
+                modified,
+                app_secret: attributes.get("xdg:schema").map(String::as_str) == Some(APP_SECRET),
+            })
+            .collect();
         saved.sort_by_cached_key(|saved| saved.label.to_lowercase());
         saved
     }
@@ -477,14 +497,30 @@ fn saved_row(saved: &Saved) -> View<Shown> {
         .into()
 }
 
-fn app_of(attributes: &HashMap<String, String>) -> String {
+fn resolve_app_names(app_ids: Vec<String>) -> HashMap<String, String> {
+    app_ids
+        .into_iter()
+        .filter_map(|app_id| {
+            let info = meridian_desktop::apps::find(&app_id)?;
+            Some((app_id, info.name()))
+        })
+        .collect()
+}
+
+fn app_of(
+    attributes: &HashMap<String, String>,
+    app_names: &HashMap<String, String>,
+    ssh_label: &str,
+) -> String {
     match attributes.get("xdg:schema").map(String::as_str) {
-        Some("io.github.meridian_de.keyring.SshKey") => tr!("ssh-key-passphrase"),
+        Some("io.github.meridian_de.keyring.SshKey") => ssh_label.to_owned(),
         Some(APP_SECRET) => attributes
             .get("app_id")
             .map(|app_id| {
-                meridian_desktop::apps::find(app_id)
-                    .map_or_else(|| app_id.clone(), |info| info.name())
+                app_names
+                    .get(app_id)
+                    .cloned()
+                    .unwrap_or_else(|| app_id.clone())
             })
             .unwrap_or_default(),
         schema => attributes
@@ -666,6 +702,32 @@ mod tests {
         assert!(
             !received.borrow().is_empty(),
             "prompt waiter must unblock and refresh when secrets owner vanishes"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::{APP_SECRET, app_of};
+
+    #[test]
+    fn app_of_uses_preresolved_desktop_names_without_sync_lookup() {
+        let resolved = HashMap::from([("org.example.App".to_owned(), "Example App".to_owned())]);
+        let attrs = HashMap::from([
+            ("xdg:schema".to_owned(), APP_SECRET.to_owned()),
+            ("app_id".to_owned(), "org.example.App".to_owned()),
+        ]);
+        assert_eq!(app_of(&attrs, &resolved, "SSH key"), "Example App");
+
+        let fallback = HashMap::from([
+            ("xdg:schema".to_owned(), APP_SECRET.to_owned()),
+            ("app_id".to_owned(), "org.example.Unknown".to_owned()),
+        ]);
+        assert_eq!(
+            app_of(&fallback, &resolved, "SSH key"),
+            "org.example.Unknown"
         );
     }
 }

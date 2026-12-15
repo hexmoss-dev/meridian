@@ -62,10 +62,10 @@ struct Wifi {
     hidden: Option<Hidden>,
 }
 
-pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
+pub fn page(sender: &Sender<Shown>, nm: Rc<Nm>) -> Box<dyn Page> {
     Box::new(Wifi {
         sender: sender.clone(),
-        nm: Nm::follow(sender),
+        nm,
         details: None,
         shown: false,
         hidden: None,
