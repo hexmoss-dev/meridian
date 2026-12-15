@@ -224,6 +224,7 @@ impl Row {
         let row = &self.row;
         self.folders
             .retain(|key, _| row.iter().any(|item| item.key == *key));
+        self.prune_unlock_prompts();
         self.close_later(leaving);
         self.show_row();
     }
@@ -280,7 +281,7 @@ impl Row {
         let trash_full = self.trash_full;
         let folder = self.folders.get(key).map(super::stack::Folder::shown);
         let device = (item.kind == Kind::Device)
-            .then(|| super::devices::shown(&self.shell, key))
+            .then(|| super::devices::shown(&self.shell, key, self.device_op(key)))
             .flatten();
         let applet_name = (item.kind == Kind::Applet).then(|| self.applet_name(key));
         let program = (item.kind == Kind::Program)
@@ -316,6 +317,7 @@ impl Row {
                     item.badge = shown.badge;
                     item.name = shown.name;
                     item.dimmed = shown.dimmed;
+                    item.spinning = shown.spinning;
                 }
             }
             Kind::App | Kind::Minimized => show_app(item, &windows),

@@ -247,6 +247,8 @@ enum Message {
     Dropped(meridian_toolkit::DropData, f32, f32),
     Rested(String),
     FileDragged(meridian_toolkit::DragPhase),
+    DeviceBusy(String, Option<devices::DeviceOp>),
+    UnlockPromptClosed(String),
 }
 
 struct Row {
@@ -304,6 +306,8 @@ struct Row {
     looks: HashMap<String, now_playing::Look>,
     playback: Option<now_playing::Playback<Message>>,
     programs: HashMap<String, program::Applet<Message>>,
+    busy_devices: devices::BusyDevices,
+    unlock_prompts: HashMap<String, crate::question::Asked>,
 }
 
 impl Row {
@@ -363,6 +367,8 @@ impl Row {
             looks: HashMap::new(),
             playback: None,
             programs: HashMap::new(),
+            busy_devices: devices::BusyDevices::default(),
+            unlock_prompts: HashMap::new(),
         };
         row.refresh();
         row
@@ -985,6 +991,8 @@ impl Component for Row {
             Message::CarriedOver(app, x, y) => self.carried_over(app, x, y),
             Message::CarriedOff => self.carried_off(),
             Message::Dropped(dropped, x, y) => self.dropped(dropped, x, y),
+            Message::DeviceBusy(path, op) => self.set_device_busy(path, op),
+            Message::UnlockPromptClosed(path) => self.unlock_prompt_closed(&path),
         }
         self.settle();
     }

@@ -12,8 +12,8 @@ use std::{
 
 use meridian_toolkit::{
     Align, Context, Display, Font, Insets, Keysym, Secret, Sender, Spring, View, Widget,
-    WidgetAccess, WidgetInput, WidgetLayout, WidgetLook, button, column, entry, icon, label,
-    overlay, password_entry, row,
+    WidgetAccess, WidgetInput, WidgetLayout, WidgetLook, WidgetMotion, button, column, entry, icon,
+    label, overlay, paint, password_entry, row,
     style::{Choices, Tier},
     surface::{
         Anchor, Component, KeyboardInteractivity, Layer, LayerOptions, Running, Surface,
@@ -69,12 +69,15 @@ pub struct Question {
 #[derive(Clone)]
 pub struct Asked(Rc<Taken>);
 
-type Answered = Box<dyn FnOnce(Secret)>;
+enum AnswerHandler {
+    Once(Box<dyn FnOnce(Secret)>),
+    UntilDone(Rc<dyn Fn(Secret, Asked)>),
+}
 
 struct Taken {
     id: u64,
     sender: Sender<Message>,
-    answered: RefCell<Option<Answered>>,
+    answered: RefCell<Option<AnswerHandler>>,
     left: RefCell<Option<Box<dyn FnOnce()>>>,
     away: Cell<bool>,
 }
@@ -84,6 +87,21 @@ impl Asked {
     pub fn dismiss(&self) {
         self.0.away.set(true);
         self.0.sender.send(Message::Leave(self.clone()));
+    }
+
+    /// Keeps a retryable question open, clears its typed input, refocuses the
+    /// field, and displays `error` inline.
+    pub fn reject(&self, error: impl Into<String>) {
+        self.0
+            .sender
+            .send(Message::Reject(self.clone(), error.into()));
+    }
+
+    /// Closes a retryable question once its action succeeds without invoking
+    /// the cancel callback.
+    pub fn finish(&self) {
+        self.0.away.set(true);
+        self.0.sender.send(Message::Finish(self.clone()));
     }
 }
 
@@ -96,7 +114,7 @@ pub struct Questions {
 impl Questions {
     pub fn new(display: &Display) -> Self {
         Self {
-            app: Running::new(display, |_| Cards::default()),
+            app: Running::new(display, Cards::new),
             asked: Cell::new(0),
         }
     }
@@ -117,13 +135,34 @@ impl Question {
         answered: impl FnOnce(Secret) + 'static,
         left: impl FnOnce() + 'static,
     ) -> Asked {
+        self.present(questions, AnswerHandler::Once(Box::new(answered)), left)
+    }
+
+    /// Shows a card that stays open across submissions until the caller calls
+    /// [`Asked::finish`] or [`Asked::dismiss`], and supports inline retry errors
+    /// via [`Asked::reject`].
+    pub fn ask_until_done(
+        self,
+        questions: &Questions,
+        submit: impl Fn(Secret, Asked) + 'static,
+        left: impl FnOnce() + 'static,
+    ) -> Asked {
+        self.present(questions, AnswerHandler::UntilDone(Rc::new(submit)), left)
+    }
+
+    fn present(
+        self,
+        questions: &Questions,
+        handler: AnswerHandler,
+        left: impl FnOnce() + 'static,
+    ) -> Asked {
         let id = questions.asked.get() + 1;
         questions.asked.set(id);
         let sender = questions.app.sender();
         let asked = Asked(Rc::new(Taken {
             id,
             sender: sender.clone(),
-            answered: RefCell::new(Some(Box::new(answered))),
+            answered: RefCell::new(Some(handler)),
             left: RefCell::new(Some(Box::new(left))),
             away: Cell::new(false),
         }));
@@ -143,6 +182,8 @@ enum Message {
     Typed(u64, Secret),
     Revealed(u64),
     Answer(Asked),
+    Reject(Asked, String),
+    Finish(Asked),
     Leave(Asked),
     Kept,
 }
@@ -153,14 +194,25 @@ struct Card {
     output: Option<String>,
     text: Secret,
     revealed: bool,
+    persistent: bool,
+    busy: bool,
+    error: Option<String>,
+    refusals: u32,
 }
 
-#[derive(Default)]
 struct Cards {
+    sender: Sender<Message>,
     shown: Vec<Card>,
 }
 
 impl Cards {
+    fn new(sender: Sender<Message>) -> Self {
+        Self {
+            sender,
+            shown: Vec::new(),
+        }
+    }
+
     fn card(&mut self, id: u64) -> Option<&mut Card> {
         self.shown.iter_mut().find(|card| card.asked.0.id == id)
     }
@@ -168,6 +220,96 @@ impl Cards {
     fn take(&mut self, id: u64) -> Option<Card> {
         let at = self.shown.iter().position(|card| card.asked.0.id == id)?;
         Some(self.shown.remove(at))
+    }
+
+    fn answer(&mut self, asked: Asked) {
+        let id = asked.0.id;
+        let is_persistent = self.card(id).is_some_and(|card| card.persistent);
+        if is_persistent {
+            let Some(card) = self.card(id) else {
+                return;
+            };
+            if card.busy || (card.question.typed != Typed::Nothing && card.text.is_empty()) {
+                return;
+            }
+            let text = Secret::from(card.text.as_str());
+            card.busy = true;
+            card.error = None;
+            let submit = match asked.0.answered.borrow().as_ref() {
+                Some(AnswerHandler::UntilDone(submit)) => Some(Rc::clone(submit)),
+                _ => None,
+            };
+            if let Some(submit) = submit {
+                submit(text, asked);
+            }
+            return;
+        }
+        if let Some(card) = self.take(id) {
+            asked.0.left.take();
+            if let Some(AnswerHandler::Once(answered)) = asked.0.answered.take() {
+                answered(card.text);
+            }
+        }
+    }
+    fn ask(&mut self, asked: Asked, question: Rc<Question>, output: Option<String>) {
+        if asked.0.away.get() {
+            return;
+        }
+        let persistent = matches!(
+            asked.0.answered.borrow().as_ref(),
+            Some(AnswerHandler::UntilDone(_))
+        );
+        self.shown.push(Card {
+            asked,
+            question,
+            output,
+            text: Secret::default(),
+            revealed: false,
+            persistent,
+            busy: false,
+            error: None,
+            refusals: 0,
+        });
+    }
+
+    fn typed(&mut self, id: u64, text: Secret) {
+        let Some(card) = self.card(id) else {
+            return;
+        };
+        if !text.is_empty() {
+            card.error = None;
+        }
+        card.text = match card.question.typed {
+            Typed::Digits(most) | Typed::Pin(most) if text.as_str().chars().count() > most => {
+                Secret::from(text.as_str().chars().take(most).collect::<String>())
+            }
+            _ => text,
+        };
+    }
+
+    fn reject(&mut self, asked: &Asked, error: String) {
+        let Some(card) = self.card(asked.0.id) else {
+            return;
+        };
+        card.busy = false;
+        card.error = Some(error);
+        card.refusals = card.refusals.saturating_add(1);
+        card.text = Secret::default();
+        self.sender.focus(("entry", asked.0.id));
+    }
+
+    fn finish(&mut self, asked: &Asked) {
+        self.take(asked.0.id);
+        asked.0.answered.take();
+        asked.0.left.take();
+    }
+
+    fn leave(&mut self, asked: &Asked) {
+        self.take(asked.0.id);
+        asked.0.answered.take();
+        if let Some(left) = asked.0.left.take() {
+            left();
+        }
     }
 }
 
@@ -180,52 +322,18 @@ impl Component for Cards {
 
     fn update(&mut self, message: Message) {
         match message {
-            Message::Ask(asked, question, output) => {
-                if !asked.0.away.get() {
-                    self.shown.push(Card {
-                        asked,
-                        question,
-                        output,
-                        text: Secret::default(),
-                        revealed: false,
-                    });
-                }
-            }
-            Message::Typed(id, text) => {
-                if let Some(card) = self.card(id) {
-                    card.text = match card.question.typed {
-                        Typed::Digits(most) | Typed::Pin(most)
-                            if text.as_str().chars().count() > most =>
-                        {
-                            Secret::from(text.as_str().chars().take(most).collect::<String>())
-                        }
-                        _ => text,
-                    };
-                }
-            }
+            Message::Ask(asked, question, output) => self.ask(asked, question, output),
+            Message::Typed(id, text) => self.typed(id, text),
             Message::Revealed(id) => {
                 if let Some(card) = self.card(id) {
                     card.revealed = !card.revealed;
                 }
             }
-            Message::Answer(asked) => {
-                if let Some(card) = self.take(asked.0.id) {
-                    asked.0.left.take();
-                    let answered = asked.0.answered.take();
-                    if let Some(answered) = answered {
-                        answered(card.text);
-                    }
-                }
-            }
+            Message::Answer(asked) => self.answer(asked),
+            Message::Reject(asked, error) => self.reject(&asked, error),
+            Message::Finish(asked) => self.finish(&asked),
             // Left before it shows, it is left all the same.
-            Message::Leave(asked) => {
-                self.take(asked.0.id);
-                asked.0.answered.take();
-                let left = asked.0.left.take();
-                if let Some(left) = left {
-                    left();
-                }
-            }
+            Message::Leave(asked) => self.leave(&asked),
             Message::Kept => {}
         }
     }
@@ -237,11 +345,12 @@ impl Component for Cards {
 
 /// `content` on a card in the middle of the screen, which is dimmed around
 /// it: a press on the card does `kept`, and one beside it `left`.
-pub fn dimmed_card<M: Clone + 'static>(content: View<M>, kept: M, left: M) -> View<M> {
+fn dimmed_card<M: Clone + 'static>(content: View<M>, refusals: u32, kept: M, left: M) -> View<M> {
     let widest = WIDTH + 2.0 * PADDING;
     let card = overlay![content.margin(Insets::all(PADDING))]
         .radius(RADIUS)
         .part(Tier::Dialog)
+        .refused(refusals)
         .on_press(kept)
         .clamp(widest, widest)
         .align(Align::Fill, Align::Center)
@@ -273,68 +382,33 @@ fn mnemonic(label: &str) -> (String, Option<char>) {
 }
 
 impl Card {
+    fn can_submit(&self) -> bool {
+        if self.busy {
+            return false;
+        }
+        if self.persistent && self.question.typed != Typed::Nothing {
+            return !self.text.is_empty();
+        }
+        true
+    }
+
     fn view(&self) -> Surface<Message> {
         let question = &self.question;
         let (id, asked) = (self.asked.0.id, &self.asked);
         let (cancel_text, cancel_key) = mnemonic(&tr!("cancel-2"));
         let (answer_text, answer_key) = mnemonic(&question.answer);
         let typing = question.typed != Typed::Nothing;
-        let cancel = button(cancel_text)
-            .large()
-            .on_glass()
-            .on_press(Message::Leave(asked.clone()))
-            .key("cancel");
-        let answer = button(answer_text)
-            .large()
-            .on_glass()
-            .on_press(Message::Answer(asked.clone()))
-            .key("answer");
-        let answer = match question.kind {
-            Answer::Suggested => answer.suggested(),
-            Answer::Destructive => answer.destructive(),
-        };
-        let (cancel, answer) = match (typing, question.answer_by_default) {
-            (false, true) => (cancel, answer.autofocus()),
-            (false, false) => (cancel.autofocus(), answer),
-            (true, _) => (cancel, answer),
-        };
         let by_default = if question.answer_by_default {
             Message::Answer(asked.clone())
         } else {
             Message::Leave(asked.clone())
         };
-        let mut content: Vec<View<_>> = vec![
-            label(question.heading.clone())
-                .font(HEADING_FONT)
-                .centered()
-                .max_text_width(WIDTH)
-                .key("heading")
-                .into(),
-            label(question.body.clone())
-                .font(Font::BODY)
-                .centered()
-                .max_text_width(WIDTH)
-                .margin(Insets {
-                    top: 8.0,
-                    bottom: 20.0,
-                    ..Insets::default()
-                })
-                .key("body")
-                .into(),
-        ];
-        if typing {
-            content.push(self.field(by_default).key("field"));
-        }
-        content.push(
-            row![cancel, answer]
-                .homogeneous()
-                .spacing(SPACING)
-                .key("buttons")
-                .into(),
-        );
+        let buttons = self.buttons_view(cancel_text, answer_text, typing);
+        let content = self.content_view(typing, by_default, buttons);
         let (leave, answer) = (asked.clone(), asked.clone());
         let dimmed = dimmed_card(
-            column(content).into(),
+            content,
+            self.refusals,
             Message::Kept,
             Message::Leave(asked.clone()),
         )
@@ -367,6 +441,88 @@ impl Card {
         layer(id, options, dimmed).fading_out(Spring::SWIFT)
     }
 
+    fn buttons_view(
+        &self,
+        cancel_text: String,
+        answer_text: String,
+        typing: bool,
+    ) -> View<Message> {
+        let asked = &self.asked;
+        let cancel = button(cancel_text)
+            .large()
+            .on_glass()
+            .on_press(Message::Leave(asked.clone()))
+            .key("cancel");
+        let answer = button(answer_text)
+            .large()
+            .on_glass()
+            .enabled(self.can_submit())
+            .on_press(Message::Answer(asked.clone()))
+            .key("answer");
+        let answer = match self.question.kind {
+            Answer::Suggested => answer.suggested(),
+            Answer::Destructive => answer.destructive(),
+        };
+        let (cancel, answer) = match (typing, self.question.answer_by_default) {
+            (false, true) => (cancel, answer.autofocus()),
+            (false, false) => (cancel.autofocus(), answer),
+            (true, _) => (cancel, answer),
+        };
+        row![cancel, answer]
+            .homogeneous()
+            .spacing(SPACING)
+            .key("buttons")
+            .into()
+    }
+
+    fn content_view(
+        &self,
+        typing: bool,
+        by_default: Message,
+        buttons: View<Message>,
+    ) -> View<Message> {
+        let question = &self.question;
+        let mut content: Vec<View<_>> = vec![
+            label(question.heading.clone())
+                .font(HEADING_FONT)
+                .centered()
+                .max_text_width(WIDTH)
+                .key("heading")
+                .into(),
+            label(question.body.clone())
+                .font(Font::BODY)
+                .centered()
+                .max_text_width(WIDTH)
+                .margin(Insets {
+                    top: 8.0,
+                    bottom: 20.0,
+                    ..Insets::default()
+                })
+                .key("body")
+                .into(),
+        ];
+        if typing {
+            content.push(self.field(by_default).key("field"));
+        }
+        if let Some(error) = &self.error {
+            content.push(
+                label(error.clone())
+                    .font(Font::BODY)
+                    .foreground(paint::ERROR_TEXT)
+                    .centered()
+                    .max_text_width(WIDTH)
+                    .margin(Insets {
+                        bottom: 16.0,
+                        ..Insets::default()
+                    })
+                    .key("error")
+                    .into(),
+            );
+        }
+        content.push(buttons);
+        column(content).into()
+    }
+
     fn field(&self, entered: Message) -> View<Message> {
         let id = self.asked.0.id;
         let typed = match self.question.typed {
@@ -377,12 +533,13 @@ impl Card {
             Typed::Digits(_) => entry(self.text.as_str()).numeric(),
             Typed::Text | Typed::Nothing => entry(self.text.as_str()),
         }
+        .enabled(!self.busy)
         .on_password_input(move |text| Message::Typed(id, text))
         .on_submit(entered)
         .autofocus()
         .align(Align::Fill, Align::Center)
         .expand_width()
-        .key("entry");
+        .key(("entry", id));
         // It takes no focus, so that the typing stays with the field.
         let peek = matches!(self.question.typed, Typed::Password | Typed::Pin(_)).then(|| {
             icon(
@@ -411,7 +568,7 @@ impl Card {
         .held_control(true, false)
         .focus_within()
         .margin(Insets {
-            bottom: 20.0,
+            bottom: if self.error.is_some() { 10.0 } else { 20.0 },
             ..Insets::default()
         })
         .into()
@@ -420,6 +577,40 @@ impl Card {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
+
+    use meridian_toolkit::{Secret, testing::Driver};
+
+    use super::*;
+
+    fn present_retryable(
+        driver: &Driver<Cards>,
+        submit: impl Fn(Secret, Asked) + 'static,
+        left: impl FnOnce() + 'static,
+    ) -> Asked {
+        let sender = driver.sender();
+        let asked = Asked(Rc::new(Taken {
+            id: 1,
+            sender: sender.clone(),
+            answered: RefCell::new(Some(AnswerHandler::UntilDone(Rc::new(submit)))),
+            left: RefCell::new(Some(Box::new(left))),
+            away: Cell::new(false),
+        }));
+        let question = Rc::new(Question {
+            heading: "Unlock Vault".to_owned(),
+            body: "Enter passphrase".to_owned(),
+            answer: "_Unlock".to_owned(),
+            kind: Answer::Suggested,
+            answer_by_default: true,
+            typed: Typed::Password,
+        });
+        sender.send(Message::Ask(asked.clone(), question, None));
+        asked
+    }
+
     #[test]
     fn a_mnemonic_is_the_letter_after_the_first_lone_underscore() {
         assert_eq!(
@@ -431,5 +622,63 @@ mod tests {
             ("Save _as It".to_owned(), Some('i'))
         );
         assert_eq!(super::mnemonic("Plain"), ("Plain".to_owned(), None));
+    }
+
+    #[test]
+    fn retryable_password_card_shows_inline_error_clears_input_and_finishes_on_success() {
+        let mut driver = Driver::with_size(800.0, 600.0, Cards::new);
+        let attempts: Rc<RefCell<Vec<String>>> = Rc::default();
+        let left_called = Rc::new(Cell::new(false));
+        let attempts_cb = Rc::clone(&attempts);
+        let left_cb = Rc::clone(&left_called);
+
+        let asked = present_retryable(
+            &driver,
+            move |secret, _| attempts_cb.borrow_mut().push(secret.as_str().to_owned()),
+            move || left_cb.set(true),
+        );
+        driver.settle();
+
+        // Empty submit is ignored while persistent typing card has empty text.
+        driver.send(Message::Answer(asked.clone()));
+        assert!(attempts.borrow().is_empty());
+
+        driver.send(Message::Typed(1, Secret::from("wrong")));
+        driver.send(Message::Answer(asked.clone()));
+        assert_eq!(*attempts.borrow(), vec!["wrong"]);
+        assert!(driver.with(|cards| cards.shown[0].busy));
+
+        asked.reject("Incorrect passphrase");
+        driver.settle();
+        assert!(driver.shows("Incorrect passphrase"));
+        assert!(driver.with(|cards| {
+            let card = &cards.shown[0];
+            !card.busy && card.text.is_empty() && card.refusals == 1
+        }));
+
+        driver.send(Message::Typed(1, Secret::from("correct")));
+        assert!(driver.with(|cards| cards.shown[0].error.is_none()));
+        driver.send(Message::Answer(asked.clone()));
+        assert_eq!(*attempts.borrow(), vec!["wrong", "correct"]);
+
+        asked.finish();
+        driver.settle();
+        assert!(driver.with(|cards| cards.shown.is_empty()));
+        assert!(!left_called.get());
+    }
+
+    #[test]
+    fn retryable_password_card_cancels_on_escape() {
+        let mut driver = Driver::with_size(800.0, 600.0, Cards::new);
+        let left_called = Rc::new(Cell::new(false));
+        let left_cb = Rc::clone(&left_called);
+
+        present_retryable(&driver, |_, _| {}, move || left_cb.set(true));
+        driver.settle();
+        assert!(driver.shows("Unlock Vault"));
+
+        driver.shortcut("Escape");
+        assert!(driver.with(|cards| cards.shown.is_empty()));
+        assert!(left_called.get());
     }
 }

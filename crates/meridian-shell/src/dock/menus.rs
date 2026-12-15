@@ -33,6 +33,7 @@ pub(super) enum Choice {
     OpenFile(String),
     EmptyTrash,
     Remove,
+    Unlock,
     Mount,
     Lock,
     Eject,
@@ -119,9 +120,10 @@ impl Row {
             Choice::OpenFile(uri) => apps::open_uri(&uri),
             Choice::EmptyTrash => trash::empty_trash(&self.shell),
             Choice::Remove => Self::remove_folder(key),
-            Choice::Mount => devices::mount(&self.shell, key),
-            Choice::Lock => devices::lock(&self.shell, key),
-            Choice::Eject => devices::eject(&self.shell, key),
+            Choice::Unlock => self.unlock_device(key),
+            Choice::Mount => self.mount_device(key),
+            Choice::Lock => self.lock_device(key),
+            Choice::Eject => self.eject_device(key),
         }
     }
 
@@ -163,6 +165,7 @@ impl Row {
                     .into_iter()
                     .map(|action| match action {
                         devices::DeviceMenuEntry::Open => entry(tr!("open"), Choice::Open),
+                        devices::DeviceMenuEntry::Unlock => entry(tr!("unlock"), Choice::Unlock),
                         devices::DeviceMenuEntry::Mount => entry(tr!("mount"), Choice::Mount),
                         devices::DeviceMenuEntry::Lock => entry(tr!("lock"), Choice::Lock),
                         devices::DeviceMenuEntry::Eject => entry(tr!("eject"), Choice::Eject),
