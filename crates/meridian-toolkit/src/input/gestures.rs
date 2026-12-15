@@ -228,6 +228,7 @@ fn build_lift<M: Clone>(
         lifting: DragPreview {
             taken: false,
             action: None,
+            settled: false,
             from: frame.local(press.from).unwrap_or_default(),
             size: (node.place.width, node.place.height),
             cell,

@@ -73,6 +73,7 @@ pub(crate) struct Ids {
     free: Vec<NodeId>,
     freed: Vec<NodeId>,
     cookie: u32,
+    arrivals: Vec<u32>,
     full: bool,
     revision: u64,
 }
@@ -112,6 +113,16 @@ impl Ids {
     pub(crate) fn fill_to_limit(&mut self) {
         self.last = (limits::NODES - ROOM + 1) as u32;
     }
+
+    pub(crate) fn record_arrival(&mut self, cookie: u32) {
+        if cookie != 0 {
+            self.arrivals.push(cookie);
+        }
+    }
+
+    pub(crate) fn take_arrivals(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.arrivals)
+    }
 }
 
 const MARQUEE_FADE: f32 = 12.0;
@@ -126,6 +137,13 @@ const CHANNELS: [Channel; 6] = [
     Channel::Turn,
     Channel::Opacity,
     Channel::Bounds,
+    Channel::Color,
+];
+
+const SNAP_LAYOUT_CHANNELS: [Channel; 4] = [
+    Channel::Scale,
+    Channel::Turn,
+    Channel::Opacity,
     Channel::Color,
 ];
 
@@ -183,6 +201,8 @@ pub(crate) enum Leaving {
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct DrawMode {
     pub(crate) reduced_motion: bool,
+    pub(crate) track_arrivals: bool,
+    pub(crate) snap_layout: bool,
 }
 
 pub(crate) struct Drawing<'a> {
@@ -332,7 +352,12 @@ impl Drawing<'_> {
     }
 
     fn send_moving(&mut self, slot: &mut Slot, data: NodeData, spring: Option<Spring>) -> NodeId {
-        self.send_gliding(slot, data, spring, &CHANNELS)
+        let channels: &[Channel] = if self.mode.snap_layout {
+            &SNAP_LAYOUT_CHANNELS
+        } else {
+            &CHANNELS
+        };
+        self.send_gliding(slot, data, spring, channels)
     }
 
     fn send_gliding(

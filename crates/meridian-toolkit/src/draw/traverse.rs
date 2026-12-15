@@ -2,7 +2,7 @@ use meridian_canvas::{Channel, Color, Edit, NodeData, NodeId, Point, Rect};
 use meridian_motion::Spring;
 
 use super::{
-    CHANNELS, Drawing, Fade, ParentFade, SUNK_CHANNELS, animate,
+    CHANNELS, Drawing, Fade, ParentFade, SNAP_LAYOUT_CHANNELS, SUNK_CHANNELS, animate,
     look::{
         DrawnFrom, cuts, effective_turn, group_of, posed, steady, touched, transition_settled,
         unfolds,
@@ -501,14 +501,20 @@ impl Drawing<'_> {
         {
             let grown = posed(&node.look, node.place, arrival.scale);
             let wants_settled = node.handlers.get().is_some_and(|h| h.settled.is_some());
-            return self.arrive(
+            let cookies = self.arrive(
                 &mut node.sent.group,
                 group,
                 arrival,
                 grown,
                 spring,
-                wants_settled,
+                wants_settled || self.mode.track_arrivals,
             );
+            if self.mode.track_arrivals {
+                for &(_, cookie) in &cookies {
+                    self.ids.record_arrival(cookie);
+                }
+            }
+            return if wants_settled { cookies } else { Vec::new() };
         }
         Vec::new()
     }
@@ -561,16 +567,23 @@ impl Drawing<'_> {
                 Some(Spring::QUICK),
                 &[Channel::Opacity],
             )
-        } else if let (None, Some(cut)) = (spring, node.cut_spring) {
+        } else if let (None, Some(cut)) = (spring, node.cut_spring)
+            && !self.mode.snap_layout
+        {
             self.send_gliding(&mut node.sent.group, group, Some(cut), &[Channel::Bounds])
         } else {
             let velocity = node.look.offset_velocity;
             let wants_settled = node.handlers.get().is_some_and(|h| h.settled.is_some());
+            let channels: &[Channel] = if self.mode.snap_layout {
+                &SNAP_LAYOUT_CHANNELS
+            } else {
+                &CHANNELS
+            };
             let (id, cookies) = self.send_gliding_with(
                 &mut node.sent.group,
                 group,
                 spring,
-                &CHANNELS,
+                channels,
                 velocity,
                 wants_settled,
             );

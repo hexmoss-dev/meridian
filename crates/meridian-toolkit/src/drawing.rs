@@ -787,6 +787,7 @@ impl OwnCanvas {
         }
         let before = self.told().settled.len();
         self.draw(now);
+        self.told().uncommitted = false;
         self.surface.commit();
         self.told().settled.len() > before
     }

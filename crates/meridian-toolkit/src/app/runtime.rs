@@ -221,12 +221,14 @@ impl<C: Component + 'static> Runtime<C> {
     ) -> RenderPhase2 {
         let state = &mut *self.state.borrow_mut();
         let mut needs_flush = self.command(state);
+        let motion_pace = self.motion_pace.get();
         for carrying in state
             .carrying
             .iter_mut()
             .filter(|carrying| carrying.lifted.answered())
         {
-            carrying.follow();
+            carrying.drawn.set_pace(motion_pace);
+            carrying.follow(&mut state.typesetter);
             carrying.draw(&self.display, &mut state.typesetter, style);
         }
         let (again, draw_flush) = self.draw_due(state, style, &mut told);
@@ -606,8 +608,15 @@ impl<C: Component + 'static> Runtime<C> {
         more: bool,
         messages: &mut Vec<C::Message>,
     ) {
+        let reduced_motion = self.motion_pace.get().is_infinite();
         for (lift, origin) in lifts {
-            match Carrying::lift(&self.display, lift, &origin, &mut state.typesetter) {
+            match Carrying::lift(
+                &self.display,
+                lift,
+                &origin,
+                &mut state.typesetter,
+                reduced_motion,
+            ) {
                 Ok(carrying) => state.carrying.push(carrying),
                 Err(ended) => messages.extend(ended),
             }

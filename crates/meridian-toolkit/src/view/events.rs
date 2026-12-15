@@ -637,6 +637,9 @@ pub struct DragPreview {
     /// Negotiated drop action reported by the compositor while over an
     /// accepting target (`Copy`, `Move`, or `Ask`), or `None` otherwise.
     pub action: Option<DropAction>,
+    /// Whether initial arrival animations on this drag icon have settled,
+    /// allowing the preview to shrink to a compact resting canvas.
+    pub settled: bool,
     pub from: (f32, f32),
     pub size: (f32, f32),
     pub cell: Option<usize>,

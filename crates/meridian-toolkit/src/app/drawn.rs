@@ -762,6 +762,10 @@ impl Drawn {
         }
     }
 
+    pub(super) fn take_arrivals(&mut self) -> Vec<u32> {
+        self.ids.take_arrivals()
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "what is drawn, where, and with what"
@@ -826,6 +830,8 @@ impl Drawn {
                 },
                 mode: DrawMode {
                     reduced_motion: self.fingers.motion_pace().is_infinite(),
+                    track_arrivals: on.track_arrivals,
+                    snap_layout: on.snap_layout,
                 },
                 scale: on.surface.scale(),
                 now: Instant::now(),
@@ -1012,6 +1018,8 @@ impl Drawn {
             },
             solid: None,
             shows: true,
+            track_arrivals: false,
+            snap_layout: false,
         };
         popup.drawn.draw(
             on,
