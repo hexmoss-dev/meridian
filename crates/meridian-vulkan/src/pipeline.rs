@@ -505,7 +505,8 @@ impl Pipelines {
             .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE)
             .push_next(&mut converted);
         // SAFETY: the info and its chain live through the call.
-        made.sampler = unsafe { raw.create_sampler(&info, None) }.called("making a YUV sampler")?;
+        made.sampler = unsafe { raw.create_sampler(&info, None) }
+            .called_on(&self.maker.device, "making a YUV sampler")?;
         let samplers = [made.sampler];
         let bindings = [
             vk::DescriptorSetLayoutBinding::default()
@@ -525,7 +526,7 @@ impl Pipelines {
             .bindings(&bindings);
         // SAFETY: the info is valid for the call.
         made.set_layout = unsafe { raw.create_descriptor_set_layout(&info, None) }
-            .called("making a YUV descriptor layout")?;
+            .called_on(&self.maker.device, "making a YUV descriptor layout")?;
         let ranges = [push_constants()];
         let layouts = [made.set_layout];
         let info = vk::PipelineLayoutCreateInfo::default()
@@ -533,7 +534,7 @@ impl Pipelines {
             .push_constant_ranges(&ranges);
         // SAFETY: the info is valid for the call.
         made.layout = unsafe { raw.create_pipeline_layout(&info, None) }
-            .called("making a YUV pipeline layout")?;
+            .called_on(&self.maker.device, "making a YUV pipeline layout")?;
         Ok(made)
     }
 

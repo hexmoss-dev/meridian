@@ -756,6 +756,10 @@ impl Imported {
         usage: vk::ImageUsageFlags,
         reusing: Option<&Arc<SharedMemory>>,
     ) -> Result<(Self, Exported), VulkanError> {
+        device.ensure_alive("making a shared image")?;
+        if size.0 == 0 || size.1 == 0 {
+            return Err(VulkanError::Size(size.0, size.1));
+        }
         let format = format_of(fourcc)
             .filter(|format| !format.yuv)
             .ok_or(VulkanError::Format(fourcc))?;
@@ -874,7 +878,7 @@ impl Imported {
             // SAFETY: the memory is large enough and of a type the image
             // takes; what was bound into it before is no longer drawn.
             unsafe { raw.bind_image_memory(image, memory.memory, 0) }
-                .called("making a shared image")?;
+                .called_on(device, "making a shared image")?;
             self.shared = Some(Arc::clone(memory));
             return copied(&memory.file);
         }
@@ -903,8 +907,8 @@ impl Imported {
             allocate = allocate.push_next(&mut alone);
         }
         // SAFETY: the chain is valid for the call.
-        let memory =
-            unsafe { raw.allocate_memory(&allocate, None) }.called("making a shared image")?;
+        let memory = unsafe { raw.allocate_memory(&allocate, None) }
+            .called_on(device, "making a shared image")?;
         let get = vk::MemoryGetFdInfoKHR::default()
             .memory(memory)
             .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
@@ -928,7 +932,8 @@ impl Imported {
         });
         // SAFETY: the memory was allocated for this image, of a type it
         // takes.
-        unsafe { raw.bind_image_memory(image, memory, 0) }.called("making a shared image")?;
+        unsafe { raw.bind_image_memory(image, memory, 0) }
+            .called_on(device, "making a shared image")?;
         let file = copied(&shared.file);
         self.shared = Some(shared);
         file
