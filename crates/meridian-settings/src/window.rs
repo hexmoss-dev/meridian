@@ -30,6 +30,13 @@ pub trait Page {
     /// those that are its own.
     fn update(&mut self, _ui: &Ui, _message: &Message) {}
 
+    /// Like [`Page::update`], returning whether what this page shows may
+    /// have changed.
+    fn update_changed(&mut self, ui: &Ui, message: &Message) -> bool {
+        self.update(ui, message);
+        true
+    }
+
     fn view(&self, ui: &Ui) -> View<Message>;
 
     /// What it shows over the window, with the window shaded under it.
@@ -595,6 +602,40 @@ pub enum Message {
     About(about::Message),
 }
 
+impl Message {
+    fn page_name(&self) -> Option<&'static str> {
+        match self {
+            Self::Displays(_) => Some("displays"),
+            Self::Wifi(_) => Some("wifi"),
+            Self::MobileNetwork(_) => Some(mobile_network::NAME),
+            Self::Network(_) => Some("network"),
+            Self::Bluetooth(_) => Some("bluetooth"),
+            Self::Sound(_) => Some("sound"),
+            Self::Power(_) => Some("power"),
+            Self::Keyboard(_) => Some("keyboard"),
+            Self::Shortcuts(_) => Some("shortcuts"),
+            Self::Appearance(_) => Some("appearance"),
+            Self::Themes(_) => Some("themes"),
+            Self::Fonts(_) => Some("fonts"),
+            Self::Panel(_) => Some("panel"),
+            Self::ControlCenter(_) => Some("control-center"),
+            Self::Dock(_) => Some("dock"),
+            Self::Behaviour(_) => Some("behaviour"),
+            Self::Multitasking(_) => Some("multitasking"),
+            Self::WindowRules(_) => Some("window-rules"),
+            Self::DefaultApps(_) => Some("default-apps"),
+            Self::DateTime(_) => Some("date-time"),
+            Self::ScreenTime(_) => Some("screen-time"),
+            Self::Privacy(_) => Some("privacy"),
+            Self::Users(_) => Some("users"),
+            Self::Autostart(_) => Some("autostart"),
+            Self::Streaming(_) => Some("streaming"),
+            Self::About(_) => Some("about"),
+            _ => None,
+        }
+    }
+}
+
 pub struct Settings {
     sender: Sender<Message>,
     pages: Vec<Option<Box<dyn Page>>>,
@@ -1012,10 +1053,25 @@ impl Settings {
         }
     }
 
-    fn forward_to_pages(&mut self, message: &Message) {
-        for page in self.pages.iter_mut().flatten() {
-            page.update(&self.ui, message);
+    fn active_page_name(&self) -> Option<&'static str> {
+        in_order().nth(self.shown).map(|entry| entry.name)
+    }
+
+    fn forward_to_pages(&mut self, message: &Message) -> bool {
+        let targets_shown = message
+            .page_name()
+            .is_none_or(|name| self.active_page_name() == Some(name));
+        let mut shown_changed = false;
+        for (index, slot) in self.pages.iter_mut().enumerate() {
+            let Some(page) = slot.as_mut() else {
+                continue;
+            };
+            let changed = page.update_changed(&self.ui, message);
+            if index == self.shown {
+                shown_changed = changed;
+            }
         }
+        targets_shown && shown_changed
     }
 }
 
@@ -1068,6 +1124,7 @@ impl App for Settings {
                 }
                 changed
             }
+            message if message.page_name().is_some() => self.forward_to_pages(&message),
             other => {
                 self.update(other);
                 true
@@ -1144,7 +1201,7 @@ impl App for Settings {
             Message::Motor(motor) => self.ui.motor = motor,
             Message::Modems(modems) => {
                 self.ui.modems = Rc::clone(&modems);
-                self.forward_to_pages(&Message::Modems(modems));
+                let _ = self.forward_to_pages(&Message::Modems(modems));
             }
             Message::Ask(asked) => {
                 self.ui.drafts.remove(ASKED_FIELD);
@@ -1159,7 +1216,9 @@ impl App for Settings {
             }
             Message::Open(id) => self.ui.open = Some(id),
             Message::Dismiss => self.ui.open = None,
-            message => self.forward_to_pages(&message),
+            message => {
+                let _ = self.forward_to_pages(&message);
+            }
         }
     }
 
@@ -1338,6 +1397,7 @@ mod tests {
             SidebarHarness {
                 settings: super::Settings {
                     pages: in_order().map(|_| None).collect(),
+                    nm: None,
                     sender,
                     shown: 0,
                     ui: super::Ui::default(),
@@ -1377,6 +1437,90 @@ mod tests {
             scrolled.get() > 0.0,
             "external Message::Show did not scroll sidebar to about (offset {})",
             scrolled.get()
+        );
+    }
+
+    #[test]
+    fn unchanged_sound_levels_and_inactive_page_updates_skip_redraws() {
+        use meridian_toolkit::App;
+
+        let driver = meridian_toolkit::testing::AppDriver::new(|sender| super::Settings {
+            pages: in_order().map(|_| None).collect(),
+            nm: None,
+            sender,
+            shown: 0,
+            ui: super::Ui::default(),
+            asked: None,
+            asked_secret: super::Secret::default(),
+            toast: None,
+            toasts: 0,
+            search: String::new(),
+            searching: false,
+            search_focused: false,
+        });
+        let mut settings = super::Settings {
+            pages: in_order().map(|_| None).collect(),
+            nm: None,
+            sender: driver.sender(),
+            shown: 0,
+            ui: super::Ui::default(),
+            asked: None,
+            asked_secret: super::Secret::default(),
+            toast: None,
+            toasts: 0,
+            search: String::new(),
+            searching: false,
+            search_focused: false,
+        };
+
+        assert!(settings.update_changed(super::Message::Pick("sound".to_owned())));
+        assert!(
+            !settings.update_changed(super::Message::Sound(super::sound::Message::Levels(
+                0.0, 0.0
+            )))
+        );
+        assert!(
+            settings.update_changed(super::Message::Sound(super::sound::Message::Levels(
+                0.4, 0.0
+            )))
+        );
+        assert!(
+            !settings.update_changed(super::Message::Sound(super::sound::Message::Levels(
+                0.4, 0.0
+            )))
+        );
+        assert!(
+            settings.update_changed(super::Message::Sound(super::sound::Message::Levels(
+                0.0, 0.0
+            )))
+        );
+        assert!(
+            !settings.update_changed(super::Message::Sound(super::sound::Message::Levels(
+                0.0, 0.0
+            )))
+        );
+
+        // Background updates for inactive pages do not schedule a redraw.
+        assert!(
+            !settings.update_changed(super::Message::Power(super::power::Message::OnBattery(
+                true
+            )))
+        );
+        assert!(
+            !settings.update_changed(super::Message::Power(super::power::Message::Battery(None)))
+        );
+        assert!(!settings.update_changed(super::Message::Bluetooth(
+            super::bluetooth::Message::CloseDetails
+        )));
+
+        assert!(settings.update_changed(super::Message::Pick("about".to_owned())));
+        assert!(
+            !settings.update_changed(super::Message::Sound(super::sound::Message::Levels(
+                0.75, 0.25
+            )))
+        );
+        assert!(
+            !settings.update_changed(super::Message::Power(super::power::Message::Battery(None)))
         );
     }
 }
