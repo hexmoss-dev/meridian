@@ -62,8 +62,15 @@ fn picture(bytes: &[u8], size: u32) -> Option<Picture> {
         .iter()
         .min_by_key(|(nominal, _)| nominal.abs_diff(size))?;
     let at = position as usize;
-    let (width, height) = (word(bytes, at + 16)?, word(bytes, at + 20)?);
-    let start = at + IMAGE_HEADER;
+    let (width, height) = (
+        word(bytes, at.checked_add(16)?)?,
+        word(bytes, at.checked_add(20)?)?,
+    );
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let _ = width.checked_mul(4)?;
+    let start = at.checked_add(IMAGE_HEADER)?;
     let length = (width as usize)
         .checked_mul(height as usize)?
         .checked_mul(4)?;
@@ -141,5 +148,25 @@ mod tests {
                 .collect::<Vec<_>>(),
             [24, 32]
         );
+    }
+
+    #[test]
+    fn zero_or_overflowing_xcursor_dimensions_are_rejected() {
+        let mut zero = Vec::new();
+        for word in [u32::from_le_bytes(*MAGIC), 16, 0x1_0000, 1] {
+            zero.extend(word.to_le_bytes());
+        }
+        for word in [IMAGE, 24, 28] {
+            zero.extend(word.to_le_bytes());
+        }
+        for word in [36, IMAGE, 24, 1, 0, 0, 0, 0, 0] {
+            zero.extend(word.to_le_bytes());
+        }
+        assert_eq!(picture(&zero, 24), None);
+
+        let mut huge = zero;
+        huge[28 + 16..28 + 20].copy_from_slice(&0x4000_0001_u32.to_le_bytes());
+        huge[28 + 20..28 + 24].copy_from_slice(&1_u32.to_le_bytes());
+        assert_eq!(picture(&huge, 24), None);
     }
 }
