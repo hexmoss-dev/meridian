@@ -10,10 +10,14 @@ use wayland_client::{
         wl_buffer::WlBuffer,
         wl_compositor::WlCompositor,
         wl_keyboard::KeyState,
+        wl_pointer::{self, WlPointer},
+        wl_region::WlRegion,
         wl_registry,
-        wl_seat::WlSeat,
+        wl_seat::{self, WlSeat},
         wl_shm::{self, WlShm},
         wl_shm_pool::WlShmPool,
+        wl_subcompositor::WlSubcompositor,
+        wl_subsurface::WlSubsurface,
         wl_surface::WlSurface,
     },
 };
@@ -31,6 +35,7 @@ pub struct InputMethod {
     composer: Composer,
     method: ZwpInputMethodV2,
     compositor: WlCompositor,
+    subcompositor: WlSubcompositor,
     shm: WlShm,
     turns: Turns,
 }
@@ -46,6 +51,8 @@ struct Composer {
     keys: Vec<u32>,
     modifiers: Vec<u32>,
     grabbed: bool,
+    pointer_enters: Vec<(WlSurface, i32, i32)>,
+    pointer_buttons: usize,
 }
 
 impl InputMethod {
@@ -61,8 +68,9 @@ impl InputMethod {
         let (globals, mut queue) =
             registry_queue_init::<Composer>(&connection).expect("the globals");
         let handle = queue.handle();
-        let seat: WlSeat = globals.bind(&handle, 1..=1, ()).expect("wl_seat");
+        let seat: WlSeat = globals.bind(&handle, 1..=9, ()).expect("wl_seat");
         let compositor = globals.bind(&handle, 4..=6, ()).expect("wl_compositor");
+        let subcompositor = globals.bind(&handle, 1..=1, ()).expect("wl_subcompositor");
         let shm = globals.bind(&handle, 1..=1, ()).expect("wl_shm");
         let manager: ZwpInputMethodManagerV2 = globals
             .bind(&handle, 1..=1, ())
@@ -77,6 +85,7 @@ impl InputMethod {
             composer,
             method,
             compositor,
+            subcompositor,
             shm,
             turns: Turns::default(),
         }
@@ -158,11 +167,8 @@ impl InputMethod {
         self.queue.flush().expect("the commit sent");
     }
 
-    /// Shows a popup of `width` by `height` in `color` by the text field.
-    pub fn show_popup(&mut self, width: i32, height: i32, color: u32) -> WlSurface {
+    fn attach_solid(&self, surface: &WlSurface, width: i32, height: i32, color: u32) {
         let handle = self.queue.handle();
-        let surface = self.compositor.create_surface(&handle, ());
-        self.method.get_input_popup_surface(&surface, &handle, ());
         let pixels: Vec<u8> = (0..width * height)
             .flat_map(|_| (0xFF00_0000 | color).to_le_bytes())
             .collect();
@@ -182,9 +188,72 @@ impl InputMethod {
         pool.destroy();
         surface.attach(Some(&buffer), 0, 0);
         surface.damage_buffer(0, 0, width, height);
+    }
+
+    /// Shows a popup of `width` by `height` in `color` by the text field.
+    pub fn show_popup(&mut self, width: i32, height: i32, color: u32) -> WlSurface {
+        let handle = self.queue.handle();
+        let surface = self.compositor.create_surface(&handle, ());
+        self.method.get_input_popup_surface(&surface, &handle, ());
+        self.attach_solid(&surface, width, height, color);
         surface.commit();
         self.queue.flush().expect("the popup sent");
         surface
+    }
+
+    /// Attaches a child subsurface of `width` by `height` at `(x, y)` on `parent`.
+    pub fn add_subsurface(
+        &mut self,
+        parent: &WlSurface,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        color: u32,
+    ) -> WlSurface {
+        let handle = self.queue.handle();
+        let child = self.compositor.create_surface(&handle, ());
+        let sub = self
+            .subcompositor
+            .get_subsurface(&child, parent, &handle, ());
+        sub.set_position(x, y);
+        self.attach_solid(&child, width, height, color);
+        child.commit();
+        parent.commit();
+        self.queue.flush().expect("the subsurface sent");
+        child
+    }
+
+    /// Limits `surface`'s input region to `(x, y, width, height)`.
+    pub fn set_input_region(
+        &mut self,
+        surface: &WlSurface,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+    ) {
+        let handle = self.queue.handle();
+        let region = self.compositor.create_region(&handle, ());
+        region.add(x, y, width, height);
+        surface.set_input_region(Some(&region));
+        region.destroy();
+        surface.commit();
+        self.queue.flush().expect("the input region sent");
+    }
+
+    /// Pointer enter events recorded on the input method's seat.
+    pub fn pointer_enters(&self) -> &[(WlSurface, i32, i32)] {
+        &self.composer.pointer_enters
+    }
+
+    /// Waits until the pointer enters `surface` at surface-local `(x, y)`.
+    pub fn wait_pointer_enter(&mut self, surface: &WlSurface, x: i32, y: i32) {
+        let target = surface.clone();
+        self.wait(
+            |composer| composer.pointer_enters.contains(&(target.clone(), x, y)),
+            "pointer entered input method surface",
+        );
     }
 
     /// Waits for the popup to be told the text cursor is at `rectangle`,
@@ -345,11 +414,65 @@ macro_rules! ignore_events {
     };
 }
 
+impl Dispatch<WlSeat, ()> for Composer {
+    fn event(
+        _: &mut Self,
+        seat: &WlSeat,
+        event: wl_seat::Event,
+        (): &(),
+        _: &Connection,
+        handle: &QueueHandle<Self>,
+    ) {
+        if let wl_seat::Event::Capabilities {
+            capabilities: WEnum::Value(capabilities),
+        } = event
+            && capabilities.contains(wl_seat::Capability::Pointer)
+        {
+            seat.get_pointer(handle, ());
+        }
+    }
+}
+
+impl Dispatch<WlPointer, ()> for Composer {
+    fn event(
+        composer: &mut Self,
+        _: &WlPointer,
+        event: wl_pointer::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_pointer::Event::Enter {
+                surface,
+                surface_x,
+                surface_y,
+                ..
+            } => {
+                composer.pointer_enters.push((
+                    surface,
+                    surface_x.round() as i32,
+                    surface_y.round() as i32,
+                ));
+            }
+            wl_pointer::Event::Button {
+                state: WEnum::Value(wl_pointer::ButtonState::Pressed),
+                ..
+            } => {
+                composer.pointer_buttons += 1;
+            }
+            _ => {}
+        }
+    }
+}
+
 ignore_events!(
-    WlSeat,
     WlCompositor,
+    WlRegion,
     WlShm,
     WlShmPool,
+    WlSubcompositor,
+    WlSubsurface,
     WlBuffer,
     WlSurface,
     ZwpInputMethodManagerV2,

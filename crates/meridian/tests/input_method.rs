@@ -203,3 +203,40 @@ fn the_input_methods_popup_stays_on_the_display() {
     let shot = session.screenshot();
     assert_color(&shot, (left + 1, top + 1), POPUP_COLOR);
 }
+
+#[test]
+fn input_method_popup_pointer_hits_subsurfaces_and_respects_input_region() {
+    let session = Session::start();
+    let (_field, window, mut method) = field_in_use(
+        &session,
+        Solid::new("editor", 0xFFFFFF)
+            .decorations(Decorations::Client)
+            .with_text_field(),
+    );
+    let (cx, cy, cw, ch) = TEXT_CURSOR;
+    let popup = method.show_popup(POPUP_SIZE.0, POPUP_SIZE.1, POPUP);
+    method.wait_popup_told((0, -ch, cw, ch));
+    // Keep only the left half of the popup interactive; place a 20x20 subsurface at (10, 10).
+    method.set_input_region(&popup, 0, 0, POPUP_SIZE.0 / 2, POPUP_SIZE.1);
+    let child = method.add_subsurface(&popup, 10, 10, 20, 20, 0x30_C060);
+    method.roundtrip();
+    session.settle();
+
+    let (left, top) = (window.x + cx, window.y + cy + ch);
+    // Point inside child subsurface: (left + 15, top + 18) => child-local (5, 8).
+    session.click(left + 15, top + 18);
+    method.wait_pointer_enter(&child, 5, 8);
+
+    // Point in the right-half hole of the popup: click must pass through to the editor window,
+    // which restarts the input method (activations increases from 1 to 2).
+    session.click(left + POPUP_SIZE.0 - 10, top + 15);
+    method.wait_activated(2);
+    assert!(
+        !method
+            .pointer_enters()
+            .iter()
+            .any(|(surface, x, _)| *surface == popup && *x >= POPUP_SIZE.0 / 2),
+        "pointer entered transparent popup hole: {:?}",
+        method.pointer_enters()
+    );
+}

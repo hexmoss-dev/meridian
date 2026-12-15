@@ -108,10 +108,10 @@ impl Shell {
     /// The input method's popup at a point in the layout, which takes what
     /// the pointer or a finger does there without the keyboard moving.
     pub fn method_popup_under(&self, point: Point<f64, Logical>) -> Option<SurfaceHit> {
-        self.method_popups()
-            .into_iter()
-            .find(|placed| placed.place.to_f64().contains(point))
-            .map(|placed| (placed.popup.surface.clone(), placed.place.loc.to_f64()))
+        self.method_popups().into_iter().find_map(|placed| {
+            scene::under(&placed.popup.surface, point, placed.place.loc)
+                .map(|(surface, at)| (surface, at.to_f64()))
+        })
     }
 
     pub(crate) fn surface_origin(&self, surface: &WlSurface) -> Option<Point<i32, Logical>> {

@@ -609,3 +609,45 @@ fn a_lock_takes_clicks_when_locked_with_the_window_switcher_open() {
             *heard == Locking::Button
         });
 }
+
+#[test]
+fn lock_surface_pointer_hits_subsurfaces_and_respects_input_region() {
+    let session = Session::start();
+    let output = &session.outputs()[0];
+    let locker = Locker::lock_in(session.connect(), AMBER, Manner::SubsurfaceAndHole);
+    locker.wait_locked();
+    wait_shown(&session, rgb(AMBER));
+
+    // Subsurface is 40x40 at (20, 20): clicking (30, 35) must enter the subsurface at (10, 15).
+    let mark = locker.heard().mark();
+    session.click(output.x + 30, output.y + 35);
+    locker
+        .heard()
+        .wait_since(mark, "pointer entered lock subsurface", |heard| {
+            *heard
+                == Locking::PointerEnter {
+                    subsurface: true,
+                    x: 10,
+                    y: 15,
+                }
+        });
+    // Clicking the subsurface must not move keyboard focus off the root lock surface.
+    session.settle();
+    let since_sub_click: Vec<Locking> = locker.heard().heard().split_off(mark);
+    assert!(
+        !since_sub_click.contains(&Locking::KeyboardEnter { subsurface: true }),
+        "keyboard focus moved to lock subsurface: {since_sub_click:?}"
+    );
+
+    // Right half is outside the lock surface's input region: clicking it must not hit the locker.
+    let hole_mark = locker.heard().mark();
+    session.click(output.x + output.width - 20, output.y + 35);
+    session.settle();
+    let in_hole: Vec<Locking> = locker.heard().heard().split_off(hole_mark);
+    assert!(
+        !in_hole
+            .iter()
+            .any(|heard| matches!(heard, Locking::Button | Locking::PointerEnter { .. })),
+        "pointer hit transparent lock input region: {in_hole:?}"
+    );
+}

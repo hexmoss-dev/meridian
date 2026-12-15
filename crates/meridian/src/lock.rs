@@ -280,11 +280,23 @@ impl State {
         let locked = self.shell.locked.as_ref()?;
         let output = self.output_at(point)?;
         let surface = locked.surface_on(&output)?;
-        Some((surface.clone(), output_area(&output).loc.to_f64()))
+        scene::under(surface, point, output_area(&output).loc).map(|(hit, at)| (hit, at.to_f64()))
     }
 
     pub(crate) fn press_lock(&mut self, point: Point<f64, Logical>) {
-        let Some((surface, _)) = self.lock_surface_under(point) else {
+        if self.lock_surface_under(point).is_none() {
+            return;
+        }
+        let Some(output) = self.output_at(point) else {
+            return;
+        };
+        let Some(surface) = self
+            .shell
+            .locked
+            .as_ref()
+            .and_then(|locked| locked.surface_on(&output))
+            .cloned()
+        else {
             return;
         };
         self.set_keyboard_focus(Some(surface));
