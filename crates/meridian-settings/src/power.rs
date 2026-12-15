@@ -165,6 +165,12 @@ impl Page for Power {
     }
 
     fn view(&self, _: &Ui) -> View<Shown> {
+        self.view_for(meridian_device::current().handheld())
+    }
+}
+
+impl Power {
+    fn view_for(&self, handheld: bool) -> View<Shown> {
         let mut groups = Vec::new();
         if !self.offered.is_empty() {
             groups.push(self.power_mode_section());
@@ -178,14 +184,13 @@ impl Page for Power {
             );
             groups.push(Self::low_battery_section());
         }
-        groups.push(Self::screen_section());
-        groups.push(self.suspend_section());
-        groups.push(Self::button_or_wake_section());
+        groups.push(Self::screen_section(handheld));
+        if !handheld {
+            groups.push(self.suspend_section());
+        }
+        groups.push(Self::button_or_wake_section(handheld));
         sections(groups).into()
     }
-}
-
-impl Power {
     fn power_mode_section(&self) -> View<Shown> {
         let rows = MODES
             .iter()
@@ -231,8 +236,8 @@ impl Power {
             .into()
     }
 
-    fn screen_section() -> View<Shown> {
-        let blank_delays: &[u32] = if meridian_device::current().handheld() {
+    fn screen_section(handheld: bool) -> View<Shown> {
+        let blank_delays: &[u32] = if handheld {
             &[15, 30, 60, 120, 300, 600, 1800, 0]
         } else {
             &[60, 120, 180, 240, 300, 480, 600, 720, 900, 0]
@@ -278,9 +283,9 @@ impl Power {
             .into()
     }
 
-    fn button_or_wake_section() -> View<Shown> {
+    fn button_or_wake_section(handheld: bool) -> View<Shown> {
         // A tablet's button turns the screen off and on.
-        if meridian_device::current().handheld() {
+        if handheld {
             section("")
                 .rows([config::switch::<groups::DeviceSettings>(
                     |device| &mut device.double_tap_to_wake,
@@ -1020,5 +1025,41 @@ mod tests {
             Some((true, 75, 80))
         );
         drop((server, bus, dir));
+    }
+
+    struct DevicePowerHarness {
+        page: Power,
+        handheld: bool,
+    }
+
+    impl App for DevicePowerHarness {
+        type Message = Shown;
+
+        fn update(&mut self, _: Self::Message) {}
+
+        fn body(&self, _: &Context) -> Body<Self::Message> {
+            Body::page(ToolkitPage::new(self.page.view_for(self.handheld)))
+        }
+    }
+
+    #[test]
+    fn automatic_suspend_section_is_hidden_on_handhelds_and_shown_on_desktop() {
+        let desktop = AppDriver::new(|sender| DevicePowerHarness {
+            page: Power::new(&sender, None),
+            handheld: false,
+        });
+        assert!(desktop.shows(&tr!("automatic-suspend")));
+        assert!(desktop.shows(&tr!("plugged-in")));
+        assert!(desktop.shows(&tr!("power-button")));
+        assert!(!desktop.shows(&tr!("double-tap-to-wake")));
+
+        let handheld = AppDriver::new(|sender| DevicePowerHarness {
+            page: Power::new(&sender, None),
+            handheld: true,
+        });
+        assert!(!handheld.shows(&tr!("automatic-suspend")));
+        assert!(!handheld.shows(&tr!("plugged-in")));
+        assert!(!handheld.shows(&tr!("power-button")));
+        assert!(handheld.shows(&tr!("double-tap-to-wake")));
     }
 }
