@@ -47,7 +47,7 @@ fn path(path: &str) -> OwnedObjectPath {
     OwnedObjectPath::try_from(path).expect("an object path")
 }
 
-fn keyring(address: &str) -> Service {
+fn fake_keyring(address: &str, prompt_on_create: bool) -> Service {
     Service::builder("org.freedesktop.secrets")
         .object(SERVICE_PATH, SERVICE_XML, |call| {
             Ok(match call.method.as_str() {
@@ -66,10 +66,16 @@ fn keyring(address: &str) -> Service {
                 method => panic!("{method} was not expected"),
             })
         })
-        .object(COLLECTION, COLLECTION_XML, |call| {
+        .object(COLLECTION, COLLECTION_XML, move |call| {
             Ok(match call.method.as_str() {
                 "SearchItems" => Reply::with((vec![path(ITEM)],)),
-                "CreateItem" => Reply::with((path(ITEM), path("/"))),
+                "CreateItem" => {
+                    if prompt_on_create {
+                        Reply::with((path("/"), path(PROMPT)))
+                    } else {
+                        Reply::with((path(ITEM), path("/")))
+                    }
+                }
                 method => panic!("{method} was not expected"),
             })
         })
@@ -92,7 +98,16 @@ fn keyring(address: &str) -> Service {
 }
 
 fn run<T>(running: &mut Loop, future: impl Future<Output = T>, mut meanwhile: impl FnMut()) -> T {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    run_within(running, Duration::from_secs(10), future, &mut meanwhile)
+}
+
+fn run_within<T>(
+    running: &mut Loop,
+    limit: Duration,
+    future: impl Future<Output = T>,
+    mut meanwhile: impl FnMut(),
+) -> T {
+    let deadline = Instant::now() + limit;
     let mut future = pin!(future);
     let waker = std::task::Waker::noop();
     loop {
@@ -120,7 +135,7 @@ fn secrets_are_read_through_the_unlock_prompt_and_stored() {
     let bus = Bus::start(directory.path());
     // SAFETY: the only test in its binary, before it connects to any bus.
     unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", bus.address()) };
-    let keyring = keyring(bus.address());
+    let keyring = fake_keyring(bus.address(), false);
     let pretender = Service::builder("org.example.Pretender")
         .object(PROMPT, PROMPT_XML, |_| Ok(Reply::empty()))
         .start(bus.address());
@@ -207,4 +222,67 @@ fn secrets_are_read_through_the_unlock_prompt_and_stored() {
         (SESSION, b"swordfish".as_slice(), "text/plain; charset=utf8")
     );
     assert!(replace);
+    drop(keyring);
+    verify_create_prompt_session_and_disconnect(&mut running, bus.address());
+}
+
+fn verify_create_prompt_session_and_disconnect(running: &mut Loop, address: &str) {
+    let mut prompting = Some(fake_keyring(address, true));
+    let mut prompt_calls = 0usize;
+    let mut closed_before_create_prompt_done = false;
+    run_within(
+        running,
+        Duration::from_secs(3),
+        secrets::store("someone/x#1", "token", "A token", "swordfish"),
+        || {
+            let service = prompting.as_ref().expect("keyring running");
+            let seen = service.calls_to("Prompt").len();
+            if seen > prompt_calls {
+                prompt_calls = seen;
+                if seen == 2 {
+                    closed_before_create_prompt_done = !service.calls_to("Close").is_empty();
+                }
+                service.emit(
+                    PROMPT,
+                    PROMPT_INTERFACE,
+                    "Completed",
+                    &(false, value(path(ITEM))),
+                );
+            }
+        },
+    )
+    .expect("prompted create succeeds");
+    assert!(
+        !closed_before_create_prompt_done,
+        "Secret Service session must stay open until CreateItem prompt completes"
+    );
+    assert_eq!(
+        prompting.as_ref().expect("keyring").calls_to("Close").len(),
+        1
+    );
+
+    let before_crash = prompting
+        .as_ref()
+        .expect("keyring")
+        .calls_to("Prompt")
+        .len();
+    let outcome = run_within(
+        running,
+        Duration::from_secs(3),
+        secrets::read("someone/x#1"),
+        || {
+            if let Some(service) = prompting.as_ref()
+                && service.calls_to("Prompt").len() > before_crash
+            {
+                prompting.take();
+            }
+        },
+    );
+    assert!(
+        matches!(
+            outcome,
+            Err(meridian_services::secret::SecretError::Unanswered)
+        ),
+        "expected Unanswered after Secret Service exits, got {outcome:?}"
+    );
 }
