@@ -73,7 +73,7 @@ pub(crate) struct Ids {
     free: Vec<NodeId>,
     freed: Vec<NodeId>,
     cookie: u32,
-    arrivals: Vec<u32>,
+    arrivals: Vec<(NodeId, Channel, u32)>,
     full: bool,
     revision: u64,
 }
@@ -114,14 +114,51 @@ impl Ids {
         self.last = (limits::NODES - ROOM + 1) as u32;
     }
 
-    pub(crate) fn record_arrival(&mut self, cookie: u32) {
+    pub(crate) fn record_arrival(&mut self, node: NodeId, channel: Channel, cookie: u32) {
         if cookie != 0 {
-            self.arrivals.push(cookie);
+            self.cancel_arrival_channel(node, channel);
+            self.arrivals.push((node, channel, cookie));
         }
     }
 
-    pub(crate) fn take_arrivals(&mut self) -> Vec<u32> {
-        std::mem::take(&mut self.arrivals)
+    pub(crate) fn cancel_arrival_channel(&mut self, node: NodeId, channel: Channel) {
+        if !self.arrivals.is_empty() {
+            self.arrivals
+                .retain(|&(id, chan, _)| id != node || chan != channel);
+        }
+    }
+
+    pub(crate) fn cancel_arrival_node(&mut self, node: NodeId) {
+        if !self.arrivals.is_empty() {
+            self.arrivals.retain(|&(id, _, _)| id != node);
+        }
+    }
+
+    pub(crate) fn cancel_changed_arrivals(&mut self, node: NodeId, was: &NodeData, is: &NodeData) {
+        if self.arrivals.is_empty() {
+            return;
+        }
+        self.arrivals.retain(|&(id, channel, _)| {
+            id != node
+                || was.channel(channel).map(|v| v.map(f32::to_bits))
+                    == is.channel(channel).map(|v| v.map(f32::to_bits))
+        });
+    }
+
+    pub(crate) fn settle_arrivals(&mut self, cookies: &[u32]) {
+        if !self.arrivals.is_empty() {
+            self.arrivals
+                .retain(|&(_, _, cookie)| !cookies.contains(&cookie));
+        }
+    }
+
+    pub(crate) fn has_pending_arrivals(&self) -> bool {
+        !self.arrivals.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn arrival_cookies(&self) -> Vec<u32> {
+        self.arrivals.iter().map(|&(_, _, cookie)| cookie).collect()
     }
 }
 
@@ -332,6 +369,7 @@ impl Drawing<'_> {
         match slot {
             Some((id, sent)) if *sent == data => *id,
             Some((id, sent)) => {
+                self.ids.cancel_changed_arrivals(*id, sent, &data);
                 self.edits.push(Edit::Node {
                     id: *id,
                     node: data.clone(),
@@ -401,14 +439,14 @@ impl Drawing<'_> {
                     } else {
                         0
                     };
-                    self.edits.push(Edit::Animate(Animation {
+                    self.push_animate(Animation {
                         node: *id,
                         channel,
                         target: is,
                         velocity: initial,
                         curve: curve(spring),
                         cookie: tag,
-                    }));
+                    });
                     // The canvas holds a channel's target, so the node sent
                     // next keeps it moving.
                     sent.set_channel(channel, is);
@@ -418,7 +456,14 @@ impl Drawing<'_> {
         (self.send(slot, data), cookies)
     }
 
+    pub(super) fn push_animate(&mut self, animation: Animation) {
+        self.ids
+            .cancel_arrival_channel(animation.node, animation.channel);
+        self.edits.push(Edit::Animate(animation));
+    }
+
     fn destroy(&mut self, id: NodeId) {
+        self.ids.cancel_arrival_node(id);
         self.ids.revision = self.ids.revision.wrapping_add(1);
         self.edits.push(Edit::Destroy(id));
         self.ids.freed.push(id);

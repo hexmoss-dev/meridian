@@ -212,14 +212,14 @@ impl Drawing<'_> {
                 )
                 && was.map(f32::to_bits) != is.map(f32::to_bits)
             {
-                self.edits.push(Edit::Animate(Animation {
+                self.push_animate(Animation {
                     node: *id,
                     channel: Channel::Color,
                     target: is,
                     velocity: None,
                     curve: curve(recolor),
                     cookie: 0,
-                }));
+                });
                 sent.set_channel(Channel::Color, is);
             }
             ids.push(self.send_moving(slot, background, Some(move_spring)));

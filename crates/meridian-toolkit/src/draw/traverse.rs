@@ -509,9 +509,11 @@ impl Drawing<'_> {
                 spring,
                 wants_settled || self.mode.track_arrivals,
             );
-            if self.mode.track_arrivals {
-                for &(_, cookie) in &cookies {
-                    self.ids.record_arrival(cookie);
+            if self.mode.track_arrivals
+                && let Some((id, _)) = node.sent.group
+            {
+                for &(channel, cookie) in &cookies {
+                    self.ids.record_arrival(id, channel, cookie);
                 }
             }
             return if wants_settled { cookies } else { Vec::new() };

@@ -2,9 +2,7 @@
 
 use std::time::Duration;
 
-use meridian_canvas::{
-    Animation, Channel, Curve, Edit, NodeData, NodeId, Point, Rect, Rectangle, Sine,
-};
+use meridian_canvas::{Animation, Channel, Curve, NodeData, NodeId, Point, Rect, Rectangle, Sine};
 use meridian_motion::Spring;
 
 use super::{
@@ -46,14 +44,14 @@ impl Drawing<'_> {
         if sent.channel(channel) == Some(target) {
             return false;
         }
-        self.edits.push(Edit::Animate(Animation {
+        self.push_animate(Animation {
             node: *id,
             channel,
             target,
             velocity,
             curve,
             cookie,
-        }));
+        });
         sent.set_channel(channel, target);
         true
     }
@@ -130,14 +128,14 @@ impl Drawing<'_> {
             return;
         };
         let swing = [meridian_motion::SWING as f32, 0.0, 0.0, 0.0];
-        self.edits.push(Edit::Animate(Animation {
+        self.push_animate(Animation {
             node: *id,
             channel: Channel::Translation,
             target,
             velocity: None,
             curve: Curve::Shake { swing },
             cookie: 0,
-        }));
+        });
         sent.set_channel(Channel::Translation, target);
     }
 
@@ -151,14 +149,14 @@ impl Drawing<'_> {
         let Some((id, sent)) = slot.as_mut() else {
             return;
         };
-        self.edits.push(Edit::Animate(Animation {
+        self.push_animate(Animation {
             node: *id,
             channel,
             target,
             velocity: None,
             curve,
             cookie: 0,
-        }));
+        });
         sent.set_channel(channel, target);
     }
 
@@ -464,7 +462,7 @@ impl Drawing<'_> {
             let id = self.send(&mut node.sent.attention_node, base);
             let cookie = self.ids.cookie();
             node.sent.attention_cookie = Some(cookie);
-            self.edits.push(Edit::Animate(Animation {
+            self.push_animate(Animation {
                 node: id,
                 channel: Channel::Color,
                 target: [r, g, b, 0.0],
@@ -475,7 +473,7 @@ impl Drawing<'_> {
                     leaps: 1,
                 },
                 cookie,
-            }));
+            });
             children.push(id);
             return;
         }

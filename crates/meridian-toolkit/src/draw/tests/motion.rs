@@ -553,7 +553,7 @@ fn track_arrivals_collects_cookies_and_snap_layout_snaps_translation_without_sto
     let mut canvas = Canvas::new(scene(140.0, 100.0, 1.0));
     canvas.mode.track_arrivals = true;
     let first_edits = canvas.draw(None);
-    let cookies = canvas.ids.take_arrivals();
+    let cookies = canvas.ids.arrival_cookies();
     assert_eq!(
         cookies.len(),
         1,
@@ -568,6 +568,10 @@ fn track_arrivals_collects_cookies_and_snap_layout_snaps_translation_without_sto
     canvas.mode.track_arrivals = false;
     canvas.mode.snap_layout = true;
     let shrunk_edits = canvas.draw(Some(scene(20.0, 20.0, 0.94)));
+    assert!(
+        canvas.ids.arrival_cookies().is_empty(),
+        "snapping translation via Edit::Node must clear the canceled arrival cookie"
+    );
     let anims = animations(&shrunk_edits);
     assert!(
         !anims.iter().any(|a| a.channel == Channel::Translation),
@@ -577,6 +581,70 @@ fn track_arrivals_collects_cookies_and_snap_layout_snaps_translation_without_sto
         anims.iter().any(|a| a.channel == Channel::Scale),
         "snap_layout keeps scale transitions smooth: {anims:?}"
     );
+}
+
+#[test]
+fn tracked_arrivals_clear_when_replaced_snapped_or_unmounted() {
+    let card = |left: f32, opacity: f32| -> View<()> {
+        crate::overlay![
+            empty()
+                .min_size(40.0, 40.0)
+                .margin(Insets {
+                    left,
+                    ..Insets::default()
+                })
+                .align(Align::Start, Align::Start)
+                .opacity(opacity)
+                .animate(Spring::SWIFT)
+                .enter_from(90.0, 0.0, 1)
+                .enter_opacity(0.0, 1)
+                .key(1)
+        ]
+        .into()
+    };
+    let mut canvas = Canvas::new(card(140.0, 1.0));
+    canvas.mode.track_arrivals = true;
+    let _ = canvas.draw(None);
+    assert_eq!(canvas.ids.arrival_cookies().len(), 2);
+
+    // Replacing Opacity with a new spring drops only the Opacity cookie.
+    let _ = canvas.draw(Some(card(140.0, 0.6)));
+    assert_eq!(canvas.ids.arrival_cookies().len(), 1);
+
+    // Snapping Translation via Edit::Node drops the remaining Translation cookie.
+    canvas.mode.snap_layout = true;
+    let _ = canvas.draw(Some(card(40.0, 0.6)));
+    assert_eq!(canvas.ids.arrival_cookies(), []);
+
+    // Unmounting an arriving node drops its pending cookie via Edit::Destroy.
+    let unmounted_card =
+        crate::overlay![empty().min_size(40.0, 40.0).enter_from(90.0, 0.0, 1).key(1)].into();
+    let mut unmount_canvas = Canvas::new(unmounted_card);
+    unmount_canvas.mode.track_arrivals = true;
+    let _ = unmount_canvas.draw(None);
+    assert_eq!(unmount_canvas.ids.arrival_cookies().len(), 1);
+    let _ = unmount_canvas.draw(Some(empty()));
+    assert_eq!(unmount_canvas.ids.arrival_cookies(), []);
+
+    // Changing scale about center replaces both Scale and Translation.
+    let scaled = |scale: f32| -> View<()> {
+        crate::overlay![
+            empty()
+                .min_size(40.0, 40.0)
+                .scale(scale)
+                .animate(Spring::SWIFT)
+                .enter_from(90.0, 0.0, 2)
+                .enter_scaled(0.8, 2)
+                .key(2)
+        ]
+        .into()
+    };
+    let mut scaled_canvas = Canvas::new(scaled(1.0));
+    scaled_canvas.mode.track_arrivals = true;
+    let _ = scaled_canvas.draw(None);
+    assert_eq!(scaled_canvas.ids.arrival_cookies().len(), 2);
+    let _ = scaled_canvas.draw(Some(scaled(0.94)));
+    assert_eq!(scaled_canvas.ids.arrival_cookies(), []);
 }
 
 #[test]

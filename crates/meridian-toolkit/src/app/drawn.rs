@@ -762,8 +762,17 @@ impl Drawn {
         }
     }
 
-    pub(super) fn take_arrivals(&mut self) -> Vec<u32> {
-        self.ids.take_arrivals()
+    pub(super) fn settle_arrivals(&mut self, cookies: &[u32]) {
+        self.ids.settle_arrivals(cookies);
+    }
+
+    pub(super) fn has_pending_arrivals(&self) -> bool {
+        self.ids.has_pending_arrivals()
+    }
+
+    #[cfg(test)]
+    pub(super) fn pending_arrival_cookies(&self) -> Vec<u32> {
+        self.ids.arrival_cookies()
     }
 
     #[expect(
