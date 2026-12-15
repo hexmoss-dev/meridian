@@ -15,11 +15,13 @@ mod watch;
 
 use std::{
     cell::RefCell,
-    collections::hash_map::Entry,
+    collections::{HashSet, hash_map::Entry},
     fmt::Write as _,
-    path::Path,
+    os::unix::fs::MetadataExt as _,
+    path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, PoisonError, mpsc},
     thread,
+    time::SystemTime,
 };
 
 use foldhash::{HashMap, HashMapExt};
@@ -144,11 +146,51 @@ impl Drawing {
 
 type Key = (Vec<String>, Drawing);
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+    dev: u64,
+    ino: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Source {
+    Widget,
+    FallbackWidget,
+    File {
+        path: PathBuf,
+        symbolic: bool,
+        stamp: Option<FileStamp>,
+        content_len: usize,
+        content_hash: u64,
+    },
+}
+
+#[derive(Clone)]
+struct Revalidate {
+    source: Option<Source>,
+    has_icon: bool,
+}
+
+enum Outcome {
+    Loaded {
+        picture: Picture,
+        symbolic: bool,
+        source: Option<Source>,
+    },
+    Unchanged {
+        source: Option<Source>,
+    },
+    Missing,
+    KeepPrevious,
+}
+
 struct Drawn {
     theme: String,
     revision: u64,
     key: Key,
-    pixels: Option<(Picture, bool)>,
+    outcome: Outcome,
     accent: Option<u32>,
 }
 
@@ -166,8 +208,16 @@ struct Wanted {
 #[derive(Default)]
 struct Asked {
     sizes: HashMap<(String, Vec<String>), Drawing>,
+    revalidate: HashMap<(String, Key), Revalidate>,
     accent: u32,
     closed: bool,
+}
+
+struct JobRequest {
+    theme: String,
+    key: Key,
+    accent: u32,
+    previous: Option<Revalidate>,
 }
 
 /// What wakes whoever takes icons up, from the thread that drew them.
@@ -183,6 +233,7 @@ struct Kept {
     generation: u64,
     loaded: HashMap<Key, Loaded>,
     coming: HashMap<Vec<String>, Drawing>,
+    revalidating: HashSet<Key>,
     taken: u64,
     changes: u64,
     wanted: Arc<Wanted>,
@@ -199,6 +250,8 @@ struct Loaded {
     icon: Option<Icon>,
     used: u64,
     accented: bool,
+    revision: u64,
+    source: Option<Source>,
 }
 
 impl std::fmt::Debug for Kept {
@@ -221,6 +274,7 @@ impl Default for Icons {
             generation: 0,
             loaded: HashMap::new(),
             coming: HashMap::new(),
+            revalidating: HashSet::new(),
             taken: 0,
             changes: 0,
             wanted: Arc::default(),
@@ -335,7 +389,14 @@ impl Icons {
     pub fn want(&self, theme: &str, names: &[String], drawing: Drawing) -> bool {
         let kept = &mut *self.0.borrow_mut();
         kept.follow(theme);
-        kept.loaded.contains_key(&(names.to_vec(), drawing)) || !kept.ask(names, drawing)
+        let key = (names.to_vec(), drawing);
+        if let Some(loaded) = kept.loaded.get(&key) {
+            if loaded.icon.is_some() || loaded.revision == kept.theme_revision {
+                return true;
+            }
+            return !kept.revalidating.contains(&key) && !kept.ask(names, drawing);
+        }
+        !kept.ask(names, drawing)
     }
 
     /// How many times what an icon asked for draws may have changed since
@@ -346,7 +407,8 @@ impl Icons {
 
     /// Whether icons asked for are still on their way.
     pub fn coming(&self) -> bool {
-        !self.0.borrow().coming.is_empty()
+        let kept = self.0.borrow();
+        !kept.coming.is_empty() || !kept.revalidating.is_empty()
     }
 
     /// Changes each time icons are taken up, for pictures drawn once with
@@ -366,74 +428,7 @@ impl Icons {
         let mut taken = 0;
         let mut painting = Vec::new();
         while let Ok(drawn) = kept.drawn.try_recv() {
-            if drawn.theme != kept.theme || drawn.revision != kept.theme_revision {
-                continue;
-            }
-            if drawn.accent.is_some_and(|accent| accent != kept.accent) {
-                // Asked for again in the accent there is now.
-                let (names, drawing) = &drawn.key;
-                if kept.coming.get(names) == Some(drawing) {
-                    kept.coming.remove(names);
-                }
-                continue;
-            }
-            kept.taken += 1;
-            kept.changes += 1;
-            taken += 1;
-            let (names, drawing) = &drawn.key;
-            if kept.coming.get(names) == Some(drawing) {
-                kept.coming.remove(names);
-            }
-            let icon = match drawn.pixels {
-                Some((Picture::Pixels(pixmap), symbolic)) => {
-                    let (width, height) = (pixmap.width(), pixmap.height());
-                    match renderer.import_memory(
-                        pixmap.data(),
-                        DrmFourcc::Abgr8888 as u32,
-                        (width, height),
-                        width as usize * 4,
-                        false,
-                    ) {
-                        Ok(texture) => Some(Icon { texture, symbolic }),
-                        Err(error) => {
-                            if !error.is_device_lost() {
-                                warn!("icon {}: {error}", names.join(" "));
-                            }
-                            continue;
-                        }
-                    }
-                }
-                Some((Picture::Painted(painted), symbolic)) => {
-                    let size = painted.bounds.size;
-                    match crate::gpu::texture(renderer, "icon", (size.w, size.h)) {
-                        Ok(texture) => {
-                            painting.push((painted, texture.clone()));
-                            Some(Icon { texture, symbolic })
-                        }
-                        Err(error) => {
-                            if !error.is_device_lost() {
-                                warn!("icon {}: {error}", names.join(" "));
-                            }
-                            continue;
-                        }
-                    }
-                }
-                None => {
-                    #[cfg(debug_assertions)]
-                    kept.warn_missing(names);
-                    None
-                }
-            };
-            let used = kept.generation;
-            let accented = drawn.accent.is_some();
-            kept.loaded.insert(
-                drawn.key,
-                Loaded {
-                    icon,
-                    used,
-                    accented,
-                },
-            );
+            taken += kept.apply_drawn(drawn, renderer, &mut painting);
         }
         let jobs: Vec<Job<'_>> = painting
             .iter()
@@ -457,7 +452,158 @@ impl Icons {
     }
 }
 
+fn upload_picture(
+    renderer: &mut Renderer,
+    names: &[String],
+    picture: Picture,
+    symbolic: bool,
+    painting: &mut Vec<(Painted, Texture)>,
+) -> Option<Icon> {
+    match picture {
+        Picture::Pixels(pixmap) => {
+            let (width, height) = (pixmap.width(), pixmap.height());
+            match renderer.import_memory(
+                pixmap.data(),
+                DrmFourcc::Abgr8888 as u32,
+                (width, height),
+                width as usize * 4,
+                false,
+            ) {
+                Ok(texture) => Some(Icon { texture, symbolic }),
+                Err(error) => {
+                    if !error.is_device_lost() {
+                        warn!("icon {}: {error}", names.join(" "));
+                    }
+                    None
+                }
+            }
+        }
+        Picture::Painted(painted) => {
+            let size = painted.bounds.size;
+            match crate::gpu::texture(renderer, "icon", (size.w, size.h)) {
+                Ok(texture) => {
+                    painting.push((painted, texture.clone()));
+                    Some(Icon { texture, symbolic })
+                }
+                Err(error) => {
+                    if !error.is_device_lost() {
+                        warn!("icon {}: {error}", names.join(" "));
+                    }
+                    None
+                }
+            }
+        }
+    }
+}
+
 impl Kept {
+    fn apply_loaded(
+        &mut self,
+        key: Key,
+        revision: u64,
+        accented: bool,
+        icon: Icon,
+        source: Option<Source>,
+    ) -> usize {
+        let used = self
+            .loaded
+            .get(&key)
+            .map_or(self.generation, |existing| existing.used);
+        self.taken += 1;
+        self.changes += 1;
+        self.loaded.insert(
+            key,
+            Loaded {
+                icon: Some(icon),
+                used,
+                accented,
+                revision,
+                source,
+            },
+        );
+        1
+    }
+
+    fn apply_missing(&mut self, key: Key, revision: u64) -> usize {
+        let changed = self
+            .loaded
+            .get(&key)
+            .is_none_or(|existing| existing.icon.is_some());
+        if changed {
+            #[cfg(debug_assertions)]
+            self.warn_missing(&key.0);
+            self.taken += 1;
+            self.changes += 1;
+        }
+        let used = self
+            .loaded
+            .get(&key)
+            .map_or(self.generation, |existing| existing.used);
+        self.loaded.insert(
+            key,
+            Loaded {
+                icon: None,
+                used,
+                accented: false,
+                revision,
+                source: None,
+            },
+        );
+        usize::from(changed)
+    }
+
+    fn apply_drawn(
+        &mut self,
+        drawn: Drawn,
+        renderer: &mut Renderer,
+        painting: &mut Vec<(Painted, Texture)>,
+    ) -> usize {
+        if drawn.theme != self.theme || drawn.revision != self.theme_revision {
+            return 0;
+        }
+        let (names, drawing) = &drawn.key;
+        if self.coming.get(names) == Some(drawing) {
+            self.coming.remove(names);
+        }
+        self.revalidating.remove(&drawn.key);
+        if drawn.accent.is_some_and(|accent| accent != self.accent) {
+            return 0;
+        }
+        match drawn.outcome {
+            Outcome::Unchanged { source } => {
+                if let Some(loaded) = self.loaded.get_mut(&drawn.key) {
+                    loaded.revision = drawn.revision;
+                    loaded.source = source;
+                }
+                0
+            }
+            Outcome::KeepPrevious => {
+                if let Some(loaded) = self.loaded.get_mut(&drawn.key) {
+                    loaded.revision = drawn.revision;
+                }
+                0
+            }
+            Outcome::Loaded {
+                picture,
+                symbolic,
+                source,
+            } => {
+                let Some(icon) = upload_picture(renderer, names, picture, symbolic, painting)
+                else {
+                    return 0;
+                };
+                self.apply_loaded(
+                    drawn.key,
+                    drawn.revision,
+                    drawn.accent.is_some(),
+                    icon,
+                    source,
+                )
+            }
+            Outcome::Missing => self.apply_missing(drawn.key, drawn.revision),
+        }
+    }
+
     #[cfg(debug_assertions)]
     fn warn_missing(&mut self, names: &[String]) {
         if self.warned_missing.len() >= MAX_WARNED_MISSING_ICONS {
@@ -476,21 +622,63 @@ impl Kept {
         self.changes += 1;
         self.loaded.clear();
         self.coming.clear();
+        self.revalidating.clear();
         #[cfg(debug_assertions)]
         self.warned_missing.clear();
-        self.wanted
+        let mut asked = self
+            .wanted
             .asked
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .sizes
-            .clear();
+            .unwrap_or_else(PoisonError::into_inner);
+        asked.sizes.clear();
+        asked.revalidate.clear();
+    }
+
+    fn revalidate_theme_cache(&mut self) {
+        self.coming.clear();
+        self.revalidating.clear();
+        #[cfg(debug_assertions)]
+        self.warned_missing.clear();
+        let mut asked = self
+            .wanted
+            .asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        asked.sizes.clear();
+        asked.revalidate.clear();
+        if self.theme.is_empty() || self.loaded.is_empty() {
+            return;
+        }
+        let mut queued = false;
+        for (key, loaded) in &mut self.loaded {
+            if loaded.source == Some(Source::Widget) {
+                loaded.revision = self.theme_revision;
+                continue;
+            }
+            asked.revalidate.insert(
+                (self.theme.clone(), key.clone()),
+                Revalidate {
+                    source: loaded.source.clone(),
+                    has_icon: loaded.icon.is_some(),
+                },
+            );
+            self.revalidating.insert(key.clone());
+            queued = true;
+        }
+        drop(asked);
+        if queued {
+            self.wanted.changed.notify_all();
+            if !self.ensure_workers() {
+                self.revalidating.clear();
+            }
+        }
     }
 
     fn sync_revision(&mut self) {
         let revision = IconTheme::revision();
         if self.theme_revision != revision {
             self.theme_revision = revision;
-            self.clear_theme_cache();
+            self.revalidate_theme_cache();
         }
     }
 
@@ -499,51 +687,17 @@ impl Kept {
         if self.theme == theme && self.theme_revision == revision {
             return;
         }
-        theme.clone_into(&mut self.theme);
+        if self.theme != theme {
+            theme.clone_into(&mut self.theme);
+            self.theme_revision = revision;
+            self.clear_theme_cache();
+            return;
+        }
         self.theme_revision = revision;
-        self.clear_theme_cache();
+        self.revalidate_theme_cache();
     }
 
-    fn ask(&mut self, names: &[String], drawing: Drawing) -> bool {
-        match self.coming.entry(names.to_vec()) {
-            Entry::Occupied(coming) if *coming.get() == drawing => return true,
-            Entry::Occupied(mut coming) => {
-                coming.insert(drawing);
-            }
-            Entry::Vacant(coming) => {
-                coming.insert(drawing);
-            }
-        }
-        if let Some(strokes) = names
-            .first()
-            .and_then(|name| meridian_icons::drawn::strokes(name))
-        {
-            let drawn = Drawn {
-                theme: self.theme.clone(),
-                revision: self.theme_revision,
-                key: (names.to_vec(), drawing),
-                pixels: svg::stroked(
-                    strokes,
-                    drawing.pixels,
-                    meridian_icons::drawn::width(drawing.size()),
-                )
-                .map(|painted| (Picture::Painted(painted), true)),
-                accent: None,
-            };
-            // The receiver is kept beside the sender.
-            let _ = self.sender.send(drawn);
-            if let Some(wake) = &self.wake {
-                wake();
-            }
-            return true;
-        }
-        self.wanted
-            .asked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .sizes
-            .insert((self.theme.clone(), names.to_vec()), drawing);
-        self.wanted.changed.notify_one();
+    fn ensure_workers(&mut self) -> bool {
         if self.drawing {
             return true;
         }
@@ -560,11 +714,239 @@ impl Kept {
                 Err(error) => warn!("an icon thread cannot be started: {error}"),
             }
         }
-        if !self.drawing {
+        self.drawing
+    }
+
+    fn ask(&mut self, names: &[String], drawing: Drawing) -> bool {
+        match self.coming.entry(names.to_vec()) {
+            Entry::Occupied(coming) if *coming.get() == drawing => return true,
+            Entry::Occupied(mut coming) => {
+                coming.insert(drawing);
+            }
+            Entry::Vacant(coming) => {
+                coming.insert(drawing);
+            }
+        }
+        if let Some(strokes) = names
+            .first()
+            .and_then(|name| meridian_icons::drawn::strokes(name))
+        {
+            let outcome = svg::stroked(
+                strokes,
+                drawing.pixels,
+                meridian_icons::drawn::width(drawing.size()),
+            )
+            .map_or(Outcome::Missing, |painted| Outcome::Loaded {
+                picture: Picture::Painted(painted),
+                symbolic: true,
+                source: Some(Source::Widget),
+            });
+            let drawn = Drawn {
+                theme: self.theme.clone(),
+                revision: self.theme_revision,
+                key: (names.to_vec(), drawing),
+                outcome,
+                accent: None,
+            };
+            // The receiver is kept beside the sender.
+            let _ = self.sender.send(drawn);
+            if let Some(wake) = &self.wake {
+                wake();
+            }
+            return true;
+        }
+        self.wanted
+            .asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .sizes
+            .insert((self.theme.clone(), names.to_vec()), drawing);
+        self.wanted.changed.notify_one();
+        if !self.ensure_workers() {
             // Asked for again, so that the next ask tries again.
             self.coming.clear();
         }
         self.drawing
+    }
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some(FileStamp {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+        dev: meta.dev(),
+        ino: meta.ino(),
+    })
+}
+
+fn content_hash(data: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for &byte in data {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+fn next_job(wanted: &Wanted) -> Option<JobRequest> {
+    let mut asked = wanted.asked.lock().unwrap_or_else(PoisonError::into_inner);
+    loop {
+        if asked.closed {
+            return None;
+        }
+        if let Some(key) = asked.sizes.keys().next().cloned()
+            && let Some(drawing) = asked.sizes.remove(&key)
+        {
+            return Some(JobRequest {
+                theme: key.0,
+                key: (key.1, drawing),
+                accent: asked.accent,
+                previous: None,
+            });
+        }
+        if let Some(key) = asked.revalidate.keys().next().cloned()
+            && let Some(previous) = asked.revalidate.remove(&key)
+        {
+            return Some(JobRequest {
+                theme: key.0,
+                key: key.1,
+                accent: asked.accent,
+                previous: Some(previous),
+            });
+        }
+        asked = wanted
+            .changed
+            .wait(asked)
+            .unwrap_or_else(PoisonError::into_inner);
+    }
+}
+
+fn previous_file(
+    previous: Option<&Revalidate>,
+) -> Option<(&Path, bool, &Option<FileStamp>, usize, u64)> {
+    match previous.filter(|prev| prev.has_icon)?.source.as_ref()? {
+        Source::File {
+            path,
+            symbolic,
+            stamp,
+            content_len,
+            content_hash,
+        } => Some((
+            path.as_path(),
+            *symbolic,
+            stamp,
+            *content_len,
+            *content_hash,
+        )),
+        Source::Widget | Source::FallbackWidget => None,
+    }
+}
+
+fn resolve_file(
+    file: &Path,
+    symbolic: bool,
+    drawing: Drawing,
+    accent: u32,
+    previous: Option<&Revalidate>,
+) -> Option<(Outcome, Option<u32>)> {
+    let stamp = file_stamp(file);
+    let had_icon = previous.is_some_and(|prev| prev.has_icon);
+    let prev_file = previous_file(previous);
+    if let Some((prev_path, prev_sym, prev_stamp, _, _)) = prev_file
+        && prev_path == file
+        && prev_sym == symbolic
+        && stamp.is_some()
+        && *prev_stamp == stamp
+    {
+        let source = previous.and_then(|prev| prev.source.clone());
+        return Some((Outcome::Unchanged { source }, None));
+    }
+    let data = match std::fs::read(file) {
+        Ok(data) => data,
+        Err(error) => {
+            warn!("icon {}: {error}", file.display());
+            return had_icon.then_some((Outcome::KeepPrevious, None));
+        }
+    };
+    let hash = content_hash(&data);
+    let source = Some(Source::File {
+        path: file.to_path_buf(),
+        symbolic,
+        stamp,
+        content_len: data.len(),
+        content_hash: hash,
+    });
+    if let Some((_, prev_sym, _, prev_len, prev_hash)) = prev_file
+        && prev_sym == symbolic
+        && prev_len == data.len()
+        && prev_hash == hash
+    {
+        return Some((Outcome::Unchanged { source }, None));
+    }
+    match drawn_bytes(file, &data, drawing.pixels, symbolic, accent) {
+        Ok((picture, accented)) => Some((
+            Outcome::Loaded {
+                picture,
+                symbolic,
+                source,
+            },
+            accented.then_some(accent),
+        )),
+        Err(error) => {
+            warn!("icon {}: {error}", file.display());
+            had_icon.then_some((Outcome::KeepPrevious, None))
+        }
+    }
+}
+
+fn resolve_icon(
+    icons: &IconTheme,
+    names: &[String],
+    drawing: Drawing,
+    accent: u32,
+    previous: Option<&Revalidate>,
+) -> (Outcome, Option<u32>) {
+    let widget = names
+        .iter()
+        .enumerate()
+        .find_map(|(index, name)| Some((index, meridian_icons::drawn::strokes(name)?)));
+    let search = widget.map_or(names, |(index, _)| &names[..index]);
+    if let Some((name, file)) = icons.find_first(search, drawing.size(), drawing.scale) {
+        let symbolic = name.ends_with("-symbolic");
+        if let Some(resolved) = resolve_file(&file, symbolic, drawing, accent, previous) {
+            return resolved;
+        }
+    }
+    if let Some((_, strokes)) = widget {
+        if previous.is_some_and(|prev| prev.has_icon && prev.source == Some(Source::FallbackWidget))
+        {
+            return (
+                Outcome::Unchanged {
+                    source: Some(Source::FallbackWidget),
+                },
+                None,
+            );
+        }
+        if let Some(painted) = svg::stroked(
+            strokes,
+            drawing.pixels,
+            meridian_icons::drawn::width(drawing.size()),
+        ) {
+            return (
+                Outcome::Loaded {
+                    picture: Picture::Painted(painted),
+                    symbolic: true,
+                    source: Some(Source::FallbackWidget),
+                },
+                None,
+            );
+        }
+    }
+    if previous.is_some_and(|prev| !prev.has_icon) {
+        (Outcome::Unchanged { source: None }, None)
+    } else {
+        (Outcome::Missing, None)
     }
 }
 
@@ -575,61 +957,27 @@ fn draw_wanted(wanted: &Wanted, sender: &mpsc::Sender<Drawn>, wake: Option<&Wake
     if let Err(error) = rustix::process::setpriority_process(None, NICE) {
         warn!("an icon thread keeps its priority: {error}");
     }
-    loop {
-        let ((theme, names), drawing, accent) = {
-            let mut asked = wanted.asked.lock().unwrap_or_else(PoisonError::into_inner);
-            loop {
-                if asked.closed {
-                    return;
-                }
-                if let Some(key) = asked.sizes.keys().next().cloned()
-                    && let Some(drawing) = asked.sizes.remove(&key)
-                {
-                    break (key, drawing, asked.accent);
-                }
-                asked = wanted
-                    .changed
-                    .wait(asked)
-                    .unwrap_or_else(PoisonError::into_inner);
-            }
-        };
+    while let Some(job) = next_job(wanted) {
         let icons = if watch::active() {
-            IconTheme::cached_trusted(&theme)
+            IconTheme::cached_trusted(&job.theme)
         } else {
-            IconTheme::cached(&theme)
+            IconTheme::cached(&job.theme)
         };
-        watch::follow(&theme, &icons, wake);
+        watch::follow(&job.theme, &icons, wake);
         let revision = icons.loaded_revision();
-        let widget = names
-            .iter()
-            .enumerate()
-            .find_map(|(index, name)| Some((index, meridian_icons::drawn::strokes(name)?)));
-        let search = widget.map_or(names.as_slice(), |(index, _)| &names[..index]);
-        let made = icons
-            .find_first(search, drawing.size(), drawing.scale)
-            .and_then(|(name, file)| {
-                let symbolic = name.ends_with("-symbolic");
-                drawn(&file, drawing.pixels, symbolic, accent)
-                    .inspect_err(|error| warn!("icon {}: {error}", file.display()))
-                    .ok()
-                    .map(|(picture, accented)| (picture, symbolic, accented))
-            })
-            .or_else(|| {
-                let (_, strokes) = widget?;
-                svg::stroked(
-                    strokes,
-                    drawing.pixels,
-                    meridian_icons::drawn::width(drawing.size()),
-                )
-                .map(|painted| (Picture::Painted(painted), true, false))
-            });
-        let accented = made.as_ref().is_some_and(|(_, _, accented)| *accented);
+        let (outcome, accent) = resolve_icon(
+            &icons,
+            &job.key.0,
+            job.key.1,
+            job.accent,
+            job.previous.as_ref(),
+        );
         let drawn = Drawn {
-            pixels: made.map(|(picture, symbolic, _)| (picture, symbolic)),
-            accent: accented.then_some(accent),
-            theme,
+            outcome,
+            accent,
+            theme: job.theme,
             revision,
-            key: (names, drawing),
+            key: job.key,
         };
         if sender.send(drawn).is_err() {
             return;
@@ -652,8 +1000,52 @@ enum DrawError {
     Png(#[from] png::DecodingError),
 }
 
+#[cfg(test)]
 fn drawn(
     file: &Path,
+    pixels: (u32, u32),
+    symbolic: bool,
+    accent: u32,
+) -> Result<(Picture, bool), DrawError> {
+    let data = std::fs::read(file)?;
+    drawn_bytes(file, &data, pixels, symbolic, accent)
+}
+
+fn drawn_svg(
+    data: &[u8],
+    (width, height): (u32, u32),
+    symbolic: bool,
+    accent: u32,
+) -> Result<(Picture, bool), DrawError> {
+    let accented = !symbolic && marks_accent(data);
+    let style_sheet = if symbolic {
+        Some(SYMBOLIC.to_owned())
+    } else {
+        accented.then(|| accent_sheet(accent))
+    };
+    let options = usvg::Options {
+        style_sheet,
+        // An icon is drawn from itself alone, never from other files.
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
+            resolve_string: Box::new(|_, _| None),
+        },
+        ..usvg::Options::default()
+    };
+    let tree = usvg::Tree::from_data(data, &options)?;
+    if let Ok(painted) = svg::painted(&tree, (width, height)) {
+        return Ok((Picture::Painted(painted), accented));
+    }
+    let mut pixmap = Pixmap::new(width, height).ok_or(DrawError::NoPixels(width, height))?;
+    let size = tree.size();
+    let scale = Transform::from_scale(width as f32 / size.width(), height as f32 / size.height());
+    resvg::render(&tree, scale, &mut pixmap.as_mut());
+    Ok((Picture::Pixels(pixmap), accented))
+}
+
+fn drawn_bytes(
+    file: &Path,
+    data: &[u8],
     (width, height): (u32, u32),
     symbolic: bool,
     accent: u32,
@@ -661,36 +1053,11 @@ fn drawn(
     if width == 0 || height == 0 {
         return Err(DrawError::NoPixels(width, height));
     }
-    let data = std::fs::read(file)?;
     if file.extension().is_some_and(|extension| extension == "svg") {
-        let accented = !symbolic && marks_accent(&data);
-        let style_sheet = if symbolic {
-            Some(SYMBOLIC.to_owned())
-        } else {
-            accented.then(|| accent_sheet(accent))
-        };
-        let options = usvg::Options {
-            style_sheet,
-            // An icon is drawn from itself alone, never from other files.
-            image_href_resolver: usvg::ImageHrefResolver {
-                resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
-                resolve_string: Box::new(|_, _| None),
-            },
-            ..usvg::Options::default()
-        };
-        let tree = usvg::Tree::from_data(&data, &options)?;
-        if let Ok(painted) = svg::painted(&tree, (width, height)) {
-            return Ok((Picture::Painted(painted), accented));
-        }
-        let mut pixmap = Pixmap::new(width, height).ok_or(DrawError::NoPixels(width, height))?;
-        let size = tree.size();
-        let scale =
-            Transform::from_scale(width as f32 / size.width(), height as f32 / size.height());
-        resvg::render(&tree, scale, &mut pixmap.as_mut());
-        return Ok((Picture::Pixels(pixmap), accented));
+        return drawn_svg(data, (width, height), symbolic, accent);
     }
     let mut pixmap = Pixmap::new(width, height).ok_or(DrawError::NoPixels(width, height))?;
-    let image = Pixmap::decode_png(&data)?;
+    let image = Pixmap::decode_png(data)?;
     pixmap.draw_pixmap(
         0,
         0,
@@ -974,7 +1341,7 @@ mod tests {
     }
 
     #[test]
-    fn theme_reload_with_same_name_clears_cached_icons_and_advances_changes() {
+    fn theme_reload_with_same_name_revalidates_in_place_without_blanking() {
         let icons = Icons::default();
         icons.prepare("Meridian");
         let names = vec![
@@ -982,15 +1349,19 @@ mod tests {
             "application-x-executable-symbolic".to_owned(),
         ];
         let drawing = at_one((64, 64));
+        let key = (names.clone(), drawing);
         {
             let mut kept = icons.0.borrow_mut();
-            let used = kept.generation;
+            let (used, revision) = (kept.generation, kept.theme_revision);
+            kept.drawing = true;
             kept.loaded.insert(
-                (names.clone(), drawing),
+                key.clone(),
                 Loaded {
                     icon: None,
                     used,
                     accented: false,
+                    revision,
+                    source: None,
                 },
             );
             kept.coming.insert(names.clone(), drawing);
@@ -1001,40 +1372,24 @@ mod tests {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .sizes
-                .insert(("Meridian".to_owned(), names.clone()), drawing);
+                .insert(("Meridian".to_owned(), names), drawing);
         }
         let before = icons.changes();
-        // Simulate an on-disk reload advancing IconTheme::revision() without
-        // mutating process-global state observed by parallel tests.
-        {
-            let mut kept = icons.0.borrow_mut();
-            kept.theme_revision = kept.theme_revision.wrapping_sub(1);
-        }
-        icons.prepare("Meridian");
-        assert!(
-            icons.changes() > before,
-            "same theme name must advance changes when the theme reloads on disk"
-        );
+        simulate_reload(&icons);
+        assert_eq!(icons.changes(), before);
         let kept = icons.0.borrow();
-        assert!(kept.loaded.is_empty(), "cached entries cleared on reload");
-        assert!(
-            kept.coming.is_empty(),
-            "in-flight requests cleared on reload"
-        );
+        assert!(kept.loaded.contains_key(&key));
+        assert!(kept.coming.is_empty());
+        assert!(kept.revalidating.contains(&key));
         #[cfg(debug_assertions)]
-        assert!(
-            kept.warned_missing.is_empty(),
-            "missing-icon warnings cleared on reload"
-        );
-        assert!(
-            kept.wanted
-                .asked
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .sizes
-                .is_empty(),
-            "queued worker requests cleared on reload"
-        );
+        assert!(kept.warned_missing.is_empty());
+        let asked = kept
+            .wanted
+            .asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        assert!(asked.sizes.is_empty());
+        assert!(asked.revalidate.contains_key(&("Meridian".to_owned(), key)));
     }
 
     #[test]
@@ -1052,7 +1407,7 @@ mod tests {
                 theme: "Meridian".to_owned(),
                 revision: stale_revision,
                 key: key.clone(),
-                pixels: None,
+                outcome: Outcome::Missing,
                 accent: None,
             })
             .expect("send stale drawn");
@@ -1072,6 +1427,7 @@ mod tests {
         let icons = Icons::default();
         icons.prepare("Meridian");
         icons.set_accent(0x3584e4);
+        let revision = icons.0.borrow().theme_revision;
         for (name, accented) in [("folder", true), ("text-x-generic", false)] {
             let texture =
                 crate::gpu::texture(&mut gpu.renderer, "test", (8, 8)).expect("a texture");
@@ -1084,6 +1440,8 @@ mod tests {
                     }),
                     used: 0,
                     accented,
+                    revision,
+                    source: None,
                 },
             );
         }
@@ -1158,6 +1516,7 @@ mod tests {
         icons.prepare("Adwaita");
         // Five a little under a quarter of the budget each: one too many.
         let side = 1448;
+        let revision = icons.0.borrow().theme_revision;
         for (name, used) in [
             ("older", 0),
             ("old", 1),
@@ -1181,6 +1540,8 @@ mod tests {
                     }),
                     used,
                     accented: false,
+                    revision,
+                    source: None,
                 },
             );
         }
@@ -1210,6 +1571,7 @@ mod tests {
         let mut gpu = crate::gpu::testing::Gpu::any().expect("a GPU");
         let icons = Icons::default();
         icons.prepare("Adwaita");
+        let revision = icons.0.borrow().theme_revision;
         for name in ["one", "two", "three", "four", "five"] {
             let texture = crate::gpu::texture_of(
                 &mut gpu.renderer,
@@ -1227,11 +1589,187 @@ mod tests {
                     }),
                     used: 1,
                     accented: false,
+                    revision,
+                    source: None,
                 },
             );
         }
         // A frame not yet shown may still draw them.
         icons.prepare("Adwaita");
         assert_eq!(icons.0.borrow().loaded.len(), 5);
+    }
+
+    fn seed_icon(gpu: &mut crate::gpu::testing::Gpu, name: &str) -> (Icons, Key, Texture) {
+        let icons = Icons::default();
+        icons.prepare("Meridian");
+        let key = (vec![name.to_owned()], at_one((16, 16)));
+        let original = crate::gpu::texture(&mut gpu.renderer, "test", (16, 16)).expect("a texture");
+        {
+            let mut kept = icons.0.borrow_mut();
+            let used = kept.generation;
+            let revision = kept.theme_revision;
+            kept.drawing = true;
+            kept.loaded.insert(
+                key.clone(),
+                Loaded {
+                    icon: Some(Icon {
+                        texture: original.clone(),
+                        symbolic: false,
+                    }),
+                    used,
+                    accented: false,
+                    revision,
+                    source: None,
+                },
+            );
+        }
+        (icons, key, original)
+    }
+
+    fn simulate_reload(icons: &Icons) -> u64 {
+        {
+            let mut kept = icons.0.borrow_mut();
+            kept.theme_revision = kept.theme_revision.wrapping_sub(1);
+        }
+        icons.prepare("Meridian");
+        icons.0.borrow().theme_revision
+    }
+
+    fn send_outcome(icons: &Icons, revision: u64, key: Key, outcome: Outcome) {
+        icons
+            .0
+            .borrow()
+            .sender
+            .send(Drawn {
+                theme: "Meridian".to_owned(),
+                revision,
+                key,
+                outcome,
+                accent: None,
+            })
+            .expect("send drawn outcome");
+    }
+
+    #[test]
+    fn theme_reload_keeps_unchanged_and_transiently_errored_icons_without_redraw() {
+        let mut gpu = crate::gpu::testing::Gpu::any().expect("a GPU");
+        let (icons, key, original) = seed_icon(&mut gpu, "org.example.DemoApp");
+        let (names, drawing) = (&key.0, key.1);
+        let changes_before = icons.changes();
+        let taken_before = icons.taken();
+
+        let rev = simulate_reload(&icons);
+        assert!(icons.coming(), "revalidation should be in flight");
+        assert!(icons.want("Meridian", names, drawing));
+        assert!(icons.icon(names, drawing).unwrap().texture.same(&original));
+        assert_eq!(icons.changes(), changes_before);
+
+        send_outcome(
+            &icons,
+            rev,
+            key.clone(),
+            Outcome::Unchanged { source: None },
+        );
+        assert_eq!(
+            icons.take_up(&mut gpu.renderer, &mut Rasterizer::default()),
+            (0, 0)
+        );
+        assert!(!icons.coming());
+        assert_eq!(icons.changes(), changes_before, "unchanged skips redraw");
+        assert_eq!(icons.taken(), taken_before, "unchanged skips upload");
+        assert!(icons.icon(names, drawing).unwrap().texture.same(&original));
+
+        let rev = simulate_reload(&icons);
+        send_outcome(&icons, rev, key.clone(), Outcome::KeepPrevious);
+        assert_eq!(
+            icons.take_up(&mut gpu.renderer, &mut Rasterizer::default()),
+            (0, 0)
+        );
+        assert!(icons.icon(names, drawing).unwrap().texture.same(&original));
+        assert_eq!(icons.changes(), changes_before);
+    }
+
+    #[test]
+    fn theme_reload_swaps_updated_icon_atomically_and_removes_confirmed_missing() {
+        let mut gpu = crate::gpu::testing::Gpu::any().expect("a GPU");
+        let (icons, key, original) = seed_icon(&mut gpu, "org.example.DemoApp");
+        let (names, drawing) = (&key.0, key.1);
+        let changes_before = icons.changes();
+        let taken_before = icons.taken();
+
+        let rev = simulate_reload(&icons);
+        assert!(icons.icon(names, drawing).unwrap().texture.same(&original));
+        let replacement = Pixmap::new(16, 16).expect("pixmap");
+        send_outcome(
+            &icons,
+            rev,
+            key.clone(),
+            Outcome::Loaded {
+                picture: Picture::Pixels(replacement),
+                symbolic: false,
+                source: None,
+            },
+        );
+        assert_eq!(
+            icons.take_up(&mut gpu.renderer, &mut Rasterizer::default()),
+            (1, 0)
+        );
+        let updated = icons.icon(names, drawing).expect("updated icon");
+        assert!(!updated.texture.same(&original));
+        assert_eq!(icons.changes(), changes_before + 1);
+        assert_eq!(icons.taken(), taken_before + 1);
+
+        let rev = simulate_reload(&icons);
+        send_outcome(&icons, rev, key.clone(), Outcome::Missing);
+        assert_eq!(
+            icons.take_up(&mut gpu.renderer, &mut Rasterizer::default()),
+            (1, 0)
+        );
+        assert!(icons.icon(names, drawing).is_none());
+        assert_eq!(icons.changes(), changes_before + 2);
+    }
+
+    #[test]
+    fn resolve_file_skips_unchanged_and_preserves_previous_on_transient_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("app.svg");
+        let red = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#ff0000"/></svg>"##;
+        let blue = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#0000ff"/></svg>"##;
+        std::fs::write(&file, red).expect("write initial svg");
+
+        let drawing = at_one((16, 16));
+        let (first, _) = resolve_file(&file, false, drawing, 0, None).expect("initial load");
+        let Outcome::Loaded { source, .. } = first else {
+            panic!("expected initial load");
+        };
+        let prev = Revalidate {
+            source,
+            has_icon: true,
+        };
+
+        // Untouched file hits the metadata fast path.
+        let (same_stamp, _) =
+            resolve_file(&file, false, drawing, 0, Some(&prev)).expect("same stamp");
+        assert!(matches!(same_stamp, Outcome::Unchanged { .. }));
+
+        // Reinstalled file (new inode via atomic rename, identical bytes) stays unchanged.
+        let tmp = dir.path().join("app.svg.new");
+        std::fs::write(&tmp, red).expect("write identical replacement");
+        std::fs::rename(&tmp, &file).expect("atomic replace");
+        let (same_bytes, _) =
+            resolve_file(&file, false, drawing, 0, Some(&prev)).expect("same bytes");
+        assert!(matches!(same_bytes, Outcome::Unchanged { .. }));
+
+        // Half-written / corrupt file mid-transaction preserves previous icon instead of blanking.
+        std::fs::write(&file, b"<svg").expect("write truncated svg");
+        let (corrupt, _) =
+            resolve_file(&file, false, drawing, 0, Some(&prev)).expect("corrupt svg");
+        assert!(matches!(corrupt, Outcome::KeepPrevious));
+
+        // Actual content change produces a new decoded icon.
+        std::fs::write(&file, blue).expect("write updated svg");
+        let (changed, _) =
+            resolve_file(&file, false, drawing, 0, Some(&prev)).expect("updated svg");
+        assert!(matches!(changed, Outcome::Loaded { .. }));
     }
 }
