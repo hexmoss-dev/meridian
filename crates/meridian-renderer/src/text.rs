@@ -223,7 +223,9 @@ impl Glyphs {
         let stretch = (run.stretch * 256.0).round();
         let mut placed = Vec::new();
         let mut large = Vec::new();
-        if ppem < 1.0
+        if !ppem.is_finite()
+            || !stretch.is_finite()
+            || ppem < 1.0
             || stretch < 1.0
             || ppem > f64::from(u32::MAX)
             || stretch > f64::from(u32::MAX)

@@ -355,7 +355,9 @@ pub fn extent(lines: &[[f32; 4]]) -> Option<Rectangle<i32, Physical>> {
             )
         },
     );
-    if lines.is_empty() || !(left.is_finite() && right.is_finite()) {
+    if lines.is_empty()
+        || !(left.is_finite() && top.is_finite() && right.is_finite() && bottom.is_finite())
+    {
         return None;
     }
     let start = Point::from((left.floor() as i32, top.floor() as i32));
@@ -729,5 +731,12 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn extent_rejects_non_finite_y_coordinates() {
+        assert_eq!(extent(&[[0.0, f32::INFINITY, 10.0, 10.0]]), None);
+        assert_eq!(extent(&[[0.0, -f32::INFINITY, 10.0, 10.0]]), None);
+        assert_eq!(extent(&[[0.0, 0.0, 10.0, f32::INFINITY]]), None);
     }
 }
