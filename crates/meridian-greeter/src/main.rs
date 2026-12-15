@@ -231,6 +231,7 @@ struct Ending {
 #[derive(Clone)]
 enum Message {
     Heard(Reply),
+    Pictures(u64, Vec<Option<PathBuf>>),
     Gone,
     Front(bool),
     Told(Locking),
@@ -241,6 +242,7 @@ enum Message {
 }
 
 struct Greeter {
+    sender: Sender<Message>,
     display: Display,
     output: SocketWriter,
     ending: Option<Ending>,
@@ -248,6 +250,8 @@ struct Greeter {
     face: Face,
     outputs: Vec<Output>,
     users: Vec<User>,
+    pictures: Vec<Option<PathBuf>>,
+    users_generation: u64,
     user: usize,
     sessions: Vec<Session>,
     asked: bool,
@@ -278,6 +282,7 @@ impl Greeter {
         let touch = sender.clone();
         display.on_touchscreen(move |there| touch.send(Message::Touchscreen(there)));
         let mut greeter = Self {
+            sender: sender.clone(),
             face: Face::new(Power::All, display, sender, Message::Face),
             lock: Some(SessionLock::new(display, sender, Message::Told)),
             display: display.clone(),
@@ -285,6 +290,8 @@ impl Greeter {
             output,
             ending: Some(ending),
             users: Vec::new(),
+            pictures: Vec::new(),
+            users_generation: 0,
             user: 0,
             sessions: Vec::new(),
             asked: false,
@@ -358,6 +365,9 @@ impl Greeter {
             Reply::Users { users } => {
                 self.users = users;
                 self.user = 0;
+                self.pictures = vec![None; self.users.len()];
+                self.users_generation = self.users_generation.wrapping_add(1);
+                self.load_pictures();
                 self.face.desktop = self.their_session();
                 self.show_user();
                 self.log_in();
@@ -455,6 +465,23 @@ impl Greeter {
         self.log_in();
     }
 
+    fn load_pictures(&self) {
+        let generation = self.users_generation;
+        let candidates: Vec<Option<PathBuf>> = self
+            .users
+            .iter()
+            .map(|user| user.icon.as_deref().map(PathBuf::from))
+            .collect();
+        let sender = self.sender.clone();
+        meridian_loop::spawn(async move {
+            if let Ok(pictures) =
+                meridian_loop::off_thread(move || resolve_pictures(candidates)).await
+            {
+                sender.send(Message::Pictures(generation, pictures));
+            }
+        });
+    }
+
     fn show_user(&mut self) {
         let Some(user) = self.users.get(self.user) else {
             return;
@@ -463,7 +490,7 @@ impl Greeter {
             .as_deref()
             .unwrap_or(&user.name)
             .clone_into(&mut self.face.name);
-        self.face.picture = picture(user);
+        self.face.picture = self.pictures.get(self.user).cloned().flatten();
         self.face.pickable = self.users.len() > 1;
         self.showing_people = false;
     }
@@ -531,10 +558,11 @@ impl Greeter {
     fn people(&self) -> View<Message> {
         let rows = self.users.iter().enumerate().map(|(index, user)| {
             let shown = user.real_name.as_deref().unwrap_or(&user.name);
+            let avatar_picture = self.pictures.get(index).and_then(Option::as_deref);
             menu_row(
                 row![
                     avatar(shown, PERSON_AVATAR)
-                        .when_some(picture(user).as_deref(), meridian_toolkit::Avatar::picture),
+                        .when_some(avatar_picture, meridian_toolkit::Avatar::picture),
                     label(shown).align(Align::Start, Align::Center),
                 ]
                 .spacing(12.0)
@@ -552,9 +580,28 @@ impl Greeter {
 impl Component for Greeter {
     type Message = Message;
 
+    fn update_changed(&mut self, message: Message) -> bool {
+        if let Message::Pictures(generation, pictures) = message {
+            if generation != self.users_generation || self.pictures == pictures {
+                return false;
+            }
+            self.pictures = pictures;
+            self.face.picture = self.pictures.get(self.user).cloned().flatten();
+            return true;
+        }
+        self.update(message);
+        true
+    }
+
     fn update(&mut self, message: Message) {
         match message {
             Message::Heard(reply) => self.hear(reply),
+            Message::Pictures(generation, pictures) => {
+                if generation == self.users_generation {
+                    self.pictures = pictures;
+                    self.face.picture = self.pictures.get(self.user).cloned().flatten();
+                }
+            }
             Message::Gone => self.gone(),
             Message::Front(active) => self.set_shown(active),
             Message::Told(Locking::Locked) => {}
@@ -602,11 +649,11 @@ impl Component for Greeter {
     }
 }
 
-fn picture(user: &User) -> Option<PathBuf> {
-    user.icon
-        .as_deref()
-        .map(PathBuf::from)
-        .filter(|path| path.is_file())
+fn resolve_pictures(candidates: Vec<Option<PathBuf>>) -> Vec<Option<PathBuf>> {
+    candidates
+        .into_iter()
+        .map(|path| path.filter(|path| path.is_file()))
+        .collect()
 }
 
 fn refusal_text(text: String) -> String {
@@ -633,7 +680,7 @@ mod tests {
     use meridian_dm::protocol::{self, Request};
     use zeroize::Zeroizing;
 
-    use super::{SocketWriter, refusal_text};
+    use super::{SocketWriter, refusal_text, resolve_pictures};
 
     #[test]
     fn empty_refusal_uses_localized_fallback() {
@@ -686,5 +733,29 @@ mod tests {
         running.turn_until(|| seen.load(Ordering::Acquire) == count);
         drop(writer);
         assert_eq!(reader.join().expect("reader finished"), count);
+    }
+
+    #[test]
+    fn resolve_pictures_keeps_only_existing_regular_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "meridian-greeter-avatars-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let existing = dir.join("avatar.png");
+        let subdir = dir.join("folder");
+        let missing = dir.join("missing.png");
+        std::fs::write(&existing, b"png").expect("write avatar");
+        std::fs::create_dir(&subdir).expect("create subdir");
+
+        let resolved = resolve_pictures(vec![
+            Some(existing.clone()),
+            Some(subdir),
+            Some(missing),
+            None,
+        ]);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(resolved, vec![Some(existing), None, None, None]);
     }
 }
