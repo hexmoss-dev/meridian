@@ -792,6 +792,8 @@ fn export_keys(daemon: &Daemon, keys: &Path, agent: &Path) {
             interface: KEYRING,
             introspection: KEYRING_XML,
             answer: Rc::new(answer),
+            owner: None,
+            on_owner_lost: None,
         },
     );
 }
