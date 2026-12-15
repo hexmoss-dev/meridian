@@ -509,6 +509,8 @@ pub struct Toast {
 pub enum Message {
     /// The page of this name, as other apps open it.
     Show(String),
+    /// The page of this name, picked directly in the sidebar.
+    Pick(String),
     /// What is typed in the sidebar's search field.
     Search(String),
     /// The search field shown and given the keyboard, by Ctrl+F or the
@@ -761,7 +763,7 @@ impl Settings {
                             entry.icon,
                             tr!(entry.title),
                             place == self.shown,
-                            Message::Show(entry.name.to_owned()),
+                            Message::Pick(entry.name.to_owned()),
                         )
                         .key(("sidebar", entry.name))
                     })
@@ -792,7 +794,7 @@ impl Settings {
                     entry.icon,
                     tr!(entry.title),
                     false,
-                    Message::Show(entry.name.to_owned()),
+                    Message::Pick(entry.name.to_owned()),
                 )
                 .key(entry.name),
             );
@@ -962,14 +964,15 @@ fn found_row(page: &'static str, found: &meridian_pages::Row) -> View<Message> {
 }
 
 impl Settings {
-    fn show_named(&mut self, name: &str) {
+    fn show_named(&mut self, name: &str, reveal_sidebar: bool) {
         let name = FORMER_NAMES
             .iter()
             .find_map(|&(former, now)| (former == name).then_some(now))
             .unwrap_or(name);
         if let Some(at) = in_order().position(|entry| entry.name == name) {
             self.show(at);
-            if self.search.trim().is_empty()
+            if reveal_sidebar
+                && self.search.trim().is_empty()
                 && let Some(entry) = in_order().nth(at)
             {
                 self.sender.reveal(("sidebar", entry.name));
@@ -1074,7 +1077,8 @@ impl App for Settings {
 
     fn update(&mut self, message: Message) {
         match message {
-            Message::Show(name) => self.show_named(&name),
+            Message::Show(name) => self.show_named(&name, true),
+            Message::Pick(name) => self.show_named(&name, false),
             Message::Search(text) => self.search = text,
             Message::StartSearch => self.start_search(),
             Message::TypedSearch(text) => {
@@ -1093,7 +1097,7 @@ impl App for Settings {
                 self.search_focused = false;
             }
             Message::Found(name, key) => {
-                self.show_named(name);
+                self.show_named(name, false);
                 self.sender.reveal(key);
             }
             Message::Close => {
@@ -1293,5 +1297,86 @@ mod tests {
         assert!(super::asked_answer_enabled(&cancel, false));
         assert!(!super::asked_answer_enabled(&submit, false));
         assert!(super::asked_answer_enabled(&submit, true));
+    }
+
+    #[test]
+    fn sidebar_pick_does_not_scroll_while_external_show_reveals_sidebar() {
+        use std::{cell::Cell, rc::Rc};
+
+        use meridian_toolkit::{App, Body, Context, Page, View, Widget, empty};
+
+        struct SidebarHarness {
+            settings: super::Settings,
+            scrolled: Rc<Cell<f32>>,
+        }
+
+        impl App for SidebarHarness {
+            type Message = super::Message;
+
+            fn update(&mut self, message: Self::Message) {
+                self.settings.update(message);
+            }
+
+            fn body(&self, _cx: &Context) -> Body<Self::Message> {
+                let scrolled = Rc::clone(&self.scrolled);
+                let list: View<super::Message> = self
+                    .settings
+                    .pages_list()
+                    .on_scrolled(move |offset| {
+                        scrolled.set(offset);
+                        super::Message::Refresh
+                    })
+                    .key("pages")
+                    .into();
+                Body::sidebar(list, Page::new(empty()))
+            }
+        }
+
+        let scrolled = Rc::new(Cell::new(0.0));
+        let scrolled_in_harness = Rc::clone(&scrolled);
+        let mut app = meridian_toolkit::testing::AppDriver::with_size(800.0, 240.0, |sender| {
+            SidebarHarness {
+                settings: super::Settings {
+                    pages: in_order().map(|_| None).collect(),
+                    sender,
+                    shown: 0,
+                    ui: super::Ui::default(),
+                    asked: None,
+                    asked_secret: super::Secret::default(),
+                    toast: None,
+                    toasts: 0,
+                    search: String::new(),
+                    searching: false,
+                    search_focused: false,
+                },
+                scrolled: scrolled_in_harness,
+            }
+        });
+
+        let about_at = in_order()
+            .position(|entry| entry.name == "about")
+            .expect("about page exists");
+
+        // Direct sidebar click switches pages without scrolling the sidebar.
+        app.resize(800.0, 0.0);
+        app.press_key(("sidebar", "about"));
+        app.resize(800.0, 240.0);
+        assert_eq!(app.with(|harness| harness.settings.shown), about_at);
+        assert!(
+            scrolled.get().abs() < f32::EPSILON,
+            "direct sidebar click scrolled sidebar to {}",
+            scrolled.get()
+        );
+
+        // External Show switches pages and reveals the active sidebar row.
+        app.resize(800.0, 0.0);
+        app.send(super::Message::Show("about".to_owned()));
+        app.resize(800.0, 240.0);
+        assert_eq!(app.with(|harness| harness.settings.shown), about_at);
+        assert!(
+            scrolled.get() > 0.0,
+            "external Message::Show did not scroll sidebar to about (offset {})",
+            scrolled.get()
+        );
     }
 }
