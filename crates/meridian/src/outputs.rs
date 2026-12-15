@@ -172,7 +172,7 @@ impl State {
         let Some(layout) = layout_for(&self.shell.desktop.layouts, &connected).cloned() else {
             return;
         };
-        let settings = self
+        let mut settings: Vec<(Output, Setting)> = self
             .heads
             .iter()
             .filter_map(|head| {
@@ -187,6 +187,7 @@ impl State {
                 Some((head.output.clone(), setting))
             })
             .collect();
+        self.apply_clamshell_to_layout(&mut settings);
         if let Err(error) = self.configure_outputs(settings, false) {
             tracing::warn!("the displays cannot be set up as they were kept: {error}");
         }
