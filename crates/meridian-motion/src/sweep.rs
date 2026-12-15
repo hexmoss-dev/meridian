@@ -30,7 +30,10 @@ impl Sweep {
         now: Instant,
         speed: f64,
     ) -> Self {
-        let paced = |seconds: f64| Duration::from_secs_f64(seconds.max(0.0) / speed.max(0.01));
+        let paced = |seconds: f64| {
+            Duration::try_from_secs_f64(seconds.max(0.0) / speed.max(0.01))
+                .unwrap_or(Duration::ZERO)
+        };
         Self {
             from: value,
             to,

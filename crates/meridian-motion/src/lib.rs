@@ -94,7 +94,8 @@ impl Spring {
 
     fn settling(self, away: f64, velocity: f64) -> Duration {
         let reach = self.reach(away, velocity);
-        if self.response <= 0.0 || reach == 0.0 {
+        if !self.response.is_finite() || self.response <= 0.0 || !reach.is_finite() || reach == 0.0
+        {
             return Duration::ZERO;
         }
         let step = self.response / 16.0;
@@ -102,7 +103,7 @@ impl Spring {
         while self.within(away, velocity, after) > NEAR * reach && after < self.response * 20.0 {
             after += step;
         }
-        Duration::from_secs_f64(after)
+        Duration::try_from_secs_f64(after).unwrap_or(Duration::ZERO)
     }
 }
 
