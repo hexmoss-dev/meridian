@@ -377,7 +377,25 @@ pub struct HttpReader {
     position: u64,
 }
 
+/// Handle that cancels an [`HttpReader`] from another thread, waking blocked
+/// reads and stopping background prefetching.
+#[derive(Clone)]
+pub struct StreamCancel(Arc<Shared>);
+
+impl StreamCancel {
+    pub fn cancel(&self) {
+        self.0.lock().closed = true;
+        self.0.changed.notify_all();
+    }
+}
+
 impl HttpReader {
+    /// Returns a handle that cancels this reader and wakes any blocked `read`.
+    #[must_use]
+    pub fn cancel_handle(&self) -> StreamCancel {
+        StreamCancel(Arc::clone(&self.shared))
+    }
+
     /// Starts fetching `source` and waits for its first answer, so a missing
     /// or refused stream fails here. It blocks, so it is run off the main
     /// loop.
@@ -459,6 +477,9 @@ impl Read for HttpReader {
             self.shared.changed.notify_all();
         }
         loop {
+            if state.closed {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "stream closed"));
+            }
             if state.length.is_some_and(|length| self.position >= length) {
                 return Ok(0);
             }
@@ -985,6 +1006,62 @@ mod tests {
         assert_eq!(parse_content_range("bytes */10"), Some((None, Some(10))));
         assert_eq!(parse_content_range("bytes 0-9/*"), Some((Some(0), None)));
         assert_eq!(parse_content_range("items 0-9/10"), None);
+    }
+
+    #[test]
+    fn cancel_handle_wakes_blocked_read_immediately() {
+        use std::io::Write;
+        use std::net::TcpListener;
+
+        let body = media((PREFETCH_BLOCKS + 4) as usize * BLOCK_BYTES as usize);
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let body_srv = Arc::clone(&body);
+        let server = thread::spawn(move || {
+            for idx in 0..2 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut req = [0u8; 2048];
+                let _ = stream.read(&mut req);
+                if idx == 0 {
+                    let head = format!(
+                        "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nContent-Range: bytes 0-{}/{}\r\nContent-Length: {}\r\n\r\n",
+                        BLOCK_BYTES - 1,
+                        body_srv.len(),
+                        BLOCK_BYTES
+                    );
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(&body_srv[..BLOCK_BYTES as usize]);
+                } else {
+                    thread::sleep(Duration::from_millis(800));
+                }
+            }
+        });
+
+        let mut source = StreamSource::new(format!("http://127.0.0.1:{port}/media"));
+        source.read_timeout = Duration::from_millis(600);
+        let mut reader = HttpReader::open(source).expect("opens");
+        let cancel = reader.cancel_handle();
+        let far = (PREFETCH_BLOCKS + 2) * BLOCK_BYTES;
+        reader.seek(SeekFrom::Start(far)).expect("seek");
+
+        let canceller = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(30));
+            cancel.cancel();
+        });
+        let started = Instant::now();
+        let mut buf = [0u8; 16];
+        let err = reader.read(&mut buf).expect_err("canceled read errors");
+        canceller.join().expect("canceller");
+        let elapsed = started.elapsed();
+        drop(reader);
+        let _ = server.join();
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        assert!(
+            elapsed < Duration::from_millis(300),
+            "cancel took {elapsed:?}"
+        );
     }
 
     #[test]
