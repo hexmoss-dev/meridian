@@ -92,7 +92,7 @@ type Pixmap = (i32, i32, Vec<u8>);
 #[derive(Debug, Clone)]
 pub(super) enum Event {
     Registered(String, String),
-    Read(String, Caller, Described),
+    Read(u64, String, Caller, Described),
     OwnerChanged(String, String),
     Changed(String),
     Gone(String),
@@ -140,6 +140,7 @@ struct Item {
     service: String,
     path: String,
     owner: Option<String>,
+    owner_generation: u64,
     app: Owner,
     described: Described,
     face: Option<Face>,
@@ -158,12 +159,30 @@ impl Item {
         }
     }
 
-    fn set_owner(&mut self, owner: String) {
+    fn set_owner(&mut self, owner: String) -> bool {
         if self.owner.as_deref() == Some(owner.as_str()) {
-            return;
+            return false;
         }
         self.owner = Some(owner);
+        self.owner_generation = self.owner_generation.wrapping_add(1);
         self.app = Owner::Unasked;
+        true
+    }
+
+    fn apply_read(
+        &mut self,
+        generation: u64,
+        caller: Caller,
+        described: Described,
+        face: Option<Face>,
+    ) -> bool {
+        if generation != self.owner_generation {
+            return false;
+        }
+        self.app = Owner::Asked(caller);
+        self.described = described;
+        self.face = face;
+        true
     }
 }
 
@@ -315,7 +334,9 @@ impl Bars {
     pub(super) fn tray_heard(&mut self, event: Event) {
         match event {
             Event::Registered(sender, registered) => self.register(&sender, &registered),
-            Event::Read(key, caller, described) => self.described(&key, caller, described),
+            Event::Read(generation, key, caller, described) => {
+                self.described(generation, &key, caller, described);
+            }
             Event::OwnerChanged(key, owner) => self.owner_changed(&key, owner),
             Event::Changed(key) => self.read_icon(&key),
             Event::Gone(key) => self.icon_gone(&key),
@@ -396,6 +417,7 @@ impl Bars {
             service,
             path,
             owner: initial_owner,
+            owner_generation: 0,
             app: Owner::Unasked,
             described: Described::default(),
             face: None,
@@ -410,8 +432,14 @@ impl Bars {
     }
 
     fn owner_changed(&mut self, key: &str, owner: String) {
-        if let Some(item) = self.tray.items.iter_mut().find(|item| item.key() == key) {
-            item.set_owner(owner);
+        let changed = self
+            .tray
+            .items
+            .iter_mut()
+            .find(|item| item.key() == key)
+            .is_some_and(|item| item.set_owner(owner));
+        if changed {
+            self.read_icon(key);
         }
     }
 
@@ -423,7 +451,12 @@ impl Bars {
         ) else {
             return;
         };
-        let (service, path, known) = (item.service.clone(), item.path.clone(), item.app.clone());
+        let (service, path, known, generation) = (
+            item.service.clone(),
+            item.path.clone(),
+            item.app.clone(),
+            item.owner_generation,
+        );
         let theme = config::get::<groups::Themes>().icons;
         let (told, key) = (self.sender.clone(), key.to_owned());
         meridian_loop::spawn(async move {
@@ -444,7 +477,9 @@ impl Bars {
             match reply {
                 Ok((properties,)) => {
                     let described = describe(&properties, theme, caller.allow_host_paths).await;
-                    told.send(Message::Tray(Event::Read(key, caller, described)));
+                    told.send(Message::Tray(Event::Read(
+                        generation, key, caller, described,
+                    )));
                 }
                 // Gone before the tray heard it go.
                 Err(zbus::Error::MethodError(name, _, _))
@@ -457,7 +492,19 @@ impl Bars {
         });
     }
 
-    fn described(&mut self, key: &str, caller: Caller, described: Described) {
+    fn described(&mut self, generation: u64, key: &str, caller: Caller, described: Described) {
+        let Some(current) = self
+            .tray
+            .items
+            .iter()
+            .find(|item| item.key() == key)
+            .map(|item| item.owner_generation)
+        else {
+            return;
+        };
+        if current != generation {
+            return;
+        }
         let face = match &described.icon {
             Icon::None => None,
             Icon::Named(name) => Some(Face::Named(name.clone())),
@@ -468,12 +515,9 @@ impl Bars {
                 .image_from_pixels(*width, *height, width * 4, pixels)
                 .map(Face::Image),
         };
-        let Some(item) = self.tray.items.iter_mut().find(|item| item.key() == key) else {
-            return;
-        };
-        item.app = Owner::Asked(caller);
-        item.described = described;
-        item.face = face;
+        if let Some(item) = self.tray.items.iter_mut().find(|item| item.key() == key) {
+            item.apply_read(generation, caller, described, face);
+        }
     }
 
     fn icon_gone(&mut self, key: &str) {
@@ -1424,6 +1468,7 @@ mod tests {
             service: "org.kde.StatusNotifierItem-1-1".to_owned(),
             path: "/StatusNotifierItem".to_owned(),
             owner: None,
+            owner_generation: 0,
             app: Owner::Asked(Caller {
                 app: Some("app.desktop".to_owned()),
                 allow_host_paths: true,
@@ -1432,21 +1477,60 @@ mod tests {
             face: None,
             _following: meridian_toolkit::Task::start(std::future::pending()),
         };
-        item.set_owner(":1.42".to_owned());
+        assert!(item.set_owner(":1.42".to_owned()));
         assert!(matches!(item.app, Owner::Unasked));
         item.app = Owner::Asked(Caller {
             app: Some("app.desktop".to_owned()),
             allow_host_paths: true,
         });
-        item.set_owner(":1.42".to_owned());
+        assert!(!item.set_owner(":1.42".to_owned()));
         assert!(
             matches!(item.app, Owner::Asked(_)),
             "same unique owner must preserve cached caller metadata"
         );
-        item.set_owner(":1.99".to_owned());
+        let stale_generation = item.owner_generation;
+        assert!(item.set_owner(":1.99".to_owned()));
         assert!(
             matches!(item.app, Owner::Unasked),
             "owner change must invalidate cached caller metadata"
         );
+        assert!(
+            !item.apply_read(
+                stale_generation,
+                Caller {
+                    app: Some("host.desktop".to_owned()),
+                    allow_host_paths: true,
+                },
+                Described {
+                    id: "host".to_owned(),
+                    ..Described::default()
+                },
+                None,
+            ),
+            "stale read from previous owner must be ignored"
+        );
+        assert!(
+            matches!(item.app, Owner::Unasked),
+            "stale read must not re-cache previous owner's allow_host_paths"
+        );
+        assert!(item.apply_read(
+            item.owner_generation,
+            Caller {
+                app: Some("org.example.Sandbox".to_owned()),
+                allow_host_paths: false,
+            },
+            Described {
+                id: "sandbox".to_owned(),
+                ..Described::default()
+            },
+            None,
+        ));
+        assert!(matches!(
+            item.app,
+            Owner::Asked(Caller {
+                allow_host_paths: false,
+                ..
+            })
+        ));
     }
 }
