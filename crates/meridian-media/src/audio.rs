@@ -23,20 +23,21 @@ use std::{
     ptr::NonNull,
     sync::{
         Arc, Mutex, OnceLock, PoisonError,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use pipewire::{
     context::ContextRc,
+    core::PW_ID_CORE,
     keys,
     main_loop::MainLoopRc,
     properties::properties,
     spa::{pod::Pod, sys as spa_sys, utils::Direction},
-    stream::{StreamFlags, StreamRc},
+    stream::{StreamFlags, StreamRc, StreamState},
 };
 
 use crate::{
@@ -588,6 +589,11 @@ fn alac_atom(config: &[u8]) -> Vec<u8> {
     [&size.to_be_bytes()[..], b"alac", &[0; 4], config].concat()
 }
 
+/// Largest gap between PipeWire `.process()` ticks before the audio clock is
+/// considered stalled (for example with zero active sinks or a suspended node)
+/// and video falls back to the wall clock.
+const CLOCK_STALL_TIMEOUT: Duration = Duration::from_millis(300);
+
 struct AudioBuffer {
     ring: VecDeque<f32>,
     played_frames: u64,
@@ -600,9 +606,14 @@ struct SharedAudio {
     buffer: Mutex<AudioBuffer>,
     sample_rate: u32,
     channels: usize,
+    epoch: Instant,
     paused: AtomicBool,
     muted: AtomicBool,
     alive: AtomicBool,
+    streaming: AtomicBool,
+    /// Monotonic nanoseconds since `epoch` of the latest unpaused `.process()`
+    /// tick (`0` before any tick has occurred).
+    last_tick_ns: AtomicU64,
     /// `f32` bits of the gain in `0.0..=1.0`.
     volume: AtomicU32,
     /// `f32` bits of the playback rate in [`crate::clock::PLAYBACK_RATES`].
@@ -620,12 +631,37 @@ impl SharedAudio {
             }),
             sample_rate,
             channels,
+            epoch: Instant::now(),
             paused: AtomicBool::new(paused),
             muted: AtomicBool::new(false),
             alive: AtomicBool::new(false),
+            streaming: AtomicBool::new(false),
+            last_tick_ns: AtomicU64::new(0),
             volume: AtomicU32::new(1.0f32.to_bits()),
             rate: AtomicU32::new(1.0f32.to_bits()),
         }
+    }
+
+    fn monotonic_ns(&self, now: Instant) -> u64 {
+        u64::try_from(now.saturating_duration_since(self.epoch).as_nanos())
+            .unwrap_or(u64::MAX)
+            .max(1)
+    }
+
+    fn is_clock_active_at(&self, now: Instant) -> bool {
+        if !self.alive.load(Ordering::Acquire)
+            || !self.streaming.load(Ordering::Acquire)
+            || self.paused.load(Ordering::Acquire)
+        {
+            return false;
+        }
+        let last = self.last_tick_ns.load(Ordering::Acquire);
+        if last == 0 {
+            return false;
+        }
+        let current = self.monotonic_ns(now);
+        let stall_ns = u64::try_from(CLOCK_STALL_TIMEOUT.as_nanos()).unwrap_or(u64::MAX);
+        current.saturating_sub(last) <= stall_ns
     }
 
     fn max_samples(&self) -> usize {
@@ -649,6 +685,8 @@ impl SharedAudio {
             out.fill(0.0);
             return;
         }
+        self.last_tick_ns
+            .store(self.monotonic_ns(Instant::now()), Ordering::Release);
         let gain = if self.muted.load(Ordering::Acquire) {
             0.0
         } else {
@@ -745,6 +783,13 @@ impl AudioOutput {
     /// Whether the PipeWire playback stream is still running.
     pub fn is_alive(&self) -> bool {
         self.shared.alive.load(Ordering::Acquire)
+    }
+
+    /// Whether the PipeWire stream is actively streaming and advancing its
+    /// sample clock (false when paused, disconnected, unlinked with zero sinks,
+    /// or stalled).
+    pub fn is_clock_active(&self) -> bool {
+        self.shared.is_clock_active_at(Instant::now())
     }
 
     /// Pushes interleaved `f32` samples into the playback buffer, keeping whole
@@ -875,7 +920,7 @@ fn run_pipewire(
     ready: &mpsc::SyncSender<Result<(), AudioError>>,
 ) {
     let connected = setup_pipewire(shared, media_name, start_paused);
-    let (main_loop, stream, _listener) = match connected {
+    let (main_loop, stream, _core_listener, _stream_listener) = match connected {
         Ok(parts) => {
             shared.alive.store(true, Ordering::Release);
             let _ = ready.send(Ok(()));
@@ -896,17 +941,35 @@ fn run_pipewire(
         Control::Stop => loop_ref.quit(),
     });
     main_loop.run();
+    shared.streaming.store(false, Ordering::Release);
 }
+
+type PipewireSetup = (
+    MainLoopRc,
+    StreamRc,
+    pipewire::core::Listener,
+    pipewire::stream::StreamListener<()>,
+);
 
 fn setup_pipewire(
     shared: &Arc<SharedAudio>,
     media_name: &str,
     start_paused: bool,
-) -> Result<(MainLoopRc, StreamRc, pipewire::stream::StreamListener<()>), AudioError> {
+) -> Result<PipewireSetup, AudioError> {
     pipewire::init();
     let main_loop = MainLoopRc::new(None)?;
     let context = ContextRc::new(&main_loop, None)?;
     let core = context.connect_rc(None)?;
+    let core_loop = main_loop.clone();
+    let core_listener = core
+        .add_listener_local()
+        .error(move |id, _seq, res, message| {
+            if id == PW_ID_CORE {
+                tracing::warn!("PipeWire core error {res}: {message}");
+                core_loop.quit();
+            }
+        })
+        .register();
     let latency = format!("{PLAYBACK_QUANTUM}/{}", shared.sample_rate);
     let stream = StreamRc::new(
         core,
@@ -923,8 +986,19 @@ fn setup_pipewire(
     let stride = i32::try_from(channels * size_of::<f32>()).unwrap_or(8);
     let mut scratch = vec![0.0f32; PLAYBACK_QUANTUM * 4 * channels];
     let pulled = Arc::clone(shared);
+    let state_shared = Arc::clone(shared);
+    let state_loop = main_loop.clone();
     let listener = stream
         .add_local_listener()
+        .state_changed(move |_stream, (), _old, new| {
+            state_shared
+                .streaming
+                .store(matches!(new, StreamState::Streaming), Ordering::Release);
+            if let StreamState::Error(reason) = new {
+                tracing::warn!("PipeWire audio stream error: {reason}");
+                state_loop.quit();
+            }
+        })
         .process(move |stream, ()| {
             let Some(mut buffer) = stream.dequeue_buffer() else {
                 return;
@@ -966,7 +1040,7 @@ fn setup_pipewire(
         flags |= StreamFlags::INACTIVE;
     }
     stream.connect(Direction::Output, None, flags, &mut [pod])?;
-    Ok((main_loop, stream, listener))
+    Ok((main_loop, stream, core_listener, listener))
 }
 
 #[cfg(test)]
@@ -1090,6 +1164,40 @@ mod tests {
             audio.buffer.lock().unwrap().played_frames
         };
         assert_eq!([at_rate(1.0), at_rate(1.5), at_rate(9.0)], [100, 150, 200]);
+    }
+
+    #[test]
+    fn clock_active_requires_streaming_unpaused_and_recent_tick() {
+        let shared = SharedAudio::new(48_000, 2, false);
+        shared.alive.store(true, Ordering::Release);
+        let now = Instant::now();
+
+        // Connected with zero sinks: never reached Streaming and never ticked.
+        assert!(!shared.is_clock_active_at(now));
+
+        // Reaches Streaming but process callback has not ticked yet.
+        shared.streaming.store(true, Ordering::Release);
+        assert!(!shared.is_clock_active_at(now));
+
+        // First process callback ticks while unpaused.
+        let mut buf = [0.0f32; 8];
+        shared.pull(&mut buf);
+        let after_tick = Instant::now();
+        assert!(shared.is_clock_active_at(after_tick));
+
+        // Paused or non-streaming streams do not drive the master clock.
+        shared.paused.store(true, Ordering::Release);
+        assert!(!shared.is_clock_active_at(after_tick));
+        shared.paused.store(false, Ordering::Release);
+        shared.streaming.store(false, Ordering::Release);
+        assert!(!shared.is_clock_active_at(after_tick));
+        shared.streaming.store(true, Ordering::Release);
+
+        // Stalled sink past CLOCK_STALL_TIMEOUT falls back to wall clock.
+        assert!(
+            !shared
+                .is_clock_active_at(after_tick + CLOCK_STALL_TIMEOUT + Duration::from_millis(10))
+        );
     }
 
     #[test]
