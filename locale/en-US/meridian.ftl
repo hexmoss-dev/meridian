@@ -957,12 +957,23 @@ drag-one-to-move-it-within = Drag one to move it, within its part or to another
 locked = Locked
 unlocked = Unlocked
 change-password = Change Password
-each-keyring-keeps-its-passwords-under = Each keyring keeps its passwords under a password of its own. The login keyring opens when you log in.
-there-is-no-login-keyring-yet = There is no login keyring yet
-the-login-keyring-is-locked-unlock = The login keyring is locked. Unlock it to see the passwords in it.
-no-app-has-saved-a-password = No app has saved a password yet
-passwords-that-apps-saved-in-the = Passwords that apps saved in the login keyring. Delete one and the app asks for it again.
-the-keys-in-your-ssh-folder = The keys in your .ssh folder. Each is unlocked the first time ssh uses it, and stays unlocked until you log out or lock it here.
+no-login-keyring-yet = No login keyring yet
+none-saved = None saved
+saved-passwords-count =
+    { $count ->
+        [one] { $count } saved
+       *[other] { $count } saved
+    }
+ssh-keys-count =
+    { $count ->
+        [one] { $count } key
+       *[other] { $count } keys
+    }
+ssh-keys-unlocked-count =
+    { $count ->
+        [one] { $count } unlocked
+       *[other] { $count } unlocked
+    }
 app-locks-the-passwords-it-keeps = { $app } encrypts its stored passwords with this key. Deleting it makes those passwords unreadable, and { $app } starts over without them.
 the-app-that-saved-it-will = The app that saved it will ask for it again.
 ssh-key-passphrase = SSH key passphrase

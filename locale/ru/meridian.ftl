@@ -975,12 +975,29 @@ drag-one-to-move-it-within = Перетащите элемент, чтобы п�
 locked = Заблокировано
 unlocked = Разблокировано
 change-password = Изменить пароль
-each-keyring-keeps-its-passwords-under = Каждое хранилище ключей защищено собственным паролем. Хранилище входа открывается при входе в систему.
-there-is-no-login-keyring-yet = Хранилища ключей входа пока нет
-the-login-keyring-is-locked-unlock = Хранилище ключей входа заблокировано. Разблокируйте его, чтобы увидеть пароли.
-no-app-has-saved-a-password = Ни одно приложение ещё не сохранило пароль
-passwords-that-apps-saved-in-the = Пароли, сохранённые приложениями в хранилище ключей входа. После удаления приложение запросит пароль снова.
-the-keys-in-your-ssh-folder = Ключи в вашей папке .ssh. Каждый разблокируется при первом обращении ssh и остаётся открытым до выхода или блокировки здесь.
+no-login-keyring-yet = Хранилища ключей входа пока нет
+none-saved = Нет сохранённых
+saved-passwords-count =
+    { $count ->
+        [one] { $count } пароль
+        [few] { $count } пароля
+        [many] { $count } паролей
+       *[other] { $count } паролей
+    }
+ssh-keys-count =
+    { $count ->
+        [one] { $count } ключ
+        [few] { $count } ключа
+        [many] { $count } ключей
+       *[other] { $count } ключей
+    }
+ssh-keys-unlocked-count =
+    { $count ->
+        [one] { $count } разблокирован
+        [few] { $count } разблокировано
+        [many] { $count } разблокировано
+       *[other] { $count } разблокировано
+    }
 app-locks-the-passwords-it-keeps = { $app } шифрует сохранённые пароли этим ключом. После его удаления пароли станут нечитаемыми, и { $app } начнёт заново без них.
 the-app-that-saved-it-will = Сохранившее его приложение запросит его снова.
 ssh-key-passphrase = Парольная фраза ключа SSH

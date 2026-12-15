@@ -55,6 +55,8 @@ pub enum Message {
     Lock(String, bool),
     ChangePassword(String),
     LockKey(String),
+    OpenSaved,
+    OpenSshKeys,
     AskDelete {
         path: String,
         label: String,
@@ -63,6 +65,12 @@ pub enum Message {
     Delete(String),
     Failed(String),
     Close,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Manage {
+    SavedPasswords,
+    SshKeys,
 }
 
 enum Asking {
@@ -79,6 +87,7 @@ struct Privacy {
     remembered: Rc<[Granted]>,
     passwords: Option<Rc<Passwords>>,
     keyrings: Rc<Read>,
+    manage: Option<Manage>,
     asking: Option<Asking>,
 }
 
@@ -123,6 +132,7 @@ pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
         remembered: Rc::from([]),
         passwords: None,
         keyrings: Rc::default(),
+        manage: None,
         asking: None,
     })
 }
@@ -156,36 +166,34 @@ impl Granted {
     }
 }
 
-impl Page for Privacy {
-    fn update(&mut self, _: &Ui, message: &Shown) {
-        let message = match message {
-            Shown::Privacy(message) => message,
-            Shown::Escape if self.asking.is_some() => &Message::Close,
-            _ => return,
-        };
+impl Privacy {
+    fn reconcile_manage(&mut self) {
+        match self.manage {
+            Some(Manage::SavedPasswords)
+                if self.keyrings.login_locked != Some(false) || self.keyrings.saved.is_none() =>
+            {
+                self.manage = None;
+                if matches!(self.asking, Some(Asking::Delete { .. })) {
+                    self.asking = None;
+                }
+            }
+            Some(Manage::SshKeys) if self.keyrings.keys.is_empty() => {
+                self.manage = None;
+            }
+            _ => {}
+        }
+    }
+
+    fn update_keyring_dialog(&mut self, message: &Message) {
         match message {
-            Message::Store(store) => self.store = Some(Rc::clone(store)),
-            Message::Remembered(granted) => self.remembered = Rc::clone(granted),
-            Message::Forget(granted) => {
-                if let Some(store) = &self.store {
-                    store.forget(granted);
+            Message::OpenSaved => {
+                if self.keyrings.login_locked == Some(false) && self.keyrings.saved.is_some() {
+                    self.manage = Some(Manage::SavedPasswords);
                 }
             }
-            Message::Passwords(passwords) => self.passwords = Some(Rc::clone(passwords)),
-            Message::Keyrings(read) => self.keyrings = Rc::clone(read),
-            Message::Lock(keyring, locked) => {
-                if let Some(passwords) = &self.passwords {
-                    passwords.lock(keyring, *locked);
-                }
-            }
-            Message::ChangePassword(keyring) => {
-                if let Some(passwords) = &self.passwords {
-                    passwords.change(keyring);
-                }
-            }
-            Message::LockKey(key) => {
-                if let Some(passwords) = &self.passwords {
-                    passwords.lock_key(key);
+            Message::OpenSshKeys => {
+                if !self.keyrings.keys.is_empty() {
+                    self.manage = Some(Manage::SshKeys);
                 }
             }
             Message::AskDelete {
@@ -206,7 +214,59 @@ impl Page for Privacy {
                 }
             }
             Message::Failed(text) => self.asking = Some(Asking::Failed(text.clone())),
-            Message::Close => self.asking = None,
+            Message::Close => {
+                if self.asking.is_some() {
+                    self.asking = None;
+                } else {
+                    self.manage = None;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Page for Privacy {
+    fn update(&mut self, _: &Ui, message: &Shown) {
+        let message = match message {
+            Shown::Privacy(message) => message,
+            Shown::Escape if self.asking.is_some() || self.manage.is_some() => &Message::Close,
+            _ => return,
+        };
+        match message {
+            Message::Store(store) => self.store = Some(Rc::clone(store)),
+            Message::Remembered(granted) => self.remembered = Rc::clone(granted),
+            Message::Forget(granted) => {
+                if let Some(store) = &self.store {
+                    store.forget(granted);
+                }
+            }
+            Message::Passwords(passwords) => self.passwords = Some(Rc::clone(passwords)),
+            Message::Keyrings(read) => {
+                self.keyrings = Rc::clone(read);
+                self.reconcile_manage();
+            }
+            Message::Lock(keyring, locked) => {
+                if let Some(passwords) = &self.passwords {
+                    passwords.lock(keyring, *locked);
+                }
+            }
+            Message::ChangePassword(keyring) => {
+                if let Some(passwords) = &self.passwords {
+                    passwords.change(keyring);
+                }
+            }
+            Message::LockKey(key) => {
+                if let Some(passwords) = &self.passwords {
+                    passwords.lock_key(key);
+                }
+            }
+            Message::OpenSaved
+            | Message::OpenSshKeys
+            | Message::AskDelete { .. }
+            | Message::Delete(_)
+            | Message::Failed(_)
+            | Message::Close => self.update_keyring_dialog(message),
         }
     }
 
@@ -289,19 +349,19 @@ impl Page for Privacy {
                 .key("remembered")
                 .into(),
         );
-        groups.extend(passwords::groups(&self.keyrings));
+        groups.push(passwords::group(&self.keyrings));
         sections(groups).into()
     }
 
-    fn dialog(&self, _: &Ui) -> Option<View<Shown>> {
+    fn dialog(&self, ui: &Ui) -> Option<View<Shown>> {
         let close = || (tr!("cancel"), Answer::Plain, Shown::Privacy(Message::Close));
-        match self.asking.as_ref()? {
-            Asking::Delete {
-                path,
-                label,
-                warning,
-            } => Some(
-                alert(tr!("delete-label", label = label))
+        if let Some(asking) = self.asking.as_ref() {
+            return Some(match asking {
+                Asking::Delete {
+                    path,
+                    label,
+                    warning,
+                } => alert(tr!("delete-label", label = label))
                     .body(warning.clone())
                     .answers([close()])
                     .answer(
@@ -310,13 +370,15 @@ impl Page for Privacy {
                         Shown::Privacy(Message::Delete(path.clone())),
                     )
                     .into(),
-            ),
-            Asking::Failed(text) => Some(
-                alert(tr!("the-keyring-did-not-do-it"))
+                Asking::Failed(text) => alert(tr!("the-keyring-did-not-do-it"))
                     .body(text.clone())
                     .answer(tr!("close"), Answer::Plain, Shown::Privacy(Message::Close))
                     .into(),
-            ),
+            });
+        }
+        match self.manage? {
+            Manage::SavedPasswords => Some(passwords::saved_dialog(ui, &self.keyrings)),
+            Manage::SshKeys => Some(passwords::ssh_keys_dialog(ui, &self.keyrings)),
         }
     }
 }
@@ -468,7 +530,10 @@ fn lock_delay(seconds: u32) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Granted, RawGranted};
+    use meridian_toolkit::{App, Body, Context, Page as ToolkitPage, testing::AppDriver};
+
+    use super::*;
+    use crate::passwords::{Keyring, Saved, SshKey};
 
     #[test]
     fn granted_from_raw_uses_supplied_unknown_app_label_and_id_fallback() {
@@ -496,5 +561,139 @@ mod tests {
             "An application",
         );
         assert_eq!(unknown.name, "org.example.nonexistent.App");
+    }
+
+    struct PrivacyHarness {
+        page: Privacy,
+        ui: Ui,
+    }
+
+    impl PrivacyHarness {
+        fn new(keyrings: Read) -> Self {
+            Self {
+                page: Privacy {
+                    store: None,
+                    remembered: Rc::from([]),
+                    passwords: None,
+                    keyrings: Rc::new(keyrings),
+                    manage: None,
+                    asking: None,
+                },
+                ui: Ui::default(),
+            }
+        }
+    }
+
+    impl App for PrivacyHarness {
+        type Message = Shown;
+
+        fn update(&mut self, message: Self::Message) {
+            self.page.update(&self.ui, &message);
+        }
+
+        fn body(&self, _cx: &Context) -> Body<Self::Message> {
+            Body::page(ToolkitPage::new(self.page.view(&self.ui))).over(self.page.dialog(&self.ui))
+        }
+    }
+
+    fn unlocked_read() -> Read {
+        Read {
+            keyrings: vec![Keyring {
+                path: "/org/freedesktop/secrets/collection/login".to_owned(),
+                label: "Login".to_owned(),
+                locked: false,
+            }],
+            saved: Some(vec![
+                Saved {
+                    path: "/org/freedesktop/secrets/collection/login/1".to_owned(),
+                    label: "Mail Password".to_owned(),
+                    app: "Mail".to_owned(),
+                    modified: 1_700_000_000,
+                    app_secret: false,
+                },
+                Saved {
+                    path: "/org/freedesktop/secrets/collection/login/2".to_owned(),
+                    label: "Browser Secret".to_owned(),
+                    app: "Browser".to_owned(),
+                    modified: 1_700_000_000,
+                    app_secret: true,
+                },
+            ]),
+            login_locked: Some(false),
+            keys: vec![
+                SshKey {
+                    path: "/home/user/.ssh/id_ed25519".to_owned(),
+                    name: "id_ed25519".to_owned(),
+                    loaded: true,
+                },
+                SshKey {
+                    path: "/home/user/.ssh/id_rsa".to_owned(),
+                    name: "id_rsa".to_owned(),
+                    loaded: false,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn empty_keyrings_state_renders_single_compact_section() {
+        let app = AppDriver::new(|_| PrivacyHarness::new(Read::default()));
+        assert!(app.shows("Keyrings"));
+        assert!(app.shows("No login keyring yet"));
+        assert!(!app.shows("Saved Passwords"));
+        assert!(!app.shows("SSH Keys"));
+    }
+
+    #[test]
+    fn unlocked_keyring_opens_saved_passwords_and_ssh_keys_dialogs() {
+        let mut app = AppDriver::new(|_| PrivacyHarness::new(unlocked_read()));
+        assert!(app.shows("Keyrings"));
+        assert!(app.shows("Login"));
+        assert!(app.shows("Saved Passwords"));
+        assert!(app.shows("2 saved"));
+        assert!(app.shows("SSH Keys"));
+        assert!(app.shows("2 keys · 1 unlocked"));
+        assert!(!app.shows("Mail Password"));
+        assert!(!app.shows("id_ed25519"));
+
+        app.press("Saved Passwords");
+        assert!(app.shows("Mail Password"));
+        assert!(app.shows("Browser Secret"));
+
+        app.press_nth("Delete", 0);
+        assert!(app.shows("Delete “Mail Password”?"));
+        app.press("Cancel");
+        assert!(!app.shows("Delete “Mail Password”?"));
+        assert!(app.shows("Mail Password"));
+
+        app.send(Shown::Escape);
+        assert!(!app.shows("Mail Password"));
+
+        app.press("SSH Keys");
+        assert!(app.shows("id_ed25519"));
+        assert!(app.shows("id_rsa"));
+        app.send(Shown::Escape);
+        assert!(!app.shows("id_ed25519"));
+    }
+
+    #[test]
+    fn locking_login_keyring_closes_open_saved_passwords_dialog() {
+        let mut app = AppDriver::new(|_| PrivacyHarness::new(unlocked_read()));
+        app.press("Saved Passwords");
+        assert!(app.shows("Mail Password"));
+
+        app.send(Shown::Privacy(Message::Keyrings(Rc::new(Read {
+            keyrings: vec![Keyring {
+                path: "/org/freedesktop/secrets/collection/login".to_owned(),
+                label: "Login".to_owned(),
+                locked: true,
+            }],
+            saved: None,
+            login_locked: Some(true),
+            keys: Vec::new(),
+        }))));
+        assert!(!app.shows("Mail Password"));
+        assert!(app.shows("Saved Passwords"));
+        assert!(app.shows("Locked"));
     }
 }
