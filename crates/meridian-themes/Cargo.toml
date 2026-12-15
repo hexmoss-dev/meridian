@@ -14,8 +14,12 @@ meridian-desktop.workspace = true
 meridian-dirs.workspace = true
 meridian-files.workspace = true
 quick-xml.workspace = true
+rustix = { workspace = true, features = ["fs"] }
 serde.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

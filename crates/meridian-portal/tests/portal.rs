@@ -786,6 +786,66 @@ mod wallpaper {
         assert_eq!(code(&asked), 2);
         assert_eq!(shown(&portal), (String::new(), String::new()));
     }
+
+    #[test]
+    fn non_images_are_refused_and_copied_wallpapers_stay_private() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let portal = Portal::start();
+        let secret = portal.session.directory().join("id_ed25519");
+        std::fs::write(&secret, b"-----BEGIN OPENSSH PRIVATE KEY-----\n").unwrap();
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            code(&set(&portal, 1, &secret, Props::new())),
+            2,
+            "non-image file must be refused"
+        );
+        assert!(
+            !portal
+                .session
+                .directory()
+                .join("data/backgrounds/id_ed25519")
+                .exists(),
+            "non-image file must not be copied"
+        );
+
+        let path = portal.session.directory().join("private.png");
+        picture(&path);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(code(&set(&portal, 2, &path, Props::new())), 0);
+        let copied = portal
+            .session
+            .directory()
+            .join("data/backgrounds/private.png");
+        let mode = std::fs::metadata(&copied).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "copied wallpaper must remain owner-only");
+
+        assert_eq!(
+            code(&set(
+                &portal,
+                3,
+                std::path::Path::new("/dev/zero"),
+                Props::new()
+            )),
+            2,
+            "character device must be refused without exhausting disk"
+        );
+
+        let fifo = portal.session.directory().join("hang.png");
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            &fifo,
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            code(&set(&portal, 4, &fifo, Props::new())),
+            2,
+            "FIFO must be refused without blocking"
+        );
+    }
 }
 
 mod inhibit {
