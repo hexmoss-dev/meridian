@@ -16,10 +16,10 @@ use meridian_desktop::{
     entry::{current_desktops, set_launch_args, set_startup_window_mode},
 };
 use meridian_toolkit::{
-    Align, Axis, Insets, Keysym, Paint, Sender, View, Widget, WidgetAccess, WidgetInput,
-    WidgetLayout, WidgetLook, card_list, column, combo_row, desktop_icon, dialog, entry, entry_row,
-    form_dialog, icon, label, list_row, overlay, paint, row, scroll, search_entry, section,
-    sections, switch,
+    Align, Axis, Font, Insets, Keysym, Paint, Sender, Spring, View, Widget, WidgetAccess,
+    WidgetInput, WidgetLayout, WidgetLook, WidgetMotion, card_list, column, combo_row,
+    desktop_icon, dialog, entry, form_dialog, icon, label, list_row, overlay, paint, row, scroll,
+    search_entry, section, sections, style::DIM, switch,
 };
 
 use crate::{
@@ -442,16 +442,7 @@ fn edit_dialog(ui: &Ui, form: &EditForm) -> View<Shown> {
                 .into(),
         );
     }
-    let args_field = entry(&form.launch_args)
-        .on_input(|text| Shown::Autostart(Message::Edit(EditMessage::Args(text))))
-        .on_submit(Shown::Autostart(Message::Edit(EditMessage::Save)))
-        .align(Align::Fill, Align::Center);
-    rows.push(
-        entry_row(tr!("launch-arguments"), args_field)
-            .subtitle(tr!("extra-arguments-passed-at-login"))
-            .key("launch-arguments")
-            .into(),
-    );
+    rows.push(launch_arguments_row(&form.launch_args));
     let content = sections([section("").rows(rows).key("options")])
         .scrolled()
         .max_content_size(ui.dialog_room());
@@ -462,6 +453,56 @@ fn edit_dialog(ui: &Ui, form: &EditForm) -> View<Shown> {
             tr!("save"),
             can_save_edit(form).then_some(Shown::Autostart(Message::Edit(EditMessage::Save))),
         )
+        .into()
+}
+
+fn launch_arguments_row(value: &str) -> View<Shown> {
+    let title = tr!("launch-arguments");
+    let field = entry(value)
+        .on_input(|text| Shown::Autostart(Message::Edit(EditMessage::Args(text))))
+        .on_submit(Shown::Autostart(Message::Edit(EditMessage::Save)))
+        .accessible_name(title.clone())
+        .align(Align::Fill, Align::Center)
+        .expand_width()
+        .key("entry");
+    let pill = overlay![
+        field
+            .margin(Insets {
+                left: 12.0,
+                right: 12.0,
+                ..Insets::default()
+            })
+            .key("field")
+    ]
+    .min_size(0.0, 34.0)
+    .radius(8.0)
+    .clip()
+    .background(Paint::Foreground(0.1))
+    .color_transition(Spring::QUICK)
+    .focus_within()
+    .expand_width()
+    .key("pill");
+    let heading = column![
+        label(title).wrap_words().align(Align::Start, Align::Center),
+        label(tr!("extra-arguments-passed-at-login"))
+            .font(Font::SMALL)
+            .wrap()
+            .color(Paint::Foreground(DIM))
+            .align(Align::Start, Align::Start),
+    ]
+    .align(Align::Fill, Align::Start)
+    .expand_width();
+    column![heading, pill]
+        .spacing(8.0)
+        .align(Align::Fill, Align::Start)
+        .expand_width()
+        .margin(Insets {
+            top: 10.0,
+            right: 14.0,
+            bottom: 10.0,
+            left: 14.0,
+        })
+        .key("launch-arguments")
         .into()
 }
 
@@ -690,7 +731,14 @@ mod tests {
         ))));
         assert!(driver.shows("Startup Window"));
         assert!(driver.shows("Launch Arguments"));
+        assert!(driver.shows("Extra arguments passed when started at login"));
         assert!(!driver.shows("Requires a tray icon"));
+
+        driver.type_into("Launch Arguments", "--tray");
+        assert_eq!(
+            driver.with(|h| h.page.editing.as_ref().expect("form").launch_args.clone()),
+            "--tray"
+        );
 
         driver.send(Shown::Autostart(Message::Edit(EditMessage::Mode(
             StartupWindowMode::Hidden,
