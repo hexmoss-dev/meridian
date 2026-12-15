@@ -242,21 +242,45 @@ fn head(method: &str, path: &str, length: usize) -> String {
     format!("{method} {path} HTTP/1.0\r\nHost: {HOST}\r\nContent-Length: {length}\r\n\r\n")
 }
 
+// Bounds local tailscaled HTTP round-trips so a hung daemon cannot stall callers.
+const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+// Caps localapi HTTP response buffering so a corrupt stream cannot exhaust memory.
+const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+
 async fn request(method: &str, path: &str, body: Option<&str>) -> Result<Vec<u8>, Error> {
-    let mut connection = connect().await?;
-    let body = body.unwrap_or_default();
-    let request = head(method, path, body.len()) + body;
-    connection.write_all(request.as_bytes()).await?;
-    let mut answer = Vec::new();
-    connection.read_to_end(&mut answer).await?;
-    let (status, body) = split(&answer);
-    if (200..300).contains(&status) {
-        Ok(body.to_vec())
-    } else {
-        Err(Error::Refused {
-            status,
-            body: String::from_utf8_lossy(body).trim().to_owned(),
-        })
+    let exchange = async {
+        let mut connection = connect().await?;
+        let body = body.unwrap_or_default();
+        let request = head(method, path, body.len()) + body;
+        connection.write_all(request.as_bytes()).await?;
+        let mut answer = Vec::new();
+        let mut limited = connection.take((MAX_RESPONSE_BYTES + 1) as u64);
+        limited.read_to_end(&mut answer).await?;
+        if answer.len() > MAX_RESPONSE_BYTES {
+            return Err(Error::Unreachable(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "tailscaled response exceeded size limit",
+            )));
+        }
+        let (status, body) = split(&answer);
+        if (200..300).contains(&status) {
+            Ok(body.to_vec())
+        } else {
+            Err(Error::Refused {
+                status,
+                body: String::from_utf8_lossy(body).trim().to_owned(),
+            })
+        }
+    };
+    futures_util::pin_mut!(exchange);
+    let timeout = async_io::Timer::after(REQUEST_TIMEOUT);
+    futures_util::pin_mut!(timeout);
+    match futures_util::future::select(exchange, timeout).await {
+        futures_util::future::Either::Left((result, _)) => result,
+        futures_util::future::Either::Right(_) => Err(Error::Unreachable(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "tailscaled request timed out",
+        ))),
     }
 }
 

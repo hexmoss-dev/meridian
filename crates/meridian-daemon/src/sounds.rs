@@ -7,11 +7,12 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
-    fs::File,
-    io::{BufReader, Read},
+    fs::{File, OpenOptions},
+    io::{Cursor, Read},
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     rc::{Rc, Weak},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 use meridian_config::{Store, groups};
@@ -48,6 +49,10 @@ const MAX_NAME_BYTES: usize = 255;
 const MAX_THEMES: usize = 64;
 // Bounds index.theme reads so an oversized file cannot exhaust memory.
 const MAX_INDEX_BYTES: usize = 64 * 1024;
+// Caps sound files read into memory for decoding (covers 10s of uncompressed 192 kHz stereo).
+const MAX_DECODE_FILE_BYTES: u64 = 16 * 1024 * 1024;
+// Extra grace window beyond clip duration before evicting a stalled PipeWire stream.
+const PLAY_TIMEOUT_GRACE: Duration = Duration::from_secs(3);
 // Caps cached clips so distinct theme sounds cannot grow daemon memory without bound.
 const MAX_CACHED_CLIPS: usize = 32;
 // Caps cached PCM at about two full-length 192 kHz stereo clips.
@@ -196,6 +201,7 @@ struct Playing {
     cut: Rc<Cell<bool>>,
     _stream: StreamRc,
     _listener: StreamListener<Place>,
+    _timeout: meridian_loop::Source,
 }
 
 struct Place {
@@ -239,6 +245,10 @@ impl Sounds {
                 playing.cut.set(true);
             }
         }
+    }
+
+    pub fn clear_playing(&self) {
+        self.playing.borrow_mut().clear();
     }
 
     pub fn begin_decode(&self) -> Option<DecodeSlot> {
@@ -395,16 +405,31 @@ fn stream(
         properties.insert("channelmix.upmix", "false");
     }
     let stream = core.stream(NODE_NAME, properties)?;
-    let finish = move || {
+    let finish = {
         let playing = playing.clone();
-        // Not from within the stream's own callbacks, which dropping it
-        // would pull out from under.
-        meridian_loop::idle(move || {
-            if let Some(playing) = playing.upgrade() {
-                playing.borrow_mut().retain(|playing| playing.id != id);
-            }
-        });
+        move || {
+            let playing = playing.clone();
+            // Not from within the stream's own callbacks, which dropping it
+            // would pull out from under.
+            meridian_loop::idle(move || {
+                if let Some(playing) = playing.upgrade() {
+                    playing.borrow_mut().retain(|playing| playing.id != id);
+                }
+            });
+        }
     };
+    let clip_secs = (place.clip.samples.len() / place.clip.channels.max(1)) as f64
+        / f64::from(place.clip.rate.max(1));
+    let timeout_after = Duration::try_from_secs_f64(clip_secs)
+        .unwrap_or(Duration::from_secs(LONGEST_SECONDS as u64))
+        .min(Duration::from_secs(LONGEST_SECONDS as u64))
+        + PLAY_TIMEOUT_GRACE;
+    let timeout_playing = playing;
+    let timeout = meridian_loop::after(timeout_after, move || {
+        if let Some(playing) = timeout_playing.upgrade() {
+            playing.borrow_mut().retain(|playing| playing.id != id);
+        }
+    });
     let drained = finish.clone();
     let format = format(&place.clip, position);
     let listener = stream
@@ -448,6 +473,7 @@ fn stream(
         cut,
         _stream: stream,
         _listener: listener,
+        _timeout: timeout,
     })
 }
 
@@ -596,14 +622,52 @@ fn find(bases: &[PathBuf], theme: &str, name: &str) -> Option<PathBuf> {
 /// The sound in `file`, Ogg Vorbis or WAV, its first two channels at most.
 /// Anything but a file is refused, a pipe or a device never ending.
 pub fn decode(file: &Path) -> Option<Clip> {
-    if !std::fs::metadata(file).is_ok_and(|metadata| metadata.is_file()) {
-        tracing::warn!("cannot play {}: not a file", file.display());
+    let opened = match OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+        .open(file)
+    {
+        Ok(opened) => opened,
+        Err(error) => {
+            tracing::warn!("cannot play {}: {error}", file.display());
+            return None;
+        }
+    };
+    let metadata = match opened.metadata() {
+        Ok(metadata) if metadata.is_file() => metadata,
+        _ => {
+            tracing::warn!("cannot play {}: not a file", file.display());
+            return None;
+        }
+    };
+    if metadata.len() > MAX_DECODE_FILE_BYTES {
+        tracing::warn!(
+            "cannot play {}: exceeds {} byte limit",
+            file.display(),
+            MAX_DECODE_FILE_BYTES
+        );
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
+    if let Err(error) = opened
+        .take(MAX_DECODE_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+    {
+        tracing::warn!("cannot play {}: {error}", file.display());
+        return None;
+    }
+    if bytes.len() as u64 > MAX_DECODE_FILE_BYTES {
+        tracing::warn!(
+            "cannot play {}: exceeds {} byte limit",
+            file.display(),
+            MAX_DECODE_FILE_BYTES
+        );
         return None;
     }
     let decoded = if file.extension().is_some_and(|extension| extension == "wav") {
-        decode_wav(file)
+        decode_wav(bytes)
     } else {
-        decode_vorbis(file)
+        decode_vorbis(bytes)
     };
     match decoded {
         Ok(clip) if clip.rate > 0 && clip.channels > 0 => Some(clip),
@@ -618,8 +682,8 @@ pub fn decode(file: &Path) -> Option<Clip> {
     }
 }
 
-fn decode_vorbis(file: &Path) -> Result<Clip, Box<dyn std::error::Error>> {
-    let mut reader = lewton::inside_ogg::OggStreamReader::new(BufReader::new(File::open(file)?))?;
+fn decode_vorbis(bytes: Vec<u8>) -> Result<Clip, Box<dyn std::error::Error>> {
+    let mut reader = lewton::inside_ogg::OggStreamReader::new(Cursor::new(bytes))?;
     let rate = reader.ident_hdr.audio_sample_rate;
     let channels = usize::from(reader.ident_hdr.audio_channels);
     let most = most_samples(rate, channels);
@@ -634,8 +698,8 @@ fn decode_vorbis(file: &Path) -> Result<Clip, Box<dyn std::error::Error>> {
     Ok(two_channels(rate, channels, samples))
 }
 
-fn decode_wav(file: &Path) -> Result<Clip, Box<dyn std::error::Error>> {
-    let mut reader = hound::WavReader::open(file)?;
+fn decode_wav(bytes: Vec<u8>) -> Result<Clip, Box<dyn std::error::Error>> {
+    let mut reader = hound::WavReader::new(Cursor::new(bytes))?;
     let spec = reader.spec();
     let channels = usize::from(spec.channels);
     let most = most_samples(spec.sample_rate, channels);
