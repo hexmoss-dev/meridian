@@ -40,7 +40,7 @@ use crate::{
     performance,
     scene::{self, Draw, Element, Id, Pixels, Sampled},
     sensors::rotation,
-    settings::{BACKDROP, Look, WindowBorder},
+    settings::{Look, WindowBorder},
     shell::output_area,
     snap_layouts::{self, SnapLayouts},
     state::{Closing, DragIcon, Leaving, Shell},
@@ -1493,7 +1493,7 @@ impl<'a> Painter<'a> {
         self.shape(RoundedRect::new(
             overview.highlight,
             area,
-            overview::HIGHLIGHT_COLOR,
+            overview::highlight_color(self.look.dark),
             Radii::all(radius),
             shown,
         ));
@@ -1554,11 +1554,7 @@ impl<'a> Painter<'a> {
         } else {
             1.0
         };
-        let color = if frosted.is_some() {
-            overview::DIM_COLOR
-        } else {
-            BACKDROP
-        };
+        let color = overview::backdrop_color(self.look.dark, frosted.is_some());
         self.shape(RoundedRect::new(
             overview.dim,
             Rectangle::from_size(size.to_f64()),
@@ -1685,7 +1681,7 @@ impl<'a> Painter<'a> {
                 continue;
             };
             let color = if ring == 0 {
-                overview::HIGHLIGHT_COLOR
+                overview::highlight_color(self.look.dark)
             } else {
                 [r, g, b, 1.0]
             };

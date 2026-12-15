@@ -45,8 +45,31 @@ use meridian_vulkan::Texture;
 pub const HIGHLIGHT: f64 = 5.0;
 /// Premultiplied: white, faint.
 pub const HIGHLIGHT_COLOR: [f32; 4] = [0.3, 0.3, 0.3, 0.3];
+/// Premultiplied: subtle dark halo for light mode.
+pub const LIGHT_HIGHLIGHT_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 0.22];
 /// Premultiplied black over the wallpaper blurred behind the cards.
 pub const DIM_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 0.4];
+/// Premultiplied cool light frost over the blurred wallpaper in light mode.
+pub const LIGHT_DIM_COLOR: [f32; 4] = [0.33, 0.335, 0.345, 0.36];
+/// Opaque soft neutral backdrop behind the cards when glass is off in light mode.
+pub const LIGHT_BACKDROP: [f32; 4] = [0.93, 0.94, 0.96, 1.0];
+
+pub const fn backdrop_color(dark: bool, frosted: bool) -> [f32; 4] {
+    match (dark, frosted) {
+        (true, true) => DIM_COLOR,
+        (false, true) => LIGHT_DIM_COLOR,
+        (true, false) => crate::settings::BACKDROP,
+        (false, false) => LIGHT_BACKDROP,
+    }
+}
+
+pub const fn highlight_color(dark: bool) -> [f32; 4] {
+    if dark {
+        HIGHLIGHT_COLOR
+    } else {
+        LIGHT_HIGHLIGHT_COLOR
+    }
+}
 /// How far the ring reaches out around the workspace shown, and the one a
 /// window would be dropped on.
 pub const WORKSPACE_RING: f64 = 3.0;
@@ -2336,5 +2359,30 @@ mod tests {
                 closing_flick.value(t)
             );
         }
+    }
+
+    #[test]
+    fn backdrop_and_highlight_follow_dark_and_light_theme() {
+        let bits = |rgba: [f32; 4]| rgba.map(f32::to_bits);
+        assert_eq!(bits(backdrop_color(true, true)), bits(DIM_COLOR));
+        assert_eq!(
+            bits(backdrop_color(true, false)),
+            bits(crate::settings::BACKDROP)
+        );
+        assert_eq!(bits(backdrop_color(false, true)), bits(LIGHT_DIM_COLOR));
+        assert_eq!(bits(backdrop_color(false, false)), bits(LIGHT_BACKDROP));
+
+        // Light frosted scrim stays translucent and bright (premultiplied rgb <= alpha).
+        let light_scrim = backdrop_color(false, true);
+        assert!(light_scrim[3] > 0.25 && light_scrim[3] < 0.5);
+        assert!(light_scrim[0] > 0.25 && light_scrim[2] <= light_scrim[3]);
+
+        // Light opaque backdrop is bright and fully opaque.
+        let light_opaque = backdrop_color(false, false);
+        assert!((light_opaque[3] - 1.0).abs() < 1e-6);
+        assert!(light_opaque[0] > 0.85 && light_opaque[1] > 0.85 && light_opaque[2] > 0.85);
+
+        assert_eq!(bits(highlight_color(true)), bits(HIGHLIGHT_COLOR));
+        assert_eq!(bits(highlight_color(false)), bits(LIGHT_HIGHLIGHT_COLOR));
     }
 }

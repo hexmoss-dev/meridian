@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     geometry::{Logical, Point, Rectangle},
-    overview::{WHITE_INK, WorkspaceThumbnail},
+    overview::{DARK_INK, WHITE_INK, WorkspaceThumbnail},
     scene::Id,
     stream_workspaces::{Asking, MAX_BARS, Question, Stream},
     typeset::Text,
@@ -47,10 +47,11 @@ const CLOSE_INK: [f32; 4] = [0.18, 0.18, 0.2, 1.0];
 pub const STILL_SHADE: f32 = 0.28;
 pub const LOST_SHADE: f32 = 0.58;
 const PLAIN_COLOR: [f32; 4] = [0.18, 0.18, 0.18, 0.18];
+const LIGHT_PLAIN_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 0.12];
 /// Premultiplied red, as a window thrown away has round it.
 pub const THROWN_COLOR: [f32; 4] = crate::overview::CLOSE_RIM_COLOR;
 
-type Button<'a> = (&'a Text, Rectangle<f64, Logical>, Id, [f32; 4]);
+type Button<'a> = (&'a Text, Rectangle<f64, Logical>, Id, [f32; 4], [f32; 4]);
 
 /// The button ending a stream on its picture in the strip framed so.
 pub fn close_button(picture: Rectangle<f64, Logical>) -> Rectangle<f64, Logical> {
@@ -252,10 +253,22 @@ impl Painter<'_> {
         };
         let at = lost.places(frame, scale);
         self.words_and_buttons(
-            (&lost.text, at.text),
+            (&lost.text, at.text, WHITE_INK),
             [
-                (&lost.close, at.close, stream.ids.lost_close, PLAIN_COLOR),
-                (&lost.connect, at.connect, stream.ids.connect, accent),
+                (
+                    &lost.close,
+                    at.close,
+                    stream.ids.lost_close,
+                    PLAIN_COLOR,
+                    WHITE_INK,
+                ),
+                (
+                    &lost.connect,
+                    at.connect,
+                    stream.ids.connect,
+                    accent,
+                    WHITE_INK,
+                ),
             ],
             scale,
             alpha,
@@ -265,14 +278,14 @@ impl Painter<'_> {
 
     fn words_and_buttons(
         &mut self,
-        (text, at): (&Text, Point<f64, Logical>),
+        (text, at, ink): (&Text, Point<f64, Logical>, [f32; 4]),
         buttons: [Button<'_>; 2],
         scale: f64,
         alpha: f32,
     ) {
         let origin = self.place.origin.to_f64();
-        self.text(text, at, (scale, scale), WHITE_INK, alpha);
-        for (label, button, id, color) in buttons {
+        self.text(text, at, (scale, scale), ink, alpha);
+        for (label, button, id, color, label_ink) in buttons {
             let size = label.size.upscale(scale);
             self.text(
                 label,
@@ -281,7 +294,7 @@ impl Painter<'_> {
                     button.loc.y + (button.size.h - size.h) / 2.0,
                 )),
                 (scale, scale),
-                WHITE_INK,
+                label_ink,
                 alpha,
             );
             self.shape(RoundedRect::new(
@@ -302,11 +315,22 @@ impl Painter<'_> {
         (question, at): (&Question, Asking),
         alpha: f32,
     ) {
+        let (ink, plain) = if self.look.dark {
+            (WHITE_INK, PLAIN_COLOR)
+        } else {
+            (DARK_INK, LIGHT_PLAIN_COLOR)
+        };
         self.words_and_buttons(
-            (&question.text, at.text),
+            (&question.text, at.text, ink),
             [
-                (&question.keep, at.keep, stream.ids.keep, PLAIN_COLOR),
-                (&question.end, at.end, stream.ids.end, THROWN_COLOR),
+                (&question.keep, at.keep, stream.ids.keep, plain, ink),
+                (
+                    &question.end,
+                    at.end,
+                    stream.ids.end,
+                    THROWN_COLOR,
+                    WHITE_INK,
+                ),
             ],
             1.0,
             alpha,

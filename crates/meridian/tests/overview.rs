@@ -1180,7 +1180,8 @@ fn with_reduced_motion_the_windows_fade_in_at_their_places_in_the_overview() {
     );
 }
 
-const BACKDROP: [u8; 3] = [0x1e, 0x1e, 0x24];
+const BACKDROP: [u8; 3] = [0xed, 0xf0, 0xf5];
+const DARK_BACKDROP: [u8; 3] = [0x1e, 0x1e, 0x24];
 
 fn card_of(shot: &meridian::control::Image) -> (i32, i32, i32, i32) {
     let (width, height) = (shot.width.cast_signed(), shot.height.cast_signed());
@@ -1264,24 +1265,43 @@ fn the_strip_shows_only_with_more_than_one_workspace() {
     assert!(alone_top < several_top);
 }
 
+fn light_frosted_background() -> [u8; 3] {
+    let [r, g, b, a] = [0.33f32, 0.335, 0.345, 0.36];
+    let mix =
+        |bg: u8, c: f32| (f64::from(bg) * f64::from(1.0 - a) + f64::from(c) * 255.0).round() as u8;
+    [
+        mix(support::BACKGROUND[0], r),
+        mix(support::BACKGROUND[1], g),
+        mix(support::BACKGROUND[2], b),
+    ]
+}
+
 #[test]
 fn glass_shows_the_wallpaper_blurred_and_dimmed_behind_the_card() {
-    let behind = |glass: bool| {
+    let behind = |dark: bool, glass: bool| {
         let overview = Overview::configured(|config| {
             config.desktop.workspaces = WorkspaceCount::Fixed(1);
+            config.desktop.look.dark = dark;
             config.desktop.glass = glass;
         });
         overview.open();
         overview.session.screenshot().pixel(10, 320)
     };
-    assert!(close_to(behind(false), BACKDROP));
+    assert!(close_to(behind(true, false), DARK_BACKDROP));
     let dimmed = f64::from(support::BACKGROUND[0]) * 0.6;
-    let frosted = behind(true);
+    let dark_frosted = behind(true, true);
     assert!(
-        frosted
+        dark_frosted
             .iter()
             .all(|&channel| (f64::from(channel) - dimmed).abs() <= 4.0),
-        "{frosted:02x?} is not the wallpaper dimmed to {dimmed}"
+        "{dark_frosted:02x?} is not the wallpaper dimmed to {dimmed}"
+    );
+    assert!(close_to(behind(false, false), BACKDROP));
+    let expected_light = light_frosted_background();
+    let light_frosted = behind(false, true);
+    assert!(
+        close_to(light_frosted, expected_light),
+        "{light_frosted:02x?} is not the wallpaper frosted to {expected_light:02x?}"
     );
 }
 
@@ -1292,13 +1312,11 @@ fn the_blur_behind_the_card_is_whole_while_it_opens() {
         config.desktop.glass = true;
     });
     swiping(&overview, 0.0, -150.0);
-    let dimmed = f64::from(support::BACKGROUND[0]) * 0.6;
+    let expected = light_frosted_background();
     let frosted = overview.session.screenshot().pixel(5, 635);
     assert!(
-        frosted
-            .iter()
-            .all(|&channel| (f64::from(channel) - dimmed).abs() <= 4.0),
-        "{frosted:02x?} is not the wallpaper dimmed to {dimmed}"
+        close_to(frosted, expected),
+        "{frosted:02x?} is not the wallpaper frosted to {expected:02x?}"
     );
 }
 
