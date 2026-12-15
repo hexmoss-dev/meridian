@@ -481,6 +481,18 @@ impl Tty {
         self.device.card().as_fd().try_clone_to_owned().ok()
     }
 
+    pub fn active_refresh(&self, output: &Output) -> Option<i32> {
+        self.screen(output)
+            .and_then(Screen::active_refresh)
+            .or_else(|| output.current_mode().map(|mode| mode.refresh))
+    }
+
+    pub fn seamless_modes(&self, output: &Output) -> Vec<i32> {
+        self.screen(output)
+            .map(Screen::seamless_modes)
+            .unwrap_or_default()
+    }
+
     /// Whether the cursor on `output` currently rides a hardware plane.
     pub fn cursor_on_plane(&self, output: &Output) -> bool {
         self.screen(output).is_some_and(Screen::cursor_shown)

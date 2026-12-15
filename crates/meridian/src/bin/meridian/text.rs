@@ -268,11 +268,37 @@ fn windows_text(windows: &[WindowInfo]) -> String {
     .join("\n")
 }
 
+fn format_hz(millihertz: i32) -> String {
+    if millihertz % 1000 == 0 {
+        format!("{} Hz", millihertz / 1000)
+    } else {
+        format!("{:.2} Hz", f64::from(millihertz) / 1000.0)
+    }
+}
+
 fn outputs_text(outputs: &[OutputInfo]) -> String {
     columns(
         outputs
             .iter()
             .map(|output| {
+                let refresh_label = match (output.active_refresh, output.refresh) {
+                    (Some(active), Some(configured)) if active != configured => Some(format!(
+                        "{} (configured {})",
+                        format_hz(active),
+                        format_hz(configured)
+                    )),
+                    (Some(active), _) => Some(format_hz(active)),
+                    (None, Some(configured)) => Some(format_hz(configured)),
+                    (None, None) => None,
+                };
+                let seamless_label = (!output.seamless_modes.is_empty()).then(|| {
+                    let rates: Vec<String> = output
+                        .seamless_modes
+                        .iter()
+                        .map(|&mhz| format_hz(mhz))
+                        .collect();
+                    format!("seamless {}", rates.join(", "))
+                });
                 let states: Vec<String> = [
                     (!output.powered, "off"),
                     (output.primary, "primary"),
@@ -285,6 +311,8 @@ fn outputs_text(outputs: &[OutputInfo]) -> String {
                 ]
                 .into_iter()
                 .filter_map(|(on, name)| on.then_some(name.to_owned()))
+                .chain(refresh_label)
+                .chain(seamless_label)
                 .chain(
                     (!output.app_gamma && output.warmth > 0 && output.warmth < 6500)
                         .then(|| format!("night light {} K", output.warmth)),
@@ -638,6 +666,55 @@ mod tests {
             )
             .as_deref(),
             Some("CPU  no app yet\nVRAM not supported on this system")
+        );
+    }
+
+    #[test]
+    fn outputs_text_shows_active_configured_and_seamless_refresh_rates() {
+        let told = serde_json::json!({
+            "ok": true,
+            "outputs": [
+                {
+                    "name": "DSI-1",
+                    "x": 0,
+                    "y": 0,
+                    "width": 1440,
+                    "height": 900,
+                    "scale": 2.0,
+                    "powered": true,
+                    "primary": true,
+                    "usable": { "x": 0, "y": 0, "width": 1440, "height": 900 },
+                    "adaptive_sync": false,
+                    "hdr": false,
+                    "tearing": false,
+                    "refresh": 120_000,
+                    "active_refresh": 60_000,
+                    "seamless_modes": [60_000]
+                },
+                {
+                    "name": "HDMI-A-1",
+                    "x": 1440,
+                    "y": 0,
+                    "width": 1920,
+                    "height": 1080,
+                    "scale": 1.0,
+                    "powered": true,
+                    "primary": false,
+                    "usable": { "x": 1440, "y": 0, "width": 1920, "height": 1080 },
+                    "adaptive_sync": false,
+                    "hdr": false,
+                    "tearing": false
+                }
+            ]
+        });
+        let text = answer("output", &told).expect("formatted outputs");
+        assert!(
+            text.contains("60 Hz (configured 120 Hz), seamless 60 Hz"),
+            "{text}"
+        );
+        assert!(
+            text.contains("HDMI-A-1  1920x1080 at 1440,0  scale 1"),
+            "{text}"
         );
     }
 }

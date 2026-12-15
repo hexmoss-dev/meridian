@@ -91,6 +91,22 @@ impl Policy {
         self.probed
     }
 
+    pub(super) fn seamless_lower_millihertz(&self) -> Vec<i32> {
+        let size = self.configured.size();
+        let configured_hz = mode_millihertz(self.configured);
+        let mut rates: Vec<i32> = self
+            .seamless
+            .iter()
+            .copied()
+            .filter(|mode| mode.size() == size)
+            .map(mode_millihertz)
+            .filter(|&hz| hz > 0 && hz < configured_hz)
+            .collect();
+        rates.sort_unstable_by(|a, b| b.cmp(a));
+        rates.dedup();
+        rates
+    }
+
     pub(super) fn probe(&mut self, device: &Device, crtc: &Crtc, listed: &[Mode]) {
         self.seamless.clear();
         let size = self.configured.size();
@@ -280,5 +296,24 @@ mod tests {
             Some(IDLE_DWELL.saturating_sub(Duration::from_millis(400)))
         );
         assert_eq!(policy.idle_remaining(t0 + IDLE_DWELL), None);
+    }
+
+    #[test]
+    fn seamless_lower_millihertz_filters_same_size_lower_rates_sorted_descending() {
+        let m90 = fake_mode(1800, 2880, 90);
+        let m120 = fake_mode(1800, 2880, 120);
+        let m50 = fake_mode(1800, 2880, 50);
+        let m48 = fake_mode(1800, 2880, 48);
+        let m30 = fake_mode(1800, 2880, 30);
+        let other = fake_mode(1000, 1000, 60);
+
+        let mut policy = Policy::new(m90);
+        policy.seamless = vec![m30, m120, m48, m50, m48, other];
+        policy.probed = true;
+
+        assert_eq!(
+            policy.seamless_lower_millihertz(),
+            vec![50_000, 48_000, 30_000]
+        );
     }
 }

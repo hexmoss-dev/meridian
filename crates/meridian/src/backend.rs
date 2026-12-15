@@ -532,6 +532,24 @@ impl Backend {
         }
     }
 
+    /// Active refresh rate of `output` in millihertz, reflecting any seamless
+    /// cap or step-down.
+    pub fn active_refresh(&self, output: &Output) -> Option<i32> {
+        match self {
+            Self::Headless(_) | Self::Nested(_) => output.current_mode().map(|mode| mode.refresh),
+            Self::Tty(tty) => tty.active_refresh(output),
+        }
+    }
+
+    /// Verified lower refresh rates on `output` in millihertz switchable
+    /// without a modeset.
+    pub fn seamless_modes(&self, output: &Output) -> Vec<i32> {
+        match self {
+            Self::Headless(_) | Self::Nested(_) => Vec::new(),
+            Self::Tty(tty) => tty.seamless_modes(output),
+        }
+    }
+
     /// Whether an output's refresh rate can follow what is drawn.
     pub fn has_variable_refresh_rate(&self, output: &Output) -> bool {
         match self {

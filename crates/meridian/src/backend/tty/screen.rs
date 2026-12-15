@@ -513,6 +513,18 @@ impl Screen {
         }
     }
 
+    pub fn active_refresh(&self) -> Option<i32> {
+        self.committed
+            .as_ref()
+            .and_then(|signal| signal.mode)
+            .or(self.wanted.mode)
+            .map(refresh::mode_millihertz)
+    }
+
+    pub fn seamless_modes(&self) -> Vec<i32> {
+        self.refresh_policy.seamless_lower_millihertz()
+    }
+
     /// Probes seamless modes once lit and applies the current power-saver /
     /// idle refresh policy. Returns `true` when `wanted.mode` changed.
     pub fn apply_refresh_policy(

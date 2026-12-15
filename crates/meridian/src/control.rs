@@ -906,6 +906,16 @@ pub struct OutputInfo {
     /// Whether an app set its gamma ramps, shown in place of night light.
     #[serde(default)]
     pub app_gamma: bool,
+    /// Configured refresh rate in millihertz, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh: Option<i32>,
+    /// Active refresh rate in millihertz, reflecting any seamless cap or
+    /// step-down.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_refresh: Option<i32>,
+    /// Verified lower refresh rates in millihertz switchable without a modeset.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seamless_modes: Vec<i32>,
 }
 
 /// How the focused app is prioritized for one resource.

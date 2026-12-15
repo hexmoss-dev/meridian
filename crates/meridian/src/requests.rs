@@ -656,6 +656,9 @@ impl State {
                         }),
                     warmth: self.shell.warmth.shown.round() as u32,
                     app_gamma: self.gamma.held(output),
+                    refresh: output.current_mode().map(|mode| mode.refresh),
+                    active_refresh: self.backend.active_refresh(output),
+                    seamless_modes: self.backend.seamless_modes(output),
                 }
             })
             .collect()

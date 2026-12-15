@@ -80,6 +80,9 @@ fn same_settled(before: &OutputInfo, output: &OutputInfo) -> bool {
         pointer_at: _,
         warmth: _,
         app_gamma,
+        refresh,
+        active_refresh: _,
+        seamless_modes,
     } = before;
     name == &output.name
         && x == &output.x
@@ -95,6 +98,8 @@ fn same_settled(before: &OutputInfo, output: &OutputInfo) -> bool {
         && ten_bit == &output.ten_bit
         && tearing == &output.tearing
         && app_gamma == &output.app_gamma
+        && refresh == &output.refresh
+        && seamless_modes == &output.seamless_modes
 }
 
 fn layer_kind_name(layer: Layer) -> &'static str {
@@ -471,6 +476,9 @@ mod tests {
             pointer_at: None,
             warmth: 6500,
             app_gamma: false,
+            refresh: None,
+            active_refresh: None,
+            seamless_modes: Vec::new(),
         }
     }
 
