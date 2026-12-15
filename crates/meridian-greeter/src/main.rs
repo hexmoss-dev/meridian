@@ -8,12 +8,18 @@ mod keys;
 
 use meridian_locale::tr;
 use std::{
-    cell::Cell, io::Write, os::unix::net::UnixStream, path::PathBuf, pin::pin, process::ExitCode,
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    os::unix::net::UnixStream,
+    path::PathBuf,
+    pin::pin,
+    process::ExitCode,
     rc::Rc,
+    task::{Poll, Waker},
 };
 
 use async_io::Async;
-use futures_util::{AsyncBufReadExt, StreamExt as _};
+use futures_util::{AsyncBufReadExt, AsyncWriteExt as _, StreamExt as _};
 use meridian_dm::protocol::{self, Reply, Request, Session, User};
 use meridian_face::{
     Face, Line, Parts, Power, Said,
@@ -29,6 +35,7 @@ use meridian_toolkit::{
         Component, Locking, Output, Running, SessionLock, Surface, WidgetMaterial, lock_surface,
     },
 };
+use zeroize::Zeroizing;
 
 const DM: &str = "the display manager";
 const DEFAULT_SESSION: &str = "meridian";
@@ -109,8 +116,12 @@ enum StartError {
 
 fn start(failed: &Rc<Cell<bool>>) -> Result<Running<Greeter>, StartError> {
     let path = std::env::var(protocol::SOCKET_VARIABLE).map_err(|_| StartError::NoSocket)?;
-    let reached = UnixStream::connect(&path)
-        .and_then(|connection| Ok((connection.try_clone()?, Async::new(connection)?)));
+    let reached = UnixStream::connect(&path).and_then(|connection| {
+        Ok((
+            Async::new(connection.try_clone()?)?,
+            Async::new(connection)?,
+        ))
+    });
     let (output, input) = reached.map_err(|source| StartError::Unreachable { path, source })?;
     let display = Display::connect()?;
     display.on_lost(meridian_loop::quit);
@@ -118,7 +129,7 @@ fn start(failed: &Rc<Cell<bool>>) -> Result<Running<Greeter>, StartError> {
         Greeter::new(
             &display,
             &sender,
-            output,
+            SocketWriter::new(output),
             Ending {
                 failed: Rc::clone(failed),
             },
@@ -126,6 +137,74 @@ fn start(failed: &Rc<Cell<bool>>) -> Result<Running<Greeter>, StartError> {
     });
     listen(input, &app.sender());
     Ok(app)
+}
+
+struct SocketWriter {
+    queue: Rc<RefCell<VecDeque<Zeroizing<Vec<u8>>>>>,
+    wake: Rc<Cell<Option<Waker>>>,
+    closed: Rc<Cell<bool>>,
+    _task: meridian_loop::Task,
+}
+
+impl SocketWriter {
+    fn new(mut output: Async<UnixStream>) -> Self {
+        let queue = Rc::new(RefCell::new(VecDeque::<Zeroizing<Vec<u8>>>::new()));
+        let wake = Rc::new(Cell::new(None::<Waker>));
+        let closed = Rc::new(Cell::new(false));
+        let task_queue = Rc::clone(&queue);
+        let task_wake = Rc::clone(&wake);
+        let task_closed = Rc::clone(&closed);
+        let task = meridian_loop::Task::start(async move {
+            loop {
+                let next = std::future::poll_fn(|cx| {
+                    if let Some(chunk) = task_queue.borrow_mut().pop_front() {
+                        Poll::Ready(Some(chunk))
+                    } else if task_closed.get() {
+                        Poll::Ready(None)
+                    } else {
+                        task_wake.set(Some(cx.waker().clone()));
+                        Poll::Pending
+                    }
+                })
+                .await;
+                let Some(chunk) = next else {
+                    return;
+                };
+                if let Err(error) = output.write_all(&chunk).await {
+                    tracing::error!("cannot reach {DM}: {error}");
+                    task_closed.set(true);
+                    task_queue.borrow_mut().clear();
+                    return;
+                }
+            }
+        });
+        Self {
+            queue,
+            wake,
+            closed,
+            _task: task,
+        }
+    }
+
+    fn send(&self, bytes: Zeroizing<Vec<u8>>) {
+        if self.closed.get() {
+            return;
+        }
+        self.queue.borrow_mut().push_back(bytes);
+        if let Some(waker) = self.wake.take() {
+            waker.wake();
+        }
+    }
+}
+
+impl Drop for SocketWriter {
+    fn drop(&mut self) {
+        self.closed.set(true);
+        if let Some(waker) = self.wake.take() {
+            waker.wake();
+        }
+        self.queue.borrow_mut().clear();
+    }
 }
 
 fn listen(input: Async<UnixStream>, sender: &Sender<Message>) {
@@ -163,7 +242,7 @@ enum Message {
 
 struct Greeter {
     display: Display,
-    output: UnixStream,
+    output: SocketWriter,
     ending: Option<Ending>,
     lock: Option<SessionLock>,
     face: Face,
@@ -189,7 +268,7 @@ impl Greeter {
     fn new(
         display: &Display,
         sender: &Sender<Message>,
-        output: UnixStream,
+        output: SocketWriter,
         ending: Ending,
     ) -> Self {
         let outputs = sender.clone();
@@ -267,18 +346,11 @@ impl Greeter {
     }
 
     fn send(&self, request: &Request) {
-        let mut line = Vec::new();
-        if let Err(error) = protocol::send(&mut line, request)
-            .map_err(|error| error.to_string())
-            .and_then(|()| {
-                (&self.output)
-                    .write_all(&line)
-                    .map_err(|error| error.to_string())
-            })
-        {
-            tracing::error!("cannot reach {DM}: {error}");
+        let mut line = Zeroizing::new(Vec::new());
+        match protocol::send(&mut *line, request) {
+            Ok(()) => self.output.send(line),
+            Err(error) => tracing::error!("cannot reach {DM}: {error}"),
         }
-        zeroize::Zeroize::zeroize(&mut line);
     }
 
     fn hear(&mut self, reply: Reply) {
@@ -547,11 +619,72 @@ fn refusal_text(text: String) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::refusal_text;
+    use std::{
+        io::{BufRead, BufReader},
+        os::unix::net::UnixStream,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        thread,
+    };
+
+    use async_io::Async;
+    use meridian_dm::protocol::{self, Request};
+    use zeroize::Zeroizing;
+
+    use super::{SocketWriter, refusal_text};
 
     #[test]
     fn empty_refusal_uses_localized_fallback() {
         assert_eq!(refusal_text(String::new()), "Authentication failed");
         assert_eq!(refusal_text("Wrong password".to_owned()), "Wrong password");
+    }
+
+    #[test]
+    fn queued_writes_over_nonblocking_socket_deliver_every_request_intact() {
+        let mut running = meridian_loop::Loop::new().expect("event loop");
+        let (client, server) = UnixStream::pair().expect("socket pair");
+        let output = Async::new(client.try_clone().expect("cloned output")).expect("async output");
+        let _input = Async::new(client).expect("async input");
+        let writer = SocketWriter::new(output);
+
+        let count = 128;
+        let payload = "p".repeat(4096);
+        for index in 0..count {
+            let request = Request::Answer {
+                text: format!("{index}:{payload}"),
+            };
+            let mut line = Zeroizing::new(Vec::new());
+            protocol::send(&mut *line, &request).expect("request encodes");
+            writer.send(line);
+        }
+
+        let seen = Arc::new(AtomicUsize::new(0));
+        let reader_seen = Arc::clone(&seen);
+        let reader = thread::spawn(move || {
+            let mut lines = BufReader::new(server).lines();
+            let mut received = 0usize;
+            while received < count {
+                let line = lines
+                    .next()
+                    .expect("expected line before eof")
+                    .expect("valid utf-8 line");
+                let parsed: Request = serde_json::from_str(&line).expect("valid request json");
+                match parsed {
+                    Request::Answer { text } => {
+                        assert!(text.starts_with(&format!("{received}:")));
+                    }
+                    other => panic!("unexpected request: {other:?}"),
+                }
+                received += 1;
+                reader_seen.store(received, Ordering::Release);
+            }
+            received
+        });
+
+        running.turn_until(|| seen.load(Ordering::Acquire) == count);
+        drop(writer);
+        assert_eq!(reader.join().expect("reader finished"), count);
     }
 }
