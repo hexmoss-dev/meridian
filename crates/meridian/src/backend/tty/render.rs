@@ -243,11 +243,25 @@ impl Tty {
         if screen.queued && ahead.is_none() && screen.captures.is_empty() {
             return ScreenOutcome::default();
         }
+        let frame = self.paint_screen_frame(index, shell, ctx, ahead);
+        self.commit_screen_frame(index, shell, ctx, frame, changed)
+    }
+
+    fn paint_screen_frame(
+        &mut self,
+        index: usize,
+        shell: &mut Shell,
+        ctx: &RenderPass,
+        ahead: Option<Lead>,
+    ) -> PaintedFrame {
+        let screen = &mut self.screens[index];
         let started = Instant::now();
         let clear = screen.target.color(shell.desktop.look.wallpaper.primary);
-        let period = screen.period();
+        let pre_activity =
+            prepare_screen_refresh_policy(screen, &self.device, self.power_saver, shell, ctx);
+        let mut period = screen.period();
         let cursor_only = ctx.pointing.leads && !ctx.animating;
-        let (lead, at) = target_show_time(
+        let (mut lead, mut at) = target_show_time(
             screen,
             ahead,
             ctx.draws,
@@ -267,31 +281,32 @@ impl Tty {
         let listed = Instant::now();
         let picture = Picture::of(&painted);
         let scene_changed = !picture.same_as(&screen.picture);
-        update_screen_refresh_policy(
-            screen,
-            &self.device,
-            self.power_saver,
-            shell,
-            ctx,
-            scene_changed,
-        );
-        self.commit_screen_frame(
-            index,
-            shell,
-            ctx,
-            PaintedFrame {
-                painted,
-                picture,
-                clear,
+        if scene_changed
+            && pre_activity == super::refresh::FrameActivity::Passive
+            && promote_visual_refresh_policy(screen, &self.device, self.power_saver, shell, ctx)
+        {
+            period = screen.period();
+            (lead, at) = target_show_time(
+                screen,
+                ahead,
+                ctx.draws,
+                &self.wake,
+                ctx.now,
                 period,
-                ahead: ahead.is_some(),
-                lead: lead.ahead,
-                at,
-                started,
-                listed,
-            },
-            changed,
-        )
+                cursor_only,
+            );
+        }
+        PaintedFrame {
+            painted,
+            picture,
+            clear,
+            period,
+            ahead: ahead.is_some(),
+            lead: lead.ahead,
+            at,
+            started,
+            listed,
+        }
     }
 
     fn commit_screen_frame(
@@ -460,14 +475,43 @@ impl Tty {
     }
 }
 
-fn update_screen_refresh_policy(
+fn screen_target_inputs(
+    screen: &Screen,
+    power_saver: bool,
+    shell: &Shell,
+    ctx: &RenderPass,
+) -> super::refresh::TargetInputs {
+    super::refresh::TargetInputs {
+        power_saver,
+        adaptive_enabled: shell.desktop.idle_refresh_step_down,
+        following: screen.following() || screen.wanted.vrr,
+        animating: ctx.animating,
+        app_cap_hz: shell.refresh_cap_on(&screen.output),
+        now: ctx.now,
+    }
+}
+
+pub(super) fn pre_paint_activity(
+    animating: bool,
+    pointer_moved: bool,
+    video_advanced: bool,
+) -> super::refresh::FrameActivity {
+    if animating || pointer_moved {
+        super::refresh::FrameActivity::Input
+    } else if video_advanced {
+        super::refresh::FrameActivity::Visual
+    } else {
+        super::refresh::FrameActivity::Passive
+    }
+}
+
+fn prepare_screen_refresh_policy(
     screen: &mut Screen,
     device: &kms::Device,
     power_saver: bool,
     shell: &Shell,
     ctx: &RenderPass,
-    scene_changed: bool,
-) {
+) -> super::refresh::FrameActivity {
     let video_advanced = if let Some(candidate) = shell.video_candidate(&screen.output) {
         screen.refresh_policy.note_video_candidate(
             candidate.id,
@@ -479,26 +523,25 @@ fn update_screen_refresh_policy(
         screen.refresh_policy.clear_video();
         false
     };
-    let activity = if ctx.animating || ctx.pointing.moved {
-        super::refresh::FrameActivity::Input
-    } else if scene_changed || video_advanced {
-        super::refresh::FrameActivity::Visual
-    } else {
-        super::refresh::FrameActivity::Passive
-    };
+    let activity = pre_paint_activity(ctx.animating, ctx.pointing.moved, video_advanced);
     screen.refresh_policy.note_frame(activity);
-    let app_cap_hz = shell.refresh_cap_on(&screen.output);
-    screen.apply_refresh_policy(
-        device,
-        super::refresh::TargetInputs {
-            power_saver,
-            adaptive_enabled: shell.desktop.idle_refresh_step_down,
-            following: screen.following() || screen.wanted.vrr,
-            animating: ctx.animating,
-            app_cap_hz,
-            now: ctx.now,
-        },
-    );
+    let inputs = screen_target_inputs(screen, power_saver, shell, ctx);
+    screen.apply_refresh_policy(device, inputs);
+    activity
+}
+
+fn promote_visual_refresh_policy(
+    screen: &mut Screen,
+    device: &kms::Device,
+    power_saver: bool,
+    shell: &Shell,
+    ctx: &RenderPass,
+) -> bool {
+    screen
+        .refresh_policy
+        .note_frame(super::refresh::FrameActivity::Visual);
+    let inputs = screen_target_inputs(screen, power_saver, shell, ctx);
+    screen.apply_refresh_policy(device, inputs)
 }
 
 fn turn_off_screen(screen: &mut Screen, device: &kms::Device, active: bool) -> bool {
