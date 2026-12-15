@@ -38,6 +38,7 @@ use crate::{
 };
 
 pub(super) const AUDIO_LEAD_TARGET: Duration = Duration::from_millis(200);
+pub(super) const AUDIO_RESYNC_THRESHOLD: Duration = Duration::from_millis(300);
 const LATE_DROP_THRESHOLD: Duration = Duration::from_millis(80);
 const SLEEP_SLICE: Duration = Duration::from_millis(12);
 const NOTIFY_INTERVAL: Duration = Duration::from_millis(200);
@@ -488,6 +489,7 @@ pub(super) trait PlaybackBackend {
     fn decoder_mut(&mut self) -> Option<&mut (dyn Decoder + '_)>;
     fn has_more_video(&self) -> bool;
     fn audio_at_eof(&self) -> bool;
+    fn resync_audio_to(&mut self, _wall: Duration) {}
     fn update_buffering(&mut self, _core: &PlaybackCore) {}
     fn pump_audio(&mut self, core: &mut PlaybackCore);
     fn feed_next_video(&mut self, core: &mut PlaybackCore) -> FeedOutcome;
@@ -871,6 +873,15 @@ impl<B: PlaybackBackend> PlaybackRunner<B> {
             && !(audio_eof && output.queued_duration().is_zero())
         {
             let pos = output.position();
+            let wall = self.core.clock.position(now);
+            if wall.abs_diff(pos) > AUDIO_RESYNC_THRESHOLD {
+                self.backend.resync_audio_to(wall);
+                if let Some(decoder) = &mut self.core.audio_decoder {
+                    decoder.reset();
+                }
+                output.reset(wall);
+                return wall;
+            }
             self.core.clock.seek(pos, now);
             return pos;
         }
@@ -1120,6 +1131,12 @@ impl<R: MediaStream> PlaybackBackend for ContainerBackend<R> {
         self.audio_track
             .and_then(|idx| self.index.audio.get(idx))
             .is_none_or(|track| self.audio_cursor >= track.samples.len())
+    }
+
+    fn resync_audio_to(&mut self, wall: Duration) {
+        if let Some(audio) = self.audio_track.and_then(|idx| self.index.audio.get(idx)) {
+            self.audio_cursor = audio.sample_index_at(wall);
+        }
     }
 
     fn update_buffering(&mut self, core: &PlaybackCore) {
