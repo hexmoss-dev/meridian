@@ -282,42 +282,60 @@ fn encode_camera_pixels(
             encoder.encode_bgra(bytes, stride_usize, pts)
         }
         CameraPixelFormat::Yuy2 => {
-            let w = width as usize;
-            let h = height as usize;
-            if stride_usize < w.saturating_mul(2) || bytes.len() < stride_usize.saturating_mul(h) {
-                return Err(LiveCodecError::ShortInput(width, height));
-            }
-            let nv12 = yuy2_to_nv12(bytes, w, h, stride_usize);
-            encoder.encode_nv12(&nv12, w, h, pts)
+            let (nv12_stride, nv12) =
+                convert_yuy2_to_nv12(bytes, width as usize, height as usize, stride_usize)
+                    .ok_or(LiveCodecError::ShortInput(width, height))?;
+            encoder.encode_nv12(&nv12, nv12_stride, height as usize, pts)
         }
     }
 }
 
-fn yuy2_to_nv12(src: &[u8], width: usize, height: usize, src_stride: usize) -> Vec<u8> {
-    let y_len = width * height;
-    let uv_h = height / 2;
-    let mut out = vec![0u8; y_len + width * uv_h];
+fn convert_yuy2_to_nv12(
+    src: &[u8],
+    width: usize,
+    height: usize,
+    src_stride: usize,
+) -> Option<(usize, Vec<u8>)> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let pairs_ceil = width.div_ceil(2);
+    let min_src_stride = pairs_ceil.checked_mul(4)?;
+    if src_stride < min_src_stride || src.len() < src_stride.checked_mul(height)? {
+        return None;
+    }
+    let nv12_stride = pairs_ceil.checked_mul(2)?;
+    let uv_h = height.div_ceil(2);
+    let y_len = nv12_stride.checked_mul(height)?;
+    let uv_len = nv12_stride.checked_mul(uv_h)?;
+    let mut out = vec![0u8; y_len.checked_add(uv_len)?];
     for row in 0..height {
-        let src_row = &src[row * src_stride..row * src_stride + width * 2];
-        let y_dst = &mut out[row * width..(row + 1) * width];
+        let src_row = &src[row * src_stride..row * src_stride + min_src_stride];
+        let y_dst = &mut out[row * nv12_stride..row * nv12_stride + width];
         for pair in 0..(width / 2) {
             y_dst[pair * 2] = src_row[pair * 4];
             y_dst[pair * 2 + 1] = src_row[pair * 4 + 2];
         }
+        if !width.is_multiple_of(2) {
+            let pair = width / 2;
+            y_dst[pair * 2] = src_row[pair * 4];
+        }
     }
     let uv_dst = &mut out[y_len..];
     for uv_row in 0..uv_h {
-        let r0 = &src[(uv_row * 2) * src_stride..(uv_row * 2) * src_stride + width * 2];
-        let r1 = &src[(uv_row * 2 + 1) * src_stride..(uv_row * 2 + 1) * src_stride + width * 2];
-        let dst_row = &mut uv_dst[uv_row * width..(uv_row + 1) * width];
-        for pair in 0..(width / 2) {
+        let row0 = uv_row * 2;
+        let row1 = (row0 + 1).min(height - 1);
+        let r0 = &src[row0 * src_stride..row0 * src_stride + min_src_stride];
+        let r1 = &src[row1 * src_stride..row1 * src_stride + min_src_stride];
+        let dst_row = &mut uv_dst[uv_row * nv12_stride..(uv_row + 1) * nv12_stride];
+        for pair in 0..pairs_ceil {
             let u = (u16::from(r0[pair * 4 + 1]) + u16::from(r1[pair * 4 + 1])).div_ceil(2);
             let v = (u16::from(r0[pair * 4 + 3]) + u16::from(r1[pair * 4 + 3])).div_ceil(2);
             dst_row[pair * 2] = u as u8;
             dst_row[pair * 2 + 1] = v as u8;
         }
     }
-    out
+    Some((nv12_stride, out))
 }
 
 /// Converts a CPU-mapped camera frame to premultiplied opaque ARGB8888 (`BGRA` in
@@ -878,5 +896,42 @@ mod tests {
             released.load(Ordering::Acquire),
             "DMABUF release must run once FramePusher releases the frame"
         );
+    }
+
+    #[test]
+    fn yuy2_to_nv12_preserves_odd_columns_and_rows() {
+        // 3x3 YUY2 (min stride = ceil(3/2)*4 = 8 bytes/row).
+        // Row 0: col0 Y=10, col1 Y=20, UV=(100,140) | col2 Y=30, UV=(110,150)
+        // Row 1: col0 Y=40, col1 Y=50, UV=(100,140) | col2 Y=60, UV=(110,150)
+        // Row 2: col0 Y=70, col1 Y=80, UV=(120,160) | col2 Y=90, UV=(130,170)
+        let yuy2 = [
+            10u8, 100, 20, 140, 30, 110, 0, 150, // row 0
+            40, 100, 50, 140, 60, 110, 0, 150, // row 1
+            70, 120, 80, 160, 90, 130, 0, 170, // row 2
+        ];
+        let (nv12_stride, nv12) = convert_yuy2_to_nv12(&yuy2, 3, 3, 8).expect("odd 3x3 yuy2");
+        assert_eq!(nv12_stride, 4);
+        assert_eq!(
+            nv12.len(),
+            nv12_stride * 3 + nv12_stride * 2,
+            "NV12 must include odd UV row and stride"
+        );
+        assert_eq!(nv12[2], 30, "odd column Y must be copied");
+        assert_eq!(nv12[nv12_stride * 2 + 2], 90, "odd corner Y must be copied");
+        let uv = &nv12[nv12_stride * 3..];
+        assert_eq!(&uv[0..4], &[100, 140, 110, 150], "row 0-1 UV pairs");
+        assert_eq!(&uv[4..8], &[120, 160, 130, 170], "odd bottom row UV pairs");
+
+        // Round-trips cleanly through NV12 -> BGRX decoder.
+        let (bgrx_stride, bgrx) =
+            pixels_to_argb8888(CameraPixelFormat::Nv12, 3, 3, nv12_stride as u32, &nv12)
+                .expect("decode odd nv12");
+        assert_eq!(bgrx_stride, 12);
+        assert_eq!(bgrx.len(), 36);
+
+        // Short stride (w * 2 = 6 < ceil(w/2) * 4 = 8) on odd width must be rejected.
+        assert!(convert_yuy2_to_nv12(&[0u8; 12], 3, 2, 6).is_none());
+        assert!(convert_yuy2_to_nv12(&yuy2, 0, 3, 8).is_none());
+        assert!(convert_yuy2_to_nv12(&yuy2, 3, 0, 8).is_none());
     }
 }
