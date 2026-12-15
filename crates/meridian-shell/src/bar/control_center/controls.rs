@@ -76,7 +76,7 @@ pub(crate) const CARD_TILES: Tiles = Tiles {
     small_symbol: 20.0,
     spacing: SPACING,
 };
-const TITLE_FONT: Font = Font::BODY.weight(Weight::SEMI_BOLD);
+pub(super) const TITLE_FONT: Font = Font::BODY.weight(Weight::SEMI_BOLD);
 const SUBTITLE_FONT: Font = Font::BODY.size(9.17);
 const SUBTITLE_OPACITY: f32 = 0.7;
 

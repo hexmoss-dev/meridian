@@ -5,11 +5,14 @@
 
 use meridian_locale::tr;
 use meridian_toolkit::{
-    Align, Insets, View, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook, column, overlay,
-    paint, row, surface::WidgetMaterial, symbol,
+    Align, Insets, View, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook, column, label,
+    overlay, paint, row, surface::WidgetMaterial, symbol,
 };
 
-use super::{Event, controls::titled};
+use super::{
+    Event,
+    controls::{TITLE_FONT, titled},
+};
 use crate::{
     bar::{Bars, Message},
     control_center::layout::Size,
@@ -41,7 +44,7 @@ impl Bars {
         let title = playback
             .playing()
             .map_or_else(|| tr!("not-playing"), |playing| playing.title.clone());
-        let song = titled(&title, Some(&shown.artist));
+        let song = media_titled(&title, &shown.artist);
         let tall = size == Size::Large;
         let tiles = super::controls::CARD_TILES;
         let short_cover = tiles.height - 2.0 * SHORT_PADDING;
@@ -149,6 +152,19 @@ impl Bars {
             Song::Covered => self.center.osd.show_cover_of(playing),
         }
     }
+}
+
+fn media_titled(title: &str, artist: &str) -> View<Message> {
+    if !artist.is_empty() {
+        return titled(title, Some(artist));
+    }
+    label(title)
+        .font(TITLE_FONT)
+        .wrap()
+        .max_lines(2)
+        .align(Align::Start, Align::Center)
+        .expand_width()
+        .into()
 }
 
 fn same_app(app_id: &str, entry: &str) -> bool {
