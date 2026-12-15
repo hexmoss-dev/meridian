@@ -972,6 +972,7 @@ impl State {
         self.shortcuts_follow_focus(self.keyboard_focus().as_ref());
         self.shell_actions
             .activate_with("overview", Some(meridian_loop::bus::owned(true)));
+        self.tty_refresh_policy();
     }
 
     /// Closes it, giving the keyboard to the window chosen, if any; the
@@ -1022,6 +1023,7 @@ impl State {
         if searching {
             self.shell_actions.activate("overview-search-end");
         }
+        self.tty_refresh_policy();
     }
 
     pub(crate) fn overview_forget(&mut self, id: WindowId) {

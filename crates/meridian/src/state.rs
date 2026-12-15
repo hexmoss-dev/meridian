@@ -246,6 +246,8 @@ pub struct State {
     /// The button whose press only closed the menus, and whose release goes
     /// nowhere either.
     pub closing_press: Option<u32>,
+    #[cfg(test)]
+    pub(crate) refresh_policy_checks: usize,
 }
 
 /// The windows and outputs, apart from the rest so that rendering can borrow
@@ -926,6 +928,8 @@ impl State {
             pointer_held_told: false,
             tablets: Tablets::default(),
             closing_press: None,
+            #[cfg(test)]
+            refresh_policy_checks: 0,
             seat,
             display: dh,
             stopped: Cell::new(false),
@@ -1437,11 +1441,11 @@ mod tests {
     use super::*;
     use crate::geometry::Size;
 
-    fn headless_state() -> (EventLoop<'static, State>, State, Output) {
+    fn headless_state_sized(size: (i32, i32)) -> (EventLoop<'static, State>, State, Output) {
         let mut event_loop = EventLoop::try_new().expect("event loop");
         let mut config = Config {
             backend: BackendKind::Headless { outputs: 1 },
-            output_size: Some(Size::from((64, 48))),
+            output_size: Some(Size::from(size)),
             settings: SettingsSource::Fixed,
             ..Config::default()
         };
@@ -1450,6 +1454,10 @@ mod tests {
         let state = State::new(&config, &mut event_loop, false).expect("headless state");
         let output = state.shell.outputs[0].clone();
         (event_loop, state, output)
+    }
+
+    fn headless_state() -> (EventLoop<'static, State>, State, Output) {
+        headless_state_sized((64, 48))
     }
 
     fn drawn_image(state: &mut State, output: &Output) -> crate::control::Image {
@@ -2044,5 +2052,316 @@ mod tests {
         state.queue_frame();
         assert!(state.frame_asked.is_some());
         assert!(state.frame_queued());
+    }
+
+    #[derive(Default)]
+    struct RefreshWindowClient {
+        configured: bool,
+        locked: bool,
+    }
+
+    impl
+        wayland_client::Dispatch<
+            wayland_client::protocol::wl_registry::WlRegistry,
+            wayland_client::globals::GlobalListContents,
+        > for RefreshWindowClient
+    {
+        fn event(
+            _: &mut Self,
+            _: &wayland_client::protocol::wl_registry::WlRegistry,
+            _: wayland_client::protocol::wl_registry::Event,
+            _: &wayland_client::globals::GlobalListContents,
+            _: &wayland_client::Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    macro_rules! noop_dispatch {
+        ($($ty:ty),+ $(,)?) => {
+            $(
+                impl wayland_client::Dispatch<$ty, ()> for RefreshWindowClient {
+                    fn event(
+                        _: &mut Self,
+                        _: &$ty,
+                        _: <$ty as wayland_client::Proxy>::Event,
+                        (): &(),
+                        _: &wayland_client::Connection,
+                        _: &wayland_client::QueueHandle<Self>,
+                    ) {
+                    }
+                }
+            )+
+        };
+    }
+
+    noop_dispatch!(
+        wayland_client::protocol::wl_compositor::WlCompositor,
+        wayland_client::protocol::wl_surface::WlSurface,
+        wayland_client::protocol::wl_shm::WlShm,
+        wayland_client::protocol::wl_shm_pool::WlShmPool,
+        wayland_client::protocol::wl_buffer::WlBuffer,
+        wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel,
+        wayland_protocols::xdg::toplevel_tag::v1::client::xdg_toplevel_tag_manager_v1::XdgToplevelTagManagerV1,
+        wayland_protocols::ext::session_lock::v1::client::ext_session_lock_manager_v1::ExtSessionLockManagerV1,
+    );
+
+    impl wayland_client::Dispatch<wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase, ()>
+        for RefreshWindowClient
+    {
+        fn event(
+            _: &mut Self,
+            wm_base: &wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase,
+            event: wayland_protocols::xdg::shell::client::xdg_wm_base::Event,
+            (): &(),
+            _: &wayland_client::Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+            if let wayland_protocols::xdg::shell::client::xdg_wm_base::Event::Ping { serial } =
+                event
+            {
+                wm_base.pong(serial);
+            }
+        }
+    }
+
+    impl
+        wayland_client::Dispatch<wayland_protocols::xdg::shell::client::xdg_surface::XdgSurface, ()>
+        for RefreshWindowClient
+    {
+        fn event(
+            client: &mut Self,
+            surface: &wayland_protocols::xdg::shell::client::xdg_surface::XdgSurface,
+            event: wayland_protocols::xdg::shell::client::xdg_surface::Event,
+            (): &(),
+            _: &wayland_client::Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+            if let wayland_protocols::xdg::shell::client::xdg_surface::Event::Configure { serial } =
+                event
+            {
+                surface.ack_configure(serial);
+                client.configured = true;
+            }
+        }
+    }
+
+    impl
+        wayland_client::Dispatch<
+            wayland_protocols::ext::session_lock::v1::client::ext_session_lock_v1::ExtSessionLockV1,
+            (),
+        > for RefreshWindowClient
+    {
+        fn event(
+            client: &mut Self,
+            _: &wayland_protocols::ext::session_lock::v1::client::ext_session_lock_v1::ExtSessionLockV1,
+            event: wayland_protocols::ext::session_lock::v1::client::ext_session_lock_v1::Event,
+            (): &(),
+            _: &wayland_client::Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+            if matches!(
+                event,
+                wayland_protocols::ext::session_lock::v1::client::ext_session_lock_v1::Event::Locked
+            ) {
+                client.locked = true;
+            }
+        }
+    }
+
+    enum RefreshStep {
+        SetTitle(&'static str),
+        SetAppId(&'static str),
+        SetTag(&'static str),
+        Lock,
+        Unlock,
+        Close,
+    }
+
+    fn spawn_refresh_window_client(
+        client_end: UnixStream,
+        cmd_rx: std::sync::mpsc::Receiver<RefreshStep>,
+        ack_tx: std::sync::mpsc::Sender<()>,
+    ) -> std::thread::JoinHandle<()> {
+        use std::os::fd::AsFd;
+        use wayland_client::{
+            Connection,
+            globals::registry_queue_init,
+            protocol::{wl_compositor::WlCompositor, wl_shm::WlShm},
+        };
+        use wayland_protocols::{
+            ext::session_lock::v1::client::ext_session_lock_manager_v1::ExtSessionLockManagerV1,
+            xdg::{
+                shell::client::xdg_wm_base::XdgWmBase,
+                toplevel_tag::v1::client::xdg_toplevel_tag_manager_v1::XdgToplevelTagManagerV1,
+            },
+        };
+
+        std::thread::spawn(move || {
+            let conn = Connection::from_socket(client_end).expect("wayland connection");
+            let (globals, mut queue) =
+                registry_queue_init::<RefreshWindowClient>(&conn).expect("registry init");
+            let qh = queue.handle();
+            let compositor: WlCompositor = globals.bind(&qh, 1..=6, ()).expect("wl_compositor");
+            let shm: WlShm = globals.bind(&qh, 1..=1, ()).expect("wl_shm");
+            let wm_base: XdgWmBase = globals.bind(&qh, 1..=6, ()).expect("xdg_wm_base");
+            let tags: XdgToplevelTagManagerV1 = globals.bind(&qh, 1..=1, ()).expect("tags");
+            let locker: ExtSessionLockManagerV1 = globals.bind(&qh, 1..=1, ()).expect("locker");
+
+            let surface = compositor.create_surface(&qh, ());
+            let xdg_surface = wm_base.get_xdg_surface(&surface, &qh, ());
+            let toplevel = xdg_surface.get_toplevel(&qh, ());
+            toplevel.set_app_id("org.example.Player".to_owned());
+            toplevel.set_title("Idle".to_owned());
+            surface.commit();
+
+            let mut client = RefreshWindowClient::default();
+            while !client.configured {
+                queue.blocking_dispatch(&mut client).expect("configure");
+            }
+            let file = tempfile::tempfile().expect("shm file");
+            file.set_len(32 * 32 * 4).expect("set len");
+            let pool = shm.create_pool(file.as_fd(), 32 * 32 * 4, &qh, ());
+            let buffer = pool.create_buffer(
+                0,
+                32,
+                32,
+                32 * 4,
+                wayland_client::protocol::wl_shm::Format::Argb8888,
+                &qh,
+                (),
+            );
+            surface.attach(Some(&buffer), 0, 0);
+            surface.commit();
+            queue.roundtrip(&mut client).expect("mapped");
+            ack_tx.send(()).expect("mapped ack");
+
+            let mut active_lock = None;
+            for step in cmd_rx {
+                match step {
+                    RefreshStep::SetTitle(title) => toplevel.set_title(title.to_owned()),
+                    RefreshStep::SetAppId(app_id) => toplevel.set_app_id(app_id.to_owned()),
+                    RefreshStep::SetTag(tag) => tags.set_toplevel_tag(&toplevel, tag.to_owned()),
+                    RefreshStep::Lock => active_lock = Some(locker.lock(&qh, ())),
+                    RefreshStep::Unlock => {
+                        if let Some(lock) = active_lock.take() {
+                            lock.unlock_and_destroy();
+                        }
+                    }
+                    RefreshStep::Close => {
+                        toplevel.destroy();
+                        xdg_surface.destroy();
+                        surface.destroy();
+                    }
+                }
+                queue.roundtrip(&mut client).expect("step roundtrip");
+                ack_tx.send(()).expect("step ack");
+            }
+        })
+    }
+
+    #[test]
+    fn refresh_policy_triggers_on_overview_lock_fullscreen_title_tag_and_close() {
+        let (mut event_loop, mut state, output) = headless_state_sized((800, 600));
+        let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+        state.add_client(server_end);
+
+        let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
+        let (ack_tx, ack_rx) = std::sync::mpsc::channel();
+        let client_thread = spawn_refresh_window_client(client_end, cmd_rx, ack_tx);
+
+        let wait_ack = |state: &mut State, event_loop: &mut EventLoop<'static, State>| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while ack_rx.try_recv().is_err() {
+                assert!(Instant::now() < deadline, "timed out waiting for client");
+                state
+                    .turn(event_loop, Some(Duration::from_millis(5)))
+                    .expect("turn");
+            }
+        };
+
+        wait_ack(&mut state, &mut event_loop);
+        let id = state.shell.windows[0].id;
+
+        let mut desktop = state.shell.desktop.clone();
+        desktop.window_rules = vec![
+            crate::settings::WindowRule {
+                app_id: "org.example.Player".to_owned(),
+                title: "Movie".to_owned(),
+                refresh_cap: Some(48),
+                ..crate::settings::WindowRule::default()
+            },
+            crate::settings::WindowRule {
+                app_id: "org.example.Reader".to_owned(),
+                refresh_cap: Some(60),
+                ..crate::settings::WindowRule::default()
+            },
+            crate::settings::WindowRule {
+                tag: "slow".to_owned(),
+                refresh_cap: Some(30),
+                ..crate::settings::WindowRule::default()
+            },
+        ];
+        state.apply_desktop(desktop);
+        assert_eq!(state.shell.refresh_cap_on(&output), None);
+
+        let before = state.refresh_policy_checks;
+        cmd_tx
+            .send(RefreshStep::SetTitle("Movie Night"))
+            .expect("send");
+        wait_ack(&mut state, &mut event_loop);
+        assert!(state.refresh_policy_checks > before);
+        assert_eq!(state.shell.refresh_cap_on(&output), Some(48));
+
+        let before = state.refresh_policy_checks;
+        state.open_overview();
+        assert!(state.refresh_policy_checks > before);
+        assert_eq!(state.shell.refresh_cap_on(&output), None);
+
+        let before = state.refresh_policy_checks;
+        state.close_overview(None);
+        state.frame();
+        assert!(state.refresh_policy_checks > before);
+        assert_eq!(state.shell.refresh_cap_on(&output), Some(48));
+
+        let before = state.refresh_policy_checks;
+        cmd_tx.send(RefreshStep::Lock).expect("send");
+        wait_ack(&mut state, &mut event_loop);
+        assert!(state.refresh_policy_checks > before);
+        assert_eq!(state.shell.refresh_cap_on(&output), None);
+        state.frame();
+
+        let before = state.refresh_policy_checks;
+        cmd_tx.send(RefreshStep::Unlock).expect("send");
+        wait_ack(&mut state, &mut event_loop);
+        assert!(state.refresh_policy_checks > before);
+        assert_eq!(state.shell.refresh_cap_on(&output), Some(48));
+
+        let before = state.refresh_policy_checks;
+        state.set_fullscreen(id, true);
+        assert!(state.refresh_policy_checks > before);
+
+        let before = state.refresh_policy_checks;
+        cmd_tx
+            .send(RefreshStep::SetAppId("org.example.Reader"))
+            .expect("send");
+        wait_ack(&mut state, &mut event_loop);
+        assert!(state.refresh_policy_checks > before);
+        assert_eq!(state.shell.refresh_cap_on(&output), Some(60));
+
+        let before = state.refresh_policy_checks;
+        cmd_tx.send(RefreshStep::SetTag("slow")).expect("send");
+        wait_ack(&mut state, &mut event_loop);
+        assert!(state.refresh_policy_checks > before);
+        assert_eq!(state.shell.refresh_cap_on(&output), Some(30));
+
+        let before = state.refresh_policy_checks;
+        cmd_tx.send(RefreshStep::Close).expect("send");
+        wait_ack(&mut state, &mut event_loop);
+        assert!(state.refresh_policy_checks > before);
+        assert_eq!(state.shell.refresh_cap_on(&output), None);
+
+        drop(cmd_tx);
+        client_thread.join().expect("client thread");
     }
 }

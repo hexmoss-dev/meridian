@@ -192,6 +192,7 @@ impl State {
             self.focus_back(terminal);
         }
         self.tidy_workspaces();
+        self.tty_refresh_policy();
     }
 
     pub(crate) fn toplevel_committed(&mut self, root: &WlSurface) {
@@ -593,6 +594,7 @@ impl State {
             self.focus_back(terminal);
         }
         self.tidy_workspaces();
+        self.tty_refresh_policy();
     }
 
     /// The window in use: it has the keyboard, unless a layer surface took
@@ -1267,12 +1269,16 @@ impl State {
         let Some(window) = self.shell.window_mut(id) else {
             return;
         };
+        let fullscreen_changed = window.fullscreen_on != fullscreen;
         if floating.is_some() {
             window.floating = floating;
         }
         window.fit = fit;
         window.fullscreen_on = fullscreen;
         self.lay(id);
+        if fullscreen_changed {
+            self.tty_refresh_policy();
+        }
     }
 
     fn lay(&mut self, id: WindowId) {
