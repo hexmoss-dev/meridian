@@ -98,6 +98,8 @@ pub struct Sound {
     pub streams: Vec<Stream>,
     /// Recording what an input hears, by app.
     pub recording_streams: Vec<Stream>,
+    /// Whether any non-event audio playback or recording stream is running.
+    pub active: bool,
     /// Of the device behind the default output and the one behind the
     /// default input.
     pub output_profiles: Profiles,
@@ -541,6 +543,7 @@ struct NodeFacts {
     serial: Option<String>,
     description: Option<String>,
     media_class: String,
+    media_role: Option<String>,
     device: Option<u32>,
     profile_device: Option<i32>,
     app: Option<String>,
@@ -894,12 +897,22 @@ impl Graph {
         });
     }
 
+    fn active_audio(&self) -> bool {
+        self.nodes.iter().any(|(&id, node)| {
+            node.running
+                && self.stream_class(id).is_some_and(|class| {
+                    stream_keeps_awake(class, node.facts.media_role.as_deref())
+                })
+        })
+    }
+
     fn sound(&self) -> Sound {
         let mut sound = Sound {
             outputs: self.endpoints(SINK),
             inputs: self.endpoints(SOURCE),
             streams: self.streams(PLAYING),
             recording_streams: self.streams(RECORDING),
+            active: self.active_audio(),
             output_profiles: self
                 .default_device(SINK)
                 .map(DeviceEntry::profiles)
@@ -1027,6 +1040,20 @@ impl Graph {
 
 fn is_audio_input(media_class: &str) -> bool {
     media_class.starts_with(SOURCE) || media_class.starts_with(DUPLEX)
+}
+
+fn is_event_role(role: Option<&str>) -> bool {
+    role.is_some_and(|role| {
+        role.eq_ignore_ascii_case("notification") || role.eq_ignore_ascii_case("event")
+    })
+}
+
+fn stream_keeps_awake(class: &str, media_role: Option<&str>) -> bool {
+    match class {
+        PLAYING => !is_event_role(media_role),
+        RECORDING => true,
+        _ => false,
+    }
 }
 
 fn recording_label(
@@ -1172,6 +1199,7 @@ fn follow_node(proxy: &Node, id: u32, graph: Weak<RefCell<Graph>>) -> NodeListen
                 serial: prop(props, "object.serial").map(str::to_owned),
                 description: prop(props, "node.description").map(str::to_owned),
                 media_class: prop(props, "media.class").unwrap_or_default().to_owned(),
+                media_role: prop(props, "media.role").map(str::to_owned),
                 device: prop(props, "device.id").and_then(|id| id.parse().ok()),
                 profile_device: prop(props, "card.profile.device").and_then(|id| id.parse().ok()),
                 app: prop(props, "application.name").map(str::to_owned),
@@ -1454,5 +1482,19 @@ mod tests {
             params.routes.iter().map(|r| r.device).collect::<Vec<_>>(),
             [3]
         );
+    }
+
+    #[test]
+    fn stream_keeps_awake_filters_notification_and_event_roles() {
+        assert!(stream_keeps_awake(PLAYING, None));
+        assert!(stream_keeps_awake(PLAYING, Some("Music")));
+        assert!(stream_keeps_awake(PLAYING, Some("Movie")));
+        assert!(!stream_keeps_awake(PLAYING, Some("Notification")));
+        assert!(!stream_keeps_awake(PLAYING, Some("notification")));
+        assert!(!stream_keeps_awake(PLAYING, Some("Event")));
+        assert!(!stream_keeps_awake(PLAYING, Some("event")));
+        assert!(stream_keeps_awake(RECORDING, None));
+        assert!(stream_keeps_awake(RECORDING, Some("Notification")));
+        assert!(!stream_keeps_awake(SINK, None));
     }
 }

@@ -202,6 +202,22 @@ impl Backlight {
             .join(&self.name)
             .join("actual_brightness")
     }
+
+    fn bl_power(&self, sysfs: &Path) -> PathBuf {
+        sysfs
+            .join("class/backlight")
+            .join(&self.name)
+            .join("bl_power")
+    }
+
+    /// Reads `actual_brightness` only while the backlight is powered on,
+    /// ignoring blanking transitions that report `0` or non-zero `bl_power`.
+    fn lit_actual(&self, sysfs: &Path) -> Option<u32> {
+        if number(&self.bl_power(sysfs)).is_some_and(|power| power != 0) {
+            return None;
+        }
+        number(&self.actual(sysfs)).filter(|&value| value > 0)
+    }
 }
 
 fn built_in_connector(sysfs: &Path) -> Option<String> {
@@ -693,7 +709,7 @@ impl Shared {
         let Some(value) = self
             .backlight
             .as_ref()
-            .and_then(|backlight| number(&backlight.actual(&self.sysfs)))
+            .and_then(|backlight| backlight.lit_actual(&self.sysfs))
         else {
             return false;
         };
@@ -1076,5 +1092,31 @@ mod tests {
             plan(&[], Target::Main, 0.5, Rules::default()),
             Some((Vec::new(), 0.5))
         );
+    }
+
+    #[test]
+    fn lit_actual_ignores_blanking_zero_and_powered_down_backlight() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let dir_bl = root.join("class/backlight/panel");
+        std::fs::create_dir_all(&dir_bl).expect("create backlight dir");
+        let backlight = super::Backlight {
+            name: "panel".to_owned(),
+            max: 100,
+            connector: "DSI-1".to_owned(),
+        };
+
+        std::fs::write(dir_bl.join("actual_brightness"), "40\n").expect("write actual");
+        assert_eq!(backlight.lit_actual(root), Some(40));
+
+        std::fs::write(dir_bl.join("actual_brightness"), "0\n").expect("write zero");
+        assert_eq!(backlight.lit_actual(root), None);
+
+        std::fs::write(dir_bl.join("actual_brightness"), "40\n").expect("restore actual");
+        std::fs::write(dir_bl.join("bl_power"), "4\n").expect("write bl_power off");
+        assert_eq!(backlight.lit_actual(root), None);
+
+        std::fs::write(dir_bl.join("bl_power"), "0\n").expect("write bl_power on");
+        assert_eq!(backlight.lit_actual(root), Some(40));
     }
 }
