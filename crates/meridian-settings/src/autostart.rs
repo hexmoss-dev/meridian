@@ -10,11 +10,16 @@ use std::{
     rc::Rc,
 };
 
-use meridian_desktop::{DesktopEntry, KeyFile, defaults::config_folders, entry::current_desktops};
+use meridian_desktop::{
+    DesktopEntry, KeyFile, StartupWindowMode,
+    defaults::config_folders,
+    entry::{current_desktops, set_launch_args, set_startup_window_mode},
+};
 use meridian_toolkit::{
     Align, Axis, Insets, Keysym, Paint, Sender, View, Widget, WidgetAccess, WidgetInput,
-    WidgetLayout, WidgetLook, card_list, column, desktop_icon, dialog, icon, label, list_row,
-    overlay, row, scroll, search_entry, section, sections, switch,
+    WidgetLayout, WidgetLook, card_list, column, combo_row, desktop_icon, dialog, entry, entry_row,
+    form_dialog, icon, label, list_row, overlay, paint, row, scroll, search_entry, section,
+    sections, switch,
 };
 
 use crate::{
@@ -25,7 +30,13 @@ use crate::{
 const GROUP: &str = "Desktop Entry";
 const ADD_WIDTH: f32 = 420.0;
 const ADD_HEIGHT: f32 = 480.0;
+const EDIT_WIDTH: f32 = 460.0;
 const APP: f32 = 44.0;
+const MODES: [StartupWindowMode; 3] = [
+    StartupWindowMode::Normal,
+    StartupWindowMode::Minimized,
+    StartupWindowMode::Hidden,
+];
 
 /// An entry the session starts here, as the first directory holding it
 /// has it.
@@ -37,15 +48,32 @@ pub struct Entry {
 }
 
 #[derive(Clone)]
+pub enum EditMessage {
+    Open(OsString),
+    Mode(StartupWindowMode),
+    Args(String),
+    Save,
+}
+
+#[derive(Clone)]
 pub enum Message {
     Entries(u64, Rc<[Entry]>),
     Apps(Rc<[DesktopEntry]>),
     Hide(OsString, Option<PathBuf>, bool),
     Remove(OsString),
+    Edit(EditMessage),
     Adding,
     Search(String),
     Add(DesktopEntry),
     Close,
+}
+
+struct EditForm {
+    name: OsString,
+    source: PathBuf,
+    title: String,
+    mode: StartupWindowMode,
+    launch_args: String,
 }
 
 struct Autostart {
@@ -53,6 +81,7 @@ struct Autostart {
     generation: u64,
     entries: Vec<Entry>,
     adding: Option<(Vec<DesktopEntry>, String)>,
+    editing: Option<EditForm>,
 }
 
 pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
@@ -71,6 +100,7 @@ pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
         generation,
         entries: Vec::new(),
         adding: None,
+        editing: None,
     })
 }
 
@@ -156,6 +186,69 @@ impl Autostart {
             }
         });
     }
+
+    fn start_editing(&mut self, name: &OsString) {
+        let Some(entry) = self.entries.iter().find(|entry| entry.name == *name) else {
+            return;
+        };
+        self.adding = None;
+        self.editing = Some(EditForm {
+            name: entry.name.clone(),
+            source: entry.info.path().to_owned(),
+            title: entry.info.name(),
+            mode: entry.info.startup_window_mode(),
+            launch_args: entry.info.launch_args().unwrap_or_default(),
+        });
+    }
+
+    fn save_editing(&mut self) {
+        if !self.editing.as_ref().is_some_and(can_save_edit) {
+            return;
+        }
+        let Some(form) = self.editing.take() else {
+            return;
+        };
+        self.update_entries(move || {
+            save_entry_options(&form.name, &form.source, form.mode, &form.launch_args);
+        });
+    }
+
+    fn update_edit(&mut self, message: &EditMessage) {
+        match message {
+            EditMessage::Open(name) => self.start_editing(name),
+            EditMessage::Mode(mode) => {
+                if let Some(form) = &mut self.editing {
+                    form.mode = *mode;
+                }
+            }
+            EditMessage::Args(args) => {
+                if let Some(form) = &mut self.editing {
+                    form.launch_args.clone_from(args);
+                }
+            }
+            EditMessage::Save => self.save_editing(),
+        }
+    }
+
+    fn start_adding(&mut self) {
+        self.editing = None;
+        self.adding = Some((Vec::new(), String::new()));
+        let reply = self.sender.clone();
+        meridian_loop::spawn(async move {
+            if let Ok(apps) = meridian_loop::off_thread(|| {
+                let mut apps: Vec<DesktopEntry> = meridian_desktop::apps::all()
+                    .into_iter()
+                    .filter(DesktopEntry::shows)
+                    .collect();
+                apps.sort_by_cached_key(|app| app.name().to_lowercase());
+                apps
+            })
+            .await
+            {
+                reply.send(Shown::Autostart(Message::Apps(apps.into())));
+            }
+        });
+    }
 }
 
 impl Page for Autostart {
@@ -166,11 +259,10 @@ impl Page for Autostart {
             _ => return,
         };
         match message {
-            Message::Entries(generation, listed) => {
-                if *generation == self.generation {
-                    self.entries = listed.to_vec();
-                }
+            Message::Entries(generation, listed) if *generation == self.generation => {
+                self.entries = listed.to_vec();
             }
+            Message::Entries(..) => {}
             Message::Apps(apps) => {
                 if let Some((listed, _)) = &mut self.adding {
                     *listed = apps.to_vec();
@@ -182,31 +274,10 @@ impl Page for Autostart {
             }
             Message::Remove(name) => {
                 let name = name.clone();
-                self.update_entries(move || {
-                    let path = user_directory().join(&name);
-                    if let Err(error) = std::fs::remove_file(&path) {
-                        tracing::warn!("cannot remove {}: {error}", path.display());
-                    }
-                });
+                self.update_entries(move || remove_user_entry(&name));
             }
-            Message::Adding => {
-                self.adding = Some((Vec::new(), String::new()));
-                let reply = self.sender.clone();
-                meridian_loop::spawn(async move {
-                    if let Ok(apps) = meridian_loop::off_thread(|| {
-                        let mut apps: Vec<DesktopEntry> = meridian_desktop::apps::all()
-                            .into_iter()
-                            .filter(DesktopEntry::shows)
-                            .collect();
-                        apps.sort_by_cached_key(|app| app.name().to_lowercase());
-                        apps
-                    })
-                    .await
-                    {
-                        reply.send(Shown::Autostart(Message::Apps(apps.into())));
-                    }
-                });
-            }
+            Message::Edit(edit) => self.update_edit(edit),
+            Message::Adding => self.start_adding(),
             Message::Search(text) => {
                 if let Some((_, search)) = &mut self.adding {
                     search.clone_from(text);
@@ -217,7 +288,10 @@ impl Page for Autostart {
                 self.adding = None;
                 self.update_entries(move || start_at_login(&app));
             }
-            Message::Close => self.adding = None,
+            Message::Close => {
+                self.adding = None;
+                self.editing = None;
+            }
         }
     }
 
@@ -250,7 +324,7 @@ impl Page for Autostart {
             tr!("apps-started-each-time-you-log")
         };
         let rows = |entries: Vec<&Entry>| {
-            (!entries.is_empty()).then(|| card_list(entries.into_iter().map(entry_row)))
+            (!entries.is_empty()).then(|| card_list(entries.into_iter().map(autostart_row)))
         };
         let mut groups = vec![
             section(tr!("added-by-you"))
@@ -270,68 +344,150 @@ impl Page for Autostart {
         sections(groups).into()
     }
 
-    fn dialog(&self, _: &Ui) -> Option<View<Shown>> {
+    fn dialog(&self, ui: &Ui) -> Option<View<Shown>> {
+        if let Some(form) = &self.editing {
+            return Some(edit_dialog(ui, form));
+        }
         let (apps, search) = self.adding.as_ref()?;
-        let searched = search.trim().to_lowercase();
-        let found: Vec<&DesktopEntry> = apps
-            .iter()
-            .filter(|app| searched.is_empty() || app.name().to_lowercase().contains(&searched))
-            .collect();
-        let first = found.first().map(|&app| app.clone());
-        let list = column(found.into_iter().map(|app| {
-            overlay![
-                row![
-                    app_icon(app).align(Align::Center, Align::Center),
-                    label(app.name())
-                        .ellipsize()
-                        .align(Align::Start, Align::Center)
-                        .expand_width(),
-                ]
-                .spacing(12.0)
-                .margin(Insets {
-                    left: 12.0,
-                    right: 12.0,
-                    ..Insets::default()
-                })
-            ]
-            .min_size(0.0, APP)
-            .radius(8.0)
-            .hover_background(Paint::Foreground(0.05))
-            .pressed_background(Paint::Foreground(0.1))
-            .on_press(Shown::Autostart(Message::Add(app.clone())))
-            .key(app.id().to_owned())
-        }))
-        .arrow_navigation();
-        let content = column![
-            search_entry(search, tr!("search-apps"), |text| {
-                Shown::Autostart(Message::Search(text))
-            })
-            .autofocus()
-            .key("search"),
-            scroll(Axis::Down, list).expand().key("list"),
-        ]
-        .spacing(6.0)
-        .margin(Insets::all(6.0))
-        .min_size(0.0, ADD_HEIGHT)
-        .on_key(move |keystroke| {
-            let entered =
-                keystroke.pressed && matches!(keystroke.keysym, Keysym::Return | Keysym::KP_Enter);
-            entered
-                .then(|| first.clone())
-                .flatten()
-                .map(|app| Shown::Autostart(Message::Add(app)))
-        });
-        Some(
-            dialog(tr!("add-an-app"), Shown::Autostart(Message::Close), content)
-                .width(ADD_WIDTH)
-                .into(),
-        )
+        Some(add_dialog(apps, search))
     }
 }
 
-fn entry_row(entry: &Entry) -> View<Shown> {
+fn can_save_edit(form: &EditForm) -> bool {
+    let trimmed = form.launch_args.trim();
+    trimmed.is_empty() || meridian_desktop::exec::split(trimmed).is_some()
+}
+
+fn add_dialog(apps: &[DesktopEntry], search: &str) -> View<Shown> {
+    let searched = search.trim().to_lowercase();
+    let found: Vec<&DesktopEntry> = apps
+        .iter()
+        .filter(|app| searched.is_empty() || app.name().to_lowercase().contains(&searched))
+        .collect();
+    let first = found.first().map(|&app| app.clone());
+    let list = column(found.into_iter().map(|app| {
+        overlay![
+            row![
+                app_icon(app).align(Align::Center, Align::Center),
+                label(app.name())
+                    .ellipsize()
+                    .align(Align::Start, Align::Center)
+                    .expand_width(),
+            ]
+            .spacing(12.0)
+            .margin(Insets {
+                left: 12.0,
+                right: 12.0,
+                ..Insets::default()
+            })
+        ]
+        .min_size(0.0, APP)
+        .radius(8.0)
+        .hover_background(Paint::Foreground(0.05))
+        .pressed_background(Paint::Foreground(0.1))
+        .on_press(Shown::Autostart(Message::Add(app.clone())))
+        .key(app.id().to_owned())
+    }))
+    .arrow_navigation();
+    let content = column![
+        search_entry(search, tr!("search-apps"), |text| {
+            Shown::Autostart(Message::Search(text))
+        })
+        .autofocus()
+        .key("search"),
+        scroll(Axis::Down, list).expand().key("list"),
+    ]
+    .spacing(6.0)
+    .margin(Insets::all(6.0))
+    .min_size(0.0, ADD_HEIGHT)
+    .on_key(move |keystroke| {
+        let entered =
+            keystroke.pressed && matches!(keystroke.keysym, Keysym::Return | Keysym::KP_Enter);
+        entered
+            .then(|| first.clone())
+            .flatten()
+            .map(|app| Shown::Autostart(Message::Add(app)))
+    });
+    dialog(tr!("add-an-app"), Shown::Autostart(Message::Close), content)
+        .width(ADD_WIDTH)
+        .into()
+}
+
+fn edit_dialog(ui: &Ui, form: &EditForm) -> View<Shown> {
+    let selected = MODES
+        .iter()
+        .position(|&mode| mode == form.mode)
+        .unwrap_or(0);
+    let mode_row: View<Shown> = combo_row(
+        tr!("startup-window"),
+        &[
+            tr!("startup-window-normal"),
+            tr!("startup-window-minimized"),
+            tr!("startup-window-hidden"),
+        ],
+        selected,
+        |index| Shown::Autostart(Message::Edit(EditMessage::Mode(MODES[index]))),
+    )
+    .subtitle(tr!("how-this-app-opens-at-login"))
+    .key("startup-window")
+    .into();
+    let mut rows = vec![mode_row];
+    if form.mode == StartupWindowMode::Hidden {
+        let warning = icon("dialog-warning-symbolic", 16.0).foreground(paint::WARNING_TEXT);
+        rows.push(
+            list_row(tr!("hidden-requires-tray-title"))
+                .subtitle(tr!("hidden-requires-tray-note"))
+                .prefix(warning)
+                .key("hidden-caution")
+                .into(),
+        );
+    }
+    let args_field = entry(&form.launch_args)
+        .on_input(|text| Shown::Autostart(Message::Edit(EditMessage::Args(text))))
+        .on_submit(Shown::Autostart(Message::Edit(EditMessage::Save)))
+        .align(Align::Fill, Align::Center);
+    rows.push(
+        entry_row(tr!("launch-arguments"), args_field)
+            .subtitle(tr!("extra-arguments-passed-at-login"))
+            .key("launch-arguments")
+            .into(),
+    );
+    let content = sections([section("").rows(rows).key("options")])
+        .scrolled()
+        .max_content_size(ui.dialog_room());
+    form_dialog(form.title.clone(), content)
+        .width(EDIT_WIDTH)
+        .cancel(tr!("cancel"), Shown::Autostart(Message::Close))
+        .confirm(
+            tr!("save"),
+            can_save_edit(form).then_some(Shown::Autostart(Message::Edit(EditMessage::Save))),
+        )
+        .into()
+}
+
+fn entry_subtitle(info: &DesktopEntry) -> String {
+    let mut parts = Vec::new();
+    match info.startup_window_mode() {
+        StartupWindowMode::Normal => {}
+        StartupWindowMode::Minimized => parts.push(tr!("starts-minimized")),
+        StartupWindowMode::Hidden => parts.push(tr!("starts-hidden")),
+    }
+    if info.launch_args().is_some() {
+        parts.push(tr!("custom-launch-arguments"));
+    }
+    if let Some(comment) = info.comment().filter(|comment| !comment.is_empty()) {
+        parts.push(comment);
+    }
+    parts.join(" · ")
+}
+
+fn autostart_row(entry: &Entry) -> View<Shown> {
     let info = &entry.info;
-    let mut suffixes = Vec::new();
+    let mut suffixes = vec![row_button(
+        "document-edit-symbolic",
+        &tr!("edit"),
+        Shown::Autostart(Message::Edit(EditMessage::Open(entry.name.clone()))),
+    )];
     if !entry.system {
         suffixes.push(row_button(
             "user-trash-symbolic",
@@ -347,7 +503,7 @@ fn entry_row(entry: &Entry) -> View<Shown> {
     ));
     suffixes.push(switch(shown).align(Align::Center, Align::Center));
     list_row(info.name())
-        .subtitle(info.comment().unwrap_or_default())
+        .subtitle(entry_subtitle(info))
         .prefix(app_icon(info))
         .suffixes(suffixes)
         .on_press(hide)
@@ -362,20 +518,53 @@ fn app_icon(app: &DesktopEntry) -> View<Shown> {
     )
 }
 
-fn set_hidden(name: &OsString, source: Option<&Path>, hidden: bool) {
+fn remove_user_entry(name: &OsString) {
     let path = user_directory().join(name);
-    let loaded = KeyFile::load(&path).or_else(|error| match source {
+    if let Err(error) = std::fs::remove_file(&path) {
+        tracing::warn!("cannot remove {}: {error}", path.display());
+    }
+}
+
+fn load_or_copy(path: &Path, source: Option<&Path>) -> Option<KeyFile> {
+    let loaded = KeyFile::load(path).or_else(|error| match source {
         Some(source) => KeyFile::load(source),
         None => Err(error),
     });
-    let mut keyfile = match loaded {
-        Ok(keyfile) => keyfile,
+    match loaded {
+        Ok(keyfile) => Some(keyfile),
         Err(error) => {
             tracing::warn!("cannot read {}: {error}", path.display());
-            return;
+            None
         }
+    }
+}
+
+fn set_hidden(name: &OsString, source: Option<&Path>, hidden: bool) {
+    let path = user_directory().join(name);
+    let Some(mut keyfile) = load_or_copy(&path, source) else {
+        return;
     };
     keyfile.set_boolean(GROUP, "Hidden", hidden);
+    save(&keyfile, &path);
+}
+
+fn save_entry_options(name: &OsString, source: &Path, mode: StartupWindowMode, launch_args: &str) {
+    save_entry_options_in(&user_directory(), name, source, mode, launch_args);
+}
+
+fn save_entry_options_in(
+    user_dir: &Path,
+    name: &OsString,
+    source: &Path,
+    mode: StartupWindowMode,
+    launch_args: &str,
+) {
+    let path = user_dir.join(name);
+    let Some(mut keyfile) = load_or_copy(&path, Some(source)) else {
+        return;
+    };
+    set_startup_window_mode(&mut keyfile, mode);
+    set_launch_args(&mut keyfile, launch_args);
     save(&keyfile, &path);
 }
 
@@ -438,5 +627,130 @@ fn save(keyfile: &KeyFile, path: &Path) {
         .and_then(|()| keyfile.save(path));
     if let Err(error) = saved {
         tracing::warn!("cannot write {}: {error}", path.display());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use meridian_toolkit::{App, Body, Context, Page as ToolkitPage, testing::AppDriver};
+
+    use super::*;
+
+    struct AutostartHarness {
+        page: Autostart,
+        ui: Ui,
+    }
+
+    impl App for AutostartHarness {
+        type Message = Shown;
+
+        fn update(&mut self, message: Self::Message) {
+            self.page.update(&self.ui, &message);
+        }
+
+        fn body(&self, _cx: &Context) -> Body<Self::Message> {
+            Body::page(ToolkitPage::new(self.page.view(&self.ui))).over(self.page.dialog(&self.ui))
+        }
+    }
+
+    fn sample_entry(dir: &Path, name: &str, extra: &str) -> Entry {
+        let path = dir.join(name);
+        std::fs::write(
+            &path,
+            format!(
+                "[Desktop Entry]\nType=Application\nName=Notes\nComment=Notes to self\nExec=notes %U\n{extra}"
+            ),
+        )
+        .expect("entry written");
+        let info = DesktopEntry::load(name, &path).expect("entry loaded");
+        Entry {
+            name: OsString::from(name),
+            info,
+            system: false,
+        }
+    }
+
+    #[test]
+    fn edit_dialog_shows_caution_only_for_hidden_and_validates_launch_args() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let entry = sample_entry(dir.path(), "notes.desktop", "");
+        let mut driver = AppDriver::new(|sender| AutostartHarness {
+            page: Autostart {
+                sender,
+                generation: 1,
+                entries: vec![entry],
+                adding: None,
+                editing: None,
+            },
+            ui: Ui::default(),
+        });
+
+        driver.send(Shown::Autostart(Message::Edit(EditMessage::Open(
+            OsString::from("notes.desktop"),
+        ))));
+        assert!(driver.shows("Startup Window"));
+        assert!(driver.shows("Launch Arguments"));
+        assert!(!driver.shows("Requires a tray icon"));
+
+        driver.send(Shown::Autostart(Message::Edit(EditMessage::Mode(
+            StartupWindowMode::Hidden,
+        ))));
+        assert!(driver.shows("Requires a tray icon"));
+        assert!(driver.shows(
+            "Intended for apps with a tray icon. If none appears at login, the window falls back to minimized."
+        ));
+
+        driver.send(Shown::Autostart(Message::Edit(EditMessage::Mode(
+            StartupWindowMode::Minimized,
+        ))));
+        assert!(!driver.shows("Requires a tray icon"));
+
+        driver.send(Shown::Autostart(Message::Edit(EditMessage::Args(
+            "--unclosed \"quote".to_owned(),
+        ))));
+        assert!(driver.with(|h| !can_save_edit(h.page.editing.as_ref().expect("form"))));
+
+        driver.send(Shown::Autostart(Message::Edit(EditMessage::Args(
+            "--tray \"with space\"".to_owned(),
+        ))));
+        assert!(driver.with(|h| can_save_edit(h.page.editing.as_ref().expect("form"))));
+    }
+
+    #[test]
+    fn save_entry_options_persists_mode_args_and_updates_subtitle() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let system = root.path().join("system");
+        let user = root.path().join("user");
+        std::fs::create_dir_all(&system).expect("system dir");
+        let source_entry = sample_entry(&system, "chat.desktop", "");
+        let name = OsString::from("chat.desktop");
+
+        save_entry_options_in(
+            &user,
+            &name,
+            source_entry.info.path(),
+            StartupWindowMode::Hidden,
+            "--start-minimized",
+        );
+        let saved_path = user.join("chat.desktop");
+        let saved = DesktopEntry::load("chat.desktop", &saved_path).expect("saved entry");
+        assert_eq!(saved.startup_window_mode(), StartupWindowMode::Hidden);
+        assert_eq!(saved.launch_args().as_deref(), Some("--start-minimized"));
+        assert_eq!(saved.exec().as_deref(), Some("notes %U"));
+        assert_eq!(
+            entry_subtitle(&saved),
+            "Starts hidden · Custom arguments · Notes to self"
+        );
+
+        save_entry_options_in(&user, &name, &saved_path, StartupWindowMode::Minimized, "");
+        let updated = DesktopEntry::load("chat.desktop", &saved_path).expect("updated entry");
+        assert_eq!(updated.startup_window_mode(), StartupWindowMode::Minimized);
+        assert_eq!(updated.launch_args(), None);
+        assert_eq!(entry_subtitle(&updated), "Starts minimized · Notes to self");
+
+        save_entry_options_in(&user, &name, &saved_path, StartupWindowMode::Normal, "");
+        let raw = std::fs::read_to_string(&saved_path).expect("raw desktop");
+        assert!(!raw.contains("X-Meridian-Start-In-Background"));
+        assert!(!raw.contains("X-Meridian-Launch-Args"));
     }
 }

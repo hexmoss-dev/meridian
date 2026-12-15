@@ -63,3 +63,56 @@ fn an_app_found_by_typing_is_added() {
             .is_some_and(|entry| entry.contains("Name=Zeta Chat") && !entry.contains("Hidden"))
     });
 }
+
+#[test]
+fn editing_an_entry_saves_startup_window_mode_and_launch_args() {
+    let settings = open();
+    let (edit_x, edit_y) = settings.place_within(&[NOTES], Role::Button, "Edit");
+    settings.click_to_open(edit_x, edit_y);
+
+    let (mode_x, mode_y) = settings.place(Role::ComboBox, "Startup Window");
+    settings.click_to_open(mode_x, mode_y);
+    settings.click_on(Role::RadioMenuItem, "Hidden");
+
+    wait_until("caution note shown for hidden mode", || {
+        settings
+            .session
+            .access()
+            .views("meridian-settings")
+            .iter()
+            .any(|view| view.name.contains("Requires a tray icon"))
+    });
+
+    settings.click_on(Role::Entry, "Launch Arguments");
+    settings.session.compositor().type_text("--start-minimized");
+    settings.click_on(Role::Button, "Save");
+
+    wait_until("hidden mode and launch args saved", || {
+        user_entry(&settings, "notes.desktop").is_some_and(|entry| {
+            entry.contains("X-Meridian-Start-In-Background=hidden")
+                && entry.contains("X-Meridian-Launch-Args=--start-minimized")
+        })
+    });
+
+    let (edit_x, edit_y) = settings.place_within(&[NOTES], Role::Button, "Edit");
+    settings.click_to_open(edit_x, edit_y);
+    let (mode_x, mode_y) = settings.place(Role::ComboBox, "Startup Window");
+    settings.click_to_open(mode_x, mode_y);
+    settings.click_on(Role::RadioMenuItem, "Minimized");
+    wait_until("caution note hidden for minimized mode", || {
+        !settings
+            .session
+            .access()
+            .views("meridian-settings")
+            .iter()
+            .any(|view| view.name.contains("Requires a tray icon"))
+    });
+    settings.click_on(Role::Button, "Save");
+
+    wait_until("minimized mode saved", || {
+        user_entry(&settings, "notes.desktop").is_some_and(|entry| {
+            entry.contains("X-Meridian-Start-In-Background=minimized")
+                && entry.contains("X-Meridian-Launch-Args=--start-minimized")
+        })
+    });
+}
