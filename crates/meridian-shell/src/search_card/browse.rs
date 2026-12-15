@@ -10,8 +10,8 @@ use meridian_desktop::DesktopEntry;
 use meridian_locale::tr;
 use meridian_toolkit::{
     Align, Axis, Font, Insets, Keysym, MenuItem, Side, View, Widget, WidgetAccess, WidgetInput,
-    WidgetLayout, WidgetLook, column, label, lazy_grid, menu, overlay, row, scroll,
-    surface::WidgetMaterial,
+    WidgetLayout, WidgetLook, column, label, lazy_grid, menu, overlay, scroll,
+    surface::WidgetMaterial, wrap_box,
 };
 
 use super::{
@@ -130,13 +130,10 @@ impl Card {
                 )
             }),
         );
-        scroll(
-            Axis::Across,
-            row(chips).spacing(CHIP_SPACING).margin(CHIPS_PADDING),
-        )
-        .hide_scrollbar()
-        .max_content_size(f32::INFINITY)
-        .into()
+        wrap_box(chips)
+            .spacing(CHIP_SPACING)
+            .margin(CHIPS_PADDING)
+            .into()
     }
 
     pub(super) fn shelves_view(&self, columns: usize, width: f32) -> View<Message> {
