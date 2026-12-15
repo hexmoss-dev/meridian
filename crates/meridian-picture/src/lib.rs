@@ -34,6 +34,12 @@ const LIBEXECDIR: &str = match option_env!("LIBEXECDIR") {
 
 /// Matches the sandboxed loader's 1 GiB decoded image cap.
 const MAX_DECODED_BYTES: u64 = 1 << 30;
+/// Single-picture output header: width, height, and drawing flag as LE `u32`s.
+const PICTURE_HEADER_BYTES: usize = 12;
+/// Bounds reads from the loader output memfd to the 12-byte header,
+/// `MAX_DECODED_BYTES` of RGBA pixels, plus one sentinel byte so oversized
+/// output is rejected without reading unbounded data.
+const MAX_LOADER_OUTPUT_BYTES: u64 = MAX_DECODED_BYTES + PICTURE_HEADER_BYTES as u64 + 1;
 
 /// The most loaders running at once in a process. Decoding is the
 /// processor's work, so more than it has cores gains nothing, and each may
@@ -285,27 +291,49 @@ pub async fn load_bytes(
     .map_err(|_| io::Error::other("picture writer panicked"))
     .and_then(|res| res)
     .map_err(LoadError::Handover)?;
-    taken(written_from_file(input, &arguments).await?)
+    let pixels = run_loader(input, &arguments).await?;
+    read_picture_from_memfd(pixels).await
 }
 
 async fn loaded(path: &Path, arguments: &[String]) -> Result<Picture, LoadError> {
-    taken(written(path, arguments).await?)
+    let file = open_regular_file(path).await?;
+    let pixels = run_loader(file, arguments).await?;
+    read_picture_from_memfd(pixels).await
+}
+
+async fn open_regular_file(path: &Path) -> Result<File, LoadError> {
+    let path = path.to_path_buf();
+    meridian_loop::off_thread(move || {
+        // A pipe or a device would keep the loader reading for good, and a
+        // pipe would not even open until written to.
+        let file = File::options()
+            .read(true)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+            .open(&path)?;
+        if !file.metadata()?.is_file() {
+            return Err(LoadError::NotFile);
+        }
+        Ok(file)
+    })
+    .await
+    .map_err(|_| LoadError::File(io::Error::other("picture opener panicked")))?
 }
 
 async fn written(path: &Path, arguments: &[String]) -> Result<Vec<u8>, LoadError> {
-    // A pipe or a device would keep the loader reading for good, and a
-    // pipe would not even open until written to.
-    let file = File::options()
-        .read(true)
-        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
-        .open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(LoadError::NotFile);
-    }
-    written_from_file(file, arguments).await
+    let file = open_regular_file(path).await?;
+    let pixels = run_loader(file, arguments).await?;
+    meridian_loop::off_thread(move || {
+        let mut pixels = pixels;
+        pixels.rewind()?;
+        read_bounded(pixels, MAX_LOADER_OUTPUT_BYTES)
+    })
+    .await
+    .map_err(|_| io::Error::other("picture reader panicked"))
+    .and_then(|res| res)
+    .map_err(LoadError::Handover)
 }
 
-async fn written_from_file(file: File, arguments: &[String]) -> Result<Vec<u8>, LoadError> {
+async fn run_loader(file: File, arguments: &[String]) -> Result<File, LoadError> {
     // The pixels are written to memory and read once the loader is done:
     // through a pipe, a wallpaper's many megabytes take a wake of this
     // loop for every few kilobytes.
@@ -341,17 +369,24 @@ async fn written_from_file(file: File, arguments: &[String]) -> Result<Vec<u8>, 
             }
         });
     }
+    Ok(pixels)
+}
+
+async fn read_picture_from_memfd(pixels: File) -> Result<Picture, LoadError> {
     meridian_loop::off_thread(move || {
         let mut pixels = pixels;
-        let mut written = Vec::new();
         pixels.rewind()?;
-        pixels.read_to_end(&mut written)?;
-        io::Result::Ok(written)
+        read_picture_with_limit(pixels, MAX_DECODED_BYTES)
     })
     .await
-    .map_err(|_| io::Error::other("picture reader panicked"))
-    .and_then(|res| res)
-    .map_err(LoadError::Handover)
+    .map_err(|_| LoadError::Handover(io::Error::other("picture reader panicked")))?
+    .map_err(LoadError::Handover)?
+}
+
+fn read_bounded(reader: impl Read, limit: u64) -> io::Result<Vec<u8>> {
+    let mut written = Vec::new();
+    reader.take(limit).read_to_end(&mut written)?;
+    Ok(written)
 }
 
 struct Turn(&'static async_channel::Sender<()>);
@@ -395,35 +430,51 @@ fn pixel_bytes(width: u32, height: u32) -> Option<usize> {
     usize::try_from(bytes).ok()
 }
 
-fn taken(mut written: Vec<u8>) -> Result<Picture, LoadError> {
-    let side = |at: usize| {
-        written
-            .get(at..at + 4)
-            .and_then(|bytes| bytes.try_into().ok())
-            .map(u32::from_le_bytes)
-    };
-    let (Some(width), Some(height), Some(drawing)) = (side(0), side(4), side(8)) else {
-        return Err(LoadError::Short {
-            width: 0,
-            height: 0,
-            length: written.len(),
-        });
-    };
-    let length = written.len() - 12;
-    if pixel_bytes(width, height) != Some(length) {
-        return Err(LoadError::Short {
+fn read_picture_with_limit(
+    mut reader: impl Read,
+    max_decoded: u64,
+) -> io::Result<Result<Picture, LoadError>> {
+    let mut header = [0_u8; PICTURE_HEADER_BYTES];
+    let mut header_len = 0;
+    while header_len < header.len() {
+        match reader.read(&mut header[header_len..]) {
+            Ok(0) => {
+                return Ok(Err(LoadError::Short {
+                    width: 0,
+                    height: 0,
+                    length: header_len,
+                }));
+            }
+            Ok(count) => header_len += count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let width = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
+    let height = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
+    let drawing = u32::from_le_bytes([header[8], header[9], header[10], header[11]]);
+    let Some(expected) = pixel_bytes(width, height).filter(|&bytes| bytes as u64 <= max_decoded)
+    else {
+        return Ok(Err(LoadError::Short {
             width,
             height,
-            length,
-        });
+            length: 0,
+        }));
+    };
+    let pixels = read_bounded(reader, max_decoded.saturating_add(1))?;
+    if pixels.len() != expected {
+        return Ok(Err(LoadError::Short {
+            width,
+            height,
+            length: pixels.len(),
+        }));
     }
-    written.drain(..12);
-    Ok(Picture {
+    Ok(Ok(Picture {
         width,
         height,
-        pixels: written,
+        pixels,
         drawing: drawing == 1,
-    })
+    }))
 }
 
 fn frames_taken(written: &[u8]) -> Result<Frames, LoadError> {
@@ -479,7 +530,13 @@ fn frames_taken(written: &[u8]) -> Result<Frames, LoadError> {
 mod tests {
     use std::time::Duration;
 
-    use super::{LoadError, Picture, frames_taken, pixel_bytes, taken};
+    use super::{
+        LoadError, MAX_DECODED_BYTES, Picture, frames_taken, pixel_bytes, read_picture_with_limit,
+    };
+
+    fn read_picture(bytes: &[u8]) -> Result<Picture, LoadError> {
+        read_picture_with_limit(bytes, MAX_DECODED_BYTES).expect("in-memory read")
+    }
 
     #[test]
     fn frames_the_loader_wrote_are_read_with_their_delays() {
@@ -507,7 +564,7 @@ mod tests {
 
     #[test]
     fn what_the_loader_wrote_is_read_as_its_size_and_pixels() {
-        let written = [
+        let written: Vec<u8> = [
             2_u32.to_le_bytes(),
             1_u32.to_le_bytes(),
             1_u32.to_le_bytes(),
@@ -517,7 +574,7 @@ mod tests {
         .chain([1, 2, 3, 4, 5, 6, 7, 8])
         .collect();
         assert_eq!(
-            taken(written).expect("a picture"),
+            read_picture(&written).expect("a picture"),
             Picture {
                 width: 2,
                 height: 1,
@@ -532,7 +589,7 @@ mod tests {
         ]
         .concat();
         assert!(matches!(
-            taken(short),
+            read_picture(&short),
             Err(LoadError::Short { length: 0, .. })
         ));
     }
@@ -564,6 +621,24 @@ mod tests {
         let Poll::Ready(Err(LoadError::Refused(_))) = fut.as_mut().poll(&mut cx) else {
             panic!("expected immediate LoadError::Refused for oversized input");
         };
+    }
+
+    #[test]
+    fn load_opens_file_off_main_thread() {
+        use std::{
+            future::Future,
+            path::Path,
+            pin::pin,
+            task::{Context, Poll, Waker},
+        };
+
+        let missing = Path::new("/nonexistent/meridian-picture-off-thread-check");
+        let mut fut = pin!(super::written(missing, &[]));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(
+            matches!(fut.as_mut().poll(&mut cx), Poll::Pending),
+            "opening and statting a picture file must yield to off_thread"
+        );
     }
 
     #[test]
@@ -613,7 +688,7 @@ mod tests {
         ]
         .concat();
         assert!(matches!(
-            taken(header),
+            read_picture(&header),
             Err(LoadError::Short {
                 width: 0x8000_0000,
                 height: 0x8000_0000,
@@ -633,7 +708,7 @@ mod tests {
             .concat();
             assert!(
                 matches!(
-                    taken(header),
+                    read_picture(&header),
                     Err(LoadError::Short {
                         width: got_width,
                         height: got_height,
@@ -643,6 +718,52 @@ mod tests {
                 "{width}x{height} should be rejected"
             );
         }
+    }
+
+    #[test]
+    fn read_picture_caps_stream_read_at_limit() {
+        use std::io::Cursor;
+
+        let mut stream = [
+            2_u32.to_le_bytes(),
+            2_u32.to_le_bytes(),
+            0_u32.to_le_bytes(),
+        ]
+        .concat();
+        stream.extend(vec![9_u8; 256]);
+        let mut cursor = Cursor::new(stream);
+        let result = read_picture_with_limit(&mut cursor, 16).expect("cursor read");
+        assert!(matches!(
+            result,
+            Err(LoadError::Short {
+                width: 2,
+                height: 2,
+                length: 17,
+            })
+        ));
+        assert_eq!(cursor.position(), 12 + 16 + 1);
+    }
+
+    #[test]
+    fn open_regular_file_rejects_missing_and_directory_off_thread() {
+        use std::{cell::RefCell, rc::Rc};
+
+        let dir = TestDir::new("open-regular");
+        let missing = dir.0.join("missing.png");
+        let mut running = meridian_loop::Loop::new().expect("loop");
+        let outcomes = Rc::new(RefCell::new(Vec::new()));
+        let recorded = Rc::clone(&outcomes);
+        let dir_path = dir.0.clone();
+        meridian_loop::spawn(async move {
+            let missing_err = super::open_regular_file(&missing).await.err();
+            let dir_err = super::open_regular_file(&dir_path).await.err();
+            recorded.borrow_mut().push((
+                matches!(missing_err, Some(LoadError::File(_))),
+                matches!(dir_err, Some(LoadError::NotFile)),
+            ));
+        });
+        running.turn_until(|| !outcomes.borrow().is_empty());
+        assert_eq!(*outcomes.borrow(), [(true, true)]);
     }
 
     #[test]
