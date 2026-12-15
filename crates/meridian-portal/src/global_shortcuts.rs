@@ -12,7 +12,7 @@ use std::{
 };
 
 use futures_channel::{mpsc, oneshot};
-use futures_util::StreamExt;
+use futures_util::{StreamExt, lock::Mutex as AsyncMutex};
 use meridian_config::{
     Group, Store,
     groups::{self, AppShortcut},
@@ -117,6 +117,7 @@ struct AppSession {
     bound: Arc<Mutex<Vec<String>>>,
     presses: mpsc::UnboundedSender<(String, bool, u32)>,
     cancel_bind: RefCell<Vec<oneshot::Sender<()>>>,
+    bind_turn: AsyncMutex<()>,
     _registration: session::Exported,
     _listening: meridian_loop::Task,
 }
@@ -309,6 +310,7 @@ impl Shortcuts {
                 bound: Arc::default(),
                 presses,
                 cancel_bind: RefCell::default(),
+                bind_turn: AsyncMutex::new(()),
                 _registration: registration,
                 _listening: listening,
             }),
@@ -322,14 +324,14 @@ impl Shortcuts {
 
     async fn approve_shortcuts(
         &self,
-        handle: &str,
+        request: &mut Request,
         session: &Rc<AppSession>,
         kept: &[AppShortcut],
         unseen: &[&Asked],
         parent_window: &str,
-    ) -> Result<Approval, Refusal> {
+    ) -> Approval {
         if !question::can_ask() {
-            return Ok(Approval::Refused(Response::Other));
+            return Approval::Refused(Response::Other);
         }
         let taken: Vec<&str> = kept
             .iter()
@@ -347,26 +349,27 @@ impl Shortcuts {
                 (*asked, accelerator)
             })
             .collect();
-        let mut request = Request::export(&self.bus, handle)?;
         let closed = session.on_close();
         let granted = request
             .unless_closed_or(closed, ask(&session.app_id, &proposed, parent_window))
             .await;
-        if granted != Some(true) || !self.is_active(session) {
-            return Ok(Approval::Refused(Response::Cancelled));
+        match granted {
+            Some(true) if self.is_active(session) => {}
+            Some(false) => return Approval::Refused(Response::Cancelled),
+            Some(true) | None => return Approval::Refused(Response::Other),
         }
         if !session.app_id.is_empty() {
             save_allowed(&session.app_id, &proposed).await;
             if !self.is_active(session) {
-                return Ok(Approval::Refused(Response::Cancelled));
+                return Approval::Refused(Response::Other);
             }
         }
-        Ok(Approval::Granted(
+        Approval::Granted(
             proposed
                 .into_iter()
                 .map(|(asked, accelerator)| (asked.id.clone(), accelerator))
                 .collect(),
-        ))
+        )
     }
 
     async fn bind(
@@ -380,6 +383,17 @@ impl Shortcuts {
         let Some(wayland) = self.wayland.clone() else {
             return Ok(portal::response(Response::Other, portal::Results::new()));
         };
+        let mut request = Request::export(&self.bus, handle)?;
+        let closed = session.on_close();
+        let Some(_turn) = request
+            .unless_closed_or(closed, session.bind_turn.lock())
+            .await
+        else {
+            return Ok(portal::response(Response::Other, portal::Results::new()));
+        };
+        if !self.is_active(&session) {
+            return Ok(portal::response(Response::Other, portal::Results::new()));
+        }
         let mut seen = HashSet::new();
         asked.retain(|item| seen.insert(item.id.clone()));
         let kept = Self::kept();
@@ -395,8 +409,8 @@ impl Shortcuts {
             .collect();
         if !unseen.is_empty() {
             match self
-                .approve_shortcuts(handle, &session, &kept, &unseen, parent_window)
-                .await?
+                .approve_shortcuts(&mut request, &session, &kept, &unseen, parent_window)
+                .await
             {
                 Approval::Granted(approved) => chosen.extend(approved),
                 Approval::Refused(response) => {
@@ -405,10 +419,7 @@ impl Shortcuts {
             }
         }
         if !self.is_active(&session) {
-            return Ok(portal::response(
-                Response::Cancelled,
-                portal::Results::new(),
-            ));
+            return Ok(portal::response(Response::Other, portal::Results::new()));
         }
         let held = asked
             .into_iter()
@@ -424,10 +435,7 @@ impl Shortcuts {
         if !self.is_active(&session) {
             session.held.borrow_mut().clear();
             wayland.flush();
-            return Ok(portal::response(
-                Response::Cancelled,
-                portal::Results::new(),
-            ));
+            return Ok(portal::response(Response::Other, portal::Results::new()));
         }
         Ok(portal::response(Response::Success, session.results()))
     }
@@ -436,30 +444,47 @@ impl Shortcuts {
         let Some(wayland) = self.wayland.clone() else {
             return;
         };
-        let kept = Self::kept();
         let sessions: Vec<Rc<AppSession>> = self.sessions.borrow().values().cloned().collect();
         for session in sessions {
-            let changed =
-                sync_held_accelerators(&session.app_id, &mut session.held.borrow_mut(), &kept);
-            if changed.is_empty() {
-                continue;
-            }
-            let (bus, wayland) = (self.bus.clone(), Rc::clone(&wayland));
+            let (bus, wayland, weak) = (self.bus.clone(), Rc::clone(&wayland), self.weak.clone());
             meridian_loop::spawn(async move {
-                take_keys(&wayland, &session, |id| {
-                    changed.iter().any(|changed| changed == id)
-                })
-                .await;
-                let path = ObjectPath::try_from(session.path.as_str()).expect("a session's path");
-                bus.emit(
-                    OBJECT_PATH,
-                    NAME,
-                    "ShortcutsChanged",
-                    &(path, session.described()),
-                );
+                sync_kept_session(weak, bus, wayland, session).await;
             });
         }
     }
+}
+
+async fn sync_kept_session(
+    weak: Weak<Shortcuts>,
+    bus: Bus,
+    wayland: Rc<Wayland>,
+    session: Rc<AppSession>,
+) {
+    let _turn = session.bind_turn.lock().await;
+    if !weak.upgrade().is_some_and(|s| s.is_active(&session)) {
+        return;
+    }
+    let kept = Shortcuts::kept();
+    let changed = sync_held_accelerators(&session.app_id, &mut session.held.borrow_mut(), &kept);
+    if changed.is_empty() {
+        return;
+    }
+    take_keys(&wayland, &session, |id| {
+        changed.iter().any(|changed| changed == id)
+    })
+    .await;
+    if !weak.upgrade().is_some_and(|s| s.is_active(&session)) {
+        session.held.borrow_mut().clear();
+        wayland.flush();
+        return;
+    }
+    let path = ObjectPath::try_from(session.path.as_str()).expect("a session's path");
+    bus.emit(
+        OBJECT_PATH,
+        NAME,
+        "ShortcutsChanged",
+        &(path, session.described()),
+    );
 }
 
 async fn take_keys(wayland: &Wayland, session: &AppSession, which: impl Fn(&str) -> bool) {
@@ -635,7 +660,7 @@ mod tests {
         }];
         let changed = sync_held_accelerators("org.example.App", &mut held, &[]);
         assert_eq!(changed, vec!["mute".to_owned()]);
-        assert!(held[0].accelerator.is_empty());
+        assert_eq!(held[0].accelerator, "");
 
         let updated = vec![AppShortcut {
             app_id: "org.example.App".to_owned(),

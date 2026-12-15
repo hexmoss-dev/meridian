@@ -370,3 +370,154 @@ fn disconnecting_caller_closes_global_shortcuts_session() {
         "global shortcuts session stayed open after caller disconnected"
     );
 }
+
+#[test]
+fn request_close_during_bind_returns_other() {
+    let shortcuts = Shortcuts::start();
+    let session = shortcuts.create(APP);
+    let handle = shortcuts.path("request");
+    let details = HashMap::from([
+        ("description".to_owned(), value("Mute")),
+        ("preferred_trigger".to_owned(), value("CTRL+ALT+m")),
+    ]);
+    let answer = shortcuts.portal.call(
+        INTERFACE,
+        "BindShortcuts",
+        (
+            object_path(&handle),
+            object_path(&session),
+            vec![("mute".to_owned(), details)],
+            String::new(),
+            Props::new(),
+        ),
+    );
+    shortcuts
+        .portal
+        .session
+        .compositor()
+        .wait_window("Shortcuts");
+    shortcuts
+        .portal
+        .call_at(&handle, "Request", "Close", ())
+        .recv_timeout(meridian_testing::PATIENCE)
+        .expect("Close answered")
+        .expect("Close succeeds");
+    let reply = answer
+        .recv_timeout(meridian_testing::PATIENCE)
+        .expect("BindShortcuts finishes")
+        .expect("BindShortcuts returns response");
+    let (code, _): (u32, Props) = reply.body().deserialize().expect("response code");
+    assert_eq!(code, 2, "Request.Close must report Response::Other (2)");
+    wait_until("the Shortcuts dialog closed", || {
+        shortcuts.portal.dialogs("Shortcuts") == 0
+    });
+    assert_eq!(shortcuts.kept(), [""; 0]);
+}
+
+#[test]
+fn concurrent_bind_shortcuts_are_serialized_per_session() {
+    let shortcuts = Shortcuts::start();
+    let session = shortcuts.create(APP);
+    let first_handle = shortcuts.path("request");
+    let second_handle = shortcuts.path("request");
+    let first_details = HashMap::from([
+        ("description".to_owned(), value("Mute")),
+        ("preferred_trigger".to_owned(), value("CTRL+ALT+m")),
+    ]);
+    let second_details = HashMap::from([
+        ("description".to_owned(), value("Push to talk")),
+        ("preferred_trigger".to_owned(), value("CTRL+ALT+p")),
+    ]);
+    let first = shortcuts.portal.call(
+        INTERFACE,
+        "BindShortcuts",
+        (
+            object_path(&first_handle),
+            object_path(&session),
+            vec![("mute".to_owned(), first_details)],
+            String::new(),
+            Props::new(),
+        ),
+    );
+    shortcuts
+        .portal
+        .session
+        .compositor()
+        .wait_window("Shortcuts");
+    let second = shortcuts.portal.call(
+        INTERFACE,
+        "BindShortcuts",
+        (
+            object_path(&second_handle),
+            object_path(&session),
+            vec![("ptt".to_owned(), second_details)],
+            String::new(),
+            Props::new(),
+        ),
+    );
+    // While the first BindShortcuts waits for approval, the second must stay
+    // queued rather than opening a second dialog or mutating session state.
+    shortcuts.portal.version(INTERFACE);
+    assert_eq!(shortcuts.portal.dialogs("Shortcuts"), 1);
+
+    // Cancel the queued second request via Request.Close -> Response::Other (2).
+    shortcuts
+        .portal
+        .call_at(&second_handle, "Request", "Close", ())
+        .recv_timeout(meridian_testing::PATIENCE)
+        .expect("Close answered")
+        .expect("Close succeeds");
+    let second_reply = second
+        .recv_timeout(meridian_testing::PATIENCE)
+        .expect("queued BindShortcuts finishes on Request.Close")
+        .expect("queued BindShortcuts returns response");
+    let (second_code, _): (u32, Props) = second_reply.body().deserialize().expect("response code");
+    assert_eq!(second_code, 2);
+
+    // Approve the first BindShortcuts and confirm its binding succeeds intact.
+    shortcuts.portal.answer("Shortcuts", &["Tab", "space"]);
+    let first_reply = first
+        .recv_timeout(meridian_testing::PATIENCE)
+        .expect("first BindShortcuts finishes")
+        .expect("first BindShortcuts returns response");
+    let (first_code, results): (u32, Props) =
+        first_reply.body().deserialize().expect("response code");
+    assert_eq!(first_code, 0);
+    let described: Vec<(String, Props)> = results["shortcuts"].clone().try_into().expect("list");
+    assert_eq!(triggers(&described), pairs(&[("mute", "Ctrl+Alt+M")]));
+}
+
+#[test]
+fn closed_session_receives_no_shortcuts_changed_after_config_update() {
+    let shortcuts = Shortcuts::start();
+    let session = shortcuts.create(APP);
+    let (code, _) = shortcuts.bind(
+        &session,
+        &[("mute", "Mute", "CTRL+ALT+m")],
+        Some(&["Tab", "space"]),
+    );
+    assert_eq!(code, 0);
+    shortcuts.close(&session);
+
+    (shortcuts.portal.session.config())
+        .update(|kept: &mut groups::Shortcuts| {
+            kept.apps = vec![groups::AppShortcut {
+                app_id: APP.to_owned(),
+                id: "mute".to_owned(),
+                description: "Mute".to_owned(),
+                accelerator: "<Control><Alt>j".to_owned(),
+            }];
+        })
+        .expect("shortcuts config updated");
+    shortcuts.portal.version(INTERFACE);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(
+        shortcuts
+            .heard
+            .signals
+            .snapshot()
+            .iter()
+            .all(|(name, _)| name != "ShortcutsChanged"),
+        "closed session must not emit ShortcutsChanged"
+    );
+}

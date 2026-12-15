@@ -328,7 +328,10 @@ fn canceling_a_locked_secret_request_dismisses_prompt_and_closes_session() {
             .expect("Close succeeds");
 
         let (response, secret) = worker.join().expect("RetrieveSecret finishes");
-        assert_eq!(response, 1, "round {round} must report Cancelled");
+        assert_eq!(
+            response, 2,
+            "round {round} must report Other on Request.Close"
+        );
         assert_eq!(secret, [] as [u8; 0]);
     }
 
@@ -363,7 +366,7 @@ fn keyring_exit_during_prompt_unblocks_subsequent_secret_requests() {
         .expect("RetrieveSecret must return after org.freedesktop.secrets exits");
     let _ = worker.join();
     assert_eq!(response, 2);
-    assert!(secret.is_empty());
+    assert_eq!(secret, b"");
 
     let (_recovered, _) = keyring(&portal);
     let (after_response, after_secret) =
