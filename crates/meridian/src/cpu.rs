@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-use meridian_dmem::{CLAMP_BEFORE, FOCUSED_UCLAMP_MIN, Places};
+use meridian_dmem::{CLAMP_BEFORE, FOCUSED_UCLAMP_MIN, Places, xattr};
 use rustix::fs::XattrFlags;
 use slices::{SlicePolicy, SliceWatcher, restore_left_apps};
 use tracing::{info, warn};
@@ -419,15 +419,9 @@ pub(super) fn lift(cgroup: &Path) {
     let Some(clamp) = clamp_of(cgroup) else {
         return;
     };
-    let kept = rustix::fs::getxattr(cgroup, CLAMP_BEFORE, &mut [0_u8; 0][..]).is_ok();
-    if !kept {
-        let before = format!("{clamp:.2}");
-        if let Err(error) =
-            rustix::fs::setxattr(cgroup, CLAMP_BEFORE, before.as_bytes(), XattrFlags::CREATE)
-        {
-            warn!("the clamp of {} not lifted: {error}", cgroup.display());
-            return;
-        }
+    if let Err(error) = xattr::save_once(cgroup, CLAMP_BEFORE, &format!("{clamp:.2}")) {
+        warn!("the clamp of {} not lifted: {error}", cgroup.display());
+        return;
     }
     if clamp < f64::from(FOCUSED_UCLAMP_MIN) {
         write_clamp(cgroup, &FOCUSED_UCLAMP_MIN.to_string());
@@ -435,14 +429,11 @@ pub(super) fn lift(cgroup: &Path) {
 }
 
 pub(super) fn lower(cgroup: &Path) {
-    let mut before = [0; 16];
-    let Ok(length) = rustix::fs::getxattr(cgroup, CLAMP_BEFORE, &mut before[..]) else {
+    let Some(before) = xattr::read_text(cgroup, CLAMP_BEFORE) else {
         return;
     };
-    if let Ok(before) = std::str::from_utf8(&before[..length]) {
-        write_clamp(cgroup, before);
-    }
-    let _ = rustix::fs::removexattr(cgroup, CLAMP_BEFORE);
+    write_clamp(cgroup, &before);
+    xattr::remove(cgroup, CLAMP_BEFORE);
 }
 
 fn write_clamp(cgroup: &Path, clamp: &str) {
@@ -460,7 +451,7 @@ fn left_lifted(apps: &Path) -> Vec<PathBuf> {
 }
 
 fn collect_lifted(cgroup: &Path, depth: usize, found: &mut Vec<PathBuf>) {
-    if rustix::fs::getxattr(cgroup, CLAMP_BEFORE, &mut [0_u8; 0][..]).is_ok() {
+    if xattr::has(cgroup, CLAMP_BEFORE) {
         found.push(cgroup.to_owned());
     }
     if depth >= MAX_CGROUP_DEPTH {
@@ -486,28 +477,24 @@ fn left_weighted(apps: &Path) -> Vec<String> {
 }
 
 pub(super) fn keeps_before(cgroup: &Path) -> bool {
-    rustix::fs::getxattr(cgroup, BEFORE, &mut [0_u8; 0][..]).is_ok()
+    xattr::has(cgroup, BEFORE)
 }
 
 fn weigh(bus: &Connection, apps: &Path, unit: &str) {
     let cgroup = apps.join(unit);
     if !keeps_before(&cgroup) {
-        let before = weight_of(&cgroup).to_string();
-        let _ = rustix::fs::setxattr(&cgroup, BEFORE, before.as_bytes(), XattrFlags::CREATE);
+        let _ = xattr::save_once(&cgroup, BEFORE, &weight_of(&cgroup).to_string());
     }
     set(bus, unit, WEIGHT);
     mark_inactive_since(&cgroup, -1);
 }
 
 pub(super) fn restore_weight(bus: &Connection, cgroup: &Path, unit: &str) {
-    let mut before = [0; 20];
-    let weight = rustix::fs::getxattr(cgroup, BEFORE, &mut before[..])
-        .ok()
-        .and_then(|length| std::str::from_utf8(&before[..length]).ok()?.parse().ok())
+    let weight = xattr::read_u64(cgroup, BEFORE)
         .filter(|&weight| weight != DEFAULT)
         .unwrap_or(UNSET);
     set(bus, unit, weight);
-    let _ = rustix::fs::removexattr(cgroup, BEFORE);
+    xattr::remove(cgroup, BEFORE);
 }
 
 pub(super) fn give_back(bus: &Connection, apps: &Path, unit: &str) {

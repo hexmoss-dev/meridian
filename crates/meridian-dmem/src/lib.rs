@@ -11,6 +11,8 @@
 //! its process put in after, which the kernel refuses once the controller
 //! is on for children, and the user's systemd fails to start.
 
+pub mod xattr;
+
 use std::{
     fs,
     io::{self, Write},
