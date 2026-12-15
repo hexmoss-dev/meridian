@@ -129,6 +129,15 @@ impl Editable {
         self.line_height
     }
 
+    /// First line's typographic baseline down from the top of the text, in
+    /// logical pixels.
+    #[must_use]
+    pub fn baseline(&self) -> Option<f32> {
+        self.paragraphs
+            .first()
+            .and_then(|para| para.set.baseline.map(|baseline| para.y_top + baseline))
+    }
+
     /// Returns the shaped [`Set`] directly when this editable contains a single
     /// paragraph, avoiding a clone of its runs and cluster spots.
     #[must_use]
@@ -320,6 +329,7 @@ impl Editable {
         Set {
             width: self.content_width,
             height: self.content_height,
+            baseline: self.baseline(),
             runs,
             spots,
             inline_boxes: Vec::new(),

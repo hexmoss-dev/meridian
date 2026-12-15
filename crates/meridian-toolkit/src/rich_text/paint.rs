@@ -271,6 +271,7 @@ fn bucket_index(buckets: &mut Vec<(Color, Set)>, color: Color, template: &Set) -
         Set {
             width: template.width,
             height: template.height,
+            baseline: template.baseline,
             runs: Vec::new(),
             spots: Vec::new(),
             inline_boxes: Vec::new(),

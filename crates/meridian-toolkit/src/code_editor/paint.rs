@@ -569,6 +569,7 @@ fn clip_set_horizontally(set: &Set, origin_x: f32, min_x: f32, max_x: f32) -> Se
     Set {
         width: set.width,
         height: set.height,
+        baseline: set.baseline,
         runs,
         spots,
         inline_boxes: Vec::new(),

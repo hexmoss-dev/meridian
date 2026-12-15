@@ -72,12 +72,14 @@ pub struct PlacedInlineBox {
     pub line_bottom: f32,
 }
 
-/// Text set: how much room it takes, in logical pixels, its glyphs,
-/// cluster spots, and any laid-out inline boxes.
+/// Text set: how much room it takes, in logical pixels, its first line's
+/// baseline down from the top, its glyphs, cluster spots, and any laid-out
+/// inline boxes.
 #[derive(Debug, Clone, Default)]
 pub struct Set {
     pub width: f32,
     pub height: f32,
+    pub baseline: Option<f32>,
     pub runs: Vec<Run>,
     pub spots: Vec<Spot>,
     pub inline_boxes: Vec<PlacedInlineBox>,
@@ -166,6 +168,9 @@ impl Set {
         let top = self.height;
         for line in lines {
             let metrics = line.metrics();
+            if self.baseline.is_none() {
+                self.baseline = Some(top + metrics.baseline);
+            }
             let line_top = top + metrics.block_min_coord;
             let line_bottom = top + metrics.block_max_coord;
             let mut current_run: Option<usize> = None;

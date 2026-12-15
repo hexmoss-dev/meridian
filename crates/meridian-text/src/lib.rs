@@ -679,4 +679,80 @@ mod tests {
         assert_eq!(set.inline_boxes.len(), 1);
         assert_eq!(set.inline_boxes[0].id, 4);
     }
+
+    #[test]
+    fn set_exposes_first_line_baseline_for_single_multiline_and_wrapped() {
+        let mut typesetter = Typesetter::default();
+        assert_eq!(Set::default().baseline, None);
+
+        let heading = typesetter.set("Documents", &Font::HEADING, None);
+        let heading_base = heading.baseline.expect("heading baseline");
+        let heading_glyph_y = heading.runs[0].glyphs[0].y;
+        assert!((heading_base - heading_glyph_y).abs() < 0.01);
+        assert!(heading_base > 0.0 && heading_base < heading.height);
+
+        let small = typesetter.set("3 items", &Font::SMALL, None);
+        let small_base = small.baseline.expect("small baseline");
+        assert!((small_base - small.runs[0].glyphs[0].y).abs() < 0.01);
+        assert!(heading_base > small_base);
+
+        let single = typesetter.set("First line", &Font::BODY, None);
+        let single_base = single.baseline.expect("single baseline");
+        let multiline = typesetter.set("First line\nSecond line", &Font::BODY, None);
+        assert!((multiline.baseline.expect("multiline baseline") - single_base).abs() < 0.01);
+
+        let wrapped = typesetter.wrapped(
+            "one two three four five six",
+            &Font::BODY,
+            40.0,
+            None,
+            (Justify::Start, Breaks::BetweenWords),
+        );
+        assert!(wrapped.height > single.height);
+        assert!((wrapped.baseline.expect("wrapped baseline") - single_base).abs() < 0.01);
+
+        let elided = typesetter.set(
+            "A very long title that gets cut",
+            &Font::HEADING,
+            Some(40.0),
+        );
+        assert!((elided.baseline.expect("elided baseline") - heading_base).abs() < 0.01);
+    }
+
+    #[test]
+    fn editable_empty_and_scaled_sets_expose_first_line_baseline() {
+        let mut typesetter = Typesetter::default();
+        let single_base = typesetter
+            .set("First line", &Font::BODY, None)
+            .baseline
+            .expect("single baseline");
+
+        let empty = typesetter.set("", &Font::BODY, None);
+        assert!(
+            empty
+                .baseline
+                .is_some_and(|b| (b - single_base).abs() < 0.01)
+        );
+
+        let editable = typesetter.editable("Hello", &Font::BODY);
+        assert!((editable.baseline().expect("editable baseline") - single_base).abs() < 0.01);
+
+        let empty_editable = typesetter.editable("", &Font::BODY);
+        assert!(
+            empty_editable
+                .baseline()
+                .is_some_and(|b| (b - single_base).abs() < 0.01)
+        );
+
+        let unscaled = typesetter
+            .set("Documents", &Font::HEADING, None)
+            .baseline
+            .expect("unscaled baseline");
+        typesetter.follow_session("", 1.5);
+        let scaled = typesetter
+            .set("Documents", &Font::HEADING, None)
+            .baseline
+            .expect("scaled baseline");
+        assert!(scaled > unscaled * 1.2);
+    }
 }
