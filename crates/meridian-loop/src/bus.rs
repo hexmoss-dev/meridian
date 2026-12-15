@@ -1555,6 +1555,12 @@ pub fn get<T: TryFrom<OwnedValue>>(properties: &Properties, key: &str) -> Option
     properties.get(key)?.try_clone().ok()?.try_into().ok()
 }
 
+/// `path` as a D-Bus object path, or `"/"` when `path` is not a valid object path.
+pub fn object_path(path: &str) -> OwnedObjectPath {
+    OwnedObjectPath::try_from(path.to_owned())
+        .unwrap_or_else(|_| zbus::zvariant::ObjectPath::from_static_str_unchecked("/").into())
+}
+
 /// The object path `key` of `properties`, the root for none.
 pub fn path_of(properties: &Properties, key: &str) -> String {
     get::<OwnedObjectPath>(properties, key).map_or_else(|| "/".to_owned(), |path| path.to_string())
@@ -1832,6 +1838,18 @@ mod tests {
             Some(HashMap::from([(2, 3)]))
         );
         assert_eq!(get::<u32>(&properties, "Name"), None);
+    }
+
+    #[test]
+    fn object_path_keeps_valid_paths_and_falls_back_to_root() {
+        assert_eq!(
+            object_path("/org/example/Item").as_str(),
+            "/org/example/Item"
+        );
+        assert_eq!(object_path("/").as_str(), "/");
+        assert_eq!(object_path("").as_str(), "/");
+        assert_eq!(object_path("relative/path").as_str(), "/");
+        assert_eq!(object_path("/bad//path").as_str(), "/");
     }
 
     fn properties_signal(interface: &str, level: u32) -> Message {

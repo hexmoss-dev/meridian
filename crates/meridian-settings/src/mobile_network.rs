@@ -17,13 +17,14 @@ use meridian_toolkit::{
 };
 use zbus::zvariant::OwnedObjectPath;
 
+use meridian_loop::bus::object_path;
 use meridian_services::nm::{
     ACTIVATED, CONNECTION, DEVICE, MANAGER, PATH, SERVICE, SETTINGS, SETTINGS_PATH,
 };
 
 use self::{access_points::AccessPoints, pin::Pins};
 use crate::{
-    bus::{object_path, owned},
+    bus::owned,
     network::Nm,
     rows::{self, button_row, property_row},
     window::{Asked, Message as Shown, Page, Ui},

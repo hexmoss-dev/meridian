@@ -9,13 +9,13 @@ use meridian_locale::tr;
 use std::collections::HashMap;
 
 use futures_util::StreamExt;
-use meridian_loop::bus::owned;
+use meridian_loop::bus::{object_path, owned};
 use meridian_modem::{Gsm, Modem, State};
 use meridian_toolkit::{Align, View, WidgetInput, WidgetLayout, empty, style::Style, switch};
 
 use super::{
     CONNECTION, DEVICE, Link, MANAGER, Network, PATH, SETTINGS, SETTINGS_PATH, UNAVAILABLE, call,
-    modem_shown, object_path,
+    modem_shown,
 };
 use crate::{
     apps,
