@@ -34,6 +34,7 @@ const MAX_INHIBITS_PER_CALLER: usize = 64;
 pub enum Event {
     Inhibited(bool),
     Lock,
+    Activity,
 }
 
 #[derive(Default)]
@@ -201,11 +202,9 @@ impl ScreenSaverIface {
         let _ = self.0.events.try_send(Event::Lock);
     }
 
-    #[expect(
-        clippy::unused_self,
-        reason = "zbus interface methods require a receiver"
-    )]
-    fn simulate_user_activity(&self) {}
+    fn simulate_user_activity(&self) {
+        let _ = self.0.events.try_send(Event::Activity);
+    }
 
     #[zbus(signal)]
     async fn active_changed(
@@ -237,6 +236,7 @@ impl ScreenSaver {
                 let event = match event {
                     Event::Inhibited(_) => Event::Inhibited(shared.is_inhibited()),
                     Event::Lock => Event::Lock,
+                    Event::Activity => Event::Activity,
                 };
                 on_event(event);
             }

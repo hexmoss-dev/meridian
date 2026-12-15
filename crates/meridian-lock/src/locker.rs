@@ -36,6 +36,54 @@ const REFUSED: &str = "the compositor refused to lock the session";
 /// How long a tablet's screen is dark, and the session
 /// unused, before it sleeps: long enough to light it again at once.
 const SLEEP_AFTER_DARK: std::time::Duration = std::time::Duration::from_secs(5);
+/// Bounds the wait for displays to report dark before releasing logind's
+/// sleep delay lock, staying well under logind's 5 s `InhibitDelayMaxSec`.
+const SLEEP_BLANK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+const DAEMON_SERVICE: &str = "io.github.meridian_de.Daemon";
+const AUDIO_PATH: &str = "/io/github/meridian_de/Audio";
+const AUDIO_INTERFACE: &str = "io.github.meridian_de.Audio";
+
+#[derive(Default)]
+struct SleepPrep {
+    pending: bool,
+    waiting_lock: bool,
+    waiting_blank: bool,
+}
+
+impl SleepPrep {
+    fn begin(&mut self, wait_lock: bool, wait_blank: bool) -> bool {
+        self.pending = true;
+        self.waiting_lock = wait_lock;
+        self.waiting_blank = wait_blank;
+        self.take_ready()
+    }
+
+    fn lock_done(&mut self) -> bool {
+        self.waiting_lock = false;
+        self.take_ready()
+    }
+
+    fn blank_done(&mut self) -> bool {
+        self.waiting_blank = false;
+        self.take_ready()
+    }
+
+    fn woke(&mut self) {
+        self.pending = false;
+        self.waiting_lock = false;
+        self.waiting_blank = false;
+    }
+
+    fn take_ready(&mut self) -> bool {
+        if self.pending && !self.waiting_lock && !self.waiting_blank {
+            self.pending = false;
+            true
+        } else {
+            false
+        }
+    }
+}
 
 pub struct Locker {
     bus: Option<zbus::Connection>,
@@ -43,7 +91,8 @@ pub struct Locker {
     daemon: RefCell<Option<Daemon>>,
     waiting: RefCell<Vec<Option<async_channel::Sender<Answer>>>>,
     locked: Cell<bool>,
-    sleep_waiting: Cell<bool>,
+    sleep_prep: RefCell<SleepPrep>,
+    sleep_blank_wait: RefCell<Option<meridian_loop::Source>>,
     exit_status: Cell<i32>,
 }
 
@@ -52,8 +101,12 @@ struct Daemon {
     device: Cell<Device>,
     on_battery: Cell<bool>,
     _following_power: meridian_loop::Task,
+    audio_active: Cell<bool>,
+    _following_audio: meridian_loop::Task,
     idle: Option<Rc<Idle>>,
     suspend_due: Cell<bool>,
+    suspending: Cell<bool>,
+    retry_suspend: Cell<bool>,
     /// Every display is dark, and has been for [`SLEEP_AFTER_DARK`] since
     /// it went or the machine woke; the wait for that.
     dark: Cell<bool>,
@@ -73,7 +126,8 @@ impl Locker {
             daemon: RefCell::default(),
             waiting: RefCell::default(),
             locked: Cell::new(false),
-            sleep_waiting: Cell::new(false),
+            sleep_prep: RefCell::default(),
+            sleep_blank_wait: RefCell::default(),
             exit_status: Cell::new(0),
         });
         let (on_locked, on_ended, on_blank) = (
@@ -110,21 +164,33 @@ impl Locker {
         Ok(())
     }
 
-    fn lock(&self) {
+    fn send_screen(&self, message: Message) {
         if let Some(screen) = self.screen.borrow().as_ref() {
-            screen.sender().send(Message::Lock);
+            screen.sender().send(message);
         }
     }
 
+    fn lock(&self) {
+        self.send_screen(Message::Lock);
+    }
+
+    fn lock_immediate(&self) {
+        self.send_screen(Message::LockImmediate);
+    }
+
+    fn set_sleeping(&self, sleeping: bool) {
+        self.send_screen(Message::Sleeping(sleeping));
+    }
+
     fn unlock(&self) {
-        if let Some(screen) = self.screen.borrow().as_ref() {
-            screen.sender().send(Message::Unlock);
-        }
+        self.send_screen(Message::Unlock);
     }
 
     pub fn start_daemon(self: &Rc<Self>) {
         self.follow_files();
         let following_power = meridian_loop::Task::start(follow_battery(Rc::downgrade(self)));
+        let following_audio =
+            meridian_loop::Task::start(follow_audio(self.bus.clone(), Rc::downgrade(self)));
         let weak = Rc::downgrade(self);
         let idle = Idle::connect(move |notice| with_rc(&weak, |locker| locker.on_idle(notice)));
         if !idle.as_ref().is_some_and(|idle| idle.notifies()) {
@@ -137,10 +203,7 @@ impl Locker {
         }
         let weak = Rc::downgrade(self);
         let players = Players::watch(move || {
-            with_rc(&weak, |locker| {
-                locker.suspend_when_quiet();
-                locker.sleep_when_dark();
-            });
+            with_rc(&weak, Self::retry_pending_suspend);
         });
         let weak = Rc::downgrade(self);
         let screensaver = self.bus.clone().map(|bus| {
@@ -148,6 +211,7 @@ impl Locker {
                 with(&weak, |locker| match event {
                     screensaver::Event::Inhibited(on) => locker.set_inhibited(on),
                     screensaver::Event::Lock => locker.lock(),
+                    screensaver::Event::Activity => meridian_control::tell("activity"),
                 });
             })
         });
@@ -156,8 +220,12 @@ impl Locker {
             device: Cell::new(meridian_device::current()),
             on_battery: Cell::new(false),
             _following_power: following_power,
+            audio_active: Cell::new(false),
+            _following_audio: following_audio,
             idle,
             suspend_due: Cell::new(false),
+            suspending: Cell::new(false),
+            retry_suspend: Cell::new(false),
             dark: Cell::new(false),
             dark_long: Cell::new(false),
             dark_wait: RefCell::default(),
@@ -182,7 +250,7 @@ impl Locker {
                 with(&weak, Self::update_idle_timeout);
             }
             if changed.iter().any(|name| name == DeviceSettings::NAME) {
-                with(&weak, Self::reread_device);
+                with_rc(&weak, Self::reread_device);
             }
         });
         if let Some(following) = following {
@@ -207,18 +275,21 @@ impl Locker {
         self.update_idle_timeout();
     }
 
-    fn reread_device(&self) {
+    fn reread_device(self: &Rc<Self>) {
         meridian_device::forget();
         let device = meridian_device::current();
         let changed = (self.daemon.borrow().as_ref())
             .is_some_and(|daemon| daemon.device.replace(device) != device);
         if changed {
             self.update_idle_timeout();
+            self.update_suspend_timeout();
+            self.sleep_when_dark();
         }
     }
 
     fn take_up_logind(self: &Rc<Self>) {
-        let (lock, unlock, left, sleeping, woke) = (
+        let (lock, unlock, left, sleeping, woke, inhibited) = (
+            Rc::downgrade(self),
             Rc::downgrade(self),
             Rc::downgrade(self),
             Rc::downgrade(self),
@@ -229,8 +300,9 @@ impl Locker {
             lock: Box::new(move || with(&lock, Self::lock)),
             unlock: Box::new(move || with(&unlock, Self::unlock)),
             left: Box::new(move || with(&left, Self::on_left)),
-            sleeping: Box::new(move || with(&sleeping, Self::on_sleeping)),
+            sleeping: Box::new(move || with_rc(&sleeping, Self::on_sleeping)),
             woke: Box::new(move || with_rc(&woke, Self::on_woke)),
+            inhibited_changed: Box::new(move || with_rc(&inhibited, Self::retry_pending_suspend)),
         };
         let weak = Rc::downgrade(self);
         meridian_loop::spawn(async move {
@@ -299,6 +371,9 @@ impl Locker {
             Notice::Resumed(Watch::Sleep) => self.with_daemon(|daemon| daemon.unused.set(false)),
             Notice::Dark(dark) => {
                 self.with_daemon(|daemon| daemon.dark.set(dark));
+                if dark {
+                    self.on_sleep_blank_done();
+                }
                 self.wait_in_the_dark();
             }
         }
@@ -330,40 +405,76 @@ impl Locker {
         });
     }
 
+    fn retry_pending_suspend(self: &Rc<Self>) {
+        self.suspend_when_quiet();
+        self.sleep_when_dark();
+    }
+
     fn sleep_when_dark(self: &Rc<Self>) {
-        if !meridian_device::current().handheld() {
-            return;
-        }
         self.suspend_while(
             |daemon| {
-                daemon.dark_long.get()
+                daemon.device.get().handheld()
+                    && daemon.dark_long.get()
                     && daemon.unused.get()
-                    && !daemon.players.list().iter().any(|player| player.playing)
+                    && !audio_playing(daemon)
             },
             |daemon| daemon.dark_long.set(false),
         );
     }
 
     fn suspend_while(self: &Rc<Self>, due: fn(&Daemon) -> bool, asked: fn(&Daemon)) {
-        let due = move |locker: &Self| locker.daemon.borrow().as_ref().is_some_and(due);
-        let Some(logind) = self.logind().filter(|_| due(self)) else {
+        let due_now = move |locker: &Self| locker.daemon.borrow().as_ref().is_some_and(due);
+        if !due_now(self) {
+            return;
+        }
+        let already_in_flight = self.daemon.borrow().as_ref().is_some_and(|daemon| {
+            if daemon.suspending.get() {
+                daemon.retry_suspend.set(true);
+                true
+            } else {
+                false
+            }
+        });
+        if already_in_flight {
+            return;
+        }
+        let Some(logind) = self.logind() else {
             return;
         };
+        self.with_daemon(|daemon| {
+            daemon.suspending.set(true);
+            daemon.retry_suspend.set(false);
+        });
         let weak = Rc::downgrade(self);
         meridian_loop::spawn(async move {
-            if !logind.may_suspend().await {
-                return;
-            }
-            with(&weak, |locker| {
-                if due(locker) {
-                    logind.suspend();
-                    locker.with_daemon(asked);
+            let allowed = logind.may_suspend().await;
+            let still_due = allowed && weak.upgrade().is_some_and(|locker| due_now(&locker));
+            let suspended = if still_due {
+                logind.try_suspend().await
+            } else {
+                false
+            };
+            with_rc(&weak, |locker| {
+                let mut retry = false;
+                locker.with_daemon(|daemon| {
+                    daemon.suspending.set(false);
+                    if suspended {
+                        asked(daemon);
+                    } else {
+                        retry = daemon.retry_suspend.replace(false);
+                    }
+                });
+                if retry {
+                    locker.retry_pending_suspend();
                 }
             });
         });
     }
 
     fn on_woke(self: &Rc<Self>) {
+        self.sleep_prep.borrow_mut().woke();
+        self.sleep_blank_wait.take();
+        self.set_sleeping(false);
         self.wait_in_the_dark();
     }
 
@@ -375,10 +486,7 @@ impl Locker {
 
     fn suspend_when_quiet(self: &Rc<Self>) {
         self.suspend_while(
-            |daemon| {
-                daemon.suspend_due.get()
-                    && !daemon.players.list().iter().any(|player| player.playing)
-            },
+            |daemon| daemon.suspend_due.get() && !audio_playing(daemon),
             |daemon| daemon.suspend_due.set(false),
         );
     }
@@ -388,12 +496,15 @@ impl Locker {
         let Some(daemon) = daemon.as_ref() else {
             return;
         };
-        let on_battery = daemon.on_battery.get();
-        let power = daemon.power.borrow();
-        let delay = if on_battery {
-            power.idle_suspend_on_battery
+        let delay = if daemon.device.get().handheld() {
+            0
         } else {
-            power.idle_suspend_plugged_in
+            let power = daemon.power.borrow();
+            if daemon.on_battery.get() {
+                power.idle_suspend_on_battery
+            } else {
+                power.idle_suspend_plugged_in
+            }
         };
         if let Some(idle) = &daemon.idle {
             idle.watch(Watch::Suspend, delay.saturating_mul(1000));
@@ -428,7 +539,7 @@ impl Locker {
             .blank_screen_delay;
         let (lock_enabled, lock_delay) = (privacy.automatic_screen_lock, privacy.lock_delay);
         if let Some(idle) = &daemon.idle {
-            let sleeps = meridian_device::current().handheld();
+            let sleeps = daemon.device.get().handheld();
             idle.watch(
                 Watch::Sleep,
                 if sleeps {
@@ -456,21 +567,60 @@ impl Locker {
         }
     }
 
-    fn on_sleeping(&self) {
-        let Some(logind) = self.logind() else {
+    fn on_sleeping(self: &Rc<Self>) {
+        self.set_sleeping(true);
+        if self.logind().is_none() {
             return;
-        };
+        }
+        let (already_dark, can_blank) =
+            self.daemon
+                .borrow()
+                .as_ref()
+                .map_or((true, false), |daemon| {
+                    (
+                        daemon.dark.get(),
+                        daemon
+                            .idle
+                            .as_ref()
+                            .is_some_and(|idle| idle.powers() && idle.has_outputs()),
+                    )
+                });
         // Dark before the lock comes, the displays never show it fading in,
         // and only input lights them after the machine wakes.
         self.blank();
-        if !self.lock_enabled() || self.locked.get() {
-            logind.allow_sleep();
+        let wait_blank = can_blank && !already_dark;
+        let wait_lock = self.lock_enabled() && !self.locked.get();
+        let ready = self.sleep_prep.borrow_mut().begin(wait_lock, wait_blank);
+        self.sleep_blank_wait.take();
+        if ready {
+            self.allow_sleep();
             return;
         }
-        // Sleep waits until the compositor says every output is covered, so
-        // the desktop is never what shows on resume.
-        self.sleep_waiting.set(true);
-        self.lock();
+        if wait_blank {
+            let weak = Rc::downgrade(self);
+            let wait = meridian_loop::after(SLEEP_BLANK_WAIT, move || {
+                with(&weak, Self::on_sleep_blank_done);
+            });
+            self.sleep_blank_wait.replace(Some(wait));
+        }
+        // Sleep waits until the compositor confirms displays are dark and
+        // every output is covered, so the desktop never flashes on resume.
+        if wait_lock {
+            self.lock_immediate();
+        }
+    }
+
+    fn on_sleep_blank_done(&self) {
+        if self.sleep_prep.borrow_mut().blank_done() {
+            self.allow_sleep();
+        }
+    }
+
+    fn allow_sleep(&self) {
+        self.sleep_blank_wait.take();
+        if let Some(logind) = self.logind() {
+            logind.allow_sleep();
+        }
     }
 
     fn set_inhibited(&self, inhibited: bool) {
@@ -490,9 +640,9 @@ impl Locker {
         });
         if let Some(logind) = self.logind() {
             logind.set_locked_hint(true);
-            if self.sleep_waiting.replace(false) {
-                logind.allow_sleep();
-            }
+        }
+        if self.sleep_prep.borrow_mut().lock_done() {
+            self.allow_sleep();
         }
     }
 
@@ -505,9 +655,9 @@ impl Locker {
         });
         if let Some(logind) = self.logind() {
             logind.set_locked_hint(false);
-            if self.sleep_waiting.replace(false) {
-                logind.allow_sleep();
-            }
+        }
+        if self.sleep_prep.borrow_mut().lock_done() {
+            self.allow_sleep();
         }
         if failed {
             tracing::warn!("{REFUSED}");
@@ -523,6 +673,47 @@ impl Locker {
         }
         if self.daemon.borrow().is_none() {
             meridian_loop::quit();
+        }
+    }
+}
+
+fn audio_playing(daemon: &Daemon) -> bool {
+    daemon.audio_active.get() || daemon.players.list().iter().any(|player| player.playing)
+}
+
+async fn follow_audio(bus: Option<zbus::Connection>, locker: Weak<Locker>) {
+    let bus = match bus {
+        Some(bus) => Ok(bus),
+        None => meridian_loop::bus::session().await,
+    };
+    let watched = match bus {
+        Ok(bus) => {
+            meridian_loop::bus::watch_properties(
+                &bus,
+                (DAEMON_SERVICE, AUDIO_PATH, AUDIO_INTERFACE),
+                false,
+            )
+            .await
+        }
+        Err(error) => Err(error),
+    };
+    let watched = match watched {
+        Ok(watched) => watched,
+        Err(error) => {
+            tracing::debug!("no session audio service to follow for suspend: {error}");
+            return;
+        }
+    };
+    let mut watched = std::pin::pin!(watched);
+    while let Some(properties) = watched.next().await {
+        let active = meridian_loop::bus::get::<bool>(&properties, "Active").unwrap_or(false);
+        let Some(locker) = locker.upgrade() else {
+            return;
+        };
+        let changed = (locker.daemon.borrow().as_ref())
+            .is_some_and(|daemon| daemon.audio_active.replace(active) != active);
+        if changed && !active {
+            locker.retry_pending_suspend();
         }
     }
 }
@@ -571,5 +762,40 @@ fn with(locker: &Weak<Locker>, act: impl FnOnce(&Locker)) {
 fn with_rc(locker: &Weak<Locker>, act: impl FnOnce(&Rc<Locker>)) {
     if let Some(locker) = locker.upgrade() {
         act(&locker);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SleepPrep;
+
+    #[test]
+    fn sleep_prep_waits_for_both_lock_and_blank_in_either_order() {
+        let mut prep = SleepPrep::default();
+        assert!(!prep.lock_done(), "normal lock does not release sleep");
+        assert!(!prep.blank_done(), "normal blank does not release sleep");
+
+        assert!(!prep.begin(true, true));
+        assert!(!prep.lock_done());
+        assert!(prep.blank_done());
+        assert!(!prep.blank_done(), "releasing once clears pending");
+
+        assert!(!prep.begin(true, true));
+        assert!(!prep.blank_done());
+        assert!(prep.lock_done());
+    }
+
+    #[test]
+    fn sleep_prep_handles_already_locked_or_already_dark_and_woke() {
+        let mut prep = SleepPrep::default();
+        assert!(prep.begin(false, false));
+
+        assert!(!prep.begin(false, true));
+        assert!(prep.blank_done());
+
+        assert!(!prep.begin(true, true));
+        prep.woke();
+        assert!(!prep.lock_done());
+        assert!(!prep.blank_done());
     }
 }
