@@ -188,6 +188,11 @@ impl Idle {
         self.power.is_some()
     }
 
+    /// Whether the compositor currently exposes any outputs to power off.
+    pub fn has_outputs(&self) -> bool {
+        !self.heard.borrow().outputs.is_empty()
+    }
+
     /// Tells [`Notice::Idle`] once the session has been idle for
     /// `milliseconds`; zero stops watching. Watched for as long already,
     /// the count goes on.

@@ -50,6 +50,7 @@ const MANAGER_XML: &str = r#"<node><interface name="org.freedesktop.login1.Manag
     <arg type="s" direction="in"/><arg type="h" direction="out"/>
   </method>
   <method name="Suspend"><arg type="b" direction="in"/></method>
+  <property name="BlockInhibited" type="s" access="read"/>
   <signal name="PrepareForSleep"><arg type="b"/></signal>
 </interface></node>"#;
 const SESSION_XML: &str = r#"<node><interface name="org.freedesktop.login1.Session">
@@ -562,32 +563,39 @@ impl Daemon {
         let inhibit = Arc::new(AtomicU8::new(0));
         let held = Arc::clone(&inhibit);
         let logind = Service::builder(LOGIND)
-            .object(MANAGER_PATH, MANAGER_XML, move |call| {
-                if call.method == "GetSession" {
-                    let session = OwnedObjectPath::try_from(SESSION_PATH).unwrap();
-                    return Ok(Reply::with((session,)));
-                }
-                if call.method == "Suspend" {
-                    return Ok(Reply::empty());
-                }
-                if held
-                    .compare_exchange(
-                        HOLD_INHIBIT,
-                        HOLDING_INHIBIT,
-                        Ordering::SeqCst,
-                        Ordering::SeqCst,
-                    )
-                    .is_ok()
-                {
-                    let until = Instant::now() + PATIENCE + Duration::from_secs(10);
-                    while held.load(Ordering::SeqCst) == HOLDING_INHIBIT && Instant::now() < until {
-                        thread::sleep(Duration::from_millis(20));
+            .object_with_properties(
+                MANAGER_PATH,
+                MANAGER_XML,
+                [("BlockInhibited", value(""))],
+                move |call, _| {
+                    if call.method == "GetSession" {
+                        let session = OwnedObjectPath::try_from(SESSION_PATH).unwrap();
+                        return Ok(Reply::with((session,)));
                     }
-                }
-                let (reader, writer) = rustix::pipe::pipe().unwrap();
-                handed.lock().unwrap().push(reader);
-                Ok(Reply::with((zbus::zvariant::OwnedFd::from(writer),)))
-            })
+                    if call.method == "Suspend" {
+                        return Ok(Reply::empty());
+                    }
+                    if held
+                        .compare_exchange(
+                            HOLD_INHIBIT,
+                            HOLDING_INHIBIT,
+                            Ordering::SeqCst,
+                            Ordering::SeqCst,
+                        )
+                        .is_ok()
+                    {
+                        let until = Instant::now() + PATIENCE + Duration::from_secs(10);
+                        while held.load(Ordering::SeqCst) == HOLDING_INHIBIT
+                            && Instant::now() < until
+                        {
+                            thread::sleep(Duration::from_millis(20));
+                        }
+                    }
+                    let (reader, writer) = rustix::pipe::pipe().unwrap();
+                    handed.lock().unwrap().push(reader);
+                    Ok(Reply::with((zbus::zvariant::OwnedFd::from(writer),)))
+                },
+            )
             .object_with_properties(
                 SESSION_PATH,
                 SESSION_XML,
@@ -2063,4 +2071,117 @@ fn stale_fingerprint_match_does_not_unlock_next_lock() {
         daemon.emit_to_session("Unlock");
         daemon.locking.wait_screen(Screen::Desktop);
     }
+}
+
+const DAEMON_AUDIO_XML: &str = r#"<node><interface name="io.github.meridian_de.Audio">
+  <property name="Active" type="b" access="read"/>
+</interface></node>"#;
+
+#[test]
+fn sleep_block_inhibitor_holds_suspend_off_and_retries_when_cleared() {
+    let Some(daemon) = Daemon::start(60, 0) else {
+        return;
+    };
+    daemon
+        .logind
+        .properties(MANAGER_PATH)
+        .set("BlockInhibited", value("sleep"));
+    (daemon.session.config())
+        .update(|power: &mut Power| power.idle_suspend_plugged_in = 1)
+        .expect("the power settings written");
+    let suspends = || daemon.logind.calls_to("Suspend").len();
+    daemon.session.compositor().move_pointer(200, 200);
+    thread::sleep(Duration::from_millis(2200));
+    assert_eq!(suspends(), 0, "sleep block inhibitor held suspend off");
+
+    daemon
+        .logind
+        .properties(MANAGER_PATH)
+        .set("BlockInhibited", value(""));
+    wait_until("suspend retried after BlockInhibited cleared", || {
+        suspends() == 1
+    });
+}
+
+#[test]
+fn active_daemon_audio_holds_suspend_off_until_quiet() {
+    let Some(daemon) = Daemon::start(60, 0) else {
+        return;
+    };
+    let audio = Service::builder("io.github.meridian_de.Daemon")
+        .object_with_properties(
+            "/io/github/meridian_de/Audio",
+            DAEMON_AUDIO_XML,
+            [("Active", value(true))],
+            |_, _| Ok(Reply::empty()),
+        )
+        .start(daemon.session.session_bus().address());
+    thread::sleep(Duration::from_millis(400));
+    (daemon.session.config())
+        .update(|power: &mut Power| power.idle_suspend_plugged_in = 1)
+        .expect("the power settings written");
+    let suspends = || daemon.logind.calls_to("Suspend").len();
+    daemon.session.compositor().move_pointer(200, 200);
+    thread::sleep(Duration::from_millis(2200));
+    assert_eq!(suspends(), 0, "active daemon audio held suspend off");
+
+    audio
+        .properties("/io/github/meridian_de/Audio")
+        .set("Active", value(false));
+    wait_until("suspend retried once audio became quiet", || {
+        suspends() == 1
+    });
+}
+
+#[test]
+fn prepare_for_sleep_releases_and_reclaims_fingerprint_reader() {
+    let Some(daemon) = Daemon::start(60, 0) else {
+        return;
+    };
+    let fprintd = fprintd(&daemon.locking, &["right-index-finger"]);
+    daemon.emit_to_session("Lock");
+    daemon.locking.wait_screen(Screen::Locked);
+    wait_verifying(&fprintd, 1);
+
+    let releases_before = fprintd.calls_to("Release").len();
+    daemon.prepare_for_sleep(true);
+    wait_until("fingerprint reader released before sleep", || {
+        fprintd.calls_to("Release").len() > releases_before
+    });
+    wait_until("sleep delay released", || daemon.released());
+
+    daemon.prepare_for_sleep(false);
+    wait_verifying(&fprintd, 2);
+}
+
+#[test]
+fn screensaver_simulate_user_activity_wakes_dark_displays() {
+    let Some(daemon) = Daemon::start(60, 0) else {
+        return;
+    };
+    let connection = daemon.session.session_bus().connect();
+    wait_until("ScreenSaver claimed", || {
+        daemon
+            .session
+            .session_bus()
+            .has_owner(&connection, "org.freedesktop.ScreenSaver")
+    });
+    daemon.session.compositor().request(Request::OutputPower {
+        output: None,
+        on: false,
+    });
+    wait_until("displays dark", || !daemon.powered().contains(&true));
+
+    connection
+        .call_method(
+            Some("org.freedesktop.ScreenSaver"),
+            "/org/freedesktop/ScreenSaver",
+            Some("org.freedesktop.ScreenSaver"),
+            "SimulateUserActivity",
+            &(),
+        )
+        .expect("SimulateUserActivity succeeded");
+    wait_until("displays woken by SimulateUserActivity", || {
+        !daemon.powered().contains(&false)
+    });
 }

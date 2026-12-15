@@ -52,6 +52,10 @@ pub struct Handlers {
 #[derive(Clone)]
 pub enum Message {
     Lock,
+    /// Locks without waiting for wallpaper decode, used on sleep preparation.
+    LockImmediate,
+    /// Pauses or resumes fingerprint reading around system sleep.
+    Sleeping(bool),
     /// Ends the lock without a password, for the session manager.
     Unlock,
     LockEvent(Locking),
@@ -112,6 +116,7 @@ pub struct Screen {
     reading: Option<Wallpaper>,
     wallpaper_wait: Option<Timer>,
     blank_on_release: bool,
+    sleeping: bool,
 }
 
 impl Screen {
@@ -149,6 +154,7 @@ impl Screen {
             reading: None,
             wallpaper_wait: None,
             blank_on_release: false,
+            sleeping: false,
         };
         screen.follow_wallpaper_settings();
         screen
@@ -168,8 +174,11 @@ impl Screen {
         }
     }
 
-    fn lock(&mut self) {
+    fn lock(&mut self, immediate: bool) {
         if self.active {
+            if immediate && self.lock.is_none() {
+                self.raise();
+            }
             return;
         }
         self.active = true;
@@ -195,8 +204,8 @@ impl Screen {
         self.media = Some(Media::follow(&self.display, &self.sender, Message::Media));
         self.waiting = Some(Waiting::follow(&self.sender, Message::Waiting));
         // Waits briefly so the wallpaper appears on the first frame instead of the backdrop,
-        // unless it takes long to read.
-        if self.read_wallpaper() {
+        // unless locking for sleep or the picture is already decoded.
+        if self.read_wallpaper() || immediate {
             self.raise();
         } else {
             self.wallpaper_wait = Some(self.sender.after(WALLPAPER_WAIT, Message::Raise));
@@ -213,6 +222,12 @@ impl Screen {
             &self.sender,
             Message::LockEvent,
         ));
+        if !self.sleeping {
+            self.start_reader();
+        }
+    }
+
+    fn start_reader(&mut self) {
         let (sender, generation) = (self.sender.clone(), self.generation);
         let told = move |fingers| sender.send(Message::Fingers(generation, fingers));
         let (ready, said, matched, done) = (told.clone(), told.clone(), told.clone(), told);
@@ -225,6 +240,23 @@ impl Screen {
                 done: Box::new(move || done(Fingers::Done)),
             },
         ));
+    }
+
+    fn set_sleeping(&mut self, sleeping: bool) {
+        if self.sleeping == sleeping {
+            return;
+        }
+        self.sleeping = sleeping;
+        if sleeping {
+            if let Some(reader) = self.reader.take() {
+                reader.stop();
+            }
+            if let Some(face) = &mut self.face {
+                face.hint.clear();
+            }
+        } else if self.active && self.lock.is_some() && self.reader.is_none() {
+            self.start_reader();
+        }
     }
 
     fn read_wallpaper(&mut self) -> bool {
@@ -544,7 +576,9 @@ impl Component for Screen {
 
     fn update(&mut self, message: Message) {
         match message {
-            Message::Lock => self.lock(),
+            Message::Lock => self.lock(false),
+            Message::LockImmediate => self.lock(true),
+            Message::Sleeping(sleeping) => self.set_sleeping(sleeping),
             Message::Unlock => self.unlock(),
             Message::LockEvent(locking) => self.told(locking),
             Message::Read(path, done) => self.read(&path, done),
