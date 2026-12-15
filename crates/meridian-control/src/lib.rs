@@ -3,15 +3,20 @@
 //! thread's loop as they come.
 
 use std::{
+    cell::RefCell,
     ffi::OsString,
     io::{BufRead, BufReader, ErrorKind, Read, Write},
     os::unix::net::UnixStream,
     path::Path,
+    rc::Rc,
 };
 
 use serde::de::DeserializeOwned;
 
 const WORD: &str = "\u{1f}";
+/// Maximum buffered bytes for a single control-socket line before closing the
+/// stream, matching the compositor's 1 MiB line limit.
+const MAX_PARTIAL: usize = 1 << 20;
 
 /// Why Meridian gave no answer to go on.
 #[derive(Debug, thiserror::Error)]
@@ -104,54 +109,109 @@ pub fn switch_layout(number: usize) {
 }
 
 /// Events followed, for as long as this is kept or Meridian sends them.
-pub struct Follower(#[expect(dead_code, reason = "held for its drop")] meridian_loop::Source);
+pub struct Follower {
+    #[expect(dead_code, reason = "held for its drop")]
+    task: meridian_loop::Task,
+    #[expect(dead_code, reason = "held for its drop")]
+    source: Rc<RefCell<Option<meridian_loop::Source>>>,
+}
 
 /// Follows Meridian's `events`, each told to `heard` as it comes, the
 /// state of each first; none when Meridian cannot be reached.
 pub fn follow(events: &[&str], heard: impl Fn(&serde_json::Value) + 'static) -> Option<Follower> {
     let socket = socket(&events.join(" "))?;
-    follow_at(Path::new(&socket), events, heard)
-        .inspect_err(|error| tracing::warn!("cannot follow meridian's {events:?}: {error}"))
-        .ok()
+    Some(follow_at(Path::new(&socket), events, heard))
 }
 
 fn follow_at(
     socket: &Path,
     events: &[&str],
     heard: impl Fn(&serde_json::Value) + 'static,
-) -> std::io::Result<Follower> {
-    let mut stream = UnixStream::connect(socket)?;
+) -> Follower {
+    let socket = socket.to_path_buf();
+    let label = format!("{events:?}");
     let mut words = vec!["event", "--state"];
     words.extend_from_slice(events);
-    stream.write_all(format!("{}\n", words.join(WORD)).as_bytes())?;
-    stream.set_nonblocking(true)?;
-    let fd = stream.try_clone()?.into();
-    let mut lines = Lines::default();
-    let source = meridian_loop::readable(fd, move || {
-        let mut chunk = [0; 4096];
-        loop {
-            match stream.read(&mut chunk) {
-                Ok(0) => return false,
-                Ok(read) => {
-                    for line in lines.push(&chunk[..read]) {
-                        match serde_json::from_slice(&line) {
-                            Ok(told) => heard(&told),
-                            Err(error) => {
-                                tracing::warn!("meridian told what is not JSON: {error}");
-                            }
-                        }
-                    }
-                }
-                Err(error) if error.kind() == ErrorKind::WouldBlock => return true,
-                Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                Err(error) => {
-                    tracing::warn!("cannot read meridian's events: {error}");
-                    return false;
-                }
+    let request = format!("{}\n", words.join(WORD));
+    let source: Rc<RefCell<Option<meridian_loop::Source>>> = Rc::default();
+    let slot = Rc::clone(&source);
+    let task = meridian_loop::Task::start(async move {
+        let connected = meridian_loop::off_thread(move || {
+            let mut stream = UnixStream::connect(&socket)?;
+            stream.write_all(request.as_bytes())?;
+            stream.set_nonblocking(true)?;
+            Ok::<_, std::io::Error>(stream)
+        })
+        .await
+        .unwrap_or_else(|_| Err(std::io::Error::other("control socket task panicked")));
+        let mut stream = match connected {
+            Ok(stream) => stream,
+            Err(error) => {
+                tracing::warn!("cannot follow meridian's {label}: {error}");
+                return;
+            }
+        };
+        let fd = match stream.try_clone() {
+            Ok(clone) => clone.into(),
+            Err(error) => {
+                tracing::warn!("cannot follow meridian's {label}: {error}");
+                return;
+            }
+        };
+        let mut lines = Lines::default();
+        match meridian_loop::readable(fd, move || read_events(&mut stream, &mut lines, &heard)) {
+            Ok(installed) => {
+                *slot.borrow_mut() = Some(installed);
+            }
+            Err(error) => {
+                tracing::warn!("cannot follow meridian's {label}: {error}");
             }
         }
-    })?;
-    Ok(Follower(source))
+    });
+    Follower { task, source }
+}
+
+fn read_events(
+    stream: &mut UnixStream,
+    lines: &mut Lines,
+    heard: &impl Fn(&serde_json::Value),
+) -> bool {
+    let mut chunk = [0; 4096];
+    loop {
+        let read = match stream.read(&mut chunk) {
+            Ok(0) => return false,
+            Ok(read) => read,
+            Err(error) if error.kind() == ErrorKind::WouldBlock => return true,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) => {
+                tracing::warn!("cannot read meridian's events: {error}");
+                return false;
+            }
+        };
+        let ready = match lines.push(&chunk[..read]) {
+            Ok(ready) => ready,
+            Err(LineError::Rejected(reason)) => {
+                tracing::warn!("meridian refused event subscription: {reason}");
+                return false;
+            }
+            Err(LineError::TooLong) => {
+                tracing::warn!("meridian event line exceeded {MAX_PARTIAL} bytes; closing");
+                return false;
+            }
+        };
+        for line in ready {
+            match serde_json::from_slice(&line) {
+                Ok(told) => heard(&told),
+                Err(error) => tracing::warn!("meridian told what is not JSON: {error}"),
+            }
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum LineError {
+    Rejected(String),
+    TooLong,
 }
 
 #[derive(Debug, Default)]
@@ -161,17 +221,45 @@ struct Lines {
 }
 
 impl Lines {
-    fn push(&mut self, bytes: &[u8]) -> Vec<Vec<u8>> {
-        self.partial.extend_from_slice(bytes);
+    fn push(&mut self, mut bytes: &[u8]) -> Result<Vec<Vec<u8>>, LineError> {
         let mut lines = Vec::new();
-        while let Some(end) = self.partial.iter().position(|&byte| byte == b'\n') {
-            let line: Vec<u8> = self.partial.drain(..=end).take(end).collect();
-            if std::mem::replace(&mut self.answered, true) {
-                lines.push(line);
+        while !bytes.is_empty() {
+            if let Some(end) = bytes.iter().position(|&byte| byte == b'\n') {
+                if self.partial.len().saturating_add(end) > MAX_PARTIAL {
+                    self.partial.clear();
+                    return Err(LineError::TooLong);
+                }
+                let mut line = std::mem::take(&mut self.partial);
+                line.extend_from_slice(&bytes[..end]);
+                bytes = &bytes[end + 1..];
+                if std::mem::replace(&mut self.answered, true) {
+                    lines.push(line);
+                } else {
+                    check_ok(&line)?;
+                }
+            } else {
+                if self.partial.len().saturating_add(bytes.len()) > MAX_PARTIAL {
+                    self.partial.clear();
+                    return Err(LineError::TooLong);
+                }
+                self.partial.extend_from_slice(bytes);
+                break;
             }
         }
-        lines
+        Ok(lines)
     }
+}
+
+fn check_ok(line: &[u8]) -> Result<(), LineError> {
+    let parsed: serde_json::Value =
+        serde_json::from_slice(line).map_err(|error| LineError::Rejected(error.to_string()))?;
+    if parsed["ok"].as_bool() == Some(true) {
+        return Ok(());
+    }
+    let reason = parsed["error"]
+        .as_str()
+        .map_or_else(|| parsed.to_string(), str::to_owned);
+    Err(LineError::Rejected(reason))
 }
 
 /// The keyboard layouts Meridian types in.
@@ -250,11 +338,26 @@ mod tests {
     #[test]
     fn lines_cut_across_reads_come_whole_after_the_answer() {
         let mut lines = Lines::default();
-        assert_eq!(lines.push(b"ok\n{\"a\""), [] as [Vec<u8>; 0]);
+        assert_eq!(lines.push(b"{\"ok\":true}\n{\"a\""), Ok(Vec::new()));
         assert_eq!(
             lines.push(b":1}\n{}\n{"),
-            [b"{\"a\":1}".to_vec(), b"{}".to_vec()]
+            Ok(vec![b"{\"a\":1}".to_vec(), b"{}".to_vec()])
         );
+    }
+
+    #[test]
+    fn lines_rejects_error_response_and_caps_partial_buffer() {
+        let mut rejected = Lines::default();
+        assert_eq!(
+            rejected.push(b"{\"ok\":false,\"error\":\"no events bogus\"}\n"),
+            Err(LineError::Rejected("no events bogus".to_owned()))
+        );
+
+        let mut capped = Lines::default();
+        assert_eq!(capped.push(b"{\"ok\":true}\n"), Ok(Vec::new()));
+        let oversized = vec![b'a'; MAX_PARTIAL + 1];
+        assert_eq!(capped.push(&oversized), Err(LineError::TooLong));
+        assert_eq!(capped.partial, b"");
     }
 
     #[test]
@@ -269,7 +372,7 @@ mod tests {
             reader.read_line(&mut request).expect("a request");
             let mut stream = stream;
             stream
-                .write_all(b"ok\n{\"event\":\"keyboard-layout\",\"layouts\":[\"English (US)\"],\"short\":[\"en\"],\"active\":1}\n")
+                .write_all(b"{\"ok\":true}\n{\"event\":\"keyboard-layout\",\"layouts\":[\"English (US)\"],\"short\":[\"en\"],\"active\":1}\n")
                 .expect("an event");
             request
         });
@@ -278,8 +381,7 @@ mod tests {
         let mut running = meridian_loop::Loop::new().expect("a loop");
         let _follower = follow_at(&path, &["keyboard-layout"], move |told| {
             kept.borrow_mut().push(Layouts::told(told));
-        })
-        .expect("following");
+        });
         running.turn_until(|| !heard.borrow().is_empty());
         assert_eq!(
             server.join().expect("the server"),
