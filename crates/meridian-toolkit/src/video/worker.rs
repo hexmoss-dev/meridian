@@ -941,16 +941,29 @@ impl<R: MediaStream> Worker<R> {
     }
 
     fn master_clock(&mut self) -> Duration {
+        const AUDIO_RESYNC_THRESHOLD: Duration = Duration::from_millis(300);
+
         let now = Instant::now();
         let audio_eof = self
             .audio_track
             .and_then(|idx| self.index.audio.get(idx))
             .is_none_or(|track| self.audio_cursor >= track.samples.len());
         if let Some(output) = &self.audio_output
-            && output.is_alive()
+            && output.is_clock_active()
             && !(audio_eof && output.queued_duration().is_zero())
         {
             let pos = output.position();
+            let wall = self.clock.position(now);
+            if wall.abs_diff(pos) > AUDIO_RESYNC_THRESHOLD {
+                if let Some(audio) = self.audio_track.and_then(|idx| self.index.audio.get(idx)) {
+                    self.audio_cursor = audio.sample_index_at(wall);
+                }
+                if let Some(decoder) = &mut self.audio_decoder {
+                    decoder.reset();
+                }
+                output.reset(wall);
+                return wall;
+            }
             self.clock.seek(pos, now);
             return pos;
         }
