@@ -296,6 +296,18 @@ impl OwnDrawing {
         });
     }
 
+    pub(crate) fn take_up_icons(&self) -> bool {
+        let before = self.icons.changes();
+        let mut renderer = self.renderer.borrow_mut();
+        self.icons
+            .take_up(&mut renderer, &mut self.raster.borrow_mut());
+        if self.icons.changes() != before {
+            self.all_due();
+            return true;
+        }
+        false
+    }
+
     pub(crate) fn set_look(&self, look: Look) -> bool {
         let same_corners = self.look.borrow().simple_corners == look.simple_corners;
         if *self.look.borrow() == look {

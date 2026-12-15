@@ -426,10 +426,13 @@ impl Display {
             let weak = Rc::downgrade(&self.0);
             drawing.wake_on_icons(move || {
                 if let Some(shared) = weak.upgrade() {
-                    if let Canvases::Own(drawing) = &shared.globals.canvases {
-                        drawing.all_due();
+                    let changed = match &shared.globals.canvases {
+                        Canvases::Own(drawing) => drawing.take_up_icons(),
+                        Canvases::Compositor(_) => false,
+                    };
+                    if changed {
+                        Self(shared).tell();
                     }
-                    Self(shared).tell();
                 }
             });
         }
