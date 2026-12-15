@@ -378,12 +378,17 @@ impl Screen {
             Some(Said::Submitted) if face.pin.is_some() => self.submit_pin(),
             Some(Said::Submitted) => self.submit(),
             Some(Said::SwitchEntry) if !self.checking => {
-                let length = match face.pin {
-                    Some(_) => None,
-                    None => self.pin.map(|(length, _)| usize::from(length)),
-                };
-                face.ask_pin(length);
-                face.line = Line::Hint;
+                match switch_pin_target(face.pin, self.pin) {
+                    EntrySwitch::Stay => {}
+                    EntrySwitch::Password => {
+                        face.ask_pin(None);
+                        face.line = Line::Hint;
+                    }
+                    EntrySwitch::Pin(length) => {
+                        face.ask_pin(Some(length));
+                        face.line = Line::Hint;
+                    }
+                }
             }
             Some(Said::Escape { pressed: true, .. }) if !self.checking => {
                 self.blank_on_release = face.password.is_empty();
@@ -630,5 +635,39 @@ impl Component for Screen {
             scheme: Scheme::Dark,
             ..session
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntrySwitch {
+    Stay,
+    Password,
+    Pin(usize),
+}
+
+fn switch_pin_target(active_pin: Option<usize>, pin: Option<(u8, u8)>) -> EntrySwitch {
+    match active_pin {
+        Some(_) => EntrySwitch::Password,
+        None => pin
+            .filter(|&(_, left)| left > 0)
+            .map_or(EntrySwitch::Stay, |(length, _)| {
+                EntrySwitch::Pin(usize::from(length))
+            }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EntrySwitch, switch_pin_target};
+
+    #[test]
+    fn exhausted_pin_cannot_be_switched_back_to() {
+        assert_eq!(switch_pin_target(None, Some((6, 0))), EntrySwitch::Stay);
+        assert_eq!(switch_pin_target(None, None), EntrySwitch::Stay);
+        assert_eq!(switch_pin_target(None, Some((6, 2))), EntrySwitch::Pin(6));
+        assert_eq!(
+            switch_pin_target(Some(6), Some((6, 2))),
+            EntrySwitch::Password
+        );
     }
 }
