@@ -615,9 +615,6 @@ impl Atlas {
     }
 }
 
-const FLATTEN_TOLERANCE: f32 = 0.05;
-const FLATTEN_MAX_STEPS: f32 = 1024.0;
-
 struct ContourPen {
     contours: Vec<Vec<(f32, f32)>>,
     current: Vec<(f32, f32)>,
@@ -677,46 +674,26 @@ impl OutlinePen for ContourPen {
     }
 
     fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
-        let (x0, y0) = self.at;
-        let (x1, y1) = (cx0 * self.stretch, -cy0);
-        let (x2, y2) = (x * self.stretch, -y);
-        let bend = (x0 - 2.0 * x1 + x2).hypot(y0 - 2.0 * y1 + y2);
-        let steps = (bend / (4.0 * FLATTEN_TOLERANCE))
-            .sqrt()
-            .ceil()
-            .clamp(1.0, FLATTEN_MAX_STEPS);
-        for step in 1..=steps as u32 {
-            let t = step as f32 / steps;
-            let u = 1.0 - t;
-            self.push(
-                u * u * x0 + 2.0 * u * t * x1 + t * t * x2,
-                u * u * y0 + 2.0 * u * t * y1 + t * t * y2,
-            );
-        }
+        let stretch = self.stretch;
+        crate::raster::flatten_quad(
+            self.at,
+            (cx0 * stretch, -cy0),
+            (x * stretch, -y),
+            |px, py| {
+                self.push(px, py);
+            },
+        );
     }
 
     fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
-        let (x0, y0) = self.at;
-        let (x1, y1) = (cx0 * self.stretch, -cy0);
-        let (x2, y2) = (cx1 * self.stretch, -cy1);
-        let (x3, y3) = (x * self.stretch, -y);
-        let bend = (x0 - 2.0 * x1 + x2)
-            .hypot(y0 - 2.0 * y1 + y2)
-            .max((x1 - 2.0 * x2 + x3).hypot(y1 - 2.0 * y2 + y3));
-        let steps = (0.75 * bend / FLATTEN_TOLERANCE)
-            .sqrt()
-            .ceil()
-            .clamp(1.0, FLATTEN_MAX_STEPS);
-        for step in 1..=steps as u32 {
-            let t = step as f32 / steps;
-            let u = 1.0 - t;
-            let (first, second, third, last) =
-                (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
-            self.push(
-                first * x0 + second * x1 + third * x2 + last * x3,
-                first * y0 + second * y1 + third * y2 + last * y3,
-            );
-        }
+        let stretch = self.stretch;
+        crate::raster::flatten_cubic(
+            self.at,
+            (cx0 * stretch, -cy0),
+            (cx1 * stretch, -cy1),
+            (x * stretch, -y),
+            |px, py| self.push(px, py),
+        );
     }
 
     fn close(&mut self) {
