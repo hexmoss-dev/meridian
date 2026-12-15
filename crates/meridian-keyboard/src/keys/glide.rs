@@ -5,7 +5,7 @@
 //! as the layout changes. A trail in the accent follows the finger,
 //! thinning and fading behind it.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use meridian_toolkit::{
     Paint, Segment, Spring, Trace, View, Widget, WidgetMotion, path,
@@ -17,7 +17,7 @@ use meridian_words::{Keys as Letters, Lexicon, capitalized};
 use super::{Keys, Message, Shift, look, press::Press, strip::Strip};
 use crate::layout::Action;
 
-const GLIDE_FROM: f32 = 0.5;
+const GLIDE_FROM: f32 = 0.85;
 const TRAIL: f32 = 2.5;
 const TRAIL_WIDTH: f32 = 8.0;
 const TRAIL_PIECES: usize = 6;
@@ -56,24 +56,29 @@ impl Keys {
             if words.is_none() {
                 tracing::info!("no words for the layout {layout}: the letters glide no words");
             }
-            sender.send(Message::Words(layout, words.map(Rc::new)));
+            sender.send(Message::Words(layout, words.map(Arc::new)));
         });
     }
 
-    pub(super) fn take_words(&mut self, layout: &str, words: Option<Rc<Lexicon>>) {
+    pub(super) fn take_words(&mut self, layout: &str, words: Option<Arc<Lexicon>>) {
         if self.words_of.as_deref() == Some(layout) {
             self.words = words;
         }
     }
 
-    pub(super) fn glides_from(&self, key: usize, away: f32) -> bool {
+    pub(super) fn glides_from(&self, key: usize, at: (f32, f32), away: f32) -> bool {
+        let field = self.seat.field();
         letter(&self.grid.keys[key].key.action).is_some()
             && self
                 .key_width(key)
                 .is_some_and(|width| away > GLIDE_FROM * width)
+            && self.key_at(at).is_some_and(|other| {
+                other != key && letter(&self.grid.keys[other].key.action).is_some()
+            })
             && self.words.is_some()
             && self.modifiers_held() == Modifiers::NONE
-            && !self.seat.field().secret
+            && !field.secret
+            && (!field.active || field.words)
             && self.kept.glides()
     }
 
@@ -91,14 +96,36 @@ impl Keys {
     }
 
     pub(super) fn end_glide(&mut self, press: &Press) {
-        let found = self
-            .words
-            .as_ref()
-            .zip(self.letters())
-            .map(|(words, letters)| words.glide(&press.path, &letters, STRIP))
-            .unwrap_or_default();
-        if found.is_empty() {
+        self.glide_gen = self.glide_gen.wrapping_add(1);
+        let generation = self.glide_gen;
+        let Some((words, letters)) = self.words.clone().zip(self.letters()) else {
             if let Some(key) = press.key {
+                self.type_key(key, 0);
+            }
+            return;
+        };
+        let path = press.path.clone();
+        let fallback_key = press.key;
+        let sender = self.sender.clone();
+        meridian_loop::spawn(async move {
+            let found = meridian_loop::off_thread(move || words.glide(&path, &letters, STRIP))
+                .await
+                .unwrap_or_default();
+            sender.send(Message::Glided(generation, fallback_key, found));
+        });
+    }
+
+    pub(super) fn take_glided(
+        &mut self,
+        generation: u64,
+        fallback_key: Option<usize>,
+        found: &[String],
+    ) {
+        if generation != self.glide_gen {
+            return;
+        }
+        if found.is_empty() {
+            if let Some(key) = fallback_key {
                 self.type_key(key, 0);
             }
             return;
@@ -136,7 +163,19 @@ impl Keys {
         }
     }
 
-    pub(super) fn letters(&self) -> Option<Letters> {
+    pub(super) fn letters(&mut self) -> Option<Arc<Letters>> {
+        let signature = (
+            self.grid.keys.len(),
+            self.grid.columns,
+            self.grid.rows,
+            self.grid.size.0.round() as i32,
+            self.grid.size.1.round() as i32,
+        );
+        if let Some((cached, letters)) = &self.letter_keys
+            && *cached == signature
+        {
+            return Some(Arc::clone(letters));
+        }
         let mut letters: Option<Letters> = None;
         for (index, placed) in self.grid.keys.iter().enumerate() {
             let (Some(letter), Some(width), Some((x, y, w, h))) = (
@@ -150,7 +189,11 @@ impl Keys {
                 .get_or_insert_with(|| Letters::new(width))
                 .place(letter, (x + w / 2.0, y + h / 2.0));
         }
-        letters
+        let built = letters.map(Arc::new);
+        if let Some(built) = &built {
+            self.letter_keys = Some((signature, Arc::clone(built)));
+        }
+        built
     }
 
     pub(super) fn key_width(&self, index: usize) -> Option<f32> {

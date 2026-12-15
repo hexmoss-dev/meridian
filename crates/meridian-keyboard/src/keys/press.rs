@@ -211,7 +211,7 @@ impl Keys {
             Action::Space if !done => self.slide_cursor(idx, at.0, dx, dy),
             Action::Backspace => self.delete_words(idx, key, dx, dy),
             Action::Text { .. }
-                if single_finger && !done && self.glides_from(key, dx.hypot(dy)) =>
+                if single_finger && !done && self.glides_from(key, at, dx.hypot(dy)) =>
             {
                 self.begin_glide(at);
             }
@@ -430,7 +430,7 @@ impl Keys {
         self.grid.key_place(index)
     }
 
-    fn key_at(&self, at: (f32, f32)) -> Option<usize> {
+    pub(super) fn key_at(&self, at: (f32, f32)) -> Option<usize> {
         hit_test_grid(&self.grid, at)
     }
 

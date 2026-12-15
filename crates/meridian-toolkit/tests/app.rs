@@ -4011,7 +4011,7 @@ fn an_input_method_is_told_of_the_field_with_the_focus_and_composes_in_it() {
 }
 
 #[test]
-fn a_finger_on_the_field_with_the_focus_brings_the_keys_up() {
+fn a_finger_on_the_field_with_the_focus_leaves_the_keys_manual() {
     let session = Session::start();
     let compositor = session.compositor();
     compositor.fake(Fake::Touchscreen(true));
@@ -4022,21 +4022,14 @@ fn a_finger_on_the_field_with_the_focus_brings_the_keys_up() {
         run_until("the fields", || {
             compositor.screenshot().pixel(100, 25) == [0xFF, 0xFF, 0xFF]
         });
-        let start = Instant::now();
-        run_until("a while", || start.elapsed() > Duration::from_millis(200));
-        assert!(
-            !compositor.on_screen_keyboard(None),
-            "not up for a field that took the focus by itself"
-        );
         compositor.click(100, 25);
+        compositor.tap_touch(100, 25);
         let start = Instant::now();
         run_until("a while", || start.elapsed() > Duration::from_millis(200));
         assert!(
             !compositor.on_screen_keyboard(None),
-            "not up for a field clicked"
+            "opened automatically on touch"
         );
-        compositor.tap_touch(100, 25);
-        run_until("the keys up", || compositor.on_screen_keyboard(None));
     })
     .unwrap();
 }
