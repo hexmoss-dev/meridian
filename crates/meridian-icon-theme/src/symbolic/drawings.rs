@@ -1100,6 +1100,11 @@ pub const OWN: &[(&str, &str, &str)] = &[
         r##"<path d="M0.5 4.5H1.75V7.369H3.25V4.5H4.5V11.5H3.25V8.631H1.75V11.5H0.5Z" fill="#2e3436" /><path d="M5.75 4.5H7.75A2 2 0 0 1 9.75 6.5V9.5A2 2 0 0 1 7.75 11.5H5.75ZM7 5.75V10.25H7.75A0.75 0.75 0 0 0 8.5 9.5V6.5A0.75 0.75 0 0 0 7.75 5.75Z" fill="#2e3436" fill-rule="evenodd" /><path d="M10.75 4.5H13.75A1.998 1.998 0 0 1 14.256 8.158L15.5 11.5H13.941L12.942 8.473H12V11.5H10.75ZM12 5.582V7.264H13.467A0.841 0.841 0 0 0 13.467 5.582Z" fill="#2e3436" fill-rule="evenodd" />"##,
     ),
     (
+        "actions",
+        "file-transfer",
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.25 4.75H13.75M11 2L13.75 4.75L11 7.5M13.75 11.25H2.25M5 8.5L2.25 11.25L5 14" /></g>"##,
+    ),
+    (
         "status",
         "keep-awake",
         r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 7.25H11V11A3.75 3.25 0 0 1 7.25 14.25H6.25A3.75 3.25 0 0 1 2.5 11Z" /><path d="M11 8.25H11.75A1.934 1.934 0 0 1 11.75 12.25H11M5 1.25V3.75M8 1.25V3.75" /></g>"##,

@@ -631,6 +631,7 @@ test -s %{buildroot}%{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 %license LICENSE
 %{_datadir}/icons/hicolor/scalable/actions/display-brightness-auto-symbolic.svg
 %{_datadir}/icons/hicolor/scalable/actions/display-hdr-symbolic.svg
+%{_datadir}/icons/hicolor/scalable/actions/file-transfer-symbolic.svg
 %{_datadir}/icons/hicolor/scalable/actions/keep-awake-symbolic.svg
 %{_datadir}/icons/hicolor/scalable/actions/keyboard-floating-symbolic.svg
 %{_datadir}/icons/hicolor/scalable/actions/network-mesh-symbolic.svg
