@@ -103,7 +103,14 @@ impl State {
             );
         }
         if changed {
-            self.queue_frame();
+            if note_input {
+                self.queue_frame();
+            } else {
+                self.queue_refresh_frame();
+            }
+        }
+        if should_arm_idle_refresh(adaptive_enabled, animating, note_input) {
+            self.arm_tty_idle_refresh(now);
         }
     }
 
@@ -178,7 +185,7 @@ impl State {
                 });
         }
         if changed {
-            self.queue_frame();
+            self.queue_refresh_frame();
         }
     }
 
@@ -317,7 +324,8 @@ impl State {
         }
         if let Some((drawn, refreshed, late, hitch, followed)) = shown {
             self.shell.performance.shown(drawn, refreshed, late, hitch);
-            if !followed && self.shell.desktop.idle_refresh_step_down && !self.shell.animating() {
+            let adaptive = self.shell.desktop.idle_refresh_step_down;
+            if should_arm_idle_refresh(adaptive, self.shell.animating(), followed) {
                 self.arm_tty_idle_refresh(refreshed);
             }
             // Its commit held back, the cursor goes where the pointer is.
@@ -330,6 +338,14 @@ impl State {
             self.queue_frame();
         }
     }
+}
+
+pub(super) fn should_arm_idle_refresh(
+    adaptive_enabled: bool,
+    animating: bool,
+    suppressed: bool,
+) -> bool {
+    adaptive_enabled && !animating && !suppressed
 }
 
 fn send_flip_feedback(feedback: Presented, screen: &Screen, sequence: u32, hw_clock: bool) {

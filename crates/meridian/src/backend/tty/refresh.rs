@@ -27,6 +27,13 @@ const STANDARD_VIDEO_MILLIHERTZ: [i32; 8] = [
     23_976, 24_000, 25_000, 29_970, 30_000, 50_000, 59_940, 60_000,
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FrameActivity {
+    Passive,
+    Visual,
+    Input,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(super) struct TargetInputs {
     pub power_saver: bool,
@@ -358,6 +365,14 @@ impl Policy {
     pub(super) fn note_input(&mut self) {
         self.idle_since = None;
         self.video.note_input();
+    }
+
+    pub(super) fn note_frame(&mut self, activity: FrameActivity) {
+        match activity {
+            FrameActivity::Passive => {}
+            FrameActivity::Visual => self.note_activity(),
+            FrameActivity::Input => self.note_input(),
+        }
     }
 
     pub(super) fn note_video_candidate(
@@ -1004,6 +1019,107 @@ mod tests {
                 ..inputs(t0)
             }),
             m30
+        );
+    }
+
+    #[test]
+    fn passive_step_down_frame_preserves_idle_dwell_and_target_mode() {
+        let m120 = fake_mode(1800, 2880, 120);
+        let m60 = fake_mode(1800, 2880, 60);
+        let mut policy = Policy::new(m120);
+        policy.seamless = vec![m60];
+        policy.probed = true;
+
+        let t0 = Instant::now();
+        assert!(policy.note_idle(t0));
+        let due = t0 + IDLE_DWELL;
+        assert_eq!(
+            policy.target_mode(TargetInputs {
+                adaptive_enabled: true,
+                ..inputs(due)
+            }),
+            m60
+        );
+
+        policy.note_frame(FrameActivity::Passive);
+        assert_eq!(
+            policy.target_mode(TargetInputs {
+                adaptive_enabled: true,
+                ..inputs(due)
+            }),
+            m60
+        );
+
+        policy.note_frame(FrameActivity::Visual);
+        assert_eq!(
+            policy.target_mode(TargetInputs {
+                adaptive_enabled: true,
+                ..inputs(due + Duration::from_millis(16))
+            }),
+            m120
+        );
+
+        let t1 = due + Duration::from_secs(1);
+        assert!(policy.note_idle(t1));
+        let due1 = t1 + IDLE_DWELL;
+        assert_eq!(
+            policy.target_mode(TargetInputs {
+                adaptive_enabled: true,
+                ..inputs(due1)
+            }),
+            m60
+        );
+        policy.note_frame(FrameActivity::Input);
+        assert_eq!(
+            policy.target_mode(TargetInputs {
+                adaptive_enabled: true,
+                ..inputs(due1)
+            }),
+            m120
+        );
+    }
+
+    #[test]
+    fn passive_frame_during_video_cadence_preserves_step_down_and_restores_on_input() {
+        let m120 = fake_mode(1800, 2880, 120);
+        let m60 = fake_mode(1800, 2880, 60);
+        let mut policy = Policy::new(m120);
+        policy.seamless = vec![m60];
+        policy.probed = true;
+
+        let t0 = Instant::now();
+        let after_dwell = feed_steady_video(
+            &mut policy,
+            WindowId(5),
+            t0,
+            30_000,
+            IDLE_DWELL + Duration::from_millis(100),
+            true,
+        );
+        assert_eq!(
+            policy.target_mode(TargetInputs {
+                adaptive_enabled: true,
+                ..inputs(after_dwell)
+            }),
+            m60
+        );
+
+        policy.note_frame(FrameActivity::Passive);
+        assert_eq!(
+            policy.target_mode(TargetInputs {
+                adaptive_enabled: true,
+                ..inputs(after_dwell)
+            }),
+            m60
+        );
+
+        policy.note_frame(FrameActivity::Input);
+        assert_eq!(
+            policy.target_mode(TargetInputs {
+                adaptive_enabled: true,
+                ..inputs(after_dwell)
+            }),
+            m120
         );
     }
 }

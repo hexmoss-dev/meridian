@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use super::super::rhythm::Rhythm;
 use super::{
-    flips::{cadence_for, flip_shown_timestamp},
+    flips::{cadence_for, flip_shown_timestamp, should_arm_idle_refresh},
     pacing::hitch,
     render::select_frame_elements,
 };
@@ -159,4 +159,12 @@ fn select_frame_elements_preserves_painted_when_needed_and_clears_cursor_on_drai
     assert_eq!(frame_ids, vec![window]);
     assert_eq!(on_plane.elements.len(), 2);
     assert_eq!(on_plane.cursor, 0..1);
+}
+
+#[test]
+fn enabling_adaptive_refresh_while_still_arms_idle_refresh() {
+    assert!(should_arm_idle_refresh(true, false, false));
+    assert!(!should_arm_idle_refresh(false, false, false));
+    assert!(!should_arm_idle_refresh(true, true, false));
+    assert!(!should_arm_idle_refresh(true, false, true));
 }
