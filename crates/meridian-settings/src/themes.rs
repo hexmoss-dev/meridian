@@ -119,10 +119,11 @@ impl Page for Themes {
                         pictures: pictures
                             .iter()
                             .filter_map(|picture| {
+                                let stride = picture.width.checked_mul(4)?;
                                 ui.display()?.image_from_pixels(
                                     picture.width,
                                     picture.height,
-                                    picture.width * 4,
+                                    stride,
                                     &picture.pixels,
                                 )
                             })
