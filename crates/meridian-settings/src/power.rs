@@ -3,6 +3,8 @@
 //! bar and what happens as it runs low; when the computer suspends, when
 //! the screen blanks and what the power button does.
 
+use std::{fs, path::Path};
+
 use meridian_locale::{tr, tr_noop};
 use meridian_toolkit::{Widget, WidgetInput};
 
@@ -90,6 +92,7 @@ pub enum Message {
         request: u64,
         applied: Result<bool, Option<bool>>,
     },
+    LidSwitch(bool),
 }
 
 #[cfg_attr(test, derive(Clone))]
@@ -105,6 +108,7 @@ struct Power {
     device: Option<(String, Health)>,
     confirmed_limit: Option<bool>,
     limit_request: u64,
+    has_lid: bool,
 }
 
 impl Power {
@@ -121,6 +125,7 @@ impl Power {
             device: None,
             confirmed_limit: None,
             limit_request: 0,
+            has_lid: false,
         }
     }
 }
@@ -130,6 +135,7 @@ pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
     follow_battery(sender);
     follow_on_battery(sender);
     follow_device(sender);
+    detect_lid_switch(sender);
     Box::new(Power::new(sender, None))
 }
 
@@ -160,6 +166,7 @@ impl Page for Power {
             Message::ModeResult { request, applied } if *request == self.mode_request => {
                 self.apply_mode_result(applied);
             }
+            &Message::LidSwitch(has_lid) => self.has_lid = has_lid,
             Message::LimitResult { .. } | Message::ModeResult { .. } => {}
         }
     }
@@ -188,7 +195,7 @@ impl Power {
         if !handheld {
             groups.push(self.suspend_section());
         }
-        groups.push(Self::button_or_wake_section(handheld));
+        groups.push(self.button_or_wake_section(handheld));
         sections(groups).into()
     }
     fn power_mode_section(&self) -> View<Shown> {
@@ -283,32 +290,49 @@ impl Power {
             .into()
     }
 
-    fn button_or_wake_section(handheld: bool) -> View<Shown> {
+    fn button_or_wake_section(&self, handheld: bool) -> View<Shown> {
         // A tablet's button turns the screen off and on.
         if handheld {
-            section("")
-                .rows([config::switch::<groups::DeviceSettings>(
-                    |device| &mut device.double_tap_to_wake,
-                    "double-tap-to-wake",
-                    tr!("double-tap-to-wake"),
-                    tr!("two-quick-taps-on-the-dark"),
-                )])
-                .key("wake")
-                .into()
+            let mut rows = vec![config::switch::<groups::DeviceSettings>(
+                |device| &mut device.double_tap_to_wake,
+                "double-tap-to-wake",
+                tr!("double-tap-to-wake"),
+                tr!("two-quick-taps-on-the-dark"),
+            )];
+            if self.has_lid {
+                rows.push(config::switch::<groups::Power>(
+                    |power| &mut power.sleep_on_cover_close,
+                    "sleep-on-cover-close",
+                    tr!("sleep-on-cover-close"),
+                    tr!("turn-off-the-screen-when-the-cover-closes"),
+                ));
+            }
+            section("").rows(rows).key("wake").into()
         } else {
-            section("")
-                .rows([config::choices::<groups::Power, _>(
-                    |power| &mut power.power_button,
-                    "power-button",
-                    tr!("power-button"),
+            let mut rows = vec![config::choices::<groups::Power, _>(
+                |power| &mut power.power_button,
+                "power-button",
+                tr!("power-button"),
+                "",
+                vec![
+                    (groups::PowerButton::PowerOff, tr!("power-off")),
+                    (groups::PowerButton::Suspend, tr!("suspend")),
+                ],
+            )];
+            if self.has_lid {
+                rows.push(config::choices::<groups::Power, _>(
+                    |power| &mut power.lid_close,
+                    "lid-close",
+                    tr!("lid-close"),
                     "",
                     vec![
-                        (groups::PowerButton::PowerOff, tr!("power-off")),
-                        (groups::PowerButton::Suspend, tr!("suspend")),
+                        (groups::LidClose::Suspend, tr!("suspend")),
+                        (groups::LidClose::Lock, tr!("lock")),
+                        (groups::LidClose::Nothing, tr!("do-nothing")),
                     ],
-                )])
-                .key("button")
-                .into()
+                ));
+            }
+            section("").rows(rows).key("button").into()
         }
     }
     fn request_mode(&mut self, mode: &'static str) {
@@ -681,6 +705,59 @@ fn follow_on_battery(sender: &Sender<Shown>) {
     });
 }
 
+#[derive(serde::Deserialize)]
+struct InputDevices {
+    devices: Vec<InputDevice>,
+}
+
+#[derive(serde::Deserialize)]
+struct InputDevice {
+    kinds: Vec<String>,
+}
+
+fn detect_lid_switch(sender: &Sender<Shown>) {
+    let sender = sender.clone();
+    meridian_loop::spawn(async move {
+        let has_lid = match meridian_control::ask_json::<InputDevices>(&["input"]).await {
+            Ok(listed) => listed
+                .devices
+                .iter()
+                .any(|device| device.kinds.iter().any(|kind| kind == "lid")),
+            Err(_) => {
+                meridian_loop::off_thread(|| sysfs_has_lid_switch_in(Path::new("/sys/class/input")))
+                    .await
+                    .unwrap_or(false)
+            }
+        };
+        sender.send(Shown::Power(Message::LidSwitch(has_lid)));
+    });
+}
+
+fn sysfs_has_lid_switch_in(input_dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(input_dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            return false;
+        };
+        if !name.starts_with("event") {
+            return false;
+        }
+        fs::read_to_string(entry.path().join("device/capabilities/sw"))
+            .is_ok_and(|caps| has_sw_lid_capability(&caps))
+    })
+}
+
+fn has_sw_lid_capability(capabilities_sw: &str) -> bool {
+    capabilities_sw
+        .split_whitespace()
+        .last()
+        .and_then(|word| u64::from_str_radix(word, 16).ok())
+        .is_some_and(|bits| bits & 1 != 0)
+}
+
 #[cfg(test)]
 mod tests {
     use meridian_toolkit::{App, Body, Context, Page as ToolkitPage, testing::AppDriver};
@@ -1027,17 +1104,46 @@ mod tests {
         drop((server, bus, dir));
     }
 
+    #[test]
+    fn sw_lid_capability_matches_bit_zero_of_lowest_word() {
+        assert!(has_sw_lid_capability("1\n"));
+        assert!(has_sw_lid_capability("3"));
+        assert!(has_sw_lid_capability("10 1"));
+        assert!(!has_sw_lid_capability("0"));
+        assert!(!has_sw_lid_capability("2"));
+        assert!(!has_sw_lid_capability("10 0"));
+        assert!(!has_sw_lid_capability(""));
+        assert!(!has_sw_lid_capability("not-hex"));
+    }
+
+    #[test]
+    fn sysfs_lid_scanner_checks_event_devices() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let tablet_mode = dir.path().join("event2/device/capabilities");
+        fs::create_dir_all(&tablet_mode).expect("tablet mode dir");
+        fs::write(tablet_mode.join("sw"), "2\n").expect("write tablet mode");
+        assert!(!sysfs_has_lid_switch_in(dir.path()));
+
+        let lid = dir.path().join("event3/device/capabilities");
+        fs::create_dir_all(&lid).expect("lid dir");
+        fs::write(lid.join("sw"), "1\n").expect("write lid");
+        assert!(sysfs_has_lid_switch_in(dir.path()));
+    }
+
     struct DevicePowerHarness {
         page: Power,
+        ui: Ui,
         handheld: bool,
     }
 
     impl App for DevicePowerHarness {
         type Message = Shown;
 
-        fn update(&mut self, _: Self::Message) {}
+        fn update(&mut self, message: Self::Message) {
+            self.page.update(&self.ui, &message);
+        }
 
-        fn body(&self, _: &Context) -> Body<Self::Message> {
+        fn body(&self, _cx: &Context) -> Body<Self::Message> {
             Body::page(ToolkitPage::new(self.page.view_for(self.handheld)))
         }
     }
@@ -1046,6 +1152,7 @@ mod tests {
     fn automatic_suspend_section_is_hidden_on_handhelds_and_shown_on_desktop() {
         let desktop = AppDriver::new(|sender| DevicePowerHarness {
             page: Power::new(&sender, None),
+            ui: Ui::default(),
             handheld: false,
         });
         assert!(desktop.shows(&tr!("automatic-suspend")));
@@ -1055,11 +1162,46 @@ mod tests {
 
         let handheld = AppDriver::new(|sender| DevicePowerHarness {
             page: Power::new(&sender, None),
+            ui: Ui::default(),
             handheld: true,
         });
         assert!(!handheld.shows(&tr!("automatic-suspend")));
         assert!(!handheld.shows(&tr!("plugged-in")));
         assert!(!handheld.shows(&tr!("power-button")));
         assert!(handheld.shows(&tr!("double-tap-to-wake")));
+    }
+
+    #[test]
+    fn lid_and_cover_rows_follow_device_kind_and_switch_presence() {
+        let lid_label = tr!("lid-close");
+        let cover_label = tr!("sleep-on-cover-close");
+        let power_button = tr!("power-button");
+        let double_tap = tr!("double-tap-to-wake");
+
+        let mut laptop = AppDriver::new(|sender| DevicePowerHarness {
+            page: Power::new(&sender, None),
+            ui: Ui::default(),
+            handheld: false,
+        });
+        assert!(laptop.shows(&power_button));
+        assert!(!laptop.shows(&lid_label));
+        assert!(!laptop.shows(&cover_label));
+
+        laptop.send(Shown::Power(Message::LidSwitch(true)));
+        assert!(laptop.shows(&lid_label));
+        assert!(!laptop.shows(&cover_label));
+
+        let mut tablet = AppDriver::new(|sender| DevicePowerHarness {
+            page: Power::new(&sender, None),
+            ui: Ui::default(),
+            handheld: true,
+        });
+        assert!(tablet.shows(&double_tap));
+        assert!(!tablet.shows(&lid_label));
+        assert!(!tablet.shows(&cover_label));
+
+        tablet.send(Shown::Power(Message::LidSwitch(true)));
+        assert!(tablet.shows(&cover_label));
+        assert!(!tablet.shows(&lid_label));
     }
 }
