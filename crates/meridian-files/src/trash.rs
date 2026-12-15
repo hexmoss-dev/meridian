@@ -106,7 +106,7 @@ pub fn put_back(trashed: &Path) -> Result<PathBuf, Error> {
     let info = fs::read_to_string(&info_file).map_err(failed)?;
     let named = (info.lines())
         .find_map(|line| line.strip_prefix("Path="))
-        .map(|named| from_address(named.trim()))
+        .and_then(|named| crate::percent_decode_path(named.trim()))
         .ok_or_else(|| {
             failed(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -508,26 +508,6 @@ fn is_system_path(top: &Path) -> bool {
         .iter()
         .any(|prefix| text.starts_with(prefix))
         || (text.starts_with("/run/") && !text.starts_with("/run/media/"))
-}
-
-fn from_address(text: &str) -> PathBuf {
-    let mut path = Vec::with_capacity(text.len());
-    let mut rest = text.as_bytes();
-    while let Some((&first, after)) = rest.split_first() {
-        let escaped = (first == b'%')
-            .then(|| after.get(..2))
-            .flatten()
-            .and_then(|hex| std::str::from_utf8(hex).ok())
-            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
-        if let Some(byte) = escaped {
-            path.push(byte);
-            rest = &after[2..];
-        } else {
-            path.push(first);
-            rest = after;
-        }
-    }
-    PathBuf::from(OsString::from_vec(path))
 }
 
 fn unescape(field: &str) -> PathBuf {

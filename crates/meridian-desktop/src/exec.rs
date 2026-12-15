@@ -66,31 +66,18 @@ fn has_scheme(text: &str) -> bool {
 
 /// The path a `file:` address names, on this machine.
 pub fn path_of_uri(uri: &str) -> Option<PathBuf> {
-    let rest = uri.strip_prefix("file://")?;
-    let path = rest.strip_prefix("localhost").unwrap_or(rest);
+    let (prefix, rest) = uri.split_at_checked(7)?;
+    if !prefix.eq_ignore_ascii_case("file://") {
+        return None;
+    }
+    let path = rest
+        .get(..9)
+        .filter(|host| host.eq_ignore_ascii_case("localhost"))
+        .map_or(rest, |_| &rest[9..]);
     if !path.starts_with('/') {
         return None;
     }
-    let bytes = path.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut at = 0;
-    while at < bytes.len() {
-        if bytes[at] == b'%'
-            && let Some(byte) = bytes
-                .get(at + 1..at + 3)
-                .and_then(|hex| std::str::from_utf8(hex).ok())
-                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
-        {
-            decoded.push(byte);
-            at += 3;
-        } else {
-            decoded.push(bytes[at]);
-            at += 1;
-        }
-    }
-    Some(PathBuf::from(
-        <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(decoded),
-    ))
+    meridian_files::percent_decode_path(path)
 }
 
 /// `path` as a `file:` address, made absolute from the working folder.
@@ -591,5 +578,19 @@ mod tests {
             ),
             [vec!["env", "FOO=1", "sh", "-c", "cat '/tmp/$(id)'"]]
         );
+    }
+
+    #[test]
+    fn path_of_uri_handles_case_insensitive_scheme_and_rejects_nul() {
+        assert_eq!(
+            path_of_uri("FILE:///tmp/hello%20world.txt"),
+            Some(PathBuf::from("/tmp/hello world.txt"))
+        );
+        assert_eq!(
+            path_of_uri("File://LOCALHOST/tmp/file%25.txt"),
+            Some(PathBuf::from("/tmp/file%.txt"))
+        );
+        assert_eq!(path_of_uri("file:///tmp/bad%00name"), None);
+        assert_eq!(path_of_uri("file://other-host/tmp/a"), None);
     }
 }
