@@ -424,6 +424,114 @@ fn a_turned_view_turns_about_its_middle_and_arrives_unturned() {
 }
 
 #[test]
+fn enter_opacity_fades_in_on_first_draw_and_combines_with_arrival_cookies() {
+    let badge = |arrival| {
+        empty()
+            .min_size(24.0, 20.0)
+            .opacity(0.9)
+            .turn(5.0)
+            .animate(Spring::SWIFT)
+            .enter_from(30.0, -10.0, arrival)
+            .enter_opacity(-0.25, arrival)
+            .on_settled(())
+    };
+    let mut canvas = Canvas::new(badge(1));
+    let edits = canvas.draw(None);
+    let group = group_of(&canvas.root);
+    let initial_opacity = edits.iter().find_map(|edit| match edit {
+        Edit::Node {
+            id,
+            node: NodeData::Group(g),
+        } if *id == group => Some(g.opacity),
+        _ => None,
+    });
+    assert_eq!(
+        initial_opacity,
+        Some(0.0),
+        "clamped enter_opacity starts at 0.0 on first draw"
+    );
+    let anims = animations(&edits);
+    let opacity_anim = anims
+        .iter()
+        .find(|a| a.node == group && a.channel == Channel::Opacity)
+        .expect("opacity arrival animation");
+    assert_eq!(opacity_anim.target[0], 0.9);
+    assert_ne!(opacity_anim.cookie, 0);
+
+    let cookies: Vec<u32> = anims
+        .iter()
+        .filter(|a| a.node == group)
+        .map(|a| a.cookie)
+        .collect();
+    assert_eq!(
+        cookies.len(),
+        3,
+        "translation, turn, and opacity all animate with cookies: {anims:?}"
+    );
+    assert!(cookies.iter().all(|&c| c != 0));
+    assert_eq!(canvas.settle(cookies[0]), []);
+    assert_eq!(canvas.settle(cookies[1]), []);
+    assert_eq!(canvas.settle(cookies[2]), [()]);
+    assert_eq!(canvas.draw(Some(badge(1))), []);
+}
+
+#[test]
+fn enter_opacity_and_arrival_snap_immediately_under_reduced_motion() {
+    let card = || {
+        empty()
+            .min_size(48.0, 48.0)
+            .opacity(0.85)
+            .turn(-6.0)
+            .animate(Spring::SWIFT)
+            .enter_from(80.0, 40.0, 1)
+            .enter_scaled(0.75, 1)
+            .enter_opacity(0.0, 1)
+    };
+    let mut canvas = Canvas::new(card());
+    canvas.mode.reduced_motion = true;
+    let edits = canvas.draw(None);
+    assert_eq!(
+        animations(&edits),
+        [],
+        "reduced motion snaps all arrival channels immediately"
+    );
+    let group = group_of(&canvas.root);
+    let settled = edits.iter().find_map(|edit| match edit {
+        Edit::Node {
+            id,
+            node: NodeData::Group(g),
+        } if *id == group => Some((g.translation, g.scale, g.turn, g.opacity)),
+        _ => None,
+    });
+    assert_eq!(
+        settled,
+        Some((
+            Point { x: 0.0, y: 0.0 },
+            Point { x: 1.0, y: 1.0 },
+            -6.0,
+            0.85
+        ))
+    );
+
+    #[cfg(feature = "own-drawing")]
+    {
+        let mut wire = Vec::new();
+        for edit in &edits {
+            edit.write_within_limits(&mut wire);
+        }
+        let mut model = meridian_renderer::canvas::model::Model::default();
+        let pace = meridian_renderer::canvas::model::Pace {
+            speed: 1.0,
+            reduced: true,
+        };
+        let (started, refused) = model.apply(&wire, Instant::now(), pace);
+        assert!(!started);
+        assert!(refused.is_none());
+        assert!(!model.animating());
+    }
+}
+
+#[test]
 fn turn_keeps_centre_pivot_when_returning_to_zero() {
     let chevron = |angle: f32| -> View<()> {
         empty()

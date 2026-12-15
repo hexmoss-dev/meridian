@@ -84,6 +84,7 @@ fn render_rich<M>(
         hover_revealed: false,
         afresh: false,
         leaving: Leaving::Allowed,
+        mode: crate::draw::DrawMode::default(),
         scale: 2.0,
         now: Instant::now(),
         blinks_until: None,

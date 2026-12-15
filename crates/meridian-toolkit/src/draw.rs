@@ -180,6 +180,11 @@ pub(crate) enum Leaving {
     Canceled,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct DrawMode {
+    pub(crate) reduced_motion: bool,
+}
+
 pub(crate) struct Drawing<'a> {
     pub(crate) typesetter: &'a mut Typesetter,
     pub(crate) fonts: &'a mut dyn Fonts,
@@ -199,6 +204,7 @@ pub(crate) struct Drawing<'a> {
     pub(crate) hover_revealed: bool,
     pub(crate) afresh: bool,
     pub(crate) leaving: Leaving,
+    pub(crate) mode: DrawMode,
     pub(crate) scale: f32,
     pub(crate) now: Instant,
     pub(crate) blinks_until: Option<Instant>,
@@ -502,6 +508,7 @@ pub(crate) fn drawn_in_style<M: 'static>(
         hover_revealed: false,
         afresh: false,
         leaving: Leaving::Allowed,
+        mode: DrawMode::default(),
         scale: 1.0,
         now: Instant::now(),
         blinks_until: None,
@@ -589,6 +596,7 @@ pub(crate) fn drawn_with<M>(
         hover_revealed: false,
         afresh: false,
         leaving: Leaving::Allowed,
+        mode: DrawMode::default(),
         scale: 1.0,
         now: Instant::now(),
         blinks_until: None,

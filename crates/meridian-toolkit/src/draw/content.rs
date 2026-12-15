@@ -1043,6 +1043,7 @@ mod tests {
             hover_revealed: false,
             afresh: false,
             leaving: crate::draw::Leaving::Allowed,
+            mode: crate::draw::DrawMode::default(),
             scale: 1.0,
             now: std::time::Instant::now(),
             blinks_until: None,

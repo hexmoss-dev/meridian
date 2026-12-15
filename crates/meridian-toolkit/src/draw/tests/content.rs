@@ -826,6 +826,7 @@ fn label_links_keep_contrast_inside_chosen_and_accent_containers() {
             hover_revealed: false,
             afresh: false,
             leaving: Leaving::Allowed,
+            mode: DrawMode::default(),
             scale: 1.0,
             now: Instant::now(),
             blinks_until: None,
