@@ -226,6 +226,7 @@ pub struct State {
     pub tablets: Tablets,
     pub selections: crate::selection::Selections,
     pub activation: crate::activation::Tokens,
+    pub(crate) autostart: crate::autostart::Autostart,
     pub exports: crate::foreign::Exports,
     /// Every display the backend drives, in the layout or not.
     pub heads: Vec<Head>,
@@ -916,6 +917,7 @@ impl State {
             dock: Dock::new(&dh),
             workspace_list: WorkspaceList::new(&dh),
             activation: crate::activation::Tokens::default(),
+            autostart: crate::autostart::Autostart::new(config.tray_grace),
             exports: crate::foreign::Exports::default(),
             heads: Vec::new(),
             output_management: OutputManagement::new(&dh),

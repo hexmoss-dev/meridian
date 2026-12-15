@@ -38,6 +38,8 @@ pub struct Launch<'a> {
     /// Start the process inside a systemd scope under `app.slice` pre-exec via
     /// `systemd-run --user --scope` when a user systemd manager is available.
     pub scope: bool,
+    /// Extra arguments appended to each expanded `Exec=` command.
+    pub extra_args: Vec<String>,
 }
 
 /// A process started for an app.
@@ -49,6 +51,8 @@ pub struct Launched {
     pub pidfd: Option<OwnedFd>,
     /// Whether the process was already placed in a systemd scope pre-exec.
     pub scoped: bool,
+    /// The systemd scope unit name when placed in a scope pre-exec.
+    pub scope_unit: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -76,6 +80,7 @@ pub async fn launch(
     launch: &Launch<'_>,
 ) -> Result<Vec<Launched>, Error> {
     if app.dbus_activatable()
+        && (launch.extra_args.is_empty() || app.exec().is_none())
         && let Some(bus) = launch.bus
     {
         let data = platform_data(launch.token.as_deref());
@@ -92,7 +97,10 @@ pub async fn launch(
         .ok_or_else(|| Error::NoCommand(app.id().to_owned()))?;
     commands
         .into_iter()
-        .map(|command| run(app, command, launch))
+        .map(|mut command| {
+            command.extend(launch.extra_args.iter().cloned());
+            run(app, command, launch)
+        })
         .collect()
 }
 
@@ -168,19 +176,27 @@ fn env_overrides_systemd(environment: &[(String, Option<String>)]) -> bool {
         .any(|(name, _)| name == "DBUS_SESSION_BUS_ADDRESS" || name == "XDG_RUNTIME_DIR")
 }
 
+fn scope_unit_from_prefix(prefix: &[std::ffi::OsString]) -> Option<String> {
+    prefix
+        .iter()
+        .find_map(|arg| arg.to_str()?.strip_prefix("--unit=").map(str::to_owned))
+}
+
 fn build_command(
     app: &DesktopEntry,
     program: &str,
     arguments: &[String],
     launch: &Launch<'_>,
-) -> (Command, bool) {
+) -> (Command, Option<String>) {
     let scoped_prefix = if launch.scope && !env_overrides_systemd(&launch.environment) {
         let prefix = format!("app-meridian-{}", crate::system::unit_escape(app.app_id()));
         crate::system::scope_prefix(&prefix, "app.slice", Some(&app.name()))
     } else {
         None
     };
-    let scoped = scoped_prefix.is_some();
+    let scope_unit = scoped_prefix
+        .as_ref()
+        .and_then(|(_, prefix)| scope_unit_from_prefix(prefix));
     let mut process = if let Some((systemd_run, prefix)) = scoped_prefix {
         let mut command = Command::new(systemd_run);
         command.args(prefix).arg(program).args(arguments);
@@ -209,7 +225,7 @@ fn build_command(
             .env("XDG_ACTIVATION_TOKEN", token)
             .env("DESKTOP_STARTUP_ID", token);
     }
-    (process, scoped)
+    (process, scope_unit)
 }
 
 struct PendingChild {
@@ -330,7 +346,8 @@ pub fn run(
     let Some((program, arguments)) = command.split_first() else {
         return Err(Error::NoCommand(app.id().to_owned()));
     };
-    let (mut process, scoped) = build_command(app, program, arguments, launch);
+    let (mut process, scope_unit) = build_command(app, program, arguments, launch);
+    let scoped = scope_unit.is_some();
     let child = process
         .spawn()
         .map_err(|error| Error::Spawn(app.id().to_owned(), error))?;
@@ -343,7 +360,12 @@ pub fn run(
     if let Err(error) = reap_in_background(child, reaper_pidfd) {
         tracing::warn!("{} is not waited for: {error}", app.id());
     }
-    Ok(Launched { pid, pidfd, scoped })
+    Ok(Launched {
+        pid,
+        pidfd,
+        scoped,
+        scope_unit,
+    })
 }
 
 /// The app that opens `target` by default, as the session's lists and the
@@ -499,5 +521,46 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
         }
+    }
+
+    #[test]
+    fn extra_args_append_to_exec_and_bypass_dbus_activation() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("record.sh");
+        let output = dir.path().join("args.txt");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
+                output.display()
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let app = DesktopEntry::of(
+            "org.example.BusApp.desktop",
+            &dir.path().join("org.example.BusApp.desktop"),
+            crate::KeyFile::parse(&format!(
+                "[Desktop Entry]\nType=Application\nName=BusApp\nDBusActivatable=true\nExec={} --base %U\n",
+                script.display()
+            )),
+        )
+        .unwrap();
+        let launching = Launch {
+            extra_args: vec!["--tray".to_owned(), "with space".to_owned()],
+            ..Launch::default()
+        };
+        let started = zbus::block_on(launch(&app, &[], &launching)).unwrap();
+        assert_eq!(started.len(), 1);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !output.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let recorded = std::fs::read_to_string(&output).unwrap();
+        assert_eq!(recorded, "--base\n--tray\nwith space\n");
     }
 }

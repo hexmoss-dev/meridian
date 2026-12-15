@@ -123,9 +123,11 @@ enum Icon {
     Pixels(u32, u32, Vec<u8>),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Caller {
+    pid: Option<u32>,
     app: Option<String>,
+    scope: Option<String>,
     allow_host_paths: bool,
 }
 
@@ -515,8 +517,15 @@ impl Bars {
                 .image_from_pixels(*width, *height, width * 4, pixels)
                 .map(Face::Image),
         };
-        if let Some(item) = self.tray.items.iter_mut().find(|item| item.key() == key) {
-            item.apply_read(generation, caller, described, face);
+        let Some(item) = self.tray.items.iter_mut().find(|item| item.key() == key) else {
+            return;
+        };
+        let caller_changed = !matches!(&item.app, Owner::Asked(existing) if *existing == caller);
+        if item.apply_read(generation, caller, described, face)
+            && caller_changed
+            && let Owner::Asked(caller) = &item.app
+        {
+            tell_tray_add(key, caller);
         }
     }
 
@@ -525,6 +534,7 @@ impl Bars {
             return;
         };
         self.tray.items.remove(at);
+        tell_tray_remove(key);
         self.tray
             .registered
             .borrow_mut()
@@ -822,6 +832,8 @@ async fn serve(
         .await?;
     if reply == zbus::fdo::RequestNameReply::InQueue {
         tracing::warn!("another tray has {WATCHER}; no tray icons are shown");
+    } else {
+        tell_tray_clear();
     }
     while let Some(call) = calls.next().await {
         let Ok(call) = call else {
@@ -988,7 +1000,9 @@ async fn follow_item(
 
 async fn caller_of(proxy: &zbus::fdo::DBusProxy<'_>, service: &str) -> Caller {
     let denied = Caller {
+        pid: None,
         app: None,
+        scope: None,
         allow_host_paths: false,
     };
     let Ok(name) = zbus::names::BusName::try_from(service) else {
@@ -998,11 +1012,42 @@ async fn caller_of(proxy: &zbus::fdo::DBusProxy<'_>, service: &str) -> Caller {
         return denied;
     };
     meridian_loop::off_thread(move || Caller {
+        pid: Some(pid),
         app: crate::apps::app_of(pid),
+        scope: meridian_desktop::access::scope_unit(pid),
         allow_host_paths: !meridian_desktop::access::sandboxed(pid),
     })
     .await
     .unwrap_or(denied)
+}
+
+fn tell_compositor(words: &[&str]) {
+    if std::env::var_os("MERIDIAN_SOCKET").is_some() {
+        meridian_control::tell(&words.join("\u{1f}"));
+    }
+}
+
+fn tell_tray_add(key: &str, caller: &Caller) {
+    let pid = caller.pid.unwrap_or(0).to_string();
+    let app = caller
+        .app
+        .as_deref()
+        .filter(|app| !app.is_empty())
+        .unwrap_or("-");
+    let scope = caller
+        .scope
+        .as_deref()
+        .filter(|scope| !scope.is_empty())
+        .unwrap_or("-");
+    tell_compositor(&["tray-item", "add", key, &pid, app, scope]);
+}
+
+fn tell_tray_remove(key: &str) {
+    tell_compositor(&["tray-item", "remove", key]);
+}
+
+fn tell_tray_clear() {
+    tell_compositor(&["tray-item", "clear"]);
 }
 
 fn tooltip_of(properties: &Properties) -> String {
@@ -1470,7 +1515,9 @@ mod tests {
             owner: None,
             owner_generation: 0,
             app: Owner::Asked(Caller {
+                pid: None,
                 app: Some("app.desktop".to_owned()),
+                scope: None,
                 allow_host_paths: true,
             }),
             described: Described::default(),
@@ -1480,7 +1527,9 @@ mod tests {
         assert!(item.set_owner(":1.42".to_owned()));
         assert!(matches!(item.app, Owner::Unasked));
         item.app = Owner::Asked(Caller {
+            pid: None,
             app: Some("app.desktop".to_owned()),
+            scope: None,
             allow_host_paths: true,
         });
         assert!(!item.set_owner(":1.42".to_owned()));
@@ -1498,7 +1547,9 @@ mod tests {
             !item.apply_read(
                 stale_generation,
                 Caller {
+                    pid: None,
                     app: Some("host.desktop".to_owned()),
+                    scope: None,
                     allow_host_paths: true,
                 },
                 Described {
@@ -1516,7 +1567,9 @@ mod tests {
         assert!(item.apply_read(
             item.owner_generation,
             Caller {
+                pid: None,
                 app: Some("org.example.Sandbox".to_owned()),
+                scope: None,
                 allow_host_paths: false,
             },
             Described {

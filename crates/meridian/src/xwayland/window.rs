@@ -174,6 +174,9 @@ impl X11Window {
     }
 
     pub fn map(&self) {
+        // Mapping clears `_NET_WM_STATE_HIDDEN` on the server; mirror it so a
+        // subsequent minimize always emits the state update.
+        self.0.mirror.borrow_mut().states.remove(States::HIDDEN);
         self.ask(Asked::Map(self.0.id));
     }
 

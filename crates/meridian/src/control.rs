@@ -178,6 +178,37 @@ pub enum Request {
     Fake(Fake),
     /// What a test's vibration motor was made to feel since asked last.
     Felt,
+    /// Registers an autostart app whose initial window starts in background.
+    AutostartBackground {
+        mode: meridian_desktop::StartupWindowMode,
+        app_id: String,
+        wm_class: Option<String>,
+        pid: Option<u32>,
+        scope: Option<String>,
+    },
+    /// Attaches spawned PID and systemd scope unit to a pending autostart app.
+    AutostartAttach {
+        app_id: String,
+        pid: Option<u32>,
+        scope: Option<String>,
+    },
+    /// Updates the tray icon registry reported by the shell.
+    TrayItem(TrayItemUpdate),
+    /// Cancels pending background start and reveals a tray-hidden app window.
+    AutostartReveal(String),
+}
+
+/// Tray icon membership update reported by the shell's `StatusNotifierWatcher`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrayItemUpdate {
+    Add {
+        key: String,
+        pid: Option<u32>,
+        app_id: Option<String>,
+        scope: Option<String>,
+    },
+    Remove(String),
+    Clear,
 }
 
 /// What a test has the compositor take as there.
@@ -593,6 +624,8 @@ pub enum Response {
     },
     /// What a test's vibration motor was made to feel, in order.
     Felt(Vec<String>),
+    /// Whether an autostart-hidden window was revealed.
+    Revealed(bool),
     Error(String),
 }
 

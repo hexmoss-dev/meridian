@@ -1583,3 +1583,48 @@ fn x11_transient_for_cycles_are_rejected_and_overview_opens() {
     compositor.request(Request::Overview(Some(Switch::Off)));
     assert!(!compositor.overview_shown());
 }
+
+#[test]
+fn minimized_x11_window_syncs_net_wm_state_hidden() {
+    use meridian::control::{Request, Switch};
+    use x11rb::{
+        connection::Connection as _,
+        protocol::xproto::{AtomEnum, ConnectionExt as _},
+    };
+
+    let session = Session::builder().x11().start();
+    let compositor = session.compositor();
+    let display = compositor.x11_display().expect("an X11 display").to_owned();
+    let authority = compositor.x11_authority().expect("a cookie").to_owned();
+    let connection = xauth::connect_with(&display, &authority);
+    let screen = connection.setup().roots[0].clone();
+    let atom = |name: &str| {
+        connection
+            .intern_atom(false, name.as_bytes())
+            .expect("intern")
+            .reply()
+            .expect("atom")
+            .atom
+    };
+    let net_wm_state = atom("_NET_WM_STATE");
+    let net_wm_state_hidden = atom("_NET_WM_STATE_HIDDEN");
+
+    let xid = create_modal_x11_window(&connection, &screen, "hidden-x11", None);
+    let window = compositor.wait_window("hidden-x11");
+    let has_hidden = || {
+        connection
+            .get_property(false, xid, net_wm_state, AtomEnum::ATOM, 0, 64)
+            .expect("get_property")
+            .reply()
+            .expect("reply")
+            .value32()
+            .is_some_and(|mut atoms| atoms.any(|atom| atom == net_wm_state_hidden))
+    };
+
+    assert!(!has_hidden());
+    compositor.request(Request::Minimize(window.id, Switch::On));
+    wait_until("_NET_WM_STATE_HIDDEN set", has_hidden);
+
+    compositor.focus(window.id);
+    wait_until("_NET_WM_STATE_HIDDEN cleared", || !has_hidden());
+}

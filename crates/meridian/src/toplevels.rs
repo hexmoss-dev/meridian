@@ -152,7 +152,7 @@ impl State {
         self.shell
             .windows
             .iter()
-            .filter(|window| window.mapped && !window.swallowed)
+            .filter(|window| window.mapped && !window.swallowed && !window.tray_hidden)
             .filter(|window| self.shell.streams.of_surface(window.wl_surface()).is_none())
     }
 

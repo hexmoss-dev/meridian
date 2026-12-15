@@ -13,6 +13,6 @@ pub mod mime;
 pub mod system;
 pub mod terminal;
 
-pub use entry::{Action, DesktopEntry, Icon};
+pub use entry::{Action, DesktopEntry, Icon, StartupWindowMode};
 pub use exec::Target;
 pub use keyfile::KeyFile;

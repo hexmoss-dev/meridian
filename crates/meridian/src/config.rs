@@ -1,4 +1,4 @@
-use std::{ffi::OsString, path::PathBuf};
+use std::{ffi::OsString, path::PathBuf, time::Duration};
 
 use crate::{
     geometry::{Physical, Size},
@@ -83,6 +83,8 @@ pub struct Config {
     /// Plays the login sound as the session comes out, and the logout
     /// sound as it ends.
     pub sounds: bool,
+    /// Overrides the tray-registration grace window for hidden autostart apps.
+    pub tray_grace: Option<Duration>,
 }
 
 impl Default for Config {
@@ -115,6 +117,7 @@ impl Default for Config {
             wallpaper_copies: None,
             screen_time: None,
             pacing_log: None,
+            tray_grace: None,
         }
     }
 }

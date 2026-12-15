@@ -196,6 +196,7 @@ impl Requests<XdgActivationV1> for Activation {
 #[derive(Debug, Default)]
 struct Asking {
     serial: Mutex<Option<Serial>>,
+    app_id: Mutex<Option<String>>,
     given: AtomicBool,
 }
 
@@ -223,14 +224,22 @@ impl Requests<XdgActivationTokenV1> for Asking {
             xdg_activation_token_v1::Request::SetSerial { serial, .. } => {
                 *self.serial.lock().expect("the token's serial") = Some(Serial::from(serial));
             }
+            xdg_activation_token_v1::Request::SetAppId { app_id } => {
+                *self.app_id.lock().expect("the token's app_id") =
+                    (!app_id.is_empty()).then_some(app_id);
+            }
             xdg_activation_token_v1::Request::Commit => {
                 self.given.store(true, Ordering::Relaxed);
                 let serial = *self.serial.lock().expect("the token's serial");
+                let app_id = self.app_id.lock().expect("the token's app_id").clone();
                 let for_input = serial.is_some_and(|serial| state.for_input(resource, serial));
                 let layer_press = for_input
                     .then_some(serial)
                     .flatten()
                     .and_then(|serial| state.layer_press(resource, serial));
+                if for_input && let Some(app_id) = app_id {
+                    state.autostart_activated_app(&app_id);
+                }
                 let name = unguessable_name();
                 let tokens = &mut state.activation.given;
                 if tokens.len() == KEPT {
