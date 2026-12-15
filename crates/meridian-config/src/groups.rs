@@ -498,6 +498,15 @@ pub struct Power {
     /// compositor does on the login screen; logind's own setting applies
     /// otherwise. Should logind refuse, the displays go dark instead.
     pub power_button: PowerButton,
+    /// What closing a laptop's lid does while no external display is plugged
+    /// in. With an external display connected, closing the lid disables the
+    /// built-in display instead.
+    pub lid_close: LidClose,
+    /// Turns off the screen when a tablet's magnetic cover closes while no
+    /// external display is plugged in. Turning this off ignores cover-close
+    /// switch events, which avoids false triggers from cases whose magnet
+    /// reaches the sensor when folded behind the tablet.
+    pub sleep_on_cover_close: bool,
     /// Step a display's refresh rate down seamlessly while the screen stays
     /// still, restoring it on input or a new frame. Off by default because
     /// some panels shift brightness across refresh rates.
@@ -519,6 +528,8 @@ impl Default for Power {
             critical_battery_level: 5,
             low_battery_power_saver: true,
             power_button: PowerButton::Suspend,
+            lid_close: LidClose::Suspend,
+            sleep_on_cover_close: true,
             idle_refresh_step_down: false,
         }
     }
@@ -534,6 +545,16 @@ impl Group for Power {
 pub enum PowerButton {
     Suspend,
     PowerOff,
+}
+
+/// What closing a laptop's lid does when no external display is connected.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Choices)]
+#[serde(rename_all = "kebab-case")]
+pub enum LidClose {
+    #[default]
+    Suspend,
+    Lock,
+    Nothing,
 }
 
 /// How windows are moved, tiled and opened, and what the overview and the
@@ -2364,4 +2385,48 @@ pub struct WallpaperAccent {
 impl Group for WallpaperAccent {
     const NAME: &'static str = "wallpaper-accent";
     const STATE: bool = true;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LidClose, Power};
+    use crate::{Device, read_table};
+
+    #[test]
+    fn power_defaults_enable_cover_sleep_and_lid_suspend() {
+        let power = Power::default();
+        assert_eq!(power.lid_close, LidClose::Suspend);
+        assert!(power.sleep_on_cover_close);
+    }
+
+    #[test]
+    fn power_lid_and_cover_keys_round_trip() {
+        for (raw, expected) in [
+            ("suspend", LidClose::Suspend),
+            ("lock", LidClose::Lock),
+            ("nothing", LidClose::Nothing),
+        ] {
+            let table: toml::Table = toml::from_str(&format!(
+                "lid-close = \"{raw}\"\nsleep-on-cover-close = false\n"
+            ))
+            .expect("valid power table");
+            let read = read_table::<Power>(table, "test", Device::Laptop);
+            assert!(
+                read.faults.is_empty(),
+                "unexpected faults: {:?}",
+                read.faults
+            );
+            assert_eq!(read.value.lid_close, expected);
+            assert!(!read.value.sleep_on_cover_close);
+        }
+    }
+
+    #[test]
+    fn invalid_lid_close_falls_back_to_suspend_with_fault() {
+        let table: toml::Table = toml::from_str("lid-close = \"hibernate\"\n").expect("valid toml");
+        let read = read_table::<Power>(table, "test", Device::Laptop);
+        assert_eq!(read.faults.len(), 1);
+        assert_eq!(read.faults[0].key.as_deref(), Some("lid-close"));
+        assert_eq!(read.value.lid_close, LidClose::Suspend);
+    }
 }
