@@ -1096,6 +1096,56 @@ fn a_computer_s_or_a_tablet_s_screen_lit_again_does_not_sleep() {
 }
 
 #[test]
+fn a_tablet_locks_after_lock_delay_when_dark_even_while_audio_plays() {
+    let Some(daemon) = Daemon::start_on(DeviceType::Tablet) else {
+        return;
+    };
+    let _player = player(&daemon);
+    thread::sleep(Duration::from_millis(500));
+    (daemon.session.config())
+        .update(|privacy: &mut Privacy| {
+            privacy.automatic_screen_lock = true;
+            privacy.lock_delay = 2;
+        })
+        .expect("privacy settings written");
+    let compositor = daemon.session.compositor();
+    // Lighting the screen before lock_delay elapses cancels locking.
+    compositor.request(Request::OutputPower {
+        output: None,
+        on: false,
+    });
+    thread::sleep(Duration::from_millis(600));
+    compositor.move_pointer(200, 200);
+    wait_until("the displays lit again", || {
+        !daemon.powered().contains(&false)
+    });
+    thread::sleep(Duration::from_millis(2200));
+    assert_eq!(
+        daemon.screen(),
+        Screen::Desktop,
+        "waking before lock_delay should not lock"
+    );
+
+    // Staying dark past lock_delay locks even though audio holds off suspend.
+    compositor.request(Request::OutputPower {
+        output: None,
+        on: false,
+    });
+    wait_until("locked while dark", || {
+        daemon
+            .logind
+            .calls_to("SetLockedHint")
+            .iter()
+            .any(|call| call.args::<(bool,)>() == (true,))
+    });
+    assert!(
+        daemon.logind.calls_to("Suspend").is_empty(),
+        "playing audio should still hold off suspend"
+    );
+    daemon.awake_screen(Screen::Locked);
+}
+
+#[test]
 fn idling_in_the_background_never_suspends() {
     let Some(daemon) = Daemon::start(60, 0) else {
         return;
