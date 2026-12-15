@@ -107,13 +107,19 @@ impl View {
         Self { src, dst, offset }
     }
 
-    fn shown(&self, rect: Rectangle<i32, Logical>) -> Rectangle<f64, Logical> {
+    fn shown(&self, rect: Rectangle<i32, Logical>) -> Option<Rectangle<f64, Logical>> {
+        if self.dst.w <= 0 || self.dst.h <= 0 || self.src.size.w <= 0.0 || self.src.size.h <= 0.0 {
+            return None;
+        }
         let scale = Scale::from((
             f64::from(self.dst.w) / self.src.size.w,
             f64::from(self.dst.h) / self.src.size.h,
         ));
         let rect = rect.to_f64().downscale(scale);
-        Rectangle::new(rect.loc + self.src.loc.to_size().to_point(), rect.size)
+        Some(Rectangle::new(
+            rect.loc + self.src.loc.to_size().to_point(),
+            rect.size,
+        ))
     }
 }
 
@@ -243,15 +249,7 @@ impl State {
                 .damage
                 .drain(..)
                 .filter_map(|damage| {
-                    match damage {
-                        Damage::Buffer(rect) => rect,
-                        Damage::Surface(rect) => view.shown(rect).to_i32_up().to_buffer(
-                            self.scale,
-                            self.transform,
-                            &surface,
-                        ),
-                    }
-                    .intersection(whole)
+                    damage_to_buffer(&damage, &view, self.scale, self.transform, surface, whole)
                 })
                 .collect();
             self.history.changed(damage);
@@ -960,6 +958,28 @@ fn element_of(
     Ok(Some(element))
 }
 
+fn damage_to_buffer(
+    damage: &Damage,
+    view: &View,
+    scale: i32,
+    transform: Transform,
+    surface: Size<i32, Logical>,
+    whole: Rectangle<i32, Buffer>,
+) -> Option<Rectangle<i32, Buffer>> {
+    let rect = match *damage {
+        Damage::Buffer(rect) => rect,
+        Damage::Surface(rect) => {
+            if rect.size.w <= 0 || rect.size.h <= 0 {
+                return None;
+            }
+            view.shown(rect).map_or(whole, |shown| {
+                shown.to_i32_up().to_buffer(scale, transform, &surface)
+            })
+        }
+    };
+    rect.intersection(whole)
+}
+
 #[cfg(test)]
 mod tests {
     use crate::compositor::{RectangleKind, RegionAttributes};
@@ -1032,7 +1052,48 @@ mod tests {
         };
         assert_eq!(
             view.shown(logical(40, 20, 40, 20)),
-            Rectangle::new((120.0, 60.0).into(), (20.0, 10.0).into())
+            Some(Rectangle::new((120.0, 60.0).into(), (20.0, 10.0).into()))
+        );
+    }
+
+    #[test]
+    fn zero_extent_view_avoids_nan_and_infinite_damage() {
+        let zero_dst = View {
+            src: Rectangle::new((0.0, 0.0).into(), (1.0, 1.0).into()),
+            dst: (0, 1).into(),
+            offset: Point::default(),
+        };
+        assert_eq!(zero_dst.shown(logical(0, 0, 1, 1)), None);
+
+        let zero_src = View {
+            src: Rectangle::new((0.0, 0.0).into(), (0.0, 1.0).into()),
+            dst: (1, 1).into(),
+            offset: Point::default(),
+        };
+        assert_eq!(zero_src.shown(logical(0, 0, 1, 1)), None);
+
+        let whole = Rectangle::<i32, Buffer>::from_size((1, 1).into());
+        assert_eq!(
+            damage_to_buffer(
+                &Damage::Surface(logical(0, 0, 1, 1)),
+                &zero_dst,
+                2,
+                Transform::Normal,
+                (0, 0).into(),
+                whole,
+            ),
+            Some(whole)
+        );
+        assert_eq!(
+            damage_to_buffer(
+                &Damage::Surface(logical(0, 0, 0, 1)),
+                &zero_dst,
+                2,
+                Transform::Normal,
+                (0, 0).into(),
+                whole,
+            ),
+            None
         );
     }
 
