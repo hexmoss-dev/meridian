@@ -130,15 +130,16 @@ impl Keys {
         generation: u64,
         fallback_key: Option<usize>,
         found: &[String],
-    ) {
+    ) -> bool {
         if generation != self.glide_gen {
-            return;
+            return false;
         }
         if found.is_empty() {
             if let Some(key) = fallback_key {
                 self.type_key(key, 0);
+                return true;
             }
-            return;
+            return false;
         }
         // In capitals while shift is, with a capital while it is on for a
         // letter, and after a space unless the text before the cursor ends
@@ -162,6 +163,7 @@ impl Keys {
         let was = if lead { " " } else { "" };
         self.replace("", spaced(&found[0], lead), was.to_owned(), true);
         self.strip = Some(Strip::after_glide(found, lead));
+        true
     }
 
     fn last_before(&self) -> Option<char> {
