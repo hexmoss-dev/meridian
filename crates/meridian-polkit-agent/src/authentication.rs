@@ -6,6 +6,7 @@ use meridian_locale::tr;
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
+    path::{Path, PathBuf},
     rc::Rc,
 };
 
@@ -24,6 +25,7 @@ use crate::{
 };
 
 const AVATAR: f32 = 64.0;
+const ACCOUNTS_ICONS: &str = "/var/lib/AccountsService/icons";
 
 const CANCELLED: &str = "org.freedesktop.PolicyKit1.Error.Cancelled";
 const FAILED: &str = "org.freedesktop.PolicyKit1.Error.Failed";
@@ -81,6 +83,7 @@ pub struct Authentication {
     cookie: String,
     users: Vec<u32>,
     names: Vec<String>,
+    avatar: RefCell<Option<PathBuf>>,
     invocation: RefCell<Option<Pending>>,
     on_done: Box<dyn Fn()>,
     asking: Asking,
@@ -120,12 +123,16 @@ impl Authentication {
             .iter()
             .position(|&user| user == current)
             .unwrap_or(0);
-        Rc::new(Self {
+        let single_login = (request.users.len() == 1)
+            .then(|| meridian_desktop::system::account_of(request.users[0]).map(|a| a.login))
+            .flatten();
+        let this = Rc::new(Self {
             message: request.message,
             details,
             cookie: request.cookie,
             users: request.users,
             names,
+            avatar: RefCell::new(None),
             invocation: RefCell::new(Some(invocation)),
             on_done: Box::new(on_done),
             asking,
@@ -136,7 +143,23 @@ impl Authentication {
                 chosen,
                 ..Form::default()
             }),
-        })
+        });
+        if let Some(login) = single_login {
+            let weak = Rc::downgrade(&this);
+            meridian_loop::spawn(async move {
+                let path = meridian_loop::off_thread(move || {
+                    avatar_path_in(Path::new(ACCOUNTS_ICONS), &login)
+                })
+                .await
+                .ok()
+                .flatten();
+                if let (Some(path), Some(auth)) = (path, weak.upgrade()) {
+                    *auth.avatar.borrow_mut() = Some(path);
+                    auth.asking.changed();
+                }
+            });
+        }
+        this
     }
 
     pub fn cookie(&self) -> &str {
@@ -301,15 +324,14 @@ impl Card for Authentication {
         ];
         let mut rows = Vec::new();
         if let [name] = &self.names[..] {
-            card.push(
-                avatar(name, AVATAR)
-                    .margin(Insets {
-                        top: SPACING,
-                        ..Insets::default()
-                    })
-                    .key("avatar")
-                    .into(),
-            );
+            let mut badge = avatar(name, AVATAR).margin(Insets {
+                top: SPACING,
+                ..Insets::default()
+            });
+            if let Some(picture) = self.avatar.borrow().as_ref() {
+                badge = badge.picture(picture.clone());
+            }
+            card.push(badge.key("avatar").into());
             card.push(heading(name.clone()).key("name"));
         } else {
             rows.push(
@@ -449,6 +471,14 @@ fn prompt_row(form: &Form, to: To, caps_lock: bool) -> View<Message> {
     }
 }
 
+fn avatar_path_in(icons_dir: &Path, login: &str) -> Option<PathBuf> {
+    if login.is_empty() || login.contains('/') || login == "." || login == ".." {
+        return None;
+    }
+    let path = icons_dir.join(login);
+    path.is_file().then_some(path)
+}
+
 fn display_name(uid: u32) -> String {
     let Some(account) = meridian_desktop::system::account_of(uid) else {
         // Translators: an account that has no name, by its number.
@@ -524,6 +554,7 @@ mod tests {
             cookie: "cookie".to_owned(),
             users: vec![1000],
             names: vec!["Ada".to_owned()],
+            avatar: RefCell::new(None),
             invocation: RefCell::new(None),
             on_done: Box::new(|| {}),
             asking,
@@ -664,5 +695,18 @@ mod tests {
                 ("user".to_owned(), "root".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn avatar_path_in_loads_existing_file_and_rejects_traversal() {
+        let dir = tempfile::tempdir().unwrap();
+        let alice = dir.path().join("alice");
+        std::fs::write(&alice, b"png").unwrap();
+
+        assert_eq!(super::avatar_path_in(dir.path(), "alice"), Some(alice));
+        assert_eq!(super::avatar_path_in(dir.path(), "missing"), None);
+        assert_eq!(super::avatar_path_in(dir.path(), ""), None);
+        assert_eq!(super::avatar_path_in(dir.path(), "../alice"), None);
+        assert_eq!(super::avatar_path_in(dir.path(), ".."), None);
     }
 }
