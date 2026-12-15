@@ -764,7 +764,10 @@ fn holding_the_power_button(
     let (what, _, _, mode): (String, String, String, String) = inhibit[0].args();
     assert_eq!(
         (what.as_str(), mode.as_str()),
-        ("handle-power-key", "block")
+        (
+            "handle-power-key:handle-suspend-key:handle-lid-switch",
+            "block"
+        )
     );
     (session, logind, bus, directory)
 }
@@ -906,4 +909,51 @@ fn locked_handheld_power_button_acts_on_release_and_skips_power_menu() {
         "shell action activated on locked handheld power button"
     );
     locker.unlock();
+}
+
+#[test]
+fn the_sleep_key_held_from_logind_suspends() {
+    let (session, logind, _bus, _directory) =
+        holding_the_power_button(PowerButton::PowerOff, false, false);
+    session.key("XF86Sleep", KeyAction::Tap);
+    wait_until(|| !logind.calls_to("Suspend").is_empty(), "a suspend");
+    assert_eq!(logind.calls_to("Suspend")[0].args::<(bool,)>(), (true,));
+    assert!(logind.calls_to("PowerOff").is_empty());
+}
+
+#[test]
+fn the_sleep_key_in_a_session_activates_suspend_key_action() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let bus = Bus::start(directory.path());
+    let shell = Service::builder("io.github.meridian_de.Shell")
+        .object("/io/github/meridian_de/Shell", SHELL_XML, |_| {
+            Ok(Reply::empty())
+        })
+        .start(&bus.address);
+    let address = bus.address.clone();
+    let session = Session::configured(|config| {
+        config
+            .environment
+            .push(("DBUS_SESSION_BUS_ADDRESS".into(), address.into()));
+    });
+    let told = || -> Vec<String> {
+        shell
+            .calls_to("Activate")
+            .iter()
+            .filter_map(|call| {
+                call.try_args::<(
+                    String,
+                    Vec<zbus::zvariant::OwnedValue>,
+                    HashMap<String, zbus::zvariant::OwnedValue>,
+                )>()
+                .ok()
+                .map(|(action, _, _)| action)
+            })
+            .collect()
+    };
+    session.key("XF86Sleep", KeyAction::Tap);
+    wait_until(
+        || told() == ["suspend-key"],
+        "the sleep key routed to the shell",
+    );
 }

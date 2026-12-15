@@ -260,10 +260,14 @@ pub enum ShellAction {
     PowerButton,
     /// Opens the power menu of a phone or a tablet.
     PowerMenu,
+    /// Suspends the system when the sleep key is pressed.
+    SuspendKey,
+    /// Runs the configured laptop lid-close action.
+    LidClose,
 }
 
 impl ShellAction {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 22] = [
         Self::VolumeUp,
         Self::VolumeDown,
         Self::VolumeMute,
@@ -284,6 +288,8 @@ impl ShellAction {
         Self::PickColor,
         Self::PowerButton,
         Self::PowerMenu,
+        Self::SuspendKey,
+        Self::LidClose,
     ];
 
     pub fn name(self) -> &'static str {
@@ -308,6 +314,8 @@ impl ShellAction {
             Self::PickColor => "pick-color",
             Self::PowerButton => "power-button",
             Self::PowerMenu => "power-menu",
+            Self::SuspendKey => "suspend-key",
+            Self::LidClose => "lid-close",
         }
     }
 
@@ -334,6 +342,8 @@ impl ShellAction {
                 | Self::NextTrack
                 | Self::PreviousTrack
                 | Self::PowerButton
+                | Self::SuspendKey
+                | Self::LidClose
         )
     }
 

@@ -20,7 +20,7 @@ pub use meridian_displays::{eight_bit, hdr_peak};
 use std::time::Duration;
 
 pub use crate::render::text::Hinting;
-use meridian_config::groups::PowerButton;
+use meridian_config::groups::{LidClose, PowerButton};
 pub use meridian_config::groups::{MinimizeEffect, Placement, Shading};
 use meridian_renderer::glass::pane::{Bend, Optics};
 use meridian_text::Font;
@@ -193,6 +193,10 @@ pub struct Behaviour {
     pub pointer_hides_when_still: Option<Duration>,
     /// What the power button does where Meridian takes it from logind.
     pub power_button: PowerButton,
+    /// What closing a laptop's lid does when no external display is connected.
+    pub lid_close: LidClose,
+    /// Turns off a handheld's screen when its cover closes while undocked.
+    pub sleep_on_cover_close: bool,
 }
 
 impl Default for Behaviour {
@@ -222,6 +226,8 @@ impl Default for Behaviour {
             pointer_hides_while_typing: false,
             pointer_hides_when_still: None,
             power_button: PowerButton::Suspend,
+            lid_close: LidClose::Suspend,
+            sleep_on_cover_close: true,
         }
     }
 }

@@ -49,6 +49,7 @@ mod instance;
 mod keyboard;
 pub mod launcher;
 mod layers;
+mod lid;
 mod lock;
 mod night_light;
 mod on_screen_keyboard;

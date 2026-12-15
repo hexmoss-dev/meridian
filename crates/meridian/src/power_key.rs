@@ -11,7 +11,7 @@ use calloop::{
     LoopHandle, RegistrationToken, channel,
     timer::{TimeoutAction, Timer},
 };
-use meridian_config::groups::PowerButton;
+use meridian_config::groups::{LidClose, PowerButton};
 use zbus::{blocking::Connection, zvariant};
 
 const HELD_FOR_MENU: Duration = Duration::from_secs(1);
@@ -85,9 +85,9 @@ fn inhibit(bus: &Connection) -> zbus::Result<OwnedFd> {
             Some(LOGIND_MANAGER),
             "Inhibit",
             &(
-                "handle-power-key",
+                "handle-power-key:handle-suspend-key:handle-lid-switch",
                 "Meridian",
-                "The power button does what the settings ask",
+                "Power, sleep, and lid events follow Meridian's settings",
                 "block",
             ),
         )?
@@ -182,7 +182,35 @@ impl State {
         }
     }
 
-    fn darken(&mut self) {
+    pub(crate) fn suspend_key(&mut self) {
+        match &self.power_key {
+            Some(power_key) => {
+                let _ = power_key.presses.send(PowerButton::Suspend);
+            }
+            None => self.shell_actions.activate(ShellAction::SuspendKey.name()),
+        }
+    }
+
+    pub(crate) fn lid_close_action(&mut self) {
+        match self.shell.desktop.behaviour.lid_close {
+            LidClose::Suspend => match &self.power_key {
+                Some(power_key) => {
+                    let _ = power_key.presses.send(PowerButton::Suspend);
+                }
+                None => self.shell_actions.activate(ShellAction::LidClose.name()),
+            },
+            LidClose::Lock => {
+                if self.power_key.is_some() {
+                    self.darken();
+                } else {
+                    self.shell_actions.activate(ShellAction::LidClose.name());
+                }
+            }
+            LidClose::Nothing => {}
+        }
+    }
+
+    pub(crate) fn darken(&mut self) {
         for output in self.shell.outputs.clone() {
             self.set_lit(&output, false);
         }
