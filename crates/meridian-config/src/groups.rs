@@ -1246,11 +1246,6 @@ pub struct Notifications {
     pub do_not_disturb_from: u32,
     #[key(range = 0..=Self::LAST_MINUTE)]
     pub do_not_disturb_until: u32,
-    /// An app with a notification listed has a dot on its icon, but for
-    /// the apps in `apps_without_dots`, by the name their notification
-    /// settings go by.
-    pub dots: bool,
-    pub apps_without_dots: Vec<String>,
     /// The apps whose notifications do not vibrate.
     pub apps_without_vibration: Vec<String>,
 }
@@ -1271,8 +1266,6 @@ impl Default for Notifications {
             do_not_disturb_scheduled: false,
             do_not_disturb_from: 22 * 60,
             do_not_disturb_until: 7 * 60,
-            dots: true,
-            apps_without_dots: Vec::new(),
             apps_without_vibration: Vec::new(),
         }
     }

@@ -183,10 +183,6 @@ fn follow(shell: &Rc<Shell>, sender: &Sender<Message>) -> Listeners {
     shell
         .open_card
         .follow(move || told.send(Message::CardMoved));
-    let told = sender.clone();
-    shell
-        .notifications
-        .follow(move || told.send(Message::Notified));
     Listeners {
         wayland,
         apps,
@@ -201,7 +197,6 @@ fn follow(shell: &Rc<Shell>, sender: &Sender<Message>) -> Listeners {
 enum Message {
     Windows,
     Moved,
-    Notified,
     CardMoved,
     Pictures,
     Refresh,
@@ -237,7 +232,6 @@ enum Message {
     Wheel(f32, f32),
     MenuClosed,
     Chose(String, Choice),
-    Notice(crate::notice::Event),
     Overview(bool),
     RevealAWhile,
     Risen(f32),
@@ -286,7 +280,6 @@ struct Row {
     under: Option<String>,
     hovered: Option<String>,
     menu: Option<String>,
-    head_dragged: Option<f32>,
     grid_open: bool,
     visibility: Visibility,
     revealed: bool,
@@ -350,7 +343,6 @@ impl Row {
             under: None,
             hovered: None,
             menu: None,
-            head_dragged: None,
             grid_open: false,
             visibility: Visibility::Always,
             revealed: true,
@@ -917,7 +909,6 @@ impl Row {
                 self.menu_closed();
             }
             Message::Chose(key, choice) => self.chose(&key, choice),
-            Message::Notice(heard) => self.notice_heard(heard),
             Message::Overview(open) => self.overview(open),
             Message::RevealAWhile => self.reveal_a_while(),
             Message::Risen(rise) => self.follow_finger(rise),

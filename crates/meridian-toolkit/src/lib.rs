@@ -204,15 +204,15 @@ pub mod prelude {
         combo_row, count_badge, desktop_icon, dialog, drag_handle, dropdown, empty, empty_state,
         entry, entry_row, expander_row, find_matches, first_fitting, fitted, fitted_image,
         fitted_picture, fitted_picture_bytes, font_picker_row, form_dialog, frame_sink,
-        frame_sink_contain, frame_sink_exact, frame_sink_with, grid, headed_menu, icon,
-        icon_button, image, image_part, index_bar, keycaps, label, lazy_grid, lazy_list, level,
-        level_bar, level_slider, levels, lightbox, list_row, list_section, log_view, marquee, memo,
-        menu, menu_at, menu_card, monospace_font_families, navigation, overlay, password_entry,
-        path, path_bar, path_bar_with, path_bar_with_menu, picture, picture_bytes, pill,
-        pixel_path, plain_text, popover_card, progress, progress_row, radio, responsive, revealer,
-        rich_text, row, row_height, scrim, scroll, search_bar, search_combo_row, search_entry,
-        section, sections, settings_dialog, sidebar, sidebar_item, sidebar_title, slider,
-        spin_button, spin_row, spinner, stack, submenu, suffix, swatch, switch, switch_row, symbol,
+        frame_sink_contain, frame_sink_exact, frame_sink_with, grid, icon, icon_button, image,
+        image_part, index_bar, keycaps, label, lazy_grid, lazy_list, level, level_bar,
+        level_slider, levels, lightbox, list_row, list_section, log_view, marquee, memo, menu,
+        menu_at, menu_card, monospace_font_families, navigation, overlay, password_entry, path,
+        path_bar, path_bar_with, path_bar_with_menu, picture, picture_bytes, pill, pixel_path,
+        plain_text, popover_card, progress, progress_row, radio, responsive, revealer, rich_text,
+        row, row_height, scrim, scroll, search_bar, search_combo_row, search_entry, section,
+        sections, settings_dialog, sidebar, sidebar_item, sidebar_title, slider, spin_button,
+        spin_row, spinner, stack, submenu, suffix, swatch, switch, switch_row, symbol,
         system_font_families, tab_bar, tab_bar_items, table, text_area, themed_icon, thumbnail,
         toast, toggle_group, view_switcher, views, volume_slider, with_style, wrap_box,
     };
@@ -297,9 +297,7 @@ pub use image::{
 };
 pub use launch::LaunchError;
 pub use levels::{Levels, LevelsHandle, MAX_LEVEL_BARS, levels};
-pub use menu::{
-    MenuItem, PADDING as MENU_PADDING, fitted, headed_menu, menu, menu_at, menu_card, submenu,
-};
+pub use menu::{MenuItem, PADDING as MENU_PADDING, fitted, menu, menu_at, menu_card, submenu};
 pub use meridian_canvas::{self as canvas, Transform};
 pub use meridian_desktop::Icon as DesktopIcon;
 pub use meridian_loop::Loop;

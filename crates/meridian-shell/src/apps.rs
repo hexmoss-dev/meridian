@@ -26,16 +26,15 @@ use meridian_desktop::{
 use std::path::PathBuf;
 
 use meridian_toolkit::{
-    Align, Image, MenuItem, Spring, View, WidgetLayout, WidgetLook, WidgetMotion,
+    Align, Image, MenuItem, View, WidgetLayout, WidgetLook,
     canvas::{DropShadow, Point},
-    empty, icon, image, overlay, paint, picture, themed_icon,
+    icon, image, overlay, picture, themed_icon,
 };
 
 use zbus::zvariant::Value;
 
 use crate::config;
 
-const NOTIFIED_DOT: f32 = 0.22;
 const SANDBOX_MARK: &str = "package-x-generic-symbolic";
 const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 
@@ -629,20 +628,6 @@ pub fn app_face(app: Option<&DesktopEntry>) -> Face {
 /// The icon of `app`, `size` across.
 pub fn app_icon<M: 'static>(app: &DesktopEntry, size: f32) -> View<M> {
     app_face(Some(app)).view(size)
-}
-
-/// `icon`, `size` across, with a dot in the accent color over its top
-/// right while `dotted`: its app has notifications listed.
-pub fn with_dot<M: 'static>(icon: View<M>, size: f32, dotted: bool) -> View<M> {
-    let across = size * NOTIFIED_DOT;
-    let dot = empty()
-        .min_size(across, across)
-        .radius(across / 2.0)
-        .background(paint::ACCENT_TEXT)
-        .opacity(if dotted { 1.0 } else { 0.0 })
-        .animate(Spring::QUICK)
-        .align(Align::End, Align::Start);
-    overlay![icon, dot].min_size(size, size).into()
 }
 
 /// `icon` with the mark of an app that runs sandboxed, `mark` across, when

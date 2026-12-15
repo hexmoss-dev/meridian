@@ -960,14 +960,11 @@ the-vpn-was-not-imported = Не вдалося імпортувати VPN
 bluetooth-tethering = Модем через Bluetooth
 import-a-vpn = Імпортувати VPN
 vpn-configurations = Конфігурації VPN
-notification-dots = Крапки сповіщень
-a-dot-on-the-icon-of = Крапка на піктограмі програми зі сповіщеннями
 only-critical-notifications-show-as-banners = Лише критичні сповіщення показуються банерами та відтворюють звук
 do-not-disturb-on-a-schedule = «Не турбувати» за розкладом
 each-app-that-has-sent-a = Кожна програма, що надсилала сповіщення
 banners = Банери
 vibrate = Вібрація
-notification-dot = Крапка сповіщення
 remove-name = Вилучити «{ $name }»?
 add-account = Додати обліковий запис
 n-24-hour = 24-годинний
@@ -1513,13 +1510,6 @@ battery-low = Низький заряд батареї
 left-left = Залишилося { $left }.
 # швидкість, наприклад «1.2 МБ/с».
 size-s = { $size }/с
-count-more =
-    { $count ->
-        [one] ще { $count }
-        [few] ще { $count }
-        [many] ще { $count }
-       *[other] ще { $count }
-    }
 dismiss = Прибрати
 copied = Скопійовано
 copy-code = Скопіювати { $code }

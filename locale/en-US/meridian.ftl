@@ -942,14 +942,11 @@ the-vpn-was-not-imported = The VPN Was Not Imported
 bluetooth-tethering = Bluetooth Tethering
 import-a-vpn = Import a VPN
 vpn-configurations = VPN Configurations
-notification-dots = Notification Dots
-a-dot-on-the-icon-of = A dot on the icon of an app with notifications
 only-critical-notifications-show-as-banners = Only critical notifications show as banners and make a sound
 do-not-disturb-on-a-schedule = Do Not Disturb on a Schedule
 each-app-that-has-sent-a = Each app that has sent a notification
 banners = Banners
 vibrate = Vibrate
-notification-dot = Notification Dot
 remove-name = Remove “{ $name }”?
 add-account = Add Account
 n-24-hour = 24-Hour
@@ -1475,11 +1472,6 @@ battery-low = Battery Low
 left-left = { $left } left.
 # a speed, such as "1.2 MB/s".
 size-s = { $size }/s
-count-more =
-    { $count ->
-        [one] { $count } more
-       *[other] { $count } more
-    }
 dismiss = Dismiss
 copied = Copied
 copy-code = Copy { $code }

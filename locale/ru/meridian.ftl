@@ -960,14 +960,11 @@ the-vpn-was-not-imported = Не удалось импортировать VPN
 bluetooth-tethering = Bluetooth-модем
 import-a-vpn = Импортировать VPN
 vpn-configurations = Конфигурации VPN
-notification-dots = Точки уведомлений
-a-dot-on-the-icon-of = Точка на значке приложения с непрочитанными уведомлениями
 only-critical-notifications-show-as-banners = Только критические уведомления показываются как баннеры и воспроизводят звук
 do-not-disturb-on-a-schedule = «Не беспокоить» по расписанию
 each-app-that-has-sent-a = Все приложения, отправлявшие уведомления
 banners = Баннеры
 vibrate = Вибрация
-notification-dot = Точка уведомления
 remove-name = Удалить «{ $name }»?
 add-account = Добавить учётную запись
 n-24-hour = 24-часовой
@@ -1513,13 +1510,6 @@ battery-low = Низкий заряд батареи
 left-left = Осталось { $left }.
 # a speed, such as "1.2 MB/s".
 size-s = { $size }/с
-count-more =
-    { $count ->
-        [one] ещё { $count }
-        [few] ещё { $count }
-        [many] ещё { $count }
-       *[other] ещё { $count }
-    }
 dismiss = Скрыть
 copied = Скопировано
 copy-code = Копировать { $code }

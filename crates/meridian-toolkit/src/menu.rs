@@ -328,11 +328,6 @@ fn uses_inline_submenu<M>(sections: &[Vec<MenuItem<M>>]) -> bool {
     })
 }
 
-enum LeadingRow<M> {
-    Header(View<M>),
-    Title(View<M>),
-}
-
 /// A menu of `sections`, those with no items left out, on a card of the
 /// menu's tier; the first item has the focus as it opens, shown once the
 /// keyboard is used.
@@ -354,31 +349,9 @@ pub fn menu<M: Clone + 'static>(
     ))
 }
 
-/// A menu as [`menu`] is, `head` over its `sections` in a section of its
-/// own, as what an app has to show heads its icon's menu.
-#[track_caller]
-pub fn headed_menu<M: Clone + 'static>(
-    head: impl IntoView<M>,
-    sections: impl IntoIterator<Item = impl IntoIterator<Item = MenuItem<M>>>,
-) -> View<M> {
-    let head = Some(LeadingRow::Header(head.into()));
-    let sections: Vec<Vec<MenuItem<M>>> = sections
-        .into_iter()
-        .map(|section| section.into_iter().collect())
-        .collect();
-    if uses_inline_submenu(&sections) {
-        return menu_card(scrolled(owned_menu_pages(head, None, sections)));
-    }
-    menu_card(scrolled(
-        column(rows(head, sections))
-            .arrow_navigation()
-            .role(Role::Menu),
-    ))
-}
-
 #[track_caller]
 fn owned_menu_pages<M: Clone + 'static>(
-    first: Option<LeadingRow<M>>,
+    first: Option<View<M>>,
     on_left: Option<M>,
     sections: Vec<Vec<MenuItem<M>>>,
 ) -> View<M> {
@@ -394,7 +367,7 @@ fn build_owned_page<M: Clone + 'static>(
     pages: &mut Vec<View<M>>,
     id: usize,
     parent: Option<usize>,
-    first: Option<LeadingRow<M>>,
+    first: Option<View<M>>,
     on_left: Option<M>,
     sections: Vec<Vec<MenuItem<M>>>,
 ) {
@@ -404,7 +377,7 @@ fn build_owned_page<M: Clone + 'static>(
         let child_id = pages.len();
         let title = item.label.clone();
         let row = submenu_trigger_row(item, indented, swatched, slot, child_id);
-        let back = LeadingRow::Title(title_row_switch(title, id));
+        let back = title_row_switch(title, id);
         build_owned_page(pages, child_id, Some(id), Some(back), None, sub);
         row
     });
@@ -524,7 +497,7 @@ pub fn submenu<M: Clone + 'static>(
         .map(|section| section.into_iter().collect())
         .collect();
     let left = back.clone();
-    let title = Some(LeadingRow::Title(title_row(title.into(), back)));
+    let title = Some(title_row(title.into(), back));
     if uses_inline_submenu(&sections) {
         return menu_card(scrolled(owned_menu_pages(title, Some(left), sections)));
     }
@@ -566,7 +539,7 @@ fn section_line<M>(at: usize) -> View<M> {
 
 #[track_caller]
 fn rows<M: Clone + 'static>(
-    first: Option<LeadingRow<M>>,
+    first: Option<View<M>>,
     sections: Vec<Vec<MenuItem<M>>>,
 ) -> Vec<View<M>> {
     build_rows(first, sections, submenu_popup_row)
@@ -574,7 +547,7 @@ fn rows<M: Clone + 'static>(
 
 #[track_caller]
 fn build_rows<M: Clone + 'static>(
-    first: Option<LeadingRow<M>>,
+    first: Option<View<M>>,
     sections: Vec<Vec<MenuItem<M>>>,
     mut on_submenu: impl FnMut(
         MenuItem<M>,
@@ -595,17 +568,10 @@ fn build_rows<M: Clone + 'static>(
     let swatched = sections.iter().flatten().any(|item| item.swatch.is_some());
     let mut rows = Vec::new();
     let has_leading = first.is_some();
-    let mut first_focusable = match first {
-        Some(LeadingRow::Title(view)) => {
-            rows.push(view);
-            Some(0)
-        }
-        Some(LeadingRow::Header(view)) => {
-            rows.push(view);
-            None
-        }
-        None => None,
-    };
+    let mut first_focusable = first.map(|view| {
+        rows.push(view);
+        0
+    });
     let mut strip_autofocused = false;
     for (at, items) in sections.into_iter().enumerate() {
         if at > 0 || has_leading {
@@ -1022,9 +988,7 @@ fn strip_row<M: Clone + 'static>(
 )]
 #[allow(clippy::float_cmp, reason = "sizes laid out from whole numbers")]
 mod tests {
-    use super::{
-        CHECK, ITEM_SIDES, MenuItem, PADDING, SPACING, SWATCH, fitted, headed_menu, menu, submenu,
-    };
+    use super::{CHECK, ITEM_SIDES, MenuItem, PADDING, SPACING, SWATCH, fitted, menu, submenu};
     use crate::{WidgetLayout, draw::drawn, view::Align};
 
     #[test]
@@ -1373,55 +1337,7 @@ mod tests {
     }
 
     #[test]
-    fn headed_menu_autofocuses_first_enabled_item_not_non_focusable_head() {
-        let mut typesetter = meridian_text::Typesetter::default();
-        let mut ids = crate::draw::Ids::default();
-        let mut root = crate::tree::Node::new(headed_menu(
-            crate::view::label("Preview"),
-            [vec![
-                MenuItem::new("Disabled", 0).enabled(false),
-                MenuItem::new("Open", 1),
-                MenuItem::new("Close", 2),
-            ]],
-        ));
-        layout_unseen(&mut root, &mut typesetter, &mut ids);
-        let column = &root.children[0].children[0];
-        assert!(
-            !column.children[0].handlers.autofocus(),
-            "non-focusable headed_menu header must not steal autofocus"
-        );
-        assert!(!column.children[2].handlers.autofocus());
-        assert!(column.children[3].handlers.autofocus());
-
-        let mut focus = crate::focus::Focus::default();
-        focus.keyboard(true);
-        focus.mark(&mut root);
-        let told = tap_key(
-            &mut focus,
-            &mut root,
-            xkbcommon::xkb::Keysym::Return,
-            &mut typesetter,
-        );
-        assert_eq!(told, [1], "Return activates the first enabled item");
-
-        let inline_node = drawn(
-            headed_menu(
-                crate::view::label("Preview"),
-                [vec![
-                    MenuItem::inline_submenu("More", [vec![MenuItem::new("Deep", 2)]]),
-                    MenuItem::new("Open", 1),
-                ]],
-            ),
-            240.0,
-            240.0,
-        );
-        let page0 = &inline_node.children[0].children[0].children[0];
-        assert!(
-            !page0.children[0].handlers.autofocus(),
-            "non-focusable header on owned inline menu page must not steal autofocus"
-        );
-        assert!(page0.children[2].handlers.autofocus());
-
+    fn submenu_autofocuses_back_row() {
         let sub_node = drawn(
             submenu("Back", 0, [vec![MenuItem::new("Item", 1)]]),
             240.0,

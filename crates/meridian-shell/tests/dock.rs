@@ -25,8 +25,6 @@ const SHELL: &str = env!("CARGO_BIN_EXE_meridian-shell");
 const ALPHA: &str = "org.example.Alpha";
 const BETA: &str = "org.example.Beta";
 const CARD: u32 = 0x29_31_31;
-const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
-const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
 
 fn centre(rect: Rect) -> (i32, i32) {
     (rect.x + rect.width / 2, rect.y + rect.height / 2)
@@ -238,48 +236,6 @@ impl Dock {
         (self.session.config().update(change)).expect("the dock's settings written");
     }
 
-    fn notify(&self, entry: &str, urgency: u8) -> u32 {
-        let bus = self.session.session_bus();
-        let connection = bus.connect();
-        wait_until("the notification server", || {
-            bus.has_owner(&connection, NOTIFICATIONS)
-        });
-        let hints = HashMap::from([("desktop-entry", value(entry)), ("urgency", value(urgency))]);
-        let reply = connection
-            .call_method(
-                Some(NOTIFICATIONS),
-                NOTIFICATIONS_PATH,
-                Some(NOTIFICATIONS),
-                "Notify",
-                &(
-                    "",
-                    0u32,
-                    "",
-                    "Hello",
-                    "",
-                    vec!["default", "Open"],
-                    hints,
-                    -1i32,
-                ),
-            )
-            .expect("the notification sent");
-        reply.body().deserialize().expect("its id")
-    }
-
-    fn withdraw(&self, id: u32) {
-        self.session
-            .session_bus()
-            .connect()
-            .call_method(
-                Some(NOTIFICATIONS),
-                NOTIFICATIONS_PATH,
-                Some(NOTIFICATIONS),
-                "CloseNotification",
-                &(id,),
-            )
-            .expect("the notification taken back");
-    }
-
     fn launches(&self, app: &str) -> usize {
         fs::read_to_string(launched(&self.session, app)).map_or(0, |text| text.lines().count())
     }
@@ -312,11 +268,6 @@ impl Dock {
             .iter()
             .max()
             .map_or(0, |right| right - on_card.iter().min().unwrap_or(right))
-    }
-
-    fn card_top(&self, x: i32) -> Option<i32> {
-        let image = self.screenshot();
-        (self.usable().y..self.usable_bottom() - 10).find(|&y| close_to(image.pixel(x, y), CARD, 8))
     }
 
     fn card_middle(&self) -> Option<i32> {
@@ -442,94 +393,6 @@ fn a_dock_moved_to_a_side_keeps_its_size() {
         pause(500);
         assert_eq!(room(dock.usable()), from_bottom, "along the {edge:?}");
     }
-}
-
-fn accented([red, green, blue]: [u8; 3]) -> bool {
-    u16::from(green.min(blue)) > u16::from(red) + 60
-}
-
-fn dot_of(icon: Rect) -> (i32, i32) {
-    (
-        icon.x + icon.width - icon.width / 9,
-        icon.y + icon.height / 9,
-    )
-}
-
-#[test]
-fn an_app_with_notifications_listed_has_a_dot_on_its_icon_in_the_dock() {
-    let dock = Dock::start();
-    let (_window, alpha) = dock.open(ALPHA);
-    let (x, y) = dot_of(dock.resting_icon(alpha.id));
-    let lit = || {
-        dock.settle();
-        accented(dock.screenshot().pixel(x, y))
-    };
-    assert!(!lit(), "a dot with no notification");
-    dock.notify(ALPHA, 0);
-    pause(300);
-    assert!(!lit(), "a dot for a notification of low urgency");
-    let id = dock.notify(ALPHA, 1);
-    wait_until("the dot", lit);
-    dock.withdraw(id);
-    wait_until("the dot gone", || !lit());
-}
-
-#[test]
-fn dots_are_left_off_for_all_apps_or_one_as_set() {
-    let dock = Dock::start();
-    let (_window, alpha) = dock.open(ALPHA);
-    let (x, y) = dot_of(dock.resting_icon(alpha.id));
-    let lit = || {
-        dock.settle();
-        accented(dock.screenshot().pixel(x, y))
-    };
-    let notifications = |change: fn(&mut meridian_config::groups::Notifications)| {
-        (dock.session.config())
-            .update(change)
-            .expect("the notification settings written");
-    };
-    notifications(|notifications| notifications.dots = false);
-    dock.notify(ALPHA, 1);
-    pause(300);
-    assert!(!lit(), "a dot with dots off");
-    notifications(|notifications| notifications.dots = true);
-    wait_until("the dot", lit);
-    notifications(|notifications| {
-        notifications.apps_without_dots = vec!["org-example-alpha".to_owned()];
-    });
-    wait_until("the dot gone for the app", || !lit());
-}
-
-fn with_a_notification_in_its_menu(head: impl FnOnce(&Dock, (i32, i32))) {
-    let dock = Dock::start();
-    let (_window, alpha) = dock.open(ALPHA);
-    let icon = dock.resting_icon(alpha.id);
-    let (x, y) = dot_of(icon);
-    let lit = || {
-        dock.settle();
-        accented(dock.screenshot().pixel(x, y))
-    };
-    dock.notify(ALPHA, 1);
-    wait_until("the dot", lit);
-    let (middle_x, middle_y) = centre(icon);
-    dock.session.compositor().right_click(middle_x, middle_y);
-    wait_until("the menu to open", || dock.card_width() > 0);
-    dock.settle();
-    let top = dock.card_top(middle_x).expect("the menu's card");
-    head(&dock, (middle_x, top + 40));
-    wait_until("the notification gone, and the dot", || !lit());
-}
-
-#[test]
-fn a_click_on_the_notification_heading_an_app_s_menu_opens_it() {
-    with_a_notification_in_its_menu(Dock::click);
-}
-
-#[test]
-fn the_notification_heading_an_app_s_menu_is_thrown_away_sideways() {
-    with_a_notification_in_its_menu(|dock, (x, y)| {
-        dock.session.compositor().drag((x - 60, y), (x + 140, y));
-    });
 }
 
 #[test]

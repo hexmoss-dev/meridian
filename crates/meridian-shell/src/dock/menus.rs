@@ -1,12 +1,10 @@
 //! The menus of the dock's icons, opened by a secondary click: an app's
-//! newest notification while its icon has a dot, its windows, what its
-//! desktop entry offers, pinning and quitting; a picture's Restore and
-//! Close; a folder's, a drive's and the Trash's own.
+//! windows, what its desktop entry offers, pinning and quitting; a
+//! picture's Restore and Close; a folder's, a drive's and the Trash's own.
 
 use meridian_locale::tr;
 use meridian_toolkit::{
-    Keystroke, Keysym, MenuItem, View, WidgetInput, WidgetLayout, fitted, headed_menu, menu,
-    style::Style,
+    Keystroke, Keysym, MenuItem, View, WidgetInput, WidgetLayout, fitted, menu, style::Style,
 };
 
 use super::{
@@ -14,13 +12,9 @@ use super::{
     items::{Item, Kind},
     trash,
 };
-use crate::{
-    apps::{self, AppChoice},
-    notice,
-};
+use crate::apps::{self, AppChoice};
 
-/// Maximum width of a dock context menu card, matching the notification head
-/// (`notice::MENU_HEAD`) plus menu card padding so long labels ellipsize cleanly.
+/// Maximum width of a dock context menu card so long labels ellipsize cleanly.
 const MENU_MAX_WIDTH: f32 = 310.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,7 +59,6 @@ impl Row {
     }
 
     pub(super) fn menu_closed(&mut self) {
-        self.head_dragged = None;
         if let Some(key) = self.menu.take() {
             self.card_shown(&key, false);
             self.program_closed(&key);
@@ -74,12 +67,6 @@ impl Row {
         let inside = self.pointer_inside;
         self.zoom_to(inside);
         self.hide_soon();
-    }
-
-    pub(super) fn notice_heard(&mut self, heard: notice::Event) {
-        if notice::menu_head_heard(&self.shell, heard, &mut self.head_dragged) {
-            self.menu_closed();
-        }
     }
 
     pub(super) fn chose(&mut self, key: &str, choice: Choice) {
@@ -189,18 +176,7 @@ impl Row {
                 return None;
             }
         };
-        let head = (item.kind == Kind::App)
-            .then(|| {
-                notice::menu_head(
-                    style,
-                    &self.shell,
-                    &item.key,
-                    self.head_dragged,
-                    Message::Notice,
-                )
-            })
-            .flatten();
-        let menu = dock_menu(head, sections);
+        let menu = dock_menu(sections);
         Some(menu.on_key(escaped))
     }
 
@@ -238,16 +214,8 @@ impl Row {
     }
 }
 
-fn dock_menu<M: Clone + 'static>(
-    head: Option<View<M>>,
-    sections: Vec<Vec<MenuItem<M>>>,
-) -> View<M> {
-    let sections = fitted(MENU_MAX_WIDTH, sections);
-    let shown = match head {
-        Some(head) => headed_menu(head, sections),
-        None => menu(sections),
-    };
-    shown.max_width(MENU_MAX_WIDTH)
+fn dock_menu<M: Clone + 'static>(sections: Vec<Vec<MenuItem<M>>>) -> View<M> {
+    menu(fitted(MENU_MAX_WIDTH, sections)).max_width(MENU_MAX_WIDTH)
 }
 
 #[cfg(test)]
@@ -260,10 +228,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::{
-        notifications::{Notice, Stay},
-        program::popup_menu,
-    };
+    use crate::program::popup_menu;
 
     #[derive(Clone)]
     enum ProbeMsg {
@@ -320,7 +285,7 @@ mod tests {
             let lead = vec![MenuItem::new(long_title.clone(), ProbeMsg::Picked)];
             let sections =
                 apps::app_menu_items(&desktop, lead, Some(true), Vec::new(), |_| ProbeMsg::Picked);
-            dock_menu(None, sections)
+            dock_menu(sections)
         });
         assert!(
             placed.width <= MENU_MAX_WIDTH + 0.5,
@@ -328,56 +293,15 @@ mod tests {
             placed.width
         );
         let compact = measure_menu(|_| {
-            dock_menu(
-                None,
-                vec![vec![
-                    MenuItem::new("Open", ProbeMsg::Picked),
-                    MenuItem::new("Quit", ProbeMsg::Picked),
-                ]],
-            )
+            dock_menu(vec![vec![
+                MenuItem::new("Open", ProbeMsg::Picked),
+                MenuItem::new("Quit", ProbeMsg::Picked),
+            ]])
         });
         assert!(
             compact.width < 200.0,
             "compact dock menu must keep natural width, got {}",
             compact.width
-        );
-    }
-
-    #[test]
-    fn dock_headed_menu_caps_long_notification_head() {
-        let long_notice = Notice {
-            id: 1,
-            app: "Very Long Application Name That Keeps Going Beyond Normal Menu Width".to_owned(),
-            summary: format!("https://example.invalid/{}", "x".repeat(200)),
-            body: "Detailed notification body content that stretches far past a popup width "
-                .repeat(15),
-            body_links: Vec::new(),
-            links: Vec::new(),
-            icon: String::new(),
-            image: None,
-            actions: vec![(
-                "open".to_owned(),
-                "Open Very Long Notification Action Button Label ".repeat(8),
-            )],
-            code: None,
-            time: 0,
-            stays: Stay::Usual,
-            reply: None,
-        };
-        let placed = measure_menu(move |style| {
-            let head = notice::menu_head_view(style, &long_notice, 4, None, |_| ProbeMsg::Picked);
-            dock_menu(
-                Some(head),
-                vec![vec![MenuItem::new(
-                    "Open Another Long Action Label ".repeat(15),
-                    ProbeMsg::Picked,
-                )]],
-            )
-        });
-        assert!(
-            placed.width <= MENU_MAX_WIDTH + 0.5,
-            "headed dock menu must cap long notification head at {MENU_MAX_WIDTH} px, got {}",
-            placed.width
         );
     }
 

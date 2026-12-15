@@ -7,9 +7,7 @@
 //! schedule. Each app's
 //! own settings can keep its notifications out, or out of the banners, or
 //! quiet. The lock screen is told how many wait from each app, of those it
-//! may show, over `io.github.meridian_de.Notifications`. An app with notifications
-//! listed has a dot on its icon, unless they are all of low urgency or
-//! the notification settings turn its dots off.
+//! may show, over `io.github.meridian_de.Notifications`.
 
 use meridian_locale::tr;
 use std::{
@@ -428,7 +426,6 @@ pub struct Notifications {
     stale: Cell<bool>,
     notifications: RefCell<Vec<Notification>>,
     listed: RefCell<Option<Listed>>,
-    dotted: RefCell<Option<HashSet<String>>>,
     followers: RefCell<Vec<Box<dyn Fn()>>>,
     banner_followers: BannerFollowers,
     posters: RefCell<HashMap<String, Poster>>,
@@ -452,7 +449,6 @@ impl Notifications {
             stale: Cell::new(false),
             notifications: RefCell::default(),
             listed: RefCell::default(),
-            dotted: RefCell::default(),
             followers: RefCell::default(),
             banner_followers: RefCell::default(),
             posters: RefCell::default(),
@@ -463,7 +459,6 @@ impl Notifications {
         let weak = Rc::downgrade(&notifications);
         let following = config::follow::<groups::Notifications>(move |_| {
             if let Some(notifications) = weak.upgrade() {
-                notifications.dotted.take();
                 notifications.emit(LOCK_SCREEN, "Changed", &());
                 notifications.changed();
             }
@@ -620,36 +615,8 @@ impl Notifications {
         Rc::clone(listed)
     }
 
-    /// Whether the icon of the app with desktop entry `entry` has a dot.
-    pub fn has_dot(&self, entry: &str) -> bool {
-        let mut cached = self.dotted.borrow_mut();
-        let apps = cached.get_or_insert_with(|| {
-            let settings = config::get::<groups::Notifications>();
-            dotted(
-                &self.notifications.borrow(),
-                settings.dots,
-                &settings.apps_without_dots,
-            )
-        });
-        apps.contains(&alerts::settings_name(entry, ""))
-    }
-
-    /// The newest notification listed of the app with desktop entry
-    /// `entry`, and how many more of it are.
-    pub fn newest_of(&self, entry: &str) -> Option<(Notice, usize)> {
-        let settings = alerts::settings_name(entry, "");
-        let notifications = self.notifications.borrow();
-        let mut of_app = notifications
-            .iter()
-            .rev()
-            .filter(|notification| !notification.transient && notification.settings == settings);
-        let newest = Notice::of(of_app.next()?);
-        Some((newest, of_app.count()))
-    }
-
     fn notifications_mut(&self) -> RefMut<'_, Vec<Notification>> {
         self.listed.take();
-        self.dotted.take();
         self.notifications.borrow_mut()
     }
 
@@ -1139,15 +1106,6 @@ fn quiet_hours() -> (Rc<Schedule>, config::Following) {
         }
     });
     (schedule, following)
-}
-
-fn dotted(notifications: &[Notification], on: bool, off: &[String]) -> HashSet<String> {
-    notifications
-        .iter()
-        .filter(|notification| on && !notification.low && !notification.transient)
-        .map(|notification| notification.settings.clone())
-        .filter(|settings| !off.contains(settings))
-        .collect()
 }
 
 fn by_app(notifications: &[Notification]) -> Vec<(String, Vec<Notification>)> {
@@ -1886,33 +1844,6 @@ mod tests {
             })
             .collect();
         assert_eq!(ids, [("Chat", vec![4, 3, 1]), ("Mail", vec![2])]);
-    }
-
-    #[test]
-    fn an_app_has_a_dot_while_one_of_its_listed_notifications_is_not_of_low_urgency() {
-        let of = |id, settings: &str, low| Notification {
-            settings: settings.to_owned(),
-            low,
-            ..from(id, settings)
-        };
-        let listed = [
-            of(1, "chat", false),
-            of(2, "mail", true),
-            of(3, "news", false),
-            of(4, "chat", true),
-            Notification {
-                transient: true,
-                ..of(5, "clock", false)
-            },
-        ];
-        let names = |dotted: HashSet<String>| {
-            let mut names: Vec<String> = dotted.into_iter().collect();
-            names.sort();
-            names
-        };
-        assert_eq!(names(dotted(&listed, true, &[])), ["chat", "news"]);
-        assert_eq!(names(dotted(&listed, true, &["news".to_owned()])), ["chat"]);
-        assert_eq!(dotted(&listed, false, &[]), HashSet::default());
     }
 
     #[test]

@@ -312,8 +312,7 @@ impl Row {
         let content = if item.kind == Kind::Applet {
             item.framed(factor, on.edge, self.applet_shown(item, image))
         } else {
-            let notified = self.shell.notifications.has_dot(&item.key);
-            item.content((image, factor), on.edge, notified)
+            item.content((image, factor), on.edge)
         };
         let (shown_width, shown_height) = on.turned((width, height));
         let mut face = overlay![content].min_size(shown_width, shown_height);

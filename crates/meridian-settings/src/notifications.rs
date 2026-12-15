@@ -1,6 +1,5 @@
-//! Notifications: dots on the icons of apps with notifications, Do Not
-//! Disturb, by hand and on a schedule, whether they show on the lock
-//! screen, and what each app that sent one may do.
+//! Notifications: Do Not Disturb, by hand and on a schedule, whether they
+//! show on the lock screen, and what each app that sent one may do.
 
 use meridian_locale::tr;
 use meridian_toolkit::Widget;
@@ -70,23 +69,12 @@ impl Page for Notifications {
 
     fn view(&self, ui: &Ui) -> View<Message> {
         let own = config::get::<groups::Notifications>();
-        let dots = own.dots;
-        let mut rows: Vec<View<Message>> = vec![
-            switch_row(
-                tr!("notification-dots"),
-                dots,
-                config::changing::<groups::Notifications>(move |own| own.dots = !dots),
-            )
-            .subtitle(tr!("a-dot-on-the-icon-of"))
-            .key("dots")
-            .into(),
-        ];
-        rows.push(config::switch::<Toggles>(
+        let mut rows: Vec<View<Message>> = vec![config::switch::<Toggles>(
             |toggles| &mut toggles.do_not_disturb,
             "do-not-disturb",
             tr!("do-not-disturb"),
             tr!("only-critical-notifications-show-as-banners"),
-        ));
+        )];
         let scheduled = own.do_not_disturb_scheduled;
         let schedule = config::changing::<groups::Notifications>(move |own| {
             own.do_not_disturb_scheduled = !scheduled;
@@ -200,15 +188,6 @@ fn app_row(ui: &Ui, app: &App, own: &groups::Notifications) -> View<Message> {
         // Beside Sound, which it goes with.
         switches.insert(3, vibrate.key("apps-without-vibration"));
     }
-    switches.push(
-        unlisted_switch(
-            &own.apps_without_dots,
-            |own| &mut own.apps_without_dots,
-            tr!("notification-dot"),
-            &app.child,
-        )
-        .key("apps-without-dots"),
-    );
     expander_row(app.name.clone(), switches)
         .on_expand(expanded, Message::Expand(id.clone(), !expanded))
         .subtitle(subtitle)
