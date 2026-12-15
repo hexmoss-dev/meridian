@@ -177,7 +177,7 @@ impl Kept {
 #[derive(Debug, Clone)]
 pub struct Pins {
     directory: PathBuf,
-    locks: Arc<Mutex<HashMap<u32, Arc<Mutex<()>>>>>,
+    locks: Arc<Mutex<HashMap<u32, Arc<Mutex<u8>>>>>,
 }
 
 impl Pins {
@@ -188,7 +188,7 @@ impl Pins {
         }
     }
 
-    fn uid_lock(&self, uid: u32) -> Arc<Mutex<()>> {
+    fn uid_lock(&self, uid: u32) -> Arc<Mutex<u8>> {
         let mut locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
         Arc::clone(locks.entry(uid).or_default())
     }
@@ -217,7 +217,11 @@ impl Pins {
             .open(&written)?;
         file.write_all(&serde_json::to_vec(kept)?)?;
         file.sync_all()?;
-        fs::rename(&written, &path)
+        fs::rename(&written, &path)?;
+        if let Ok(directory) = fs::File::open(&self.directory) {
+            let _ = directory.sync_all();
+        }
+        Ok(())
     }
 
     fn remove(&self, uid: u32) -> io::Result<()> {
@@ -227,25 +231,35 @@ impl Pins {
         }
     }
 
-    fn check_pin(&self, uid: u32, pin: &str, lock: &Mutex<()>) -> Reply {
-        let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(mut kept) = self.read(uid).filter(|kept| kept.left() > 0) else {
+    fn check_pin(&self, uid: u32, pin: &str, lock: &Mutex<u8>) -> Reply {
+        let mut floor = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(mut kept) = self.read(uid) else {
             return Reply::Spent;
         };
-        let right = kept.matches(pin);
-        let failures = if right { 0 } else { kept.failures + 1 };
-        if failures != kept.failures {
-            kept.failures = failures;
-            if let Err(error) = self.write(uid, &kept) {
-                return Reply::Failed {
-                    text: error.to_string(),
-                };
-            }
+        kept.failures = kept.failures.max(*floor);
+        if kept.left() == 0 {
+            return Reply::Spent;
         }
-        match (right, kept.left()) {
-            (true, _) => Reply::Right,
-            (false, 0) => Reply::Spent,
-            (false, left) => Reply::Wrong { left },
+        // Persist the incremented attempt count before verifying the PIN so a
+        // full or read-only filesystem cannot serve as an oracle.
+        kept.failures = kept.failures.saturating_add(1);
+        *floor = (*floor).max(kept.failures);
+        if let Err(error) = self.write(uid, &kept) {
+            return Reply::Failed {
+                text: error.to_string(),
+            };
+        }
+        if kept.matches(pin) {
+            kept.failures = 0;
+            *floor = 0;
+            if let Err(error) = self.write(uid, &kept) {
+                tracing::warn!("could not reset PIN failure count for {uid}: {error}");
+            }
+            return Reply::Right;
+        }
+        match kept.left() {
+            0 => Reply::Spent,
+            left => Reply::Wrong { left },
         }
     }
 
@@ -255,7 +269,7 @@ impl Pins {
         user: &str,
         password: &str,
         password_right: impl Fn(&str, &str) -> bool,
-        lock: &Mutex<()>,
+        lock: &Mutex<u8>,
     ) -> Reply {
         {
             let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -266,17 +280,21 @@ impl Pins {
         if !password_right(user, password) {
             return Reply::WrongPassword;
         }
-        let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut floor = lock.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(mut kept) = self.read(uid) else {
+            *floor = 0;
             return Reply::Done;
         };
         kept.failures = 0;
-        self.write(uid, &kept).map_or_else(
-            |error| Reply::Failed {
+        match self.write(uid, &kept) {
+            Ok(()) => {
+                *floor = 0;
+                Reply::Done
+            }
+            Err(error) => Reply::Failed {
                 text: error.to_string(),
             },
-            |()| Reply::Done,
-        )
+        }
     }
 
     /// Answers `request` from `uid`, who is `user`; `password_right` checks
@@ -294,8 +312,11 @@ impl Pins {
         let lock = self.uid_lock(uid);
         match request {
             Request::State => {
-                let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-                let kept = self.read(uid);
+                let floor = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                let kept = self.read(uid).map(|mut kept| {
+                    kept.failures = kept.failures.max(*floor);
+                    kept
+                });
                 Reply::State {
                     length: kept.as_ref().map(|kept| kept.length),
                     left: kept.as_ref().map_or(0, Kept::left),
@@ -314,15 +335,27 @@ impl Pins {
                         text: "the PIN could not be hashed".to_owned(),
                     };
                 };
-                let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-                self.write(uid, &kept).map_or_else(failed, |()| Reply::Done)
+                let mut floor = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                match self.write(uid, &kept) {
+                    Ok(()) => {
+                        *floor = 0;
+                        Reply::Done
+                    }
+                    Err(error) => failed(error),
+                }
             }
             Request::Remove { password } => {
                 if !password_right(user, &password) {
                     return Reply::WrongPassword;
                 }
-                let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-                self.remove(uid).map_or_else(failed, |()| Reply::Done)
+                let mut floor = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                match self.remove(uid) {
+                    Ok(()) => {
+                        *floor = 0;
+                        Reply::Done
+                    }
+                    Err(error) => failed(error),
+                }
             }
             Request::Reset { password } => {
                 self.reset_pin(uid, user, &password, password_right, &lock)
@@ -820,5 +853,71 @@ mod tests {
                 left: 0,
             })
         );
+    }
+
+    #[test]
+    fn unwritable_store_does_not_leak_correct_pin_and_counts_attempts() {
+        let directory = tempfile::tempdir().expect("tempdir creates");
+        let store = directory.path().join("pins");
+        let pins = Pins::new(&store);
+        assert_eq!(
+            pins.answer(
+                1000,
+                "me",
+                Request::Set {
+                    password: secret("pw"),
+                    pin: secret("123456"),
+                },
+                |_, _| true,
+            ),
+            Reply::Done
+        );
+        let blocker = store.join("1000.new");
+        fs::create_dir(&blocker).expect("blocker dir creates");
+        let check_correct = pins.answer(
+            1000,
+            "me",
+            Request::Check {
+                pin: secret("123456"),
+            },
+            |_, _| true,
+        );
+        let check_wrong = pins.answer(
+            1000,
+            "me",
+            Request::Check {
+                pin: secret("000000"),
+            },
+            |_, _| true,
+        );
+        for _ in 2..TRIES {
+            let reply = pins.answer(
+                1000,
+                "me",
+                Request::Check {
+                    pin: secret("000000"),
+                },
+                |_, _| true,
+            );
+            assert!(matches!(reply, Reply::Failed { .. }), "{reply:?}");
+        }
+        let spent = pins.answer(
+            1000,
+            "me",
+            Request::Check {
+                pin: secret("123456"),
+            },
+            |_, _| true,
+        );
+        fs::remove_dir(&blocker).expect("blocker dir removes");
+        assert!(
+            matches!(check_correct, Reply::Failed { .. }),
+            "unwritable store must not confirm correct PIN: {check_correct:?}"
+        );
+        assert!(
+            matches!(check_wrong, Reply::Failed { .. }),
+            "expected Failed on unwritable store: {check_wrong:?}"
+        );
+        assert_eq!(spent, Reply::Spent);
     }
 }
