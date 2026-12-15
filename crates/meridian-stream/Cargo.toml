@@ -26,10 +26,10 @@ path = "src/uinput_helper.rs"
 ash.workspace = true
 async-channel.workspace = true
 clap.workspace = true
-evdev = "0.13"
+evdev.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
-hex = "0.4"
+hex.workspace = true
 libc.workspace = true
 meridian-config.workspace = true
 meridian-desktop.workspace = true
@@ -46,13 +46,13 @@ meridian-media.workspace = true
 meridian-vulkan.workspace = true
 opus.workspace = true
 pipewire = { workspace = true, features = ["v1_2_0"] }
-reed-solomon-simd = "3.1"
+reed-solomon-simd.workspace = true
 reis.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "net", "process", "stdio", "system", "termios", "thread", "time"] }
 serde.workspace = true
 serde_json.workspace = true
-snow = { version = "0.10", features = ["ring-accelerated"] }
-spake2 = "0.4"
+snow.workspace = true
+spake2.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

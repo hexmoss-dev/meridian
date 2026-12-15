@@ -12,6 +12,8 @@ repository = "https://github.com/meridian-de/meridian"
 [workspace.dependencies]
 accesskit = "0.25"
 accesskit_unix = "0.24"
+aes = "0.9"
+anyhow = "1.0"
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
 async-channel = "2"
 async-io = "2.6"
@@ -21,19 +23,32 @@ base64ct = { version = "1.8", features = ["alloc"] }
 bitflags = "2.13"
 blocking = "1.6"
 calloop = "0.14"
+cbc = "0.2"
+chacha20poly1305 = "0.11"
 clap = { version = "4.6", features = ["derive"] }
+clap_complete = { version = "4.6.9", features = ["unstable-dynamic"] }
+clap_complete_nushell = "4.6"
+crypto-bigint = { version = "0.7", default-features = false, features = ["zeroize"] }
+cursor-icon = "1.2"
 drm = "0.14"
 drm-ffi = "0.9"
 drm-fourcc = "2.2"
 emojis = "0.9"
+evdev = "0.13"
+fluent-bundle = "0.16"
+fluent-syntax = "0.12"
 foldhash = "0.2"
 futures-channel = "0.3"
 futures-util = { version = "0.3", default-features = false }
 gbm = { version = "0.18", default-features = false, features = ["drm-support"] }
 getrandom = "0.4"
 glam = "0.34"
+hex = "0.4"
+hkdf = "0.13"
+hmac = "0.13"
 hound = "3.5"
 image = { version = "0.25", default-features = false }
+input = { version = "0.10", default-features = false, features = ["libinput_1_19", "udev"] }
 jiff = "1"
 jxl-oxide = { version = "0.12", default-features = false }
 icu_calendar = { version = "2.3", default-features = false }
@@ -47,7 +62,11 @@ icu_time = { version = "2.3", default-features = false }
 landlock = "0.4"
 lewton = "0.10"
 libc = "0.2"
+# The EDID's HDR metadata at its info level needs libdisplay-info 0.2.
+libdisplay-info = { version = "0.3", features = ["v0_2"] }
+libloading = "0.8"
 libpam-sys = "0.2"
+libseat = { version = "0.2", default-features = false }
 md-5 = "0.11"
 meridian = { path = "crates/meridian" }
 meridian-accent = { path = "crates/meridian-accent", version = "0.3.0" }
@@ -108,9 +127,14 @@ parley = "0.13"
 percent-encoding = "2.3"
 pipewire = "0.10"
 png = "0.18"
+proc-macro-crate = "3.5"
+proc-macro2 = "1.0"
 qrcode = { version = "0.15", default-features = false }
 quick-xml = { version = "0.42", features = ["serialize"] }
+quote = "1.0"
 realfft = "3.5"
+reed-solomon-simd = "3.1"
+regex = "1.13"
 reis = "0.7"
 resvg = { version = "0.50", default-features = false }
 roxmltree = "0.21"
@@ -119,7 +143,11 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 seccompiler = "0.5"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+sha2 = "0.11"
 skrifa = "0.49"
+snow = { version = "0.10", features = ["ring-accelerated"] }
+spake2 = "0.4"
+subtle = "2.6"
 symphonia = { version = "0.5", default-features = false, features = ["aac", "alac", "flac", "isomp4", "mkv", "mp3", "ogg", "pcm", "vorbis", "wav"] }
 syn = { version = "3.0", features = ["full"] }
 tempfile = "3.27"
@@ -129,6 +157,8 @@ toml = "1.1"
 toml_edit = "0.25"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+udev = "0.9"
+unic-langid = "0.9"
 unicode-normalization = "0.1.26"
 ureq = { version = "3.5", default-features = false, features = ["gzip", "platform-verifier", "rustls-no-provider", "socks-proxy"] }
 url = "2.5"
@@ -141,6 +171,7 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 wayland-scanner = "0.31"
 wayland-server = "0.31"
 x11rb = "0.14"
+xcursor = "0.3"
 xkbcommon = "0.9"
 yeslogic-fontconfig-sys = "6"
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
