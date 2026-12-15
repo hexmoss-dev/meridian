@@ -330,11 +330,14 @@ impl Editable {
         let Some((min_y, max_y)) = band else {
             return 0..self.paragraphs.len();
         };
+        if !min_y.is_finite() || !max_y.is_finite() || min_y > max_y {
+            return 0..0;
+        }
         let first = self
             .paragraphs
             .partition_point(|para| para.y_top + para.height < min_y);
         let last = self.paragraphs.partition_point(|para| para.y_top <= max_y);
-        first..last
+        first.min(last)..last
     }
 
     /// 1-based line number, top, and bottom of the first visual line of each
@@ -440,9 +443,14 @@ impl Editable {
                 .index()
     }
 
+    fn clamp_index(&self, index: usize) -> usize {
+        self.text.floor_char_boundary(index.min(self.text.len()))
+    }
+
     /// Where the word after `index` ends, past what is no word before
     /// it, as Ctrl with the right arrow moves and with Delete deletes.
     pub fn next_word(&self, index: usize) -> usize {
+        let index = self.clamp_index(index);
         let rest = &self.text[index..];
         let start = rest.find(is_word).unwrap_or(rest.len());
         let end = rest[start..]
@@ -454,6 +462,7 @@ impl Editable {
     /// Where the word before `index` starts, past what is no word after
     /// it, as Ctrl with the left arrow moves and with Backspace deletes.
     pub fn previous_word(&self, index: usize) -> usize {
+        let index = self.clamp_index(index);
         let before = &self.text[..index];
         let end = before
             .rfind(is_word)
@@ -504,6 +513,7 @@ impl Editable {
     /// The word around `index`, as a double click picks; none where there
     /// is no word.
     pub fn word_at(&self, index: usize) -> Range<usize> {
+        let index = self.clamp_index(index);
         let start = self.text[..index]
             .rfind(|character| !is_word(character))
             .map_or(0, |at| at + next_len(&self.text, at));
@@ -849,5 +859,31 @@ mod tests {
 
         let multi = typesetter.editable_in("a\nb", &Font::MONOSPACE, None);
         assert!(multi.single_set().is_none());
+    }
+
+    #[test]
+    fn inverted_or_nan_band_and_mid_char_word_indices_do_not_panic() {
+        let mut typesetter = Typesetter::default();
+        let editable = typesetter.editable_in("привіт світ\nрядок", &Font::MONOSPACE, None);
+
+        assert!(editable.runs_in_band(Some((100.0, 10.0))).runs.is_empty());
+        assert!(
+            editable
+                .runs_in_band(Some((f32::NAN, 10.0)))
+                .runs
+                .is_empty()
+        );
+        assert_eq!(
+            editable.logical_line_tops_in_band(Some((100.0, 10.0))),
+            Vec::<(usize, f32, f32)>::new()
+        );
+
+        // Byte index 1 lies inside the 2-byte UTF-8 character 'п'; index 999 is out of bounds.
+        let _ = editable.next_word(1);
+        let _ = editable.previous_word(1);
+        let _ = editable.word_at(1);
+        let _ = editable.next_word(999);
+        let _ = editable.previous_word(999);
+        let _ = editable.word_at(999);
     }
 }
