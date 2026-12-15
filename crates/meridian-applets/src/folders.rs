@@ -61,9 +61,13 @@ pub fn make(owner: &str) -> io::Result<[PathBuf; 3]> {
     Ok(folders)
 }
 
-/// Deletes the folders of `owner` and what they hold.
+/// Deletes the folders of `owner` and what they hold on a background thread.
 pub fn delete(owner: &str) {
-    delete_all(&of(owner));
+    delete_off_thread(of(owner));
+}
+
+fn delete_off_thread(folders: [PathBuf; 3]) {
+    meridian_loop::spawn_off_thread(move || delete_all(&folders));
 }
 
 fn delete_all(folders: &[PathBuf]) {
@@ -156,5 +160,20 @@ mod tests {
         delete_all(&folders);
         assert!(!folders[0].exists());
         assert_eq!(std::fs::read_dir(root.path()).expect("the root").count(), 0);
+    }
+
+    #[test]
+    fn background_delete_removes_folders_off_the_calling_thread() {
+        let root = tempfile::tempdir().expect("a folder");
+        let folders = under([root.path(); 3], "someone/clock");
+        std::fs::create_dir_all(folders[0].join("deep")).expect("a folder in it");
+        std::fs::write(folders[0].join("deep/kept"), "x").expect("a file in it");
+        let target = folders[0].clone();
+        delete_off_thread(folders);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while target.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!target.exists());
     }
 }
