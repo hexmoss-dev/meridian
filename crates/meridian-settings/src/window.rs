@@ -888,14 +888,24 @@ impl Settings {
                     .into(),
             );
         }
+        let has_text = asked_has_text(
+            asked,
+            self.ui.drafts.get(ASKED_FIELD).map(String::as_str),
+            self.asked_secret.as_str(),
+        );
         let answers = asked
             .answers
             .iter()
             .enumerate()
             .map(|(at, reply)| (reply.label.clone(), reply.look, Message::Answer(at)));
-        let alert = alert(asked.heading.clone())
+        let mut alert = alert(asked.heading.clone())
             .body(asked.body.clone())
             .answers(answers);
+        for (at, reply) in asked.answers.iter().enumerate() {
+            if !asked_answer_enabled(reply, has_text) {
+                alert = alert.answer_enabled(at, false);
+            }
+        }
         if extra.is_empty() {
             alert.into()
         } else {
@@ -906,6 +916,18 @@ impl Settings {
 
 /// How tall what a question lists is at most before it scrolls.
 const LISTING_HEIGHT: f32 = 240.0;
+
+fn asked_has_text(asked: &Asked, draft: Option<&str>, secret: &str) -> bool {
+    if asked.secret {
+        !secret.trim().is_empty()
+    } else {
+        draft.is_some_and(|text| !text.trim().is_empty())
+    }
+}
+
+fn asked_answer_enabled(reply: &Reply, has_text: bool) -> bool {
+    !reply.needing_text || has_text
+}
 
 fn typed(keystroke: &Keystroke) -> Option<String> {
     let held = keystroke.modifiers;
@@ -1243,5 +1265,28 @@ mod tests {
             5,
             "Settings + 3 network pages + test handle share one Nm"
         );
+    }
+
+    #[test]
+    fn needing_text_answer_is_disabled_when_empty_or_whitespace() {
+        let cancel = super::Reply::close("Cancel");
+        let submit = super::Reply::with_text("Save", meridian_toolkit::Answer::Suggested, |_| {
+            super::Message::Refresh
+        });
+        let plain = super::Asked::new("Name", "", vec![]);
+        let mut secret = super::Asked::new("Password", "", vec![]);
+        secret.secret = true;
+
+        assert!(!super::asked_has_text(&plain, None, ""));
+        assert!(!super::asked_has_text(&plain, Some("   "), ""));
+        assert!(super::asked_has_text(&plain, Some("ada"), ""));
+
+        assert!(!super::asked_has_text(&secret, Some("ignored"), ""));
+        assert!(!super::asked_has_text(&secret, Some("ignored"), "  "));
+        assert!(super::asked_has_text(&secret, None, "s3cr3t"));
+
+        assert!(super::asked_answer_enabled(&cancel, false));
+        assert!(!super::asked_answer_enabled(&submit, false));
+        assert!(super::asked_answer_enabled(&submit, true));
     }
 }

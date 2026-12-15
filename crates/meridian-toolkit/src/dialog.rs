@@ -783,6 +783,7 @@ pub struct Alert<M> {
     body: String,
     content: Option<View<M>>,
     answers: Vec<(String, Answer, M)>,
+    disabled: Vec<usize>,
     escape: Option<M>,
     scrim: bool,
 }
@@ -798,6 +799,7 @@ pub fn alert<M>(heading: impl Into<String>) -> Alert<M> {
         body: String::new(),
         content: None,
         answers: Vec::new(),
+        disabled: Vec::new(),
         escape: None,
         scrim: true,
     }
@@ -835,6 +837,16 @@ impl<M> Alert<M> {
         self
     }
 
+    /// Disables the answer button at index `at` when `enabled` is `false`.
+    pub fn answer_enabled(mut self, at: usize, enabled: bool) -> Self {
+        if enabled {
+            self.disabled.retain(|&index| index != at);
+        } else if !self.disabled.contains(&at) {
+            self.disabled.push(at);
+        }
+        self
+    }
+
     /// Message sent when Escape is pressed; defaults to the first plain answer
     /// (or the sole non-destructive answer).
     pub fn escape(mut self, message: M) -> Self {
@@ -867,6 +879,7 @@ fn alert_answer_button<M: Clone>(
     at: usize,
     (text, look, pressed): (String, Answer, M),
     along_bottom: bool,
+    enabled: bool,
 ) -> crate::button::Button<M> {
     let button = button(text).large();
     let button = match look {
@@ -883,9 +896,10 @@ fn alert_answer_button<M: Clone>(
         button
     }
     .on_press(pressed)
+    .enabled(enabled)
     .expand_width()
     .key(("answer", at));
-    if at == 0 {
+    if at == 0 && enabled {
         button.focus_on_show()
     } else {
         button
@@ -900,6 +914,7 @@ impl<M: Clone> From<Alert<M>> for View<M> {
             body,
             content,
             answers,
+            disabled,
             escape,
             scrim,
         } = alert;
@@ -938,14 +953,14 @@ impl<M: Clone> From<Alert<M>> for View<M> {
             .iter()
             .cloned()
             .enumerate()
-            .map(|(at, said)| alert_answer_button(at, said, false)))
+            .map(|(at, said)| alert_answer_button(at, said, false, !disabled.contains(&at))))
         .homogeneous()
         .spacing(ANSWER_SPACING);
         let stacked = column(
             answers
                 .into_iter()
                 .enumerate()
-                .map(|(at, said)| alert_answer_button(at, said, true)),
+                .map(|(at, said)| alert_answer_button(at, said, true, !disabled.contains(&at))),
         )
         .spacing(BOTTOM_ANSWER_SPACING);
         let answers = responsive(ALERT_WIDTH + 2.0 * DIALOG_ROOM, stacked, beside).margin(Insets {
@@ -1934,5 +1949,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn alert_answer_enabled_toggles_disabled_state_and_autofocus() {
+        let dialog = super::alert("Confirm")
+            .answer("Save", super::Answer::Suggested, 1)
+            .answer("Cancel", super::Answer::Plain, 0)
+            .answer_enabled(0, false);
+        assert_eq!(dialog.disabled, vec![0]);
+
+        let mut disabled_view: crate::View<i32> = super::alert_answer_button(
+            0,
+            ("Save".to_owned(), super::Answer::Suggested, 1),
+            false,
+            false,
+        )
+        .into();
+        assert!(disabled_view.handlers_mut().insensitive);
+        assert!(!disabled_view.handlers_mut().take_focus);
+
+        let mut enabled_view: crate::View<i32> = super::alert_answer_button(
+            0,
+            ("Save".to_owned(), super::Answer::Suggested, 1),
+            false,
+            true,
+        )
+        .into();
+        assert!(!enabled_view.handlers_mut().insensitive);
+        assert!(enabled_view.handlers_mut().take_focus);
+
+        let reenabled = dialog.answer_enabled(0, true);
+        assert_eq!(reenabled.disabled, []);
     }
 }

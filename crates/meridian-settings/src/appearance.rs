@@ -904,10 +904,12 @@ impl Appearance {
             groups::Corners::Large => tr!("large"),
             groups::Corners::Largest => tr!("largest"),
         };
+        let other = steps[usize::from(at == 0)];
+        let locked = config::locked::<groups::Appearance>(|appearance| appearance.corners = other);
         let rows = [
             list_row(tr!("corner-size"))
                 .in_form()
-                .subtitle(name)
+                .subtitle(config::subtitle_of(locked, name))
                 .suffixes([slider(share, move |share, _| {
                     // Written at each step while the slider is held, so the
                     // desktop reshapes under the hand.
@@ -922,6 +924,7 @@ impl Appearance {
                     }
                 })])
                 .key(SIZE)
+                .enabled(!locked)
                 .into(),
             config::switch::<groups::Appearance>(
                 |appearance| &mut appearance.simple_corners,
@@ -1025,6 +1028,13 @@ impl Appearance {
         } else {
             usize::from(layout.contains("minimize"))
         };
+        let locked = config::locked::<groups::Windows>(|windows| {
+            windows.button_layout = if windows.button_layout == "close:" {
+                ":close".to_owned()
+            } else {
+                "close:".to_owned()
+            };
+        });
         let mut rows = vec![
             combo_row(
                 tr!("titlebar-buttons"),
@@ -1036,6 +1046,8 @@ impl Appearance {
                 buttons,
                 move |at| Shown::Appearance(Message::Buttons(Some(at), Some(left))),
             )
+            .subtitle(config::subtitle_of(locked, ""))
+            .enabled(!locked)
             .key("button-set")
             .into(),
             combo_row(
@@ -1044,6 +1056,8 @@ impl Appearance {
                 usize::from(left),
                 move |at| Shown::Appearance(Message::Buttons(Some(buttons), Some(at == 1))),
             )
+            .subtitle(config::subtitle_of(locked, ""))
+            .enabled(!locked)
             .key("button-side")
             .into(),
         ];

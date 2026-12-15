@@ -245,3 +245,15 @@ pub fn choices<G: Group + Send, T: PartialEq + Clone + Send + 'static>(
     .enabled(!locked)
     .into()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::subtitle_of;
+    use meridian_locale::tr;
+
+    #[test]
+    fn subtitle_of_uses_admin_lock_notice_only_when_locked() {
+        assert_eq!(subtitle_of(false, "Custom"), "Custom");
+        assert_eq!(subtitle_of(true, "Custom"), tr!("set-by-the-administrator"));
+    }
+}
