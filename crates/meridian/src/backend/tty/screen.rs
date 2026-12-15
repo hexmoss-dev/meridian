@@ -380,6 +380,8 @@ pub(super) struct Screen {
     pub queued_game_commits: u64,
     /// The last frame queued.
     pub picture: Picture,
+    /// Scratch picture buffer reused across changed frames to avoid per-frame `Vec` allocations.
+    pub next_picture: Picture,
     /// The refresh the last frame was drawn or held for.
     pub drawn_for: DrawnFor,
     /// When the display last refreshed, on its grid, and the refresh's
@@ -470,6 +472,7 @@ impl Screen {
             hold: None,
             queued_game_commits: 0,
             picture: Picture::default(),
+            next_picture: Picture::default(),
             drawn_for: DrawnFor::default(),
             refreshed: now,
             sequence: None,

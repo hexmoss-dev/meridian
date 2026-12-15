@@ -12,7 +12,7 @@ use super::super::{
 use super::{
     Tty, fourccs_for,
     pacing::{Lead, Wake, drawn_for, shown_at},
-    picture::{Picture, drew},
+    picture::drew,
     schedule::{ahead_of, lead_of},
     screen::{Drawing, Screen},
     virtual_display::Queued,
@@ -39,7 +39,7 @@ struct ScreenOutcome {
 
 struct PaintedFrame {
     painted: crate::render::Painted,
-    picture: Picture,
+    scene_changed: bool,
     clear: [f32; 4],
     period: Duration,
     ahead: bool,
@@ -74,7 +74,7 @@ struct FlipInputs<'a> {
     queued: QueuedFrame,
     drew: Option<String>,
     committed: Option<Instant>,
-    picture: &'a Picture,
+    scene_changed: bool,
 }
 
 impl Tty {
@@ -279,8 +279,7 @@ impl Tty {
             &mut screen.panes,
         );
         let listed = Instant::now();
-        let picture = Picture::of(&painted);
-        let scene_changed = !picture.same_as(&screen.picture);
+        let scene_changed = !screen.picture.matches_painted(&painted);
         if scene_changed
             && pre_activity == super::refresh::FrameActivity::Passive
             && promote_visual_refresh_policy(screen, &self.device, self.power_saver, shell, ctx)
@@ -298,7 +297,7 @@ impl Tty {
         }
         PaintedFrame {
             painted,
-            picture,
+            scene_changed,
             clear,
             period,
             ahead: ahead.is_some(),
@@ -323,19 +322,21 @@ impl Tty {
         let covering = shell.covering_in_front(&screen.output);
         let game = covering.map(|window| (window.id, window.frames));
         let committed = covering.map(|window| window.committed);
-        let picture = frame.picture;
         // Meridian's own animations are never held.
         let waits = following && game.is_some() && game == screen.game && !ctx.animating;
         // A frame showing what the last did would still flip, and under
         // VRR any flip pushes the game's next frame back by up to a
         // refresh.
-        let unchanged = waits && picture.same_as(&screen.picture);
+        let unchanged = waits && !frame.scene_changed;
+        if frame.scene_changed {
+            screen.next_picture.fill_from(&frame.painted);
+        }
         let held = (waits && !unchanged)
             .then(|| {
                 screen.held(
                     ctx.now,
                     frame.period,
-                    &picture,
+                    &screen.next_picture,
                     shell.desktop.full_rate_pointer,
                 )
             })
@@ -353,7 +354,7 @@ impl Tty {
                 reason,
                 due,
                 committed,
-                &picture.changes(&screen.picture),
+                &screen.next_picture.changes(&screen.picture),
             );
         } else if let Some(queued) = queue_screen_frame(
             screen,
@@ -392,33 +393,27 @@ impl Tty {
                     queued,
                     drew,
                     committed,
-                    picture: &picture,
+                    scene_changed: frame.scene_changed,
                 },
             );
-            record_screen_flip(screen, flip, game, frame.ahead, ctx.now, picture);
+            record_screen_flip(
+                screen,
+                flip,
+                game,
+                frame.ahead,
+                ctx.now,
+                frame.scene_changed,
+            );
             changed.push(screen.output.clone());
         }
+        screen.next_picture.clear();
         if free || frame.ahead && queued_or_held {
             screen.drawn_for.drawn(frame.at, queued_or_held);
             screen.asked = None;
         } else if frame.ahead {
             screen.ahead_tried = true;
         }
-        self.gpu.hand_out_drawn(
-            &mut screen.captures,
-            &screen.frames,
-            &screen.target,
-            shell.blacks_out(&screen.output),
-        );
-        self.gpu.hand_out(
-            &mut screen.captures,
-            &screen.output,
-            &screen.target,
-            shell,
-            frame.at,
-            &frame.painted,
-            screen.frames.newest(),
-        );
+        hand_out_screen_captures(&mut self.gpu, screen, shell, frame.at, &frame.painted);
         outcome
     }
 
@@ -512,13 +507,23 @@ fn prepare_screen_refresh_policy(
     shell: &Shell,
     ctx: &RenderPass,
 ) -> super::refresh::FrameActivity {
-    let video_advanced = if let Some(candidate) = shell.video_candidate(&screen.output) {
-        screen.refresh_policy.note_video_candidate(
-            candidate.id,
-            candidate.frames,
-            candidate.committed,
-            candidate.explicit_video,
-        )
+    let following = screen.following() || screen.wanted.vrr;
+    let scan_video = shell.desktop.idle_refresh_step_down
+        && !following
+        && !ctx.animating
+        && screen.refresh_policy.has_seamless();
+    let video_advanced = if scan_video {
+        if let Some(candidate) = shell.video_candidate(&screen.output) {
+            screen.refresh_policy.note_video_candidate(
+                candidate.id,
+                candidate.frames,
+                candidate.committed,
+                candidate.explicit_video,
+            )
+        } else {
+            screen.refresh_policy.clear_video();
+            false
+        }
     } else {
         screen.refresh_policy.clear_video();
         false
@@ -725,10 +730,13 @@ fn build_screen_flip(screen: &mut Screen, inputs: FlipInputs<'_>) -> Flip {
         largest: screen.largest.take(),
         drew: inputs.drew,
         committed: inputs.committed,
-        changes: inputs
-            .ctx
-            .logging
-            .then(|| inputs.picture.changes(&screen.picture)),
+        changes: inputs.ctx.logging.then(|| {
+            if inputs.scene_changed {
+                screen.next_picture.changes(&screen.picture)
+            } else {
+                "none".to_owned()
+            }
+        }),
     }
 }
 
@@ -755,13 +763,37 @@ pub(super) fn target_show_time(
     (lead, at)
 }
 
+fn hand_out_screen_captures(
+    gpu: &mut Gpu,
+    screen: &mut Screen,
+    shell: &mut Shell,
+    at: Instant,
+    painted: &crate::render::Painted,
+) {
+    gpu.hand_out_drawn(
+        &mut screen.captures,
+        &screen.frames,
+        &screen.target,
+        shell.blacks_out(&screen.output),
+    );
+    gpu.hand_out(
+        &mut screen.captures,
+        &screen.output,
+        &screen.target,
+        shell,
+        at,
+        painted,
+        screen.frames.newest(),
+    );
+}
+
 fn record_screen_flip(
     screen: &mut Screen,
     flip: Flip,
     game: Option<(WindowId, u64)>,
     has_ahead: bool,
     now: Instant,
-    picture: Picture,
+    scene_changed: bool,
 ) {
     match &mut screen.ahead {
         Some(follows) if has_ahead => {
@@ -773,7 +805,9 @@ fn record_screen_flip(
             screen.note_game(game, now);
         }
     }
-    screen.picture = picture;
+    if scene_changed {
+        std::mem::swap(&mut screen.picture, &mut screen.next_picture);
+    }
 }
 
 #[cfg(test)]

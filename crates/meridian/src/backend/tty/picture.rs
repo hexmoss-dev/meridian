@@ -18,16 +18,57 @@ pub(super) struct Picture {
 }
 
 impl Picture {
-    pub fn of(painted: &Painted) -> Self {
-        let mut picture = Self::default();
+    /// Populates `self` from `painted`, reusing existing `Vec` capacity.
+    pub fn fill_from(&mut self, painted: &Painted) {
+        self.pointer.clear();
+        self.rest.clear();
+        let cursor_count = painted
+            .elements
+            .len()
+            .min(painted.cursor.end)
+            .saturating_sub(painted.cursor.start.min(painted.elements.len()));
+        self.pointer.reserve(cursor_count);
+        self.rest
+            .reserve(painted.elements.len().saturating_sub(cursor_count));
         for (index, element) in painted.elements.iter().enumerate() {
             if painted.cursor.contains(&index) {
-                picture.pointer.push(element.bare());
+                self.pointer.push(element.bare());
             } else {
-                picture.rest.push(element.bare());
+                self.rest.push(element.bare());
             }
         }
-        picture
+    }
+
+    /// Drops retained elements while preserving allocated capacity for reuse.
+    pub fn clear(&mut self) {
+        self.pointer.clear();
+        self.rest.clear();
+    }
+
+    /// Whether `painted` carries the same elements as this picture without allocating.
+    pub fn matches_painted(&self, painted: &Painted) -> bool {
+        let cursor_count = painted
+            .elements
+            .len()
+            .min(painted.cursor.end)
+            .saturating_sub(painted.cursor.start.min(painted.elements.len()));
+        let rest_count = painted.elements.len() - cursor_count;
+        if self.pointer.len() != cursor_count || self.rest.len() != rest_count {
+            return false;
+        }
+        let mut pointer = self.pointer.iter();
+        let mut rest = self.rest.iter();
+        for (index, element) in painted.elements.iter().enumerate() {
+            let previous = if painted.cursor.contains(&index) {
+                pointer.next()
+            } else {
+                rest.next()
+            };
+            if !previous.is_some_and(|old| same_element(element, old)) {
+                return false;
+            }
+        }
+        true
     }
 
     /// Whether the pointer alone moved or changed since `before`.
@@ -36,6 +77,7 @@ impl Picture {
     }
 
     /// Whether nothing differs from `before`.
+    #[cfg(test)]
     pub fn same_as(&self, before: &Self) -> bool {
         unchanged(&self.rest, &before.rest) && unchanged(&self.pointer, &before.pointer)
     }
@@ -135,13 +177,16 @@ fn pixels(rect: Rectangle<i32, Physical>) -> i64 {
     i64::from(rect.size.w) * i64::from(rect.size.h)
 }
 
+fn same_element(element: &OutputElement, old: &OutputElement) -> bool {
+    element.id == old.id && element.same_as(old) && element.content_count() == old.content_count()
+}
+
 pub(super) fn unchanged(now: &[OutputElement], then: &[OutputElement]) -> bool {
     now.len() == then.len()
-        && now.iter().zip(then).all(|(element, old)| {
-            element.id == old.id
-                && element.same_as(old)
-                && element.content_count() == old.content_count()
-        })
+        && now
+            .iter()
+            .zip(then)
+            .all(|(element, old)| same_element(element, old))
 }
 
 pub(super) fn drew(elements: &[OutputElement]) -> String {
@@ -312,5 +357,37 @@ mod tests {
         };
         assert!(!both.pointer_only(&before));
         assert!(!before.pointer_only(&before));
+    }
+
+    #[test]
+    fn matches_painted_and_fill_from_reuse_capacity_without_allocating_on_unchanged() {
+        let (cursor, window) = (Id::new(), Id::new());
+        let painted = Painted {
+            elements: vec![solid(cursor, 0, 1.0), solid(window, 10, 0.5)],
+            cursor: 0..1,
+            wallpaper: 2,
+        };
+        let mut picture = Picture::default();
+        assert!(!picture.matches_painted(&painted));
+        picture.fill_from(&painted);
+        assert!(picture.matches_painted(&painted));
+
+        let moved_cursor = Painted {
+            elements: vec![solid(cursor, 4, 1.0), solid(window, 10, 0.5)],
+            cursor: 0..1,
+            wallpaper: 2,
+        };
+        assert!(!picture.matches_painted(&moved_cursor));
+
+        let pointer_cap = picture.pointer.capacity();
+        let rest_cap = picture.rest.capacity();
+        picture.clear();
+        assert!(picture.pointer.is_empty() && picture.rest.is_empty());
+        assert_eq!(picture.pointer.capacity(), pointer_cap);
+        assert_eq!(picture.rest.capacity(), rest_cap);
+        picture.fill_from(&moved_cursor);
+        assert!(picture.matches_painted(&moved_cursor));
+        assert_eq!(picture.pointer.capacity(), pointer_cap);
+        assert_eq!(picture.rest.capacity(), rest_cap);
     }
 }

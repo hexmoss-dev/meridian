@@ -294,6 +294,8 @@ pub struct Shell {
     /// The wallpaper as it was, fading into the one it changed to.
     pub wallpaper_fade: Option<wallpaper::Fade>,
     pub desktop: Desktop,
+    /// Whether any active window rule sets a per-app refresh-rate cap.
+    pub has_refresh_cap_rules: bool,
     pub workspaces: Workspaces,
     pub scratchpad: Scratchpad,
     /// The windows spread out to pick one from, and while they go back.
@@ -396,12 +398,17 @@ impl Shell {
         workspaces.tidy(desktop.workspaces, |_| false);
         let mut cursor = Cursor::default();
         cursor.set_theme(&desktop.look.cursor_theme, desktop.look.cursor_size);
+        let has_refresh_cap_rules = desktop
+            .window_rules
+            .iter()
+            .any(|rule| rule.refresh_cap.is_some());
         Self {
             wallpaper: wallpaper::Shown {
                 look: desktop.look.wallpaper.clone(),
                 ..wallpaper::Shown::default()
             },
             desktop,
+            has_refresh_cap_rules,
             workspaces,
             scratchpad: Scratchpad::default(),
             cursor,
@@ -2260,6 +2267,20 @@ mod tests {
         })
     }
 
+    fn wait_client_ack(
+        state: &mut State,
+        event_loop: &mut EventLoop<'static, State>,
+        ack_rx: &std::sync::mpsc::Receiver<()>,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while ack_rx.try_recv().is_err() {
+            assert!(Instant::now() < deadline, "timed out waiting for client");
+            state
+                .turn(event_loop, Some(Duration::from_millis(5)))
+                .expect("turn");
+        }
+    }
+
     #[test]
     fn refresh_policy_triggers_on_overview_lock_fullscreen_title_tag_and_close() {
         let (mut event_loop, mut state, output) = headless_state_sized((800, 600));
@@ -2270,17 +2291,7 @@ mod tests {
         let (ack_tx, ack_rx) = std::sync::mpsc::channel();
         let client_thread = spawn_refresh_window_client(client_end, cmd_rx, ack_tx);
 
-        let wait_ack = |state: &mut State, event_loop: &mut EventLoop<'static, State>| {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while ack_rx.try_recv().is_err() {
-                assert!(Instant::now() < deadline, "timed out waiting for client");
-                state
-                    .turn(event_loop, Some(Duration::from_millis(5)))
-                    .expect("turn");
-            }
-        };
-
-        wait_ack(&mut state, &mut event_loop);
+        wait_client_ack(&mut state, &mut event_loop, &ack_rx);
         let id = state.shell.windows[0].id;
 
         let mut desktop = state.shell.desktop.clone();
@@ -2309,7 +2320,7 @@ mod tests {
         cmd_tx
             .send(RefreshStep::SetTitle("Movie Night"))
             .expect("send");
-        wait_ack(&mut state, &mut event_loop);
+        wait_client_ack(&mut state, &mut event_loop, &ack_rx);
         assert!(state.refresh_policy_checks > before);
         assert_eq!(state.shell.refresh_cap_on(&output), Some(48));
 
@@ -2326,14 +2337,14 @@ mod tests {
 
         let before = state.refresh_policy_checks;
         cmd_tx.send(RefreshStep::Lock).expect("send");
-        wait_ack(&mut state, &mut event_loop);
+        wait_client_ack(&mut state, &mut event_loop, &ack_rx);
         assert!(state.refresh_policy_checks > before);
         assert_eq!(state.shell.refresh_cap_on(&output), None);
         state.frame();
 
         let before = state.refresh_policy_checks;
         cmd_tx.send(RefreshStep::Unlock).expect("send");
-        wait_ack(&mut state, &mut event_loop);
+        wait_client_ack(&mut state, &mut event_loop, &ack_rx);
         assert!(state.refresh_policy_checks > before);
         assert_eq!(state.shell.refresh_cap_on(&output), Some(48));
 
@@ -2345,20 +2356,96 @@ mod tests {
         cmd_tx
             .send(RefreshStep::SetAppId("org.example.Reader"))
             .expect("send");
-        wait_ack(&mut state, &mut event_loop);
+        wait_client_ack(&mut state, &mut event_loop, &ack_rx);
         assert!(state.refresh_policy_checks > before);
         assert_eq!(state.shell.refresh_cap_on(&output), Some(60));
 
         let before = state.refresh_policy_checks;
         cmd_tx.send(RefreshStep::SetTag("slow")).expect("send");
-        wait_ack(&mut state, &mut event_loop);
+        wait_client_ack(&mut state, &mut event_loop, &ack_rx);
         assert!(state.refresh_policy_checks > before);
         assert_eq!(state.shell.refresh_cap_on(&output), Some(30));
 
         let before = state.refresh_policy_checks;
         cmd_tx.send(RefreshStep::Close).expect("send");
-        wait_ack(&mut state, &mut event_loop);
+        wait_client_ack(&mut state, &mut event_loop, &ack_rx);
         assert!(state.refresh_policy_checks > before);
+        assert_eq!(state.shell.refresh_cap_on(&output), None);
+
+        drop(cmd_tx);
+        client_thread.join().expect("client thread");
+    }
+
+    #[test]
+    fn video_candidate_is_gated_when_adaptive_step_down_is_disabled_and_cached_cap_tracks_rules() {
+        let (mut event_loop, mut state, output) = headless_state_sized((800, 600));
+        let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+        state.add_client(server_end);
+
+        let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
+        let (ack_tx, ack_rx) = std::sync::mpsc::channel();
+        let client_thread = spawn_refresh_window_client(client_end, cmd_rx, ack_tx);
+
+        wait_client_ack(&mut state, &mut event_loop, &ack_rx);
+        let id = state.shell.windows[0].id;
+        state.set_fullscreen(id, true);
+
+        // Disabled by default -> video_candidate returns None without scanning.
+        assert!(!state.shell.desktop.idle_refresh_step_down);
+        assert!(state.shell.video_candidate(&output).is_none());
+
+        // Enabled -> fullscreen window is returned as a video candidate.
+        let mut desktop = state.shell.desktop.clone();
+        desktop.idle_refresh_step_down = true;
+        desktop.window_rules = vec![crate::settings::WindowRule {
+            app_id: "org.example.Player".to_owned(),
+            opacity: Some(0.9),
+            ..crate::settings::WindowRule::default()
+        }];
+        state.apply_desktop(desktop);
+        assert!(
+            state
+                .shell
+                .video_candidate(&output)
+                .is_some_and(|c| c.id == id)
+        );
+
+        // Rules without refresh_cap keep has_refresh_cap_rules false and cached cap None.
+        assert!(!state.shell.has_refresh_cap_rules);
+        assert_eq!(state.shell.window(id).and_then(|w| w.refresh_cap), None);
+        let checks_before = state.refresh_policy_checks;
+        cmd_tx
+            .send(RefreshStep::SetTitle("Episode 1"))
+            .expect("send");
+        wait_client_ack(&mut state, &mut event_loop, &ack_rx);
+        assert_eq!(state.refresh_policy_checks, checks_before);
+
+        // Adding a title-matched refresh_cap rule updates the cached cap on rule reload and title edits.
+        let mut with_cap = state.shell.desktop.clone();
+        with_cap.window_rules = vec![crate::settings::WindowRule {
+            app_id: "org.example.Player".to_owned(),
+            title: "Episode 2".to_owned(),
+            refresh_cap: Some(48),
+            ..crate::settings::WindowRule::default()
+        }];
+        state.apply_desktop(with_cap);
+        assert!(state.shell.has_refresh_cap_rules);
+        assert_eq!(state.shell.window(id).and_then(|w| w.refresh_cap), None);
+        assert_eq!(state.shell.refresh_cap_on(&output), None);
+
+        cmd_tx
+            .send(RefreshStep::SetTitle("Episode 2"))
+            .expect("send");
+        wait_client_ack(&mut state, &mut event_loop, &ack_rx);
+        assert_eq!(state.shell.window(id).and_then(|w| w.refresh_cap), Some(48));
+        assert_eq!(state.shell.refresh_cap_on(&output), Some(48));
+
+        // Clearing refresh_cap rules clears the cached cap on all windows.
+        let mut cleared = state.shell.desktop.clone();
+        cleared.window_rules.clear();
+        state.apply_desktop(cleared);
+        assert!(!state.shell.has_refresh_cap_rules);
+        assert_eq!(state.shell.window(id).and_then(|w| w.refresh_cap), None);
         assert_eq!(state.shell.refresh_cap_on(&output), None);
 
         drop(cmd_tx);

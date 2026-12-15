@@ -69,6 +69,7 @@ impl State {
         window.prompt = prompt;
         window.corner_scale = self.shell.desktop.look.corner_scale;
         self.shell.windows.push(window);
+        self.sync_window_refresh_cap(id);
     }
 
     pub(crate) fn watch_window(id: WindowId, surface: &WlSurface) {

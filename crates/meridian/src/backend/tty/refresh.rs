@@ -319,6 +319,10 @@ impl Policy {
         self.probed
     }
 
+    pub(super) fn has_seamless(&self) -> bool {
+        !self.seamless.is_empty()
+    }
+
     #[cfg(test)]
     pub(super) fn set_probed_for_test(&mut self, seamless: Vec<Mode>) {
         self.seamless = seamless;

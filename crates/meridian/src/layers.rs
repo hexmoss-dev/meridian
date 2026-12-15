@@ -229,7 +229,8 @@ impl Shell {
     /// Visible foreground or covering video window on `output`, preferring
     /// `wp_content_type_v1` `Type::Video` and excluding `Type::Game`.
     pub fn video_candidate(&self, output: &Output) -> Option<VideoCandidate> {
-        if self.overview.is_some() || self.locked.is_some() {
+        if !self.desktop.idle_refresh_step_down || self.overview.is_some() || self.locked.is_some()
+        {
             return None;
         }
         if let Some(cover) = self.covering_in_front(output) {
@@ -265,28 +266,17 @@ impl Shell {
 
     /// Seamless per-app refresh-rate cap in hertz active on `output`, if any.
     pub fn refresh_cap_on(&self, output: &Output) -> Option<u32> {
-        if self.overview.is_some() || self.locked.is_some() || self.desktop.window_rules.is_empty()
-        {
+        if self.overview.is_some() || self.locked.is_some() || !self.has_refresh_cap_rules {
             return None;
         }
         let area = output_area(output);
         if let Some(focused) = self.windows.iter().find(|window| {
             window.activated && self.shows(window) && self.window_on_output(window, area)
         }) {
-            return self.window_refresh_cap(focused);
+            return focused.refresh_cap;
         }
         self.covering_in_front(output)
-            .and_then(|window| self.window_refresh_cap(window))
-    }
-
-    fn window_refresh_cap(&self, window: &Window) -> Option<u32> {
-        crate::settings::window_rule(
-            &self.desktop.window_rules,
-            &window.app_id(),
-            &window.title(),
-            &window.tag(),
-        )
-        .and_then(|rule| rule.refresh_cap)
+            .and_then(|window| window.refresh_cap)
     }
 
     /// The window whose frames a display's refresh follows where it varies:

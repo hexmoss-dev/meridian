@@ -78,13 +78,12 @@ impl Requests<XdgToplevelTagManagerV1> for Tags {
                 *held.0.lock().expect("the tag") = tag;
             }
         });
-        if state
+        if let Some(id) = state
             .shell
             .window_by_surface(toplevel.wl_surface())
-            .is_some_and(|window| window.mapped)
-            && !state.shell.desktop.window_rules.is_empty()
+            .map(|window| window.id)
         {
-            state.tty_refresh_policy();
+            state.sync_window_refresh_cap(id);
         }
     }
 }
