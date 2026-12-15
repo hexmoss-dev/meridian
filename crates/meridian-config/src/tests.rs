@@ -673,6 +673,7 @@ fn a_window_rule_is_written_with_only_what_it_sets() {
         above: true,
         opacity: Some(0.8),
         titlebar: Some(false),
+        refresh_cap: Some(60),
         ..WindowRule::default()
     };
     let kept = rule.clone();
@@ -682,7 +683,7 @@ fn a_window_rule_is_written_with_only_what_it_sets() {
     assert_eq!(
         fs::read_to_string(store.file("window-rules")).expect("the file"),
         "[[rules]]\napp-id = \"org.example.Chat\"\nworkspace = 2\nabove = true\n\
-         opacity = 0.8\ntitlebar = false\n"
+         opacity = 0.8\ntitlebar = false\nrefresh-cap = 60\n"
     );
     assert_eq!(store.read::<WindowRules>().value.rules, [rule]);
 }

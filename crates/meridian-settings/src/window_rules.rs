@@ -103,6 +103,7 @@ impl Rule {
             titlebar: self.titlebar,
             shadow: self.shadow,
             hidden_from_captures: self.hidden_from_captures,
+            refresh_cap: None,
         }
     }
 
