@@ -203,6 +203,16 @@ struct Users {
     open: Option<Open>,
 }
 
+impl Drop for Users {
+    fn drop(&mut self) {
+        if let Some(shown) = self.picture.take()
+            && !shown.as_os_str().is_empty()
+        {
+            let _ = std::fs::remove_file(shown);
+        }
+    }
+}
+
 fn told(message: Message) -> Shown {
     Shown::Users(message)
 }
@@ -1019,5 +1029,42 @@ fn account_error(error: &AccountError) -> String {
         AccountError::Refused(message) => message.clone(),
         AccountError::Unhashed => tr!("could-not-hash-password"),
         AccountError::Uid(uid) => tr!("user-id-cannot-be-used", uid = &uid.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use meridian_toolkit::surface::{Component, Surface};
+    use meridian_toolkit::testing::Driver;
+
+    use super::*;
+
+    struct Empty;
+    impl Component for Empty {
+        type Message = Shown;
+        fn update(&mut self, _: Shown) {}
+        fn view(&self, _: &meridian_toolkit::Context) -> Vec<Surface<Shown>> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn dropping_users_removes_temp_picture_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let picture = dir.path().join("meridian-settings-picture-test.png");
+        std::fs::write(&picture, b"png").expect("write temp picture");
+        let driver = Driver::new(|_| Empty);
+        let users = Users {
+            sender: driver.sender(),
+            user: String::new(),
+            connection: None,
+            accounts: Rc::default(),
+            picture: Some(picture.clone()),
+            kept: Kept::Unkept,
+            open: None,
+        };
+        assert!(picture.exists());
+        drop(users);
+        assert!(!picture.exists());
     }
 }

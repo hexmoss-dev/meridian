@@ -124,6 +124,7 @@ pub enum Message {
     Buttons(Option<usize>, Option<bool>),
     PagePlaced(Placed),
     BackgroundPlaced(Placed),
+    DropHover,
 }
 
 /// What a color chosen in the dialog goes to: the background, or the start
@@ -725,6 +726,9 @@ impl Appearance {
         }
         let grid = column(lines)
             .spacing(TILE_SPACING)
+            .radius(12.0)
+            .drop_border(2.0, paint::ACCENT)
+            .drop_background(paint::ACCENT_SOFT)
             .on_sized(|width, _| Shown::Appearance(Message::Width(width)))
             .on_drop(|carry| match carry.phase {
                 DropPhase::Dropped(DropData::Files(uris)) => {
@@ -735,7 +739,7 @@ impl Appearance {
                     (!paths.is_empty()).then(|| Shown::Appearance(Message::Added(paths.into())))
                 }
                 DropPhase::Dropped(_) => None,
-                _ => Some(Shown::Refresh),
+                _ => Some(Shown::Appearance(Message::DropHover)),
             })
             .key("wallpapers")
             .into();
@@ -1228,6 +1232,7 @@ impl Page for Appearance {
             &Message::All(all) => self.all = all,
             &Message::PagePlaced(placed) => self.page_at = Some(placed),
             &Message::BackgroundPlaced(placed) => self.background_at = Some(placed),
+            Message::DropHover => {}
             Message::Differs => {
                 if let Some(dark_in_use) = self.dark.flip(self.differ()) {
                     self.merge(dark_in_use);

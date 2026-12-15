@@ -5,7 +5,7 @@
 
 use meridian_locale::tr;
 use meridian_toolkit::{Widget, WidgetInput, WidgetLook, style::DISABLED, switch_row};
-use std::{collections::HashMap, os::unix::fs::PermissionsExt, rc::Rc};
+use std::{collections::HashMap, rc::Rc};
 
 use meridian_toolkit::{Sender, Steps, View, expander_row, list_row, sections};
 use serde::Deserialize;
@@ -93,7 +93,8 @@ pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
         }
     });
     Box::new(Behaviour {
-        desktop_icons_available: program_in_path(DESKTOP_ICONS_PROGRAM),
+        desktop_icons_available: meridian_desktop::entry::find_program(DESKTOP_ICONS_PROGRAM)
+            .is_some(),
         desktop_icons_on: autostart::is_enabled(DESKTOP_ICONS_ENTRY),
         cpu: false,
         vram: false,
@@ -156,7 +157,8 @@ struct Prioritized {
 impl Page for Behaviour {
     fn showing(&mut self, shown: bool) {
         if shown {
-            self.desktop_icons_available = program_in_path(DESKTOP_ICONS_PROGRAM);
+            self.desktop_icons_available =
+                meridian_desktop::entry::find_program(DESKTOP_ICONS_PROGRAM).is_some();
             self.desktop_icons_on = autostart::is_enabled(DESKTOP_ICONS_ENTRY);
         }
     }
@@ -404,17 +406,6 @@ impl Behaviour {
         )
         .key("desktop")
     }
-}
-
-fn program_in_path(program: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|paths| {
-        std::env::split_paths(&paths).any(|directory| {
-            directory
-                .join(program)
-                .metadata()
-                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-        })
-    })
 }
 
 fn apply_desktop_icons(on: bool) {

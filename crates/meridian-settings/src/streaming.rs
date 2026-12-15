@@ -7,7 +7,7 @@
 //! which the shell does.
 
 use meridian_locale::tr;
-use std::{collections::HashMap, ffi::OsStr, net::Ipv4Addr, pin::pin};
+use std::{collections::HashMap, ffi::OsStr, net::Ipv4Addr, pin::pin, time::Duration};
 
 use futures_util::{AsyncBufReadExt, AsyncWriteExt, StreamExt};
 use meridian_config::groups;
@@ -33,6 +33,8 @@ const DIALOG_WIDTH: f32 = 420.0;
 const SHELL: &str = "io.github.meridian_de.Shell";
 const SHELL_PATH: &str = "/io/github/meridian_de/Shell";
 const USUAL_RATES: [u32; 7] = [120_000, 90_000, 75_000, 60_000, 50_000, 45_000, 30_000];
+// Caps a pairing handshake so unreachable hosts do not leave pair-enter wedged.
+const PAIR_TIMEOUT: Duration = Duration::from_secs(30);
 const SIZE_MENU: &str = "streaming:size";
 const RATE_MENU: &str = "streaming:rate";
 const QUALITY_MENU: &str = "streaming:quality";
@@ -132,6 +134,7 @@ struct PcPairing {
     code: String,
     trying: bool,
     wrong: bool,
+    task: Option<meridian_loop::Task>,
 }
 
 impl PcPairing {
@@ -356,38 +359,59 @@ fn spaced(code: &str) -> String {
     format!("{start} {end}")
 }
 
-fn pair_with_pc(sender: &Sender<Shown>, address: &str, code: &str) {
-    let started = async_process::Command::new("meridian-stream")
-        .args([
+fn pair_with_pc(sender: &Sender<Shown>, address: &str, code: &str) -> Option<meridian_loop::Task> {
+    pair_with_pc_within(
+        sender,
+        "meridian-stream",
+        &[
             OsStr::new("pair-enter"),
             OsStr::new("--"),
             OsStr::new(address),
-        ])
+        ],
+        address,
+        code,
+        PAIR_TIMEOUT,
+    )
+}
+
+fn pair_with_pc_within(
+    sender: &Sender<Shown>,
+    program: &str,
+    args: &[&OsStr],
+    address: &str,
+    code: &str,
+    timeout: Duration,
+) -> Option<meridian_loop::Task> {
+    let started = async_process::Command::new(program)
+        .args(args)
         .stdin(async_process::Stdio::piped())
         .stdout(async_process::Stdio::null())
         .stderr(async_process::Stdio::null())
+        .kill_on_drop(true)
         .spawn();
     let sender = sender.clone();
-    let mut program = match started {
-        Ok(program) => program,
+    let mut child = match started {
+        Ok(child) => child,
         Err(error) => {
             tracing::warn!("cannot start pairing with {address}: {error}");
             sender.send(Shown::Streaming(Message::PcPairingOver(false)));
-            return;
+            return None;
         }
     };
     let line = format!("{code}\n");
-    meridian_loop::spawn(async move {
-        let mut input = program
-            .stdin
-            .take()
-            .expect("a pipe, as it was started with");
-        let written = input.write_all(line.as_bytes()).await;
-        drop(input);
-        let ended = program.status().await;
-        let paired = written.is_ok() && ended.is_ok_and(|status| status.success());
+    Some(meridian_loop::Task::start(async move {
+        let mut input = child.stdin.take().expect("a pipe, as it was started with");
+        let handshake = async {
+            let written = input.write_all(line.as_bytes()).await;
+            drop(input);
+            let ended = child.status().await;
+            written.is_ok() && ended.is_ok_and(|status| status.success())
+        };
+        let paired = meridian_loop::within(timeout, handshake)
+            .await
+            .unwrap_or(false);
         sender.send(Shown::Streaming(Message::PcPairingOver(paired)));
-    });
+    }))
 }
 
 fn connect(key: &str) {
@@ -446,7 +470,7 @@ impl Streaming {
         pairing.trying = true;
         pairing.wrong = false;
         let code: String = pairing.code.split_whitespace().collect();
-        pair_with_pc(&self.sender, pairing.address.trim(), &code);
+        pairing.task = pair_with_pc(&self.sender, pairing.address.trim(), &code);
     }
 
     fn update_pcs(&mut self, message: &Message) {
@@ -469,6 +493,7 @@ impl Streaming {
                 } else if let Some(pairing) = &mut self.pc_pairing {
                     pairing.trying = false;
                     pairing.wrong = true;
+                    pairing.task = None;
                 }
                 self.read_machines();
             }
@@ -961,5 +986,46 @@ docker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
     #[test]
     fn without_a_default_route_every_connected_address_is_told() {
         assert_eq!(reachable_at(connected(), &[]).len(), 2);
+    }
+
+    #[test]
+    fn hung_pc_pairing_times_out_and_reports_failure() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use std::time::Instant;
+
+        use meridian_toolkit::surface::{Component, Surface};
+        use meridian_toolkit::testing::Driver;
+
+        struct Sink(Rc<RefCell<Vec<bool>>>);
+        impl Component for Sink {
+            type Message = Shown;
+            fn update(&mut self, message: Shown) {
+                if let Shown::Streaming(Message::PcPairingOver(paired)) = message {
+                    self.0.borrow_mut().push(paired);
+                }
+            }
+            fn view(&self, _: &meridian_toolkit::Context) -> Vec<Surface<Shown>> {
+                Vec::new()
+            }
+        }
+
+        let results = Rc::new(RefCell::new(Vec::new()));
+        let log = Rc::clone(&results);
+        let mut driver = Driver::new(move |_| Sink(log));
+        let _task = pair_with_pc_within(
+            &driver.sender(),
+            "sh",
+            &[OsStr::new("-c"), OsStr::new("sleep 30")],
+            "127.0.0.1",
+            "123456",
+            Duration::from_millis(150),
+        );
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while results.borrow().is_empty() && Instant::now() < deadline {
+            driver.settle();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(*results.borrow(), vec![false]);
     }
 }
