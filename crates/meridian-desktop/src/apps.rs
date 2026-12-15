@@ -168,9 +168,10 @@ impl Watcher {
     }
 
     fn watch(&self) {
+        let mut seen = HashSet::new();
         for folder in &self.folders {
             if folder.is_dir() {
-                watch_below(&self.fd, folder);
+                watch_below(&self.fd, folder, 0, &mut seen);
             } else if let Some(above) = folder.ancestors().find(|above| above.is_dir()) {
                 let _ = inotify::add_watch(&self.fd, above, CHANGES);
             }
@@ -194,7 +195,20 @@ impl Watcher {
     }
 }
 
-fn watch_below(fd: &OwnedFd, folder: &Path) {
+// Prevents runaway recursion or watch-exhaustion on deep desktop directories.
+const MAX_WATCH_DEPTH: usize = 16;
+
+fn watch_below(fd: &OwnedFd, folder: &Path, depth: usize, seen: &mut HashSet<(u64, u64)>) {
+    use std::os::unix::fs::MetadataExt;
+    if depth >= MAX_WATCH_DEPTH {
+        return;
+    }
+    let Ok(meta) = std::fs::metadata(folder) else {
+        return;
+    };
+    if !seen.insert((meta.dev(), meta.ino())) {
+        return;
+    }
     if inotify::add_watch(fd, folder, CHANGES).is_err() {
         return;
     }
@@ -203,7 +217,7 @@ fn watch_below(fd: &OwnedFd, folder: &Path) {
     };
     for entry in read.flatten() {
         if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            watch_below(fd, &entry.path());
+            watch_below(fd, &entry.path(), depth + 1, seen);
         }
     }
 }

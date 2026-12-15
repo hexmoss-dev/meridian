@@ -33,9 +33,30 @@ fn app_id_at(process: &Path) -> Option<String> {
             (!id.is_empty()
                 && !number.is_empty()
                 && number.bytes().all(|byte| byte.is_ascii_digit()))
-            .then(|| id.to_owned())
+            .then(|| unescape_systemd_unit(id))
         })
     })
+}
+
+fn unescape_systemd_unit(escaped: &str) -> String {
+    let bytes = escaped.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\'
+            && i + 3 < bytes.len()
+            && bytes[i + 1] == b'x'
+            && let Ok(hex) = std::str::from_utf8(&bytes[i + 2..i + 4])
+            && let Ok(value) = u8::from_str_radix(hex, 16)
+        {
+            out.push(value);
+            i += 4;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| escaped.to_owned())
 }
 
 fn has_child_pid_namespace(status: &str) -> bool {
@@ -356,5 +377,19 @@ mod tests {
         std::fs::remove_file(process.path().join("status")).unwrap();
         std::fs::create_dir(process.path().join("status")).unwrap();
         assert!(sandboxed_at(process.path()));
+    }
+
+    #[test]
+    fn app_id_unescapes_systemd_hex_sequences_in_cgroup_scope() {
+        let process = host_proc_dir();
+        std::fs::write(
+            process.path().join("cgroup"),
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-org.example.My\\x2dApp-4242.scope\n",
+        )
+        .unwrap();
+        assert_eq!(
+            app_id_at(process.path()).as_deref(),
+            Some("org.example.My-App")
+        );
     }
 }

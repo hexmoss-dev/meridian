@@ -342,6 +342,7 @@ impl Database {
         }
         let mut buf = [0u8; SNIFFED];
         let mut read = 0usize;
+        let mut sniffed = false;
         // Without blocking, and read only when still a regular file: what was
         // looked at may have been put in place of since.
         let opened = fs::OpenOptions::new()
@@ -352,16 +353,20 @@ impl Database {
             && file.metadata().is_ok_and(|meta| meta.is_file())
         {
             use std::io::Read;
+            sniffed = true;
             while read < SNIFFED {
                 match file.read(&mut buf[read..]) {
                     Ok(0) => break,
                     Ok(n) => read += n,
                     Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
-                    Err(_) => break,
+                    Err(_) => {
+                        sniffed = false;
+                        break;
+                    }
                 }
             }
         }
-        self.guess_from(by_name, Some(&buf[..read]))
+        self.guess_from(by_name, sniffed.then_some(&buf[..read]))
     }
 
     /// The types the database says `kind` is a kind of, nearest first.
@@ -910,5 +915,12 @@ mod tests {
         fs::write(dir.join("magic"), &match_end).expect("write match-end magic");
         let db = Database::load_from(std::slice::from_ref(&dir));
         assert_eq!(db.guess(None, Some(b"abz")), "application/x-end");
+    }
+
+    #[test]
+    fn missing_and_unreadable_files_are_not_classified_as_zerosize() {
+        let (root, database) = database();
+        let missing = root.path().join("does-not-exist-no-ext");
+        assert_ne!(database.guess_file(&missing), EMPTY);
     }
 }
