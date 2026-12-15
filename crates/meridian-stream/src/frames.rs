@@ -18,14 +18,21 @@ use rustix::{
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
     backend::WaylandError,
-    globals::{GlobalListContents, registry_queue_init},
+    delegate_noop,
+    globals::{GlobalList, GlobalListContents, registry_queue_init},
     protocol::{
         wl_output::{self, WlOutput},
         wl_registry::{self, WlRegistry},
     },
 };
 
-use meridian_protocols::frames::client as protocol;
+use meridian_protocols::{
+    frames::client as protocol,
+    idle_inhibit::client::{
+        meridian_idle_inhibit_v1::MeridianIdleInhibitV1,
+        meridian_idle_inhibitor_v1::MeridianIdleInhibitorV1,
+    },
+};
 
 use protocol::{
     meridian_frames_v1::{self, MeridianFramesV1},
@@ -80,6 +87,7 @@ pub struct FrameSource {
     queue: EventQueue<State>,
     state: State,
     taker: MeridianOutputFramesV1,
+    idle_inhibitor: Option<MeridianIdleInhibitorV1>,
     display: String,
 }
 
@@ -107,6 +115,14 @@ impl FrameSource {
     pub fn open(name: &str) -> Result<Self, FramesError> {
         let connection = Connection::connect_to_env()
             .map_err(|error| FramesError::Connect(error.to_string()))?;
+        Self::open_on(connection, name)
+    }
+
+    /// Starts taking the frames of `name` over an existing Wayland connection.
+    ///
+    /// # Errors
+    /// When the compositor has no such display or drops the connection.
+    pub fn open_on(connection: Connection, name: &str) -> Result<Self, FramesError> {
         let (globals, mut queue) = registry_queue_init::<State>(&connection)
             .map_err(|error| FramesError::Connect(error.to_string()))?;
         let handle = queue.handle();
@@ -131,6 +147,7 @@ impl FrameSource {
             .map(|(output, _)| output.clone())
             .ok_or_else(|| FramesError::NoDisplay(name.to_owned()))?;
         let taker = manager.get_output(&output, &handle, ());
+        let idle_inhibitor = inhibit_idle(&globals, &handle);
         connection.flush().map_err(|_| FramesError::Lost)?;
         queue
             .dispatch_pending(&mut state)
@@ -140,6 +157,7 @@ impl FrameSource {
             queue,
             state,
             taker,
+            idle_inhibitor,
             display: name.to_owned(),
         })
     }
@@ -168,6 +186,13 @@ impl FrameSource {
     pub fn take_session(wanted: &WantedDisplay) -> Result<Self, FramesError> {
         let connection = Connection::connect_to_env()
             .map_err(|error| FramesError::Connect(error.to_string()))?;
+        Self::take_session_on(connection, wanted)
+    }
+
+    fn take_session_on(
+        connection: Connection,
+        wanted: &WantedDisplay,
+    ) -> Result<Self, FramesError> {
         let (globals, mut queue) = registry_queue_init::<State>(&connection)
             .map_err(|error| FramesError::Connect(error.to_string()))?;
         let handle = queue.handle();
@@ -183,6 +208,7 @@ impl FrameSource {
             &handle,
             (),
         );
+        let idle_inhibitor = inhibit_idle(&globals, &handle);
         queue.roundtrip(&mut state).map_err(|_| FramesError::Lost)?;
         let display = state
             .display
@@ -193,6 +219,7 @@ impl FrameSource {
             queue,
             state,
             taker,
+            idle_inhibitor,
             display,
         })
     }
@@ -305,10 +332,24 @@ impl FrameSource {
 
 impl Drop for FrameSource {
     fn drop(&mut self) {
+        if let Some(inhibitor) = self.idle_inhibitor.take() {
+            inhibitor.destroy();
+        }
         self.taker.destroy();
         let _ = self.queue.roundtrip(&mut self.state);
     }
 }
+
+fn inhibit_idle(
+    globals: &GlobalList,
+    handle: &QueueHandle<State>,
+) -> Option<MeridianIdleInhibitorV1> {
+    let manager: MeridianIdleInhibitV1 = globals.bind(handle, 1..=1, ()).ok()?;
+    Some(manager.inhibit(handle, ()))
+}
+
+delegate_noop!(State: ignore MeridianIdleInhibitV1);
+delegate_noop!(State: ignore MeridianIdleInhibitorV1);
 
 impl Dispatch<MeridianOutputFramesV1, ()> for State {
     fn event(
