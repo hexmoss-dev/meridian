@@ -436,9 +436,9 @@ impl Screenshots {
         } else {
             tr!("saved-in-folder", folder = &folder)
         };
-        let (open, show) = (tr!("open"), tr!("show-in-files"));
+        let (app, open, show) = (tr!("screenshot"), tr!("open"), tr!("show-in-files"));
         let notice = notify::Notice {
-            app: "Screenshot",
+            app: &app,
             replaces: 0,
             icon,
             summary,

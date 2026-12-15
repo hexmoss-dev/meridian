@@ -138,6 +138,7 @@ pub struct Playback<M> {
     length: i64,
     jumps: u64,
     seeking: Option<f32>,
+    open: bool,
     ticking: Option<Timer>,
     ticks: u32,
 }
@@ -173,6 +174,7 @@ impl<M: Clone + 'static> Playback<M> {
             length: 0,
             jumps: 0,
             seeking: None,
+            open: false,
             ticking: None,
             ticks: 0,
         };
@@ -245,35 +247,51 @@ impl<M: Clone + 'static> Playback<M> {
     }
 
     /// The card opened: where the player is is asked now and again, and
-    /// shown going on each second.
+    /// shown going on each second while playing.
     pub fn opened(&mut self) {
+        self.open = true;
         self.ask_position();
-        self.ticks = 0;
-        self.ticking = Some(
-            self.sender
-                .every(Duration::from_secs(1), (self.wrap)(Event::Tick)),
-        );
+        self.sync_ticking();
     }
 
     pub fn closed(&mut self) {
+        self.open = false;
         self.ticking = None;
         self.seeking = None;
+    }
+
+    fn sync_ticking(&mut self) {
+        if self.open && self.playing_now {
+            if self.ticking.is_none() {
+                self.ticks = 0;
+                self.ticking = Some(
+                    self.sender
+                        .every(Duration::from_secs(1), (self.wrap)(Event::Tick)),
+                );
+            }
+        } else {
+            self.ticking = None;
+        }
     }
 
     fn changed(&mut self) -> Option<Song> {
         let playing = self.players.shown();
         let went_on = playing.as_ref().and_then(|playing| self.went_on(playing));
         let playing_now = playing.as_ref().is_some_and(|playing| playing.playing);
-        if playing_now != self.playing_now {
+        let state_flipped = playing_now != self.playing_now;
+        if state_flipped {
             // Where it stopped, or from where it goes on.
             let (said, at) = self.position;
             let gone = if self.playing_now { elapsed(at) } else { 0 };
             self.position = (said + gone, Instant::now());
         }
         self.playing_now = playing_now;
+        self.sync_ticking();
         let length = playing.as_ref().map_or(0, |playing| playing.length);
         let jumps = self.players.jumps();
-        if (length != self.length || jumps != self.jumps) && self.ticking.is_some() {
+        if (length != self.length || jumps != self.jumps || (state_flipped && playing_now))
+            && self.open
+        {
             self.ask_position();
         }
         self.length = length;

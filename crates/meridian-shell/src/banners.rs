@@ -224,17 +224,31 @@ impl Component for Showing {
     type Message = Message;
 
     fn update(&mut self, message: Message) {
+        let _ = self.update_changed(message);
+    }
+
+    fn update_changed(&mut self, message: Message) -> bool {
         match message {
             Message::Banner(Banner::Came(id)) => self.came(id),
             Message::Banner(Banner::Updated(id)) => {
-                if let Some(notice) = self.notifications().notice(id)
-                    && let Some(shown) = self.find(id)
-                {
-                    shown.notice = notice;
-                }
+                let Some(notice) = self.notifications().notice(id) else {
+                    return false;
+                };
+                let Some(shown) = self.find(id) else {
+                    return false;
+                };
+                shown.notice = notice;
             }
-            Message::Banner(Banner::Went(id)) => self.slide_out(id, 1.0, 0.0),
+            Message::Banner(Banner::Went(id)) => {
+                if self.find(id).is_none() {
+                    return false;
+                }
+                self.slide_out(id, 1.0, 0.0);
+            }
             Message::Banner(Banner::Hidden(hidden)) => {
+                if self.hidden == hidden {
+                    return false;
+                }
                 self.hidden = hidden;
                 if hidden {
                     self.shown.retain(|shown| shown.going.is_none());
@@ -245,9 +259,17 @@ impl Component for Showing {
                 self.notifications().expire(id);
                 self.slide_out(id, 1.0, 0.0);
             }
-            Message::Gone(id) => self.shown.retain(|shown| shown.notice.id != id),
-            Message::Pointed(id, on) => self.pointed(id, on),
+            Message::Gone(id) => {
+                let before = self.shown.len();
+                self.shown.retain(|shown| shown.notice.id != id);
+                return self.shown.len() != before;
+            }
+            Message::Pointed(id, on) => {
+                self.pointed(id, on);
+                return false;
+            }
         }
+        true
     }
 
     fn view(&self, cx: &Context) -> Vec<Surface<Message>> {
@@ -273,7 +295,7 @@ impl Component for Showing {
             let mut view = notice::view(style, &shown.notice, drawn, WIDTH, &heard)
                 .min_size(WIDTH, 0.0)
                 .max_width(WIDTH)
-                .on_pointer(move |at| Message::Pointed(id, at.is_some()))
+                .on_hover(move |on| Message::Pointed(id, on))
                 .input_region()
                 .key(id)
                 .animate(SLIDE);
