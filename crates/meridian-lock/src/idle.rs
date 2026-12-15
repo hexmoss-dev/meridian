@@ -6,14 +6,15 @@
 //! It also follows whether every display is dark, whatever turned them
 //! off. This keeps a Wayland connection of its own beside GTK's.
 
-use std::{cell::RefCell, os::fd::AsFd, rc::Rc};
+use std::{cell::RefCell, io::ErrorKind, os::fd::AsFd, rc::Rc};
 
 use meridian_protocols::idle_inhibit::client::{
     meridian_idle_inhibit_v1::MeridianIdleInhibitV1,
     meridian_idle_inhibitor_v1::MeridianIdleInhibitorV1,
 };
 use wayland_client::{
-    Connection, Dispatch, EventQueue, QueueHandle,
+    Connection, Dispatch, EventQueue, Proxy as _, QueueHandle,
+    backend::WaylandError,
     globals::{GlobalListContents, registry_queue_init},
     protocol::{wl_output::WlOutput, wl_registry, wl_seat::WlSeat},
 };
@@ -57,9 +58,10 @@ pub struct Idle {
     inhibit: Option<MeridianIdleInhibitV1>,
     inhibitor: RefCell<Option<MeridianIdleInhibitorV1>>,
     notifications: RefCell<Vec<(Watch, u32, ExtIdleNotificationV1)>>,
-    off: RefCell<Vec<ZwlrOutputPowerV1>>,
     source: RefCell<Option<meridian_loop::Source>>,
 }
+
+struct OffPower(u32);
 
 #[derive(Default)]
 struct Heard {
@@ -67,6 +69,7 @@ struct Heard {
     outputs: Vec<(u32, WlOutput)>,
     power: Option<ZwlrOutputPowerManagerV1>,
     lit: Vec<(u32, ZwlrOutputPowerV1, Option<bool>)>,
+    off: Vec<(u32, ZwlrOutputPowerV1)>,
     dark: bool,
 }
 
@@ -86,7 +89,18 @@ impl Heard {
             }
             kept
         });
+        self.forget_off(name);
         self.tell_dark();
+    }
+
+    fn forget_off(&mut self, name: u32) {
+        self.off.retain(|(followed, control)| {
+            let kept = *followed != name;
+            if !kept {
+                control.destroy();
+            }
+            kept
+        });
     }
 
     fn tell_dark(&mut self) {
@@ -119,7 +133,8 @@ impl Idle {
         };
         for global in globals.contents().clone_list() {
             if global.interface == "wl_output" {
-                let output = globals.registry().bind(global.name, 1, &handle, ());
+                let version = global.version.min(3);
+                let output = globals.registry().bind(global.name, version, &handle, ());
                 heard.follow(global.name, &output, &handle);
                 heard.outputs.push((global.name, output));
             }
@@ -134,7 +149,6 @@ impl Idle {
             inhibit,
             inhibitor: RefCell::default(),
             notifications: RefCell::default(),
-            off: RefCell::default(),
             source: RefCell::default(),
         });
         let weak = Rc::downgrade(&idle);
@@ -165,8 +179,11 @@ impl Idle {
     fn dispatch(&self) -> Option<Vec<Notice>> {
         let mut queue = self.queue.borrow_mut();
         if let Some(guard) = queue.prepare_read() {
-            // Nothing to read is no failure: a hang-up shows below.
-            let _ = guard.read();
+            match guard.read() {
+                Ok(_) => {}
+                Err(WaylandError::Io(error)) if error.kind() == ErrorKind::WouldBlock => {}
+                Err(_) => return None,
+            }
         }
         let mut heard = self.heard.borrow_mut();
         queue.dispatch_pending(&mut heard).ok()?;
@@ -223,26 +240,34 @@ impl Idle {
     /// Turns the displays off until the next input. Those turned off before
     /// are let go first: input may have lit them since.
     pub fn turn_off(&self) {
-        let mut off = self.off.borrow_mut();
         let Some(power) = &self.power else {
             return;
         };
-        for output_power in off.drain(..) {
+        let mut heard = self.heard.borrow_mut();
+        for (_, output_power) in heard.off.drain(..) {
             output_power.destroy();
         }
-        for (_, output) in &self.heard.borrow().outputs {
-            let output_power = power.get_output_power(output, &self.handle, ());
-            output_power.set_mode(zwlr_output_power_v1::Mode::Off);
-            off.push(output_power);
-        }
+        let turned: Vec<(u32, ZwlrOutputPowerV1)> = heard
+            .outputs
+            .iter()
+            .map(|&(name, ref output)| {
+                let output_power = power.get_output_power(output, &self.handle, OffPower(name));
+                output_power.set_mode(zwlr_output_power_v1::Mode::Off);
+                (name, output_power)
+            })
+            .collect();
+        heard.off = turned;
+        drop(heard);
         self.flush();
     }
 
     pub fn turn_on(&self) {
-        for output_power in self.off.take() {
+        let mut heard = self.heard.borrow_mut();
+        for (_, output_power) in heard.off.drain(..) {
             output_power.set_mode(zwlr_output_power_v1::Mode::On);
             output_power.destroy();
         }
+        drop(heard);
         self.flush();
     }
 
@@ -287,14 +312,22 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Heard {
     ) {
         match event {
             wl_registry::Event::Global {
-                name, interface, ..
+                name,
+                interface,
+                version,
             } if interface == "wl_output" => {
-                let output = registry.bind(name, 1, handle, ());
+                let output = registry.bind(name, version.min(3), handle, ());
                 heard.follow(name, &output, handle);
                 heard.outputs.push((name, output));
             }
             wl_registry::Event::GlobalRemove { name } => {
-                heard.outputs.retain(|(bound, _)| *bound != name);
+                heard.outputs.retain(|(bound, output)| {
+                    let kept = *bound != name;
+                    if !kept && output.version() >= 3 {
+                        output.release();
+                    }
+                    kept
+                });
                 heard.forget(name);
             }
             _ => {}
@@ -348,6 +381,21 @@ impl Dispatch<ZwlrOutputPowerV1, u32> for Heard {
     }
 }
 
+impl Dispatch<ZwlrOutputPowerV1, OffPower> for Heard {
+    fn event(
+        heard: &mut Self,
+        _: &ZwlrOutputPowerV1,
+        event: zwlr_output_power_v1::Event,
+        OffPower(name): &OffPower,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if matches!(event, zwlr_output_power_v1::Event::Failed) {
+            heard.forget_off(*name);
+        }
+    }
+}
+
 macro_rules! ignore_events {
     ($($proxy:ty),+) => {
         $(
@@ -372,6 +420,37 @@ ignore_events!(
     MeridianIdleInhibitorV1,
     WlSeat,
     WlOutput,
-    ZwlrOutputPowerManagerV1,
-    ZwlrOutputPowerV1
+    ZwlrOutputPowerManagerV1
 );
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixStream;
+
+    use super::*;
+
+    #[test]
+    fn dispatch_returns_none_after_compositor_disconnect() {
+        let (client, server) = UnixStream::pair().expect("socket pair");
+        let connection = Connection::from_socket(client).expect("wayland connection");
+        let queue = connection.new_event_queue::<Heard>();
+        let handle = queue.handle();
+        let idle = Idle {
+            connection,
+            queue: RefCell::new(queue),
+            heard: RefCell::default(),
+            handle,
+            notifier: None,
+            power: None,
+            inhibit: None,
+            inhibitor: RefCell::default(),
+            notifications: RefCell::default(),
+            source: RefCell::default(),
+        };
+        drop(server);
+        assert!(
+            idle.dispatch().is_none(),
+            "disconnect must end the readable source"
+        );
+    }
+}
