@@ -1,7 +1,10 @@
 //! `wl_output`: a display told to clients, one global for each in the
 //! layout.
 
-use std::sync::Mutex;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicU64, Ordering},
+};
 
 use wayland_server::{
     Client, DataInit, DisplayHandle, New, Resource,
@@ -18,6 +21,18 @@ use crate::{
 
 const VERSION: u32 = 4;
 
+static BINDINGS_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+/// Monotonic generation bumped whenever `wl_output` globals or client bindings
+/// change, so observers can skip per-frame scans while nothing changed.
+pub(crate) fn bindings_generation() -> u64 {
+    BINDINGS_GENERATION.load(Ordering::Relaxed)
+}
+
+fn bump_bindings_generation() {
+    BINDINGS_GENERATION.fetch_add(1, Ordering::Relaxed);
+}
+
 /// Tells clients of a display come into the layout, unless they were.
 pub fn advertise(display: &DisplayHandle, output: &Output) {
     let mut inner = output.inner();
@@ -32,6 +47,7 @@ pub fn advertise(display: &DisplayHandle, output: &Output) {
     };
     let global = display.create_global::<State, WlOutput, _>(VERSION, Global(of));
     inner.global = Some((global, given));
+    bump_bindings_generation();
 }
 
 /// Takes a display out of what clients are told of: each surface on it is
@@ -43,7 +59,11 @@ pub fn withdraw(output: &Output) -> Option<GlobalId> {
     let mut inner = output.inner();
     inner.wl_outputs.clear();
     inner.xdg_outputs.clear();
-    inner.global.take().map(|(global, _)| global)
+    let removed = inner.global.take().map(|(global, _)| global);
+    if removed.is_some() {
+        bump_bindings_generation();
+    }
+    removed
 }
 
 pub(super) fn output_of(output: &WlOutput) -> Option<Output> {
@@ -105,6 +125,7 @@ impl Binds<WlOutput> for Global {
             object.done();
         }
         inner.wl_outputs.push(object.downgrade());
+        bump_bindings_generation();
         let entered = inner
             .entered
             .values()
@@ -144,6 +165,7 @@ impl Requests<WlOutput> for Object {
                 .inner()
                 .wl_outputs
                 .retain(|object| object.id() != resource.id());
+            bump_bindings_generation();
         }
     }
 }

@@ -161,6 +161,7 @@ impl Binds<ExtForeignToplevelListV1> for ListGlobal {
             listed.announce(display, &list);
         }
         toplevels.lists.push(list);
+        state.toplevels.mark_subscribers_changed();
     }
 
     fn can_view(&self, client: &Client) -> bool {

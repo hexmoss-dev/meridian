@@ -111,6 +111,7 @@ struct Inner {
     decoration_dropped: bool,
     dialog: Option<Weak<XdgDialogV1>>,
     modal: bool,
+    metadata_generation: u64,
 }
 
 impl Inner {
@@ -126,6 +127,7 @@ impl Inner {
             decoration_dropped: false,
             dialog: None,
             modal: false,
+            metadata_generation: 0,
         }
     }
 }
@@ -183,6 +185,10 @@ impl Toplevel {
         self.inner().title.clone()
     }
 
+    pub fn metadata_generation(&self) -> u64 {
+        self.inner().metadata_generation
+    }
+
     /// The app id it set; for a client from a sandbox that names its app,
     /// that app's id unless the one set is it or one under it, as an app's
     /// second desktop entry, so that no sandboxed app passes for another.
@@ -208,7 +214,11 @@ impl Toplevel {
 
     /// Makes it belong to `parent`, as xdg-foreign does, or to nothing.
     pub fn set_parent(&self, parent: Option<WlSurface>) {
-        self.inner().parent = parent;
+        let mut inner = self.inner();
+        if inner.parent != parent {
+            inner.parent = parent;
+            inner.metadata_generation += 1;
+        }
     }
 
     /// A dialog its client says its parent cannot be used past.
@@ -353,6 +363,7 @@ impl Toplevel {
         inner.configures.unmapped();
         inner.title = None;
         inner.app_id = None;
+        inner.metadata_generation += 1;
         inner.asked = ToplevelState::default();
         inner.decoration_told = false;
         inner.parent.take()
@@ -493,6 +504,9 @@ impl Requests<XdgToplevel> for Toplevel {
                 let changed = {
                     let mut inner = self.inner();
                     let changed = inner.title.as_ref() != Some(&title);
+                    if changed {
+                        inner.metadata_generation += 1;
+                    }
                     inner.title = Some(title);
                     changed
                 };
@@ -500,7 +514,13 @@ impl Requests<XdgToplevel> for Toplevel {
                     state.title_changed(self);
                 }
             }
-            Request::SetAppId { app_id } => self.inner().app_id = Some(app_id),
+            Request::SetAppId { app_id } => {
+                let mut inner = self.inner();
+                if inner.app_id.as_ref() != Some(&app_id) {
+                    inner.metadata_generation += 1;
+                }
+                inner.app_id = Some(app_id);
+            }
             Request::ShowWindowMenu { serial, x, y, .. } => {
                 state.window_menu_asked(self, Serial::from(serial), (x, y).into());
             }

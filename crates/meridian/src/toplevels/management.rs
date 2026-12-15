@@ -277,6 +277,7 @@ impl Binds<ZwlrForeignToplevelManagerV1> for ManagerGlobal {
             }
         }
         management.managers.push(manager);
+        state.toplevels.mark_subscribers_changed();
         // Before anything else the dock asks of them, as of their boxes.
         state.publish_toplevels();
     }

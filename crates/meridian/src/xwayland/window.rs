@@ -39,6 +39,7 @@ struct Mirror {
     opaque_hook: Option<HookId>,
     opaque_laid: bool,
     found_pid: Option<i32>,
+    metadata_generation: u64,
 }
 
 impl PartialEq for X11Window {
@@ -73,6 +74,7 @@ impl X11Window {
                 opaque_hook: None,
                 opaque_laid: false,
                 found_pid: None,
+                metadata_generation: 0,
             }),
         }))
     }
@@ -187,6 +189,10 @@ impl X11Window {
         self.0.mirror.borrow().properties.class.clone()
     }
 
+    pub fn metadata_generation(&self) -> u64 {
+        self.0.mirror.borrow().metadata_generation
+    }
+
     pub fn is_modal(&self) -> bool {
         self.0.mirror.borrow().states.contains(States::MODAL)
     }
@@ -268,7 +274,9 @@ impl X11Window {
 
     /// Takes in `properties`, handing back those it had.
     pub fn set_properties(&self, properties: Box<Properties>) -> Box<Properties> {
-        std::mem::replace(&mut self.0.mirror.borrow_mut().properties, properties)
+        let mut mirror = self.0.mirror.borrow_mut();
+        mirror.metadata_generation += 1;
+        std::mem::replace(&mut mirror.properties, properties)
     }
 
     /// Takes `surface` as the one it is drawn on, or none, handing back

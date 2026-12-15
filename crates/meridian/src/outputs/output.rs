@@ -190,6 +190,10 @@ impl Output {
         self.inner().name.clone()
     }
 
+    pub fn has_name(&self, name: &str) -> bool {
+        self.inner().name == name
+    }
+
     pub fn physical_properties(&self) -> PhysicalProperties {
         self.inner().physical.clone()
     }
