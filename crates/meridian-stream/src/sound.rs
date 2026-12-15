@@ -94,8 +94,7 @@ fn format() -> Vec<u8> {
 }
 
 fn kept_default() -> Option<PathBuf> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")?;
-    Some(PathBuf::from(runtime).join("meridian-stream-default-sink"))
+    Some(meridian_dirs::runtime_dir()?.join("meridian-stream-default-sink"))
 }
 
 /// A packet of sound on its way, with the one before for a loss to be made up

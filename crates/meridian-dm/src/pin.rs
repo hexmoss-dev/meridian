@@ -5,18 +5,13 @@
 //! password resets the count. Setting, changing or removing it takes the
 //! password, which PAM checks in a child of mdm's that ends at once.
 
-#![expect(unsafe_code, reason = "the caller's credentials come from getsockopt")]
-
 use std::{
     collections::HashMap,
     fs,
     io::{self, BufReader, Read, Write},
-    os::{
-        fd::AsRawFd,
-        unix::{
-            fs::{OpenOptionsExt, PermissionsExt},
-            net::{UnixListener, UnixStream},
-        },
+    os::unix::{
+        fs::{OpenOptionsExt, PermissionsExt},
+        net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
@@ -441,28 +436,8 @@ fn answer_one(
 }
 
 fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
-    let mut credentials = libc::ucred {
-        pid: 0,
-        uid: 0,
-        gid: 0,
-    };
-    let mut length = libc::socklen_t::try_from(size_of::<libc::ucred>()).unwrap_or(0);
-    // SAFETY: the buffer and its length are a ucred's, which SO_PEERCRED
-    // fills.
-    let result = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&raw mut credentials).cast(),
-            &raw mut length,
-        )
-    };
-    if result == 0 {
-        Ok(credentials.uid)
-    } else {
-        Err(io::Error::last_os_error())
-    }
+    let credentials = rustix::net::sockopt::socket_peercred(stream)?;
+    Ok(credentials.uid.as_raw())
 }
 
 /// Whether `password` is `user`'s, asked of `program --verify`, which PAM
@@ -736,8 +711,7 @@ mod tests {
     }
 
     fn own_uid() -> u32 {
-        // SAFETY: getuid cannot fail.
-        unsafe { libc::getuid() }
+        rustix::process::getuid().as_raw()
     }
 
     #[test]

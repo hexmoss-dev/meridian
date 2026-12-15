@@ -9,6 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+meridian-dirs.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

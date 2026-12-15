@@ -3409,6 +3409,7 @@ dependencies = [
 name = "meridian-paired"
 version = "0.3.0"
 dependencies = [
+ "meridian-dirs",
  "tempfile",
  "thiserror",
 ]
@@ -3735,6 +3736,7 @@ dependencies = [
  "meridian",
  "meridian-config",
  "meridian-desktop",
+ "meridian-dirs",
  "meridian-dm",
  "meridian-eis",
  "meridian-locale",
