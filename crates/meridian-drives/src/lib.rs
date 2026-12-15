@@ -13,7 +13,7 @@ pub use self::{
         external_volumes_in, has_active_siblings, is_external_drive, is_system_mount,
         pick_mount_point, removable_drives_in,
     },
-    ops::{holders, mount, remove},
+    ops::{holders, lock, mount, remove},
 };
 
 pub const UDISKS_SERVICE: &str = "org.freedesktop.UDisks2";
@@ -78,6 +78,11 @@ impl Volume {
         matches!(self.state, VolumeState::Locked)
     }
 
+    /// Whether the volume is an unlocked encrypted volume that can be locked.
+    pub fn is_unlocked_encrypted(&self) -> bool {
+        self.encrypted.is_some() && !self.is_locked()
+    }
+
     /// Whether the underlying drive supports `Drive.Eject` or `Drive.PowerOff`.
     pub fn can_safely_remove(&self) -> bool {
         self.ejectable || self.can_power_off
@@ -95,13 +100,24 @@ pub enum RemoveOutcome {
     UnmountedSiblingsRemain,
 }
 
-/// Errors returned by `UDisks2` mount and safe-removal operations.
+/// Outcome of locking an encrypted [`Volume`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockOutcome {
+    /// Unmounted (if mounted) and locked the encrypted container; the drive stays connected.
+    Locked,
+    /// The encrypted container was already locked.
+    AlreadyLocked,
+}
+
+/// Errors returned by `UDisks2` mount, lock, and safe-removal operations.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DriveError {
     #[error("volume is in use by running processes")]
     Busy(Vec<u32>),
     #[error("volume is locked and must be unlocked before mounting")]
     Locked,
+    #[error("volume is not an encrypted container")]
+    NotEncrypted,
     #[error("UDisks2 call failed: {0}")]
     Call(String),
 }

@@ -7,8 +7,8 @@ use meridian_loop::bus::{self, OBJECT_MANAGER, Objects};
 use zbus::zvariant::{OwnedObjectPath, Value};
 
 use crate::{
-    DEVICE_BUSY_ERROR, DRIVE_IFACE, DriveError, ENCRYPTED_IFACE, FILESYSTEM_IFACE, RemoveOutcome,
-    UDISKS_ROOT, UDISKS_SERVICE, Volume, classify::has_active_siblings,
+    DEVICE_BUSY_ERROR, DRIVE_IFACE, DriveError, ENCRYPTED_IFACE, FILESYSTEM_IFACE, LockOutcome,
+    RemoveOutcome, UDISKS_ROOT, UDISKS_SERVICE, Volume, classify::has_active_siblings,
 };
 
 /// Mounts `volume` via `UDisks2.Filesystem.Mount` and returns its mount path.
@@ -61,37 +61,94 @@ pub async fn remove(
     let system = bus::system()
         .await
         .map_err(|error| DriveError::Call(error.to_string()))?;
-    if let Some(mount_point) = volume.mount_point() {
-        let options: HashMap<&str, Value<'_>> = if force {
-            HashMap::from([("force", Value::from(true))])
-        } else {
-            HashMap::new()
-        };
-        if let Err(error) = call_void(
-            &system,
-            &volume.object_path,
-            FILESYSTEM_IFACE,
-            "Unmount",
-            &options,
-        )
-        .await
-        {
-            if matches!(error, DriveError::Busy(_)) {
-                let root = mount_point.to_path_buf();
-                let pids = meridian_loop::off_thread(move || holders(&root))
-                    .await
-                    .unwrap_or_default();
-                return Err(DriveError::Busy(pids));
-            }
-            return Err(error);
-        }
-    }
+    remove_on(&system, volume, objects, force).await
+}
+
+async fn remove_on(
+    system: &zbus::Connection,
+    volume: &Volume,
+    objects: &Objects,
+    force: bool,
+) -> Result<RemoveOutcome, DriveError> {
+    unmount_if_mounted(system, volume, force).await?;
     if !volume.is_locked()
         && let Some(encrypted) = &volume.encrypted
     {
-        call_void(&system, encrypted, ENCRYPTED_IFACE, "Lock", &HashMap::new()).await?;
+        call_void(system, encrypted, ENCRYPTED_IFACE, "Lock", &HashMap::new()).await?;
     }
-    eject_if_last_active(&system, volume, objects).await
+    eject_if_last_active(system, volume, objects).await
+}
+
+/// Locks an unlocked encrypted `volume`: unmounts its filesystem first if
+/// mounted, then calls `UDisks2.Encrypted.Lock` without ejecting or powering
+/// off the underlying drive.
+///
+/// # Errors
+/// Returns [`DriveError::NotEncrypted`] when `volume` has no encrypted backing
+/// block, [`DriveError::Busy`] with PIDs holding open paths under the mount
+/// point when `UDisks2` reports `DeviceBusy`, or [`DriveError::Call`] on other
+/// D-Bus failures.
+pub async fn lock(volume: &Volume, force: bool) -> Result<LockOutcome, DriveError> {
+    if volume.encrypted.is_none() {
+        return Err(DriveError::NotEncrypted);
+    }
+    if volume.is_locked() {
+        return Ok(LockOutcome::AlreadyLocked);
+    }
+    let system = bus::system()
+        .await
+        .map_err(|error| DriveError::Call(error.to_string()))?;
+    lock_on(&system, volume, force).await
+}
+
+async fn lock_on(
+    system: &zbus::Connection,
+    volume: &Volume,
+    force: bool,
+) -> Result<LockOutcome, DriveError> {
+    let Some(encrypted) = &volume.encrypted else {
+        return Err(DriveError::NotEncrypted);
+    };
+    if volume.is_locked() {
+        return Ok(LockOutcome::AlreadyLocked);
+    }
+    unmount_if_mounted(system, volume, force).await?;
+    call_void(system, encrypted, ENCRYPTED_IFACE, "Lock", &HashMap::new()).await?;
+    Ok(LockOutcome::Locked)
+}
+
+async fn unmount_if_mounted(
+    system: &zbus::Connection,
+    volume: &Volume,
+    force: bool,
+) -> Result<(), DriveError> {
+    let Some(mount_point) = volume.mount_point() else {
+        return Ok(());
+    };
+    let options: HashMap<&str, Value<'_>> = if force {
+        HashMap::from([("force", Value::from(true))])
+    } else {
+        HashMap::new()
+    };
+    let Err(error) = call_void(
+        system,
+        &volume.object_path,
+        FILESYSTEM_IFACE,
+        "Unmount",
+        &options,
+    )
+    .await
+    else {
+        return Ok(());
+    };
+    if matches!(error, DriveError::Busy(_)) {
+        let root = mount_point.to_path_buf();
+        let pids = meridian_loop::off_thread(move || holders(&root))
+            .await
+            .unwrap_or_default();
+        return Err(DriveError::Busy(pids));
+    }
+    Err(error)
 }
 
 async fn eject_if_last_active(
@@ -251,5 +308,302 @@ mod tests {
 
         let locked = sample_volume(VolumeState::Locked);
         assert_eq!(zbus::block_on(mount(&locked)), Err(DriveError::Locked));
+    }
+
+    #[test]
+    fn lock_rejects_plain_volume_and_short_circuits_already_locked() {
+        let plain = sample_volume(VolumeState::Unmounted);
+        assert_eq!(
+            zbus::block_on(lock(&plain, false)),
+            Err(DriveError::NotEncrypted)
+        );
+
+        let mut locked = sample_volume(VolumeState::Locked);
+        locked.encrypted = Some(
+            OwnedObjectPath::try_from("/org/freedesktop/UDisks2/block_devices/sdb1".to_owned())
+                .unwrap(),
+        );
+        assert_eq!(
+            zbus::block_on(lock(&locked, false)),
+            Ok(LockOutcome::AlreadyLocked)
+        );
+    }
+
+    #[derive(Debug, zbus::DBusError)]
+    #[zbus(prefix = "org.freedesktop.UDisks2.Error")]
+    enum FakeUdisksError {
+        #[zbus(error)]
+        ZBus(zbus::Error),
+        DeviceBusy(String),
+        Failed(String),
+    }
+
+    struct PrivateBus {
+        child: std::process::Child,
+        address: String,
+    }
+
+    impl PrivateBus {
+        fn start() -> Self {
+            use std::io::BufRead as _;
+            let mut child = std::process::Command::new("dbus-daemon")
+                .args(["--session", "--print-address=1", "--nofork"])
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("dbus-daemon must be available for D-Bus tests");
+            let mut reader = std::io::BufReader::new(child.stdout.take().unwrap());
+            let mut address = String::new();
+            reader.read_line(&mut address).unwrap();
+            Self {
+                child,
+                address: address.trim().to_owned(),
+            }
+        }
+    }
+
+    impl Drop for PrivateBus {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    struct FakeFs {
+        log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        busy: bool,
+    }
+
+    #[zbus::interface(name = "org.freedesktop.UDisks2.Filesystem")]
+    impl FakeFs {
+        #[expect(
+            clippy::needless_pass_by_value,
+            reason = "zbus interface macro deserializes D-Bus method arguments by value"
+        )]
+        fn unmount(
+            &self,
+            options: HashMap<String, zbus::zvariant::OwnedValue>,
+        ) -> Result<(), FakeUdisksError> {
+            let forced = options
+                .get("force")
+                .and_then(|value| bool::try_from(value).ok())
+                .unwrap_or(false);
+            self.log
+                .lock()
+                .unwrap()
+                .push(if forced { "Unmount(force)" } else { "Unmount" }.to_owned());
+            if self.busy && !forced {
+                return Err(FakeUdisksError::DeviceBusy("target is busy".to_owned()));
+            }
+            Ok(())
+        }
+    }
+
+    struct FakeEncrypted {
+        log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        fail: bool,
+    }
+
+    #[zbus::interface(name = "org.freedesktop.UDisks2.Encrypted")]
+    impl FakeEncrypted {
+        #[expect(
+            clippy::needless_pass_by_value,
+            reason = "zbus interface macro deserializes D-Bus method arguments by value"
+        )]
+        fn lock(
+            &self,
+            options: HashMap<String, zbus::zvariant::OwnedValue>,
+        ) -> Result<(), FakeUdisksError> {
+            let _ = options;
+            self.log.lock().unwrap().push("Lock".to_owned());
+            if self.fail {
+                return Err(FakeUdisksError::Failed("lock refused".to_owned()));
+            }
+            Ok(())
+        }
+    }
+
+    struct FakeDrive {
+        log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    #[zbus::interface(name = "org.freedesktop.UDisks2.Drive")]
+    impl FakeDrive {
+        #[expect(
+            clippy::needless_pass_by_value,
+            reason = "zbus interface macro deserializes D-Bus method arguments by value"
+        )]
+        fn eject(&self, options: HashMap<String, zbus::zvariant::OwnedValue>) {
+            let _ = options;
+            self.log.lock().unwrap().push("Eject".to_owned());
+        }
+
+        #[expect(
+            clippy::needless_pass_by_value,
+            reason = "zbus interface macro deserializes D-Bus method arguments by value"
+        )]
+        fn power_off(&self, options: HashMap<String, zbus::zvariant::OwnedValue>) {
+            let _ = options;
+            self.log.lock().unwrap().push("PowerOff".to_owned());
+        }
+    }
+
+    fn fake_udisks_bus(
+        fs_busy: bool,
+        lock_fail: bool,
+    ) -> (
+        PrivateBus,
+        zbus::Connection,
+        zbus::Connection,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        let bus = PrivateBus::start();
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (server, client) = zbus::block_on(async {
+            let server = zbus::connection::Builder::address(bus.address.as_str())
+                .unwrap()
+                .name(UDISKS_SERVICE)
+                .unwrap()
+                .serve_at(
+                    "/org/freedesktop/UDisks2/block_devices/dm_0",
+                    FakeFs {
+                        log: std::sync::Arc::clone(&log),
+                        busy: fs_busy,
+                    },
+                )
+                .unwrap()
+                .serve_at(
+                    "/org/freedesktop/UDisks2/block_devices/sdb1",
+                    FakeEncrypted {
+                        log: std::sync::Arc::clone(&log),
+                        fail: lock_fail,
+                    },
+                )
+                .unwrap()
+                .serve_at(
+                    "/org/freedesktop/UDisks2/drives/usb",
+                    FakeDrive {
+                        log: std::sync::Arc::clone(&log),
+                    },
+                )
+                .unwrap()
+                .build()
+                .await
+                .unwrap();
+            let client = zbus::connection::Builder::address(bus.address.as_str())
+                .unwrap()
+                .build()
+                .await
+                .unwrap();
+            (server, client)
+        });
+        (bus, server, client, log)
+    }
+
+    fn unlocked_luks_volume(state: VolumeState, ejectable: bool) -> Volume {
+        Volume {
+            object_path: OwnedObjectPath::try_from(
+                "/org/freedesktop/UDisks2/block_devices/dm_0".to_owned(),
+            )
+            .unwrap(),
+            device: PathBuf::from("/dev/dm-0"),
+            uuid: String::new(),
+            label: "Vault".to_owned(),
+            fs_type: "ext4".to_owned(),
+            size: 0,
+            name: "Vault".to_owned(),
+            icon: "drive-removable-media".to_owned(),
+            state,
+            drive: Some(
+                OwnedObjectPath::try_from("/org/freedesktop/UDisks2/drives/usb".to_owned())
+                    .unwrap(),
+            ),
+            encrypted: Some(
+                OwnedObjectPath::try_from("/org/freedesktop/UDisks2/block_devices/sdb1".to_owned())
+                    .unwrap(),
+            ),
+            removable: true,
+            ejectable,
+            can_power_off: true,
+            read_only: false,
+        }
+    }
+
+    #[test]
+    fn remove_unmounts_and_locks_before_powering_off_or_ejecting() {
+        let (_bus, _server, client, log) = fake_udisks_bus(false, false);
+        let mounted = unlocked_luks_volume(
+            VolumeState::Mounted {
+                mount_point: PathBuf::from("/run/media/alice/Vault"),
+                mount_points: vec![PathBuf::from("/run/media/alice/Vault")],
+            },
+            false,
+        );
+        let outcome = zbus::block_on(remove_on(&client, &mounted, &Objects::new(), false));
+        assert_eq!(outcome, Ok(RemoveOutcome::Ejected));
+        assert_eq!(*log.lock().unwrap(), vec!["Unmount", "Lock", "PowerOff"]);
+    }
+
+    #[test]
+    fn remove_aborts_before_power_off_when_lock_fails() {
+        let (_bus, _server, client, log) = fake_udisks_bus(false, true);
+        let mounted = unlocked_luks_volume(
+            VolumeState::Mounted {
+                mount_point: PathBuf::from("/run/media/alice/Vault"),
+                mount_points: vec![PathBuf::from("/run/media/alice/Vault")],
+            },
+            true,
+        );
+        let outcome = zbus::block_on(remove_on(&client, &mounted, &Objects::new(), false));
+        assert!(matches!(outcome, Err(DriveError::Call(_))), "{outcome:?}");
+        assert_eq!(*log.lock().unwrap(), vec!["Unmount", "Lock"]);
+    }
+
+    #[test]
+    fn lock_unmounts_and_locks_without_eject_or_power_off() {
+        let (_bus, _server, client, log) = fake_udisks_bus(false, false);
+        let mounted = unlocked_luks_volume(
+            VolumeState::Mounted {
+                mount_point: PathBuf::from("/run/media/alice/Vault"),
+                mount_points: vec![PathBuf::from("/run/media/alice/Vault")],
+            },
+            true,
+        );
+        let outcome = zbus::block_on(lock_on(&client, &mounted, true));
+        assert_eq!(outcome, Ok(LockOutcome::Locked));
+        assert_eq!(*log.lock().unwrap(), vec!["Unmount(force)", "Lock"]);
+
+        log.lock().unwrap().clear();
+        let unmounted = unlocked_luks_volume(VolumeState::Unmounted, true);
+        let outcome = zbus::block_on(lock_on(&client, &unmounted, false));
+        assert_eq!(outcome, Ok(LockOutcome::Locked));
+        assert_eq!(*log.lock().unwrap(), vec!["Lock"]);
+    }
+
+    #[test]
+    fn lock_reports_busy_holders_and_skips_encrypted_lock() {
+        let (_bus, _server, client, log) = fake_udisks_bus(true, false);
+        let folder = tempfile::tempdir().unwrap();
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .current_dir(folder.path())
+            .spawn()
+            .unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        let mounted = unlocked_luks_volume(
+            VolumeState::Mounted {
+                mount_point: root.clone(),
+                mount_points: vec![root],
+            },
+            false,
+        );
+        let outcome = zbus::block_on(lock_on(&client, &mounted, false));
+        let _ = child.kill();
+        let _ = child.wait();
+        match outcome {
+            Err(DriveError::Busy(pids)) => assert!(pids.contains(&child.id()), "{pids:?}"),
+            other => panic!("expected DriveError::Busy, got {other:?}"),
+        }
+        assert_eq!(*log.lock().unwrap(), vec!["Unmount"]);
     }
 }
