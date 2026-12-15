@@ -264,7 +264,6 @@ impl State {
         let objects = tty.device.objects().ok();
         for screen in &mut tty.screens {
             screen.taken_back();
-            screen.refresh_policy.invalidate_probe();
             screen.grid.forget();
             screen.flipped = None;
             if let Some(objects) = &objects {

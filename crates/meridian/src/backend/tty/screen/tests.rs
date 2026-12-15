@@ -473,3 +473,92 @@ fn software_swapchain_damage_is_inverse_transformed_into_raw_buffer_coordinates(
         );
     }
 }
+
+#[test]
+fn wake_reset_restores_configured_mode_and_gates_seamless_probe() {
+    let m120 = refresh::fake_mode(1800, 2880, 120);
+    let m60 = refresh::fake_mode(1800, 2880, 60);
+    let m30 = refresh::fake_mode(1800, 2880, 30);
+
+    let mut policy = refresh::Policy::new(m120);
+    policy.set_probed_for_test(vec![m60, m30]);
+    let t0 = Instant::now();
+    assert!(policy.note_idle(t0));
+
+    let mut wanted = Signal {
+        mode: Some(m30),
+        ..Signal::default()
+    };
+    reset_for_wake(&mut wanted, &mut policy);
+
+    assert_eq!(wanted.mode, Some(m120));
+    assert!(!policy.probed());
+    assert_eq!(policy.idle_remaining(t0), None);
+    assert_eq!(policy.seamless_lower_millihertz(), Vec::<i32>::new());
+
+    let committed_stepped = Signal {
+        mode: Some(m30),
+        ..Signal::default()
+    };
+    let committed_configured = Signal {
+        mode: Some(m120),
+        ..Signal::default()
+    };
+    assert!(!can_probe_seamless(false, None, &policy));
+    assert!(!can_probe_seamless(
+        false,
+        Some(&committed_stepped),
+        &policy
+    ));
+    assert!(!can_probe_seamless(
+        true,
+        Some(&committed_configured),
+        &policy
+    ));
+    assert!(can_probe_seamless(
+        false,
+        Some(&committed_configured),
+        &policy
+    ));
+}
+
+#[test]
+fn failed_mode_switch_while_stepped_down_preserves_configured_mode() {
+    let m120 = refresh::fake_mode(1800, 2880, 120);
+    let m60 = refresh::fake_mode(1800, 2880, 60);
+    let bad = refresh::fake_mode(3840, 2160, 60);
+
+    let mut policy = refresh::Policy::new(m120);
+    policy.set_probed_for_test(vec![m60]);
+    let mut wanted = Signal {
+        mode: Some(m60),
+        ..Signal::default()
+    };
+
+    let before = wanted.mode;
+    wanted.mode = Some(bad);
+    finish_mode_change(&mut wanted, &mut policy, before, bad, false);
+
+    assert_eq!(wanted.mode, Some(m60));
+    assert_eq!(policy.configured(), m120);
+    assert!(policy.probed());
+    assert_eq!(
+        policy.target_mode(refresh::TargetInputs {
+            power_saver: false,
+            adaptive_enabled: false,
+            following: false,
+            animating: false,
+            app_cap_hz: None,
+            now: Instant::now(),
+        }),
+        m120
+    );
+
+    let m90 = refresh::fake_mode(1800, 2880, 90);
+    let before_ok = wanted.mode;
+    wanted.mode = Some(m90);
+    finish_mode_change(&mut wanted, &mut policy, before_ok, m90, true);
+    assert_eq!(wanted.mode, Some(m90));
+    assert_eq!(policy.configured(), m90);
+    assert!(!policy.probed());
+}

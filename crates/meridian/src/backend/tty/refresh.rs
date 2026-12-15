@@ -302,14 +302,26 @@ impl Policy {
         }
     }
 
+    pub(super) fn configured(&self) -> Mode {
+        self.configured
+    }
+
     pub(super) fn invalidate_probe(&mut self) {
         self.configured_seamless = true;
         self.seamless.clear();
         self.probed = false;
+        self.idle_since = None;
+        self.video.clear();
     }
 
     pub(super) fn probed(&self) -> bool {
         self.probed
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_probed_for_test(&mut self, seamless: Vec<Mode>) {
+        self.seamless = seamless;
+        self.probed = true;
     }
 
     pub(super) fn seamless_lower_millihertz(&self) -> Vec<i32> {
@@ -467,34 +479,31 @@ fn test_seamless_mode(device: &Device, crtc: &Crtc, mode: Mode) -> bool {
 }
 
 #[cfg(test)]
+pub(super) fn fake_mode(width: u16, height: u16, hz: u32) -> Mode {
+    let clock = (u64::from(width) * u64::from(height) * u64::from(hz) / 1000) as u32;
+    let raw = drm_ffi::drm_mode_modeinfo {
+        clock,
+        hdisplay: width,
+        hsync_start: width,
+        hsync_end: width,
+        htotal: width,
+        hskew: 0,
+        vdisplay: height,
+        vsync_start: height,
+        vsync_end: height,
+        vtotal: height,
+        vscan: 0,
+        vrefresh: hz,
+        flags: 0,
+        type_: 0,
+        name: [0; 32],
+    };
+    Mode::from(raw)
+}
+
+#[cfg(test)]
 mod tests {
-    use meridian_kms::drm::control::Mode;
-
     use super::*;
-
-    fn fake_mode(width: u16, height: u16, hz: u32) -> Mode {
-        // Construct a drm_mode_modeinfo with htotal = width, vtotal = height,
-        // clock (kHz) = width * height * hz / 1000 so Mode::from matches `hz * 1000` mHz.
-        let clock = (u64::from(width) * u64::from(height) * u64::from(hz) / 1000) as u32;
-        let raw = drm_ffi::drm_mode_modeinfo {
-            clock,
-            hdisplay: width,
-            hsync_start: width,
-            hsync_end: width,
-            htotal: width,
-            hskew: 0,
-            vdisplay: height,
-            vsync_start: height,
-            vsync_end: height,
-            vtotal: height,
-            vscan: 0,
-            vrefresh: hz,
-            flags: 0,
-            type_: 0,
-            name: [0; 32],
-        };
-        Mode::from(raw)
-    }
 
     fn inputs(now: Instant) -> TargetInputs {
         TargetInputs {
