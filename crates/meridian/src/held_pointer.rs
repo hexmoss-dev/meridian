@@ -202,7 +202,7 @@ impl State {
             .pointer_hint
             .take_if(|(hinted, _)| hinted == surface)
         {
-            self.shell.pointer = at;
+            self.shell.pointer = self.clamp_to_layout(at);
             self.repoint(InputTime::now());
         }
     }

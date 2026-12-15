@@ -173,10 +173,15 @@ impl State {
             self.notify(WindowChange::Close, id);
         }
         let terminal = self.give_terminal_back(id);
+        self.stream_window_unmapped(id);
         let Some(index) = self.shell.windows.iter().position(|window| window.id == id) else {
             return;
         };
         let window = self.shell.windows.remove(index);
+        self.shell
+            .snapping
+            .take_if(|snapping| snapping.window == id);
+        self.pressed_button.take_if(|(window, _)| *window == id);
         self.shell
             .leaving
             .retain(|leaving| leaving.over != Some(id));
@@ -579,6 +584,10 @@ impl State {
         self.overview_forget(id);
         self.switcher_forget(id);
         self.stream_window_unmapped(id);
+        self.shell
+            .snapping
+            .take_if(|snapping| snapping.window == id);
+        self.pressed_button.take_if(|(window, _)| *window == id);
         self.shell.focus_order.retain(|&other| other != id);
         if was_focused {
             self.focus_back(terminal);
@@ -667,11 +676,25 @@ impl State {
     /// from every window. A modal dialog takes the focus meant for the
     /// window it blocks, which comes back from minimized along with it.
     pub fn focus(&mut self, id: Option<WindowId>) {
-        if id.is_some() {
+        let target = match id {
+            Some(id) => {
+                let target = self.in_terminal_place(id);
+                if !self
+                    .shell
+                    .window(target)
+                    .is_some_and(|window| window.mapped)
+                {
+                    return;
+                }
+                Some(target)
+            }
+            None => None,
+        };
+        if target.is_some() {
             self.end_show_desktop();
         }
         // Turning to a window outside the scratchpad sends it away.
-        let outside = id
+        let outside = target
             .and_then(|id| self.shell.window(id))
             .is_none_or(|window| window.workspace != SCRATCHPAD);
         if outside {
@@ -679,7 +702,7 @@ impl State {
         }
         let previous = self.focused();
         self.layer_focus = None;
-        let Some(mut id) = id.map(|id| self.in_terminal_place(id)) else {
+        let Some(mut id) = target else {
             if let Some(previous) = previous {
                 self.set_activated(previous, false);
             }
@@ -941,9 +964,14 @@ impl State {
         let Some(window) = self.shell.window(id) else {
             return;
         };
-        if window.minimized {
+        if !window.mapped || window.minimized {
             return;
         }
+        let surface = window.wl_surface().clone();
+        self.dismiss_popups_of(&surface);
+        let Some(window) = self.shell.window(id) else {
+            return;
+        };
         let from = window.drawn().then(|| window.pose(Instant::now()));
         self.take_preview(id);
         if !self.turn_back(id) {

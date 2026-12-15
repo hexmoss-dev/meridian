@@ -580,13 +580,7 @@ impl State {
                 }
             }
             WmEvent::Unmapped(window) => self.x11_unmapped(window),
-            WmEvent::Destroyed(window) => {
-                self.x11_unmapped(window);
-                if let Some(x11) = &mut self.x11 {
-                    x11.windows.remove(&window);
-                    x11.icons.remove(&window);
-                }
-            }
+            WmEvent::Destroyed(window) => self.x11_destroyed(window),
             WmEvent::ConfigureRequest {
                 window,
                 x,
@@ -641,11 +635,21 @@ impl State {
             WmEvent::DragActions(actions) => self.x11_drag_actions(&actions),
             WmEvent::DragStatus { accepted, action } => self.x11_drag_status(accepted, action),
             WmEvent::DragFinished { accepted, action } => self.x11_drag_finished(accepted, action),
+            WmEvent::DragTargetGone => self.x11_drag_target_gone(),
             WmEvent::DragWanted { mime_type, fd } => self.x11_drag_wanted(mime_type, fd),
             // Not from within its own window manager's events.
             WmEvent::Gone => {
                 self.loop_handle.insert_idle(State::xwayland_ended);
             }
+        }
+    }
+
+    fn x11_destroyed(&mut self, window: XWindow) {
+        self.x11_drag_target_window_gone(window);
+        self.x11_unmapped(window);
+        if let Some(x11) = &mut self.x11 {
+            x11.windows.remove(&window);
+            x11.icons.remove(&window);
         }
     }
 
