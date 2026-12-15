@@ -42,7 +42,7 @@ pub enum PamError {
 
 pub struct Pam {
     handle: *mut pam_handle,
-    _conversation: Box<Box<dyn Conversation>>,
+    conversation: *mut Box<dyn Conversation>,
     last: c_int,
     established: bool,
     opened: bool,
@@ -60,11 +60,14 @@ impl Pam {
     ) -> Result<Self, PamError> {
         let service = CString::new(service).map_err(|_| PamError::Service(service.to_owned()))?;
         let user = CString::new(user).map_err(|_| PamError::User(user.to_owned()))?;
-        let mut conversation = Box::new(conversation);
-        let mut asking = asking(&mut conversation);
+        let conversation = Box::into_raw(Box::new(conversation));
+        let mut asking = pam_conv {
+            conv: converse,
+            appdata_ptr: conversation.cast(),
+        };
         let mut handle: *mut pam_handle = ptr::null_mut();
-        // SAFETY: PAM copies the strings and the conversation; what the
-        // conversation points at is kept with the handle.
+        // SAFETY: PAM copies the strings and the conversation; `conversation`
+        // stays allocated at its raw pointer until `Drop` frees it after `pam_end`.
         let result = unsafe {
             pam_start(
                 service.as_ptr(),
@@ -75,7 +78,7 @@ impl Pam {
         };
         let mut pam = Self {
             handle,
-            _conversation: conversation,
+            conversation,
             last: result,
             established: false,
             opened: false,
@@ -217,18 +220,21 @@ impl Pam {
 
 impl Drop for Pam {
     fn drop(&mut self) {
-        if self.handle.is_null() {
-            return;
+        if !self.handle.is_null() {
+            // SAFETY: the handle is PAM's, ended once here before freeing `conversation`.
+            unsafe {
+                if self.opened {
+                    pam_close_session(self.handle, 0);
+                }
+                if self.established {
+                    pam_setcred(self.handle, PAM_DELETE_CRED);
+                }
+                pam_end(self.handle, self.last);
+            }
         }
-        // SAFETY: the handle is PAM's, ended once, here.
-        unsafe {
-            if self.opened {
-                pam_close_session(self.handle, 0);
-            }
-            if self.established {
-                pam_setcred(self.handle, PAM_DELETE_CRED);
-            }
-            pam_end(self.handle, self.last);
+        if !self.conversation.is_null() {
+            // SAFETY: allocated with `Box::into_raw` in `start`, freed once after `pam_end`.
+            unsafe { drop(Box::from_raw(self.conversation)) };
         }
     }
 }
