@@ -393,7 +393,7 @@ impl State {
         self.draw_overview();
         self.follow_held_rotation();
         self.lift_curtain(now);
-        let dark = self.shell.desktop.look.dark;
+        let dark = self.shell.desktop.look.shell_is_dark();
         let (gpu, clients) = (self.backend.gpu(), &self.clients);
         let windows = self.shell.windows.len();
         self.shell

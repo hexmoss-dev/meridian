@@ -2385,4 +2385,57 @@ mod tests {
         assert_eq!(bits(highlight_color(true)), bits(HIGHLIGHT_COLOR));
         assert_eq!(bits(highlight_color(false)), bits(LIGHT_HIGHLIGHT_COLOR));
     }
+
+    #[test]
+    fn overview_colors_stay_dark_when_shell_dark_is_enabled_in_light_mode() {
+        use crate::settings::Look;
+        let bits = |rgba: [f32; 4]| rgba.map(f32::to_bits);
+
+        let light = Look {
+            dark: false,
+            shell_dark: false,
+            ..Look::default()
+        };
+        let light_shell_dark = Look {
+            dark: false,
+            shell_dark: true,
+            ..Look::default()
+        };
+        let dark = Look {
+            dark: true,
+            shell_dark: false,
+            ..Look::default()
+        };
+
+        assert_eq!(
+            bits(backdrop_color(light.shell_is_dark(), true)),
+            bits(LIGHT_DIM_COLOR)
+        );
+        assert_eq!(
+            bits(highlight_color(light.shell_is_dark())),
+            bits(LIGHT_HIGHLIGHT_COLOR)
+        );
+
+        assert_eq!(
+            bits(backdrop_color(light_shell_dark.shell_is_dark(), true)),
+            bits(DIM_COLOR)
+        );
+        assert_eq!(
+            bits(backdrop_color(light_shell_dark.shell_is_dark(), false)),
+            bits(crate::settings::BACKDROP)
+        );
+        assert_eq!(
+            bits(highlight_color(light_shell_dark.shell_is_dark())),
+            bits(HIGHLIGHT_COLOR)
+        );
+
+        assert_eq!(
+            bits(backdrop_color(dark.shell_is_dark(), true)),
+            bits(DIM_COLOR)
+        );
+        assert_eq!(
+            bits(highlight_color(dark.shell_is_dark())),
+            bits(HIGHLIGHT_COLOR)
+        );
+    }
 }

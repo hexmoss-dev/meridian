@@ -315,7 +315,7 @@ impl Painter<'_> {
         (question, at): (&Question, Asking),
         alpha: f32,
     ) {
-        let (ink, plain) = if self.look.dark {
+        let (ink, plain) = if self.look.shell_is_dark() {
             (WHITE_INK, PLAIN_COLOR)
         } else {
             (DARK_INK, LIGHT_PLAIN_COLOR)

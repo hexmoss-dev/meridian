@@ -1303,6 +1303,25 @@ fn glass_shows_the_wallpaper_blurred_and_dimmed_behind_the_card() {
         close_to(light_frosted, expected_light),
         "{light_frosted:02x?} is not the wallpaper frosted to {expected_light:02x?}"
     );
+
+    let behind_shell_dark = |glass: bool| {
+        let overview = Overview::configured(|config| {
+            config.desktop.workspaces = WorkspaceCount::Fixed(1);
+            config.desktop.look.dark = false;
+            config.desktop.look.shell_dark = true;
+            config.desktop.glass = glass;
+        });
+        overview.open();
+        overview.session.screenshot().pixel(10, 320)
+    };
+    assert!(close_to(behind_shell_dark(false), DARK_BACKDROP));
+    let shell_dark_frosted = behind_shell_dark(true);
+    assert!(
+        shell_dark_frosted
+            .iter()
+            .all(|&channel| (f64::from(channel) - dimmed).abs() <= 4.0),
+        "{shell_dark_frosted:02x?} is not the wallpaper dimmed to {dimmed}"
+    );
 }
 
 #[test]

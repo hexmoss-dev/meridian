@@ -72,7 +72,12 @@ impl CardGlass {
     /// As [`CardGlass::of`] the look's style, its tints mixed with the
     /// accent as far as the look has them.
     pub fn for_look(look: &crate::settings::Look) -> Self {
-        Self::cached(look.dark, look.accent, look.glass_tint, look.surface_tint)
+        Self::cached(
+            look.shell_is_dark(),
+            look.accent,
+            look.glass_tint,
+            look.surface_tint,
+        )
     }
 
     fn cached(dark: bool, accent: u32, glass_tint: f32, surface_tint: f32) -> Self {
@@ -340,5 +345,28 @@ mod tests {
             reaccented.plain.map(f32::to_bits)
         );
         assert_eq!(CardGlass::for_look(&look), surface_tinted);
+    }
+
+    #[test]
+    fn card_glass_uses_dark_style_when_shell_dark_is_set_in_light_mode() {
+        let light = Look {
+            dark: false,
+            shell_dark: false,
+            ..Look::default()
+        };
+        let light_shell_dark = Look {
+            dark: false,
+            shell_dark: true,
+            ..Look::default()
+        };
+        let dark = Look {
+            dark: true,
+            shell_dark: false,
+            ..Look::default()
+        };
+
+        assert_eq!(CardGlass::for_look(&light), CardGlass::of(false));
+        assert_eq!(CardGlass::for_look(&light_shell_dark), CardGlass::of(true));
+        assert_eq!(CardGlass::for_look(&dark), CardGlass::of(true));
     }
 }
