@@ -1,0 +1,27 @@
+[package]
+name = "meridian-drives"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+description = "External and removable UDisks2 volumes: discovery, classification, mounting, safe removal, and busy-process inspection"
+repository.workspace = true
+readme = "README.md"
+keywords = ["udisks2", "drives", "storage", "freedesktop", "meridian"]
+categories = ["filesystem", "os::linux-apis"]
+include = ["src/**", "LICENSE-MIT", "LICENSE-APACHE", "README.md"]
+
+[dependencies]
+meridian-loop.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+zbus.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+targets = ["x86_64-unknown-linux-gnu"]

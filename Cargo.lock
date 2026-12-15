@@ -3034,6 +3034,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "meridian-drives"
+version = "0.3.0"
+dependencies = [
+ "meridian-loop",
+ "tempfile",
+ "thiserror",
+ "tracing",
+ "zbus",
+]
+
+[[package]]
 name = "meridian-eis"
 version = "0.3.0"
 dependencies = [
