@@ -5,7 +5,7 @@
 
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::VecDeque,
     io,
     os::fd::AsFd,
     rc::{Rc, Weak},
@@ -112,12 +112,17 @@ struct Toplevel {
     current: Window,
 }
 
+// Bounds unclaimed Wayland data offers and MIME types per offer so abandoned
+// clipboard announcements cannot leak proxies or memory indefinitely.
+const MAX_PENDING_OFFERS: usize = 64;
+const MAX_OFFER_MIMES: usize = 256;
+
 pub struct State {
     xdg_outputs: ZxdgOutputManagerV1,
     outputs: Vec<Output>,
     toplevels: Vec<Toplevel>,
     pointing: bool,
-    offers: HashMap<ExtDataControlOfferV1, Vec<String>>,
+    offers: VecDeque<(ExtDataControlOfferV1, Vec<String>)>,
 }
 
 /// What the portal binds of the compositor's globals.
@@ -192,7 +197,7 @@ impl Wayland {
             outputs: Vec::new(),
             toplevels: Vec::new(),
             pointing: false,
-            offers: HashMap::new(),
+            offers: VecDeque::new(),
         };
         // Its windows come in on their own once it is bound.
         let _: Option<ExtForeignToplevelListV1> = list.bind(&handle, 1..=1, ()).ok();
@@ -360,11 +365,14 @@ impl Wayland {
 
     /// The types `offer` was announced with, once.
     pub fn offer_types(&self, offer: &ExtDataControlOfferV1) -> Vec<String> {
-        self.state
-            .borrow_mut()
+        let mut state = self.state.borrow_mut();
+        let Some(index) = state.offers.iter().position(|(held, _)| held == offer) else {
+            return Vec::new();
+        };
+        state
             .offers
-            .remove(offer)
-            .unwrap_or_default()
+            .remove(index)
+            .map_or_else(Vec::new, |(_, types)| types)
     }
 
     fn dispatch(&self) -> Result<(), Error> {
@@ -576,7 +584,12 @@ impl Dispatch<ExtDataControlDeviceV1, Sink<ext_data_control_device_v1::Event>> f
         _: &QueueHandle<Self>,
     ) {
         if let ext_data_control_device_v1::Event::DataOffer { id } = &event {
-            state.offers.insert(id.clone(), Vec::new());
+            if state.offers.len() >= MAX_PENDING_OFFERS
+                && let Some((stale, _)) = state.offers.pop_front()
+            {
+                stale.destroy();
+            }
+            state.offers.push_back((id.clone(), Vec::new()));
         }
         (sink.0)(event);
     }
@@ -596,7 +609,8 @@ impl Dispatch<ExtDataControlOfferV1, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         if let ext_data_control_offer_v1::Event::Offer { mime_type } = event
-            && let Some(types) = state.offers.get_mut(offer)
+            && let Some((_, types)) = state.offers.iter_mut().find(|(held, _)| held == offer)
+            && types.len() < MAX_OFFER_MIMES
         {
             types.push(mime_type);
         }

@@ -32,6 +32,9 @@ use crate::{
 const DEVICE_WAIT: Duration = Duration::from_secs(1);
 const DETENT: i32 = 120;
 const NAME: &str = "xdg-desktop-portal-meridian";
+// Caps queued remote-desktop events awaiting EIS device readiness so a flood
+// of Notify calls cannot grow memory without bound.
+const MAX_PENDING_EVENTS: usize = 512;
 
 /// What absolute positions of a stream go to.
 pub struct Target {
@@ -189,7 +192,7 @@ impl RemoteInput {
         if matches!(inner.sending, Sending::Failed) {
             return;
         }
-        inner.pending.push_back(notify);
+        push_pending(&mut inner.pending, notify);
         if matches!(inner.sending, Sending::Unasked) {
             inner.sending = Sending::Connecting;
             let answer = inner.connect();
@@ -408,5 +411,32 @@ impl Emulator {
                 true
             }
         }
+    }
+}
+
+fn push_pending(pending: &mut VecDeque<Notify>, notify: Notify) {
+    if pending.len() >= MAX_PENDING_EVENTS {
+        pending.pop_front();
+    }
+    pending.push_back(notify);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+
+    use super::{MAX_PENDING_EVENTS, Notify, push_pending};
+
+    #[test]
+    fn pending_queue_caps_at_max_events_and_keeps_newest() {
+        let mut pending = VecDeque::new();
+        for index in 0..(MAX_PENDING_EVENTS + 16) {
+            push_pending(&mut pending, Notify::TouchUp { slot: index as u32 });
+        }
+        assert_eq!(pending.len(), MAX_PENDING_EVENTS);
+        assert!(matches!(
+            pending.front(),
+            Some(Notify::TouchUp { slot: 16 })
+        ));
     }
 }

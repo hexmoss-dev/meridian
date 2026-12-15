@@ -338,3 +338,36 @@ fn canceling_a_locked_secret_request_dismisses_prompt_and_closes_session() {
     assert_eq!(state.open_sessions, 0, "canceled sessions leaked");
     assert_eq!(state.closed_sessions, ROUNDS);
 }
+
+#[test]
+fn keyring_exit_during_prompt_unblocks_subsequent_secret_requests() {
+    let portal = Portal::start();
+    let (service, _, prompt_started) = locked_keyring(&portal);
+
+    let connection = portal.connection.clone();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let result = retrieve_on(&connection, "crash_1", "org.example.App");
+        let _ = done_tx.send(result);
+    });
+
+    prompt_started
+        .recv_timeout(meridian_testing::PATIENCE)
+        .expect("prompt started");
+    // Let Prompt's method return reach the portal so it is waiting on Completed.
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    drop(service);
+
+    let (response, secret) = done_rx
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .expect("RetrieveSecret must return after org.freedesktop.secrets exits");
+    let _ = worker.join();
+    assert_eq!(response, 2);
+    assert!(secret.is_empty());
+
+    let (_recovered, _) = keyring(&portal);
+    let (after_response, after_secret) =
+        retrieve_on(&portal.connection, "after_crash", "org.example.App");
+    assert_eq!(after_response, 0);
+    assert_eq!(after_secret.len(), 64);
+}

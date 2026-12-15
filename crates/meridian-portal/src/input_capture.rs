@@ -118,6 +118,15 @@ struct BarrierState {
     done: RefCell<Option<oneshot::Sender<()>>>,
 }
 
+struct ActiveBarrierCommit<'a>(&'a BarrierState);
+
+impl Drop for ActiveBarrierCommit<'_> {
+    fn drop(&mut self) {
+        self.0.done.take();
+        self.0.refused.borrow_mut().clear();
+    }
+}
+
 impl BarrierState {
     fn refuse(&self, barrier_id: u32) {
         self.refused.borrow_mut().push(barrier_id);
@@ -145,15 +154,18 @@ impl BarrierState {
         self.refused.borrow_mut().clear();
         let (done, set) = oneshot::channel();
         self.done.replace(Some(done));
+        let guard = ActiveBarrierCommit(self);
         if !send() {
-            self.done.take();
+            drop(guard);
             return Some(Vec::new());
         }
         if set.await.is_err() || !still_open() {
-            self.refused.borrow_mut().clear();
+            drop(guard);
             return None;
         }
-        Some(self.refused.take())
+        let refused = self.refused.take();
+        drop(guard);
+        Some(refused)
     }
 }
 
@@ -295,7 +307,7 @@ impl Captures {
             Vec<Properties>,
             u32,
         );
-        let (_, path, _, _, barriers, zone_set) = match call.args::<BarrierArgs>() {
+        let (handle, path, _, _, barriers, zone_set) = match call.args::<BarrierArgs>() {
             Ok(args) => args,
             Err(refused) => {
                 call.reply(Err(refused));
@@ -304,7 +316,7 @@ impl Captures {
         };
         meridian_loop::spawn(async move {
             let answer = captures
-                .set_barriers(path.as_str(), &barriers, zone_set)
+                .set_barriers(handle.as_str(), path.as_str(), &barriers, zone_set)
                 .await;
             call.reply(answer);
         });
@@ -527,15 +539,16 @@ impl Captures {
 
     async fn set_barriers(
         &self,
+        handle: &str,
         path: &str,
         barriers: &[Properties],
         zone_set: u32,
     ) -> Result<Return, Refusal> {
+        let mut request = Request::export(&self.bus, handle)?;
         let session = self.session(path)?;
         let mut failed: Vec<u32> = Vec::new();
-        let outcome = session
-            .barriers
-            .commit(
+        let outcome = request
+            .unless_closed(session.barriers.commit(
                 || self.is_active(&session),
                 || {
                     if zone_set != session.zone_set.get() {
@@ -557,8 +570,9 @@ impl Captures {
                     }
                     true
                 },
-            )
-            .await;
+            ))
+            .await
+            .flatten();
         let Some(refused) = outcome else {
             return Ok(portal::response(
                 Response::Cancelled,

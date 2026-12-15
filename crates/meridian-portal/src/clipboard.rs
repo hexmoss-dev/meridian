@@ -174,6 +174,7 @@ struct Inner {
     session: String,
     hand_on: futures_channel::mpsc::UnboundedSender<Event>,
     device: Option<ExtDataControlDeviceV1>,
+    pending_offers: Vec<ExtDataControlOfferV1>,
     selection: Option<(ExtDataControlOfferV1, Vec<String>)>,
     source: Option<(u64, ExtDataControlSourceV1)>,
     generation: u64,
@@ -210,6 +211,7 @@ impl SharedClipboard {
             session: session.to_owned(),
             hand_on: events,
             device: Some(device),
+            pending_offers: Vec::new(),
             selection: None,
             source: None,
             generation: 0,
@@ -276,6 +278,7 @@ impl Drop for SharedClipboard {
         self.task.take();
         let mut inner = self.inner.borrow_mut();
         inner.transfers.clear();
+        inner.discard_pending_offers();
         if let Some((offer, _)) = inner.selection.take() {
             offer.destroy();
         }
@@ -295,9 +298,16 @@ impl Inner {
         use ext_data_control_device_v1::Event as Device;
         use ext_data_control_source_v1::Event as Source;
         match heard {
-            Event::Device(Device::Selection { id }) => self.selection_changed(id),
+            Event::Device(Device::DataOffer { id }) => self.pending_offers.push(id),
+            Event::Device(Device::Selection { id }) => {
+                if let Some(offer) = &id {
+                    self.pending_offers.retain(|held| held != offer);
+                }
+                self.selection_changed(id);
+            }
             // Only the clipboard is shared.
             Event::Device(Device::PrimarySelection { id: Some(offer) }) => {
+                self.pending_offers.retain(|held| held != &offer);
                 if self
                     .selection
                     .as_ref()
@@ -309,9 +319,11 @@ impl Inner {
             }
             Event::Device(Device::Finished) => {
                 self.transfers.clear();
+                self.discard_pending_offers();
                 if let Some(device) = self.device.take() {
                     device.destroy();
                 }
+                self.wayland.flush();
             }
             Event::Source(generation, Source::Send { mime_type, fd }) => {
                 if self
@@ -363,6 +375,13 @@ impl Inner {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn discard_pending_offers(&mut self) {
+        for offer in self.pending_offers.drain(..) {
+            self.wayland.offer_types(&offer);
+            offer.destroy();
         }
     }
 

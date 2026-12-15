@@ -7,7 +7,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use futures_util::StreamExt;
+use futures_util::{Stream, StreamExt, stream};
 use meridian_loop::bus::{self, Outbox, error};
 pub use meridian_loop::bus::{Properties, Refusal, Return};
 use serde::Serialize;
@@ -167,6 +167,7 @@ struct Shared {
     connection: Connection,
     dbus: DBusProxy<'static>,
     outbox: Outbox,
+    desktop_owner: RefCell<Option<String>>,
     objects: RefCell<Vec<Object>>,
     request_owners: RefCell<HashMap<String, u32>>,
     made: Cell<u64>,
@@ -189,18 +190,21 @@ impl Bus {
         // Read from now on, so that no call made once the name is taken is
         // missed.
         let calls = MessageStream::from(&connection);
+        let mut owners = Box::pin(bus::owners(&connection, DESKTOP_PORTAL).await?);
+        let initial_owner = owners.next().await.flatten();
         let (outbox, sending) = Outbox::sending(&connection);
         meridian_loop::spawn(sending);
         let bus = Self(Rc::new(Shared {
             connection,
             dbus,
             outbox,
+            desktop_owner: RefCell::new(initial_owner),
             objects: RefCell::default(),
             request_owners: RefCell::default(),
             made: Cell::new(0),
         }));
         let weak = Rc::downgrade(&bus.0);
-        Ok((bus, answer(weak, calls)))
+        Ok((bus, answer(weak, calls, owners)))
     }
 
     pub fn connection(&self) -> &Connection {
@@ -273,12 +277,20 @@ enum CallerAuth {
 }
 
 async fn is_desktop_owner(bus: &Bus, sender: &str) -> bool {
+    if bus.0.desktop_owner.borrow().as_deref() == Some(sender) {
+        return true;
+    }
     let name = BusName::try_from(DESKTOP_PORTAL).expect("valid well-known bus name");
-    bus.0
+    let current = bus
+        .0
         .dbus
         .get_name_owner(name)
         .await
-        .is_ok_and(|owner| owner.as_str() == sender)
+        .ok()
+        .map(|owner| owner.to_string());
+    let matches = current.as_deref() == Some(sender);
+    bus.0.desktop_owner.replace(current);
+    matches
 }
 
 async fn unsandboxed_pid(bus: &Bus, sender: &str) -> Option<u32> {
@@ -432,18 +444,33 @@ async fn dispatch_call(bus: Bus, call: Message) {
     handler(call);
 }
 
-async fn answer(bus: Weak<Shared>, mut calls: MessageStream) {
-    while let Some(call) = calls.next().await {
+async fn answer(
+    bus: Weak<Shared>,
+    calls: MessageStream,
+    owners: impl Stream<Item = Option<String>> + Unpin,
+) {
+    enum Event {
+        Call(zbus::Result<Message>),
+        Owner(Option<String>),
+    }
+
+    let mut events = std::pin::pin!(stream::select(
+        calls.map(Event::Call),
+        owners.map(Event::Owner),
+    ));
+    while let Some(event) = events.next().await {
         let Some(shared) = bus.upgrade() else {
             return;
         };
-        let Ok(call) = call else {
-            continue;
-        };
-        if call.message_type() != zbus::message::Type::MethodCall {
-            continue;
+        match event {
+            Event::Owner(owner) => {
+                shared.desktop_owner.replace(owner);
+            }
+            Event::Call(Ok(call)) if call.message_type() == zbus::message::Type::MethodCall => {
+                dispatch_call(Bus(shared), call).await;
+            }
+            Event::Call(_) => {}
         }
-        dispatch_call(Bus(shared), call).await;
     }
 }
 
