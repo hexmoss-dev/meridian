@@ -1586,7 +1586,7 @@ fn copy_settings(from: &str, to: &str) {
                 let label = tr!("applet-setting-key-of-instance", key = &key, instance = &to);
                 meridian_applets::secrets::store(&to, &key, &label, &secret).await?;
             }
-            Ok::<(), meridian_applets::secrets::Error>(())
+            Ok::<(), meridian_services::secret::SecretError>(())
         };
         if let Err(error) = copied.await {
             tracing::warn!("the secrets of {from} were not copied to {to}: {error}");

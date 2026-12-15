@@ -2857,6 +2857,7 @@ dependencies = [
  "meridian-dirs",
  "meridian-locale",
  "meridian-loop",
+ "meridian-services",
  "meridian-testing",
  "percent-encoding",
  "serde",
@@ -3507,6 +3508,7 @@ dependencies = [
  "meridian-loop",
  "meridian-malloc",
  "meridian-protocols",
+ "meridian-services",
  "meridian-testing",
  "meridian-themes",
  "meridian-toolkit",
@@ -3602,6 +3604,11 @@ dependencies = [
  "futures-util",
  "meridian-locale",
  "meridian-loop",
+ "meridian-testing",
+ "serde",
+ "tempfile",
+ "thiserror",
+ "tracing",
  "zbus",
 ]
 

@@ -35,6 +35,7 @@ meridian-log.workspace = true
 meridian-loop.workspace = true
 meridian-malloc.workspace = true
 meridian-protocols = { workspace = true, features = ["client"] }
+meridian-services.workspace = true
 meridian-themes.workspace = true
 meridian-toolkit.workspace = true
 meridian-watchdog.workspace = true
