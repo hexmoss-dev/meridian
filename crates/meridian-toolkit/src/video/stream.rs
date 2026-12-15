@@ -525,12 +525,10 @@ impl HlsBackend {
         if self.audio_stream.is_none()
             && let Some(audio) = demuxed.audio
         {
-            Self::ensure_audio_output(
-                core,
-                &audio.track,
-                audio.packets.first().map(|p| p.data.as_slice()),
-            );
-            enqueue_audio_packets(&mut self.audio_queue, audio.packets);
+            let track = &audio.track;
+            enqueue_muxed_audio(&mut self.audio_queue, audio.packets, |first| {
+                Self::ensure_audio_output(core, track, first)
+            });
         }
     }
 
@@ -538,16 +536,18 @@ impl HlsBackend {
         core: &mut PlaybackCore,
         track: &AudioTrack,
         first_packet: Option<&[u8]>,
-    ) {
+    ) -> bool {
         if core.audio_decoder.is_some() || !core.is_active() {
-            return;
+            return false;
         }
         let Ok(mut decoder) = AudioDecoder::open(track) else {
-            return;
+            return false;
         };
         let mut initial_pcm = Vec::new();
+        let mut consumed_first = false;
         if let Some(pkt) = first_packet {
             let _ = decoder.decode(pkt, &mut initial_pcm);
+            consumed_first = true;
         }
         if let Ok(output) = AudioOutput::start(
             &core.media_name,
@@ -568,7 +568,9 @@ impl HlsBackend {
                 core.shared.has_audio.store(true, Ordering::Release);
                 core.signal();
             }
+            return consumed_first;
         }
+        false
     }
 
     fn record_hls_error(&self, core: &PlaybackCore, error: &HlsError) {
@@ -633,13 +635,10 @@ impl PlaybackBackend for HlsBackend {
             && let Some(audio) = demuxed.audio
         {
             Self::ensure_audio_output(core, &audio.track, None);
-            let floor = self.audio_drop_before.take();
-            enqueue_audio_packets(
+            enqueue_filtered_audio(
                 &mut self.audio_queue,
-                audio
-                    .packets
-                    .into_iter()
-                    .filter(|packet| floor.is_none_or(|min| packet.pts >= min)),
+                &mut self.audio_drop_before,
+                audio.packets,
             );
         }
         let (Some(decoder), Some(output)) =
@@ -704,13 +703,10 @@ impl PlaybackBackend for HlsBackend {
         }
         self.active_rendition = Some(track_idx);
         self.audio_queue.clear();
-        self.audio_drop_before = None;
         core.audio_decoder = None;
         core.audio_output = None;
-        self.audio_stream = open_rendition_stream(&self.stream, &self.renditions, Some(track_idx));
-        if let Some(audio) = &mut self.audio_stream {
-            audio.seek(pos);
-        }
+        (self.audio_stream, self.audio_drop_before) =
+            open_rendition_at(&self.stream, &self.renditions, track_idx, pos);
         if core.is_active() {
             core.shared.set_active_audio_track(Some(track_idx));
             core.signal();
@@ -785,6 +781,49 @@ fn enqueue_audio_packets(
     queue.extend(packets);
     if let Some(excess) = queue.len().checked_sub(MAX_AUDIO_QUEUE_PACKETS) {
         queue.drain(..excess);
+    }
+}
+
+fn enqueue_muxed_audio(
+    queue: &mut VecDeque<MediaPacket>,
+    packets: Vec<MediaPacket>,
+    init_output: impl FnOnce(Option<&[u8]>) -> bool,
+) {
+    let consumed_first = init_output(packets.first().map(|p| p.data.as_slice()));
+    enqueue_audio_packets(queue, packets.into_iter().skip(usize::from(consumed_first)));
+}
+
+fn open_rendition_at(
+    stream: &HlsStream,
+    renditions: &[(usize, Rendition)],
+    track_idx: usize,
+    pos: Duration,
+) -> (Option<HlsStream>, Option<Duration>) {
+    let mut audio_stream = open_rendition_stream(stream, renditions, Some(track_idx));
+    let drop_before = if let Some(audio) = &mut audio_stream {
+        audio.seek(pos);
+        Some(pos)
+    } else {
+        None
+    };
+    (audio_stream, drop_before)
+}
+
+fn enqueue_filtered_audio(
+    queue: &mut VecDeque<MediaPacket>,
+    drop_before: &mut Option<Duration>,
+    packets: impl IntoIterator<Item = MediaPacket>,
+) {
+    let floor = *drop_before;
+    let before = queue.len();
+    enqueue_audio_packets(
+        queue,
+        packets
+            .into_iter()
+            .filter(|packet| floor.is_none_or(|min| packet.pts >= min)),
+    );
+    if queue.len() > before {
+        *drop_before = None;
     }
 }
 
@@ -899,7 +938,11 @@ mod tests {
         }
     }
 
-    fn serve_hls_audio_playlist() -> (String, std::thread::JoinHandle<()>) {
+    fn serve_hls_routes(
+        entry: &str,
+        max_requests: usize,
+        body_for: impl Fn(&str) -> &'static [u8] + Send + 'static,
+    ) -> (String, std::thread::JoinHandle<()>) {
         use std::{
             io::{BufRead, BufReader, Write},
             net::TcpListener,
@@ -907,7 +950,29 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let addr = listener.local_addr().expect("local addr");
-        let playlist = "\
+        let handle = std::thread::spawn(move || {
+            for stream in listener.incoming().take(max_requests).flatten() {
+                let mut reader = BufReader::new(&stream);
+                let mut req_line = String::new();
+                if reader.read_line(&mut req_line).is_err() {
+                    continue;
+                }
+                let path = req_line.split_whitespace().nth(1).unwrap_or("/");
+                let body = body_for(path);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let mut writer = &stream;
+                let _ = writer.write_all(resp.as_bytes());
+                let _ = writer.write_all(body);
+            }
+        });
+        (format!("http://{addr}{entry}"), handle)
+    }
+
+    fn serve_hls_audio_playlist() -> (String, std::thread::JoinHandle<()>) {
+        const PLAYLIST: &[u8] = b"\
 #EXTM3U\n\
 #EXT-X-VERSION:3\n\
 #EXT-X-TARGETDURATION:2\n\
@@ -921,32 +986,14 @@ seg2.bin\n\
 #EXTINF:2.0,\n\
 seg3.bin\n\
 #EXT-X-ENDLIST\n";
-        let handle = std::thread::spawn(move || {
-            for stream in listener.incoming().take(4).flatten() {
-                let mut reader = BufReader::new(&stream);
-                let mut req_line = String::new();
-                if reader.read_line(&mut req_line).is_err() {
-                    continue;
-                }
-                let path = req_line.split_whitespace().nth(1).unwrap_or("/");
-                let body: &[u8] = match path {
-                    "/audio.m3u8" => playlist.as_bytes(),
-                    "/seg0.bin" => b"SEG0",
-                    "/seg1.bin" => b"SEG1",
-                    "/seg2.bin" => b"SEG2",
-                    "/seg3.bin" => b"SEG3",
-                    _ => b"",
-                };
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                let mut writer = &stream;
-                let _ = writer.write_all(resp.as_bytes());
-                let _ = writer.write_all(body);
-            }
-        });
-        (format!("http://{addr}/audio.m3u8"), handle)
+        serve_hls_routes("/audio.m3u8", 4, |path| match path {
+            "/audio.m3u8" => PLAYLIST,
+            "/seg0.bin" => b"SEG0",
+            "/seg1.bin" => b"SEG1",
+            "/seg2.bin" => b"SEG2",
+            "/seg3.bin" => b"SEG3",
+            _ => b"",
+        })
     }
 
     #[test]
@@ -1030,6 +1077,122 @@ seg3.bin\n\
             .expect("seg1 present");
         assert_eq!(rewound.start, Duration::from_secs(2));
         assert_eq!(rewound.bytes, b"SEG1");
+        server.join().expect("server thread");
+    }
+
+    #[test]
+    fn muxed_hls_skips_first_audio_packet_only_when_consumed_during_init() {
+        let mut queue = VecDeque::new();
+        let mut probed = Vec::new();
+        enqueue_muxed_audio(
+            &mut queue,
+            vec![audio_packet(0), audio_packet(21), audio_packet(42)],
+            |first| {
+                probed.push(first.map(<[u8]>::to_vec));
+                true
+            },
+        );
+        assert_eq!(probed, vec![Some(vec![0xaa])]);
+        assert_eq!(
+            queue.iter().map(|p| p.pts).collect::<Vec<_>>(),
+            vec![Duration::from_millis(21), Duration::from_millis(42)]
+        );
+
+        enqueue_muxed_audio(&mut queue, vec![audio_packet(63), audio_packet(84)], |_| {
+            false
+        });
+        assert_eq!(
+            queue.iter().map(|p| p.pts).collect::<Vec<_>>(),
+            vec![
+                Duration::from_millis(21),
+                Duration::from_millis(42),
+                Duration::from_millis(63),
+                Duration::from_millis(84),
+            ]
+        );
+
+        let before = queue.len();
+        enqueue_muxed_audio(&mut queue, Vec::new(), |first| {
+            assert!(first.is_none());
+            false
+        });
+        assert_eq!(queue.len(), before);
+    }
+
+    fn serve_hls_master_with_audio_renditions() -> (String, std::thread::JoinHandle<()>) {
+        const MASTER: &[u8] = b"\
+#EXTM3U\n\
+#EXT-X-VERSION:3\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"English\",DEFAULT=YES,URI=\"en.m3u8\"\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"Spanish\",URI=\"es.m3u8\"\n\
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO=\"a\"\n\
+video.m3u8\n";
+        const MEDIA: &[u8] = b"\
+#EXTM3U\n\
+#EXT-X-VERSION:3\n\
+#EXT-X-TARGETDURATION:2\n\
+#EXT-X-MEDIA-SEQUENCE:0\n\
+#EXTINF:2.0,\n\
+seg0.bin\n\
+#EXTINF:2.0,\n\
+seg1.bin\n\
+#EXTINF:2.0,\n\
+seg2.bin\n\
+#EXT-X-ENDLIST\n";
+        serve_hls_routes("/master.m3u8", 4, |path| match path {
+            "/master.m3u8" => MASTER,
+            "/video.m3u8" | "/en.m3u8" | "/es.m3u8" => MEDIA,
+            "/seg2.bin" => b"ES_SEG2",
+            _ => b"SEG",
+        })
+    }
+
+    #[test]
+    fn selecting_audio_rendition_mid_segment_sets_drop_floor_and_drops_stale_packets() {
+        let (url, server) = serve_hls_master_with_audio_renditions();
+        let stream = HlsStream::open(StreamSource::new(&url)).expect("open master playlist");
+        let renditions = hls_audio_renditions(&stream);
+        assert_eq!(renditions.len(), 2);
+
+        let pos = Duration::from_millis(4500);
+        let (audio_stream, mut drop_before) = open_rendition_at(&stream, &renditions, 1, pos);
+        assert_eq!(drop_before, Some(pos));
+
+        let mut audio_stream = audio_stream.expect("audio rendition stream opens");
+        let seg = audio_stream
+            .next_segment()
+            .expect("seg2 ok")
+            .expect("seg2 present");
+        assert_eq!(seg.start, Duration::from_secs(4));
+        assert_eq!(seg.bytes, b"ES_SEG2");
+
+        let mut queue = VecDeque::new();
+        // Segment wholly before drop floor keeps drop_before armed for the next segment.
+        enqueue_filtered_audio(
+            &mut queue,
+            &mut drop_before,
+            [audio_packet(4000), audio_packet(4400)],
+        );
+        assert!(queue.is_empty());
+        assert_eq!(drop_before, Some(pos));
+
+        // Packets at or after pos are kept and clear drop_before.
+        enqueue_filtered_audio(
+            &mut queue,
+            &mut drop_before,
+            [
+                audio_packet(4200),
+                audio_packet(4499),
+                audio_packet(4500),
+                audio_packet(4800),
+            ],
+        );
+        assert_eq!(
+            queue.iter().map(|p| p.pts).collect::<Vec<_>>(),
+            vec![Duration::from_millis(4500), Duration::from_millis(4800)]
+        );
+        assert_eq!(drop_before, None);
+
         server.join().expect("server thread");
     }
 }
