@@ -719,13 +719,25 @@ impl Appearance {
         let add = overlay![
             column![
                 icon("list-add-symbolic", 16.0).align(Align::Center, Align::Center),
-                label(tr!("add-picture")).align(Align::Center, Align::Center),
+                label(tr!("add-picture"))
+                    .centered()
+                    .max_lines(2)
+                    .align(Align::Fill, Align::Center)
+                    .expand_width(),
             ]
             .spacing(6.0)
-            .align(Align::Center, Align::Center)
+            .align(Align::Fill, Align::Center)
+            .expand_width()
+            .margin(Insets {
+                top: 8.0,
+                right: 10.0,
+                bottom: 8.0,
+                left: 10.0,
+            })
         ]
         .min_size(0.0, height)
         .radius(12.0)
+        .clip()
         .border(1.0, Paint::Foreground(0.2))
         .hover_background(Paint::Foreground(0.05))
         .on_press(Shown::Appearance(Message::Add))
