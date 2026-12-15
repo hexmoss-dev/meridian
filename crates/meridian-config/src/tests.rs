@@ -1168,3 +1168,23 @@ fn the_watcher_tells_a_same_directory_symlink_when_its_target_changes() {
     let changed = watcher.changed();
     assert!(changed.includes("panel"), "expected panel in {changed:?}");
 }
+
+#[test]
+fn notifications_ignores_removed_dot_keys() {
+    let (_root, store) = store();
+    write(
+        &store.file("notifications"),
+        "dots = false\n\
+         apps-without-dots = [\"org.example.Chat\"]\n\
+         on-lock-screen = false\n\
+         apps-without-sound = [\"org.example.Mail\"]\n",
+    );
+    let read = store.read::<crate::groups::Notifications>();
+    assert!(
+        read.faults.is_empty(),
+        "unexpected faults: {:?}",
+        read.faults
+    );
+    assert!(!read.value.on_lock_screen);
+    assert_eq!(read.value.apps_without_sound, ["org.example.Mail"]);
+}

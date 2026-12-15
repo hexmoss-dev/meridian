@@ -124,8 +124,8 @@ animations play, how fast, how windows minimize, and less motion),
 hides, and the mouse's and the touchpad's speed, acceleration, scrolling and
 clicks), `notifications` (the Do
 Not Disturb schedule, notifications on the lock screen, and what each app's
-may do: show at all, as banners, with a sound, on the lock screen, with a
-dot, vibrating), `panel` (the bar's style
+may do: show at all, as banners, with a sound, on the lock screen,
+vibrating), `panel` (the bar's style
 and size, the applets on it and where they come from, what each is set to,
 tray icons kept behind the chevron, the clock's format and what it tells,
 the battery's percentage, world clocks and week numbers in the calendar),

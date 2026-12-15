@@ -1,7 +1,7 @@
 //! An icon on the dock: an app, a minimized window's picture, a folder, a
 //! drive, Show Apps, the Trash, an applet, or a line between groups; with
-//! its name over it while the pointer is on it, a dot under it while its
-//! app runs, and one over its top right while the app has notifications.
+//! its name over it while the pointer is on it, and a dot under it while
+//! its app runs.
 
 use std::time::Instant;
 
@@ -158,14 +158,8 @@ impl Item {
         &self,
         (image_size, factor): (f32, f32),
         edge: Edge,
-        notified: bool,
     ) -> View<M> {
         let shown = self.shown(image_size);
-        let shown = if self.kind == Kind::App {
-            crate::apps::with_dot(shown, image_size, notified)
-        } else {
-            shown
-        };
         self.framed(factor, edge, shown)
     }
 

@@ -3,15 +3,14 @@
 //! came, its summary and body, the buttons for what it offers and one to
 //! dismiss it. A press on it does what it offers by default; dragged aside
 //! far enough it is thrown away. A banner answers one in place where it
-//! can be. The newest of an app's heads the menu of its icon while the
-//! icon has a dot.
+//! can be.
 
 use meridian_locale::tr;
 use std::rc::Rc;
 
 use meridian_toolkit::{
-    Align, Axis, Drag, DragPhase, Font, Insets, View, WidgetAccess, WidgetInput, WidgetLayout,
-    WidgetLook, WidgetMotion, column, entry, icon, label, overlay, paint, picture, row,
+    Align, Axis, Drag, Font, Insets, View, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook,
+    WidgetMotion, column, entry, icon, label, overlay, paint, picture, row,
     style::{Style, Tier},
     surface::WidgetMaterial,
 };
@@ -49,7 +48,6 @@ const THROWN: f32 = 1.0 / 3.0;
 /// How long a swipe's release velocity is projected forward to decide whether
 /// it throws a card away (matching the compositor's 150 ms gesture coast).
 const THROW_COAST: f32 = 0.15;
-const MENU_HEAD: f32 = 300.0;
 
 /// What is done with a notification drawn.
 #[derive(Debug, Clone)]
@@ -84,59 +82,6 @@ pub struct Shown<'a> {
     pub sideways: bool,
 }
 
-/// The newest notification of the app of desktop entry `entry`, dragged
-/// `dragged` aside, and how many more it has, for the head of the menu of
-/// its icon while that has a dot; what is done with it told through
-/// `heard`.
-pub fn menu_head<M: 'static>(
-    style: &Style,
-    shell: &Shell,
-    entry: &str,
-    dragged: Option<f32>,
-    heard: impl Fn(Event) -> M + 'static,
-) -> Option<View<M>> {
-    if !shell.notifications.has_dot(entry) {
-        return None;
-    }
-    let (newest, more) = shell.notifications.newest_of(entry)?;
-    Some(menu_head_view(style, &newest, more, dragged, heard))
-}
-
-pub(crate) fn menu_head_view<M: 'static>(
-    style: &Style,
-    newest: &Notice,
-    more: usize,
-    dragged: Option<f32>,
-    heard: impl Fn(Event) -> M + 'static,
-) -> View<M> {
-    let heard: Rc<dyn Fn(Event) -> M> = Rc::new(heard);
-    let shown = Shown {
-        dragged,
-        sideways: true,
-        ..Shown::default()
-    };
-    let mut rows = vec![view(style, newest, shown, MENU_HEAD, &heard)];
-    if more > 0 {
-        let count = u32::try_from(more).unwrap_or(u32::MAX);
-        rows.push(
-            label(tr!("count-more", count = count))
-                .font(SMALL_FONT)
-                .opacity(SMALL_OPACITY)
-                .ellipsize()
-                .align(Align::Start, Align::Center)
-                .margin(Insets {
-                    left: PADDING.left,
-                    ..Insets::default()
-                })
-                .into(),
-        );
-    }
-    column(rows)
-        .spacing(LINE_SPACING * 2.0)
-        .max_width(MENU_HEAD)
-        .into()
-}
-
 /// Does what a press on the notification `id` asks: what it offers as
 /// `action`, "default" for a press on it. One that offers nothing for a
 /// press brings up the app it names, starting it if needed.
@@ -147,44 +92,6 @@ pub fn activate(shell: &Shell, id: u32, action: &str) {
     };
     if let Some(app) = apps::find(&entry) {
         apps::bring_up(shell, &app);
-    }
-}
-
-/// Does what was done with the notification at the head of an icon's
-/// menu, keeping how far it is `dragged` aside; whether the menu closes,
-/// the notification opened.
-pub fn menu_head_heard(shell: &Shell, heard: Event, dragged: &mut Option<f32>) -> bool {
-    let notifications = &shell.notifications;
-    match heard {
-        Event::Activate(id, action) => {
-            activate(shell, id, &action);
-            true
-        }
-        Event::OpenLink(_, link) => {
-            apps::open_uri(&link);
-            true
-        }
-        Event::Dismiss(id) => {
-            notifications.dismiss(id);
-            false
-        }
-        Event::Copy(_, code) => {
-            shell.wayland.copy(&code);
-            false
-        }
-        Event::Dragged(id, drag) => {
-            if matches!(drag.phase, DragPhase::Began | DragPhase::Moved) {
-                *dragged = Some(drag.dx);
-            } else {
-                *dragged = None;
-                if drag.phase == DragPhase::Ended && thrown(drag.dx, drag.vx, MENU_HEAD) {
-                    notifications.dismiss(id);
-                }
-            }
-            false
-        }
-        // Answered in place only on a banner.
-        Event::Reply(_) | Event::Answered(..) | Event::Send(_) => false,
     }
 }
 

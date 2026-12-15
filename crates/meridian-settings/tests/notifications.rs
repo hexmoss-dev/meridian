@@ -29,13 +29,6 @@ fn with_an_app_and(motor: bool) -> Settings {
 }
 
 #[test]
-fn notification_dots_off() {
-    let settings = with_an_app();
-    settings.click_on(Role::ToggleButton, "Notification Dots");
-    wait_until("dots to be off", || !own(&settings).dots);
-}
-
-#[test]
 fn do_not_disturb_by_hand() {
     let settings = with_an_app();
     settings.click_on(Role::ToggleButton, "Do Not Disturb");
@@ -70,15 +63,6 @@ fn an_app_kept_quiet() {
     tester_switch(&settings, "Sound");
     wait_until("the tester quiet", || {
         own(&settings).apps_without_sound == ["tester"]
-    });
-}
-
-#[test]
-fn an_app_without_its_dot() {
-    let settings = with_an_app();
-    tester_switch(&settings, "Notification Dot");
-    wait_until("the app without its dot", || {
-        own(&settings).apps_without_dots == ["tester"]
     });
 }
 
