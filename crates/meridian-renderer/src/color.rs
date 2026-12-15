@@ -16,6 +16,45 @@ pub struct Primaries {
     pub white: Chromaticity,
 }
 
+impl Primaries {
+    /// Whether the four chromaticities form an invertible RGB-to-XYZ color
+    /// space with finite Bradford white-point adaptation.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        let points = [self.red, self.green, self.blue, self.white];
+        if !points
+            .iter()
+            .all(|&(x, y)| x.is_finite() && y.is_finite() && y > 1e-6)
+        {
+            return false;
+        }
+        let [r, g, b] = [self.red, self.green, self.blue].map(xyz);
+        let basis = DMat3::from_cols(r, g, b);
+        let det = basis.determinant();
+        if !det.is_finite() || det.abs() <= 1e-9 {
+            return false;
+        }
+        let scale = basis.inverse() * xyz(self.white);
+        if !scale.is_finite() || scale.x <= 0.0 || scale.y <= 0.0 || scale.z <= 0.0 {
+            return false;
+        }
+        let to_xyz = DMat3::from_cols(r * scale.x, g * scale.y, b * scale.z);
+        let xyz_det = to_xyz.determinant();
+        if !xyz_det.is_finite() || xyz_det.abs() <= 1e-9 {
+            return false;
+        }
+        let white_lms = DMat3::from_cols_array(&BRADFORD) * xyz(self.white);
+        white_lms.is_finite()
+            && white_lms.x.abs() > 1e-9
+            && white_lms.y.abs() > 1e-9
+            && white_lms.z.abs() > 1e-9
+    }
+}
+
+const BRADFORD: [f64; 9] = [
+    0.8951, -0.7502, 0.0389, 0.2664, 1.7135, -0.0685, -0.1614, 0.0367, 1.0296,
+];
+
 const D65: Chromaticity = (0.3127, 0.3290);
 
 /// BT.709, which sRGB shares.
@@ -325,9 +364,7 @@ fn rgb_to_xyz(primaries: &Primaries) -> DMat3 {
 }
 
 fn adapt(from: Chromaticity, to: Chromaticity) -> DMat3 {
-    let bradford = DMat3::from_cols_array(&[
-        0.8951, -0.7502, 0.0389, 0.2664, 1.7135, -0.0685, -0.1614, 0.0367, 1.0296,
-    ]);
+    let bradford = DMat3::from_cols_array(&BRADFORD);
     let (source, target) = (bradford * xyz(from), bradford * xyz(to));
     bradford.inverse() * DMat3::from_diagonal(target / source) * bradford
 }
@@ -354,6 +391,43 @@ mod tests {
     #[test]
     fn a_surface_in_the_outputs_own_space_is_left_alone() {
         assert_eq!(Conversion::between(&OUTPUT, &OUTPUT), None);
+    }
+
+    #[test]
+    fn named_primaries_are_valid_and_degenerate_primaries_are_rejected() {
+        for named in NamedPrimaries::ALL {
+            assert!(named.primaries().is_valid(), "{named:?}");
+        }
+        assert!(
+            !Primaries {
+                red: (0.64, 0.0),
+                ..SRGB
+            }
+            .is_valid()
+        );
+        assert!(
+            !Primaries {
+                red: (0.2, 0.2),
+                green: (0.3, 0.3),
+                blue: (0.4, 0.4),
+                white: D65,
+            }
+            .is_valid()
+        );
+        assert!(
+            !Primaries {
+                white: (0.9, 0.05),
+                ..SRGB
+            }
+            .is_valid()
+        );
+        assert!(
+            !Primaries {
+                red: (f64::NAN, 0.33),
+                ..SRGB
+            }
+            .is_valid()
+        );
     }
 
     #[test]
