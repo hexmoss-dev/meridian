@@ -313,7 +313,7 @@ pub const BUILT_INS: &[BuiltIn] = &[
     },
     BuiltIn {
         id: "transfers",
-        icon: "folder-download-symbolic",
+        icon: "file-transfer-symbolic",
         places: &[Place::Dock],
         once: true,
     },

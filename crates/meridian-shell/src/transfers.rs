@@ -534,7 +534,7 @@ pub fn tile<M: 'static>(summary: &Summary, size: f32) -> View<M> {
     let center: View<M> = if summary.progress.is_none() && summary.active > 0 {
         spinner().align(Align::Center, Align::Center)
     } else {
-        icon("folder-download-symbolic", (size * ICON_RATIO).round())
+        icon("file-transfer-symbolic", (size * ICON_RATIO).round())
             .align(Align::Center, Align::Center)
             .into()
     };
