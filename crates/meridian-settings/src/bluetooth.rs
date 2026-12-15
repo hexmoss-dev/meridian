@@ -13,62 +13,20 @@ use meridian_toolkit::{
 use serde::Serialize;
 use zbus::{
     Connection,
-    zvariant::{DynamicType, OwnedObjectPath, OwnedValue},
+    zvariant::{DynamicType, OwnedValue},
 };
 
 use meridian_loop::bus::object_path;
+use meridian_services::bluez::{self, ADAPTER, DEVICE, Device, SERVICE, Snapshot};
 
 use crate::{
-    bus::{self, Properties, get, owned},
+    bus::{self, owned},
     rows::{group, property_row, row_button, text_row},
     window::{Message as Shown, Page, Ui},
 };
 
-use meridian_services::bluez::{ADAPTER, BATTERY, DEVICE, SERVICE};
-
 const DIALOG_WIDTH: f32 = 420.0;
 const NAME: &str = "bluetooth:name";
-
-#[derive(Debug, Clone)]
-struct Device {
-    path: String,
-    name: String,
-    icon: Option<String>,
-    address: String,
-    paired: bool,
-    connected: bool,
-    trusted: bool,
-    battery: Option<u8>,
-}
-
-impl Device {
-    fn kind(&self) -> String {
-        match self.icon.as_deref().unwrap_or_default() {
-            "audio-headphones" => tr!("headphones"),
-            "audio-headset" => tr!("headset"),
-            "audio-card" => tr!("speaker"),
-            "input-keyboard" => tr!("keyboard"),
-            "input-mouse" => tr!("mouse"),
-            "input-gaming" => tr!("game-controller"),
-            "input-tablet" => tr!("tablet"),
-            "phone" => tr!("phone"),
-            "computer" => tr!("computer"),
-            "camera-photo" | "camera-video" => tr!("camera"),
-            "printer" => tr!("printer"),
-            _ => tr!("device"),
-        }
-    }
-}
-
-#[derive(Debug, Default)]
-pub struct Snapshot {
-    adapter: Option<String>,
-    name: String,
-    powered: bool,
-    discovering: bool,
-    discoverable: bool,
-    devices: Vec<Device>,
-}
 
 #[derive(Clone)]
 pub enum Message {
@@ -104,7 +62,7 @@ pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
         let (connection, told) = (connection.clone(), told.clone());
         meridian_loop::spawn(async move {
             let snapshot = if running {
-                snapshot(&connection).await
+                bluez::snapshot(&connection).await
             } else {
                 Snapshot::default()
             };
@@ -151,8 +109,10 @@ impl Page for Bluetooth {
                 self.look_around();
             }
             &Message::Powered(on) => {
-                if let Some(adapter) = self.snapshot.adapter.clone() {
-                    self.set(&adapter, ADAPTER, "Powered", owned(on));
+                if let (Some(connection), Some(adapter)) =
+                    (&self.connection, self.snapshot.adapter.as_deref())
+                {
+                    bluez::set_powered(connection, adapter, on);
                 }
             }
             Message::Name(name) => {
@@ -169,8 +129,9 @@ impl Page for Bluetooth {
                         tr!("disconnecting")
                     },
                 );
-                let method = if *on { "Connect" } else { "Disconnect" };
-                self.call(path, DEVICE, method, ());
+                if let Some(connection) = &self.connection {
+                    bluez::set_connected(connection, path, *on);
+                }
             }
             Message::Pair(path) => {
                 self.doing.insert(path.clone(), tr!("pairing"));
@@ -368,7 +329,7 @@ impl Bluetooth {
         };
         let path = path.to_owned();
         meridian_loop::spawn(async move {
-            if let Err((method, error)) = pair(&connection, &path).await {
+            if let Err((method, error)) = bluez::pair_and_connect(&connection, &path).await {
                 tracing::warn!("BlueZ refused {method}: {error}");
             }
         });
@@ -409,94 +370,5 @@ impl Bluetooth {
 }
 
 fn device_icon(device: &Device) -> View<Shown> {
-    let name = device.icon.as_ref().map_or_else(
-        || "bluetooth-symbolic".to_owned(),
-        |icon| format!("{icon}-symbolic"),
-    );
-    icon(&name, 16.0).into()
-}
-
-/// Pairs the device at `path`, trusts it, so that it connects again by
-/// itself from then on, and connects it; pairing waits on a PIN typed,
-/// however long that takes, until `BlueZ`'s own timeout ends it.
-async fn pair(connection: &Connection, path: &str) -> Result<(), (&'static str, Box<zbus::Error>)> {
-    connection
-        .call_method(Some(SERVICE), path, Some(DEVICE), "Pair", &())
-        .await
-        .map_err(|error| ("Pair", Box::new(error)))?;
-    connection
-        .call_method(
-            Some(SERVICE),
-            path,
-            Some("org.freedesktop.DBus.Properties"),
-            "Set",
-            &(DEVICE, "Trusted", owned(true)),
-        )
-        .await
-        .map_err(|error| ("Set", Box::new(error)))?;
-    connection
-        .call_method(Some(SERVICE), path, Some(DEVICE), "Connect", &())
-        .await
-        .map_err(|error| ("Connect", Box::new(error)))?;
-    Ok(())
-}
-
-async fn snapshot(connection: &Connection) -> Snapshot {
-    let objects = connection
-        .call_method(
-            Some(SERVICE),
-            "/",
-            Some("org.freedesktop.DBus.ObjectManager"),
-            "GetManagedObjects",
-            &(),
-        )
-        .await
-        .and_then(|reply| {
-            reply
-                .body()
-                .deserialize::<(HashMap<OwnedObjectPath, HashMap<String, Properties>>,)>()
-        })
-        .map(|(objects,)| objects)
-        .unwrap_or_default();
-    let mut snapshot = Snapshot::default();
-    let mut adapters: Vec<(String, &Properties)> = objects
-        .iter()
-        .filter_map(|(path, interfaces)| Some((path.to_string(), interfaces.get(ADAPTER)?)))
-        .collect();
-    adapters.sort_by(|a, b| a.0.cmp(&b.0));
-    if let Some((path, adapter)) = adapters.first() {
-        snapshot.name = get(adapter, "Alias").unwrap_or_default();
-        snapshot.powered = get(adapter, "Powered").unwrap_or(false);
-        snapshot.discovering = get(adapter, "Discovering").unwrap_or(false);
-        snapshot.discoverable = get(adapter, "Discoverable").unwrap_or(false);
-        snapshot.adapter = Some(path.clone());
-    }
-    for (path, interfaces) in &objects {
-        let Some(device) = interfaces.get(DEVICE) else {
-            continue;
-        };
-        let paired: bool = get(device, "Paired").unwrap_or(false);
-        // Those nearby that give no name are left out, known only by their
-        // address.
-        let name = get::<String>(device, "Alias").filter(|_| paired || device.contains_key("Name"));
-        let Some(name) = name else {
-            continue;
-        };
-        snapshot.devices.push(Device {
-            path: path.to_string(),
-            name,
-            icon: get(device, "Icon"),
-            address: get(device, "Address").unwrap_or_default(),
-            paired,
-            connected: get(device, "Connected").unwrap_or(false),
-            trusted: get(device, "Trusted").unwrap_or(false),
-            battery: interfaces
-                .get(BATTERY)
-                .and_then(|battery| get(battery, "Percentage")),
-        });
-    }
-    snapshot
-        .devices
-        .sort_by_cached_key(|device| (!device.connected, device.name.to_lowercase()));
-    snapshot
+    icon(device.icon_name("bluetooth-symbolic"), 16.0).into()
 }
