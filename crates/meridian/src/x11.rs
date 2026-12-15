@@ -71,10 +71,18 @@ impl X11Display {
     }
 }
 
+struct XwaylandWatch {
+    client: Client,
+    starting: Option<RegistrationToken>,
+    spawning: RegistrationToken,
+    spawn_tx: calloop::channel::Sender<std::io::Result<crate::spawner::Started>>,
+}
+
 pub struct Xwayland {
     server: Server,
     client: Client,
     shared: Rc<Shared>,
+    spawning: Option<RegistrationToken>,
     starting: Option<RegistrationToken>,
     hearing: Option<RegistrationToken>,
     windows: HashMap<XWindow, X11Window>,
@@ -172,74 +180,34 @@ impl State {
         for token in held.waiting.drain(..) {
             self.loop_handle.remove(token);
         }
-        let started = Server::start(
-            self.spawner.as_ref(),
-            &held.display,
-            &held.sockets,
-            &held.authority,
-        )
-        .and_then(|(server, wayland)| {
-            let watched = server
-                .ready_fd()
-                .map(|fd| fd.try_clone_to_owned())
-                .transpose()?;
-            Ok((server, wayland, watched))
-        });
-        let (server, wayland, watched) = match started {
-            Ok(started) => started,
+        let prepared = Server::prepare(&held.display, &held.sockets, &held.authority).and_then(
+            |(program, server, wayland)| {
+                let watched = server
+                    .ready_fd()
+                    .map(|fd| fd.try_clone_to_owned())
+                    .transpose()?;
+                Ok((program, server, wayland, watched))
+            },
+        );
+        let (program, server, wayland, watched) = match prepared {
+            Ok(prepared) => prepared,
             Err(error) => {
                 warn!("no X11 apps: Xwayland does not start: {error}");
                 self.close_x11();
                 return;
             }
         };
-        if let Some(pid) = server.pid()
-            && self.priority.is_some()
-        {
-            let address =
-                crate::session::bus_address(&self.environment, crate::session::BusType::Session);
-            std::thread::spawn(move || {
-                if let Some(bus) = crate::session::bus(address.as_deref()) {
-                    crate::session::put_in_slice_scope(
-                        &bus,
-                        "session.slice",
-                        &format!("meridian-xwayland-{pid}.scope"),
-                        pid,
-                    );
-                }
-            });
-        }
-        let data = ClientState {
-            xwayland: true,
-            ..ClientState::default()
+        let Some(watch) = self.watch_xwayland_start(wayland, watched) else {
+            self.close_x11();
+            return;
         };
-        let client = match self.display.insert_client(wayland, Arc::new(data)) {
-            Ok(client) => client,
-            Err(error) => {
-                warn!("no X11 apps: Xwayland is not taken as a client: {error}");
-                self.close_x11();
-                return;
-            }
-        };
-        let starting = watched.map(|fd| {
-            self.loop_handle.insert_source(
-                Generic::new(fd, Interest::READ, Mode::Level),
-                |_, _, state| Ok(state.xwayland_readiness()),
-            )
-        });
-        let starting = match starting.transpose() {
-            Ok(starting) => starting,
-            Err(error) => {
-                warn!("no X11 apps: {error}");
-                self.close_x11();
-                return;
-            }
-        };
+        let spawn_tx = watch.spawn_tx;
         self.x11 = Some(Xwayland {
             server,
-            client,
+            client: watch.client,
             shared: Rc::new(Shared::new()),
-            starting,
+            spawning: Some(watch.spawning),
+            starting: watch.starting,
             hearing: None,
             windows: HashMap::new(),
             surfaces_by_serial: HashMap::new(),
@@ -249,6 +217,112 @@ impl State {
             icons: HashMap::new(),
         });
         self.scale_x11();
+        crate::spawner::dispatch(self.spawner.as_ref(), program, move |result| {
+            let _ = spawn_tx.send(result);
+        });
+    }
+
+    fn watch_xwayland_start(
+        &mut self,
+        wayland: std::os::unix::net::UnixStream,
+        watched: Option<std::os::fd::OwnedFd>,
+    ) -> Option<XwaylandWatch> {
+        let data = ClientState {
+            xwayland: true,
+            ..ClientState::default()
+        };
+        let client = self
+            .display
+            .insert_client(wayland, Arc::new(data))
+            .inspect_err(|error| {
+                warn!("no X11 apps: Xwayland is not taken as a client: {error}");
+            })
+            .ok()?;
+        let starting = watched
+            .map(|fd| {
+                self.loop_handle.insert_source(
+                    Generic::new(fd, Interest::READ, Mode::Level),
+                    |_, _, state| Ok(state.xwayland_readiness()),
+                )
+            })
+            .transpose()
+            .inspect_err(|error| warn!("no X11 apps: {error}"))
+            .ok()?;
+        let (spawn_tx, spawn_rx) =
+            calloop::channel::channel::<std::io::Result<crate::spawner::Started>>();
+        let spawning = match self
+            .loop_handle
+            .insert_source(spawn_rx, |event, (), state| {
+                if let calloop::channel::Event::Msg(result) = event {
+                    state.xwayland_spawned(result);
+                }
+            }) {
+            Ok(token) => token,
+            Err(error) => {
+                if let Some(token) = starting {
+                    self.loop_handle.remove(token);
+                }
+                warn!("no X11 apps: {error}");
+                return None;
+            }
+        };
+        Some(XwaylandWatch {
+            client,
+            starting,
+            spawning,
+            spawn_tx,
+        })
+    }
+
+    fn xwayland_spawned(&mut self, result: std::io::Result<crate::spawner::Started>) {
+        match result {
+            Ok(started) => {
+                let Some(x11) = &mut self.x11 else {
+                    Server::terminate(started);
+                    return;
+                };
+                if let Some(token) = x11.spawning.take() {
+                    self.loop_handle.remove(token);
+                }
+                let pid = started.pid;
+                x11.server.attach(started);
+                if self.priority.is_some() {
+                    self.place_xwayland_in_scope(pid);
+                }
+            }
+            Err(error) => {
+                warn!("no X11 apps: Xwayland does not start: {error}");
+                if let Some(x11) = self.x11.take() {
+                    for token in [x11.spawning, x11.starting, x11.hearing]
+                        .into_iter()
+                        .flatten()
+                    {
+                        self.loop_handle.remove(token);
+                    }
+                }
+                self.close_x11();
+            }
+        }
+    }
+
+    fn place_xwayland_in_scope(&self, pid: u32) {
+        let address =
+            crate::session::bus_address(&self.environment, crate::session::BusType::Session);
+        if let Err(error) = std::thread::Builder::new()
+            .name("xwayland-scope".to_owned())
+            .spawn(move || {
+                if let Some(bus) = crate::session::bus(address.as_deref()) {
+                    crate::session::put_in_slice_scope(
+                        &bus,
+                        "session.slice",
+                        &format!("meridian-xwayland-{pid}.scope"),
+                        pid,
+                    );
+                }
+            })
+        {
+            warn!("cannot place Xwayland in scope: {error}");
+        }
     }
 
     fn xwayland_readiness(&mut self) -> PostAction {
@@ -521,7 +595,10 @@ impl State {
             return;
         };
         let soon = x11.started.elapsed() < RESTARTED_AFTER;
-        for token in [x11.starting, x11.hearing].into_iter().flatten() {
+        for token in [x11.spawning, x11.starting, x11.hearing]
+            .into_iter()
+            .flatten()
+        {
             self.loop_handle.remove(token);
         }
         self.shell.x11_menus.clear();

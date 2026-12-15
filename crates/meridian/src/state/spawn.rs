@@ -11,7 +11,7 @@ use crate::{
 impl State {
     /// Runs a shell command in the session, reaped once it ends.
     pub fn spawn(&self, command: &str) {
-        self.run_command(command);
+        self.dispatch_command(command, |_| {});
     }
 
     /// Runs a shell command that starts an app in a scope of its own under
@@ -31,19 +31,30 @@ impl State {
                     environment: self.environment.clone(),
                     ..Program::default()
                 };
-                if let Err(error) = spawner::run(self.spawner.as_ref(), program) {
-                    tracing::warn!("could not run {command}: {error}");
-                }
+                let label = command.to_owned();
+                spawner::dispatch(self.spawner.as_ref(), program, move |result| {
+                    if let Err(error) = result {
+                        tracing::warn!("could not run {label}: {error}");
+                    }
+                });
                 return;
             }
         }
-        let Some(started) = self.run_command(command) else {
-            return;
-        };
         let id = id.to_owned();
-        std::thread::spawn(move || {
-            if let Some(bus) = session::bus(custom_bus.as_deref()) {
-                session::put_in_scope(&bus, &id, started.pid);
+        self.dispatch_command(command, move |started| {
+            let Some(started) = started else {
+                return;
+            };
+            let scope_id = id.clone();
+            if let Err(error) = std::thread::Builder::new()
+                .name("app-scope".to_owned())
+                .spawn(move || {
+                    if let Some(bus) = session::bus(custom_bus.as_deref()) {
+                        session::put_in_scope(&bus, &scope_id, started.pid);
+                    }
+                })
+            {
+                tracing::warn!("cannot place {id} in scope: {error}");
             }
         });
     }
@@ -51,16 +62,14 @@ impl State {
     /// Runs a shell command in the session, and quits once it ends, or at
     /// once when it cannot run.
     pub fn spawn_to_end(&self, command: &str) {
-        let Some(started) = self.run_command(command) else {
-            // As a shell says of a command it cannot run.
-            self.startup_status.set(127);
-            self.stop();
-            return;
-        };
-        let (ended, heard) = calloop::channel::channel::<Option<ExitStatus>>();
+        let (ended, heard) = calloop::channel::channel::<Result<Option<ExitStatus>, ()>>();
         let inserted = self.loop_handle.insert_source(heard, |event, (), state| {
-            if let calloop::channel::Event::Msg(Some(status)) = event {
-                state.startup_status.set(status_byte(status));
+            match event {
+                calloop::channel::Event::Msg(Err(())) => state.startup_status.set(127),
+                calloop::channel::Event::Msg(Ok(Some(status))) => {
+                    state.startup_status.set(status_byte(status));
+                }
+                calloop::channel::Event::Msg(Ok(None)) | calloop::channel::Event::Closed => {}
             }
             state.stop();
         });
@@ -69,8 +78,23 @@ impl State {
             self.stop();
             return;
         }
-        std::thread::spawn(move || {
-            let _ = ended.send(started.wait());
+        let label = command.to_owned();
+        self.dispatch_command(command, move |started| {
+            let Some(started) = started else {
+                // As a shell says of a command it cannot run.
+                let _ = ended.send(Err(()));
+                return;
+            };
+            let wait_ended = ended.clone();
+            if let Err(error) = std::thread::Builder::new()
+                .name("startup-wait".to_owned())
+                .spawn(move || {
+                    let _ = wait_ended.send(Ok(started.wait()));
+                })
+            {
+                tracing::warn!("cannot follow {label}: {error}");
+                let _ = ended.send(Ok(None));
+            }
         });
     }
 
@@ -78,16 +102,24 @@ impl State {
         self.startup_status.get()
     }
 
-    fn run_command(&self, command: &str) -> Option<Started> {
+    fn dispatch_command(
+        &self,
+        command: &str,
+        on_done: impl FnOnce(Option<Started>) + Send + 'static,
+    ) {
         let program = Program {
             program: "/bin/sh".into(),
             args: vec!["-c".into(), command.into()],
             environment: self.environment.clone(),
             ..Program::default()
         };
-        spawner::run(self.spawner.as_ref(), program)
-            .inspect_err(|error| tracing::warn!("could not run {command}: {error}"))
-            .ok()
+        let label = command.to_owned();
+        spawner::dispatch(self.spawner.as_ref(), program, move |result| {
+            let started = result
+                .inspect_err(|error| tracing::warn!("could not run {label}: {error}"))
+                .ok();
+            on_done(started);
+        });
     }
 }
 
