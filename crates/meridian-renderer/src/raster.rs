@@ -62,44 +62,13 @@ impl Outline {
     }
 
     pub fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
-        let (x0, y0) = self.at;
-        // A quadratic strays from its chord by a quarter of its second
-        // difference times the square of the share of it a line takes.
-        let bend = (x0 - 2.0 * x1 + x).hypot(y0 - 2.0 * y1 + y);
-        let steps = (bend / (4.0 * TOLERANCE))
-            .sqrt()
-            .ceil()
-            .clamp(1.0, MAX_STEPS);
-        for step in 1..=steps as u32 {
-            let t = step as f32 / steps;
-            let u = 1.0 - t;
-            self.line_to(
-                u * u * x0 + 2.0 * u * t * x1 + t * t * x,
-                u * u * y0 + 2.0 * u * t * y1 + t * t * y,
-            );
-        }
+        flatten_quad(self.at, (x1, y1), (x, y), |px, py| self.line_to(px, py));
     }
 
     pub fn cubic_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
-        let (x0, y0) = self.at;
-        // Wang's formula: steps enough for the largest second difference.
-        let bend = (x0 - 2.0 * x1 + x2)
-            .hypot(y0 - 2.0 * y1 + y2)
-            .max((x1 - 2.0 * x2 + x).hypot(y1 - 2.0 * y2 + y));
-        let steps = (0.75 * bend / TOLERANCE)
-            .sqrt()
-            .ceil()
-            .clamp(1.0, MAX_STEPS);
-        for step in 1..=steps as u32 {
-            let t = step as f32 / steps;
-            let u = 1.0 - t;
-            let (first, second, third, last) =
-                (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
-            self.line_to(
-                first * x0 + second * x1 + third * x2 + last * x,
-                first * y0 + second * y1 + third * y2 + last * y,
-            );
-        }
+        flatten_cubic(self.at, (x1, y1), (x2, y2), (x, y), |px, py| {
+            self.line_to(px, py);
+        });
     }
 
     /// Back to where the contour started.
@@ -112,6 +81,55 @@ impl Outline {
     pub fn lines(mut self) -> Vec<[f32; 4]> {
         self.close();
         self.lines
+    }
+}
+
+pub(crate) fn flatten_quad(
+    (x0, y0): (f32, f32),
+    (x1, y1): (f32, f32),
+    (x2, y2): (f32, f32),
+    mut emit: impl FnMut(f32, f32),
+) {
+    // A quadratic strays from its chord by a quarter of its second
+    // difference times the square of the share of it a line takes.
+    let bend = (x0 - 2.0 * x1 + x2).hypot(y0 - 2.0 * y1 + y2);
+    let steps = (bend / (4.0 * TOLERANCE))
+        .sqrt()
+        .ceil()
+        .clamp(1.0, MAX_STEPS);
+    for step in 1..=steps as u32 {
+        let t = step as f32 / steps;
+        let u = 1.0 - t;
+        emit(
+            u * u * x0 + 2.0 * u * t * x1 + t * t * x2,
+            u * u * y0 + 2.0 * u * t * y1 + t * t * y2,
+        );
+    }
+}
+
+pub(crate) fn flatten_cubic(
+    (x0, y0): (f32, f32),
+    (x1, y1): (f32, f32),
+    (x2, y2): (f32, f32),
+    (x3, y3): (f32, f32),
+    mut emit: impl FnMut(f32, f32),
+) {
+    // Wang's formula: steps enough for the largest second difference.
+    let bend = (x0 - 2.0 * x1 + x2)
+        .hypot(y0 - 2.0 * y1 + y2)
+        .max((x1 - 2.0 * x2 + x3).hypot(y1 - 2.0 * y2 + y3));
+    let steps = (0.75 * bend / TOLERANCE)
+        .sqrt()
+        .ceil()
+        .clamp(1.0, MAX_STEPS);
+    for step in 1..=steps as u32 {
+        let t = step as f32 / steps;
+        let u = 1.0 - t;
+        let (first, second, third, last) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+        emit(
+            first * x0 + second * x1 + third * x2 + last * x3,
+            first * y0 + second * y1 + third * y2 + last * y3,
+        );
     }
 }
 
@@ -738,5 +756,53 @@ mod tests {
         assert_eq!(extent(&[[0.0, f32::INFINITY, 10.0, 10.0]]), None);
         assert_eq!(extent(&[[0.0, -f32::INFINITY, 10.0, 10.0]]), None);
         assert_eq!(extent(&[[0.0, 0.0, 10.0, f32::INFINITY]]), None);
+    }
+
+    #[test]
+    fn flatten_quad_and_cubic_match_outline_and_respect_tolerance() {
+        let mut quad_pts = Vec::new();
+        flatten_quad((0.0, 0.0), (10.0, 20.0), (20.0, 0.0), |x, y| {
+            quad_pts.push((x, y));
+        });
+        assert!(quad_pts.len() > 1);
+        let last = quad_pts.last().copied().expect("quad endpoint");
+        assert!((last.0 - 20.0).abs() < 1e-4 && last.1.abs() < 1e-4);
+
+        let mut outline = Outline::default();
+        outline.move_to(0.0, 0.0);
+        outline.quad_to(10.0, 20.0, 20.0, 0.0);
+        let lines = outline.lines();
+        let non_horizontal: Vec<_> = std::iter::once((0.0, 0.0))
+            .chain(quad_pts.iter().copied())
+            .collect::<Vec<_>>()
+            .windows(2)
+            .filter(|pair| (pair[0].1 - pair[1].1).abs() > 0.0)
+            .map(|pair| [pair[0].0, pair[0].1, pair[1].0, pair[1].1])
+            .collect();
+        assert_eq!(lines.len(), non_horizontal.len());
+        for (line, expected) in lines.iter().zip(&non_horizontal) {
+            for idx in 0..4 {
+                assert!((line[idx] - expected[idx]).abs() < 1e-5);
+            }
+        }
+
+        let mut cubic_pts = Vec::new();
+        flatten_cubic(
+            (0.0, 0.0),
+            (0.0, 30.0),
+            (30.0, 30.0),
+            (30.0, 10.0),
+            |x, y| cubic_pts.push((x, y)),
+        );
+        assert!(cubic_pts.len() > 1);
+        let last = cubic_pts.last().copied().expect("cubic endpoint");
+        assert!((last.0 - 30.0).abs() < 1e-4 && (last.1 - 10.0).abs() < 1e-4);
+
+        // Collinear curve collapses to a single step.
+        let mut straight = Vec::new();
+        flatten_quad((0.0, 0.0), (5.0, 5.0), (10.0, 10.0), |x, y| {
+            straight.push((x, y));
+        });
+        assert_eq!(straight.len(), 1);
     }
 }
