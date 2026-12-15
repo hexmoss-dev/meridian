@@ -19,7 +19,11 @@ use std::{
     fmt::Write as _,
     os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex, PoisonError, mpsc},
+    sync::{
+        Arc, Condvar, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::SystemTime,
 };
@@ -203,12 +207,14 @@ enum Picture {
 struct Wanted {
     asked: Mutex<Asked>,
     changed: Condvar,
+    wake_pending: AtomicBool,
 }
 
 #[derive(Default)]
 struct Asked {
     sizes: HashMap<(String, Vec<String>), Drawing>,
     revalidate: HashMap<(String, Key), Revalidate>,
+    revalidating_in_flight: usize,
     accent: u32,
     closed: bool,
 }
@@ -425,6 +431,7 @@ impl Icons {
         }
         let kept = &mut *self.0.borrow_mut();
         kept.sync_revision();
+        kept.wanted.wake_pending.store(false, Ordering::SeqCst);
         let mut taken = 0;
         let mut painting = Vec::new();
         while let Ok(drawn) = kept.drawn.try_recv() {
@@ -750,9 +757,7 @@ impl Kept {
             };
             // The receiver is kept beside the sender.
             let _ = self.sender.send(drawn);
-            if let Some(wake) = &self.wake {
-                wake();
-            }
+            notify_wake(&self.wanted, self.wake.as_ref());
             return true;
         }
         self.wanted
@@ -808,6 +813,7 @@ fn next_job(wanted: &Wanted) -> Option<JobRequest> {
         if let Some(key) = asked.revalidate.keys().next().cloned()
             && let Some(previous) = asked.revalidate.remove(&key)
         {
+            asked.revalidating_in_flight += 1;
             return Some(JobRequest {
                 theme: key.0,
                 key: key.1,
@@ -950,6 +956,40 @@ fn resolve_icon(
     }
 }
 
+fn notify_wake(wanted: &Wanted, wake: Option<&Wake>) {
+    let Some(wake) = wake else {
+        return;
+    };
+    if !wanted.wake_pending.swap(true, Ordering::SeqCst) {
+        wake();
+    }
+}
+
+fn deliver_drawn(
+    wanted: &Wanted,
+    sender: &mpsc::Sender<Drawn>,
+    wake: Option<&Wake>,
+    drawn: Drawn,
+    is_revalidation: bool,
+) -> bool {
+    let changed = matches!(drawn.outcome, Outcome::Loaded { .. } | Outcome::Missing);
+    let sent = sender.send(drawn).is_ok();
+    let batch_done = if is_revalidation {
+        let mut asked = wanted.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        asked.revalidating_in_flight = asked.revalidating_in_flight.saturating_sub(1);
+        asked.revalidate.is_empty() && asked.revalidating_in_flight == 0
+    } else {
+        true
+    };
+    if !sent {
+        return false;
+    }
+    if changed || batch_done {
+        notify_wake(wanted, wake);
+    }
+    true
+}
+
 fn draw_wanted(wanted: &Wanted, sender: &mpsc::Sender<Drawn>, wake: Option<&Wake>) {
     // Below what is on screen, which a burst of icons on every core would
     // otherwise hold up, though never left without a share, as a canvas
@@ -965,6 +1005,7 @@ fn draw_wanted(wanted: &Wanted, sender: &mpsc::Sender<Drawn>, wake: Option<&Wake
         };
         watch::follow(&job.theme, &icons, wake);
         let revision = icons.loaded_revision();
+        let is_revalidation = job.previous.is_some();
         let (outcome, accent) = resolve_icon(
             &icons,
             &job.key.0,
@@ -979,11 +1020,8 @@ fn draw_wanted(wanted: &Wanted, sender: &mpsc::Sender<Drawn>, wake: Option<&Wake
             revision,
             key: job.key,
         };
-        if sender.send(drawn).is_err() {
+        if !deliver_drawn(wanted, sender, wake, drawn, is_revalidation) {
             return;
-        }
-        if let Some(wake) = wake {
-            wake();
         }
     }
 }
@@ -1771,5 +1809,99 @@ mod tests {
         let (changed, _) =
             resolve_file(&file, false, drawing, 0, Some(&prev)).expect("updated svg");
         assert!(matches!(changed, Outcome::Loaded { .. }));
+    }
+
+    #[test]
+    fn revalidation_coalesces_wakes_for_unchanged_and_burst_updates() {
+        use std::sync::atomic::AtomicUsize;
+
+        const COUNT: usize = 24;
+
+        let wanted = Wanted::default();
+        let (sender, receiver) = mpsc::channel();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let wake_counter = Arc::clone(&wakes);
+        let wake: Wake = Arc::new(move || {
+            wake_counter.fetch_add(1, Ordering::SeqCst);
+        });
+
+        // Queue 24 cached icons for revalidation.
+        {
+            let mut asked = wanted.asked.lock().unwrap();
+            for i in 0..COUNT {
+                asked.revalidate.insert(
+                    (
+                        "Meridian".to_owned(),
+                        (vec![format!("icon-{i}")], at_one((16, 16))),
+                    ),
+                    Revalidate {
+                        source: None,
+                        has_icon: true,
+                    },
+                );
+            }
+        }
+
+        // First 23 unchanged outcomes must not wake the main loop; final one wakes once.
+        for i in 0..COUNT {
+            let job = next_job(&wanted).expect("queued revalidation job");
+            assert!(job.previous.is_some());
+            assert!(deliver_drawn(
+                &wanted,
+                &sender,
+                Some(&wake),
+                Drawn {
+                    theme: job.theme,
+                    revision: 1,
+                    key: job.key,
+                    outcome: Outcome::Unchanged { source: None },
+                    accent: None,
+                },
+                true,
+            ));
+            let expected_wakes = usize::from(i + 1 == COUNT);
+            assert_eq!(wakes.load(Ordering::SeqCst), expected_wakes);
+        }
+        assert_eq!(receiver.try_iter().count(), COUNT);
+
+        // Clearing wake_pending (as take_up does) re-arms coalesced waking for changed bursts.
+        wanted.wake_pending.store(false, Ordering::SeqCst);
+        {
+            let mut asked = wanted.asked.lock().unwrap();
+            for i in 0..5 {
+                asked.revalidate.insert(
+                    (
+                        "Meridian".to_owned(),
+                        (vec![format!("changed-{i}")], at_one((16, 16))),
+                    ),
+                    Revalidate {
+                        source: None,
+                        has_icon: true,
+                    },
+                );
+            }
+        }
+        for _ in 0..5 {
+            let job = next_job(&wanted).expect("changed revalidation job");
+            assert!(deliver_drawn(
+                &wanted,
+                &sender,
+                Some(&wake),
+                Drawn {
+                    theme: job.theme,
+                    revision: 2,
+                    key: job.key,
+                    outcome: Outcome::Missing,
+                    accent: None,
+                },
+                true,
+            ));
+        }
+        assert_eq!(
+            wakes.load(Ordering::SeqCst),
+            2,
+            "5 changed icons before take_up must coalesce to a single wake"
+        );
+        assert_eq!(receiver.try_iter().count(), 5);
     }
 }
