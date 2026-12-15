@@ -177,7 +177,10 @@ impl Demuxer {
 
     fn parse_pmt(&mut self, payload: &[u8]) -> Result<(), TsError> {
         let section = psi_section(payload, 0x02)?;
-        let info_length = usize::from(u16::from_be_bytes([section[10] & 0x0f, section[11]]));
+        let info = section
+            .get(10..12)
+            .ok_or(TsError::Malformed("PMT section"))?;
+        let info_length = usize::from(u16::from_be_bytes([info[0] & 0x0f, info[1]]));
         let mut entries = section
             .get(12 + info_length..)
             .ok_or(TsError::Malformed("PMT program info"))?;
@@ -289,13 +292,13 @@ impl Demuxer {
     /// starts one wrap up so timestamps just before it stay positive.
     fn unwrap_pts(&mut self, pts: u64) -> u64 {
         let unwrapped = match self.last_pts {
-            None => pts + PTS_WRAP,
+            None => pts.saturating_add(PTS_WRAP),
             Some(last) => {
                 let ahead = pts.wrapping_sub(last) & (PTS_WRAP - 1);
                 if ahead < PTS_WRAP / 2 {
-                    last + ahead
+                    last.saturating_add(ahead)
                 } else {
-                    last - (PTS_WRAP - ahead)
+                    last.saturating_sub(PTS_WRAP - ahead)
                 }
             }
         };
@@ -825,5 +828,44 @@ pub(crate) mod tests {
             opus_frame(&[0x12, 0x34, 0]),
             Err(TsError::Malformed(_))
         ));
+    }
+
+    #[test]
+    fn short_pmt_section_is_rejected_without_panicking() {
+        let mut pat_cc = 0;
+        let mut map_cc = 0;
+        let pat_bytes = section(0x00, &[0, 1, 0xe0 | (PMT_PID >> 8) as u8, PMT_PID as u8]);
+        let pat = packets(PAT_PID, &pat_bytes, &mut pat_cc);
+        // Pointer field 0, table_id 0x02 (PMT), section_length 9..=12 leaves
+        // 8..=11 bytes after stripping the 4-byte CRC, shorter than the 12-byte
+        // PMT header.
+        for section_length in 9u16..=12 {
+            let mut pmt_payload = vec![
+                0x00,
+                0x02,
+                0xb0 | ((section_length >> 8) as u8),
+                section_length as u8,
+            ];
+            pmt_payload.resize(1 + 3 + usize::from(section_length), 0);
+            let pmt = packets(PMT_PID, &pmt_payload, &mut map_cc);
+            let mut input = pat.clone();
+            input.extend_from_slice(&pmt);
+            assert!(
+                matches!(demux(&input), Err(TsError::Malformed(_))),
+                "section_length={section_length}"
+            );
+        }
+    }
+
+    #[test]
+    fn repeated_backward_pts_steps_do_not_underflow() {
+        let mut demuxer = Demuxer::default();
+        let step = (PTS_WRAP / 2) - 10;
+        let mut pts = 100u64;
+        for _ in 0..8 {
+            let unwrapped = demuxer.unwrap_pts(pts);
+            assert!(unwrapped < u64::MAX / 2, "unwrapped={unwrapped}");
+            pts = pts.wrapping_sub(step) & (PTS_WRAP - 1);
+        }
     }
 }
