@@ -15,14 +15,13 @@ include = ["src/**", "LICENSE-MIT", "LICENSE-APACHE", "README.md"]
 libc.workspace = true
 meridian-dirs.workspace = true
 meridian-files.workspace = true
-rustix = { workspace = true, features = ["fs", "process", "system"] }
+rustix = { workspace = true, features = ["event", "fs", "process", "system"] }
 serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 zbus.workspace = true
 
 [dev-dependencies]
-rustix = { workspace = true, features = ["event"] }
 tempfile.workspace = true
 
 [lints]

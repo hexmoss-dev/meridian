@@ -4,11 +4,19 @@
 
 use std::{
     collections::HashMap,
-    os::{fd::OwnedFd, unix::process::CommandExt},
-    process::{Command, Stdio},
+    io,
+    os::{
+        fd::{AsFd, OwnedFd},
+        unix::process::CommandExt,
+    },
+    process::{Child, Command, Stdio},
+    sync::{Arc, Mutex, PoisonError},
 };
 
-use rustix::process::{Pid, PidfdFlags, pidfd_open};
+use rustix::{
+    event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll},
+    process::{Pid, PidfdFlags, pidfd_open},
+};
 use zbus::zvariant::Value;
 
 use crate::{Action, DesktopEntry, Target, defaults::Associations, mime::Database, terminal};
@@ -204,6 +212,102 @@ fn build_command(
     (process, scoped)
 }
 
+struct PendingChild {
+    child: Child,
+    pidfd: Option<OwnedFd>,
+}
+
+struct Reaper {
+    incoming: Arc<Mutex<Vec<PendingChild>>>,
+    wake: OwnedFd,
+}
+
+impl Reaper {
+    fn start() -> io::Result<Self> {
+        let wake = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?;
+        let wake_thread = wake.try_clone()?;
+        let incoming = Arc::new(Mutex::new(Vec::new()));
+        let incoming_thread = Arc::clone(&incoming);
+        std::thread::Builder::new()
+            .name("launched-reaper".to_owned())
+            .spawn(move || reap_loop(&incoming_thread, &wake_thread))?;
+        Ok(Self { incoming, wake })
+    }
+
+    fn watch(&self, child: Child, pidfd: Option<OwnedFd>) {
+        self.incoming
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(PendingChild { child, pidfd });
+        if let Err(error) = rustix::io::write(&self.wake, &1u64.to_ne_bytes())
+            && error != rustix::io::Errno::AGAIN
+        {
+            tracing::warn!("launched-reaper wake write failed: {error}");
+        }
+    }
+}
+
+static REAPER: Mutex<Option<Reaper>> = Mutex::new(None);
+
+fn reap_in_background(child: Child, pidfd: Option<OwnedFd>) -> io::Result<()> {
+    let mut slot = REAPER.lock().unwrap_or_else(PoisonError::into_inner);
+    if slot.is_none() {
+        *slot = Some(Reaper::start()?);
+    }
+    if let Some(reaper) = slot.as_ref() {
+        reaper.watch(child, pidfd);
+    }
+    Ok(())
+}
+
+fn drain_exited(children: &mut Vec<PendingChild>) {
+    children.retain_mut(|pending| matches!(pending.child.try_wait(), Ok(None)));
+}
+
+fn poll_children(wake: &OwnedFd, children: &[PendingChild]) {
+    let mut pollfds = Vec::with_capacity(children.len() + 1);
+    pollfds.push(PollFd::new(wake, PollFlags::IN));
+    let mut all_have_pidfd = true;
+    for pending in children {
+        if let Some(fd) = pending.pidfd.as_ref() {
+            pollfds.push(PollFd::new(fd, PollFlags::IN));
+        } else {
+            all_have_pidfd = false;
+        }
+    }
+    let fallback = (!all_have_pidfd).then_some(Timespec {
+        tv_sec: 0,
+        tv_nsec: 250_000_000,
+    });
+    match poll(&mut pollfds, fallback.as_ref()) {
+        Ok(_) | Err(rustix::io::Errno::INTR) => {}
+        Err(error) => {
+            tracing::warn!("launched-reaper poll failed: {error}");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+    if !pollfds[0].revents().is_empty() {
+        let mut drained = [0u8; 8];
+        if let Err(error) = rustix::io::read(wake, &mut drained)
+            && error != rustix::io::Errno::AGAIN
+        {
+            tracing::warn!("launched-reaper wake read failed: {error}");
+        }
+    }
+}
+
+fn reap_loop(incoming: &Mutex<Vec<PendingChild>>, wake: &OwnedFd) {
+    let mut children = Vec::new();
+    loop {
+        {
+            let mut queued = incoming.lock().unwrap_or_else(PoisonError::into_inner);
+            children.append(&mut queued);
+        }
+        drain_exited(&mut children);
+        poll_children(wake, &children);
+    }
+}
+
 /// Runs `command` as `app`, as [`launch`] runs its command lines: for
 /// one put together of its command line and more.
 ///
@@ -227,19 +331,16 @@ pub fn run(
         return Err(Error::NoCommand(app.id().to_owned()));
     };
     let (mut process, scoped) = build_command(app, program, arguments, launch);
-    let mut child = process
+    let child = process
         .spawn()
         .map_err(|error| Error::Spawn(app.id().to_owned(), error))?;
     let pid = child.id();
     let pidfd =
         Pid::from_raw(pid.cast_signed()).and_then(|pid| pidfd_open(pid, PidfdFlags::empty()).ok());
-    // Waited for apart, so it leaves no zombie once it ends.
-    let waited = std::thread::Builder::new()
-        .name("launched".to_owned())
-        .spawn(move || {
-            let _ = child.wait();
-        });
-    if let Err(error) = waited {
+    let reaper_pidfd = pidfd
+        .as_ref()
+        .and_then(|fd| fd.as_fd().try_clone_to_owned().ok());
+    if let Err(error) = reap_in_background(child, reaper_pidfd) {
         tracing::warn!("{} is not waited for: {error}", app.id());
     }
     Ok(Launched { pid, pidfd, scoped })
@@ -327,5 +428,76 @@ mod tests {
             ("WAYLAND_DISPLAY".to_owned(), Some("wayland-1".to_owned())),
             ("WATCHDOG_USEC".to_owned(), None),
         ]));
+    }
+
+    #[test]
+    fn shared_reaper_reaps_children_without_thread_per_child() {
+        let key_file = crate::KeyFile::parse(
+            "[Desktop Entry]\nType=Application\nName=Reaper\nExec=/bin/sh -c true\n",
+        );
+        let app = DesktopEntry::of(
+            "org.example.Reaper",
+            std::path::Path::new("/tmp/org.example.Reaper.desktop"),
+            key_file,
+        )
+        .expect("desktop entry");
+        let launch = Launch::default();
+
+        // Warm the single shared reaper thread once.
+        let warmup = run(
+            &app,
+            vec!["/bin/sh".into(), "-c".into(), "true".into()],
+            &launch,
+        )
+        .expect("warmup launch");
+        if let Some(fd) = warmup.pidfd.as_ref() {
+            let mut fds = [PollFd::new(fd, PollFlags::IN)];
+            let timeout = Timespec {
+                tv_sec: 5,
+                tv_nsec: 0,
+            };
+            poll(&mut fds, Some(&timeout)).expect("warmup pidfd poll");
+        }
+
+        let count_reaper_threads = || -> usize {
+            std::fs::read_dir("/proc/self/task")
+                .expect("read /proc/self/task")
+                .filter_map(Result::ok)
+                .filter(|entry| {
+                    std::fs::read_to_string(entry.path().join("comm"))
+                        .is_ok_and(|comm| comm.trim() == "launched-reaper")
+                })
+                .count()
+        };
+        assert_eq!(count_reaper_threads(), 1);
+
+        let launched: Vec<Launched> = (0..4)
+            .map(|_| {
+                run(
+                    &app,
+                    vec!["/bin/sh".into(), "-c".into(), "sleep 0.05".into()],
+                    &launch,
+                )
+                .expect("child launch")
+            })
+            .collect();
+        assert_eq!(
+            count_reaper_threads(),
+            1,
+            "launching multiple children must share one reaper thread"
+        );
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        for child in &launched {
+            let pid = Pid::from_raw(child.pid.cast_signed()).expect("valid pid");
+            while rustix::process::test_kill_process(pid).is_ok() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "child {} was not reaped in time",
+                    child.pid
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
     }
 }
