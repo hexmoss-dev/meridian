@@ -6,7 +6,7 @@ use meridian_text::Typesetter;
 use super::index;
 use crate::{
     tree::{Node, Place},
-    view::{Axis, Cell},
+    view::{Align, Axis, Cell},
 };
 
 pub(super) fn wrap_places<M>(
@@ -221,11 +221,21 @@ impl<M> Node<M> {
             |child| !child.left_out,
             typesetter,
         );
+        let spans = edges(&sizes, spacing);
+        if along == Axis::Across
+            && self
+                .children
+                .iter()
+                .any(|child| !child.left_out && child.layout.align[1] == Align::Baseline)
+        {
+            self.allocate_row_baseline(&spans, whole, typesetter);
+            return;
+        }
         for (child, (start, end)) in self
             .children
             .iter_mut()
             .filter(|child| !child.left_out)
-            .zip(edges(&sizes, spacing))
+            .zip(spans)
         {
             let place = match along {
                 Axis::Across => Place {
@@ -236,6 +246,47 @@ impl<M> Node<M> {
                 Axis::Down => Place {
                     y: start,
                     height: end - start,
+                    ..whole
+                },
+            };
+            child.allocate(place, typesetter);
+        }
+    }
+
+    fn allocate_row_baseline(
+        &mut self,
+        spans: &[(f32, f32)],
+        whole: Place,
+        typesetter: &mut Typesetter,
+    ) {
+        let widths: Vec<Option<f32>> = spans.iter().map(|&(s, e)| Some(e - s)).collect();
+        let baselines = self.row_baselines(&widths, typesetter);
+        let shared = baselines
+            .as_ref()
+            .map(|row| row.shared_baseline(whole.height));
+        for (idx, (child, &(start, end))) in self
+            .children
+            .iter_mut()
+            .filter(|child| !child.left_out)
+            .zip(spans)
+            .enumerate()
+        {
+            let child_base = baselines
+                .as_ref()
+                .and_then(|row| row.children.get(idx).copied().flatten());
+            let place = match (shared, child_base) {
+                (Some(shared_base), Some(base)) => {
+                    let y = (shared_base - base).max(0.0);
+                    Place {
+                        x: start,
+                        y: whole.y + y,
+                        width: end - start,
+                        height: (whole.height - y).max(0.0),
+                    }
+                }
+                _ => Place {
+                    x: start,
+                    width: end - start,
                     ..whole
                 },
             };

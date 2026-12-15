@@ -232,13 +232,30 @@ impl Text {
             .or(self.whole.as_ref())
     }
 
+    pub(super) fn baseline(
+        &mut self,
+        width: Option<f32>,
+        height: f32,
+        typesetter: &mut Typesetter,
+    ) -> Option<f32> {
+        let set = match width {
+            Some(width) => {
+                self.fit(width, typesetter);
+                self.shown()?
+            }
+            None => self.whole(typesetter),
+        };
+        let baseline = set.baseline?;
+        Some(((height - set.height) / 2.0).floor() + baseline)
+    }
+
     /// Where its text is drawn from in a place `width` by `height`, put
     /// along it as `aligned` says.
     pub(crate) fn origin(&self, width: f32, height: f32, aligned: Align) -> Option<(f32, f32)> {
         let set = self.shown()?;
         let room = width - set.width;
         let x = match aligned {
-            Align::Start => 0.0,
+            Align::Start | Align::Baseline => 0.0,
             Align::End => room.floor(),
             Align::Center | Align::Fill => (room / 2.0).floor(),
             Align::Fraction(share) => (room * share.clamp(0.0, 1.0)).floor(),
