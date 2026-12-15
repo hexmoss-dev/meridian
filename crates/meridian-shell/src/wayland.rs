@@ -23,6 +23,11 @@ use std::{
     thread,
 };
 
+use meridian_locale::tr;
+use meridian_protocols::idle_inhibit::client::{
+    meridian_idle_inhibit_v1::MeridianIdleInhibitV1,
+    meridian_idle_inhibitor_v1::MeridianIdleInhibitorV1,
+};
 use meridian_toolkit::{Dmabuf, Image};
 use wayland_client::{
     Connection, Dispatch, EventQueue, QueueHandle, WEnum,
@@ -221,7 +226,39 @@ type Listener = Rc<dyn Fn(Change)>;
 struct Awake {
     surface: Option<WlSurface>,
     wanted: bool,
+    global_inhibitor: Option<MeridianIdleInhibitorV1>,
     inhibitor: Option<ZwpIdleInhibitorV1>,
+    sleep_lock: Option<OwnedFd>,
+    sleep_inhibiting: bool,
+    sleep_generation: u64,
+}
+
+impl Awake {
+    fn begin_sleep_inhibit(&mut self) -> Option<u64> {
+        if !self.wanted || self.sleep_lock.is_some() || self.sleep_inhibiting {
+            return None;
+        }
+        self.sleep_inhibiting = true;
+        Some(self.sleep_generation)
+    }
+
+    fn finish_sleep_inhibit(&mut self, generation: u64, fd: Option<OwnedFd>) -> bool {
+        self.sleep_inhibiting = false;
+        if !self.wanted || generation != self.sleep_generation {
+            return false;
+        }
+        if let Some(fd) = fd {
+            self.sleep_lock = Some(fd);
+            return true;
+        }
+        false
+    }
+
+    fn clear_sleep_inhibit(&mut self) {
+        self.sleep_generation = self.sleep_generation.wrapping_add(1);
+        self.sleep_inhibiting = false;
+        self.sleep_lock = None;
+    }
 }
 
 /// What [`Wayland::connect_changed`] gives to stop listening with.
@@ -234,9 +271,10 @@ pub struct Wayland {
     queue: RefCell<EventQueue<State>>,
     state: RefCell<State>,
     seat: Option<WlSeat>,
-    awake: RefCell<Awake>,
+    awake: Rc<RefCell<Awake>>,
     manager: Option<ZwlrForeignToplevelManagerV1>,
     workspace_manager: Option<ExtWorkspaceManagerV1>,
+    global_idle_inhibit: Option<MeridianIdleInhibitV1>,
     idle_inhibit: Option<ZwpIdleInhibitManagerV1>,
     clipboard: Option<Clipboard>,
     typist: Option<RefCell<meridian_typing::Typist>>,
@@ -272,9 +310,10 @@ impl Wayland {
         let seat = display.seat();
         let wayland = Rc::new(Self {
             display: display.clone(),
-            awake: RefCell::default(),
+            awake: Rc::default(),
             manager: globals.bind(&handle, 1..=3, ()).ok(),
             workspace_manager: globals.bind(&handle, 1..=1, ()).ok(),
+            global_idle_inhibit: globals.bind(&handle, 1..=1, ()).ok(),
             idle_inhibit: globals.bind(&handle, 1..=1, ()).ok(),
             clipboard: globals
                 .bind(&handle, 1..=1, ())
@@ -414,8 +453,9 @@ impl Wayland {
         }
     }
 
-    /// Keeps the session from going idle while `awake`, through an idle
-    /// inhibitor on the surface the shell always shows.
+    /// Keeps the session from going idle or suspending while `awake`,
+    /// holding a session-wide compositor inhibitor (falling back to a
+    /// surface-bound inhibitor if unavailable) and a logind sleep block lock.
     pub fn keep_awake(&self, awake: bool) {
         self.awake.borrow_mut().wanted = awake;
         self.inhibit_idle();
@@ -427,7 +467,7 @@ impl Wayland {
     }
 
     /// Takes `surface` as the one the shell always shows, while it is
-    /// shown, for the idle inhibitor to go on.
+    /// shown, for the fallback surface-bound idle inhibitor.
     pub fn always_shows(&self, surface: Option<WlSurface>) {
         let mut awake = self.awake.borrow_mut();
         if awake.surface == surface {
@@ -441,28 +481,57 @@ impl Wayland {
         self.inhibit_idle();
     }
 
-    /// Has an inhibitor on the surface always shown while it is wanted,
-    /// and none otherwise.
+    /// Maintains the compositor idle inhibitor and logind sleep block lock
+    /// while wanted, and releases both otherwise.
     fn inhibit_idle(&self) {
-        let mut awake = self.awake.borrow_mut();
-        match (&awake.surface, awake.wanted, &self.idle_inhibit) {
-            (Some(surface), true, Some(manager)) if awake.inhibitor.is_none() => {
-                let handle = self.state.borrow().handle.clone();
-                awake.inhibitor = Some(manager.create_inhibitor(surface, &handle, ()));
-            }
-            (_, false, _) => {
+        let sleep_generation = {
+            let mut awake = self.awake.borrow_mut();
+            if awake.wanted {
+                if let Some(manager) = &self.global_idle_inhibit {
+                    if awake.global_inhibitor.is_none() {
+                        let handle = self.state.borrow().handle.clone();
+                        awake.global_inhibitor = Some(manager.inhibit(&handle, ()));
+                    }
+                } else if let (Some(surface), Some(manager)) = (&awake.surface, &self.idle_inhibit)
+                    && awake.inhibitor.is_none()
+                {
+                    let handle = self.state.borrow().handle.clone();
+                    awake.inhibitor = Some(manager.create_inhibitor(surface, &handle, ()));
+                }
+                awake.begin_sleep_inhibit()
+            } else {
+                if let Some(inhibitor) = awake.global_inhibitor.take() {
+                    inhibitor.destroy();
+                }
                 if let Some(inhibitor) = awake.inhibitor.take() {
                     inhibitor.destroy();
                 }
+                awake.clear_sleep_inhibit();
+                None
             }
-            _ => {}
+        };
+        if let Some(generation) = sleep_generation {
+            let awake = Rc::downgrade(&self.awake);
+            meridian_loop::spawn(async move {
+                let held = crate::session::inhibit("sleep", &tr!("keep-awake")).await;
+                let Some(awake) = awake.upgrade() else {
+                    return;
+                };
+                let fd = match held {
+                    Ok(fd) => Some(fd),
+                    Err(error) => {
+                        tracing::warn!("keep awake could not inhibit sleep: {error}");
+                        None
+                    }
+                };
+                awake.borrow_mut().finish_sleep_inhibit(generation, fd);
+            });
         }
-        drop(awake);
         self.flush();
     }
 
     pub fn can_inhibit_idle(&self) -> bool {
-        self.idle_inhibit.is_some()
+        self.global_idle_inhibit.is_some() || self.idle_inhibit.is_some()
     }
 
     /// Done once what the compositor sent before now is dispatched, for
@@ -1123,8 +1192,58 @@ impl Dispatch<MeridianWindowBoxesV1, ()> for State {
 }
 
 delegate_noop!(State: ignore MeridianWindowIconsV1);
+delegate_noop!(State: ignore MeridianIdleInhibitV1);
+delegate_noop!(State: ignore MeridianIdleInhibitorV1);
 delegate_noop!(State: ignore ZwpIdleInhibitManagerV1);
 delegate_noop!(State: ignore ZwpIdleInhibitorV1);
 delegate_noop!(State: ignore WlShm);
 delegate_noop!(State: WlShmPool);
 delegate_noop!(State: ignore WlBuffer);
+
+impl Drop for Wayland {
+    fn drop(&mut self) {
+        let mut awake = self.awake.borrow_mut();
+        if let Some(inhibitor) = awake.global_inhibitor.take() {
+            inhibitor.destroy();
+        }
+        if let Some(inhibitor) = awake.inhibitor.take() {
+            inhibitor.destroy();
+        }
+        awake.clear_sleep_inhibit();
+        drop(awake);
+        self.flush();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixStream;
+
+    use super::*;
+
+    #[test]
+    fn awake_drops_late_sleep_inhibitor_after_toggled_off() {
+        let mut awake = Awake {
+            wanted: true,
+            ..Awake::default()
+        };
+        let generation = awake.begin_sleep_inhibit().expect("starts inhibit");
+        assert!(
+            awake.begin_sleep_inhibit().is_none(),
+            "in-flight inhibit is not duplicated"
+        );
+
+        awake.wanted = false;
+        awake.clear_sleep_inhibit();
+
+        let fd = OwnedFd::from(UnixStream::pair().expect("socket pair").0);
+        assert!(!awake.finish_sleep_inhibit(generation, Some(fd)));
+        assert!(awake.sleep_lock.is_none());
+
+        awake.wanted = true;
+        let next = awake.begin_sleep_inhibit().expect("re-acquires inhibit");
+        let fd = OwnedFd::from(UnixStream::pair().expect("socket pair").0);
+        assert!(awake.finish_sleep_inhibit(next, Some(fd)));
+        assert!(awake.sleep_lock.is_some());
+    }
+}

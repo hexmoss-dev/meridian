@@ -49,10 +49,12 @@ impl PowerButton {
         // As the lock does before the machine sleeps.
         let lock = config::get::<groups::Privacy>().automatic_screen_lock;
         if meridian_device::current().handheld() {
-            if lock {
-                session::lock();
-            }
-            meridian_control::tell("output power off");
+            meridian_loop::spawn(async move {
+                if lock {
+                    session::lock_and_wait().await;
+                }
+                meridian_control::tell("output power off");
+            });
             return;
         }
         let method = match config::get::<groups::Power>().power_button {
@@ -63,7 +65,7 @@ impl PowerButton {
             if let Err(error) = session::logind(method).await {
                 tracing::warn!("{method} failed, so the displays only go dark: {error}");
                 if lock {
-                    session::lock();
+                    session::lock_and_wait().await;
                 }
                 meridian_control::tell("output power off");
             }
