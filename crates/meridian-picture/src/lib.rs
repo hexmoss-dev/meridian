@@ -4,8 +4,10 @@
 //! shows it.
 
 mod dimensions;
+mod shrink;
 
 pub use dimensions::dimensions;
+pub use shrink::{shrunk, shrunk_to};
 
 use std::{
     ffi::OsStr,

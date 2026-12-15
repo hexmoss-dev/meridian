@@ -1644,7 +1644,16 @@ fn png_of((width, height, stride, alpha, bits, given, pixels): Image) -> Option<
     {
         return None;
     }
-    let (width, height, packed) = shrunk(width, height, stride, usize::from(channels), &pixels);
+    let factor = width.max(height).div_ceil(MAX_PICTURE_SIDE).max(1);
+    let (width, height, packed) = meridian_picture::shrunk_to(
+        width,
+        height,
+        stride,
+        usize::from(channels),
+        &pixels,
+        width.div_ceil(factor),
+        height.div_ceil(factor),
+    );
     let mut png = Vec::new();
     let mut encoder = png::Encoder::new(&mut png, width, height);
     encoder.set_color(if alpha {
@@ -1663,46 +1672,6 @@ fn png_of((width, height, stride, alpha, bits, given, pixels): Image) -> Option<
 /// more than 32 pixels across, and this keeps it sharp at any display's
 /// scale; larger images are scaled down before encoding.
 const MAX_PICTURE_SIDE: u32 = 256;
-
-fn shrunk(
-    width: u32,
-    height: u32,
-    stride: usize,
-    channels: usize,
-    pixels: &[u8],
-) -> (u32, u32, Vec<u8>) {
-    let factor = width.max(height).div_ceil(MAX_PICTURE_SIDE).max(1);
-    let (kept_width, kept_height) = (width.div_ceil(factor), height.div_ceil(factor));
-    let pixel = |x: u32, y: u32| {
-        let at = y as usize * stride + x as usize * channels;
-        &pixels[at..at + channels]
-    };
-    let mut packed = Vec::with_capacity(kept_width as usize * kept_height as usize * channels);
-    for y in 0..kept_height {
-        for x in 0..kept_width {
-            let (mut colour, mut weight, mut count) = ([0_u64; 3], 0_u64, 0_u64);
-            for under_y in y * factor..((y + 1) * factor).min(height) {
-                for under_x in x * factor..((x + 1) * factor).min(width) {
-                    let under = pixel(under_x, under_y);
-                    let alpha = under.get(3).map_or(1, |&alpha| u64::from(alpha));
-                    for (sum, &value) in colour.iter_mut().zip(under) {
-                        *sum += u64::from(value) * alpha;
-                    }
-                    weight += alpha;
-                    count += 1;
-                }
-            }
-            let mean = |sum: u64, of: u64| {
-                u8::try_from((sum + of / 2) / of.max(1)).expect("a mean of bytes is a byte")
-            };
-            packed.extend(colour.map(|sum| mean(sum, weight)));
-            if channels == 4 {
-                packed.push(mean(weight, count));
-            }
-        }
-    }
-    (kept_width, kept_height, packed)
-}
 
 pub fn ago(time: i64) -> String {
     let minutes = (jiff::Timestamp::now().as_microsecond() - time) / 60_000_000;
