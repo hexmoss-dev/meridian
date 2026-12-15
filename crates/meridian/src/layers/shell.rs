@@ -1,7 +1,10 @@
 //! wlr-layer-shell: what a layer surface asks for, checked as the protocol
 //! asks, and the configures it is sent and acks.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+};
 
 use wayland_protocols::xdg::shell::server::xdg_popup::XdgPopup;
 use wayland_protocols_wlr::layer_shell::v1::server::{
@@ -29,6 +32,9 @@ use crate::{
 
 const VERSION: u32 = 5;
 const ON_DEMAND_SINCE: u32 = 4;
+/// Covers several seconds of rapid layer-surface reconfigures while bounding
+/// memory for clients that stop sending `ack_configure`.
+const MAX_PENDING_CONFIGURES: usize = 1024;
 
 pub fn create_global(display: &DisplayHandle) {
     display.create_global::<State, ZwlrLayerShellV1, _>(VERSION, ShellGlobal);
@@ -257,9 +263,7 @@ impl LayerSurface {
                 return None;
             }
             let serial = Serial::next();
-            role.configured = true;
-            role.told = Some(size);
-            role.sent.push(serial);
+            role.record_sent(serial, size);
             Some(serial)
         });
         if let Some(serial) = serial {
@@ -273,13 +277,33 @@ impl LayerSurface {
 #[derive(Debug)]
 struct Role(Mutex<Configures>);
 
+#[derive(Debug, Default)]
+struct PendingSerials(VecDeque<Serial>);
+
+impl PendingSerials {
+    fn push(&mut self, serial: Serial) {
+        if self.0.len() >= MAX_PENDING_CONFIGURES {
+            self.0.pop_front();
+        }
+        self.0.push_back(serial);
+    }
+
+    fn ack(&mut self, serial: Serial) -> bool {
+        let Some(at) = self.0.iter().position(|&sent| sent == serial) else {
+            return false;
+        };
+        self.0.drain(..=at);
+        true
+    }
+}
+
 #[derive(Debug)]
 struct Configures {
     object: Weak<ZwlrLayerSurfaceV1>,
     made_on: Layer,
     configured: bool,
     told: Option<Size<i32, Logical>>,
-    sent: Vec<Serial>,
+    sent: PendingSerials,
     acked: bool,
     mapped: bool,
 }
@@ -291,10 +315,24 @@ impl Configures {
             made_on,
             configured: false,
             told: None,
-            sent: Vec::new(),
+            sent: PendingSerials::default(),
             acked: false,
             mapped: false,
         }
+    }
+
+    fn record_sent(&mut self, serial: Serial, size: Size<i32, Logical>) {
+        self.configured = true;
+        self.told = Some(size);
+        self.sent.push(serial);
+    }
+
+    fn ack_serial(&mut self, serial: Serial) -> bool {
+        if !self.sent.ack(serial) {
+            return false;
+        }
+        self.acked = true;
+        true
     }
 }
 
@@ -520,10 +558,7 @@ impl Object {
         let acked = with_states(&self.surface, |states| {
             let role = states.data_map.get::<Role>()?;
             let mut role = role.0.lock().expect("a layer surface's role");
-            let at = role.sent.iter().position(|&sent| sent == serial)?;
-            role.sent.drain(..=at);
-            role.acked = true;
-            Some(())
+            role.ack_serial(serial).then_some(())
         });
         if acked.is_none() {
             resource.post_error(
@@ -629,5 +664,27 @@ impl Requests<ZwlrLayerSurfaceV1> for Object {
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &ZwlrLayerSurfaceV1) {
         state.dismiss_popups_of(&self.surface);
         state.layer_surface_destroyed(|layer| layer.is(resource));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layer_configures_queue_stays_bounded_when_unacked() {
+        let mut pending = PendingSerials::default();
+        let total = 2048u32;
+        for index in 1..=total {
+            pending.push(Serial::from(index));
+        }
+        assert!(
+            pending.0.len() <= MAX_PENDING_CONFIGURES,
+            "sent queue grew to {}",
+            pending.0.len()
+        );
+        assert!(!pending.ack(Serial::from(1)));
+        assert!(pending.ack(Serial::from(total)));
+        assert!(pending.0.is_empty());
     }
 }
