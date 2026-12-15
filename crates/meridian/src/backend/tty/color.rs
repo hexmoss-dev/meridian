@@ -43,6 +43,22 @@ impl Tty {
         shaded
     }
 
+    /// Checks whether `output` can switch to `mode` without mutating state.
+    pub fn check_mode(&self, output: &Output, mode: Mode) -> anyhow::Result<()> {
+        if self
+            .virtuals
+            .iter()
+            .any(|display| display.output() == output)
+        {
+            return Ok(());
+        }
+        let screen = self
+            .screen(output)
+            .ok_or_else(|| anyhow!("{} is gone", output.name()))?;
+        listed_mode(&screen.modes, &output.name(), mode)?;
+        Ok(())
+    }
+
     /// Shows a mode the display lists, in buffers of its size.
     pub fn set_mode(&mut self, output: &Output, mode: Mode) -> anyhow::Result<()> {
         if let Some(display) = self
@@ -59,12 +75,7 @@ impl Tty {
             .position(|screen| screen.output == *output)
             .ok_or_else(|| anyhow!("{} is gone", output.name()))?;
         let screen = &mut self.screens[index];
-        let listed = screen
-            .modes
-            .iter()
-            .copied()
-            .find(|&listed| Mode::from(listed) == mode)
-            .ok_or_else(|| anyhow!("{} does not list that mode", output.name()))?;
+        let listed = listed_mode(&screen.modes, &output.name(), mode)?;
         let before = screen.wanted.mode;
         screen.wanted.mode = Some(listed);
         screen.refresh_policy.set_configured(listed);
@@ -129,29 +140,35 @@ impl Tty {
         } else {
             &EIGHT_BIT_FORMATS
         };
-        if !screen
-            .fourcc()
-            .is_some_and(|fourcc| wanted.contains(&fourcc))
-        {
-            screen
-                .make_swapchain(&self.device, &mut self.gpu, wanted, true)
-                .map_err(|_| {
-                    anyhow!(
-                        "{} cannot be shown in {} bits a channel",
-                        output.name(),
-                        if on { 10 } else { 8 }
-                    )
-                })?;
-        }
-        screen.ten_bit = Some(on);
-        if let Some((low, high)) = screen
+        let bpc_range = screen
             .connector
             .props
             .get("max bpc")
-            .and_then(kms::Prop::range)
-        {
-            screen.wanted.max_bpc = Some(if on { high } else { 8.clamp(low, high) });
-        }
+            .and_then(kms::Prop::range);
+        let name = output.name();
+        with_ten_bit_bpc(
+            screen,
+            |screen| &mut screen.wanted.max_bpc,
+            bpc_range,
+            on,
+            |screen| {
+                if !screen
+                    .fourcc()
+                    .is_some_and(|fourcc| wanted.contains(&fourcc))
+                {
+                    screen
+                        .make_swapchain(&self.device, &mut self.gpu, wanted, true)
+                        .map_err(|_| {
+                            anyhow!(
+                                "{name} cannot be shown in {} bits a channel",
+                                if on { 10 } else { 8 }
+                            )
+                        })?;
+                }
+                Ok::<(), anyhow::Error>(())
+            },
+        )?;
+        screen.ten_bit = Some(on);
         Ok(())
     }
 
@@ -284,4 +301,96 @@ fn shade(screen: &mut Screen, kelvin: f64) -> bool {
     screen.wanted.lut = (size > 0 && kelvin < f64::from(night_light::NEUTRAL))
         .then(|| signal::ramps_lut(&night_light::ramps(kelvin, size)));
     true
+}
+
+fn listed_mode(
+    modes: &[kms::drm::control::Mode],
+    output_name: &str,
+    wanted: Mode,
+) -> anyhow::Result<kms::drm::control::Mode> {
+    modes
+        .iter()
+        .copied()
+        .find(|&listed| Mode::from(listed) == wanted)
+        .ok_or_else(|| anyhow!("{output_name} does not list that mode"))
+}
+
+fn with_ten_bit_bpc<T, E>(
+    state: &mut T,
+    max_bpc: fn(&mut T) -> &mut Option<u64>,
+    range: Option<(u64, u64)>,
+    on: bool,
+    apply: impl FnOnce(&mut T) -> Result<(), E>,
+) -> Result<(), E> {
+    let previous = *max_bpc(state);
+    if let Some((low, high)) = range {
+        *max_bpc(state) = Some(if on { high } else { 8.clamp(low, high) });
+    }
+    let outcome = apply(state);
+    if outcome.is_err() {
+        *max_bpc(state) = previous;
+    }
+    outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{listed_mode, with_ten_bit_bpc};
+    use crate::outputs::Mode;
+
+    #[test]
+    fn set_ten_bit_updates_max_bpc_before_swapchain_test_and_rolls_back_on_error() {
+        let mut wanted = Some(8_u64);
+        let mut observed_during_test = None;
+        let failed: Result<(), &str> = with_ten_bit_bpc(
+            &mut wanted,
+            |bpc| bpc,
+            Some((6, 12)),
+            true,
+            |bpc| {
+                observed_during_test = *bpc;
+                Err("swapchain refused")
+            },
+        );
+        assert!(failed.is_err());
+        assert_eq!(observed_during_test, Some(12));
+        assert_eq!(wanted, Some(8));
+
+        let succeeded: Result<(), &str> = with_ten_bit_bpc(
+            &mut wanted,
+            |bpc| bpc,
+            Some((6, 12)),
+            true,
+            |bpc| {
+                observed_during_test = *bpc;
+                Ok(())
+            },
+        );
+        assert!(succeeded.is_ok());
+        assert_eq!(observed_during_test, Some(12));
+        assert_eq!(wanted, Some(12));
+
+        let eight_bit: Result<(), &str> = with_ten_bit_bpc(
+            &mut wanted,
+            |bpc| bpc,
+            Some((10, 12)),
+            false,
+            |bpc| {
+                observed_during_test = *bpc;
+                Ok(())
+            },
+        );
+        assert!(eight_bit.is_ok());
+        assert_eq!(observed_during_test, Some(10));
+        assert_eq!(wanted, Some(10));
+    }
+
+    #[test]
+    fn listed_mode_rejects_unlisted_modes() {
+        let wanted = Mode {
+            size: (1920, 1080).into(),
+            refresh: 60_000,
+        };
+        assert!(listed_mode(&[], "DP-1", wanted).is_err());
+    }
 }

@@ -270,6 +270,14 @@ impl Backend {
         }
     }
 
+    pub fn check_mode(&self, output: &Output, mode: Mode) -> anyhow::Result<()> {
+        match self {
+            Self::Headless(headless) => headless.check_mode(output, mode),
+            Self::Nested(nested) => nested.check_mode(output, mode),
+            Self::Tty(tty) => tty.check_mode(output, mode),
+        }
+    }
+
     pub fn set_mode(&mut self, output: &Output, mode: Mode) -> anyhow::Result<()> {
         match self {
             Self::Headless(headless) => headless.set_mode(output, mode),

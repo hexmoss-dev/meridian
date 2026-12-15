@@ -46,7 +46,7 @@ use wayland_protocols::{
     },
 };
 
-use self::buffers::{Allocation, Buffers, Picture, Shared};
+use self::buffers::{Allocation, Buffers, Picture, Shared, checked_shm_layout};
 use super::{
     Backend,
     gpu::{Capture, Gpu},
@@ -320,9 +320,22 @@ impl Nested {
         self.flush();
     }
 
+    /// Validates that `output` exists and can accept `mode` without mutating state.
+    pub fn check_mode(&self, output: &Output, mode: Mode) -> anyhow::Result<()> {
+        if !self.screens.iter().any(|screen| screen.output == *output) {
+            return Err(anyhow!("{} is gone", output.name()));
+        }
+        if matches!(self.allocation, Allocation::Memory) {
+            let size = (mode.size.w.unsigned_abs(), mode.size.h.unsigned_abs());
+            checked_shm_layout(size)?;
+        }
+        Ok(())
+    }
+
     /// Draws an output at any size: its window takes the size of what is
     /// drawn into it.
     pub fn set_mode(&mut self, output: &Output, mode: Mode) -> anyhow::Result<()> {
+        self.check_mode(output, mode)?;
         let screen = self
             .screens
             .iter_mut()
@@ -450,8 +463,7 @@ impl Screen {
                 return false;
             }
         };
-        let slot = self.buffers.slot(index);
-        let target = match &slot.picture {
+        let target = match &self.buffers.slot(index).picture {
             Picture::Dmabuf(dmabuf) => match gpu.target(dmabuf) {
                 Ok(target) => target,
                 Err(error) => {
@@ -465,13 +477,13 @@ impl Screen {
         };
         let transform = self.output.current_transform();
         let (width, height) = target.size();
-        let size =
-            transform.transform_size(Size::from((width.cast_signed(), height.cast_signed())));
+        let raw_size = Size::from((width.cast_signed(), height.cast_signed()));
+        let size = transform.transform_size(raw_size);
         let drawn = self.damage.frame(elements, size, age, clear);
         if drawn.is_empty() {
             return false;
         }
-        let damage = drawn.damage.clone();
+        let buffer_damage = damage_in_buffer(&drawn.damage, raw_size, transform);
         // The host waits for the run to end through the buffer's own fence.
         let rendered = gpu
             .renderer
@@ -480,8 +492,8 @@ impl Screen {
                 scene::draw(&mut frame, &drawn, size, transform, clear)?;
                 frame.finish()
             });
-        let copied = match (&rendered, &slot.picture) {
-            (Ok(_), Picture::Memory(shared)) => copy_out(gpu, shared, &damage),
+        let copied = match (&rendered, &mut self.buffers.slot_mut(index).picture) {
+            (Ok(_), Picture::Memory(shared)) => copy_out(gpu, shared, &buffer_damage),
             _ => Ok(()),
         };
         if let Err(error) = rendered {
@@ -498,8 +510,9 @@ impl Screen {
             self.damage.reset();
             return false;
         }
+        let slot = self.buffers.slot(index);
         self.surface.attach(Some(&slot.buffer), 0, 0);
-        for rect in damage {
+        for rect in buffer_damage {
             self.surface
                 .damage_buffer(rect.loc.x, rect.loc.y, rect.size.w, rect.size.h);
         }
@@ -548,28 +561,40 @@ fn shared_on(
     })
 }
 
-fn copy_out(gpu: &mut Gpu, shared: &Shared, damage: &[Rectangle<i32, Physical>]) -> io::Result<()> {
-    let Some(bounds) = damage.iter().copied().reduce(Rectangle::merge) else {
+fn damage_in_buffer(
+    damage: &[Rectangle<i32, Physical>],
+    raw_size: Size<i32, Physical>,
+    transform: Transform,
+) -> Vec<Rectangle<i32, Physical>> {
+    let shown = transform.transform_size(raw_size);
+    let whole = Rectangle::from_size(raw_size);
+    let inverse = transform.invert();
+    damage
+        .iter()
+        .filter_map(|&rect| {
+            whole
+                .intersection(inverse.transform_rect_in(rect, &shown))
+                .filter(|rect| !rect.is_empty())
+        })
+        .collect()
+}
+
+fn copy_out(
+    gpu: &mut Gpu,
+    shared: &mut Shared,
+    buffer_damage: &[Rectangle<i32, Physical>],
+) -> io::Result<()> {
+    let Some(bounds) = buffer_damage.iter().copied().reduce(Rectangle::merge) else {
         return Ok(());
     };
-    let image = crate::renderer::read(&mut gpu.renderer, &shared.texture, bounds)
+    let mut image = crate::renderer::read(&mut gpu.renderer, &shared.texture, bounds)
         .map_err(io::Error::other)?;
-    let stride = shared.texture.size().0 as usize * 4;
+    crate::renderer::rgba_to_bgra_in_place(&mut image.pixels, false);
     let (x, y) = (
         bounds.loc.x.max(0).cast_unsigned() as usize,
         bounds.loc.y.max(0).cast_unsigned() as usize,
     );
-    let width = image.width as usize;
-    for (line, row) in image.pixels.chunks_exact(width * 4).enumerate() {
-        let argb: Vec<u8> = row
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .flat_map(|pixel| [pixel[2], pixel[1], pixel[0], pixel[3]])
-            .collect();
-        let at = (y + line) * stride + x * 4;
-        rustix::io::pwrite(&shared.file, &argb, at as u64)?;
-    }
+    shared.write_region((x, y), image.width as usize, &image.pixels);
     Ok(())
 }
 
@@ -618,16 +643,15 @@ impl Host {
         match picture {
             Picture::Dmabuf(dmabuf) => self.dmabuf_buffer(dmabuf),
             Picture::Memory(shared) => {
-                let (width, height) = shared.texture.size();
-                let (width, height) = (width.cast_signed(), height.cast_signed());
-                let pool =
-                    self.shm
-                        .create_pool(shared.file.as_fd(), width * height * 4, &self.queue, ());
+                let layout = shared.layout;
+                let pool = self
+                    .shm
+                    .create_pool(shared.file.as_fd(), layout.size, &self.queue, ());
                 let buffer = pool.create_buffer(
                     0,
-                    width,
-                    height,
-                    width * 4,
+                    layout.width,
+                    layout.height,
+                    layout.stride,
                     wl_shm::Format::Argb8888,
                     &self.queue,
                     (),
@@ -1253,5 +1277,37 @@ fn scroll_axis(axis: wl_pointer::Axis) -> Axis {
     match axis {
         wl_pointer::Axis::HorizontalScroll => Axis::Horizontal,
         _ => Axis::Vertical,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::damage_in_buffer;
+    use crate::geometry::{Physical, Rectangle, Size, Transform};
+
+    #[test]
+    fn nested_damage_is_inverse_transformed_into_raw_buffer_coordinates() {
+        let raw = Size::<i32, Physical>::from((1800, 2880));
+        let damaged = [Rectangle::<i32, Physical>::new(
+            (2000, 200).into(),
+            (800, 400).into(),
+        )];
+        assert_eq!(
+            damage_in_buffer(&damaged, raw, Transform::_270),
+            vec![Rectangle::<i32, Physical>::new(
+                (1200, 2000).into(),
+                (400, 800).into(),
+            )]
+        );
+        for transform in Transform::ALL {
+            let shown = transform.transform_size(raw);
+            let rect = Rectangle::<i32, Physical>::new((100, 50).into(), (300, 200).into());
+            let expected = transform.invert().transform_rect_in(rect, &shown);
+            assert_eq!(
+                damage_in_buffer(&[rect], raw, transform),
+                vec![expected],
+                "{transform:?}"
+            );
+        }
     }
 }
