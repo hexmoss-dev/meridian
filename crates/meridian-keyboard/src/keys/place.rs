@@ -285,6 +285,7 @@ impl Keys {
         LayerOptions::new()
             .layer(Layer::Overlay)
             .anchor(anchor)
+            .exclusive_zone(-1)
             .margins(margins)
             // Its own keys type through the seat.
             .keyboard(KeyboardInteractivity::None)

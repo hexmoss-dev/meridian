@@ -108,10 +108,9 @@ impl LayerMap {
         for layer in keeping.into_iter().chain(rest) {
             for_tree(layer.wl_surface(), |surface| output.enter(surface));
             let asked = layer.asked();
-            // Docked keys take the dock's place, which gives it up to them.
-            let docked_keys = layer.namespace() == on_screen_keyboard::NAMESPACE
-                && on_screen_keyboard::docked(layer);
-            let mut bounds = if asked.exclusive_zone < 0 || docked_keys {
+            // The on-screen keyboard sits in full output coordinates across every mode.
+            let keys_layer = layer.namespace() == on_screen_keyboard::NAMESPACE;
+            let mut bounds = if asked.exclusive_zone < 0 || keys_layer {
                 whole
             } else {
                 usable

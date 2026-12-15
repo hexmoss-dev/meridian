@@ -705,19 +705,22 @@ fn layer_under(
 ) -> Option<(LayerSurface, SurfaceHit)> {
     let map = map_of(output);
     let within = point - output.current_location().to_f64();
+    let now = Instant::now();
     layers.iter().find_map(|&layer| {
         stacked(&map, layer).into_iter().find_map(|surface| {
             if shell.layer_hidden(surface.namespace(), output) || !keep(&surface) {
                 return None;
             }
             let location = layer_geometry(&surface)?.loc;
-            let (hit, at) = tree_under(
-                surface.wl_surface(),
-                within - location.to_f64(),
-                Point::default(),
-                true,
-            )?;
-            let origin = (output.current_location() + location + at).to_f64();
+            let slid = if surface.namespace() == on_screen_keyboard::NAMESPACE {
+                shell.on_screen_keyboard.slid(&surface, output, now)?
+            } else {
+                Point::default()
+            };
+            let drawn = location.to_f64() + slid;
+            let (hit, at) =
+                tree_under(surface.wl_surface(), within - drawn, Point::default(), true)?;
+            let origin = output.current_location().to_f64() + drawn + at.to_f64();
             Some((surface, (hit, origin)))
         })
     })

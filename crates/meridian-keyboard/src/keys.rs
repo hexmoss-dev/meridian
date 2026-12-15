@@ -360,39 +360,7 @@ impl Keys {
         if clear_presses {
             self.let_go_of_presses();
         }
-        let widest = rows.iter().map(|row| layout::width(row)).max().unwrap_or(0);
-        let middle = widest / 2;
-        let gap = if *split { widest / 2 } else { 0 };
-        let mut keys = Vec::new();
-        for (y, row) in (0..).zip(rows) {
-            let mut x = (widest - layout::width(row)) / 2;
-            for key in row {
-                let end = x + key.width;
-                // Split, a key across the middle goes to the half most of
-                // it is in, but for the space bar, which both halves have.
-                let pieces = if gap == 0 || end <= middle {
-                    vec![(x, key.width)]
-                } else if key.action == Action::Space && x < middle {
-                    vec![(x, middle - x), (middle + gap, end - middle)]
-                } else if x + key.width / 2 < middle {
-                    vec![(x, key.width)]
-                } else {
-                    vec![(x + gap, key.width)]
-                };
-                for (column, span) in pieces {
-                    keys.push(Placed {
-                        key: key.clone(),
-                        column,
-                        span,
-                        row: y,
-                    });
-                }
-                x = end;
-            }
-        }
-        self.grid.keys = keys;
-        self.grid.columns = widest + gap;
-        self.grid.rows = u32::try_from(rows.len()).unwrap_or(0);
+        self.grid = build_grid(rows, *split, self.grid.size);
         self.letter_keys = None;
     }
 
@@ -872,6 +840,45 @@ impl Keys {
         } else {
             overlay![keys].into()
         }
+    }
+}
+
+fn build_grid(rows: &[Vec<Key>], split: bool, size: (f32, f32)) -> Grid {
+    let widest = rows.iter().map(|row| layout::width(row)).max().unwrap_or(0);
+    let middle = widest / 2;
+    let gap = if split { widest / 2 } else { 0 };
+    let mut keys = Vec::new();
+    for (y, row) in (0..).zip(rows) {
+        let mut x = (widest - layout::width(row)) / 2;
+        for key in row {
+            let end = x + key.width;
+            // Split, a key across the middle goes to the half most of
+            // it is in, but for the space bar, which both halves have.
+            let pieces = if gap == 0 || end <= middle {
+                vec![(x, key.width)]
+            } else if key.action == Action::Space && x < middle {
+                vec![(x, middle - x), (middle + gap, end - middle)]
+            } else if x + key.width / 2 < middle {
+                vec![(x, key.width)]
+            } else {
+                vec![(x + gap, key.width)]
+            };
+            for (column, span) in pieces {
+                keys.push(Placed {
+                    key: key.clone(),
+                    column,
+                    span,
+                    row: y,
+                });
+            }
+            x = end;
+        }
+    }
+    Grid {
+        keys,
+        columns: widest + gap,
+        rows: u32::try_from(rows.len()).unwrap_or(0),
+        size,
     }
 }
 
