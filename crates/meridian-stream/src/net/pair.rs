@@ -25,6 +25,8 @@ const DIGITS: u32 = 6;
 const TRIES: u32 = 3;
 const AGAIN_AFTER: Duration = Duration::from_millis(250);
 const GIVE_UP_AFTER: Duration = Duration::from_secs(10);
+/// Hard cap for one peer holding the single pairing slot even if it keeps sending.
+const ATTEMPT_LIMIT: Duration = Duration::from_secs(30);
 /// How long a PC keeps saying it is done, in case that word was lost.
 const LINGER: Duration = Duration::from_secs(2);
 
@@ -297,13 +299,15 @@ pub fn with_client(
     // One client is dealt with at a time; another has to wait for its try.
     let mut peer: Option<(SocketAddr, Trying)> = None;
     let mut heard = started;
+    let mut peer_started = started;
     socket.set_read_timeout(Some(AGAIN_AFTER))?;
     loop {
         if started.elapsed() > patience {
             return Err(PairError::NoAnswer);
         }
-        // Nobody keeps the next one waiting by going quiet halfway.
+        // Nobody keeps the next one waiting by going quiet halfway or stalling.
         if heard.elapsed() > GIVE_UP_AFTER
+            || peer_started.elapsed() > ATTEMPT_LIMIT
             || matches!(&peer, Some((_, Trying::Wrong(since))) if since.elapsed() > LINGER)
         {
             peer = None;
@@ -322,7 +326,6 @@ pub fn with_client(
         if peer.as_ref().is_some_and(|(address, _)| *address != from) {
             continue;
         }
-        heard = Instant::now();
         match (step, peer.take()) {
             // The same message again: its answer was lost or is late, and the
             // client may have it already, so the answer has to stay the same.
@@ -332,7 +335,17 @@ pub fn with_client(
                 socket.send_to(&ours, from)?;
                 peer = Some((address, Trying::Spake(spake, theirs, ours)));
             }
-            (STEP_SPAKE_A, None | Some((_, Trying::Spake(..) | Trying::Wrong(_)))) => {
+            // During Wrong linger, ignore fresh SPAKE_A so the cooldown holds.
+            (STEP_SPAKE_A, Some((address, Trying::Wrong(since)))) => {
+                peer = Some((address, Trying::Wrong(since)));
+            }
+            (STEP_SPAKE_A, None) => {
+                let now = Instant::now();
+                heard = now;
+                peer_started = now;
+                peer = Some((from, answer_first(socket, from, bytes, code)?));
+            }
+            (STEP_SPAKE_A, Some((_, Trying::Spake(..)))) => {
                 peer = Some((from, answer_first(socket, from, bytes, code)?));
             }
             (STEP_NOISE_1, Some((address, Trying::Wrong(since)))) => {
@@ -341,6 +354,7 @@ pub fn with_client(
             }
             (STEP_NOISE_1, Some((_, Trying::Spake(spake, theirs, _)))) => {
                 if let Some(next) = host.handle_noise_1(from, *spake, &theirs, bytes)? {
+                    heard = Instant::now();
                     peer = Some((from, next));
                 }
             }

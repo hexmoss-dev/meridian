@@ -454,6 +454,7 @@ fn run_sink(
     let main_loop = MainLoopRc::new(None)?;
     let context = ContextRc::new(&main_loop, None)?;
     let core = context.connect_rc(None)?;
+    let _core_listener = quit_on_core_error(&main_loop, &core);
     let registry = core.get_registry_rc()?;
     let defaults = Rc::new(RefCell::new(Defaults::default()));
     let _registry_listener = {
@@ -514,7 +515,7 @@ fn run_sink(
     drop(stream_listener);
     drop(stream);
     drop(encoder);
-    meridian_pipewire::round_trip(&main_loop, &core, SYNC_TIMEOUT)?;
+    let _ = meridian_pipewire::round_trip(&main_loop, &core, SYNC_TIMEOUT);
     Ok(())
 }
 
@@ -585,6 +586,17 @@ fn adopt_metadata(
     defaults.borrow_mut().metadata = Some((metadata, listener));
 }
 
+fn quit_on_core_error(main_loop: &MainLoopRc, core: &CoreRc) -> pipewire::core::Listener {
+    let quitting = main_loop.clone();
+    core.add_listener_local()
+        .error(move |id, _, _, message| {
+            tracing::warn!("PipeWire says: {message}");
+            if id == pipewire::core::PW_ID_CORE {
+                quitting.quit();
+            }
+        })
+        .register()
+}
 fn pcm_chunk(bytes: &[u8], offset: u32, size: u32) -> &[u8] {
     let start = (offset as usize).min(bytes.len());
     &bytes[start..start.saturating_add(size as usize).min(bytes.len())]
@@ -761,6 +773,7 @@ fn run_speakers(
     let main_loop = MainLoopRc::new(None)?;
     let context = ContextRc::new(&main_loop, None)?;
     let core = context.connect_rc(None)?;
+    let _core_listener = quit_on_core_error(&main_loop, &core);
     let latency = format!("{GRAPH_CYCLE}/{RATE}");
     let stream = StreamRc::new(
         core.clone(),

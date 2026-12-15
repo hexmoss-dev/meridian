@@ -197,6 +197,13 @@ pub fn tune(socket: &UdpSocket, carries: Carries) {
             carries.class(),
             "the IPv6 class",
         );
+        // Dual-stack IPv6 sockets carry IPv4-mapped peers using IP_TOS.
+        set(
+            libc::IPPROTO_IP,
+            libc::IP_TOS,
+            carries.class(),
+            "the IP class",
+        );
     } else {
         set(
             libc::IPPROTO_IP,
@@ -231,28 +238,73 @@ pub fn send_to(
     carries: Carries,
 ) -> io::Result<usize> {
     let to = peer_addr(socket, to);
-    let SocketAddr::V4(to) = to else {
-        return socket.send_to(datagram, to);
-    };
-    let address = libc::sockaddr_in {
-        sin_family: libc::AF_INET as libc::sa_family_t,
-        sin_port: to.port().to_be(),
-        sin_addr: libc::in_addr {
-            s_addr: u32::from(*to.ip()).to_be(),
-        },
-        sin_zero: [0; 8],
-    };
+    match to {
+        SocketAddr::V4(to) => {
+            let address = libc::sockaddr_in {
+                sin_family: libc::AF_INET as libc::sa_family_t,
+                sin_port: to.port().to_be(),
+                sin_addr: libc::in_addr {
+                    s_addr: u32::from(*to.ip()).to_be(),
+                },
+                sin_zero: [0; 8],
+            };
+            send_marked(
+                socket,
+                (&raw const address).cast(),
+                size_of::<libc::sockaddr_in>() as libc::socklen_t,
+                datagram,
+                libc::IPPROTO_IP,
+                libc::IP_TOS,
+                carries.class(),
+            )
+        }
+        SocketAddr::V6(to) => {
+            let address = libc::sockaddr_in6 {
+                sin6_family: libc::AF_INET6 as libc::sa_family_t,
+                sin6_port: to.port().to_be(),
+                sin6_flowinfo: to.flowinfo(),
+                sin6_addr: libc::in6_addr {
+                    s6_addr: to.ip().octets(),
+                },
+                sin6_scope_id: to.scope_id(),
+            };
+            let (level, kind) = if to.ip().to_ipv4_mapped().is_some() {
+                (libc::IPPROTO_IP, libc::IP_TOS)
+            } else {
+                (libc::IPPROTO_IPV6, libc::IPV6_TCLASS)
+            };
+            send_marked(
+                socket,
+                (&raw const address).cast(),
+                size_of::<libc::sockaddr_in6>() as libc::socklen_t,
+                datagram,
+                level,
+                kind,
+                carries.class(),
+            )
+        }
+    }
+}
+
+fn send_marked(
+    socket: &UdpSocket,
+    address: *const libc::c_void,
+    address_len: libc::socklen_t,
+    datagram: &[u8],
+    level: libc::c_int,
+    kind: libc::c_int,
+    class: libc::c_int,
+) -> io::Result<usize> {
     let mut vector = libc::iovec {
         iov_base: datagram.as_ptr().cast_mut().cast(),
         iov_len: datagram.len(),
     };
-    let class = carries.class();
     // Aligned for a control message's header, with room for its int.
     let mut control = [0_u64; 4];
     // SAFETY: all-zero is a valid msghdr.
     let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
-    message.msg_name = (&raw const address).cast_mut().cast();
-    message.msg_namelen = size_of::<libc::sockaddr_in>() as libc::socklen_t;
+    message.msg_name = address.cast_mut();
+    message.msg_namelen = address_len;
     message.msg_iov = &raw mut vector;
     message.msg_iovlen = 1;
     message.msg_control = control.as_mut_ptr().cast();
@@ -262,8 +314,8 @@ pub fn send_to(
     // the int is copied in as bytes, the data needing no alignment.
     unsafe {
         let header = libc::CMSG_FIRSTHDR(&raw const message);
-        (*header).cmsg_level = libc::IPPROTO_IP;
-        (*header).cmsg_type = libc::IP_TOS;
+        (*header).cmsg_level = level;
+        (*header).cmsg_type = kind;
         (*header).cmsg_len = libc::CMSG_LEN(size_of::<libc::c_int>() as u32) as _;
         std::ptr::copy_nonoverlapping(
             (&raw const class).cast::<u8>(),
@@ -502,6 +554,49 @@ mod tests {
             send_to(&server, from, b"ok6", Carries::Urgent).unwrap();
             let (len, _) = v6.recv_from(&mut buf).unwrap();
             assert_eq!(&buf[..len], b"ok6");
+        }
+    }
+
+    #[test]
+    fn dual_stack_socket_marks_datagrams_for_ipv4_and_ipv6_peers() {
+        let reading = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let on: libc::c_int = 1;
+        // SAFETY: the socket is open and the value lives through the call.
+        let result = unsafe {
+            libc::setsockopt(
+                reading.as_raw_fd(),
+                libc::IPPROTO_IP,
+                libc::IP_RECVTOS,
+                (&raw const on).cast(),
+                size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        assert_eq!(result, 0);
+        let sending = bind_udp(0, None).unwrap();
+        tune(&sending, Carries::Pictures);
+        let to = reading.local_addr().unwrap();
+        for carries in [Carries::Urgent, Carries::Pictures] {
+            send_to(&sending, to, b"pong", carries).unwrap();
+            let mut buffer = [0_u8; 16];
+            let mut vector = libc::iovec {
+                iov_base: buffer.as_mut_ptr().cast(),
+                iov_len: buffer.len(),
+            };
+            let mut control = [0_u64; 8];
+            // SAFETY: as in `a_datagram_goes_marked_as_what_it_carries`.
+            let class = unsafe {
+                let mut message: libc::msghdr = std::mem::zeroed();
+                message.msg_iov = &raw mut vector;
+                message.msg_iovlen = 1;
+                message.msg_control = control.as_mut_ptr().cast();
+                message.msg_controllen = size_of_val(&control) as _;
+                assert!(libc::recvmsg(reading.as_raw_fd(), &raw mut message, 0) > 0);
+                let header = libc::CMSG_FIRSTHDR(&raw const message);
+                assert!(!header.is_null());
+                assert_eq!((*header).cmsg_type, libc::IP_TOS);
+                *libc::CMSG_DATA(header)
+            };
+            assert_eq!(libc::c_int::from(class), carries.class());
         }
     }
 }
