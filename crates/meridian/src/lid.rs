@@ -122,6 +122,9 @@ impl State {
 
     fn wake_on_lid_open(&mut self) {
         self.waking.clear_wake();
+        if self.power_key.is_none() {
+            self.shell_actions.activate("lid-open");
+        }
         if self.stream_session.is_some() {
             self.input_at_pc();
         } else {
