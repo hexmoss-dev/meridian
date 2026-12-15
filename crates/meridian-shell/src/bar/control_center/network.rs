@@ -17,7 +17,9 @@ mod sim_lock;
 
 use meridian_locale::tr;
 use std::{
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
+    rc::Rc,
     time::Duration,
 };
 
@@ -149,6 +151,8 @@ pub(super) struct Network {
     _starting: meridian_loop::Task,
     _tailscale: Task,
     following: Vec<Task>,
+    watch_all_strengths: Rc<Cell<bool>>,
+    active_point: Rc<RefCell<String>>,
 }
 
 fn heard(heard: NetworkEvent) -> Message {
@@ -186,7 +190,50 @@ impl Network {
                 heard(NetworkEvent::Changed)
             }),
             following: Vec::new(),
+            watch_all_strengths: Rc::new(Cell::new(false)),
+            active_point: Rc::default(),
         }
+    }
+
+    pub(super) fn set_watching_strengths(&self, watching: bool) {
+        self.watch_all_strengths.set(watching);
+    }
+
+    pub(super) fn apply_strength(
+        &mut self,
+        path: &str,
+        strength: u8,
+        showing_network_page: bool,
+    ) -> bool {
+        let snapshot = &mut self.snapshot;
+        let Some(point) = snapshot
+            .in_reach
+            .iter_mut()
+            .find(|point| point.path == path)
+        else {
+            return false;
+        };
+        let old_bars = point.bars;
+        point.strength = strength;
+        let new_bars = signal_bars_from(old_bars, strength);
+        point.bars = new_bars;
+        if !showing_network_page {
+            return apply_closed_strength(snapshot, path, strength, old_bars, new_bars);
+        }
+        let before: Vec<(String, usize)> = snapshot
+            .points
+            .iter()
+            .map(|point| (point.path.clone(), point.bars))
+            .collect();
+        snapshot.points = strongest_access_points(&snapshot.in_reach, &snapshot.active_point);
+        snapshot.points.len() != before.len()
+            || snapshot
+                .points
+                .iter()
+                .zip(before.iter())
+                .any(|(point, (old_path, old_bars))| {
+                    point.path != *old_path || point.bars != *old_bars
+                })
     }
 
     pub(super) fn shows(&self) -> bool {
@@ -288,14 +335,29 @@ impl Network {
 }
 
 impl Bars {
-    pub(super) fn network_heard(&mut self, event: NetworkEvent) {
+    pub(super) fn network_heard(&mut self, event: NetworkEvent) -> bool {
         match event {
+            NetworkEvent::Changed => {
+                self.network_changed();
+                return false;
+            }
+            NetworkEvent::Strength(path, strength) => {
+                let showing_network = self.center_open() && self.center.showing_network();
+                return self
+                    .center
+                    .network
+                    .apply_strength(&path, strength, showing_network);
+            }
+            NetworkEvent::Settled => {
+                self.center.network.settling = None;
+                self.read_network();
+                return false;
+            }
             NetworkEvent::Connected(connection) => self.network_connected(connection),
             NetworkEvent::Running(running) => {
                 self.center.network.running = running;
                 self.network_changed();
             }
-            NetworkEvent::Changed => self.network_changed(),
             NetworkEvent::Modems(modems) => {
                 self.shell.modem.set(!modems.is_empty());
                 self.center.network.modems_told(modems);
@@ -307,23 +369,6 @@ impl Bars {
             }
             NetworkEvent::Mobile(heard) => self.mobile_heard(heard),
             NetworkEvent::SimLock(heard) => self.sim_lock_heard(heard),
-            NetworkEvent::Strength(path, strength) => {
-                let snapshot = &mut self.center.network.snapshot;
-                if let Some(point) = snapshot
-                    .in_reach
-                    .iter_mut()
-                    .find(|point| point.path == path)
-                {
-                    point.strength = strength;
-                    point.bars = signal_bars_from(point.bars, strength);
-                    snapshot.points =
-                        strongest_access_points(&snapshot.in_reach, &snapshot.active_point);
-                }
-            }
-            NetworkEvent::Settled => {
-                self.center.network.settling = None;
-                self.read_network();
-            }
             NetworkEvent::Read(snapshot) => self.network_read(*snapshot),
             NetworkEvent::Switch => {
                 let network = &mut self.center.network;
@@ -368,6 +413,7 @@ impl Bars {
             NetworkEvent::Join(path) => self.join(&path),
             NetworkEvent::Saved(point, saved) => self.join_saved(point, saved),
             NetworkEvent::Open => {
+                self.center.network.set_watching_strengths(true);
                 if let Some(device) = &self.center.network.snapshot.wifi_device {
                     self.center.network.call(
                         device,
@@ -376,9 +422,11 @@ impl Bars {
                         (HashMap::<String, OwnedValue>::new(),),
                     );
                 }
+                self.read_network();
                 self.turn_to(Page::Network);
             }
         }
+        true
     }
 
     fn network_read(&mut self, mut snapshot: Snapshot) {
@@ -394,6 +442,7 @@ impl Bars {
             }
         }
         snapshot.points = strongest_access_points(&snapshot.in_reach, &snapshot.active_point);
+        network.active_point.replace(snapshot.active_point.clone());
         network.snapshot = snapshot;
         network.sort_modem_links();
         self.set_up_mobile_data();
@@ -401,8 +450,10 @@ impl Bars {
 
     fn network_connected(&mut self, connection: Connection) {
         let (told, bus) = (self.sender.clone(), connection.clone());
+        let watch_all = Rc::clone(&self.center.network.watch_all_strengths);
+        let active_point = Rc::clone(&self.center.network.active_point);
         let said = self.sender.spawn(async move {
-            match said(&bus).await {
+            match said(&bus, watch_all, active_point).await {
                 Ok(said) => {
                     let mut said = std::pin::pin!(said);
                     while let Some(heard) = said.next().await {
@@ -921,11 +972,33 @@ async fn properties(connection: &Connection, path: &str, interface: &str) -> Pro
     meridian_loop::bus::properties(connection, SERVICE, path, interface).await
 }
 
+fn apply_closed_strength(
+    snapshot: &mut Snapshot,
+    path: &str,
+    strength: u8,
+    old_bars: usize,
+    new_bars: usize,
+) -> bool {
+    if path != snapshot.active_point || new_bars == old_bars {
+        return false;
+    }
+    if let Some(shown) = snapshot.points.iter_mut().find(|shown| shown.path == path) {
+        shown.strength = strength;
+        shown.bars = new_bars;
+    }
+    snapshot.primary == "802-11-wireless"
+}
+
+fn should_forward_strength(path: &str, watch_all: bool, active_point: &str) -> bool {
+    watch_all || path == active_point
+}
 async fn said(
     connection: &Connection,
+    watch_all: Rc<Cell<bool>>,
+    active_point: Rc<RefCell<String>>,
 ) -> zbus::Result<impl futures_util::Stream<Item = NetworkEvent> + use<>> {
     let said = meridian_loop::bus::signals_of(connection, SERVICE).await?;
-    Ok(said.filter_map(|signal| {
+    Ok(said.filter_map(move |signal| {
         let told = (|| {
             let header = signal.header();
             let path = header.path()?.as_str();
@@ -938,7 +1011,18 @@ async fn said(
             }
             match header.member()?.as_str() {
                 "PropertiesChanged" => {
-                    properties_changed(path, header.interface()?.as_str(), &signal)
+                    match properties_changed(path, header.interface()?.as_str(), &signal) {
+                        Some(NetworkEvent::Strength(ap, _))
+                            if !should_forward_strength(
+                                &ap,
+                                watch_all.get(),
+                                &active_point.borrow(),
+                            ) =>
+                        {
+                            None
+                        }
+                        other => other,
+                    }
                 }
                 "DeviceAdded" | "DeviceRemoved" | "AccessPointAdded" | "AccessPointRemoved"
                 | "StateChanged" | "NewConnection" | "ConnectionRemoved" | "Updated" => {
@@ -1057,7 +1141,7 @@ async fn saved_connection(connection: &Connection, ssid: &str) -> Option<String>
 
 #[cfg(test)]
 mod tests {
-    use meridian_services::nm::ACTIVATED;
+    use meridian_services::nm::{ACTIVATED, WifiSecurity};
 
     use super::*;
 
@@ -1213,5 +1297,64 @@ mod tests {
         }
         assert_eq!(signal_bars_from(shown, 86), 4, "well over it");
         assert_eq!(signal_bars_from(3, 20), 1, "a fall past several steps");
+    }
+
+    #[test]
+    fn strength_updates_ignore_inactive_aps_and_unchanged_bars_when_closed() {
+        let active = AccessPoint {
+            path: "/ap/active".to_owned(),
+            ssid: "Home".to_owned(),
+            strength: 80,
+            bars: signal_bars(80),
+            security: WifiSecurity::Psk,
+        };
+        let other = AccessPoint {
+            path: "/ap/other".to_owned(),
+            ssid: "Neighbor".to_owned(),
+            strength: 40,
+            bars: signal_bars(40),
+            security: WifiSecurity::Psk,
+        };
+        assert!(!should_forward_strength("/ap/other", false, "/ap/active"));
+        assert!(should_forward_strength("/ap/active", false, "/ap/active"));
+        assert!(should_forward_strength("/ap/other", true, "/ap/active"));
+
+        let mut snapshot = Snapshot {
+            in_reach: vec![active.clone(), other.clone()],
+            points: vec![active, other],
+            active_point: "/ap/active".to_owned(),
+            primary: "802-11-wireless".to_owned(),
+            ..Snapshot::default()
+        };
+        assert!(!apply_closed_strength(
+            &mut snapshot,
+            "/ap/other",
+            95,
+            signal_bars(40),
+            signal_bars(95)
+        ));
+        assert!(!apply_closed_strength(
+            &mut snapshot,
+            "/ap/active",
+            79,
+            signal_bars(80),
+            signal_bars(80)
+        ));
+        assert!(apply_closed_strength(
+            &mut snapshot,
+            "/ap/active",
+            30,
+            signal_bars(80),
+            signal_bars(30)
+        ));
+        assert_eq!(snapshot.points[0].bars, signal_bars(30));
+        snapshot.primary = "802-3-ethernet".to_owned();
+        assert!(!apply_closed_strength(
+            &mut snapshot,
+            "/ap/active",
+            90,
+            signal_bars(30),
+            signal_bars(90)
+        ));
     }
 }

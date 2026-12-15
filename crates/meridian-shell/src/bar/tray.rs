@@ -93,12 +93,13 @@ type Pixmap = (i32, i32, Vec<u8>);
 pub(super) enum Event {
     Registered(String, String),
     Read(String, Caller, Described),
+    OwnerChanged(String, String),
     Changed(String),
     Gone(String),
     Pressed(Spot, String, u32),
     Scrolled(String, i32),
     Chevron(Spot),
-    MenuRead(Spot, String, Vec<Value>),
+    MenuRead(u64, Spot, String, Vec<Value>),
     Menu(Picked),
     MenuClosed,
 }
@@ -138,6 +139,7 @@ struct Item {
     sender: String,
     service: String,
     path: String,
+    owner: Option<String>,
     app: Owner,
     described: Described,
     face: Option<Face>,
@@ -155,6 +157,14 @@ impl Item {
             Owner::Unasked | Owner::Asked(Caller { app: None, .. }) => self.described.id.clone(),
         }
     }
+
+    fn set_owner(&mut self, owner: String) {
+        if self.owner.as_deref() == Some(owner.as_str()) {
+            return;
+        }
+        self.owner = Some(owner);
+        self.app = Owner::Unasked;
+    }
 }
 
 fn key(service: &str, path: &str) -> String {
@@ -167,13 +177,20 @@ struct OpenMenu {
     shown: Vec<usize>,
 }
 
+struct Served {
+    connection: Connection,
+    outbox: Outbox,
+    dbus: zbus::fdo::DBusProxy<'static>,
+}
+
 pub(super) struct Tray {
-    served: Rc<RefCell<Option<(Connection, Outbox)>>>,
+    served: Rc<RefCell<Option<Served>>>,
     _serving: meridian_loop::Task,
     registered: Rc<RefCell<Vec<(String, String)>>>,
     items: Vec<Item>,
     behind_shown: bool,
     menu: Option<OpenMenu>,
+    menu_request: u64,
 }
 
 impl Tray {
@@ -196,6 +213,7 @@ impl Tray {
             items: Vec::new(),
             behind_shown: false,
             menu: None,
+            menu_request: 0,
         }
     }
 
@@ -203,13 +221,30 @@ impl Tray {
         self.served
             .borrow()
             .as_ref()
-            .map(|(connection, _)| connection.clone())
+            .map(|served| served.connection.clone())
+    }
+
+    fn dbus_proxy(&self) -> Option<zbus::fdo::DBusProxy<'static>> {
+        self.served
+            .borrow()
+            .as_ref()
+            .map(|served| served.dbus.clone())
+    }
+
+    fn next_menu_request(&mut self) -> u64 {
+        self.menu_request = self.menu_request.wrapping_add(1);
+        self.menu_request
+    }
+
+    fn accepts_menu_request(&self, request: u64) -> bool {
+        request == self.menu_request
     }
 
     /// Lets go of what shows of it.
     pub fn closed(&mut self) {
         self.behind_shown = false;
         self.menu = None;
+        self.next_menu_request();
     }
 
     fn item(&self, key: &str) -> Option<&Item> {
@@ -228,8 +263,8 @@ impl Tray {
     }
 
     fn emit(&self, signal: &str, key: &str) {
-        if let Some((_, outbox)) = &*self.served.borrow() {
-            outbox.signal(WATCHER_PATH, WATCHER, signal, &(key,));
+        if let Some(served) = &*self.served.borrow() {
+            served.outbox.signal(WATCHER_PATH, WATCHER, signal, &(key,));
         }
     }
 
@@ -281,6 +316,7 @@ impl Bars {
         match event {
             Event::Registered(sender, registered) => self.register(&sender, &registered),
             Event::Read(key, caller, described) => self.described(&key, caller, described),
+            Event::OwnerChanged(key, owner) => self.owner_changed(&key, owner),
             Event::Changed(key) => self.read_icon(&key),
             Event::Gone(key) => self.icon_gone(&key),
             Event::Pressed(spot, key, button) => self.icon_pressed(spot, &key, button),
@@ -297,7 +333,9 @@ impl Bars {
                     self.tray.behind_shown = true;
                 }
             }
-            Event::MenuRead(spot, key, items) => self.show_icon_menu(spot, key, items),
+            Event::MenuRead(request, spot, key, items) => {
+                self.show_icon_menu(request, spot, key, items);
+            }
             Event::Menu(Picked::Submenu(shown)) => {
                 if let Some(menu) = &mut self.tray.menu {
                     menu.shown = shown;
@@ -307,7 +345,10 @@ impl Bars {
             // The items read from an icon's menu carry no URI.
             Event::Menu(Picked::Open(_)) => {}
             // Behind the chevron, its card stays.
-            Event::MenuClosed if self.tray.behind_shown => self.tray.menu = None,
+            Event::MenuClosed if self.tray.behind_shown => {
+                self.tray.menu = None;
+                self.tray.next_menu_request();
+            }
             Event::MenuClosed => self.menu_closed(),
         }
     }
@@ -349,10 +390,12 @@ impl Bars {
             follow_item(&connection, followed, &told, &gone).await;
             Message::Tray(Event::Gone(gone))
         });
+        let initial_owner = service.starts_with(':').then(|| service.clone());
         self.tray.items.push(Item {
             sender: sender.to_owned(),
             service,
             path,
+            owner: initial_owner,
             app: Owner::Unasked,
             described: Described::default(),
             face: None,
@@ -366,8 +409,18 @@ impl Bars {
         self.read_icon(&key);
     }
 
+    fn owner_changed(&mut self, key: &str, owner: String) {
+        if let Some(item) = self.tray.items.iter_mut().find(|item| item.key() == key) {
+            item.set_owner(owner);
+        }
+    }
+
     fn read_icon(&self, key: &str) {
-        let (Some(connection), Some(item)) = (self.tray.connection(), self.tray.item(key)) else {
+        let (Some(connection), Some(dbus), Some(item)) = (
+            self.tray.connection(),
+            self.tray.dbus_proxy(),
+            self.tray.item(key),
+        ) else {
             return;
         };
         let (service, path, known) = (item.service.clone(), item.path.clone(), item.app.clone());
@@ -375,8 +428,8 @@ impl Bars {
         let (told, key) = (self.sender.clone(), key.to_owned());
         meridian_loop::spawn(async move {
             let caller = match known {
-                Owner::Asked(caller) if service.starts_with(':') => caller,
-                _ => caller_of(&connection, &service).await,
+                Owner::Asked(caller) => caller,
+                Owner::Unasked => caller_of(&dbus, &service).await,
             };
             let reply = connection
                 .call_method(
@@ -444,7 +497,7 @@ impl Bars {
         }
     }
 
-    fn icon_pressed(&self, spot: Spot, key: &str, button: u32) {
+    fn icon_pressed(&mut self, spot: Spot, key: &str, button: u32) {
         let Some(item) = self.tray.item(key) else {
             return;
         };
@@ -503,22 +556,26 @@ impl Bars {
         });
     }
 
-    fn read_icon_menu(&self, spot: Spot, key: &str) {
+    fn read_icon_menu(&mut self, spot: Spot, key: &str) {
         let (Some(connection), Some(item)) = (self.tray.connection(), self.tray.item(key)) else {
             return;
         };
         let (service, menu) = (item.service.clone(), item.described.menu.clone());
+        let request = self.tray.next_menu_request();
         let (told, key) = (self.sender.clone(), key.to_owned());
         meridian_loop::spawn(async move {
             let items = match menu {
                 Some(path) => menu_items(&connection, &service, &path).await,
                 None => Vec::new(),
             };
-            told.send(Message::Tray(Event::MenuRead(spot, key, items)));
+            told.send(Message::Tray(Event::MenuRead(request, spot, key, items)));
         });
     }
 
-    fn show_icon_menu(&mut self, spot: Spot, key: String, mut items: Vec<Value>) {
+    fn show_icon_menu(&mut self, request: u64, spot: Spot, key: String, mut items: Vec<Value>) {
+        if !self.tray.accepts_menu_request(request) {
+            return;
+        }
         let Some(item) = self.tray.item(&key) else {
             return;
         };
@@ -688,7 +745,7 @@ async fn send_token(connection: &Connection, service: &str, path: &str, token: O
 async fn serve(
     sender: &Sender<Message>,
     registered: &Rc<RefCell<Vec<(String, String)>>>,
-    served: &Rc<RefCell<Option<(Connection, Outbox)>>>,
+    served: &Rc<RefCell<Option<Served>>>,
 ) -> zbus::Result<()> {
     let connection = zbus::connection::Builder::session()?
         .method_timeout(TIMEOUT)
@@ -700,15 +757,19 @@ async fn serve(
     // Ends once the tray lets go of the outbox.
     let (outbox, sending) = Outbox::sending(&connection);
     meridian_loop::spawn(sending);
-    served.replace(Some((connection.clone(), outbox.clone())));
     // Asked of the bus itself: the connection's own asking expects an
     // object server, and the calls here are read without one.
+    let dbus = zbus::fdo::DBusProxy::new(&connection).await?;
+    served.replace(Some(Served {
+        connection: connection.clone(),
+        outbox: outbox.clone(),
+        dbus: dbus.clone(),
+    }));
     #[expect(
         clippy::default_trait_access,
         reason = "zbus does not export the type of no flags"
     )]
-    let reply = zbus::fdo::DBusProxy::new(&connection)
-        .await?
+    let reply = dbus
         .request_name(
             zbus::names::WellKnownName::try_from(WATCHER)?,
             // Queued while another tray has it, as it may leave.
@@ -853,11 +914,17 @@ async fn follow_item(
     if missed {
         sender.send(Message::Tray(Event::Changed(key.to_owned())));
     }
+    let mut last_owner: Option<String> = None;
     let mut told = std::pin::pin!(told);
     while let Some(told) = told.next().await {
         match told {
             ItemEvent::Owner(None) => return,
-            ItemEvent::Owner(Some(_)) => {}
+            ItemEvent::Owner(Some(owner)) => {
+                if last_owner.as_deref() != Some(owner.as_str()) {
+                    last_owner = Some(owner.clone());
+                    sender.send(Message::Tray(Event::OwnerChanged(key.to_owned(), owner)));
+                }
+            }
             ItemEvent::Said(signal) => {
                 let header = signal.header();
                 let news = header.path().is_some_and(|said| said.as_str() == path)
@@ -875,15 +942,12 @@ async fn follow_item(
     }
 }
 
-async fn caller_of(connection: &Connection, service: &str) -> Caller {
+async fn caller_of(proxy: &zbus::fdo::DBusProxy<'_>, service: &str) -> Caller {
     let denied = Caller {
         app: None,
         allow_host_paths: false,
     };
     let Ok(name) = zbus::names::BusName::try_from(service) else {
-        return denied;
-    };
-    let Ok(proxy) = zbus::fdo::DBusProxy::new(connection).await else {
         return denied;
     };
     let Ok(pid) = proxy.get_connection_unix_process_id(name).await else {
@@ -1125,9 +1189,9 @@ mod tests {
     use zbus::zvariant::{OwnedValue, Value};
 
     use super::{
-        Icon, LARGEST_PIXMAP, MAX_ITEMS, MAX_ITEMS_PER_SENDER, MAX_MENU_DEPTH, MAX_MENU_ITEMS,
-        MAX_TEXT_BYTES, described_items, icon_of, pixels_of, refusal, tooltip_of,
-        without_mnemonics,
+        Caller, Described, Icon, Item, LARGEST_PIXMAP, MAX_ITEMS, MAX_ITEMS_PER_SENDER,
+        MAX_MENU_DEPTH, MAX_MENU_ITEMS, MAX_TEXT_BYTES, Owner, Tray, described_items, icon_of,
+        pixels_of, refusal, tooltip_of, without_mnemonics,
     };
 
     #[test]
@@ -1326,5 +1390,63 @@ mod tests {
         assert!(refusal(&registered, sender, "/item/extra").is_some());
         assert!(refusal(&registered, sender, "/item/0").is_none());
         assert!(refusal(&registered, ":1.43", "/item/0").is_none());
+    }
+
+    #[test]
+    fn tray_menu_request_generation_invalidates_stale_reads_on_close() {
+        let _loop = meridian_loop::Loop::new().expect("loop");
+        let mut tray = Tray {
+            served: std::rc::Rc::default(),
+            _serving: meridian_loop::Task::start(std::future::pending()),
+            registered: std::rc::Rc::default(),
+            items: Vec::new(),
+            behind_shown: false,
+            menu: None,
+            menu_request: 0,
+        };
+        let first = tray.next_menu_request();
+        assert!(tray.accepts_menu_request(first));
+        tray.closed();
+        assert!(
+            !tray.accepts_menu_request(first),
+            "closing or opening another menu must invalidate in-flight GetLayout requests"
+        );
+        let second = tray.next_menu_request();
+        assert!(tray.accepts_menu_request(second));
+        assert!(!tray.accepts_menu_request(first));
+    }
+
+    #[test]
+    fn owner_cache_invalidates_only_when_unique_owner_changes() {
+        let _loop = meridian_loop::Loop::new().expect("loop");
+        let mut item = Item {
+            sender: ":1.42".to_owned(),
+            service: "org.kde.StatusNotifierItem-1-1".to_owned(),
+            path: "/StatusNotifierItem".to_owned(),
+            owner: None,
+            app: Owner::Asked(Caller {
+                app: Some("app.desktop".to_owned()),
+                allow_host_paths: true,
+            }),
+            described: Described::default(),
+            face: None,
+            _following: meridian_toolkit::Task::start(std::future::pending()),
+        };
+        item.set_owner(":1.42".to_owned());
+        assert!(matches!(item.app, Owner::Unasked));
+        item.app = Owner::Asked(Caller {
+            app: Some("app.desktop".to_owned()),
+            allow_host_paths: true,
+        });
+        item.set_owner(":1.42".to_owned());
+        assert!(
+            matches!(item.app, Owner::Asked(_)),
+            "same unique owner must preserve cached caller metadata"
+        );
+        item.set_owner(":1.99".to_owned());
+        assert!(
+            matches!(item.app, Owner::Unasked),
+            "owner change must invalidate cached caller metadata"
+        );
     }
 }

@@ -133,11 +133,6 @@ pub fn recent() -> Vec<String> {
     Store::desktop().get::<PickedEmoji>().recent
 }
 
-/// Keeps `text` first among the emoji picked last.
-pub fn keep_picked(text: &str) {
-    keep_picked_in(&Store::desktop(), text);
-}
-
 /// Inserts `text` at the front of `recent` without duplicates, capped at `RECENT`.
 pub fn record_recent(recent: &mut Vec<String>, text: &str) {
     recent.retain(|kept| kept != text);

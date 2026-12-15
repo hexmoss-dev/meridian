@@ -192,10 +192,12 @@ impl ClipboardHistory {
         });
         self.heard_lock.replace(heard);
         let weak = Rc::downgrade(&self.kept);
+        let dbus_cache: Rc<RefCell<Option<DBusProxy<'static>>>> = Rc::default();
         application.serve(PATH, INTROSPECTION, move |actions, call| {
-            let (weak, actions) = (weak.clone(), actions.clone());
+            let (weak, actions, dbus_cache) =
+                (weak.clone(), actions.clone(), Rc::clone(&dbus_cache));
             meridian_loop::spawn(async move {
-                let answered = if is_reader(actions.connection(), &call).await {
+                let answered = if is_reader(&dbus_cache, actions.connection(), &call).await {
                     answer(&weak, &call)
                 } else {
                     Err((
@@ -267,6 +269,16 @@ enum Message {
 struct Open {
     at: At,
     chosen: usize,
+}
+
+impl Open {
+    fn set_focused(&mut self, index: usize, focused: bool) -> bool {
+        if !focused || self.chosen == index {
+            return false;
+        }
+        self.chosen = index;
+        true
+    }
 }
 
 struct Card {
@@ -355,17 +367,11 @@ impl Component for Card {
 
     fn update_changed(&mut self, message: Message) -> bool {
         match message {
-            Message::Focused(_, false) => false,
+            Message::Focused(index, focused) => self
+                .open
+                .as_mut()
+                .is_some_and(|open| open.set_focused(index, focused)),
             Message::Changed => self.open.is_some(),
-            Message::Focused(index, true) => {
-                if let Some(open) = &mut self.open {
-                    let changed = open.chosen != index;
-                    open.chosen = index;
-                    changed
-                } else {
-                    false
-                }
-            }
             Message::Close => {
                 let was_open = self.open.is_some();
                 self.close();
@@ -458,13 +464,24 @@ impl Component for Card {
 
 /// Whether `caller` is the unsandboxed on-screen keyboard process owning its
 /// well-known bus name.
-async fn is_reader(connection: &zbus::Connection, call: &Call) -> bool {
+async fn is_reader(
+    proxy_cache: &Rc<RefCell<Option<DBusProxy<'static>>>>,
+    connection: &zbus::Connection,
+    call: &Call,
+) -> bool {
     let header = call.header();
     let Some(caller) = header.sender() else {
         return false;
     };
-    let Ok(names) = DBusProxy::new(connection).await else {
-        return false;
+    let cached = proxy_cache.borrow().clone();
+    let names = if let Some(proxy) = cached {
+        proxy
+    } else {
+        let Ok(proxy) = DBusProxy::new(connection).await else {
+            return false;
+        };
+        proxy_cache.replace(Some(proxy.clone()));
+        proxy
     };
     let reader = BusName::try_from(READER).expect("the keyboard's name");
     let owns_name = names
@@ -613,5 +630,21 @@ mod tests {
             &std::fs::canonicalize(&imposter).unwrap(),
             &expected
         ));
+    }
+
+    #[test]
+    fn focus_changes_only_report_dirty_when_selection_moves() {
+        let mut open = Open {
+            at: At::default(),
+            chosen: 0,
+        };
+        assert!(!open.set_focused(0, false));
+        assert!(!open.set_focused(2, false));
+        assert!(!open.set_focused(0, true));
+        assert_eq!(open.chosen, 0);
+
+        assert!(open.set_focused(2, true));
+        assert_eq!(open.chosen, 2);
+        assert!(!open.set_focused(2, true));
     }
 }
