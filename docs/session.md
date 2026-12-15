@@ -24,8 +24,10 @@ crash in one never takes the others down, and systemd brings it back.
 5. Autostart: the desktop entries in `~/.config/autostart` and the
    system's autostart folders that are meant for this desktop start, each in
    a systemd scope of its own. An entry in your folder with the same name as
-   a system one stands in for it, which is how a system entry is turned off;
-   Settings > Autostart does this for you.
+   a system one stands in for it, which is how a system entry is turned off or
+   configured; Settings > Autostart manages these entries, including optional
+   `X-Meridian-Start-In-Background` (`minimized` or `hidden`) and
+   `X-Meridian-Launch-Args` keys.
 
 ## The parts
 

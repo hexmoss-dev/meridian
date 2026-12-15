@@ -52,7 +52,7 @@ system reports the wrong kind, `meridian settings set device device-type tablet`
 | --- | --- | --- |
 | Search | `search` | Toggles Calculator, open windows, and Settings pages in Search results. |
 | Default Apps | `default-apps` | Default apps for links, mail, events, music, videos, pictures, folders, text, and the terminal. |
-| Autostart | `autostart` | Entries started at login. Add installed apps; disabling a system entry hides it only for your account. |
+| Autostart | `autostart` | Entries started at login. Add installed apps, choose whether each starts normally, minimized, or hidden to its tray icon, set optional launch arguments, and disable system entries for your account. |
 
 ## System
 
