@@ -108,7 +108,7 @@ async fn retrieve_secret(
     // One at a time: two first asks of an app would each make it a
     // secret, the second in place of the one the first handed out.
     let Some(_turn) = request.unless_closed(turn.lock()).await else {
-        return Response::Cancelled;
+        return Response::Other;
     };
     let active = Active::default();
     let outcome = request
@@ -131,7 +131,7 @@ async fn retrieve_secret(
                 Response::Other
             }
         }
-        None => Response::Cancelled,
+        None => Response::Other,
     }
 }
 

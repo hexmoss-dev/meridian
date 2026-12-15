@@ -379,3 +379,34 @@ fn disconnecting_caller_closes_input_capture_session() {
         "input capture session stayed open after caller disconnected"
     );
 }
+
+#[test]
+fn request_close_during_create_session_returns_other() {
+    let capture = Capture::start();
+    let (handle, session) = (capture.path("request"), capture.path("session"));
+    let options = HashMap::from([("capabilities".to_owned(), value(KEYBOARD_AND_POINTER))]);
+    let answer = capture.portal.call(
+        INTERFACE,
+        "CreateSession",
+        (
+            object_path(&handle),
+            object_path(&session),
+            APP.to_owned(),
+            String::new(),
+            options,
+        ),
+    );
+    capture
+        .portal
+        .session
+        .compositor()
+        .wait_window("Input Capture");
+    capture
+        .portal
+        .call_at(&handle, "Request", "Close", ())
+        .recv_timeout(PATIENCE)
+        .expect("Close answered")
+        .expect("Close succeeds");
+    let (code, _) = response(&answer);
+    assert_eq!(code, 2, "Request.Close must report Response::Other (2)");
+}

@@ -395,9 +395,10 @@ impl Captures {
             return Ok(portal::response(Response::Other, none()));
         }
         let mut request = Request::export(&self.bus, handle)?;
-        let granted = request.unless_closed(ask(app_id, parent_window)).await;
-        if granted != Some(true) {
-            return Ok(portal::response(Response::Cancelled, none()));
+        match request.unless_closed(ask(app_id, parent_window)).await {
+            Some(true) => {}
+            Some(false) => return Ok(portal::response(Response::Cancelled, none())),
+            None => return Ok(portal::response(Response::Other, none())),
         }
         if self.sessions.borrow().contains_key(path) {
             return Err(portal::invalid(format!(
