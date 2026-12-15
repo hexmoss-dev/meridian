@@ -5,7 +5,7 @@
 
 use std::{collections::HashMap, rc::Rc};
 
-use meridian_drives::{DriveError, RemoveOutcome, Volume, VolumeState};
+use meridian_drives::{DriveError, LockOutcome, RemoveOutcome, Volume, VolumeState};
 use meridian_locale::tr;
 use meridian_toolkit::Sender;
 
@@ -19,9 +19,13 @@ use crate::{
 
 /// Prefix before a volume's `UDisks2` block object path in its dock item key.
 pub(super) const DEVICE_KEY: &str = "device:";
+const ENCRYPTED_REMOVABLE_ICON: &str = "drive-removable-media-encrypted";
+const ENCRYPTED_HARDDISK_ICON: &str = "drive-harddisk-encrypted";
+const FALLBACK_LOCK_BADGE: &str = "changes-prevent-symbolic";
 
 pub(super) struct ShownDevice {
     pub face: Face,
+    pub badge: Option<Face>,
     pub name: String,
     pub dimmed: bool,
 }
@@ -30,8 +34,15 @@ pub(super) struct ShownDevice {
 pub(super) enum DeviceMenuEntry {
     Open,
     Mount,
+    Lock,
     Eject,
     Unmount,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BusyAction {
+    Eject,
+    Lock,
 }
 
 fn volume_of(shell: &Shell, key: &str) -> Option<Volume> {
@@ -47,12 +58,68 @@ pub(super) fn keys(shell: &Shell) -> Vec<String> {
         .collect()
 }
 
-pub(super) fn shown_for(volume: &Volume) -> ShownDevice {
+fn push_unique(names: &mut Vec<String>, candidate: &str) {
+    if !candidate.is_empty() && !names.iter().any(|existing| existing == candidate) {
+        names.push(candidate.to_owned());
+    }
+}
+
+pub(super) fn drive_icon_names(volume: &Volume) -> Vec<String> {
+    let mut names = Vec::with_capacity(4);
+    if volume.is_locked() {
+        if volume.icon != ENCRYPTED_HARDDISK_ICON {
+            push_unique(&mut names, &volume.icon);
+        }
+        if volume.removable {
+            push_unique(&mut names, ENCRYPTED_REMOVABLE_ICON);
+            push_unique(&mut names, ENCRYPTED_HARDDISK_ICON);
+            push_unique(&mut names, "drive-removable-media");
+            push_unique(&mut names, "drive-harddisk");
+        } else {
+            push_unique(&mut names, ENCRYPTED_HARDDISK_ICON);
+            push_unique(&mut names, "drive-harddisk");
+            push_unique(&mut names, "drive-removable-media");
+        }
+        return names;
+    }
+    push_unique(&mut names, &volume.icon);
+    if volume.removable {
+        push_unique(&mut names, "drive-removable-media");
+        push_unique(&mut names, "drive-harddisk");
+    } else {
+        push_unique(&mut names, "drive-harddisk");
+        push_unique(&mut names, "drive-removable-media");
+    }
+    names
+}
+
+fn theme_has_encrypted_drive_icon(volume: &Volume) -> bool {
+    let theme = meridian_icons::IconTheme::cached(&meridian_apps::theme_name());
+    let primary = if volume.removable {
+        ENCRYPTED_REMOVABLE_ICON
+    } else {
+        ENCRYPTED_HARDDISK_ICON
+    };
+    theme.find(primary, 48, 1).is_some() || theme.find(ENCRYPTED_HARDDISK_ICON, 48, 1).is_some()
+}
+
+pub(super) fn shown_for_with_encrypted_icon(
+    volume: &Volume,
+    has_encrypted_icon: bool,
+) -> ShownDevice {
+    let badge = (volume.is_locked() && !has_encrypted_icon)
+        .then(|| Face::Named(FALLBACK_LOCK_BADGE.to_owned()));
     ShownDevice {
-        face: Face::Named(volume.icon.clone()),
+        face: Face::Themed(drive_icon_names(volume)),
+        badge,
         name: volume.name.clone(),
         dimmed: !volume.is_mounted(),
     }
+}
+
+pub(super) fn shown_for(volume: &Volume) -> ShownDevice {
+    let has_encrypted_icon = volume.is_locked() && theme_has_encrypted_drive_icon(volume);
+    shown_for_with_encrypted_icon(volume, has_encrypted_icon)
 }
 
 pub(super) fn shown(shell: &Shell, key: &str) -> Option<ShownDevice> {
@@ -62,17 +129,25 @@ pub(super) fn shown(shell: &Shell, key: &str) -> Option<ShownDevice> {
 
 pub(super) fn menu_entries_for(volume: &Volume, has_siblings: bool) -> Vec<DeviceMenuEntry> {
     let can_eject_drive = volume.can_safely_remove() && !has_siblings;
+    let unlocked_encrypted = volume.is_unlocked_encrypted();
     match volume.state {
         VolumeState::Mounted { .. } => {
-            let remove = if can_eject_drive {
+            let mut items = vec![DeviceMenuEntry::Open];
+            if unlocked_encrypted {
+                items.push(DeviceMenuEntry::Lock);
+            }
+            items.push(if can_eject_drive {
                 DeviceMenuEntry::Eject
             } else {
                 DeviceMenuEntry::Unmount
-            };
-            vec![DeviceMenuEntry::Open, remove]
+            });
+            items
         }
         VolumeState::Unmounted => {
             let mut items = vec![DeviceMenuEntry::Mount];
+            if unlocked_encrypted {
+                items.push(DeviceMenuEntry::Lock);
+            }
             if can_eject_drive {
                 items.push(DeviceMenuEntry::Eject);
             }
@@ -155,24 +230,69 @@ pub(super) fn eject(shell: &Rc<Shell>, key: &str) {
     let snapshot = shell.drives.objects_snapshot();
     let shell = Rc::downgrade(shell);
     meridian_loop::spawn(async move {
-        match meridian_drives::remove(&volume, &snapshot, false).await {
-            Ok(RemoveOutcome::Ejected | RemoveOutcome::Unmounted) => {}
-            Ok(RemoveOutcome::UnmountedSiblingsRemain) => tell_notice(
-                &tr!("drive-unmounted-siblings-remain", drive = &volume.name),
-                &tr!("other-partitions-still-mounted"),
-            ),
-            Err(DriveError::Busy(pids)) => {
-                if let Some(shell) = shell.upgrade() {
-                    ask_while_busy(&shell, volume, pids).await;
-                }
-            }
-            Err(DriveError::Locked) => tell_failed(&volume.name, &DriveError::Locked.to_string()),
-            Err(DriveError::Call(why)) => tell_failed(&volume.name, &why),
-        }
+        let outcome = meridian_drives::remove(&volume, &snapshot, false).await;
+        handle_remove_outcome(&shell, volume, outcome, false).await;
     });
 }
 
-async fn ask_while_busy(shell: &Rc<Shell>, volume: Volume, pids: Vec<u32>) {
+pub(super) fn lock(shell: &Rc<Shell>, key: &str) {
+    let Some(volume) = volume_of(shell, key) else {
+        return;
+    };
+    let shell = Rc::downgrade(shell);
+    meridian_loop::spawn(async move {
+        let outcome = meridian_drives::lock(&volume, false).await;
+        handle_lock_outcome(&shell, volume, outcome, false).await;
+    });
+}
+
+async fn handle_remove_outcome(
+    shell: &std::rc::Weak<Shell>,
+    volume: Volume,
+    outcome: Result<RemoveOutcome, DriveError>,
+    forced: bool,
+) {
+    match outcome {
+        Ok(RemoveOutcome::Ejected | RemoveOutcome::Unmounted) => {}
+        Ok(RemoveOutcome::UnmountedSiblingsRemain) => tell_notice(
+            &tr!("drive-unmounted-siblings-remain", drive = &volume.name),
+            &tr!("other-partitions-still-mounted"),
+        ),
+        Err(DriveError::Busy(pids)) if !forced => {
+            if let Some(shell) = shell.upgrade() {
+                ask_while_busy(&shell, volume, pids, BusyAction::Eject).await;
+            }
+        }
+        Err(DriveError::Busy(_)) => tell_failed(&volume.name, &tr!("apps-still-use-it")),
+        Err(error @ (DriveError::Locked | DriveError::NotEncrypted)) => {
+            tell_failed(&volume.name, &error.to_string());
+        }
+        Err(DriveError::Call(why)) => tell_failed(&volume.name, &why),
+    }
+}
+
+async fn handle_lock_outcome(
+    shell: &std::rc::Weak<Shell>,
+    volume: Volume,
+    outcome: Result<LockOutcome, DriveError>,
+    forced: bool,
+) {
+    match outcome {
+        Ok(LockOutcome::Locked | LockOutcome::AlreadyLocked) => {}
+        Err(DriveError::Busy(pids)) if !forced => {
+            if let Some(shell) = shell.upgrade() {
+                ask_while_busy(&shell, volume, pids, BusyAction::Lock).await;
+            }
+        }
+        Err(DriveError::Busy(_)) => tell_lock_failed(&volume.name, &tr!("apps-still-use-it")),
+        Err(error @ (DriveError::Locked | DriveError::NotEncrypted)) => {
+            tell_lock_failed(&volume.name, &error.to_string());
+        }
+        Err(DriveError::Call(why)) => tell_lock_failed(&volume.name, &why),
+    }
+}
+
+async fn ask_while_busy(shell: &Rc<Shell>, volume: Volume, pids: Vec<u32>, action: BusyAction) {
     let apps = meridian_loop::off_thread(move || {
         pids.into_iter()
             .filter_map(crate::apps::app_of)
@@ -184,32 +304,36 @@ async fn ask_while_busy(shell: &Rc<Shell>, volume: Volume, pids: Vec<u32>) {
         .chain(app_names(shell, apps))
         .collect::<Vec<_>>()
         .join("\n");
+    let answer = match action {
+        BusyAction::Eject => tr!("take-out-anyway"),
+        BusyAction::Lock => tr!("lock-anyway"),
+    };
     let question = Question {
         heading: tr!("drive-is-in-use", drive = &volume.name),
         body,
-        answer: tr!("take-out-anyway"),
+        answer,
         kind: Answer::Destructive,
         answer_by_default: false,
         typed: Typed::Nothing,
     };
     let weak = Rc::downgrade(shell);
     question.ask(&shell.questions, move |_| {
-        let snapshot = weak
-            .upgrade()
-            .map(|shell| shell.drives.objects_snapshot())
-            .unwrap_or_default();
+        let weak = weak.clone();
+        let volume = volume.clone();
         meridian_loop::spawn(async move {
-            match meridian_drives::remove(&volume, &snapshot, true).await {
-                Ok(RemoveOutcome::Ejected | RemoveOutcome::Unmounted) => {}
-                Ok(RemoveOutcome::UnmountedSiblingsRemain) => tell_notice(
-                    &tr!("drive-unmounted-siblings-remain", drive = &volume.name),
-                    &tr!("other-partitions-still-mounted"),
-                ),
-                Err(DriveError::Busy(_)) => tell_failed(&volume.name, &tr!("apps-still-use-it")),
-                Err(DriveError::Locked) => {
-                    tell_failed(&volume.name, &DriveError::Locked.to_string());
+            match action {
+                BusyAction::Eject => {
+                    let snapshot = weak
+                        .upgrade()
+                        .map(|shell| shell.drives.objects_snapshot())
+                        .unwrap_or_default();
+                    let outcome = meridian_drives::remove(&volume, &snapshot, true).await;
+                    handle_remove_outcome(&weak, volume, outcome, true).await;
                 }
-                Err(DriveError::Call(why)) => tell_failed(&volume.name, &why),
+                BusyAction::Lock => {
+                    let outcome = meridian_drives::lock(&volume, true).await;
+                    handle_lock_outcome(&weak, volume, outcome, true).await;
+                }
             }
         });
     });
@@ -228,6 +352,10 @@ fn app_names(shell: &Shell, apps: Vec<String>) -> Vec<String> {
 
 fn tell_failed(name: &str, why: &str) {
     tell_notice(&tr!("drive-was-not-taken-out", drive = name), why);
+}
+
+fn tell_lock_failed(name: &str, why: &str) {
+    tell_notice(&tr!("drive-was-not-locked", drive = name), why);
 }
 
 fn tell_notice(summary: &str, body: &str) {
@@ -339,6 +467,93 @@ mod tests {
         assert_eq!(
             menu_entries_for(&no_power_off, false),
             vec![DeviceMenuEntry::Mount]
+        );
+    }
+
+    #[test]
+    fn menu_actions_offer_lock_for_unlocked_encrypted_volumes_only() {
+        let enc_path =
+            OwnedObjectPath::try_from("/org/freedesktop/UDisks2/block_devices/sdb1".to_owned())
+                .unwrap();
+
+        let mut mounted_luks = sample_volume(
+            VolumeState::Mounted {
+                mount_point: PathBuf::from("/run/media/alice/Vault"),
+                mount_points: vec![PathBuf::from("/run/media/alice/Vault")],
+            },
+            true,
+        );
+        mounted_luks.encrypted = Some(enc_path.clone());
+        assert_eq!(
+            menu_entries_for(&mounted_luks, false),
+            vec![
+                DeviceMenuEntry::Open,
+                DeviceMenuEntry::Lock,
+                DeviceMenuEntry::Eject,
+            ]
+        );
+        assert_eq!(
+            menu_entries_for(&mounted_luks, true),
+            vec![
+                DeviceMenuEntry::Open,
+                DeviceMenuEntry::Lock,
+                DeviceMenuEntry::Unmount,
+            ]
+        );
+
+        let mut unmounted_luks = sample_volume(VolumeState::Unmounted, true);
+        unmounted_luks.encrypted = Some(enc_path.clone());
+        assert_eq!(
+            menu_entries_for(&unmounted_luks, false),
+            vec![
+                DeviceMenuEntry::Mount,
+                DeviceMenuEntry::Lock,
+                DeviceMenuEntry::Eject,
+            ]
+        );
+
+        let mut locked_luks = sample_volume(VolumeState::Locked, true);
+        locked_luks.encrypted = Some(enc_path);
+        assert_eq!(
+            menu_entries_for(&locked_luks, false),
+            vec![DeviceMenuEntry::Open, DeviceMenuEntry::Eject]
+        );
+    }
+
+    #[test]
+    fn drive_icon_names_always_fall_back_to_drive_icons_and_badge_missing_locked_icon() {
+        let mut locked_usb = sample_volume(VolumeState::Locked, true);
+        locked_usb.icon = "drive-harddisk-encrypted".to_owned();
+        assert_eq!(
+            drive_icon_names(&locked_usb),
+            vec![
+                "drive-removable-media-encrypted",
+                "drive-harddisk-encrypted",
+                "drive-removable-media",
+                "drive-harddisk",
+            ]
+        );
+
+        let with_icon = shown_for_with_encrypted_icon(&locked_usb, true);
+        assert!(with_icon.badge.is_none());
+        assert!(with_icon.dimmed);
+
+        let without_icon = shown_for_with_encrypted_icon(&locked_usb, false);
+        assert!(matches!(
+            without_icon.badge,
+            Some(Face::Named(ref name)) if name == FALLBACK_LOCK_BADGE
+        ));
+
+        let mut locked_hdd = sample_volume(VolumeState::Locked, true);
+        locked_hdd.removable = false;
+        locked_hdd.icon = "drive-harddisk-encrypted".to_owned();
+        assert_eq!(
+            drive_icon_names(&locked_hdd),
+            vec![
+                "drive-harddisk-encrypted",
+                "drive-harddisk",
+                "drive-removable-media",
+            ]
         );
     }
 }

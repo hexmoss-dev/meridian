@@ -313,6 +313,7 @@ impl Row {
             Kind::Device => {
                 if let Some(shown) = device {
                     item.face = shown.face;
+                    item.badge = shown.badge;
                     item.name = shown.name;
                     item.dimmed = shown.dimmed;
                 }

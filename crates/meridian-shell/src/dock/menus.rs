@@ -34,6 +34,7 @@ pub(super) enum Choice {
     EmptyTrash,
     Remove,
     Mount,
+    Lock,
     Eject,
 }
 
@@ -119,6 +120,7 @@ impl Row {
             Choice::EmptyTrash => trash::empty_trash(&self.shell),
             Choice::Remove => Self::remove_folder(key),
             Choice::Mount => devices::mount(&self.shell, key),
+            Choice::Lock => devices::lock(&self.shell, key),
             Choice::Eject => devices::eject(&self.shell, key),
         }
     }
@@ -162,6 +164,7 @@ impl Row {
                     .map(|action| match action {
                         devices::DeviceMenuEntry::Open => entry(tr!("open"), Choice::Open),
                         devices::DeviceMenuEntry::Mount => entry(tr!("mount"), Choice::Mount),
+                        devices::DeviceMenuEntry::Lock => entry(tr!("lock"), Choice::Lock),
                         devices::DeviceMenuEntry::Eject => entry(tr!("eject"), Choice::Eject),
                         devices::DeviceMenuEntry::Unmount => entry(tr!("unmount"), Choice::Eject),
                     })
