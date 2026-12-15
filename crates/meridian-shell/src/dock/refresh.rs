@@ -56,11 +56,13 @@ impl Row {
         };
         self.shown_here = shown_here;
         let mut wanted: Vec<Wanted> = Vec::new();
+        let settling = self.shell.apps.settling();
         for id in apps::pinned() {
             if wanted.iter().any(|entry| entry.key == id) {
                 continue;
             }
-            if let Some(app) = crate::apps::find(&id) {
+            if let Some(app) = resolve_pinned_app(crate::apps::find(&id), &self.row, &id, settling)
+            {
                 wanted.push(Wanted {
                     key: id,
                     app: Some(app),
@@ -86,7 +88,11 @@ impl Row {
                 .is_some_and(|parent| windows.iter().any(|other| other.id == parent))
         };
         for window in windows.iter().copied().filter(|window| !dialog(window)) {
-            let app = self.shell.apps.for_app_id(&window.app_id);
+            let app = resolve_window_app(
+                self.shell.apps.for_app_id(&window.app_id),
+                &self.row,
+                window.id,
+            );
             let mut key = app.as_ref().map_or_else(
                 || format!("{WINDOW_KEY}{}", window.app_id),
                 |app| app.id().to_owned(),
@@ -151,13 +157,7 @@ impl Row {
             .map(|item| (item.key.clone(), item))
             .collect();
         let coming = self.shown;
-        let mut take = |key: String, kind: Kind| {
-            shown.remove(&key).unwrap_or_else(|| {
-                let mut item = Item::new(kind, key);
-                item.coming = coming;
-                item
-            })
-        };
+        let mut take = |key: String, kind: Kind| reclaim_item(&mut shown, key, kind, coming);
         let mut groups: Vec<(String, Vec<Item>)> = Vec::new();
         for Placement { lane, instance } in &placements {
             let mut group = match instance.as_str() {
@@ -182,7 +182,7 @@ impl Row {
                             .find(|window| window.id == id)
                             .map(|window| window.app_id.as_str())
                             .unwrap_or_default();
-                        item.app = self.shell.apps.for_app_id(app_id);
+                        item.app = self.shell.apps.for_app_id(app_id).or(item.app);
                         item.windows = vec![id];
                         item
                     })
@@ -221,6 +221,11 @@ impl Row {
         let mut row = drawn_lines(groups, kept, &old, &mut shown);
         let leaving = keep_leaving(&mut row, &old, &mut shown, goes_kept);
         self.row = row;
+        for item in &self.row {
+            if !item.leaving {
+                self.timers.remove(&format!("closed:{}", item.key));
+            }
+        }
         let row = &self.row;
         self.folders
             .retain(|key, _| row.iter().any(|item| item.key == *key));
@@ -473,4 +478,118 @@ fn keep_leaving(
         row.insert(after.map_or(0, |at| at + 1), item);
     }
     leaving
+}
+
+fn resolve_pinned_app(
+    found: Option<meridian_desktop::DesktopEntry>,
+    row: &[Item],
+    id: &str,
+    settling: bool,
+) -> Option<meridian_desktop::DesktopEntry> {
+    found.or_else(|| {
+        settling.then(|| {
+            row.iter()
+                .find(|item| {
+                    item.kind == Kind::App && item.pinned && !item.leaving && item.key == id
+                })
+                .and_then(|item| item.app.clone())
+        })?
+    })
+}
+
+fn resolve_window_app(
+    found: Option<meridian_desktop::DesktopEntry>,
+    row: &[Item],
+    window_id: u32,
+) -> Option<meridian_desktop::DesktopEntry> {
+    found.or_else(|| {
+        row.iter()
+            .find(|item| {
+                item.kind == Kind::App && !item.leaving && item.windows.contains(&window_id)
+            })
+            .and_then(|item| item.app.clone())
+    })
+}
+
+fn reclaim_item(shown: &mut HashMap<String, Item>, key: String, kind: Kind, coming: bool) -> Item {
+    if let Some(mut item) = shown.remove(&key) {
+        item.leaving = false;
+        return item;
+    }
+    let mut item = Item::new(kind, key);
+    item.coming = coming;
+    item
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_entry(id: &str, icon: &str) -> meridian_desktop::DesktopEntry {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(id);
+        std::fs::write(
+            &path,
+            format!("[Desktop Entry]\nType=Application\nName=App\nIcon={icon}\nExec=app\n"),
+        )
+        .expect("write desktop entry");
+        meridian_desktop::DesktopEntry::load(id.to_owned(), &path).expect("load desktop entry")
+    }
+
+    #[test]
+    fn running_window_keeps_app_identity_on_transient_desktop_absence() {
+        let entry = test_entry("org.example.Browser.desktop", "web-browser");
+        let mut item = Item::new(Kind::App, entry.id().to_owned());
+        item.app = Some(entry.clone());
+        item.windows = vec![42];
+        item.coming = false;
+
+        let kept = resolve_window_app(None, &[item], 42).expect("running app preserved");
+        assert_eq!(kept.id(), entry.id());
+        assert_eq!(kept.icon(), entry.icon());
+    }
+
+    #[test]
+    fn pinned_app_stays_while_settling_and_drops_once_settled() {
+        let entry = test_entry("org.example.Pinned.desktop", "starred");
+        let mut item = Item::new(Kind::App, entry.id().to_owned());
+        item.app = Some(entry.clone());
+        item.pinned = true;
+        item.coming = false;
+        let row = [item];
+
+        let during_burst = resolve_pinned_app(None, &row, entry.id(), true);
+        assert_eq!(
+            during_burst
+                .as_ref()
+                .map(meridian_desktop::DesktopEntry::id),
+            Some(entry.id()),
+            "pinned item must stay while app catalog burst is still settling"
+        );
+        let after_settled = resolve_pinned_app(None, &row, entry.id(), false);
+        assert_eq!(
+            after_settled, None,
+            "removed pinned app must drop once catalog has settled"
+        );
+    }
+
+    #[test]
+    fn reclaiming_returning_item_clears_leaving_without_retriggering_enter() {
+        let mut item = Item::new(Kind::App, "org.example.App.desktop".to_owned());
+        item.coming = false;
+        item.leaving = true;
+        let mut shown = HashMap::from([(item.key.clone(), item)]);
+
+        let reclaimed = reclaim_item(
+            &mut shown,
+            "org.example.App.desktop".to_owned(),
+            Kind::App,
+            true,
+        );
+        assert!(!reclaimed.leaving, "returning item must not remain leaving");
+        assert!(
+            !reclaimed.coming,
+            "existing item must not replay fade-in animation"
+        );
+    }
 }

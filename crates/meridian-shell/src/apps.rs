@@ -10,6 +10,8 @@ use std::{
     os::{fd::AsFd, unix::ffi::OsStrExt},
     path::Path,
     rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
 };
 
 use meridian_config::groups;
@@ -69,28 +71,63 @@ pub fn find(id: &str) -> Option<DesktopEntry> {
 
 pub struct Apps {
     watcher: Option<RefCell<Watcher>>,
+    readable: RefCell<Option<meridian_loop::Source>>,
     found: RefCell<HashMap<String, Option<DesktopEntry>>>,
     listeners: RefCell<Vec<Listener>>,
     next_listener: Cell<u64>,
     reading: Cell<bool>,
     again: Cell<bool>,
+    notified_while_settling: Cell<bool>,
+    settling: RefCell<Option<meridian_loop::Source>>,
+    burst_started: Cell<Option<Instant>>,
+    settle_delay: Duration,
+    max_wait: Duration,
+    loader: Arc<dyn Fn() -> Vec<DesktopEntry> + Send + Sync>,
 }
+
+// Quiet window after the last desktop-entry event before rescanning,
+// coalescing rapid package transaction bursts.
+const RELOAD_SETTLE: Duration = Duration::from_millis(350);
+// Upper bound on coalescing continuous bursts so newly installed apps
+// still appear during long package transactions.
+const RELOAD_MAX_WAIT: Duration = Duration::from_millis(1500);
 
 impl Apps {
     pub fn new() -> Rc<Self> {
         let watcher = Watcher::new()
             .inspect_err(|error| tracing::warn!("apps installed later are not heard of: {error}"))
             .ok();
+        Self::with_loader(
+            watcher,
+            RELOAD_SETTLE,
+            RELOAD_MAX_WAIT,
+            Arc::new(meridian_desktop::apps::all),
+        )
+    }
+
+    fn with_loader(
+        watcher: Option<Watcher>,
+        settle_delay: Duration,
+        max_wait: Duration,
+        loader: Arc<dyn Fn() -> Vec<DesktopEntry> + Send + Sync>,
+    ) -> Rc<Self> {
         let fd = watcher
             .as_ref()
             .and_then(|watcher| watcher.as_fd().try_clone_to_owned().ok());
         let apps = Rc::new(Self {
             watcher: watcher.map(RefCell::new),
+            readable: RefCell::default(),
             found: RefCell::default(),
             listeners: RefCell::default(),
             next_listener: Cell::new(0),
             reading: Cell::new(false),
             again: Cell::new(false),
+            notified_while_settling: Cell::new(false),
+            settling: RefCell::default(),
+            burst_started: Cell::new(None),
+            settle_delay,
+            max_wait,
+            loader,
         });
         if let Some(fd) = fd {
             let weak = Rc::downgrade(&apps);
@@ -103,53 +140,91 @@ impl Apps {
                     .as_ref()
                     .is_some_and(|watcher| watcher.borrow_mut().changed())
                 {
-                    apps.changed();
+                    apps.schedule_reload();
                 }
                 true
             });
             match following {
-                Ok(following) => following.keep(),
+                Ok(following) => {
+                    apps.readable.replace(Some(following));
+                }
                 Err(error) => tracing::warn!("apps installed later are not heard of: {error}"),
             }
         }
         apps
     }
 
-    fn changed(self: &Rc<Self>) {
+    pub fn settling(&self) -> bool {
+        self.settling.borrow().is_some() || self.reading.get() || self.again.get()
+    }
+
+    fn schedule_reload(self: &Rc<Self>) {
         if self.reading.get() {
             self.again.set(true);
             return;
         }
+        let now = Instant::now();
+        let first = self.burst_started.get().unwrap_or(now);
+        self.burst_started.set(Some(first));
+        let max_left = self
+            .max_wait
+            .saturating_sub(now.saturating_duration_since(first));
+        let delay = self.settle_delay.min(max_left);
+        if delay.is_zero() {
+            self.settling.take();
+            self.reload();
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let timer = meridian_loop::after(delay, move || {
+            if let Some(apps) = weak.upgrade() {
+                apps.settling.take();
+                apps.reload();
+            }
+        });
+        self.settling.replace(Some(timer));
+    }
+
+    fn reload(self: &Rc<Self>) {
+        self.burst_started.set(None);
         self.reading.set(true);
         let weak = Rc::downgrade(self);
+        let loader = Arc::clone(&self.loader);
         meridian_loop::spawn(async move {
-            loop {
-                let Ok(entries) = meridian_loop::off_thread(meridian_desktop::apps::all).await
-                else {
-                    if let Some(apps) = weak.upgrade() {
-                        apps.reading.set(false);
-                        apps.again.set(false);
-                    }
-                    return;
-                };
-                let Some(apps) = weak.upgrade() else {
-                    return;
-                };
+            let Ok(entries) = meridian_loop::off_thread(move || loader()).await else {
+                if let Some(apps) = weak.upgrade() {
+                    apps.reading.set(false);
+                    apps.again.set(false);
+                }
+                return;
+            };
+            let Some(apps) = weak.upgrade() else {
+                return;
+            };
+            let unchanged =
+                INSTALLED.with_borrow(|kept| kept.as_deref() == Some(entries.as_slice()));
+            let more = apps.again.replace(false);
+            apps.reading.set(false);
+            if more {
+                apps.schedule_reload();
+            }
+            let settling = apps.settling();
+            if unchanged && (!apps.notified_while_settling.get() || settling) {
+                return;
+            }
+            if !unchanged {
                 INSTALLED.set(Some(entries.into()));
                 apps.found.borrow_mut().clear();
-                let listeners: Vec<_> = apps
-                    .listeners
-                    .borrow()
-                    .iter()
-                    .map(|(_, listener)| Rc::clone(listener))
-                    .collect();
-                for listener in listeners {
-                    listener();
-                }
-                if !apps.again.replace(false) {
-                    apps.reading.set(false);
-                    return;
-                }
+            }
+            apps.notified_while_settling.set(settling);
+            let listeners: Vec<_> = apps
+                .listeners
+                .borrow()
+                .iter()
+                .map(|(_, listener)| Rc::clone(listener))
+                .collect();
+            for listener in listeners {
+                listener();
             }
         });
     }
@@ -206,6 +281,8 @@ fn search(app_id: &str) -> Option<DesktopEntry> {
 
 impl Drop for Apps {
     fn drop(&mut self) {
+        self.settling.take();
+        self.readable.take();
         INSTALLED.take();
     }
 }
@@ -746,7 +823,9 @@ pub fn bring_up(shell: &crate::Shell, app: &DesktopEntry) {
 
 #[cfg(test)]
 mod tests {
-    use super::flatpak_of;
+    use super::*;
+
+    const DEMO_APP: &str = "[Desktop Entry]\nType=Application\nName=Demo\nExec=demo\n";
 
     #[test]
     fn a_flatpak_is_known_by_the_scope_it_runs_in() {
@@ -759,6 +838,131 @@ mod tests {
         assert_eq!(
             flatpak_of("0::/user.slice/user-1000.slice/session-2.scope\n"),
             None
+        );
+    }
+
+    fn drive_for(loop_: &mut meridian_loop::Loop, duration: Duration) {
+        let end = Instant::now() + duration;
+        while let Some(left) = end.checked_duration_since(Instant::now()) {
+            loop_
+                .turn(Some(left.min(Duration::from_millis(10))))
+                .expect("loop turn");
+        }
+    }
+
+    #[test]
+    fn rapid_desktop_burst_coalesces_into_single_notification() {
+        let mut loop_ = meridian_loop::Loop::new().expect("loop");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let folder = dir.path().to_path_buf();
+        let watcher = Watcher::of(vec![folder.clone()]).expect("watcher");
+        let load_dir = folder.clone();
+        let apps = Apps::with_loader(
+            Some(watcher),
+            Duration::from_millis(80),
+            Duration::from_millis(500),
+            Arc::new(move || meridian_desktop::apps::all_in(std::slice::from_ref(&load_dir))),
+        );
+        INSTALLED.set(Some(Vec::new().into()));
+        let notifications = Rc::new(Cell::new(0usize));
+        let count = Rc::clone(&notifications);
+        apps.connect_changed(move || count.set(count.get() + 1));
+
+        for index in 0..10 {
+            let path = folder.join(format!("org.example.App{index}.desktop"));
+            fs::write(&path, DEMO_APP).expect("write desktop entry");
+            drive_for(&mut loop_, Duration::from_millis(15));
+        }
+        drive_for(&mut loop_, Duration::from_millis(200));
+
+        assert_eq!(
+            notifications.get(),
+            1,
+            "rapid burst of desktop file writes must coalesce into one notification"
+        );
+        assert_eq!(installed().len(), 10);
+    }
+
+    #[test]
+    fn unchanged_desktop_rewrite_skips_listener_notification() {
+        let mut loop_ = meridian_loop::Loop::new().expect("loop");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let folder = dir.path().to_path_buf();
+        let path = folder.join("org.example.Same.desktop");
+        fs::write(&path, DEMO_APP).expect("write initial desktop entry");
+        let initial = meridian_desktop::apps::all_in(std::slice::from_ref(&folder));
+        let watcher = Watcher::of(vec![folder.clone()]).expect("watcher");
+        let load_dir = folder.clone();
+        let apps = Apps::with_loader(
+            Some(watcher),
+            Duration::from_millis(50),
+            Duration::from_millis(250),
+            Arc::new(move || meridian_desktop::apps::all_in(std::slice::from_ref(&load_dir))),
+        );
+        INSTALLED.set(Some(initial.into()));
+        let notifications = Rc::new(Cell::new(0usize));
+        let count = Rc::clone(&notifications);
+        apps.connect_changed(move || count.set(count.get() + 1));
+
+        // Identical rewrite (e.g. package reinstall) should not notify listeners.
+        fs::write(&path, DEMO_APP).expect("rewrite identical desktop entry");
+        drive_for(&mut loop_, Duration::from_millis(150));
+        assert_eq!(
+            notifications.get(),
+            0,
+            "byte-identical desktop entry rewrite must not trigger dock refresh"
+        );
+
+        // Actual metadata change notifies listeners once.
+        fs::write(&path, DEMO_APP.replace("Name=Demo", "Name=Renamed"))
+            .expect("write updated desktop entry");
+        drive_for(&mut loop_, Duration::from_millis(150));
+        assert_eq!(notifications.get(), 1);
+    }
+
+    #[test]
+    fn settled_unchanged_followup_notifies_after_mid_burst_notification() {
+        let mut loop_ = meridian_loop::Loop::new().expect("loop");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let folder = dir.path().to_path_buf();
+        let path = folder.join("org.example.Removed.desktop");
+        fs::write(&path, DEMO_APP).expect("write initial desktop entry");
+        let initial = meridian_desktop::apps::all_in(std::slice::from_ref(&folder));
+        let watcher = Watcher::of(vec![folder.clone()]).expect("watcher");
+        let load_dir = folder.clone();
+        let loads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let load_count = Arc::clone(&loads);
+        let apps = Apps::with_loader(
+            Some(watcher),
+            Duration::from_millis(40),
+            Duration::from_millis(200),
+            Arc::new(move || {
+                if load_count.fetch_add(1, std::sync::atomic::Ordering::AcqRel) == 0 {
+                    // Pause the first scan so a second event arrives while reading.
+                    std::thread::sleep(Duration::from_millis(60));
+                }
+                meridian_desktop::apps::all_in(std::slice::from_ref(&load_dir))
+            }),
+        );
+        INSTALLED.set(Some(initial.into()));
+        let states = Rc::new(RefCell::new(Vec::<bool>::new()));
+        let seen = Rc::clone(&states);
+        let apps_ref = Rc::clone(&apps);
+        apps.connect_changed(move || seen.borrow_mut().push(apps_ref.settling()));
+
+        // Remove the app, wait for the first scan to start, then trigger a no-op
+        // desktop event mid-scan so `more == true` while the follow-up is unchanged.
+        fs::remove_file(&path).expect("remove desktop entry");
+        drive_for(&mut loop_, Duration::from_millis(55));
+        let extra = folder.join("org.example.NoExec.desktop");
+        fs::write(&extra, "[Desktop Entry]\nType=Application\nName=Ignored\n")
+            .expect("write non-app desktop entry");
+        drive_for(&mut loop_, Duration::from_millis(220));
+
+        assert_eq!(
+            *states.borrow(),
+            vec![true, false],
+            "follow-up settled scan must notify once settling ends even when catalog is unchanged"
         );
     }
 }
