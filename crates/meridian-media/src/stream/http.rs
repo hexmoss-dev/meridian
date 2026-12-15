@@ -220,9 +220,18 @@ impl StreamSource {
         range: Option<(u64, u64)>,
         largest: u64,
     ) -> Result<(Vec<u8>, String), HttpError> {
-        let range = range.map(|(offset, length)| {
-            format!("bytes={offset}-{}", offset + length.saturating_sub(1))
-        });
+        let range = match range {
+            None => None,
+            Some((offset, length)) => {
+                let end = offset
+                    .checked_add(length.saturating_sub(1))
+                    .ok_or_else(|| HttpError::Range {
+                        url: url.to_owned(),
+                        asked: offset,
+                    })?;
+                Some(format!("bytes={offset}-{end}"))
+            }
+        };
         let mut backoff = FIRST_BACKOFF;
         let mut attempt = 1;
         loop {
@@ -995,5 +1004,15 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn fetch_rejects_overflowing_byte_range() {
+        let source = StreamSource::new("http://127.0.0.1:1/media");
+        let agent = source.agent();
+        assert!(matches!(
+            source.fetch(&agent, &source.url, Some((u64::MAX - 2, 10)), 1024),
+            Err(HttpError::Range { .. })
+        ));
     }
 }

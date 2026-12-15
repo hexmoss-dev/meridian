@@ -434,11 +434,18 @@ impl MediaBuilder<'_> {
                     (None, Some((previous, end))) if *previous == uri => *end,
                     (None, _) => return Err(malformed("byte range without an offset to follow")),
                 };
-                self.range_end = Some((uri.clone(), offset + length));
+                let end = offset
+                    .checked_add(length)
+                    .ok_or_else(|| malformed("byte range overflow"))?;
+                self.range_end = Some((uri.clone(), end));
                 Some(ByteRange { offset, length })
             }
         };
-        let sequence = self.playlist.media_sequence + self.playlist.segments.len() as u64;
+        let sequence = self
+            .playlist
+            .media_sequence
+            .checked_add(self.playlist.segments.len() as u64)
+            .ok_or_else(|| malformed("media sequence overflow"))?;
         self.playlist.segments.push(Segment {
             uri,
             range,
@@ -1153,5 +1160,26 @@ mod tests {
         assert_eq!(audio.track.codec, AudioCodec::Opus);
         assert_eq!(audio.packets[0].data, a_sample);
         assert_eq!(audio.packets[0].pts, Duration::ZERO);
+    }
+
+    #[test]
+    fn rejects_overflowing_byte_range_and_media_sequence() {
+        let range_overflow = format!(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1.0,\n#EXT-X-BYTERANGE:10@{}\nseg.ts\n#EXT-X-ENDLIST\n",
+            u64::MAX - 5
+        );
+        assert!(matches!(
+            parse_playlist(&range_overflow, BASE),
+            Err(HlsError::Malformed { .. })
+        ));
+
+        let seq_overflow = format!(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:{}\n#EXTINF:1.0,\na.ts\n#EXTINF:1.0,\nb.ts\n#EXT-X-ENDLIST\n",
+            u64::MAX
+        );
+        assert!(matches!(
+            parse_playlist(&seq_overflow, BASE),
+            Err(HlsError::Malformed { .. })
+        ));
     }
 }

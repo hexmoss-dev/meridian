@@ -575,7 +575,9 @@ impl V4l2 {
         get_control(&self.file, &mut least)
             .map_err(self.failed("asking how many buffers it needs"))?;
         let mut asked = RequestBuffers {
-            count: least.value.cast_unsigned() + SPARE_CAPTURE_BUFFERS,
+            count: u32::try_from(least.value.max(0))
+                .unwrap_or(0)
+                .saturating_add(SPARE_CAPTURE_BUFFERS),
             kind: CAPTURE,
             memory: MEMORY_MMAP,
             ..zeroed()
@@ -594,7 +596,12 @@ impl V4l2 {
             } else {
                 // Chroma after luma's rows in the same memory, which the
                 // decoder may round up past what shows.
-                let chroma_at = stride * format.height;
+                let chroma_at = stride.checked_mul(format.height).ok_or_else(|| {
+                    self.failed("calculating capture chroma offset")(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "capture plane offset overflow",
+                    ))
+                })?;
                 let fd = self.export(index, 0)?;
                 let second = fd.try_clone().map_err(self.failed("keeping a buffer"))?;
                 vec![(fd, 0, stride), (second, chroma_at, stride)]
@@ -709,8 +716,7 @@ impl Decoder for V4l2 {
             match buffer_call(&self.file, DQBUF, &mut buffer, &mut planes) {
                 Ok(()) if planes[0].bytes_used == 0 => self.queue_capture(buffer.index)?,
                 Ok(()) => {
-                    let number = buffer.seconds.cast_unsigned().saturating_mul(1_000_000)
-                        + buffer.microseconds.cast_unsigned();
+                    let number = v4l2_timestamp_us(buffer.seconds, buffer.microseconds);
                     return Ok(Some((buffer.index as usize, number)));
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(None),
@@ -751,6 +757,12 @@ impl Drop for V4l2 {
             let _ = stream_off(&self.file, &mut kind);
         }
     }
+}
+
+fn v4l2_timestamp_us(seconds: i64, microseconds: i64) -> u64 {
+    let seconds = u64::try_from(seconds).unwrap_or(0);
+    let micros = u64::try_from(microseconds).unwrap_or(0);
+    seconds.saturating_mul(1_000_000).saturating_add(micros)
 }
 
 #[cfg(test)]
@@ -823,5 +835,13 @@ mod tests {
         }
         assert_eq!(decoder.output_free.len(), OUTPUT_BUFFERS as usize);
         assert_eq!(decoder.fed, 0);
+    }
+
+    #[test]
+    fn v4l2_timestamp_clamps_negative_and_saturates_overflow() {
+        assert_eq!(v4l2_timestamp_us(2, 500_000), 2_500_000);
+        assert_eq!(v4l2_timestamp_us(-1, 500), 500);
+        assert_eq!(v4l2_timestamp_us(1, -500), 1_000_000);
+        assert_eq!(v4l2_timestamp_us(i64::MAX, i64::MAX), u64::MAX);
     }
 }
