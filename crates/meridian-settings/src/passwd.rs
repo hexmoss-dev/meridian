@@ -49,23 +49,50 @@ fn run(current: &str, new: &str) -> io::Result<Changed> {
     run_with(&program, current, new, PATIENCE)
 }
 
+fn has_line_break_or_nul(value: &str) -> bool {
+    value
+        .bytes()
+        .any(|byte| matches!(byte, b'\n' | b'\r' | b'\0'))
+}
+
 fn run_with(program: &OsStr, current: &str, new: &str, patience: Duration) -> io::Result<Changed> {
+    run_with_killer(program, current, new, patience, true)
+}
+
+fn spawn_passwd(program: &OsStr) -> io::Result<ChildGuard> {
     let (main, terminal) = terminal()?;
-    let child = ChildGuard(Some(
-        Command::new(program)
-            .env_clear()
-            .env("LC_ALL", "C")
-            .env("PATH", "/usr/bin:/bin")
-            .stdin(Stdio::from(terminal.try_clone()?))
-            .stdout(Stdio::from(terminal.try_clone()?))
-            .stderr(Stdio::from(terminal))
-            .process_group(0)
-            .spawn()?,
-    ));
-    let mut main = std::fs::File::from(main);
+    let child = Command::new(program)
+        .env_clear()
+        .env("LC_ALL", "C")
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::from(terminal.try_clone()?))
+        .stdout(Stdio::from(terminal.try_clone()?))
+        .stderr(Stdio::from(terminal))
+        .process_group(0)
+        .spawn()?;
+    Ok(ChildGuard {
+        main: Some(std::fs::File::from(main)),
+        child: Some(child),
+    })
+}
+
+fn run_with_killer(
+    program: &OsStr,
+    current: &str,
+    new: &str,
+    patience: Duration,
+    kill_on_abort: bool,
+) -> io::Result<Changed> {
+    if has_line_break_or_nul(current) || has_line_break_or_nul(new) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "password cannot contain line breaks or NUL",
+        ));
+    }
+    let mut child = spawn_passwd(program)?;
     let mut said = Said::default();
     let answered = loop {
-        let Some(prompt) = said.prompt(&main, patience)? else {
+        let Some(prompt) = said.prompt(child.main(), patience)? else {
             break None;
         };
         let lower = prompt.to_ascii_lowercase();
@@ -79,15 +106,13 @@ fn run_with(program: &OsStr, current: &str, new: &str, patience: Duration) -> io
         } else if lower.contains("retype") || lower.contains("again") || lower.contains("repeat") {
             new
         } else {
-            // Asked for the new one again, as after one refused, or for
-            // something else.
             break Some(prompt);
         };
         let mut line = Zeroizing::new(answer.as_bytes().to_vec());
         line.push(b'\n');
-        main.write_all(&line)?;
+        child.main_mut().write_all(&line)?;
     };
-    let status = child.finish(answered.is_some())?;
+    let status = child.finish(kill_on_abort && answered.is_some())?;
     if status.success() && answered.is_none() {
         return Ok(Changed::Done);
     }
@@ -100,11 +125,25 @@ fn run_with(program: &OsStr, current: &str, new: &str, patience: Duration) -> io
     })
 }
 
-struct ChildGuard(Option<Child>);
+struct ChildGuard {
+    main: Option<std::fs::File>,
+    child: Option<Child>,
+}
 
 impl ChildGuard {
+    fn main(&self) -> &std::fs::File {
+        self.main.as_ref().expect("child guard holds pty")
+    }
+
+    fn main_mut(&mut self) -> &mut std::fs::File {
+        self.main.as_mut().expect("child guard holds pty")
+    }
+
     fn finish(mut self, kill: bool) -> io::Result<ExitStatus> {
-        let mut child = self.0.take().expect("child guard holds child");
+        // Closing the PTY main side first delivers EOF/SIGHUP so a setuid
+        // passwd child that refuses SIGKILL with EPERM still exits for wait().
+        self.main.take();
+        let mut child = self.child.take().expect("child guard holds child");
         if kill {
             let _ = child.kill();
         }
@@ -114,7 +153,8 @@ impl ChildGuard {
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
-        if let Some(mut child) = self.0.take() {
+        self.main.take();
+        if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -246,6 +286,85 @@ mod tests {
         assert!(
             !leaked,
             "timed-out passwd child {pid} was not killed and reaped"
+        );
+    }
+
+    #[test]
+    fn passwords_with_line_breaks_or_nul_are_rejected_before_spawning() {
+        let folder = tempfile::tempdir().expect("temp folder");
+        let ran = folder.path().join("ran");
+        let script = folder.path().join("fake-passwd");
+        fs::write(&script, format!("#!/bin/sh\ntouch \"{}\"\n", ran.display()))
+            .expect("script written");
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("script executable");
+
+        for (current, new) in [
+            ("old\ninjected", "new"),
+            ("old", "new\rinjected"),
+            ("old", "new\0injected"),
+        ] {
+            let error = run_with(script.as_os_str(), current, new, Duration::from_secs(2))
+                .expect_err("control characters must be rejected");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        }
+        assert!(
+            !ran.exists(),
+            "passwd must not spawn when input has line breaks or NUL"
+        );
+    }
+
+    #[test]
+    fn refused_passwd_exits_on_pty_eof_without_needing_kill() {
+        let folder = tempfile::tempdir().expect("temp folder");
+        let pid_file = folder.path().join("pid");
+        let script = folder.path().join("fake-passwd");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n\
+                 trap '' HUP\n\
+                 echo $$ > \"{}\"\n\
+                 printf 'Current password: '\n\
+                 IFS= read -r _ || exit 1\n\
+                 printf '\\nNew password: '\n\
+                 IFS= read -r _ || exit 1\n\
+                 printf '\\nBAD PASSWORD: too short\\nNew password: '\n\
+                 IFS= read -r _ || exit 1\n\
+                 exit 1\n",
+                pid_file.display()
+            ),
+        )
+        .expect("script written");
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("script executable");
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let script_path = script.clone();
+        let worker = std::thread::spawn(move || {
+            let outcome = run_with_killer(
+                script_path.as_os_str(),
+                "old",
+                "short",
+                Duration::from_secs(2),
+                false,
+            );
+            let _ = done_tx.send(outcome);
+        });
+
+        let outcome = done_rx.recv_timeout(Duration::from_secs(2));
+        if outcome.is_err() {
+            if let Ok(text) = fs::read_to_string(&pid_file)
+                && let Ok(pid) = text.trim().parse::<i32>()
+                && let Some(raw) = rustix::process::Pid::from_raw(pid)
+            {
+                let _ = rustix::process::kill_process(raw, rustix::process::Signal::KILL);
+            }
+            let _ = worker.join();
+            panic!("run_with deadlocked waiting on passwd after refusal");
+        }
+        let _ = worker.join();
+        assert_eq!(
+            outcome.expect("finished").expect("refusal parsed"),
+            Changed::Refused("too short".to_owned())
         );
     }
 }
