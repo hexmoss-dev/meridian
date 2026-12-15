@@ -3,7 +3,12 @@
 //! dimmed and mount on click, and locked encrypted volumes open a passphrase
 //! prompt to unlock and mount.
 
-use std::{collections::HashMap, path::PathBuf, rc::Rc};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use meridian_drives::{DriveError, LockOutcome, RemoveOutcome, Volume, VolumeState};
 use meridian_locale::tr;
@@ -45,37 +50,144 @@ impl DeviceOp {
     }
 }
 
+static NEXT_BUSY_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+fn next_busy_token() -> u64 {
+    NEXT_BUSY_TOKEN.fetch_add(1, Ordering::Relaxed)
+}
+
+#[derive(Clone)]
+pub(super) enum DeviceMessage {
+    Busy(String, u64, Option<DeviceOp>),
+    UnlockPromptClosed(String),
+    BusyPromptOpened(String, Asked),
+    BusyPromptClosed(String),
+}
+
 #[derive(Debug, Default)]
 pub(super) struct BusyDevices {
-    active: HashMap<String, DeviceOp>,
+    active: HashMap<String, (u64, DeviceOp)>,
 }
 
 impl BusyDevices {
-    pub(super) fn start(&mut self, path: &str, op: DeviceOp) -> bool {
+    pub(super) fn start(&mut self, path: &str, op: DeviceOp) -> Option<u64> {
         if self.active.contains_key(path) {
-            return false;
+            return None;
         }
-        self.active.insert(path.to_owned(), op);
-        true
+        let token = next_busy_token();
+        self.active.insert(path.to_owned(), (token, op));
+        Some(token)
     }
 
-    pub(super) fn set(&mut self, path: String, op: Option<DeviceOp>) {
+    pub(super) fn apply(&mut self, path: String, token: u64, op: Option<DeviceOp>) {
         match op {
             Some(op) => {
-                self.active.insert(path, op);
+                self.active.insert(path, (token, op));
             }
             None => {
-                self.active.remove(&path);
+                if self
+                    .active
+                    .get(&path)
+                    .is_some_and(|&(active, _)| active == token)
+                {
+                    self.active.remove(&path);
+                }
             }
         }
+    }
+
+    pub(super) fn prune(&mut self, volumes: &[Volume]) -> Vec<String> {
+        let gone: Vec<String> = self
+            .active
+            .keys()
+            .filter(|path| {
+                !volumes
+                    .iter()
+                    .any(|volume| volume.object_path.as_str() == path.as_str())
+            })
+            .cloned()
+            .collect();
+        for path in &gone {
+            self.active.remove(path);
+        }
+        gone
     }
 
     pub(super) fn op(&self, path: &str) -> Option<DeviceOp> {
-        self.active.get(path).copied()
+        self.active.get(path).map(|&(_, op)| op)
     }
 
     pub(super) fn is_busy(&self, path: &str) -> bool {
         self.active.contains_key(path)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct DevicePrompts {
+    unlock: HashMap<String, Asked>,
+    busy: HashMap<String, Asked>,
+}
+
+impl DevicePrompts {
+    fn has_unlock(&self, path: &str) -> bool {
+        self.unlock.contains_key(path)
+    }
+
+    fn insert_unlock(&mut self, path: String, asked: Asked) {
+        if let Some(previous) = self.unlock.insert(path, asked) {
+            previous.dismiss();
+        }
+    }
+
+    fn remove_unlock(&mut self, path: &str) {
+        self.unlock.remove(path);
+    }
+
+    fn insert_busy(&mut self, path: String, asked: Asked, present: bool) {
+        if !present {
+            asked.dismiss();
+            return;
+        }
+        if let Some(previous) = self.busy.insert(path, asked) {
+            previous.dismiss();
+        }
+    }
+
+    fn remove_busy(&mut self, path: &str) {
+        self.busy.remove(path);
+    }
+
+    fn prune(&mut self, volumes: &[Volume]) {
+        let gone_unlock: Vec<String> = self
+            .unlock
+            .keys()
+            .filter(|path| {
+                !volumes.iter().any(|volume| {
+                    volume.object_path.as_str() == path.as_str() && volume.is_locked()
+                })
+            })
+            .cloned()
+            .collect();
+        for path in gone_unlock {
+            if let Some(asked) = self.unlock.remove(&path) {
+                asked.dismiss();
+            }
+        }
+        let gone_busy: Vec<String> = self
+            .busy
+            .keys()
+            .filter(|path| {
+                !volumes
+                    .iter()
+                    .any(|volume| volume.object_path.as_str() == path.as_str())
+            })
+            .cloned()
+            .collect();
+        for path in gone_busy {
+            if let Some(asked) = self.busy.remove(&path) {
+                asked.dismiss();
+            }
+        }
     }
 }
 
@@ -341,33 +453,26 @@ impl Row {
         self.busy_devices.op(path)
     }
 
-    pub(super) fn set_device_busy(&mut self, path: String, op: Option<DeviceOp>) {
-        let key = format!("{DEVICE_KEY}{path}");
-        self.busy_devices.set(path, op);
-        self.update_item(&key);
-    }
-
-    pub(super) fn unlock_prompt_closed(&mut self, path: &str) {
-        self.unlock_prompts.remove(path);
-    }
-
-    pub(super) fn prune_unlock_prompts(&mut self) {
-        let volumes = self.shell.drives.volumes();
-        let gone: Vec<String> = self
-            .unlock_prompts
-            .keys()
-            .filter(|path| {
-                !volumes.iter().any(|volume| {
-                    volume.object_path.as_str() == path.as_str() && volume.is_locked()
-                })
-            })
-            .cloned()
-            .collect();
-        for path in gone {
-            if let Some(asked) = self.unlock_prompts.remove(&path) {
-                asked.dismiss();
+    pub(super) fn handle_device_message(&mut self, message: DeviceMessage) {
+        match message {
+            DeviceMessage::Busy(path, token, op) => {
+                let key = format!("{DEVICE_KEY}{path}");
+                self.busy_devices.apply(path, token, op);
+                self.update_item(&key);
             }
+            DeviceMessage::UnlockPromptClosed(path) => self.device_prompts.remove_unlock(&path),
+            DeviceMessage::BusyPromptOpened(path, asked) => {
+                let present = self.shell.drives.find(&path).is_some();
+                self.device_prompts.insert_busy(path, asked, present);
+            }
+            DeviceMessage::BusyPromptClosed(path) => self.device_prompts.remove_busy(&path),
         }
+    }
+
+    pub(super) fn prune_device_state(&mut self) {
+        let volumes = self.shell.drives.volumes();
+        self.device_prompts.prune(&volumes);
+        let _ = self.busy_devices.prune(&volumes);
     }
 
     pub(super) fn open_device(&mut self, key: &str) {
@@ -400,7 +505,7 @@ impl Row {
             return;
         }
         let path = volume.object_path.as_str().to_owned();
-        if self.busy_devices.is_busy(&path) || self.unlock_prompts.contains_key(&path) {
+        if self.busy_devices.is_busy(&path) || self.device_prompts.has_unlock(&path) {
             return;
         }
         let submit_sender = self.sender.clone();
@@ -413,17 +518,30 @@ impl Row {
                 let volume = volume.clone();
                 let sender = submit_sender.clone();
                 let path = submit_path.clone();
-                sender.send(Message::DeviceBusy(path.clone(), Some(DeviceOp::Unlocking)));
+                let token = next_busy_token();
+                sender.send(Message::Device(DeviceMessage::Busy(
+                    path.clone(),
+                    token,
+                    Some(DeviceOp::Unlocking),
+                )));
                 meridian_loop::spawn(async move {
                     let outcome =
                         meridian_drives::unlock_and_mount(&volume, passphrase.as_str()).await;
-                    sender.send(Message::DeviceBusy(path.clone(), None));
+                    sender.send(Message::Device(DeviceMessage::Busy(
+                        path.clone(),
+                        token,
+                        None,
+                    )));
                     apply_unlock_effect(&volume.name, outcome, &asked, &sender, path);
                 });
             },
-            move || left_sender.send(Message::UnlockPromptClosed(left_path)),
+            move || {
+                left_sender.send(Message::Device(DeviceMessage::UnlockPromptClosed(
+                    left_path,
+                )));
+            },
         );
-        self.unlock_prompts.insert(path, asked);
+        self.device_prompts.insert_unlock(path, asked);
     }
 
     pub(super) fn mount_device(&mut self, key: &str) {
@@ -435,14 +553,14 @@ impl Row {
 
     fn start_mount(&mut self, key: &str, volume: Volume, open_after: bool) {
         let path = volume.object_path.as_str().to_owned();
-        if !self.busy_devices.start(&path, DeviceOp::Mounting) {
+        let Some(token) = self.busy_devices.start(&path, DeviceOp::Mounting) else {
             return;
-        }
+        };
         self.update_item(key);
         let sender = self.sender.clone();
         meridian_loop::spawn(async move {
             let result = meridian_drives::mount(&volume).await;
-            sender.send(Message::DeviceBusy(path, None));
+            sender.send(Message::Device(DeviceMessage::Busy(path, token, None)));
             match result {
                 Ok(mount_path) if open_after => {
                     crate::apps::open_uri(&meridian_desktop::exec::uri_of_path(&mount_path));
@@ -461,16 +579,16 @@ impl Row {
             return;
         };
         let path = volume.object_path.as_str().to_owned();
-        if !self.busy_devices.start(&path, DeviceOp::Ejecting) {
+        let Some(token) = self.busy_devices.start(&path, DeviceOp::Ejecting) else {
             return;
-        }
+        };
         self.update_item(key);
         let snapshot = self.shell.drives.objects_snapshot();
         let shell = Rc::downgrade(&self.shell);
         let sender = self.sender.clone();
         meridian_loop::spawn(async move {
             let outcome = meridian_drives::remove(&volume, &snapshot, false).await;
-            sender.send(Message::DeviceBusy(path, None));
+            sender.send(Message::Device(DeviceMessage::Busy(path, token, None)));
             handle_remove_outcome(&shell, &sender, volume, outcome, false).await;
         });
     }
@@ -480,15 +598,15 @@ impl Row {
             return;
         };
         let path = volume.object_path.as_str().to_owned();
-        if !self.busy_devices.start(&path, DeviceOp::Locking) {
+        let Some(token) = self.busy_devices.start(&path, DeviceOp::Locking) else {
             return;
-        }
+        };
         self.update_item(key);
         let shell = Rc::downgrade(&self.shell);
         let sender = self.sender.clone();
         meridian_loop::spawn(async move {
             let outcome = meridian_drives::lock(&volume, false).await;
-            sender.send(Message::DeviceBusy(path, None));
+            sender.send(Message::Device(DeviceMessage::Busy(path, token, None)));
             handle_lock_outcome(&shell, &sender, volume, outcome, false).await;
         });
     }
@@ -504,17 +622,17 @@ fn apply_unlock_effect(
     match unlock_effect(name, outcome) {
         UnlockEffect::OpenPath(mount_path) => {
             asked.finish();
-            sender.send(Message::UnlockPromptClosed(path));
+            sender.send(Message::Device(DeviceMessage::UnlockPromptClosed(path)));
             crate::apps::open_uri(&meridian_desktop::exec::uri_of_path(&mount_path));
         }
         UnlockEffect::RetryInline(message) => asked.reject(message),
         UnlockEffect::Close => {
             asked.finish();
-            sender.send(Message::UnlockPromptClosed(path));
+            sender.send(Message::Device(DeviceMessage::UnlockPromptClosed(path)));
         }
         UnlockEffect::NotifyError { summary, body } => {
             asked.finish();
-            sender.send(Message::UnlockPromptClosed(path));
+            sender.send(Message::Device(DeviceMessage::UnlockPromptClosed(path)));
             tell_notice(&summary, &body);
         }
     }
@@ -570,6 +688,10 @@ async fn ask_while_busy(
     })
     .await
     .unwrap_or_default();
+    let path = volume.object_path.as_str().to_owned();
+    if shell.drives.find(&path).is_none() {
+        return;
+    }
     let body = std::iter::once(tr!("apps-still-have-files-open-on"))
         .chain(app_names(shell, apps))
         .collect::<Vec<_>>()
@@ -587,9 +709,23 @@ async fn ask_while_busy(
         typed: Typed::Nothing,
     };
     let weak = Rc::downgrade(shell);
-    question.ask(&shell.questions, move |_| {
-        spawn_forced_busy_action(weak.clone(), sender.clone(), volume.clone(), action);
-    });
+    let answer_sender = sender.clone();
+    let left_sender = sender.clone();
+    let answer_path = path.clone();
+    let left_path = path.clone();
+    let asked = question.ask_or_leave(
+        &shell.questions,
+        move |_| {
+            answer_sender.send(Message::Device(DeviceMessage::BusyPromptClosed(
+                answer_path,
+            )));
+            spawn_forced_busy_action(weak, answer_sender, volume, action);
+        },
+        move || left_sender.send(Message::Device(DeviceMessage::BusyPromptClosed(left_path))),
+    );
+    sender.send(Message::Device(DeviceMessage::BusyPromptOpened(
+        path, asked,
+    )));
 }
 
 fn spawn_forced_busy_action(
@@ -603,7 +739,12 @@ fn spawn_forced_busy_action(
         BusyAction::Eject => DeviceOp::Ejecting,
         BusyAction::Lock => DeviceOp::Locking,
     };
-    sender.send(Message::DeviceBusy(path.clone(), Some(op)));
+    let token = next_busy_token();
+    sender.send(Message::Device(DeviceMessage::Busy(
+        path.clone(),
+        token,
+        Some(op),
+    )));
     meridian_loop::spawn(async move {
         match action {
             BusyAction::Eject => {
@@ -612,12 +753,12 @@ fn spawn_forced_busy_action(
                     .map(|shell| shell.drives.objects_snapshot())
                     .unwrap_or_default();
                 let outcome = meridian_drives::remove(&volume, &snapshot, true).await;
-                sender.send(Message::DeviceBusy(path, None));
+                sender.send(Message::Device(DeviceMessage::Busy(path, token, None)));
                 handle_remove_outcome(&weak, &sender, volume, outcome, true).await;
             }
             BusyAction::Lock => {
                 let outcome = meridian_drives::lock(&volume, true).await;
-                sender.send(Message::DeviceBusy(path, None));
+                sender.send(Message::Device(DeviceMessage::Busy(path, token, None)));
                 handle_lock_outcome(&weak, &sender, volume, outcome, true).await;
             }
         }
@@ -733,16 +874,93 @@ mod tests {
         let mut busy = BusyDevices::default();
         let path = "/org/freedesktop/UDisks2/block_devices/sdb1";
 
-        assert!(busy.start(path, DeviceOp::Mounting));
-        assert!(!busy.start(path, DeviceOp::Mounting));
-        assert!(!busy.start(path, DeviceOp::Ejecting));
+        let token = busy.start(path, DeviceOp::Mounting).expect("starts op");
+        assert!(busy.start(path, DeviceOp::Mounting).is_none());
+        assert!(busy.start(path, DeviceOp::Ejecting).is_none());
         assert_eq!(busy.op(path), Some(DeviceOp::Mounting));
         assert!(busy.is_busy(path));
 
-        busy.set(path.to_owned(), None);
+        // A stale token does not clear the active operation.
+        busy.apply(path.to_owned(), token.wrapping_add(1), None);
+        assert_eq!(busy.op(path), Some(DeviceOp::Mounting));
+
+        busy.apply(path.to_owned(), token, None);
         assert_eq!(busy.op(path), None);
         assert!(!busy.is_busy(path));
-        assert!(busy.start(path, DeviceOp::Unlocking));
+        assert!(busy.start(path, DeviceOp::Unlocking).is_some());
+    }
+
+    #[test]
+    fn unplug_prunes_busy_devices_and_dismisses_busy_prompts() {
+        use std::{cell::Cell, rc::Rc};
+
+        let volume = sample_volume(VolumeState::Unmounted, true);
+        let path = volume.object_path.as_str().to_owned();
+
+        // Busy state is pruned on unplug so replugging on the same path starts clean,
+        // and the stale op completion does not clear the replugged drive's new op.
+        let mut busy = BusyDevices::default();
+        let stale_token = busy.start(&path, DeviceOp::Mounting).expect("first op");
+        assert!(busy.is_busy(&path));
+        assert_eq!(busy.prune(&[]), vec![path.clone()]);
+        assert!(!busy.is_busy(&path));
+
+        let fresh_token = busy.start(&path, DeviceOp::Mounting).expect("replugged op");
+        assert_ne!(stale_token, fresh_token);
+        busy.apply(path.clone(), stale_token, None);
+        assert_eq!(busy.op(&path), Some(DeviceOp::Mounting));
+        busy.apply(path.clone(), fresh_token, None);
+        assert!(!busy.is_busy(&path));
+
+        // Force-eject / force-lock prompts are dismissed when the drive unplugs.
+        let mut questions = crate::question::TestQuestions::new();
+        let mut prompts = DevicePrompts::default();
+        let dismissed = Rc::new(Cell::new(false));
+        let dismissed_cb = Rc::clone(&dismissed);
+        let asked = questions.ask(
+            Question {
+                heading: "Drive is in use".to_owned(),
+                body: "Apps still have files open".to_owned(),
+                answer: "Eject Anyway".to_owned(),
+                kind: Answer::Destructive,
+                answer_by_default: false,
+                typed: Typed::Nothing,
+            },
+            move || dismissed_cb.set(true),
+        );
+        prompts.insert_busy(path.clone(), asked, true);
+        assert_eq!(questions.count(), 1);
+
+        // Present volume keeps the prompt open.
+        prompts.prune(&[volume]);
+        questions.settle();
+        assert_eq!(questions.count(), 1);
+        assert!(!dismissed.get());
+
+        // Unplugging removes the volume and dismisses the prompt cleanly.
+        prompts.prune(&[]);
+        questions.settle();
+        assert_eq!(questions.count(), 0);
+        assert!(dismissed.get());
+
+        // A late BusyPromptOpened arriving after unplug is dismissed immediately.
+        let late_dismissed = Rc::new(Cell::new(false));
+        let late_cb = Rc::clone(&late_dismissed);
+        let late = questions.ask(
+            Question {
+                heading: "Drive is in use".to_owned(),
+                body: "Apps still have files open".to_owned(),
+                answer: "Lock Anyway".to_owned(),
+                kind: Answer::Destructive,
+                answer_by_default: false,
+                typed: Typed::Nothing,
+            },
+            move || late_cb.set(true),
+        );
+        prompts.insert_busy(path, late, false);
+        questions.settle();
+        assert_eq!(questions.count(), 0);
+        assert!(late_dismissed.get());
     }
 
     #[test]

@@ -305,6 +305,9 @@ impl Cards {
     }
 
     fn leave(&mut self, asked: &Asked) {
+        if !asked.0.away.get() && self.card(asked.0.id).is_some_and(|card| card.busy) {
+            return;
+        }
         self.take(asked.0.id);
         asked.0.answered.take();
         if let Some(left) = asked.0.left.take() {
@@ -400,37 +403,40 @@ impl Card {
         let typing = question.typed != Typed::Nothing;
         let by_default = if question.answer_by_default {
             Message::Answer(asked.clone())
+        } else if self.busy {
+            Message::Kept
         } else {
             Message::Leave(asked.clone())
         };
         let buttons = self.buttons_view(cancel_text, answer_text, typing);
         let content = self.content_view(typing, by_default, buttons);
         let (leave, answer) = (asked.clone(), asked.clone());
-        let dimmed = dimmed_card(
-            content,
-            self.refusals,
-            Message::Kept,
-            Message::Leave(asked.clone()),
-        )
-        .on_key(move |keystroke| {
-            if !keystroke.pressed {
-                return None;
-            }
-            if keystroke.keysym == Keysym::Escape {
-                return Some(Message::Leave(leave.clone()));
-            }
-            if !keystroke.modifiers.alt {
-                return None;
-            }
-            let typed = keystroke.text.to_lowercase().chars().next();
-            if typed.is_some() && typed == answer_key {
-                Some(Message::Answer(answer.clone()))
-            } else if typed.is_some() && typed == cancel_key {
-                Some(Message::Leave(leave.clone()))
-            } else {
-                None
-            }
-        });
+        let busy = self.busy;
+        let outside = if busy {
+            Message::Kept
+        } else {
+            Message::Leave(asked.clone())
+        };
+        let dimmed =
+            dimmed_card(content, self.refusals, Message::Kept, outside).on_key(move |keystroke| {
+                if !keystroke.pressed || busy {
+                    return None;
+                }
+                if keystroke.keysym == Keysym::Escape {
+                    return Some(Message::Leave(leave.clone()));
+                }
+                if !keystroke.modifiers.alt {
+                    return None;
+                }
+                let typed = keystroke.text.to_lowercase().chars().next();
+                if typed.is_some() && typed == answer_key {
+                    Some(Message::Answer(answer.clone()))
+                } else if typed.is_some() && typed == cancel_key {
+                    Some(Message::Leave(leave.clone()))
+                } else {
+                    None
+                }
+            });
         let mut options = LayerOptions::new()
             .layer(Layer::Overlay)
             .anchor(Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right)
@@ -451,6 +457,7 @@ impl Card {
         let cancel = button(cancel_text)
             .large()
             .on_glass()
+            .enabled(!self.busy)
             .on_press(Message::Leave(asked.clone()))
             .key("cancel");
         let answer = button(answer_text)
@@ -576,6 +583,46 @@ impl Card {
 }
 
 #[cfg(test)]
+pub(crate) struct TestQuestions {
+    driver: meridian_toolkit::testing::Driver<Cards>,
+    next_id: Cell<u64>,
+}
+
+#[cfg(test)]
+impl TestQuestions {
+    pub(crate) fn new() -> Self {
+        Self {
+            driver: meridian_toolkit::testing::Driver::with_size(800.0, 600.0, Cards::new),
+            next_id: Cell::new(0),
+        }
+    }
+
+    pub(crate) fn ask(&mut self, question: Question, left: impl FnOnce() + 'static) -> Asked {
+        let id = self.next_id.get() + 1;
+        self.next_id.set(id);
+        let sender = self.driver.sender();
+        let asked = Asked(Rc::new(Taken {
+            id,
+            sender: sender.clone(),
+            answered: RefCell::new(Some(AnswerHandler::Once(Box::new(|_| {})))),
+            left: RefCell::new(Some(Box::new(left))),
+            away: Cell::new(false),
+        }));
+        sender.send(Message::Ask(asked.clone(), Rc::new(question), None));
+        self.driver.settle();
+        asked
+    }
+
+    pub(crate) fn count(&self) -> usize {
+        self.driver.with(|cards| cards.shown.len())
+    }
+
+    pub(crate) fn settle(&mut self) {
+        self.driver.settle();
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::{
         cell::{Cell, RefCell},
@@ -680,5 +727,47 @@ mod tests {
         driver.shortcut("Escape");
         assert!(driver.with(|cards| cards.shown.is_empty()));
         assert!(left_called.get());
+    }
+
+    #[test]
+    fn busy_retryable_card_blocks_escape_and_cancel_until_rejected_or_dismissed() {
+        let mut driver = Driver::with_size(800.0, 600.0, Cards::new);
+        let left_called = Rc::new(Cell::new(false));
+        let left_cb = Rc::clone(&left_called);
+
+        let asked = present_retryable(&driver, |_, _| {}, move || left_cb.set(true));
+        driver.settle();
+
+        driver.send(Message::Typed(1, Secret::from("pass")));
+        driver.send(Message::Answer(asked.clone()));
+        assert!(driver.with(|cards| cards.shown[0].busy));
+
+        // Escape and direct Leave messages are ignored while busy.
+        driver.shortcut("Escape");
+        driver.send(Message::Leave(asked.clone()));
+        assert_eq!(driver.with(|cards| cards.shown.len()), 1);
+        assert!(!left_called.get());
+
+        // Rejecting clears busy so Escape cancels normally again.
+        asked.reject("Incorrect passphrase");
+        driver.settle();
+        assert!(driver.with(|cards| !cards.shown[0].busy));
+        driver.shortcut("Escape");
+        assert!(driver.with(|cards| cards.shown.is_empty()));
+        assert!(left_called.get());
+
+        // Programmatic dismiss (e.g. drive unplug) still closes a busy card.
+        let left_unplug = Rc::new(Cell::new(false));
+        let left_unplug_cb = Rc::clone(&left_unplug);
+        let asked_unplug = present_retryable(&driver, |_, _| {}, move || left_unplug_cb.set(true));
+        driver.settle();
+        driver.send(Message::Typed(1, Secret::from("pass")));
+        driver.send(Message::Answer(asked_unplug.clone()));
+        assert!(driver.with(|cards| cards.shown[0].busy));
+
+        asked_unplug.dismiss();
+        driver.settle();
+        assert!(driver.with(|cards| cards.shown.is_empty()));
+        assert!(left_unplug.get());
     }
 }
