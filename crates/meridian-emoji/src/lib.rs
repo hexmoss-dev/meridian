@@ -3,6 +3,11 @@
 //! without what no font draws; and the emoji picked last, which the
 //! shell's picker and the on-screen keyboard keep alike.
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
 use meridian_config::{Store, groups::PickedEmoji};
 use meridian_locale::tr_noop;
 
@@ -133,12 +138,71 @@ pub fn keep_picked(text: &str) {
     keep_picked_in(&Store::desktop(), text);
 }
 
+/// Inserts `text` at the front of `recent` without duplicates, capped at `RECENT`.
+pub fn record_recent(recent: &mut Vec<String>, text: &str) {
+    recent.retain(|kept| kept != text);
+    recent.insert(0, text.to_owned());
+    recent.truncate(RECENT);
+}
+
+/// Serializes `picked-emoji.toml` writes onto one background thread.
+pub struct RecentWriter {
+    store: Store,
+    writer: Option<meridian_config::Writer>,
+    pending: Arc<AtomicUsize>,
+}
+
+impl Default for RecentWriter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RecentWriter {
+    pub fn new() -> Self {
+        Self::in_store(Store::desktop())
+    }
+
+    pub fn in_store(store: Store) -> Self {
+        let writer = meridian_config::Writer::start()
+            .inspect_err(|error| tracing::warn!("emoji writer thread did not start: {error}"))
+            .ok();
+        Self {
+            store,
+            writer,
+            pending: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    /// Reports whether any queued `picked-emoji.toml` write is still in flight.
+    pub fn has_pending(&self) -> bool {
+        self.pending.load(Ordering::Acquire) > 0
+    }
+
+    /// Keeps `text` first among the emoji picked last, written off the UI thread.
+    pub fn keep(&self, text: &str) {
+        let text = text.to_owned();
+        if let Some(writer) = &self.writer {
+            self.pending.fetch_add(1, Ordering::AcqRel);
+            let pending = Arc::clone(&self.pending);
+            writer.update(
+                self.store.clone(),
+                move |picked: &mut PickedEmoji| record_recent(&mut picked.recent, &text),
+                move |written| {
+                    pending.fetch_sub(1, Ordering::AcqRel);
+                    if let Err(error) = written {
+                        tracing::warn!("cannot keep recent emoji: {error}");
+                    }
+                },
+            );
+        } else {
+            keep_picked_in(&self.store, &text);
+        }
+    }
+}
+
 fn keep_picked_in(store: &Store, text: &str) {
-    let kept = store.update(|picked: &mut PickedEmoji| {
-        picked.recent.retain(|kept| kept != text);
-        picked.recent.insert(0, text.to_owned());
-        picked.recent.truncate(RECENT);
-    });
+    let kept = store.update(|picked: &mut PickedEmoji| record_recent(&mut picked.recent, text));
     if let Err(error) = kept {
         tracing::warn!("cannot keep {text} as picked: {error}");
     }
@@ -249,5 +313,20 @@ mod tests {
         let recent = store.get::<PickedEmoji>().recent;
         assert_eq!(recent.len(), RECENT);
         assert_eq!(recent[0], (RECENT - 1).to_string());
+    }
+
+    #[test]
+    fn recent_writer_serializes_rapid_picks_without_losing_entries() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::at(folder.path());
+        let writer = RecentWriter::in_store(store.clone());
+        let picks: Vec<String> = (0..12).map(|index| format!("e{index}")).collect();
+        for pick in &picks {
+            writer.keep(pick);
+        }
+        // Dropping joins the writer thread so every queued write has landed.
+        drop(writer);
+        let expected: Vec<String> = picks.into_iter().rev().collect();
+        assert_eq!(store.get::<PickedEmoji>().recent, expected);
     }
 }

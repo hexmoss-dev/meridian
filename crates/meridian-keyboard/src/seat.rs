@@ -71,6 +71,7 @@ pub enum Purpose {
 #[derive(Default)]
 struct Heard {
     keymap: Option<xkb::Keymap>,
+    keymap_generation: u64,
     keyboard: Option<WlKeyboard>,
     /// What the input method was told, and what of it is in effect since
     /// the last done.
@@ -144,6 +145,10 @@ impl Seat {
 
     pub fn field(&self) -> Field {
         self.heard.borrow().field.clone()
+    }
+
+    pub fn keymap_generation(&self) -> u64 {
+        self.heard.borrow().keymap_generation
     }
 
     /// The letters of the session's layout `group`, row by row.
@@ -366,6 +371,7 @@ impl Dispatch<WlKeyboard, ()> for Heard {
             // The keymaps typed with come too, while they are typed with.
             if let Some(keymap) = read_keymap(fd, size as usize) {
                 heard.keymap = Some(keymap);
+                heard.keymap_generation = heard.keymap_generation.wrapping_add(1);
                 heard.changed = true;
             }
         }

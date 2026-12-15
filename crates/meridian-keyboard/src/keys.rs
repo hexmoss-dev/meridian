@@ -105,6 +105,7 @@ struct Grid {
 }
 
 type Built = (Vec<Vec<Key>>, String, bool);
+type PageKey = (u64, u32, usize, String, Page, Extras, bool);
 type GridSignature = (usize, u32, u32, i32, i32);
 
 #[derive(Debug, Clone)]
@@ -184,6 +185,7 @@ pub struct Keys {
     shown: Shown,
     page: Page,
     extras: Extras,
+    page_key: Option<PageKey>,
     built: Option<Built>,
     grid: Grid,
     presses: Vec<Press>,
@@ -208,6 +210,7 @@ pub struct Keys {
     strip: Option<Strip>,
     last_typed: Option<char>,
     emoji: Option<EmojiPage>,
+    recent_writer: meridian_emoji::RecentWriter,
     clipboard: Option<ClipboardPage>,
     login_screen: bool,
 }
@@ -259,6 +262,7 @@ impl Keys {
             shown: Shown::Keys,
             page: Page::Letters,
             extras: Extras::default(),
+            page_key: None,
             built: None,
             grid: Grid::default(),
             presses: Vec::new(),
@@ -283,6 +287,7 @@ impl Keys {
             strip: None,
             last_typed: None,
             emoji: Some(emoji),
+            recent_writer: meridian_emoji::RecentWriter::new(),
             clipboard: None,
             login_screen,
         };
@@ -290,7 +295,17 @@ impl Keys {
         keys
     }
 
-    fn follow_field(&mut self) {
+    fn follow_field(&mut self) -> bool {
+        let before = (
+            self.active,
+            self.page,
+            self.shown,
+            self.shift,
+            self.presses.len(),
+            self.offered.is_some(),
+            self.previewed,
+        );
+        let strip_before = self.strip.clone();
         let field = self.seat.field();
         if field.active && !self.active {
             self.let_go_of_presses();
@@ -311,7 +326,17 @@ impl Keys {
         self.taken_up = field.taken_up;
         self.shift = shift_for_field(self.shift, &field, field_changed);
         self.follow_word(&field);
-        self.show_page();
+        let page_changed = self.show_page();
+        let after = (
+            self.active,
+            self.page,
+            self.shown,
+            self.shift,
+            self.presses.len(),
+            self.offered.is_some(),
+            self.previewed,
+        );
+        page_changed || before != after || self.strip != strip_before
     }
 
     fn group(&self) -> (u32, usize, String) {
@@ -336,29 +361,46 @@ impl Keys {
         }
     }
 
-    fn show_page(&mut self) {
-        self.rebuild_page(true);
+    fn show_page(&mut self) -> bool {
+        self.rebuild_page(true)
     }
 
     pub(super) fn show_page_keeping_presses(&mut self) {
-        self.rebuild_page(false);
+        let _ = self.rebuild_page(false);
     }
 
-    fn rebuild_page(&mut self, clear_presses: bool) {
+    fn rebuild_page(&mut self, clear_presses: bool) -> bool {
         let (group, layouts, short) = self.group();
-        let letters = self.seat.letters(group);
         let field = self.seat.field();
         let kept = self.kept.extras();
-        self.extras = Extras {
+        let extras = Extras {
             keys: kept.keys || field.active && field.purpose == Purpose::Terminal,
             ..kept
         };
+        let split = self.mode == Mode::Split;
+        let key = (
+            self.seat.keymap_generation(),
+            group,
+            layouts,
+            short.clone(),
+            self.page,
+            extras,
+            split,
+        );
+        self.extras = extras;
+        if self.page_key.as_ref() == Some(&key) {
+            return false;
+        }
+        let letters = self.seat.letters(group);
         let rows = layout::page(self.page, &letters, layouts, self.extras);
-        let built = (rows, short, self.mode == Mode::Split);
-        if self.built.as_ref() != Some(&built) {
+        let built = (rows, short, split);
+        let changed = self.built.as_ref() != Some(&built);
+        if changed {
             self.build(&built, clear_presses);
             self.built = Some(built);
         }
+        self.page_key = Some(key);
+        changed
     }
 
     fn build(&mut self, (rows, _, split): &Built, clear_presses: bool) {
@@ -548,13 +590,18 @@ impl Keys {
         }
     }
 
-    fn pick_emoji(&mut self, emoji: String) {
-        self.type_text(&emoji);
+    fn pick_emoji(&mut self, emoji: &str) -> bool {
+        let before_shift = self.shift;
+        let had_strip = self.strip.is_some();
+        self.type_text(emoji);
+        let mut changed = self.shift != before_shift || had_strip != self.strip.is_some();
         if !self.login_screen {
-            meridian_loop::spawn_off_thread(move || {
-                meridian_emoji::keep_picked(&emoji);
-            });
+            self.recent_writer.keep(emoji);
+            if let Some(page) = &mut self.emoji {
+                changed |= page.pick(emoji) && self.shown == Shown::Emoji;
+            }
         }
+        changed
     }
 
     fn on_repeating(&mut self, start_repeat: bool) -> bool {
@@ -620,26 +667,39 @@ impl Keys {
 
     fn update_pages(&mut self, message: Message) -> bool {
         match message {
-            Message::Emoji(emoji) => self.pick_emoji(emoji),
+            Message::Emoji(emoji) => self.pick_emoji(&emoji),
             Message::EmojiGroup(start) => {
                 if let Some(page) = &mut self.emoji {
                     page.scroll_to(start);
+                    self.shown == Shown::Emoji
+                } else {
+                    false
                 }
             }
             Message::EmojiLoaded(groups, recent) => {
                 if let Some(page) = &mut self.emoji {
                     page.set_loaded(groups, recent);
+                    self.shown == Shown::Emoji
+                } else {
+                    false
                 }
             }
-            Message::EmojiRecent(recent) => {
-                if let Some(page) = &mut self.emoji {
-                    page.set_recent(recent);
-                }
+            Message::EmojiRecent(recent) => self
+                .emoji
+                .as_mut()
+                .is_some_and(|page| page.set_recent(recent) && self.shown == Shown::Emoji),
+            Message::Paste(text) => {
+                let before_shift = self.shift;
+                let had_strip = self.strip.is_some();
+                self.type_text(&text);
+                self.shift != before_shift || had_strip != self.strip.is_some()
             }
-            Message::Paste(text) => self.type_text(&text),
             Message::Entries(entries) => {
                 if let Some(page) = &mut self.clipboard {
                     page.entries = entries;
+                    self.shown == Shown::Clipboard
+                } else {
+                    false
                 }
             }
             Message::ClipboardChanged => {
@@ -650,15 +710,14 @@ impl Keys {
                 {
                     page.show();
                 }
-                return false;
+                false
             }
             Message::ClearClipboard => {
                 crate::clipboard::clear_history();
-                return false;
+                false
             }
-            _ => return false,
+            _ => false,
         }
-        true
     }
 
     fn update_input(&mut self, message: Message) -> Result<bool, Message> {
@@ -760,13 +819,16 @@ impl Keys {
                 }
                 self.follow_own_words();
             }
-            Message::Field => self.follow_field(),
+            Message::Field => return self.follow_field(),
             Message::Layouts(layouts) => {
                 self.layouts = layouts;
-                self.show_page();
+                let _ = self.show_page();
                 self.read_words();
             }
             Message::Outputs(outputs) => {
+                if self.outputs == outputs {
+                    return false;
+                }
                 self.outputs = outputs;
                 self.take_up_kept();
             }
@@ -826,23 +888,27 @@ impl Component for Keys {
 
 impl Keys {
     fn pages(&self, style: &Style, row_height: f32) -> View<Message> {
-        let mut pages = vec![self.grid_view(style).key(Shown::Keys)];
         let (_, _, short) = self.group();
         let letters = || look::working_key(&Key::new(Action::Page(Page::Letters), 0), &short);
         let backspace = || look::working_key(&Key::new(Action::Backspace, 0), &short);
-        if let Some(page) = &self.emoji {
-            pages.push(
-                page.view(row_height, letters(), backspace())
-                    .key(Shown::Emoji),
-            );
-        }
-        if let Some(page) = &self.clipboard {
-            pages.push(
-                page.view(row_height, letters(), backspace())
-                    .key(Shown::Clipboard),
-            );
-        }
-        stack(self.shown, pages).crossfade(Spring::QUICK).into()
+        let active = match self.shown {
+            Shown::Keys => self.grid_view(style).key(Shown::Keys),
+            Shown::Emoji => self.emoji.as_ref().map_or_else(
+                || self.grid_view(style).key(Shown::Keys),
+                |page| {
+                    page.view(row_height, letters(), backspace())
+                        .key(Shown::Emoji)
+                },
+            ),
+            Shown::Clipboard => self.clipboard.as_ref().map_or_else(
+                || self.grid_view(style).key(Shown::Keys),
+                |page| {
+                    page.view(row_height, letters(), backspace())
+                        .key(Shown::Clipboard)
+                },
+            ),
+        };
+        stack(self.shown, [active]).crossfade(Spring::QUICK).into()
     }
 
     fn grid_view(&self, style: &Style) -> View<Message> {
