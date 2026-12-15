@@ -370,6 +370,62 @@ fn frame_pusher_register_and_present_dmabuf_slot_avoids_per_frame_fds() {
 }
 
 #[test]
+fn frame_pusher_invalidate_and_reregister_race_preserves_new_epoch_slots() {
+    use std::{
+        cell::Cell,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        thread,
+    };
+
+    let mut driver = crate::testing::AppDriver::new(|sender| TestCamera {
+        sink: sender.frame_sink(),
+        builds: Cell::new(0),
+    });
+    let pusher = driver.with(|app| app.sink.pusher());
+    let done = Arc::new(AtomicBool::new(false));
+    let worker_done = Arc::clone(&done);
+    let worker = pusher.clone();
+
+    let handle = thread::spawn(move || {
+        for round in 0..200u32 {
+            worker.invalidate_slots();
+            let width = 320 + (round % 4) * 16;
+            assert!(worker.register_dmabuf_slot(0, test_nv12(width, 240)));
+            assert!(worker.present_dmabuf_slot(0, None, || {}));
+            thread::yield_now();
+        }
+        worker.invalidate_slots();
+        assert!(worker.register_dmabuf_slot(0, test_nv12(800, 600)));
+        assert!(worker.present_dmabuf_slot(0, None, || {}));
+        worker_done.store(true, Ordering::Release);
+    });
+
+    driver.run_until("concurrent invalidate and re-register rounds", |_| {
+        done.load(Ordering::Acquire)
+    });
+    handle.join().expect("worker thread");
+
+    // Replace the displayed frame with pixels (which leaves registered dmabuf
+    // slots intact), then re-present slot 0 without re-registering it.
+    driver.run_until("final registered slot delivered", |d| {
+        d.with(|app| app.sink.size()) == Some((800, 600))
+    });
+    assert!(pusher.push_pixels(16, 16, 64, vec![0; 16 * 16 * 4]));
+    driver.run_until("pixel frame replaces displayed size", |d| {
+        d.with(|app| app.sink.size()) == Some((16, 16))
+    });
+
+    assert!(pusher.present_dmabuf_slot(0, None, || {}));
+    driver.run_until(
+        "registered slot must still be present after concurrent invalidate+register",
+        |d| d.with(|app| app.sink.size()) == Some((800, 600)),
+    );
+}
+
+#[test]
 fn dmabuf_plane_ids_distinguish_reallocated_fds_and_release_guard_runs_on_drop() {
     use std::sync::{
         Arc,

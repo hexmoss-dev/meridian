@@ -5,7 +5,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
 };
 
@@ -123,6 +123,7 @@ fn merge_pixel_damage(
 
 #[derive(Default)]
 struct PusherState {
+    slot_epoch: u64,
     pending_registrations: Vec<(u64, OwnedDmabuf)>,
     registered_slots: HashMap<u64, (u32, u32)>,
     pending_frame: Option<PendingFrame>,
@@ -143,7 +144,6 @@ fn valid_dmabuf(dmabuf: &OwnedDmabuf) -> bool {
 #[derive(Clone)]
 pub struct FramePusher {
     state: Arc<Mutex<PusherState>>,
-    slot_epoch: Arc<AtomicU64>,
     wake: async_channel::Sender<()>,
 }
 
@@ -347,9 +347,9 @@ impl FramePusher {
     /// Clears cached pre-imported dmabuf slots on the next main-loop delivery
     /// (for example when a decoder or capture ring buffer reallocates its pool).
     pub fn invalidate_slots(&self) {
-        self.slot_epoch.fetch_add(1, Ordering::Release);
         let mut replaced = None;
         if let Ok(mut state) = self.state.lock() {
+            state.slot_epoch = state.slot_epoch.wrapping_add(1);
             state.pending_registrations.clear();
             state.registered_slots.clear();
             if matches!(state.pending_frame, Some(PendingFrame::PresentSlot(_))) {
@@ -506,11 +506,9 @@ impl FrameSink {
             return relay.pusher.clone();
         }
         let state = Arc::new(Mutex::new(PusherState::default()));
-        let slot_epoch = Arc::new(AtomicU64::new(0));
         let (wake, woken) = async_channel::bounded::<()>(1);
         let pusher = FramePusher {
             state: Arc::clone(&state),
-            slot_epoch: Arc::clone(&slot_epoch),
             wake,
         };
         let weak = Rc::downgrade(&self.0);
@@ -519,49 +517,7 @@ impl FrameSink {
                 let Some(rc) = weak.upgrade() else {
                     break;
                 };
-                let epoch = slot_epoch.load(Ordering::Acquire);
-                {
-                    let mut live = rc.borrow_mut();
-                    if live.pushed_slot_epoch != epoch {
-                        live.retire_all_pushed_slots();
-                        live.prune_retired_slots();
-                        live.pushed_slot_epoch = epoch;
-                    }
-                }
-                let (registrations, frame) = state
-                    .lock()
-                    .map(|mut guard| {
-                        (
-                            std::mem::take(&mut guard.pending_registrations),
-                            guard.pending_frame.take(),
-                        )
-                    })
-                    .unwrap_or_default();
-                let sink = FrameSink(rc);
-                for (slot_key, dmabuf) in registrations {
-                    sink.deliver_registered_dmabuf_slot(slot_key, &dmabuf, &state);
-                }
-                let Some(frame) = frame else {
-                    continue;
-                };
-                match frame {
-                    PendingFrame::Clear => sink.clear(),
-                    PendingFrame::Pixels(pending) => {
-                        sink.update_pixels_damaged(
-                            pending.width,
-                            pending.height,
-                            pending.stride,
-                            &pending.pixels,
-                            &pending.damage,
-                        );
-                    }
-                    PendingFrame::Dmabuf(pending) => {
-                        sink.deliver_pushed_dmabuf(pending, &state);
-                    }
-                    PendingFrame::PresentSlot(pending) => {
-                        sink.deliver_present_dmabuf_slot(pending);
-                    }
-                }
+                FrameSink(rc).deliver_pusher_batch(&state);
             }
         });
         live.pusher = Some(PusherRelay {
@@ -571,11 +527,60 @@ impl FrameSink {
         pusher
     }
 
+    fn deliver_pusher_batch(&self, state: &Mutex<PusherState>) {
+        // Snapshot `slot_epoch` under the same lock that drains pending
+        // registrations so a concurrent `invalidate_slots()` +
+        // `register_dmabuf_slot()` cannot retire the newer epoch's slots.
+        let (epoch, registrations, frame) = state
+            .lock()
+            .map(|mut guard| {
+                (
+                    guard.slot_epoch,
+                    std::mem::take(&mut guard.pending_registrations),
+                    guard.pending_frame.take(),
+                )
+            })
+            .unwrap_or_default();
+        {
+            let mut live = self.0.borrow_mut();
+            if live.pushed_slot_epoch != epoch {
+                live.retire_all_pushed_slots();
+                live.prune_retired_slots();
+                live.pushed_slot_epoch = epoch;
+            }
+        }
+        for (slot_key, dmabuf) in registrations {
+            self.deliver_registered_dmabuf_slot(slot_key, &dmabuf, epoch, state);
+        }
+        let Some(frame) = frame else {
+            return;
+        };
+        match frame {
+            PendingFrame::Clear => self.clear(),
+            PendingFrame::Pixels(pending) => {
+                self.update_pixels_damaged(
+                    pending.width,
+                    pending.height,
+                    pending.stride,
+                    &pending.pixels,
+                    &pending.damage,
+                );
+            }
+            PendingFrame::Dmabuf(pending) => {
+                self.deliver_pushed_dmabuf(pending, epoch, state);
+            }
+            PendingFrame::PresentSlot(pending) => {
+                self.deliver_present_dmabuf_slot(pending);
+            }
+        }
+    }
+
     fn import_and_cache_slot(
         &self,
         slot_key: u64,
         dmabuf: &OwnedDmabuf,
         plane_ids: Option<Vec<(u64, u64)>>,
+        epoch: u64,
         state: &Mutex<PusherState>,
     ) -> Result<(), super::sink::FrameError> {
         let borrowed = dmabuf.borrowed_planes();
@@ -604,6 +609,7 @@ impl FrameSink {
         );
         if let Some(evicted_key) = evicted
             && let Ok(mut guard) = state.lock()
+            && guard.slot_epoch == epoch
         {
             guard.registered_slots.remove(&evicted_key);
         }
@@ -614,10 +620,13 @@ impl FrameSink {
         &self,
         slot_key: u64,
         dmabuf: &OwnedDmabuf,
+        epoch: u64,
         state: &Mutex<PusherState>,
     ) {
         if !valid_dmabuf(dmabuf) {
-            if let Ok(mut guard) = state.lock() {
+            if let Ok(mut guard) = state.lock()
+                && guard.slot_epoch == epoch
+            {
                 guard.registered_slots.remove(&slot_key);
             }
             return;
@@ -630,9 +639,11 @@ impl FrameSink {
             return;
         }
         let plane_ids = dmabuf_plane_ids(dmabuf);
-        if let Err(error) = self.import_and_cache_slot(slot_key, dmabuf, plane_ids, state) {
+        if let Err(error) = self.import_and_cache_slot(slot_key, dmabuf, plane_ids, epoch, state) {
             tracing::warn!("cannot import registered dmabuf slot {slot_key}: {error}");
-            if let Ok(mut guard) = state.lock() {
+            if let Ok(mut guard) = state.lock()
+                && guard.slot_epoch == epoch
+            {
                 guard.registered_slots.remove(&slot_key);
             }
         }
@@ -660,7 +671,12 @@ impl FrameSink {
         self.present_cached_slot(slot_key, acquire, released);
     }
 
-    fn deliver_pushed_dmabuf(&self, mut pending: PendingDmabuf, state: &Mutex<PusherState>) {
+    fn deliver_pushed_dmabuf(
+        &self,
+        mut pending: PendingDmabuf,
+        epoch: u64,
+        state: &Mutex<PusherState>,
+    ) {
         let Some(released) = pending.released.take() else {
             return;
         };
@@ -682,7 +698,7 @@ impl FrameSink {
         }
         let acquire = pending.acquire_sync_file.take();
         if let Some(slot_key) = pending.slot_key {
-            self.deliver_pushed_dmabuf_slot(slot_key, dmabuf, acquire, released, state);
+            self.deliver_pushed_dmabuf_slot(slot_key, dmabuf, acquire, released, epoch, state);
             return;
         }
         let borrowed = dmabuf.borrowed_planes();
@@ -730,6 +746,7 @@ impl FrameSink {
         dmabuf: &OwnedDmabuf,
         acquire: Option<OwnedFd>,
         released: ReleaseCallback,
+        epoch: u64,
         state: &Mutex<PusherState>,
     ) {
         let plane_ids = dmabuf_plane_ids(dmabuf);
@@ -748,10 +765,13 @@ impl FrameSink {
                 })
         });
         if !matches_cache
-            && let Err(error) = self.import_and_cache_slot(slot_key, dmabuf, plane_ids, state)
+            && let Err(error) =
+                self.import_and_cache_slot(slot_key, dmabuf, plane_ids, epoch, state)
         {
             tracing::warn!("cannot import pushed dmabuf slot {slot_key}: {error}");
-            if let Ok(mut guard) = state.lock() {
+            if let Ok(mut guard) = state.lock()
+                && guard.slot_epoch == epoch
+            {
                 guard.registered_slots.remove(&slot_key);
             }
             released();
