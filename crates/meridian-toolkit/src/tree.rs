@@ -26,7 +26,21 @@ use crate::{
     },
 };
 
-pub(crate) type Measured = (Axis, Option<f32>, u32, (f32, f32));
+#[derive(Clone, Copy)]
+pub(crate) enum Measured {
+    Size {
+        axis: Axis,
+        for_size: Option<f32>,
+        surface: u32,
+        result: (f32, f32),
+    },
+    Baseline {
+        for_width: Option<f32>,
+        given_height: Option<f32>,
+        surface: u32,
+        result: Option<f32>,
+    },
+}
 
 pub(crate) type Build<M> = Rc<dyn Fn(usize) -> View<M>>;
 
