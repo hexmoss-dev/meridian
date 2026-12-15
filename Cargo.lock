@@ -3832,6 +3832,7 @@ dependencies = [
  "meridian-config",
  "meridian-desktop",
  "meridian-dirs",
+ "meridian-files",
  "quick-xml 0.42.0",
  "serde",
  "thiserror",

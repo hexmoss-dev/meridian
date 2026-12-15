@@ -12,6 +12,7 @@ publish = false
 meridian-config.workspace = true
 meridian-desktop.workspace = true
 meridian-dirs.workspace = true
+meridian-files.workspace = true
 quick-xml.workspace = true
 serde.workspace = true
 thiserror.workspace = true

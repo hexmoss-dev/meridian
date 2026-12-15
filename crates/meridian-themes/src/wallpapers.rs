@@ -186,9 +186,9 @@ pub fn add(path: &Path) -> std::io::Result<PathBuf> {
     if path.parent() == Some(folder.as_path()) {
         return Ok(path.to_owned());
     }
-    std::fs::create_dir_all(&folder)?;
     let copy = copy_name(path);
-    std::fs::copy(path, &copy).map(|_| copy)
+    meridian_files::copy_whole(path, &copy, meridian_files::WriteOptions::DEFAULT_SYNCED)
+        .map(|()| copy)
 }
 
 /// A name in the added folder for a copy of `path`, which is its own name

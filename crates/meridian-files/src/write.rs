@@ -52,6 +52,25 @@ impl WriteOptions {
 /// When `path` has no file name, its folder cannot be created, or writing,
 /// syncing, or replacing fails.
 pub fn write_whole(path: &Path, bytes: &[u8], how: WriteOptions) -> io::Result<()> {
+    write_with(path, how, |file| file.write_all(bytes))
+}
+
+/// Copies `source` to `path` in one step via a temporary file in `path`'s
+/// folder, so a reader sees either the previous file or the complete copy.
+///
+/// # Errors
+/// When `source` cannot be opened or read, `path` has no file name, its
+/// folder cannot be created, or writing, syncing, or replacing fails.
+pub fn copy_whole(source: &Path, path: &Path, how: WriteOptions) -> io::Result<()> {
+    let mut input = fs::File::open(source)?;
+    write_with(path, how, |file| io::copy(&mut input, file).map(drop))
+}
+
+fn write_with(
+    path: &Path,
+    how: WriteOptions,
+    fill: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> io::Result<()> {
     if path.file_name().is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -75,7 +94,7 @@ pub fn write_whole(path: &Path, bytes: &[u8], how: WriteOptions) -> io::Result<(
             .tempfile_in(folder)?,
         Mode::Private => tempfile::NamedTempFile::new_in(folder)?,
     };
-    written.write_all(bytes)?;
+    fill(written.as_file_mut())?;
     if how.sync {
         written.as_file().sync_all()?;
     }
@@ -143,5 +162,22 @@ mod tests {
         assert!(write_whole(&target_dir, b"new", WriteOptions::DEFAULT_SYNCED).is_err());
         assert_eq!(fs::read_to_string(&marker).unwrap(), "intact");
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn copy_whole_replaces_atomically_and_leaves_no_temp_files() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source.bin");
+        let target = root.path().join("copies/target.bin");
+        fs::write(&source, b"wallpaper-bytes").unwrap();
+
+        copy_whole(&source, &target, WriteOptions::DEFAULT_SYNCED).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"wallpaper-bytes");
+        assert_eq!(fs::read_dir(target.parent().unwrap()).unwrap().count(), 1);
+
+        let missing = root.path().join("missing.bin");
+        let untouched = root.path().join("not-created/out.bin");
+        assert!(copy_whole(&missing, &untouched, WriteOptions::DEFAULT_SYNCED).is_err());
+        assert!(!untouched.parent().unwrap().exists());
     }
 }

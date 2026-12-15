@@ -471,16 +471,16 @@ impl Store {
     }
 
     fn keep_earlier(&self, name: &str, path: &Path) -> Result<(), Error> {
-        let parses = fs::read_to_string(path).is_ok_and(|text| text.parse::<Table>().is_ok());
-        if !parses {
-            return Ok(());
-        }
-        let (Some(folder), Some(earlier)) = (&self.earlier, self.earlier_file(name)) else {
+        let Ok(text) = fs::read_to_string(path) else {
             return Ok(());
         };
-        fs::create_dir_all(folder).map_err(io_error(folder))?;
-        fs::copy(path, &earlier).map_err(io_error(&earlier))?;
-        Ok(())
+        if text.parse::<Table>().is_err() {
+            return Ok(());
+        }
+        let Some(earlier) = self.earlier_file(name) else {
+            return Ok(());
+        };
+        write_whole(&earlier, &text)
     }
 
     /// Watches every group's files for changes, state's too.
