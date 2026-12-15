@@ -130,6 +130,7 @@ impl Dialog {
             form.password = Secret::default();
             form.confirmation =
                 (kind == Kind::Password && properties.flag("password-new")).then(Secret::default);
+            form.revealed = [false; 2];
             let choice = properties.text("choice-label");
             form.choice = (!choice.is_empty()).then(|| (choice, properties.flag("choice-chosen")));
             form.proceed = button(properties.text("continue-label"), tr!("continue"));
@@ -175,6 +176,7 @@ impl Dialog {
                 return;
             }
             form.answered = true;
+            form.revealed = [false; 2];
             form.password = Secret::default();
             if let Some(confirmation) = &mut form.confirmation {
                 *confirmation = Secret::default();
@@ -287,7 +289,7 @@ impl Card for Dialog {
                 [Some(button(
                     form.cancel.clone(),
                     false,
-                    sensitive,
+                    true,
                     pressed(Button::Cancel),
                 ))]
                 .into_iter()
@@ -336,9 +338,8 @@ impl Card for Dialog {
                     *on = !*on;
                 }
             }
-            Said::Pressed(Button::Cancel) => self.answer(Answer::No),
+            Said::Pressed(Button::Cancel) | Said::Escape => self.dismiss(),
             Said::Pressed(Button::Other) => self.answer(Answer::Other),
-            Said::Escape => self.dismiss(),
             Said::Picked(_) => {}
         }
         self.asking.changed();
@@ -348,5 +349,70 @@ impl Card for Dialog {
 impl Drop for Dialog {
     fn drop(&mut self) {
         self.leave();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, rc::Rc};
+
+    use meridian_locale::tr;
+    use meridian_loop::bus;
+
+    use super::{Answer, Dialog, Kind, Properties};
+    use crate::overlay;
+
+    #[test]
+    fn reasking_resets_revealed_and_cancel_gives_up_while_waiting() {
+        let mut asking_slot = None;
+        let mut driver = meridian_toolkit::testing::Driver::new(|sender| {
+            let (overlay, asking) = overlay::Overlay::new(sender);
+            asking_slot = Some(asking);
+            overlay
+        });
+        let asking = asking_slot.expect("overlay asking handle");
+        let answers = Rc::new(Cell::new(0usize));
+        let gave_up = Rc::new(Cell::new(false));
+        let answered = Rc::clone(&answers);
+        let given_up = Rc::clone(&gave_up);
+        let dialog = Dialog::new(
+            asking,
+            move |answer| {
+                if matches!(answer, Answer::Yes { .. }) {
+                    answered.set(answered.get() + 1);
+                }
+            },
+            move || given_up.set(true),
+        );
+
+        let mut props = Properties::default();
+        props.update(bus::Properties::from([(
+            "message".to_owned(),
+            bus::owned("Unlock".to_owned()),
+        )]));
+        dialog.ask(Kind::Password, &props);
+        driver.settle();
+
+        driver.press(&tr!("show-text"));
+        assert!(dialog.form.borrow().revealed[0]);
+
+        dialog.ask(Kind::Password, &props);
+        driver.settle();
+        assert!(
+            !dialog.form.borrow().revealed[0],
+            "re-asking must reset revealed password visibility"
+        );
+
+        driver.type_into(&tr!("password"), "hunter2");
+        driver.press(&tr!("continue"));
+        driver.settle();
+        assert_eq!(answers.get(), 1);
+
+        driver.press(&tr!("cancel"));
+        driver.settle();
+        assert!(
+            gave_up.get(),
+            "Cancel while waiting on client must invoke on_give_up"
+        );
     }
 }

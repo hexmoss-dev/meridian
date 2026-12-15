@@ -255,7 +255,15 @@ async fn answer(
                 });
                 shared.outbox.reply(&call, answer);
             }
-            _ => {}
+            _ => {
+                shared.outbox.reply(
+                    &call,
+                    Err((
+                        bus::error::UNKNOWN_METHOD,
+                        format!("no method {}", member.as_deref().unwrap_or("")),
+                    )),
+                );
+            }
         }
     }
 }

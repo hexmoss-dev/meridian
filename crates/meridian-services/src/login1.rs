@@ -41,8 +41,18 @@ pub async fn session_id(bus: &Connection) -> zbus::Result<String> {
         .await?
         .body()
         .deserialize()?;
-    String::try_from(value)
-        .map_err(|_| zbus::Error::Failure("login1 session Id is not a string".to_owned()))
+    parse_session_id(value)
+}
+
+fn parse_session_id(value: OwnedValue) -> zbus::Result<String> {
+    let id = String::try_from(value)
+        .map_err(|_| zbus::Error::Failure("login1 session Id is not a string".to_owned()))?;
+    if id.is_empty() {
+        return Err(zbus::Error::Failure(
+            "login1 session Id is empty".to_owned(),
+        ));
+    }
+    Ok(id)
 }
 
 /// Extracts the `Active` boolean from a `PropertiesChanged` signal on
@@ -78,7 +88,17 @@ mod tests {
     use meridian_loop::bus::{self, Properties, owned};
     use zbus::Message;
 
-    use super::{MANAGER, SESSION, active_from_signal};
+    use super::{MANAGER, SESSION, active_from_signal, parse_session_id};
+
+    #[test]
+    fn empty_or_non_string_session_id_is_rejected() {
+        assert!(parse_session_id(owned(String::new())).is_err());
+        assert!(parse_session_id(owned(42u32)).is_err());
+        assert_eq!(
+            parse_session_id(owned("c7".to_owned())).expect("valid session id"),
+            "c7"
+        );
+    }
 
     fn properties_signal(interface: &str, props: Properties) -> Message {
         let invalidated: Vec<String> = Vec::new();
