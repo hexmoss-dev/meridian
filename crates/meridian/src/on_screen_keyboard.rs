@@ -263,6 +263,7 @@ impl OnScreenKeyboard {
             && x.done(now)
             && y.done(now)
         {
+            pull.placed = None;
             pull.phase = PullPhase::Placed;
         }
     }
@@ -279,6 +280,7 @@ impl OnScreenKeyboard {
                 self.pull = None;
             }
             PullPhase::Settling { x, y } if pull.committed_placed && x.done(now) && y.done(now) => {
+                pull.placed = None;
                 pull.phase = PullPhase::Placed;
             }
             _ if self.shown.target() == 0.0 && self.shown.done(now) => {

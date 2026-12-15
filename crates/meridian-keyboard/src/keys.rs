@@ -123,6 +123,8 @@ pub enum Message {
     /// One of the accents offered tapped, and where they went.
     Accent(usize),
     AccentsPlaced(PopoverPlaced),
+    /// The key grid's laid-out rectangle, kept in sync across page and size changes.
+    GridPlaced(PopoverPlaced),
     Tool(Tool),
     ModesDismissed,
     Mode(Mode),
@@ -669,6 +671,11 @@ impl Component for Keys {
                     offered.placed = Some(placed);
                 }
             }
+            Message::GridPlaced(placed) => {
+                if placed.width > 0.0 && placed.height > 0.0 {
+                    self.grid.size = (placed.width, placed.height);
+                }
+            }
             Message::Tool(tool) => {
                 if tool == Tool::Hide {
                     self.let_go_of_presses();
@@ -806,6 +813,7 @@ impl Keys {
             .key("keys");
         overlay![keys, ..self.trail(style)]
             .expand()
+            .on_placed(Message::GridPlaced)
             .on_touch(|touch| Some(Message::Finger(touch)))
             .into()
     }
