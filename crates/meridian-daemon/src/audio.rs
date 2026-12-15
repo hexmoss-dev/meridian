@@ -30,8 +30,9 @@ use crate::{
 
 const PATH: &str = "/io/github/meridian_de/Audio";
 const INTERFACE: &str = "io.github.meridian_de.Audio";
-const PROPERTY_NAMES: [&str; 18] = [
+const PROPERTY_NAMES: [&str; 19] = [
     "Available",
+    "Active",
     "Volume",
     "Muted",
     "Outputs",
@@ -215,6 +216,11 @@ impl Served {
     #[zbus(property)]
     fn available(&self) -> fdo::Result<bool> {
         self.get("Available")
+    }
+
+    #[zbus(property)]
+    fn active(&self) -> fdo::Result<bool> {
+        self.get("Active")
     }
 
     #[zbus(property)]
@@ -726,6 +732,7 @@ fn value_of(sound: &Sound, name: &str) -> Value<'static> {
     };
     match name {
         "Available" => sound.default_output.is_some().into(),
+        "Active" => sound.active.into(),
         "Volume" => sound.volume.into(),
         "Muted" => sound.muted.into(),
         "Outputs" => named(&sound.outputs).into(),
