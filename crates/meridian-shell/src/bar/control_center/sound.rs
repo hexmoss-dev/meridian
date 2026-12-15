@@ -11,6 +11,7 @@ use std::{
 };
 
 use meridian_config::groups;
+use meridian_services::audio::{self, HELD as SLID_KEPT, HeldSlider, Stream as Playing};
 use meridian_toolkit::{
     Align, View, Widget, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook, column, icon,
     level_slider, overlay, style::Style, surface::WidgetMaterial, symbol,
@@ -28,12 +29,8 @@ use crate::{
 };
 
 pub(super) const STEP: f64 = 0.05;
-const LOUDER: f64 = 1.5;
 /// A key within this long of the last one steps on from what that one set.
 const KEY_HOLD: Duration = Duration::from_secs(1);
-/// A released slider keeps what it was slid to this long while its service
-/// catches up over D-Bus.
-const SLID_KEPT: Duration = Duration::from_millis(500);
 const SLIDER_ICON: f32 = 28.0;
 const SLIDER_SYMBOL: f32 = 18.0;
 const APP_ICON: f32 = 24.0;
@@ -48,40 +45,6 @@ pub(in crate::bar) enum Slider {
     Input,
     Peak(String),
     App(u32),
-}
-
-type Playing = (u32, String, String, String, f64, bool, String);
-
-pub(super) struct HeldSlider {
-    slider: Slider,
-    value: f64,
-    held: bool,
-    at: Instant,
-}
-
-impl HeldSlider {
-    fn new(slider: Slider, value: f64, held: bool, at: Instant) -> Self {
-        Self {
-            slider,
-            value,
-            held,
-            at,
-        }
-    }
-
-    fn shown(&self, slider: &Slider, now: Instant) -> Option<f64> {
-        (self.slider == *slider
-            && (self.held || now.saturating_duration_since(self.at) < SLID_KEPT))
-            .then_some(self.value)
-    }
-
-    fn same_value(&self, slider: &Slider, value: f64) -> bool {
-        self.held && self.slider == *slider && (self.value - value).abs() <= f64::EPSILON
-    }
-
-    fn settled(&self, now: Instant) -> bool {
-        !self.held && now.saturating_duration_since(self.at) >= SLID_KEPT
-    }
 }
 
 #[derive(Default)]
@@ -157,11 +120,7 @@ impl Bars {
     }
 
     pub(super) fn top_volume() -> f64 {
-        if config::get::<groups::Sound>().louder {
-            LOUDER
-        } else {
-            1.0
-        }
+        audio::max_volume(config::get::<groups::Sound>().louder)
     }
 
     pub(super) fn slid(&self, slider: &Slider, set: f64) -> f64 {
@@ -407,7 +366,7 @@ impl Bars {
             .center
             .held
             .as_ref()
-            .is_some_and(|held| matches(&held.slider))
+            .is_some_and(|held| matches(held.slider()))
         {
             self.center.held = None;
             self.center.held_settle = None;

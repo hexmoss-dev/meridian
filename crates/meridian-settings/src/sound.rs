@@ -16,6 +16,9 @@ use std::{
 use futures_util::StreamExt;
 use meridian_config::groups;
 use meridian_desktop::{DesktopEntry, Icon};
+use meridian_services::audio::{
+    self, DAEMON, INTERFACE as AUDIO, PATH as AUDIO_PATH, SliderHolds, Stream as Playing,
+};
 use meridian_themes::{Theme, folders, sound_themes};
 use meridian_toolkit::{
     Align, Insets, MenuItem, Paint, Sender, Side, Steps, Timer, View, Widget, WidgetAccess,
@@ -32,13 +35,6 @@ use crate::{
     window::{Message as Shown, Page, Ui},
 };
 
-const DAEMON: &str = "io.github.meridian_de.Daemon";
-const AUDIO_PATH: &str = "/io/github/meridian_de/Audio";
-const AUDIO: &str = "io.github.meridian_de.Audio";
-const LOUDER: f64 = 1.5;
-/// A volume the user moved is not moved back by what the daemon said
-/// before for this long.
-const HELD: Duration = Duration::from_millis(500);
 /// How long after the alert volume or the theme last changed an alert is
 /// played to hear them by: once the change is stored, for the daemon to
 /// play it as changed.
@@ -52,8 +48,6 @@ const APPS_HEIGHT: f32 = 473.0;
 const TEST_WIDTH: f32 = 476.0;
 const MUTE: f32 = 34.0;
 const UNMUTED: f32 = 0.4;
-
-type Playing = (u32, String, String, String, f64, bool, String);
 
 struct Kind {
     output: bool,
@@ -177,8 +171,7 @@ struct Sound {
     theme: String,
     shown: bool,
     levels: (f64, f64),
-    moved: HashMap<Slid, (f64, Instant)>,
-    held: Option<Slid>,
+    moved: SliderHolds<Slid>,
     testing: bool,
     apps: bool,
     installed: Option<Rc<[DesktopEntry]>>,
@@ -195,8 +188,7 @@ pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
         theme: config::get::<groups::Sound>().theme,
         shown: false,
         levels: (0.0, 0.0),
-        moved: HashMap::new(),
-        held: None,
+        moved: SliderHolds::default(),
         testing: false,
         apps: false,
         installed: None,
@@ -226,25 +218,18 @@ impl Sound {
     }
 
     fn slid(&self, slid: Slid, told: f64) -> f64 {
-        match self.moved.get(&slid) {
-            Some(&(value, at)) if at.elapsed() < HELD => value,
-            _ => told,
-        }
+        self.moved.shown(&slid, told, Instant::now())
     }
 
     fn top() -> f64 {
-        if config::get::<groups::Sound>().louder {
-            LOUDER
-        } else {
-            1.0
-        }
+        audio::max_volume(config::get::<groups::Sound>().louder)
     }
 
     fn watch_levels(&mut self, watched: bool) {
         if watched {
-            call("WatchLevels", ());
+            audio::call("WatchLevels", ());
         } else {
-            call("UnwatchLevels", ());
+            audio::call("UnwatchLevels", ());
             self.levels = (0.0, 0.0);
         }
     }
@@ -766,38 +751,37 @@ impl Page for Sound {
             &Message::Device(output, at) => {
                 let kind = if output { &OUTPUT } else { &INPUT };
                 if let Some((name, _)) = self.devices(kind).get(at) {
-                    call(kind.set_default, (name.clone(),));
+                    audio::call(kind.set_default, (name.clone(),));
                 }
             }
             &Message::Profile(output, at) => {
                 let kind = if output { &OUTPUT } else { &INPUT };
                 let profiles: Vec<(i32, String)> = self.cached(kind.profiles).unwrap_or_default();
                 if let Some((index, _)) = profiles.get(at) {
-                    call(kind.set_profile, (*index,));
+                    audio::call(kind.set_profile, (*index,));
                 }
             }
             &Message::Slide(slid, value, held) => {
-                self.moved.insert(slid, (value, Instant::now()));
-                self.held = held.then_some(slid);
+                self.moved.set(slid, value, held, Instant::now());
                 match slid {
                     Slid::Volume(output) => {
                         let kind = if output { &OUTPUT } else { &INPUT };
-                        call(kind.set_volume, (value,));
+                        audio::call(kind.set_volume, (value,));
                     }
-                    Slid::Balance => call("SetBalance", (value,)),
-                    Slid::App(id) => call("SetStreamVolume", (id, value)),
+                    Slid::Balance => audio::call("SetBalance", (value,)),
+                    Slid::App(id) => audio::call("SetStreamVolume", (id, value)),
                 }
             }
             &Message::Mute(output, muted) => {
                 let kind = if output { &OUTPUT } else { &INPUT };
-                call(kind.set_muted, (muted,));
+                audio::call(kind.set_muted, (muted,));
             }
-            &Message::AppMute(id, muted) => call("SetStreamMuted", (id, muted)),
+            &Message::AppMute(id, muted) => audio::call("SetStreamMuted", (id, muted)),
             Message::AppTarget(id, name) => {
-                call("SetStreamTarget", (*id, name.clone()));
+                audio::call("SetStreamTarget", (*id, name.clone()));
             }
             &Message::Testing(testing) => self.testing = testing,
-            Message::TestChannel(speaker) => call("TestChannel", (*speaker,)),
+            Message::TestChannel(speaker) => audio::call("TestChannel", (*speaker,)),
             &Message::Apps(apps) => {
                 self.apps = apps;
                 if apps && self.installed.is_none() {
@@ -821,7 +805,7 @@ impl Page for Sound {
             }
             Message::Preview => {
                 self.preview = None;
-                call("Play", (PREVIEW_SOUND,));
+                audio::call("Play", (PREVIEW_SOUND,));
             }
         }
     }
@@ -937,38 +921,12 @@ async fn follow(sender: &Sender<Shown>) -> zbus::Result<()> {
         let message = match told {
             Event::Audio(audio) => Message::Audio(audio),
             Event::Owner(owner) => Message::Owner(owner),
-            Event::Said(signal) => {
-                let header = signal.header();
-                let levels = header
-                    .path()
-                    .is_some_and(|path| path.as_str() == AUDIO_PATH)
-                    && header
-                        .member()
-                        .is_some_and(|member| member.as_str() == "Levels");
-                match levels
-                    .then(|| meridian_loop::bus::body::<(f64, f64)>(&signal))
-                    .flatten()
-                {
-                    Some((output, input)) => Message::Levels(output, input),
-                    None => continue,
-                }
-            }
+            Event::Said(signal) => match audio::levels_from_signal(&signal) {
+                Some((output, input)) => Message::Levels(output, input),
+                None => continue,
+            },
         };
         sender.send(Shown::Sound(message));
     }
     Ok(())
-}
-
-fn call(method: &'static str, body: impl serde::Serialize + zbus::zvariant::DynamicType + 'static) {
-    meridian_loop::spawn(async move {
-        let called = async {
-            meridian_loop::bus::session()
-                .await?
-                .call_method(Some(DAEMON), AUDIO_PATH, Some(AUDIO), method, &body)
-                .await
-        };
-        if let Err(error) = called.await {
-            tracing::warn!("{method} failed: {error}");
-        }
-    });
 }
