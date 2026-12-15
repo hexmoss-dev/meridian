@@ -418,8 +418,7 @@ impl Dispatch<ZwpInputMethodV2, ()> for Heard {
             }
             Event::Deactivate => heard.told.active = false,
             Event::SurroundingText { text, cursor, .. } => {
-                let cursor = (cursor as usize).min(text.len());
-                heard.surrounding = Some(text.get(..cursor).unwrap_or_default().to_owned());
+                heard.surrounding = Some(surrounding_prefix(&text, cursor));
                 heard.told.tells_text = true;
             }
             Event::ContentType { hint, purpose } => {
@@ -604,6 +603,12 @@ delegate_noop!(Heard: ZwpInputMethodManagerV2);
 delegate_noop!(Heard: ZwpVirtualKeyboardManagerV1);
 delegate_noop!(Heard: ZwpVirtualKeyboardV1);
 
+fn surrounding_prefix(text: &str, cursor: u32) -> String {
+    let clamped = (cursor as usize).min(text.len());
+    let boundary = text.floor_char_boundary(clamped);
+    text[..boundary].to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -695,5 +700,12 @@ mod tests {
             "p:012345678901234567890123"
         );
         assert_eq!(edited.edits.len(), 12);
+    }
+
+    #[test]
+    fn mid_character_surrounding_cursor_clamps_to_char_boundary() {
+        assert_eq!(surrounding_prefix("café", 4), "caf");
+        assert_eq!(surrounding_prefix("привіт", 3), "п");
+        assert_eq!(surrounding_prefix("hello", 99), "hello");
     }
 }

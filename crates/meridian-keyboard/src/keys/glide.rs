@@ -211,6 +211,7 @@ impl Keys {
     pub(super) fn key_width(&self, index: usize) -> Option<f32> {
         self.key_place(index)
             .map(|(_, _, width, _)| width + 2.0 * look::KEY_MARGIN)
+            .filter(|width| width.is_finite() && *width > 0.0)
     }
 
     pub(super) fn trail(&self, style: &Style) -> Vec<View<Message>> {
@@ -226,6 +227,9 @@ impl Keys {
         let points = behind(&press.path, TRAIL * letter);
         let last = points.len().saturating_sub(1);
         let (width, height) = self.grid.size;
+        if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+            return Vec::new();
+        }
         (0..TRAIL_PIECES)
             .filter_map(|piece| {
                 let (from, to) = (

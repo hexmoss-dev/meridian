@@ -773,25 +773,31 @@ fn activates_space_swipe(dx: f32, dy: f32) -> bool {
     dx.abs() >= SPACE_SWIPE_DEADZONE && dx.abs() >= SPACE_AXIS_RATIO * dy.abs()
 }
 
+// Bounds a single swipe gesture so extreme drag coordinates cannot flood the
+// compositor with unbounded cursor or Ctrl+Backspace events.
+const MAX_CURSOR_STEPS: i32 = 256;
+const MAX_DELETE_WORDS: i32 = 64;
+
 fn space_cursor_delta(anchor_x: &mut f32, x: f32, step_px: f32) -> i32 {
-    let mut delta = 0;
-    while x - *anchor_x >= step_px {
-        *anchor_x += step_px;
-        delta += 1;
+    if !x.is_finite() || !anchor_x.is_finite() || !step_px.is_finite() || step_px <= 0.0 {
+        return 0;
     }
-    while *anchor_x - x >= step_px {
-        *anchor_x -= step_px;
-        delta -= 1;
-    }
+    let delta = ((x - *anchor_x) / step_px)
+        .trunc()
+        .clamp(-MAX_CURSOR_STEPS as f32, MAX_CURSOR_STEPS as f32) as i32;
+    *anchor_x += delta as f32 * step_px;
     delta
 }
 
 fn backspace_word_count(dx: f32, dy: f32, key_width: f32) -> i32 {
+    if !dx.is_finite() || !dy.is_finite() || !key_width.is_finite() || key_width <= 0.0 {
+        return 0;
+    }
     let left = -dx;
     if left < key_width * 0.45 || dx.abs() < BACKSPACE_AXIS_RATIO * dy.abs() {
         return 0;
     }
-    ((left - key_width * 0.45) / key_width).floor() as i32 + 1
+    (((left - key_width * 0.45) / key_width).floor() as i32 + 1).clamp(0, MAX_DELETE_WORDS)
 }
 
 fn accent_grid(count: usize) -> (usize, usize) {
@@ -1236,5 +1242,18 @@ mod tests {
         assert!(glide_path_moved(&[], (10.0, 20.0)));
         assert!(!glide_path_moved(&[(10.0, 20.0)], (10.2, 20.1)));
         assert!(glide_path_moved(&[(10.0, 20.0)], (10.6, 20.0)));
+    }
+
+    #[test]
+    fn non_positive_or_non_finite_swipe_inputs_return_zero() {
+        assert_eq!(backspace_word_count(-100.0, 0.0, 0.0), 0);
+        assert_eq!(backspace_word_count(-100.0, 0.0, -5.0), 0);
+        assert_eq!(backspace_word_count(-100.0, 0.0, f32::NAN), 0);
+        assert_eq!(backspace_word_count(f32::NEG_INFINITY, 0.0, 50.0), 0);
+        assert_eq!(backspace_word_count(-100.0, 0.0, 50.0), 2);
+        let mut anchor = 0.0;
+        assert_eq!(space_cursor_delta(&mut anchor, f32::NAN, 20.0), 0);
+        assert_eq!(space_cursor_delta(&mut anchor, 100.0, 0.0), 0);
+        assert_eq!(space_cursor_delta(&mut anchor, 50.0, 20.0), 2);
     }
 }
