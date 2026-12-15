@@ -3,14 +3,18 @@
 //! bar and what happens as it runs low; when the computer suspends, when
 //! the screen blanks and what the power button does.
 
+mod graph;
+
 use std::{fs, path::Path};
 
 use meridian_locale::{tr, tr_noop};
-use meridian_toolkit::{Widget, WidgetInput};
+use meridian_toolkit::{Placed, Widget, WidgetInput};
 
 use meridian_config::groups;
 use meridian_toolkit::{Sender, View, list_row, radio, section, sections, switch_row};
 use zbus::zvariant::OwnedObjectPath;
+
+use self::graph::{History, HistoryRange};
 
 use crate::{
     bus::{self, Properties, get, owned},
@@ -52,6 +56,8 @@ const STATES: [(u32, &str); 6] = [
 ];
 const LOW_LEVELS: [u32; 6] = [10, 15, 20, 25, 30, 40];
 const CRITICAL_LEVELS: [u32; 5] = [2, 3, 5, 7, 10];
+// Ignore idle sensor noise below 0.05 W that UPower reports when power draw is steady.
+const MIN_ENERGY_RATE_WATTS: f64 = 0.05;
 
 /// How the battery stands, as the display device of `UPower` tells it.
 #[derive(Clone, Debug, PartialEq)]
@@ -60,6 +66,7 @@ pub struct Charge {
     state: u32,
     to_empty: i64,
     to_full: i64,
+    energy_rate: f64,
 }
 
 /// What the battery itself tells: how much it holds against when it was
@@ -69,6 +76,7 @@ pub struct Charge {
 pub struct Health {
     capacity: f64,
     cycles: i32,
+    energy_rate: f64,
     limit: Option<(bool, u32, u32)>,
 }
 
@@ -93,39 +101,64 @@ pub enum Message {
         applied: Result<bool, Option<bool>>,
     },
     LidSwitch(bool),
+    HistoryRange(HistoryRange),
+    HistoryLoaded {
+        request: u64,
+        range: HistoryRange,
+        history: History,
+    },
+    GraphPlaced(Placed),
+    GraphPointer(Option<(f32, f32)>),
 }
 
 #[cfg_attr(test, derive(Clone))]
 struct Power {
     sender: Sender<Shown>,
     bus: Option<zbus::Connection>,
+    showing: bool,
     offered: Vec<String>,
     active: Option<String>,
     confirmed_active: Option<String>,
     mode_request: u64,
     battery: Option<Charge>,
+    last_charge_key: Option<(i32, u32)>,
     on_battery: bool,
     device: Option<(String, Health)>,
     confirmed_limit: Option<bool>,
     limit_request: u64,
     has_lid: bool,
+    history_range: HistoryRange,
+    history: History,
+    history_request: u64,
+    history_loaded: bool,
+    graph_placed: Option<Placed>,
+    graph_pointer: Option<(f32, f32)>,
 }
 
 impl Power {
     fn new(sender: &Sender<Shown>, bus: Option<zbus::Connection>) -> Self {
+        let history_range = HistoryRange::default();
         Self {
             sender: sender.clone(),
             bus,
+            showing: false,
             offered: Vec::new(),
             active: None,
             confirmed_active: None,
             mode_request: 0,
             battery: None,
+            last_charge_key: None,
             on_battery: false,
             device: None,
             confirmed_limit: None,
             limit_request: 0,
             has_lid: false,
+            history_range,
+            history: History::empty(history_range, graph::now_unix()),
+            history_request: 0,
+            history_loaded: false,
+            graph_placed: None,
+            graph_pointer: None,
         }
     }
 }
@@ -140,6 +173,16 @@ pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
 }
 
 impl Page for Power {
+    fn showing(&mut self, shown: bool) {
+        self.showing = shown;
+        if shown {
+            self.refresh_history();
+        } else {
+            self.graph_pointer = None;
+            self.history_request += 1;
+        }
+    }
+
     fn update(&mut self, _: &Ui, message: &Shown) {
         let Shown::Power(message) = message else {
             return;
@@ -151,13 +194,9 @@ impl Page for Power {
                 self.active.clone_from(active);
                 self.confirmed_active.clone_from(active);
             }
-            Message::Battery(battery) => self.battery.clone_from(battery),
+            Message::Battery(battery) => self.on_battery_changed(battery.as_ref()),
             &Message::OnBattery(on_battery) => self.on_battery = on_battery,
-            Message::Device(device, health) => {
-                self.limit_request += 1;
-                self.confirmed_limit = health.limit.map(|(on, ..)| on);
-                self.device = Some((device.clone(), health.clone()));
-            }
+            Message::Device(device, health) => self.on_device_changed(device, health),
             &Message::LimitCharging(on) => self.request_limit(on),
             Message::LimitResult { request, applied } if *request == self.limit_request => {
                 self.apply_limit_result(*applied);
@@ -167,6 +206,14 @@ impl Page for Power {
                 self.apply_mode_result(applied);
             }
             &Message::LidSwitch(has_lid) => self.has_lid = has_lid,
+            &Message::HistoryRange(range) => self.select_history_range(range),
+            Message::HistoryLoaded {
+                request,
+                range,
+                history,
+            } => self.apply_history(*request, *range, history),
+            &Message::GraphPlaced(placed) => self.graph_placed = Some(placed),
+            &Message::GraphPointer(pointer) => self.graph_pointer = pointer,
             Message::LimitResult { .. } | Message::ModeResult { .. } => {}
         }
     }
@@ -187,6 +234,17 @@ impl Power {
                 section(tr!("battery"))
                     .rows(self.battery_rows(charge))
                     .key("battery")
+                    .into(),
+            );
+            groups.push(
+                section(tr!("battery-history"))
+                    .content(graph::view(
+                        &self.history,
+                        self.history_range,
+                        self.graph_placed,
+                        self.graph_pointer,
+                    ))
+                    .key("battery-history")
                     .into(),
             );
             groups.push(Self::low_battery_section());
@@ -396,45 +454,133 @@ impl Power {
         }
     }
 
+    fn on_battery_changed(&mut self, battery: Option<&Charge>) {
+        let next_key = battery.map(|charge| (charge.percentage.round() as i32, charge.state));
+        self.battery = battery.cloned();
+        if next_key == self.last_charge_key {
+            return;
+        }
+        self.last_charge_key = next_key;
+        if self.battery.is_some() {
+            self.refresh_history();
+        } else {
+            self.history_request += 1;
+            self.history_loaded = false;
+            self.graph_pointer = None;
+            self.history = History::empty(self.history_range, graph::now_unix());
+        }
+    }
+
+    fn on_device_changed(&mut self, device: &str, health: &Health) {
+        let path_changed = self
+            .device
+            .as_ref()
+            .is_none_or(|(current, _)| current != device);
+        self.limit_request += 1;
+        self.confirmed_limit = health.limit.map(|(on, ..)| on);
+        self.device = Some((device.to_owned(), health.clone()));
+        if path_changed || !self.history_loaded {
+            self.refresh_history();
+        }
+    }
+
+    fn select_history_range(&mut self, range: HistoryRange) {
+        if self.history_range == range {
+            return;
+        }
+        self.history_range = range;
+        self.graph_pointer = None;
+        self.history_loaded = false;
+        self.history = History::empty(range, graph::now_unix());
+        self.refresh_history();
+    }
+
+    fn apply_history(&mut self, request: u64, range: HistoryRange, history: &History) {
+        if !self.showing || request != self.history_request || range != self.history_range {
+            return;
+        }
+        self.history = history.clone();
+        self.history_loaded = true;
+    }
+
+    fn refresh_history(&mut self) {
+        if !self.showing {
+            return;
+        }
+        let Some((device, _)) = &self.device else {
+            return;
+        };
+        self.history_request += 1;
+        fetch_history(
+            self.bus.clone(),
+            self.sender.clone(),
+            self.history_request,
+            device,
+            self.history_range,
+        );
+    }
+
     fn battery_rows(&self, charge: &Charge) -> Vec<View<Shown>> {
         let mut rows = vec![
             property_row(tr!("charge"), describe_charge(charge, self.on_battery)).key("charge"),
         ];
-        if let Some((_, health)) = &self.device {
-            if health.capacity > 0.0 {
-                rows.push(
-                    property_row(
-                        tr!("health"),
-                        tr!(
-                            "percent-of-what-it-held-new",
-                            percent = &format!("{}%", health.capacity.round())
-                        ),
-                    )
-                    .key("health"),
-                );
-            }
-            if health.cycles > 0 {
-                rows.push(
-                    property_row(tr!("charge-cycles"), health.cycles.to_string()).key("cycles"),
-                );
-            }
-            if let Some((on, start, end)) = health.limit {
-                rows.push(
-                    switch_row(
-                        tr!("limit-charging"),
-                        on,
-                        Shown::Power(Message::LimitCharging(!on)),
-                    )
-                    .subtitle(tr!(
-                        "stops-at-end-and-starts-again",
-                        end = &format!("{end}%"),
-                        start = &format!("{start}%")
-                    ))
-                    .key("limit")
-                    .into(),
-                );
-            }
+        if let Some(power_rate) = self.energy_rate_text(charge) {
+            rows.push(property_row(tr!("power-rate"), power_rate).key("power-rate"));
         }
+        self.append_device_rows(&mut rows);
+        Self::append_percentage_rows(&mut rows);
+        rows
+    }
+
+    fn energy_rate_text(&self, charge: &Charge) -> Option<String> {
+        let rate = if charge.energy_rate.is_finite() && charge.energy_rate > MIN_ENERGY_RATE_WATTS {
+            charge.energy_rate
+        } else {
+            self.device
+                .as_ref()
+                .map_or(0.0, |(_, health)| health.energy_rate)
+        };
+        describe_energy_rate(rate, charge.state)
+    }
+
+    fn append_device_rows(&self, rows: &mut Vec<View<Shown>>) {
+        let Some((_, health)) = &self.device else {
+            return;
+        };
+        if health.capacity > 0.0 {
+            rows.push(
+                property_row(
+                    tr!("health"),
+                    tr!(
+                        "percent-of-what-it-held-new",
+                        percent = &format!("{}%", health.capacity.round())
+                    ),
+                )
+                .key("health"),
+            );
+        }
+        if health.cycles > 0 {
+            rows.push(property_row(tr!("charge-cycles"), health.cycles.to_string()).key("cycles"));
+        }
+        if let Some((on, start, end)) = health.limit {
+            rows.push(
+                switch_row(
+                    tr!("limit-charging"),
+                    on,
+                    Shown::Power(Message::LimitCharging(!on)),
+                )
+                .subtitle(tr!(
+                    "stops-at-end-and-starts-again",
+                    end = &format!("{end}%"),
+                    start = &format!("{start}%")
+                ))
+                .key("limit")
+                .into(),
+            );
+        }
+    }
+
+    fn append_percentage_rows(rows: &mut Vec<View<Shown>>) {
         rows.push(config::switch::<groups::Panel>(
             |panel| &mut panel.battery_percentage,
             "show-battery-percentage",
@@ -459,7 +605,18 @@ impl Power {
                 ],
             ));
         }
-        rows
+    }
+}
+
+fn describe_energy_rate(rate: f64, state: u32) -> Option<String> {
+    if !rate.is_finite() || rate <= MIN_ENERGY_RATE_WATTS {
+        return None;
+    }
+    let watts = format!("{rate:.1}");
+    if state == 1 {
+        Some(tr!("watts-charging", watts = &watts))
+    } else {
+        Some(tr!("watts", watts = &watts))
     }
 }
 
@@ -666,6 +823,7 @@ fn follow_device(sender: &Sender<Shown>) {
                 let health = Health {
                     capacity: get(device, "Capacity").unwrap_or_default(),
                     cycles: get(device, "ChargeCycles").unwrap_or_default(),
+                    energy_rate: get(device, "EnergyRate").unwrap_or_default(),
                     limit,
                 };
                 sender.send(Shown::Power(Message::Device(path.clone(), health)));
@@ -691,10 +849,59 @@ fn follow_battery(sender: &Sender<Shown>) {
                 state: get(battery, "State").unwrap_or_default(),
                 to_empty: get(battery, "TimeToEmpty").unwrap_or_default(),
                 to_full: get(battery, "TimeToFull").unwrap_or_default(),
+                energy_rate: get(battery, "EnergyRate").unwrap_or_default(),
             });
             sender.send(Shown::Power(Message::Battery(charge)));
         },
     );
+}
+
+fn fetch_history(
+    bus: Option<zbus::Connection>,
+    sender: Sender<Shown>,
+    request: u64,
+    device: &str,
+    range: HistoryRange,
+) {
+    let device = device.to_owned();
+    meridian_loop::spawn(async move {
+        let now = graph::now_unix();
+        let history = match query_history(bus, &device, range).await {
+            Some(raw) => graph::sanitize(raw, range, now),
+            None => History::empty(range, now),
+        };
+        sender.send(Shown::Power(Message::HistoryLoaded {
+            request,
+            range,
+            history,
+        }));
+    });
+}
+
+async fn query_history(
+    bus: Option<zbus::Connection>,
+    device: &str,
+    range: HistoryRange,
+) -> Option<Vec<(u32, f64, u32)>> {
+    let connection = connection_or_system(bus).await.ok()?;
+    let timespan = u32::try_from(range.timespan_secs()).unwrap_or(u32::MAX);
+    let reply = connection
+        .call_method(
+            Some(UPOWER),
+            device,
+            Some(DEVICE),
+            "GetHistory",
+            &("charge", timespan, range.resolution()),
+        )
+        .await
+        .inspect_err(|error| tracing::debug!("battery history unavailable for {device}: {error}"))
+        .ok()?;
+    reply
+        .body()
+        .deserialize::<(Vec<(u32, f64, u32)>,)>()
+        .inspect_err(|error| tracing::debug!("invalid battery history from {device}: {error}"))
+        .ok()
+        .map(|(samples,)| samples)
 }
 
 fn follow_on_battery(sender: &Sender<Shown>) {
@@ -774,6 +981,10 @@ mod tests {
         type Message = Shown;
 
         fn update(&mut self, message: Self::Message) {
+            if let Shown::Show(ref name) = message {
+                self.page.showing(name == "power");
+                return;
+            }
             if self.ignore_results
                 && matches!(
                     message,
@@ -796,6 +1007,7 @@ mod tests {
             state: 2,
             to_empty: 7_948_800,
             to_full: 0,
+            energy_rate: 0.0,
         }
     }
 
@@ -841,6 +1053,8 @@ mod tests {
     struct FakeBattery {
         limit_enabled: bool,
         reject: bool,
+        history: Vec<(u32, f64, u32)>,
+        history_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     }
 
     #[zbus::interface(name = "org.freedesktop.UPower.Device")]
@@ -857,6 +1071,22 @@ mod tests {
             self.limit_enabled = enabled;
             Ok(())
         }
+
+        fn get_history(
+            &self,
+            kind: &str,
+            timespan: u32,
+            resolution: u32,
+        ) -> zbus::fdo::Result<Vec<(u32, f64, u32)>> {
+            if kind != "charge" || timespan == 0 || resolution == 0 {
+                return Err(zbus::fdo::Error::InvalidArgs(
+                    "invalid history query".to_owned(),
+                ));
+            }
+            self.history_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(self.history.clone())
+        }
     }
 
     fn fake_power_bus(
@@ -869,6 +1099,24 @@ mod tests {
         zbus::Connection,
         zbus::Connection,
     ) {
+        let (dir, bus, server, client, _) =
+            fake_power_bus_with_history(device_path, active, limit_enabled, Vec::new());
+        (dir, bus, server, client)
+    }
+
+    fn fake_power_bus_with_history(
+        device_path: &str,
+        active: &str,
+        limit_enabled: bool,
+        history: Vec<(u32, f64, u32)>,
+    ) -> (
+        tempfile::TempDir,
+        meridian_testing::Bus,
+        zbus::Connection,
+        zbus::Connection,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let dir = tempfile::tempdir().expect("tempdir");
         let bus = meridian_testing::Bus::start(dir.path());
         let (server, client) = zbus::block_on(async {
@@ -887,6 +1135,8 @@ mod tests {
                     FakeBattery {
                         limit_enabled,
                         reject: true,
+                        history,
+                        history_calls: std::sync::Arc::clone(&calls),
                     },
                 )
                 .expect("serve battery")
@@ -904,7 +1154,7 @@ mod tests {
                 .expect("client connection");
             (server, client)
         });
-        (dir, bus, server, client)
+        (dir, bus, server, client, calls)
     }
 
     #[test]
@@ -940,6 +1190,7 @@ mod tests {
             Health {
                 capacity: 95.0,
                 cycles: 10,
+                energy_rate: 0.0,
                 limit: Some((false, 75, 80)),
             },
         )));
@@ -983,6 +1234,7 @@ mod tests {
             Health {
                 capacity: 98.0,
                 cycles: 12,
+                energy_rate: 0.0,
                 limit: Some((false, 75, 80)),
             },
         )));
@@ -1061,6 +1313,7 @@ mod tests {
             Health {
                 capacity: 95.0,
                 cycles: 10,
+                energy_rate: 0.0,
                 limit: Some((false, 75, 80)),
             },
         )));
@@ -1203,5 +1456,182 @@ mod tests {
         tablet.send(Shown::Power(Message::LidSwitch(true)));
         assert!(tablet.shows(&cover_label));
         assert!(!tablet.shows(&lid_label));
+    }
+
+    #[test]
+    fn energy_rate_formatting_guards_bounds_and_charging_sign() {
+        assert_eq!(describe_energy_rate(4.24, 2).as_deref(), Some("4.2 W"));
+        assert_eq!(describe_energy_rate(18.5, 1).as_deref(), Some("+18.5 W"));
+        assert_eq!(describe_energy_rate(0.0, 2), None);
+        assert_eq!(describe_energy_rate(0.05, 2), None);
+        assert_eq!(describe_energy_rate(-1.2, 2), None);
+        assert_eq!(describe_energy_rate(f64::NAN, 1), None);
+        assert_eq!(describe_energy_rate(f64::INFINITY, 2), None);
+    }
+
+    #[test]
+    fn history_fetches_lazily_while_showing_and_ignores_stale_replies() {
+        let device_path = "/org/freedesktop/UPower/devices/battery_BAT0";
+        let now = u32::try_from(graph::now_unix()).unwrap_or(1_000_000);
+        let samples = vec![(now - 3_600, 62.0, 2), (now - 1_800, 74.0, 1)];
+        let (dir, bus, server, client, calls) =
+            fake_power_bus_with_history(device_path, "balanced", false, samples);
+
+        let mut app = AppDriver::new(|sender| PowerHarness {
+            page: Power::new(&sender, Some(client)),
+            ui: Ui::default(),
+            ignore_results: false,
+        });
+        app.send(Shown::Power(Message::Device(
+            device_path.to_owned(),
+            Health {
+                capacity: 95.0,
+                cycles: 10,
+                energy_rate: 6.4,
+                limit: None,
+            },
+        )));
+        app.send(Shown::Power(Message::Battery(Some(Charge {
+            percentage: 74.0,
+            state: 1,
+            to_empty: 0,
+            to_full: 1_800,
+            energy_rate: 18.5,
+        }))));
+        // Page is not active yet: no GetHistory D-Bus query is issued.
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        app.send(Shown::Show("power".to_owned()));
+        app.run_until("history loaded while showing", |driver| {
+            driver.with(|harness| harness.page.history.has_data())
+        });
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(app.shows("Battery History"));
+        assert!(app.shows("+18.5 W"));
+        assert!(!app.shows("Not enough history yet"));
+
+        let previous_request = app.with(|harness| harness.page.history_request);
+        app.send(Shown::Power(Message::HistoryRange(HistoryRange::Week)));
+        app.run_until("week range loaded", |driver| {
+            driver.with(|harness| {
+                harness.page.history_range == HistoryRange::Week && harness.page.history_loaded
+            })
+        });
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        // Stale reply from an older request must not overwrite active history.
+        let stale_empty = History::empty(HistoryRange::Week, u64::from(now));
+        app.send(Shown::Power(Message::HistoryLoaded {
+            request: previous_request,
+            range: HistoryRange::Week,
+            history: stale_empty,
+        }));
+        assert!(app.with(|harness| harness.page.history.has_data()));
+
+        // Switching away stops further fetches on battery updates.
+        app.send(Shown::Show("other".to_owned()));
+        app.send(Shown::Power(Message::Battery(Some(Charge {
+            percentage: 75.0,
+            state: 1,
+            to_empty: 0,
+            to_full: 1_700,
+            energy_rate: 18.5,
+        }))));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        drop((server, bus, dir));
+    }
+
+    #[test]
+    fn battery_graph_renders_empty_state_with_battery_and_hides_without_battery() {
+        let mut app = AppDriver::new(|sender| PowerHarness {
+            page: Power::new(&sender, None),
+            ui: Ui::default(),
+            ignore_results: false,
+        });
+        // Desktop without a battery hides the history section cleanly.
+        assert!(!app.shows("Battery History"));
+        assert!(!app.shows("Power Rate"));
+
+        app.send(Shown::Power(Message::Battery(Some(Charge {
+            percentage: 55.0,
+            state: 2,
+            to_empty: 7_200,
+            to_full: 0,
+            energy_rate: 0.0,
+        }))));
+        assert!(app.shows("Battery History"));
+        assert!(app.shows("24 Hours"));
+        assert!(app.shows("7 Days"));
+        assert!(app.shows("Not enough history yet"));
+        assert!(!app.shows("Power Rate"));
+
+        app.send(Shown::Power(Message::Battery(Some(Charge {
+            percentage: 54.0,
+            state: 2,
+            to_empty: 7_100,
+            to_full: 0,
+            energy_rate: 4.2,
+        }))));
+        assert!(app.shows("Power Rate"));
+        assert!(app.shows("4.2 W"));
+        assert!(app.shows("Now"));
+
+        // Switching to 7 Days without a physical device updates the x-axis immediately.
+        app.send(Shown::Power(Message::HistoryRange(HistoryRange::Week)));
+        assert!(app.shows("Today"));
+        assert!(!app.shows("Now"));
+    }
+
+    #[test]
+    fn failed_history_fetch_clears_stale_range_data() {
+        let now = graph::now_unix();
+        let day_history = graph::sanitize(
+            vec![
+                (u32::try_from(now - 3_600).unwrap_or(100), 65.0, 2),
+                (u32::try_from(now - 1_800).unwrap_or(200), 75.0, 1),
+            ],
+            HistoryRange::Day,
+            now,
+        );
+        let mut app = AppDriver::new(|sender| PowerHarness {
+            page: Power::new(&sender, None),
+            ui: Ui::default(),
+            ignore_results: false,
+        });
+        app.send(Shown::Show("power".to_owned()));
+        app.send(Shown::Power(Message::Device(
+            "/org/freedesktop/UPower/devices/battery_TEST_NONEXISTENT".to_owned(),
+            Health {
+                capacity: 95.0,
+                cycles: 10,
+                energy_rate: 0.0,
+                limit: None,
+            },
+        )));
+        app.send(Shown::Power(Message::Battery(Some(Charge {
+            percentage: 75.0,
+            state: 1,
+            to_empty: 0,
+            to_full: 1_800,
+            energy_rate: 0.0,
+        }))));
+        let request = app.with(|harness| harness.page.history_request);
+        app.send(Shown::Power(Message::HistoryLoaded {
+            request,
+            range: HistoryRange::Day,
+            history: day_history,
+        }));
+        assert!(app.with(|harness| harness.page.history.has_data()));
+
+        // Switching to 7 Days against a nonexistent device resolves to empty week history.
+        app.send(Shown::Power(Message::HistoryRange(HistoryRange::Week)));
+        app.run_until("failed week fetch resolves to empty history", |driver| {
+            driver.with(|harness| {
+                harness.page.history_range == HistoryRange::Week && harness.page.history_loaded
+            })
+        });
+        assert!(!app.with(|harness| harness.page.history.has_data()));
+        assert!(app.shows("Not enough history yet"));
+        assert!(app.shows("Today"));
     }
 }
