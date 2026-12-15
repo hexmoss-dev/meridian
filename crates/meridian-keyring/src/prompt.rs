@@ -239,34 +239,44 @@ async fn start_over(daemon: &Rc<Daemon>) -> Result<(), ChangeError> {
     daemon.set_alias(DEFAULT_ALIAS, Some(LOGIN_ID))
 }
 
-async fn create(
-    daemon: &Rc<Daemon>,
-    prompter: &mut Prompter,
-    label: &str,
-    alias: &str,
-) -> Option<OwnedValue> {
-    let login = alias == DEFAULT_ALIAS && !daemon.has_keyring(LOGIN_ID);
-    let label = match (login, label.is_empty()) {
-        (true, _) => LOGIN_LABEL.to_owned(),
-        (false, true) => tr!("keyring"),
-        (false, false) => label.to_owned(),
-    };
-    let id = if login {
-        LOGIN_ID.to_owned()
-    } else {
-        daemon.store.fresh_id(&label, |id| daemon.has_keyring(id))
-    };
-    let (message, description) = if login {
+fn create_copy(login: bool, label: &str) -> (String, String) {
+    if login {
         (
             tr!("choose-a-password-for-your-login"),
             tr!("use-your-login-password-and-it"),
         )
     } else {
         (
-            tr!("choose-a-password-for-label", label = &label),
+            tr!("choose-a-password-for-label", label = label),
             tr!("an-app-wants-to-keep-passwords"),
         )
+    }
+}
+
+fn next_create_id(daemon: &Daemon, login: bool, label: &str) -> Option<String> {
+    if login {
+        return (!daemon.has_or_creating_keyring(LOGIN_ID)).then(|| LOGIN_ID.to_owned());
+    }
+    Some(
+        daemon
+            .store
+            .fresh_id(label, |id| daemon.has_or_creating_keyring(id)),
+    )
+}
+
+async fn create(
+    daemon: &Rc<Daemon>,
+    prompter: &mut Prompter,
+    label: &str,
+    alias: &str,
+) -> Option<OwnedValue> {
+    let login = alias == DEFAULT_ALIAS && !daemon.has_or_creating_keyring(LOGIN_ID);
+    let label = match (login, label.is_empty()) {
+        (true, _) => LOGIN_LABEL.to_owned(),
+        (false, true) => tr!("keyring"),
+        (false, false) => label.to_owned(),
     };
+    let (message, description) = create_copy(login, &label);
     let mut warning = String::new();
     loop {
         let text = Text {
@@ -289,6 +299,7 @@ async fn create(
             warning = tr!("a-keyring-needs-a-password");
             continue;
         }
+        let id = next_create_id(daemon, login, &label)?;
         match daemon
             .create_keyring(id.clone(), label.clone(), password)
             .await
@@ -301,6 +312,7 @@ async fn create(
                 }
                 return Some(owned(service::object_path(&service::collection_path(&id))));
             }
+            Err(ChangeError::Exists(_)) if login => return None,
             Err(error) => warning = error.to_string(),
         }
     }

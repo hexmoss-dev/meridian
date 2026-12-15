@@ -43,6 +43,7 @@ impl Drop for UnlockSlot {
 impl Daemon {
     /// Answers a request from the control socket.
     pub async fn control(self: &Rc<Self>, request: Request) -> u8 {
+        let _turn = self.control_turn.lock().await;
         match request {
             Request::Start => control::DONE,
             Request::Login(password) => self.login(password, true).await,
@@ -220,6 +221,9 @@ impl Daemon {
         label: String,
         password: Locked,
     ) -> Result<(), ChangeError> {
+        let _reserved = self
+            .reserve_keyring(&id)
+            .ok_or_else(|| ChangeError::Exists(id.clone()))?;
         let path = self.store.path(&id);
         let keyring =
             meridian_loop::off_thread(move || Keyring::create(id, path, label, &password))

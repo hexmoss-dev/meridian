@@ -254,3 +254,138 @@ fn a_prompt_completes_dismissed_when_the_prompter_disconnects() {
         .expect("prompt must emit Completed when prompter disconnects");
     assert!(dismissed);
 }
+
+fn collection_paths(connection: &zbus::blocking::Connection) -> Vec<String> {
+    let paths: Vec<OwnedObjectPath> = property(connection, ROOT, SERVICE, "Collections")
+        .try_into()
+        .unwrap();
+    paths
+        .into_iter()
+        .map(|path| path.as_str().to_owned())
+        .collect()
+}
+
+fn start_create_collection(
+    connection: &zbus::blocking::Connection,
+    label: &str,
+    alias: &str,
+) -> std::sync::mpsc::Receiver<(bool, zbus::zvariant::OwnedValue)> {
+    let props = std::collections::HashMap::from([(
+        format!("{COLLECTION}.Label"),
+        meridian_testing::value(label),
+    )]);
+    let reply = call(
+        connection,
+        ROOT,
+        SERVICE,
+        "CreateCollection",
+        &(props, alias),
+    )
+    .unwrap();
+    let (_, prompt): (OwnedObjectPath, OwnedObjectPath) = reply.body().deserialize().unwrap();
+    let prompt_path = prompt.as_str().to_owned();
+    let proxy = zbus::blocking::Proxy::new(
+        connection,
+        NAME,
+        prompt_path.as_str(),
+        "org.freedesktop.Secret.Prompt",
+    )
+    .unwrap();
+    let mut completed = proxy.receive_signal("Completed").unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        if let Some(signal) = completed.next() {
+            let body: (bool, zbus::zvariant::OwnedValue) = signal.body().deserialize().unwrap();
+            let _ = tx.send(body);
+        }
+    });
+    call(
+        connection,
+        prompt_path.as_str(),
+        "org.freedesktop.Secret.Prompt",
+        "Prompt",
+        &("",),
+    )
+    .unwrap();
+    rx
+}
+
+#[test]
+fn concurrent_create_collection_prompts_do_not_overwrite_existing_keyring() {
+    let home = Home::new();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let user = User::answering_when(
+        &home,
+        &[("yes", Some("first-pw")), ("yes", Some("second-pw"))],
+        release_rx,
+    );
+    let first = home.bus.connect();
+    let second = home.bus.connect();
+    let done1 = start_create_collection(&first, "Work", "");
+    let done2 = start_create_collection(&second, "Work", "");
+    wait_until("both create prompts open", || user.asked().len() == 2);
+
+    release_tx.send(()).unwrap();
+    let (dismissed1, created1) = done1
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("first create completed");
+    assert!(!dismissed1);
+    let path1 = OwnedObjectPath::try_from(created1).unwrap();
+    let session = plain_session(&first);
+    create_item(
+        &first,
+        path1.as_str(),
+        &session,
+        "Token",
+        &[("tag", "kept")],
+        b"super-secret",
+    )
+    .unwrap();
+
+    release_tx.send(()).unwrap();
+    let (dismissed2, created2) = done2
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("second create completed");
+    assert!(!dismissed2);
+    let path2 = OwnedObjectPath::try_from(created2).unwrap();
+    assert_ne!(path1.as_str(), path2.as_str());
+
+    let listed = collection_paths(&first);
+    let unique: std::collections::BTreeSet<&str> = listed.iter().map(String::as_str).collect();
+    assert_eq!(
+        listed.len(),
+        unique.len(),
+        "duplicate collections: {listed:?}"
+    );
+    let (unlocked, _) = search(&first, &[("tag", "kept")]);
+    assert_eq!(unlocked.len(), 1, "first collection secret was lost");
+}
+
+#[test]
+fn create_collection_default_does_not_clobber_concurrent_login() {
+    let mut home = Home::new();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let user = User::answering_when(&home, &[("yes", Some("prompt-pw"))], release_rx);
+    let connection = home.bus.connect();
+    let done = start_create_collection(&connection, "Login", "default");
+    wait_until("create prompt open", || user.asked().len() == 1);
+
+    assert_eq!(home.login("pam-pw"), control::DONE);
+    home.secret_tool(&["store", "--label=Note", "user", "pam"], "from-pam");
+
+    release_tx.send(()).unwrap();
+    let (dismissed, _) = done
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("prompt completed");
+    assert!(dismissed, "stale default creation must not overwrite login");
+
+    let listed = collection_paths(&connection);
+    assert_eq!(
+        listed.iter().filter(|path| path.as_str() == LOGIN).count(),
+        1,
+        "duplicate login collection: {listed:?}"
+    );
+    home.restart();
+    assert_eq!(home.login("pam-pw"), control::DONE);
+    assert_eq!(home.secret_tool(&["lookup", "user", "pam"], ""), "from-pam");
+}
