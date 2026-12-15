@@ -10,10 +10,10 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use meridian_dmem::{MEMORY_LOW_BEFORE, memory_low_for_holder, total_ram_bytes};
+use meridian_dmem::{MEMORY_LOW_BEFORE, memory_low_for_holder, total_ram_bytes, xattr};
 use rustix::{
     event::{EventfdFlags, PollFd, PollFlags, eventfd, poll},
-    fs::{XattrFlags, inotify},
+    fs::inotify,
     io::Errno,
 };
 use tracing::warn;
@@ -77,12 +77,8 @@ impl SlicePolicy {
             {
                 let wanted = memory_low_for_holder(total_ram_bytes());
                 if wanted > 0 && current < wanted {
-                    let _ = rustix::fs::setxattr(
-                        &self.session,
-                        MEMORY_LOW_BEFORE,
-                        current.to_string().as_bytes(),
-                        XattrFlags::CREATE,
-                    );
+                    let _ =
+                        xattr::save_once(&self.session, MEMORY_LOW_BEFORE, &current.to_string());
                     set_property(bus, "session.slice", "MemoryLow", Value::from(wanted));
                     self.session_memory_low = true;
                 }
@@ -147,7 +143,7 @@ impl SlicePolicy {
         if keeps_before(&self.session) {
             restore_weight(bus, &self.session, "session.slice");
         }
-        if has_xattr(&self.session, MEMORY_LOW_BEFORE) {
+        if xattr::has(&self.session, MEMORY_LOW_BEFORE) {
             restore_memory_low(bus, &self.session, "session.slice");
         }
         if keeps_before(&self.background) {
@@ -256,8 +252,7 @@ fn run_watcher(manager: &Path, session: &Path, stop: &OwnedFd, teller: &mpsc::Se
 
 fn stash_weight(cgroup: &Path) {
     if !keeps_before(cgroup) {
-        let before = weight_of(cgroup).to_string();
-        let _ = rustix::fs::setxattr(cgroup, BEFORE, before.as_bytes(), XattrFlags::CREATE);
+        let _ = xattr::save_once(cgroup, BEFORE, &weight_of(cgroup).to_string());
     }
 }
 
@@ -270,17 +265,9 @@ fn memory_low_of(cgroup: &Path) -> Option<u64> {
 }
 
 fn restore_memory_low(bus: &Connection, cgroup: &Path, unit: &str) {
-    let mut before = [0; 24];
-    let previous: u64 = rustix::fs::getxattr(cgroup, MEMORY_LOW_BEFORE, &mut before[..])
-        .ok()
-        .and_then(|length| std::str::from_utf8(&before[..length]).ok()?.parse().ok())
-        .unwrap_or(0);
+    let previous = xattr::read_u64(cgroup, MEMORY_LOW_BEFORE).unwrap_or(0);
     set_property(bus, unit, "MemoryLow", Value::from(previous));
-    let _ = rustix::fs::removexattr(cgroup, MEMORY_LOW_BEFORE);
-}
-
-fn has_xattr(cgroup: &Path, name: &str) -> bool {
-    rustix::fs::getxattr(cgroup, name, &mut [0_u8; 0][..]).is_ok()
+    xattr::remove(cgroup, MEMORY_LOW_BEFORE);
 }
 
 pub(super) fn restore_left_apps(bus: &Connection, apps: &Path) {
