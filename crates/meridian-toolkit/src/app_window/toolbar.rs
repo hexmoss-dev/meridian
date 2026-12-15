@@ -447,17 +447,17 @@ impl<M: Clone + 'static> Chrome<'_, M> {
                     .font(Font::HEADING)
                     .ellipsize()
                     .shrink_limit(f32::INFINITY)
-                    .align(Align::Center, Align::Center),
+                    .align(Align::Center, Align::Baseline),
                 label("·")
                     .font(Font::SMALL)
                     .opacity(meridian_style::DIM)
-                    .align(Align::Center, Align::Center),
+                    .align(Align::Center, Align::Baseline),
                 label(sub)
                     .font(Font::SMALL)
                     .opacity(meridian_style::DIM)
                     .ellipsize()
                     .shrink_limit(SUBTITLE_PROTECTED)
-                    .align(Align::Center, Align::Center),
+                    .align(Align::Center, Align::Baseline),
             ]
             .spacing(6.0)
             .align(Align::Center, Align::Center)
