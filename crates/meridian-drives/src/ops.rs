@@ -138,14 +138,29 @@ async fn unlock_and_mount_on(
     retries: usize,
     delay: Duration,
 ) -> Result<PathBuf, DriveError> {
-    if volume.encrypted.is_none() {
+    let Some(encrypted) = &volume.encrypted else {
         return Err(DriveError::NotEncrypted);
-    }
+    };
     if let Some(existing) = volume.mount_point() {
         return Ok(existing.to_path_buf());
     }
     let outcome = unlock_on(system, volume, passphrase).await?;
-    mount_cleartext_on(system, outcome.cleartext_path(), retries, delay).await
+    let freshly_unlocked = matches!(outcome, UnlockOutcome::Unlocked(_));
+    match mount_cleartext_on(system, outcome.cleartext_path(), retries, delay).await {
+        Ok(path) => Ok(path),
+        Err(error) => {
+            if freshly_unlocked
+                && let Err(lock_error) =
+                    call_void(system, encrypted, ENCRYPTED_IFACE, "Lock", &HashMap::new()).await
+            {
+                tracing::warn!(
+                    "failed to roll back unlocked encrypted volume {}: {lock_error}",
+                    encrypted.as_str()
+                );
+            }
+            Err(error)
+        }
+    }
 }
 
 async fn mount_cleartext_on(
@@ -624,6 +639,8 @@ mod tests {
     enum FakeMountBehavior {
         Succeed(String),
         AlreadyMounted(Vec<Vec<u8>>),
+        Fail(String),
+        NotAuthorized,
     }
 
     struct PrivateBus {
@@ -669,7 +686,9 @@ mod tests {
         fn mount_points(&self) -> Vec<Vec<u8>> {
             match &self.mount_behavior {
                 FakeMountBehavior::AlreadyMounted(points) => points.clone(),
-                FakeMountBehavior::Succeed(_) => Vec::new(),
+                FakeMountBehavior::Succeed(_)
+                | FakeMountBehavior::Fail(_)
+                | FakeMountBehavior::NotAuthorized => Vec::new(),
             }
         }
 
@@ -687,6 +706,10 @@ mod tests {
                 FakeMountBehavior::Succeed(path) => Ok(path.clone()),
                 FakeMountBehavior::AlreadyMounted(_) => Err(FakeUdisksError::AlreadyMounted(
                     "Device is already mounted".to_owned(),
+                )),
+                FakeMountBehavior::Fail(message) => Err(FakeUdisksError::Failed(message.clone())),
+                FakeMountBehavior::NotAuthorized => Err(FakeUdisksError::NotAuthorized(
+                    "Not authorized to mount".to_owned(),
                 )),
             }
         }
@@ -1324,5 +1347,75 @@ mod tests {
             Duration::from_millis(1),
         ));
         assert_eq!(existing, Ok(PathBuf::from("/run/media/alice/Vault")));
+    }
+
+    #[test]
+    fn unlock_and_mount_rolls_back_fresh_unlock_when_mount_fails() {
+        let locked = locked_luks_volume();
+
+        // Freshly unlocked container is locked again when mount fails.
+        let (_bus, _server, client, log) = fake_udisks_bus_with(
+            false,
+            false,
+            FakeUnlockBehavior::Succeed {
+                expected_passphrase: "secret".to_owned(),
+                cleartext: "/org/freedesktop/UDisks2/block_devices/dm_0".to_owned(),
+            },
+            FakeMountBehavior::NotAuthorized,
+        );
+        let result = zbus::block_on(unlock_and_mount_on(
+            &client,
+            &locked,
+            "secret",
+            1,
+            Duration::from_millis(1),
+        ));
+        assert!(matches!(result, Err(DriveError::NotAuthorized(_))));
+        assert_eq!(*log.lock().unwrap(), vec!["Unlock", "Mount", "Lock"]);
+
+        // Rollback failure still returns the original mount error.
+        let (_bus, _server, client, log) = fake_udisks_bus_with(
+            false,
+            true,
+            FakeUnlockBehavior::Succeed {
+                expected_passphrase: "secret".to_owned(),
+                cleartext: "/org/freedesktop/UDisks2/block_devices/dm_0".to_owned(),
+            },
+            FakeMountBehavior::Fail("unsupported filesystem".to_owned()),
+        );
+        let result = zbus::block_on(unlock_and_mount_on(
+            &client,
+            &locked,
+            "secret",
+            1,
+            Duration::from_millis(1),
+        ));
+        assert!(matches!(
+            result,
+            Err(DriveError::Call(ref msg)) if msg.contains("unsupported filesystem")
+        ));
+        assert_eq!(*log.lock().unwrap(), vec!["Unlock", "Mount", "Lock"]);
+
+        // An already-unlocked container is not locked on mount failure.
+        let (_bus, _server, client, log) = fake_udisks_bus_with(
+            false,
+            false,
+            FakeUnlockBehavior::AlreadyUnlocked {
+                cleartext: "/org/freedesktop/UDisks2/block_devices/dm_0".to_owned(),
+            },
+            FakeMountBehavior::Fail("mount refused".to_owned()),
+        );
+        let result = zbus::block_on(unlock_and_mount_on(
+            &client,
+            &locked,
+            "secret",
+            1,
+            Duration::from_millis(1),
+        ));
+        assert!(matches!(
+            result,
+            Err(DriveError::Call(ref msg)) if msg.contains("mount refused")
+        ));
+        assert_eq!(*log.lock().unwrap(), vec!["Unlock", "Mount"]);
     }
 }
