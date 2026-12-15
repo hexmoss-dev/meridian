@@ -113,6 +113,51 @@ impl Pen {
         keys + &P::r(21.0, 41.0, 22.0, 3.8, 1.2, gr::LIGHT)
     }
 
+    fn harddisk64(&self) -> String {
+        P::r(6.0, 19.0, 52.0, 26.0, 7.0, gr::DEEP)
+            + &P::r(6.0, 29.0, 52.0, 16.0, 7.0, gr::BASE)
+            + &P::p("M6 29H58V36H6Z", gr::BASE)
+            + &P::r(12.0, 35.5, 22.0, 3.0, 1.5, gr::DEEP)
+            + &self.ca(49.0, 37.0, 2.4, Light)
+    }
+
+    fn removable64(&self) -> String {
+        P::r(24.0, 4.0, 16.0, 13.5, 2.0, gr::BASE)
+            + &P::r(27.5, 8.0, 3.0, 3.0, 0.0, gr::INK)
+            + &P::r(33.5, 8.0, 3.0, 3.0, 0.0, gr::INK)
+            + &P::r(19.0, 15.5, 26.0, 44.5, 7.0, gr::DEEP)
+            + &P::c(32.0, 51.5, 2.3, &self.lit)
+    }
+
+    fn lock_badge64() -> String {
+        let body = rounded(40.5, 43.5, 13.0, 9.5, 2.2)
+            + &circ(47.0, 47.4, 1.4)
+            + &rounded(46.3, 47.7, 1.4, 2.8, 0.7);
+        P::c(47.0, 44.0, 13.0, gr::INK)
+            + &P::s("M43 43.5v-3a4 4 0 0 1 8 0v3", gr::PAGE, 2.4)
+            + &fill_with(&body, gr::PAGE, r#" fill-rule="evenodd""#)
+    }
+
+    fn harddisk24(&self) -> String {
+        P::r(2.5, 7.0, 19.0, 10.0, 2.6, gr::DEEP)
+            + &P::r(2.5, 11.0, 19.0, 6.0, 2.6, gr::BASE)
+            + &P::p("M2.5 11H21.5V13.5H2.5Z", gr::BASE)
+            + &P::r(5.0, 13.5, 8.0, 1.2, 0.6, gr::DEEP)
+            + &self.ca(18.0, 14.0, 1.1, Light)
+    }
+
+    fn removable24(&self) -> String {
+        P::r(9.0, 2.0, 6.0, 5.0, 1.0, gr::BASE)
+            + &P::r(7.0, 6.5, 10.0, 15.5, 2.5, gr::DEEP)
+            + &P::c(12.0, 18.5, 1.0, &self.lit)
+    }
+
+    fn lock_badge24() -> String {
+        P::c(17.5, 16.5, 5.0, gr::INK)
+            + &P::s("M16 16v-1.2a1.5 1.5 0 0 1 3 0V16", gr::PAGE, 1.1)
+            + &P::r(14.8, 16.0, 5.4, 4.0, 1.0, gr::PAGE)
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "one table of drawings reads best whole"
@@ -139,25 +184,19 @@ impl Pen {
                 P::r(10.0, 4.0, 44.0, 56.0, 7.0, gr::DEEP)
                     + &self.ra(14.0, 8.0, 36.0, 48.0, 3.5, Base),
             ),
+            ("drive-harddisk", self.harddisk64()),
             (
-                "drive-harddisk",
-                P::r(6.0, 19.0, 52.0, 26.0, 7.0, gr::DEEP)
-                    + &P::r(6.0, 29.0, 52.0, 16.0, 7.0, gr::BASE)
-                    + &P::p("M6 29H58V36H6Z", gr::BASE)
-                    + &P::r(12.0, 35.5, 22.0, 3.0, 1.5, gr::DEEP)
-                    + &self.ca(49.0, 37.0, 2.4, Light),
+                "drive-harddisk-encrypted",
+                self.harddisk64() + &Self::lock_badge64(),
             ),
             (
                 "drive-multidisk",
                 self.disk64(9.0, 21.5, 9.0) + &self.disk64(33.5, 21.5, 9.0),
             ),
+            ("drive-removable-media", self.removable64()),
             (
-                "drive-removable-media",
-                P::r(24.0, 4.0, 16.0, 13.5, 2.0, gr::BASE)
-                    + &P::r(27.5, 8.0, 3.0, 3.0, 0.0, gr::INK)
-                    + &P::r(33.5, 8.0, 3.0, 3.0, 0.0, gr::INK)
-                    + &P::r(19.0, 15.5, 26.0, 44.5, 7.0, gr::DEEP)
-                    + &P::c(32.0, 51.5, 2.3, lit),
+                "drive-removable-media-encrypted",
+                self.removable64() + &Self::lock_badge64(),
             ),
             (
                 "drive-optical",
@@ -415,13 +454,10 @@ impl Pen {
                 P::r(4.0, 2.0, 16.0, 20.0, 2.5, gr::DEEP)
                     + &self.ra(5.5, 3.5, 13.0, 17.0, 1.5, Base),
             ),
+            ("drive-harddisk", self.harddisk24()),
             (
-                "drive-harddisk",
-                P::r(2.5, 7.0, 19.0, 10.0, 2.6, gr::DEEP)
-                    + &P::r(2.5, 11.0, 19.0, 6.0, 2.6, gr::BASE)
-                    + &P::p("M2.5 11H21.5V13.5H2.5Z", gr::BASE)
-                    + &P::r(5.0, 13.5, 8.0, 1.2, 0.6, gr::DEEP)
-                    + &self.ca(18.0, 14.0, 1.1, Light),
+                "drive-harddisk-encrypted",
+                self.harddisk24() + &Self::lock_badge24(),
             ),
             (
                 "drive-multidisk",
@@ -432,11 +468,10 @@ impl Pen {
                     + &P::r(2.5, 17.0, 19.0, 3.5, 1.8, gr::BASE)
                     + &P::c(18.5, 18.7, 1.0, lit),
             ),
+            ("drive-removable-media", self.removable24()),
             (
-                "drive-removable-media",
-                P::r(9.0, 2.0, 6.0, 5.0, 1.0, gr::BASE)
-                    + &P::r(7.0, 6.5, 10.0, 15.5, 2.5, gr::DEEP)
-                    + &P::c(12.0, 18.5, 1.0, lit),
+                "drive-removable-media-encrypted",
+                self.removable24() + &Self::lock_badge24(),
             ),
             (
                 "drive-optical",
@@ -670,4 +705,23 @@ pub fn write(theme: &Theme) -> io::Result<()> {
         theme.mirror("24x24", context)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn devices_have_matching_64_and_24_names_including_encrypted_drives() {
+        let pen = Pen {
+            accent: Tones::of("teal"),
+            lit: Tones::of("green").base,
+            recording: Tones::of("pink").base,
+        };
+        let names64: Vec<&str> = pen.devices64().into_iter().map(|(name, _)| name).collect();
+        let names24: Vec<&str> = pen.devices24().into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names64, names24);
+        assert!(names64.contains(&"drive-harddisk-encrypted"));
+        assert!(names64.contains(&"drive-removable-media-encrypted"));
+    }
 }
