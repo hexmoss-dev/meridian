@@ -1,11 +1,14 @@
 use std::{
+    cell::RefCell,
+    collections::VecDeque,
     io::{self, Read, Write},
     os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
+    rc::Rc,
     thread,
 };
 
-use calloop::{Interest, LoopHandle, Mode, PostAction, generic::Generic};
+use calloop::{Interest, LoopHandle, Mode, PostAction, channel, generic::Generic};
 use tracing::{debug, warn};
 
 use super::{EVENT_KINDS, Reply, Response, Subscriber, text};
@@ -17,6 +20,10 @@ const MAX_LINE: usize = 1 << 20;
 /// The most read from a connection at a time, so one whose writer keeps
 /// it full lets the rest of the session go on between reads.
 const READ_AT_A_TIME: usize = 64 << 10;
+/// Maximum queued outbound bytes per control connection before dropping a
+/// stalled reader (4 MiB covers large `--state` snapshots and event bursts
+/// without letting a wedged client grow memory unboundedly).
+const MAX_OUTBOUND: usize = 4 << 20;
 
 #[derive(Debug)]
 pub(crate) struct ControlSocket {
@@ -63,6 +70,11 @@ fn accept(stream: UnixStream, handle: &LoopHandle<'static, State>) {
         warn!("control connection refused: {error}");
         return;
     }
+    let Ok(writer_stream) = stream.try_clone() else {
+        warn!("control connection refused: could not clone stream");
+        return;
+    };
+    let writer = ConnectionWriter::new(writer_stream);
     let mut pending = Vec::new();
     // How much of `pending` is known to hold no end of line.
     let mut searched = 0;
@@ -97,10 +109,7 @@ fn accept(stream: UnixStream, handle: &LoopHandle<'static, State>) {
                 let line: Vec<u8> = pending.drain(..=end).collect();
                 let line = String::from_utf8_lossy(&line[..end]).into_owned();
                 debug!(request = line.as_str(), "control");
-                let Ok(writer) = reader.try_clone() else {
-                    return Ok(PostAction::Remove);
-                };
-                run_line(state, &line, writer);
+                run_line(state, &line, reader, &writer);
             }
             searched = pending.len();
             if pending.len() > MAX_LINE {
@@ -122,14 +131,171 @@ fn accept(stream: UnixStream, handle: &LoopHandle<'static, State>) {
     }
 }
 
-fn send(mut writer: UnixStream, response: &serde_json::Value) {
-    let mut bytes = response.to_string().into_bytes();
-    bytes.push(b'\n');
-    // A client that stopped reading loses its answer.
-    let _ = writer.write_all(&bytes);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QueueState {
+    Drained,
+    Pending,
+    Closed,
 }
 
-fn subscribe(state: &mut State, kinds: &[&str], writer: UnixStream) {
+#[derive(Default)]
+struct WriteQueue {
+    buf: VecDeque<u8>,
+    closed: bool,
+}
+
+impl WriteQueue {
+    fn enqueue(&mut self, stream: &mut impl Write, bytes: &[u8]) -> QueueState {
+        if self.closed {
+            return QueueState::Closed;
+        }
+        if self.buf.len().saturating_add(bytes.len()) > MAX_OUTBOUND {
+            self.closed = true;
+            self.buf.clear();
+            return QueueState::Closed;
+        }
+        if self.buf.is_empty() {
+            let mut written = 0;
+            while written < bytes.len() {
+                match stream.write(&bytes[written..]) {
+                    Ok(0) => {
+                        self.closed = true;
+                        return QueueState::Closed;
+                    }
+                    Ok(count) => written += count,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                        self.buf.extend(&bytes[written..]);
+                        return QueueState::Pending;
+                    }
+                    Err(_) => {
+                        self.closed = true;
+                        return QueueState::Closed;
+                    }
+                }
+            }
+            return QueueState::Drained;
+        }
+        self.buf.extend(bytes);
+        self.flush(stream)
+    }
+
+    fn flush(&mut self, stream: &mut impl Write) -> QueueState {
+        if self.closed {
+            return QueueState::Closed;
+        }
+        while !self.buf.is_empty() {
+            let (head, _) = self.buf.as_slices();
+            match stream.write(head) {
+                Ok(0) => {
+                    self.closed = true;
+                    self.buf.clear();
+                    return QueueState::Closed;
+                }
+                Ok(count) => {
+                    self.buf.drain(..count);
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    return QueueState::Pending;
+                }
+                Err(_) => {
+                    self.closed = true;
+                    self.buf.clear();
+                    return QueueState::Closed;
+                }
+            }
+        }
+        QueueState::Drained
+    }
+}
+
+struct Outbound {
+    stream: UnixStream,
+    queue: WriteQueue,
+    flushing: bool,
+}
+
+#[derive(Clone)]
+struct ConnectionWriter(Rc<RefCell<Outbound>>);
+
+impl ConnectionWriter {
+    fn new(stream: UnixStream) -> Self {
+        Self(Rc::new(RefCell::new(Outbound {
+            stream,
+            queue: WriteQueue::default(),
+            flushing: false,
+        })))
+    }
+
+    fn send(&self, response: &serde_json::Value, handle: &LoopHandle<'static, State>) -> bool {
+        let mut bytes = response.to_string().into_bytes();
+        bytes.push(b'\n');
+        self.send_bytes(&bytes, handle)
+    }
+
+    fn send_bytes(&self, bytes: &[u8], handle: &LoopHandle<'static, State>) -> bool {
+        let (state, stream_clone) = {
+            let mut outbound = self.0.borrow_mut();
+            let Outbound {
+                stream,
+                queue,
+                flushing,
+            } = &mut *outbound;
+            let state = queue.enqueue(stream, bytes);
+            let clone = if state == QueueState::Pending && !*flushing {
+                let Ok(clone) = stream.try_clone() else {
+                    queue.closed = true;
+                    queue.buf.clear();
+                    return false;
+                };
+                *flushing = true;
+                Some(clone)
+            } else {
+                None
+            };
+            (state, clone)
+        };
+        if let Some(clone) = stream_clone
+            && !self.register_flush(clone, handle)
+        {
+            return false;
+        }
+        state != QueueState::Closed
+    }
+
+    fn register_flush(&self, clone: UnixStream, handle: &LoopHandle<'static, State>) -> bool {
+        let shared = Rc::clone(&self.0);
+        let registered = handle.insert_source(
+            Generic::new(clone, Interest::WRITE, Mode::Level),
+            move |_, _, _| {
+                let mut outbound = shared.borrow_mut();
+                let Outbound {
+                    stream,
+                    queue,
+                    flushing,
+                } = &mut *outbound;
+                match queue.flush(stream) {
+                    QueueState::Pending => Ok(PostAction::Continue),
+                    QueueState::Drained | QueueState::Closed => {
+                        *flushing = false;
+                        Ok(PostAction::Remove)
+                    }
+                }
+            },
+        );
+        if registered.is_err() {
+            let mut outbound = self.0.borrow_mut();
+            outbound.flushing = false;
+            outbound.queue.closed = true;
+            outbound.queue.buf.clear();
+            return false;
+        }
+        true
+    }
+}
+
+fn subscribe(state: &mut State, kinds: &[&str], writer: &ConnectionWriter) {
     let (with_state, kinds): (Vec<&str>, Vec<&str>) =
         kinds.iter().partition(|&&kind| kind == "--state");
     let kinds: Vec<String> = kinds.into_iter().map(str::to_owned).collect();
@@ -138,32 +304,36 @@ fn subscribe(state: &mut State, kinds: &[&str], writer: UnixStream) {
         .find(|kind| !EVENT_KINDS.contains(&kind.split(':').next().unwrap_or_default()))
     {
         let known = EVENT_KINDS.join(", ");
-        send(
-            writer,
+        writer.send(
             &text::encode(&Response::error(format!(
                 "no events {unknown}: there are {known}"
             ))),
+            &state.loop_handle,
         );
         return;
     }
-    let Ok(mut events) = writer.try_clone() else {
-        return;
-    };
+    let event_writer = writer.clone();
+    let handle = state.loop_handle.clone();
     let mut subscriber = Subscriber::new(kinds, move |event| {
         let mut line = serde_json::to_vec(event).unwrap_or_default();
         line.push(b'\n');
-        events.write_all(&line).is_ok()
+        event_writer.send_bytes(&line, &handle)
     });
-    send(writer, &text::encode(&Response::Done));
-    if !with_state.is_empty() {
+    let mut ok = writer.send(&text::encode(&Response::Done), &state.loop_handle);
+    if ok && !with_state.is_empty() {
         for event in state.events_of_now() {
-            subscriber.tell(&event);
+            if !subscriber.tell(&event) {
+                ok = false;
+                break;
+            }
         }
     }
-    state.subscribers.push(subscriber);
+    if ok {
+        state.subscribers.push(subscriber);
+    }
 }
 
-fn run_line(state: &mut State, line: &str, writer: UnixStream) {
+fn run_line(state: &mut State, line: &str, asker: &UnixStream, writer: &ConnectionWriter) {
     let line = line.replace(text::NEWLINE, "\n");
     let words = text::split(&line);
     if let Some((&"event", kinds)) = words.split_first() {
@@ -174,7 +344,10 @@ fn run_line(state: &mut State, line: &str, writer: UnixStream) {
     let line = match parsed {
         Ok(line) => line,
         Err(error) => {
-            send(writer, &text::encode(&Response::Error(error.to_string())));
+            writer.send(
+                &text::encode(&Response::Error(error.to_string())),
+                &state.loop_handle,
+            );
             return;
         }
     };
@@ -186,45 +359,169 @@ fn run_line(state: &mut State, line: &str, writer: UnixStream) {
             continue;
         }
         let png = png.clone();
-        let Ok(asker) = writer.try_clone() else {
+        let Ok(peer) = asker.try_clone() else {
             return;
         };
-        let writer = writer.try_clone();
+        let reply_writer = writer.clone();
+        let loop_handle = state.loop_handle.clone();
         state.handle_request(
             request,
-            Reply::on(asker, move |response| {
-                let Ok(writer) = writer else { return };
-                match (response, png) {
-                    // Encoding a picture of a large display takes long
-                    // enough to hold everything else up.
-                    (Response::Screenshot { image, frame }, Some(text::Png { path, small })) => {
-                        let written =
-                            thread::Builder::new()
-                                .name("screenshot".to_owned())
-                                .spawn(move || {
-                                    let written = if small {
-                                        image.write_small_png(&path)
-                                    } else {
-                                        image.write_png(&path)
-                                    };
-                                    let answer = match written {
-                                        Ok(()) => {
-                                            serde_json::json!({ "ok": true, "path": path, "frame": frame })
-                                        }
-                                        Err(error) => text::encode(&Response::Error(format!(
-                                            "{}: {error}",
-                                            path.display()
-                                        ))),
-                                    };
-                                    send(writer, &answer);
-                                });
-                        if let Err(error) = written {
-                            warn!("cannot write a screenshot: {error}");
-                        }
+            Reply::on(peer, move |response| match (response, png) {
+                // Encoding a picture of a large display takes long
+                // enough to hold everything else up.
+                (Response::Screenshot { image, frame }, Some(text::Png { path, small })) => {
+                    let (tx, rx) = channel::channel::<serde_json::Value>();
+                    let writer_for_reply = reply_writer.clone();
+                    if loop_handle
+                        .insert_source(rx, move |event, (), state| {
+                            if let channel::Event::Msg(answer) = event {
+                                writer_for_reply.send(&answer, &state.loop_handle);
+                            }
+                        })
+                        .is_err()
+                    {
+                        warn!("cannot register screenshot reply channel");
+                        return;
                     }
-                    (response, _) => send(writer, &text::encode(&response)),
+                    let written = thread::Builder::new().name("screenshot".to_owned()).spawn(
+                        move || {
+                            let written = if small {
+                                image.write_small_png(&path)
+                            } else {
+                                image.write_png(&path)
+                            };
+                            let answer = match written {
+                                Ok(()) => {
+                                    serde_json::json!({ "ok": true, "path": path, "frame": frame })
+                                }
+                                Err(error) => text::encode(&Response::Error(format!(
+                                    "{}: {error}",
+                                    path.display()
+                                ))),
+                            };
+                            let _ = tx.send(answer);
+                        },
+                    );
+                    if let Err(error) = written {
+                        warn!("cannot write a screenshot: {error}");
+                    }
+                }
+                (response, _) => {
+                    reply_writer.send(&text::encode(&response), &loop_handle);
                 }
             }),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::ErrorKind;
+
+    use super::*;
+
+    struct FlakyWriter {
+        written: Vec<u8>,
+        max_chunk: usize,
+        fail_next: Option<ErrorKind>,
+    }
+
+    impl FlakyWriter {
+        fn new(max_chunk: usize) -> Self {
+            Self {
+                written: Vec::new(),
+                max_chunk,
+                fail_next: None,
+            }
+        }
+    }
+
+    impl Write for FlakyWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if let Some(kind) = self.fail_next.take() {
+                return Err(io::Error::from(kind));
+            }
+            if self.max_chunk == 0 {
+                return Err(io::Error::from(ErrorKind::WouldBlock));
+            }
+            let take = buf.len().min(self.max_chunk);
+            self.written.extend_from_slice(&buf[..take]);
+            Ok(take)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn write_queue_buffers_partial_and_wouldblock_writes_without_truncation() {
+        let mut queue = WriteQueue::default();
+        let mut writer = FlakyWriter::new(0);
+
+        assert_eq!(
+            queue.enqueue(&mut writer, b"{\"ok\":true}\n"),
+            QueueState::Pending
+        );
+        assert_eq!(
+            queue.enqueue(&mut writer, b"{\"event\":\"one\"}\n"),
+            QueueState::Pending
+        );
+        assert_eq!(writer.written, b"");
+
+        writer.max_chunk = 5;
+        writer.fail_next = Some(ErrorKind::Interrupted);
+        assert_eq!(queue.flush(&mut writer), QueueState::Drained);
+        assert_eq!(writer.written, b"{\"ok\":true}\n{\"event\":\"one\"}\n");
+    }
+
+    #[test]
+    fn write_queue_closes_on_cap_overflow_and_hard_error() {
+        let mut capped = WriteQueue::default();
+        let mut blocked = FlakyWriter::new(0);
+        let chunk = vec![b'a'; MAX_OUTBOUND];
+        assert_eq!(capped.enqueue(&mut blocked, &chunk), QueueState::Pending);
+        assert_eq!(capped.enqueue(&mut blocked, b"x"), QueueState::Closed);
+        assert!(capped.buf.is_empty());
+        assert_eq!(capped.enqueue(&mut blocked, b"y"), QueueState::Closed);
+
+        let mut errored = WriteQueue::default();
+        let mut broken = FlakyWriter::new(16);
+        broken.fail_next = Some(ErrorKind::BrokenPipe);
+        assert_eq!(errored.enqueue(&mut broken, b"hello"), QueueState::Closed);
+    }
+
+    #[test]
+    fn nonblocking_socket_drains_large_burst_via_write_queue() {
+        let (mut server, mut client) = UnixStream::pair().expect("socket pair");
+        server.set_nonblocking(true).expect("nonblocking server");
+        client.set_nonblocking(true).expect("nonblocking client");
+
+        let mut queue = WriteQueue::default();
+        let line = format!("{{\"event\":\"burst\",\"pad\":\"{}\"}}\n", "z".repeat(4096));
+        let mut expected = Vec::new();
+        let mut hit_pending = false;
+        for _ in 0..256 {
+            expected.extend_from_slice(line.as_bytes());
+            match queue.enqueue(&mut server, line.as_bytes()) {
+                QueueState::Pending => hit_pending = true,
+                QueueState::Drained => {}
+                QueueState::Closed => panic!("queue closed unexpectedly"),
+            }
+        }
+        assert!(hit_pending, "burst should exercise WouldBlock buffering");
+
+        let mut received = Vec::new();
+        let mut buf = [0_u8; 8192];
+        while received.len() < expected.len() {
+            match client.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => received.extend_from_slice(&buf[..n]),
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+                Err(error) => panic!("read failed: {error}"),
+            }
+            assert_ne!(queue.flush(&mut server), QueueState::Closed);
+        }
+        assert_eq!(received, expected);
     }
 }
