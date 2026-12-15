@@ -1792,3 +1792,131 @@ fn login_screen_hides_session_tools_and_never_writes_settings() {
         picked.recent
     );
 }
+
+#[test]
+fn page_chord_while_holding_bottom_row_key_with_number_row_does_not_crash() {
+    let keyboard =
+        Keyboard::start_docked_with(Session::builder().config::<groups::Keyboard>(|keyboard| {
+            keyboard.number_row = true;
+        }));
+    keyboard.grid.set((50.0, 5.0));
+    let editor = Window::open_with_text_field(keyboard.session.compositor(), "editor");
+    keyboard.bring_up();
+
+    let (right_x, right_y) = keyboard.at((4, 48.5));
+    let (numbers_x, numbers_y) = keyboard.at((4, 2.5));
+    let compositor = keyboard.session.compositor();
+    compositor.touch(TouchAction::Down {
+        finger: 0,
+        x: f64::from(right_x),
+        y: f64::from(right_y),
+    });
+    compositor.settle();
+    compositor.touch(TouchAction::Down {
+        finger: 1,
+        x: f64::from(numbers_x),
+        y: f64::from(numbers_y),
+    });
+    compositor.settle();
+    compositor.touch(TouchAction::Move {
+        finger: 0,
+        x: f64::from(right_x - 2),
+        y: f64::from(right_y),
+    });
+    compositor.settle();
+    compositor.touch(TouchAction::Up { finger: 1 });
+    compositor.touch(TouchAction::Up { finger: 0 });
+    compositor.settle();
+
+    assert!(
+        keyboard.surface().is_some(),
+        "keyboard crashed during multi-touch ?123 chord"
+    );
+    keyboard.grid.set((50.0, 4.0));
+    keyboard.tap(ONE);
+    editor.wait_typed("1");
+    keyboard.tap(NUMBERS);
+    keyboard.grid.set((50.0, 5.0));
+    keyboard.tap((1, 6.0));
+    editor.wait_typed("1q");
+}
+
+#[test]
+fn rollover_from_repeatable_arrow_stops_repeat_timer() {
+    let keyboard = Keyboard::start();
+    let window = Window::open(keyboard.session.compositor(), "terminal");
+    keyboard.bring_up();
+
+    let (left_x, left_y) = keyboard.at((3, 39.5));
+    let (q_x, q_y) = keyboard.at(Q);
+    let compositor = keyboard.session.compositor();
+    compositor.touch(TouchAction::Down {
+        finger: 0,
+        x: f64::from(left_x),
+        y: f64::from(left_y),
+    });
+    compositor.settle();
+    compositor.touch(TouchAction::Down {
+        finger: 1,
+        x: f64::from(q_x),
+        y: f64::from(q_y),
+    });
+    compositor.settle();
+    compositor.touch(TouchAction::Up { finger: 1 });
+    compositor.settle();
+    window.wait_typed("q");
+
+    let count_after_rollover = window.keys().len();
+    std::thread::sleep(Duration::from_millis(500));
+    compositor.settle();
+    compositor.touch(TouchAction::Up { finger: 0 });
+    compositor.settle();
+    assert_eq!(
+        window.keys().len(),
+        count_after_rollover,
+        "Left arrow started repeating after rollover: {:?}",
+        window.keys()
+    );
+}
+
+#[test]
+fn slide_shift_used_as_modifier_does_not_emit_extra_letter_on_release() {
+    let keyboard = Keyboard::start();
+    let editor = Window::open_with_text_field(keyboard.session.compositor(), "editor");
+    keyboard.bring_up();
+
+    let (shift_x, shift_y) = keyboard.at(SHIFT);
+    let (z_x, z_y) = keyboard.at((2, 8.0));
+    let (q_x, q_y) = keyboard.at(Q);
+    let compositor = keyboard.session.compositor();
+    compositor.touch(TouchAction::Down {
+        finger: 0,
+        x: f64::from(shift_x),
+        y: f64::from(shift_y),
+    });
+    compositor.settle();
+    compositor.touch(TouchAction::Move {
+        finger: 0,
+        x: f64::from(z_x),
+        y: f64::from(z_y),
+    });
+    compositor.settle();
+    compositor.touch(TouchAction::Down {
+        finger: 1,
+        x: f64::from(q_x),
+        y: f64::from(q_y),
+    });
+    compositor.settle();
+    compositor.touch(TouchAction::Up { finger: 1 });
+    compositor.settle();
+    editor.wait_typed("Q");
+
+    compositor.touch(TouchAction::Up { finger: 0 });
+    compositor.settle();
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(
+        editor.typed(),
+        "Q",
+        "releasing Shift after multi-touch chord emitted an extra shifted letter"
+    );
+}
