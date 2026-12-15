@@ -122,9 +122,10 @@ async fn unmount_if_mounted(
     volume: &Volume,
     force: bool,
 ) -> Result<(), DriveError> {
-    let Some(mount_point) = volume.mount_point() else {
+    let roots = volume_mount_roots(volume);
+    if roots.is_empty() {
         return Ok(());
-    };
+    }
     let options: HashMap<&str, Value<'_>> = if force {
         HashMap::from([("force", Value::from(true))])
     } else {
@@ -142,13 +143,23 @@ async fn unmount_if_mounted(
         return Ok(());
     };
     if matches!(error, DriveError::Busy(_)) {
-        let root = mount_point.to_path_buf();
-        let pids = meridian_loop::off_thread(move || holders(&root))
+        let pids = meridian_loop::off_thread(move || holders_of(&roots))
             .await
             .unwrap_or_default();
         return Err(DriveError::Busy(pids));
     }
     Err(error)
+}
+
+fn volume_mount_roots(volume: &Volume) -> Vec<PathBuf> {
+    let Some(primary) = volume.mount_point() else {
+        return Vec::new();
+    };
+    let mut roots = volume.mount_points().to_vec();
+    if !roots.iter().any(|point| point == primary) {
+        roots.push(primary.to_path_buf());
+    }
+    roots
 }
 
 async fn eject_if_last_active(
@@ -232,8 +243,20 @@ fn map_zbus_error(error: zbus::Error) -> DriveError {
 /// Processes holding an open file descriptor, working directory, root, or
 /// executable under `root`. Walks `/proc`, so run off the main loop.
 pub fn holders(root: &Path) -> Vec<u32> {
-    let under =
-        |link: PathBuf| std::fs::read_link(link).is_ok_and(|target| target.starts_with(root));
+    holders_of(&[root])
+}
+
+/// Processes holding an open file descriptor, working directory, root, or
+/// executable under any path in `roots`. Walks `/proc` once, returning each
+/// matching PID at most once, so run off the main loop.
+pub fn holders_of<P: AsRef<Path>>(roots: &[P]) -> Vec<u32> {
+    if roots.is_empty() {
+        return Vec::new();
+    }
+    let under = |link: PathBuf| {
+        std::fs::read_link(link)
+            .is_ok_and(|target| roots.iter().any(|root| target.starts_with(root.as_ref())))
+    };
     let Ok(processes) = std::fs::read_dir("/proc") else {
         return Vec::new();
     };
@@ -605,5 +628,52 @@ mod tests {
             other => panic!("expected DriveError::Busy, got {other:?}"),
         }
         assert_eq!(*log.lock().unwrap(), vec!["Unmount"]);
+    }
+
+    #[test]
+    fn remove_and_lock_report_busy_holders_on_secondary_mount_points() {
+        let (_bus, _server, client, _log) = fake_udisks_bus(true, false);
+        let primary = tempfile::tempdir().unwrap();
+        let secondary = tempfile::tempdir().unwrap();
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .current_dir(secondary.path())
+            .spawn()
+            .unwrap();
+        let primary_root = primary.path().canonicalize().unwrap();
+        let secondary_root = secondary.path().canonicalize().unwrap();
+        let mounted = unlocked_luks_volume(
+            VolumeState::Mounted {
+                mount_point: primary_root.clone(),
+                mount_points: vec![primary_root, secondary_root.clone()],
+            },
+            false,
+        );
+        let remove_outcome = zbus::block_on(remove_on(&client, &mounted, &HashMap::new(), false));
+        let lock_outcome = zbus::block_on(lock_on(&client, &mounted, false));
+        let duplicate_check = holders_of(&[&secondary_root, &secondary_root]);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(
+            duplicate_check
+                .iter()
+                .filter(|&&pid| pid == child.id())
+                .count(),
+            1,
+            "duplicate roots must report each PID once: {duplicate_check:?}"
+        );
+        for (op, outcome) in [
+            ("remove", remove_outcome.map(|_| ())),
+            ("lock", lock_outcome.map(|_| ())),
+        ] {
+            match outcome {
+                Err(DriveError::Busy(pids)) => assert!(
+                    pids.contains(&child.id()),
+                    "{op} missed secondary mount point holder {}: {pids:?}",
+                    child.id()
+                ),
+                other => panic!("{op}: expected DriveError::Busy, got {other:?}"),
+            }
+        }
     }
 }
