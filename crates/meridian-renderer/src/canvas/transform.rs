@@ -13,6 +13,26 @@ use crate::{
     scene::{self, Draw, Element, Input, Sampled},
 };
 
+/// Keeps accumulated nested group offsets well inside `i32` pixel space even at
+/// high display scales so physical coordinate arithmetic cannot overflow.
+const MAX_OFFSET: f64 = meridian_canvas::limits::COORDINATE as f64 * 10.0;
+
+fn bounded_offset(value: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(-MAX_OFFSET, MAX_OFFSET)
+    } else {
+        0.0
+    }
+}
+
+fn bounded_extent(value: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(0.0, MAX_OFFSET)
+    } else {
+        0.0
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Placing {
     pub(super) offset: (f64, f64),
@@ -24,8 +44,8 @@ impl Placing {
         let max_scale = f64::from(meridian_canvas::limits::SCALE);
         Self {
             offset: (
-                self.offset.0 + f64::from(group.translation.x) * self.scale.0,
-                self.offset.1 + f64::from(group.translation.y) * self.scale.1,
+                bounded_offset(self.offset.0 + f64::from(group.translation.x) * self.scale.0),
+                bounded_offset(self.offset.1 + f64::from(group.translation.y) * self.scale.1),
             ),
             scale: (
                 (self.scale.0 * f64::from(group.scale.x)).min(max_scale),
@@ -36,20 +56,20 @@ impl Placing {
 
     pub(super) fn at(&self, x: f32, y: f32) -> (f64, f64) {
         (
-            self.offset.0 + f64::from(x) * self.scale.0,
-            self.offset.1 + f64::from(y) * self.scale.1,
+            bounded_offset(self.offset.0 + f64::from(x) * self.scale.0),
+            bounded_offset(self.offset.1 + f64::from(y) * self.scale.1),
         )
     }
 
     pub(super) fn rect(&self, rect: Rect) -> Rectangle<f64, Logical> {
         Rectangle::new(
             Point::from((
-                self.offset.0 + f64::from(rect.x) * self.scale.0,
-                self.offset.1 + f64::from(rect.y) * self.scale.1,
+                bounded_offset(self.offset.0 + f64::from(rect.x) * self.scale.0),
+                bounded_offset(self.offset.1 + f64::from(rect.y) * self.scale.1),
             )),
             (
-                f64::from(rect.width) * self.scale.0,
-                f64::from(rect.height) * self.scale.1,
+                bounded_extent(f64::from(rect.width) * self.scale.0),
+                bounded_extent(f64::from(rect.height) * self.scale.1),
             )
                 .into(),
         )
@@ -268,5 +288,55 @@ mod tests {
         let collapsed =
             Resize::between(placing((1.0, 1.0)), placing((0.0, 0.5)), at_one()).expect("finite");
         assert!(collapsed.times.0.abs() < 1e-12 && (collapsed.times.1 - 0.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn nested_placing_clamps_offset_within_safe_i32_range() {
+        use meridian_canvas::{Group, Point as CanvasPoint, Rect};
+
+        let mut placing = Placing {
+            offset: (0.0, 0.0),
+            scale: (1.0, 1.0),
+        };
+        let group = Group {
+            translation: CanvasPoint {
+                x: -meridian_canvas::limits::COORDINATE,
+                y: meridian_canvas::limits::COORDINATE,
+            },
+            scale: CanvasPoint {
+                x: meridian_canvas::limits::SCALE,
+                y: meridian_canvas::limits::SCALE,
+            },
+            ..Group::default()
+        };
+        for _ in 0..8 {
+            placing = placing.within(&group);
+        }
+        assert!(
+            placing.offset.0.abs() <= 1.0e8,
+            "offset.x = {}",
+            placing.offset.0
+        );
+        assert!(
+            placing.offset.1.abs() <= 1.0e8,
+            "offset.y = {}",
+            placing.offset.1
+        );
+
+        let point = placing.at(
+            -meridian_canvas::limits::COORDINATE,
+            meridian_canvas::limits::COORDINATE,
+        );
+        assert!(point.0.abs() <= 1.0e8, "at.x = {}", point.0);
+        assert!(point.1.abs() <= 1.0e8, "at.y = {}", point.1);
+
+        let rect = placing.rect(Rect {
+            x: -meridian_canvas::limits::COORDINATE,
+            y: meridian_canvas::limits::COORDINATE,
+            width: meridian_canvas::limits::COORDINATE,
+            height: meridian_canvas::limits::COORDINATE,
+        });
+        assert!(rect.loc.x.abs() <= 1.0e8 && rect.loc.y.abs() <= 1.0e8);
+        assert!(rect.size.w <= 1.0e8 && rect.size.h <= 1.0e8);
     }
 }
