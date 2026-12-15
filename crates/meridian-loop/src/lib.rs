@@ -204,6 +204,22 @@ pub fn spawn(future: impl Future<Output = ()> + 'static) {
     });
 }
 
+/// Runs `future` on this thread's loop if one is active, returning `false`
+/// otherwise.
+pub fn try_spawn(future: impl Future<Output = ()> + 'static) -> bool {
+    RUNNING
+        .try_with(|running| {
+            let Ok(running) = running.try_borrow() else {
+                return false;
+            };
+            let Some(running) = running.as_ref() else {
+                return false;
+            };
+            running.scheduler.schedule(future).is_ok()
+        })
+        .unwrap_or(false)
+}
+
 /// Has what `command` starts take every signal. The signals this process
 /// leaves to its loop are blocked in all its threads, and a child inherits
 /// that: it would not end when asked to, by SIGTERM or its parent's death.
@@ -1220,5 +1236,29 @@ mod tests {
             .filter(|read| drained(read, &mut Vec::new()))
             .count();
         assert_eq!(closed, 1);
+    }
+
+    #[test]
+    fn try_spawn_returns_false_without_a_loop() {
+        let ran = Rc::new(Cell::new(false));
+        let flag = Rc::clone(&ran);
+        assert!(!try_spawn(async move {
+            flag.set(true);
+        }));
+        assert!(!ran.get());
+    }
+
+    #[test]
+    fn try_spawn_runs_future_when_loop_is_active() {
+        let mut running = Loop::new().expect("a loop");
+        let ran = Rc::new(Cell::new(false));
+        let flag = Rc::clone(&ran);
+        assert!(try_spawn(async move {
+            flag.set(true);
+        }));
+        running.turn_until(|| ran.get());
+        assert!(ran.get());
+        drop(running);
+        assert!(!try_spawn(async {}));
     }
 }
