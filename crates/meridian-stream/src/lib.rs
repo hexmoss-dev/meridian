@@ -1,5 +1,6 @@
 //! Sends a display to another machine and shows what comes from one.
 
+pub mod frames;
 pub mod uinput_device;
 pub mod uinput_protocol;
 
@@ -9,7 +10,6 @@ mod connect;
 mod display_brightness;
 mod emulate;
 mod encode;
-mod frames;
 mod hands;
 mod levels;
 mod lines;

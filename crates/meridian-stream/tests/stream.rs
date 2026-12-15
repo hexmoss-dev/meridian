@@ -384,3 +384,85 @@ fn a_display_that_is_not_there_is_said_to_be_missing() {
         "{output:?}"
     );
 }
+
+#[derive(Default)]
+struct IdleProbe {
+    idled: bool,
+}
+
+impl wayland_client::Dispatch<
+    wayland_protocols::ext::idle_notify::v1::client::ext_idle_notification_v1::ExtIdleNotificationV1,
+    (),
+> for IdleProbe
+{
+    fn event(
+        state: &mut Self,
+        _: &wayland_protocols::ext::idle_notify::v1::client::ext_idle_notification_v1::ExtIdleNotificationV1,
+        event: wayland_protocols::ext::idle_notify::v1::client::ext_idle_notification_v1::Event,
+        (): &(),
+        _: &wayland_client::Connection,
+        _: &wayland_client::QueueHandle<Self>,
+    ) {
+        use wayland_protocols::ext::idle_notify::v1::client::ext_idle_notification_v1::Event;
+        match event {
+            Event::Idled => state.idled = true,
+            Event::Resumed => state.idled = false,
+            _ => {}
+        }
+    }
+}
+
+impl
+    wayland_client::Dispatch<
+        wayland_client::protocol::wl_registry::WlRegistry,
+        wayland_client::globals::GlobalListContents,
+    > for IdleProbe
+{
+    fn event(
+        _: &mut Self,
+        _: &wayland_client::protocol::wl_registry::WlRegistry,
+        _: wayland_client::protocol::wl_registry::Event,
+        _: &wayland_client::globals::GlobalListContents,
+        _: &wayland_client::Connection,
+        _: &wayland_client::QueueHandle<Self>,
+    ) {
+    }
+}
+
+wayland_client::delegate_noop!(
+    IdleProbe: ignore
+        wayland_protocols::ext::idle_notify::v1::client::ext_idle_notifier_v1::ExtIdleNotifierV1
+);
+wayland_client::delegate_noop!(IdleProbe: ignore wayland_client::protocol::wl_seat::WlSeat);
+
+#[test]
+fn frame_source_inhibits_compositor_idle_until_dropped() {
+    use wayland_client::{Connection, globals::registry_queue_init, protocol::wl_seat::WlSeat};
+    use wayland_protocols::ext::idle_notify::v1::client::ext_idle_notifier_v1::ExtIdleNotifierV1;
+
+    let session = Session::builder().start();
+    let compositor = session.compositor();
+    let output = compositor.outputs()[0].name.clone();
+    let connection = Connection::from_socket(compositor.connect()).expect("wayland socket");
+    let source = meridian_stream::frames::FrameSource::open_on(connection, &output)
+        .expect("open frame source");
+
+    let watch_conn = Connection::from_socket(compositor.connect()).expect("watch socket");
+    let (globals, mut queue) = registry_queue_init::<IdleProbe>(&watch_conn).expect("globals");
+    let handle = queue.handle();
+    let notifier: ExtIdleNotifierV1 = globals.bind(&handle, 1..=1, ()).expect("idle notifier");
+    let seat: WlSeat = globals.bind(&handle, 1..=1, ()).expect("wl_seat");
+    let _note = notifier.get_idle_notification(250, &seat, &handle, ());
+    let mut probe = IdleProbe::default();
+    queue.roundtrip(&mut probe).expect("roundtrip");
+
+    thread::sleep(Duration::from_millis(500));
+    queue.roundtrip(&mut probe).expect("roundtrip");
+    assert!(!probe.idled, "idle fired while FrameSource was alive");
+
+    drop(source);
+    meridian_testing::wait_until("idle fires after FrameSource drops", || {
+        let _ = queue.roundtrip(&mut probe);
+        probe.idled
+    });
+}
