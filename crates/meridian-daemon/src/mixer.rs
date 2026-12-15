@@ -567,6 +567,7 @@ struct ClientEntry {
     _listener: ClientListener,
     app_id: Option<String>,
     sandboxed: Option<String>,
+    pid: Option<u32>,
 }
 
 #[derive(Default)]
@@ -755,22 +756,23 @@ impl Graph {
     }
 
     fn stream_class(&self, id: u32) -> Option<&'static str> {
-        let node = self.nodes.get(&id)?;
-        if self.own(id) {
-            return None;
-        }
-        if self.hears_input(id) && !self.recorded_further(id) {
-            return Some(RECORDING);
-        }
-        (node.facts.media_class == PLAYING && node.facts.link_group.is_none()).then_some(PLAYING)
+        let links: Vec<(u32, u32)> = self.links.values().copied().collect();
+        stream_class_in(id, self.own(id), &links, |node| {
+            self.nodes
+                .get(&node)
+                .map(|entry| (&entry.facts, entry.running))
+        })
     }
 
     fn own(&self, id: u32) -> bool {
-        if self
-            .nodes
-            .get(&id)
-            .is_some_and(|node| is_internal_stream_name(node.facts.name.as_deref()))
-        {
+        if self.nodes.get(&id).is_some_and(|node| {
+            let pid = node
+                .facts
+                .client
+                .and_then(|client| self.clients.get(&client))
+                .and_then(|client| client.pid);
+            is_own_internal_stream(node.facts.name.as_deref(), pid, std::process::id())
+        }) {
             return true;
         }
         self.made
@@ -778,25 +780,6 @@ impl Graph {
             .iter()
             .filter_map(StreamWeak::upgrade)
             .any(|stream| stream.node_id() == id)
-    }
-
-    fn hears_input(&self, id: u32) -> bool {
-        self.links.values().any(|&(output, input)| {
-            input == id
-                && output != id
-                && self
-                    .nodes
-                    .get(&output)
-                    .is_some_and(|node| is_audio_input(&node.facts.media_class))
-        })
-    }
-
-    fn recorded_further(&self, id: u32) -> bool {
-        recorded_further_in(id, self.links.values().copied(), |node| {
-            self.nodes
-                .get(&node)
-                .map(|entry| (&entry.facts, entry.running))
-        })
     }
 
     fn target_name(&self, value: &str) -> Option<String> {
@@ -1029,11 +1012,40 @@ fn stream_keeps_awake(class: &str, media_role: Option<&str>) -> bool {
     }
 }
 
-fn is_internal_stream_name(name: Option<&str>) -> bool {
-    matches!(
-        name,
-        Some(crate::levels::NODE_NAME | crate::sounds::NODE_NAME)
-    )
+fn is_own_internal_stream(name: Option<&str>, client_pid: Option<u32>, own_pid: u32) -> bool {
+    client_pid == Some(own_pid)
+        && matches!(
+            name,
+            Some(crate::levels::NODE_NAME | crate::sounds::NODE_NAME)
+        )
+}
+
+fn client_pid(props: Option<&DictRef>) -> Option<u32> {
+    // Prefer PipeWire's peer-credential PID over the client-supplied process id.
+    prop(props, "pipewire.sec.pid")
+        .or_else(|| prop(props, "application.process.id"))
+        .and_then(|pid| pid.parse().ok())
+}
+
+fn stream_class_in<'a>(
+    id: u32,
+    own: bool,
+    links: &[(u32, u32)],
+    node: impl Fn(u32) -> Option<(&'a NodeFacts, bool)>,
+) -> Option<&'static str> {
+    let (facts, _) = node(id)?;
+    if own {
+        return None;
+    }
+    let hears_input = links.iter().any(|&(output, input)| {
+        input == id
+            && output != id
+            && node(output).is_some_and(|(facts, _)| is_audio_input(&facts.media_class))
+    });
+    if hears_input && !recorded_further_in(id, links.iter().copied(), &node) {
+        return Some(RECORDING);
+    }
+    (facts.media_class == PLAYING && facts.link_group.is_none()).then_some(PLAYING)
 }
 
 fn group_readers<'a>(
@@ -1165,6 +1177,7 @@ fn adopt(graph: &Rc<RefCell<Graph>>, registry: &RegistryRc, global: &GlobalObjec
                     _listener: listener,
                     app_id: None,
                     sandboxed: None,
+                    pid: client_pid(props),
                 },
             );
         }
@@ -1283,6 +1296,7 @@ fn follow_client(proxy: &Client, id: u32, graph: Weak<RefCell<Graph>>) -> Client
                     .then(|| prop(props, "pipewire.access.portal.app_id"))
                     .flatten()
                     .map(str::to_owned);
+                client.pid = client_pid(props);
                 graph.changed.post();
             }
         })
@@ -1529,10 +1543,23 @@ mod tests {
 
     #[test]
     fn level_meter_and_its_filter_chain_are_not_reported_as_recordings() {
-        assert!(is_internal_stream_name(Some(crate::levels::NODE_NAME)));
-        assert!(is_internal_stream_name(Some(crate::sounds::NODE_NAME)));
-        assert!(!is_internal_stream_name(Some("voice-recorder")));
-        assert!(!is_internal_stream_name(None));
+        let own_pid = 4242;
+        assert!(is_own_internal_stream(
+            Some(crate::levels::NODE_NAME),
+            Some(own_pid),
+            own_pid
+        ));
+        assert!(is_own_internal_stream(
+            Some(crate::sounds::NODE_NAME),
+            Some(own_pid),
+            own_pid
+        ));
+        assert!(!is_own_internal_stream(
+            Some("voice-recorder"),
+            Some(own_pid),
+            own_pid
+        ));
+        assert!(!is_own_internal_stream(None, Some(own_pid), own_pid));
 
         let mut nodes = HashMap::new();
         // Hardware microphone (1) -> filter-chain capture (2) + virtual source (3) -> level meter (4).
@@ -1574,6 +1601,7 @@ mod tests {
                 NodeFacts {
                     name: Some(crate::levels::NODE_NAME.to_owned()),
                     media_class: RECORDING.to_owned(),
+                    client: Some(10),
                     ..NodeFacts::default()
                 },
                 true,
@@ -1585,24 +1613,121 @@ mod tests {
                 NodeFacts {
                     name: Some("voice-recorder".to_owned()),
                     media_class: RECORDING.to_owned(),
+                    client: Some(11),
                     ..NodeFacts::default()
                 },
                 true,
             ),
         );
 
-        let meter_only_links = [(1, 2), (3, 4)];
+        let client_pids = HashMap::from([(10_u32, own_pid), (11_u32, own_pid + 1)]);
         let lookup = |id: u32| nodes.get(&id).map(|(facts, running)| (facts, *running));
+        let classify = |id: u32, links: &[(u32, u32)]| {
+            let pid = nodes
+                .get(&id)
+                .and_then(|(facts, _)| facts.client)
+                .and_then(|client| client_pids.get(&client).copied());
+            let own = is_own_internal_stream(
+                nodes.get(&id).and_then(|(facts, _)| facts.name.as_deref()),
+                pid,
+                own_pid,
+            );
+            stream_class_in(id, own, links, lookup)
+        };
 
-        // Filter-chain capture (2) is read further by level meter (4), so it is skipped,
-        // and level meter (4) itself is excluded by is_internal_stream_name.
+        let meter_only_links = [(1, 2), (3, 4)];
         assert!(recorded_further_in(2, meter_only_links, lookup));
-        assert!(is_internal_stream_name(nodes[&4].0.name.as_deref()));
+        assert_eq!(classify(2, &meter_only_links), None);
+        assert_eq!(classify(4, &meter_only_links), None);
 
-        // A real recording app (5) attached to the same virtual source is still reported.
         let with_app_links = [(1, 2), (3, 4), (3, 5)];
         assert!(recorded_further_in(2, with_app_links, lookup));
-        assert!(!recorded_further_in(5, with_app_links, lookup));
-        assert!(!is_internal_stream_name(nodes[&5].0.name.as_deref()));
+        assert_eq!(classify(5, &with_app_links), Some(RECORDING));
+    }
+
+    #[test]
+    fn foreign_client_spoofing_internal_stream_name_is_reported_as_recording() {
+        let own_pid = std::process::id();
+        let foreign_pid = own_pid.wrapping_add(1);
+        let mut nodes = HashMap::new();
+        nodes.insert(
+            1_u32,
+            (
+                NodeFacts {
+                    media_class: SOURCE.to_owned(),
+                    ..NodeFacts::default()
+                },
+                true,
+            ),
+        );
+        nodes.insert(
+            2_u32,
+            (
+                NodeFacts {
+                    name: Some(crate::levels::NODE_NAME.to_owned()),
+                    media_class: RECORDING.to_owned(),
+                    client: Some(20),
+                    ..NodeFacts::default()
+                },
+                true,
+            ),
+        );
+        nodes.insert(
+            3_u32,
+            (
+                NodeFacts {
+                    name: Some(crate::levels::NODE_NAME.to_owned()),
+                    media_class: RECORDING.to_owned(),
+                    client: Some(21),
+                    ..NodeFacts::default()
+                },
+                true,
+            ),
+        );
+        nodes.insert(
+            4_u32,
+            (
+                NodeFacts {
+                    name: Some(crate::sounds::NODE_NAME.to_owned()),
+                    media_class: RECORDING.to_owned(),
+                    client: Some(21),
+                    ..NodeFacts::default()
+                },
+                true,
+            ),
+        );
+        nodes.insert(
+            5_u32,
+            (
+                NodeFacts {
+                    name: Some(crate::levels::NODE_NAME.to_owned()),
+                    media_class: RECORDING.to_owned(),
+                    client: None,
+                    ..NodeFacts::default()
+                },
+                true,
+            ),
+        );
+
+        let client_pids = HashMap::from([(20_u32, own_pid), (21_u32, foreign_pid)]);
+        let links = [(1, 2), (1, 3), (1, 4), (1, 5)];
+        let lookup = |id: u32| nodes.get(&id).map(|(facts, running)| (facts, *running));
+        let classify = |id: u32| {
+            let pid = nodes
+                .get(&id)
+                .and_then(|(facts, _)| facts.client)
+                .and_then(|client| client_pids.get(&client).copied());
+            let own = is_own_internal_stream(
+                nodes.get(&id).and_then(|(facts, _)| facts.name.as_deref()),
+                pid,
+                own_pid,
+            );
+            stream_class_in(id, own, &links, lookup)
+        };
+
+        assert_eq!(classify(2), None);
+        assert_eq!(classify(3), Some(RECORDING));
+        assert_eq!(classify(4), Some(RECORDING));
+        assert_eq!(classify(5), Some(RECORDING));
     }
 }
