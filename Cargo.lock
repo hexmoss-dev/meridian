@@ -3117,6 +3117,7 @@ dependencies = [
  "meridian-log",
  "meridian-loop",
  "meridian-malloc",
+ "meridian-services",
  "meridian-testing",
  "meridian-toolkit",
  "serde_json",
@@ -3275,6 +3276,7 @@ dependencies = [
  "meridian-malloc",
  "meridian-mpris",
  "meridian-protocols",
+ "meridian-services",
  "meridian-testing",
  "meridian-toolkit",
  "meridian-watchdog",
@@ -3468,6 +3470,7 @@ dependencies = [
  "meridian-log",
  "meridian-loop",
  "meridian-malloc",
+ "meridian-services",
  "meridian-testing",
  "meridian-toolkit",
  "meridian-watchdog",
@@ -3596,7 +3599,10 @@ dependencies = [
 name = "meridian-services"
 version = "0.3.0"
 dependencies = [
+ "futures-util",
  "meridian-locale",
+ "meridian-loop",
+ "zbus",
 ]
 
 [[package]]

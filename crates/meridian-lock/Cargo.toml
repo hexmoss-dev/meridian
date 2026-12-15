@@ -27,6 +27,7 @@ meridian-loop.workspace = true
 meridian-malloc.workspace = true
 meridian-mpris.workspace = true
 meridian-protocols = { workspace = true, features = ["client"] }
+meridian-services.workspace = true
 meridian-toolkit.workspace = true
 meridian-watchdog.workspace = true
 serde.workspace = true

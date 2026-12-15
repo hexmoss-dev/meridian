@@ -1,5 +1,7 @@
-//! Shared D-Bus service constants and network link presentation shared by
-//! the Meridian shell and settings.
+//! Shared D-Bus service clients, constants, and network link presentation
+//! shared across Meridian crates.
+
+pub mod login1;
 
 pub mod nm {
     use meridian_locale::tr;
@@ -127,14 +129,6 @@ pub mod upower {
     pub const DISPLAY_DEVICE: &str = "/org/freedesktop/UPower/devices/DisplayDevice";
     pub const PROFILES: &str = "org.freedesktop.UPower.PowerProfiles";
     pub const PROFILES_PATH: &str = "/org/freedesktop/UPower/PowerProfiles";
-}
-
-pub mod login1 {
-    pub const SERVICE: &str = "org.freedesktop.login1";
-    pub const PATH: &str = "/org/freedesktop/login1";
-    pub const MANAGER: &str = "org.freedesktop.login1.Manager";
-    pub const SESSION: &str = "org.freedesktop.login1.Session";
-    pub const SELF_SESSION: &str = "/org/freedesktop/login1/session/auto";
 }
 
 #[cfg(test)]

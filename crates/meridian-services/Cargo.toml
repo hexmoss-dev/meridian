@@ -9,7 +9,10 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+futures-util = { workspace = true, features = ["std"] }
 meridian-locale.workspace = true
+meridian-loop.workspace = true
+zbus.workspace = true
 
 [lints]
 workspace = true
