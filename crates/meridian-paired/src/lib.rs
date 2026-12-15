@@ -6,7 +6,7 @@
 use std::{
     fs,
     io::{self, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -194,21 +194,64 @@ pub fn make_private_directory(path: &Path) -> io::Result<()> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
-        .create(path)
+        .create(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
 }
 
-/// Writes a file only its owner can read, whole.
+/// Writes a file only its owner can read, atomically via a private sibling
+/// temporary file synced before rename.
 ///
 /// # Errors
 /// When it cannot be written.
 pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
-    file.write_all(bytes)
+    static NEXT_TEMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("private");
+    let pid = std::process::id();
+    let mut attempt = 0_u32;
+    let (temp_path, mut file) = loop {
+        let seq = NEXT_TEMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let candidate = parent.join(format!(".{file_name}.{pid}.{seq}.tmp"));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&candidate)
+        {
+            Ok(file) => break (candidate, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && attempt < 16 => {
+                attempt += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    };
+    let result = file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| {
+            drop(file);
+            fs::rename(&temp_path, path)
+        });
+    if let Err(error) = result {
+        let _ = fs::remove_file(&temp_path);
+        return Err(error);
+    }
+    if let Ok(directory) = fs::File::open(parent) {
+        let _ = directory.sync_all();
+    }
+    Ok(())
+}
+
+fn clean_address(address: &str) -> String {
+    address
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect::<String>()
+        .trim()
+        .to_owned()
 }
 
 impl Machine {
@@ -218,7 +261,7 @@ impl Machine {
         Self {
             file,
             name: clean_name(name),
-            address: address.to_owned(),
+            address: clean_address(address),
             size: Size::Automatic,
             millihertz: None,
             quality: Quality::Automatic,
@@ -267,8 +310,8 @@ impl Machine {
         }
         let told = format!(
             "{}\n{}\n{}\n{}\n{}\n{}",
-            self.name,
-            self.address,
+            clean_name(&self.name),
+            clean_address(&self.address),
             self.size.as_arg(),
             self.millihertz
                 .map_or_else(String::new, |rate| rate.to_string()),
@@ -293,8 +336,6 @@ impl Machine {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use super::*;
 
     #[test]
@@ -357,5 +398,17 @@ mod tests {
             .map(|machine| machine.name)
             .collect();
         assert_eq!(names, ["Alpha", "beta", "zeta"]);
+    }
+
+    #[test]
+    fn machine_address_strips_newlines_and_control_characters() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = file_of(directory.path(), List::Pcs, "ef56");
+        let machine = Machine::new(file.clone(), "Host", "10.0.0.1\n1920x1080\n60000");
+        machine.keep().unwrap();
+        let read_back = Machine::read(file).unwrap();
+        assert!(!read_back.address.contains('\n'));
+        assert_eq!(read_back.size, Size::Automatic);
+        assert_eq!(read_back.millihertz, None);
     }
 }
