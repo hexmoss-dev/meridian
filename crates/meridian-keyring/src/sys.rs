@@ -7,7 +7,7 @@
     reason = "mapping and locking secret pages is unsafe in rustix and std"
 )]
 
-use std::{fmt, ptr, ptr::NonNull, slice};
+use std::{fmt, io, ptr, ptr::NonNull, slice};
 
 use rustix::{
     mm::{self, MapFlags, ProtFlags},
@@ -32,10 +32,18 @@ unsafe impl Sync for Locked {}
 static UNLOCKABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 impl Locked {
-    /// `len` zero bytes.
-    pub fn new(len: usize) -> Self {
+    /// `len` zero bytes, failing if page rounding overflows or mapping fails.
+    ///
+    /// # Errors
+    /// When `len` overflows page rounding or `mmap` fails.
+    pub fn try_new(len: usize) -> io::Result<Self> {
         let page = rustix::param::page_size();
-        let mapped = len.max(1).div_ceil(page) * page;
+        let mapped = len.max(1).checked_next_multiple_of(page).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "secret size overflows page rounding",
+            )
+        })?;
         // SAFETY: a fresh private mapping, overlapping nothing.
         let pages = unsafe {
             mm::mmap_anonymous(
@@ -45,7 +53,7 @@ impl Locked {
                 MapFlags::PRIVATE,
             )
         }
-        .unwrap_or_else(|error| panic!("cannot map {mapped} bytes for a secret: {error}"));
+        .map_err(io::Error::from)?;
         // Miri, which the parsers are tested under, cannot lock pages.
         #[cfg(not(miri))]
         {
@@ -58,11 +66,27 @@ impl Locked {
             // SAFETY: as above. Advice only; a kernel without it dumps the pages.
             let _ = unsafe { mm::madvise(pages, mapped, mm::Advice::LinuxDontDump) };
         }
-        Self {
+        Ok(Self {
             pages: NonNull::new(pages.cast()).expect("mmap does not return null"),
             mapped,
             len,
-        }
+        })
+    }
+
+    /// `len` zero bytes.
+    pub fn new(len: usize) -> Self {
+        Self::try_new(len)
+            .unwrap_or_else(|error| panic!("cannot map {len} bytes for a secret: {error}"))
+    }
+
+    /// Copies `bytes` into freshly mapped locked pages.
+    ///
+    /// # Errors
+    /// When page rounding overflows or `mmap` fails.
+    pub fn try_from_slice(bytes: &[u8]) -> io::Result<Self> {
+        let mut locked = Self::try_new(bytes.len())?;
+        locked.copy_from_slice(bytes);
+        Ok(locked)
     }
 
     pub fn from_slice(bytes: &[u8]) -> Self {
@@ -145,5 +169,11 @@ mod tests {
     #[test]
     fn an_empty_one_is_mapped_all_the_same() {
         assert!(Locked::new(0).is_empty());
+    }
+
+    #[test]
+    fn try_new_rejects_overflowing_length() {
+        let error = Locked::try_new(usize::MAX).expect_err("usize::MAX overflows page rounding");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     }
 }

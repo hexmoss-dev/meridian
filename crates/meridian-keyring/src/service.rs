@@ -285,6 +285,8 @@ pub struct Daemon {
     pub login_password: RefCell<Option<crate::sys::Locked>>,
     /// Wrong passwords in a row, by keyring, for backing off.
     pub failures: RefCell<HashMap<String, u32>>,
+    /// In-flight Argon2id KDF unlock/verify operations, capped to bound RAM use.
+    pub unlocking: Cell<usize>,
     callers: RefCell<HashMap<String, Caller>>,
     looking_up: RefCell<meridian_desktop::access::Lookups>,
     pending: RefCell<HashMap<String, VecDeque<Message>>>,
@@ -318,6 +320,7 @@ impl Daemon {
             tasks: RefCell::default(),
             login_password: RefCell::default(),
             failures: RefCell::default(),
+            unlocking: Cell::new(0),
             callers: RefCell::default(),
             looking_up: RefCell::default(),
             pending: RefCell::default(),
