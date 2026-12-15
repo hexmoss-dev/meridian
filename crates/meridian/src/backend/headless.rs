@@ -223,6 +223,14 @@ impl Headless {
             .then_some(GAMMA_SIZE)
     }
 
+    /// Validates that `output` exists before applying `mode`.
+    pub fn check_mode(&self, output: &Output, _mode: Mode) -> anyhow::Result<()> {
+        if !self.outputs.iter().any(|screen| screen.output == *output) {
+            return Err(anyhow!("{} is gone", output.name()));
+        }
+        Ok(())
+    }
+
     /// Gives an output a mode of its own choosing: any size will do for one
     /// that is only memory.
     pub fn set_mode(&mut self, output: &Output, mode: Mode) -> anyhow::Result<()> {

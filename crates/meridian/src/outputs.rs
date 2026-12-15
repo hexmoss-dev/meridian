@@ -297,37 +297,10 @@ impl State {
     /// backend could not take up.
     pub(crate) fn configure_outputs(
         &mut self,
-        settings: Vec<(Output, Setting)>,
+        mut settings: Vec<(Output, Setting)>,
         test_only: bool,
     ) -> Result<(), ConfigureError> {
-        for (output, setting) in &settings {
-            let name = output.name();
-            if !self.heads.iter().any(|head| head.output == *output) {
-                return Err(ConfigureError::Gone(name));
-            }
-            let Setting::Enabled(change) = setting else {
-                continue;
-            };
-            if let Some(mode) = change.mode
-                && (mode.size.w <= 0 || mode.size.h <= 0 || mode.refresh < 0)
-            {
-                return Err(ConfigureError::Size {
-                    name,
-                    width: mode.size.w,
-                    height: mode.size.h,
-                });
-            }
-            if let Some(scale) = change.scale
-                && !(scale.is_finite() && (0.25..=10.0).contains(&scale))
-            {
-                return Err(ConfigureError::Scale { name, scale });
-            }
-            if change.variable_refresh_rate == Some(true)
-                && !self.backend.has_variable_refresh_rate(output)
-            {
-                return Err(ConfigureError::NoVariableRefreshRate(name));
-            }
-        }
+        self.validate_output_settings(&mut settings)?;
         if test_only {
             return Ok(());
         }
@@ -344,25 +317,11 @@ impl State {
                 )
             })
             .collect();
+        self.apply_backend_modes(&settings, &homes)?;
         for (output, setting) in settings {
             match setting {
                 Setting::Disabled => self.disable(&output),
-                Setting::Enabled(mut change) => {
-                    // A rate left unsaid is the usual one.
-                    if let Some(mode) = &mut change.mode
-                        && mode.refresh == 0
-                    {
-                        mode.refresh = DEFAULT_REFRESH;
-                    }
-                    if let Some(mode) = change.mode
-                        && output.current_mode() != Some(mode)
-                        && let Err(error) = self.backend.set_mode(&output, mode)
-                    {
-                        return Err(ConfigureError::Mode {
-                            name: output.name(),
-                            source: error,
-                        });
-                    }
+                Setting::Enabled(change) => {
                     output.change_current_state(
                         change.mode,
                         change.transform,
@@ -380,6 +339,94 @@ impl State {
         }
         self.outputs_changed(&homes);
         self.publish_outputs();
+        Ok(())
+    }
+
+    fn validate_output_settings(
+        &self,
+        settings: &mut [(Output, Setting)],
+    ) -> Result<(), ConfigureError> {
+        for (output, setting) in settings {
+            let name = output.name();
+            if !self.heads.iter().any(|head| head.output == *output) {
+                return Err(ConfigureError::Gone(name));
+            }
+            let Setting::Enabled(change) = setting else {
+                continue;
+            };
+            if let Some(mode) = &mut change.mode {
+                if mode.size.w <= 0 || mode.size.h <= 0 || mode.refresh < 0 {
+                    return Err(ConfigureError::Size {
+                        name,
+                        width: mode.size.w,
+                        height: mode.size.h,
+                    });
+                }
+                // A rate left unsaid is the usual one.
+                if mode.refresh == 0 {
+                    mode.refresh = DEFAULT_REFRESH;
+                }
+                if output.current_mode() != Some(*mode) {
+                    self.backend.check_mode(output, *mode).map_err(|source| {
+                        ConfigureError::Mode {
+                            name: name.clone(),
+                            source,
+                        }
+                    })?;
+                }
+            }
+            if let Some(scale) = change.scale
+                && !(scale.is_finite() && (0.25..=10.0).contains(&scale))
+            {
+                return Err(ConfigureError::Scale { name, scale });
+            }
+            if change.variable_refresh_rate == Some(true)
+                && !self.backend.has_variable_refresh_rate(output)
+            {
+                return Err(ConfigureError::NoVariableRefreshRate(name));
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_backend_modes(
+        &mut self,
+        settings: &[(Output, Setting)],
+        homes: &[(WindowId, Option<Home>)],
+    ) -> Result<(), ConfigureError> {
+        let mut applied: Vec<(Output, Option<Mode>, Mode)> = Vec::new();
+        for (output, setting) in settings {
+            let Setting::Enabled(change) = setting else {
+                continue;
+            };
+            let Some(mode) = change.mode else {
+                continue;
+            };
+            let previous = output.current_mode();
+            if previous == Some(mode) {
+                continue;
+            }
+            if let Err(source) = self.backend.set_mode(output, mode) {
+                let mut desynced = false;
+                for (rolled, old_mode, new_mode) in applied.into_iter().rev() {
+                    let restored = old_mode
+                        .is_some_and(|old_mode| self.backend.set_mode(&rolled, old_mode).is_ok());
+                    if !restored {
+                        rolled.change_current_state(Some(new_mode), None, None, None);
+                        desynced = true;
+                    }
+                }
+                if desynced {
+                    self.outputs_changed(homes);
+                    self.publish_outputs();
+                }
+                return Err(ConfigureError::Mode {
+                    name: output.name(),
+                    source,
+                });
+            }
+            applied.push((output.clone(), previous, mode));
+        }
         Ok(())
     }
 
@@ -632,5 +679,143 @@ mod tests {
     #[test]
     fn a_small_dense_display_keeps_its_room() {
         assert_eq!(starting_scale((1080, 1920).into(), (62, 110).into()), 1.0);
+    }
+
+    #[test]
+    fn configure_outputs_test_only_checks_backend_modes() {
+        use calloop::EventLoop;
+
+        use super::{
+            Change, ConfigureError, Head, Mode, Output, PhysicalProperties, Setting, Subpixel,
+        };
+        use crate::{
+            config::{BackendKind, Config, SettingsSource},
+            geometry::Size,
+            state::State,
+        };
+
+        let mut event_loop = EventLoop::try_new().expect("event loop");
+        let config = Config {
+            backend: BackendKind::Headless { outputs: 1 },
+            output_size: Some(Size::from((64, 48))),
+            settings: SettingsSource::Fixed,
+            ..Config::default()
+        };
+        let mut state = State::new(&config, &mut event_loop, false).expect("headless state");
+        let missing = Output::new(
+            "GHOST-1".to_owned(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: String::new(),
+                model: String::new(),
+                serial_number: String::new(),
+            },
+        );
+        state.heads.push(Head {
+            output: missing.clone(),
+            variable_refresh_rate: false,
+            refresh_following: false,
+        });
+        let err = state
+            .configure_outputs(
+                vec![(
+                    missing,
+                    Setting::Enabled(Change {
+                        mode: Some(Mode {
+                            size: (128, 96).into(),
+                            refresh: 60_000,
+                        }),
+                        ..Change::default()
+                    }),
+                )],
+                true,
+            )
+            .expect_err("test_only must validate backend mode support");
+        assert!(matches!(err, ConfigureError::Mode { .. }));
+    }
+
+    #[test]
+    fn configure_outputs_rolls_back_on_mid_loop_set_mode_failure() {
+        use calloop::EventLoop;
+
+        use super::{Change, ConfigureError, Mode, Setting};
+        use crate::{
+            config::{BackendKind, Config, SettingsSource},
+            geometry::Size,
+            state::State,
+        };
+
+        let mut event_loop = EventLoop::try_new().expect("event loop");
+        let config = Config {
+            backend: BackendKind::Headless { outputs: 2 },
+            output_size: Some(Size::from((64, 48))),
+            settings: SettingsSource::Fixed,
+            ..Config::default()
+        };
+        let mut state = State::new(&config, &mut event_loop, false).expect("headless state");
+        let first = state.shell.outputs[0].clone();
+        let second = state.shell.outputs[1].clone();
+        let initial_mode = first.current_mode().expect("initial mode");
+        let invalid_gpu_mode = Mode {
+            size: (1_000_000, 1_000_000).into(),
+            refresh: 60_000,
+        };
+
+        // Earlier disable must not stick if a later output's set_mode fails.
+        let err = state
+            .configure_outputs(
+                vec![
+                    (first.clone(), Setting::Disabled),
+                    (
+                        second.clone(),
+                        Setting::Enabled(Change {
+                            mode: Some(invalid_gpu_mode),
+                            ..Change::default()
+                        }),
+                    ),
+                ],
+                false,
+            )
+            .expect_err("oversized mode must fail");
+        assert!(matches!(err, ConfigureError::Mode { .. }));
+        assert!(state.enabled(&first));
+        assert!(state.enabled(&second));
+
+        // Earlier mode change must roll back on both output state and backend images.
+        let err = state
+            .configure_outputs(
+                vec![
+                    (
+                        first.clone(),
+                        Setting::Enabled(Change {
+                            mode: Some(Mode {
+                                size: (128, 96).into(),
+                                refresh: 60_000,
+                            }),
+                            ..Change::default()
+                        }),
+                    ),
+                    (
+                        second.clone(),
+                        Setting::Enabled(Change {
+                            mode: Some(invalid_gpu_mode),
+                            ..Change::default()
+                        }),
+                    ),
+                ],
+                false,
+            )
+            .expect_err("second oversized mode must fail");
+        assert!(matches!(err, ConfigureError::Mode { .. }));
+        assert_eq!(first.current_mode(), Some(initial_mode));
+        state.frame();
+        let crate::backend::Backend::Headless(headless) = &mut state.backend else {
+            panic!("expected headless backend");
+        };
+        let drawn = headless
+            .drawn_image(&first)
+            .expect("first output image still valid");
+        assert_eq!((drawn.width, drawn.height), (64, 48));
     }
 }

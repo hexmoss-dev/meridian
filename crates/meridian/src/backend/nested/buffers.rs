@@ -1,7 +1,12 @@
 //! The buffers a window on the host is drawn into in turn, each shared
 //! with the host from its commit until the host lets go of it.
 
-use std::{fs::File, io, os::fd::OwnedFd};
+use std::{
+    fs::File,
+    io,
+    os::fd::{AsRawFd, OwnedFd},
+    ptr::NonNull,
+};
 
 use gbm::BufferObjectFlags;
 use meridian_vulkan::Texture;
@@ -31,11 +36,139 @@ pub enum Picture {
     Memory(Shared),
 }
 
+/// Validated `wl_shm` dimensions and byte counts for a 4-byte-per-pixel buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShmLayout {
+    pub width: i32,
+    pub height: i32,
+    pub stride: i32,
+    pub size: i32,
+}
+
+/// Validates that a 4-byte-per-pixel buffer fits in `wl_shm`'s signed 32-bit
+/// width, height, stride, and pool size fields.
+pub fn checked_shm_layout((width, height): (u32, u32)) -> io::Result<ShmLayout> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "shared buffer size overflows");
+    let width = i32::try_from(width)
+        .ok()
+        .filter(|&width| width > 0)
+        .ok_or_else(invalid)?;
+    let height = i32::try_from(height)
+        .ok()
+        .filter(|&height| height > 0)
+        .ok_or_else(invalid)?;
+    let stride = width.checked_mul(4).ok_or_else(invalid)?;
+    let size = stride.checked_mul(height).ok_or_else(invalid)?;
+    Ok(ShmLayout {
+        width,
+        height,
+        stride,
+        size,
+    })
+}
+
+/// Writable shared mapping of an owned memfd buffer.
+pub struct Mapping {
+    ptr: NonNull<u8>,
+    len: usize,
+}
+
+impl Mapping {
+    #[expect(
+        unsafe_code,
+        reason = "memfd shared with host is mapped for pixel writes"
+    )]
+    fn new(file: &OwnedFd, len: usize) -> io::Result<Self> {
+        // SAFETY: `file` is a freshly truncated private memfd of `len` bytes
+        // owned by this process and never shrunk.
+        let at = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        if at == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        let ptr = NonNull::new(at.cast()).ok_or_else(io::Error::last_os_error)?;
+        Ok(Self { ptr, len })
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "exposes owned memfd mapping as a mutable byte slice"
+    )]
+    fn as_mut_slice(&mut self) -> &mut [u8] {
+        // SAFETY: `self.ptr` points to a valid `MAP_SHARED` mapping of `self.len`
+        // bytes; `&mut self` guarantees exclusive access while the slot is free.
+        unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
+    }
+}
+
+impl Drop for Mapping {
+    #[expect(unsafe_code, reason = "unmaps memfd mapping created by libc::mmap")]
+    fn drop(&mut self) {
+        // SAFETY: `self.ptr` and `self.len` came from `libc::mmap` in `Mapping::new`.
+        unsafe {
+            let _ = libc::munmap(self.ptr.as_ptr().cast(), self.len);
+        }
+    }
+}
+
 /// Memory the host reads a frame from, and the texture it is drawn into
 /// first; rows `4 * width` bytes apart.
 pub struct Shared {
     pub file: OwnedFd,
+    mapping: Mapping,
+    pub layout: ShmLayout,
     pub texture: Texture,
+}
+
+impl Shared {
+    /// Copies packed BGRA rows of `width` pixels into the mapped buffer at `(x, y)`.
+    pub fn write_region(&mut self, (x, y): (usize, usize), width: usize, pixels: &[u8]) {
+        write_mapped_region(
+            self.mapping.as_mut_slice(),
+            self.layout,
+            (x, y),
+            width,
+            pixels,
+        );
+    }
+}
+
+fn write_mapped_region(
+    dst: &mut [u8],
+    layout: ShmLayout,
+    (x, y): (usize, usize),
+    width: usize,
+    pixels: &[u8],
+) {
+    let stride = layout.stride.cast_unsigned() as usize;
+    let height = layout.height.cast_unsigned() as usize;
+    let Some(row_bytes) = width.checked_mul(4).filter(|&bytes| bytes > 0) else {
+        return;
+    };
+    let Some(x_bytes) = x.checked_mul(4) else {
+        return;
+    };
+    if x_bytes
+        .checked_add(row_bytes)
+        .is_none_or(|end| end > stride)
+    {
+        return;
+    }
+    for (line, row) in pixels.chunks_exact(row_bytes).enumerate() {
+        let Some(target_row) = y.checked_add(line).filter(|&target| target < height) else {
+            break;
+        };
+        let at = target_row * stride + x_bytes;
+        dst[at..at + row_bytes].copy_from_slice(row);
+    }
 }
 
 impl Allocation {
@@ -54,13 +187,21 @@ impl Allocation {
             )
             .map(Picture::Dmabuf),
             Self::Memory => {
+                let layout = checked_shm_layout((width, height))?;
                 let file = rustix::fs::memfd_create(c"meridian-window", MemfdFlags::CLOEXEC)?;
-                rustix::fs::ftruncate(&file, u64::from(width) * u64::from(height) * 4)?;
+                let byte_len = layout.size.cast_unsigned() as usize;
+                rustix::fs::ftruncate(&file, byte_len as u64)?;
+                let mapping = Mapping::new(&file, byte_len)?;
                 let texture = gpu
                     .renderer
                     .create_texture(MEMORY_FOURCC, (width, height), "window on the host")
                     .map_err(io::Error::other)?;
-                Ok(Picture::Memory(Shared { file, texture }))
+                Ok(Picture::Memory(Shared {
+                    file,
+                    mapping,
+                    layout,
+                    texture,
+                }))
             }
         }
     }
@@ -143,6 +284,10 @@ impl Buffers {
         &self.slots[index]
     }
 
+    pub fn slot_mut(&mut self, index: usize) -> &mut Slot {
+        &mut self.slots[index]
+    }
+
     /// The frame drawn into `index` is committed: the host holds it.
     pub fn committed(&mut self, index: usize) {
         self.frames += 1;
@@ -176,5 +321,53 @@ impl Buffers {
         self.slots.clear();
         self.retired.clear();
         self.frames = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+
+    use super::*;
+
+    #[test]
+    fn checked_shm_layout_rejects_zero_and_i32_overflow() {
+        assert!(checked_shm_layout((0, 10)).is_err());
+        assert!(checked_shm_layout((10, 0)).is_err());
+        assert!(checked_shm_layout((u32::MAX, 1)).is_err());
+        assert!(checked_shm_layout((65_536, 65_536)).is_err());
+        assert_eq!(
+            checked_shm_layout((100, 50)).expect("valid layout"),
+            ShmLayout {
+                width: 100,
+                height: 50,
+                stride: 400,
+                size: 20_000,
+            }
+        );
+    }
+
+    #[test]
+    fn mapping_writes_subregion_directly_to_memfd() {
+        let layout = checked_shm_layout((4, 3)).expect("layout");
+        let file =
+            rustix::fs::memfd_create(c"nested-shm-test", MemfdFlags::CLOEXEC).expect("memfd");
+        let byte_len = layout.size.cast_unsigned() as usize;
+        rustix::fs::ftruncate(&file, byte_len as u64).expect("truncate");
+        let mut mapping = Mapping::new(&file, byte_len).expect("mmap");
+        // 2x2 patch at (1, 1): row 0 = [A, B], row 1 = [C, D].
+        let patch = [
+            1, 2, 3, 4, 5, 6, 7, 8, // row 0
+            9, 10, 11, 12, 13, 14, 15, 16, // row 1
+        ];
+        write_mapped_region(mapping.as_mut_slice(), layout, (1, 1), 2, &patch);
+        drop(mapping);
+
+        let mut backing = File::from(file);
+        let mut bytes = vec![0u8; byte_len];
+        backing.read_exact(&mut bytes).expect("read memfd");
+        assert_eq!(&bytes[0..16], &[0; 16]);
+        assert_eq!(&bytes[20..28], &patch[0..8]);
+        assert_eq!(&bytes[36..44], &patch[8..16]);
     }
 }
