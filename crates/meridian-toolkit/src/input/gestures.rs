@@ -222,7 +222,7 @@ fn build_lift<M: Clone>(
     let turned_down = Rc::new(Cell::new(false));
     let (cell, fellows) = fellows(root, press.target).unwrap_or_default();
     let lift = Lift {
-        carried: carries.carried.clone(),
+        carried: carries.carried.resolve(),
         thrown_away: carries.thrown_away,
         icon: Rc::clone(&carries.icon),
         lifting: DragPreview {

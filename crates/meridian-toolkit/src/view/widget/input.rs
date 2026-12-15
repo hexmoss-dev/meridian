@@ -7,8 +7,8 @@ use meridian_canvas::Point;
 use crate::{
     haptics::Haptic,
     view::{
-        Axis, Carries, DirectIme, Drag, DragData, DragPreview, DropAction, DropData, DropEvent,
-        ImeEvent, ImeHandle, Insets, Keystroke, Length, Modifiers, Pinch, PointerEvent,
+        Axis, CarriedData, Carries, DirectIme, Drag, DragData, DragPreview, DropAction, DropData,
+        DropEvent, ImeEvent, ImeHandle, Insets, Keystroke, Length, Modifiers, Pinch, PointerEvent,
         ScrollDelta, TextPurpose, Touch, View, Widget, WindowControl,
     },
 };
@@ -362,7 +362,7 @@ pub trait WidgetInput: Widget {
     ) -> Self {
         self.with_view(move |mut view| {
             view.handlers_mut().carries = Some(Carries {
-                carried: DropData::Text(text.into()),
+                carried: CarriedData::Ready(DropData::Text(text.into())),
                 icon: Rc::new(icon),
                 thrown_away: false,
                 detach: None,
@@ -382,7 +382,26 @@ pub trait WidgetInput: Widget {
         let uris: Vec<String> = uris.into_iter().map(Into::into).collect();
         self.with_view(move |mut view| {
             view.handlers_mut().carries = Some(Carries {
-                carried: DropData::Files(uris),
+                carried: CarriedData::Ready(DropData::Files(uris)),
+                icon: Rc::new(icon),
+                thrown_away: false,
+                detach: None,
+            });
+            view
+        })
+    }
+
+    /// Has a drag of it carry the files returned by `uris` off its surface,
+    /// computing the URI list only when a drag actually starts.
+    #[must_use]
+    fn draggable_files_lazy(
+        self,
+        uris: impl Fn() -> Vec<String> + 'static,
+        icon: impl Fn(&DragPreview) -> View<Self::Message> + 'static,
+    ) -> Self {
+        self.with_view(move |mut view| {
+            view.handlers_mut().carries = Some(Carries {
+                carried: CarriedData::LazyFiles(Rc::new(uris)),
                 icon: Rc::new(icon),
                 thrown_away: false,
                 detach: None,
@@ -402,7 +421,7 @@ pub trait WidgetInput: Widget {
     ) -> Self {
         self.with_view(move |mut view| {
             view.handlers_mut().carries = Some(Carries {
-                carried: DropData::Internal(text.into()),
+                carried: CarriedData::Ready(DropData::Internal(text.into())),
                 icon: Rc::new(icon),
                 thrown_away: false,
                 detach: None,
