@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
 
 use crate::DesktopEntry;
 
@@ -183,10 +183,27 @@ impl Watcher {
         let mut buffer = [MaybeUninit::<u8>::uninit(); 4096];
         let mut reader = inotify::Reader::new(&self.fd, &mut buffer);
         let mut changed = false;
-        while reader.next().is_ok() {
-            changed = true;
+        let mut rewatch = false;
+        while let Ok(event) = reader.next() {
+            let flags = event.events();
+            let structural = flags.intersects(
+                ReadFlags::ISDIR
+                    | ReadFlags::DELETE_SELF
+                    | ReadFlags::MOVE_SELF
+                    | ReadFlags::QUEUE_OVERFLOW
+                    | ReadFlags::IGNORED,
+            );
+            let desktop = event
+                .file_name()
+                .is_none_or(|name| name.to_bytes().ends_with(b".desktop"));
+            if structural {
+                changed = true;
+                rewatch = true;
+            } else if desktop {
+                changed = true;
+            }
         }
-        if changed {
+        if rewatch {
             // Folders made since are watched too; a watch added twice is
             // the same watch.
             self.watch();
@@ -327,6 +344,29 @@ mod tests {
         fs::remove_file(folder.join("sub/org.example.Deep.desktop")).unwrap();
         assert!(watcher.changed());
         assert!(!watcher.changed());
+    }
+
+    #[test]
+    fn non_desktop_files_in_application_folders_are_ignored() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let folder = root.path().join("applications");
+        fs::create_dir_all(&folder).expect("create applications dir");
+        let mut watcher = Watcher::of(vec![folder.clone()]).expect("watcher");
+        assert!(!watcher.changed());
+
+        write(&folder, "mimeinfo.cache", "[MIME Cache]\n");
+        write(&folder, "org.example.Temp.desktop;6789abcd", APP);
+        write(&folder, "defaults.list", "");
+        assert!(
+            !watcher.changed(),
+            "cache and temporary non-desktop files should not trigger app reloads"
+        );
+
+        write(&folder, "org.example.Real.desktop", APP);
+        assert!(
+            watcher.changed(),
+            "desktop files must still trigger reloads"
+        );
     }
 
     #[test]
