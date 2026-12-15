@@ -1007,14 +1007,31 @@ impl HlsWorker {
     }
 
     fn master_clock(&mut self) -> Duration {
+        const AUDIO_RESYNC_THRESHOLD: Duration = Duration::from_millis(300);
+
         let now = Instant::now();
         if let Some(output) = &self.audio_output
-            && output.is_alive()
+            && output.is_clock_active()
             && !(self.audio_queue.is_empty()
                 && self.segments_done
                 && output.queued_duration().is_zero())
         {
             let pos = output.position();
+            let wall = self.clock.position(now);
+            if wall.abs_diff(pos) > AUDIO_RESYNC_THRESHOLD {
+                while self
+                    .audio_queue
+                    .front()
+                    .is_some_and(|packet| packet.pts < wall)
+                {
+                    self.audio_queue.pop_front();
+                }
+                if let Some(decoder) = &mut self.audio_decoder {
+                    decoder.reset();
+                }
+                output.reset(wall);
+                return wall;
+            }
             self.clock.seek(pos, now);
             return pos;
         }
