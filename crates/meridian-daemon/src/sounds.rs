@@ -69,6 +69,8 @@ const MAX_KEY_CLIPS: usize = 8;
 const KEY_STREAM_LATENCY: &str = "256/48000";
 // Disconnects the persistent key stream after this much silence so audio hardware sleeps.
 const KEY_STREAM_IDLE_SECS: usize = 5;
+// Closes a stalled key stream (no sink streaming / Paused) even when .process never fires.
+const KEY_STREAM_WATCHDOG: Duration = Duration::from_secs(KEY_STREAM_IDLE_SECS as u64 + 1);
 
 /// A sound decoded: interleaved samples, one or two channels.
 #[derive(Debug, PartialEq)]
@@ -316,6 +318,7 @@ struct KeyStream {
     id: u64,
     rate: u32,
     mixer: Rc<RefCell<VoiceMixer>>,
+    watchdog: Option<meridian_loop::Source>,
     _stream: StreamRc,
     _listener: StreamListener<Rc<RefCell<VoiceMixer>>>,
 }
@@ -386,8 +389,14 @@ impl Sounds {
                 }
             }
         }
-        if let Some(stream) = self.key_stream.borrow().as_ref() {
+        if let Some(stream) = self.key_stream.borrow_mut().as_mut() {
             stream.mixer.borrow_mut().push(clip, gain);
+            let id = stream.id;
+            stream.watchdog = Some(arm_watchdog(
+                Rc::downgrade(&self.key_stream),
+                KEY_STREAM_WATCHDOG,
+                move |current| current.id == id,
+            ));
         }
     }
 
@@ -641,6 +650,22 @@ fn stream(
     })
 }
 
+fn arm_watchdog<T: 'static>(
+    slot: Weak<RefCell<Option<T>>>,
+    delay: Duration,
+    should_drop: impl Fn(&T) -> bool + 'static,
+) -> meridian_loop::Source {
+    meridian_loop::after(delay, move || {
+        let Some(slot) = slot.upgrade() else {
+            return;
+        };
+        let mut guard = slot.borrow_mut();
+        if guard.as_ref().is_some_and(&should_drop) {
+            *guard = None;
+        }
+    })
+}
+
 fn close_key_stream_later(slot: &Weak<RefCell<Option<KeyStream>>>, id: u64, only_if_empty: bool) {
     let slot = slot.clone();
     meridian_loop::idle(move || {
@@ -694,6 +719,7 @@ fn open_key_stream(
     let stream = core.stream(NODE_NAME, properties)?;
     let mixer = Rc::new(RefCell::new(VoiceMixer::new(rate)));
     let idle_slot = slot.clone();
+    let watchdog_slot = slot.clone();
     let format = meridian_pipewire::f32_format(
         rate,
         &[spa_sys::SPA_AUDIO_CHANNEL_FL, spa_sys::SPA_AUDIO_CHANNEL_FR],
@@ -718,10 +744,16 @@ fn open_key_stream(
         StreamFlags::AUTOCONNECT | StreamFlags::MAP_BUFFERS,
         &mut [format],
     )?;
+    let watchdog = Some(arm_watchdog(
+        watchdog_slot,
+        KEY_STREAM_WATCHDOG,
+        move |current| current.id == id,
+    ));
     Ok(KeyStream {
         id,
         rate,
         mixer,
+        watchdog,
         _stream: stream,
         _listener: listener,
     })
@@ -1325,5 +1357,59 @@ mod tests {
         assert!((key_gain(0.5) - 0.25).abs() < 1e-6);
         assert!((key_gain(1.0) - 1.0).abs() < 1e-6);
         assert!((key_gain(2.0) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn key_stream_watchdog_closes_stalled_slot_and_ignores_replaced_stream() {
+        struct StubStream {
+            id: u64,
+            _watchdog: Option<meridian_loop::Source>,
+        }
+
+        let mut event_loop = meridian_loop::Loop::new().expect("event loop");
+        let slot: Rc<RefCell<Option<StubStream>>> = Rc::default();
+
+        // Stalled stream closes on wall-clock watchdog even when no audio callback fires.
+        let id = 1;
+        let watchdog = arm_watchdog(
+            Rc::downgrade(&slot),
+            Duration::from_millis(25),
+            move |current| current.id == id,
+        );
+        slot.replace(Some(StubStream {
+            id,
+            _watchdog: Some(watchdog),
+        }));
+        meridian_loop::after(Duration::from_millis(70), meridian_loop::quit).keep();
+        event_loop.run().expect("run watchdog");
+        assert!(slot.borrow().is_none(), "stalled stream was not closed");
+
+        // Replacing the stream id prevents an older watchdog from closing the new stream.
+        let mut event_loop = meridian_loop::Loop::new().expect("second event loop");
+        let stale_watchdog = arm_watchdog(
+            Rc::downgrade(&slot),
+            Duration::from_millis(15),
+            |current| current.id == 1,
+        );
+        let fresh_watchdog = arm_watchdog(
+            Rc::downgrade(&slot),
+            Duration::from_millis(120),
+            |current| current.id == 2,
+        );
+        slot.replace(Some(StubStream {
+            id: 2,
+            _watchdog: Some(fresh_watchdog),
+        }));
+        meridian_loop::after(Duration::from_millis(45), meridian_loop::quit).keep();
+        event_loop.run().expect("run second watchdog");
+        let kept = slot.borrow();
+        assert_eq!(
+            kept.as_ref().map(|stream| stream.id),
+            Some(2),
+            "stale watchdog dropped replacement stream"
+        );
+        drop(kept);
+        drop(stale_watchdog);
+        slot.replace(None);
     }
 }
