@@ -271,6 +271,30 @@ const KEYRING_XML: &str = r#"<interface name="io.github.meridian_de.Keyring1">
   <signal name="SshKeysChanged"/>
 </interface>"#;
 
+// Caps concurrent askpass socket workers so stalled peers cannot exhaust the pool.
+const MAX_ASKPASS: usize = 8;
+
+struct AskpassSlot(Rc<Ssh>);
+
+impl AskpassSlot {
+    fn acquire(ssh: &Rc<Ssh>) -> Option<Self> {
+        let active = ssh.askpass_active.get();
+        if active >= MAX_ASKPASS {
+            return None;
+        }
+        ssh.askpass_active.set(active + 1);
+        Some(Self(Rc::clone(ssh)))
+    }
+}
+
+impl Drop for AskpassSlot {
+    fn drop(&mut self) {
+        self.0
+            .askpass_active
+            .set(self.0.askpass_active.get().saturating_sub(1));
+    }
+}
+
 pub struct Ssh {
     daemon: Weak<Daemon>,
     agent_socket: PathBuf,
@@ -279,6 +303,7 @@ pub struct Ssh {
     agent: RefCell<Option<Child>>,
     load: RefCell<Option<Load>>,
     loading: Mutex<()>,
+    askpass_active: std::cell::Cell<usize>,
     _askpass: UnixListener,
 }
 
@@ -310,6 +335,7 @@ impl Ssh {
             agent: RefCell::default(),
             load: RefCell::default(),
             loading: Mutex::new(()),
+            askpass_active: std::cell::Cell::new(0),
             _askpass: askpass,
         });
         let weak = Rc::downgrade(&ssh);
@@ -507,30 +533,45 @@ impl Ssh {
             .is_some_and(|pid| Some(pid) == parent);
         if peer.uid != rustix::process::getuid() || !(for_load || for_agent) {
             tracing::warn!("an askpass not run by the daemon's ssh-add or agent");
+            let _ = stream.set_nonblocking(true);
             let _ = io::Write::write_all(&mut stream, &askpass::encode_answer(None));
             return;
         }
-        let question = stream
-            .set_nonblocking(false)
-            .and_then(|()| stream.set_read_timeout(Some(Duration::from_secs(2))))
-            .map_err(askpass::QuestionError::Read)
-            .and_then(|()| askpass::read_question(&mut stream));
-        let question = match question {
-            Ok(question) => question,
-            Err(error) => {
-                tracing::warn!("an askpass request did not read: {error}");
-                return;
-            }
+        let Some(slot) = AskpassSlot::acquire(self) else {
+            tracing::warn!("too many concurrent askpass requests");
+            return;
         };
         let ssh = Rc::clone(self);
         meridian_loop::spawn(async move {
+            let _slot = slot;
+            let read = meridian_loop::off_thread(move || {
+                let question = stream
+                    .set_nonblocking(false)
+                    .and_then(|()| stream.set_read_timeout(Some(Duration::from_secs(2))))
+                    .and_then(|()| stream.set_write_timeout(Some(Duration::from_secs(2))))
+                    .map_err(askpass::QuestionError::Read)
+                    .and_then(|()| askpass::read_question(&mut stream));
+                (question, stream)
+            })
+            .await;
+            let Ok((question, mut stream)) = read else {
+                return;
+            };
+            let question = match question {
+                Ok(question) => question,
+                Err(error) => {
+                    tracing::warn!("an askpass request did not read: {error}");
+                    return;
+                }
+            };
             let answer = if for_load {
                 ssh.passphrase(&question).await
             } else {
                 confirm(&ssh.daemon, &question).await
             };
             let answer = askpass::encode_answer(answer.as_deref());
-            let _ = io::Write::write_all(&mut stream, &answer);
+            let _ =
+                meridian_loop::off_thread(move || io::Write::write_all(&mut stream, &answer)).await;
         });
     }
 

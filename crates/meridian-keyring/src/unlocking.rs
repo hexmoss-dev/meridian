@@ -12,6 +12,34 @@ use crate::{
     sys::Locked,
 };
 
+// Each Argon2id KDF allocates significant RAM, so concurrent unlocks stay small.
+const MAX_CONCURRENT_UNLOCKS: usize = 2;
+
+struct UnlockSlot {
+    daemon: Rc<Daemon>,
+}
+
+impl UnlockSlot {
+    fn acquire(daemon: &Rc<Daemon>) -> Option<Self> {
+        let active = daemon.unlocking.get();
+        if active >= MAX_CONCURRENT_UNLOCKS {
+            return None;
+        }
+        daemon.unlocking.set(active + 1);
+        Some(Self {
+            daemon: Rc::clone(daemon),
+        })
+    }
+}
+
+impl Drop for UnlockSlot {
+    fn drop(&mut self) {
+        self.daemon
+            .unlocking
+            .set(self.daemon.unlocking.get().saturating_sub(1));
+    }
+}
+
 impl Daemon {
     /// Answers a request from the control socket.
     pub async fn control(self: &Rc<Self>, request: Request) -> u8 {
@@ -49,6 +77,18 @@ impl Daemon {
         };
         if !locked {
             return control::DONE;
+        }
+        if !at_login {
+            let wait = self.backoff(LOGIN_ID);
+            if !wait.is_zero() {
+                meridian_loop::sleep(wait).await;
+            }
+            if !self
+                .with_keyring(LOGIN_ID, Keyring::is_locked)
+                .unwrap_or(false)
+            {
+                return control::DONE;
+            }
         }
         let kept = at_login.then(|| Locked::from_slice(&password));
         match self.unlock_keyring(LOGIN_ID, password).await {
@@ -104,6 +144,7 @@ impl Daemon {
         id: &str,
         password: Locked,
     ) -> Result<(), KeyringError> {
+        let _slot = UnlockSlot::acquire(self).ok_or(KeyringError::Locked)?;
         let file = self
             .with_keyring(id, |keyring| keyring.file().map(ToOwned::to_owned))
             .flatten()
@@ -150,6 +191,7 @@ impl Daemon {
         if self.with_keyring(id, Keyring::is_locked).unwrap_or(true) {
             return self.unlock_keyring(id, password).await;
         }
+        let _slot = UnlockSlot::acquire(self).ok_or(KeyringError::Locked)?;
         let file = self
             .with_keyring(id, |keyring| keyring.file().map(ToOwned::to_owned))
             .flatten()

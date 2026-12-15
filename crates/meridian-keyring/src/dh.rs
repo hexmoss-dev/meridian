@@ -148,7 +148,7 @@ pub fn encrypt(key: &[u8], plaintext: &[u8]) -> ([u8; IV_LEN], Vec<u8>) {
 pub fn decrypt(key: &[u8], iv: &[u8], ciphertext: &[u8]) -> Result<Locked, BadCiphertext> {
     let decryptor =
         cbc::Decryptor::<Aes128>::new_from_slices(key, iv).map_err(|_| BadCiphertext)?;
-    let mut buffer = Locked::from_slice(ciphertext);
+    let mut buffer = Locked::try_from_slice(ciphertext).map_err(|_| BadCiphertext)?;
     let len = decryptor
         .decrypt_padded::<Pkcs7>(&mut buffer)
         .map_err(|_| BadCiphertext)?

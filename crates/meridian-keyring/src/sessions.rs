@@ -47,6 +47,10 @@ pub enum SessionError {
     Peer(#[from] dh::BadPeer),
     #[error("the secret is for another session")]
     OtherSession,
+    #[error("the secret or its content type is over its bound")]
+    TooLarge,
+    #[error("cannot allocate locked memory for secret: {0}")]
+    Memory(#[from] std::io::Error),
     #[error(transparent)]
     Ciphertext(#[from] dh::BadCiphertext),
 }
@@ -121,9 +125,26 @@ impl Session {
         if encoded.session.as_str() != self.path {
             return Err(SessionError::OtherSession);
         }
+        if encoded.content_type.len() > crate::format::MAX_STRING {
+            return Err(SessionError::TooLarge);
+        }
+        let max_wire = if self.key.is_some() {
+            crate::format::MAX_SECRET + 16
+        } else {
+            crate::format::MAX_SECRET
+        };
+        if encoded.value.len() > max_wire {
+            return Err(SessionError::TooLarge);
+        }
         let secret = match &self.key {
-            None => Locked::from_slice(&encoded.value),
-            Some(key) => dh::decrypt(key, &encoded.parameters, &encoded.value)?,
+            None => Locked::try_from_slice(&encoded.value)?,
+            Some(key) => {
+                let plain = dh::decrypt(key, &encoded.parameters, &encoded.value)?;
+                if plain.len() > crate::format::MAX_SECRET {
+                    return Err(SessionError::TooLarge);
+                }
+                plain
+            }
         };
         Ok((secret, encoded.content_type.clone()))
     }
@@ -187,5 +208,15 @@ mod tests {
             other.decode(&one.encode(b"x", "")),
             Err(SessionError::OtherSession)
         ));
+    }
+
+    #[test]
+    fn decode_rejects_oversized_secret_before_locking_memory() {
+        let (session, _) = Session::open(":1.1".into(), "/s/1".into(), PLAIN, &nothing()).unwrap();
+        let encoded = session.encode(&vec![b'x'; crate::format::MAX_SECRET + 1], "text/plain");
+        assert!(
+            session.decode(&encoded).is_err(),
+            "oversized secret must be rejected by Session::decode"
+        );
     }
 }

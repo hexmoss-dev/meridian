@@ -200,7 +200,7 @@ pub fn read_request(stream: &mut impl Read) -> Result<Request, RequestError> {
         if length > MAX_PASSWORD {
             return Err(RequestError::TooLong(length));
         }
-        let mut bytes = Locked::new(length);
+        let mut bytes = Locked::try_new(length)?;
         stream.read_exact(&mut bytes)?;
         Ok(bytes)
     };
