@@ -56,8 +56,10 @@ use std::{
 use futures_util::{Stream, StreamExt};
 use meridian_config::{Device, Store, Writer, groups::DeviceSettings};
 use toml::{Table, Value as Toml};
+#[cfg(any(test, feature = "testing"))]
+use zbus::Connection;
 use zbus::{
-    Connection, Message,
+    Message,
     zvariant::{OwnedValue, Value},
 };
 
@@ -77,9 +79,6 @@ pub enum SettingsError {
     Interrupted,
 }
 
-const PORTAL: &str = "org.freedesktop.portal.Desktop";
-const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
-const PORTAL_SETTINGS: &str = "org.freedesktop.portal.Settings";
 const NAMESPACES: &str = "io.github.meridian_de.*";
 
 /// The preferences of one app, by its id, or the desktop's own settings.
@@ -327,17 +326,20 @@ struct Told {
 
 type Hearing = Rc<RefCell<dyn FnMut(&str)>>;
 
-type Namespaces = HashMap<String, HashMap<String, OwnedValue>>;
-
 impl Told {
     #[cfg(any(test, feature = "testing"))]
     fn start_portal(followed: Connection, read_on: Connection) -> Rc<Self> {
         let told = Rc::new(Self::default());
         let weak = Rc::downgrade(&told);
         told.changes
-            .replace(Some(meridian_loop::Task::start(load_and_follow(
-                weak, followed, read_on,
-            ))));
+            .replace(Some(meridian_loop::Task::start(async move {
+                let loaded =
+                    meridian_loop::bus::read_portal_settings(&followed, &read_on, &[NAMESPACES])
+                        .await;
+                drop(read_on);
+                drop(followed);
+                apply_and_follow(weak, loaded).await;
+            })));
         told
     }
 
@@ -346,15 +348,8 @@ impl Told {
         let weak = Rc::downgrade(&told);
         told.changes
             .replace(Some(meridian_loop::Task::start(async move {
-                // Read on a connection of its own so unread streams on the
-                // shared bus cannot hold back the portal answer.
-                let Ok(followed) = meridian_loop::bus::session().await else {
-                    return;
-                };
-                let Ok(read_on) = Connection::session().await else {
-                    return;
-                };
-                load_and_follow(weak, followed, read_on).await;
+                let loaded = meridian_loop::bus::session_portal_settings(&[NAMESPACES]).await;
+                apply_and_follow(weak, loaded).await;
             })));
         told
     }
@@ -399,44 +394,6 @@ impl Drop for Follower {
     }
 }
 
-/// Meridian's namespaces as the portal tells them on `read_on`, and their
-/// changes on `followed`, listened for before they were read; none
-/// without a portal. Read and changes may be on two connections, which
-/// order nothing between them, so every change from before the answer is
-/// kept: for each key the last is what the portal holds now.
-async fn read(
-    followed: &Connection,
-    read_on: &Connection,
-) -> Option<(Namespaces, impl Stream<Item = Message> + Unpin + use<>)> {
-    let mut changes = Box::pin(
-        meridian_loop::bus::signals(
-            followed,
-            (Some(PORTAL), PORTAL_PATH, PORTAL_SETTINGS),
-            Some("SettingChanged"),
-        )
-        .await
-        .ok()?,
-    );
-    let namespaces = (vec![NAMESPACES],);
-    let read_all = read_on.call_method(
-        Some(PORTAL),
-        PORTAL_PATH,
-        Some(PORTAL_SETTINGS),
-        "ReadAll",
-        &namespaces,
-    );
-    let mut early = Vec::new();
-    let (namespaces,): (Namespaces,) =
-        meridian_loop::bus::draining(read_all, &mut changes, |change| early.push(change))
-            .await
-            .inspect_err(|error| tracing::warn!("the portal told no desktop settings: {error}"))
-            .ok()?
-            .body()
-            .deserialize()
-            .ok()?;
-    Some((namespaces, futures_util::stream::iter(early).chain(changes)))
-}
-
 fn notify_followers(told: &Told, namespace: &str) {
     let followers: Vec<_> = told
         .followers
@@ -449,9 +406,19 @@ fn notify_followers(told: &Told, namespace: &str) {
     }
 }
 
-async fn load_and_follow(weak: Weak<Told>, followed: Connection, read_on: Connection) {
-    let Some((namespaces, changes)) = read(&followed, &read_on).await else {
-        return;
+async fn apply_and_follow(
+    weak: Weak<Told>,
+    loaded: zbus::Result<(
+        meridian_loop::bus::PortalSettings,
+        impl Stream<Item = Message> + Unpin,
+    )>,
+) {
+    let (namespaces, changes) = match loaded {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            tracing::warn!("the portal told no desktop settings: {error}");
+            return;
+        }
     };
     let Some(told) = weak.upgrade() else {
         return;
