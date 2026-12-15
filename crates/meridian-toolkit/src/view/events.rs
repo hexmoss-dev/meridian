@@ -634,6 +634,9 @@ pub enum DropData {
 #[non_exhaustive]
 pub struct DragPreview {
     pub taken: bool,
+    /// Negotiated drop action reported by the compositor while over an
+    /// accepting target (`Copy`, `Move`, or `Ask`), or `None` otherwise.
+    pub action: Option<DropAction>,
     pub from: (f32, f32),
     pub size: (f32, f32),
     pub cell: Option<usize>,

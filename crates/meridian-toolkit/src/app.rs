@@ -758,10 +758,12 @@ impl<M: 'static> Carrying<M> {
 
     fn follow(&mut self) {
         let taken = self.lifted.taken();
-        if taken == self.lifting.taken {
+        let action = self.lifted.action();
+        if taken == self.lifting.taken && action == self.lifting.action {
             return;
         }
         self.lifting.taken = taken;
+        self.lifting.action = action;
         self.root.update((self.icon)(&self.lifting), &mut self.gone);
     }
 

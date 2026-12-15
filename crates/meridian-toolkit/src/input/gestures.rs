@@ -227,6 +227,7 @@ fn build_lift<M: Clone>(
         icon: Rc::clone(&carries.icon),
         lifting: DragPreview {
             taken: false,
+            action: None,
             from: frame.local(press.from).unwrap_or_default(),
             size: (node.place.width, node.place.height),
             cell,

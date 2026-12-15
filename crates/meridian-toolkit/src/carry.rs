@@ -5,7 +5,7 @@
 
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU8, Ordering},
 };
 
 use wayland_client::{
@@ -148,9 +148,42 @@ impl Over {
     }
 }
 
+const ACTION_NONE: u8 = 0;
+const ACTION_COPY: u8 = 1;
+const ACTION_MOVE: u8 = 2;
+const ACTION_ASK: u8 = 3;
+
+fn encode_action(action: Option<DropAction>) -> u8 {
+    match action {
+        None => ACTION_NONE,
+        Some(DropAction::Copy) => ACTION_COPY,
+        Some(DropAction::Move) => ACTION_MOVE,
+        Some(DropAction::Ask) => ACTION_ASK,
+    }
+}
+
+fn decode_action(raw: u8) -> Option<DropAction> {
+    match raw {
+        ACTION_COPY => Some(DropAction::Copy),
+        ACTION_MOVE => Some(DropAction::Move),
+        ACTION_ASK => Some(DropAction::Ask),
+        _ => None,
+    }
+}
+
+fn drop_action_of(action: DndAction) -> Option<DropAction> {
+    match action {
+        DndAction::Copy => Some(DropAction::Copy),
+        DndAction::Move => Some(DropAction::Move),
+        DndAction::Ask => Some(DropAction::Ask),
+        _ => None,
+    }
+}
+
 pub(crate) struct Load {
     carried: DropData,
     taken: AtomicBool,
+    action: AtomicU8,
     over_own: AtomicBool,
     own_takes: AtomicBool,
     answered: AtomicBool,
@@ -202,6 +235,12 @@ impl Lifted {
         }
     }
 
+    pub(crate) fn action(&self) -> Option<DropAction> {
+        self.taken()
+            .then(|| decode_action(self.load.action.load(Ordering::Relaxed)))
+            .flatten()
+    }
+
     pub(crate) fn answered(&self) -> bool {
         self.load.answered.load(Ordering::Relaxed)
     }
@@ -240,6 +279,7 @@ impl Display {
         let load = Arc::new(Load {
             carried,
             taken: AtomicBool::new(false),
+            action: AtomicU8::new(ACTION_NONE),
             over_own: AtomicBool::new(false),
             own_takes: AtomicBool::new(false),
             answered: AtomicBool::new(false),
@@ -536,6 +576,11 @@ impl Dispatch<WlDataSource, Arc<Load>> for Heard {
             }
             wl_data_source::Event::Target { mime_type } => {
                 load.taken.store(mime_type.is_some(), Ordering::Relaxed);
+                heard.changed = true;
+            }
+            wl_data_source::Event::Action { dnd_action } => {
+                let action = dnd_action.into_result().ok().and_then(drop_action_of);
+                load.action.store(encode_action(action), Ordering::Relaxed);
                 heard.changed = true;
             }
             wl_data_source::Event::Cancelled | wl_data_source::Event::DndFinished => {
@@ -890,5 +935,83 @@ mod tests {
             harness.display.shared().heard.borrow().taking.own.is_none(),
             "canceling the active drag must clear taking.own"
         );
+    }
+
+    #[test]
+    fn source_action_events_update_lifted_action_and_clear_when_unaccepted() {
+        use wayland_client::WEnum;
+
+        let harness = CarryHarness::new();
+        let (surface, _) = harness.create_surface();
+        let (icon, _) = harness.create_surface();
+        {
+            let shared = harness.display.shared();
+            let mut heard = shared.heard.borrow_mut();
+            let seat = heard.seats[0].clone();
+            heard.pressed = Some((seat, 1));
+        }
+        let lifted = harness
+            .display
+            .lift(
+                DropData::Files(vec!["file:///tmp/a".into()]),
+                false,
+                false,
+                &surface,
+                &icon,
+            )
+            .expect("lifted drag");
+        assert_eq!(lifted.action(), None);
+
+        let send_event = |event: wl_data_source::Event| {
+            let shared = harness.display.shared();
+            let mut heard = shared.heard.borrow_mut();
+            heard.changed = false;
+            <Heard as Dispatch<WlDataSource, Arc<Load>>>::event(
+                &mut heard,
+                &lifted.source,
+                event,
+                &lifted.load,
+                &shared.connection,
+                &shared.handle,
+            );
+            heard.changed
+        };
+
+        assert!(send_event(wl_data_source::Event::Target {
+            mime_type: Some("text/uri-list".to_owned()),
+        }));
+        assert!(send_event(wl_data_source::Event::Action {
+            dnd_action: WEnum::Value(DndAction::Copy),
+        }));
+        assert_eq!(lifted.action(), Some(DropAction::Copy));
+
+        assert!(send_event(wl_data_source::Event::Action {
+            dnd_action: WEnum::Value(DndAction::Move),
+        }));
+        assert_eq!(lifted.action(), Some(DropAction::Move));
+
+        assert!(send_event(wl_data_source::Event::Action {
+            dnd_action: WEnum::Value(DndAction::Ask),
+        }));
+        assert_eq!(lifted.action(), Some(DropAction::Ask));
+
+        assert!(send_event(wl_data_source::Event::Target {
+            mime_type: None
+        }));
+        assert_eq!(
+            lifted.action(),
+            None,
+            "leaving an accepting target clears negotiated action"
+        );
+
+        assert!(send_event(wl_data_source::Event::Target {
+            mime_type: Some("text/uri-list".to_owned()),
+        }));
+        assert!(send_event(wl_data_source::Event::Action {
+            dnd_action: WEnum::Value(DndAction::empty()),
+        }));
+        assert_eq!(lifted.action(), None);
+
+        harness.display.cancel(lifted);
     }
 }
