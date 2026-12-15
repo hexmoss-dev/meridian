@@ -207,3 +207,50 @@ fn a_dismissed_prompt_takes_the_card_down() {
         Some(true)
     );
 }
+
+#[test]
+fn a_prompt_completes_dismissed_when_the_prompter_disconnects() {
+    let home = locked_home("correct horse");
+    let user = User::answering(&home, &[("wait", None)]);
+    let connection = home.bus.connect();
+    let reply = call(
+        &connection,
+        ROOT,
+        SERVICE,
+        "Unlock",
+        &(vec![object(LOGIN)],),
+    )
+    .unwrap();
+    let (_, prompt): (Vec<OwnedObjectPath>, OwnedObjectPath) = reply.body().deserialize().unwrap();
+    let prompt_path = prompt.as_str().to_owned();
+    let proxy = zbus::blocking::Proxy::new(
+        &connection,
+        NAME,
+        prompt_path.as_str(),
+        "org.freedesktop.Secret.Prompt",
+    )
+    .unwrap();
+    let mut completed = proxy.receive_signal("Completed").unwrap();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        if let Some(signal) = completed.next() {
+            let (dismissed, _): (bool, zbus::zvariant::OwnedValue) =
+                signal.body().deserialize().unwrap();
+            let _ = done_tx.send(dismissed);
+        }
+    });
+    call(
+        &connection,
+        prompt_path.as_str(),
+        "org.freedesktop.Secret.Prompt",
+        "Prompt",
+        &("",),
+    )
+    .unwrap();
+    wait_until("the user asked", || user.asked().len() == 1);
+    drop(user);
+    let dismissed = done_rx
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .expect("prompt must emit Completed when prompter disconnects");
+    assert!(dismissed);
+}

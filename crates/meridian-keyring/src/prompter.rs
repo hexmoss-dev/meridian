@@ -23,7 +23,7 @@ use crate::{
     sys::Locked,
 };
 
-const NAME: &str = "org.gnome.keyring.SystemPrompter";
+pub const NAME: &str = "org.gnome.keyring.SystemPrompter";
 const PATH: &str = "/org/gnome/keyring/Prompter";
 const INTERFACE: &str = "org.gnome.keyring.internal.Prompter";
 const INTROSPECTION: &str = r#"<interface name="org.gnome.keyring.internal.Prompter.Callback">
@@ -111,6 +111,7 @@ pub struct Prompter {
     prompter: String,
     path: String,
     exchange: Exchange,
+    events_tx: mpsc::UnboundedSender<Event>,
     events: mpsc::UnboundedReceiver<Event>,
     stopped: bool,
 }
@@ -129,6 +130,8 @@ impl Prompter {
         let prompter = owner.to_string();
         let path = format!("/io/github/meridian_de/keyring/prompt/p{number}");
         let (sender, events) = mpsc::unbounded();
+        let events_tx = sender.clone();
+        let cancel_tx = sender.clone();
         let heard = prompter.clone();
         let answer = move |call: &Call<'_>| -> Answer {
             if call.sender != heard {
@@ -164,6 +167,10 @@ impl Prompter {
                 interface: CALLBACK,
                 introspection: INTROSPECTION,
                 answer: Rc::new(answer),
+                owner: Some(prompter.clone()),
+                on_owner_lost: Some(Rc::new(move || {
+                    let _ = cancel_tx.unbounded_send(Event::Done);
+                })),
             },
         );
         let mut this = Self {
@@ -173,6 +180,7 @@ impl Prompter {
             prompter,
             path,
             exchange: Exchange::new(),
+            events_tx,
             events,
             stopped: false,
         };
@@ -252,6 +260,7 @@ impl Prompter {
             outbox: self.outbox.clone(),
             prompter: self.prompter.clone(),
             path: self.path.clone(),
+            events_tx: self.events_tx.clone(),
         }
     }
 
@@ -278,6 +287,7 @@ pub struct Stopper {
     outbox: Outbox,
     prompter: String,
     path: String,
+    events_tx: mpsc::UnboundedSender<Event>,
 }
 
 impl Stopper {
@@ -285,6 +295,7 @@ impl Stopper {
     /// a client told its prompt completed finds the card already going.
     pub fn stop(&self) {
         let Ok(path) = OwnedObjectPath::try_from(self.path.as_str()) else {
+            let _ = self.events_tx.unbounded_send(Event::Done);
             return;
         };
         let message = Message::method_call(PATH, "StopPrompting")
@@ -297,6 +308,7 @@ impl Stopper {
             Ok(message) => self.outbox.send(message),
             Err(error) => tracing::warn!("cannot ask the prompter to stop: {error}"),
         }
+        let _ = self.events_tx.unbounded_send(Event::Done);
     }
 }
 

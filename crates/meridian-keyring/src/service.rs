@@ -235,6 +235,8 @@ pub struct Other {
     pub interface: &'static str,
     pub introspection: &'static str,
     pub answer: Rc<dyn Fn(&Call<'_>) -> Answer>,
+    pub owner: Option<String>,
+    pub on_owner_lost: Option<Rc<dyn Fn()>>,
 }
 
 /// A method call, as the daemon is handed it.
@@ -350,6 +352,22 @@ impl Daemon {
 
     pub fn take_object(&self, path: &str) {
         self.others.borrow_mut().remove(path);
+    }
+
+    fn cancel_owner(&self, owner: &str) {
+        let mut callbacks = Vec::new();
+        self.others.borrow_mut().retain(|_, object| {
+            if object.owner.as_deref() == Some(owner) {
+                if let Some(cancel) = object.on_owner_lost.clone() {
+                    callbacks.push(cancel);
+                }
+                return false;
+            }
+            true
+        });
+        for cancel in callbacks {
+            cancel();
+        }
     }
 
     fn interface_at(&self, path: &str) -> Option<&'static str> {
@@ -1558,11 +1576,15 @@ impl Daemon {
                 let Some(daemon) = weak.upgrade() else {
                     return;
                 };
-                if let Ok(args) = change.args()
-                    && args.new_owner().is_none()
-                    && args.name().starts_with(':')
-                {
-                    daemon.forget_client(args.name());
+                if let Ok(args) = change.args() {
+                    if args.new_owner().is_none() && args.name().starts_with(':') {
+                        daemon.forget_client(args.name());
+                    } else if args.name() == crate::prompter::NAME
+                        && let Some(old) = args.old_owner().as_deref()
+                        && args.new_owner().as_deref() != Some(old)
+                    {
+                        daemon.cancel_owner(old);
+                    }
                 }
             }
         });
@@ -1573,6 +1595,7 @@ impl Daemon {
         self.callers.borrow_mut().remove(name);
         self.pending.borrow_mut().remove(name);
         self.looking_up.borrow_mut().left(name);
+        self.cancel_owner(name);
         self.sessions
             .borrow_mut()
             .retain(|session| session.sender != name);
