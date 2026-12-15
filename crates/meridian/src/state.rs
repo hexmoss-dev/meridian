@@ -2029,4 +2029,20 @@ mod tests {
             "hidden cursor motion stays still"
         );
     }
+
+    #[test]
+    fn queue_refresh_frame_schedules_render_without_setting_frame_asked() {
+        let (_loop, mut state, _output) = headless_state();
+        state.next_frame = None;
+        state.frame_asked = None;
+
+        state.queue_refresh_frame();
+        assert!(state.next_frame.is_some());
+        assert!(state.frame_asked.is_none());
+        assert!(!state.frame_queued());
+
+        state.queue_frame();
+        assert!(state.frame_asked.is_some());
+        assert!(state.frame_queued());
+    }
 }

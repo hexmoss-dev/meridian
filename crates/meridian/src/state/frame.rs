@@ -88,13 +88,21 @@ impl State {
         }
     }
 
+    fn next_frame_due(&self, now: Instant) -> Instant {
+        self.frame_due(now)
+            .unwrap_or(self.last_frame + self.refresh())
+    }
+
     pub(crate) fn queue_frame(&mut self) {
         let now = Instant::now();
-        let due = self
-            .frame_due(now)
-            .unwrap_or(self.last_frame + self.refresh());
+        let due = self.next_frame_due(now);
         self.frame_at(due);
         self.frame_asked = Some(self.frame_asked.map_or(now, |asked| asked.min(now)));
+    }
+
+    pub(crate) fn queue_refresh_frame(&mut self) {
+        let due = self.next_frame_due(Instant::now());
+        self.wake_frame_at(due);
     }
 
     pub(super) fn frame_due(&self, now: Instant) -> Option<Instant> {

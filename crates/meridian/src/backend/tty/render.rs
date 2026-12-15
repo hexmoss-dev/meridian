@@ -39,6 +39,7 @@ struct ScreenOutcome {
 
 struct PaintedFrame {
     painted: crate::render::Painted,
+    picture: Picture,
     clear: [f32; 4],
     period: Duration,
     ahead: bool,
@@ -229,7 +230,6 @@ impl Tty {
                 return ScreenOutcome::default();
             }
         }
-        update_screen_refresh_policy(screen, &self.device, self.power_saver, shell, ctx);
         if screen.dark {
             screen.dark = false;
             screen.forget_queued();
@@ -265,12 +265,23 @@ impl Tty {
             &mut screen.panes,
         );
         let listed = Instant::now();
+        let picture = Picture::of(&painted);
+        let scene_changed = !picture.same_as(&screen.picture);
+        update_screen_refresh_policy(
+            screen,
+            &self.device,
+            self.power_saver,
+            shell,
+            ctx,
+            scene_changed,
+        );
         self.commit_screen_frame(
             index,
             shell,
             ctx,
             PaintedFrame {
                 painted,
+                picture,
                 clear,
                 period,
                 ahead: ahead.is_some(),
@@ -297,7 +308,7 @@ impl Tty {
         let covering = shell.covering_in_front(&screen.output);
         let game = covering.map(|window| (window.id, window.frames));
         let committed = covering.map(|window| window.committed);
-        let picture = Picture::of(&frame.painted);
+        let picture = frame.picture;
         // Meridian's own animations are never held.
         let waits = following && game.is_some() && game == screen.game && !ctx.animating;
         // A frame showing what the last did would still flip, and under
@@ -455,6 +466,7 @@ fn update_screen_refresh_policy(
     power_saver: bool,
     shell: &Shell,
     ctx: &RenderPass,
+    scene_changed: bool,
 ) {
     let video_advanced = if let Some(candidate) = shell.video_candidate(&screen.output) {
         screen.refresh_policy.note_video_candidate(
@@ -467,11 +479,14 @@ fn update_screen_refresh_policy(
         screen.refresh_policy.clear_video();
         false
     };
-    if ctx.animating || ctx.pointing.moved {
-        screen.refresh_policy.note_input();
-    } else if ctx.asked.first.is_some() || video_advanced {
-        screen.refresh_policy.note_activity();
-    }
+    let activity = if ctx.animating || ctx.pointing.moved {
+        super::refresh::FrameActivity::Input
+    } else if scene_changed || video_advanced {
+        super::refresh::FrameActivity::Visual
+    } else {
+        super::refresh::FrameActivity::Passive
+    };
+    screen.refresh_policy.note_frame(activity);
     let app_cap_hz = shell.refresh_cap_on(&screen.output);
     screen.apply_refresh_policy(
         device,
