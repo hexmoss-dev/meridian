@@ -18,6 +18,7 @@ meridian-keyring.workspace = true
 meridian-log.workspace = true
 meridian-loop.workspace = true
 meridian-malloc.workspace = true
+meridian-services.workspace = true
 meridian-toolkit.workspace = true
 meridian-watchdog.workspace = true
 rustix = { workspace = true, features = ["process"] }

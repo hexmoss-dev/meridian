@@ -105,7 +105,7 @@ impl Agent {
                 .map_err(RegisterError::NoBus)?,
         );
         let polkitd = owners.next().await.flatten();
-        let session = login_session(&system)
+        let session = meridian_services::login1::session_id(&system)
             .await
             .map_err(RegisterError::NoSession)?;
         let locale = std::env::var("LANG").unwrap_or_else(|_| "C".to_owned());
@@ -430,31 +430,4 @@ impl Shared {
             next.begin();
         }
     }
-}
-
-async fn login_session(system: &Connection) -> zbus::Result<String> {
-    const LOGIND: &str = "org.freedesktop.login1";
-    let path: zbus::zvariant::OwnedObjectPath = system
-        .call_method(
-            Some(LOGIND),
-            "/org/freedesktop/login1",
-            Some("org.freedesktop.login1.Manager"),
-            "GetSession",
-            &("auto",),
-        )
-        .await?
-        .body()
-        .deserialize()?;
-    let id: OwnedValue = system
-        .call_method(
-            Some(LOGIND),
-            path.as_str(),
-            Some(bus::PROPERTIES),
-            "Get",
-            &("org.freedesktop.login1.Session", "Id"),
-        )
-        .await?
-        .body()
-        .deserialize()?;
-    Ok(String::try_from(id).unwrap_or_default())
 }

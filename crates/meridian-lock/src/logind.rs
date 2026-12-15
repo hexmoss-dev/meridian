@@ -8,15 +8,11 @@ use std::{cell::RefCell, os::fd::OwnedFd, pin::pin, rc::Rc};
 
 use futures_util::{Stream, StreamExt};
 use meridian_loop::bus::{self, Properties};
+use meridian_services::login1::{self, MANAGER, PATH as MANAGER_PATH, SERVICE, SESSION};
 use zbus::{
     Connection, Message,
-    zvariant::{self, OwnedObjectPath, OwnedValue},
+    zvariant::{self, OwnedValue},
 };
-
-const SERVICE: &str = "org.freedesktop.login1";
-const MANAGER_PATH: &str = "/org/freedesktop/login1";
-const MANAGER: &str = "org.freedesktop.login1.Manager";
-const SESSION: &str = "org.freedesktop.login1.Session";
 
 pub struct Handlers {
     pub lock: Box<dyn Fn()>,
@@ -93,14 +89,13 @@ impl Logind {
             .ok()?;
         // "auto" is the caller's own session, or the user's graphical one
         // for a process started outside any.
-        let session =
-            call::<OwnedObjectPath>(&bus, MANAGER_PATH, MANAGER, "GetSession", &("auto",))
-                .await
-                .inspect_err(|error| {
-                    tracing::warn!("no login session to lock on request: {error}");
-                })
-                .ok()
-                .map(|session| session.as_str().to_owned());
+        let session = login1::session_path(&bus)
+            .await
+            .inspect_err(|error| {
+                tracing::warn!("no login session to lock on request: {error}");
+            })
+            .ok()
+            .map(|session| session.as_str().to_owned());
         let logind = Rc::new(Self {
             bus,
             session,
@@ -266,10 +261,7 @@ async fn listen(
                 }
             }
             (bus::PROPERTIES, "PropertiesChanged") if ours => {
-                let active = bus::body::<(String, Properties, Vec<String>)>(&signal)
-                    .filter(|(of, _, _)| of == SESSION)
-                    .and_then(|(_, changed, _)| bus::get::<bool>(&changed, "Active"));
-                if active == Some(false) {
+                if login1::active_from_signal(&signal) == Some(false) {
                     (handlers.left)();
                 }
             }

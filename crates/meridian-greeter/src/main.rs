@@ -20,6 +20,7 @@ use meridian_face::{
     look::{menu, menu_row},
 };
 use meridian_loop::bus;
+use meridian_services::login1;
 use meridian_toolkit::{
     Align, Context, Display, Secret, Sender, View, Widget, WidgetInput, WidgetLayout, avatar,
     label, row,
@@ -31,10 +32,6 @@ use meridian_toolkit::{
 
 const DM: &str = "the display manager";
 const DEFAULT_SESSION: &str = "meridian";
-const LOGIND: &str = "org.freedesktop.login1";
-const LOGIND_PATH: &str = "/org/freedesktop/login1";
-const LOGIND_MANAGER: &str = "org.freedesktop.login1.Manager";
-const LOGIND_SESSION: &str = "org.freedesktop.login1.Session";
 const PEOPLE_WIDTH: f32 = 280.0;
 const PERSON_AVATAR: f32 = 48.0;
 
@@ -46,48 +43,22 @@ async fn follow_front(sender: Sender<Message>) {
             return;
         }
     };
-    // "auto" is the caller's own session.
-    let path = bus
-        .call_method(
-            Some(LOGIND),
-            LOGIND_PATH,
-            Some(LOGIND_MANAGER),
-            "GetSession",
-            &("auto",),
-        )
-        .await
-        .and_then(|reply| {
-            reply
-                .body()
-                .deserialize::<zbus::zvariant::OwnedObjectPath>()
-        });
-    let path = match path {
+    let path = match login1::session_path(&bus).await {
         Ok(path) => path,
         Err(error) => {
             tracing::warn!("logind has no session for the login screen: {error}");
             return;
         }
     };
-    let changes = bus::signals(
-        &bus,
-        (Some(LOGIND), path.as_str(), bus::PROPERTIES),
-        Some("PropertiesChanged"),
-    )
-    .await;
-    let mut changes = match changes {
+    let mut changes = match login1::watch_active(&bus, path.as_str()).await {
         Ok(changes) => pin!(changes),
         Err(error) => {
             tracing::warn!("cannot hear if the login screen is in front: {error}");
             return;
         }
     };
-    while let Some(change) = changes.next().await {
-        let active = bus::body::<(String, bus::Properties, Vec<String>)>(&change)
-            .filter(|(of, _, _)| of == LOGIND_SESSION)
-            .and_then(|(_, changed, _)| bus::get::<bool>(&changed, "Active"));
-        if let Some(active) = active {
-            sender.send(Message::Front(active));
-        }
+    while let Some(active) = changes.next().await {
+        sender.send(Message::Front(active));
     }
 }
 
