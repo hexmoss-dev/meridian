@@ -7,7 +7,13 @@
 //! to draw too, only about once a second, as is every surface while the
 //! session's terminal is switched away.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
+};
 
 use wayland_server::{Client, Resource, protocol::wl_surface::WlSurface};
 
@@ -29,11 +35,41 @@ pub(crate) mod commit_timing;
 pub(crate) mod fifo;
 
 const HIDDEN_PACE: Duration = Duration::from_secs(1);
+/// Maximum future lead accepted by commit-timing; video players and swapchains
+/// schedule at most a few seconds ahead, while clamping to 60 s keeps slow
+/// pipelines intact without letting a client pin entries indefinitely.
+const MAX_TIMED_HORIZON: Duration = Duration::from_mins(1);
+/// Maximum pending commit-timing entries held for one surface at once; a
+/// client schedules a small swapchain ahead, and later commits stay ordered
+/// behind earlier blockers in the surface's transaction queue.
+const MAX_TIMED_PER_SURFACE: usize = 16;
+/// Global cap on queued commit-timing entries across all clients, sized above
+/// the per-client transaction limit (1024) while bounding per-frame scans.
+const MAX_TIMED_TOTAL: usize = 2048;
+
+#[derive(Debug, Default)]
+struct PendingTimed(Arc<AtomicUsize>);
+
+struct PendingSlot(Arc<AtomicUsize>);
+
+impl PendingSlot {
+    fn acquire(counter: &Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::Relaxed);
+        Self(Arc::clone(counter))
+    }
+}
+
+impl Drop for PendingSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 
 pub(crate) struct Timed {
     surface: WlSurface,
     due: Duration,
     barrier: Barrier,
+    _pending: PendingSlot,
 }
 
 pub(crate) struct TimedRelease {
@@ -101,12 +137,21 @@ impl State {
 
     pub(crate) fn time_commits(surface: &WlSurface) {
         add_pre_commit_hook(surface, |state, surface| {
-            let Some(due) = with_states(surface, commit_timing::take_timestamp) else {
+            let Some(raw_due) = with_states(surface, commit_timing::take_timestamp) else {
                 return;
             };
-            let Some(left) = due.checked_sub(clock::now()).filter(|left| !left.is_zero()) else {
+            let Some((due, left)) = clamp_due(raw_due, clock::now()) else {
                 return;
             };
+            let pending = pending_counter(surface);
+            if !accept_timed(
+                &mut state.timed,
+                pending.load(Ordering::Relaxed),
+                |entry| entry.surface.is_alive(),
+                |entry| entry.barrier.signal(),
+            ) {
+                return;
+            }
             state.backend.log_event(
                 "timed",
                 format_args!(
@@ -121,6 +166,7 @@ impl State {
                 surface: surface.clone(),
                 due,
                 barrier,
+                _pending: PendingSlot::acquire(&pending),
             });
             let instant = Instant::now();
             let roots = state.client_roots();
@@ -304,6 +350,49 @@ impl State {
         roots.extend(popups);
         roots
     }
+}
+
+fn pending_counter(surface: &WlSurface) -> Arc<AtomicUsize> {
+    with_states(surface, |states| {
+        states.data_map.insert_if_missing(PendingTimed::default);
+        Arc::clone(
+            &states
+                .data_map
+                .get::<PendingTimed>()
+                .expect("surface pending timed counter")
+                .0,
+        )
+    })
+}
+
+fn clamp_due(due: Duration, now: Duration) -> Option<(Duration, Duration)> {
+    let left = due.checked_sub(now).filter(|left| !left.is_zero())?;
+    let clamped = left.min(MAX_TIMED_HORIZON);
+    Some((now.saturating_add(clamped), clamped))
+}
+
+fn accept_timed<T>(
+    entries: &mut Vec<T>,
+    surface_pending: usize,
+    is_alive: impl Fn(&T) -> bool,
+    mut on_prune: impl FnMut(&T),
+) -> bool {
+    if surface_pending >= MAX_TIMED_PER_SURFACE {
+        return false;
+    }
+    if entries.len() >= MAX_TIMED_TOTAL {
+        entries.retain(|entry| {
+            let alive = is_alive(entry);
+            if !alive {
+                on_prune(entry);
+            }
+            alive
+        });
+        if entries.len() >= MAX_TIMED_TOTAL {
+            return false;
+        }
+    }
+    true
 }
 
 fn awaits_frame(surface: &WlSurface) -> bool {
@@ -519,5 +608,60 @@ mod tests {
             signalled: true,
         };
         assert!(applied.queues_frame(false));
+    }
+
+    #[test]
+    fn clamp_due_bounds_far_future_timestamps_and_skips_past() {
+        let now = Duration::from_secs(100);
+        assert_eq!(clamp_due(now, now), None);
+        assert_eq!(
+            clamp_due(now.saturating_sub(Duration::from_millis(1)), now),
+            None
+        );
+
+        let near = now + Duration::from_millis(50);
+        assert_eq!(
+            clamp_due(near, now),
+            Some((near, Duration::from_millis(50)))
+        );
+
+        let far = Duration::MAX;
+        assert_eq!(
+            clamp_due(far, now),
+            Some((now + MAX_TIMED_HORIZON, MAX_TIMED_HORIZON))
+        );
+    }
+
+    #[test]
+    fn accept_timed_caps_per_surface_and_total_and_prunes_dead_entries() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let mut entries: Vec<(bool, PendingSlot)> = (0..MAX_TIMED_PER_SURFACE)
+            .map(|_| (true, PendingSlot::acquire(&counter)))
+            .collect();
+        assert_eq!(counter.load(Ordering::Relaxed), MAX_TIMED_PER_SURFACE);
+        assert!(!accept_timed(
+            &mut entries,
+            counter.load(Ordering::Relaxed),
+            |&(alive, _)| alive,
+            |_| {},
+        ));
+        assert!(accept_timed(&mut entries, 0, |&(alive, _)| alive, |_| {}));
+        entries.pop();
+        assert_eq!(counter.load(Ordering::Relaxed), MAX_TIMED_PER_SURFACE - 1);
+        assert!(accept_timed(
+            &mut entries,
+            counter.load(Ordering::Relaxed),
+            |&(alive, _)| alive,
+            |_| {},
+        ));
+
+        let mut full: Vec<bool> = (0..MAX_TIMED_TOTAL).map(|index| index != 0).collect();
+        let mut pruned = 0usize;
+        assert!(accept_timed(&mut full, 0, |&alive| alive, |_| pruned += 1));
+        assert_eq!(pruned, 1);
+        assert_eq!(full.len(), MAX_TIMED_TOTAL - 1);
+
+        full.push(true);
+        assert!(!accept_timed(&mut full, 0, |&alive| alive, |_| {}));
     }
 }
