@@ -31,7 +31,7 @@ pub(crate) const LEVEL: f32 = 6.0;
 pub(crate) const LEVEL_TRACK: f32 = 0.15;
 pub(crate) const LEVEL_RADIUS: f32 = 10.0;
 pub(crate) const LEVEL_SIDES: f32 = 10.0;
-pub(crate) const LEVEL_SPACING: f32 = 6.0;
+pub(crate) const LEVEL_SPACING: f32 = 8.0;
 const LEVEL_VALUE_SHOWS: f32 = 0.6;
 const LEVEL_FONT: Font = Font::SMALL.bold();
 const BATTERY_BODY: (f32, f32) = (1.45, 0.72);
@@ -741,6 +741,7 @@ fn level_inside<M: 'static>(
                 .into()
         },
     );
+    let right_inset = if end.is_some() { 6.0 } else { LEVEL_SIDES };
     crate::row![
         symbol
             .foreground(paint::ACCENT_TEXT)
@@ -756,7 +757,7 @@ fn level_inside<M: 'static>(
     .spacing(LEVEL_SPACING)
     .margin(Insets {
         left: LEVEL_SIDES,
-        right: LEVEL_SIDES,
+        right: right_inset,
         ..Insets::default()
     })
     .into()
