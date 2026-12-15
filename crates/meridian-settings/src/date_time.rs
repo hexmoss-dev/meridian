@@ -525,20 +525,30 @@ fn now() -> String {
     )
 }
 
+fn canonical_zone(zone: &str) -> &str {
+    match zone {
+        "Europe/Kiev" => "Europe/Kyiv",
+        _ => zone,
+    }
+}
+
 /// Europe/Kyiv as "Kyiv, Europe (EEST, UTC+03:00)".
 pub fn describe_zone(zone: &str) -> String {
-    let (region, city) = zone.rsplit_once('/').unwrap_or(("", zone));
+    let canonical = canonical_zone(zone);
+    let (region, city) = canonical.rsplit_once('/').unwrap_or(("", canonical));
     let place = if region.is_empty() {
         city.replace('_', " ")
     } else {
         format!("{}, {}", city.replace('_', " "), region.replace('_', " "))
     };
-    let offset = meridian_time::zone(zone).map(|zone| {
-        meridian_time::now()
-            .with_time_zone(zone)
-            .strftime("%Z, UTC%:z")
-            .to_string()
-    });
+    let offset = meridian_time::zone(canonical)
+        .or_else(|| meridian_time::zone(zone))
+        .map(|zone| {
+            meridian_time::now()
+                .with_time_zone(zone)
+                .strftime("%Z, UTC%:z")
+                .to_string()
+        });
     match offset {
         Some(offset) => format!("{place} ({offset})"),
         None => place,
@@ -576,5 +586,11 @@ mod tests {
         assert!(page.clock.is_some());
         page.showing(false);
         assert!(page.clock.is_none());
+    }
+
+    #[test]
+    fn legacy_kiev_timezone_displays_as_kyiv() {
+        assert!(describe_zone("Europe/Kiev").starts_with("Kyiv, Europe"));
+        assert!(describe_zone("Europe/Kyiv").starts_with("Kyiv, Europe"));
     }
 }

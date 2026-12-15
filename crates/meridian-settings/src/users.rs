@@ -646,7 +646,7 @@ impl Users {
                 .into(),
         ];
         if let Some(own) = self.own() {
-            rows.push(text_row(ui, NAME, tr!("name"), &own.name, |name| {
+            rows.push(text_row(ui, NAME, tr!("account-name"), &own.name, |name| {
                 told(Message::Rename(name))
             }));
         }

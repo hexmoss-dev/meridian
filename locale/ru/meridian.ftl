@@ -643,6 +643,7 @@ bluetooth-is-off = Bluetooth выключен
 visible-as-name-while-this-page = Видимо как «{ $name }», пока открыта эта страница
 bluetooth-named = Имя: «{ $name }»
 name = Имя
+account-name = Имя
 looked-for-while-this-page-is = Поиск ведётся, пока открыта эта страница
 type = Тип
 address = Адрес

@@ -631,6 +631,7 @@ bluetooth-is-off = Bluetooth is off
 visible-as-name-while-this-page = Visible as “{ $name }” while this page is open
 bluetooth-named = Named “{ $name }”
 name = Name
+account-name = Name
 looked-for-while-this-page-is = Looked for while this page is open
 type = Type
 address = Address
