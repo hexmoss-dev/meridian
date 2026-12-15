@@ -103,6 +103,7 @@ enum CallControl {
 struct SharedCallState {
     playback_ring: Mutex<VecDeque<f32>>,
     max_playback_samples: usize,
+    channels: usize,
     mic_muted: AtomicBool,
     speaker_muted: AtomicBool,
     input_level_bits: AtomicU32,
@@ -112,11 +113,13 @@ struct SharedCallState {
 
 impl SharedCallState {
     fn new(sample_rate: u32, channels: usize) -> Self {
+        let channels = channels.max(1);
         let max_frames = ((sample_rate as usize) * MAX_CALL_PLAYBACK_MS / 1000)
             .max(CALL_QUANTUM_FRAMES as usize);
         Self {
             playback_ring: Mutex::new(VecDeque::new()),
-            max_playback_samples: max_frames * channels.max(1),
+            max_playback_samples: max_frames * channels,
+            channels,
             mic_muted: AtomicBool::new(false),
             speaker_muted: AtomicBool::new(false),
             input_level_bits: AtomicU32::new(0),
@@ -126,14 +129,19 @@ impl SharedCallState {
     }
 
     fn push_playback(&self, samples: &[f32], channels: usize) {
+        let frame_channels = channels.max(1);
+        let aligned_len = samples.len() - (samples.len() % frame_channels);
+        if aligned_len == 0 {
+            return;
+        }
         let mut ring = self
             .playback_ring
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        ring.extend(samples.iter().copied());
+        ring.extend(samples[..aligned_len].iter().copied());
         if ring.len() > self.max_playback_samples {
             let excess = ring.len() - self.max_playback_samples;
-            let drop_count = excess.next_multiple_of(channels.max(1)).min(ring.len());
+            let drop_count = excess.next_multiple_of(frame_channels).min(ring.len());
             ring.drain(..drop_count);
         }
     }
@@ -145,17 +153,18 @@ impl SharedCallState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let avail = ring.len().min(out.len());
+        let aligned = avail - (avail % self.channels);
         if muted {
-            ring.drain(..avail);
+            ring.drain(..aligned);
             out.fill(0.0);
             self.output_level_bits.store(0, Ordering::Release);
             return;
         }
-        for slot in &mut out[..avail] {
+        for slot in &mut out[..aligned] {
             *slot = ring.pop_front().unwrap_or(0.0);
         }
-        out[avail..].fill(0.0);
-        let rms = compute_rms(&out[..avail]);
+        out[aligned..].fill(0.0);
+        let rms = compute_rms(&out[..aligned]);
         self.output_level_bits
             .store(rms.to_bits(), Ordering::Release);
     }
@@ -1003,5 +1012,27 @@ mod tests {
         // SAFETY: `raw` is a live `Cell<*mut pw_impl_module>` for the call.
         unsafe { on_aec_module_destroy(Rc::as_ptr(&raw).cast_mut().cast()) };
         assert!(raw.get().is_null());
+    }
+
+    #[test]
+    fn stereo_playback_push_and_pull_keep_channel_alignment() {
+        let state = SharedCallState::new(48_000, 2);
+        // Push 2 full stereo frames plus 1 trailing odd sample (must be ignored).
+        state.push_playback(&[0.25, -0.25, 0.5, -0.5, 0.99], 2);
+        state.push_playback(&[0.75, -0.75], 2);
+
+        // Pull into an odd-sized slice: only 1 whole frame (2 samples) is taken,
+        // leaving the remaining stereo frames phase-aligned.
+        let mut odd_out = [1.0f32; 3];
+        state.pull_playback(&mut odd_out);
+        for (actual, expected) in odd_out.iter().zip([0.25, -0.25, 0.0]) {
+            assert!((actual - expected).abs() < f32::EPSILON);
+        }
+
+        let mut rest = [0.0f32; 4];
+        state.pull_playback(&mut rest);
+        for (actual, expected) in rest.iter().zip([0.5, -0.5, 0.75, -0.75]) {
+            assert!((actual - expected).abs() < f32::EPSILON);
+        }
     }
 }
