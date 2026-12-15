@@ -32,7 +32,7 @@ use std::{
 use ::input::{self as libinput, Libinput};
 use anyhow::{Context, anyhow};
 use calloop::{
-    Interest, LoopHandle, Mode as Trigger, PostAction,
+    Interest, LoopHandle, Mode as Trigger, PostAction, RegistrationToken,
     channel::{self, Sender},
     generic::Generic,
 };
@@ -118,7 +118,7 @@ pub struct Tty {
     failed: Sender<Failed>,
     /// Whether the system power profile is `power-saver` (caps refresh <= 60 Hz seamlessly).
     power_saver: bool,
-    idle_refresh_armed: bool,
+    idle_refresh_timer: Option<(RegistrationToken, Instant)>,
     /// Declared after `device` and `screens` so KMS handles drop before libseat closes the card.
     _card_device: SeatFd,
 }
@@ -294,7 +294,7 @@ impl Tty {
             leases: Leases::new(display, &path),
             failed,
             power_saver: false,
-            idle_refresh_armed: false,
+            idle_refresh_timer: None,
             _card_device: card_device,
         })
     }

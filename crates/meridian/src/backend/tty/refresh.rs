@@ -206,16 +206,23 @@ impl VideoCadence {
         true
     }
 
-    fn steady_millihertz(&self, now: Instant, configured_period: Duration) -> Option<i32> {
+    fn steady_millihertz(
+        &self,
+        now: Instant,
+        configured_period: Duration,
+        hold_while_idle: bool,
+    ) -> Option<i32> {
         if self.counted < VIDEO_MIN_SAMPLES {
             return None;
         }
         let last = self.last_at?;
-        if now.saturating_duration_since(last) >= VIDEO_STOPPED {
-            return None;
-        }
         let quiet = self.quiet_since?;
         if now.saturating_duration_since(quiet) < IDLE_DWELL {
+            return None;
+        }
+        if now.saturating_duration_since(last) >= VIDEO_STOPPED
+            && !(hold_while_idle && last.saturating_duration_since(quiet) >= IDLE_DWELL)
+        {
             return None;
         }
         let samples = self.counted.min(VIDEO_SAMPLES);
@@ -253,19 +260,13 @@ impl VideoCadence {
 
     fn remaining_deadline(&self, now: Instant) -> Option<Duration> {
         let last = self.last_at?;
-        let since_last = now.saturating_duration_since(last);
-        if since_last >= VIDEO_STOPPED {
+        if now.saturating_duration_since(last) >= VIDEO_STOPPED {
             return None;
         }
-        let stop_remaining = VIDEO_STOPPED.saturating_sub(since_last);
-        let dwell_remaining = self
-            .quiet_since
-            .and_then(|quiet| IDLE_DWELL.checked_sub(now.saturating_duration_since(quiet)))
-            .filter(|remaining| !remaining.is_zero());
-        match dwell_remaining {
-            Some(dwell) => Some(dwell.min(stop_remaining)),
-            None => Some(stop_remaining).filter(|remaining| !remaining.is_zero()),
-        }
+        let quiet = self.quiet_since?;
+        IDLE_DWELL
+            .checked_sub(now.saturating_duration_since(quiet))
+            .filter(|remaining| !remaining.is_zero())
     }
 }
 
@@ -418,6 +419,9 @@ impl Policy {
     }
 
     pub(super) fn next_deadline(&self, now: Instant) -> Option<Duration> {
+        if self.probed && self.seamless.is_empty() {
+            return None;
+        }
         match (self.idle_remaining(now), self.video.remaining_deadline(now)) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -453,10 +457,11 @@ impl Policy {
         {
             return idle_step_down_candidate(ceiling, &self.seamless).unwrap_or(ceiling);
         }
-        if let Some(video_mhz) = self
-            .video
-            .steady_millihertz(inputs.now, mode_period(self.configured))
-        {
+        if let Some(video_mhz) = self.video.steady_millihertz(
+            inputs.now,
+            mode_period(self.configured),
+            self.idle_since.is_some(),
+        ) {
             return video_step_down_candidate(ceiling, &self.seamless, video_mhz)
                 .unwrap_or(ceiling);
         }
@@ -1130,5 +1135,90 @@ mod tests {
             }),
             m120
         );
+    }
+
+    #[test]
+    fn quiet_video_pause_holds_step_down_until_idle_dwell_without_bounce() {
+        let m120 = fake_mode(1800, 2880, 120);
+        let m60 = fake_mode(1800, 2880, 60);
+        let m30 = fake_mode(1800, 2880, 30);
+        let t0 = Instant::now();
+
+        let mut policy = Policy::new(m120);
+        policy.seamless = vec![m60, m30];
+        policy.probed = true;
+
+        let after_dwell = feed_steady_video(
+            &mut policy,
+            WindowId(11),
+            t0,
+            60_000,
+            IDLE_DWELL + Duration::from_millis(100),
+            true,
+        );
+        assert!(policy.note_idle(after_dwell));
+        // Steady playback does not schedule 300 ms VIDEO_STOPPED timer wakeups.
+        assert_eq!(policy.next_deadline(after_dwell), Some(IDLE_DWELL));
+
+        // Pausing quietly holds 60 Hz across VIDEO_STOPPED and transitions straight to 30 Hz at IDLE_DWELL.
+        for offset in [
+            VIDEO_STOPPED,
+            Duration::from_millis(500),
+            IDLE_DWELL.saturating_sub(Duration::from_millis(50)),
+        ] {
+            assert_eq!(
+                policy.target_mode(TargetInputs {
+                    adaptive_enabled: true,
+                    ..inputs(after_dwell + offset)
+                }),
+                m60,
+                "offset={offset:?}"
+            );
+        }
+        assert_eq!(
+            policy.target_mode(TargetInputs {
+                adaptive_enabled: true,
+                ..inputs(after_dwell + IDLE_DWELL)
+            }),
+            m30
+        );
+
+        // Non-video visual activity after VIDEO_STOPPED restores 120 Hz immediately.
+        let mut interrupted = policy.clone();
+        interrupted.note_activity();
+        assert_eq!(
+            interrupted.target_mode(TargetInputs {
+                adaptive_enabled: true,
+                ..inputs(after_dwell + VIDEO_STOPPED + Duration::from_millis(100))
+            }),
+            m120
+        );
+
+        // Video that stopped before reaching IDLE_DWELL never falsely promotes to 60 Hz.
+        let mut short = Policy::new(m120);
+        short.seamless = vec![m60, m30];
+        short.probed = true;
+        let stopped_early = feed_steady_video(
+            &mut short,
+            WindowId(12),
+            t0,
+            60_000,
+            Duration::from_secs(1),
+            true,
+        );
+        assert!(short.note_idle(stopped_early));
+        assert_eq!(
+            short.target_mode(TargetInputs {
+                adaptive_enabled: true,
+                ..inputs(t0 + IDLE_DWELL + Duration::from_millis(100))
+            }),
+            m120
+        );
+
+        // Probed display without seamless lower modes schedules no idle timer.
+        let mut single = Policy::new(m120);
+        single.probed = true;
+        assert!(single.note_idle(t0));
+        assert_eq!(single.next_deadline(t0), None);
     }
 }

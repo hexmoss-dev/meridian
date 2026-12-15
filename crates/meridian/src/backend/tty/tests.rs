@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use super::super::rhythm::Rhythm;
 use super::{
-    flips::{cadence_for, flip_shown_timestamp, should_arm_idle_refresh},
+    flips::{cadence_for, flip_shown_timestamp, should_arm_idle_refresh, should_rearm_idle_timer},
     pacing::{Lead, drawn_for, hitch},
     refresh::{self, FrameActivity, IDLE_DWELL, Policy, TargetInputs},
     render::{pre_paint_activity, select_frame_elements},
@@ -223,4 +223,45 @@ fn pre_paint_refresh_policy_restores_period_before_target_show_time() {
     assert_eq!(stale_at - stepped_at, old_period);
     assert_eq!(active_at - stepped_at, restored_period);
     assert!(stale_at - active_at > Duration::from_millis(20));
+}
+
+#[test]
+fn shorter_idle_deadline_preempts_longer_armed_timer() {
+    let t0 = Instant::now();
+    let long_due = t0 + IDLE_DWELL;
+    let short_due = t0 + Duration::from_millis(300);
+
+    assert!(should_rearm_idle_timer(None, long_due));
+    assert!(!should_rearm_idle_timer(Some(long_due), long_due));
+    assert!(!should_rearm_idle_timer(
+        Some(long_due),
+        long_due + Duration::from_millis(100)
+    ));
+    assert!(should_rearm_idle_timer(Some(long_due), short_due));
+
+    let m120 = refresh::fake_mode(1800, 2880, 120);
+    let m60 = refresh::fake_mode(1800, 2880, 60);
+    let mut output_a = Policy::new(m120);
+    output_a.set_probed_for_test(vec![m60]);
+    let mut output_b = Policy::new(m120);
+    output_b.set_probed_for_test(vec![m60]);
+
+    // Output A became idle now (2 s deadline); output B has video 300 ms shy of IDLE_DWELL.
+    let now = t0 + IDLE_DWELL.saturating_sub(Duration::from_millis(300));
+    assert!(output_a.note_idle(now));
+    let mut at = t0;
+    let mut frame = 1u64;
+    while at < now {
+        output_b.note_video_candidate(crate::window::WindowId(4), frame, at, true);
+        at = (at + Duration::from_millis(33)).min(now);
+        frame += 1;
+    }
+    output_b.note_video_candidate(crate::window::WindowId(4), frame, now, true);
+    assert!(output_b.note_idle(now));
+
+    let a_due = now + output_a.next_deadline(now).expect("output A deadline");
+    let b_due = now + output_b.next_deadline(now).expect("output B deadline");
+    let combined_due = a_due.min(b_due);
+    assert_eq!(b_due - now, Duration::from_millis(300));
+    assert!(should_rearm_idle_timer(Some(a_due), combined_due));
 }

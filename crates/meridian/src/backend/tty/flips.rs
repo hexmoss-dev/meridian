@@ -102,6 +102,9 @@ impl State {
                 },
             );
         }
+        if !adaptive_enabled {
+            disarm_idle_refresh(tty);
+        }
         if changed {
             if note_input {
                 self.queue_frame();
@@ -130,16 +133,7 @@ impl State {
         let Some(delay) = next_due else {
             return;
         };
-        if tty.idle_refresh_armed {
-            return;
-        }
-        tty.idle_refresh_armed = true;
-        let _ = tty
-            .handle
-            .insert_source(Timer::from_duration(delay), |_, (), state| {
-                state.tty_idle_refresh();
-                TimeoutAction::Drop
-            });
+        arm_idle_refresh_at(tty, now + delay);
     }
 
     fn tty_idle_refresh(&mut self) {
@@ -147,7 +141,7 @@ impl State {
         let crate::backend::Backend::Tty(tty) = &mut self.backend else {
             return;
         };
-        tty.idle_refresh_armed = false;
+        tty.idle_refresh_timer = None;
         let adaptive_enabled = self.shell.desktop.idle_refresh_step_down;
         let animating = self.shell.animating();
         if !adaptive_enabled || animating {
@@ -176,13 +170,7 @@ impl State {
             }
         }
         if let Some(delay) = next_due {
-            tty.idle_refresh_armed = true;
-            let _ = tty
-                .handle
-                .insert_source(Timer::from_duration(delay), |_, (), state| {
-                    state.tty_idle_refresh();
-                    TimeoutAction::Drop
-                });
+            arm_idle_refresh_at(tty, now + delay);
         }
         if changed {
             self.queue_refresh_frame();
@@ -346,6 +334,33 @@ pub(super) fn should_arm_idle_refresh(
     suppressed: bool,
 ) -> bool {
     adaptive_enabled && !animating && !suppressed
+}
+
+pub(super) fn should_rearm_idle_timer(armed_due: Option<Instant>, wanted_due: Instant) -> bool {
+    armed_due.is_none_or(|armed| wanted_due < armed)
+}
+
+fn disarm_idle_refresh(tty: &mut super::Tty) {
+    if let Some((token, _)) = tty.idle_refresh_timer.take() {
+        tty.handle.remove(token);
+    }
+}
+
+fn arm_idle_refresh_at(tty: &mut super::Tty, due: Instant) {
+    let armed_due = tty.idle_refresh_timer.map(|(_, at)| at);
+    if !should_rearm_idle_timer(armed_due, due) {
+        return;
+    }
+    disarm_idle_refresh(tty);
+    if let Ok(token) = tty
+        .handle
+        .insert_source(Timer::from_deadline(due), |_, (), state| {
+            state.tty_idle_refresh();
+            TimeoutAction::Drop
+        })
+    {
+        tty.idle_refresh_timer = Some((token, due));
+    }
 }
 
 fn send_flip_feedback(feedback: Presented, screen: &Screen, sequence: u32, hw_clock: bool) {
