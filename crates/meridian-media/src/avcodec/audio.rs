@@ -38,6 +38,14 @@ struct AvChannelLayout {
     opaque: *mut c_void,
 }
 
+/// `AVBufferRef` (`libavutil` 57 and later, where `size` is `size_t`).
+#[repr(C)]
+struct AvBufferRefHead {
+    buffer: *mut c_void,
+    data: *mut u8,
+    size: usize,
+}
+
 /// Entry points the audio decoder needs beyond the shared decoder API; they
 /// exist from `libavutil` 57.24 (`av_opt_get_chlayout`) on.
 pub(super) struct AudioApi {
@@ -51,6 +59,7 @@ pub(super) struct AudioApi {
     opt_get_chlayout:
         unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *mut AvChannelLayout) -> c_int,
     channel_layout_uninit: unsafe extern "C" fn(*mut AvChannelLayout),
+    frame_get_plane_buffer: unsafe extern "C" fn(*const c_void, c_int) -> *const AvBufferRefHead,
 }
 
 impl AudioApi {
@@ -64,6 +73,7 @@ impl AudioApi {
             opt_get_int: load_symbol(lib, b"av_opt_get_int\0")?,
             opt_get_chlayout: load_symbol(lib, b"av_opt_get_chlayout\0")?,
             channel_layout_uninit: load_symbol(lib, b"av_channel_layout_uninit\0")?,
+            frame_get_plane_buffer: load_symbol(lib, b"av_frame_get_plane_buffer\0")?,
         })
     }
 
@@ -153,6 +163,21 @@ impl AudioApi {
             .filter(|&count| count <= MAX_CHANNELS)
             .ok_or(AvcodecError::UnsupportedFrame(channels))?;
         Ok((rate, channels))
+    }
+
+    fn plane_buffer(&self, frame: *const c_void, plane: usize) -> Option<(*const u8, usize)> {
+        let plane = c_int::try_from(plane).ok()?;
+        // SAFETY: `frame` is a valid decoded `AVFrame`; `av_frame_get_plane_buffer`
+        // checks `plane` against the frame's own channel count before indexing
+        // `extended_data` and returns NULL when out of range.
+        let buf = unsafe { (self.frame_get_plane_buffer)(frame, plane) };
+        if buf.is_null() {
+            return None;
+        }
+        // SAFETY: `buf` is a non-null `AVBufferRef` owned by `frame` until unref,
+        // and `AudioApi` requires `libavutil` >= 57.24 where `size` is `size_t`.
+        let (data, size) = unsafe { ((*buf).data.cast_const(), (*buf).size) };
+        (!data.is_null()).then_some((data, size))
     }
 }
 
@@ -302,45 +327,121 @@ impl AvcodecAudio {
     }
 
     fn append_frame(&mut self, out: &mut Vec<f32>) -> Result<(), AvcodecError> {
-        let (sample_rate, channels) = self.audio.format(self.session.ctx)?;
-        if channels == 0 || (sample_rate == 0 && self.sample_rate == 0) {
+        let (sample_rate, ctx_channels) = self.audio.format(self.session.ctx)?;
+        if sample_rate == 0 && self.sample_rate == 0 {
             return Err(AvcodecError::UnsupportedFrame(0));
         }
         if sample_rate > 0 {
             self.sample_rate = sample_rate;
         }
-        self.channels = channels;
         let fields = self.session.frame_fields();
-        let (kind, planar, frames, planes) = validate_audio_frame(&fields, channels)?;
-        out.reserve(frames * channels);
-        for frame in 0..frames {
-            for channel in 0..channels {
-                let (plane, index) = if planar {
-                    (planes[channel], frame)
+        if fields.nb_samples == 0 {
+            return Ok(());
+        }
+        let frame_ptr = self.session.frame.cast_const();
+        let validated = validate_audio_frame(&fields, ctx_channels, |plane| {
+            self.audio.plane_buffer(frame_ptr, plane)
+        })?;
+        self.channels = validated.channels;
+        out.reserve(validated.frames * validated.channels);
+        for frame in 0..validated.frames {
+            for channel in 0..validated.channels {
+                let (plane, index) = if validated.planar {
+                    (validated.planes[channel], frame)
                 } else {
-                    (planes[0], frame * channels + channel)
+                    (validated.planes[0], frame * validated.channels + channel)
                 };
-                // SAFETY: `validate_audio_frame` verified `linesize[0]` covers every
-                // indexed sample in each plane, and `fields` remains valid until unref.
-                out.push(unsafe { kind.read(plane, index) });
+                // SAFETY: `validate_audio_frame` verified both `linesize[0]` and the
+                // backing `AVBufferRef` cover every indexed sample until unref.
+                out.push(unsafe { validated.kind.read(plane, index) });
             }
         }
         Ok(())
     }
 }
 
-fn validate_audio_frame(
-    fields: &FrameFields,
+struct ValidatedAudioFrame {
+    kind: SampleKind,
+    planar: bool,
     channels: usize,
-) -> Result<(SampleKind, bool, usize, Vec<*const u8>), AvcodecError> {
-    if channels == 0 || channels > MAX_CHANNELS {
+    frames: usize,
+    planes: Vec<*const u8>,
+}
+
+fn plane_within_buffer(
+    plane_ptr: *const u8,
+    required_bytes: usize,
+    buf_data: *const u8,
+    buf_size: usize,
+) -> bool {
+    let ptr = plane_ptr as usize;
+    let start = buf_data as usize;
+    let Some(end) = start.checked_add(buf_size) else {
+        return false;
+    };
+    let Some(needed_end) = ptr.checked_add(required_bytes) else {
+        return false;
+    };
+    ptr >= start && needed_end <= end
+}
+
+fn resolve_frame_channels(
+    planar: bool,
+    ctx_channels: usize,
+    plane_buffer: &impl Fn(usize) -> Option<(*const u8, usize)>,
+) -> Option<usize> {
+    if !planar {
+        return (1..=MAX_CHANNELS)
+            .contains(&ctx_channels)
+            .then_some(ctx_channels);
+    }
+    let count = (0..=MAX_CHANNELS)
+        .take_while(|&plane| plane_buffer(plane).is_some())
+        .count();
+    (1..=MAX_CHANNELS).contains(&count).then_some(count)
+}
+
+fn collect_validated_planes(
+    fields: &FrameFields,
+    plane_count: usize,
+    required_bytes: usize,
+    plane_buffer: &impl Fn(usize) -> Option<(*const u8, usize)>,
+) -> Result<Vec<*const u8>, AvcodecError> {
+    if fields.extended_data.is_null() {
         return Err(AvcodecError::UnsupportedFrame(fields.format));
     }
+    // `AVFrame.data` holds 8 inline pointers; >8 planar channels require a
+    // separate heap allocation in `extended_data`.
+    if plane_count > fields.data.len() && fields.extended_data.cast_const() == fields.data_ptr {
+        return Err(AvcodecError::UnsupportedFrame(fields.format));
+    }
+    let mut planes = Vec::with_capacity(plane_count);
+    for plane in 0..plane_count {
+        let (buf_data, buf_size) =
+            plane_buffer(plane).ok_or(AvcodecError::UnsupportedFrame(fields.format))?;
+        // SAFETY: `plane_buffer(plane)` succeeded via `av_frame_get_plane_buffer`,
+        // proving `plane` is within the frame's own channel count and `extended_data`.
+        let ptr = unsafe { (*fields.extended_data.add(plane)).cast_const() };
+        if ptr.is_null() || !plane_within_buffer(ptr, required_bytes, buf_data, buf_size) {
+            return Err(AvcodecError::UnsupportedFrame(fields.format));
+        }
+        planes.push(ptr);
+    }
+    Ok(planes)
+}
+
+fn validate_audio_frame(
+    fields: &FrameFields,
+    ctx_channels: usize,
+    plane_buffer: impl Fn(usize) -> Option<(*const u8, usize)>,
+) -> Result<ValidatedAudioFrame, AvcodecError> {
     let (kind, planar) = SampleKind::from_format(fields.format)
         .ok_or(AvcodecError::UnsupportedFrame(fields.format))?;
     let frames = usize::try_from(fields.nb_samples)
         .ok()
         .filter(|&count| count <= MAX_FRAME_SAMPLES)
+        .ok_or(AvcodecError::UnsupportedFrame(fields.format))?;
+    let channels = resolve_frame_channels(planar, ctx_channels, &plane_buffer)
         .ok_or(AvcodecError::UnsupportedFrame(fields.format))?;
     let plane_count = if planar { channels } else { 1 };
     let per_plane_samples = if planar {
@@ -359,23 +460,14 @@ fn validate_audio_frame(
     if linesize < required_bytes {
         return Err(AvcodecError::UnsupportedFrame(fields.format));
     }
-    if fields.extended_data.is_null() {
-        return Err(AvcodecError::UnsupportedFrame(fields.format));
-    }
-    // `AVFrame.data` holds 8 plane pointers; >8 planar channels require a
-    // separate `extended_data` allocation.
-    if plane_count > fields.data.len() && fields.extended_data.cast_const() == fields.data_ptr {
-        return Err(AvcodecError::UnsupportedFrame(fields.format));
-    }
-    // SAFETY: `extended_data` points to `plane_count` plane pointers for this
-    // frame (either the 8-slot `AVFrame.data` array or a larger heap table).
-    let planes: Vec<*const u8> = (0..plane_count)
-        .map(|plane| unsafe { (*fields.extended_data.add(plane)).cast_const() })
-        .collect();
-    if planes.iter().any(|plane| plane.is_null()) {
-        return Err(AvcodecError::UnsupportedFrame(fields.format));
-    }
-    Ok((kind, planar, frames, planes))
+    let planes = collect_validated_planes(fields, plane_count, required_bytes, &plane_buffer)?;
+    Ok(ValidatedAudioFrame {
+        kind,
+        planar,
+        channels,
+        frames,
+        planes,
+    })
 }
 
 #[cfg(test)]
@@ -409,6 +501,88 @@ mod tests {
             24
         );
         assert_eq!(std::mem::size_of::<AvChannelLayout>(), 24);
+        assert_eq!(std::mem::offset_of!(AvBufferRefHead, data), 8);
+        assert_eq!(std::mem::offset_of!(AvBufferRefHead, size), 16);
+        assert_eq!(std::mem::size_of::<AvBufferRefHead>(), 24);
+    }
+
+    #[test]
+    fn validate_audio_frame_uses_frame_plane_count_and_checks_buffer_bounds() {
+        let mut storage = [0u8; 64];
+        let mut heap_planes = [storage.as_mut_ptr(); 9];
+        let mut inline_data = [ptr::null_mut::<u8>(); 8];
+        inline_data[0] = storage.as_mut_ptr();
+        inline_data[1] = storage.as_mut_ptr();
+        let data_ptr = inline_data.as_ptr();
+
+        // Mid-stream planar channel count increase: AVCodecContext reports 10
+        // channels while the buffered AVFrame has only 9 heap-allocated planes.
+        let planar_frame = FrameFields {
+            data: inline_data,
+            data_ptr,
+            linesize: [16, 0, 0, 0, 0, 0, 0, 0],
+            extended_data: heap_planes.as_mut_ptr(),
+            width: 0,
+            height: 0,
+            nb_samples: 4,
+            format: 8, // FLTP
+            pts: 0,
+        };
+        let validated = validate_audio_frame(&planar_frame, 10, |plane| {
+            (plane < heap_planes.len()).then_some((storage.as_ptr(), storage.len()))
+        })
+        .expect("uses the frame's own 9 planes instead of reading plane 9 OOB");
+        assert_eq!(validated.channels, 9);
+        assert_eq!(validated.planes.len(), 9);
+
+        // Inline 8-slot AVFrame.data must still be rejected for >8 planar channels.
+        let bad_inline = FrameFields {
+            extended_data: inline_data.as_mut_ptr(),
+            ..planar_frame
+        };
+        assert!(
+            validate_audio_frame(&bad_inline, 10, |plane| {
+                (plane < 9).then_some((storage.as_ptr(), storage.len()))
+            })
+            .is_err()
+        );
+
+        // Interleaved S16: linesize and AVBufferRef must cover frames * channels * 2.
+        let interleaved = FrameFields {
+            data: inline_data,
+            data_ptr,
+            linesize: [32, 0, 0, 0, 0, 0, 0, 0],
+            extended_data: inline_data.as_mut_ptr(),
+            width: 0,
+            height: 0,
+            nb_samples: 8,
+            format: 1, // S16
+            pts: 0,
+        };
+        assert!(
+            validate_audio_frame(&interleaved, 2, |plane| {
+                (plane == 0).then_some((storage.as_ptr(), 32))
+            })
+            .is_ok()
+        );
+        // Context grew to 4 channels (64 bytes needed) while frame buffer has 32 bytes.
+        assert!(
+            validate_audio_frame(&interleaved, 4, |plane| {
+                (plane == 0).then_some((storage.as_ptr(), 32))
+            })
+            .is_err()
+        );
+        // Short linesize rejected even when backing buffer is large.
+        let short_linesize = FrameFields {
+            linesize: [16, 0, 0, 0, 0, 0, 0, 0],
+            ..interleaved
+        };
+        assert!(
+            validate_audio_frame(&short_linesize, 2, |plane| {
+                (plane == 0).then_some((storage.as_ptr(), 64))
+            })
+            .is_err()
+        );
     }
 
     #[test]
@@ -432,14 +606,25 @@ mod tests {
         };
 
         // Interleaved S16 (format 1), 8 frames * 2 channels * 2 bytes = 32 bytes required.
-        assert!(validate_audio_frame(&make(1, 8, 32), 2).is_ok());
-        assert!(validate_audio_frame(&make(1, 8, 16), 2).is_err());
-        assert!(validate_audio_frame(&make(1, 8, -4), 2).is_err());
+        let one_buf = |plane| (plane == 0).then_some((storage.as_ptr(), storage.len()));
+        assert!(validate_audio_frame(&make(1, 8, 32), 2, one_buf).is_ok());
+        assert!(validate_audio_frame(&make(1, 8, 16), 2, one_buf).is_err());
+        assert!(validate_audio_frame(&make(1, 8, -4), 2, one_buf).is_err());
 
         // Planar F32 (format 8): 10 channels cannot point into 8-slot inline AVFrame.data.
-        assert!(validate_audio_frame(&make(8, 4, 16), 10).is_err());
+        assert!(
+            validate_audio_frame(&make(8, 4, 16), 10, |plane| {
+                (plane < 10).then_some((storage.as_ptr(), storage.len()))
+            })
+            .is_err()
+        );
         // Planar F32: 4 channels with only 2 non-null planes must be rejected.
-        assert!(validate_audio_frame(&make(8, 4, 16), 4).is_err());
+        assert!(
+            validate_audio_frame(&make(8, 4, 16), 4, |plane| {
+                (plane < 4).then_some((storage.as_ptr(), storage.len()))
+            })
+            .is_err()
+        );
     }
 
     #[test]

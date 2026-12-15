@@ -430,7 +430,7 @@ impl Session {
                     let f = &*self.frame.cast::<AvFrameHeadV60>();
                     FrameFields {
                         data: f.data,
-                        data_ptr: ptr::addr_of!(f.data).cast(),
+                        data_ptr: (&raw const f.data).cast(),
                         linesize: f.linesize,
                         extended_data: f.extended_data,
                         width: f.width,
@@ -444,7 +444,7 @@ impl Session {
                     let f = &*self.frame.cast::<AvFrameHeadV59>();
                     FrameFields {
                         data: f.data,
-                        data_ptr: ptr::addr_of!(f.data).cast(),
+                        data_ptr: (&raw const f.data).cast(),
                         linesize: f.linesize,
                         extended_data: f.extended_data,
                         width: f.width,
