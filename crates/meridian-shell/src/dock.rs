@@ -45,6 +45,7 @@ use crate::{
     room,
     search_card::SearchCard,
     system_monitor,
+    transfers::TransferKey,
     wayland::{Change, ListenerId, Rect},
 };
 
@@ -115,6 +116,9 @@ impl Drop for Dock {
         self.shell.wayland.disconnect(listeners.wayland);
         self.shell.apps.disconnect(listeners.apps);
         self.shell.drives.disconnect(listeners.devices);
+        if let Some(id) = self.app.with(|row| row.transfers_following) {
+            self.shell.transfers.unfollow(id);
+        }
         if self
             .app
             .with(|row| row.told_reach.is_some_and(|reach| reach > 0))
@@ -207,6 +211,9 @@ enum Message {
     TrashFull(bool),
     Readings,
     NowPlaying(now_playing::Event),
+    Transfers,
+    CancelTransfer(TransferKey),
+    OpenTransfer(TransferKey),
     Program(String, program::Event),
     AppletSized(String, f32),
     FolderRead(String, Rc<stack::Read>),
@@ -304,6 +311,7 @@ struct Row {
     readings: Option<monitor::Following>,
     looks: HashMap<String, now_playing::Look>,
     playback: Option<now_playing::Playback<Message>>,
+    transfers_following: Option<u64>,
     programs: HashMap<String, program::Applet<Message>>,
     busy_devices: devices::BusyDevices,
     device_prompts: devices::DevicePrompts,
@@ -365,6 +373,7 @@ impl Row {
             readings: None,
             looks: HashMap::new(),
             playback: None,
+            transfers_following: None,
             programs: HashMap::new(),
             busy_devices: devices::BusyDevices::default(),
             device_prompts: devices::DevicePrompts::default(),
@@ -957,6 +966,9 @@ impl Component for Row {
             Message::AppletSettings => self.applet_settings_changed(),
             Message::Readings => self.readings_came(),
             Message::NowPlaying(event) => self.now_playing(event),
+            Message::Transfers => self.transfers_changed(),
+            Message::CancelTransfer(key) => self.cancel_transfer(&key),
+            Message::OpenTransfer(key) => self.open_transfer(&key),
             Message::Program(key, event) => self.program_heard(&key, event),
             Message::AppletSized(key, width) => self.applet_sized(&key, width),
             Message::Enabled(enabled) => {

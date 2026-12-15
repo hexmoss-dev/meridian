@@ -4000,3 +4000,73 @@ fn a_transparent_dock_s_line_is_dark_over_light_and_light_over_dark() {
             .any(|pixel| pixel.iter().all(|&channel| channel > 30))
     });
 }
+
+#[test]
+fn transfers_applet_hides_when_idle_shows_on_report_and_cleans_up_on_disconnect() {
+    let dock = Dock::start_with(Dock::builder().config::<groups::Dock>(|dock| {
+        dock.applets = list(&["apps", "separator", "transfers", "trash"]);
+    }));
+    let before = dock.plate_ends();
+
+    let report =
+        |conn: &zbus::blocking::Connection, id: &str, title: &str, progress: f64| -> bool {
+            let info: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::from([
+                ("title", zbus::zvariant::Value::from(title)),
+                ("detail", zbus::zvariant::Value::from("10 MB of 100 MB")),
+                ("progress", zbus::zvariant::Value::from(progress)),
+                ("can-open", zbus::zvariant::Value::from(true)),
+            ]);
+            conn.call_method(
+                Some("io.github.meridian_de.Shell"),
+                "/io/github/meridian_de/Transfers",
+                Some("io.github.meridian_de.Transfers"),
+                "Report",
+                &(id, info),
+            )
+            .expect("Report call")
+            .body()
+            .deserialize()
+            .expect("shown bool")
+        };
+
+    let client_a = dock.session.session_bus().connect();
+    let client_b = dock.session.session_bus().connect();
+    assert!(report(&client_a, "1", "Copying archive.tar.zst", 0.4));
+
+    wait_until("transfers applet joins the dock", || {
+        let (left, right) = dock.plate_ends();
+        right - left > before.1 - before.0
+    });
+
+    // Caller isolation: client_b cannot remove client_a's transfer with the same id.
+    client_b
+        .call_method(
+            Some("io.github.meridian_de.Shell"),
+            "/io/github/meridian_de/Transfers",
+            Some("io.github.meridian_de.Transfers"),
+            "Remove",
+            &("1",),
+        )
+        .expect("Remove from other client");
+    dock.settle();
+    let (left, right) = dock.plate_ends();
+    assert!(
+        right - left > before.1 - before.0,
+        "another client must not remove client_a's transfer"
+    );
+
+    // Dropping client_a triggers NameOwnerChanged cleanup and hides the applet again.
+    drop(client_a);
+    wait_until("transfers applet leaves on client disconnect", || {
+        dock.plate_ends() == before
+    });
+
+    // Removing the transfers applet from dock config causes Report to return shown = false.
+    dock.session
+        .config()
+        .update::<groups::Dock>(|dock| dock.applets = list(&["apps", "separator", "trash"]))
+        .expect("dock config updated");
+    wait_until("Report returns shown = false when unplaced", || {
+        !report(&client_b, "2", "Extracting", 0.5)
+    });
+}

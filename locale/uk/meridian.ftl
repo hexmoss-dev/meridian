@@ -21,6 +21,7 @@ apps = Програми
 separator = Роздільник
 space = Проміжок
 minimized-windows = Згорнуті вікна
+transfers = Передачі
 folders = Теки
 drives = Накопичувачі
 trash = Кошик
@@ -45,6 +46,7 @@ the-apps-pinned-then-those-with = Закріплені програми, а да
 a-line-between-what-is-on = Лінія між елементами з обох боків
 keeps-applets-off-a-camera-or = Відсуває аплети від камери або заокругленого кута
 a-picture-of-each-window-minimized = Мініатюра кожного згорнутого вікна
+file-copies-moves-and-archives = Копіювання, переміщення та архіви під час виконання
 downloads-and-the-folders-added-each = Завантаження та додані теки з переходом до найновіших файлів
 the-drives-plugged-in-ejected-from = Підключені накопичувачі з вийманням через меню
 what-was-thrown-away-to-open = Видалені файли, які можна переглянути або очистити
@@ -161,6 +163,13 @@ count-notification =
         [few] { $count } сповіщення
         [many] { $count } сповіщень
        *[other] { $count } сповіщень
+    }
+count-transfer =
+    { $count ->
+        [one] { $count } передача
+        [few] { $count } передачі
+        [many] { $count } передач
+       *[other] { $count } передач
     }
 the-user-name-is-not-one = Неприпустиме ім'я користувача
 the-password-is-not-one-pam = Неприпустимий пароль
