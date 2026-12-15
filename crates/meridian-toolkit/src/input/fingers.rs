@@ -34,7 +34,7 @@ impl Fingers {
         self.pace = pace;
     }
 
-    pub(super) fn motion_pace(&self) -> f64 {
+    pub(crate) fn motion_pace(&self) -> f64 {
         if self.pace > 0.0 { self.pace } else { 1.0 }
     }
 

@@ -123,6 +123,7 @@ fn render_editor_nodes<M>(
         hover_revealed: false,
         afresh: false,
         leaving: Leaving::Allowed,
+        mode: crate::draw::DrawMode::default(),
         scale: 1.0,
         now: Instant::now(),
         blinks_until: None,

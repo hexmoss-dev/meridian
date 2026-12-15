@@ -15,7 +15,9 @@ use meridian_motion::Spring;
 use meridian_style::{Choices, Style};
 use meridian_text::{FontData, Typesetter};
 
-use super::{Drawing, Fonts, Framed, Ids, Leaving, Pictures, Unnamed, curve, drawn, drawn_edits};
+use super::{
+    DrawMode, Drawing, Fonts, Framed, Ids, Leaving, Pictures, Unnamed, curve, drawn, drawn_edits,
+};
 use crate::{
     Widget, WidgetLayout, WidgetLook, WidgetMotion,
     entry::Secret,
@@ -50,6 +52,7 @@ struct Canvas {
     gone: Vec<Node<()>>,
     width: f32,
     now: Instant,
+    mode: DrawMode,
 }
 
 impl Canvas {
@@ -62,6 +65,7 @@ impl Canvas {
             gone: Vec::new(),
             width: 200.0,
             now: Instant::now(),
+            mode: DrawMode::default(),
         }
     }
 
@@ -118,6 +122,7 @@ impl Canvas {
             hover_revealed: false,
             afresh: false,
             leaving: Leaving::Allowed,
+            mode: self.mode,
             scale: 1.0,
             now: self.now,
             blinks_until: None,
@@ -257,6 +262,7 @@ fn draw_scheme_switch(canvas: &mut Canvas) -> Vec<Edit> {
         hover_revealed: false,
         afresh: true,
         leaving: Leaving::Allowed,
+        mode: canvas.mode,
         scale: 1.0,
         now: canvas.now,
         blinks_until: None,

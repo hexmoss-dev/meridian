@@ -11,7 +11,10 @@ use super::{
     Drawing, Fade, PULSE_DIMS, PULSE_SECONDS, SLIDE_WAIT, Slot, curve,
     look::{shut, unfolds},
 };
-use crate::tree::{Node, Shown};
+use crate::{
+    tree::{Node, Shown},
+    view::Arrival,
+};
 
 const ATTENTION_ALPHA: f32 = 0.28;
 const ATTENTION_PERIOD: f32 = 0.75;
@@ -59,30 +62,67 @@ impl Drawing<'_> {
         &mut self,
         slot: &mut Slot,
         group: &NodeData,
-        from: Point,
+        arrival: Arrival,
         grown: (Point, Point),
         spring: Option<Spring>,
-    ) {
+        wants_cookies: bool,
+    ) -> Vec<(Channel, u32)> {
+        if self.mode.reduced_motion {
+            return Vec::new();
+        }
         let (Some(target), Some(scale)) = (
             group.channel(Channel::Translation),
             group.channel(Channel::Scale),
         ) else {
-            return;
+            return Vec::new();
         };
         let (translation, grown) = grown;
         let mut away = group.clone();
         away.set_channel(
             Channel::Translation,
-            [translation.x + from.x, translation.y + from.y, 0.0, 0.0],
+            [
+                translation.x + arrival.from.x,
+                translation.y + arrival.from.y,
+                0.0,
+                0.0,
+            ],
         );
         away.set_channel(Channel::Scale, [grown.x, grown.y, 0.0, 0.0]);
         let turn = group.channel(Channel::Turn).unwrap_or_default();
         away.set_channel(Channel::Turn, [0.0; 4]);
+        let target_opacity = group.channel(Channel::Opacity);
+        if let Some(start_opacity) = arrival.opacity {
+            away.set_channel(Channel::Opacity, [start_opacity, 0.0, 0.0, 0.0]);
+        }
         self.send(slot, away);
-        let spring = spring.unwrap_or(Spring::SWIFT);
-        self.animate(slot, Channel::Translation, target, curve(spring), 0);
-        self.animate(slot, Channel::Scale, scale, curve(spring), 0);
-        self.animate(slot, Channel::Turn, turn, curve(spring), 0);
+        let along = curve(spring.unwrap_or(Spring::SWIFT));
+        let mut cookies = Vec::new();
+        let goals = [
+            (Channel::Translation, Some(target)),
+            (Channel::Scale, Some(scale)),
+            (Channel::Turn, Some(turn)),
+            (Channel::Opacity, arrival.opacity.and(target_opacity)),
+        ];
+        for (channel, goal) in goals {
+            let Some(goal) = goal else {
+                continue;
+            };
+            if slot
+                .as_ref()
+                .is_none_or(|(_, sent)| sent.channel(channel) == Some(goal))
+            {
+                continue;
+            }
+            let cookie = if wants_cookies {
+                let next = self.ids.cookie();
+                cookies.push((channel, next));
+                next
+            } else {
+                0
+            };
+            self.animate(slot, channel, goal, along, cookie);
+        }
+        cookies
     }
 
     pub(super) fn shake(&mut self, slot: &mut Slot, target: [f32; 4]) {

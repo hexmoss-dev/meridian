@@ -599,11 +599,19 @@ pub(crate) struct Look {
     pub(crate) pulse: bool,
     pub(crate) pulse_phase: Option<f32>,
     pub(crate) attention: u32,
-    pub(crate) arrival: Option<(Point, f32, Key)>,
+    pub(crate) arrival: Option<Arrival>,
     pub(crate) folds: bool,
     pub(crate) fade: Option<FadeTransition>,
     pub(crate) fade_on_load: Option<Spring>,
     pub(crate) held: Option<Point>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Arrival {
+    pub(crate) from: Point,
+    pub(crate) scale: f32,
+    pub(crate) opacity: Option<f32>,
+    pub(crate) key: Key,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -5,7 +5,7 @@ use std::hash::Hash;
 use meridian_canvas::{Point, Sine};
 use meridian_motion::Spring;
 
-use crate::view::{FadeTransition, Key, Leap, Length, Wave, Widget};
+use crate::view::{Arrival, FadeTransition, Key, Leap, Length, Wave, Widget};
 
 /// How a widget moves and changes: transitions, entrances, and compositor springs.
 ///
@@ -135,15 +135,21 @@ pub trait WidgetMotion: Widget {
     /// `arrival` is another, there at once and gliding to its place on its
     /// spring: what is let go of somewhere going into its place from there.
     /// It comes at the scale [`WidgetMotion::enter_scaled`] gives it too,
-    /// and unturned, turning as it goes.
+    /// from any [`WidgetMotion::enter_opacity`], and unturned, turning as it
+    /// goes.
     #[must_use]
     fn enter_from(self, x: impl Into<Length>, y: impl Into<Length>, arrival: impl Hash) -> Self {
         let x = x.into().0;
         let y = y.into().0;
         self.with_view(move |mut view| {
             let look = view.look_mut();
-            let scale = look.arrival.map_or(1.0, |(_, scale, _)| scale);
-            look.arrival = Some((Point { x, y }, scale, Key::of(arrival)));
+            let existing = look.arrival;
+            look.arrival = Some(Arrival {
+                from: Point { x, y },
+                scale: existing.map_or(1.0, |a| a.scale),
+                opacity: existing.and_then(|a| a.opacity),
+                key: Key::of(arrival),
+            });
             view
         })
     }
@@ -156,10 +162,32 @@ pub trait WidgetMotion: Widget {
     fn enter_scaled(self, scale: f32, arrival: impl Hash) -> Self {
         self.with_view(move |mut view| {
             let look = view.look_mut();
-            let from = look
-                .arrival
-                .map_or_else(Point::default, |(from, _, _)| from);
-            look.arrival = Some((from, scale, Key::of(arrival)));
+            let existing = look.arrival;
+            look.arrival = Some(Arrival {
+                from: existing.map_or_else(Point::default, |a| a.from),
+                scale,
+                opacity: existing.and_then(|a| a.opacity),
+                key: Key::of(arrival),
+            });
+            view
+        })
+    }
+
+    /// Has it fade in from `from` opacity (`0.0` to `1.0`) to its own opacity
+    /// each time `arrival` is another, gliding on its spring on first draw as
+    /// well as later draws. Snaps immediately under reduced motion.
+    #[must_use]
+    fn enter_opacity(self, from: f32, arrival: impl Hash) -> Self {
+        let from = from.clamp(0.0, 1.0);
+        self.with_view(move |mut view| {
+            let look = view.look_mut();
+            let existing = look.arrival;
+            look.arrival = Some(Arrival {
+                from: existing.map_or_else(Point::default, |a| a.from),
+                scale: existing.map_or(1.0, |a| a.scale),
+                opacity: Some(from),
+                key: Key::of(arrival),
+            });
             view
         })
     }

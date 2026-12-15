@@ -21,7 +21,7 @@ use super::{ClosingPopup, Drawn, Heard, KeysHeld, On, Popup, describe::placement
 use crate::{
     controls,
     display::Display,
-    draw::{Drawing, Fade},
+    draw::{DrawMode, Drawing, Fade},
     focus,
     focus::Clip,
     input,
@@ -823,6 +823,9 @@ impl Drawn {
                     crate::draw::Leaving::Canceled
                 } else {
                     crate::draw::Leaving::Allowed
+                },
+                mode: DrawMode {
+                    reduced_motion: self.fingers.motion_pace().is_infinite(),
                 },
                 scale: on.surface.scale(),
                 now: Instant::now(),

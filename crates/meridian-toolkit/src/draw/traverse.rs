@@ -422,7 +422,7 @@ impl Drawing<'_> {
         let faded = fade.is_some_and(|fade| {
             self.fade_group(&mut node.sent.group, &mut group, drawn, fade, zoomed)
         });
-        self.apply_group_motion(node, &group, drawn, spring);
+        let arrival_cookies = self.apply_group_motion(node, &group, drawn, spring);
         let translation = group.channel(Channel::Translation).unwrap_or_default();
         let opacity = group.channel(Channel::Opacity).unwrap_or_default();
         let moved = node
@@ -431,7 +431,7 @@ impl Drawing<'_> {
             .as_ref()
             .and_then(|(_, sent)| sent.channel(Channel::Translation))
             != Some(translation);
-        let group = self.send_group_pose(node, group, spring, drawn, hover_shown);
+        let group = self.send_group_pose(node, group, spring, drawn, hover_shown, arrival_cookies);
         self.go_on(node, translation, moved);
         self.pulse(node, opacity);
         node.sent.leap = node.look.leap;
@@ -481,7 +481,7 @@ impl Drawing<'_> {
         group: &NodeData,
         drawn: bool,
         spring: Option<Spring>,
-    ) {
+    ) -> Vec<(Channel, u32)> {
         if let Some((curve, velocity, cookie)) = node.glide.take()
             && let Some(target) = group.channel(Channel::Translation)
         {
@@ -496,12 +496,21 @@ impl Drawing<'_> {
             self.shake(&mut node.sent.group, target);
         }
         node.sent.refusals = node.look.refusals;
-        if let Some((from, scale, arrival)) = node.look.arrival
-            && node.sent.arrival.replace(arrival) != Some(arrival)
+        if let Some(arrival) = node.look.arrival
+            && node.sent.arrival.replace(arrival.key) != Some(arrival.key)
         {
-            let grown = posed(&node.look, node.place, scale);
-            self.arrive(&mut node.sent.group, group, from, grown, spring);
+            let grown = posed(&node.look, node.place, arrival.scale);
+            let wants_settled = node.handlers.get().is_some_and(|h| h.settled.is_some());
+            return self.arrive(
+                &mut node.sent.group,
+                group,
+                arrival,
+                grown,
+                spring,
+                wants_settled,
+            );
         }
+        Vec::new()
     }
 
     fn send_group_pose<M>(
@@ -511,6 +520,7 @@ impl Drawing<'_> {
         spring: Option<Spring>,
         drawn: bool,
         hover_shown: bool,
+        mut arrival_cookies: Vec<(Channel, u32)>,
     ) -> NodeId {
         // Only sinking and held-scale changes glide, not moving elsewhere.
         let sunk = node.look.sinks && node.touched.pressed;
@@ -564,7 +574,8 @@ impl Drawing<'_> {
                 velocity,
                 wants_settled,
             );
-            update_settled_cookies(&mut node.sent, wants_settled, cookies);
+            arrival_cookies.extend(cookies);
+            update_settled_cookies(&mut node.sent, wants_settled, arrival_cookies);
             id
         }
     }
