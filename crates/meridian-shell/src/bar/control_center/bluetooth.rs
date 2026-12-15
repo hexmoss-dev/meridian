@@ -72,7 +72,8 @@ impl Bluetooth {
         let following = meridian_loop::Task::start(async move {
             let followed = async {
                 let connection = meridian_loop::bus::system().await?;
-                let objects = meridian_loop::bus::watch_objects(&connection, SERVICE, "/").await?;
+                let objects =
+                    meridian_loop::bus::watch_objects(&connection, SERVICE, "/", false).await?;
                 zbus::Result::Ok((connection, objects))
             };
             let (connection, objects) = match followed.await {

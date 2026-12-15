@@ -587,3 +587,125 @@ fn when_gone_fires_when_name_is_released_and_reacquired_before_poll() {
 
     wait(&mut running, "when_gone fired", || gone.get());
 }
+
+fn start_activatable_objects_bus(folder: &Path) -> (Killed, String, std::path::PathBuf) {
+    let services = folder.join("services");
+    std::fs::create_dir_all(&services).unwrap();
+    let script = folder.join("activatable_objects.py");
+    let pid_file = folder.join("service.pid");
+    std::fs::write(
+        &script,
+        format!(
+            r#"import os
+from gi.repository import Gio, GLib
+
+with open("{pid}", "w", encoding="utf-8") as handle:
+    handle.write(str(os.getpid()))
+
+XML = """<node><interface name="org.freedesktop.DBus.ObjectManager">
+  <method name="GetManagedObjects">
+    <arg name="objects" type="a{{oa{{sa{{sv}}}}}}" direction="out"/>
+  </method>
+</interface></node>"""
+
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+
+def method_call(connection, sender, path, interface, method, parameters, invocation):
+    item = {{"org.example.Drive": {{"Label": GLib.Variant("s", "USB")}}}}
+    invocation.return_value(GLib.Variant("(a{{oa{{sa{{sv}}}}}})", ({{ "/org/example/Objects/item": item }},)))
+
+info = Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0]
+bus.register_object("/org/example/Objects", info, method_call, None, None)
+Gio.bus_own_name_on_connection(bus, "org.example.Objects", Gio.BusNameOwnerFlags.NONE, None, None)
+GLib.MainLoop().run()
+"#,
+            pid = pid_file.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        services.join("org.example.Objects.service"),
+        format!(
+            "[D-BUS Service]\nName=org.example.Objects\nExec=/usr/bin/python3 {}\n",
+            script.display()
+        ),
+    )
+    .unwrap();
+    let config = folder.join("bus-activate.conf");
+    std::fs::write(
+        &config,
+        format!(
+            "<busconfig><type>session</type><listen>unix:dir={}</listen>\
+             <servicedir>{}</servicedir>\
+             <auth>EXTERNAL</auth><policy context=\"default\">\
+             <allow send_destination=\"*\" eavesdrop=\"true\"/>\
+             <allow eavesdrop=\"true\"/><allow own=\"*\"/></policy></busconfig>",
+            folder.display(),
+            services.display()
+        ),
+    )
+    .unwrap();
+    let mut daemon = Command::new("dbus-daemon")
+        .arg(format!("--config-file={}", config.display()))
+        .args(["--nofork", "--nopidfile", "--print-address"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("dbus-daemon runs");
+    let mut address = String::new();
+    BufReader::new(daemon.stdout.take().unwrap())
+        .read_line(&mut address)
+        .unwrap();
+    (Killed(daemon), address.trim().to_owned(), pid_file)
+}
+
+#[test]
+fn watch_objects_activates_service_only_when_start_is_true() {
+    let folder = tempfile::tempdir().unwrap();
+    let (_daemon, address, pid_file) = start_activatable_objects_bus(folder.path());
+    let connection = connect(&address);
+
+    let inactive = zbus::block_on(async {
+        let mut stream = Box::pin(
+            bus::watch_objects(
+                &connection,
+                "org.example.Objects",
+                "/org/example/Objects",
+                false,
+            )
+            .await
+            .unwrap(),
+        );
+        stream.next().await.unwrap()
+    });
+    assert!(inactive.is_empty(), "start=false must not activate service");
+    assert!(!pid_file.exists(), "start=false must not spawn service");
+
+    let active = zbus::block_on(async {
+        let mut stream = Box::pin(
+            bus::watch_objects(
+                &connection,
+                "org.example.Objects",
+                "/org/example/Objects",
+                true,
+            )
+            .await
+            .unwrap(),
+        );
+        stream.next().await.unwrap()
+    });
+    if let Ok(pid_text) = std::fs::read_to_string(&pid_file)
+        && let Ok(pid) = pid_text.trim().parse::<i32>()
+    {
+        let _ = Command::new("kill").arg(pid.to_string()).status();
+    }
+    let item = active
+        .iter()
+        .find(|(path, _)| path.as_str() == "/org/example/Objects/item")
+        .and_then(|(_, ifaces)| ifaces.get("org.example.Drive"));
+    assert_eq!(
+        item.and_then(|props| bus::get::<String>(props, "Label"))
+            .as_deref(),
+        Some("USB")
+    );
+}
