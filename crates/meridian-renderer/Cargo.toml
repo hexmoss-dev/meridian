@@ -23,7 +23,7 @@ meridian-text.workspace = true
 meridian-vulkan.workspace = true
 png.workspace = true
 resvg.workspace = true
-rustix = { workspace = true, features = ["fs", "process"] }
+rustix = { workspace = true, features = ["event", "fs", "process"] }
 skrifa.workspace = true
 thiserror.workspace = true
 tiny-skia-path.workspace = true

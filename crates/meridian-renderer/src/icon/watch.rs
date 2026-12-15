@@ -11,10 +11,14 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
+    time::{Duration, Instant},
 };
 
 use meridian_icons::IconTheme;
-use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
+use rustix::{
+    event::{PollFd, PollFlags, Timespec},
+    fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags},
+};
 use tracing::warn;
 
 use super::Wake;
@@ -35,6 +39,48 @@ const PARENT_CHANGES: WatchFlags = WatchFlags::CREATE
 
 // Covers full system and user icon themes while bounding kernel watch descriptors.
 const MAX_WATCHES: usize = 4096;
+
+// Quiet window after the last relevant icon change before invalidating,
+// coalescing package transaction bursts into a single reload.
+const DEBOUNCE: Duration = Duration::from_millis(300);
+
+// Upper bound on coalescing continuous bursts so new icons appear during
+// long package transactions.
+const MAX_DEBOUNCE: Duration = Duration::from_millis(1200);
+
+#[derive(Clone, Copy)]
+struct Debounce {
+    quiet: Duration,
+    max_wait: Duration,
+}
+
+#[derive(Default)]
+struct PendingBurst {
+    first: Option<Instant>,
+    last: Option<Instant>,
+    rewatch: bool,
+}
+
+impl PendingBurst {
+    fn record(&mut self, now: Instant, rewatch: bool) {
+        self.first.get_or_insert(now);
+        self.last = Some(now);
+        self.rewatch |= rewatch;
+    }
+
+    fn remaining(&self, now: Instant, debounce: Debounce) -> Option<Duration> {
+        let (first, last) = (self.first?, self.last?);
+        let quiet_at = last + debounce.quiet;
+        let max_at = first + debounce.max_wait;
+        Some(quiet_at.min(max_at).saturating_duration_since(now))
+    }
+
+    fn take(&mut self) -> Option<bool> {
+        self.first.take()?;
+        self.last = None;
+        Some(std::mem::take(&mut self.rewatch))
+    }
+}
 
 #[derive(Default)]
 struct WatchState {
@@ -72,7 +118,22 @@ pub(super) fn follow(theme: &str, icons: &IconTheme, wake: Option<&Wake>) {
 
 impl Watcher {
     fn start(on_change: Arc<dyn Fn() + Send + Sync>, reload_themes: bool) -> Option<Arc<Self>> {
-        let fd = match inotify::init(CreateFlags::CLOEXEC) {
+        Self::start_with_debounce(
+            on_change,
+            reload_themes,
+            Debounce {
+                quiet: DEBOUNCE,
+                max_wait: MAX_DEBOUNCE,
+            },
+        )
+    }
+
+    fn start_with_debounce(
+        on_change: Arc<dyn Fn() + Send + Sync>,
+        reload_themes: bool,
+        debounce: Debounce,
+    ) -> Option<Arc<Self>> {
+        let fd = match inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK) {
             Ok(fd) => fd,
             Err(error) => {
                 warn!("icon theme watcher unavailable: {error}");
@@ -87,7 +148,7 @@ impl Watcher {
         let worker = Arc::clone(&watcher);
         if let Err(error) = thread::Builder::new()
             .name("icon-watch".to_owned())
-            .spawn(move || run_watch_loop(&worker, &*on_change, reload_themes))
+            .spawn(move || run_watch_loop(&worker, &*on_change, reload_themes, debounce))
         {
             warn!("icon theme watcher thread could not start: {error}");
             return None;
@@ -187,21 +248,30 @@ fn missing_entry(path: &Path) -> Option<(&Path, &OsStr)> {
     None
 }
 
-fn read_batch(events: &mut inotify::Reader<'_, &OwnedFd>) -> rustix::io::Result<Vec<RawEvent>> {
-    let first = loop {
-        match events.next() {
-            Ok(event) => break event,
+fn poll_readable(fd: &OwnedFd, timeout: Option<Duration>) -> rustix::io::Result<bool> {
+    let spec = timeout.and_then(|wait| Timespec::try_from(wait).ok());
+    loop {
+        let mut fds = [PollFd::new(fd, PollFlags::IN)];
+        match rustix::event::poll(&mut fds, spec.as_ref()) {
+            Ok(count) => return Ok(count > 0),
             Err(rustix::io::Errno::INTR) => {}
             Err(error) => return Err(error),
         }
-    };
-    let mut batch = vec![capture_event(&first)];
-    while !events.is_buffer_empty() {
-        if let Ok(more) = events.next() {
-            batch.push(capture_event(&more));
+    }
+}
+
+fn drain_available(
+    events: &mut inotify::Reader<'_, &OwnedFd>,
+) -> rustix::io::Result<Vec<RawEvent>> {
+    let mut batch = Vec::new();
+    loop {
+        match events.next() {
+            Ok(event) => batch.push(capture_event(&event)),
+            Err(rustix::io::Errno::AGAIN) => return Ok(batch),
+            Err(rustix::io::Errno::INTR) => {}
+            Err(error) => return Err(error),
         }
     }
-    Ok(batch)
 }
 
 fn capture_event(event: &inotify::Event<'_>) -> RawEvent {
@@ -211,44 +281,99 @@ fn capture_event(event: &inotify::Event<'_>) -> RawEvent {
     (event.wd(), event.events(), name)
 }
 
+fn is_cache_file(name: &OsStr) -> bool {
+    let bytes = name.as_bytes();
+    bytes == b"icon-theme.cache"
+        || bytes.starts_with(b"icon-theme.cache.")
+        || bytes.starts_with(b".icon-theme.cache")
+}
+
+fn classify_event(state: &mut WatchState, (wd, flags, name): &RawEvent) -> (bool, bool) {
+    if flags.contains(ReadFlags::QUEUE_OVERFLOW) {
+        return (true, true);
+    }
+    if flags.contains(ReadFlags::IGNORED) {
+        let removed = state.direct.remove(wd) || state.parents.remove(wd).is_some();
+        return (removed, removed);
+    }
+    if state.direct.contains(wd) {
+        let structural =
+            flags.intersects(ReadFlags::ISDIR | ReadFlags::DELETE_SELF | ReadFlags::MOVE_SELF);
+        if !structural && name.as_deref().is_some_and(is_cache_file) {
+            return (false, false);
+        }
+        let rewatch = structural || name.as_deref() == Some(OsStr::new("index.theme"));
+        return (true, rewatch);
+    }
+    let parent_hit = state
+        .parents
+        .get(wd)
+        .is_some_and(|expected| name.as_ref().is_some_and(|entry| expected.contains(entry)));
+    (parent_hit, parent_hit)
+}
+
 fn classify_batch(state: &mut WatchState, batch: &[RawEvent]) -> (bool, bool) {
     let mut relevant = false;
     let mut needs_rewatch = false;
-    for (wd, flags, name) in batch {
-        if flags.contains(ReadFlags::QUEUE_OVERFLOW) {
-            relevant = true;
-            needs_rewatch = true;
-            continue;
-        }
-        if flags.contains(ReadFlags::IGNORED) {
-            if state.direct.remove(wd) || state.parents.remove(wd).is_some() {
-                relevant = true;
-                needs_rewatch = true;
-            }
-            continue;
-        }
-        if state.direct.contains(wd) {
-            relevant = true;
-            if flags.intersects(ReadFlags::ISDIR | ReadFlags::DELETE_SELF | ReadFlags::MOVE_SELF)
-                || name.as_deref() == Some(OsStr::new("index.theme"))
-            {
-                needs_rewatch = true;
-            }
-        } else if let Some(expected) = state.parents.get(wd)
-            && name.as_ref().is_some_and(|entry| expected.contains(entry))
-        {
-            relevant = true;
-            needs_rewatch = true;
-        }
+    for event in batch {
+        let (event_relevant, event_rewatch) = classify_event(state, event);
+        relevant |= event_relevant;
+        needs_rewatch |= event_rewatch;
     }
     (relevant, needs_rewatch)
 }
 
-fn run_watch_loop(watcher: &Watcher, on_change: &(dyn Fn() + Send + Sync), reload_themes: bool) {
+fn flush_changes(
+    watcher: &Watcher,
+    on_change: &(dyn Fn() + Send + Sync),
+    reload_themes: bool,
+    needs_rewatch: bool,
+) {
+    on_change();
+    if needs_rewatch && reload_themes && watcher.reload_watched_themes() {
+        // Re-invalidate once newly created subdirectories are watched so files
+        // written between mkdir and add_watch are not missed.
+        on_change();
+    }
+    for wake in watcher.collect_wakes() {
+        wake();
+    }
+}
+
+fn run_watch_loop(
+    watcher: &Watcher,
+    on_change: &(dyn Fn() + Send + Sync),
+    reload_themes: bool,
+    debounce: Debounce,
+) {
     let mut buffer = [MaybeUninit::<u8>::uninit(); 4096];
     let mut events = inotify::Reader::new(&watcher.fd, &mut buffer);
+    let mut pending = PendingBurst::default();
     loop {
-        let batch = match read_batch(&mut events) {
+        let wait = pending.remaining(Instant::now(), debounce);
+        if wait == Some(Duration::ZERO) {
+            if let Some(rewatch) = pending.take() {
+                flush_changes(watcher, on_change, reload_themes, rewatch);
+            }
+            continue;
+        }
+        let ready = match poll_readable(&watcher.fd, wait) {
+            Ok(ready) => ready,
+            Err(error) => {
+                warn!("icon theme watcher stopped: {error}");
+                return;
+            }
+        };
+        if watcher.closed.load(Ordering::Acquire) {
+            return;
+        }
+        if !ready {
+            if let Some(rewatch) = pending.take() {
+                flush_changes(watcher, on_change, reload_themes, rewatch);
+            }
+            continue;
+        }
+        let batch = match drain_available(&mut events) {
             Ok(batch) => batch,
             Err(error) => {
                 warn!("icon theme watcher stopped: {error}");
@@ -262,17 +387,8 @@ fn run_watch_loop(watcher: &Watcher, on_change: &(dyn Fn() + Send + Sync), reloa
             let mut state = watcher.state.lock().unwrap_or_else(PoisonError::into_inner);
             classify_batch(&mut state, &batch)
         };
-        if !relevant {
-            continue;
-        }
-        on_change();
-        if needs_rewatch && reload_themes && watcher.reload_watched_themes() {
-            // Re-invalidate once newly created subdirectories are watched so files
-            // written between mkdir and add_watch are not missed.
-            on_change();
-        }
-        for wake in watcher.collect_wakes() {
-            wake();
+        if relevant {
+            pending.record(Instant::now(), needs_rewatch);
         }
     }
 }
@@ -312,6 +428,57 @@ mod tests {
         *guard
     }
 
+    struct TestWatcher {
+        watcher: Arc<Watcher>,
+        changes: Arc<AtomicUsize>,
+        woken: Arc<(Mutex<usize>, Condvar)>,
+        _wake: Wake,
+    }
+
+    impl TestWatcher {
+        fn start(debounce: Debounce) -> Self {
+            let changes = Arc::new(AtomicUsize::new(0));
+            let woken = Arc::new((Mutex::new(0usize), Condvar::new()));
+            let on_change = {
+                let changes = Arc::clone(&changes);
+                Arc::new(move || {
+                    changes.fetch_add(1, Ordering::AcqRel);
+                })
+            };
+            let watcher =
+                Watcher::start_with_debounce(on_change, false, debounce).expect("watcher started");
+            let wake: Wake = {
+                let woken = Arc::clone(&woken);
+                Arc::new(move || {
+                    let (lock, cond) = &*woken;
+                    *lock.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+                    cond.notify_all();
+                })
+            };
+            {
+                let mut state = watcher.state.lock().unwrap_or_else(PoisonError::into_inner);
+                register_wake(&mut state.wakes, &wake);
+            }
+            Self {
+                watcher,
+                changes,
+                woken,
+                _wake: wake,
+            }
+        }
+    }
+
+    impl Drop for TestWatcher {
+        fn drop(&mut self) {
+            self.watcher.stop();
+        }
+    }
+
+    const FAST_DEBOUNCE: Debounce = Debounce {
+        quiet: Duration::from_millis(40),
+        max_wait: Duration::from_millis(160),
+    };
+
     #[test]
     fn inotify_detects_new_and_overwritten_svgs_in_preexisting_leaf_folder() {
         let base = tempfile::tempdir().expect("tempdir");
@@ -322,38 +489,22 @@ mod tests {
             .and_then(|meta| meta.modified())
             .expect("hicolor mtime");
 
-        let changes = Arc::new(AtomicUsize::new(0));
-        let woken = Arc::new((Mutex::new(0usize), Condvar::new()));
-        let on_change = {
-            let changes = Arc::clone(&changes);
-            Arc::new(move || {
-                changes.fetch_add(1, Ordering::AcqRel);
-            })
-        };
-        let watcher = Watcher::start(on_change, false).expect("watcher started");
-        let wake: Wake = {
-            let woken = Arc::clone(&woken);
-            Arc::new(move || {
-                let (lock, cond) = &*woken;
-                *lock.lock().unwrap_or_else(PoisonError::into_inner) += 1;
-                cond.notify_all();
-            })
-        };
-        {
-            let mut state = watcher.state.lock().unwrap_or_else(PoisonError::into_inner);
-            register_wake(&mut state.wakes, &wake);
-        }
+        let harness = TestWatcher::start(FAST_DEBOUNCE);
         let missing_icons = base.path().join("absent/icons");
-        assert!(watcher.add_paths([apps.as_path(), missing_icons.as_path()]));
+        assert!(
+            harness
+                .watcher
+                .add_paths([apps.as_path(), missing_icons.as_path()])
+        );
 
         // Unrelated sibling in the parent of a missing base directory is ignored.
         std::fs::write(base.path().join("unrelated.txt"), "noise").expect("write noise");
 
         let svg = apps.join("demo.svg");
         std::fs::write(&svg, "<svg/>").expect("write svg");
-        let after_create = wait_until(&woken, 1);
+        let after_create = wait_until(&harness.woken, 1);
         assert!(after_create >= 1, "new svg in scalable/apps fires watcher");
-        let changes_after_create = changes.load(Ordering::Acquire);
+        let changes_after_create = harness.changes.load(Ordering::Acquire);
         assert!(changes_after_create >= 1, "on_change ran before wake");
         assert_eq!(
             std::fs::metadata(&hicolor)
@@ -365,16 +516,101 @@ mod tests {
 
         // Overwriting an existing svg in place triggers CLOSE_WRITE.
         std::fs::write(&svg, "<svg width=\"16\"/>").expect("overwrite svg");
-        let after_overwrite = wait_until(&woken, after_create + 1);
+        let after_overwrite = wait_until(&harness.woken, after_create + 1);
         assert!(
             after_overwrite > after_create,
             "overwriting existing svg in place fires watcher"
         );
         assert!(
-            changes.load(Ordering::Acquire) > changes_after_create,
+            harness.changes.load(Ordering::Acquire) > changes_after_create,
             "overwrite incremented change count"
         );
+    }
 
-        watcher.stop();
+    #[test]
+    fn rapid_burst_of_icon_writes_coalesces_into_single_reload() {
+        let base = tempfile::tempdir().expect("tempdir");
+        let apps = base.path().join("hicolor/scalable/apps");
+        std::fs::create_dir_all(&apps).expect("create apps");
+
+        let harness = TestWatcher::start(Debounce {
+            quiet: Duration::from_millis(80),
+            max_wait: Duration::from_millis(500),
+        });
+        assert!(harness.watcher.add_paths([apps.as_path()]));
+
+        // Write 20 icons spaced 5 ms apart so they arrive across separate inotify reads.
+        for index in 0..20 {
+            let file = apps.join(format!("pkg-{index}.svg"));
+            std::fs::write(&file, "<svg/>").expect("write burst svg");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let wake_count = wait_until(&harness.woken, 1);
+        thread::sleep(Duration::from_millis(120));
+        assert_eq!(wake_count, 1, "burst should wake listeners once");
+        assert_eq!(
+            harness.changes.load(Ordering::Acquire),
+            1,
+            "rapid burst of icon writes must coalesce into a single invalidation"
+        );
+    }
+
+    #[test]
+    fn sustained_burst_flushes_at_max_debounce_cap() {
+        let base = tempfile::tempdir().expect("tempdir");
+        let apps = base.path().join("hicolor/scalable/apps");
+        std::fs::create_dir_all(&apps).expect("create apps");
+
+        let harness = TestWatcher::start(Debounce {
+            quiet: Duration::from_millis(80),
+            max_wait: Duration::from_millis(120),
+        });
+        assert!(harness.watcher.add_paths([apps.as_path()]));
+
+        for index in 0..10 {
+            let file = apps.join(format!("stream-{index}.svg"));
+            std::fs::write(&file, "<svg/>").expect("write stream svg");
+            thread::sleep(Duration::from_millis(25));
+        }
+        let flushed_during_burst = harness.changes.load(Ordering::Acquire);
+        assert!(
+            flushed_during_burst >= 1,
+            "sustained burst exceeding max_wait must flush without starving"
+        );
+        let after = wait_until(&harness.woken, flushed_during_burst);
+        assert!(after < 10, "sustained burst must still coalesce events");
+    }
+
+    #[test]
+    fn icon_theme_cache_files_do_not_trigger_invalidation() {
+        let base = tempfile::tempdir().expect("tempdir");
+        let hicolor = base.path().join("hicolor");
+        let apps = hicolor.join("scalable/apps");
+        std::fs::create_dir_all(&apps).expect("create apps");
+
+        let harness = TestWatcher::start(FAST_DEBOUNCE);
+        assert!(
+            harness
+                .watcher
+                .add_paths([hicolor.as_path(), apps.as_path()])
+        );
+
+        std::fs::write(hicolor.join(".icon-theme.cache.tmp"), b"cache").expect("write temp cache");
+        std::fs::rename(
+            hicolor.join(".icon-theme.cache.tmp"),
+            hicolor.join("icon-theme.cache"),
+        )
+        .expect("rename cache");
+        thread::sleep(Duration::from_millis(120));
+        assert_eq!(
+            harness.changes.load(Ordering::Acquire),
+            0,
+            "icon-theme.cache updates must not invalidate icon cache"
+        );
+
+        std::fs::write(apps.join("real.svg"), "<svg/>").expect("write real svg");
+        let wake_count = wait_until(&harness.woken, 1);
+        assert_eq!(wake_count, 1);
+        assert_eq!(harness.changes.load(Ordering::Acquire), 1);
     }
 }
