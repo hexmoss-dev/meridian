@@ -8,7 +8,7 @@ use super::{
     share_with_limits, shown_by_width, spanned, wrap_places,
 };
 use crate::{
-    tree::{Node, Shown},
+    tree::{Measured, Node, Shown},
     view::{Align, Axis, Key},
 };
 
@@ -26,8 +26,14 @@ impl<M> Node<M> {
         };
         let asked = for_size.map(f32::to_bits);
         let surface = self.surface_laid_out();
-        if let Some(&(_, _, _, measure)) = self.measured.iter().find(|(along, given, on, _)| {
-            *along == axis && given.map(f32::to_bits) == asked && *on == surface
+        if let Some(measure) = self.measured.iter().find_map(|entry| match *entry {
+            Measured::Size {
+                axis: along,
+                for_size: given,
+                surface: on,
+                result,
+            } if along == axis && given.map(f32::to_bits) == asked && on == surface => Some(result),
+            _ => None,
         }) {
             return measure;
         }
@@ -77,10 +83,25 @@ impl<M> Node<M> {
             let cut = cut + margin.along(axis);
             measure = (measure.0.min(cut), measure.1.min(cut));
         }
-        if self.measured.len() == MEASURES {
-            self.measured.pop_front();
+        let size_count = self
+            .measured
+            .iter()
+            .filter(|entry| matches!(entry, Measured::Size { .. }))
+            .count();
+        if size_count == MEASURES
+            && let Some(pos) = self
+                .measured
+                .iter()
+                .position(|entry| matches!(entry, Measured::Size { .. }))
+        {
+            self.measured.remove(pos);
         }
-        self.measured.push_back((axis, for_size, surface, measure));
+        self.measured.push_back(Measured::Size {
+            axis,
+            for_size,
+            surface,
+            result: measure,
+        });
         measure
     }
 
@@ -383,18 +404,24 @@ impl<M> Node<M> {
             self.measure_boxed_along(axis, (spacing, homogeneous), count, for_size, typesetter)
         } else {
             let sizes: Vec<Option<f32>> = match for_size {
-                Some(room) => self
-                    .distribute(
+                Some(room) => {
+                    let raw = self.distribute(
                         along,
                         room,
                         None,
                         (spacing, homogeneous),
                         counted,
                         typesetter,
-                    )
-                    .into_iter()
-                    .map(Some)
-                    .collect(),
+                    );
+                    if along == Axis::Across {
+                        edges(&raw, spacing)
+                            .into_iter()
+                            .map(|(start, end)| Some(end - start))
+                            .collect()
+                    } else {
+                        raw.into_iter().map(Some).collect()
+                    }
+                }
                 None => vec![None; count],
             };
             if along == Axis::Across {
@@ -717,7 +744,10 @@ mod tests {
         let stored = |node: &Node<()>| -> Vec<Option<f32>> {
             node.measured
                 .iter()
-                .map(|&(_, given, _, _)| given)
+                .filter_map(|entry| match *entry {
+                    Measured::Size { for_size, .. } => Some(for_size),
+                    Measured::Baseline { .. } => None,
+                })
                 .collect()
         };
         assert_eq!(

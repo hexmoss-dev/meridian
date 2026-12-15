@@ -2,11 +2,26 @@
 
 use meridian_text::Typesetter;
 
-use super::{edges, offset, shown_by_width};
+use super::{MEASURES, edges, offset, shown_by_width};
 use crate::{
-    tree::{Node, Shown},
+    tree::{Measured, Node, Shown},
     view::{Align, Axis},
 };
+
+#[cfg(test)]
+std::thread_local! {
+    static BASELINE_DISTRIBUTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn take_baseline_distributes() -> usize {
+    BASELINE_DISTRIBUTES.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+fn note_baseline_distribute() {
+    BASELINE_DISTRIBUTES.with(|count| count.set(count.get() + 1));
+}
 
 pub(super) struct RowBaselines {
     pub(super) max_ascent: f32,
@@ -24,6 +39,11 @@ impl RowBaselines {
     }
 }
 
+enum CachedBaseline {
+    Hit(Option<f32>),
+    Miss,
+}
+
 impl<M> Node<M> {
     /// Distance from the top of this node's margin box to its first text
     /// baseline when laid out in `for_width`, or `None` when it has no text
@@ -36,12 +56,71 @@ impl<M> Node<M> {
         self.baseline_in(for_width, None, typesetter)
     }
 
+    fn cached_baseline(
+        &self,
+        for_width: Option<f32>,
+        given_height: Option<f32>,
+        surface: u32,
+    ) -> CachedBaseline {
+        let asked_w = for_width.map(f32::to_bits);
+        let asked_h = given_height.map(f32::to_bits);
+        for entry in &self.measured {
+            if let Measured::Baseline {
+                for_width: width,
+                given_height: height,
+                surface: on,
+                result,
+            } = *entry
+                && width.map(f32::to_bits) == asked_w
+                && height.map(f32::to_bits) == asked_h
+                && on == surface
+            {
+                return CachedBaseline::Hit(result);
+            }
+        }
+        CachedBaseline::Miss
+    }
+
+    fn cache_baseline(
+        &mut self,
+        for_width: Option<f32>,
+        given_height: Option<f32>,
+        surface: u32,
+        result: Option<f32>,
+    ) {
+        let count = self
+            .measured
+            .iter()
+            .filter(|entry| matches!(entry, Measured::Baseline { .. }))
+            .count();
+        if count == MEASURES
+            && let Some(pos) = self
+                .measured
+                .iter()
+                .position(|entry| matches!(entry, Measured::Baseline { .. }))
+        {
+            self.measured.remove(pos);
+        }
+        self.measured.push_back(Measured::Baseline {
+            for_width,
+            given_height,
+            surface,
+            result,
+        });
+    }
+
     fn baseline_in(
         &mut self,
         for_width: Option<f32>,
         given_height: Option<f32>,
         typesetter: &mut Typesetter,
     ) -> Option<f32> {
+        let for_width = self.holds.height_for_width.then_some(for_width).flatten();
+        let surface = self.surface_laid_out();
+        if let CachedBaseline::Hit(cached) = self.cached_baseline(for_width, given_height, surface)
+        {
+            return cached;
+        }
         let margin = self.layout.margin;
         let border_w = match for_width {
             Some(width) => {
@@ -62,8 +141,11 @@ impl<M> Node<M> {
             let nat_h = self.measure(Axis::Down, for_width, typesetter).1;
             (margin.top, (nat_h - margin.along(Axis::Down)).max(0.0))
         };
-        self.content_baseline(border_w, border_h, for_width.is_some(), typesetter)
-            .map(|baseline| y_offset + baseline)
+        let baseline = self
+            .content_baseline(border_w, border_h, for_width.is_some(), typesetter)
+            .map(|baseline| y_offset + baseline);
+        self.cache_baseline(for_width, given_height, surface, baseline);
+        baseline
     }
 
     fn content_baseline(
@@ -208,6 +290,8 @@ impl<M> Node<M> {
             return None;
         }
         let widths: Vec<Option<f32>> = if constrained {
+            #[cfg(test)]
+            note_baseline_distribute();
             let sizes = self.distribute(
                 Axis::Across,
                 inner_w,
@@ -244,6 +328,8 @@ impl<M> Node<M> {
         if count == 0 {
             return None;
         }
+        #[cfg(test)]
+        note_baseline_distribute();
         let sizes = self.distribute(
             Axis::Down,
             inner_h,
@@ -252,9 +338,7 @@ impl<M> Node<M> {
             |child| !child.left_out,
             typesetter,
         );
-        let first_h = edges(&sizes, spacing)
-            .first()
-            .map(|&(start, end)| end - start);
+        let first_h = sizes.first().map(|&size| size.round());
         let first = self.children.iter_mut().find(|child| !child.left_out)?;
         first.baseline_in(constrained.then_some(inner_w), first_h, typesetter)
     }

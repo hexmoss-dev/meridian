@@ -291,3 +291,117 @@ fn baseline_falls_back_to_start_on_horizontal_axis_and_columns() {
     assert_eq!(node.children[1].place.x, 0.0);
     assert_eq!(node.children[0].place.y, 0.0);
 }
+
+#[test]
+fn nested_baseline_containers_reuse_cached_baseline_between_measure_and_allocate() {
+    let mut typesetter = Typesetter::default();
+    let build = |col_font: Font, wrap: bool| {
+        let row_label = label::<()>("Nested row").font(Font::SMALL);
+        let row_label = if wrap { row_label.wrap() } else { row_label };
+        let col_top = label::<()>("Top line").font(col_font);
+        let col_top = if wrap { col_top.wrap() } else { col_top };
+        crate::row![
+            label::<()>("Title")
+                .font(Font::HEADING)
+                .align(Align::Start, Align::Baseline),
+            crate::row![
+                empty::<()>()
+                    .min_size(14.0, 14.0)
+                    .align(Align::Start, Align::Center),
+                row_label.align(Align::Start, Align::Baseline),
+            ]
+            .spacing(4.0)
+            .expand_width()
+            .align(Align::Fill, Align::Baseline),
+            crate::column![
+                col_top.align(Align::Start, Align::Start),
+                label::<()>("Bottom line")
+                    .font(Font::SMALL)
+                    .align(Align::Start, Align::Start),
+            ]
+            .expand_width()
+            .align(Align::Fill, Align::Baseline),
+        ]
+        .spacing(6.0)
+    };
+
+    for (wrap, expected_measure_distributes) in [(false, 1), (true, 2)] {
+        let mut node = Node::new(build(Font::SMALL, wrap).into());
+        let _ = crate::layout::baseline::take_baseline_distributes();
+        let (_, nat_h) = node.measure(Axis::Down, Some(400.0), &mut typesetter);
+        assert_eq!(
+            crate::layout::baseline::take_baseline_distributes(),
+            expected_measure_distributes,
+            "wrap={wrap}: unexpected distribute count during measure"
+        );
+
+        node.allocate(
+            Place {
+                x: 0.0,
+                y: 0.0,
+                width: 400.0,
+                height: nat_h.max(60.0),
+            },
+            &mut typesetter,
+        );
+        assert_eq!(
+            crate::layout::baseline::take_baseline_distributes(),
+            0,
+            "wrap={wrap}: allocate must reuse cached baselines"
+        );
+        assert_children_share_baseline(&mut node, &mut typesetter);
+
+        // Updating a child's font invalidates cached baselines and re-aligns cleanly.
+        node.update(build(Font::LARGE_TITLE, wrap).into(), &mut Vec::new());
+        let _ = crate::layout::baseline::take_baseline_distributes();
+        let (_, taller_h) = node.measure(Axis::Down, Some(400.0), &mut typesetter);
+        assert!(
+            taller_h > nat_h,
+            "wrap={wrap}: larger font should increase row height: {taller_h} vs {nat_h}"
+        );
+        assert_eq!(
+            crate::layout::baseline::take_baseline_distributes(),
+            expected_measure_distributes
+        );
+
+        node.allocate(
+            Place {
+                x: 0.0,
+                y: 0.0,
+                width: 400.0,
+                height: taller_h.max(60.0),
+            },
+            &mut typesetter,
+        );
+        assert_eq!(crate::layout::baseline::take_baseline_distributes(), 0);
+        assert_children_share_baseline(&mut node, &mut typesetter);
+    }
+}
+
+#[test]
+fn baseline_cache_entries_do_not_evict_size_entries() {
+    let mut typesetter = Typesetter::default();
+    let mut node = Node::<()>::new(
+        label("one two three four five six seven eight nine ten")
+            .wrap()
+            .into(),
+    );
+    for width in [80.0_f32, 120.0, 160.0, 200.0] {
+        let _ = node.measure(Axis::Down, Some(width), &mut typesetter);
+    }
+    for width in [80.0_f32, 120.0, 160.0, 200.0, 240.0] {
+        assert!(node.baseline(Some(width), &mut typesetter).is_some());
+    }
+    let size_entries = node
+        .measured
+        .iter()
+        .filter(|entry| matches!(entry, crate::tree::Measured::Size { .. }))
+        .count();
+    let baseline_entries = node
+        .measured
+        .iter()
+        .filter(|entry| matches!(entry, crate::tree::Measured::Baseline { .. }))
+        .count();
+    assert_eq!(size_entries, crate::layout::MEASURES);
+    assert_eq!(baseline_entries, crate::layout::MEASURES);
+}
