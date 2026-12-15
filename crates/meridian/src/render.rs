@@ -2034,7 +2034,10 @@ impl<'a> Painter<'a> {
     }
 
     fn titlebar(&mut self, window: &mut Window, framing: &Framing) {
-        if window.titlebar_height() == 0 {
+        if window.titlebar_height() == 0
+            || framing.real_content.size.w <= 0
+            || framing.titlebar <= 0.0
+        {
             return;
         }
         let drawn = crate::titlebar::Content {

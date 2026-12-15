@@ -532,7 +532,7 @@ impl Screen {
             },
         )?;
         self.taken_back();
-        self.retired = None;
+        self.retired.clear();
         Ok(())
     }
 }

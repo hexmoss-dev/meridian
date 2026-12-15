@@ -33,6 +33,9 @@ use crate::{dispatch::Requests, serial::Serial, state::State};
 
 static KEYMAPS: AtomicU64 = AtomicU64::new(1);
 
+// Exceeds physical key rollover while bounding per-device held virtual keys.
+const MAX_HELD_VIRTUAL_KEYS: usize = 64;
+
 /// The keymap compiled to text in a sealed file, one for every client: a
 /// client maps it but cannot change it under the others.
 #[derive(Debug)]
@@ -964,11 +967,18 @@ impl State {
         );
         let serial = Serial::next();
         let keyboard = &mut self.seat.keyboard;
+        let Some(keycode) = code
+            .checked_add(8)
+            .filter(|&keycode| keycode < u32::MAX)
+            .map(Keycode::new)
+        else {
+            return;
+        };
         let Some(typed) = keyboard.typed_mut(object) else {
             return;
         };
         match (pressed, typed.held.iter().position(|&held| held == code)) {
-            (true, None) => typed.held.push(code),
+            (true, None) if typed.held.len() < MAX_HELD_VIRTUAL_KEYS => typed.held.push(code),
             (false, Some(at)) => {
                 typed.held.swap_remove(at);
             }
@@ -979,7 +989,7 @@ impl State {
         } else {
             xkb::KeyDirection::Up
         };
-        typed.state.update_key(Keycode::new(code + 8), direction);
+        typed.state.update_key(keycode, direction);
         let modifiers = SerializedModifiers::of(&typed.state);
         let modifiers_changed = std::mem::replace(&mut typed.modifiers, modifiers) != modifiers;
         let text_typed = std::mem::take(&mut keyboard.text_typed);

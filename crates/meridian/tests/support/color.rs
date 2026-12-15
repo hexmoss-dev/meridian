@@ -15,8 +15,9 @@ use wayland_protocols::wp::color_management::v1::client::{
     wp_color_management_output_v1::WpColorManagementOutputV1,
     wp_color_management_surface_v1::WpColorManagementSurfaceV1,
     wp_color_manager_v1::{self, Feature, Primaries, TransferFunction, WpColorManagerV1},
+    wp_image_description_creator_params_v1::WpImageDescriptionCreatorParamsV1,
     wp_image_description_info_v1::{self, WpImageDescriptionInfoV1},
-    wp_image_description_v1::{self, WpImageDescriptionV1},
+    wp_image_description_v1::{self, Cause, WpImageDescriptionV1},
 };
 
 /// What the compositor said it supports, and what it said of the output's
@@ -27,6 +28,7 @@ pub struct Told {
     pub transfer_functions: Vec<TransferFunction>,
     pub primaries: Vec<Primaries>,
     pub ready: bool,
+    pub failed: Option<Cause>,
     pub output_primaries: Option<Primaries>,
     pub output_transfer: Option<TransferFunction>,
     /// Minimum times 10000, maximum and reference, in cd/m².
@@ -76,6 +78,30 @@ pub fn reattach_then_duplicate(stream: UnixStream) -> Option<ProtocolError> {
     }
 }
 
+pub fn create_with_primaries(
+    stream: UnixStream,
+    red: (i32, i32),
+    green: (i32, i32),
+    blue: (i32, i32),
+    white: (i32, i32),
+) -> Told {
+    let connection = Connection::from_socket(stream).expect("a connection");
+    let (globals, mut queue) = registry_queue_init::<Told>(&connection).expect("the globals");
+    let handle = queue.handle();
+    let manager: WpColorManagerV1 = globals
+        .bind(&handle, 2..=2, ())
+        .expect("wp_color_manager_v1");
+    let mut told = Told::default();
+    let params = manager.create_parametric_creator(&handle, ());
+    params.set_tf_named(TransferFunction::Gamma22);
+    params.set_primaries(
+        red.0, red.1, green.0, green.1, blue.0, blue.1, white.0, white.1,
+    );
+    let _description = params.create(&handle, ());
+    queue.roundtrip(&mut told).expect("an answer");
+    told
+}
+
 impl Dispatch<WpColorManagerV1, ()> for Told {
     fn event(
         told: &mut Self,
@@ -109,8 +135,13 @@ impl Dispatch<WpImageDescriptionV1, ()> for Told {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wp_image_description_v1::Event::Ready2 { .. } = event {
-            told.ready = true;
+        match event {
+            wp_image_description_v1::Event::Ready2 { .. } => told.ready = true,
+            wp_image_description_v1::Event::Failed {
+                cause: WEnum::Value(cause),
+                ..
+            } => told.failed = Some(cause),
+            _ => {}
         }
     }
 }
@@ -153,6 +184,7 @@ macro_rules! ignored {
 ignored!(
     WpColorManagementOutputV1,
     WpColorManagementSurfaceV1,
+    WpImageDescriptionCreatorParamsV1,
     WlCompositor,
     WlOutput,
     WlSurface

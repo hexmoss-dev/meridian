@@ -105,7 +105,9 @@ impl Screen {
                     ));
                     continue;
                 }
-                self.retired = self.swapchain.replace(swapchain).or(self.retired.take());
+                if let Some(previous) = self.swapchain.replace(swapchain) {
+                    self.retired.push(previous);
+                }
                 self.ahead = None;
                 self.targets = targets;
                 self.frames.forget();
@@ -138,7 +140,9 @@ impl Screen {
                     .map(Some)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        self.retired = self.swapchain.replace(swapchain).or(self.retired.take());
+        if let Some(previous) = self.swapchain.replace(swapchain) {
+            self.retired.push(previous);
+        }
         self.ahead = None;
         self.targets = targets;
         self.frames.forget();

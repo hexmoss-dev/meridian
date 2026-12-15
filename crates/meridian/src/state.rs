@@ -840,11 +840,16 @@ fn start_priority(config: &Config) -> Option<Priority> {
     })
 }
 
+#[expect(
+    unsafe_code,
+    reason = "adopts spawner fd inherited across exec from the launcher"
+)]
 fn start_spawner(config: &Config) -> Option<Spawner> {
     config
         .spawner_fd
         .and_then(|fd| {
-            Spawner::from_inherited_fd(fd)
+            // SAFETY: `--spawner-fd` is exclusively owned by this process after exec.
+            unsafe { Spawner::from_inherited_fd(fd) }
                 .inspect_err(|error| tracing::warn!("no inherited spawner: {error}"))
                 .ok()
         })

@@ -155,18 +155,35 @@ impl Spawner {
     /// Adopts a spawner socket descriptor inherited across `exec` from the
     /// unprivileged `meridian` launcher, re-enabling `FD_CLOEXEC`.
     ///
+    /// # Safety
+    /// The caller must guarantee `fd` is a valid, open file descriptor
+    /// exclusively owned by this call and not managed by any other handle in
+    /// the current process.
+    ///
     /// # Errors
-    /// When `fd` is invalid or its flags/timeout cannot be configured.
+    /// When `fd` is invalid, not a Unix `SOCK_SEQPACKET` socket, or its
+    /// flags/timeout cannot be configured.
     #[expect(
         unsafe_code,
         reason = "adopts an inherited file descriptor passed across exec"
     )]
-    pub fn from_inherited_fd(fd: i32) -> io::Result<Self> {
+    pub unsafe fn from_inherited_fd(fd: i32) -> io::Result<Self> {
         if fd < 3 {
             return Err(io::Error::from(io::ErrorKind::InvalidInput));
         }
-        // SAFETY: `fd` was opened by the launcher for this compositor and not
-        // owned by any other handle in this process.
+        // SAFETY: caller guarantees `fd` is a valid open descriptor exclusively
+        // handed to this call; borrow first so non-spawner fds are rejected
+        // without taking ownership.
+        let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
+        let is_unix = rustix::net::sockopt::socket_domain(borrowed)
+            .is_ok_and(|domain| domain == AddressFamily::UNIX);
+        let is_seqpacket = rustix::net::sockopt::socket_type(borrowed)
+            .is_ok_and(|kind| kind == SocketType::SEQPACKET);
+        if !is_unix || !is_seqpacket {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
+        // SAFETY: caller guarantees exclusive ownership of `fd`, and the check
+        // above verified it is a Unix SEQPACKET socket.
         let socket = unsafe { OwnedFd::from_raw_fd(fd) };
         rustix::io::fcntl_setfd(&socket, rustix::io::FdFlags::CLOEXEC)?;
         rustix::net::sockopt::set_socket_timeout(
@@ -475,8 +492,27 @@ mod tests {
     use super::*;
 
     #[test]
+    #[expect(unsafe_code, reason = "tests unsafe inherited fd validation")]
     fn inherited_spawner_rejects_stdio_descriptors() {
-        assert!(Spawner::from_inherited_fd(0).is_err());
-        assert!(Spawner::from_inherited_fd(2).is_err());
+        // SAFETY: stdio descriptors are rejected before borrowing or adopting.
+        unsafe {
+            assert!(Spawner::from_inherited_fd(0).is_err());
+            assert!(Spawner::from_inherited_fd(2).is_err());
+        }
+    }
+
+    #[test]
+    #[expect(unsafe_code, reason = "tests unsafe inherited fd validation")]
+    fn inherited_spawner_rejects_stream_socket() {
+        let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let raw = std::os::fd::IntoRawFd::into_raw_fd(a);
+        // SAFETY: `raw` is exclusively owned here after `into_raw_fd`.
+        let result = unsafe { Spawner::from_inherited_fd(raw) };
+        let err = result.is_err();
+        if err {
+            // SAFETY: `from_inherited_fd` rejected `raw` without adopting it.
+            let _ = unsafe { OwnedFd::from_raw_fd(raw) };
+        }
+        assert!(err);
     }
 }

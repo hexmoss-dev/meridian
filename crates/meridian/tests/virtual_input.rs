@@ -130,3 +130,16 @@ fn a_virtual_pointer_extreme_discrete_scroll_does_not_crash_the_compositor() {
     session.settle();
     assert_ne!(session.outputs(), []);
 }
+
+#[test]
+fn a_virtual_keyboard_overflowing_keycode_does_not_crash_the_compositor() {
+    let session = Session::start();
+    let [_left, (right, _)] = two_windows(&session);
+    let mut devices = Devices::new(session.connect());
+    devices.tap(u32::MAX);
+    devices.tap(u32::MAX - 7);
+    devices.tap(KEY_A);
+    right
+        .heard()
+        .wait_for("a", |heard| *heard == Heard::Text("a".to_owned()));
+}
