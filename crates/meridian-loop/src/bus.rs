@@ -1251,7 +1251,8 @@ pub type Objects = HashMap<OwnedObjectPath, HashMap<String, Properties>>;
 
 /// `service`'s objects under `root`: as they are once this is ready, and
 /// again after each change it tells of, and as it comes and goes; none
-/// while it is gone.
+/// while it is gone. With `start`, the first read starts a service D-Bus
+/// can start that is not running.
 ///
 /// # Errors
 /// When they cannot be followed.
@@ -1259,6 +1260,7 @@ pub async fn watch_objects(
     bus: &Connection,
     service: &str,
     root: &str,
+    start: bool,
 ) -> zbus::Result<impl Stream<Item = Objects> + use<>> {
     let cut = Cut::default();
     let said = followed_drained(
@@ -1267,39 +1269,69 @@ pub async fn watch_objects(
         MatchRule::builder().msg_type(message::Type::Signal),
     )
     .await?;
-    let there = Box::pin(presence_sequenced(bus, service).await?);
+    let mut there = Box::pin(presence_sequenced(bus, service).await?);
+    let (init_seq, running) = there.next().await.unwrap_or((None, false));
+    if let Some(seq) = init_seq {
+        cut.advance(seq);
+    }
     let names = (bus.clone(), service.to_owned(), root.to_owned());
-    Ok(futures_util::stream::unfold(
-        (there, said, Objects::new(), false, names),
+    let (now, present) = if running || start {
+        managed_objects(&names, &cut, &mut there, running).await
+    } else {
+        (Objects::new(), false)
+    };
+    let later = futures_util::stream::unfold(
+        (there, said, now.clone(), present, names),
         move |(mut there, mut said, mut objects, mut present, names)| {
             let cut = cut.clone();
             async move {
                 loop {
-                    let step = match futures_util::future::select(there.next(), said.next()).await {
-                        Either::Left((None, _)) | Either::Right((None, _)) => return None,
-                        Either::Left((Some(event), _)) => {
-                            step_presence(&mut present, &cut, &mut objects, HashMap::clear, event)
-                        }
-                        Either::Right((Some(event), _)) => step_signal(
-                            present,
-                            &cut,
-                            event,
-                            |signal, objects| merged(objects, signal, &names.2),
-                            &mut objects,
-                        ),
-                    };
+                    let step = next_object_step(
+                        &names.2,
+                        &cut,
+                        &mut there,
+                        &mut said,
+                        &mut objects,
+                        &mut present,
+                    )
+                    .await?;
                     match step {
                         WatchStep::Skip => continue,
                         WatchStep::Emit => {}
                         WatchStep::Reread => {
-                            (objects, present) = managed_objects(&names, &cut, &mut there).await;
+                            (objects, present) =
+                                managed_objects(&names, &cut, &mut there, present).await;
                         }
                     }
                     return Some((objects.clone(), (there, said, objects, present, names)));
                 }
             }
         },
-    ))
+    );
+    Ok(futures_util::stream::once(std::future::ready(now)).chain(later))
+}
+
+async fn next_object_step(
+    root: &str,
+    cut: &Cut,
+    there: &mut (impl Stream<Item = PresenceEvent> + Unpin),
+    said: &mut (impl Stream<Item = Drained<Message>> + Unpin),
+    objects: &mut Objects,
+    present: &mut bool,
+) -> Option<WatchStep> {
+    match futures_util::future::select(there.next(), said.next()).await {
+        Either::Left((None, _)) | Either::Right((None, _)) => None,
+        Either::Left((Some(event), _)) => {
+            Some(step_presence(present, cut, objects, HashMap::clear, event))
+        }
+        Either::Right((Some(event), _)) => Some(step_signal(
+            *present,
+            cut,
+            event,
+            |signal, objects| merged(objects, signal, root),
+            objects,
+        )),
+    }
 }
 
 fn merged(objects: &mut Objects, signal: &Message, root: &str) -> Option<bool> {
@@ -1341,6 +1373,7 @@ async fn managed_objects(
     (bus, service, root): &(Connection, String, String),
     cut: &Cut,
     there: &mut (impl Stream<Item = PresenceEvent> + Unpin),
+    was_present: bool,
 ) -> (Objects, bool) {
     let call = async || {
         bus.call_method(
@@ -1355,6 +1388,7 @@ async fn managed_objects(
     let Some(answer) = read_state(call, cut, there).await else {
         return (Objects::new(), false);
     };
+    let present = was_present || answer.is_ok();
     let objects = match answer.and_then(|reply| reply.body().deserialize::<(Objects,)>()) {
         Ok((objects,)) => objects,
         Err(error) => {
@@ -1362,7 +1396,7 @@ async fn managed_objects(
             Objects::new()
         }
     };
-    (objects, true)
+    (objects, present)
 }
 
 /// The signals `service` sends while it owns its name, from once this is

@@ -43,7 +43,7 @@ impl Drives {
         let weak = Rc::downgrade(&drives);
         let following = meridian_loop::Task::start(async move {
             let watched = match bus::system().await {
-                Ok(system) => bus::watch_objects(&system, UDISKS, ROOT).await,
+                Ok(system) => bus::watch_objects(&system, UDISKS, ROOT, true).await,
                 Err(error) => Err(error),
             };
             let mut changes = match watched {
