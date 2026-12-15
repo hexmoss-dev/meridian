@@ -511,32 +511,9 @@ impl Params {
             return Err((Error::InvalidDimensions, format!("{width}x{height}")));
         }
         planes.sort_by_key(|plane| plane.index);
-        let Some(modifier) = planes.first().map(|plane| plane.modifier) else {
-            return Err((Error::Incomplete, "no planes".to_owned()));
-        };
-        if !self.formats.iter().any(|offered| offered.fourcc == format) {
-            return Err((Error::InvalidFormat, format!("format {format:#010x}")));
-        }
-        let layout = self
-            .formats
-            .iter()
-            .find(|offered| offered.fourcc == format && offered.modifier == modifier);
-        if version >= 4 && layout.is_none() {
-            return Err((
-                Error::InvalidFormat,
-                format!("format {format:#010x} with modifier {modifier:#x}"),
-            ));
-        }
-        let consecutive = (0..)
-            .zip(&planes)
-            .all(|(index, plane)| plane.index == index);
-        let counted = layout.is_none_or(|layout| layout.planes as usize == planes.len());
-        if !consecutive || !counted {
-            let indices: Vec<u32> = planes.iter().map(|plane| plane.index).collect();
-            return Err((Error::Incomplete, format!("planes {indices:?}")));
-        }
-        for plane in &planes {
-            within_file(plane, height)?;
+        let modifier = self.validate_planes(version, height, format, &planes)?;
+        if planes.iter().any(|plane| plane.modifier != modifier) {
+            return Ok(None);
         }
         // Drawn as it comes, an interlaced picture would show its two
         // fields woven, so it is refused, as the protocol recommends.
@@ -561,6 +538,42 @@ impl Params {
             flags.contains(Flags::YInvert),
             planes,
         ))
+    }
+
+    fn validate_planes(
+        &self,
+        version: u32,
+        height: i32,
+        format: u32,
+        planes: &[Plane],
+    ) -> Result<u64, Refusal> {
+        use zwp_linux_buffer_params_v1::Error;
+        let Some(modifier) = planes.first().map(|plane| plane.modifier) else {
+            return Err((Error::Incomplete, "no planes".to_owned()));
+        };
+        if !self.formats.iter().any(|offered| offered.fourcc == format) {
+            return Err((Error::InvalidFormat, format!("format {format:#010x}")));
+        }
+        let layout = self
+            .formats
+            .iter()
+            .find(|offered| offered.fourcc == format && offered.modifier == modifier);
+        if version >= 4 && layout.is_none() {
+            return Err((
+                Error::InvalidFormat,
+                format!("format {format:#010x} with modifier {modifier:#x}"),
+            ));
+        }
+        let consecutive = (0..).zip(planes).all(|(index, plane)| plane.index == index);
+        let counted = layout.is_none_or(|layout| layout.planes as usize == planes.len());
+        if !consecutive || !counted {
+            let indices: Vec<u32> = planes.iter().map(|plane| plane.index).collect();
+            return Err((Error::Incomplete, format!("planes {indices:?}")));
+        }
+        for plane in planes {
+            within_file(plane, height)?;
+        }
+        Ok(modifier)
     }
 }
 
@@ -763,5 +776,72 @@ mod tests {
             .target(&dmabuf)
             .expect("capture target");
         assert!(take_imported(&buffer).is_none());
+    }
+
+    fn test_plane(index: u32, modifier: u64) -> Plane {
+        let fd = rustix::fs::memfd_create(c"dmabuf-test", rustix::fs::MemfdFlags::CLOEXEC)
+            .expect("memfd");
+        rustix::fs::ftruncate(&fd, 64).expect("truncate");
+        Plane {
+            fd,
+            index,
+            offset: 0,
+            stride: 16,
+            modifier,
+        }
+    }
+
+    #[test]
+    fn mismatched_plane_modifiers_are_rejected_across_versions() {
+        const NV12: u32 = u32::from_le_bytes(*b"NV12");
+        let formats: Arc<[DmabufFormat]> = Arc::from([
+            DmabufFormat {
+                fourcc: NV12,
+                modifier: 0,
+                planes: 2,
+            },
+            DmabufFormat {
+                fourcc: NV12,
+                modifier: 1,
+                planes: 2,
+            },
+        ]);
+
+        for version in 1..=4 {
+            let params = Params {
+                formats: Arc::clone(&formats),
+                collected: Mutex::default(),
+            };
+            params.add(version, test_plane(0, 0)).expect("plane 0");
+            params.add(version, test_plane(1, 1)).expect("plane 1");
+            let created = params
+                .make(version, (4, 4), NV12, WEnum::Value(Flags::empty()))
+                .expect("v1-v4 refuses via failed event rather than protocol error");
+            assert!(
+                created.is_none(),
+                "version {version} must refuse mismatched plane modifiers"
+            );
+        }
+
+        let params_v5 = Params {
+            formats: Arc::clone(&formats),
+            collected: Mutex::default(),
+        };
+        params_v5.add(5, test_plane(0, 0)).expect("plane 0");
+        let err = params_v5
+            .add(5, test_plane(1, 1))
+            .expect_err("v5 must reject mismatched modifier on add");
+        assert_eq!(err.0, zwp_linux_buffer_params_v1::Error::InvalidFormat);
+
+        let matching = Params {
+            formats,
+            collected: Mutex::default(),
+        };
+        matching.add(3, test_plane(0, 0)).expect("plane 0");
+        matching.add(3, test_plane(1, 0)).expect("plane 1");
+        let created = matching
+            .make(3, (4, 4), NV12, WEnum::Value(Flags::empty()))
+            .expect("matching planes succeed");
+        assert!(created.is_some());
     }
 }
