@@ -16,8 +16,10 @@ use zbus::{
     zvariant::{DynamicType, OwnedObjectPath, OwnedValue},
 };
 
+use meridian_loop::bus::object_path;
+
 use crate::{
-    bus::{self, Properties, get, object_path, owned},
+    bus::{self, Properties, get, owned},
     rows::{group, property_row, row_button, text_row},
     window::{Message as Shown, Page, Ui},
 };

@@ -8,6 +8,7 @@
 use meridian_locale::tr;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
+use meridian_loop::bus::object_path;
 use meridian_modem::Gsm;
 use meridian_services::nm::{
     ACCESS_POINT, ACTIVATED, ACTIVE, BLUETOOTH, BLUETOOTH_DEVICE, CONNECTION, DEVICE, ETHERNET,
@@ -26,7 +27,7 @@ use zbus::{
 
 use crate::{
     applets::flat_button,
-    bus::{self, Properties, get, object_path, path_of, paths_of},
+    bus::{self, Properties, get, path_of, paths_of},
     config,
     connection_details::{self, Details, InUse},
     rows::{SUFFIX_SPACING, row_button},

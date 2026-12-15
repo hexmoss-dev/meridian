@@ -12,6 +12,7 @@ use std::{
 };
 
 use futures_util::StreamExt;
+use meridian_loop::bus::object_path;
 use meridian_toolkit::{
     Align, Sender, View, Widget, WidgetLayout, WidgetLook, card_list, label, list_row, section,
     style::DIM,
@@ -468,9 +469,4 @@ fn app_of(attributes: &HashMap<String, String>) -> String {
             .or_else(|| schema.map(ToOwned::to_owned))
             .unwrap_or_default(),
     }
-}
-
-fn object_path(path: &str) -> OwnedObjectPath {
-    OwnedObjectPath::try_from(path)
-        .unwrap_or_else(|_| OwnedObjectPath::try_from("/").expect("/ is a path"))
 }

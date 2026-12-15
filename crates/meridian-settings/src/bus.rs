@@ -9,15 +9,10 @@ use std::{
 
 use futures_util::{StreamExt, future::Either};
 pub use meridian_loop::bus::{Properties, get, owned, path_of, paths_of, properties};
-use zbus::{Connection, zvariant::OwnedObjectPath};
+use zbus::Connection;
 
 /// How long a burst of changes is let settle before the service is read.
 const SETTLE: Duration = Duration::from_millis(100);
-
-pub fn object_path(path: &str) -> OwnedObjectPath {
-    OwnedObjectPath::try_from(path.to_owned())
-        .unwrap_or_else(|_| OwnedObjectPath::try_from("/").expect("the root"))
-}
 
 /// Runs `read` with the system bus once the service is known to be there or
 /// not, and again, settled, after whatever it says and whenever it comes or

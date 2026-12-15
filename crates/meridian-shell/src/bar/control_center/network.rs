@@ -22,7 +22,7 @@ use std::{
 };
 
 use futures_util::StreamExt;
-use meridian_loop::bus::{Properties, get, owned, path_of, paths_of};
+use meridian_loop::bus::{Properties, get, object_path, owned, path_of, paths_of};
 use meridian_modem::{Modem, State, Technology};
 use meridian_services::nm::{
     ACCESS_POINT, ACTIVATED, ACTIVE, BLUETOOTH, BLUETOOTH_DEVICE, CONNECTION, DEVICE, ETHERNET,
@@ -972,11 +972,6 @@ fn add_and_activate(
         "AddAndActivateConnection",
         (settings, object_path(device), object_path(&point.path)),
     );
-}
-
-fn object_path(path: &str) -> OwnedObjectPath {
-    OwnedObjectPath::try_from(path.to_owned())
-        .unwrap_or_else(|_| OwnedObjectPath::try_from("/").expect("the root is an object path"))
 }
 
 fn modem_shown<'a>(modems: &'a [Mobile], links: &[Link]) -> Option<(&'a Mobile, bool)> {
