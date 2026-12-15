@@ -148,42 +148,44 @@ impl Dialog {
         }
     }
 
-    fn proceed(&self) {
+    fn proceed(&self) -> bool {
         let (password, choice) = {
             let form = self.form.borrow();
             if form.answered || !form.matching() {
-                return;
+                return false;
             }
             let password = (form.kind == Some(Kind::Password))
                 .then(|| Locked::from_slice(form.password.as_str().as_bytes()));
             (password, form.choice.as_ref().is_some_and(|(_, on)| *on))
         };
-        self.answer(Answer::Yes { password, choice });
+        self.answer(Answer::Yes { password, choice })
     }
 
-    fn dismiss(&self) {
+    fn dismiss(&self) -> bool {
         if self.form.borrow().answered {
             (self.on_give_up)();
+            false
         } else {
-            self.answer(Answer::No);
+            self.answer(Answer::No)
         }
     }
 
-    fn answer(&self, answer: Answer) {
+    fn answer(&self, answer: Answer) -> bool {
         {
             let mut form = self.form.borrow_mut();
             if form.answered {
-                return;
+                return false;
             }
             form.answered = true;
             form.revealed = [false; 2];
+            form.focused = None;
             form.password = Secret::default();
             if let Some(confirmation) = &mut form.confirmation {
                 *confirmation = Secret::default();
             }
         }
-        self.asking.changed();
         (self.on_answer)(answer);
+        true
     }
 
     fn lists(&self, to: To, caps_lock: bool) -> Vec<View<Message>> {
@@ -309,40 +311,53 @@ impl Card for Dialog {
         self.form.borrow().refusals
     }
 
-    fn heard(self: Rc<Self>, said: Said) {
+    fn heard(self: Rc<Self>, said: Said) -> bool {
         match said {
-            Said::Typed(Field::Password, typed) => self.form.borrow_mut().password = typed,
+            Said::Typed(Field::Password, typed) => {
+                self.form.borrow_mut().password = typed;
+                true
+            }
             Said::Typed(Field::Confirmation, typed) => {
                 self.form.borrow_mut().confirmation = Some(typed);
+                true
             }
             // With a new password, Enter in the first field goes on to the
             // second.
             Said::Entered(Field::Password) if self.form.borrow().confirmation.is_some() => {
                 self.asking.focus(Field::Confirmation);
+                false
             }
             Said::Entered(_) | Said::Pressed(Button::Proceed) => self.proceed(),
             Said::Focused(field, focused) => {
                 let mut form = self.form.borrow_mut();
-                if focused {
-                    form.focused = Some(field);
+                let next = if focused {
+                    Some(field)
                 } else if form.focused == Some(field) {
-                    form.focused = None;
-                }
+                    None
+                } else {
+                    form.focused
+                };
+                let changed = form.focused != next;
+                form.focused = next;
+                changed
             }
             Said::Revealed(field) => {
                 let mut form = self.form.borrow_mut();
                 form.revealed[field as usize] = !form.revealed[field as usize];
+                true
             }
             Said::Flipped => {
                 if let Some((_, on)) = &mut self.form.borrow_mut().choice {
                     *on = !*on;
+                    true
+                } else {
+                    false
                 }
             }
             Said::Pressed(Button::Cancel) | Said::Escape => self.dismiss(),
             Said::Pressed(Button::Other) => self.answer(Answer::Other),
-            Said::Picked(_) => {}
+            Said::Picked(_) => false,
         }
-        self.asking.changed();
     }
 }
 
@@ -360,13 +375,13 @@ mod tests {
     use meridian_loop::bus;
 
     use super::{Answer, Dialog, Kind, Properties};
-    use crate::overlay;
+    use crate::overlay::{Button, Card, CountingCard, Field, Message, Overlay, Said};
 
     #[test]
     fn reasking_resets_revealed_and_cancel_gives_up_while_waiting() {
         let mut asking_slot = None;
         let mut driver = meridian_toolkit::testing::Driver::new(|sender| {
-            let (overlay, asking) = overlay::Overlay::new(sender);
+            let (overlay, asking) = Overlay::new(sender);
             asking_slot = Some(asking);
             overlay
         });
@@ -413,6 +428,49 @@ mod tests {
         assert!(
             gave_up.get(),
             "Cancel while waiting on client must invoke on_give_up"
+        );
+    }
+
+    #[test]
+    fn dialog_input_and_cancel_rebuild_overlay_once_and_skip_noops() {
+        let mut asking_slot = None;
+        let mut driver = meridian_toolkit::testing::Driver::new(|sender| {
+            let (overlay, asking) = Overlay::new(sender);
+            asking_slot = Some(asking);
+            overlay
+        });
+        let asking = asking_slot.expect("overlay asking handle");
+        let dialog = Dialog::new(asking.clone(), |_| {}, || {});
+        let views = Rc::new(Cell::new(0));
+        let shown = asking.show(CountingCard::wrap(
+            Rc::clone(&dialog) as Rc<dyn Card>,
+            Rc::clone(&views),
+        ));
+        dialog.form.borrow_mut().shown = Some(shown);
+        dialog.ask(Kind::Password, &Properties::default());
+        driver.settle();
+
+        let before = views.get();
+        driver.send(Message::Said(
+            shown,
+            Said::Typed(Field::Password, meridian_toolkit::Secret::from("x")),
+        ));
+        assert_eq!(views.get() - before, 1);
+
+        let before = views.get();
+        driver.send(Message::Said(shown, Said::Picked(0)));
+        driver.send(Message::Said(
+            shown,
+            Said::Focused(Field::Confirmation, false),
+        ));
+        assert_eq!(views.get(), before);
+
+        let before = views.get();
+        driver.send(Message::Said(shown, Said::Pressed(Button::Cancel)));
+        assert_eq!(
+            views.get() - before,
+            1,
+            "answering a dialog should rebuild once without extra Changed messages"
         );
     }
 }

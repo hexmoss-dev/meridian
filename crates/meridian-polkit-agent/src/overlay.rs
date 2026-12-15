@@ -70,7 +70,7 @@ pub trait Card {
     fn view(&self, to: To, caps_lock: bool) -> View<Message>;
     /// How often an answer given on it was refused, which it shakes at.
     fn refusals(&self) -> u32;
-    fn heard(self: Rc<Self>, said: Said);
+    fn heard(self: Rc<Self>, said: Said) -> bool;
 }
 
 #[derive(Clone)]
@@ -146,24 +146,43 @@ impl Overlay {
 impl Component for Overlay {
     type Message = Message;
 
-    fn update(&mut self, message: Message) {
+    fn update_changed(&mut self, message: Message) -> bool {
         match message {
-            Message::Show(shown, card) => self.card = Some((shown, card)),
-            Message::Changed => {}
+            Message::Show(shown, card) => {
+                self.card = Some((shown, card));
+                true
+            }
+            Message::Changed => self.card.is_some(),
             Message::Leave(gone) => {
                 if self.card.as_ref().is_some_and(|(shown, _)| *shown == gone) {
                     self.card = None;
+                    true
+                } else {
+                    false
                 }
             }
             Message::Said(to, said) => {
                 if let Some((shown, card)) = &self.card
                     && *shown == to
                 {
-                    Rc::clone(card).heard(said);
+                    Rc::clone(card).heard(said)
+                } else {
+                    false
                 }
             }
-            Message::CapsLock(on) => self.caps_lock = on,
+            Message::CapsLock(on) => {
+                if self.caps_lock == on {
+                    false
+                } else {
+                    self.caps_lock = on;
+                    self.card.is_some()
+                }
+            }
         }
+    }
+
+    fn update(&mut self, message: Message) {
+        let _ = self.update_changed(message);
     }
 
     fn view(&self, _: &Context) -> Vec<Surface<Message>> {
@@ -328,4 +347,33 @@ pub fn password_row(to: To, password: &PasswordRow<'_>) -> View<Message> {
         .enabled(password.sensitive)
         .key(field)
         .into()
+}
+
+#[cfg(test)]
+pub(crate) struct CountingCard {
+    inner: Rc<dyn Card>,
+    views: Rc<Cell<u32>>,
+}
+
+#[cfg(test)]
+impl CountingCard {
+    pub(crate) fn wrap(inner: Rc<dyn Card>, views: Rc<Cell<u32>>) -> Rc<dyn Card> {
+        Rc::new(Self { inner, views })
+    }
+}
+
+#[cfg(test)]
+impl Card for CountingCard {
+    fn view(&self, to: To, caps_lock: bool) -> View<Message> {
+        self.views.set(self.views.get() + 1);
+        self.inner.view(to, caps_lock)
+    }
+
+    fn refusals(&self) -> u32 {
+        self.inner.refusals()
+    }
+
+    fn heard(self: Rc<Self>, said: Said) -> bool {
+        Rc::clone(&self.inner).heard(said)
+    }
 }
