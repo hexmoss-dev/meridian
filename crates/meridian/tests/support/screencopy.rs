@@ -6,6 +6,7 @@ use std::{
         fd::AsFd,
         unix::{fs::FileExt, net::UnixStream},
     },
+    time::Duration,
 };
 
 use meridian::control::Image;
@@ -32,6 +33,7 @@ struct Copying {
     size: Option<(i32, i32)>,
     described: bool,
     outcome: Option<bool>,
+    ready_at: Option<Duration>,
 }
 
 /// An output, or a part of it in its own coordinates, as copied, the cursor
@@ -42,6 +44,16 @@ pub fn screencopy(
     part: Option<(i32, i32, i32, i32)>,
     cursor: bool,
 ) -> Option<Image> {
+    screencopy_timed(stream, name, part, cursor).map(|(image, _)| image)
+}
+
+/// As [`screencopy`], returning the `ready` event timestamp alongside the image.
+pub fn screencopy_timed(
+    stream: UnixStream,
+    name: &str,
+    part: Option<(i32, i32, i32, i32)>,
+    cursor: bool,
+) -> Option<(Image, Duration)> {
     copy(stream, name, part, cursor, (wl_shm::Format::Argb8888, None))
         .expect("a copy asked for rightly")
 }
@@ -63,7 +75,7 @@ fn copy(
     part: Option<(i32, i32, i32, i32)>,
     cursor: bool,
     (format, size): (wl_shm::Format, Option<(i32, i32)>),
-) -> Result<Option<Image>, ProtocolError> {
+) -> Result<Option<(Image, Duration)>, ProtocolError> {
     let connection = Connection::from_socket(stream).expect("a connection");
     let (globals, mut queue) = registry_queue_init::<Copying>(&connection).expect("the globals");
     let handle = queue.handle();
@@ -119,7 +131,7 @@ fn copy(
     }
     let mut bytes = vec![0; (width * height * 4).unsigned_abs() as usize];
     file.read_exact_at(&mut bytes, 0).expect("the copy read");
-    Ok(Some(Image {
+    let image = Image {
         width: width.unsigned_abs(),
         height: height.unsigned_abs(),
         pixels: bytes
@@ -128,7 +140,11 @@ fn copy(
             .iter()
             .flat_map(|pixel| [pixel[2], pixel[1], pixel[0], pixel[3]])
             .collect(),
-    }))
+    };
+    Ok(Some((
+        image,
+        copying.ready_at.expect("ready timestamp received"),
+    )))
 }
 
 impl Dispatch<ZwlrScreencopyFrameV1, ()> for Copying {
@@ -148,7 +164,15 @@ impl Dispatch<ZwlrScreencopyFrameV1, ()> for Copying {
                 ..
             } => copying.size = Some((width.cast_signed(), height.cast_signed())),
             zwlr_screencopy_frame_v1::Event::BufferDone => copying.described = true,
-            zwlr_screencopy_frame_v1::Event::Ready { .. } => copying.outcome = Some(true),
+            zwlr_screencopy_frame_v1::Event::Ready {
+                tv_sec_hi,
+                tv_sec_lo,
+                tv_nsec,
+            } => {
+                let secs = (u64::from(tv_sec_hi) << 32) | u64::from(tv_sec_lo);
+                copying.ready_at = Some(Duration::new(secs, tv_nsec));
+                copying.outcome = Some(true);
+            }
             zwlr_screencopy_frame_v1::Event::Failed => copying.outcome = Some(false),
             _ => {}
         }

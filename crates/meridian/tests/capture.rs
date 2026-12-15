@@ -17,7 +17,7 @@ use support::{
     close_to,
     displays::{self, set_power},
     locker::Locker,
-    screencopy::{screencopy, screencopy_in},
+    screencopy::{screencopy, screencopy_in, screencopy_timed},
     solid::Running,
 };
 
@@ -363,9 +363,21 @@ fn a_frame_of_a_dark_output_waits_for_it_to_light() {
 #[test]
 fn an_output_is_copied_over_screencopy() {
     let (session, right, _client) = screens();
-    let image = screencopy(session.connect(), &right, None, false).expect("a copy");
+    let before = monotonic_now();
+    let (image, ready_at) =
+        screencopy_timed(session.connect(), &right, None, false).expect("a copy");
+    let after = monotonic_now();
     assert_eq!((image.width, image.height), (WIDTH as u32, HEIGHT as u32));
     assert!(close_to(image.pixel(250, 200), RED));
+    assert!(
+        ready_at >= before && ready_at <= after,
+        "ready timestamp {ready_at:?} outside monotonic capture window [{before:?}, {after:?}]"
+    );
+}
+
+fn monotonic_now() -> std::time::Duration {
+    let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    std::time::Duration::new(now.tv_sec.cast_unsigned(), now.tv_nsec as u32)
 }
 
 #[test]
