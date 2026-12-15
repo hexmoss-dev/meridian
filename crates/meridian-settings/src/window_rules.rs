@@ -25,6 +25,7 @@ const DIALOG_WIDTH: f32 = 460.0;
 const PICKS_WIDTH: f32 = 320.0;
 const PICKS_HEIGHT: f32 = 360.0;
 const PICKS: &str = "rule-picks";
+const REFRESH_CAPS: [Option<u32>; 6] = [None, Some(30), Some(48), Some(50), Some(60), Some(90)];
 
 #[derive(Debug, Clone, PartialEq)]
 struct Rule {
@@ -41,6 +42,7 @@ struct Rule {
     titlebar: Option<bool>,
     shadow: Option<bool>,
     hidden_from_captures: bool,
+    refresh_cap: Option<u32>,
 }
 
 impl Default for Rule {
@@ -59,6 +61,7 @@ impl Default for Rule {
             titlebar: None,
             shadow: None,
             hidden_from_captures: false,
+            refresh_cap: None,
         }
     }
 }
@@ -83,6 +86,7 @@ impl Rule {
             titlebar: kept.titlebar,
             shadow: kept.shadow,
             hidden_from_captures: kept.hidden_from_captures,
+            refresh_cap: kept.refresh_cap.filter(|&hz| hz > 0),
         }
     }
 
@@ -103,7 +107,7 @@ impl Rule {
             titlebar: self.titlebar,
             shadow: self.shadow,
             hidden_from_captures: self.hidden_from_captures,
-            refresh_cap: None,
+            refresh_cap: self.refresh_cap.filter(|&hz| hz > 0),
         }
     }
 
@@ -160,6 +164,9 @@ impl Rule {
         if self.hidden_from_captures {
             parts.push(tr!("hidden-from-screen-captures"));
         }
+        if let Some(hz) = self.refresh_cap {
+            parts.push(tr!("max-refresh-hz", hz = &hz.to_string()));
+        }
         parts.join(" · ")
     }
 }
@@ -202,6 +209,7 @@ pub enum Message {
     Flip(Flag),
     Titlebar(Option<bool>),
     Shadow(Option<bool>),
+    RefreshCap(Option<u32>),
     Pick,
     Windows(Rc<[OpenWindow]>),
     Picked(OpenWindow),
@@ -384,6 +392,7 @@ impl Page for Rules {
             &Message::Flip(flag) => Self::apply_flag(form, flag),
             Message::Titlebar(titlebar) => form.rule.titlebar = *titlebar,
             Message::Shadow(shadow) => form.rule.shadow = *shadow,
+            Message::RefreshCap(cap) => form.rule.refresh_cap = *cap,
             Message::Windows(windows) => form.windows = Some(Rc::clone(windows)),
             Message::Picked(window) => {
                 if window.app_id.is_empty() {
@@ -663,6 +672,7 @@ fn rule_kept_section(rule: &Rule) -> View<Shown> {
                 rule.shadow,
                 Message::Shadow,
             ),
+            refresh_cap_row(rule.refresh_cap),
         ])
         .key("kept")
         .into()
@@ -678,6 +688,28 @@ fn rule_privacy_section(rule: &Rule) -> View<Shown> {
         )])
         .key("privacy")
         .into()
+}
+
+fn refresh_cap_row(value: Option<u32>) -> View<Shown> {
+    let mut values = REFRESH_CAPS.to_vec();
+    if let Some(hz) = value.filter(|&hz| hz > 0 && !values.contains(&Some(hz))) {
+        let at = values[1..].partition_point(|cap| cap.is_some_and(|v| v < hz)) + 1;
+        values.insert(at, Some(hz));
+    }
+    let labels: Vec<String> = values
+        .iter()
+        .map(|cap| match cap {
+            None => tr!("default"),
+            Some(hz) => tr!("hertz-hz", hertz = &hz.to_string()),
+        })
+        .collect();
+    let at = values.iter().position(|kept| *kept == value).unwrap_or(0);
+    combo_row(tr!("refresh-rate-cap"), &labels, at, move |at| {
+        Shown::WindowRules(Message::RefreshCap(values[at]))
+    })
+    .subtitle(tr!("caps-display-refresh-seamlessly-while-active"))
+    .key("rule:refresh-cap")
+    .into()
 }
 
 fn either(
@@ -796,12 +828,13 @@ mod tests {
             above: true,
             opacity: 80,
             titlebar: Some(false),
+            refresh_cap: Some(60),
             ..Rule::default()
         };
         assert_eq!(Rule::from_kept(&rule.to_kept()), rule);
         assert_eq!(
             rule.describe(),
-            "Workspace 2 · 800 × 600 · Always on Top · 80% Opaque · Without a Titlebar"
+            "Workspace 2 · 800 × 600 · Always on Top · 80% Opaque · Without a Titlebar · Max 60 Hz"
         );
         assert_eq!(Rule::default().title(), "Any App");
     }

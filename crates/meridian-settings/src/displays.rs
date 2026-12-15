@@ -15,6 +15,7 @@ use meridian_toolkit::{
     Answer, Sender, Steps, Timer, View, Widget, WidgetInput, alert, combo_row, list_row, section,
     sections, spin_row, switch_row,
 };
+use serde::Deserialize;
 
 use crate::{
     arrangement::{self as drawn, Arrangement},
@@ -77,6 +78,8 @@ pub enum Message {
     Brightness(String, bool),
     /// A display's peak brightness, by its name.
     Peak(String, f64),
+    /// Outputs that report verified seamless lower refresh modes.
+    SeamlessOutputs(Rc<[String]>),
     Arrangement(drawn::Message),
     /// A second gone of those the change is kept for.
     Tick,
@@ -95,6 +98,7 @@ struct Displays {
     outputs: Option<Rc<RefCell<Outputs>>>,
     arrangement: Arrangement,
     can_vary_refresh: HashMap<String, bool>,
+    seamless_outputs: Rc<[String]>,
     keeping: Option<Keeping>,
     _watch: Option<meridian_loop::Source>,
 }
@@ -135,6 +139,7 @@ pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
         outputs,
         arrangement: Arrangement::default(),
         can_vary_refresh: HashMap::new(),
+        seamless_outputs: Rc::from([]),
         keeping: None,
         _watch: watch,
     };
@@ -175,6 +180,7 @@ impl Page for Displays {
             Message::Primary(head) => self.choose_primary(head.as_deref()),
             Message::Brightness(head, on) => Self::set_brightness_off(head, !on),
             Message::Peak(head, peak) => self.set_peak(head, *peak),
+            Message::SeamlessOutputs(names) => self.seamless_outputs = Rc::clone(names),
             Message::Arrangement(message) => {
                 if let Some(setups) = self.arrangement.update(message) {
                     let previous = self.setups();
@@ -328,6 +334,21 @@ impl Displays {
             (outputs.setups(), outputs.primary())
         };
         self.arrangement.show(setups, primary);
+        self.query_seamless();
+    }
+
+    fn query_seamless(&self) {
+        let sender = self.sender.clone();
+        meridian_loop::spawn(async move {
+            let names = match seamless_outputs().await {
+                Ok(names) => names,
+                Err(error) => {
+                    tracing::debug!("cannot read seamless refresh modes: {error}");
+                    Vec::new()
+                }
+            };
+            sender.send(told(Message::SeamlessOutputs(names.into())));
+        });
     }
 
     fn head_group(&self, head: &Head, only_enabled: bool) -> View<Shown> {
@@ -484,6 +505,14 @@ impl Displays {
                 "full-rate-pointer",
                 tr!("full-rate-pointer-in-games"),
                 tr!("smoother-but-can-make-some-displays"),
+            ));
+        }
+        if self.seamless_outputs.iter().any(|name| name == &head.name) {
+            rows.push(config::switch::<groups::Power>(
+                |power| &mut power.idle_refresh_step_down,
+                "adaptive-refresh-rate",
+                tr!("adaptive-refresh-rate"),
+                tr!("lowers-refresh-rate-seamlessly-when-idle"),
             ));
         }
         rows
@@ -876,6 +905,32 @@ fn orientations(head: &Head) -> &'static [(u32, &'static str); 4] {
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct ListedOutputs {
+    #[serde(default)]
+    outputs: Vec<ListedOutput>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ListedOutput {
+    name: String,
+    #[serde(default)]
+    seamless_modes: Vec<i32>,
+}
+
+async fn seamless_outputs() -> Result<Vec<String>, meridian_control::AskError> {
+    meridian_control::ask_json::<ListedOutputs>(&["output"])
+        .await
+        .map(|listed| {
+            listed
+                .outputs
+                .into_iter()
+                .filter(|output| !output.seamless_modes.is_empty())
+                .map(|output| output.name)
+                .collect()
+        })
+}
+
 fn size_label(width: i32, height: i32, transform: u32) -> String {
     let (width, height) = if transform % 2 == 1 {
         (height, width)
@@ -979,6 +1034,7 @@ mod tests {
                     outputs: None,
                     arrangement: Arrangement::default(),
                     can_vary_refresh: HashMap::new(),
+                    seamless_outputs: Rc::from([]),
                     keeping: None,
                     _watch: None,
                 },
@@ -999,5 +1055,49 @@ mod tests {
             offset > 1400.0,
             "revealing \"brightness\" scrolled to {offset}, not the Brightness section"
         );
+    }
+
+    #[test]
+    fn adaptive_refresh_row_shows_only_for_displays_with_seamless_modes() {
+        let mut head = panel(1800, 2880, 3);
+        head.name = "DSI-1".to_owned();
+        head.enabled = true;
+        let change: Rc<dyn Fn(Change) -> Shown> =
+            Rc::new(|change| told(Message::Change("DSI-1".to_owned(), change)));
+        let app = meridian_toolkit::testing::AppDriver::new(|sender| RevealHarness {
+            displays: Displays {
+                sender: sender.clone(),
+                outputs: None,
+                arrangement: Arrangement::default(),
+                can_vary_refresh: HashMap::new(),
+                seamless_outputs: Rc::from([]),
+                keeping: None,
+                _watch: None,
+            },
+            sender,
+            head: head.clone(),
+            scrolled: Rc::new(std::cell::Cell::new(0.0)),
+        });
+        let sender = app.with(|harness| harness.sender.clone());
+        let mut displays = Displays {
+            sender,
+            outputs: None,
+            arrangement: Arrangement::default(),
+            can_vary_refresh: HashMap::new(),
+            seamless_outputs: Rc::from([]),
+            keeping: None,
+            _watch: None,
+        };
+        assert!(displays.vrr_rows(&head, &change).is_empty());
+        displays.update(
+            &Ui::default(),
+            &told(Message::SeamlessOutputs(Rc::from(["DSI-1".to_owned()]))),
+        );
+        assert_eq!(displays.vrr_rows(&head, &change).len(), 1);
+        displays.update(
+            &Ui::default(),
+            &told(Message::SeamlessOutputs(Rc::from(["DP-1".to_owned()]))),
+        );
+        assert!(displays.vrr_rows(&head, &change).is_empty());
     }
 }

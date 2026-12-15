@@ -82,7 +82,7 @@ pub const PAGES: &[Page] = &[
         name: "displays",
         title: tr_noop!("displays"),
         icon: "video-display-symbolic",
-        keywords: "monitors screens resolution scale refresh rate brightness arrangement night light warm",
+        keywords: "monitors screens resolution scale refresh rate adaptive seamless brightness arrangement night light warm",
         rows: &[
             row(tr_noop!("arrangement"), "arrangement"),
             row(tr_noop!("brightness"), "brightness"),
@@ -319,7 +319,7 @@ pub const PAGES: &[Page] = &[
         name: "window-rules",
         title: tr_noop!("window-rules"),
         icon: "focus-windows-symbolic",
-        keywords: "apps windows workspace size position opacity always on top",
+        keywords: "apps windows workspace size position opacity always on top refresh rate cap",
         rows: &[],
     },
     Page {
