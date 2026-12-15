@@ -23,6 +23,7 @@ use std::{
         mpsc::Sender,
     },
     thread::{self, Thread},
+    time::Duration,
 };
 
 use pipewire::{
@@ -35,7 +36,6 @@ use pipewire::{
     registry::RegistryRc,
     spa::{
         param::ParamType,
-        param::audio::{AudioFormat, AudioInfoRaw, MAX_CHANNELS},
         pod::{
             Object, Pod, Property, PropertyFlags, Value, ValueArray, deserialize::PodDeserializer,
             serialize::PodSerializer,
@@ -76,29 +76,21 @@ const MAX_MADE_UP: u32 = 4;
 pub enum SoundError {
     #[error("cannot reach PipeWire: {0}")]
     PipeWire(#[from] pipewire::Error),
+    #[error(transparent)]
+    Sync(#[from] meridian_pipewire::PipeWireError),
     #[error("cannot use Opus: {0}")]
     Opus(#[from] opus::Error),
     #[error("{0}")]
     Thread(#[from] std::io::Error),
 }
 
+const SYNC_TIMEOUT: Duration = Duration::from_secs(2);
+
 fn format() -> Vec<u8> {
-    let mut info = AudioInfoRaw::new();
-    info.set_format(AudioFormat::F32LE);
-    info.set_rate(RATE as u32);
-    info.set_channels(CHANNELS as u32);
-    let mut position = [0; MAX_CHANNELS];
-    position[0] = spa_sys::SPA_AUDIO_CHANNEL_FL;
-    position[1] = spa_sys::SPA_AUDIO_CHANNEL_FR;
-    info.set_position(position);
-    let object = Value::Object(Object {
-        type_: spa_sys::SPA_TYPE_OBJECT_Format,
-        id: spa_sys::SPA_PARAM_EnumFormat,
-        properties: info.into(),
-    });
-    PodSerializer::serialize(Cursor::new(Vec::new()), &object)
-        .map(|(bytes, _)| bytes.into_inner())
-        .unwrap_or_default()
+    meridian_pipewire::f32_format(
+        RATE as u32,
+        &[spa_sys::SPA_AUDIO_CHANNEL_FL, spa_sys::SPA_AUDIO_CHANNEL_FR],
+    )
 }
 
 fn kept_default() -> Option<PathBuf> {
@@ -482,9 +474,9 @@ fn run_sink(
             })
             .register()
     };
-    round_trip(&main_loop, &core)?;
+    meridian_pipewire::round_trip(&main_loop, &core, SYNC_TIMEOUT)?;
     // A second time, for what the metadata told when it was bound.
-    round_trip(&main_loop, &core)?;
+    meridian_pipewire::round_trip(&main_loop, &core, SYNC_TIMEOUT)?;
 
     let mut encoder = opus::Encoder::new(
         RATE as u32,
@@ -507,7 +499,7 @@ fn run_sink(
     let (encoder, (stream, stream_listener)) =
         start_sink_pipeline(encoding, Arc::clone(&heard), |heard, encoder_thread| {
             let attached = sink_stream(&core, heard, encoder_thread, Rc::clone(&level))?;
-            round_trip(&main_loop, &core)?;
+            meridian_pipewire::round_trip(&main_loop, &core, SYNC_TIMEOUT)?;
             Ok(attached)
         })?;
     defaults.borrow_mut().take();
@@ -523,7 +515,7 @@ fn run_sink(
     drop(stream_listener);
     drop(stream);
     drop(encoder);
-    round_trip(&main_loop, &core)?;
+    meridian_pipewire::round_trip(&main_loop, &core, SYNC_TIMEOUT)?;
     Ok(())
 }
 
@@ -592,27 +584,6 @@ fn adopt_metadata(
         })
         .register();
     defaults.borrow_mut().metadata = Some((metadata, listener));
-}
-
-fn round_trip(main_loop: &MainLoopRc, core: &CoreRc) -> Result<(), pipewire::Error> {
-    let done = Rc::new(std::cell::Cell::new(false));
-    let pending = core.sync(0)?;
-    let _listener = {
-        let (told, quitting) = (Rc::clone(&done), main_loop.clone());
-        core.add_listener_local()
-            .done(move |_, seq| {
-                if seq == pending {
-                    told.set(true);
-                    quitting.quit();
-                }
-            })
-            .error(move |_, _, _, message| tracing::warn!("PipeWire says: {message}"))
-            .register()
-    };
-    while !done.get() {
-        main_loop.run();
-    }
-    Ok(())
 }
 
 fn pcm_chunk(bytes: &[u8], offset: u32, size: u32) -> &[u8] {

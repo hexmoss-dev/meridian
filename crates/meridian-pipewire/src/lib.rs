@@ -5,10 +5,12 @@ pub mod call_audio;
 pub mod camera;
 pub mod devices;
 
-use std::io::Cursor;
+use std::{cell::Cell, io::Cursor, rc::Rc, time::Duration};
 
 use pipewire::{
+    core::{CoreRc, PW_ID_CORE},
     keys,
+    main_loop::MainLoopRc,
     properties::{PropertiesBox, properties},
     spa::{
         param::{
@@ -120,6 +122,49 @@ pub fn serialized(value: &Value) -> Option<Vec<u8>> {
     PodSerializer::serialize(Cursor::new(Vec::new()), value)
         .map(|(bytes, _)| bytes.into_inner())
         .ok()
+}
+
+/// Runs `main_loop` until `core` completes a sync round-trip, `core` reports
+/// an error, or `timeout` elapses.
+///
+/// # Errors
+/// Returns [`PipeWireError::PipeWire`] when `core.sync` fails or
+/// [`PipeWireError::Timeout`] when the sync does not finish before `timeout`
+/// or a core error interrupts it.
+pub fn round_trip(
+    main_loop: &MainLoopRc,
+    core: &CoreRc,
+    timeout: Duration,
+) -> Result<(), PipeWireError> {
+    let pending = core.sync(0)?;
+    let done = Rc::new(Cell::new(false));
+    let done_cb = Rc::clone(&done);
+    let quit_done = main_loop.clone();
+    let quit_err = main_loop.clone();
+    let _listener = core
+        .add_listener_local()
+        .done(move |_id, seq| {
+            if seq == pending {
+                done_cb.set(true);
+                quit_done.quit();
+            }
+        })
+        .error(move |id, _seq, res, message| {
+            tracing::warn!("PipeWire core error ({res}): {message}");
+            if id == PW_ID_CORE {
+                quit_err.quit();
+            }
+        })
+        .register();
+    let quit_timer = main_loop.clone();
+    let timer = main_loop.loop_().add_timer(move |_| quit_timer.quit());
+    let _ = timer.update_timer(Some(timeout), None);
+    main_loop.run();
+    if done.get() {
+        Ok(())
+    } else {
+        Err(PipeWireError::Timeout)
+    }
 }
 
 /// Serializes `object` into a SPA pod and passes it to `use_pod`.

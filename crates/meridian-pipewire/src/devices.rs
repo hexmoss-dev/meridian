@@ -1,13 +1,6 @@
 //! PipeWire audio device and camera node enumeration.
 
-use std::{
-    cell::{Cell, RefCell},
-    os::fd::OwnedFd,
-    rc::Rc,
-    sync::mpsc,
-    thread,
-    time::Duration,
-};
+use std::{cell::RefCell, os::fd::OwnedFd, rc::Rc, sync::mpsc, thread, time::Duration};
 
 use pipewire::{
     context::ContextRc,
@@ -18,7 +11,9 @@ use pipewire::{
 
 use crate::PipeWireError;
 
-/// Bounded wait for the PipeWire registry enumeration sync roundtrip.
+/// Bounded wait for each PipeWire registry enumeration sync roundtrip.
+const SYNC_TIMEOUT: Duration = Duration::from_millis(800);
+/// Bounded wait for the PipeWire registry enumeration thread.
 const ENUM_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Direction of an audio endpoint device.
@@ -176,43 +171,11 @@ fn enumerate_audio_inner() -> Result<Vec<AudioDevice>, PipeWireError> {
 
     // Two sync roundtrips: the first discovers Registry globals (including
     // `default` Metadata), the second drains Metadata property events.
-    let phase = Rc::new(Cell::new(0u8));
-    let completed = Rc::new(Cell::new(false));
-    let phase_cb = Rc::clone(&phase);
-    let done_cb = Rc::clone(&completed);
-    let core_cb = core.clone();
-    let loop_quit = main_loop.clone();
-    let sync_seq = Rc::new(Cell::new(core.sync(0)?));
-    let sync_cb = Rc::clone(&sync_seq);
-
-    let _core_listener = core
-        .add_listener_local()
-        .done(move |_id, seq| {
-            if seq == sync_cb.get() {
-                if phase_cb.get() == 0 {
-                    phase_cb.set(1);
-                    if let Ok(next) = core_cb.sync(0) {
-                        sync_cb.set(next);
-                        return;
-                    }
-                }
-                done_cb.set(true);
-                loop_quit.quit();
-            }
-        })
-        .register();
-
-    let timeout_loop = main_loop.clone();
-    let timer = main_loop.loop_().add_timer(move |_| timeout_loop.quit());
-    let _ = timer.update_timer(Some(Duration::from_millis(800)), None);
-
-    main_loop.run();
+    crate::round_trip(&main_loop, &core, SYNC_TIMEOUT)?;
+    crate::round_trip(&main_loop, &core, SYNC_TIMEOUT)?;
 
     let mut guard = state.borrow_mut();
     guard.meta_handles.clear();
-    if !completed.get() {
-        return Err(PipeWireError::Timeout);
-    }
     let def_sink = guard.default_sink.clone();
     let def_src = guard.default_source.clone();
     let mut out = guard.devices.clone();
@@ -277,28 +240,7 @@ fn enumerate_cameras_inner(portal_fd: Option<OwnedFd>) -> Result<Vec<CameraDevic
         })
         .register();
 
-    let sync_seq = core.sync(0)?;
-    let completed = Rc::new(Cell::new(false));
-    let done_cb = Rc::clone(&completed);
-    let loop_quit = main_loop.clone();
-    let _core_listener = core
-        .add_listener_local()
-        .done(move |_id, seq| {
-            if seq == sync_seq {
-                done_cb.set(true);
-                loop_quit.quit();
-            }
-        })
-        .register();
-
-    let timeout_loop = main_loop.clone();
-    let timer = main_loop.loop_().add_timer(move |_| timeout_loop.quit());
-    let _ = timer.update_timer(Some(Duration::from_millis(800)), None);
-
-    main_loop.run();
-    if !completed.get() {
-        return Err(PipeWireError::Timeout);
-    }
+    crate::round_trip(&main_loop, &core, SYNC_TIMEOUT)?;
 
     let mut out = cameras.borrow().clone();
     out.sort_by(|a, b| a.description.cmp(&b.description));
@@ -306,85 +248,8 @@ fn enumerate_cameras_inner(portal_fd: Option<OwnedFd>) -> Result<Vec<CameraDevic
 }
 
 fn parse_default_node_name(json: &str) -> Option<String> {
-    let mut rest = json.trim_start().strip_prefix('{')?;
-    loop {
-        rest = rest.trim_start();
-        if rest.starts_with('}') {
-            return None;
-        }
-        let (key, after_key) = parse_json_string(rest)?;
-        rest = after_key.trim_start().strip_prefix(':')?.trim_start();
-        if key == "name" {
-            let (value, _) = parse_json_string(rest)?;
-            return Some(value);
-        }
-        rest = skip_json_value(rest)?.trim_start();
-        rest = rest.strip_prefix(',')?;
-    }
-}
-
-fn parse_json_string(input: &str) -> Option<(String, &str)> {
-    let rest = input.strip_prefix('"')?;
-    let mut out = String::new();
-    let mut chars = rest.char_indices();
-    while let Some((idx, ch)) = chars.next() {
-        match ch {
-            '"' => return Some((out, &rest[idx + 1..])),
-            '\\' => {
-                let (_, escaped) = chars.next()?;
-                match escaped {
-                    '"' | '\\' | '/' => out.push(escaped),
-                    'n' => out.push('\n'),
-                    'r' => out.push('\r'),
-                    't' => out.push('\t'),
-                    other => out.push(other),
-                }
-            }
-            other => out.push(other),
-        }
-    }
-    None
-}
-
-fn skip_json_value(input: &str) -> Option<&str> {
-    let s = input.trim_start();
-    if s.starts_with('"') {
-        let (_, rest) = parse_json_string(s)?;
-        return Some(rest);
-    }
-    if s.starts_with('{') || s.starts_with('[') {
-        let mut depth = 0usize;
-        let mut in_string = false;
-        let mut escaped = false;
-        for (idx, ch) in s.char_indices() {
-            if in_string {
-                if escaped {
-                    escaped = false;
-                } else if ch == '\\' {
-                    escaped = true;
-                } else if ch == '"' {
-                    in_string = false;
-                }
-                continue;
-            }
-            match ch {
-                '"' => in_string = true,
-                '{' | '[' => depth += 1,
-                '}' | ']' => {
-                    depth = depth.checked_sub(1)?;
-                    if depth == 0 {
-                        return Some(&s[idx + 1..]);
-                    }
-                }
-                _ => {}
-            }
-        }
-        return None;
-    }
-    let end = s
-        .find(|c: char| matches!(c, ',' | '}' | ']') || c.is_whitespace())
-        .unwrap_or(s.len());
-    (end > 0).then_some(&s[end..])
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    value.get("name")?.as_str().map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -400,6 +265,10 @@ mod tests {
         assert_eq!(
             parse_default_node_name(r#"{"note":"fake \"name\":\"wrong\"","name":"real-sink"}"#),
             Some("real-sink".to_owned())
+        );
+        assert_eq!(
+            parse_default_node_name(r#"{"name":"alsa_output.\u0073ink"}"#),
+            Some("alsa_output.sink".to_owned())
         );
         assert_eq!(parse_default_node_name("{}"), None);
     }

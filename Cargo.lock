@@ -3450,6 +3450,7 @@ dependencies = [
  "drm-fourcc",
  "pipewire",
  "rustix 1.1.6",
+ "serde_json",
  "thiserror",
  "tracing",
 ]
@@ -3741,6 +3742,7 @@ dependencies = [
  "meridian-loop",
  "meridian-media",
  "meridian-paired",
+ "meridian-pipewire",
  "meridian-protocols",
  "meridian-realtime",
  "meridian-testing",

@@ -39,6 +39,7 @@ meridian-locale.workspace = true
 meridian-log.workspace = true
 meridian-loop.workspace = true
 meridian-paired.workspace = true
+meridian-pipewire.workspace = true
 meridian-protocols = { workspace = true, features = ["client"] }
 meridian-realtime.workspace = true
 meridian-watchdog.workspace = true
