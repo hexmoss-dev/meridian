@@ -25,9 +25,9 @@ use futures_util::StreamExt;
 use meridian_loop::bus::{Properties, get, object_path, owned, path_of, paths_of};
 use meridian_modem::{Modem, State, Technology};
 use meridian_services::nm::{
-    ACCESS_POINT, ACTIVATED, ACTIVE, BLUETOOTH, BLUETOOTH_DEVICE, CONNECTION, DEVICE, ETHERNET,
-    LinkKind, MANAGER, MODEM, PATH, PREPARING, SERVICE, SETTINGS, SETTINGS_PATH, UNAVAILABLE,
-    VPN_TYPES, WIFI, WIRELESS, WifiSecurity,
+    self, ACCESS_POINT, ACTIVE, AccessPoint, CONNECTION, DEVICE, Link, LinkKind, MANAGER, PATH,
+    SERVICE, SETTINGS, SETTINGS_PATH, SIGNAL_ICONS, UNAVAILABLE, VPN_TYPES, WIRELESS, coming_up,
+    signal_bars, signal_bars_from, state_rank, strongest_access_points,
 };
 use meridian_tailscale::Tailnet;
 use meridian_toolkit::{
@@ -57,18 +57,6 @@ const MOBILE_TYPES: [&str; 2] = ["gsm", "cdma"];
 const CONNECTION_ACTIVATING: u32 = 1;
 const CONNECTION_ACTIVATED: u32 = 2;
 const SETTLE_MSEC: u64 = 100;
-/// The least strength for each bar of the signal, and how far past a step
-/// it goes before the bars shown change, so a signal hovering at one does
-/// not keep changing the icon.
-const SIGNAL_STEPS: [u8; 4] = [6, 31, 56, 81];
-const SIGNAL_MARGIN: u8 = 5;
-const SIGNAL_ICONS: [&str; 5] = [
-    "network-wireless-signal-none-symbolic",
-    "network-wireless-signal-weak-symbolic",
-    "network-wireless-signal-ok-symbolic",
-    "network-wireless-signal-good-symbolic",
-    "network-wireless-signal-excellent-symbolic",
-];
 const MOBILE_SIGNAL_ICONS: [&str; 5] = [
     "network-cellular-signal-none-symbolic",
     "network-cellular-signal-weak-symbolic",
@@ -82,53 +70,9 @@ const LETTERS_FONT: Font = Font::HEADING.size(7.0);
 const LETTERS_SPACING: f32 = 1.0;
 
 #[derive(Debug, Clone, PartialEq)]
-pub(in crate::bar) struct AccessPoint {
-    path: String,
-    ssid: String,
-    strength: u8,
-    bars: usize,
-    security: WifiSecurity,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct Link {
-    path: String,
-    kind: LinkKind,
-    state: u32,
-    connection: Option<String>,
-    udi: String,
-}
-
-#[derive(Debug, Clone, PartialEq)]
 pub(in crate::bar) struct Mobile {
     modem: Modem,
     bars: usize,
-}
-
-impl Link {
-    fn wired(&self) -> bool {
-        matches!(self.kind, LinkKind::Ethernet | LinkKind::UsbEthernet)
-    }
-
-    fn on(&self) -> bool {
-        self.state == ACTIVATED
-    }
-
-    fn coming_up(&self) -> bool {
-        coming_up(self.state)
-    }
-
-    fn title(&self) -> String {
-        self.kind.title()
-    }
-
-    fn icon(&self) -> &'static str {
-        self.kind.icon()
-    }
-
-    fn status(&self) -> String {
-        self.kind.status(self.state, self.connection.as_deref())
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -144,21 +88,8 @@ impl Vpn {
     }
 }
 
-fn coming_up(state: u32) -> bool {
-    (PREPARING..ACTIVATED).contains(&state)
-}
-
-fn rank(state: u32) -> u8 {
-    match state {
-        ACTIVATED => 3,
-        _ if coming_up(state) => 2,
-        _ if state > UNAVAILABLE => 1,
-        _ => 0,
-    }
-}
-
 fn chosen(links: &[Link]) -> Option<&Link> {
-    links.iter().rev().max_by_key(|link| rank(link.state))
+    links.iter().rev().max_by_key(|link| state_rank(link.state))
 }
 
 #[derive(Debug, Clone, Default)]
@@ -287,8 +218,8 @@ impl Network {
                 let shown = (self.modems.iter()).find(|shown| shown.modem.path == modem.path);
                 Mobile {
                     bars: shown.map_or_else(
-                        || bars(modem.signal),
-                        |shown| bars_from(shown.bars, modem.signal),
+                        || signal_bars(modem.signal),
+                        |shown| signal_bars_from(shown.bars, modem.signal),
                     ),
                     modem,
                 }
@@ -384,8 +315,9 @@ impl Bars {
                     .find(|point| point.path == path)
                 {
                     point.strength = strength;
-                    point.bars = bars_from(point.bars, strength);
-                    snapshot.points = strongest(&snapshot.in_reach, &snapshot.active_point);
+                    point.bars = signal_bars_from(point.bars, strength);
+                    snapshot.points =
+                        strongest_access_points(&snapshot.in_reach, &snapshot.active_point);
                 }
             }
             NetworkEvent::Settled => {
@@ -458,10 +390,10 @@ impl Bars {
             if let Some(shown) =
                 (network.snapshot.in_reach.iter()).find(|shown| shown.path == point.path)
             {
-                point.bars = bars_from(shown.bars, point.strength);
+                point.bars = signal_bars_from(shown.bars, point.strength);
             }
         }
-        snapshot.points = strongest(&snapshot.in_reach, &snapshot.active_point);
+        snapshot.points = strongest_access_points(&snapshot.in_reach, &snapshot.active_point);
         network.snapshot = snapshot;
         network.sort_modem_links();
         self.set_up_mobile_data();
@@ -686,10 +618,16 @@ impl Bars {
                 typed: Typed::Password,
             };
             question.ask(&self.shell.questions, move |password| {
-                add_and_activate(&connection, &device, &point, Some(password.as_str()));
+                nm::add_and_activate(
+                    &connection,
+                    &device,
+                    &point.path,
+                    point.security,
+                    Some(password.as_str()),
+                );
             });
         } else {
-            add_and_activate(&connection, &device, &point, None);
+            nm::add_and_activate(&connection, &device, &point.path, point.security, None);
         }
     }
 
@@ -948,32 +886,6 @@ fn call(
     });
 }
 
-fn add_and_activate(
-    connection: &Connection,
-    device: &str,
-    point: &AccessPoint,
-    password: Option<&str>,
-) {
-    let mut settings: HashMap<String, Properties> = HashMap::new();
-    if let Some(password) = password {
-        let key_mgmt = point.security.key_mgmt().unwrap_or("wpa-psk");
-        settings.insert(
-            "802-11-wireless-security".to_owned(),
-            HashMap::from([
-                ("key-mgmt".to_owned(), owned(key_mgmt)),
-                ("psk".to_owned(), owned(password)),
-            ]),
-        );
-    }
-    call(
-        connection,
-        PATH,
-        MANAGER,
-        "AddAndActivateConnection",
-        (settings, object_path(device), object_path(&point.path)),
-    );
-}
-
 fn modem_shown<'a>(modems: &'a [Mobile], links: &[Link]) -> Option<(&'a Mobile, bool)> {
     let carries =
         |mobile: &Mobile| (links.iter()).any(|link| link.udi == mobile.modem.path && link.on());
@@ -1005,38 +917,8 @@ fn primary_icon(primary: &str) -> Option<&'static str> {
     }
 }
 
-fn bars(strength: u8) -> usize {
-    SIGNAL_STEPS
-        .iter()
-        .filter(|step| strength >= **step)
-        .count()
-}
-
-fn bars_from(shown: usize, strength: u8) -> usize {
-    let least = shown.checked_sub(1).map_or(0, |below| SIGNAL_STEPS[below]);
-    let next = SIGNAL_STEPS.get(shown).copied();
-    let held = strength.saturating_add(SIGNAL_MARGIN) > least
-        && next.is_none_or(|next| strength < next.saturating_add(SIGNAL_MARGIN));
-    if held { shown } else { bars(strength) }
-}
-
 async fn properties(connection: &Connection, path: &str, interface: &str) -> Properties {
     meridian_loop::bus::properties(connection, SERVICE, path, interface).await
-}
-
-fn strongest(in_reach: &[AccessPoint], active: &str) -> Vec<AccessPoint> {
-    let mut sorted: Vec<&AccessPoint> = in_reach.iter().collect();
-    sorted.sort_by(|a, b| {
-        let active = |point: &AccessPoint| point.path == active;
-        active(b).cmp(&active(a)).then(b.strength.cmp(&a.strength))
-    });
-    let mut points: Vec<AccessPoint> = Vec::new();
-    for point in sorted {
-        if !point.ssid.is_empty() && !points.iter().any(|seen| seen.ssid == point.ssid) {
-            points.push(point.clone());
-        }
-    }
-    points
 }
 
 async fn said(
@@ -1099,86 +981,23 @@ fn properties_changed(path: &str, interface: &str, signal: &BusMessage) -> Optio
 
 async fn snapshot(connection: &Connection) -> Snapshot {
     let manager = properties(connection, PATH, MANAGER).await;
+    let devices = nm::read_devices(connection, &paths_of(&manager, "Devices")).await;
     let mut snapshot = Snapshot {
         read: true,
         wifi_on: get(&manager, "WirelessEnabled").unwrap_or(false),
         primary: get(&manager, "PrimaryConnectionType").unwrap_or_default(),
+        links: devices.links,
         ..Snapshot::default()
     };
-    // Of more than one Wi-Fi device, the one in use, else one that can be.
-    let mut wifi: Option<(String, u32)> = None;
-    for path in paths_of(&manager, "Devices") {
-        let device = properties(connection, &path, DEVICE).await;
-        if !get(&device, "Managed").unwrap_or(false) {
-            continue;
-        }
-        let state: u32 = get(&device, "State").unwrap_or(0);
-        let udi: String = get(&device, "Udi").unwrap_or_default();
-        let kind = match get::<u32>(&device, "DeviceType").unwrap_or(0) {
-            WIFI => {
-                if wifi
-                    .as_ref()
-                    .is_none_or(|&(_, best)| rank(state) > rank(best))
-                {
-                    wifi = Some((path, state));
-                }
-                continue;
-            }
-            ETHERNET if udi.contains("/usb") => LinkKind::UsbEthernet,
-            ETHERNET => LinkKind::Ethernet,
-            BLUETOOTH_DEVICE => {
-                let bluetooth = properties(connection, &path, BLUETOOTH).await;
-                LinkKind::Bluetooth(
-                    get::<String>(&bluetooth, "Name")
-                        .filter(|name| !name.is_empty())
-                        .unwrap_or_else(|| tr!("bluetooth-tethering")),
-                )
-            }
-            MODEM => LinkKind::Mobile,
-            _ => continue,
-        };
-        let connection = if state == ACTIVATED {
-            let active =
-                properties(connection, &path_of(&device, "ActiveConnection"), ACTIVE).await;
-            get(&active, "Id")
-        } else {
-            None
-        };
-        snapshot.links.push(Link {
-            path,
-            kind,
-            state,
-            connection,
-            udi,
-        });
-    }
-    if let Some((path, state)) = wifi {
+    if let Some((path, state)) = devices.wifi_device {
         snapshot.wifi_coming_up = coming_up(state);
-        let wireless = properties(connection, &path, WIRELESS).await;
-        snapshot.active_point = path_of(&wireless, "ActiveAccessPoint");
-        for point_path in paths_of(&wireless, "AccessPoints") {
-            let point = properties(connection, &point_path, ACCESS_POINT).await;
-            let Some(ssid) = get::<Vec<u8>>(&point, "Ssid") else {
-                continue;
-            };
-            let flag = |key: &str| get::<u32>(&point, key).unwrap_or(0);
-            let strength = get(&point, "Strength").unwrap_or(0);
-            snapshot.in_reach.push(AccessPoint {
-                path: point_path,
-                ssid: String::from_utf8_lossy(&ssid).into_owned(),
-                strength,
-                bars: bars(strength),
-                security: WifiSecurity::from_ap_flags(
-                    flag("Flags"),
-                    flag("WpaFlags"),
-                    flag("RsnFlags"),
-                ),
-            });
-        }
+        let (active_point, in_reach) = nm::read_access_points(connection, &path).await;
+        snapshot.active_point = active_point;
+        snapshot.in_reach = in_reach;
         snapshot.wifi_device = Some(path);
     }
-    snapshot.points = strongest(&snapshot.in_reach, &snapshot.active_point);
-    let saved = saved_connections(connection).await;
+    snapshot.points = strongest_access_points(&snapshot.in_reach, &snapshot.active_point);
+    let saved = nm::saved_connections(connection).await;
     snapshot.gsm = meridian_modem::Gsm::among(&saved);
     (snapshot.vpns, snapshot.tunnel_up) =
         vpns(connection, &paths_of(&manager, "ActiveConnections"), saved).await;
@@ -1222,41 +1041,8 @@ async fn vpns(
     (vpns, tunnel_up)
 }
 
-async fn saved_connections(connection: &Connection) -> Vec<(String, HashMap<String, Properties>)> {
-    let listed = connection
-        .call_method(
-            Some(SERVICE),
-            SETTINGS_PATH,
-            Some(SETTINGS),
-            "ListConnections",
-            &(),
-        )
-        .await
-        .and_then(|reply| reply.body().deserialize::<(Vec<OwnedObjectPath>,)>());
-    let Ok((paths,)) = listed else {
-        return Vec::new();
-    };
-    let mut saved = Vec::new();
-    for path in paths {
-        let settings = connection
-            .call_method(
-                Some(SERVICE),
-                path.as_str(),
-                Some(CONNECTION),
-                "GetSettings",
-                &(),
-            )
-            .await
-            .and_then(|reply| reply.body().deserialize::<(HashMap<String, Properties>,)>());
-        if let Ok((settings,)) = settings {
-            saved.push((path.to_string(), settings));
-        }
-    }
-    saved
-}
-
 async fn saved_connection(connection: &Connection, ssid: &str) -> Option<String> {
-    saved_connections(connection)
+    nm::saved_connections(connection)
         .await
         .into_iter()
         .find(|(_, settings)| {
@@ -1271,6 +1057,8 @@ async fn saved_connection(connection: &Connection, ssid: &str) -> Option<String>
 
 #[cfg(test)]
 mod tests {
+    use meridian_services::nm::ACTIVATED;
+
     use super::*;
 
     fn link(path: &str, kind: LinkKind, state: u32) -> Link {
@@ -1280,6 +1068,7 @@ mod tests {
             state,
             connection: (state == ACTIVATED).then(|| format!("{path} connection")),
             udi: path.to_owned(),
+            saved: None,
         }
     }
 
@@ -1410,19 +1199,19 @@ mod tests {
 
     #[test]
     fn a_signal_hovering_at_a_step_keeps_its_bars() {
-        let mut shown = bars(82);
+        let mut shown = signal_bars(82);
         assert_eq!(shown, 4);
         for strength in [80, 79, 81, 78, 82, 77] {
-            shown = bars_from(shown, strength);
+            shown = signal_bars_from(shown, strength);
             assert_eq!(shown, 4, "at {strength}");
         }
-        shown = bars_from(shown, 76);
+        shown = signal_bars_from(shown, 76);
         assert_eq!(shown, 3, "well under the step");
         for strength in [81, 84, 80] {
-            shown = bars_from(shown, strength);
+            shown = signal_bars_from(shown, strength);
             assert_eq!(shown, 3, "at {strength}");
         }
-        assert_eq!(bars_from(shown, 86), 4, "well over it");
-        assert_eq!(bars_from(3, 20), 1, "a fall past several steps");
+        assert_eq!(signal_bars_from(shown, 86), 4, "well over it");
+        assert_eq!(signal_bars_from(3, 20), 1, "a fall past several steps");
     }
 }

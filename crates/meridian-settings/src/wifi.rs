@@ -12,12 +12,12 @@ use meridian_toolkit::{
 };
 
 use meridian_loop::bus::object_path;
-use meridian_services::nm::{MANAGER, PATH};
+use meridian_services::nm::{self, AccessPoint, MANAGER, PATH, signal_icon};
 
 use crate::{
     bus::{Properties, owned},
     connection_details::{Details, InUse},
-    network::{AccessPoint, Known, Nm, details_button, signal_icon},
+    network::{Known, Nm, details_button},
     rows::{SUFFIX_SPACING, button_row},
     window::{Asked, Message as Shown, Page, Reply, Ui},
 };
@@ -363,52 +363,30 @@ impl Wifi {
     }
 
     fn add_and_activate(&self, device: &str, point: &AccessPoint, password: Option<&Secret>) {
-        let settings = join_settings(point, password);
-        self.nm.call(
-            PATH,
-            MANAGER,
-            "AddAndActivateConnection",
-            (settings, object_path(device), object_path(&point.path)),
-        );
+        if let Some(connection) = self.nm.connection() {
+            nm::add_and_activate(
+                &connection,
+                device,
+                &point.path,
+                point.security,
+                password.map(Secret::as_str),
+            );
+        }
     }
-}
-
-fn join_settings(point: &AccessPoint, password: Option<&Secret>) -> HashMap<String, Properties> {
-    let mut settings = HashMap::new();
-    if let Some(password) = password {
-        let key_mgmt = point.security.key_mgmt().unwrap_or("wpa-psk");
-        settings.insert(
-            "802-11-wireless-security".to_owned(),
-            HashMap::from([
-                ("key-mgmt".to_owned(), owned(key_mgmt)),
-                ("psk".to_owned(), owned(password.as_str())),
-            ]),
-        );
-    }
-    settings
 }
 
 #[cfg(test)]
 mod tests {
-    use meridian_services::nm::WifiSecurity;
+    use meridian_services::nm::{WifiSecurity, join_settings};
 
     use super::*;
     use crate::bus::get;
-
-    fn point(security: WifiSecurity) -> AccessPoint {
-        AccessPoint {
-            path: "/org/freedesktop/NetworkManager/AccessPoint/1".to_owned(),
-            ssid: "Office".to_owned(),
-            strength: 80,
-            security,
-        }
-    }
 
     #[test]
     fn join_settings_selects_sae_for_wpa3_only_aps() {
         let password = Secret::from("correct horse".to_owned());
 
-        let sae = join_settings(&point(WifiSecurity::Sae), Some(&password));
+        let sae = join_settings(WifiSecurity::Sae, Some(password.as_str()));
         let security = &sae["802-11-wireless-security"];
         assert_eq!(get::<String>(security, "key-mgmt").as_deref(), Some("sae"));
         assert_eq!(
@@ -416,16 +394,13 @@ mod tests {
             Some("correct horse")
         );
 
-        let psk = join_settings(&point(WifiSecurity::Psk), Some(&password));
+        let psk = join_settings(WifiSecurity::Psk, Some(password.as_str()));
         let security = &psk["802-11-wireless-security"];
         assert_eq!(
             get::<String>(security, "key-mgmt").as_deref(),
             Some("wpa-psk")
         );
 
-        assert_eq!(
-            join_settings(&point(WifiSecurity::Open), None),
-            HashMap::default()
-        );
+        assert_eq!(join_settings(WifiSecurity::Open, None), HashMap::default());
     }
 }
