@@ -132,3 +132,38 @@ pub fn read(
         pixels: readback.rgba()?,
     })
 }
+
+/// Converts packed RGBA pixels to little-endian BGRA/XRGB in place.
+pub(crate) fn rgba_to_bgra_in_place(pixels: &mut [u8], opaque: bool) {
+    let (chunks, _) = pixels.as_chunks_mut::<4>();
+    for pixel in chunks {
+        pixel.swap(0, 2);
+        if opaque {
+            pixel[3] = u8::MAX;
+        }
+    }
+}
+
+/// Copies packed RGBA pixels as little-endian BGRA/XRGB.
+pub(crate) fn rgba_to_bgra(pixels: &[u8], opaque: bool) -> Vec<u8> {
+    let mut converted = pixels.to_vec();
+    rgba_to_bgra_in_place(&mut converted, opaque);
+    converted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{rgba_to_bgra, rgba_to_bgra_in_place};
+
+    #[test]
+    fn rgba_to_bgra_swizzles_channels_and_optionally_sets_opaque_alpha() {
+        let source = [10, 20, 30, 40, 200, 150, 100, 0];
+        assert_eq!(
+            rgba_to_bgra(&source, false),
+            vec![30, 20, 10, 40, 100, 150, 200, 0]
+        );
+        let mut opaque = source;
+        rgba_to_bgra_in_place(&mut opaque, true);
+        assert_eq!(opaque, [30, 20, 10, u8::MAX, 100, 150, 200, u8::MAX]);
+    }
+}

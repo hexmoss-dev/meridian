@@ -443,14 +443,7 @@ fn send_image(image: &Image, send: impl FnOnce(std::os::fd::BorrowedFd<'_>, u32,
 fn image_file(image: &Image) -> io::Result<OwnedFd> {
     let fd = rustix::fs::memfd_create(c"meridian-picture", rustix::fs::MemfdFlags::CLOEXEC)?;
     let mut file = File::from(fd);
-    // RGBA in memory to argb8888, which little-endian lays out as BGRA.
-    let pixels: Vec<u8> = image
-        .pixels
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .flat_map(|pixel| [pixel[2], pixel[1], pixel[0], pixel[3]])
-        .collect();
+    let pixels = crate::renderer::rgba_to_bgra(&image.pixels, false);
     file.write_all(&pixels)?;
     Ok(file.into())
 }

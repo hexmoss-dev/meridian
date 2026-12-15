@@ -312,17 +312,17 @@ pub fn write_into(buffer: &WlBuffer, image: &Image) -> bool {
     };
     let width = image.width as usize;
     let columns = (shm.size().w.unsigned_abs() as usize).min(width);
-    // RGBA as read back to the little-endian ARGB words of the buffer.
-    let rows = image.pixels.chunks_exact(width * 4).map(|source| {
-        source[..columns * 4]
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .flat_map(|pixel| [pixel[2], pixel[1], pixel[0], pixel[3]])
-            .collect::<Vec<u8>>()
-    });
-    let rows: Vec<Vec<u8>> = rows.take(shm.size().h.unsigned_abs() as usize).collect();
-    shm.write(rows.iter().map(Vec::as_slice).enumerate())
+    let height = shm.size().h.unsigned_abs() as usize;
+    if columns == 0 || height == 0 {
+        return true;
+    }
+    let row_bytes = columns * 4;
+    let mut bgra = Vec::with_capacity(row_bytes * height.min(image.height as usize));
+    for source in image.pixels.chunks_exact(width * 4).take(height) {
+        bgra.extend_from_slice(&source[..row_bytes]);
+    }
+    crate::renderer::rgba_to_bgra_in_place(&mut bgra, false);
+    shm.write(bgra.chunks_exact(row_bytes).enumerate())
         .inspect_err(|error| tracing::debug!("a copy not written: {error}"))
         .is_ok()
 }
