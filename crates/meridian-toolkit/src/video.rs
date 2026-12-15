@@ -201,6 +201,15 @@ struct VideoPlayerInner {
     app_qualities: Option<stream::AppQualities>,
     #[cfg(feature = "streaming")]
     swap_gen: Cell<u64>,
+    #[cfg(feature = "streaming")]
+    cancel_reader: RefCell<Option<meridian_media::stream::http::StreamCancel>>,
+}
+
+struct WorkerHandle {
+    commands: Sender<Command>,
+    worker: JoinHandle<()>,
+    #[cfg(feature = "streaming")]
+    cancel_reader: Option<meridian_media::stream::http::StreamCancel>,
 }
 
 impl VideoPlayerInner {
@@ -208,8 +217,7 @@ impl VideoPlayerInner {
         sink: FrameSink,
         transform: Transform,
         shared: Arc<SharedState>,
-        commands: Sender<Command>,
-        worker: JoinHandle<()>,
+        handle: WorkerHandle,
         media_name: String,
         #[cfg(feature = "streaming")] app_qualities: Option<stream::AppQualities>,
     ) -> Rc<Self> {
@@ -221,8 +229,8 @@ impl VideoPlayerInner {
             sink,
             transform: RefCell::new(transform),
             shared,
-            commands: Arc::new(Mutex::new(commands)),
-            worker: RefCell::new(Some(worker)),
+            commands: Arc::new(Mutex::new(handle.commands)),
+            worker: RefCell::new(Some(handle.worker)),
             media_name,
             inhibitor,
             metadata: Arc::new(Mutex::new((VideoMetadata::default(), 0))),
@@ -232,6 +240,8 @@ impl VideoPlayerInner {
             app_qualities,
             #[cfg(feature = "streaming")]
             swap_gen: Cell::new(0),
+            #[cfg(feature = "streaming")]
+            cancel_reader: RefCell::new(handle.cancel_reader),
         })
     }
 
@@ -541,6 +551,7 @@ impl VideoPlayer {
             Vec::new(),
             notify,
         ));
+        let worker_gen = shared.active_worker_gen();
         let (commands, worker) = spawn_container_worker(
             index,
             stream,
@@ -550,14 +561,19 @@ impl VideoPlayer {
                 media_name: media_name.to_owned(),
                 start_at,
                 auto_play: false,
+                worker_gen,
             },
         )?;
         Ok(Self(VideoPlayerInner::new(
             sink,
             transform,
             shared,
-            commands,
-            worker,
+            WorkerHandle {
+                commands,
+                worker,
+                #[cfg(feature = "streaming")]
+                cancel_reader: None,
+            },
             media_name.to_owned(),
             #[cfg(feature = "streaming")]
             None,
@@ -917,6 +933,11 @@ impl Drop for VideoPlayerInner {
     fn drop(&mut self) {
         *self.mpris.borrow_mut() = None;
         self.inhibitor.shutdown();
+        self.shared.advance_worker_gen();
+        #[cfg(feature = "streaming")]
+        if let Some(cancel) = self.cancel_reader.borrow_mut().take() {
+            cancel.cancel();
+        }
         let _ = self
             .commands
             .lock()
@@ -985,6 +1006,8 @@ fn open_container_player(
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .active_quality = initial_app_q;
+    let cancel_reader = reader.cancel_handle();
+    let worker_gen = shared.active_worker_gen();
     let (commands, worker) = spawn_container_worker(
         index,
         reader,
@@ -994,14 +1017,18 @@ fn open_container_player(
             media_name: media_name.clone(),
             start_at: options.start_at,
             auto_play: false,
+            worker_gen,
         },
     )?;
     Ok(VideoPlayer(VideoPlayerInner::new(
         sink,
         transform,
         shared,
-        commands,
-        worker,
+        WorkerHandle {
+            commands,
+            worker,
+            cancel_reader: Some(cancel_reader),
+        },
         media_name,
         app_qualities,
     )))
@@ -1040,6 +1067,7 @@ fn open_hls_player(
             .unwrap_or_else(PoisonError::into_inner)
             .active_quality = Some(active);
     }
+    let worker_gen = shared.active_worker_gen();
     let (commands, worker) = spawn_hls_worker(
         hls,
         sink.pusher(),
@@ -1048,14 +1076,18 @@ fn open_hls_player(
             media_name: media_name.clone(),
             start_at: options.start_at,
             auto_play: false,
+            worker_gen,
         },
     )?;
     Ok(VideoPlayer(VideoPlayerInner::new(
         sink,
         Transform::Normal,
         shared,
-        commands,
-        worker,
+        WorkerHandle {
+            commands,
+            worker,
+            cancel_reader: None,
+        },
         media_name,
         app_qualities,
     )))
@@ -1068,7 +1100,8 @@ fn start_swapped_worker(
     media_name: String,
     start_at: Duration,
     auto_play: bool,
-) -> Result<(Sender<Command>, JoinHandle<()>), VideoError> {
+    worker_gen: u64,
+) -> Result<WorkerHandle, VideoError> {
     match opened {
         stream::OpenedStream::Container { index, reader } => {
             *inner.transform.borrow_mut() =
@@ -1086,7 +1119,8 @@ fn start_swapped_worker(
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .audio_tracks = describe_audio_tracks(&index.audio);
-            spawn_container_worker(
+            let cancel_reader = Some(reader.cancel_handle());
+            let (commands, worker) = spawn_container_worker(
                 index,
                 reader,
                 inner.sink.pusher(),
@@ -1095,14 +1129,20 @@ fn start_swapped_worker(
                     media_name,
                     start_at,
                     auto_play,
+                    worker_gen,
                 },
-            )
+            )?;
+            Ok(WorkerHandle {
+                commands,
+                worker,
+                cancel_reader,
+            })
         }
         stream::OpenedStream::Hls { stream: hls } => {
             *inner.transform.borrow_mut() = Transform::Normal;
             let dur_ms = u64::try_from(hls.duration().as_millis()).unwrap_or(u64::MAX);
             inner.shared.duration_ms.store(dur_ms, Ordering::Release);
-            spawn_hls_worker(
+            let (commands, worker) = spawn_hls_worker(
                 *hls,
                 inner.sink.pusher(),
                 Arc::clone(&inner.shared),
@@ -1110,8 +1150,14 @@ fn start_swapped_worker(
                     media_name,
                     start_at,
                     auto_play,
+                    worker_gen,
                 },
-            )
+            )?;
+            Ok(WorkerHandle {
+                commands,
+                worker,
+                cancel_reader: None,
+            })
         }
     }
 }
@@ -1124,6 +1170,10 @@ fn install_swapped_stream(
     start_at: Duration,
     auto_play: bool,
 ) {
+    let worker_gen = inner.shared.advance_worker_gen();
+    if let Some(cancel) = inner.cancel_reader.borrow_mut().take() {
+        cancel.cancel();
+    }
     let _ = inner
         .commands
         .lock()
@@ -1131,13 +1181,14 @@ fn install_swapped_stream(
         .send(Command::Stop);
     drop(inner.worker.borrow_mut().take());
     inner.shared.clear_error();
-    match start_swapped_worker(inner, opened, media_name, start_at, auto_play) {
-        Ok((commands, worker)) => {
+    match start_swapped_worker(inner, opened, media_name, start_at, auto_play, worker_gen) {
+        Ok(handle) => {
             *inner
                 .commands
                 .lock()
-                .unwrap_or_else(PoisonError::into_inner) = commands;
-            *inner.worker.borrow_mut() = Some(worker);
+                .unwrap_or_else(PoisonError::into_inner) = handle.commands;
+            *inner.worker.borrow_mut() = Some(handle.worker);
+            *inner.cancel_reader.borrow_mut() = handle.cancel_reader;
             inner.shared.set_buffering(false, start_at);
             inner.shared.signal();
         }
@@ -1338,8 +1389,12 @@ mod tests {
             FrameSink::headless(),
             Transform::Normal,
             shared,
-            tx,
-            worker,
+            WorkerHandle {
+                commands: tx,
+                worker,
+                #[cfg(feature = "streaming")]
+                cancel_reader: None,
+            },
             "Test".to_owned(),
             #[cfg(feature = "streaming")]
             None,

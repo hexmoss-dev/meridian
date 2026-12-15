@@ -4,17 +4,12 @@
 use std::{
     collections::VecDeque,
     io::{self, Read, Seek, SeekFrom},
-    sync::{
-        Arc, Mutex, PoisonError,
-        atomic::Ordering,
-        mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
-    },
+    sync::{Arc, PoisonError, atomic::Ordering, mpsc::Receiver},
     time::{Duration, Instant},
 };
 
 use meridian_media::{
     audio::{AudioDecoder, AudioOutput},
-    clock::PlaybackClock,
     container::{MediaIndex, VideoCodec},
     decode::{DecodeBuffers, Decoder, Fed, cpu::CpuDecoder},
     mp4::AudioTrack,
@@ -28,18 +23,12 @@ use meridian_media::{
 use super::{
     AudioTrackInfo, QualityInfo, VideoError,
     worker::{
-        Command, MediaStream, SharedState, coalesce_commands, open_decoder_for, push_decoded_slot,
+        AUDIO_LEAD_TARGET, Command, FeedOutcome, MediaStream, PlaybackBackend, PlaybackCore,
+        PlaybackRunner, SharedState, open_decoder_for,
     },
 };
-use crate::{
-    error::ArcError,
-    image::{FramePusher, PixelBufferPool},
-};
+use crate::{error::ArcError, image::FramePusher};
 
-const AUDIO_LEAD_TARGET: Duration = Duration::from_millis(200);
-const LATE_DROP_THRESHOLD: Duration = Duration::from_millis(80);
-const SLEEP_SLICE: Duration = Duration::from_millis(12);
-const NOTIFY_INTERVAL: Duration = Duration::from_millis(200);
 const HTTP_BUFFERING_THRESHOLD_BYTES: u64 = 64 << 10;
 const HLS_DEFAULT_SIZE: (u32, u32) = (640, 360);
 const HLS_DEFAULT_LARGEST_PACKET: usize = 2 << 20;
@@ -350,6 +339,7 @@ pub(super) struct HlsRunOptions {
     pub media_name: String,
     pub start_at: Duration,
     pub auto_play: bool,
+    pub worker_gen: u64,
 }
 
 pub(super) fn run_hls(
@@ -359,10 +349,13 @@ pub(super) fn run_hls(
     commands: Receiver<Command>,
     options: HlsRunOptions,
 ) {
+    if !shared.is_active_worker(options.worker_gen) {
+        return;
+    }
     let renditions = hls_audio_renditions(&stream);
     let initial_rendition = pick_default_rendition(&renditions);
     let mut audio_stream = open_rendition_stream(&stream, &renditions, initial_rendition);
-    if !renditions.is_empty() {
+    if !renditions.is_empty() && shared.is_active_worker(options.worker_gen) {
         let mut catalog = shared
             .catalog
             .lock()
@@ -378,75 +371,28 @@ pub(super) fn run_hls(
             audio.seek(start_at);
         }
     }
-    let mut worker = init_hls_worker(
-        stream,
-        audio_stream,
-        renditions,
-        initial_rendition,
+    let core = PlaybackCore::new(
+        options.media_name,
         pusher,
         shared,
         commands,
-        options,
+        options.worker_gen,
+        start_at,
     );
-    if start_at > Duration::ZERO {
-        worker.seek_to(start_at, None);
-    } else {
-        worker.present_initial_frame();
-    }
-    if auto_play && !worker.stopped && !worker.shared.has_error() {
-        let _ = worker.handle_command(Command::Play);
-    }
-    worker.event_loop();
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "worker constructor bundles independent channel and stream handles"
-)]
-fn init_hls_worker(
-    stream: HlsStream,
-    audio_stream: Option<HlsStream>,
-    renditions: Vec<(usize, Rendition)>,
-    active_rendition: Option<usize>,
-    pusher: FramePusher,
-    shared: Arc<SharedState>,
-    commands: Receiver<Command>,
-    options: HlsRunOptions,
-) -> HlsWorker {
-    let (release_tx, release_rx) = mpsc::channel();
-    let now = Instant::now();
-    let mut clock = PlaybackClock::new(options.start_at);
-    clock.set_rate(shared.rate(), now);
-    HlsWorker {
+    let backend = HlsBackend {
         stream,
         audio_stream,
         renditions,
-        active_rendition,
-        media_name: options.media_name,
-        pusher,
-        shared,
-        commands,
-        queued_commands: VecDeque::new(),
+        active_rendition: initial_rendition,
         decoder: None,
         video_codec: None,
-        decoder_gen: 1,
-        release_tx,
-        release_rx,
-        audio_decoder: None,
-        audio_output: None,
         video_queue: VecDeque::new(),
         audio_queue: VecDeque::new(),
-        pending_frame: None,
-        playing: false,
-        stopped: false,
         segments_done: false,
-        eof_flushed: false,
-        buffered_until: options.start_at,
-        clock,
-        last_notify: now,
-        pcm_buf: Vec::new(),
-        shm_pool: Arc::new(Mutex::new(Vec::new())),
-    }
+        buffered_until: start_at,
+    };
+    let mut runner = PlaybackRunner::new(core, backend);
+    runner.run_session(start_at, auto_play);
 }
 
 fn pick_default_rendition(renditions: &[(usize, Rendition)]) -> Option<usize> {
@@ -472,392 +418,32 @@ fn open_rendition_stream(
         .ok()
 }
 
-struct HlsWorker {
+struct HlsBackend {
     stream: HlsStream,
     audio_stream: Option<HlsStream>,
     renditions: Vec<(usize, Rendition)>,
     active_rendition: Option<usize>,
-    media_name: String,
-    pusher: FramePusher,
-    shared: Arc<SharedState>,
-    commands: Receiver<Command>,
-    queued_commands: VecDeque<Command>,
     decoder: Option<Box<dyn Decoder>>,
     video_codec: Option<VideoCodec>,
-    decoder_gen: u64,
-    release_tx: Sender<(u64, usize)>,
-    release_rx: Receiver<(u64, usize)>,
-    audio_decoder: Option<AudioDecoder>,
-    audio_output: Option<AudioOutput>,
     video_queue: VecDeque<MediaPacket>,
     audio_queue: VecDeque<MediaPacket>,
-    pending_frame: Option<(usize, u64)>,
-    playing: bool,
-    stopped: bool,
     segments_done: bool,
-    eof_flushed: bool,
     buffered_until: Duration,
-    clock: PlaybackClock,
-    last_notify: Instant,
-    pcm_buf: Vec<f32>,
-    shm_pool: PixelBufferPool,
 }
 
-impl HlsWorker {
-    fn present_initial_frame(&mut self) {
-        if let Some((slot, pts_us)) = self.decode_next_frame() {
-            self.push_slot(slot);
-            self.shared.set_position(Duration::from_micros(pts_us));
-            self.shared.signal();
-        } else if !self.stopped && !self.has_queued_seek() && self.shared.error_message().is_none()
-        {
-            self.shared.set_error(VideoError::NoFrames.to_string());
-        }
-    }
-
-    fn event_loop(&mut self) {
-        while !self.stopped && self.pusher.is_connected() {
-            self.reclaim_released();
-            if !self.playing {
-                if !self.wait_while_paused() {
-                    return;
-                }
-                continue;
-            }
-            if !self.drain_commands() {
-                return;
-            }
-            if !self.playing {
-                continue;
-            }
-            if !self.step_playing() {
-                return;
-            }
-        }
-    }
-
-    fn wait_while_paused(&mut self) -> bool {
-        if !self.queued_commands.is_empty() {
-            return self.drain_commands();
-        }
-        match self.commands.recv() {
-            Ok(cmd) => {
-                self.queued_commands.push_back(cmd);
-                self.drain_commands()
-            }
-            Err(_) => false,
-        }
-    }
-
-    fn step_playing(&mut self) -> bool {
-        self.pump_audio();
-        if self.pending_frame.is_none() {
-            self.pending_frame = self.decode_next_frame();
-            if self.stopped {
-                return false;
-            }
-        }
-        let Some((slot, pts_us)) = self.pending_frame else {
-            if self.shared.has_error() {
-                self.playing = false;
-                self.clock.pause(Instant::now());
-                if let Some(output) = &self.audio_output {
-                    output.set_paused(true);
-                }
-            } else if !self.has_queued_seek() {
-                self.finish_playback();
-            }
-            return true;
-        };
-        let target_pts = Duration::from_micros(pts_us);
-        let now_clock = self.master_clock();
-        if target_pts > now_clock.saturating_add(Duration::from_millis(2)) {
-            let media_wait = target_pts.saturating_sub(now_clock);
-            let wall_wait = media_wait
-                .div_f64(f64::from(self.clock.rate()))
-                .min(SLEEP_SLICE);
-            return self.wait_for_command(wall_wait);
-        }
-        self.pending_frame = None;
-        let late = now_clock.saturating_sub(target_pts);
-        if late > LATE_DROP_THRESHOLD && (!self.video_queue.is_empty() || !self.segments_done) {
-            if let Some(dec) = &mut self.decoder {
-                let _ = dec.give_back(slot);
-            }
-            return true;
-        }
-        self.push_slot(slot);
-        self.shared.set_position(target_pts);
-        if self.last_notify.elapsed() >= NOTIFY_INTERVAL {
-            self.last_notify = Instant::now();
-            self.shared.signal();
-        }
-        true
-    }
-
-    fn pull_commands(&mut self) -> bool {
-        loop {
-            match self.commands.try_recv() {
-                Ok(cmd) => self.queued_commands.push_back(cmd),
-                Err(TryRecvError::Empty) => return true,
-                Err(TryRecvError::Disconnected) => {
-                    self.stopped = true;
-                    return false;
-                }
-            }
-        }
-    }
-
-    fn drain_commands(&mut self) -> bool {
-        if !self.pull_commands() {
-            return false;
-        }
-        for cmd in coalesce_commands(&mut self.queued_commands) {
-            if !self.handle_command(cmd) {
-                self.stopped = true;
-                return false;
-            }
-        }
-        true
-    }
-
-    fn wait_for_command(&mut self, timeout: Duration) -> bool {
-        if !self.queued_commands.is_empty() {
-            return self.drain_commands();
-        }
-        match self.commands.recv_timeout(timeout) {
-            Ok(cmd) => {
-                self.queued_commands.push_back(cmd);
-                self.drain_commands()
-            }
-            Err(RecvTimeoutError::Timeout) => true,
-            Err(RecvTimeoutError::Disconnected) => {
-                self.stopped = true;
-                false
-            }
-        }
-    }
-
-    fn handle_command(&mut self, command: Command) -> bool {
-        match command {
-            Command::Play => self.cmd_play(),
-            Command::Pause => {
-                self.cmd_pause();
-                true
-            }
-            Command::Seek(target, generation) => {
-                self.seek_to(target, Some(generation));
-                true
-            }
-            Command::SetMuted(muted) => {
-                super::worker::apply_mute_command(&self.shared, self.audio_output.as_ref(), muted);
-                true
-            }
-            Command::SetVolume(volume) => {
-                super::worker::apply_volume_command(
-                    &self.shared,
-                    self.audio_output.as_ref(),
-                    volume,
-                );
-                true
-            }
-            Command::SetRate(rate) => {
-                super::worker::apply_rate_command(
-                    &self.shared,
-                    &mut self.clock,
-                    self.audio_output.as_ref(),
-                    rate,
-                );
-                true
-            }
-            Command::SelectAudioTrack(idx) => {
-                self.switch_audio_rendition(idx);
-                true
-            }
-            Command::SelectQuality(variant_idx) => {
-                self.switch_variant(variant_idx);
-                true
-            }
-            Command::Stop => false,
-        }
-    }
-
-    fn cmd_pause(&mut self) {
-        let now = Instant::now();
-        let pos = self.master_clock();
-        self.clock.seek(pos, now);
-        self.clock.pause(now);
-        self.playing = false;
-        self.shared.playing.store(false, Ordering::Release);
-        if let Some(output) = &self.audio_output {
-            output.set_paused(true);
-        }
-        self.shared.signal();
-    }
-
-    fn cmd_play(&mut self) -> bool {
-        if self.eof_flushed && self.pending_frame.is_none() {
-            self.seek_to(Duration::ZERO, None);
-            if self.stopped || self.shared.has_error() {
-                return !self.stopped;
-            }
-        } else {
-            self.shared.clear_error();
-        }
-        self.playing = true;
-        self.clock.play(Instant::now());
-        self.shared.ended.store(false, Ordering::Release);
-        self.shared.stopped.store(false, Ordering::Release);
-        self.shared.playing.store(true, Ordering::Release);
-        if let Some(output) = &self.audio_output {
-            output.set_paused(false);
-        }
-        self.shared.signal();
-        true
-    }
-
-    fn switch_variant(&mut self, variant_idx: usize) {
-        if variant_idx >= self.stream.variants().len() || self.stream.variant() == variant_idx {
-            return;
-        }
-        let resume = self.master_clock();
-        self.shared.set_buffering(true, resume);
-        match self.stream.select_variant(variant_idx) {
-            Ok(_) => {
-                if let Some(size) = self
-                    .stream
-                    .variants()
-                    .get(variant_idx)
-                    .and_then(|v| v.resolution)
-                {
-                    *self
-                        .shared
-                        .coded_size
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner) = size;
-                }
-                let duration_ms =
-                    u64::try_from(self.stream.duration().as_millis()).unwrap_or(u64::MAX);
-                self.shared
-                    .duration_ms
-                    .store(duration_ms, Ordering::Release);
-                self.shared
-                    .catalog
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .active_quality = Some(variant_idx);
-                self.seek_to(resume, None);
-            }
-            Err(error) => {
-                tracing::warn!("HLS variant switch failed: {error}");
-                self.shared.set_buffering(false, self.buffered_until);
-                self.shared.set_error(error.to_string());
-            }
-        }
-    }
-
-    fn switch_audio_rendition(&mut self, track_idx: usize) {
-        if track_idx >= self.renditions.len() || self.active_rendition == Some(track_idx) {
-            return;
-        }
-        let resume = self.master_clock();
-        self.active_rendition = Some(track_idx);
-        self.audio_queue.clear();
-        self.audio_decoder = None;
-        self.audio_output = None;
-        self.audio_stream = open_rendition_stream(&self.stream, &self.renditions, Some(track_idx));
-        if let Some(audio) = &mut self.audio_stream {
-            audio.seek(resume);
-        }
-        self.shared.set_active_audio_track(Some(track_idx));
-        self.shared.signal();
-    }
-
-    fn finish_playback(&mut self) {
-        let now = Instant::now();
-        let duration = self.stream.duration();
-        self.playing = false;
-        self.clock.seek(duration, now);
-        self.clock.pause(now);
-        self.shared.ended.store(true, Ordering::Release);
-        self.shared.playing.store(false, Ordering::Release);
-        self.shared.set_position(duration);
-        if let Some(output) = &self.audio_output {
-            output.set_paused(true);
-        }
-        self.shared.signal();
-    }
-
-    fn seek_to(&mut self, target: Duration, scrub_gen: Option<u64>) {
-        let clamped = target.min(self.stream.duration());
-        self.shared.ended.store(false, Ordering::Release);
-        self.shared.clear_error();
-        if let Some((slot, _)) = self.pending_frame.take()
-            && let Some(dec) = &mut self.decoder
-        {
-            let _ = dec.give_back(slot);
-        }
-        self.reclaim_released();
-        self.reset_decoder();
-        self.video_queue.clear();
-        self.audio_queue.clear();
-        self.segments_done = false;
-        self.eof_flushed = false;
-        let seg_start = self.stream.seek(clamped);
-        if let Some(audio) = &mut self.audio_stream {
-            audio.seek(clamped);
-        }
-        self.buffered_until = seg_start;
-        if let Some(audio_dec) = &mut self.audio_decoder {
-            audio_dec.reset();
-        }
-        if let Some(audio_out) = &self.audio_output {
-            audio_out.reset(clamped);
-        }
-        self.clock.seek(clamped, Instant::now());
-        self.present_seek_frame(clamped, scrub_gen);
-    }
-
-    fn present_seek_frame(&mut self, clamped: Duration, scrub_gen: Option<u64>) {
-        let mut shown = None;
-        while let Some((slot, pts_us)) = self.decode_next_frame() {
-            let pts = Duration::from_micros(pts_us);
-            if let Some((prev_slot, _)) = shown.replace((slot, pts))
-                && let Some(dec) = &mut self.decoder
-            {
-                let _ = dec.give_back(prev_slot);
-            }
-            if pts >= clamped {
-                break;
-            }
-        }
-        if self.shared.has_error() {
-            self.playing = false;
-            self.clock.pause(Instant::now());
-            if let Some(output) = &self.audio_output {
-                output.set_paused(true);
-            }
-        }
-        if let Some((slot, pts)) = shown {
-            self.push_slot(slot);
-            self.shared.set_position(pts);
-        } else {
-            self.shared.set_position(clamped);
-        }
-        if let Some(generation) = scrub_gen {
-            self.shared.clear_scrub_if(generation);
-        }
-        self.shared.signal();
-    }
-
-    fn reset_decoder(&mut self) {
+impl HlsBackend {
+    fn reset_decoder(&mut self, core: &mut PlaybackCore) {
         self.decoder = None;
         self.video_codec = None;
-        self.decoder_gen = self.decoder_gen.wrapping_add(1);
-        self.pusher.invalidate_slots();
+        core.bump_decoder_gen();
     }
 
-    fn ensure_decoder(&mut self, codec: VideoCodec, first_packet: &[u8]) -> bool {
+    fn ensure_decoder(
+        &mut self,
+        core: &mut PlaybackCore,
+        codec: VideoCodec,
+        first_packet: &[u8],
+    ) -> bool {
         if self.decoder.is_some() && self.video_codec == Some(codec) {
             return true;
         }
@@ -875,67 +461,66 @@ impl HlsWorker {
             Ok(dec) => {
                 self.decoder = Some(dec);
                 self.video_codec = Some(codec);
-                self.decoder_gen = self.decoder_gen.wrapping_add(1);
-                self.pusher.invalidate_slots();
+                core.bump_decoder_gen();
                 true
             }
             Err(error) => {
-                self.shared.set_error(error.to_string());
+                core.set_error(error.to_string());
                 false
             }
         }
     }
 
-    fn fetch_next_segment(&mut self) -> bool {
-        self.shared.set_buffering(true, self.buffered_until);
-        let fetched = self.stream.next_segment();
-        match fetched {
+    fn fetch_next_segment(&mut self, core: &mut PlaybackCore) -> bool {
+        core.set_buffering(true, self.buffered_until);
+        match self.stream.next_segment() {
             Ok(Some(segment)) => {
                 let end = segment.start + segment.duration;
                 self.buffered_until = self.buffered_until.max(end);
-                self.shared.set_buffering(false, self.buffered_until);
+                core.set_buffering(false, self.buffered_until);
                 if segment.discontinuity {
-                    self.reset_decoder();
+                    self.reset_decoder(core);
                 }
                 match segment.demux() {
                     Ok(demuxed) => {
-                        self.enqueue_demuxed(demuxed);
+                        self.enqueue_demuxed(core, demuxed);
                         true
                     }
                     Err(error) => {
-                        self.record_hls_error(&error);
+                        self.record_hls_error(core, &error);
                         false
                     }
                 }
             }
             Ok(None) => {
                 self.segments_done = true;
-                self.shared.set_buffering(false, self.stream.duration());
+                core.set_buffering(false, self.stream.duration());
                 false
             }
             Err(error) => {
-                self.record_hls_error(&error);
+                self.record_hls_error(core, &error);
                 false
             }
         }
     }
 
-    fn enqueue_demuxed(&mut self, demuxed: Demuxed) {
+    fn enqueue_demuxed(&mut self, core: &mut PlaybackCore, demuxed: Demuxed) {
         if let Some(video) = demuxed.video {
             if self.video_codec.is_some_and(|c| c != video.codec) {
-                self.reset_decoder();
+                self.reset_decoder(core);
             }
             if self.video_codec.is_none()
                 && let Some(first) = video.packets.first()
             {
-                let _ = self.ensure_decoder(video.codec, &first.data);
+                let _ = self.ensure_decoder(core, video.codec, &first.data);
             }
             self.video_queue.extend(video.packets);
         }
         if self.audio_stream.is_none()
             && let Some(audio) = demuxed.audio
         {
-            self.ensure_audio_output(
+            Self::ensure_audio_output(
+                core,
                 &audio.track,
                 audio.packets.first().map(|p| p.data.as_slice()),
             );
@@ -943,8 +528,12 @@ impl HlsWorker {
         }
     }
 
-    fn ensure_audio_output(&mut self, track: &AudioTrack, first_packet: Option<&[u8]>) {
-        if self.audio_decoder.is_some() {
+    fn ensure_audio_output(
+        core: &mut PlaybackCore,
+        track: &AudioTrack,
+        first_packet: Option<&[u8]>,
+    ) {
+        if core.audio_decoder.is_some() || !core.is_active() {
             return;
         }
         let Ok(mut decoder) = AudioDecoder::open(track) else {
@@ -955,43 +544,88 @@ impl HlsWorker {
             let _ = decoder.decode(pkt, &mut initial_pcm);
         }
         if let Ok(output) = AudioOutput::start(
-            &self.media_name,
+            &core.media_name,
             decoder.sample_rate(),
             decoder.channels(),
-            !self.playing,
+            !core.playing,
         ) {
-            output.set_muted(self.shared.muted.load(Ordering::Acquire));
-            output.set_volume(self.shared.volume());
-            output.set_rate(self.shared.rate());
-            output.reset(self.clock.position(Instant::now()));
+            output.set_muted(core.shared.muted.load(Ordering::Acquire));
+            output.set_volume(core.shared.volume());
+            output.set_rate(core.shared.rate());
+            output.reset(core.clock.position(Instant::now()));
             if !initial_pcm.is_empty() {
                 output.push(&initial_pcm);
             }
-            self.audio_decoder = Some(decoder);
-            self.audio_output = Some(output);
-            self.shared.has_audio.store(true, Ordering::Release);
-            self.shared.signal();
+            core.audio_decoder = Some(decoder);
+            core.audio_output = Some(output);
+            if core.is_active() {
+                core.shared.has_audio.store(true, Ordering::Release);
+                core.signal();
+            }
         }
     }
 
-    fn record_hls_error(&self, error: &HlsError) {
+    fn record_hls_error(&self, core: &PlaybackCore, error: &HlsError) {
         tracing::warn!("HLS playback error: {error}");
-        self.shared.set_buffering(false, self.buffered_until);
-        self.shared.set_error(error.to_string());
+        core.set_buffering(false, self.buffered_until);
+        core.set_error(error.to_string());
     }
 
-    fn pump_audio(&mut self) {
+    fn feed_packet(&mut self, core: &mut PlaybackCore, packet: MediaPacket) -> FeedOutcome {
+        let Some(dec) = &mut self.decoder else {
+            return FeedOutcome::Accepted;
+        };
+        let pts_us = u64::try_from(packet.pts.as_micros()).unwrap_or(u64::MAX);
+        match dec.feed(pts_us, &packet.data) {
+            Ok(Fed::Accepted | Fed::Skipped) => FeedOutcome::Accepted,
+            Ok(Fed::Full) => {
+                self.video_queue.push_front(packet);
+                core.wait_on_full_decoder(&mut **dec);
+                FeedOutcome::Accepted
+            }
+            Err(error) => {
+                core.record_decode_error(&error);
+                FeedOutcome::Failed
+            }
+        }
+    }
+}
+
+impl PlaybackBackend for HlsBackend {
+    fn duration(&self) -> Duration {
+        self.stream.duration()
+    }
+
+    fn decoder(&self) -> Option<&dyn Decoder> {
+        self.decoder.as_deref()
+    }
+
+    fn decoder_mut(&mut self) -> Option<&mut (dyn Decoder + '_)> {
+        self.decoder
+            .as_deref_mut()
+            .map(|dec| dec as &mut dyn Decoder)
+    }
+
+    fn has_more_video(&self) -> bool {
+        !self.video_queue.is_empty() || !self.segments_done
+    }
+
+    fn audio_at_eof(&self) -> bool {
+        self.audio_queue.is_empty() && self.segments_done
+    }
+
+    fn pump_audio(&mut self, core: &mut PlaybackCore) {
         if self.audio_queue.is_empty()
             && let Some(audio_stream) = &mut self.audio_stream
             && let Ok(Some(seg)) = audio_stream.next_segment()
             && let Ok(demuxed) = seg.demux()
             && let Some(audio) = demuxed.audio
         {
-            self.ensure_audio_output(&audio.track, None);
+            Self::ensure_audio_output(core, &audio.track, None);
             self.audio_queue.extend(audio.packets);
         }
         let (Some(decoder), Some(output)) =
-            (self.audio_decoder.as_mut(), self.audio_output.as_ref())
+            (core.audio_decoder.as_mut(), core.audio_output.as_ref())
         else {
             return;
         };
@@ -999,159 +633,128 @@ impl HlsWorker {
             let Some(packet) = self.audio_queue.pop_front() else {
                 break;
             };
-            self.pcm_buf.clear();
-            if decoder.decode(&packet.data, &mut self.pcm_buf).is_ok() && !self.pcm_buf.is_empty() {
-                output.push(&self.pcm_buf);
+            core.pcm_buf.clear();
+            if decoder.decode(&packet.data, &mut core.pcm_buf).is_ok() && !core.pcm_buf.is_empty() {
+                output.push(&core.pcm_buf);
             }
         }
     }
 
-    fn master_clock(&mut self) -> Duration {
-        const AUDIO_RESYNC_THRESHOLD: Duration = Duration::from_millis(300);
-
-        let now = Instant::now();
-        if let Some(output) = &self.audio_output
-            && output.is_clock_active()
-            && !(self.audio_queue.is_empty()
-                && self.segments_done
-                && output.queued_duration().is_zero())
-        {
-            let pos = output.position();
-            let wall = self.clock.position(now);
-            if wall.abs_diff(pos) > AUDIO_RESYNC_THRESHOLD {
-                while self
-                    .audio_queue
-                    .front()
-                    .is_some_and(|packet| packet.pts < wall)
-                {
-                    self.audio_queue.pop_front();
-                }
-                if let Some(decoder) = &mut self.audio_decoder {
-                    decoder.reset();
-                }
-                output.reset(wall);
-                return wall;
+    fn feed_next_video(&mut self, core: &mut PlaybackCore) -> FeedOutcome {
+        if let Some(packet) = self.video_queue.pop_front() {
+            return self.feed_packet(core, packet);
+        }
+        if !self.segments_done {
+            if !self.fetch_next_segment(core) && core.shared.has_error() {
+                return FeedOutcome::Failed;
             }
-            self.clock.seek(pos, now);
-            return pos;
+            return FeedOutcome::Accepted;
         }
-        self.clock.position(now)
+        FeedOutcome::EndOfInput
     }
 
-    fn has_queued_seek(&self) -> bool {
-        self.queued_commands
-            .iter()
-            .any(|cmd| matches!(cmd, Command::Seek(_, _)))
+    fn seek_backend(
+        &mut self,
+        core: &mut PlaybackCore,
+        clamped: Duration,
+        _scrub_gen: Option<u64>,
+    ) -> bool {
+        self.reset_decoder(core);
+        self.video_queue.clear();
+        self.audio_queue.clear();
+        self.segments_done = false;
+        core.eof_flushed = false;
+        let seg_start = self.stream.seek(clamped);
+        if let Some(audio) = &mut self.audio_stream {
+            audio.seek(clamped);
+        }
+        self.buffered_until = seg_start;
+        if let Some(audio_dec) = &mut core.audio_decoder {
+            audio_dec.reset();
+        }
+        if let Some(audio_out) = &core.audio_output {
+            audio_out.reset(clamped);
+        }
+        core.clock.seek(clamped, Instant::now());
+        true
     }
 
-    fn should_abort_decode(&mut self) -> bool {
-        if !self.pull_commands() || !self.pusher.is_connected() {
-            self.stopped = true;
-            return true;
+    fn select_audio_track(&mut self, core: &mut PlaybackCore, track_idx: usize, pos: Duration) {
+        if track_idx >= self.renditions.len() || self.active_rendition == Some(track_idx) {
+            return;
         }
-        if self
-            .queued_commands
-            .iter()
-            .any(|cmd| matches!(cmd, Command::Stop))
-        {
-            self.stopped = true;
-            return true;
+        self.active_rendition = Some(track_idx);
+        self.audio_queue.clear();
+        core.audio_decoder = None;
+        core.audio_output = None;
+        self.audio_stream = open_rendition_stream(&self.stream, &self.renditions, Some(track_idx));
+        if let Some(audio) = &mut self.audio_stream {
+            audio.seek(pos);
         }
-        self.has_queued_seek()
+        if core.is_active() {
+            core.shared.set_active_audio_track(Some(track_idx));
+            core.signal();
+        }
     }
 
-    fn decode_next_frame(&mut self) -> Option<(usize, u64)> {
-        loop {
-            if self.should_abort_decode() {
-                return None;
-            }
-            self.reclaim_released();
-            if let Some(dec) = &mut self.decoder {
-                match dec.take() {
-                    Ok(Some(frame)) => return Some(frame),
-                    Ok(None) => {}
-                    Err(error) => {
-                        self.shared.set_error(error.to_string());
-                        return None;
+    fn select_quality(
+        &mut self,
+        core: &mut PlaybackCore,
+        variant_idx: usize,
+        pos: Duration,
+    ) -> bool {
+        if variant_idx >= self.stream.variants().len() || self.stream.variant() == variant_idx {
+            return false;
+        }
+        core.set_buffering(true, pos);
+        match self.stream.select_variant(variant_idx) {
+            Ok(_) => {
+                if core.is_active() {
+                    if let Some(size) = self
+                        .stream
+                        .variants()
+                        .get(variant_idx)
+                        .and_then(|v| v.resolution)
+                    {
+                        *core
+                            .shared
+                            .coded_size
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner) = size;
                     }
-                }
-            }
-            if let Some(packet) = self.video_queue.pop_front() {
-                if !self.feed_packet(packet) {
-                    return None;
-                }
-            } else if !self.segments_done {
-                if !self.fetch_next_segment() && self.shared.has_error() {
-                    return None;
-                }
-            } else if !self.eof_flushed {
-                self.eof_flushed = true;
-                if let Some(dec) = &mut self.decoder
-                    && let Err(error) = dec.flush()
-                {
-                    self.shared.set_error(error.to_string());
-                    return None;
-                }
-            } else {
-                return None;
-            }
-        }
-    }
-
-    fn feed_packet(&mut self, packet: MediaPacket) -> bool {
-        let Some(dec) = &mut self.decoder else {
-            return true;
-        };
-        let pts_us = u64::try_from(packet.pts.as_micros()).unwrap_or(u64::MAX);
-        match dec.feed(pts_us, &packet.data) {
-            Ok(Fed::Accepted | Fed::Skipped) => true,
-            Ok(Fed::Full) => {
-                self.video_queue.push_front(packet);
-                if let Ok((gen_id, slot)) = self.release_rx.recv_timeout(Duration::from_millis(5))
-                    && gen_id == self.decoder_gen
-                {
-                    let _ = dec.give_back(slot);
+                    let duration_ms =
+                        u64::try_from(self.stream.duration().as_millis()).unwrap_or(u64::MAX);
+                    core.shared
+                        .duration_ms
+                        .store(duration_ms, Ordering::Release);
+                    core.shared
+                        .catalog
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .active_quality = Some(variant_idx);
                 }
                 true
             }
             Err(error) => {
-                self.shared.set_error(error.to_string());
+                tracing::warn!("HLS variant switch failed: {error}");
+                core.set_buffering(false, self.buffered_until);
+                core.set_error(error.to_string());
                 false
             }
         }
     }
 
-    fn reclaim_released(&mut self) {
-        while let Ok((gen_id, slot)) = self.release_rx.try_recv() {
-            if gen_id == self.decoder_gen
-                && let Some(dec) = &mut self.decoder
-            {
-                let _ = dec.give_back(slot);
-            }
-        }
-    }
-
-    fn push_slot(&mut self, slot: usize) {
-        let Some(dec) = &mut self.decoder else {
-            return;
-        };
-        if let DecodeBuffers::Shm(buffers) = dec.buffers()
+    fn before_push_slot(&mut self, core: &PlaybackCore, slot: usize) {
+        if let Some(dec) = &self.decoder
+            && let DecodeBuffers::Shm(buffers) = dec.buffers()
             && let Some(shm) = buffers.get(slot)
         {
-            *self
+            *core
                 .shared
                 .coded_size
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = (shm.width, shm.height);
         }
-        push_decoded_slot(
-            &mut **dec,
-            slot,
-            self.decoder_gen,
-            &self.pusher,
-            &self.release_tx,
-            &self.shm_pool,
-        );
     }
 }
 
