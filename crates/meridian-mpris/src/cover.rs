@@ -263,7 +263,11 @@ fn forget_older(fetched: &std::path::Path) -> std::io::Result<()> {
         .collect();
     covers.sort_unstable_by_key(|(modified, _)| std::cmp::Reverse(*modified));
     for (_, older) in covers.into_iter().skip(KEPT) {
-        std::fs::remove_file(older)?;
+        if let Err(error) = std::fs::remove_file(older)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            return Err(error);
+        }
     }
     Ok(())
 }

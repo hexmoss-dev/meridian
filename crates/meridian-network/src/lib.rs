@@ -58,7 +58,11 @@ fn default_route() -> io::Result<bool> {
     let mut buffer = vec![0; 32 * 1024];
     let mut found = false;
     loop {
-        let read = rustix::io::read(&socket, &mut buffer)?;
+        let read = match rustix::io::read(&socket, &mut buffer) {
+            Ok(read) => read,
+            Err(Errno::INTR) => continue,
+            Err(error) => return Err(error.into()),
+        };
         for (kind, body) in messages(&buffer[..read]) {
             match kind {
                 DONE => return Ok(found),
@@ -84,7 +88,7 @@ pub struct Change {
 
 /// The routing table followed: each change of it is read off this.
 pub struct Routes {
-    socket: OwnedFd,
+    socket: async_io::Async<OwnedFd>,
     buffer: Vec<u8>,
 }
 
@@ -98,7 +102,7 @@ impl Routes {
         rustix::fs::fcntl_setfl(&socket, rustix::fs::OFlags::NONBLOCK)?;
         rustix::net::bind(&socket, &netlink::SocketAddrNetlink::new(0, ROUTE_GROUPS))?;
         Ok(Self {
-            socket,
+            socket: async_io::Async::new(socket)?,
             buffer: vec![0; 32 * 1024],
         })
     }
@@ -111,7 +115,7 @@ impl Routes {
     pub fn changed(&mut self) -> io::Result<Change> {
         let mut changed = Change::default();
         loop {
-            match rustix::io::read(&self.socket, &mut self.buffer) {
+            match rustix::io::read(self.socket.get_ref(), &mut self.buffer) {
                 Ok(0) | Err(Errno::AGAIN) => return Ok(changed),
                 Ok(read) => {
                     for (kind, body) in messages(&self.buffer[..read]) {
@@ -141,16 +145,14 @@ impl Routes {
             if changed.routes {
                 return Ok(changed);
             }
-            async_io::Async::new(self.socket.as_fd())?
-                .readable()
-                .await?;
+            self.socket.readable().await?;
         }
     }
 }
 
 impl AsFd for Routes {
     fn as_fd(&self) -> BorrowedFd<'_> {
-        self.socket.as_fd()
+        self.socket.get_ref().as_fd()
     }
 }
 

@@ -184,10 +184,21 @@ impl Watcher {
         let Some(group) = file.file_name().and_then(group_of) else {
             return;
         };
-        for targets in self.linked.values_mut() {
+        let mut dropped = Vec::new();
+        for (&watch, targets) in &mut self.linked {
             targets.retain(|(_, kept)| kept != group);
+            if targets.is_empty() {
+                dropped.push(watch);
+            }
         }
-        self.linked.retain(|_, targets| !targets.is_empty());
+        for watch in dropped {
+            self.linked.remove(&watch);
+            let still_watched = self.folders.iter().any(|folder| folder.watch == watch)
+                || self.system.contains(&watch);
+            if !still_watched {
+                let _ = inotify::remove_watch(&self.fd, watch);
+            }
+        }
         let is_link = fs::symlink_metadata(file).is_ok_and(|kept| kept.file_type().is_symlink());
         if !is_link {
             return;
