@@ -1449,6 +1449,64 @@ async fn shared(
 /// An object's properties by name, as `GetAll` gives them.
 pub type Properties = HashMap<String, OwnedValue>;
 
+/// Desktop portal settings grouped by namespace, as `ReadAll` returns them.
+pub type PortalSettings = HashMap<String, Properties>;
+
+const PORTAL_DESKTOP: &str = "org.freedesktop.portal.Desktop";
+const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
+const PORTAL_SETTINGS: &str = "org.freedesktop.portal.Settings";
+
+/// Reads `namespaces` from `org.freedesktop.portal.Settings` over `read_on`
+/// while subscribing to `SettingChanged` signals on `followed` first so no
+/// change between subscription and reply is missed.
+///
+/// # Errors
+/// When signal subscription, `ReadAll`, or reply deserialization fails.
+pub async fn read_portal_settings(
+    followed: &Connection,
+    read_on: &Connection,
+    namespaces: &[&str],
+) -> zbus::Result<(PortalSettings, impl Stream<Item = Message> + Unpin + use<>)> {
+    let mut changes = Box::pin(
+        signals(
+            followed,
+            (Some(PORTAL_DESKTOP), PORTAL_PATH, PORTAL_SETTINGS),
+            Some("SettingChanged"),
+        )
+        .await?,
+    );
+    let asked = (namespaces,);
+    let read_all = read_on.call_method(
+        Some(PORTAL_DESKTOP),
+        PORTAL_PATH,
+        Some(PORTAL_SETTINGS),
+        "ReadAll",
+        &asked,
+    );
+    let mut early = Vec::new();
+    let (settings,): (PortalSettings,) =
+        draining(read_all, &mut changes, |change| early.push(change))
+            .await?
+            .body()
+            .deserialize()?;
+    Ok((settings, futures_util::stream::iter(early).chain(changes)))
+}
+
+/// Connects to the session bus and reads `namespaces` from
+/// `org.freedesktop.portal.Settings` on a dedicated connection so unread
+/// streams on the shared session connection cannot delay the reply, dropping
+/// the temporary connection as soon as `ReadAll` returns.
+///
+/// # Errors
+/// When connecting to the session bus or reading portal settings fails.
+pub async fn session_portal_settings(
+    namespaces: &[&str],
+) -> zbus::Result<(PortalSettings, impl Stream<Item = Message> + Unpin + use<>)> {
+    let followed = session().await?;
+    let read_on = Connection::session().await?;
+    read_portal_settings(&followed, &read_on, namespaces).await
+}
+
 /// `value` as a property holds it.
 ///
 /// # Panics

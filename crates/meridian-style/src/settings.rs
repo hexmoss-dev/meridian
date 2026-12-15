@@ -400,69 +400,16 @@ struct Portal {
     changes: RefCell<Option<meridian_loop::Task>>,
 }
 
-const PORTAL: &str = "org.freedesktop.portal.Desktop";
-const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
-const SETTINGS: &str = "org.freedesktop.portal.Settings";
-
-type Namespaces = HashMap<String, HashMap<String, OwnedValue>>;
+const PORTAL_NAMESPACES: &[&str] = &[
+    APPEARANCE,
+    INTERFACE,
+    MERIDIAN_APPEARANCE,
+    MERIDIAN_GLASS,
+    MERIDIAN_MOTION,
+    MERIDIAN_SURFACES,
+];
 
 impl Portal {
-    /// Reads the namespaces on `read_on`, waiting for the portal as a
-    /// toolkit does as it starts, so the first frame is drawn in the
-    /// session's look; and their changes on `followed` from before they
-    /// were read. The two connections order nothing between them, so every
-    /// change from before the answer is kept: for each key the last is
-    /// what the portal holds now.
-    async fn read(
-        followed: &Connection,
-        read_on: &Connection,
-    ) -> Option<(Namespaces, impl Stream<Item = Message> + Unpin + use<>)> {
-        let mut changes = Box::pin(
-            meridian_loop::bus::signals(
-                followed,
-                (Some(PORTAL), PORTAL_PATH, SETTINGS),
-                Some("SettingChanged"),
-            )
-            .await
-            .inspect_err(|error| {
-                tracing::debug!(
-                    "settings portal signal subscription failed, falling back to local config: {error}"
-                );
-            })
-            .ok()?,
-        );
-        let namespaces = vec![
-            APPEARANCE,
-            INTERFACE,
-            MERIDIAN_APPEARANCE,
-            MERIDIAN_GLASS,
-            MERIDIAN_MOTION,
-            MERIDIAN_SURFACES,
-        ];
-        let asked = (namespaces,);
-        let read_all =
-            read_on.call_method(Some(PORTAL), PORTAL_PATH, Some(SETTINGS), "ReadAll", &asked);
-        let mut early = Vec::new();
-        let (read,): (Namespaces,) =
-            meridian_loop::bus::draining(read_all, &mut changes, |change| early.push(change))
-                .await
-                .inspect_err(|error| {
-                    tracing::debug!(
-                        "settings portal ReadAll failed, falling back to local config: {error}"
-                    );
-                })
-                .ok()?
-                .body()
-                .deserialize()
-                .inspect_err(|error| {
-                    tracing::debug!(
-                        "settings portal reply invalid, falling back to local config: {error}"
-                    );
-                })
-                .ok()?;
-        Some((read, futures_util::stream::iter(early).chain(changes)))
-    }
-
     fn pending() -> Self {
         Self {
             ready: Cell::new(false),
@@ -477,7 +424,7 @@ impl Portal {
     }
 
     #[cfg(test)]
-    fn of(read: Namespaces) -> Self {
+    fn of(read: meridian_loop::bus::PortalSettings) -> Self {
         Self {
             ready: Cell::new(true),
             failed: Cell::new(false),
@@ -702,7 +649,9 @@ fn desktop_settings() -> Store {
     }
 }
 
-fn flatten_namespaces(read: Namespaces) -> HashMap<(String, String), OwnedValue> {
+fn flatten_namespaces(
+    read: meridian_loop::bus::PortalSettings,
+) -> HashMap<(String, String), OwnedValue> {
     read.into_iter()
         .flat_map(|(namespace, values)| {
             values
@@ -713,32 +662,34 @@ fn flatten_namespaces(read: Namespaces) -> HashMap<(String, String), OwnedValue>
 }
 
 async fn start_session_portal(weak: Weak<Portal>) {
-    let buses = async {
-        Ok::<_, zbus::Error>((
-            meridian_loop::bus::session().await?,
-            Connection::session().await?,
-        ))
-    }
-    .await;
-    match buses {
-        Ok((followed, read_on)) => start_portal(weak, followed, read_on).await,
-        Err(error) => {
-            tracing::debug!(
-                "session bus unavailable for settings portal, falling back to local config: {error}"
-            );
-            if let Some(portal) = weak.upgrade() {
-                portal.mark_failed();
-            }
-        }
-    }
+    let loaded = meridian_loop::bus::session_portal_settings(PORTAL_NAMESPACES).await;
+    finish_portal_start(weak, loaded).await;
 }
 
 async fn start_portal(weak: Weak<Portal>, followed: Connection, read_on: Connection) {
-    let Some((read, changes)) = Portal::read(&followed, &read_on).await else {
-        if let Some(portal) = weak.upgrade() {
-            portal.mark_failed();
+    let loaded =
+        meridian_loop::bus::read_portal_settings(&followed, &read_on, PORTAL_NAMESPACES).await;
+    drop(read_on);
+    drop(followed);
+    finish_portal_start(weak, loaded).await;
+}
+
+async fn finish_portal_start(
+    weak: Weak<Portal>,
+    loaded: zbus::Result<(
+        meridian_loop::bus::PortalSettings,
+        impl Stream<Item = Message> + Unpin,
+    )>,
+) {
+    let (read, changes) = match loaded {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            tracing::debug!("settings portal unavailable, falling back to local config: {error}");
+            if let Some(portal) = weak.upgrade() {
+                portal.mark_failed();
+            }
+            return;
         }
-        return;
     };
     let Some(portal) = weak.upgrade() else {
         return;
@@ -763,16 +714,7 @@ async fn follow(portal: Weak<Portal>, mut changes: impl Stream<Item = Message> +
         else {
             continue;
         };
-        if ![
-            APPEARANCE,
-            INTERFACE,
-            MERIDIAN_APPEARANCE,
-            MERIDIAN_GLASS,
-            MERIDIAN_MOTION,
-            MERIDIAN_SURFACES,
-        ]
-        .contains(&namespace.as_str())
-        {
+        if !PORTAL_NAMESPACES.contains(&namespace.as_str()) {
             continue;
         }
         let looks = LOOK_KEYS.contains(&key.as_str());
