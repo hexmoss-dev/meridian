@@ -34,7 +34,8 @@ impl Leap {
             to,
             height,
             start: now,
-            length: Duration::from_secs_f64(seconds.max(0.0) / speed.max(0.01)),
+            length: Duration::try_from_secs_f64(seconds.max(0.0) / speed.max(0.01))
+                .unwrap_or(Duration::ZERO),
             leaps,
         }
     }
@@ -61,7 +62,7 @@ impl Leap {
             return Some(self.start);
         }
         let leaps = self.leaps?;
-        Some(self.start + self.length.saturating_mul(leaps))
+        self.start.checked_add(self.length.saturating_mul(leaps))
     }
 
     pub fn done(&self, now: Instant) -> bool {
@@ -149,5 +150,14 @@ mod tests {
         assert!((leap.value(start) - 10.0).abs() < 1e-9);
         assert!((leap.value(later(start, 0.25)) - (5.0 - 20.0)).abs() < 1e-6);
         assert!(leap.value(later(start, 0.5)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn non_finite_and_huge_durations_do_not_panic() {
+        let start = Instant::now();
+        let nan_leap = Leap::new(0.0, 0.0, -10.0, f64::NAN, Some(1), start, 1.0);
+        assert_eq!(nan_leap.ends(), Some(start));
+        let huge_leap = Leap::new(0.0, 0.0, -10.0, f64::MAX, Some(u32::MAX), start, 1.0);
+        let _ = huge_leap.ends();
     }
 }

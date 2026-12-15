@@ -378,10 +378,13 @@ impl Motion {
             }
         };
         let hand = match animation.curve {
-            Curve::Follow { ago } => Some(Hand::new(
-                now.checked_sub(Duration::from_secs_f32(ago)).unwrap_or(now),
-                animation.target,
-            )),
+            Curve::Follow { ago } => {
+                let back = Duration::try_from_secs_f32(ago).unwrap_or(Duration::ZERO);
+                Some(Hand::new(
+                    now.checked_sub(back).unwrap_or(now),
+                    animation.target,
+                ))
+            }
             _ => None,
         };
         Self {
@@ -407,7 +410,8 @@ impl Motion {
     /// how many leaps this one lands after: whether it did.
     pub fn amend(&mut self, animation: &Animation, now: Instant) -> bool {
         if let (Some(hand), Curve::Follow { ago }) = (&mut self.hand, animation.curve) {
-            let at = now.checked_sub(Duration::from_secs_f32(ago)).unwrap_or(now);
+            let back = Duration::try_from_secs_f32(ago).unwrap_or(Duration::ZERO);
+            let at = now.checked_sub(back).unwrap_or(now);
             hand.push(at, animation.target);
             self.curve = animation.curve;
             self.target = animation.target;
@@ -518,5 +522,28 @@ impl Motion {
             *value = of(part) as f32;
         }
         values
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Animation, Channel, Curve};
+
+    #[test]
+    fn follow_guards_non_finite_and_negative_ago() {
+        let now = Instant::now();
+        for ago in [f32::NAN, f32::INFINITY, -1.0] {
+            let follow = Animation {
+                node: crate::NodeId(std::num::NonZeroU32::new(1).expect("non-zero")),
+                channel: Channel::Translation,
+                target: [10.0, 0.0, 0.0, 0.0],
+                velocity: None,
+                curve: Curve::Follow { ago },
+                cookie: 0,
+            };
+            let mut motion = Motion::new(&follow, [0.0; 4], [0.0; 4], now, 1.0);
+            assert!(motion.amend(&follow, now));
+        }
     }
 }

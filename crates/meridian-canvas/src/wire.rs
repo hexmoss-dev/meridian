@@ -547,15 +547,19 @@ impl Writer<'_> {
         });
         self.within(stroke.miter_limit, 1.0, limits::MITER_LIMIT);
         let mut dashes = stroke.dashes.as_slice();
-        // Dashes that add up to nothing leave the line whole.
-        if self.fit
-            && dashes
+        if self.fit {
+            let capped = &dashes[..dashes.len().min(limits::DASHES)];
+            // Dashes that add up to nothing leave the line whole.
+            if capped
                 .iter()
                 .map(|dash| kept(*dash, 0.0, limits::COORDINATE))
                 .sum::<f32>()
                 <= 0.0
-        {
-            dashes = &[];
+            {
+                dashes = &[];
+            } else {
+                dashes = capped;
+            }
         }
         let count = self.count(dashes.len(), limits::DASHES);
         for dash in &dashes[..count] {
