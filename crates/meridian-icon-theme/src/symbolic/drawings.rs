@@ -262,6 +262,11 @@ pub const ICONS: &[(&str, &str, &str)] = &[
     ),
     (
         "devices",
+        "drive-harddisk-encrypted",
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7.75 11.75H4.062C2.013 11.75 1.25 10.987 1.25 8.938V6.062C1.25 4.013 2.013 3.25 4.062 3.25H11.938C13.987 3.25 14.75 4.013 14.75 6.062V6.25" /></g><g fill="none" stroke="#2e3436" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M11 10.5V9.5A1.25 1.25 0 0 1 13.5 9.5V10.5" /></g><path d="M10.5 10.5H14C14.6 10.5 14.75 10.65 14.75 11.25V14C14.75 14.6 14.6 14.75 14 14.75H10.5C9.9 14.75 9.75 14.6 9.75 14V11.25C9.75 10.65 9.9 10.5 10.5 10.5Z" fill="#2e3436" />"##,
+    ),
+    (
+        "devices",
         "drive-multidisk",
         r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.842 1.25L12.158 1.25C13.346 1.25 13.75 1.574 13.75 2.762L13.75 5.138C13.75 6.326 13.346 6.75 12.158 6.75L3.842 6.75C2.654 6.75 2.25 6.326 2.25 5.138L2.25 2.762C2.25 1.574 2.654 1.25 3.842 1.25Z" /><path d="M3.842 9.25L12.158 9.25C13.346 9.25 13.75 9.674 13.75 10.862L13.75 13.238C13.75 14.426 13.346 14.75 12.158 14.75L3.842 14.75C2.654 14.75 2.25 14.426 2.25 13.238L2.25 10.862C2.25 9.674 2.654 9.25 3.842 9.25Z" /></g><circle cx="10.75" cy="3.75" r="0.75" fill="#2e3436" /><circle cx="10.75" cy="12.25" r="0.75" fill="#2e3436" />"##,
     ),
@@ -269,6 +274,11 @@ pub const ICONS: &[(&str, &str, &str)] = &[
         "devices",
         "drive-removable-media",
         r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.75 4.75V1.75H10.25V4.75" /><path d="M6.612 4.75L9.388 4.75C11.368 4.75 11.75 5.235 11.75 7.215L11.75 12.407C11.75 14.386 11.368 14.75 9.388 14.75L6.612 14.75C4.632 14.75 4.25 14.386 4.25 12.407L4.25 7.215C4.25 5.235 4.632 4.75 6.612 4.75Z" /></g>"##,
+    ),
+    (
+        "devices",
+        "drive-removable-media-encrypted",
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.75 4.75V1.75H8.25V4.75" /><path d="M7.75 14.75H4.612C2.632 14.75 2.25 14.386 2.25 12.407V7.215C2.25 5.235 2.632 4.75 4.612 4.75H7.388C9.368 4.75 9.75 5.235 9.75 7.215" /></g><g fill="none" stroke="#2e3436" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M11 10.5V9.5A1.25 1.25 0 0 1 13.5 9.5V10.5" /></g><path d="M10.5 10.5H14C14.6 10.5 14.75 10.65 14.75 11.25V14C14.75 14.6 14.6 14.75 14 14.75H10.5C9.9 14.75 9.75 14.6 9.75 14V11.25C9.75 10.65 9.9 10.5 10.5 10.5Z" fill="#2e3436" />"##,
     ),
     (
         "devices",
