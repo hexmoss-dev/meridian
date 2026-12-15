@@ -56,26 +56,18 @@ impl State {
     }
 
     pub(super) fn title_changed(&mut self, toplevel: &Toplevel) {
-        if let Some(window) = self
-            .shell
-            .window_by_surface(toplevel.wl_surface())
-            .filter(|window| window.mapped)
-        {
-            self.notify(WindowChange::Title, window.id);
-            if !self.shell.desktop.window_rules.is_empty() {
-                self.tty_refresh_policy();
-            }
+        let Some(id) = self.window_of(toplevel) else {
+            return;
+        };
+        if self.shell.window(id).is_some_and(|window| window.mapped) {
+            self.notify(WindowChange::Title, id);
         }
+        self.sync_window_refresh_cap(id);
     }
 
     pub(super) fn app_id_changed(&mut self, toplevel: &Toplevel) {
-        if self
-            .shell
-            .window_by_surface(toplevel.wl_surface())
-            .is_some_and(|window| window.mapped)
-            && !self.shell.desktop.window_rules.is_empty()
-        {
-            self.tty_refresh_policy();
+        if let Some(id) = self.window_of(toplevel) {
+            self.sync_window_refresh_cap(id);
         }
     }
 

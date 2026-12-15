@@ -510,6 +510,7 @@ impl State {
         window.wants_frame = wants_frame;
         window.corner_scale = self.shell.desktop.look.corner_scale;
         self.shell.windows.push(window);
+        self.sync_window_refresh_cap(id);
         // States it set itself before it was shown, as a game opening
         // fullscreen does, are preserved on map.
         if let Some(output) = filled {
@@ -841,13 +842,11 @@ impl State {
         };
         let title_changed = x11.title() != had.title;
         let class_changed = x11.class() != had.class;
-        let mapped = self.shell.window(id).is_some_and(|window| window.mapped);
-        if title_changed && mapped {
+        if title_changed && self.shell.window(id).is_some_and(|window| window.mapped) {
             self.notify(WindowChange::Title, id);
         }
-        if (title_changed || class_changed) && mapped && !self.shell.desktop.window_rules.is_empty()
-        {
-            self.tty_refresh_policy();
+        if title_changed || class_changed {
+            self.sync_window_refresh_cap(id);
         }
         if x11.frameless() != had.frameless
             && let Some(shown) = self.shell.window_mut(id)

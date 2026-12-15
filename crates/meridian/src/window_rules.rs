@@ -154,7 +154,50 @@ impl State {
                 self.follow_rule(id, &was, &rule);
             }
         }
+        self.sync_all_window_refresh_caps();
         self.tty_refresh_policy();
+    }
+
+    pub(crate) fn sync_window_refresh_cap(&mut self, id: WindowId) {
+        let cap = self
+            .shell
+            .has_refresh_cap_rules
+            .then(|| self.rule_of(id).and_then(|rule| rule.refresh_cap))
+            .flatten();
+        let Some(window) = self.shell.window_mut(id) else {
+            return;
+        };
+        let changed = window.refresh_cap != cap;
+        let mapped = window.mapped;
+        window.refresh_cap = cap;
+        if changed && mapped {
+            self.tty_refresh_policy();
+        }
+    }
+
+    pub(crate) fn sync_all_window_refresh_caps(&mut self) {
+        self.shell.has_refresh_cap_rules = self
+            .shell
+            .desktop
+            .window_rules
+            .iter()
+            .any(|rule| rule.refresh_cap.is_some());
+        if !self.shell.has_refresh_cap_rules {
+            for window in &mut self.shell.windows {
+                window.refresh_cap = None;
+            }
+            return;
+        }
+        let rules = &self.shell.desktop.window_rules;
+        for window in &mut self.shell.windows {
+            window.refresh_cap = crate::settings::window_rule(
+                rules,
+                &window.app_id(),
+                &window.title(),
+                &window.tag(),
+            )
+            .and_then(|rule| rule.refresh_cap);
+        }
     }
 
     fn follow_rule(&mut self, id: WindowId, was: &WindowRule, rule: &WindowRule) {

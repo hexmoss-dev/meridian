@@ -206,6 +206,8 @@ pub struct Window {
     pub pending_reshape: Option<PendingReshape>,
     /// Whether maximizing is disallowed by this window's size limits on its output.
     pub(crate) no_maximize: bool,
+    /// Cached seamless per-app refresh-rate cap resolved from window rules.
+    pub(crate) refresh_cap: Option<u32>,
 }
 
 /// What the parts Meridian draws around a window are known by from frame to
@@ -317,6 +319,7 @@ impl Window {
             reshaped: None,
             pending_reshape: None,
             no_maximize: false,
+            refresh_cap: None,
         }
     }
 
