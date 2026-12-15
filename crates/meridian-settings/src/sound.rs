@@ -714,9 +714,28 @@ impl Sound {
         .width(TEST_WIDTH)
         .into()
     }
+    fn apply_levels(&mut self, output: f64, input: f64) -> bool {
+        if !self.shown {
+            return false;
+        }
+        let next = (output.clamp(0.0, 1.0), input.clamp(0.0, 1.0));
+        if self.levels == next {
+            return false;
+        }
+        self.levels = next;
+        true
+    }
 }
 
 impl Page for Sound {
+    fn update_changed(&mut self, ui: &Ui, message: &Shown) -> bool {
+        if let &Shown::Sound(Message::Levels(output, input)) = message {
+            return self.apply_levels(output, input);
+        }
+        self.update(ui, message);
+        true
+    }
+
     fn update(&mut self, _: &Ui, message: &Shown) {
         let message = match message {
             Shown::Sound(message) => message,
@@ -744,9 +763,7 @@ impl Page for Sound {
                 }
             }
             &Message::Levels(output, input) => {
-                if self.shown {
-                    self.levels = (output.clamp(0.0, 1.0), input.clamp(0.0, 1.0));
-                }
+                let _ = self.apply_levels(output, input);
             }
             &Message::Device(output, at) => {
                 let kind = if output { &OUTPUT } else { &INPUT };
