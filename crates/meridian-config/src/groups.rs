@@ -1396,6 +1396,11 @@ pub struct Keyboard {
     /// Digits over the letters. Without it, a long press on a key of the
     /// top row of letters types the digit its corner shows.
     pub number_row: bool,
+    /// Plays a short tactile pop when tapping on-screen keys.
+    pub key_sound: bool,
+    /// Volume of on-screen keyboard key-press sounds, from 0 to 1.
+    #[key(range = 0.0..=1.0)]
+    pub key_sound_volume: f64,
     /// A finger moving from letter to letter without lifting types the word
     /// it traced, from the words of the layout's language.
     pub glide: bool,
@@ -1436,6 +1441,8 @@ impl Default for Keyboard {
             one_handed_side: Side::Right,
             extra_keys: false,
             number_row: false,
+            key_sound: true,
+            key_sound_volume: 0.5,
             glide: false,
             glide_trail: true,
             completions: false,

@@ -48,6 +48,11 @@ const FULL_BEND_BELOW: f64 = 440.0;
 const PAD_HARMONICS: [(f64, f64); 3] = [(1.0, 1.0), (2.0, 0.15), (3.0, 0.04)];
 const PAD_ATTACK: f64 = 0.03;
 const PAD_RELEASE: f64 = 0.15;
+const POP_ATTACK: f64 = 0.0007;
+const POP_DECAY: f64 = 0.010;
+const POP_SWEEP_RATIO: f64 = 0.55;
+const POP_START_MULT: f64 = 2.0;
+const POP_WARMTH: f64 = 0.14;
 
 /// The room every sound is heard in: how long it rings (time constant), how
 /// late it answers, and the band it keeps, all small so that sounds stay
@@ -123,6 +128,7 @@ enum VoiceName {
     Chime,
     Bass,
     Pad,
+    Pop,
 }
 
 #[derive(Debug, Deserialize)]
@@ -291,6 +297,20 @@ fn pad(note: &Note, hertz: f64) -> Vec<f64> {
         .collect()
 }
 
+fn pop(note: &Note, hertz: f64) -> Vec<f64> {
+    let attack = note.attack.unwrap_or(POP_ATTACK);
+    let decay = note.decay.unwrap_or(POP_DECAY);
+    let sweep = decay * POP_SWEEP_RATIO;
+    let drop_hz = hertz * (POP_START_MULT - 1.0);
+    seconds(decay * RING)
+        .map(|time| {
+            let phase = TAU * (hertz * time + drop_hz * sweep * (1.0 - (-time / sweep).exp()));
+            let env = (-time / decay).exp() * (1.0 - (-time / attack).exp());
+            env * (phase.sin() + POP_WARMTH * (2.0 * phase).sin())
+        })
+        .collect()
+}
+
 fn rendered(name: &str, sound: &Sound) -> Result<[Vec<f64>; 2], Error> {
     let mut tones = Vec::new();
     for turn in 0..sound.repeat {
@@ -301,6 +321,7 @@ fn rendered(name: &str, sound: &Sound) -> Result<[Vec<f64>; 2], Error> {
                 VoiceName::Chime => played(CHIME, note, hertz),
                 VoiceName::Bass => played(BASS, note, hertz),
                 VoiceName::Pad => pad(note, hertz),
+                VoiceName::Pop => pop(note, hertz),
             };
             let start = samples(note.at + f64::from(turn) * sound.every);
             tones.push((start, note.level, tone));
@@ -317,7 +338,11 @@ fn rendered(name: &str, sound: &Sound) -> Result<[Vec<f64>; 2], Error> {
             *sample += level * value;
         }
     }
-    let mut stereo = in_room(&dry, sound.room, &mut Noise::seeded(name));
+    let mut stereo = if sound.room > 0.0 {
+        in_room(&dry, sound.room, &mut Noise::seeded(name))
+    } else {
+        [dry.clone(), dry]
+    };
     let loudest = |at: usize| stereo[0][at].abs().max(stereo[1][at].abs());
     let peak = (0..stereo[0].len()).map(loudest).fold(0.0, f64::max);
     if peak == 0.0 {
@@ -329,7 +354,7 @@ fn rendered(name: &str, sound: &Sound) -> Result<[Vec<f64>; 2], Error> {
         .find(|&at| loudest(at) > silence)
         .map_or(0, |at| at + 1);
     let gain = 10f64.powf(sound.peak / 20.0) / peak;
-    let fade = samples(FADE).min(end);
+    let fade = samples(FADE).min(end / 4).max(1).min(end);
     for ear in &mut stereo {
         ear.truncate(end);
         for sample in ear.iter_mut() {
@@ -550,5 +575,33 @@ mod tests {
             frames += packet.len() / 2;
         }
         assert_eq!(frames, stereo[0].len());
+    }
+
+    #[test]
+    fn key_pop_sounds_are_short_click_free_and_distinct() {
+        let table: BTreeMap<String, Sound> =
+            toml::from_str(&fs::read_to_string(SOUNDS).unwrap()).unwrap();
+        let press = rendered("keyboard-key-press", &table["keyboard-key-press"]).unwrap();
+        let action = rendered("keyboard-key-action", &table["keyboard-key-action"]).unwrap();
+        for (name, [left, right]) in [
+            ("keyboard-key-press", &press),
+            ("keyboard-key-action", &action),
+        ] {
+            assert_eq!(left, right, "{name} should be dry centered stereo");
+            assert!(left[0].abs() < 1e-12, "{name} must start at zero");
+            assert!(
+                left.last().unwrap().abs() < 1e-12,
+                "{name} must fade to zero"
+            );
+            let secs = left.len() as f64 / f64::from(RATE);
+            assert!(
+                (0.02..0.12).contains(&secs),
+                "{name} duration {secs:.3}s out of tactile pop range"
+            );
+        }
+        assert!(
+            action[0].len() > press[0].len(),
+            "action key pop should be slightly fuller than character key pop"
+        );
     }
 }

@@ -303,6 +303,14 @@ impl Kept {
         }
     }
 
+    pub fn key_sound(&self) -> bool {
+        self.read().key_sound
+    }
+
+    pub fn key_sound_volume(&self) -> f64 {
+        self.read().key_sound_volume.clamp(0.0, 1.0)
+    }
+
     /// Whether a finger moving across the letters glides a word.
     pub fn glides(&self) -> bool {
         self.read().glide

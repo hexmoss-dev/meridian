@@ -183,6 +183,18 @@ impl Served {
             .await
     }
 
+    async fn play_key(&self, name: String, volume: f64) -> fdo::Result<()> {
+        if !sounds::is_valid_name(&name) {
+            return Err(fdo::Error::InvalidArgs(format!(
+                "invalid sound name: {name}"
+            )));
+        }
+        let volume = finite(volume)?;
+        self.calls
+            .run(move |shared| shared.play_key(name, volume))
+            .await
+    }
+
     async fn play_file(&self, path: String) -> fdo::Result<()> {
         self.calls
             .run(move |shared| shared.play_file(path.into()))
@@ -494,6 +506,27 @@ impl Shared {
         });
     }
 
+    fn play_key(self: &Rc<Self>, name: String, volume: f64) {
+        if sounds::key_gain(volume) <= 0.0 {
+            return;
+        }
+        let theme = Sounds::theme();
+        if let Some(clip) = self.sounds.cached_key_clip(&theme, &name) {
+            if let Some(mixer) = self.mixer.borrow().as_ref() {
+                self.sounds.play_key_clip(mixer.core(), clip, volume);
+            }
+            return;
+        }
+        if self.mixer.borrow().is_none() {
+            return;
+        }
+        let cached_name = name.clone();
+        self.resolve_theme(vec![name], move |shared, mixer, clip| {
+            let stereo = shared.sounds.cache_key_clip(theme, cached_name, &clip);
+            shared.sounds.play_key_clip(mixer.core(), stereo, volume);
+        });
+    }
+
     fn test_channel(self: &Rc<Self>, channel: &str) {
         let Some(&(_, position)) = POSITIONS.iter().find(|(name, _)| *name == channel) else {
             return;
@@ -695,6 +728,7 @@ fn connect(shared: &Rc<Shared>) {
             if let Some(shared) = lost.upgrade() {
                 shared.levels.borrow_mut().stop();
                 shared.sounds.clear_playing();
+                shared.sounds.stop_key_stream();
                 shared.mixer.replace(None);
                 // Gone with PipeWire, as far as anyone watching can tell.
                 shared.apply(Sound::default(), Watched::default());

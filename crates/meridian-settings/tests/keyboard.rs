@@ -53,6 +53,14 @@ fn the_on_screen_keyboard_s_number_row() {
     wait_until("the number row", || keyboard(&settings).number_row);
 }
 
+#[test]
+fn key_press_sound_toggles_independently() {
+    let settings = settings();
+    assert!(keyboard(&settings).key_sound);
+    settings.click_on(Role::ToggleButton, "Key Press Sound");
+    wait_until("key press sound off", || !keyboard(&settings).key_sound);
+}
+
 fn keyboard(settings: &Settings) -> meridian_config::groups::Keyboard {
     settings.session.config().get()
 }

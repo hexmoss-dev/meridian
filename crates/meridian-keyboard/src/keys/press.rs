@@ -88,8 +88,9 @@ impl Keys {
         self.roll_existing_presses();
 
         let key = self.key_at(at);
-        if key.is_some() {
-            self.feel(Haptic::Key);
+        if let Some(index) = key {
+            let sound = crate::sound::for_action(&self.grid.keys[index].key.action);
+            self.feedback(Haptic::Key, sound);
         }
         let id = self.pressed;
         self.pressed += 1;
@@ -267,7 +268,7 @@ impl Keys {
         let named = if delta > 0 { Named::Right } else { Named::Left };
         for _ in 0..delta.abs() {
             self.seat.press(Pressed::Named(named), Modifiers::NONE);
-            self.feel(Haptic::Key);
+            self.feedback(Haptic::Key, crate::sound::PRESS);
         }
         self.presses[idx].moved += delta;
         self.typed_other();
@@ -291,7 +292,7 @@ impl Keys {
         while self.presses[idx].moved < words {
             self.seat
                 .press(Pressed::Named(Named::BackSpace), Modifiers::CONTROL);
-            self.feel(Haptic::Key);
+            self.feedback(Haptic::Key, crate::sound::ACTION);
             self.presses[idx].moved += 1;
         }
         self.typed_other();
@@ -460,7 +461,7 @@ impl Keys {
             return;
         };
         self.let_go_of_key(key);
-        self.feel(Haptic::Press);
+        self.feedback(Haptic::Press, crate::sound::PRESS);
         let upper = self.upper();
         let placed = &self.grid.keys[key].key;
         let choices = placed

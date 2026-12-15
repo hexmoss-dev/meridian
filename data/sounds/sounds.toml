@@ -3,7 +3,8 @@
 #
 #   at      when it starts, in seconds
 #   voice   "pluck" (a warm knock, as a marimba), "chime" (a clear ring),
-#           "bass" (a low round pluck), "pad" (a held tone)
+#           "bass" (a low round pluck), "pad" (a held tone),
+#           "pop" (a short pitch-dropped percussive pop)
 #   pitch   a note name such as "F#4", or a frequency in Hz
 #   decay   how fast a pluck, chime or bass dies away, in seconds
 #           (0.16, 0.3 and 0.14 unless given)
@@ -30,6 +31,20 @@ room = 0.06
 peak = -14
 notes = [
     { at = 0.0, voice = "pluck", pitch = "A5", decay = 0.04 },
+]
+
+[keyboard-key-press]
+room = 0.0
+peak = -10
+notes = [
+    { at = 0.0, voice = "pop", pitch = 340, decay = 0.009 },
+]
+
+[keyboard-key-action]
+room = 0.0
+peak = -10
+notes = [
+    { at = 0.0, voice = "pop", pitch = 230, decay = 0.013 },
 ]
 
 [message-new-instant]
