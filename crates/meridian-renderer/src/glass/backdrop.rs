@@ -8,7 +8,7 @@ use meridian_vulkan::{Renderer, Texture, VulkanError};
 use super::chain::Chain;
 use crate::{
     OutputElement,
-    geometry::{Physical, Point, Rectangle, Transform},
+    geometry::{Buffer, Physical, Point, Rectangle, Size, Transform},
     gpu,
     scene::{self, History, Tracker},
 };
@@ -61,24 +61,27 @@ impl Backdrop {
         })
     }
 
-    /// The same, only halved `halvings` times, to be measured.
+    /// The same, drawn into a texture `size` large and halved `halvings`
+    /// times, to be measured.
     ///
     /// # Errors
     /// When the GPU has no memory for its pictures.
     pub fn halved(
         renderer: &mut Renderer,
         area: Rectangle<i32, Physical>,
+        size: Size<i32, Physical>,
         halvings: u32,
     ) -> Result<Self, VulkanError> {
+        let size = Size::from((size.w.max(1), size.h.max(1)));
         Ok(Self {
             area,
             halvings,
             spread: 0.0,
             damage: Tracker::default(),
-            behind: gpu::texture(renderer, "gauge backdrop", (area.size.w, area.size.h))?,
+            behind: gpu::texture(renderer, "gauge backdrop", (size.w, size.h))?,
             behind_history: Rc::new(History::default()),
             drawn: false,
-            chain: Chain::halving(renderer, area.size, halvings)?,
+            chain: Chain::halving(renderer, size, halvings)?,
             history: Rc::new(History::default()),
         })
     }
@@ -124,31 +127,20 @@ impl Backdrop {
         let mut frame = renderer.frame(&self.behind, self.behind.size())?;
         scene::draw(&mut frame, &drawn, self.area.size, Transform::Normal, clear)?;
         frame.record()?;
-        let blurred = self.chain.blur(renderer, &self.behind, &drawn.damage)?;
+        let (bw, bh) = self.behind.size();
+        let behind_size = Size::from((bw.cast_signed(), bh.cast_signed()));
+        let behind_damage: Vec<_> = drawn
+            .damage
+            .iter()
+            .filter_map(|&rect| {
+                scene::scale_rect(rect, self.area.size, behind_size).map(|(scaled, _)| scaled)
+            })
+            .collect();
+        let blurred = self.chain.blur(renderer, &self.behind, &behind_damage)?;
         self.drawn = true;
-        self.behind_history.changed(
-            drawn
-                .damage
-                .iter()
-                .map(|rect| {
-                    Rectangle::new(
-                        (rect.loc.x, rect.loc.y).into(),
-                        (rect.size.w, rect.size.h).into(),
-                    )
-                })
-                .collect(),
-        );
-        self.history.changed(
-            blurred
-                .into_iter()
-                .map(|rect| {
-                    Rectangle::new(
-                        (rect.loc.x, rect.loc.y).into(),
-                        (rect.size.w, rect.size.h).into(),
-                    )
-                })
-                .collect(),
-        );
+        self.behind_history
+            .changed(buffer_rects(drawn.damage.iter().copied()));
+        self.history.changed(buffer_rects(blurred));
         Ok(true)
     }
 
@@ -168,6 +160,20 @@ impl Backdrop {
     pub fn smallest(&self) -> &Texture {
         self.chain.smallest()
     }
+}
+
+fn buffer_rects(
+    rects: impl IntoIterator<Item = Rectangle<i32, Physical>>,
+) -> Vec<Rectangle<i32, Buffer>> {
+    rects
+        .into_iter()
+        .map(|rect| {
+            Rectangle::new(
+                (rect.loc.x, rect.loc.y).into(),
+                (rect.size.w, rect.size.h).into(),
+            )
+        })
+        .collect()
 }
 
 #[cfg(test)]

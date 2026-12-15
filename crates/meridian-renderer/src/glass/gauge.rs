@@ -11,7 +11,7 @@ use meridian_vulkan::{Readback, Region, Renderer, VulkanError};
 use super::backdrop::Backdrop;
 use crate::{
     OutputElement,
-    geometry::{Physical, Rectangle},
+    geometry::{Physical, Rectangle, Size},
 };
 
 /// What is behind is read at most this often while it keeps changing; the
@@ -21,6 +21,9 @@ const EVERY: Duration = Duration::from_millis(100);
 /// to read, each from little enough around it that a bright edge stays
 /// apart from the dark beside it.
 const TEXELS: i32 = 32;
+/// Longest side of the offscreen backdrop texture a gauge draws into before
+/// halving down to `TEXELS`.
+const MAX_BACKDROP: i32 = 128;
 /// How far the lightness moves, of 255, before it is told again.
 const STEP: u8 = 13;
 
@@ -55,9 +58,10 @@ impl Gauge {
         area: Rectangle<i32, Physical>,
         measure: Measure,
     ) -> Result<Self, VulkanError> {
+        let size = backdrop_size(area.size);
         Ok(Self {
             measure,
-            backdrop: Backdrop::halved(renderer, area, halvings(area))?,
+            backdrop: Backdrop::halved(renderer, area, size, halvings(size))?,
             reading: None,
             read_at: None,
             stale: true,
@@ -156,8 +160,22 @@ impl Gauge {
     }
 }
 
-fn halvings(area: Rectangle<i32, Physical>) -> u32 {
-    let mut longest = area.size.w.max(area.size.h).max(1);
+fn backdrop_size(area: Size<i32, Physical>) -> Size<i32, Physical> {
+    let (w, h) = (area.w.max(1), area.h.max(1));
+    let longest = w.max(h);
+    if longest <= MAX_BACKDROP {
+        return (w, h).into();
+    }
+    let scale = |side: i32| {
+        let scaled = ((i64::from(side) * i64::from(MAX_BACKDROP) + i64::from(longest) / 2)
+            / i64::from(longest)) as i32;
+        scaled.max(side.min(TEXELS))
+    };
+    (scale(w), scale(h)).into()
+}
+
+fn halvings(size: Size<i32, Physical>) -> u32 {
+    let mut longest = size.w.max(size.h).max(1);
     let mut times = 0;
     while longest > TEXELS {
         longest = (longest + 1) / 2;
@@ -206,10 +224,22 @@ mod tests {
 
     #[test]
     fn a_wide_bar_is_halved_down_to_a_few_texels() {
-        let bar = Rectangle::new((0, 0).into(), (1200, 120).into());
+        let bar = Size::from((1200, 120));
         assert_eq!(halvings(bar), 6);
-        let small = Rectangle::new((0, 0).into(), (4, 4).into());
+        assert_eq!(backdrop_size(bar), Size::from((128, 32)));
+        assert_eq!(halvings(backdrop_size(bar)), 2);
+        let small = Size::from((4, 4));
         assert_eq!(halvings(small), 1);
+        assert_eq!(backdrop_size(small), small);
+    }
+
+    #[test]
+    fn backdrop_size_caps_longest_side_and_preserves_thin_strips() {
+        assert_eq!(backdrop_size((2880, 1800).into()), (128, 80).into());
+        assert_eq!(backdrop_size((2880, 32).into()), (128, 32).into());
+        assert_eq!(backdrop_size((1920, 12).into()), (128, 12).into());
+        assert_eq!(backdrop_size((32, 2880).into()), (32, 128).into());
+        assert_eq!(backdrop_size((64, 64).into()), (64, 64).into());
     }
 
     #[test]
@@ -231,5 +261,120 @@ mod tests {
         texels.push([0.0, 0.1, 0.9, 1.0]);
         assert_eq!(tint(&texels), [36, 36, 36]);
         assert_eq!(tint(&[]), [0, 0, 0]);
+    }
+
+    fn read_gauge(
+        renderer: &mut Renderer,
+        gauge: &mut Gauge,
+        below: &[OutputElement],
+        clear: [f32; 4],
+        now: Instant,
+    ) -> [u8; 3] {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Some(reading) = gauge.measure(renderer, below, clear, now) {
+                return reading;
+            }
+            assert!(Instant::now() < deadline, "gauge readback timed out");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn large_gauge_downscales_backdrop_while_keeping_physical_area() {
+        let mut gpu = crate::gpu::testing::Gpu::any().expect("a GPU");
+        let area = Rectangle::from_size((2880, 1800).into());
+        let gauge = Gauge::new(&mut gpu.renderer, area, Measure::Light).expect("gauge");
+        assert_eq!(gauge.area(), area);
+        let (behind, _) = gauge.backdrop.behind();
+        assert_eq!(behind.size(), (128, 80));
+        assert!(behind.size().0 <= 128 && behind.size().1 <= 128);
+        assert_eq!(gauge.backdrop.halvings, 2);
+        assert_eq!(gauge.backdrop.smallest().size(), (32, 20));
+    }
+
+    #[test]
+    fn light_gauge_measures_dark_light_and_partial_updates_at_full_area() {
+        use crate::scene::{Draw, Element, Id};
+
+        let mut gpu = crate::gpu::testing::Gpu::any().expect("a GPU");
+        let area = Rectangle::from_size((2880, 1800).into());
+        let mut gauge = Gauge::new(&mut gpu.renderer, area, Measure::Light).expect("gauge");
+        let solid = |id, rect, color| Element::new(id, rect, Draw::Solid(color));
+        let (bg_id, panel_id) = (Id::new(), Id::new());
+        let start = Instant::now();
+        let mut sample = |below: &[OutputElement], dt_ms| {
+            read_gauge(
+                &mut gpu.renderer,
+                &mut gauge,
+                below,
+                [0.0; 4],
+                start + Duration::from_millis(dt_ms),
+            )[0]
+        };
+
+        let dark = solid(bg_id, area, [0.0, 0.0, 0.0, 1.0]);
+        let light = sample(&[dark], 0);
+        assert!(light <= 2, "expected dark reading, got {light}");
+
+        let white_bg = solid(bg_id, area, [1.0, 1.0, 1.0, 1.0]);
+        let light = sample(std::slice::from_ref(&white_bg), 150);
+        assert!(light >= 253, "expected light reading, got {light}");
+
+        let right_half = solid(
+            panel_id,
+            Rectangle::new((1440, 0).into(), (1440, 1800).into()),
+            [0.0, 0.0, 0.0, 1.0],
+        );
+        let light = sample(&[right_half.clone(), white_bg.clone()], 300);
+        assert!(
+            (118..=138).contains(&light),
+            "expected half-lit reading after right-half partial update, got {light}"
+        );
+
+        let unaligned = solid(
+            Id::new(),
+            Rectangle::new((100, 100).into(), (1300, 1600).into()),
+            [0.0, 0.0, 0.0, 1.0],
+        );
+        let light = sample(&[unaligned, right_half, white_bg], 450);
+        assert!(
+            light < 64,
+            "expected mostly dark reading after unaligned partial update, got {light}"
+        );
+    }
+
+    #[test]
+    fn tint_gauge_measures_thin_strip_without_crushing_height() {
+        use crate::scene::{Draw, Element, Id};
+
+        let mut gpu = crate::gpu::testing::Gpu::any().expect("a GPU");
+        let area = Rectangle::from_size((2880, 32).into());
+        let mut gauge = Gauge::new(&mut gpu.renderer, area, Measure::Tint).expect("gauge");
+        assert_eq!(gauge.area(), area);
+        assert_eq!(gauge.backdrop.behind().0.size(), (128, 32));
+        assert_eq!(gauge.backdrop.smallest().size(), (32, 8));
+
+        let header = [0.25_f32, 0.05, 0.5, 1.0];
+        let expected = [64_u8, 13, 128];
+        let accent = Element::new(
+            Id::new(),
+            Rectangle::new((0, 0).into(), (200, 32).into()),
+            Draw::Solid([1.0, 1.0, 1.0, 1.0]),
+        );
+        let bar = Element::new(Id::new(), area, Draw::Solid(header));
+        let reading = read_gauge(
+            &mut gpu.renderer,
+            &mut gauge,
+            &[accent, bar],
+            [0.0; 4],
+            Instant::now(),
+        );
+        for (got, want) in reading.iter().zip(expected) {
+            assert!(
+                got.abs_diff(want) <= 4,
+                "expected tint near {expected:?}, got {reading:?}"
+            );
+        }
     }
 }

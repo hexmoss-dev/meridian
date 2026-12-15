@@ -19,6 +19,7 @@ use meridian_vulkan::{Fenced, Params, Shader};
 use crate::geometry::{Buffer, Physical, Point, Rectangle, Size, Transform};
 
 pub use damage::{Drawn, Tracker};
+pub(crate) use draw::scale_rect;
 pub use draw::{affine, instances, projection, sampling_matrix, texture_matrix};
 pub use draw::{draw, draw_into, pass, pass_over, record_into};
 pub use pixels::Pixels;

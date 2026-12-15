@@ -175,6 +175,44 @@ pub fn pass_over<P: Params>(
     frame.record()
 }
 
+/// Maps `rect` from `from` pixel coordinates into `to` pixel coordinates,
+/// rounding outward to whole texels. Returns `(scaled, exact)` where `exact`
+/// is true when every edge lands on an integer texel boundary.
+pub(crate) fn scale_rect(
+    rect: Rectangle<i32, Physical>,
+    from: Size<i32, Physical>,
+    to: Size<i32, Physical>,
+) -> Option<(Rectangle<i32, Physical>, bool)> {
+    if from.w <= 0 || from.h <= 0 || to.w <= 0 || to.h <= 0 {
+        return None;
+    }
+    let clipped = rect.intersection(Rectangle::from_size(from))?;
+    if clipped.is_empty() {
+        return None;
+    }
+    if from == to {
+        return Some((clipped, true));
+    }
+    let axis = |start: i32, len: i32, src: i32, dst: i32| {
+        let (s, e, src, dst) = (
+            i64::from(start),
+            i64::from(start) + i64::from(len),
+            i64::from(src),
+            i64::from(dst),
+        );
+        let lo = (s * dst) / src;
+        let hi = (e * dst + src - 1) / src;
+        let exact = (s * dst) % src == 0 && (e * dst) % src == 0;
+        (lo as i32, (hi - lo) as i32, exact)
+    };
+    let (x, w, exact_x) = axis(clipped.loc.x, clipped.size.w, from.w, to.w);
+    let (y, h, exact_y) = axis(clipped.loc.y, clipped.size.h, from.h, to.h);
+    Some((
+        Rectangle::new((x, y).into(), (w, h).into()),
+        exact_x && exact_y,
+    ))
+}
+
 fn within_drawn(
     frame: &mut vulkan::Frame<'_>,
     rects: &[Rectangle<i32, Physical>],
@@ -185,15 +223,21 @@ fn within_drawn(
         return;
     };
     let covered = Rectangle::subtract_rects_many([bounds], rects.iter().copied()).is_empty();
+    let buffer = transform.invert().transform_size(size);
     let area = transform.invert().transform_rect_in(bounds, &size);
+    let (fw, fh) = frame.size();
+    let target = Size::from((fw.cast_signed(), fh.cast_signed()));
+    let Some((scaled, exact)) = scale_rect(area, buffer, target) else {
+        return;
+    };
     frame.within(
         vulkan::Region {
-            x: area.loc.x.max(0).cast_unsigned(),
-            y: area.loc.y.max(0).cast_unsigned(),
-            width: area.size.w.max(0).cast_unsigned(),
-            height: area.size.h.max(0).cast_unsigned(),
+            x: scaled.loc.x.cast_unsigned(),
+            y: scaled.loc.y.cast_unsigned(),
+            width: scaled.size.w.cast_unsigned(),
+            height: scaled.size.h.cast_unsigned(),
         },
-        covered,
+        covered && exact,
     );
 }
 
@@ -1360,5 +1404,29 @@ mod tests {
             .rgba()
             .expect("recorded copy ends");
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn scale_rect_maps_coordinates_and_tracks_exact_boundaries() {
+        let from = Size::from((2880, 1800));
+        let to = Size::from((128, 80));
+
+        assert_eq!(
+            scale_rect(rect(0, 0, 2880, 1800), from, to),
+            Some((rect(0, 0, 128, 80), true))
+        );
+        assert_eq!(
+            scale_rect(rect(1440, 900, 1440, 900), from, to),
+            Some((rect(64, 40, 64, 40), true))
+        );
+        assert_eq!(
+            scale_rect(rect(100, 100, 1300, 850), from, to),
+            Some((rect(4, 4, 59, 39), false))
+        );
+        assert_eq!(scale_rect(rect(2880, 0, 10, 10), from, to), None);
+        assert_eq!(
+            scale_rect(rect(10, 20, 30, 40), to, to),
+            Some((rect(10, 20, 30, 40), true))
+        );
     }
 }
