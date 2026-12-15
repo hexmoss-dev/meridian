@@ -171,7 +171,9 @@ impl Sender {
         let Some(device) = self.device(capability) else {
             return false;
         };
-        send(device);
+        if send(device).is_none() {
+            return false;
+        }
         self.frame(device);
         true
     }
@@ -187,7 +189,9 @@ impl Sender {
         let Some((device, area)) = self.mapped(capability, mapping) else {
             return false;
         };
-        send(device, area);
+        if send(device, area).is_none() {
+            return false;
+        }
         self.frame(device);
         true
     }
@@ -206,10 +210,11 @@ impl Sender {
         let Some((device, area)) = self.mapped(DeviceCapability::Touch, mapping) else {
             return false;
         };
+        let Some(touchscreen) = device.interface::<ei::Touchscreen>() else {
+            return false;
+        };
         let (x, y) = position(area);
-        if let Some(touchscreen) = device.interface::<ei::Touchscreen>() {
-            touchscreen.down(slot, x, y);
-        }
+        touchscreen.down(slot, x, y);
         self.frame(device);
         let device = device.clone();
         self.touches.insert(slot, device);
