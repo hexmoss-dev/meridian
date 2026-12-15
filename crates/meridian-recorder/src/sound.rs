@@ -3,7 +3,7 @@
 //! Opus a packet of 20 ms at a time.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::VecDeque,
     rc::Rc,
     sync::mpsc,
@@ -13,11 +13,11 @@ use std::{
 
 use pipewire::{
     context::ContextRc,
-    core::CoreRc,
+    core::{CoreRc, Listener, PW_ID_CORE},
     keys,
     main_loop::MainLoopRc,
     spa::{pod::Pod, sys as spa_sys, utils::Direction},
-    stream::{StreamFlags, StreamListener, StreamRc},
+    stream::{StreamFlags, StreamListener, StreamRc, StreamState},
 };
 
 use crate::record::monotonic;
@@ -70,9 +70,17 @@ impl Sound {
                 }
             })
             .map_err(|error| SoundError::PipeWire(error.to_string()))?;
-        let pre_skip = starting
-            .recv()
-            .map_err(|_| SoundError::PipeWire("the sound thread ended".to_owned()))??;
+        let pre_skip = match starting.recv() {
+            Ok(Ok(pre_skip)) => pre_skip,
+            Ok(Err(error)) => {
+                let _ = thread.join();
+                return Err(error);
+            }
+            Err(_) => {
+                let _ = thread.join();
+                return Err(SoundError::PipeWire("the sound thread ended".to_owned()));
+            }
+        };
         Ok(Self {
             packets: heard,
             stop,
@@ -88,11 +96,21 @@ impl Sound {
 
     /// Stops, and returns what was left to encode.
     pub fn stop(mut self) -> Vec<Packet> {
+        self.shutdown();
+        self.packets.try_iter().collect()
+    }
+
+    fn shutdown(&mut self) {
         let _ = self.stop.send(());
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
-        self.packets.try_iter().collect()
+    }
+}
+
+impl Drop for Sound {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 
@@ -168,6 +186,7 @@ fn run(
     let main_loop = MainLoopRc::new(None).map_err(failed)?;
     let context = ContextRc::new(&main_loop, None).map_err(failed)?;
     let core = context.connect_rc(None).map_err(failed)?;
+    let _core_listener = attach_core_error_listener(&core, &main_loop);
     let mut encoder = opus::Encoder::new(RATE, opus::Channels::Stereo, opus::Application::Audio)
         .map_err(|error| SoundError::Opus(error.to_string()))?;
     encoder
@@ -180,6 +199,7 @@ fn run(
         .into_iter()
         .flatten()
         .collect();
+    let active_streams = Rc::new(Cell::new(sources.len()));
     let mixer = Rc::new(RefCell::new(Mixer {
         queues: vec![VecDeque::new(); sources.len()],
         encoder,
@@ -189,7 +209,7 @@ fn run(
     let streams = sources
         .iter()
         .enumerate()
-        .map(|(index, &output)| stream(&core, output, index, &mixer))
+        .map(|(index, &output)| stream(&core, &main_loop, &active_streams, output, index, &mixer))
         .collect::<Result<Vec<_>, _>>()
         .map_err(failed)?;
     let _ = started.send(Ok(u16::try_from(pre_skip).unwrap_or(0)));
@@ -201,8 +221,32 @@ fn run(
     Ok(())
 }
 
+fn attach_core_error_listener(core: &CoreRc, main_loop: &MainLoopRc) -> Listener {
+    let quitting = main_loop.clone();
+    core.add_listener_local()
+        .error(move |id, _seq, res, message| {
+            if id == PW_ID_CORE {
+                tracing::warn!("PipeWire core error ({res}): {message}");
+                quitting.quit();
+            }
+        })
+        .register()
+}
+
+fn stream_error_exhausted(errored: &mut bool, active_streams: &Cell<usize>) -> bool {
+    if *errored {
+        return false;
+    }
+    *errored = true;
+    let remaining = active_streams.get().saturating_sub(1);
+    active_streams.set(remaining);
+    remaining == 0
+}
+
 fn stream(
     core: &CoreRc,
+    main_loop: &MainLoopRc,
+    active_streams: &Rc<Cell<usize>>,
     output: bool,
     index: usize,
     mixer: &Rc<RefCell<Mixer>>,
@@ -217,8 +261,19 @@ fn stream(
     properties.insert(*keys::MEDIA_ROLE, "Screen");
     let stream = StreamRc::new(core.clone(), "meridian-recorder", properties)?;
     let mixer = Rc::clone(mixer);
+    let quitting = main_loop.clone();
+    let active = Rc::clone(active_streams);
+    let mut errored = false;
     let listener = stream
         .add_local_listener()
+        .state_changed(move |_stream, (), _old, new| {
+            if let StreamState::Error(message) = new {
+                tracing::warn!("PipeWire sound stream error: {message}");
+                if stream_error_exhausted(&mut errored, &active) {
+                    quitting.quit();
+                }
+            }
+        })
         .process(move |stream, ()| {
             let Some(mut buffer) = stream.dequeue_buffer() else {
                 return;
@@ -290,7 +345,7 @@ mod tests {
                 packet.at,
                 Duration::from_secs(1) + Duration::from_millis(20 * index as u64)
             );
-            assert_ne!(packet.data, []);
+            assert_ne!(packet.data, b"");
         }
         assert!(mixer.queues.iter().all(VecDeque::is_empty));
 
@@ -310,5 +365,60 @@ mod tests {
 
         mixer.finish();
         assert_eq!(rx.try_iter().count(), 0);
+    }
+
+    #[test]
+    fn dropping_sound_without_stop_signals_and_joins_thread() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let (_tx, rx) = mpsc::channel();
+        let (stop, stopping) = pipewire::channel::channel();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let exited = Arc::new(AtomicBool::new(false));
+        let exited_worker = Arc::clone(&exited);
+
+        let thread = thread::spawn(move || {
+            pipewire::init();
+            let main_loop = MainLoopRc::new(None).expect("main loop");
+            let quitting = main_loop.clone();
+            let _stopping = stopping.attach(main_loop.loop_(), move |()| quitting.quit());
+            ready_tx.send(()).expect("notify sound loop started");
+            main_loop.run();
+            exited_worker.store(true, Ordering::Release);
+        });
+
+        ready_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("sound loop started");
+
+        let sound = Sound {
+            packets: rx,
+            stop,
+            thread: Some(thread),
+            pre_skip: 0,
+        };
+        drop(sound);
+
+        assert!(
+            exited.load(Ordering::Acquire),
+            "dropping Sound must quit the PipeWire loop and join its thread"
+        );
+    }
+
+    #[test]
+    fn stream_error_exhausted_quits_only_when_last_stream_fails() {
+        let active = Cell::new(2);
+        let mut first = false;
+        let mut second = false;
+
+        assert!(!stream_error_exhausted(&mut first, &active));
+        assert_eq!(active.get(), 1);
+        assert!(!stream_error_exhausted(&mut first, &active));
+        assert_eq!(active.get(), 1);
+        assert!(stream_error_exhausted(&mut second, &active));
+        assert_eq!(active.get(), 0);
     }
 }

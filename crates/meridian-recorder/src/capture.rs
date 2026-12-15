@@ -124,7 +124,7 @@ impl Capture {
     /// # Errors
     /// When there is no compositor, it cannot capture or has no such
     /// source.
-    pub fn open(source: &Source) -> Result<(Self, Constraints), CaptureError> {
+    pub fn open(source: &Source) -> Result<Option<(Self, Constraints)>, CaptureError> {
         let connection = Connection::connect_to_env()
             .map_err(|error| CaptureError::Connect(error.to_string()))?;
         let (globals, mut queue) = registry_queue_init::<State>(&connection)
@@ -204,7 +204,8 @@ impl Capture {
         };
         loop {
             match capture.wait(None)? {
-                CaptureEvent::Constraints(constraints) => return Ok((capture, constraints)),
+                CaptureEvent::Constraints(constraints) => return Ok(Some((capture, constraints))),
+                CaptureEvent::Input if crate::record::told_to_stop() => return Ok(None),
                 CaptureEvent::Stopped => return Err(CaptureError::NoBuffer),
                 _ => {}
             }
@@ -214,6 +215,12 @@ impl Capture {
     /// A buffer the compositor copies into on the GPU.
     pub fn gpu_buffer(&self, planes: &Planes) -> Option<WlBuffer> {
         let dmabuf = self.dmabuf.as_ref()?;
+        let width = i32::try_from(planes.width)
+            .ok()
+            .filter(|&width| width > 0)?;
+        let height = i32::try_from(planes.height)
+            .ok()
+            .filter(|&height| height > 0)?;
         let handle = self.queue.handle();
         let params = dmabuf.create_params(&handle, ());
         for (index, (fd, offset, stride)) in (0..).zip(&planes.planes) {
@@ -227,8 +234,8 @@ impl Capture {
             );
         }
         let buffer = params.create_immed(
-            i32::try_from(planes.width).ok()?,
-            i32::try_from(planes.height).ok()?,
+            width,
+            height,
             planes.fourcc,
             zwp_linux_buffer_params_v1::Flags::empty(),
             &handle,
@@ -246,13 +253,10 @@ impl Capture {
         height: u32,
         format: wl_shm::Format,
     ) -> Option<WlBuffer> {
+        let (width, height, stride, size) = shared_buffer_layout(width, height)?;
         let handle = self.queue.handle();
-        let stride = i32::try_from(width * 4).ok()?;
-        let height = i32::try_from(height).ok()?;
-        let pool = self
-            .shm
-            .create_pool(file.as_fd(), stride * height, &handle, ());
-        let buffer = pool.create_buffer(0, stride / 4, height, stride, format, &handle, ());
+        let pool = self.shm.create_pool(file.as_fd(), size, &handle, ());
+        let buffer = pool.create_buffer(0, width, height, stride, format, &handle, ());
         pool.destroy();
         Some(buffer)
     }
@@ -339,6 +343,17 @@ impl Capture {
             }
         }
     }
+}
+
+pub(crate) fn shared_buffer_layout(width: u32, height: u32) -> Option<(i32, i32, i32, i32)> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let width = i32::try_from(width).ok()?;
+    let height = i32::try_from(height).ok()?;
+    let stride = width.checked_mul(4)?;
+    let size = stride.checked_mul(height)?;
+    Some((width, height, stride, size))
 }
 
 fn input_waiting() -> bool {
@@ -525,3 +540,21 @@ delegate_noop!(State: ExtImageCopyCaptureManagerV1);
 delegate_noop!(State: ExtOutputImageCaptureSourceManagerV1);
 delegate_noop!(State: ExtForeignToplevelImageCaptureSourceManagerV1);
 delegate_noop!(State: ExtImageCaptureSourceV1);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_buffer_layout_rejects_zero_and_overflow() {
+        assert_eq!(shared_buffer_layout(0, 100), None);
+        assert_eq!(shared_buffer_layout(100, 0), None);
+        assert_eq!(shared_buffer_layout(u32::MAX / 4 + 1, 1), None);
+        assert_eq!(shared_buffer_layout(i32::MAX as u32 / 4 + 1, 1), None);
+        assert_eq!(shared_buffer_layout(32_768, 32_768), None);
+        assert_eq!(
+            shared_buffer_layout(1920, 1080),
+            Some((1920, 1080, 7_680, 8_294_400))
+        );
+    }
+}

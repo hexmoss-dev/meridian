@@ -663,3 +663,25 @@ fn a_recording_stops_at_once_while_the_screen_keeps_changing() {
     let file = recorder.stop_within(Duration::from_secs(2));
     assert_ne!(tracks(&file)[0].samples, []);
 }
+
+#[test]
+fn stopping_before_any_frame_leaves_no_empty_mp4() {
+    let session = Session::start();
+    let path = session.directory().join("early-stop.mp4");
+    let mut child = session
+        .command(env!("CARGO_BIN_EXE_meridian-recorder"))
+        .args(["--output", "HEADLESS-1", "--cpu"])
+        .arg(&path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("the recorder runs");
+    drop(child.stdin.take());
+    let status = child.wait().expect("the recorder exits");
+    assert!(status.success(), "the recorder failed: {status}");
+    if let Ok(metadata) = fs::metadata(&path) {
+        assert!(
+            metadata.len() > 0,
+            "an early stop must never leave a 0-byte MP4"
+        );
+    }
+}

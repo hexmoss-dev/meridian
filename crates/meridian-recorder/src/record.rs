@@ -26,7 +26,7 @@ use meridian_media::{
 };
 
 use crate::{
-    capture::{Capture, CaptureError, CaptureEvent, Constraints, Source},
+    capture::{Capture, CaptureError, CaptureEvent, Constraints, Source, shared_buffer_layout},
     mp4::{Audio, Mp4, Video},
     sound::{self, Sound, SoundError},
 };
@@ -118,6 +118,126 @@ enum Encoding {
     },
 }
 
+impl Encoding {
+    fn requires_gpu(&self) -> bool {
+        matches!(self, Self::Gpu { .. } | Self::ReadBack { .. })
+    }
+}
+
+struct LazyFile {
+    path: PathBuf,
+    writer: Option<BufWriter<File>>,
+    flushed_media: bool,
+}
+
+impl LazyFile {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            writer: None,
+            flushed_media: false,
+        }
+    }
+
+    fn open(&mut self) -> io::Result<&mut BufWriter<File>> {
+        if self.writer.is_none() {
+            // What is on the screen is the user's alone.
+            let file = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&self.path)?;
+            self.writer = Some(BufWriter::new(file));
+        }
+        Ok(self.writer.as_mut().expect("writer initialized above"))
+    }
+}
+
+impl io::Write for LazyFile {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        self.open()?.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let Some(writer) = &mut self.writer else {
+            return Ok(());
+        };
+        writer.flush()?;
+        self.flushed_media = true;
+        Ok(())
+    }
+}
+
+impl Drop for LazyFile {
+    fn drop(&mut self) {
+        if let Some(writer) = self.writer.take() {
+            drop(writer);
+            if !self.flushed_media
+                && let Err(error) = std::fs::remove_file(&self.path)
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                tracing::warn!("cannot remove empty {}: {error}", self.path.display());
+            }
+        }
+    }
+}
+
+fn buffers_use_gpu(buffers: &[Buffer]) -> bool {
+    !buffers.is_empty()
+        && buffers
+            .iter()
+            .all(|buffer| matches!(buffer.memory, Memory::Gpu(_)))
+}
+
+fn take_incompatible_state<T>(
+    encoding: &mut Option<T>,
+    last_key: &mut Option<Duration>,
+    requires_gpu: impl FnOnce(&T) -> bool,
+    buffers_are_gpu: bool,
+) -> Option<T> {
+    let current = encoding.as_ref()?;
+    if requires_gpu(current) == buffers_are_gpu {
+        return None;
+    }
+    *last_key = None;
+    encoding.take()
+}
+
+fn take_incompatible_encoding(
+    encoding: &mut Option<Encoding>,
+    last_key: &mut Option<Duration>,
+    buffers_are_gpu: bool,
+) -> Option<Encoding> {
+    take_incompatible_state(encoding, last_key, Encoding::requires_gpu, buffers_are_gpu)
+}
+
+fn rgba_byte_len(width: u32, height: u32) -> Option<usize> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    usize::try_from(width)
+        .ok()?
+        .checked_mul(usize::try_from(height).ok()?)?
+        .checked_mul(4)
+}
+
+fn nv12_coded_layout(picture: (u32, u32)) -> Option<((u32, u32), usize)> {
+    if picture.0 == 0 || picture.1 == 0 {
+        return None;
+    }
+    let width = picture.0.checked_next_multiple_of(16)?;
+    let height = picture.1.checked_next_multiple_of(16)?;
+    let pixels = usize::try_from(width)
+        .ok()?
+        .checked_mul(usize::try_from(height).ok()?)?;
+    let bytes = (pixels / 2).checked_mul(3)?;
+    Some(((width, height), bytes))
+}
+
 struct Recording {
     options: Options,
     capture: Capture,
@@ -125,7 +245,7 @@ struct Recording {
     buffers: Vec<Buffer>,
     picture: Option<(u32, u32)>,
     encoding: Option<Encoding>,
-    mp4: Mp4<BufWriter<File>>,
+    mp4: Mp4<LazyFile>,
     sound: Option<Sound>,
     started: Instant,
     started_at: Duration,
@@ -140,7 +260,9 @@ struct Recording {
 pub fn record(options: Options) -> Result<(), RecordError> {
     let started = Instant::now();
     let started_at = monotonic();
-    let (capture, constraints) = Capture::open(&options.source)?;
+    let Some((capture, constraints)) = Capture::open(&options.source)? else {
+        return Ok(());
+    };
     let gpu = constraints.device.and_then(|device| {
         Gpu::open(device)
             .inspect_err(|error| tracing::warn!("converting on the CPU: {error}"))
@@ -149,23 +271,12 @@ pub fn record(options: Options) -> Result<(), RecordError> {
     let sound = (options.system_sound || options.microphone)
         .then(|| Sound::start(options.system_sound, options.microphone))
         .transpose()?;
-    // What is on the screen is the user's alone.
-    let file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&options.path)
-        .map_err(|error| RecordError::Write {
-            path: options.path.clone(),
-            error,
-        })?;
     let audio = sound.as_ref().map(|sound| Audio {
         channels: 2,
         pre_skip: sound.pre_skip,
     });
     let mut recording = Recording {
-        mp4: Mp4::new(BufWriter::new(file), audio),
+        mp4: Mp4::new(LazyFile::new(options.path.clone()), audio),
         sound,
         options,
         capture,
@@ -189,7 +300,7 @@ pub fn monotonic() -> Duration {
     )
 }
 
-fn told_to_stop() -> bool {
+pub(crate) fn told_to_stop() -> bool {
     let mut byte = [0; 64];
     !matches!(io::stdin().read(&mut byte), Err(error) if error.kind() == io::ErrorKind::Interrupted)
 }
@@ -247,6 +358,7 @@ impl Recording {
                     copying = None;
                     self.buffers.clear();
                     self.buffers = self.buffers_for(&constraints)?;
+                    self.reset_encoding_if_incompatible()?;
                     next = 0;
                 }
                 CaptureEvent::Stopped => break,
@@ -361,11 +473,10 @@ impl Recording {
                 vec![(at, encoded)]
             }
             (Some(Encoding::Cpu { encoder, nv12 }), Memory::Shared(file)) => {
-                let coded = (
-                    picture.0.next_multiple_of(16),
-                    picture.1.next_multiple_of(16),
-                );
-                let mut pixels = vec![0; (buffer_size.0 * buffer_size.1 * 4) as usize];
+                let (coded, _) = nv12_coded_layout(picture).ok_or(RecordError::Unreadable)?;
+                let byte_len =
+                    rgba_byte_len(buffer_size.0, buffer_size.1).ok_or(RecordError::Unreadable)?;
+                let mut pixels = vec![0; byte_len];
                 std::os::unix::fs::FileExt::read_exact_at(file, &mut pixels, 0)
                     .map_err(|_| RecordError::Unreadable)?;
                 cpu::convert(&pixels, buffer_size, place, coded, nv12);
@@ -416,15 +527,17 @@ impl Recording {
             .into_iter()
             .find(|format| constraints.shm.contains(format))
             .ok_or(CaptureError::NoBuffer)?;
+        let (width, height) = (constraints.width, constraints.height);
+        let (_, _, _, byte_len) =
+            shared_buffer_layout(width, height).ok_or(CaptureError::NoBuffer)?;
+        let byte_len = u64::try_from(byte_len).map_err(|_| CaptureError::NoBuffer)?;
         (0..2)
             .map(|_| {
-                let (width, height) = (constraints.width, constraints.height);
                 let fd =
                     rustix::fs::memfd_create("meridian-recorder", rustix::fs::MemfdFlags::CLOEXEC)
                         .map_err(|_| CaptureError::NoBuffer)?;
                 let file = File::from(fd);
-                file.set_len(u64::from(width * height * 4))
-                    .map_err(|_| CaptureError::NoBuffer)?;
+                file.set_len(byte_len).map_err(|_| CaptureError::NoBuffer)?;
                 let proxy = self
                     .capture
                     .shared_buffer(&file, width, height, format)
@@ -517,20 +630,47 @@ impl Recording {
         (even(width), even(height))
     }
 
+    fn reset_encoding_if_incompatible(&mut self) -> Result<(), RecordError> {
+        let Some(taken) = take_incompatible_encoding(
+            &mut self.encoding,
+            &mut self.last_key,
+            buffers_use_gpu(&self.buffers),
+        ) else {
+            return Ok(());
+        };
+        if let Encoding::Gpu { mut encoder, .. } = taken {
+            if !self.mp4.has_video()
+                && let Some(picture) = self.picture
+                && let Some(config) = encoder.config()
+            {
+                self.mp4.describe_video(Video {
+                    codec: encoder.codec,
+                    width: picture.0,
+                    height: picture.1,
+                    config,
+                });
+            }
+            let left = encoder.finish()?;
+            self.write_video(left)?;
+        }
+        if !self.mp4.has_video() {
+            self.picture = None;
+        }
+        Ok(())
+    }
+
     fn encoding_for(
         &self,
         transform: Transform,
         buffer: (u32, u32),
+        existing_picture: Option<(u32, u32)>,
     ) -> Result<(Encoding, (u32, u32)), RecordError> {
-        let gpu = self.gpu.as_ref().filter(|_| {
-            self.buffers
-                .iter()
-                .all(|buffer| matches!(buffer.memory, Memory::Gpu(_)))
-        });
+        let gpu = self.gpu.as_ref().filter(|_| buffers_use_gpu(&self.buffers));
         if let Some(gpu) = gpu.filter(|_| !self.options.cpu)
             && let Some(largest) = video::largest(gpu)
         {
-            let picture = self.picture_for(transform, buffer, largest);
+            let picture =
+                existing_picture.unwrap_or_else(|| self.picture_for(transform, buffer, largest));
             let settings = video::Settings {
                 quality: self.options.quality,
                 pictures: self.options.rate,
@@ -559,20 +699,14 @@ impl Recording {
                 Err(error) => tracing::warn!("encoding on the CPU: {error}"),
             }
         }
-        let picture = self.picture_for(transform, buffer, cpu::LARGEST);
+        let picture =
+            existing_picture.unwrap_or_else(|| self.picture_for(transform, buffer, cpu::LARGEST));
         let encoder = Openh264::new(picture, self.options.quality, self.options.rate)?;
-        let coded = (
-            picture.0.next_multiple_of(16),
-            picture.1.next_multiple_of(16),
-        );
+        let (coded, nv12_len) = nv12_coded_layout(picture).ok_or(RecordError::Unreadable)?;
         if let Some(gpu) = gpu {
             let converter = Converter::new(gpu, coded, Depth::Eight)?;
             let commands = Commands::new(gpu, gpu.family)?;
-            let readable = Readable::new(
-                gpu,
-                (coded.0 * coded.1 * 3 / 2) as usize,
-                vk::BufferUsageFlags::TRANSFER_DST,
-            )?;
+            let readable = Readable::new(gpu, nv12_len, vk::BufferUsageFlags::TRANSFER_DST)?;
             return Ok((
                 Encoding::ReadBack {
                     gpu: Rc::clone(gpu),
@@ -587,7 +721,7 @@ impl Recording {
         Ok((
             Encoding::Cpu {
                 encoder,
-                nv12: vec![0; (coded.0 * coded.1 * 3 / 2) as usize],
+                nv12: vec![0; nv12_len],
             },
             picture,
         ))
@@ -603,13 +737,14 @@ impl Recording {
             return Ok(());
         };
         let buffer_size = buffer.size;
-        let picture = if let Some(picture) = self.picture {
-            picture
-        } else {
-            let (encoding, picture) = self.encoding_for(transform, buffer_size)?;
-            self.encoding = Some(encoding);
-            self.picture = Some(picture);
-            picture
+        let picture = match (self.picture, self.encoding.is_some()) {
+            (Some(picture), true) => picture,
+            (existing, _) => {
+                let (encoding, picture) = self.encoding_for(transform, buffer_size, existing)?;
+                self.encoding = Some(encoding);
+                self.picture = Some(picture);
+                picture
+            }
         };
         let place = place::place(transform, buffer_size, self.options.area, picture);
         let key = self
@@ -650,5 +785,138 @@ impl Recording {
                 })?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{io::Write, os::unix::fs::MetadataExt};
+
+    use super::*;
+
+    fn temp_mp4_path(label: &str) -> PathBuf {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system time")
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "meridian-recorder-{label}-{}-{unique}.mp4",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn take_incompatible_encoding_resets_on_memory_transition() {
+        let mut gpu_slot = Some(true);
+        let mut last_key = Some(Duration::from_secs(1));
+        assert!(take_incompatible_state(&mut gpu_slot, &mut last_key, |&gpu| gpu, true).is_none());
+        assert_eq!(gpu_slot, Some(true));
+        assert_eq!(last_key, Some(Duration::from_secs(1)));
+
+        assert_eq!(
+            take_incompatible_state(&mut gpu_slot, &mut last_key, |&gpu| gpu, false),
+            Some(true)
+        );
+        assert_eq!(gpu_slot, None);
+        assert_eq!(last_key, None);
+
+        if !meridian_media::cpu::available() {
+            return;
+        }
+        let encoder = Openh264::new((64, 64), Quality::Standard, 30).expect("openh264 encoder");
+        let (_, nv12_len) = nv12_coded_layout((64, 64)).expect("valid 64x64 layout");
+        let mut encoding = Some(Encoding::Cpu {
+            encoder,
+            nv12: vec![0; nv12_len],
+        });
+        let mut last_key = Some(Duration::from_secs(1));
+
+        assert!(take_incompatible_encoding(&mut encoding, &mut last_key, false).is_none());
+        assert!(encoding.is_some());
+        assert_eq!(last_key, Some(Duration::from_secs(1)));
+
+        let taken = take_incompatible_encoding(&mut encoding, &mut last_key, true);
+        assert!(taken.is_some());
+        assert!(encoding.is_none());
+        assert_eq!(last_key, None);
+    }
+
+    #[test]
+    fn checked_frame_sizing_rejects_zero_and_overflow() {
+        assert_eq!(rgba_byte_len(0, 1080), None);
+        assert_eq!(rgba_byte_len(1920, 0), None);
+        assert_eq!(rgba_byte_len(u32::MAX, u32::MAX), None);
+        assert_eq!(rgba_byte_len(1920, 1080), Some(8_294_400));
+
+        assert_eq!(nv12_coded_layout((0, 1080)), None);
+        assert_eq!(nv12_coded_layout((1920, 0)), None);
+        assert_eq!(nv12_coded_layout((u32::MAX, 16)), None);
+        assert_eq!(nv12_coded_layout((16, u32::MAX)), None);
+        assert_eq!(
+            nv12_coded_layout((1920, 1080)),
+            Some(((1920, 1088), 3_133_440))
+        );
+        assert_eq!(
+            nv12_coded_layout((65_536, 65_536)),
+            Some(((65_536, 65_536), 6_442_450_944))
+        );
+    }
+
+    #[test]
+    fn lazy_mp4_leaves_no_file_when_stopped_without_video() {
+        let path = temp_mp4_path("empty-stop");
+        let mut mp4 = Mp4::new(
+            LazyFile::new(path.clone()),
+            Some(Audio {
+                channels: 2,
+                pre_skip: 312,
+            }),
+        );
+        mp4.add_audio(Duration::from_millis(20), vec![1, 2, 3], 960)
+            .expect("audio queued");
+        mp4.finish(Duration::from_secs(1))
+            .expect("finish empty mp4");
+        assert!(
+            !path.exists(),
+            "stopping before any video frame must not leave a 0-byte MP4"
+        );
+    }
+
+    #[test]
+    fn lazy_mp4_writes_private_file_once_video_is_ready() {
+        let path = temp_mp4_path("with-video");
+        let mut mp4 = Mp4::new(LazyFile::new(path.clone()), None);
+        mp4.describe_video(Video {
+            codec: Codec::H264,
+            width: 64,
+            height: 64,
+            config: vec![1, 0x42, 0, 0x1e, 0xff, 0xe1, 0, 1, 0x67, 1, 0, 1, 0x68],
+        });
+        assert!(
+            !path.exists(),
+            "describing video alone must not create an empty file"
+        );
+        mp4.add_video(Duration::ZERO, vec![0, 0, 0, 1, 0x65], true)
+            .expect("add video");
+        mp4.finish(Duration::from_millis(33)).expect("finish mp4");
+
+        let metadata = std::fs::metadata(&path).expect("output mp4 written");
+        assert_eq!(metadata.mode() & 0o777, 0o600);
+        assert!(metadata.len() > 0);
+        std::fs::remove_file(&path).expect("remove temp mp4");
+    }
+
+    #[test]
+    fn lazy_file_unlinks_unflushed_file_on_drop() {
+        let path = temp_mp4_path("unflushed");
+        {
+            let mut file = LazyFile::new(path.clone());
+            file.write_all(b"partial").expect("buffer partial bytes");
+            assert!(path.exists());
+        }
+        assert!(
+            !path.exists(),
+            "dropping an unflushed LazyFile must remove the partial file"
+        );
     }
 }
