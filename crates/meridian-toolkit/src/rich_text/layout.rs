@@ -333,29 +333,158 @@ pub(crate) fn select_word_range(shaped_text: &str, at: usize) -> Option<(usize, 
     (start < end).then_some((start, end))
 }
 
-pub(crate) fn merged_spot_boxes(spots: &[Spot], ranges: &[Range<usize>]) -> Vec<[f32; 4]> {
+#[derive(Default)]
+pub(crate) struct SpotIndex {
+    order: Option<OrderedSpots>,
+}
+
+struct OrderedSpots {
+    indices: Vec<usize>,
+    prefix_max_end: Vec<usize>,
+}
+
+impl SpotIndex {
+    pub(crate) fn from_spots(spots: &[Spot]) -> Self {
+        let sorted = spots.windows(2).all(|pair| {
+            pair[0].text.start <= pair[1].text.start && pair[0].text.end <= pair[1].text.end
+        });
+        if sorted {
+            return Self { order: None };
+        }
+        let mut indices: Vec<usize> = spots
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, spot)| (!spot.text.is_empty()).then_some(idx))
+            .collect();
+        indices.sort_by_key(|&idx| (spots[idx].text.start, spots[idx].text.end));
+        let mut prefix_max_end = Vec::with_capacity(indices.len());
+        let mut max_end = 0_usize;
+        for &idx in &indices {
+            max_end = max_end.max(spots[idx].text.end);
+            prefix_max_end.push(max_end);
+        }
+        Self {
+            order: Some(OrderedSpots {
+                indices,
+                prefix_max_end,
+            }),
+        }
+    }
+}
+
+fn push_spot_box(line_boxes: &mut Vec<[f32; 4]>, spot: &Spot) {
+    if let Some(last) = line_boxes.last_mut()
+        && (last[1] - spot.top).abs() < 1.0
+        && (last[3] - spot.bottom).abs() < 1.0
+    {
+        last[0] = last[0].min(spot.left);
+        last[2] = last[2].max(spot.right);
+    } else {
+        line_boxes.push([spot.left, spot.top, spot.right, spot.bottom]);
+    }
+}
+
+pub(crate) fn merged_spot_boxes(
+    spots: &[Spot],
+    index: &SpotIndex,
+    ranges: &[Range<usize>],
+) -> Vec<[f32; 4]> {
     let mut boxes: Vec<[f32; 4]> = Vec::new();
     for range in ranges {
         if range.start >= range.end {
             continue;
         }
         let mut line_boxes: Vec<[f32; 4]> = Vec::new();
-        for spot in spots {
-            if spot.text.is_empty() || spot.text.end <= range.start || spot.text.start >= range.end
-            {
-                continue;
+        match &index.order {
+            None => {
+                let first = spots.partition_point(|spot| spot.text.end <= range.start);
+                for spot in &spots[first..] {
+                    if spot.text.start >= range.end {
+                        break;
+                    }
+                    if !spot.text.is_empty() && spot.text.end > range.start {
+                        push_spot_box(&mut line_boxes, spot);
+                    }
+                }
             }
-            if let Some(last) = line_boxes.last_mut()
-                && (last[1] - spot.top).abs() < 1.0
-                && (last[3] - spot.bottom).abs() < 1.0
-            {
-                last[0] = last[0].min(spot.left);
-                last[2] = last[2].max(spot.right);
-            } else {
-                line_boxes.push([spot.left, spot.top, spot.right, spot.bottom]);
+            Some(ordered) => {
+                let first = ordered
+                    .prefix_max_end
+                    .partition_point(|&max_end| max_end <= range.start);
+                for &idx in &ordered.indices[first..] {
+                    let spot = &spots[idx];
+                    if spot.text.start >= range.end {
+                        break;
+                    }
+                    if spot.text.end > range.start {
+                        push_spot_box(&mut line_boxes, spot);
+                    }
+                }
             }
         }
         boxes.extend(line_boxes);
     }
     boxes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_spot(range: Range<usize>, left: f32, right: f32, line: u32) -> Spot {
+        let top = (line as f32) * 20.0;
+        Spot {
+            text: range,
+            left,
+            right,
+            top,
+            bottom: top + 18.0,
+            underline: top + 16.0,
+            underline_size: 1.0,
+            strikethrough: top + 9.0,
+            strikethrough_size: 1.0,
+        }
+    }
+
+    #[test]
+    fn merged_spot_boxes_binary_searches_sorted_and_rtl_spots() {
+        // Sorted LTR spots across two lines plus an empty ellipsis spot.
+        let ltr = vec![
+            make_spot(0..4, 0.0, 32.0, 0),
+            make_spot(4..8, 32.0, 64.0, 0),
+            make_spot(8..8, 64.0, 72.0, 0),
+            make_spot(8..12, 0.0, 36.0, 1),
+            make_spot(12..16, 36.0, 72.0, 1),
+        ];
+        let ltr_index = SpotIndex::from_spots(&ltr);
+        assert!(
+            ltr_index.order.is_none(),
+            "sorted LTR spots must stay zero-allocation"
+        );
+        assert_eq!(
+            merged_spot_boxes(&ltr, &ltr_index, std::slice::from_ref(&(2..14))),
+            vec![[0.0, 0.0, 64.0, 18.0], [0.0, 20.0, 72.0, 38.0]]
+        );
+        assert_eq!(
+            merged_spot_boxes(&ltr, &ltr_index, std::slice::from_ref(&(20..25))),
+            Vec::<[f32; 4]>::new()
+        );
+
+        // Visually reversed RTL spots on one line followed by a second line.
+        let rtl = vec![
+            make_spot(4..8, 10.0, 40.0, 0),
+            make_spot(0..4, 40.0, 70.0, 0),
+            make_spot(8..12, 20.0, 50.0, 1),
+        ];
+        let rtl_index = SpotIndex::from_spots(&rtl);
+        assert!(rtl_index.order.is_some());
+        assert_eq!(
+            merged_spot_boxes(&rtl, &rtl_index, std::slice::from_ref(&(0..8))),
+            vec![[10.0, 0.0, 70.0, 18.0]]
+        );
+        assert_eq!(
+            merged_spot_boxes(&rtl, &rtl_index, std::slice::from_ref(&(6..10))),
+            vec![[10.0, 0.0, 40.0, 18.0], [20.0, 20.0, 50.0, 38.0]]
+        );
+    }
 }

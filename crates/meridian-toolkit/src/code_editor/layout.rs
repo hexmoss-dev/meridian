@@ -110,6 +110,8 @@ struct WrappedHeights {
     heights: Vec<f32>,
     tops: Vec<f32>,
     dirty_from: Option<usize>,
+    #[cfg(test)]
+    full_syncs: u64,
 }
 
 impl WrappedHeights {
@@ -121,13 +123,25 @@ impl WrappedHeights {
             char_advance.to_bits(),
             buffer.tab_width(),
         );
-        let same = self.buffer_version == key.0
-            && self.wrap_width_bits == key.1
+        let same_geometry = self.wrap_width_bits == key.1
             && self.line_height_bits == key.2
             && self.char_advance_bits == key.3
             && self.tab_width == key.4
             && self.heights.len() == buffer.line_count();
-        if same {
+        if same_geometry && self.buffer_version == key.0 {
+            self.flush_tops();
+            return;
+        }
+        let chars_per_row = (wrap_width / char_advance.max(1.0)).floor().max(1.0) as usize;
+        if same_geometry
+            && let Some(edited_line) = buffer.single_line_edit_from(self.buffer_version)
+            && edited_line < self.heights.len()
+        {
+            self.buffer_version = key.0;
+            let text = buffer.line(edited_line).unwrap_or("");
+            let est_cols = estimate_display_cols(text, buffer.tab_width());
+            let rows = est_cols.saturating_sub(1) / chars_per_row + 1;
+            self.set_exact(edited_line, rows as f32 * line_height);
             self.flush_tops();
             return;
         }
@@ -136,7 +150,10 @@ impl WrappedHeights {
         self.line_height_bits = key.2;
         self.char_advance_bits = key.3;
         self.tab_width = key.4;
-        let chars_per_row = (wrap_width / char_advance.max(1.0)).floor().max(1.0) as usize;
+        #[cfg(test)]
+        {
+            self.full_syncs += 1;
+        }
         let count = buffer.line_count();
         self.heights.clear();
         self.heights.reserve(count);
@@ -223,6 +240,7 @@ pub(crate) struct LineLayoutCache {
     vbar_scope: (u64, u32, u32, u32, bool),
     lines: HashMap<usize, ShapedLine>,
     wrapped: WrappedHeights,
+    wrapped_unreserved: WrappedHeights,
     max_line_width: f32,
     max_width_version: u64,
     last_gutter_width: f32,
@@ -240,6 +258,7 @@ impl Default for LineLayoutCache {
             vbar_scope: (u64::MAX, 0, 0, 0, false),
             lines: HashMap::new(),
             wrapped: WrappedHeights::default(),
+            wrapped_unreserved: WrappedHeights::default(),
             max_line_width: 0.0,
             max_width_version: u64::MAX,
             last_gutter_width: 0.0,
@@ -256,6 +275,7 @@ impl LineLayoutCache {
         self.max_width_version = u64::MAX;
         self.vbar_reserved = false;
         self.vbar_scope = (u64::MAX, 0, 0, 0, false);
+        self.wrapped_unreserved = WrappedHeights::default();
     }
 
     pub(crate) fn vbar_reserved(&self) -> bool {
@@ -289,6 +309,7 @@ impl LineLayoutCache {
         self.max_width_version = u64::MAX;
         self.vbar_reserved = false;
         self.vbar_scope = (u64::MAX, 0, 0, 0, false);
+        self.wrapped_unreserved = WrappedHeights::default();
     }
 
     fn sync_wrap_width(&mut self, wrap_width: Option<f32>) {
@@ -322,7 +343,17 @@ impl LineLayoutCache {
         if word_wrap {
             if self.vbar_scope != scope {
                 let base_width = text_width_for(width, text_x, true, false);
-                let est_height = self.total_height(buffer, true, base_width);
+                let est_height = if self.vbar_reserved {
+                    self.wrapped_unreserved.sync(
+                        buffer,
+                        base_width,
+                        self.line_height,
+                        self.char_advance,
+                    );
+                    self.wrapped_unreserved.total_height()
+                } else {
+                    self.total_height(buffer, true, base_width)
+                };
                 self.vbar_reserved = has_vertical_scrollbar(est_height, height);
                 self.vbar_scope = scope;
             }
@@ -933,4 +964,82 @@ fn hash_preedit(preedit: &Preedit, caret_col: usize) -> u64 {
     preedit.text.as_str().hash(&mut hasher);
     preedit.caret.hash(&mut hasher);
     hasher.finish().max(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrapped_heights_updates_incrementally_and_avoids_vbar_rescan() {
+        let text = (0..120)
+            .map(|i| format!("line {i:03} with enough text to wrap cleanly across the viewport"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut buffer = CodeBuffer::from_str(&text);
+        let mut cache = LineLayoutCache::default();
+        let mut typesetter = Typesetter::default();
+        let font = Font::MONOSPACE;
+
+        let initial = cache.sync_font_and_viewport(
+            &font,
+            &buffer,
+            (260.0, 200.0),
+            true,
+            true,
+            &mut typesetter,
+        );
+        assert!(cache.vbar_reserved(), "tall wrapped document reserves vbar");
+        assert!(initial.total_height > 200.0);
+
+        let before_syncs = cache.wrapped.full_syncs;
+        let before_unreserved = cache.wrapped_unreserved.full_syncs;
+        buffer.set_cursor(50, 0);
+        for _ in 0..5 {
+            buffer.insert("x");
+            let metrics = cache.sync_font_and_viewport(
+                &font,
+                &buffer,
+                (260.0, 200.0),
+                true,
+                true,
+                &mut typesetter,
+            );
+            assert!(metrics.total_height > 200.0);
+        }
+        assert_eq!(
+            cache.wrapped.full_syncs, before_syncs,
+            "single-line edits with active scrollbar must not trigger full document rescans"
+        );
+        // First edit initializes wrapped_unreserved once; subsequent edits stay incremental.
+        assert_eq!(cache.wrapped_unreserved.full_syncs, before_unreserved + 1);
+
+        // Long single-line insert that increases wrapped rows matches a fresh full sync.
+        buffer.insert(&"longword ".repeat(30));
+        let incremental = cache.sync_font_and_viewport(
+            &font,
+            &buffer,
+            (260.0, 200.0),
+            true,
+            true,
+            &mut typesetter,
+        );
+        assert_eq!(cache.wrapped.full_syncs, before_syncs);
+        let mut fresh = LineLayoutCache::default();
+        let expected = fresh.sync_font_and_viewport(
+            &font,
+            &buffer,
+            (260.0, 200.0),
+            true,
+            true,
+            &mut typesetter,
+        );
+        assert!((incremental.total_height - expected.total_height).abs() < 1e-3);
+        assert!(
+            (cache.line_top(&buffer, 51, true, incremental.text_width)
+                - fresh.line_top(&buffer, 51, true, expected.text_width))
+            .abs()
+                < 1e-3
+        );
+    }
 }

@@ -926,24 +926,26 @@ fn update_lazy_list<M>(lazy: &mut LazyRows<M>, new: LazyRows<M>) -> bool {
     let changed = !lazy.lays_out_as(&new) || new.scroll_to.map(|(key, _)| key) != lazy.scrolled;
     let built = std::mem::take(&mut lazy.built);
     let mut heights = std::mem::take(&mut lazy.heights);
-    let old_len = heights.len();
-    let (known_sum, known_count) = (lazy.known_sum, lazy.known_count);
+    let dropped_known =
+        new.count < heights.len() && heights[new.count..].iter().any(Option::is_some);
     heights.resize(new.count, None);
     *lazy = LazyRows {
         built,
         rebuild: true,
         scrolled: lazy.scrolled,
         heights,
-        known_sum,
-        known_count,
+        known_sum: lazy.known_sum,
+        known_count: lazy.known_count,
         laid_width: lazy.laid_width,
         laid_window: None,
         heights_changed: false,
         #[cfg(debug_assertions)]
         warned_unbounded: lazy.warned_unbounded,
+        #[cfg(test)]
+        recompute_calls: lazy.recompute_calls,
         ..new
     };
-    if new.count < old_len {
+    if dropped_known {
         lazy.recompute_known();
     }
     changed
@@ -1100,6 +1102,8 @@ fn split_lazy_list<M>(list: crate::view::LazyList<M>) -> Shown<M> {
         heights_changed: false,
         #[cfg(debug_assertions)]
         warned_unbounded: false,
+        #[cfg(test)]
+        recompute_calls: 0,
     }))
 }
 
@@ -1288,6 +1292,61 @@ mod tests {
         assert!(
             !root.update(make_view().styled_in(&style), &mut gone),
             "update after resized sync_live_aspect must see matching swapped dimensions"
+        );
+    }
+
+    #[test]
+    fn update_lazy_list_preserves_known_average_without_rescan() {
+        let style = Style::new(Choices::default());
+        let make_view = |count: usize| -> View<()> {
+            lazy_list(count, 40.0, |at| {
+                label(format!("Row {at}")).min_size(0.0, 40.0)
+            })
+            .into()
+        };
+        let mut root = crate::tree::Node::new(make_view(10).styled_in(&style));
+        let Shown::LazyList(ref mut lazy) = root.shown else {
+            panic!("expected lazy list");
+        };
+        lazy.set_height(0, 50.0);
+        lazy.set_height(1, 70.0);
+        assert_eq!(lazy.known_count, 2);
+        assert!((lazy.known_sum - 120.0).abs() < 1e-3);
+        let calls_before = lazy.recompute_calls;
+
+        let mut gone = Vec::new();
+        root.update(make_view(10).styled_in(&style), &mut gone);
+        let Shown::LazyList(ref lazy) = root.shown else {
+            panic!("expected lazy list");
+        };
+        assert_eq!(lazy.known_count, 2);
+        assert!((lazy.known_sum - 120.0).abs() < 1e-3);
+        assert_eq!(
+            lazy.recompute_calls, calls_before,
+            "unchanged or grown lazy list must preserve known_sum/known_count without rescanning"
+        );
+
+        root.update(make_view(12).styled_in(&style), &mut gone);
+        let Shown::LazyList(ref lazy) = root.shown else {
+            panic!("expected lazy list");
+        };
+        assert_eq!(lazy.known_count, 2);
+        assert!((lazy.known_sum - 120.0).abs() < 1e-3);
+        assert_eq!(
+            lazy.recompute_calls, calls_before,
+            "growing lazy list must not rescan known heights"
+        );
+
+        root.update(make_view(1).styled_in(&style), &mut gone);
+        let Shown::LazyList(ref lazy) = root.shown else {
+            panic!("expected lazy list");
+        };
+        assert_eq!(lazy.known_count, 1);
+        assert!((lazy.known_sum - 50.0).abs() < 1e-3);
+        assert_eq!(
+            lazy.recompute_calls,
+            calls_before + 1,
+            "shrinking lazy list past measured rows must recompute known heights"
         );
     }
 }

@@ -6,7 +6,10 @@ use meridian_canvas::{Color, NodeData, Point, Rect, Rectangle};
 use meridian_style::alpha;
 use meridian_text::{Run, Set, Spot};
 
-use super::{RichDrawContext, RichSegment, RichTextNode, layout::merged_spot_boxes};
+use super::{
+    RichDrawContext, RichSegment, RichTextNode,
+    layout::{SpotIndex, merged_spot_boxes},
+};
 use crate::{draw::Drawing, tree::Place, view::Align};
 
 const CODE_CHIP_ALPHA: f32 = 0.08;
@@ -39,7 +42,7 @@ pub(crate) fn paint_rich_text<M>(
     let Some((ox, oy)) = rich.origin(place.width, place.height, aligned) else {
         return Vec::new();
     };
-    let Some(set) = rich.shown() else {
+    let Some((set, spot_index)) = rich.shown_spots() else {
         return Vec::new();
     };
     let origin = Point { x: ox, y: oy };
@@ -48,10 +51,18 @@ pub(crate) fn paint_rich_text<M>(
         .color
         .map_or(drawing.foreground, |paint| paint.over(drawing.foreground));
     let mut nodes = Vec::new();
-    paint_run_backgrounds(rich, set, origin, drawing.foreground, &mut nodes);
+    paint_run_backgrounds(
+        rich,
+        set,
+        spot_index,
+        origin,
+        drawing.foreground,
+        &mut nodes,
+    );
     paint_search_highlights(
         rich,
         set,
+        spot_index,
         origin,
         (
             alpha(drawing.signals[1], MATCH_PASSIVE_ALPHA),
@@ -79,6 +90,7 @@ pub(crate) fn paint_rich_text<M>(
 fn paint_run_backgrounds<M>(
     rich: &RichTextNode<M>,
     set: &Set,
+    spot_index: &SpotIndex,
     origin: Point,
     foreground: Color,
     nodes: &mut Vec<NodeData>,
@@ -95,7 +107,9 @@ fn paint_run_backgrounds<M>(
             (None, false) => continue,
         };
         let pad_x = if style.code { 1.5 } else { 0.0 };
-        for [x0, y0, x1, y1] in merged_spot_boxes(&set.spots, std::slice::from_ref(&seg.shaped)) {
+        for [x0, y0, x1, y1] in
+            merged_spot_boxes(&set.spots, spot_index, std::slice::from_ref(&seg.shaped))
+        {
             let left = (origin.x + x0 - pad_x).max(0.0);
             let right = origin.x + x1 + pad_x;
             if right > left && y1 > y0 {
@@ -117,6 +131,7 @@ fn paint_run_backgrounds<M>(
 fn paint_search_highlights<M>(
     rich: &RichTextNode<M>,
     set: &Set,
+    spot_index: &SpotIndex,
     origin: Point,
     (passive, active): (Color, Color),
     nodes: &mut Vec<NodeData>,
@@ -131,7 +146,7 @@ fn paint_search_highlights<M>(
         } else {
             passive
         };
-        for [x0, y0, x1, y1] in merged_spot_boxes(&set.spots, &shaped_ranges) {
+        for [x0, y0, x1, y1] in merged_spot_boxes(&set.spots, spot_index, &shaped_ranges) {
             if x1 > x0 && y1 > y0 {
                 nodes.push(solid_rect(
                     Rect {

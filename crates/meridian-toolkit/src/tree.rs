@@ -372,6 +372,8 @@ pub(crate) struct LazyRows<M> {
     pub(crate) heights_changed: bool,
     #[cfg(debug_assertions)]
     pub(crate) warned_unbounded: bool,
+    #[cfg(test)]
+    pub(crate) recompute_calls: u64,
 }
 
 impl<M> LazyRows<M> {
@@ -440,6 +442,10 @@ impl<M> LazyRows<M> {
     }
 
     pub(crate) fn recompute_known(&mut self) {
+        #[cfg(test)]
+        {
+            self.recompute_calls += 1;
+        }
         let mut sum = 0.0_f32;
         let mut known = 0_usize;
         for height in self.heights.iter().flatten() {
