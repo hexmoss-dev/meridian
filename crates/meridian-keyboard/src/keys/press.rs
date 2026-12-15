@@ -24,6 +24,7 @@ use crate::layout::{Action, Control, Key, Page};
 
 const LONG_PRESS: Duration = Duration::from_millis(400);
 const NEAR: f32 = 8.0;
+const GLIDE_MIN_STEP: f32 = 0.5;
 const HORIZONTAL_SLOP: f32 = 18.0;
 const VERTICAL_SLOP: f32 = 12.0;
 const SPACE_SWIPE_DEADZONE: f32 = 26.0;
@@ -66,11 +67,16 @@ pub struct Offered {
 }
 
 impl Keys {
-    pub(super) fn finger(&mut self, touch: Touch) {
-        self.grid.size = (touch.width, touch.height);
+    pub(super) fn finger(&mut self, touch: Touch) -> bool {
+        if touch.width > 0.0 && touch.height > 0.0 {
+            self.grid.size = (touch.width, touch.height);
+        }
         let at = (touch.x, touch.y);
         match touch.phase {
-            Phase::Down => self.begin(touch.finger, at),
+            Phase::Down => {
+                self.begin(touch.finger, at);
+                true
+            }
             Phase::Moved => self.moved(touch.finger, at),
             Phase::Up => self.end(touch.finger, false),
             Phase::Canceled => self.end(touch.finger, true),
@@ -187,25 +193,26 @@ impl Keys {
         }
     }
 
-    fn moved(&mut self, finger: Finger, at: (f32, f32)) {
+    fn moved(&mut self, finger: Finger, at: (f32, f32)) -> bool {
         let Some(idx) = self.presses.iter().position(|press| press.finger == finger) else {
-            return;
+            return false;
         };
         if self.presses[idx].offering {
             let from = self.presses[idx].from;
-            self.slide_over_accents(from, at);
-            return;
+            return self.slide_over_accents(from, at);
         }
         if self.presses[idx].gliding {
-            self.presses[idx].path.push(at);
-            return;
+            if glide_path_moved(&self.presses[idx].path, at) {
+                self.presses[idx].path.push(at);
+                return true;
+            }
+            return false;
         }
         if self.presses[idx].chord_page.is_some() || self.presses[idx].slide_shift {
-            self.slide_chord(idx, at);
-            return;
+            return self.slide_chord(idx, at);
         }
         let Some(key) = self.presses[idx].key else {
-            return;
+            return false;
         };
         let (dx, dy) = (
             at.0 - self.presses[idx].from.0,
@@ -222,7 +229,7 @@ impl Keys {
             .get(key)
             .map(|placed| placed.key.action.clone())
         else {
-            return;
+            return false;
         };
         match action {
             Action::Space if !done => self.slide_cursor(idx, at.0, dx, dy),
@@ -231,14 +238,15 @@ impl Keys {
                 if single_finger && !done && self.glides_from(key, at, dx.hypot(dy)) =>
             {
                 self.begin_glide(at);
+                true
             }
-            _ => {}
+            _ => false,
         }
     }
 
-    fn slide_chord(&mut self, idx: usize, at: (f32, f32)) {
+    fn slide_chord(&mut self, idx: usize, at: (f32, f32)) -> bool {
         if self.presses[idx].slide_shift && self.presses[idx].done {
-            return;
+            return false;
         }
         let from = self.presses[idx].from;
         let moved_enough = (at.0 - from.0).hypot(at.1 - from.1) > NEAR;
@@ -262,9 +270,10 @@ impl Keys {
                     .is_some_and(|placed| matches!(placed.key.action, Action::Text { .. }))
             });
         }
+        changed
     }
 
-    fn slide_cursor(&mut self, idx: usize, x: f32, dx: f32, dy: f32) {
+    fn slide_cursor(&mut self, idx: usize, x: f32, dx: f32, dy: f32) -> bool {
         let step_px = self.space_step_px();
         let (mut anchor_x, sliding) = {
             let press = &self.presses[idx];
@@ -274,7 +283,7 @@ impl Keys {
             space_cursor_delta(&mut anchor_x, x, step_px)
         } else {
             if !activates_space_swipe(dx, dy) {
-                return;
+                return false;
             }
             anchor_x = x;
             self.presses[idx].sliding_cursor = true;
@@ -282,7 +291,7 @@ impl Keys {
         };
         self.presses[idx].slide_anchor_x = anchor_x;
         if delta == 0 {
-            return;
+            return false;
         }
         let named = if delta > 0 { Named::Right } else { Named::Left };
         for _ in 0..delta.abs() {
@@ -290,7 +299,9 @@ impl Keys {
             self.feedback(Haptic::Key, crate::sound::PRESS);
         }
         self.presses[idx].moved += delta;
+        let had_glided = self.strip.as_ref().is_some_and(super::strip::Strip::glided);
         self.typed_other();
+        had_glided
     }
 
     fn space_step_px(&self) -> f32 {
@@ -298,13 +309,13 @@ impl Keys {
         (letter_width * 0.45).clamp(16.0, 28.0)
     }
 
-    fn delete_words(&mut self, idx: usize, key: usize, dx: f32, dy: f32) {
+    fn delete_words(&mut self, idx: usize, key: usize, dx: f32, dy: f32) -> bool {
         let Some(width) = self.key_width(key) else {
-            return;
+            return false;
         };
         let words = backspace_word_count(dx, dy, width);
         if words <= self.presses[idx].moved {
-            return;
+            return false;
         }
         self.stop_repeat();
         self.presses[idx].done = true;
@@ -314,19 +325,21 @@ impl Keys {
             self.feedback(Haptic::Key, crate::sound::ACTION);
             self.presses[idx].moved += 1;
         }
+        let had_glided = self.strip.as_ref().is_some_and(super::strip::Strip::glided);
         self.typed_other();
+        had_glided
     }
 
-    fn end(&mut self, finger: Finger, cancelled: bool) {
+    fn end(&mut self, finger: Finger, cancelled: bool) -> bool {
         let Some(at) = self.presses.iter().position(|press| press.finger == finger) else {
-            return;
+            return false;
         };
         let press = self.presses.remove(at);
         if press.gliding {
             if !cancelled {
                 self.end_glide(&press);
             }
-            return;
+            return true;
         }
         if press.offering {
             if cancelled {
@@ -334,11 +347,11 @@ impl Keys {
             } else {
                 self.type_picked_accent();
             }
-            return;
+            return true;
         }
         if let Some(origin) = press.chord_page {
             self.finish_page_chord(origin, press.chord_target, press.chord_used, cancelled);
-            return;
+            return true;
         }
         if press.slide_shift
             && let Some(target) = press.chord_target
@@ -350,9 +363,10 @@ impl Keys {
                 self.shift = Shift::Once;
                 self.type_key(target, 0);
             }
-            return;
+            return true;
         }
         self.finish_regular_press(&press, cancelled);
+        true
     }
 
     fn finish_page_chord(
@@ -478,24 +492,24 @@ impl Keys {
         }
     }
 
-    pub(super) fn held_long(&mut self, id: u64) {
+    pub(super) fn held_long(&mut self, id: u64) -> bool {
         let Some(press) = self
             .presses
             .iter_mut()
             .find(|press| press.id == id && !press.done)
         else {
-            return;
+            return false;
         };
         press.held = None;
         press.done = true;
         press.offering = true;
         let Some(key) = press.key else {
-            return;
+            return false;
         };
         self.let_go_of_key(key);
         self.feedback(Haptic::Press, crate::sound::PRESS);
         let Some(placed) = self.grid.keys.get(key).map(|placed| &placed.key) else {
-            return;
+            return false;
         };
         let upper = self.upper();
         let choices = placed
@@ -517,18 +531,22 @@ impl Keys {
             first,
             placed: None,
         });
+        true
     }
 
-    fn slide_over_accents(&mut self, from: (f32, f32), at: (f32, f32)) {
+    fn slide_over_accents(&mut self, from: (f32, f32), at: (f32, f32)) -> bool {
         let slid = (at.0 - from.0).hypot(at.1 - from.1) > NEAR;
         let picked = if slid {
             self.accent_at(at)
         } else {
             self.offered.as_ref().and_then(|offered| offered.first)
         };
-        if let Some(offered) = &mut self.offered {
-            offered.picked = picked;
-        }
+        let Some(offered) = &mut self.offered else {
+            return false;
+        };
+        let changed = offered.picked != picked;
+        offered.picked = picked;
+        changed
     }
 
     fn accent_at(&self, at: (f32, f32)) -> Option<usize> {
@@ -687,6 +705,11 @@ pub(super) fn previewed(key: &Key, upper: bool) -> Option<String> {
         Action::Text { plain, shifted } => Some(if upper { shifted } else { plain }.clone()),
         _ => None,
     }
+}
+
+fn glide_path_moved(path: &[(f32, f32)], at: (f32, f32)) -> bool {
+    path.last()
+        .is_none_or(|&(lx, ly)| (at.0 - lx).hypot(at.1 - ly) >= GLIDE_MIN_STEP)
 }
 
 fn remap_press_list(presses: &mut [Press], old_grid: &Grid, new_grid: &Grid) {
@@ -1206,5 +1229,12 @@ mod tests {
             assert_eq!(presses[2].key, None);
             assert!(!presses[2].pressed && presses[2].done);
         }
+    }
+
+    #[test]
+    fn glide_path_moved_ignores_subpixel_stationary_jitter() {
+        assert!(glide_path_moved(&[], (10.0, 20.0)));
+        assert!(!glide_path_moved(&[(10.0, 20.0)], (10.2, 20.1)));
+        assert!(glide_path_moved(&[(10.0, 20.0)], (10.6, 20.0)));
     }
 }

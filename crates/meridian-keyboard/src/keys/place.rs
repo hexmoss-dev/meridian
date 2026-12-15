@@ -204,23 +204,28 @@ impl Keys {
         self.floating.width.unwrap_or(FLOATING_WIDTH)
     }
 
-    pub(super) fn apply_placed(&mut self, left: i32, bottom: i32) {
+    pub(super) fn apply_placed(&mut self, left: i32, bottom: i32) -> bool {
         if self.resizing || self.dragging.is_some() {
-            return;
+            return false;
         }
         if self.floating.left == Some(left) && self.floating.bottom == Some(bottom) {
-            return;
+            return false;
         }
+        let before = self.floating;
         self.floating.left = Some(left);
         self.floating.bottom = Some(bottom);
         self.move_floating(0, 0);
         self.kept.set_floating(self.orientation, self.floating);
+        self.floating != before
     }
 
-    pub(super) fn restore_floating(&mut self) {
+    pub(super) fn restore_floating(&mut self) -> bool {
         if !self.resizing && self.dragging.is_none() {
+            let before = self.floating;
             self.floating = self.kept.floating(self.orientation);
+            return self.floating != before;
         }
+        false
     }
 
     fn move_floating(&mut self, dx: i32, dy: i32) {
@@ -385,9 +390,9 @@ impl Keys {
             .into()
     }
 
-    pub(super) fn grip(&mut self, grip: Grip, touch: Touch) {
+    pub(super) fn grip(&mut self, grip: Grip, touch: Touch) -> bool {
         let Some(display) = self.output().cloned() else {
-            return;
+            return false;
         };
         let mut at = (touch.x, touch.y);
         // A finger is told where it is on the frame, which stays in the
@@ -399,8 +404,10 @@ impl Keys {
         match touch.phase {
             Phase::Down => {
                 if self.dragging.is_some() {
-                    return;
+                    return false;
                 }
+                let had_visual =
+                    !self.presses.is_empty() || self.offered.is_some() || self.previewed.is_some();
                 self.let_go_of_presses();
                 let edges = match grip {
                     Grip::Handle => None,
@@ -416,6 +423,7 @@ impl Keys {
                     from: on_display(&display, at, drawn),
                     touched: matches!(touch.finger, Finger::Touch(_)).then_some(drawn),
                 });
+                had_visual
             }
             Phase::Moved => {
                 let Some(dragging) = self
@@ -423,11 +431,13 @@ impl Keys {
                     .as_ref()
                     .filter(|dragging| dragging.finger == touch.finger)
                 else {
-                    return;
+                    return false;
                 };
                 let frame = dragging.touched.unwrap_or_else(|| self.drawn.get());
                 let to = on_display(&display, at, frame);
+                let before = (self.floating, self.height.to_bits(), self.centred);
                 self.follow_drag(&display, to);
+                before != (self.floating, self.height.to_bits(), self.centred)
             }
             Phase::Up | Phase::Canceled => {
                 if self
@@ -435,7 +445,7 @@ impl Keys {
                     .as_ref()
                     .is_none_or(|dragging| dragging.finger != touch.finger)
                 {
-                    return;
+                    return false;
                 }
                 let moved = self
                     .dragging
@@ -443,7 +453,7 @@ impl Keys {
                     .is_some_and(|dragging| dragging.edges.is_none());
                 // Resized, it is kept once done.
                 if !moved || self.resizing {
-                    return;
+                    return false;
                 }
                 // Off a side by more than a third, pulled keys go down; less,
                 // they come back wholly on the display where let go, as a
@@ -453,9 +463,12 @@ impl Keys {
                 let off = (-left).max(left + width - display.width);
                 if off > width / 3 {
                     meridian_control::tell("on-screen-keyboard off");
+                    false
                 } else {
+                    let before = self.floating;
                     self.move_floating(0, 0);
                     self.kept.set_floating(self.orientation, self.floating);
+                    self.floating != before
                 }
             }
         }

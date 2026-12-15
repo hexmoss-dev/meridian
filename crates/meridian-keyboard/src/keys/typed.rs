@@ -27,6 +27,43 @@ pub struct Replaced {
     spaced: bool,
 }
 
+/// Tracks single-in-flight coalescing for off-thread word-strip offers.
+#[derive(Debug, Default)]
+pub(super) struct OfferQueue {
+    generation: u64,
+    in_flight: bool,
+    pending: bool,
+}
+
+impl OfferQueue {
+    /// Cancels any pending offer when word assistance is inactive or cleared.
+    pub(super) fn clear(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.pending = false;
+    }
+
+    /// Requests a new offer; returns `Some(generation)` to dispatch now, or
+    /// `None` if coalesced behind an in-flight worker job.
+    pub(super) fn request(&mut self) -> Option<u64> {
+        self.generation = self.generation.wrapping_add(1);
+        if self.in_flight {
+            self.pending = true;
+            return None;
+        }
+        self.in_flight = true;
+        self.pending = false;
+        Some(self.generation)
+    }
+
+    /// Completes an in-flight worker job; returns `(is_current, should_redispatch)`.
+    pub(super) fn finish(&mut self, generation: u64) -> (bool, bool) {
+        self.in_flight = false;
+        let current = generation == self.generation;
+        let redispatch = std::mem::take(&mut self.pending);
+        (current, redispatch)
+    }
+}
+
 impl Keys {
     pub(super) fn replace(&mut self, deleting: &str, typed: String, was: String, spaced: bool) {
         self.seat.replace_before(deleting, &typed);
@@ -97,19 +134,22 @@ impl Keys {
     }
 
     pub(super) fn offer(&mut self) {
-        self.offer_gen = self.offer_gen.wrapping_add(1);
-        let generation = self.offer_gen;
         let completes = self.kept.completes();
         let corrects = self.kept.corrects();
         if self.word.is_empty()
             || !(completes || corrects)
             || self.modifiers_held() != Modifiers::NONE
         {
+            self.offers.clear();
             self.strip = None;
             return;
         }
         let Some((words, letters)) = self.words.clone().zip(self.letters()) else {
+            self.offers.clear();
             self.strip = None;
+            return;
+        };
+        let Some(generation) = self.offers.request() else {
             return;
         };
         let word = self.word.clone();
@@ -125,10 +165,19 @@ impl Keys {
         });
     }
 
-    pub(super) fn take_offered(&mut self, generation: u64, strip: Option<Strip>) {
-        if generation == self.offer_gen {
+    pub(super) fn take_offered(&mut self, generation: u64, strip: Option<Strip>) -> bool {
+        let (current, redispatch) = self.offers.finish(generation);
+        let mut changed = false;
+        if current && self.strip != strip {
             self.strip = strip;
+            changed = true;
         }
+        if redispatch {
+            let had_strip = self.strip.is_some();
+            self.offer();
+            changed |= had_strip && self.strip.is_none();
+        }
+        changed
     }
 }
 
@@ -185,5 +234,25 @@ mod tests {
         assert_eq!(word_before("end. "), "");
         assert_eq!(word_before("слово"), "слово");
         assert_eq!(word_before(""), "");
+    }
+
+    #[test]
+    fn offer_queue_coalesces_overlapping_requests_and_discards_stale_results() {
+        let mut queue = OfferQueue::default();
+        let first = queue.request().expect("first request dispatches");
+        // Rapid burst while first job is in flight coalesces instead of spawning overlapping jobs.
+        assert_eq!(queue.request(), None);
+        assert_eq!(queue.request(), None);
+
+        // Completing the first job marks it stale and requests one redispatch for the latest word.
+        assert_eq!(queue.finish(first), (false, true));
+        let second = queue.request().expect("redispatch launches latest word");
+        assert_eq!(queue.finish(second), (true, false));
+
+        // Clearing while in flight discards both the stale result and any queued redispatch.
+        let third = queue.request().expect("third request dispatches");
+        assert_eq!(queue.request(), None);
+        queue.clear();
+        assert_eq!(queue.finish(third), (false, false));
     }
 }

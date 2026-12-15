@@ -14,14 +14,14 @@ use super::{Keys, Message, glide::spaced, look};
 
 const TYPED: usize = 1;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Strip {
     words: [Option<String>; 3],
     offered: Offered,
     bold: usize,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Offered {
     Glide { lead: bool },
     Word,

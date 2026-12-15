@@ -54,7 +54,7 @@ use self::{
     press::{Offered, Press},
     strip::Strip,
     toolbar::Tool,
-    typed::Replaced,
+    typed::{OfferQueue, Replaced},
 };
 
 pub use self::look::{KEY_MARGIN, KEY_RADIUS, font};
@@ -201,7 +201,7 @@ pub struct Keys {
     words: Option<Arc<Lexicon>>,
     words_of: Option<String>,
     letter_keys: Option<(GridSignature, Arc<WordKeys>)>,
-    offer_gen: u64,
+    offers: OfferQueue,
     glide_gen: u64,
     replaced: Option<Replaced>,
     word: String,
@@ -276,7 +276,7 @@ impl Keys {
             words: None,
             words_of: None,
             letter_keys: None,
-            offer_gen: 0,
+            offers: OfferQueue::default(),
             glide_gen: 0,
             replaced: None,
             word: String::new(),
@@ -557,13 +557,14 @@ impl Keys {
         }
     }
 
-    fn on_repeating(&mut self, start_repeat: bool) {
+    fn on_repeating(&mut self, start_repeat: bool) -> bool {
         let Some(action) = self.repeating_action.clone() else {
-            return;
+            return false;
         };
         if self.repeating.is_none() {
-            return;
+            return false;
         }
+        let had_strip = self.strip.is_some();
         if start_repeat {
             self.mark_repeating_done(&action);
             self.repeat_ticks = 1;
@@ -594,24 +595,30 @@ impl Keys {
             }
             _ => self.stop_repeat(),
         }
+        had_strip != self.strip.is_some()
     }
 
-    fn apply_keyboard_state(&mut self, state: &meridian_control::Keys) {
+    fn apply_keyboard_state(&mut self, state: &meridian_control::Keys) -> bool {
+        let mut changed = false;
         if self.pulled != state.floating {
             self.pulled = state.floating;
             self.take_up_kept();
+            changed = true;
         }
         if state.shown {
             if let Some((left, bottom)) = state.placed {
-                self.apply_placed(left, bottom);
+                changed |= self.apply_placed(left, bottom);
             }
         } else {
+            changed |=
+                !self.presses.is_empty() || self.offered.is_some() || self.previewed.is_some();
             self.let_go_of_presses();
-            self.restore_floating();
+            changed |= self.restore_floating();
         }
+        changed
     }
 
-    fn update_pages(&mut self, message: Message) {
+    fn update_pages(&mut self, message: Message) -> bool {
         match message {
             Message::Emoji(emoji) => self.pick_emoji(emoji),
             Message::EmojiGroup(start) => {
@@ -643,10 +650,131 @@ impl Keys {
                 {
                     page.show();
                 }
+                return false;
             }
-            Message::ClearClipboard => crate::clipboard::clear_history(),
-            _ => {}
+            Message::ClearClipboard => {
+                crate::clipboard::clear_history();
+                return false;
+            }
+            _ => return false,
         }
+        true
+    }
+
+    fn update_input(&mut self, message: Message) -> Result<bool, Message> {
+        match message {
+            Message::Finger(touch) => Ok(self.finger(touch)),
+            Message::Held(press) => Ok(self.held_long(press)),
+            Message::Repeating => Ok(self.on_repeating(true)),
+            Message::Repeat => Ok(self.on_repeating(false)),
+            Message::Act(action) => {
+                self.act(&action);
+                Ok(true)
+            }
+            Message::Delete(down) => {
+                self.on_delete(down);
+                Ok(true)
+            }
+            Message::Accent(index) => {
+                self.type_accent(index);
+                Ok(true)
+            }
+            Message::AccentsPlaced(placed) => {
+                if let Some(offered) = &mut self.offered {
+                    offered.placed = Some(placed);
+                }
+                Ok(false)
+            }
+            Message::GridPlaced(placed) => {
+                if placed.width > 0.0 && placed.height > 0.0 {
+                    let next = (placed.width, placed.height);
+                    let changed = self.grid.size != next;
+                    self.grid.size = next;
+                    return Ok(changed
+                        && (self.previewed.is_some() || self.presses.iter().any(|p| p.gliding)));
+                }
+                Ok(false)
+            }
+            Message::Grip(grip, touch) => Ok(self.grip(grip, touch)),
+            Message::Words(layout, words) => {
+                self.take_words(&layout, words);
+                Ok(false)
+            }
+            Message::Offered(generation, strip) => Ok(self.take_offered(generation, strip)),
+            Message::Glided(generation, fallback, found) => {
+                Ok(self.take_glided(generation, fallback, &found))
+            }
+            Message::ToolbarDragged(drag) => {
+                toolbar::dragged(drag);
+                Ok(false)
+            }
+            Message::KeyboardState(state) => Ok(self.apply_keyboard_state(&state)),
+            other => Err(other),
+        }
+    }
+
+    fn update_controls(&mut self, message: Message) -> bool {
+        match message {
+            Message::Tool(tool) => {
+                if tool == Tool::Hide {
+                    self.let_go_of_presses();
+                }
+                self.use_tool(tool);
+            }
+            Message::ModesDismissed => {
+                return std::mem::take(&mut self.modes_open);
+            }
+            Message::Mode(_)
+            | Message::FloatingWidth(_)
+            | Message::SwapSides
+            | Message::Resize(_)
+            | Message::ClearClipboard
+                if self.login_screen =>
+            {
+                return std::mem::take(&mut self.modes_open);
+            }
+            Message::Mode(mode) => {
+                self.modes_open = false;
+                self.set_mode(mode);
+            }
+            Message::FloatingWidth(width) => {
+                self.modes_open = false;
+                self.set_floating_width(width);
+            }
+            Message::SwapSides => self.swap_sides(),
+            Message::Resize(step) => {
+                self.modes_open = false;
+                self.resize(step);
+            }
+            msg @ (Message::Emoji(_)
+            | Message::EmojiGroup(_)
+            | Message::EmojiLoaded(_, _)
+            | Message::EmojiRecent(_)
+            | Message::Paste(_)
+            | Message::Entries(_)
+            | Message::ClipboardChanged
+            | Message::ClearClipboard) => return self.update_pages(msg),
+            Message::Kept => {
+                if !self.resizing && self.dragging.is_none() {
+                    self.take_up_kept();
+                }
+                self.follow_own_words();
+            }
+            Message::Field => self.follow_field(),
+            Message::Layouts(layouts) => {
+                self.layouts = layouts;
+                self.show_page();
+                self.read_words();
+            }
+            Message::Outputs(outputs) => {
+                self.outputs = outputs;
+                self.take_up_kept();
+            }
+            Message::Pick(index) => self.pick(index),
+            Message::Keep(index) => self.keep(index),
+            _ => return false,
+        }
+        true
     }
 
     fn on_delete(&mut self, down: bool) {
@@ -664,87 +792,13 @@ impl Component for Keys {
     type Message = Message;
 
     fn update(&mut self, message: Message) {
-        match message {
-            Message::Finger(touch) => self.finger(touch),
-            Message::Held(press) => self.held_long(press),
-            Message::Repeating => self.on_repeating(true),
-            Message::Repeat => self.on_repeating(false),
-            Message::Act(action) => self.act(&action),
-            Message::Delete(down) => self.on_delete(down),
-            Message::Accent(index) => self.type_accent(index),
-            Message::AccentsPlaced(placed) => {
-                if let Some(offered) = &mut self.offered {
-                    offered.placed = Some(placed);
-                }
-            }
-            Message::GridPlaced(placed) => {
-                if placed.width > 0.0 && placed.height > 0.0 {
-                    self.grid.size = (placed.width, placed.height);
-                }
-            }
-            Message::Tool(tool) => {
-                if tool == Tool::Hide {
-                    self.let_go_of_presses();
-                }
-                self.use_tool(tool);
-            }
-            Message::ModesDismissed => self.modes_open = false,
-            Message::Mode(_)
-            | Message::FloatingWidth(_)
-            | Message::SwapSides
-            | Message::Resize(_)
-            | Message::ClearClipboard
-                if self.login_screen =>
-            {
-                self.modes_open = false;
-            }
-            Message::Mode(mode) => {
-                self.modes_open = false;
-                self.set_mode(mode);
-            }
-            Message::FloatingWidth(width) => {
-                self.modes_open = false;
-                self.set_floating_width(width);
-            }
-            Message::SwapSides => self.swap_sides(),
-            Message::Resize(step) => {
-                self.modes_open = false;
-                self.resize(step);
-            }
-            Message::Grip(grip, touch) => self.grip(grip, touch),
-            msg @ (Message::Emoji(_)
-            | Message::EmojiGroup(_)
-            | Message::EmojiLoaded(_, _)
-            | Message::EmojiRecent(_)
-            | Message::Paste(_)
-            | Message::Entries(_)
-            | Message::ClipboardChanged
-            | Message::ClearClipboard) => self.update_pages(msg),
-            Message::Kept => {
-                if !self.resizing && self.dragging.is_none() {
-                    self.take_up_kept();
-                }
-                self.follow_own_words();
-            }
-            Message::Field => self.follow_field(),
-            Message::Layouts(layouts) => {
-                self.layouts = layouts;
-                self.show_page();
-                self.read_words();
-            }
-            Message::Outputs(outputs) => {
-                self.outputs = outputs;
-                self.take_up_kept();
-            }
-            Message::Words(layout, words) => self.take_words(&layout, words),
-            Message::Offered(generation, strip) => self.take_offered(generation, strip),
-            Message::Glided(generation, fallback, found) => {
-                self.take_glided(generation, fallback, &found);
-            }
-            Message::ToolbarDragged(drag) => toolbar::dragged(drag),
-            Message::Pick(index) => self.pick(index),
-            Message::Keep(index) => self.keep(index),
-            Message::KeyboardState(state) => self.apply_keyboard_state(&state),
+        let _ = self.update_changed(message);
+    }
+
+    fn update_changed(&mut self, message: Message) -> bool {
+        match self.update_input(message) {
+            Ok(changed) => changed,
+            Err(rest) => self.update_controls(rest),
         }
     }
 
