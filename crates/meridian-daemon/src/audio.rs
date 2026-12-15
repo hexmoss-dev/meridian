@@ -688,6 +688,7 @@ fn connect(shared: &Rc<Shared>) {
         move || {
             if let Some(shared) = lost.upgrade() {
                 shared.levels.borrow_mut().stop();
+                shared.sounds.clear_playing();
                 shared.mixer.replace(None);
                 // Gone with PipeWire, as far as anyone watching can tell.
                 shared.apply(Sound::default(), Watched::default());

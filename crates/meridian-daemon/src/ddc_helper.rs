@@ -13,7 +13,7 @@ use std::{
     os::{fd::AsFd, unix::net::UnixStream},
     path::{Path, PathBuf},
     process::ExitCode,
-    sync::{Arc, Condvar, Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
     thread,
     time::Duration,
 };
@@ -33,7 +33,6 @@ const MAX_CONCURRENT_PEERS: usize = 16;
 #[derive(Default)]
 struct PeerSlots {
     active: Mutex<usize>,
-    available: Condvar,
 }
 
 struct PeerGuard {
@@ -41,18 +40,15 @@ struct PeerGuard {
 }
 
 impl PeerSlots {
-    fn acquire(slots: &Arc<Self>) -> PeerGuard {
+    fn try_acquire(slots: &Arc<Self>) -> Option<PeerGuard> {
         let mut active = slots.active.lock().unwrap_or_else(PoisonError::into_inner);
-        while *active >= MAX_CONCURRENT_PEERS {
-            active = slots
-                .available
-                .wait(active)
-                .unwrap_or_else(PoisonError::into_inner);
+        if *active >= MAX_CONCURRENT_PEERS {
+            return None;
         }
         *active += 1;
-        PeerGuard {
+        Some(PeerGuard {
             slots: Arc::clone(slots),
-        }
+        })
     }
 
     fn is_idle(&self) -> bool {
@@ -68,7 +64,6 @@ impl Drop for PeerGuard {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         *active = active.saturating_sub(1);
-        self.slots.available.notify_one();
     }
 }
 
@@ -335,7 +330,15 @@ fn main() -> ExitCode {
         }
         match listener.accept() {
             Ok((mut stream, _)) => {
-                let guard = PeerSlots::acquire(&peers);
+                let Some(guard) = PeerSlots::try_acquire(&peers) else {
+                    let _ = stream.set_nonblocking(true);
+                    let busy = io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "too many concurrent DDC requests",
+                    );
+                    let _ = ddc_protocol::write_line(&mut stream, &Response::err(&busy));
+                    continue;
+                };
                 let cache = Arc::clone(&cache);
                 let spawned = thread::Builder::new()
                     .name("ddc-peer".to_owned())
