@@ -62,13 +62,15 @@ const float DARK_GAIN = 0.48;
 const float DARK_CLEAR_GAIN = 0.74;
 const float DARKEST_UNDER_DARK = 0.035;
 const float DARKEST_UNDER_CLEAR_DARK = 0.008;
-// Light glass works in perceptual space: midtones and bright scenes pass
-// through with a minimal crystal sheen, while genuinely dark backdrops lift
-// cleanly into luminous cool pearl frost preserving colour contrast.
+// Light glass works in perceptual space: a smooth polynomial max lifts dark
+// and midtone backdrops monotonically above the pearl-frost floor while bright
+// scenes pass through with a minimal crystal sheen.
 const float LIGHT_DARK_VEIL = 0.79;
 const float LIGHT_DARK_CLEAR_VEIL = 0.60;
 const float LIGHT_BRIGHT_VEIL = 0.14;
 const float LIGHT_BRIGHT_CLEAR_VEIL = 0.04;
+const float LIGHT_FLOOR_SLOPE = 0.06;
+const float LIGHT_KNEE = 0.14;
 // Smooth superellipse bevel h(t) = (1 - (1 - t)^2.5)^(1/2.5), avoiding a
 // harsh edge fold while bending highlights smoothly around the perimeter.
 const float INDEX = 1.65;
@@ -93,25 +95,31 @@ vec3 through_glass(vec3 color, bool light, float bevel_edge) {
     if (light) {
         vec3 enc = pow(clamp(color, 0.0, 1.0), vec3(1.0 / 2.2));
         float el = dot(enc, LUMINANCE);
-        float darkness = 1.0 - smoothstep(0.06, 0.50, el);
+        float floor_l = mix(LIGHT_DARK_VEIL, LIGHT_DARK_CLEAR_VEIL, clarity);
+        float bright_veil = mix(LIGHT_BRIGHT_VEIL, LIGHT_BRIGHT_CLEAR_VEIL, clarity);
+        float floor_curve = floor_l + LIGHT_FLOOR_SLOPE * el;
+        float bright_curve = mix(el, 1.0, bright_veil);
+        float h = max(LIGHT_KNEE - abs(floor_curve - bright_curve), 0.0) / LIGHT_KNEE;
+        float target_l = max(floor_curve, bright_curve) + 0.25 * LIGHT_KNEE * h * h;
+        float veil = el < 0.9999
+            ? clamp((target_l - el) / (1.0 - el), bright_veil, 1.0)
+            : bright_veil;
+        float lift = clamp(
+            (veil - bright_veil) / max(floor_l - bright_veil, 1e-4),
+            0.0,
+            1.0
+        );
         float sat = mix(
             mix(LIGHT_SATURATION, LIGHT_CLEAR_SATURATION, clarity),
             mix(LIGHT_DARK_SATURATION, LIGHT_DARK_CLEAR_SATURATION, clarity),
-            darkness
+            lift
         );
         sat = mix(sat, BEVEL_SATURATION, bevel_edge);
         float least = min(min(enc.r, enc.g), enc.b);
         if (least < el)
             sat = min(sat, max(1.0, (el - 0.5 * least) / (el - least)));
         enc = clamp(el + sat * (enc - el), 0.0, 1.0);
-        float gamma = mix(1.0, mix(0.76, 0.68, clarity), darkness);
-        vec3 lifted = pow(enc, vec3(gamma));
-        float veil = mix(
-            mix(LIGHT_BRIGHT_VEIL, LIGHT_BRIGHT_CLEAR_VEIL, clarity),
-            mix(LIGHT_DARK_VEIL, LIGHT_DARK_CLEAR_VEIL, clarity),
-            pow(darkness, 1.15)
-        );
-        enc = mix(lifted, vec3(0.97, 0.98, 1.0), veil);
+        enc = mix(enc, vec3(0.97, 0.98, 1.0), veil);
         return clamp(pow(enc, vec3(2.2)), 0.0, 1.0);
     }
     float grey = dot(color, LUMINANCE);

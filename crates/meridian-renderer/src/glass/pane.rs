@@ -820,66 +820,65 @@ mod tests {
         );
     }
 
+    fn sample_glass(
+        renderer: &mut Renderer,
+        rgba: [u8; 4],
+        contrast: Contrast,
+        clarity: f32,
+    ) -> [u8; 4] {
+        const SIZE: u32 = 16;
+        let size = f64::from(SIZE);
+        let bytes = rgba.repeat((SIZE * SIZE) as usize);
+        let behind = renderer
+            .import_memory(
+                &bytes,
+                u32::from_le_bytes(*b"AB24"),
+                (SIZE, SIZE),
+                SIZE as usize * 4,
+                false,
+            )
+            .expect("backdrop uploads");
+        let shown = crate::gpu::texture(renderer, "glass_sample", (16, 16)).expect("target");
+        let params = pane_params(
+            (size, size).into(),
+            (0.0, 0.0),
+            (size, size),
+            ([0.0; 4], 0.0),
+            contrast,
+            clarity,
+            1.0,
+        );
+        crate::scene::pass(renderer, &glass::SHADER, &params, Some(&behind), &shown)
+            .expect("draws");
+        let px = renderer
+            .read(
+                &shown,
+                Region {
+                    x: SIZE / 2,
+                    y: SIZE / 2,
+                    width: 1,
+                    height: 1,
+                },
+            )
+            .and_then(|r| r.rgba())
+            .expect("reads");
+        [px[0], px[1], px[2], px[3]]
+    }
+
     #[test]
     fn opposite_polarity_backdrops_stay_clean_smoked_and_pearly_frosted() {
-        const SIZE: u32 = 16;
         let mut renderer = renderer();
-        let size = f64::from(SIZE);
-        let mut sample = |rgba: [u8; 4], contrast: Contrast, clarity: f32| -> [u8; 4] {
-            let bytes = rgba.repeat((SIZE * SIZE) as usize);
-            let behind = renderer
-                .import_memory(
-                    &bytes,
-                    u32::from_le_bytes(*b"AB24"),
-                    (SIZE, SIZE),
-                    SIZE as usize * 4,
-                    false,
-                )
-                .expect("backdrop uploads");
-            let shown =
-                crate::gpu::texture(&mut renderer, "cross_backdrop", (16, 16)).expect("target");
-            let params = pane_params(
-                (size, size).into(),
-                (0.0, 0.0),
-                (size, size),
-                ([0.0; 4], 0.0),
-                contrast,
-                clarity,
-                1.0,
-            );
-            crate::scene::pass(
-                &mut renderer,
-                &glass::SHADER,
-                &params,
-                Some(&behind),
-                &shown,
-            )
-            .expect("draws");
-            let px = renderer
-                .read(
-                    &shown,
-                    Region {
-                        x: SIZE / 2,
-                        y: SIZE / 2,
-                        width: 1,
-                        height: 1,
-                    },
-                )
-                .and_then(|r| r.rgba())
-                .expect("reads");
-            [px[0], px[1], px[2], px[3]]
-        };
         // Warm cream under frosted dark glass stays smoked below the dark
         // ceiling without muddying or exceeding readable contrast.
-        let warm_dark = sample([252, 236, 196, 255], Contrast::Dark, 0.0);
+        let warm_dark = sample_glass(&mut renderer, [252, 236, 196, 255], Contrast::Dark, 0.0);
         assert!(
             warm_dark[0] <= 112 && warm_dark[0].abs_diff(warm_dark[2]) <= 28,
             "warm cream under dark glass should stay clean smoked: {warm_dark:?}"
         );
         // Black under light glass lifts into luminous pearl frost so dark text
         // and gray icons stay legible, relaxing as clarity rises.
-        let black_light_frosted = sample([0, 0, 0, 255], Contrast::Light, 0.0);
-        let black_light_clear = sample([0, 0, 0, 255], Contrast::Light, 1.0);
+        let black_light_frosted = sample_glass(&mut renderer, [0, 0, 0, 255], Contrast::Light, 0.0);
+        let black_light_clear = sample_glass(&mut renderer, [0, 0, 0, 255], Contrast::Light, 1.0);
         assert!(
             (180..=210).contains(&black_light_frosted[0]),
             "frosted light glass over black should read luminous pearl: {black_light_frosted:?}"
@@ -889,6 +888,45 @@ mod tests {
                 && black_light_clear[0] < black_light_frosted[0],
             "clear light glass over black should stay more translucent: {black_light_clear:?} vs {black_light_frosted:?}"
         );
+    }
+
+    #[test]
+    fn light_glass_stays_monotonic_across_backdrop_luminances() {
+        let mut renderer = renderer();
+        let levels = [0.0f32, 0.15, 0.30, 0.42, 0.50, 0.65, 0.80, 1.0];
+        let cases = [(0.0f32, 180u8, 232u8), (0.5, 165, 222), (1.0, 140, 214)];
+        for (clarity, min_floor, max_bright) in cases {
+            let samples: Vec<(f32, [u8; 4])> = levels
+                .iter()
+                .map(|&el| {
+                    let v = (el.powf(2.2) * 255.0).round() as u8;
+                    (
+                        el,
+                        sample_glass(&mut renderer, [v, v, v, 255], Contrast::Light, clarity),
+                    )
+                })
+                .collect();
+            let black_floor = samples[0].1;
+            assert!(
+                black_floor[1] >= min_floor,
+                "clarity {clarity}: black floor {black_floor:?} below {min_floor}"
+            );
+            let bright_sample = samples[6].1;
+            assert!(
+                bright_sample[1] <= max_bright,
+                "clarity {clarity}: bright backdrop el=0.80 over-veiled: {bright_sample:?} > {max_bright}"
+            );
+            for pair in samples.windows(2) {
+                let (el_a, px_a) = pair[0];
+                let (el_b, px_b) = pair[1];
+                for ch in 0..3 {
+                    assert!(
+                        px_b[ch] >= px_a[ch],
+                        "clarity {clarity}: channel {ch} dropped from el={el_a} ({px_a:?}) to el={el_b} ({px_b:?})"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
