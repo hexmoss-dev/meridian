@@ -6,7 +6,10 @@
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
-    sync::{LazyLock, Mutex, PoisonError},
+    sync::{
+        LazyLock, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use meridian_desktop::{DesktopEntry, Icon, KeyFile};
@@ -118,13 +121,38 @@ fn write(folder: &Path, file: &str, name: &str, icon: Option<&Path>) -> std::io:
     let mut keyfile = KeyFile::new();
     keyfile.set_string(GROUP, "Name", name);
     if let Some(icon) = icon {
-        let extension = icon.extension().and_then(|extension| extension.to_str());
-        let copy = folder.join(format!("{file}.{}", extension.unwrap_or("png")));
-        std::fs::copy(icon, &copy)?;
+        let extension = icon
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .filter(|extension| !extension.is_empty() && !extension.contains(['/', '\\', '\0']))
+            .unwrap_or("png");
+        let copy = folder.join(format!("{file}.{extension}"));
+        copy_atomically(icon, folder, file, &copy)?;
         keyfile.set_string(GROUP, "Icon", &copy.to_string_lossy());
         keyfile.set_string(GROUP, "From", &icon.to_string_lossy());
     }
     keyfile.save(&folder.join(format!("{file}.ini")))
+}
+
+fn copy_atomically(from: &Path, folder: &Path, file: &str, to: &Path) -> std::io::Result<()> {
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+    let mut source = std::fs::File::open(from)?;
+    let temp = folder.join(format!(
+        ".{file}.{}.{}.tmp",
+        std::process::id(),
+        NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut dest = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
+    let written = std::io::copy(&mut source, &mut dest);
+    drop(dest);
+    if let Err(error) = written.and_then(|_| std::fs::rename(&temp, to)) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn read(folder: &Path, file: &str) -> Option<Kept> {
@@ -245,5 +273,60 @@ mod tests {
         let saved = saved.expect("keep writes metadata asynchronously on worker thread");
         assert_eq!(saved.name, "OffThread");
         assert_eq!(saved.icon, Some(cache.join(format!("{id}.svg"))));
+    }
+
+    #[test]
+    fn icon_cache_update_replaces_file_atomically_and_leaves_no_temp_files() {
+        use std::{io::Read as _, os::unix::fs::MetadataExt as _};
+
+        let folder =
+            std::env::temp_dir().join(format!("meridian-apps-atomic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("temp dir");
+        let original = folder.join("good.svg");
+        std::fs::write(&original, "<svg>old</svg>").expect("original icon");
+        write(&folder, "org.example.Atomic", "Atomic", Some(&original)).expect("initial write");
+
+        let cached = folder.join("org.example.Atomic.svg");
+        let old_ino = std::fs::metadata(&cached).expect("initial metadata").ino();
+        let mut reader = std::fs::File::open(&cached).expect("open existing cached icon");
+
+        let updated = folder.join("next.svg");
+        std::fs::write(&updated, "<svg>updated-icon</svg>").expect("updated icon");
+        write(&folder, "org.example.Atomic", "Atomic", Some(&updated)).expect("replacement write");
+
+        let mut old_bytes = String::new();
+        reader
+            .read_to_string(&mut old_bytes)
+            .expect("existing open reader sees original bytes");
+        assert_eq!(old_bytes, "<svg>old</svg>");
+
+        let new_ino = std::fs::metadata(&cached).expect("updated metadata").ino();
+        assert_ne!(new_ino, old_ino, "cached icon must be replaced via rename");
+        assert_eq!(
+            std::fs::read_to_string(&cached).expect("updated cached icon"),
+            "<svg>updated-icon</svg>"
+        );
+
+        let unreadable = folder.join("bad.svg");
+        std::fs::create_dir_all(&unreadable).expect("directory posing as icon");
+        assert!(write(&folder, "org.example.Atomic", "Atomic", Some(&unreadable)).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&cached).expect("cached icon stays intact after error"),
+            "<svg>updated-icon</svg>"
+        );
+
+        let temps: Vec<_> = std::fs::read_dir(&folder)
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .path()
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"))
+            })
+            .collect();
+        std::fs::remove_dir_all(&folder).expect("remove temp dir");
+        assert!(temps.is_empty(), "leftover temp files: {temps:?}");
     }
 }
