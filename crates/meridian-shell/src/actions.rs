@@ -156,6 +156,21 @@ impl Actions {
         self.0.outbox.signal(path, interface, member, &());
     }
 
+    pub fn signal_to<B>(
+        &self,
+        destination: Option<&str>,
+        path: &str,
+        interface: &str,
+        member: &str,
+        body: &B,
+    ) where
+        B: serde::Serialize + zbus::zvariant::DynamicType,
+    {
+        self.0
+            .outbox
+            .signal_to(destination, path, interface, member, body);
+    }
+
     pub fn connection(&self) -> &Connection {
         &self.0.connection
     }

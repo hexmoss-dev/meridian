@@ -21,6 +21,7 @@ apps = Apps
 separator = Separator
 space = Space
 minimized-windows = Minimized Windows
+transfers = Transfers
 folders = Folders
 drives = Drives
 trash = Trash
@@ -45,6 +46,7 @@ the-apps-pinned-then-those-with = The apps pinned, then those with windows open
 a-line-between-what-is-on = A line between what is on either side
 keeps-applets-off-a-camera-or = Keeps applets off a camera or a rounded corner
 a-picture-of-each-window-minimized = A picture of each window minimized
+file-copies-moves-and-archives = File copies, moves and archives while they run
 downloads-and-the-folders-added-each = Downloads and the folders added, each opening to what is newest
 the-drives-plugged-in-ejected-from = The drives plugged in, ejected from their menu
 what-was-thrown-away-to-open = What was thrown away, to open or empty
@@ -159,6 +161,11 @@ count-notification =
     { $count ->
         [one] { $count } notification
        *[other] { $count } notifications
+    }
+count-transfer =
+    { $count ->
+        [one] { $count } transfer
+       *[other] { $count } transfers
     }
 the-user-name-is-not-one = Invalid username
 the-password-is-not-one-pam = Invalid password

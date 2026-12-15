@@ -54,19 +54,19 @@ fn settings() -> Settings {
 }
 
 fn applets() -> Settings {
-    let settings = Settings::start(Session::builder().size(1600, 1500).config::<groups::Dock>(
+    let settings = Settings::start(Session::builder().size(1600, 1600).config::<groups::Dock>(
         |dock| dock.folders = vec!["file:///home/someone/Projects".to_owned()],
     ))
-    .tall(1400);
+    .tall(1500);
     settings.open(Page::Dock);
     settings
 }
 
 fn folders() -> Settings {
-    let settings = Settings::start(Session::builder().size(1600, 1800).config::<groups::Dock>(
+    let settings = Settings::start(Session::builder().size(1600, 1900).config::<groups::Dock>(
         |dock| dock.folders = vec!["file:///home/someone/Projects".to_owned()],
     ))
-    .tall(1700);
+    .tall(1800);
     settings.open(Page::Dock);
     settings
 }
@@ -183,6 +183,7 @@ fn show_apps_leaves_the_dock() {
                 "separator#2",
                 "now-playing",
                 "separator#3",
+                "transfers",
                 "folders",
                 "drives",
                 "trash",
@@ -226,6 +227,7 @@ fn drives_leave_the_dock_and_come_back_last() {
                 "separator#2",
                 "now-playing",
                 "separator#3",
+                "transfers",
                 "folders",
                 "trash",
             ])
@@ -241,6 +243,7 @@ fn drives_leave_the_dock_and_come_back_last() {
                 "separator#2",
                 "now-playing",
                 "separator#3",
+                "transfers",
                 "folders",
                 "trash",
                 "drives",
@@ -262,6 +265,7 @@ fn another_separator_goes_last() {
                 "separator#2",
                 "now-playing",
                 "separator#3",
+                "transfers",
                 "folders",
                 "drives",
                 "trash",
@@ -284,6 +288,7 @@ fn the_applets_reset_to_their_defaults() {
                 "separator#2",
                 "now-playing",
                 "separator#3",
+                "transfers",
                 "folders",
                 "trash",
             ])
@@ -315,6 +320,7 @@ fn dragging_the_trash_first() {
                 "separator#2",
                 "now-playing",
                 "separator#3",
+                "transfers",
                 "trash",
                 "folders",
                 "drives",
@@ -340,6 +346,7 @@ fn the_trash_goes_to_the_end_of_a_dock_along_its_whole_edge() {
                 ("center", "separator#2"),
                 ("center", "now-playing"),
                 ("center", "separator#3"),
+                ("center", "transfers"),
                 ("center", "folders"),
                 ("center", "drives"),
                 ("end", "trash"),

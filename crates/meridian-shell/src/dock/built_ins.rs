@@ -17,12 +17,14 @@ use crate::{
     now_playing::{self, Look, Playback, Size},
     program::applet_card,
     system_monitor::{self, Choice},
+    transfers::{self, TransferKey},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum BuiltIn {
     Monitor,
     NowPlaying,
+    Transfers,
 }
 
 impl BuiltIn {
@@ -30,6 +32,7 @@ impl BuiltIn {
         match meridian_applets::kind(instance) {
             "system-monitor" => Some(Self::Monitor),
             "now-playing" => Some(Self::NowPlaying),
+            transfers::APPLET_ID => Some(Self::Transfers),
             _ => None,
         }
     }
@@ -74,6 +77,19 @@ impl Row {
                 })
                 .set_tinted(tinted);
         }
+        let has_transfers = of(BuiltIn::Transfers).next().is_some();
+        if !has_transfers {
+            if let Some(id) = self.transfers_following.take() {
+                self.shell.transfers.unfollow(id);
+            }
+        } else if self.transfers_following.is_none() {
+            let sender = self.sender.clone();
+            let id = self
+                .shell
+                .transfers
+                .follow(move || sender.send(Message::Transfers));
+            self.transfers_following = Some(id);
+        }
     }
 
     pub(super) fn shows_built_in(&self, instance: &str) -> bool {
@@ -84,6 +100,7 @@ impl Row {
                 .as_ref()
                 .zip(self.looks.get(instance))
                 .is_some_and(|(playback, look)| playback.shows(*look)),
+            Some(BuiltIn::Transfers) => !self.shell.transfers.is_empty(),
             None => false,
         }
     }
@@ -92,6 +109,9 @@ impl Row {
         let instance = instance_of(&item.key);
         if let Some(choice) = self.monitors.get(instance) {
             return system_monitor::tile(choice, &self.shell.monitor.history(), size);
+        }
+        if BuiltIn::of(instance) == Some(BuiltIn::Transfers) {
+            return transfers::tile(&self.shell.transfers.summary(), size);
         }
         match (&self.playback, self.looks.get(instance)) {
             (Some(playback), Some(look)) => {
@@ -114,6 +134,9 @@ impl Row {
         let instance = instance_of(key);
         if self.looks.contains_key(instance) {
             return tr!("now-playing");
+        }
+        if BuiltIn::of(instance) == Some(BuiltIn::Transfers) {
+            return transfers::tooltip(&self.shell.transfers.summary());
         }
         self.monitors
             .get(instance)
@@ -170,12 +193,54 @@ impl Row {
         }
     }
 
+    pub(super) fn transfers_changed(&mut self) {
+        let empty = self.shell.transfers.is_empty();
+        if empty
+            && self
+                .menu
+                .as_deref()
+                .is_some_and(|key| BuiltIn::of(instance_of(key)) == Some(BuiltIn::Transfers))
+        {
+            self.menu_closed();
+        }
+        let shown = self.row.iter().any(|item| {
+            item.kind == Kind::Applet
+                && BuiltIn::of(instance_of(&item.key)) == Some(BuiltIn::Transfers)
+        });
+        if shown == empty {
+            self.refresh();
+        } else {
+            self.readings_came();
+        }
+    }
+
+    pub(super) fn cancel_transfer(&mut self, key: &TransferKey) {
+        self.shell.transfers.cancel(key);
+    }
+
+    pub(super) fn open_transfer(&mut self, key: &TransferKey) {
+        self.menu_closed();
+        let app_id = self.shell.transfers.app_id(key);
+        let token = self
+            .shell
+            .display
+            .activation_token(app_id.as_deref())
+            .unwrap_or_default();
+        self.shell.transfers.open(key, &token);
+    }
+
     pub(super) fn applet_card(&self, style: &Style, item: &Item) -> Option<View<Message>> {
         let instance = instance_of(&item.key);
         let card = if self.monitors.contains_key(instance) {
             system_monitor::card(style, &self.shell.monitor.history())
         } else if self.looks.contains_key(instance) {
             self.playback.as_ref()?.card()
+        } else if BuiltIn::of(instance) == Some(BuiltIn::Transfers) {
+            let entries = self.shell.transfers.entries();
+            if entries.is_empty() {
+                return None;
+            }
+            transfers::card(&entries, Message::CancelTransfer, Message::OpenTransfer)
         } else {
             return None;
         };

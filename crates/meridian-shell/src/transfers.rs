@@ -1,0 +1,946 @@
+//! Active file transfers reported over the session bus at
+//! `io.github.meridian_de.Transfers`, shown by the dock's Transfers applet.
+
+use std::{
+    cell::{Cell, RefCell},
+    f32::consts::FRAC_PI_2,
+    rc::{Rc, Weak},
+};
+
+use futures_util::StreamExt;
+use meridian_config::groups;
+use meridian_locale::tr;
+use meridian_loop::bus::{self, Properties, Refusal, Return};
+use meridian_toolkit::{
+    Align, Axis, Font, Insets, Paint, Segment, Trace, View, Widget, WidgetInput, WidgetLayout,
+    WidgetLook, button, column, icon, icon_button, label, overlay, paint, path, progress, row,
+    scroll, spinner, style::DIM,
+};
+use zbus::{MatchRule, MessageStream, message::Message};
+
+use crate::{actions::Actions, config};
+
+pub const PATH: &str = "/io/github/meridian_de/Transfers";
+pub const INTERFACE: &str = "io.github.meridian_de.Transfers";
+pub const APPLET_ID: &str = "transfers";
+
+/// Caps one transfer identifier; sufficient for UUIDs or decimal counters without
+/// unbounded D-Bus map keys.
+const MAX_ID_BYTES: usize = 128;
+/// Bounds title and detail labels reshaped on every progress update.
+const MAX_TEXT_BYTES: usize = 512;
+/// Bounds desktop application identifiers stored for activation tokens.
+const MAX_APP_ID_BYTES: usize = 256;
+/// Caps concurrent entries one D-Bus connection can register.
+const MAX_JOBS_PER_SENDER: usize = 32;
+/// Caps total rows kept and rendered across all reporting applications.
+const MAX_TOTAL_JOBS: usize = 128;
+
+const CARD_MIN_WIDTH: f32 = 300.0;
+const CARD_MAX_WIDTH: f32 = 360.0;
+const LIST_MAX_HEIGHT: f32 = 320.0;
+const RING_TRACK_ALPHA: f32 = 0.22;
+const RING_INSET: f32 = 0.08;
+const RING_STROKE_RATIO: f32 = 0.09;
+const ICON_RATIO: f32 = 0.44;
+const BADGE_MIN: f32 = 16.0;
+const BADGE_PADDING: Insets = Insets {
+    top: 1.0,
+    right: 5.0,
+    bottom: 1.0,
+    left: 5.0,
+};
+
+const INTROSPECTION: &str = r#"<node><interface name="io.github.meridian_de.Transfers">
+  <method name="Report">
+    <arg name="id" type="s" direction="in"/>
+    <arg name="info" type="a{sv}" direction="in"/>
+    <arg name="shown" type="b" direction="out"/>
+  </method>
+  <method name="Remove">
+    <arg name="id" type="s" direction="in"/>
+  </method>
+  <signal name="Cancel">
+    <arg name="id" type="s"/>
+  </signal>
+  <signal name="Open">
+    <arg name="id" type="s"/>
+    <arg name="activation_token" type="s"/>
+  </signal>
+</interface></node>"#;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransferState {
+    Running,
+    Waiting,
+    Done,
+    Cancelled,
+    Failed,
+}
+
+impl TransferState {
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Running | Self::Waiting)
+    }
+
+    fn from_wire(value: &str) -> Option<Self> {
+        match value {
+            "running" => Some(Self::Running),
+            "waiting" => Some(Self::Waiting),
+            "done" => Some(Self::Done),
+            "cancelled" => Some(Self::Cancelled),
+            "failed" => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TransferKey {
+    pub sender: String,
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Transfer {
+    pub key: TransferKey,
+    pub title: String,
+    pub detail: String,
+    pub progress: Option<f32>,
+    pub state: TransferState,
+    pub cancellable: bool,
+    pub can_open: bool,
+    pub app_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Summary {
+    pub total: usize,
+    pub active: usize,
+    pub progress: Option<f32>,
+    pub waiting: bool,
+    pub failed: bool,
+}
+
+#[derive(Default)]
+struct Registry {
+    entries: Vec<Transfer>,
+}
+
+impl Registry {
+    fn report(&mut self, sender: &str, id: String, info: &Properties) -> Result<(), Refusal> {
+        let entry = parse_transfer(sender, id, info)?;
+        if let Some(existing) = self.entries.iter_mut().find(|kept| kept.key == entry.key) {
+            *existing = entry;
+            return Ok(());
+        }
+        let by_sender = self
+            .entries
+            .iter()
+            .filter(|kept| kept.key.sender == sender)
+            .count();
+        if by_sender >= MAX_JOBS_PER_SENDER || self.entries.len() >= MAX_TOTAL_JOBS {
+            return Err((
+                bus::error::LIMITS_EXCEEDED,
+                "too many active transfers".to_owned(),
+            ));
+        }
+        self.entries.push(entry);
+        Ok(())
+    }
+
+    fn remove(&mut self, sender: &str, id: &str) -> bool {
+        let before = self.entries.len();
+        self.entries
+            .retain(|kept| !(kept.key.sender == sender && kept.key.id == id));
+        self.entries.len() != before
+    }
+
+    fn remove_sender(&mut self, sender: &str) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|kept| kept.key.sender != sender);
+        self.entries.len() != before
+    }
+
+    fn summary(&self) -> Summary {
+        let mut active = 0usize;
+        let mut determinate = 0usize;
+        let mut sum = 0.0_f64;
+        let mut waiting = false;
+        let mut failed = false;
+        for entry in &self.entries {
+            if entry.state.is_active() {
+                active += 1;
+                if let Some(fraction) = entry.progress {
+                    sum += f64::from(fraction);
+                    determinate += 1;
+                }
+            }
+            if entry.state == TransferState::Waiting {
+                waiting = true;
+            }
+            if entry.state == TransferState::Failed {
+                failed = true;
+            }
+        }
+        let progress = if determinate > 0 {
+            Some((sum / determinate as f64).clamp(0.0, 1.0) as f32)
+        } else if active == 0 && !self.entries.is_empty() {
+            Some(1.0)
+        } else {
+            None
+        };
+        Summary {
+            total: self.entries.len(),
+            active,
+            progress,
+            waiting,
+            failed,
+        }
+    }
+}
+
+fn parse_progress(info: &Properties) -> Result<Option<f32>, Refusal> {
+    if !info.contains_key("progress") {
+        return Ok(None);
+    }
+    let value = bus::get::<f64>(info, "progress").ok_or_else(|| {
+        (
+            bus::error::INVALID_ARGS,
+            "progress must be a double".to_owned(),
+        )
+    })?;
+    if !value.is_finite() {
+        return Err((
+            bus::error::INVALID_ARGS,
+            "progress must be finite".to_owned(),
+        ));
+    }
+    Ok((value >= 0.0).then_some((value.clamp(0.0, 1.0)) as f32))
+}
+
+fn parse_state(info: &Properties) -> Result<TransferState, Refusal> {
+    if !info.contains_key("state") {
+        return Ok(TransferState::Running);
+    }
+    let raw = bus::get::<String>(info, "state").ok_or_else(|| {
+        (
+            bus::error::INVALID_ARGS,
+            "state must be a string".to_owned(),
+        )
+    })?;
+    TransferState::from_wire(&raw)
+        .ok_or_else(|| (bus::error::INVALID_ARGS, format!("unknown state {raw}")))
+}
+
+fn parse_transfer(sender: &str, id: String, info: &Properties) -> Result<Transfer, Refusal> {
+    if sender.is_empty() || id.is_empty() || id.len() > MAX_ID_BYTES {
+        return Err((
+            bus::error::INVALID_ARGS,
+            format!("transfer id must be 1..={MAX_ID_BYTES} bytes"),
+        ));
+    }
+    let title = bus::get::<String>(info, "title")
+        .map(|text| truncate_utf8(&text, MAX_TEXT_BYTES))
+        .filter(|text| !text.trim().is_empty())
+        .ok_or_else(|| (bus::error::INVALID_ARGS, "title is required".to_owned()))?;
+    let detail = bus::get::<String>(info, "detail")
+        .map(|text| truncate_utf8(&text, MAX_TEXT_BYTES))
+        .unwrap_or_default();
+    let progress = parse_progress(info)?;
+    let state = parse_state(info)?;
+    let cancellable = bus::get::<bool>(info, "cancellable").unwrap_or(true);
+    let can_open = bus::get::<bool>(info, "can-open").unwrap_or(false);
+    let app_id = bus::get::<String>(info, "app-id")
+        .map(|text| truncate_utf8(&text, MAX_APP_ID_BYTES))
+        .filter(|text| !text.trim().is_empty());
+    Ok(Transfer {
+        key: TransferKey {
+            sender: sender.to_owned(),
+            id,
+        },
+        title,
+        detail,
+        progress,
+        state,
+        cancellable,
+        can_open,
+        app_id,
+    })
+}
+
+fn truncate_utf8(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return text.to_owned();
+    }
+    let mut end = limit;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
+
+type Changed = Rc<dyn Fn()>;
+
+pub struct Transfers {
+    registry: RefCell<Registry>,
+    followers: RefCell<Vec<(u64, Changed)>>,
+    next_follower: Cell<u64>,
+    actions: Actions,
+    watching: RefCell<Option<meridian_loop::Task>>,
+}
+
+impl Transfers {
+    pub fn serve(application: &Actions) -> Rc<Self> {
+        let transfers = Rc::new(Self {
+            registry: RefCell::default(),
+            followers: RefCell::default(),
+            next_follower: Cell::new(0),
+            actions: application.clone(),
+            watching: RefCell::default(),
+        });
+        let weak = Rc::downgrade(&transfers);
+        application.serve(PATH, INTROSPECTION, move |actions, call| {
+            let answered = match weak.upgrade() {
+                Some(transfers) => transfers.handle_call(&call, dock_applet_placed),
+                None => Err((bus::error::FAILED, "shell is shutting down".to_owned())),
+            };
+            actions.reply(&call, answered);
+        });
+        let weak = Rc::downgrade(&transfers);
+        let connection = application.connection().clone();
+        let watching = meridian_loop::Task::start(watch_disconnects(weak, connection));
+        transfers.watching.replace(Some(watching));
+        transfers
+    }
+
+    pub fn follow(&self, changed: impl Fn() + 'static) -> u64 {
+        let id = self.next_follower.get();
+        self.next_follower.set(id + 1);
+        self.followers.borrow_mut().push((id, Rc::new(changed)));
+        id
+    }
+
+    pub fn unfollow(&self, id: u64) {
+        self.followers.borrow_mut().retain(|(kept, _)| *kept != id);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.registry.borrow().entries.is_empty()
+    }
+
+    pub fn entries(&self) -> Vec<Transfer> {
+        self.registry.borrow().entries.clone()
+    }
+
+    pub fn summary(&self) -> Summary {
+        self.registry.borrow().summary()
+    }
+
+    pub fn app_id(&self, key: &TransferKey) -> Option<String> {
+        self.registry
+            .borrow()
+            .entries
+            .iter()
+            .find(|entry| &entry.key == key)
+            .and_then(|entry| entry.app_id.clone())
+    }
+
+    pub fn cancel(&self, key: &TransferKey) {
+        let allowed = self
+            .registry
+            .borrow()
+            .entries
+            .iter()
+            .any(|entry| &entry.key == key && entry.cancellable && entry.state.is_active());
+        if allowed {
+            self.actions
+                .signal_to(Some(&key.sender), PATH, INTERFACE, "Cancel", &(&key.id,));
+        }
+    }
+
+    pub fn open(&self, key: &TransferKey, activation_token: &str) {
+        let allowed = self
+            .registry
+            .borrow()
+            .entries
+            .iter()
+            .any(|entry| &entry.key == key && entry.can_open);
+        if allowed {
+            self.actions.signal_to(
+                Some(&key.sender),
+                PATH,
+                INTERFACE,
+                "Open",
+                &(&key.id, activation_token),
+            );
+        }
+    }
+
+    fn handle_call(
+        &self,
+        call: &Message,
+        is_shown: impl FnOnce() -> bool,
+    ) -> Result<Return, Refusal> {
+        let (reply, changed) = dispatch(&mut self.registry.borrow_mut(), call, is_shown)?;
+        if changed {
+            self.notify();
+        }
+        Ok(reply.into_return())
+    }
+
+    fn sender_left(&self, sender: &str) {
+        if self.registry.borrow_mut().remove_sender(sender) {
+            self.notify();
+        }
+    }
+
+    fn notify(&self) {
+        let followers: Vec<Changed> = self
+            .followers
+            .borrow()
+            .iter()
+            .map(|(_, changed)| Rc::clone(changed))
+            .collect();
+        for changed in followers {
+            changed();
+        }
+    }
+}
+
+fn dock_applet_placed() -> bool {
+    meridian_applets::dock_applets(&config::get::<groups::Dock>())
+        .iter()
+        .any(|instance| meridian_applets::kind(instance) == APPLET_ID)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Reply {
+    Shown(bool),
+    Empty,
+}
+
+impl Reply {
+    fn into_return(self) -> Return {
+        match self {
+            Self::Shown(shown) => Return::with((shown,)),
+            Self::Empty => Return::empty(),
+        }
+    }
+}
+
+fn dispatch(
+    registry: &mut Registry,
+    call: &Message,
+    is_shown: impl FnOnce() -> bool,
+) -> Result<(Reply, bool), Refusal> {
+    let header = call.header();
+    if let Some(interface) = header.interface()
+        && interface.as_str() != INTERFACE
+    {
+        return Err((
+            bus::error::UNKNOWN_INTERFACE,
+            format!("unknown interface {interface}"),
+        ));
+    }
+    let sender = header
+        .sender()
+        .map(zbus::names::UniqueName::as_str)
+        .ok_or_else(|| (bus::error::ACCESS_DENIED, "missing sender".to_owned()))?;
+    match header.member().map(zbus::names::MemberName::as_str) {
+        Some("Report") => {
+            let (id, info) = bus::args::<(String, Properties)>(call)?;
+            registry.report(sender, id, &info)?;
+            Ok((Reply::Shown(is_shown()), true))
+        }
+        Some("Remove") => {
+            let (id,) = bus::args::<(String,)>(call)?;
+            let changed = registry.remove(sender, &id);
+            Ok((Reply::Empty, changed))
+        }
+        Some(member) => Err((
+            bus::error::UNKNOWN_METHOD,
+            format!("unknown method {member}"),
+        )),
+        None => Err((bus::error::UNKNOWN_METHOD, "missing method".to_owned())),
+    }
+}
+
+async fn watch_disconnects(weak: Weak<Transfers>, connection: zbus::Connection) {
+    let Ok(rule) = MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .sender("org.freedesktop.DBus")
+        .and_then(|rule| rule.path("/org/freedesktop/DBus"))
+        .and_then(|rule| rule.interface("org.freedesktop.DBus"))
+        .and_then(|rule| rule.member("NameOwnerChanged"))
+        .and_then(|rule| rule.arg(2, ""))
+        .map(zbus::match_rule::Builder::build)
+    else {
+        return;
+    };
+    let Ok(mut stream) = MessageStream::for_match_rule(rule, &connection, None).await else {
+        tracing::warn!("transfers cannot follow disconnecting clients");
+        return;
+    };
+    while let Some(message) = stream.next().await {
+        let Some(transfers) = weak.upgrade() else {
+            return;
+        };
+        let Ok(message) = message else {
+            continue;
+        };
+        if let Some((name, _, new_owner)) = bus::body::<(String, String, String)>(&message)
+            && new_owner.is_empty()
+        {
+            transfers.sender_left(&name);
+        }
+    }
+}
+
+pub fn tooltip(summary: &Summary) -> String {
+    let pct = summary
+        .progress
+        .map(|fraction| (fraction.clamp(0.0, 1.0) * 100.0).round() as u32);
+    match (summary.active, pct) {
+        (0 | 1, Some(pct)) => format!("{} · {pct}%", tr!("transfers")),
+        (0 | 1, None) => tr!("transfers"),
+        (count, Some(pct)) => format!("{} · {pct}%", tr!("count-transfer", count = count)),
+        (count, None) => tr!("count-transfer", count = count),
+    }
+}
+
+pub fn tile<M: 'static>(summary: &Summary, size: f32) -> View<M> {
+    let stroke = (size * RING_STROKE_RATIO).clamp(2.5, 6.0);
+    let ring_paint = if summary.waiting {
+        paint::WARNING_TEXT
+    } else if summary.failed && summary.active == 0 {
+        paint::ERROR_TEXT
+    } else {
+        paint::ACCENT
+    };
+    let track = path(
+        arc_segments(1.0),
+        Trace::Line(stroke, Paint::Foreground(RING_TRACK_ALPHA)),
+    )
+    .min_size(size, size);
+    let mut layers: Vec<View<M>> = vec![track.into()];
+    if let Some(fraction) = summary.progress
+        && fraction > 0.005
+    {
+        let arc =
+            path(arc_segments(fraction), Trace::Line(stroke, ring_paint)).min_size(size, size);
+        layers.push(arc.into());
+    }
+    let center: View<M> = if summary.progress.is_none() && summary.active > 0 {
+        spinner().align(Align::Center, Align::Center)
+    } else {
+        icon("folder-download-symbolic", (size * ICON_RATIO).round())
+            .align(Align::Center, Align::Center)
+            .into()
+    };
+    layers.push(center);
+    if summary.active > 1 {
+        let badge = overlay![
+            label(summary.active.to_string())
+                .font(Font::SMALL.bold().tabular())
+                .margin(BADGE_PADDING)
+                .align(Align::Center, Align::Center)
+        ]
+        .min_size(BADGE_MIN, BADGE_MIN)
+        .radius(BADGE_MIN / 2.0)
+        .background(paint::ACCENT)
+        .foreground(paint::ON_ACCENT)
+        .align(Align::End, Align::End);
+        layers.push(badge.into());
+    }
+    overlay(layers).min_size(size, size).into()
+}
+
+pub fn card<M: Clone + 'static>(
+    entries: &[Transfer],
+    on_cancel: impl Fn(TransferKey) -> M + 'static,
+    on_open: impl Fn(TransferKey) -> M + 'static,
+) -> View<M> {
+    let openable = entries.iter().find(|entry| entry.can_open);
+    let mut header_parts: Vec<View<M>> = vec![
+        label(tr!("transfers"))
+            .font(Font::HEADING)
+            .align(Align::Start, Align::Center)
+            .expand_width()
+            .into(),
+    ];
+    if let Some(first) = openable {
+        header_parts.push(
+            button(tr!("open"))
+                .flat()
+                .small()
+                .on_press(on_open(first.key.clone()))
+                .into(),
+        );
+    }
+    let rows: Vec<View<M>> = entries
+        .iter()
+        .map(|entry| transfer_row(entry, &on_cancel, &on_open))
+        .collect();
+    let list = scroll(Axis::Down, column(rows).spacing(8.0)).max_content_size(LIST_MAX_HEIGHT);
+    column![row(header_parts).spacing(8.0), list]
+        .spacing(10.0)
+        .min_size(CARD_MIN_WIDTH, 0.0)
+        .max_width(CARD_MAX_WIDTH)
+        .into()
+}
+
+fn transfer_row<M: Clone + 'static>(
+    entry: &Transfer,
+    on_cancel: &impl Fn(TransferKey) -> M,
+    on_open: &impl Fn(TransferKey) -> M,
+) -> View<M> {
+    let mut heading: Vec<View<M>> = vec![
+        label(&entry.title)
+            .font(Font::HEADING)
+            .ellipsize()
+            .align(Align::Start, Align::Center)
+            .expand_width()
+            .into(),
+    ];
+    if entry.cancellable && entry.state.is_active() {
+        heading.push(
+            icon_button("process-stop-symbolic", tr!("cancel"))
+                .flat()
+                .small()
+                .on_press(on_cancel(entry.key.clone()))
+                .into(),
+        );
+    }
+    let mut lines: Vec<View<M>> = vec![row(heading).spacing(8.0).into()];
+    lines.push(transfer_meter(entry));
+    if !entry.detail.is_empty() {
+        lines.push(
+            label(&entry.detail)
+                .font(Font::SMALL)
+                .opacity(DIM)
+                .ellipsize()
+                .align(Align::Start, Align::Center)
+                .expand_width()
+                .into(),
+        );
+    }
+    let row_view = overlay![column(lines).spacing(6.0).margin(Insets::all(6.0))]
+        .radius(10.0)
+        .key(("transfer", entry.key.sender.clone(), entry.key.id.clone()));
+    if entry.can_open {
+        row_view
+            .hover_background(paint::LIST_ROW_HOVER)
+            .on_press(on_open(entry.key.clone()))
+            .into()
+    } else {
+        row_view.into()
+    }
+}
+
+fn transfer_meter<M: 'static>(entry: &Transfer) -> View<M> {
+    match entry.state {
+        TransferState::Running => match entry.progress {
+            Some(fraction) => progress(paint::ACCENT, fraction),
+            None => spinner().align(Align::Start, Align::Center),
+        },
+        TransferState::Waiting => match entry.progress {
+            Some(fraction) => progress(paint::WARNING_TEXT, fraction),
+            None => spinner().align(Align::Start, Align::Center),
+        },
+        TransferState::Done => progress(paint::ACCENT, 1.0),
+        TransferState::Cancelled => icon("action-unavailable-symbolic", 16.0)
+            .opacity(DIM)
+            .align(Align::Start, Align::Center)
+            .into(),
+        TransferState::Failed => icon("dialog-error-symbolic", 16.0)
+            .foreground(paint::ERROR_TEXT)
+            .align(Align::Start, Align::Center)
+            .into(),
+    }
+}
+
+/// Normalized cubic-Bezier circular arc starting at 12 o'clock clockwise.
+fn arc_segments(fraction: f32) -> Vec<Segment> {
+    let fraction = fraction.clamp(0.0, 1.0);
+    if fraction <= 0.0 {
+        return Vec::new();
+    }
+    let radius = 0.5 - RING_INSET;
+    let center = 0.5;
+    let total = fraction * std::f32::consts::TAU;
+    let pieces = ((total / FRAC_PI_2).ceil() as usize).clamp(1, 4);
+    let step = total / pieces as f32;
+    let handle = (4.0 / 3.0) * (step / 4.0).tan();
+    let point = |angle: f32| (center + radius * angle.cos(), center + radius * angle.sin());
+    let start_angle = -FRAC_PI_2;
+    let (sx, sy) = point(start_angle);
+    let mut segments = Vec::with_capacity(pieces + 2);
+    segments.push(Segment::Move(sx, sy));
+    for idx in 0..pieces {
+        let a0 = start_angle + idx as f32 * step;
+        let a1 = a0 + step;
+        let (x0, y0) = point(a0);
+        let (x1, y1) = point(a1);
+        let c1x = x0 - radius * handle * a0.sin();
+        let c1y = y0 + radius * handle * a0.cos();
+        let c2x = x1 + radius * handle * a1.sin();
+        let c2y = y1 - radius * handle * a1.cos();
+        segments.push(Segment::Cubic(c1x, c1y, c2x, c2y, x1, y1));
+    }
+    if fraction >= 1.0 {
+        segments.push(Segment::Close);
+    }
+    segments
+}
+
+#[cfg(test)]
+mod tests {
+    use meridian_toolkit::{
+        Align, Context, Placed, View, WidgetLayout,
+        surface::{Component, Surface, WindowOptions, window},
+        testing::Driver,
+    };
+    use zbus::zvariant::Value;
+
+    use super::*;
+
+    fn props(pairs: &[(&str, Value<'_>)]) -> Properties {
+        pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), bus::owned(value.clone())))
+            .collect()
+    }
+
+    #[test]
+    fn report_enforces_caller_isolation_and_updates_in_place() {
+        let mut reg = Registry::default();
+        let a = props(&[
+            ("title", Value::from("Copying A")),
+            ("progress", Value::from(0.25)),
+        ]);
+        let b = props(&[
+            ("title", Value::from("Copying B")),
+            ("progress", Value::from(0.75)),
+        ]);
+        reg.report(":1.10", "1".into(), &a).unwrap();
+        reg.report(":1.20", "1".into(), &b).unwrap();
+        assert_eq!(reg.entries.len(), 2);
+
+        assert!(reg.remove(":1.20", "1"));
+        assert!(!reg.remove(":1.20", "1"));
+        assert_eq!(reg.entries.len(), 1);
+        assert_eq!(reg.entries[0].key.sender, ":1.10");
+
+        let updated = props(&[
+            ("title", Value::from("Copying A")),
+            ("detail", Value::from("50 MB of 100 MB")),
+            ("progress", Value::from(0.5)),
+        ]);
+        reg.report(":1.10", "1".into(), &updated).unwrap();
+        assert_eq!(reg.entries.len(), 1);
+        assert_eq!(reg.entries[0].progress, Some(0.5));
+        assert_eq!(reg.entries[0].detail, "50 MB of 100 MB");
+    }
+
+    #[test]
+    fn report_rejects_invalid_args_non_finite_progress_and_limits() {
+        let mut reg = Registry::default();
+        let valid = props(&[("title", Value::from("Copy"))]);
+        assert_eq!(
+            reg.report(":1.1", String::new(), &valid).unwrap_err().0,
+            bus::error::INVALID_ARGS
+        );
+        assert_eq!(
+            reg.report(":1.1", "x".repeat(MAX_ID_BYTES + 1), &valid)
+                .unwrap_err()
+                .0,
+            bus::error::INVALID_ARGS
+        );
+        assert_eq!(
+            reg.report(":1.1", "1".into(), &Properties::new())
+                .unwrap_err()
+                .0,
+            bus::error::INVALID_ARGS
+        );
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let p = props(&[
+                ("title", Value::from("Copy")),
+                ("progress", Value::from(bad)),
+            ]);
+            assert_eq!(
+                reg.report(":1.1", "1".into(), &p).unwrap_err().0,
+                bus::error::INVALID_ARGS
+            );
+        }
+        let bad_state = props(&[
+            ("title", Value::from("Copy")),
+            ("state", Value::from("paused")),
+        ]);
+        assert_eq!(
+            reg.report(":1.1", "1".into(), &bad_state).unwrap_err().0,
+            bus::error::INVALID_ARGS
+        );
+
+        let negative = props(&[
+            ("title", Value::from("Preparing")),
+            ("progress", Value::from(-1.0)),
+        ]);
+        reg.report(":1.1", "indet".into(), &negative).unwrap();
+        assert_eq!(reg.entries[0].progress, None);
+
+        let over = props(&[
+            ("title", Value::from("Clamp")),
+            ("progress", Value::from(2.5)),
+        ]);
+        reg.report(":1.1", "over".into(), &over).unwrap();
+        assert_eq!(reg.entries[1].progress, Some(1.0));
+
+        for idx in 2..MAX_JOBS_PER_SENDER {
+            reg.report(":1.1", format!("j{idx}"), &valid).unwrap();
+        }
+        assert_eq!(
+            reg.report(":1.1", "too-many".into(), &valid).unwrap_err().0,
+            bus::error::LIMITS_EXCEEDED
+        );
+    }
+
+    #[test]
+    fn remove_sender_clears_only_disconnected_client_and_updates_summary() {
+        let mut reg = Registry::default();
+        let a = props(&[
+            ("title", Value::from("A")),
+            ("progress", Value::from(0.2)),
+            ("state", Value::from("running")),
+        ]);
+        let b = props(&[
+            ("title", Value::from("B")),
+            ("progress", Value::from(0.8)),
+            ("state", Value::from("waiting")),
+        ]);
+        reg.report(":1.1", "a".into(), &a).unwrap();
+        reg.report(":1.2", "b".into(), &b).unwrap();
+        let summary = reg.summary();
+        assert_eq!(summary.active, 2);
+        assert!(summary.waiting);
+        assert!((summary.progress.unwrap() - 0.5).abs() < 1e-4);
+
+        assert!(reg.remove_sender(":1.2"));
+        assert!(!reg.remove_sender(":1.2"));
+        let summary = reg.summary();
+        assert_eq!(summary.active, 1);
+        assert!(!summary.waiting);
+        assert!((summary.progress.unwrap() - 0.2).abs() < 1e-4);
+    }
+
+    #[test]
+    fn dispatch_returns_shown_flag_and_rejects_unknown_members() {
+        let mut reg = Registry::default();
+        let report = Message::method_call(PATH, "Report")
+            .unwrap()
+            .interface(INTERFACE)
+            .unwrap()
+            .sender(":1.42")
+            .unwrap()
+            .build(&("job-1", props(&[("title", Value::from("Copy"))])))
+            .unwrap();
+        let (reply, changed) = dispatch(&mut reg, &report, || true).unwrap();
+        assert!(changed);
+        assert_eq!(reply, Reply::Shown(true));
+
+        let (reply, _) = dispatch(&mut reg, &report, || false).unwrap();
+        assert_eq!(reply, Reply::Shown(false));
+
+        let remove = Message::method_call(PATH, "Remove")
+            .unwrap()
+            .interface(INTERFACE)
+            .unwrap()
+            .sender(":1.42")
+            .unwrap()
+            .build(&("job-1",))
+            .unwrap();
+        assert_eq!(
+            dispatch(&mut reg, &remove, || true).unwrap(),
+            (Reply::Empty, true)
+        );
+        assert_eq!(
+            dispatch(&mut reg, &remove, || true).unwrap(),
+            (Reply::Empty, false)
+        );
+
+        let unknown = Message::method_call(PATH, "Pause")
+            .unwrap()
+            .interface(INTERFACE)
+            .unwrap()
+            .sender(":1.42")
+            .unwrap()
+            .build(&())
+            .unwrap();
+        assert_eq!(
+            dispatch(&mut reg, &unknown, || true).unwrap_err().0,
+            bus::error::UNKNOWN_METHOD
+        );
+    }
+
+    #[test]
+    fn truncate_utf8_preserves_multibyte_boundaries() {
+        let text = "ф".repeat(400);
+        let cut = truncate_utf8(&text, MAX_TEXT_BYTES);
+        assert!(cut.len() <= MAX_TEXT_BYTES);
+        assert!(cut.len() >= MAX_TEXT_BYTES - 2);
+    }
+
+    #[test]
+    fn card_caps_width_with_long_titles_and_details() {
+        #[derive(Clone)]
+        enum Msg {
+            Placed(Placed),
+            Act,
+        }
+        struct Probe {
+            entries: Vec<Transfer>,
+            placed: Option<Placed>,
+        }
+        impl Component for Probe {
+            type Message = Msg;
+            fn update(&mut self, msg: Msg) {
+                if let Msg::Placed(placed) = msg {
+                    self.placed = Some(placed);
+                }
+            }
+            fn view(&self, _: &Context) -> Vec<Surface<Msg>> {
+                let view: View<Msg> =
+                    crate::program::applet_card(card(&self.entries, |_| Msg::Act, |_| Msg::Act))
+                        .align(Align::Start, Align::Start)
+                        .on_placed(Msg::Placed);
+                vec![window("transfers-probe", WindowOptions::default(), view)]
+            }
+        }
+        let long = "a".repeat(250);
+        let entries = vec![Transfer {
+            key: TransferKey {
+                sender: ":1.1".into(),
+                id: "1".into(),
+            },
+            title: format!("Copying “{long}.tar.zst” to “{long}”"),
+            detail: format!("120 MB of 400 MB, 5 seconds left ({long})"),
+            progress: Some(0.3),
+            state: TransferState::Running,
+            cancellable: true,
+            can_open: true,
+            app_id: Some("org.example.Files".into()),
+        }];
+        let driver = Driver::with_size(1200.0, 800.0, |_| Probe {
+            entries,
+            placed: None,
+        });
+        let width = driver
+            .with(|probe| probe.placed)
+            .expect("card laid out")
+            .width;
+        assert!(
+            width <= CARD_MAX_WIDTH + 30.0,
+            "transfers card must stay capped, got {width}px"
+        );
+    }
+}

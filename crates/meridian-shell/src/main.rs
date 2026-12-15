@@ -43,6 +43,7 @@ mod sounds;
 mod state;
 mod streams;
 mod system_monitor;
+mod transfers;
 mod wayland;
 mod window_menu;
 
@@ -97,6 +98,8 @@ pub struct Shell {
     pub streams: Rc<streams::Streams>,
     /// The drives `UDisks2` has.
     pub drives: Rc<drives::Drives>,
+    /// Active file transfers reported over the session bus.
+    pub transfers: Rc<transfers::Transfers>,
 }
 
 fn dark_style_hours() -> (Rc<Schedule>, config::Following) {
@@ -184,6 +187,7 @@ fn main() -> ExitCode {
     let shell = Rc::new(Shell {
         streams: streams::Streams::new(Rc::clone(&questions), application),
         drives: drives::Drives::follow(),
+        transfers: transfers::Transfers::serve(application),
         questions,
         display,
         screenshots,

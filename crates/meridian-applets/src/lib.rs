@@ -312,6 +312,12 @@ pub const BUILT_INS: &[BuiltIn] = &[
         once: true,
     },
     BuiltIn {
+        id: "transfers",
+        icon: "folder-download-symbolic",
+        places: &[Place::Dock],
+        once: true,
+    },
+    BuiltIn {
         id: "folders",
         icon: "folder-symbolic",
         places: &[Place::Dock],
@@ -395,6 +401,7 @@ impl BuiltIn {
             "separator" => tr!("separator"),
             "space" => tr!("space"),
             "minimized" => tr!("minimized-windows"),
+            "transfers" => tr!("transfers"),
             "folders" => tr!("folders"),
             "drives" => tr!("drives"),
             "trash" => tr!("trash"),
@@ -425,6 +432,7 @@ impl BuiltIn {
             "separator" => tr!("a-line-between-what-is-on"),
             "space" => tr!("keeps-applets-off-a-camera-or"),
             "minimized" => tr!("a-picture-of-each-window-minimized"),
+            "transfers" => tr!("file-copies-moves-and-archives"),
             "folders" => tr!("downloads-and-the-folders-added-each"),
             "drives" => tr!("the-drives-plugged-in-ejected-from"),
             "trash" => tr!("what-was-thrown-away-to-open"),

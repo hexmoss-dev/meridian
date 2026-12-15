@@ -21,6 +21,7 @@ apps = Приложения
 separator = Разделитель
 space = Отступ
 minimized-windows = Свёрнутые окна
+transfers = Передачи
 folders = Папки
 drives = Диски
 trash = Корзина
@@ -45,6 +46,7 @@ the-apps-pinned-then-those-with = Закреплённые приложения,
 a-line-between-what-is-on = Линия между соседними элементами
 keeps-applets-off-a-camera-or = Отодвигает апплеты от камеры или скруглённого угла
 a-picture-of-each-window-minimized = Миниатюра каждого свёрнутого окна
+file-copies-moves-and-archives = Копирование, перемещение и архивы во время работы
 downloads-and-the-folders-added-each = «Загрузки» и добавленные папки, открываются с самых новых файлов
 the-drives-plugged-in-ejected-from = Подключённые диски с извлечением из их меню
 what-was-thrown-away-to-open = Удалённые файлы: можно открыть или очистить корзину
@@ -161,6 +163,13 @@ count-notification =
         [few] { $count } уведомления
         [many] { $count } уведомлений
        *[other] { $count } уведомлений
+    }
+count-transfer =
+    { $count ->
+        [one] { $count } передача
+        [few] { $count } передачи
+        [many] { $count } передач
+       *[other] { $count } передач
     }
 the-user-name-is-not-one = Недопустимое имя пользователя
 the-password-is-not-one-pam = Недопустимый пароль

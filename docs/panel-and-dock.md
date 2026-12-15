@@ -110,7 +110,7 @@ otherwise).
 ### Applets for the dock
 
 Out of the box the dock holds Show Apps, Apps, a separator, Minimized Windows,
-another separator, Now Playing, another separator, Folders, Drives and Trash.
+another separator, Now Playing, another separator, Transfers, Folders, Drives and Trash.
 
 The Dock page lists its applets in three parts, Start, Center and End, as the
 panel's lanes are, with the same menu to move one to another part. A dock
@@ -125,6 +125,7 @@ Apps at the other; a shorter dock runs the three together.
 | Separator | A line between applets; place as many as you like |
 | Space | Room kept empty, its width in pixels or percent of the display |
 | Minimized Windows | A live picture of each minimized window |
+| Transfers | File copies, moves and archives while they run |
 | Folders | Downloads and folders of your choice, each opening to what is newest in it |
 | Drives | The drives plugged in, ejected from their menu |
 | Trash | What was thrown away, to open or empty; files dropped on it go there |

@@ -94,8 +94,9 @@ pub struct Dock {
     /// "end" and what goes there. "show-apps" is Show Apps, "apps" the apps
     /// pinned and those with windows, "separator" (and "separator#2", and
     /// so on) a line, "minimized" the pictures of minimized windows,
-    /// "folders" Downloads and the folders added, "drives" the drives
-    /// plugged in, "trash" the Trash; anything else is an applet's id.
+    /// "folders" Downloads and the folders added, "transfers" active file
+    /// transfers, "drives" the drives plugged in, "trash" the Trash; anything
+    /// else is an applet's id.
     /// Without "minimized", a window minimizes into its app's icon. On a
     /// dock along its whole edge the start's are at its start, the end's at
     /// its end and the middle's in its middle; on a shorter one they come
@@ -154,6 +155,7 @@ impl Default for Dock {
                 "separator#2",
                 "now-playing",
                 "separator#3",
+                "transfers",
                 "folders",
                 "drives",
                 "trash",
