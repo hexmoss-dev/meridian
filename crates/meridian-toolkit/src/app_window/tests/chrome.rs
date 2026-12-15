@@ -1695,3 +1695,90 @@ fn info_label_overrides_default_window_menu_item_label() {
     empty_driver.shortcut("F10");
     assert!(empty_driver.shows("Show Details"));
 }
+
+fn collect_label_baselines<M>(
+    node: &crate::tree::Node<M>,
+    origin_y: f32,
+    out: &mut Vec<(String, f32)>,
+) {
+    let y = origin_y + node.place.y;
+    if let crate::tree::Shown::Label(text) = &node.shown
+        && let (Some(set), Some((_, oy))) = (
+            text.shown(),
+            text.origin(node.place.width, node.place.height, node.layout.align[0]),
+        )
+        && let Some(glyph_y) = set
+            .runs
+            .first()
+            .and_then(|run| run.glyphs.first())
+            .map(|g| g.y)
+    {
+        out.push((text.label.text.clone(), y + oy + glyph_y));
+    }
+    for child in &node.children {
+        collect_label_baselines(child, y, out);
+    }
+}
+
+fn title_pill_baselines(win: &mut AppWindow, scale: f64) -> Vec<(String, f32)> {
+    let body = Body::<()>::page(
+        Page::new(label("Main"))
+            .title("Documents")
+            .subtitle("3 items"),
+    );
+    let surface = win.managed_window(
+        Key::of("toolbar-baseline"),
+        WindowOptions::default(),
+        body,
+        noop_run(),
+        Rc::new(|| {}),
+        1.0,
+    );
+    let mut root = crate::tree::Node::new(surface.into_root());
+    let mut typesetter = meridian_text::Typesetter::default();
+    typesetter.follow_session("", scale);
+    root.allocate_root(
+        crate::tree::Place {
+            x: 0.0,
+            y: 0.0,
+            width: 640.0,
+            height: 480.0,
+        },
+        &mut typesetter,
+    );
+    let (title_pill, _, pill_y) = find_key(&root, Key::of("title")).expect("title pill");
+    let mut baselines = Vec::new();
+    collect_label_baselines(title_pill, pill_y - title_pill.place.y, &mut baselines);
+    baselines
+}
+
+#[test]
+fn toolbar_title_and_subtitle_align_on_baseline() {
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let mut win = AppWindow::on_run(None, About::default(), &noop_run());
+    win.update(AppWindowMessage::Sized(640.0, 480.0));
+
+    for scale in [1.0, 1.25, 1.5] {
+        let baselines = title_pill_baselines(&mut win, scale);
+        let baseline_of = |needle: &str| {
+            baselines
+                .iter()
+                .find(|(text, _)| text == needle)
+                .map_or_else(
+                    || panic!("missing label {needle:?} in {baselines:?}"),
+                    |&(_, y)| y,
+                )
+        };
+        let title_y = baseline_of("Documents");
+        let dot_y = baseline_of("·");
+        let sub_y = baseline_of("3 items");
+        assert!(
+            (title_y - sub_y).abs() < 0.5,
+            "scale={scale}: title baseline ({title_y}) and subtitle baseline ({sub_y}) must align"
+        );
+        assert!(
+            (title_y - dot_y).abs() < 0.5,
+            "scale={scale}: title baseline ({title_y}) and separator dot baseline ({dot_y}) must align"
+        );
+    }
+}
