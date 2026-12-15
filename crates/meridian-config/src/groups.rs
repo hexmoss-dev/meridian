@@ -1040,6 +1040,9 @@ pub struct WindowRule {
     /// Black in screenshots, recordings and screen sharing.
     #[serde(skip_serializing_if = "unset")]
     pub hidden_from_captures: bool,
+    /// Seamless refresh-rate cap in hertz while this window is active.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refresh_cap: Option<u32>,
 }
 
 fn unset<T: Default + PartialEq>(value: &T) -> bool {
