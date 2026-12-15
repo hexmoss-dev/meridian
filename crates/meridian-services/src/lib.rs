@@ -1,6 +1,7 @@
 //! Shared D-Bus service clients, constants, and network link presentation
 //! shared across Meridian crates.
 
+pub mod audio;
 pub mod bluez;
 pub mod login1;
 pub mod nm;

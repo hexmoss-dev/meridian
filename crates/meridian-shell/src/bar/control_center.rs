@@ -38,9 +38,10 @@ use self::{
     airplane::AIRPLANE_MODE,
     controls::{AUTO_BRIGHTNESS, MOBILE_DATA},
     parts::{TOP_BUTTON, TOP_SYMBOL, choice, page, top_button},
-    sound::{HeldSlider, KeyStep, Slider, volume_icon},
+    sound::{KeyStep, Slider, volume_icon},
 };
 use meridian_applets::Placement;
+use meridian_services::audio::{self, HeldSlider};
 
 use super::{
     Bars, Message, Spot,
@@ -200,7 +201,7 @@ pub(super) struct Center {
     shooting: Option<meridian_loop::Task>,
     _connecting: Vec<meridian_loop::Task>,
     _following: [config::Following; 8],
-    held: Option<HeldSlider>,
+    held: Option<HeldSlider<Slider>>,
     held_settle: Option<Timer>,
     asking_for_light: bool,
     key_volume: KeyStep,
@@ -424,9 +425,9 @@ fn connect(sender: &Sender<Message>) -> Vec<meridian_loop::Task> {
         (
             Service::Audio,
             bus::Bus::Session,
-            "io.github.meridian_de.Daemon",
-            "/io/github/meridian_de/Audio",
-            "io.github.meridian_de.Audio",
+            audio::DAEMON,
+            audio::PATH,
+            audio::INTERFACE,
             true,
         ),
         (
