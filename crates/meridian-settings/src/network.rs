@@ -160,10 +160,10 @@ struct Network {
     virtual_networks: VirtualNetworks,
 }
 
-pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
+pub fn page(sender: &Sender<Shown>, nm: Rc<Nm>) -> Box<dyn Page> {
     Box::new(Network {
         sender: sender.clone(),
-        nm: Nm::follow(sender),
+        nm,
         imports: meridian_desktop::entry::find_program("nmcli").is_some(),
         details: None,
         shown: false,

@@ -115,6 +115,8 @@ pub enum Message {
     Undo,
     /// The picture removed, at this URI, put in the trash.
     Forget(String),
+    /// The background trash operation for this URI finished.
+    Forgotten(String),
     All(bool),
     Differs,
     Shown(bool),
@@ -160,6 +162,7 @@ struct Appearance {
     dark: DarkChoice,
     choosing_color: Option<Chosen>,
     removed: Option<Removed>,
+    trashing: HashMap<String, Option<u64>>,
     all: bool,
     page_at: Option<Placed>,
     background_at: Option<Placed>,
@@ -178,6 +181,7 @@ pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
         dark: DarkChoice::default(),
         choosing_color: None,
         removed: None,
+        trashing: HashMap::new(),
         all: false,
         page_at: None,
         background_at: None,
@@ -228,7 +232,10 @@ impl Appearance {
             .listed
             .iter()
             .flat_map(|listed| listed.iter())
-            .filter(|wallpaper| Some(wallpaper.light.as_str()) != removed)
+            .filter(|wallpaper| {
+                Some(wallpaper.light.as_str()) != removed
+                    && !self.trashing.contains_key(&wallpaper.light)
+            })
             .cloned()
             .collect();
         let (light, dark) = Self::set();
@@ -391,14 +398,27 @@ impl Appearance {
         let Some(removed) = self.removed.take() else {
             return;
         };
-        let trashed = meridian_desktop::exec::path_of_uri(&removed.uri)
-            .ok_or_else(|| format!("{} is in no file", removed.uri))
-            .and_then(|path| meridian_files::trash::put(&path).map_err(|error| error.to_string()));
-        if let Err(error) = trashed {
-            tracing::warn!("a picture removed is not in the trash: {error}");
-        }
-        self.listing += 1;
-        self.list(self.listing);
+        let uri = removed.uri;
+        let Some(path) = meridian_desktop::exec::path_of_uri(&uri) else {
+            tracing::warn!("a picture removed is not in the trash: {uri} is in no file");
+            self.listing += 1;
+            self.list(self.listing);
+            return;
+        };
+        self.trashing.insert(uri.clone(), None);
+        let sender = self.sender.clone();
+        meridian_loop::spawn(async move {
+            match meridian_loop::off_thread(move || meridian_files::trash::put(&path)).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => {
+                    tracing::warn!("a picture removed is not in the trash: {error}");
+                }
+                Err(_) => {
+                    tracing::warn!("a picture removed is not in the trash: worker panicked");
+                }
+            }
+            sender.send(Shown::Appearance(Message::Forgotten(uri)));
+        });
     }
 
     fn undo(&mut self) {
@@ -1177,6 +1197,8 @@ impl Page for Appearance {
             }
             Message::Listed(listing, listed) => {
                 if *listing == self.listing {
+                    self.trashing
+                        .retain(|_, done| done.is_none_or(|at| at > *listing));
                     self.listed = Some(Rc::clone(listed));
                     self.want_thumbnails();
                 }
@@ -1228,6 +1250,11 @@ impl Page for Appearance {
                 {
                     self.forget();
                 }
+            }
+            Message::Forgotten(uri) => {
+                self.listing += 1;
+                self.trashing.insert(uri.clone(), Some(self.listing));
+                self.list(self.listing);
             }
             &Message::All(all) => self.all = all,
             &Message::PagePlaced(placed) => self.page_at = Some(placed),
@@ -1450,5 +1477,55 @@ mod tests {
             Some(initial.as_str()),
             "escaping the color chooser must clear the hex draft"
         );
+    }
+
+    #[test]
+    fn trashing_wallpaper_stays_hidden_until_relisting_completes() {
+        let mut app = AppDriver::new(|sender| Settings::new(sender, None));
+        let mut appearance = super::Appearance {
+            sender: app.sender(),
+            width: super::CONTENT,
+            listed: Some(std::rc::Rc::from([
+                super::Wallpaper::single("file:///tmp/a.png", true),
+                super::Wallpaper::single("file:///tmp/b.png", true),
+            ])),
+            listing: 1,
+            thumbnails: std::collections::HashMap::new(),
+            wanted: std::rc::Rc::default(),
+            decoding: std::rc::Rc::default(),
+            decoders: std::rc::Rc::default(),
+            dark: super::DarkChoice::default(),
+            choosing_color: None,
+            removed: None,
+            trashing: std::collections::HashMap::from([("file:///tmp/a.png".to_owned(), None)]),
+            all: false,
+            page_at: None,
+            background_at: None,
+        };
+        let shown: Vec<String> = appearance
+            .shown()
+            .into_iter()
+            .map(|wallpaper| wallpaper.light)
+            .collect();
+        assert!(!shown.iter().any(|uri| uri == "file:///tmp/a.png"));
+
+        let ui = crate::window::Ui::default();
+        super::Page::update(
+            &mut appearance,
+            &ui,
+            &Shown::Appearance(Message::Forgotten("file:///tmp/a.png".to_owned())),
+        );
+        assert_eq!(appearance.listing, 2);
+        assert_eq!(appearance.trashing.get("file:///tmp/a.png"), Some(&Some(2)));
+        super::Page::update(
+            &mut appearance,
+            &ui,
+            &Shown::Appearance(Message::Listed(
+                2,
+                std::rc::Rc::from([super::Wallpaper::single("file:///tmp/b.png", true)]),
+            )),
+        );
+        assert!(appearance.trashing.is_empty());
+        app.settle();
     }
 }

@@ -79,11 +79,11 @@ struct MobileNetwork {
     scans: u64,
 }
 
-pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
+pub fn page(sender: &Sender<Shown>, nm: Rc<Nm>) -> Box<dyn Page> {
     sender.send(told(Message::Read));
     Box::new(MobileNetwork {
         sender: sender.clone(),
-        nm: Nm::follow(sender),
+        nm,
         points: AccessPoints::new(sender),
         pins: Pins::default(),
         operators: None,

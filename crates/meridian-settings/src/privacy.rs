@@ -127,29 +127,31 @@ pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
     })
 }
 
+struct RawGranted {
+    table: &'static str,
+    id: String,
+    app: Option<String>,
+    app_id: String,
+    does: &'static str,
+}
+
 impl Granted {
-    fn new(
-        table: &'static str,
-        id: String,
-        app: Option<String>,
-        app_id: &str,
-        does: &'static str,
-    ) -> Self {
-        let info = (!app_id.is_empty())
-            .then(|| meridian_desktop::apps::find(app_id))
+    fn from_raw(raw: RawGranted, unknown_app: &str) -> Self {
+        let info = (!raw.app_id.is_empty())
+            .then(|| meridian_desktop::apps::find(&raw.app_id))
             .flatten();
-        let (name, icon) = if app_id.is_empty() {
-            (Some(tr!("an-application")), None)
+        let (name, icon) = if raw.app_id.is_empty() {
+            (Some(unknown_app.to_owned()), None)
         } else {
-            app_name_and_icon(app_id, info.as_ref())
+            app_name_and_icon(&raw.app_id, info.as_ref())
         };
         Self {
-            table,
-            id,
-            app,
-            name: name.unwrap_or_else(|| app_id.to_owned()),
+            table: raw.table,
+            id: raw.id,
+            app: raw.app,
+            name: name.unwrap_or(raw.app_id),
             icon,
-            does,
+            does: raw.does,
         }
     }
 }
@@ -369,7 +371,7 @@ impl Store {
     }
 
     async fn read(&self) -> Vec<Granted> {
-        let mut granted = Vec::new();
+        let mut raw = Vec::new();
         for (table, does) in TABLES {
             // A table the frontend has not written yet is not there at all.
             let Some((ids,)) = self.call::<(Vec<String>,)>("List", &(table,)).await else {
@@ -378,7 +380,13 @@ impl Store {
             for id in ids {
                 for (app_id, allowed) in self.answers(table, &id).await {
                     if allowed {
-                        granted.push(Granted::new(table, id.clone(), None, &app_id, does));
+                        raw.push(RawGranted {
+                            table,
+                            id: id.clone(),
+                            app: None,
+                            app_id,
+                            does,
+                        });
                     }
                 }
             }
@@ -387,19 +395,29 @@ impl Store {
             .answers(SHORTCUTS_INHIBIT_TABLE, SHORTCUTS_INHIBIT_ID)
             .await
         {
-            granted.push(Granted::new(
-                SHORTCUTS_INHIBIT_TABLE,
-                SHORTCUTS_INHIBIT_ID.to_owned(),
-                Some(app_id.clone()),
-                &app_id,
-                if allowed {
+            raw.push(RawGranted {
+                table: SHORTCUTS_INHIBIT_TABLE,
+                id: SHORTCUTS_INHIBIT_ID.to_owned(),
+                app: Some(app_id.clone()),
+                app_id,
+                does: if allowed {
                     tr_noop!("inhibits-desktop-shortcuts")
                 } else {
                     tr_noop!("kept-from-inhibiting-shortcuts")
                 },
-            ));
+            });
         }
-        granted
+        if raw.is_empty() {
+            return Vec::new();
+        }
+        let unknown_app = tr!("an-application");
+        meridian_loop::off_thread(move || {
+            raw.into_iter()
+                .map(|entry| Granted::from_raw(entry, &unknown_app))
+                .collect()
+        })
+        .await
+        .unwrap_or_default()
     }
 
     async fn answers(&self, table: &str, id: &str) -> Vec<(String, bool)> {
@@ -445,5 +463,38 @@ fn lock_delay(seconds: u32) -> String {
         tr!("screen-turns-off")
     } else {
         describe_seconds(seconds)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Granted, RawGranted};
+
+    #[test]
+    fn granted_from_raw_uses_supplied_unknown_app_label_and_id_fallback() {
+        let anon = Granted::from_raw(
+            RawGranted {
+                table: "screencast",
+                id: "1".to_owned(),
+                app: None,
+                app_id: String::new(),
+                does: "shares-the-screen-without-asking",
+            },
+            "An application",
+        );
+        assert_eq!(anon.name, "An application");
+        assert!(anon.icon.is_none());
+
+        let unknown = Granted::from_raw(
+            RawGranted {
+                table: "screencast",
+                id: "2".to_owned(),
+                app: None,
+                app_id: "org.example.nonexistent.App".to_owned(),
+                does: "shares-the-screen-without-asking",
+            },
+            "An application",
+        );
+        assert_eq!(unknown.name, "org.example.nonexistent.App");
     }
 }

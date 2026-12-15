@@ -46,6 +46,8 @@ pub enum Message {
     /// Whether it waits for devices, as systemd tells it. None when it cannot
     /// say, as when the unit is not installed.
     Allowed(Option<bool>),
+    /// This display's size and refresh rate, read off the UI thread.
+    Panel(Option<Panel>),
     Allow(bool),
     Pair,
     Code(String),
@@ -143,7 +145,8 @@ impl PcPairing {
     }
 }
 
-struct Panel {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Panel {
     width: u32,
     height: u32,
     millihertz: u32,
@@ -165,13 +168,19 @@ pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
     meridian_loop::spawn(async move {
         told.send(Shown::Streaming(Message::Allowed(allowed().await)));
     });
+    let told_panel = sender.clone();
+    meridian_loop::spawn(async move {
+        if let Ok(panel) = meridian_loop::off_thread(panel).await {
+            told_panel.send(Shown::Streaming(Message::Panel(panel)));
+        }
+    });
     Box::new(Streaming {
         sender: sender.clone(),
         allowed: None,
         devices: meridian_paired::machines(List::Devices),
         pairing: None,
         pcs: meridian_paired::machines(List::Pcs),
-        panel: panel(),
+        panel: None,
         pc_pairing: None,
         details: None,
     })
@@ -851,6 +860,7 @@ impl Page for Streaming {
         };
         match message {
             Message::Allowed(allowed) => self.allowed = *allowed,
+            Message::Panel(panel) => self.panel = *panel,
             &Message::Confirm(confirm) => {
                 config::change::<groups::Stream>(move |stream| {
                     stream.confirm_connections = confirm;
@@ -1027,5 +1037,31 @@ docker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
             std::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(*results.borrow(), vec![false]);
+    }
+
+    #[test]
+    fn panel_message_updates_streaming_panel_after_async_load() {
+        let app = meridian_toolkit::testing::AppDriver::new(|sender| {
+            let mut streaming = Streaming {
+                sender,
+                allowed: None,
+                devices: Vec::new(),
+                pairing: None,
+                pcs: Vec::new(),
+                panel: None,
+                pc_pairing: None,
+                details: None,
+            };
+            let ui = Ui::default();
+            let loaded = Panel {
+                width: 2880,
+                height: 1800,
+                millihertz: 120_000,
+            };
+            streaming.update(&ui, &Shown::Streaming(Message::Panel(Some(loaded))));
+            assert_eq!(streaming.panel, Some(loaded));
+            crate::window::Settings::new(streaming.sender.clone(), None)
+        });
+        drop(app);
     }
 }
