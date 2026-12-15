@@ -10,14 +10,19 @@
 
 use std::{
     cell::{Cell, RefCell},
-    io::{self, Write},
+    collections::VecDeque,
+    io,
     os::{fd::OwnedFd, unix::net::UnixStream},
     path::{Path, PathBuf},
+    pin::Pin,
     process::{Child, Command, Stdio},
     rc::Rc,
+    task::{Poll, Waker},
 };
 
-use futures_util::{AsyncBufReadExt, StreamExt, io::BufReader};
+use async_io::Async;
+use futures_util::{AsyncBufReadExt, AsyncWrite as _, StreamExt, io::BufReader};
+use meridian_keyring::sys::Locked;
 use rustix::process::{Pid, Signal};
 
 const SOCKET: &str = "/run/polkit/agent-helper.socket";
@@ -98,9 +103,130 @@ fn unescape(line: &str) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+fn locked_line(text: &str) -> Locked {
+    let mut line = Locked::new(text.len() + 1);
+    line[..text.len()].copy_from_slice(text.as_bytes());
+    line[text.len()] = b'\n';
+    line
+}
+
+struct HelperWriter {
+    output: Rc<RefCell<Option<Async<std::fs::File>>>>,
+    queue: Rc<RefCell<VecDeque<Locked>>>,
+    wake: Rc<Cell<Option<Waker>>>,
+    closed: Rc<Cell<bool>>,
+    _task: meridian_loop::Task,
+}
+
+impl HelperWriter {
+    fn new(output: Async<std::fs::File>) -> Self {
+        let output = Rc::new(RefCell::new(Some(output)));
+        let queue = Rc::new(RefCell::new(VecDeque::<Locked>::new()));
+        let wake = Rc::new(Cell::new(None::<Waker>));
+        let closed = Rc::new(Cell::new(false));
+        let task = meridian_loop::Task::start(drain_helper_writes(
+            Rc::clone(&output),
+            Rc::clone(&queue),
+            Rc::clone(&wake),
+            Rc::clone(&closed),
+        ));
+        Self {
+            output,
+            queue,
+            wake,
+            closed,
+            _task: task,
+        }
+    }
+
+    fn send(&self, bytes: Locked) {
+        if self.closed.get() {
+            return;
+        }
+        self.queue.borrow_mut().push_back(bytes);
+        if let Some(waker) = self.wake.take() {
+            waker.wake();
+        }
+    }
+}
+
+async fn drain_helper_writes(
+    output: Rc<RefCell<Option<Async<std::fs::File>>>>,
+    queue: Rc<RefCell<VecDeque<Locked>>>,
+    wake: Rc<Cell<Option<Waker>>>,
+    closed: Rc<Cell<bool>>,
+) {
+    loop {
+        let next = std::future::poll_fn(|cx| {
+            if let Some(chunk) = queue.borrow_mut().pop_front() {
+                Poll::Ready(Some(chunk))
+            } else if closed.get() {
+                Poll::Ready(None)
+            } else {
+                wake.set(Some(cx.waker().clone()));
+                Poll::Pending
+            }
+        })
+        .await;
+        let Some(chunk) = next else {
+            return;
+        };
+        if let Err(error) = write_all_async(&output, &chunk).await {
+            if !closed.get() {
+                tracing::warn!("could not answer polkit's helper: {error}");
+            }
+            closed.set(true);
+            queue.borrow_mut().clear();
+            return;
+        }
+    }
+}
+
+async fn write_all_async(
+    output: &Rc<RefCell<Option<Async<std::fs::File>>>>,
+    bytes: &[u8],
+) -> io::Result<()> {
+    let mut written = 0;
+    while written < bytes.len() {
+        let count = std::future::poll_fn(|cx| {
+            let mut slot = output.borrow_mut();
+            let Some(file) = slot.as_mut() else {
+                return Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "helper output closed",
+                )));
+            };
+            Pin::new(file).poll_write(cx, &bytes[written..])
+        })
+        .await?;
+        if count == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "failed to write helper answer",
+            ));
+        }
+        written += count;
+    }
+    Ok(())
+}
+
+impl Drop for HelperWriter {
+    fn drop(&mut self) {
+        self.closed.set(true);
+        // Drop the file descriptor immediately so stdin EOF does not wait for
+        // the aborted writer future to be polled.
+        self.output.borrow_mut().take();
+        if let Some(waker) = self.wake.take() {
+            waker.wake();
+        }
+        self.queue.borrow_mut().clear();
+    }
+}
+
 /// A running helper. Dropping it ends the conversation.
 pub struct Helper {
-    output: RefCell<Box<dyn Write>>,
+    writer: Option<HelperWriter>,
+    reader: Option<meridian_loop::Task>,
     far_end: Option<FarEnd>,
     over: Rc<Cell<bool>>,
 }
@@ -115,20 +241,28 @@ impl Helper {
     /// `heard` with what the helper says until it is done.
     pub fn start(user: &str, cookie: &str, heard: impl Fn(Said) + 'static) -> io::Result<Self> {
         if let Some(connection) = connect() {
-            let mut output = connection.try_clone()?;
-            output.write_all(format!("{user}\n").as_bytes())?;
-            let input = connection.try_clone()?;
-            Self::converse(
-                Box::new(output),
-                input.into(),
-                FarEnd::Socket(connection),
-                cookie,
-                heard,
-            )
+            Self::from_socket(connection, user, cookie, heard)
         } else {
             let program = helper_program();
             Self::run(&program, user, cookie, heard)
         }
+    }
+
+    fn from_socket(
+        connection: UnixStream,
+        user: &str,
+        cookie: &str,
+        heard: impl Fn(Said) + 'static,
+    ) -> io::Result<Self> {
+        let output = connection.try_clone()?;
+        let input = connection.try_clone()?;
+        Self::converse(
+            output.into(),
+            input.into(),
+            FarEnd::Socket(connection),
+            &[user, cookie],
+            heard,
+        )
     }
 
     fn run(
@@ -149,27 +283,29 @@ impl Helper {
         let input = process.stdout.take().expect("asked for a pipe");
         let output = process.stdin.take().expect("asked for a pipe");
         Self::converse(
-            Box::new(output),
+            output.into(),
             input.into(),
             FarEnd::Process(process),
-            cookie,
+            &[cookie],
             heard,
         )
     }
 
     fn converse(
-        mut output: Box<dyn Write>,
+        output: OwnedFd,
         input: OwnedFd,
         far_end: FarEnd,
-        cookie: &str,
+        initial: &[&str],
         heard: impl Fn(Said) + 'static,
     ) -> io::Result<Self> {
-        // On stdin, where no one else can read it.
-        output.write_all(format!("{cookie}\n").as_bytes())?;
-        let mut lines = BufReader::new(async_io::Async::new(std::fs::File::from(input))?).lines();
+        let writer = HelperWriter::new(Async::new(std::fs::File::from(output))?);
+        for line in initial {
+            writer.send(locked_line(line));
+        }
+        let mut lines = BufReader::new(Async::new(std::fs::File::from(input))?).lines();
         let over = Rc::new(Cell::new(false));
         let listening = Rc::clone(&over);
-        meridian_loop::spawn(async move {
+        let reader = meridian_loop::Task::start(async move {
             loop {
                 let said = match lines.next().await {
                     Some(Ok(line)) => Said::parse(&line),
@@ -187,7 +323,8 @@ impl Helper {
             }
         });
         Ok(Self {
-            output: RefCell::new(output),
+            writer: Some(writer),
+            reader: Some(reader),
             far_end: Some(far_end),
             over,
         })
@@ -195,13 +332,8 @@ impl Helper {
 
     /// Answers what PAM asked.
     pub fn answer(&self, text: &str) {
-        // Written as it is, so that no copy of the password is left behind.
-        let mut output = self.output.borrow_mut();
-        if let Err(error) = [text.as_bytes(), b"\n"]
-            .into_iter()
-            .try_for_each(|part| output.write_all(part))
-        {
-            tracing::warn!("could not answer polkit's helper: {error}");
+        if let Some(writer) = &self.writer {
+            writer.send(locked_line(text));
         }
     }
 }
@@ -209,6 +341,10 @@ impl Helper {
 impl Drop for Helper {
     fn drop(&mut self) {
         self.over.set(true);
+        // Close stdin and stdout before signaling or waiting so a setuid
+        // helper that refuses SIGTERM with EPERM exits on stdin EOF.
+        self.writer.take();
+        self.reader.take();
         match self.far_end.take() {
             Some(FarEnd::Socket(connection)) => {
                 let _ = connection.shutdown(std::net::Shutdown::Both);
@@ -387,5 +523,115 @@ mod tests {
         );
         assert_eq!(resolve_helper(None, &[missing_s, existing_s]), existing);
         assert_eq!(resolve_helper(Some(""), &[missing_s]), missing);
+    }
+
+    #[test]
+    fn socket_helper_delivers_queued_answers_over_nonblocking_socket() {
+        use std::{
+            io::{BufRead, BufReader},
+            sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+            },
+            thread,
+        };
+
+        let mut running = meridian_loop::Loop::new().expect("a loop");
+        let (client, server) = UnixStream::pair().expect("socket pair");
+        let helper =
+            Helper::from_socket(client, "alice", "c00k1e", |_| {}).expect("socket helper starts");
+
+        let count = 128usize;
+        let payload = "p".repeat(4096);
+        for index in 0..count {
+            helper.answer(&format!("{index}:{payload}"));
+        }
+
+        let seen = Arc::new(AtomicUsize::new(0));
+        let reader_seen = Arc::clone(&seen);
+        let reader = thread::spawn(move || {
+            let mut lines = BufReader::new(server).lines();
+            assert_eq!(lines.next().expect("user").expect("utf8"), "alice");
+            assert_eq!(lines.next().expect("cookie").expect("utf8"), "c00k1e");
+            let mut received = 0usize;
+            while received < count {
+                let line = lines
+                    .next()
+                    .expect("expected answer line")
+                    .expect("valid utf8");
+                assert_eq!(line, format!("{received}:{payload}"));
+                received += 1;
+                reader_seen.store(received, Ordering::Release);
+            }
+            received
+        });
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let timed_out = Rc::new(Cell::new(false));
+        let mark_timeout = Rc::clone(&timed_out);
+        let _timer = meridian_loop::after(std::time::Duration::from_secs(2), move || {
+            mark_timeout.set(true);
+        });
+        running.turn_until(|| {
+            seen.load(Ordering::Acquire) == count
+                || timed_out.get()
+                || std::time::Instant::now() >= deadline
+        });
+        drop(helper);
+        assert_eq!(
+            seen.load(Ordering::Acquire),
+            count,
+            "all queued answers must be delivered over a non-blocking socket"
+        );
+        assert_eq!(reader.join().expect("reader finished"), count);
+    }
+
+    #[test]
+    fn dropping_helper_closes_stdin_so_term_ignoring_child_exits() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = tempfile::tempdir().expect("a folder");
+        let program = folder.path().join("helper");
+        let pid_file = folder.path().join("pid");
+        std::fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\ntrap '' TERM\necho $$ > '{}'\n\
+                 IFS= read -r _ || exit 0\n\
+                 echo 'PAM_PROMPT_ECHO_OFF Password\\072'\n\
+                 IFS= read -r _ || exit 0\n",
+                pid_file.display()
+            ),
+        )
+        .expect("stand-in helper");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+            .expect("executable");
+
+        let mut running = meridian_loop::Loop::new().expect("a loop");
+        let prompted = Rc::new(Cell::new(false));
+        let mark_prompted = Rc::clone(&prompted);
+        let helper = Helper::run(&program, "someone", "c00k1e", move |said| {
+            if matches!(said, Said::Prompt { .. }) {
+                mark_prompted.set(true);
+            }
+        })
+        .expect("helper runs");
+        running.turn_until(|| prompted.get());
+        let pid: u32 = std::fs::read_to_string(&pid_file)
+            .expect("pid written")
+            .trim()
+            .parse()
+            .expect("numeric pid");
+        drop(helper);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let proc_dir = Path::new("/proc").join(pid.to_string());
+        while proc_dir.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "term-ignoring helper did not exit after stdin closed"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 }
