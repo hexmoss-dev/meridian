@@ -97,7 +97,7 @@ fn heartbeat(usec: Option<&str>, pid: Option<&str>, own: u32) -> Option<Duration
     {
         return None;
     }
-    Some(Duration::from_micros(usec / 2))
+    Some(Duration::from_micros((usec / 2).max(1)))
 }
 
 fn tell(socket: &OsStr, state: &str) {
@@ -142,6 +142,14 @@ mod tests {
         assert_eq!(heartbeat(None, None, 7), None);
         assert_eq!(heartbeat(Some("0"), None, 7), None);
         assert_eq!(heartbeat(Some("soon"), None, 7), None);
+    }
+
+    #[test]
+    fn a_one_microsecond_watchdog_still_beats_on_a_nonzero_interval() {
+        assert_eq!(
+            heartbeat(Some("1"), None, 7),
+            Some(Duration::from_micros(1))
+        );
     }
 
     #[test]
