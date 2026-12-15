@@ -456,4 +456,14 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn privacy_search_matches_keyring_passwords_and_ssh() {
+        for query in ["keyring", "passwords", "ssh"] {
+            assert!(
+                pages(query).contains(&"privacy"),
+                "query {query:?} should match privacy page"
+            );
+        }
+    }
 }

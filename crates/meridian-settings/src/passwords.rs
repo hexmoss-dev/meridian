@@ -17,8 +17,9 @@ use meridian_services::secret::{
     self, COLLECTION, ITEM, SERVICE as SECRETS, SERVICE_IFACE as SERVICE, SERVICE_PATH,
 };
 use meridian_toolkit::{
-    Align, Sender, View, Widget, WidgetLayout, WidgetLook, card_list, label, list_row, section,
-    style::DIM,
+    Align, Sender, View, Widget, WidgetInput, WidgetLayout, WidgetLook, card_list, dialog, icon,
+    label, list_row, section, sections,
+    style::{DIM, DISABLED},
 };
 
 use serde::Serialize;
@@ -31,9 +32,10 @@ use crate::{
     bus::{Properties, get},
     privacy::Message,
     rows::row_button,
-    window::Message as Shown,
+    window::{Message as Shown, Ui},
 };
 
+const DIALOG_WIDTH: f32 = 460.0;
 const LOGIN: &str = "/org/freedesktop/secrets/collection/login";
 const SESSION: &str = "/org/freedesktop/secrets/collection/session";
 const KEYRING_PATH: &str = "/io/github/meridian_de/Keyring";
@@ -325,39 +327,6 @@ impl Passwords {
         });
     }
 
-    async fn run_prompt(&self, prompt: &str) {
-        let Ok(completed) = meridian_loop::bus::signals(
-            &self.connection,
-            (Some(SECRETS), prompt, PROMPT),
-            Some("Completed"),
-        )
-        .await
-        else {
-            let _ = self.call(prompt, PROMPT, "Prompt", &("",)).await;
-            return;
-        };
-        let Ok(owners) = meridian_loop::bus::owners(&self.connection, SECRETS).await else {
-            let _ = self.call(prompt, PROMPT, "Prompt", &("",)).await;
-            return;
-        };
-        let mut owners = std::pin::pin!(owners);
-        let Some(initial) = owners.next().await.flatten() else {
-            return;
-        };
-        if self.call(prompt, PROMPT, "Prompt", &("",)).await.is_none() {
-            return;
-        }
-        let mut completed = std::pin::pin!(completed);
-        let gone = async {
-            while let Some(owner) = owners.next().await {
-                if owner.as_deref() != Some(initial.as_str()) {
-                    break;
-                }
-            }
-        };
-        let _ = futures_util::future::select(completed.next(), std::pin::pin!(gone)).await;
-    }
-
     pub fn lock(self: &Rc<Self>, keyring: &str, locked: bool) {
         let method = if locked { "Unlock" } else { "Lock" };
         self.ask(SERVICE, method, (vec![object_path(keyring)],));
@@ -376,93 +345,159 @@ impl Passwords {
     }
 }
 
-/// The keyrings, the passwords saved in the login keyring and the ssh
-/// keys, as groups of the page.
-pub fn groups(read: &Read) -> Vec<View<Shown>> {
-    let keyrings: Vec<View<Shown>> = read
-        .keyrings
-        .iter()
-        .map(|keyring| {
-            let (icon, tooltip) = if keyring.locked {
-                ("changes-allow-symbolic", tr!("unlock"))
-            } else {
-                ("changes-prevent-symbolic", tr!("lock"))
-            };
-            list_row(keyring.label.clone())
-                .subtitle(if keyring.locked {
-                    tr!("locked")
-                } else {
-                    tr!("unlocked")
-                })
-                .suffix(row_button(
-                    icon,
-                    &tooltip,
-                    Shown::Privacy(Message::Lock(keyring.path.clone(), keyring.locked)),
-                ))
-                .suffix(row_button(
-                    "document-edit-symbolic",
-                    &tr!("change-password-2"),
-                    Shown::Privacy(Message::ChangePassword(keyring.path.clone())),
-                ))
-                .key(keyring.path.clone())
-        })
-        .map(Into::into)
-        .collect();
-    let mut groups = vec![
-        section(tr!("keyrings"))
-            .description(tr!("each-keyring-keeps-its-passwords-under"))
-            .contents((!keyrings.is_empty()).then(|| card_list(keyrings)))
-            .key("keyrings"),
-    ];
-    let description = match (&read.saved, read.login_locked) {
-        (_, None) => tr!("there-is-no-login-keyring-yet"),
-        (_, Some(true)) | (None, _) => {
-            tr!("the-login-keyring-is-locked-unlock")
-        }
-        (Some(saved), Some(false)) if saved.is_empty() => {
-            tr!("no-app-has-saved-a-password")
-        }
-        (Some(_), Some(false)) => tr!("passwords-that-apps-saved-in-the"),
-    };
-    let saved: Vec<View<Shown>> = read.saved.iter().flatten().map(saved_row).collect();
-    groups.push(
-        section(tr!("saved-passwords"))
-            .description(description)
-            .contents((!saved.is_empty()).then(|| card_list(saved)))
-            .key("saved"),
-    );
-    if !read.keys.is_empty() {
-        let keys = read.keys.iter().map(|key| {
-            let mut suffixes: Vec<View<_>> = vec![
-                label(if key.loaded {
-                    tr!("unlocked")
-                } else {
-                    tr!("locked")
-                })
-                .opacity(DIM)
-                .align(Align::End, Align::Center)
-                .into(),
-            ];
-            if key.loaded {
-                suffixes.push(row_button(
-                    "changes-prevent-symbolic",
-                    &tr!("lock"),
-                    Shown::Privacy(Message::LockKey(key.path.clone())),
-                ));
-            }
-            list_row(key.name.clone())
-                .subtitle(key.path.clone())
-                .suffixes(suffixes)
-                .key(key.path.clone())
-        });
-        groups.push(
-            section(tr!("ssh-keys"))
-                .description(tr!("the-keys-in-your-ssh-folder"))
-                .rows(keys)
-                .key("keys"),
-        );
+/// The single compact Keyrings section for Privacy & Security.
+pub fn group(read: &Read) -> View<Shown> {
+    let mut rows: Vec<View<Shown>> = read.keyrings.iter().map(keyring_row).collect();
+    if let Some(locked) = read.login_locked {
+        rows.push(saved_summary_row(locked, read.saved.as_deref()));
     }
-    groups.into_iter().map(Into::into).collect()
+    if !read.keys.is_empty() {
+        rows.push(ssh_keys_summary_row(&read.keys));
+    }
+    if rows.is_empty() {
+        return section(tr!("keyrings"))
+            .description(tr!("no-login-keyring-yet"))
+            .key("keyrings")
+            .into();
+    }
+    section(tr!("keyrings"))
+        .contents(Some(card_list(rows)))
+        .key("keyrings")
+        .into()
+}
+
+/// Scrollable dialog listing saved passwords in the login keyring.
+pub fn saved_dialog(ui: &Ui, read: &Read) -> View<Shown> {
+    let content = match (read.login_locked, read.saved.as_deref()) {
+        (Some(false), Some([])) => section("").description(tr!("none-saved")),
+        (Some(false), Some(saved)) => {
+            let rows: Vec<View<Shown>> = saved.iter().map(saved_row).collect();
+            section("").contents(Some(card_list(rows)))
+        }
+        _ => section("").description(tr!("locked")),
+    };
+    let body = sections([content])
+        .scrolled()
+        .max_content_size(ui.dialog_room());
+    dialog(tr!("saved-passwords"), Shown::Privacy(Message::Close), body)
+        .width(DIALOG_WIDTH)
+        .into()
+}
+
+/// Scrollable dialog listing SSH keys from `~/.ssh`.
+pub fn ssh_keys_dialog(ui: &Ui, read: &Read) -> View<Shown> {
+    let rows: Vec<View<Shown>> = read.keys.iter().map(ssh_key_row).collect();
+    let body = sections([section("").contents((!rows.is_empty()).then(|| card_list(rows)))])
+        .scrolled()
+        .max_content_size(ui.dialog_room());
+    dialog(tr!("ssh-keys"), Shown::Privacy(Message::Close), body)
+        .width(DIALOG_WIDTH)
+        .into()
+}
+
+fn keyring_row(keyring: &Keyring) -> View<Shown> {
+    let (icon_name, tooltip) = if keyring.locked {
+        ("changes-allow-symbolic", tr!("unlock"))
+    } else {
+        ("changes-prevent-symbolic", tr!("lock"))
+    };
+    list_row(keyring.label.clone())
+        .subtitle(if keyring.locked {
+            tr!("locked")
+        } else {
+            tr!("unlocked")
+        })
+        .suffix(row_button(
+            icon_name,
+            &tooltip,
+            Shown::Privacy(Message::Lock(keyring.path.clone(), keyring.locked)),
+        ))
+        .suffix(row_button(
+            "document-edit-symbolic",
+            &tr!("change-password-2"),
+            Shown::Privacy(Message::ChangePassword(keyring.path.clone())),
+        ))
+        .key(keyring.path.clone())
+        .into()
+}
+
+fn saved_summary_subtitle(locked: bool, saved: Option<&[Saved]>) -> String {
+    if locked {
+        return tr!("locked");
+    }
+    match saved {
+        None => tr!("locked"),
+        Some([]) => tr!("none-saved"),
+        Some(items) => tr!("saved-passwords-count", count = items.len()),
+    }
+}
+
+fn saved_summary_row(locked: bool, saved: Option<&[Saved]>) -> View<Shown> {
+    let openable = !locked && saved.is_some();
+    let row = list_row(tr!("saved-passwords"))
+        .subtitle(saved_summary_subtitle(locked, saved))
+        .suffix(
+            icon("go-next-symbolic", 16.0)
+                .opacity(DIM)
+                .align(Align::Center, Align::Center),
+        )
+        .key("saved");
+    if openable {
+        row.on_press(Shown::Privacy(Message::OpenSaved)).into()
+    } else {
+        row.enabled(false).opacity(DISABLED).into()
+    }
+}
+
+fn ssh_keys_summary_subtitle(keys: &[SshKey]) -> String {
+    let total = tr!("ssh-keys-count", count = keys.len());
+    let unlocked = keys.iter().filter(|key| key.loaded).count();
+    if unlocked > 0 {
+        format!(
+            "{total} · {}",
+            tr!("ssh-keys-unlocked-count", count = unlocked)
+        )
+    } else {
+        total
+    }
+}
+
+fn ssh_keys_summary_row(keys: &[SshKey]) -> View<Shown> {
+    list_row(tr!("ssh-keys"))
+        .subtitle(ssh_keys_summary_subtitle(keys))
+        .suffix(
+            icon("go-next-symbolic", 16.0)
+                .opacity(DIM)
+                .align(Align::Center, Align::Center),
+        )
+        .on_press(Shown::Privacy(Message::OpenSshKeys))
+        .key("keys")
+        .into()
+}
+
+fn ssh_key_row(key: &SshKey) -> View<Shown> {
+    let mut suffixes: Vec<View<_>> = vec![
+        label(if key.loaded {
+            tr!("unlocked")
+        } else {
+            tr!("locked")
+        })
+        .opacity(DIM)
+        .align(Align::End, Align::Center)
+        .into(),
+    ];
+    if key.loaded {
+        suffixes.push(row_button(
+            "changes-prevent-symbolic",
+            &tr!("lock"),
+            Shown::Privacy(Message::LockKey(key.path.clone())),
+        ));
+    }
+    list_row(key.name.clone())
+        .subtitle(key.path.clone())
+        .suffixes(suffixes)
+        .key(key.path.clone())
+        .into()
 }
 
 fn saved_row(saved: &Saved) -> View<Shown> {
@@ -704,13 +739,6 @@ mod tests {
             "prompt waiter must unblock and refresh when secrets owner vanishes"
         );
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::HashMap;
-
-    use super::{APP_SECRET, app_of};
 
     #[test]
     fn app_of_uses_preresolved_desktop_names_without_sync_lookup() {
@@ -728,6 +756,61 @@ mod tests {
         assert_eq!(
             app_of(&fallback, &resolved, "SSH key"),
             "org.example.Unknown"
+        );
+    }
+
+    fn sample_saved(label: &str) -> Saved {
+        Saved {
+            path: format!("/org/freedesktop/secrets/collection/login/{label}"),
+            label: label.to_owned(),
+            app: "Browser".to_owned(),
+            modified: 1_700_000_000,
+            app_secret: false,
+        }
+    }
+
+    fn sample_key(name: &str, loaded: bool) -> SshKey {
+        SshKey {
+            path: format!("/home/user/.ssh/{name}"),
+            name: name.to_owned(),
+            loaded,
+        }
+    }
+
+    #[test]
+    fn saved_summary_subtitle_reflects_lock_and_count() {
+        assert_eq!(saved_summary_subtitle(true, None), "Locked");
+        assert_eq!(saved_summary_subtitle(false, None), "Locked");
+        assert_eq!(saved_summary_subtitle(false, Some(&[])), "None saved");
+        assert_eq!(
+            saved_summary_subtitle(false, Some(&[sample_saved("one")])),
+            "1 saved"
+        );
+        assert_eq!(
+            saved_summary_subtitle(false, Some(&[sample_saved("one"), sample_saved("two")])),
+            "2 saved"
+        );
+    }
+
+    #[test]
+    fn ssh_keys_summary_subtitle_reflects_total_and_unlocked() {
+        assert_eq!(
+            ssh_keys_summary_subtitle(&[sample_key("id_ed25519", false)]),
+            "1 key"
+        );
+        assert_eq!(
+            ssh_keys_summary_subtitle(&[
+                sample_key("id_ed25519", false),
+                sample_key("id_rsa", false),
+            ]),
+            "2 keys"
+        );
+        assert_eq!(
+            ssh_keys_summary_subtitle(&[
+                sample_key("id_ed25519", true),
+                sample_key("id_rsa", false),
+            ]),
+            "2 keys · 1 unlocked"
         );
     }
 }
