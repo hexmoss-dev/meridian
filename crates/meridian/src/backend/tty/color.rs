@@ -78,16 +78,16 @@ impl Tty {
         let listed = listed_mode(&screen.modes, &output.name(), mode)?;
         let before = screen.wanted.mode;
         screen.wanted.mode = Some(listed);
-        screen.refresh_policy.set_configured(listed);
         let fourccs = fourccs_for(screen.ten_bit == Some(true));
-        if let Err(error) = screen.make_swapchain(&self.device, &mut self.gpu, fourccs, ask) {
-            screen.wanted.mode = before;
-            if let Some(previous) = before {
-                screen.refresh_policy.set_configured(previous);
-            }
-            return Err(error);
-        }
-        Ok(())
+        let result = screen.make_swapchain(&self.device, &mut self.gpu, fourccs, ask);
+        super::screen::finish_mode_change(
+            &mut screen.wanted,
+            &mut screen.refresh_policy,
+            before,
+            listed,
+            result.is_ok(),
+        );
+        result
     }
 
     /// Whether an output's connector and CRTC let its refresh rate follow

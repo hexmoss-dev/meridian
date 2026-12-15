@@ -526,7 +526,7 @@ impl Screen {
     }
 
     pub fn ensure_seamless_probed(&mut self, device: &Device) {
-        if !self.dark && !self.refresh_policy.probed() {
+        if can_probe_seamless(self.dark, self.committed.as_ref(), &self.refresh_policy) {
             self.refresh_policy.probe(device, &self.crtc, &self.modes);
         }
     }
@@ -537,7 +537,7 @@ impl Screen {
         if self.committed.is_none() || self.dark {
             return false;
         }
-        if !self.refresh_policy.probed() {
+        if can_probe_seamless(self.dark, self.committed.as_ref(), &self.refresh_policy) {
             self.refresh_policy.probe(device, &self.crtc, &self.modes);
         }
         let target = self.refresh_policy.target_mode(inputs);
@@ -692,6 +692,8 @@ impl Screen {
         self.committed = None;
         self.committed_cursor = CursorShown::Unknown;
         self.async_refused = false;
+        reset_for_wake(&mut self.wanted, &mut self.refresh_policy);
+        self.grid.forget();
         if let Some(swapchain) = &mut self.swapchain {
             swapchain.released();
         }
@@ -839,4 +841,33 @@ fn on_panel_area(
 ) -> Rectangle<i32, Physical> {
     let shown = turn.transform_size(display);
     turn.invert().transform_rect_in(area, &shown)
+}
+
+pub(super) fn reset_for_wake(wanted: &mut Signal, policy: &mut refresh::Policy) {
+    policy.invalidate_probe();
+    wanted.mode = Some(policy.configured());
+}
+
+pub(super) fn can_probe_seamless(
+    dark: bool,
+    committed: Option<&Signal>,
+    policy: &refresh::Policy,
+) -> bool {
+    !dark
+        && !policy.probed()
+        && committed.and_then(|signal| signal.mode) == Some(policy.configured())
+}
+
+pub(super) fn finish_mode_change(
+    wanted: &mut Signal,
+    policy: &mut refresh::Policy,
+    before: Option<Mode>,
+    listed: Mode,
+    succeeded: bool,
+) {
+    if succeeded {
+        policy.set_configured(listed);
+    } else {
+        wanted.mode = before;
+    }
 }
