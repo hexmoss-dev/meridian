@@ -1051,4 +1051,165 @@ mod tests {
             elements[0].reach
         );
     }
+
+    fn expected_light_glass(linear: [f32; 3], clarity: f32, white: f32) -> [u8; 3] {
+        let enc = linear.map(|c| (c / white).clamp(0.0, 1.0).powf(1.0 / 2.2));
+        let el = 0.2126 * enc[0] + 0.7152 * enc[1] + 0.0722 * enc[2];
+        let floor_l = 0.79 + (0.60 - 0.79) * clarity;
+        let bright_veil = 0.14 + (0.04 - 0.14) * clarity;
+        let floor_curve = floor_l + 0.06 * el;
+        let bright_curve = el + (1.0 - el) * bright_veil;
+        let h = (0.14 - (floor_curve - bright_curve).abs()).max(0.0) / 0.14;
+        let target_l = floor_curve.max(bright_curve) + 0.25 * 0.14 * h * h;
+        let veil = if el < 0.9999 {
+            ((target_l - el) / (1.0 - el)).clamp(bright_veil, 1.0)
+        } else {
+            bright_veil
+        };
+        let lift = ((veil - bright_veil) / (floor_l - bright_veil).max(1e-4)).clamp(0.0, 1.0);
+        let sat_b = 1.14 + (1.06 - 1.14) * clarity;
+        let sat_d = 2.35 + (1.95 - 2.35) * clarity;
+        let mut sat = sat_b + (sat_d - sat_b) * lift;
+        let least = enc[0].min(enc[1]).min(enc[2]);
+        if least < el {
+            sat = sat.min(((el - 0.5 * least) / (el - least)).max(1.0));
+        }
+        let veil_rgb = [0.97, 0.98, 1.0];
+        let white_enc = white.max(1e-6).powf(1.0 / 2.2);
+        [0, 1, 2].map(|ch| {
+            let boosted = (el + sat * (enc[ch] - el)).clamp(0.0, 1.0);
+            let mixed = (boosted + (veil_rgb[ch] - boosted) * veil).clamp(0.0, 1.0);
+            (mixed * white_enc * 255.0).round() as u8
+        })
+    }
+
+    fn sample_half_glass(
+        renderer: &mut Renderer,
+        shader: &'static meridian_vulkan::Shader,
+        halves: [u16; 4],
+        clarity: f32,
+        white: f32,
+    ) -> [u8; 4] {
+        const SIZE: u32 = 16;
+        let texel: Vec<u8> = halves.iter().flat_map(|h| h.to_le_bytes()).collect();
+        let behind = renderer
+            .import_memory(
+                &texel.repeat((SIZE * SIZE) as usize),
+                u32::from_le_bytes(*b"AB4H"),
+                (SIZE, SIZE),
+                SIZE as usize * 8,
+                false,
+            )
+            .expect("half backdrop uploads");
+        let shown = crate::gpu::texture(renderer, "light_parity", (16, 16)).expect("target");
+        let size = f64::from(SIZE);
+        let params = pane_params(
+            (size, size).into(),
+            (0.0, 0.0),
+            (size, size),
+            ([0.0; 4], 0.0),
+            Contrast::Light,
+            clarity,
+            white,
+        );
+        crate::scene::pass(renderer, shader, &params, Some(&behind), &shown).expect("draws");
+        let px = renderer
+            .read(
+                &shown,
+                Region {
+                    x: SIZE / 2,
+                    y: SIZE / 2,
+                    width: 1,
+                    height: 1,
+                },
+            )
+            .and_then(|r| r.rgba())
+            .expect("reads");
+        [px[0], px[1], px[2], px[3]]
+    }
+
+    #[test]
+    fn light_glass_direct_encoding_matches_reference_in_sdr_and_hdr() {
+        let mut renderer = renderer();
+        let cases: [([u16; 3], [f32; 3], f32, f32); 5] = [
+            ([0x0000, 0x0000, 0x0000], [0.0, 0.0, 0.0], 0.0, 1.0),
+            ([0x2800, 0x2c00, 0x3400], [0.03125, 0.0625, 0.25], 0.5, 1.0),
+            ([0x3400, 0x3800, 0x3000], [0.25, 0.5, 0.125], 0.5, 1.0),
+            ([0x3c00, 0x3c00, 0x3c00], [1.0, 1.0, 1.0], 1.0, 1.0),
+            ([0x2c00, 0x3000, 0x3400], [0.0625, 0.125, 0.25], 0.5, 0.25),
+        ];
+        for (halves, linear, clarity, white) in cases {
+            let expected = expected_light_glass(linear, clarity, white);
+            for shader in [&glass::SHADER, &glass_inside::SHADER] {
+                let got = sample_half_glass(
+                    &mut renderer,
+                    shader,
+                    [halves[0], halves[1], halves[2], 0x3c00],
+                    clarity,
+                    white,
+                );
+                for ch in 0..3 {
+                    assert!(
+                        got[ch].abs_diff(expected[ch]) <= 1,
+                        "{} clarity={clarity} white={white} ch={ch}: got {got:?}, expected {expected:?}",
+                        shader.name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn transparent_corners_outside_shape_exit_to_zero() {
+        const SIZE: u32 = 64;
+        let mut renderer = renderer();
+        let behind = renderer
+            .import_memory(
+                &[200u8, 120, 40, 255].repeat((SIZE * SIZE) as usize),
+                u32::from_le_bytes(*b"AB24"),
+                (SIZE, SIZE),
+                SIZE as usize * 4,
+                false,
+            )
+            .expect("backdrop uploads");
+        let shown = crate::gpu::texture(&mut renderer, "corner_exit", (64, 64)).expect("target");
+        let size = f64::from(SIZE);
+        let params = glass::Params {
+            bezel: 12.0,
+            bend: 10.0,
+            rimmed: 1.0,
+            ..pane_params(
+                (size, size).into(),
+                (0.0, 0.0),
+                (size, size - 8.0),
+                ([24.0; 4], 8.0),
+                Contrast::Light,
+                0.5,
+                1.0,
+            )
+        };
+        crate::scene::pass(
+            &mut renderer,
+            &glass::SHADER,
+            &params,
+            Some(&behind),
+            &shown,
+        )
+        .expect("draws");
+        for (x, y) in [(0, 0), (SIZE - 1, 0), (SIZE / 2, SIZE - 2)] {
+            let px = renderer
+                .read(
+                    &shown,
+                    Region {
+                        x,
+                        y,
+                        width: 1,
+                        height: 1,
+                    },
+                )
+                .and_then(|r| r.rgba())
+                .expect("reads");
+            assert_eq!(px, vec![0, 0, 0, 0], "pixel ({x}, {y}) should exit to zero");
+        }
+    }
 }
