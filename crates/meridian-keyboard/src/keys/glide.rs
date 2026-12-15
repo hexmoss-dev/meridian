@@ -68,12 +68,22 @@ impl Keys {
 
     pub(super) fn glides_from(&self, key: usize, at: (f32, f32), away: f32) -> bool {
         let field = self.seat.field();
-        letter(&self.grid.keys[key].key.action).is_some()
+        self.grid
+            .keys
+            .get(key)
+            .and_then(|placed| letter(&placed.key.action))
+            .is_some()
             && self
                 .key_width(key)
                 .is_some_and(|width| away > GLIDE_FROM * width)
             && self.key_at(at).is_some_and(|other| {
-                other != key && letter(&self.grid.keys[other].key.action).is_some()
+                other != key
+                    && self
+                        .grid
+                        .keys
+                        .get(other)
+                        .and_then(|placed| letter(&placed.key.action))
+                        .is_some()
             })
             && self.words.is_some()
             && self.modifiers_held() == Modifiers::NONE

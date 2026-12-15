@@ -88,8 +88,8 @@ impl Keys {
         self.roll_existing_presses();
 
         let key = self.key_at(at);
-        if let Some(index) = key {
-            let sound = crate::sound::for_action(&self.grid.keys[index].key.action);
+        if let Some(placed) = key.and_then(|index| self.grid.keys.get(index)) {
+            let sound = crate::sound::for_action(&placed.key.action);
             self.feedback(Haptic::Key, sound);
         }
         let id = self.pressed;
@@ -137,9 +137,15 @@ impl Keys {
         }
         for (key, moved) in rolled {
             self.let_go_of_key(key);
-            if self.grid.keys.get(key).map(|placed| &placed.key.action) == Some(&Action::Backspace)
-            {
+            let action = self
+                .grid
+                .keys
+                .get(key)
+                .map(|placed| placed.key.action.clone());
+            if action.as_ref().is_some_and(is_repeatable_action) {
                 self.stop_repeat();
+            }
+            if action == Some(Action::Backspace) {
                 self.backspace_once();
             } else {
                 self.type_key(key, moved);
@@ -148,7 +154,9 @@ impl Keys {
     }
 
     fn setup_press_key(&mut self, press: &mut Press, index: usize, id: u64) {
-        let placed = &self.grid.keys[index].key;
+        let Some(placed) = self.grid.keys.get(index).map(|placed| &placed.key) else {
+            return;
+        };
         let offers = !placed.offers().is_empty();
         let action = placed.action.clone();
         match action {
@@ -208,7 +216,15 @@ impl Keys {
         }
         let done = self.presses[idx].done;
         let single_finger = self.presses.len() == 1;
-        match self.grid.keys[key].key.action.clone() {
+        let Some(action) = self
+            .grid
+            .keys
+            .get(key)
+            .map(|placed| placed.key.action.clone())
+        else {
+            return;
+        };
+        match action {
             Action::Space if !done => self.slide_cursor(idx, at.0, dx, dy),
             Action::Backspace => self.delete_words(idx, key, dx, dy),
             Action::Text { .. }
@@ -221,6 +237,9 @@ impl Keys {
     }
 
     fn slide_chord(&mut self, idx: usize, at: (f32, f32)) {
+        if self.presses[idx].slide_shift && self.presses[idx].done {
+            return;
+        }
         let from = self.presses[idx].from;
         let moved_enough = (at.0 - from.0).hypot(at.1 - from.1) > NEAR;
         let origin_key = self.presses[idx].key;
@@ -324,8 +343,10 @@ impl Keys {
         if press.slide_shift
             && let Some(target) = press.chord_target
         {
-            self.previewed = None;
-            if !cancelled {
+            if self.previewed == Some(target) {
+                self.previewed = None;
+            }
+            if !cancelled && !press.done {
                 self.shift = Shift::Once;
                 self.type_key(target, 0);
             }
@@ -401,8 +422,19 @@ impl Keys {
         for press in &mut self.presses {
             if self.grid.holds(press.key) {
                 press.done = true;
+                if let Some(target) = press.chord_target.take()
+                    && self.previewed == Some(target)
+                {
+                    self.previewed = None;
+                }
             }
         }
+    }
+
+    pub(super) fn remap_presses(&mut self, old_grid: &Grid) {
+        remap_press_list(&mut self.presses, old_grid, &self.grid);
+        self.previewed = None;
+        self.put_accents_away();
     }
 
     pub(super) fn type_key(&mut self, key: usize, moved: i32) {
@@ -462,8 +494,10 @@ impl Keys {
         };
         self.let_go_of_key(key);
         self.feedback(Haptic::Press, crate::sound::PRESS);
+        let Some(placed) = self.grid.keys.get(key).map(|placed| &placed.key) else {
+            return;
+        };
         let upper = self.upper();
-        let placed = &self.grid.keys[key].key;
         let choices = placed
             .offers()
             .into_iter()
@@ -652,6 +686,31 @@ pub(super) fn previewed(key: &Key, upper: bool) -> Option<String> {
     match &key.action {
         Action::Text { plain, shifted } => Some(if upper { shifted } else { plain }.clone()),
         _ => None,
+    }
+}
+
+fn remap_press_list(presses: &mut [Press], old_grid: &Grid, new_grid: &Grid) {
+    for press in presses {
+        press.chord_target = None;
+        press.held = None;
+        let Some(old_key) = press.key else {
+            continue;
+        };
+        let mapped = (!press.done)
+            .then(|| old_grid.keys.get(old_key))
+            .flatten()
+            .and_then(|placed| {
+                new_grid
+                    .keys
+                    .iter()
+                    .position(|candidate| candidate.key.action == placed.key.action)
+            });
+        press.key = mapped;
+        if mapped.is_none() {
+            press.pressed = false;
+            press.done = true;
+            press.slide_shift = false;
+        }
     }
 }
 
@@ -1035,6 +1094,117 @@ mod tests {
                 (center_y - expected_y).abs() <= 1.0,
                 "{glyph:?}: vertical center {center_y} != {expected_y} ({placed:?})"
             );
+        }
+    }
+
+    fn press_on(key: usize, done: bool, slide_shift: bool) -> Press {
+        Press {
+            id: key as u64,
+            finger: Finger::Touch(i32::try_from(key).expect("key fits i32")),
+            key: Some(key),
+            from: (0.0, 0.0),
+            moved: 0,
+            done,
+            pressed: true,
+            held: None,
+            gliding: false,
+            path: Vec::new(),
+            offering: false,
+            sliding_cursor: false,
+            slide_anchor_x: 0.0,
+            chord_page: None,
+            chord_used: false,
+            chord_target: Some(key),
+            slide_shift,
+        }
+    }
+
+    #[test]
+    fn remap_press_list_keeps_held_modifiers_and_clears_oob_keys_on_cyrillic_and_number_row() {
+        use crate::{
+            keys::build_grid,
+            layout::{Extras, Modifier, Page, letters, page},
+        };
+        use xkbcommon::xkb;
+
+        let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        for (layout_name, digits) in [("us", true), ("ru", false), ("ua", false), ("ru", true)] {
+            let keymap = xkb::Keymap::new_from_names(
+                &ctx,
+                "evdev",
+                "pc105",
+                layout_name,
+                "",
+                None,
+                xkb::KEYMAP_COMPILE_NO_FLAGS,
+            )
+            .expect("keymap compiles");
+            let letter_rows = letters(&keymap, 0);
+            let extras = Extras {
+                keys: false,
+                digits,
+            };
+            let letters_grid = build_grid(
+                &page(Page::Letters, &letter_rows, 2, extras),
+                false,
+                (580.0, 240.0),
+            );
+            let numbers_grid = build_grid(
+                &page(Page::Numbers, &letter_rows, 2, extras),
+                false,
+                (580.0, 240.0),
+            );
+            assert!(
+                letters_grid.keys.len() > numbers_grid.keys.len(),
+                "{layout_name} digits={digits}: letters {} must exceed numbers {}",
+                letters_grid.keys.len(),
+                numbers_grid.keys.len()
+            );
+
+            let ctrl_idx = letters_grid
+                .keys
+                .iter()
+                .position(|p| p.key.action == Action::Modifier(Modifier::Control))
+                .expect("ctrl on letters");
+            let shift_idx = letters_grid
+                .keys
+                .iter()
+                .position(|p| p.key.action == Action::Shift)
+                .expect("shift on letters");
+            let right_idx = letters_grid
+                .keys
+                .iter()
+                .position(|p| p.key.action == Action::Control(Control::Right))
+                .expect("right arrow on letters");
+            assert!(
+                right_idx >= numbers_grid.keys.len(),
+                "{layout_name} digits={digits}: right_idx={right_idx} must be OOB on numbers ({})",
+                numbers_grid.keys.len()
+            );
+
+            let mut presses = vec![
+                press_on(ctrl_idx, false, false),
+                press_on(shift_idx, false, true),
+                press_on(right_idx, true, false),
+            ];
+            remap_press_list(&mut presses, &letters_grid, &numbers_grid);
+
+            // Held Ctrl remaps to its new index on Page::Numbers.
+            let mapped_ctrl = presses[0].key.expect("ctrl remapped");
+            assert_eq!(
+                numbers_grid.keys[mapped_ctrl].key.action,
+                Action::Modifier(Modifier::Control)
+            );
+            assert!(presses[0].pressed && !presses[0].done);
+            assert_eq!(presses[0].chord_target, None);
+
+            // Shift does not exist on Page::Numbers so it is invalidated cleanly.
+            assert_eq!(presses[1].key, None);
+            assert!(!presses[1].pressed && presses[1].done && !presses[1].slide_shift);
+
+            // Rolled out-of-bounds bottom-row Right arrow is cleared so moved()/held_long() cannot panic.
+            assert_eq!(presses[2].key, None);
+            assert!(!presses[2].pressed && presses[2].done);
         }
     }
 }

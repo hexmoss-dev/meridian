@@ -362,10 +362,13 @@ impl Keys {
     }
 
     fn build(&mut self, (rows, _, split): &Built, clear_presses: bool) {
+        let new_grid = build_grid(rows, *split, self.grid.size);
+        let old_grid = std::mem::replace(&mut self.grid, new_grid);
         if clear_presses {
             self.let_go_of_presses();
+        } else {
+            self.remap_presses(&old_grid);
         }
-        self.grid = build_grid(rows, *split, self.grid.size);
         self.letter_keys = None;
     }
 
