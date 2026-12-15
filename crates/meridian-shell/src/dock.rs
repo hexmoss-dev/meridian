@@ -780,19 +780,20 @@ impl Row {
         ));
     }
 
-    fn pointed(&mut self, at: Option<f32>) {
+    fn pointed(&mut self, at: Option<f32>) -> bool {
         let Some(x) = at else {
             if !std::mem::take(&mut self.pointer_inside) {
-                return;
+                return false;
             }
-            if self.menu.is_none() {
+            if self.menu.is_none() && Self::magnifies() {
                 self.zoom_to(false);
             }
             self.hovered = None;
             self.hide_soon();
-            return;
+            return true;
         };
-        if !self.pointer_inside {
+        let entered = !self.pointer_inside;
+        if entered {
             self.pointer_inside = true;
             if self.visibility != Visibility::Always {
                 self.reveal(true);
@@ -800,10 +801,13 @@ impl Row {
         }
         // An open menu holds the icons at rest, so that it stays by its
         // own, and none grows while one is dragged.
-        if self.menu.is_none() && !self.dragging() {
+        if self.menu.is_none() && !self.dragging() && Self::magnifies() {
+            let moved = self.pointer != Some(x) || !self.zoom;
             self.pointer = Some(x);
             self.zoom_to(true);
+            return entered || moved;
         }
+        entered
     }
 
     fn step(&self, dx: f32, dy: f32) {
@@ -845,16 +849,20 @@ impl Row {
         self.refresh();
     }
 
-    fn hovered(&mut self, key: String, over: bool) {
+    fn hovered(&mut self, key: String, over: bool) -> bool {
         if !over {
-            self.under.take_if(|under| *under == key);
-            self.hovered.take_if(|hovered| *hovered == key);
-        } else if self.under.as_ref() != Some(&key) {
+            let took_under = self.under.take_if(|under| *under == key).is_some();
+            let took_hovered = self.hovered.take_if(|hovered| *hovered == key).is_some();
+            return took_under || took_hovered;
+        }
+        if self.under.as_ref() != Some(&key) {
             if self.menu.is_none() && !self.dragging() {
                 self.hovered = Some(key.clone());
             }
             self.under = Some(key);
+            return true;
         }
+        false
     }
 
     fn overview(&mut self, open: bool) {
@@ -892,9 +900,13 @@ impl Row {
 
     fn update_interaction(&mut self, message: Message) {
         match message {
-            Message::Pointer(at) => self.pointed(at),
+            Message::Pointer(at) => {
+                let _ = self.pointed(at);
+            }
             Message::Zoomed => self.zooming = None,
-            Message::Hovered(key, over) => self.hovered(key, over),
+            Message::Hovered(key, over) => {
+                let _ = self.hovered(key, over);
+            }
             Message::Pressed(key) => self.pressed(&key),
             Message::Rested(key) => self.rested(&key),
             Message::Secondary(key) => self.open_menu(key),
@@ -935,6 +947,25 @@ impl Component for Row {
 
     fn choices(&self, session: Choices) -> Choices {
         session.for_shell()
+    }
+
+    fn update_changed(&mut self, message: Message) -> bool {
+        let changed = match message {
+            Message::Moved => self.window_moved(),
+            Message::Pointer(at) => self.pointed(at),
+            Message::Hovered(key, over) => self.hovered(key, over),
+            Message::FileDragged(phase) if phase != meridian_toolkit::DragPhase::Began => {
+                return false;
+            }
+            other => {
+                self.update(other);
+                return true;
+            }
+        };
+        if changed {
+            self.settle();
+        }
+        changed
     }
 
     fn update(&mut self, message: Message) {

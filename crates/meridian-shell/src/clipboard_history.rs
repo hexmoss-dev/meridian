@@ -353,6 +353,32 @@ impl Component for Card {
         session.for_shell()
     }
 
+    fn update_changed(&mut self, message: Message) -> bool {
+        match message {
+            Message::Focused(_, false) => false,
+            Message::Changed => self.open.is_some(),
+            Message::Focused(index, true) => {
+                if let Some(open) = &mut self.open {
+                    let changed = open.chosen != index;
+                    open.chosen = index;
+                    changed
+                } else {
+                    false
+                }
+            }
+            Message::Close => {
+                let was_open = self.open.is_some();
+                self.close();
+                was_open
+            }
+            Message::Forget | Message::Clear if self.open.is_none() => false,
+            other => {
+                self.update(other);
+                true
+            }
+        }
+    }
+
     fn update(&mut self, message: Message) {
         match message {
             Message::Open(at) => {

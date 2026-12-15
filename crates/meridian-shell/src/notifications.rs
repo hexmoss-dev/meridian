@@ -597,6 +597,7 @@ impl Notifications {
     }
 
     fn changed(&self) {
+        self.emit(LOCK_SCREEN, "Changed", &());
         for changed in self.followers.borrow().iter() {
             changed();
         }

@@ -590,6 +590,44 @@ impl Shots {
 impl Component for Shots {
     type Message = Message;
 
+    fn update_changed(&mut self, message: Message) -> bool {
+        match message {
+            Message::OpenFailed => {
+                self.opening = false;
+                return false;
+            }
+            Message::Pointed(_, None) => return false,
+            Message::Pointed(index, Some((x, y))) => {
+                return self
+                    .tool
+                    .as_mut()
+                    .is_some_and(|tool| tool.hover(index, (f64::from(x), f64::from(y))));
+            }
+            Message::Key(ref keystroke) if !keystroke.pressed || self.tool.is_none() => {
+                return false;
+            }
+            Message::Close if self.tool.is_none() => return false,
+            other => {
+                if self.tool.is_none()
+                    && !matches!(
+                        other,
+                        Message::Open { .. }
+                            | Message::Opened { .. }
+                            | Message::Shoot { .. }
+                            | Message::RecordScreen
+                            | Message::Pictured(..)
+                            | Message::Copied(..)
+                            | Message::Take(_)
+                    )
+                {
+                    return false;
+                }
+                self.update(other);
+            }
+        }
+        true
+    }
+
     fn update(&mut self, message: Message) {
         match message {
             Message::Open { connector, video } => self.open(connector, video),
@@ -765,7 +803,7 @@ impl Tool {
                 return self.touched(index, touch, screenshots, sender);
             }
             Message::Pointed(index, Some((x, y))) => {
-                self.hover(index, (f64::from(x), f64::from(y)));
+                let _ = self.hover(index, (f64::from(x), f64::from(y)));
             }
             Message::Key(keystroke) => return self.key(&keystroke),
             Message::Video(video) => self.switch_video(video),
@@ -1123,18 +1161,25 @@ impl Tool {
         self.take_when_pictured.take().map(Message::Take)
     }
 
-    fn hover(&mut self, index: usize, at: (f64, f64)) {
+    fn hover(&mut self, index: usize, at: (f64, f64)) -> bool {
         let display = &self.displays[index];
-        self.hovered = match self.mode {
+        let hovered = match self.mode {
             Mode::Window => display
                 .window_at(at.0, at.1)
                 .map(|window| (index, window.area)),
             Mode::Screen => Some((index, display.whole())),
             Mode::Selection => None,
         };
+        let mut changed = self.hovered != hovered;
+        self.hovered = hovered;
         if self.drag.is_none() {
-            self.cursors[index] = self.cursor_at(index, at);
+            let cursor = self.cursor_at(index, at);
+            if self.cursors[index] != cursor {
+                self.cursors[index] = cursor;
+                changed = true;
+            }
         }
+        changed
     }
 
     fn write(&mut self) {

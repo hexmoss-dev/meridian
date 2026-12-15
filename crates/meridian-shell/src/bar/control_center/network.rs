@@ -1030,7 +1030,7 @@ async fn vpns(
             let about = settings.get("connection")?;
             let kind: String = get(about, "type")?;
             VPN_TYPES.contains(&kind.as_str()).then(|| Vpn {
-                name: get(about, "id").unwrap_or_else(|| "VPN".to_owned()),
+                name: get(about, "id").unwrap_or_else(|| tr!("vpn")),
                 active: up.remove(&path),
                 path,
             })

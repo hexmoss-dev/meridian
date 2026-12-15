@@ -39,7 +39,7 @@ const PRESSED: Filter = Filter {
 };
 
 impl Row {
-    fn magnifies() -> bool {
+    pub(super) fn magnifies() -> bool {
         Self::image_size() > Self::icon_size()
     }
 
@@ -167,10 +167,13 @@ impl Row {
             .input_region();
         let length = self.length();
         let apps = Self::has_applet("apps");
-        overlay![area, content]
-            .expand()
-            .on_sized(Message::Sized)
-            .on_pointer(move |at| Message::Pointer(at.map(|at| on.along(at).min(length))))
+        let surface = overlay![area, content].expand().on_sized(Message::Sized);
+        let surface = if Self::magnifies() {
+            surface.on_pointer(move |at| Message::Pointer(at.map(|at| on.along(at).min(length))))
+        } else {
+            surface.on_hover(|inside| Message::Pointer(inside.then_some(0.0)))
+        };
+        surface
             .on_wheel(Message::Wheel)
             .on_drop(move |carry| shuffle::carried(apps, &carry))
             .into()
@@ -332,7 +335,7 @@ impl Row {
             .on_touch_long_press(Message::Secondary(secondary.clone()))
             .on_secondary_press(move |_, _| Message::Secondary(secondary.clone()))
             .on_middle_press(Message::Middle(middle))
-            .on_pointer(move |at| Message::Hovered(hovered.clone(), at.is_some()))
+            .on_hover(move |on| Message::Hovered(hovered.clone(), on))
             .into();
         inner = item.named_for_readers(inner);
         if item.kind == Kind::Program {

@@ -5445,6 +5445,42 @@ fn the_lock_screen_is_told_how_many_wait_from_the_apps_it_may_show() {
 }
 
 #[test]
+fn the_lock_screen_is_signaled_when_notifications_change() {
+    let center = Center::start();
+    let connection = center.session.session_bus().connect();
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .sender("org.freedesktop.Notifications")
+        .expect("sender")
+        .interface("io.github.meridian_de.Notifications")
+        .expect("interface")
+        .path("/org/freedesktop/Notifications")
+        .expect("path")
+        .member("Changed")
+        .expect("member")
+        .build();
+    let signals = zbus::blocking::MessageIterator::for_match_rule(rule, &connection, None)
+        .expect("lock screen signals");
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = Arc::clone(&count);
+    let _watcher = thread::spawn(move || {
+        for message in signals.flatten() {
+            if message
+                .header()
+                .member()
+                .is_some_and(|member| member == "Changed")
+            {
+                seen.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    });
+    let _notifier = Notifier::send_from(&center.session, "Tester", false);
+    wait_until("lock screen Changed signal after Notify", || {
+        count.load(Ordering::Relaxed) >= 1
+    });
+}
+
+#[test]
 fn an_app_s_notifications_go_together_until_all_are_asked_for() {
     // Under the newest of three from Tester, below one from Other.
     const MORE: (i32, i32) = (757, 529);

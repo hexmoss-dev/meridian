@@ -149,10 +149,11 @@ impl Bars {
         })]
         .min_size(0.0, tall)
         .animate(SPRING)
-        .on_pointer(move |at| {
-            Message::Switcher(match at {
-                Some(_) => Event::Moved,
-                None => Event::Left(left.clone()),
+        .on_hover(move |on| {
+            Message::Switcher(if on {
+                Event::Moved
+            } else {
+                Event::Left(left.clone())
             })
         })
         .on_middle_press(Message::Switcher(Event::Overview))
@@ -285,33 +286,46 @@ impl Bars {
         residents
     }
 
-    pub(super) fn switcher_heard(&mut self, event: Event) {
+    pub(super) fn switcher_heard(&mut self, event: Event) -> bool {
         let shell = Rc::clone(&self.shell);
         let wayland = &shell.wayland;
         match event {
             Event::Pointed(output, name, opens) => {
-                if opens {
-                    self.switcher.looked_into = Some((output.clone(), name.clone()));
-                }
-                self.switcher.pointed = Some((output, name));
+                let target = Some((output, name));
+                let looked = if opens {
+                    let changed = self.switcher.looked_into != target;
+                    self.switcher.looked_into.clone_from(&target);
+                    changed
+                } else {
+                    false
+                };
+                let pointed = self.switcher.pointed != target;
+                self.switcher.pointed = target;
+                return looked || pointed;
             }
             Event::Unpointed(output, name) => {
                 if self.switcher.pointed == Some((output, name)) {
                     self.switcher.pointed = None;
+                    return true;
                 }
+                return false;
             }
             Event::Left(output) => {
                 let on = |kept: &Option<(String, String)>| {
                     kept.as_ref().is_some_and(|(on, _)| *on == output)
                 };
+                let mut changed = false;
                 if on(&self.switcher.looked_into) {
                     self.switcher.looked_into = None;
+                    changed = true;
                 }
                 if on(&self.switcher.pointed) {
                     self.switcher.pointed = None;
+                    changed = true;
                 }
+                return changed;
             }
-            Event::Moved => {}
+            Event::Moved => return false,
             Event::Go(output, name) => {
                 self.switcher.looked_into = None;
                 dots::go_to(wayland, &output, &name);
@@ -338,7 +352,7 @@ impl Bars {
             Event::App(app_id, choice) => {
                 self.menu_closed();
                 let Some(app) = self.shell.apps.for_app_id(&app_id) else {
-                    return;
+                    return true;
                 };
                 match choice {
                     AppChoice::NewWindow => apps::launch(&app, true),
@@ -348,6 +362,7 @@ impl Bars {
             }
             Event::Overview => meridian_control::tell("overview toggle"),
         }
+        true
     }
 }
 
@@ -380,10 +395,11 @@ fn segment(
             .on_touch_press(OVERVIEW)
     };
     segment
-        .on_pointer(move |at| {
-            Message::Switcher(match at {
-                Some(_) => Event::Pointed(on.clone(), name.clone(), opens),
-                None => Event::Unpointed(on.clone(), name.clone()),
+        .on_hover(move |hover| {
+            Message::Switcher(if hover {
+                Event::Pointed(on.clone(), name.clone(), opens)
+            } else {
+                Event::Unpointed(on.clone(), name.clone())
             })
         })
         .spring_loaded(move |carried| {

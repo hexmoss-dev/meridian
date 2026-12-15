@@ -731,6 +731,14 @@ impl Component for Bars {
         .collect()
     }
 
+    fn update_changed(&mut self, message: Message) -> bool {
+        if let Message::Switcher(event) = message {
+            return self.switcher_heard(event);
+        }
+        self.update(message);
+        true
+    }
+
     fn update(&mut self, message: Message) {
         match message {
             Message::Windows
@@ -801,7 +809,9 @@ impl Component for Bars {
             Message::Rested(output, name) => dots::go_to(&self.shell.wayland, &output, &name),
             Message::LeftOut(output, lane, run, left) => self.left_out(&output, lane, run, left),
             Message::More(output, lane) => self.more(&output, lane),
-            Message::Switcher(event) => self.switcher_heard(event),
+            Message::Switcher(event) => {
+                let _ = self.switcher_heard(event);
+            }
             Message::MenuClosed => self.menu_closed(),
             Message::Chose(choice) => self.chose(choice),
             Message::Turn(months) => self.turn(months),
