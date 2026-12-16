@@ -23,7 +23,7 @@ use std::{
 
 use meridian_config::groups;
 use meridian_desktop::DesktopEntry;
-use meridian_pages::{Needs, Page};
+use meridian_pages::Page;
 use meridian_toolkit::{
     Align, Axis, Context, Font, Insets, Keysym, MenuItem, Paint, Sender, Spring, View, WidgetInput,
     WidgetLayout, WidgetLook, WidgetMotion, column, empty, entry, icon, label, lazy_grid, menu,
@@ -763,10 +763,10 @@ impl Card {
     }
 
     fn lists(&self, page: &Page) -> bool {
-        match page.needs() {
-            Needs::Nothing => true,
-            Needs::Modem => self.shell.modem.get(),
-        }
+        self.shell
+            .availability
+            .get()
+            .lists_page(page, self.shell.modem.get())
     }
 
     fn display(&self) -> Option<&Output> {

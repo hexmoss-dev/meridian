@@ -236,8 +236,8 @@ impl Network {
                 })
     }
 
-    pub(super) fn shows(&self) -> bool {
-        self.snapshot.wifi_device.is_some() || !self.snapshot.links.is_empty()
+    pub(super) fn shows(&self, wifi_available: bool) -> bool {
+        (wifi_available && self.snapshot.wifi_device.is_some()) || !self.snapshot.links.is_empty()
     }
 
     pub(super) fn settings_page(&self) -> &'static str {
@@ -443,8 +443,12 @@ impl Bars {
         }
         snapshot.points = strongest_access_points(&snapshot.in_reach, &snapshot.active_point);
         network.active_point.replace(snapshot.active_point.clone());
+        let has_wifi = snapshot.wifi_device.is_some();
         network.snapshot = snapshot;
         network.sort_modem_links();
+        if has_wifi {
+            self.shell.update_availability(|avail| avail.wifi = true);
+        }
         self.set_up_mobile_data();
     }
 

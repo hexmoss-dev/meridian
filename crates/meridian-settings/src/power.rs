@@ -268,7 +268,7 @@ impl Power {
                     .key("battery-history")
                     .into(),
             );
-            groups.push(Self::low_battery_section());
+            groups.push(self.low_battery_section());
         }
         groups.push(Self::screen_section(handheld));
         if !handheld {
@@ -297,33 +297,34 @@ impl Power {
         section(tr!("power-mode")).rows(rows).key("mode").into()
     }
 
-    fn low_battery_section() -> View<Shown> {
+    fn low_battery_section(&self) -> View<Shown> {
+        let mut rows = vec![config::number_choices::<groups::Power>(
+            |power| &mut power.low_battery_level,
+            "low-battery-level",
+            tr!("low-at"),
+            tr!("a-notification-warns-of-it"),
+            &LOW_LEVELS,
+            percentage,
+        )];
+        if self.offered.iter().any(|mode| mode == "power-saver") {
+            rows.push(config::switch::<groups::Power>(
+                |power| &mut power.low_battery_power_saver,
+                "low-battery-power-saver",
+                tr!("power-saver-when-low"),
+                tr!("until-the-computer-is-plugged-in"),
+            ));
+        }
+        rows.push(config::number_choices::<groups::Power>(
+            |power| &mut power.critical_battery_level,
+            "critical-battery-level",
+            tr!("critical-at"),
+            tr!("a-notification-warns-again"),
+            &CRITICAL_LEVELS,
+            percentage,
+        ));
         section(tr!("low-battery"))
             .description(tr!("while-the-computer-runs-on-its"))
-            .rows([
-                config::number_choices::<groups::Power>(
-                    |power| &mut power.low_battery_level,
-                    "low-battery-level",
-                    tr!("low-at"),
-                    tr!("a-notification-warns-of-it"),
-                    &LOW_LEVELS,
-                    percentage,
-                ),
-                config::switch::<groups::Power>(
-                    |power| &mut power.low_battery_power_saver,
-                    "low-battery-power-saver",
-                    tr!("power-saver-when-low"),
-                    tr!("until-the-computer-is-plugged-in"),
-                ),
-                config::number_choices::<groups::Power>(
-                    |power| &mut power.critical_battery_level,
-                    "critical-battery-level",
-                    tr!("critical-at"),
-                    tr!("a-notification-warns-again"),
-                    &CRITICAL_LEVELS,
-                    percentage,
-                ),
-            ])
+            .rows(rows)
             .key("low")
             .into()
     }
@@ -1731,5 +1732,38 @@ mod tests {
         // Leaving the plot clears the hovered sample once; repeated None does not rebuild.
         assert!(page.update_changed(&ui, &Shown::Power(Message::GraphPointer(None))));
         assert!(!page.update_changed(&ui, &Shown::Power(Message::GraphPointer(None))));
+    }
+
+    #[test]
+    fn power_omits_daemon_backed_controls_when_ppd_and_upower_are_absent() {
+        let mut app = AppDriver::with_size(800.0, 900.0, |sender| PowerHarness {
+            page: Power::new(&sender, None),
+            ui: Ui::default(),
+            ignore_results: false,
+        });
+        assert!(!app.shows("Power Mode"));
+        assert!(!app.shows("Battery"));
+        assert!(!app.shows("Power Saver When Low"));
+        assert!(app.shows("Blank Screen Delay"));
+
+        // Battery without power-profiles-daemon shows low-battery thresholds without power saver.
+        app.send(Shown::Power(Message::Battery(Some(Charge {
+            percentage: 60.0,
+            state: 2,
+            to_empty: 3600,
+            to_full: 0,
+            energy_rate: 0.0,
+        }))));
+        assert!(app.shows("Low At"));
+        assert!(app.shows("Critical At"));
+        assert!(!app.shows("Power Saver When Low"));
+
+        // Adding power-saver profile restores the Power Saver When Low control.
+        app.send(Shown::Power(Message::Modes {
+            offered: vec!["power-saver".to_owned(), "balanced".to_owned()],
+            active: Some("balanced".to_owned()),
+        }));
+        assert!(app.shows("Power Mode"));
+        assert!(app.shows("Power Saver When Low"));
     }
 }

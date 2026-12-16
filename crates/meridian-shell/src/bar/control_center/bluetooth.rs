@@ -141,11 +141,19 @@ impl Bars {
                 if self.center.airplane && bluetooth.powered() {
                     bluetooth.set_powered(false);
                 }
+                if bluetooth.shows() {
+                    self.shell
+                        .update_availability(|avail| avail.bluetooth = true);
+                }
             }
             BluetoothEvent::Changed(objects) => {
                 bluetooth.objects = objects;
                 bluetooth.switched = None;
                 bluetooth.shown = bluetooth.read();
+                if bluetooth.shows() {
+                    self.shell
+                        .update_availability(|avail| avail.bluetooth = true);
+                }
             }
             BluetoothEvent::Switch => bluetooth.set_powered(!bluetooth.powered()),
             // Connecting can take a while; the list follows once `BlueZ`

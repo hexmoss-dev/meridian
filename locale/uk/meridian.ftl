@@ -1677,3 +1677,9 @@ count-recording =
         [many] { $count } записують
        *[other] { $count } записують
     }
+streaming-not-installed = Трансляцію не встановлено
+install-streaming-to-use = Встановіть meridian-stream, щоб транслювати дисплеї між комп'ютерами.
+bluetooth-unavailable = Bluetooth недоступний
+bluetooth-service-or-adapter-missing = Встановіть підтримку Bluetooth і підключіть адаптер, щоб користуватися Bluetooth.
+wifi-unavailable = Wi-Fi недоступний
+wifi-service-or-adapter-missing = Встановіть NetworkManager і підключіть бездротовий адаптер, щоб користуватися Wi-Fi.
