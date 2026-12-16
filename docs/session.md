@@ -36,7 +36,7 @@ crash in one never takes the others down, and systemd brings it back.
 | `meridian-shell` | The panel, the dock, the Control Center, Search and the apps, notifications, the screenshot tool and the pickers |
 | `meridian-lock` | The lock screen, ready before it is needed |
 | `meridian-polkit-agent` | The password dialog polkit asks for, and the keyring's prompts |
-| `meridian-keyboard` | The on-screen keyboard, which the compositor slides up for a text field touched |
+| `meridian-keyboard` | The on-screen keyboard, opened from a screen-edge pull or the panel toggle |
 | `meridian-keyring` | The secret store and ssh agent; started by its sockets |
 | `meridian-daemon` | Sound, the desktop's sounds and display brightness, over D-Bus; started when first asked |
 | `meridian-portal` | `xdg-desktop-portal-meridian`, the portal backend; started when first asked |
