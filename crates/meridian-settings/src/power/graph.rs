@@ -20,12 +20,19 @@ const STATE_PENDING_CHARGE: u32 = 5;
 
 const DAY_SECS: u64 = 86_400;
 const WEEK_SECS: u64 = 604_800;
-const DAY_RESOLUTION: u32 = 120;
-const WEEK_RESOLUTION: u32 = 168;
+const DAY_LOOKBACK_SECS: u64 = 12 * 3_600;
+const WEEK_LOOKBACK_SECS: u64 = DAY_SECS;
+// Keeps 12 min buckets across 36 h and 1 h buckets across 8 d when fetching pre-window anchors.
+const DAY_QUERY_RESOLUTION: u32 = 180;
+const WEEK_QUERY_RESOLUTION: u32 = 192;
 // UPower only records a charge sample on 1% steps or state changes; standby drain
-// routinely spans 8-10 h overnight in 24 h view and ~24 h in 7 d view.
-const DAY_MAX_GAP_SECS: u64 = 12 * 3_600;
+// and charge-limit holds routinely span 12-16 h in 24 h view and ~24 h in 7 d view.
+const DAY_MAX_GAP_SECS: u64 = 18 * 3_600;
 const WEEK_MAX_GAP_SECS: u64 = 36 * 3_600;
+// Daemon restarts, reboots, and brief suspends emit (time, 0, 0) sentinels across
+// seconds to minutes; split only when elapsed time represents a powered-off gap.
+const DAY_SENTINEL_SPLIT_SECS: u64 = 30 * 60;
+const WEEK_SENTINEL_SPLIT_SECS: u64 = 2 * 3_600;
 
 const PLOT_HEIGHT: f32 = 140.0;
 // Aligns the 100% and 0% gridlines with the vertical centers of the y-axis labels
@@ -65,10 +72,17 @@ impl HistoryRange {
         }
     }
 
-    pub(crate) const fn resolution(self) -> u32 {
+    pub(crate) const fn query_timespan_secs(self) -> u64 {
         match self {
-            Self::Day => DAY_RESOLUTION,
-            Self::Week => WEEK_RESOLUTION,
+            Self::Day => DAY_SECS + DAY_LOOKBACK_SECS,
+            Self::Week => WEEK_SECS + WEEK_LOOKBACK_SECS,
+        }
+    }
+
+    pub(crate) const fn query_resolution(self) -> u32 {
+        match self {
+            Self::Day => DAY_QUERY_RESOLUTION,
+            Self::Week => WEEK_QUERY_RESOLUTION,
         }
     }
 
@@ -76,6 +90,13 @@ impl HistoryRange {
         match self {
             Self::Day => DAY_MAX_GAP_SECS,
             Self::Week => WEEK_MAX_GAP_SECS,
+        }
+    }
+
+    const fn sentinel_split_secs(self) -> u64 {
+        match self {
+            Self::Day => DAY_SENTINEL_SPLIT_SECS,
+            Self::Week => WEEK_SENTINEL_SPLIT_SECS,
         }
     }
 
@@ -151,6 +172,7 @@ pub(crate) fn now_unix() -> u64 {
     u64::try_from(jiff::Timestamp::now().as_second()).unwrap_or(0)
 }
 
+#[derive(Clone, Copy)]
 enum TimeEntry {
     Valid { value: f64, state: u32 },
     Sentinel,
@@ -183,90 +205,172 @@ fn pick_time_entry(entries: &[(u32, f64, u32)]) -> TimeEntry {
     }
 }
 
-fn sample_from_entry(
-    time: u64,
-    value: f64,
-    state: u32,
-    gap_pending: bool,
-    current: &[Sample],
-) -> Sample {
-    let charging = if state == STATE_UNKNOWN {
-        !gap_pending && current.last().is_some_and(|last| last.charging)
+fn charging_for(state: u32, prev_charging: bool, split: bool) -> bool {
+    if state == STATE_UNKNOWN {
+        !split && prev_charging
     } else {
         matches!(
             state,
             STATE_CHARGING | STATE_FULLY_CHARGED | STATE_PENDING_CHARGE
         )
-    };
-    Sample {
-        time,
-        percentage: value.clamp(0.0, 100.0) as f32,
-        charging,
     }
 }
 
-pub(crate) fn sanitize(mut raw: Vec<(u32, f64, u32)>, range: HistoryRange, now: u64) -> History {
-    let window_end = now;
-    let window_start = window_end.saturating_sub(range.timespan_secs());
-    raw.truncate(MAX_HISTORY_SAMPLES);
-    raw.sort_unstable_by_key(|&(time, ..)| time);
+struct Sanitizer {
+    window_start: u64,
+    max_gap: u64,
+    sentinel_split: u64,
+    pre_window: Option<Sample>,
+    runs: Vec<Vec<Sample>>,
+    current: Vec<Sample>,
+    gap_pending: bool,
+}
 
-    let mut runs: Vec<Vec<Sample>> = Vec::new();
-    let mut current: Vec<Sample> = Vec::new();
-    let mut gap_pending = false;
-
-    for group in raw.chunk_by(|a, b| a.0 == b.0) {
-        let time = u64::from(group[0].0);
-        if time == 0 || time < window_start {
-            continue;
+impl Sanitizer {
+    fn new(window_start: u64, range: HistoryRange) -> Self {
+        Self {
+            window_start,
+            max_gap: range.max_gap_secs(),
+            sentinel_split: range.sentinel_split_secs(),
+            pre_window: None,
+            runs: Vec::new(),
+            current: Vec::new(),
+            gap_pending: false,
         }
-        match pick_time_entry(group) {
-            TimeEntry::Sentinel => gap_pending = true,
+    }
+
+    fn should_split(&self, prev_time: u64, next_time: u64) -> bool {
+        let gap = next_time.saturating_sub(prev_time);
+        gap > self.max_gap || (self.gap_pending && gap >= self.sentinel_split)
+    }
+
+    fn feed(&mut self, time: u64, entry: TimeEntry) {
+        match entry {
             TimeEntry::Ignore => {}
+            TimeEntry::Sentinel => self.gap_pending = true,
+            TimeEntry::Valid { value, state } if time < self.window_start => {
+                let split = self
+                    .pre_window
+                    .is_some_and(|pre| self.should_split(pre.time, time));
+                let prev_charging = self.pre_window.is_some_and(|pre| pre.charging);
+                self.pre_window = Some(Sample {
+                    time,
+                    percentage: value.clamp(0.0, 100.0) as f32,
+                    charging: charging_for(state, prev_charging, split),
+                });
+                self.gap_pending = false;
+            }
             TimeEntry::Valid { value, state } => {
-                let sample = sample_from_entry(time, value, state, gap_pending, &current);
-                push_sample(
-                    &mut runs,
-                    &mut current,
-                    sample,
-                    gap_pending,
-                    range.max_gap_secs(),
-                );
-                gap_pending = false;
+                self.push_in_window(time, value, state);
             }
         }
     }
-    if !current.is_empty() {
-        runs.push(current);
+
+    fn push_in_window(&mut self, time: u64, value: f64, state: u32) {
+        if self.runs.is_empty() && self.current.is_empty() {
+            self.maybe_anchor_left(time, value);
+        }
+        if let Some(last) = self.current.last_mut()
+            && time == last.time
+        {
+            let charging = charging_for(state, last.charging, false);
+            *last = Sample {
+                time,
+                percentage: value.clamp(0.0, 100.0) as f32,
+                charging,
+            };
+            self.gap_pending = false;
+            return;
+        }
+        let split = self
+            .current
+            .last()
+            .is_some_and(|last| self.should_split(last.time, time));
+        let prev_charging = self.current.last().is_some_and(|last| last.charging);
+        let sample = Sample {
+            time,
+            percentage: value.clamp(0.0, 100.0) as f32,
+            charging: charging_for(state, prev_charging, split),
+        };
+        if split {
+            self.runs.push(std::mem::take(&mut self.current));
+        }
+        self.current.push(sample);
+        self.gap_pending = false;
     }
+
+    fn maybe_anchor_left(&mut self, first_time: u64, first_value: f64) {
+        let Some(pre) = self.pre_window.take() else {
+            return;
+        };
+        if first_time <= self.window_start || self.should_split(pre.time, first_time) {
+            return;
+        }
+        let span = (first_time - pre.time) as f64;
+        let elapsed = (self.window_start - pre.time) as f64;
+        let target = first_value.clamp(0.0, 100.0);
+        let pct = (f64::from(pre.percentage)
+            + (target - f64::from(pre.percentage)) * (elapsed / span))
+            .clamp(0.0, 100.0) as f32;
+        self.current.push(Sample {
+            time: self.window_start,
+            percentage: pct,
+            charging: pre.charging,
+        });
+        self.gap_pending = false;
+    }
+
+    fn append_live(&mut self, now: u64, live: Option<(f64, u32)>) {
+        let Some((value, state)) = live else {
+            return;
+        };
+        if !value.is_finite() || (state == STATE_UNKNOWN && value <= 0.0) {
+            return;
+        }
+        let has_prior =
+            !self.current.is_empty() || !self.runs.is_empty() || self.pre_window.is_some();
+        if !has_prior || self.current.last().is_some_and(|last| now <= last.time) {
+            return;
+        }
+        self.push_in_window(now, value, state);
+    }
+
+    fn finish(mut self) -> Vec<Vec<Sample>> {
+        if !self.current.is_empty() {
+            self.runs.push(self.current);
+        }
+        self.runs
+    }
+}
+
+pub(crate) fn sanitize(
+    mut raw: Vec<(u32, f64, u32)>,
+    range: HistoryRange,
+    now: u64,
+    live: Option<(f64, u32)>,
+) -> History {
+    let window_end = now;
+    let window_start = window_end.saturating_sub(range.timespan_secs());
+    raw.sort_unstable_by_key(|&(time, ..)| std::cmp::Reverse(time));
+    raw.truncate(MAX_HISTORY_SAMPLES);
+    raw.reverse();
+
+    let mut sanitizer = Sanitizer::new(window_start, range);
+    for group in raw.chunk_by(|a, b| a.0 == b.0) {
+        let time = u64::from(group[0].0);
+        if time == 0 {
+            continue;
+        }
+        sanitizer.feed(time, pick_time_entry(group));
+    }
+    sanitizer.append_live(window_end, live);
 
     History {
         range,
         window_start,
         window_end,
-        runs,
+        runs: sanitizer.finish(),
     }
-}
-
-fn push_sample(
-    runs: &mut Vec<Vec<Sample>>,
-    current: &mut Vec<Sample>,
-    sample: Sample,
-    gap_pending: bool,
-    max_gap: u64,
-) {
-    let Some(last) = current.last_mut() else {
-        current.push(sample);
-        return;
-    };
-    if sample.time == last.time {
-        *last = sample;
-        return;
-    }
-    if gap_pending || sample.time.saturating_sub(last.time) > max_gap {
-        runs.push(std::mem::take(current));
-    }
-    current.push(sample);
 }
 
 #[derive(Debug, PartialEq)]
@@ -689,12 +793,12 @@ mod tests {
             (99_900, 120.0, STATE_CHARGING),
             (99_600, f64::NAN, 2),
             (99_500, f64::INFINITY, 2),
-            (99_400, 0.0, STATE_UNKNOWN),
-            (99_300, -5.0, 2),
-            (99_000, 50.0, 2),
+            (97_000, 0.0, STATE_UNKNOWN),
+            (96_300, -5.0, 2),
+            (96_000, 50.0, 2),
         ];
 
-        let history = sanitize(raw, HistoryRange::Day, now);
+        let history = sanitize(raw, HistoryRange::Day, now, None);
         assert_eq!(history.runs().len(), 2);
         assert_eq!(history.runs()[0].len(), 2);
         assert!((history.runs()[0][0].percentage - 50.0).abs() < f32::EPSILON);
@@ -712,12 +816,12 @@ mod tests {
         let raw = vec![
             (220_000, 80.0, 2),
             (220_600, 78.0, 2),
-            // 14-hour powered-off gap exceeds DAY_MAX_GAP_SECS (12 h).
-            (271_000, 76.0, 2),
-            (271_600, 74.0, 2),
+            // 20-hour powered-off gap exceeds DAY_MAX_GAP_SECS (18 h).
+            (292_600, 76.0, 2),
+            (293_200, 74.0, 2),
         ];
 
-        let history = sanitize(raw, HistoryRange::Day, now);
+        let history = sanitize(raw, HistoryRange::Day, now, None);
         assert_eq!(history.runs().len(), 2);
         assert_eq!(history.runs()[0].len(), 2);
         assert_eq!(history.runs()[1].len(), 2);
@@ -730,7 +834,7 @@ mod tests {
             (747_600, 85.0, 2),
             (751_200, 83.0, 2),
         ];
-        let week_history = sanitize(week_raw, HistoryRange::Week, week_now);
+        let week_history = sanitize(week_raw, HistoryRange::Week, week_now, None);
         assert_eq!(week_history.runs().len(), 2);
     }
 
@@ -810,7 +914,7 @@ mod tests {
             (1_797_263_196, 64.0, 2),
         ];
 
-        let history = sanitize(raw, HistoryRange::Day, now);
+        let history = sanitize(raw, HistoryRange::Day, now, None);
         assert_eq!(history.runs().len(), 1);
         assert_eq!(history.point_count(), 69);
         assert_eq!(history.runs()[0].first().unwrap().time, 1_797_263_196);
@@ -845,7 +949,7 @@ mod tests {
             (1_796_807_371, 93.0, 2),
         ];
 
-        let history = sanitize(raw, HistoryRange::Week, now);
+        let history = sanitize(raw, HistoryRange::Week, now, None);
         // The 11.7 h, 12.9 h, and 21.2 h standby gaps stay in one run; the 37.3 h gap splits.
         assert_eq!(history.runs().len(), 2);
         assert_eq!(history.runs()[0].len(), 9);
@@ -867,11 +971,11 @@ mod tests {
         let now = 100_000;
         let raw = vec![
             (99_900, 80.0, STATE_CHARGING),
-            (99_400, 0.0, STATE_UNKNOWN),
-            (99_300, 60.0, 2),
-            (99_000, 65.0, 2),
+            (97_000, 0.0, STATE_UNKNOWN),
+            (96_300, 60.0, 2),
+            (96_000, 65.0, 2),
         ];
-        let history = sanitize(raw, HistoryRange::Day, now);
+        let history = sanitize(raw, HistoryRange::Day, now, None);
         assert_eq!(history.runs().len(), 2);
         assert_eq!(history.runs()[1].len(), 1);
         let placed = Some(Placed {
@@ -944,7 +1048,7 @@ mod tests {
             .map(|i| ((now as u32).saturating_sub((i as u32) * 10), 65.0, 2))
             .collect();
 
-        let history = sanitize(raw, HistoryRange::Day, now);
+        let history = sanitize(raw, HistoryRange::Day, now, None);
         assert!(history.point_count() <= MAX_HISTORY_SAMPLES);
         assert_eq!(history.point_count(), MAX_HISTORY_SAMPLES);
     }
@@ -960,7 +1064,7 @@ mod tests {
             (98_400, 95.0, 2),
         ];
 
-        let history = sanitize(raw, HistoryRange::Day, now);
+        let history = sanitize(raw, HistoryRange::Day, now, None);
         let lines = styled_polylines(&history);
         assert_eq!(lines.len(), 3);
         assert!(!lines[0].charging);
@@ -982,11 +1086,148 @@ mod tests {
             (56_800, 60.0, STATE_CHARGING),
             (100_000, 95.0, 2),
         ];
-        let history = sanitize(raw, HistoryRange::Day, now);
+        let history = sanitize(raw, HistoryRange::Day, now, None);
 
         let mid = history.nearest(0.5).expect("middle sample");
         assert_eq!(mid.time, 56_800);
         assert!((mid.percentage - 60.0).abs() < f32::EPSILON);
         assert!(mid.charging);
+    }
+
+    #[test]
+    fn sanitize_keeps_short_sentinel_continuous() {
+        let now = 100_000;
+        let raw = vec![
+            (99_000, 70.0, 2),
+            (99_120, 0.0, STATE_UNKNOWN),
+            (99_125, 69.0, 2),
+            (99_600, 68.0, 2),
+        ];
+
+        let history = sanitize(raw, HistoryRange::Day, now, None);
+        assert_eq!(history.runs().len(), 1);
+        assert_eq!(history.point_count(), 3);
+    }
+
+    #[test]
+    fn sanitize_keeps_newest_samples_when_ascending_input_exceeds_limit() {
+        let now = 500_000;
+        let count = MAX_HISTORY_SAMPLES + 500;
+        let start = (now as u32) - (count as u32 - 1) * 10;
+        let raw: Vec<(u32, f64, u32)> = (0..count)
+            .map(|i| (start + (i as u32) * 10, 65.0, 2))
+            .collect();
+
+        let history = sanitize(raw, HistoryRange::Day, now, None);
+        assert_eq!(history.point_count(), MAX_HISTORY_SAMPLES);
+        assert_eq!(
+            history
+                .runs()
+                .last()
+                .and_then(|run| run.last())
+                .unwrap()
+                .time,
+            now
+        );
+    }
+
+    #[test]
+    fn sanitize_keeps_twelve_hour_standby_continuous_in_day_view() {
+        let now = 1_797_414_048;
+        let raw = vec![
+            (1_797_363_486, 45.0, 2),
+            (1_797_363_727, 44.0, 2),
+            // 12 h 12 min overnight standby drop of 2% with no sentinel.
+            (1_797_407_641, 42.0, 2),
+            (1_797_407_715, 41.0, 2),
+        ];
+
+        let history = sanitize(raw, HistoryRange::Day, now, None);
+        assert_eq!(history.runs().len(), 1);
+        assert_eq!(history.point_count(), 4);
+    }
+
+    #[test]
+    fn sanitize_anchors_left_edge_from_pre_window_sample() {
+        let now = 200_000;
+        let window_start = now - DAY_SECS;
+        let raw = vec![
+            ((window_start - 3_600) as u32, 80.0, 2),
+            ((window_start + 3_600) as u32, 70.0, 2),
+            ((window_start + 7_200) as u32, 65.0, 2),
+        ];
+
+        let history = sanitize(raw, HistoryRange::Day, now, None);
+        assert_eq!(history.runs().len(), 1);
+        let first = history.runs()[0].first().expect("left-edge anchor");
+        assert_eq!(first.time, window_start);
+        assert!((first.percentage - 75.0).abs() < 0.01);
+        assert!(!first.charging);
+    }
+
+    #[test]
+    fn sanitize_does_not_anchor_left_edge_across_powered_off_sentinel() {
+        let now = 200_000;
+        let window_start = now - DAY_SECS;
+        let raw = vec![
+            ((window_start - 3_600) as u32, 80.0, 2),
+            ((window_start - 600) as u32, 0.0, STATE_UNKNOWN),
+            ((window_start + 3_600) as u32, 70.0, 2),
+            ((window_start + 7_200) as u32, 65.0, 2),
+        ];
+
+        let history = sanitize(raw, HistoryRange::Day, now, None);
+        assert_eq!(history.runs().len(), 1);
+        assert_eq!(history.runs()[0][0].time, window_start + 3_600);
+    }
+
+    #[test]
+    fn sanitize_extends_right_edge_to_now_with_live_charge() {
+        let now = 200_000;
+        let raw = vec![
+            ((now - 14_400) as u32, 75.0, STATE_CHARGING),
+            ((now - 10_800) as u32, 80.0, STATE_PENDING_CHARGE),
+        ];
+
+        let history = sanitize(
+            raw,
+            HistoryRange::Day,
+            now,
+            Some((80.0, STATE_PENDING_CHARGE)),
+        );
+        assert_eq!(history.runs().len(), 1);
+        assert_eq!(history.runs()[0].len(), 3);
+        let last = history.runs()[0].last().expect("live trailing sample");
+        assert_eq!(last.time, now);
+        assert!((last.percentage - 80.0).abs() < f32::EPSILON);
+        assert!(last.charging);
+    }
+
+    #[test]
+    fn sanitize_ignores_live_charge_when_history_is_empty() {
+        let now = 200_000;
+        let history = sanitize(Vec::new(), HistoryRange::Day, now, Some((80.0, 2)));
+        assert!(!history.has_data());
+        assert_eq!(history.point_count(), 0);
+    }
+
+    #[test]
+    fn sanitize_week_sentinel_splits_only_above_threshold() {
+        let now = 1_000_000;
+        let short_raw = vec![
+            (900_000, 80.0, 2),
+            (901_800, 0.0, STATE_UNKNOWN),
+            (903_600, 78.0, 2),
+        ];
+        let short = sanitize(short_raw, HistoryRange::Week, now, None);
+        assert_eq!(short.runs().len(), 1);
+
+        let long_raw = vec![
+            (900_000, 80.0, 2),
+            (905_000, 0.0, STATE_UNKNOWN),
+            (910_800, 78.0, 2),
+        ];
+        let long = sanitize(long_raw, HistoryRange::Week, now, None);
+        assert_eq!(long.runs().len(), 2);
     }
 }
