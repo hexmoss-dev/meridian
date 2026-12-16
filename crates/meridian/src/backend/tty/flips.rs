@@ -232,96 +232,13 @@ impl State {
         let Some(tty) = self.tty() else {
             return;
         };
-        let monotonic = tty.device.caps().monotonic;
-        let mut shown = None;
-        if let Some(screen) = tty
-            .screens
-            .iter_mut()
-            .find(|screen| screen.crtc.handle == flip.crtc)
-        {
-            if tty.log.is_some() {
-                screen.flip.fenced = screen.pending.as_ref().and_then(screen::Pending::fenced);
-            }
-            if let (Some(ticket), Some(submitted), Some(drawn)) = (
-                screen.flip.ticket,
-                screen.flip.submitted,
-                screen.pending.as_ref().and_then(screen::Pending::drawn),
-            ) {
-                tty.wake
-                    .shown(ticket, submitted, drawn, screen.flip.unfinished);
-            }
-            let commit_at = screen
-                .pending
-                .as_ref()
-                .map_or(screen.flip.frame, |pending| pending.at);
-            screen.shown();
-            let now = Instant::now();
-            let (stamped, hw_clock) = flip_shown_timestamp(
-                flip.time,
-                clock::now(),
-                now,
-                commit_at,
-                monotonic,
-                screen.flip.torn,
-            );
-            let period = screen.period();
-            screen.refreshed = if screen.following() {
-                screen.grid.forget();
-                stamped
-            } else {
-                screen.grid.place(stamped, period)
-            };
-            screen.sequence = Some(u64::from(flip.sequence));
-            let late = screen
-                .flip
-                .aimed
-                .is_some_and(|aimed| screen.refreshed > aimed + period / 2);
-            let game_commits = std::mem::take(&mut screen.queued_game_commits);
-            let game = game_commits > 0;
-            let cadence = flip_cadence(screen, game, period);
-            screen.flip.hitch = hitch(
-                screen.refreshed,
-                screen.flipped,
-                screen.flip.asked,
-                screen.flip.aimed,
-                period,
-                cadence,
-            );
-            screen.flipped = Some(screen.refreshed);
-            if game {
-                screen.rhythm.shown(screen.refreshed, game_commits);
-            }
-            screen.flip.moved = screen.take_cursor_moved();
-            if let Some(log) = &mut tty.log
-                && let Err(error) = log.write(
-                    &screen.output.name(),
-                    stamped,
-                    Some(flip.sequence),
-                    &screen.flip,
-                    game,
-                    late,
-                )
-            {
-                warn!("the pacing log stops: {error}");
-                tty.log = None;
-            }
-            if let Some(feedback) = screen.feedback.take() {
-                send_flip_feedback(feedback, screen, flip.sequence, hw_clock);
-            }
-            screen.ensure_seamless_probed(&tty.device);
-            let drawn = screen.flip.ended;
-            let hitch = screen.flip.hitch;
-            let followed = tty.session.is_active() && screen.commit_ahead(&tty.device);
-            shown = Some((drawn, screen.refreshed, late, hitch, followed));
-        }
-        if let Some((drawn, refreshed, late, hitch, followed)) = shown {
-            self.shell.performance.shown(drawn, refreshed, late, hitch);
-            let adaptive = self.shell.desktop.idle_refresh_step_down;
-            if should_arm_idle_refresh(adaptive, self.shell.animating(), followed) {
-                self.arm_tty_idle_refresh(refreshed);
-            }
+        if let Some(shown) = finish_tty_flip(tty, flip) {
+            self.shell
+                .performance
+                .shown(shown.drawn, shown.refreshed, shown.late, shown.hitch);
+            self.finish_shown_refresh(shown.refreshed, shown.followed, shown.seamless_discovered);
             // Its commit held back, the cursor goes where the pointer is.
-            if followed {
+            if shown.followed {
                 let leads = self.cursor_leads();
                 self.backend.pointer_moved(&self.shell, leads);
             }
@@ -330,6 +247,118 @@ impl State {
             self.queue_frame();
         }
     }
+
+    fn finish_shown_refresh(
+        &mut self,
+        refreshed: Instant,
+        followed: bool,
+        seamless_discovered: bool,
+    ) {
+        if seamless_discovered {
+            self.tty_refresh_policy();
+            self.publish_outputs();
+        }
+        let adaptive = self.shell.desktop.idle_refresh_step_down;
+        if should_arm_idle_refresh(adaptive, self.shell.animating(), followed) {
+            self.arm_tty_idle_refresh(refreshed);
+        }
+    }
+}
+
+struct ShownFlip {
+    drawn: Instant,
+    refreshed: Instant,
+    late: bool,
+    hitch: Option<(Duration, u32)>,
+    followed: bool,
+    seamless_discovered: bool,
+}
+
+fn finish_tty_flip(tty: &mut super::Tty, flip: KmsFlip) -> Option<ShownFlip> {
+    let monotonic = tty.device.caps().monotonic;
+    let screen = tty
+        .screens
+        .iter_mut()
+        .find(|screen| screen.crtc.handle == flip.crtc)?;
+    if tty.log.is_some() {
+        screen.flip.fenced = screen.pending.as_ref().and_then(screen::Pending::fenced);
+    }
+    if let (Some(ticket), Some(submitted), Some(drawn)) = (
+        screen.flip.ticket,
+        screen.flip.submitted,
+        screen.pending.as_ref().and_then(screen::Pending::drawn),
+    ) {
+        tty.wake
+            .shown(ticket, submitted, drawn, screen.flip.unfinished);
+    }
+    let commit_at = screen
+        .pending
+        .as_ref()
+        .map_or(screen.flip.frame, |pending| pending.at);
+    screen.shown();
+    let now = Instant::now();
+    let (stamped, hw_clock) = flip_shown_timestamp(
+        flip.time,
+        clock::now(),
+        now,
+        commit_at,
+        monotonic,
+        screen.flip.torn,
+    );
+    let period = screen.period();
+    screen.refreshed = if screen.following() {
+        screen.grid.forget();
+        stamped
+    } else {
+        screen.grid.place(stamped, period)
+    };
+    screen.sequence = Some(u64::from(flip.sequence));
+    let late = screen
+        .flip
+        .aimed
+        .is_some_and(|aimed| screen.refreshed > aimed + period / 2);
+    let game_commits = std::mem::take(&mut screen.queued_game_commits);
+    let game = game_commits > 0;
+    let cadence = flip_cadence(screen, game, period);
+    screen.flip.hitch = hitch(
+        screen.refreshed,
+        screen.flipped,
+        screen.flip.asked,
+        screen.flip.aimed,
+        period,
+        cadence,
+    );
+    screen.flipped = Some(screen.refreshed);
+    if game {
+        screen.rhythm.shown(screen.refreshed, game_commits);
+    }
+    screen.flip.moved = screen.take_cursor_moved();
+    if let Some(log) = &mut tty.log
+        && let Err(error) = log.write(
+            &screen.output.name(),
+            stamped,
+            Some(flip.sequence),
+            &screen.flip,
+            game,
+            late,
+        )
+    {
+        warn!("the pacing log stops: {error}");
+        tty.log = None;
+    }
+    if let Some(feedback) = screen.feedback.take() {
+        send_flip_feedback(feedback, screen, flip.sequence, hw_clock);
+    }
+    let seamless_discovered = screen.ensure_seamless_probed(&tty.device);
+    let followed = tty.session.is_active() && screen.commit_ahead(&tty.device);
+    Some(ShownFlip {
+        drawn: screen.flip.ended,
+        refreshed: screen.refreshed,
+        late,
+        hitch: screen.flip.hitch,
+        followed,
+        seamless_discovered,
+    })
 }
 
 pub(super) fn should_arm_idle_refresh(
@@ -426,5 +455,38 @@ pub(super) fn cadence_for(
         rhythm.steady_interval(period).unwrap_or(period)
     } else {
         period.saturating_mul(rhythm.steady_multiple(period))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use calloop::EventLoop;
+
+    use crate::{
+        config::{BackendKind, Config, SettingsSource},
+        geometry::Size,
+        state::State,
+    };
+
+    #[test]
+    fn seamless_discovery_reapplies_refresh_policy() {
+        let mut event_loop = EventLoop::try_new().expect("event loop");
+        let config = Config {
+            backend: BackendKind::Headless { outputs: 1 },
+            output_size: Some(Size::from((64, 48))),
+            settings: SettingsSource::Fixed,
+            ..Config::default()
+        };
+        let mut state = State::new(&config, &mut event_loop, false).expect("headless state");
+        state.shell.desktop.idle_refresh_step_down = false;
+        let baseline = state.refresh_policy_checks;
+
+        state.finish_shown_refresh(Instant::now(), false, false);
+        assert_eq!(state.refresh_policy_checks, baseline);
+
+        state.finish_shown_refresh(Instant::now(), false, true);
+        assert_eq!(state.refresh_policy_checks, baseline + 1);
     }
 }

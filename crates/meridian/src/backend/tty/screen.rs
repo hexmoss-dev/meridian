@@ -528,10 +528,12 @@ impl Screen {
         self.refresh_policy.seamless_lower_millihertz()
     }
 
-    pub fn ensure_seamless_probed(&mut self, device: &Device) {
+    pub fn ensure_seamless_probed(&mut self, device: &Device) -> bool {
         if can_probe_seamless(self.dark, self.committed.as_ref(), &self.refresh_policy) {
             self.refresh_policy.probe(device, &self.crtc, &self.modes);
+            return self.refresh_policy.has_seamless();
         }
+        false
     }
 
     /// Probes seamless modes once lit and applies the current refresh policy.
