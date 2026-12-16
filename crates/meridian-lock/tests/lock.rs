@@ -2205,6 +2205,90 @@ fn prepare_for_sleep_releases_and_reclaims_fingerprint_reader() {
 }
 
 #[test]
+fn fingerprint_lockout_persists_across_sleep() {
+    let Some(daemon) = Daemon::start(60, 0) else {
+        return;
+    };
+    let fprintd = fprintd(&daemon.locking, &["right-index-finger"]);
+    daemon.emit_to_session("Lock");
+    daemon.locking.wait_screen(Screen::Locked);
+    for attempt in 1..=3 {
+        wait_verifying(&fprintd, attempt);
+        verified(&fprintd, "verify-no-match");
+    }
+    wait_until("fingerprint reader released after three misses", || {
+        !fprintd.calls_to("Release").is_empty()
+    });
+    assert_eq!(fprintd.calls_to("VerifyStart").len(), 3);
+
+    daemon.prepare_for_sleep(true);
+    wait_until("sleep delay released", || daemon.released());
+    daemon.prepare_for_sleep(false);
+    wait_until("sleep held off again", || daemon.inhibits() == 2);
+    thread::sleep(Duration::from_millis(300));
+
+    assert_eq!(
+        fprintd.calls_to("VerifyStart").len(),
+        3,
+        "waking from sleep must not restart an exhausted fingerprint reader"
+    );
+    assert_eq!(fprintd.calls_to("Claim").len(), 1);
+}
+
+#[test]
+fn fingerprint_misses_carry_across_sleep_and_reset_on_unlock() {
+    let Some(daemon) = Daemon::start(60, 0) else {
+        return;
+    };
+    let fprintd = fprintd(&daemon.locking, &["right-index-finger"]);
+    daemon.emit_to_session("Lock");
+    daemon.locking.wait_screen(Screen::Locked);
+    for attempt in 1..=2 {
+        wait_verifying(&fprintd, attempt);
+        verified(&fprintd, "verify-no-match");
+    }
+    wait_verifying(&fprintd, 3);
+
+    let releases_before = fprintd.calls_to("Release").len();
+    daemon.prepare_for_sleep(true);
+    wait_until("fingerprint reader released before sleep", || {
+        fprintd.calls_to("Release").len() > releases_before
+    });
+    wait_until("sleep delay released", || daemon.released());
+
+    daemon.prepare_for_sleep(false);
+    wait_verifying(&fprintd, 4);
+
+    let releases_before_lockout = fprintd.calls_to("Release").len();
+    verified(&fprintd, "verify-no-match");
+    wait_until("lockout or unexpected retry after third miss", || {
+        fprintd.calls_to("Release").len() > releases_before_lockout
+            || fprintd.calls_to("VerifyStart").len() > 4
+    });
+    assert_eq!(
+        fprintd.calls_to("VerifyStart").len(),
+        4,
+        "third miss after sleep must lock out fingerprint"
+    );
+    assert!(
+        fprintd.calls_to("Release").len() > releases_before_lockout,
+        "reader must be released on the third miss"
+    );
+
+    daemon.emit_to_session("Unlock");
+    daemon.awake_screen(Screen::Desktop);
+    daemon.emit_to_session("Lock");
+    daemon.locking.wait_screen(Screen::Locked);
+    wait_verifying(&fprintd, 5);
+    verified(&fprintd, "verify-no-match");
+    wait_verifying(&fprintd, 6);
+    verified(&fprintd, "verify-no-match");
+    wait_verifying(&fprintd, 7);
+    verified(&fprintd, "verify-match");
+    daemon.locking.wait_screen(Screen::Desktop);
+}
+
+#[test]
 fn screensaver_simulate_user_activity_wakes_dark_displays() {
     let Some(daemon) = Daemon::start(60, 0) else {
         return;
