@@ -23,7 +23,7 @@ const MANAGER: &str = "net.reactivated.Fprint.Manager";
 const DEVICE: &str = "net.reactivated.Fprint.Device";
 /// Fingers that do not match before only the password is left, as many as
 /// fprintd's own PAM module allows.
-const TRIES: u32 = 3;
+pub(crate) const TRIES: u32 = 3;
 
 /// How the reader takes a finger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +37,8 @@ pub struct Handlers {
     pub ready: Box<dyn Fn(Scan)>,
     /// What became of a finger that did not unlock.
     pub told: Box<dyn Fn(&str)>,
+    /// A finger did not match.
+    pub missed: Box<dyn Fn()>,
     pub matched: Box<dyn Fn()>,
     /// No more fingers are read.
     pub done: Box<dyn Fn()>,
@@ -58,14 +60,18 @@ struct Claimed {
 
 impl Reader {
     /// Reads fingers for `user`, when fprintd has a reader with their
-    /// prints.
-    pub fn start(user: &str, handlers: Handlers) -> Rc<Self> {
+    /// prints, continuing from `misses` prior failed scans in this lock.
+    pub fn start(user: &str, misses: u32, handlers: Handlers) -> Rc<Self> {
+        let exhausted = misses >= TRIES;
         let reader = Rc::new(Self {
             handlers,
-            stopped: Cell::new(false),
-            misses: Cell::new(0),
+            stopped: Cell::new(exhausted),
+            misses: Cell::new(misses),
             claimed: RefCell::default(),
         });
+        if exhausted {
+            return reader;
+        }
         let (started, user) = (Rc::clone(&reader), user.to_owned());
         meridian_loop::spawn(async move {
             if let Err(error) = started.claim(&user).await {
@@ -139,9 +145,11 @@ impl Reader {
         match result {
             "verify-match" => (self.handlers.matched)(),
             "verify-no-match" => {
-                self.misses.set(self.misses.get() + 1);
+                let misses = self.misses.get().saturating_add(1);
+                self.misses.set(misses);
+                (self.handlers.missed)();
                 (self.handlers.told)(&tr!("fingerprint-not-recognized"));
-                if self.misses.get() < TRIES {
+                if misses < TRIES {
                     self.again();
                 } else {
                     self.give_up();
@@ -250,5 +258,78 @@ async fn scan_type(bus: &Connection, device: &str) -> Scan {
     match asked.ok().and_then(|kind| String::try_from(kind).ok()) {
         Some(kind) if kind == "swipe" => Scan::Swipe,
         _ => Scan::Press,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
+
+    use super::{Handlers, Reader, TRIES};
+
+    #[derive(Default)]
+    struct Counts {
+        told: Cell<u32>,
+        missed: Cell<u32>,
+        matched: Cell<u32>,
+        done: Cell<u32>,
+    }
+
+    fn test_reader(prior: u32) -> (Rc<Reader>, Rc<Counts>) {
+        let counts = Rc::new(Counts::default());
+        let (told, missed, matched, done) = (
+            Rc::clone(&counts),
+            Rc::clone(&counts),
+            Rc::clone(&counts),
+            Rc::clone(&counts),
+        );
+        let reader = Rc::new(Reader {
+            handlers: Handlers {
+                ready: Box::new(|_| {}),
+                told: Box::new(move |_| told.told.set(told.told.get() + 1)),
+                missed: Box::new(move || missed.missed.set(missed.missed.get() + 1)),
+                matched: Box::new(move || matched.matched.set(matched.matched.get() + 1)),
+                done: Box::new(move || done.done.set(done.done.get() + 1)),
+            },
+            stopped: Cell::new(prior >= TRIES),
+            misses: Cell::new(prior),
+            claimed: RefCell::default(),
+        });
+        (reader, counts)
+    }
+
+    #[test]
+    fn prior_misses_count_toward_lockout() {
+        let (reader, counts) = test_reader(TRIES - 1);
+        reader.status("verify-no-match", true);
+        assert_eq!(counts.missed.get(), 1);
+        assert_eq!(counts.told.get(), 1);
+        assert_eq!(counts.done.get(), 1);
+        assert!(reader.stopped.get());
+
+        reader.status("verify-match", true);
+        assert_eq!(counts.matched.get(), 0);
+    }
+
+    #[test]
+    fn exhausted_reader_ignores_events() {
+        let (reader, counts) = test_reader(TRIES);
+        reader.status("verify-no-match", true);
+        reader.status("verify-match", true);
+        assert_eq!(counts.missed.get(), 0);
+        assert_eq!(counts.matched.get(), 0);
+        assert_eq!(counts.done.get(), 0);
+    }
+
+    #[test]
+    fn device_error_emits_done_without_counting_miss() {
+        let (reader, counts) = test_reader(0);
+        reader.status("verify-disconnected", true);
+        assert_eq!(counts.missed.get(), 0);
+        assert_eq!(counts.done.get(), 1);
+        assert_eq!(reader.misses.get(), 0);
     }
 }

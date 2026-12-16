@@ -85,6 +85,7 @@ pub enum Message {
 pub enum Fingers {
     Ready(Scan),
     Status(String),
+    Missed,
     Matched,
     Done,
 }
@@ -109,6 +110,7 @@ pub struct Screen {
     pin: Option<(u8, u8)>,
     generation: u32,
     reader: Option<Rc<Reader>>,
+    finger_tries: FingerprintTries,
     media: Option<Media>,
     waiting: Option<Waiting>,
     apps: Vec<App>,
@@ -147,6 +149,7 @@ impl Screen {
             pin: None,
             generation: 0,
             reader: None,
+            finger_tries: FingerprintTries::default(),
             media: None,
             waiting: None,
             apps: Vec::new(),
@@ -185,6 +188,7 @@ impl Screen {
         self.generation = self.generation.wrapping_add(1);
         self.checking = false;
         self.pin = None;
+        self.finger_tries.reset();
         let mut face = Face::new(Power::Suspend, &self.display, &self.sender, Message::Face);
         face.name.clone_from(&self.name);
         face.picture = Some(PathBuf::from(ICONS).join(&self.user)).filter(|path| path.is_file());
@@ -228,14 +232,20 @@ impl Screen {
     }
 
     fn start_reader(&mut self) {
+        if self.finger_tries.exhausted() {
+            return;
+        }
         let (sender, generation) = (self.sender.clone(), self.generation);
         let told = move |fingers| sender.send(Message::Fingers(generation, fingers));
-        let (ready, said, matched, done) = (told.clone(), told.clone(), told.clone(), told);
+        let (ready, said, missed, matched, done) =
+            (told.clone(), told.clone(), told.clone(), told.clone(), told);
         self.reader = Some(Reader::start(
             &self.user,
+            self.finger_tries.misses,
             fingerprint::Handlers {
                 ready: Box::new(move |scan| ready(Fingers::Ready(scan))),
                 told: Box::new(move |text| said(Fingers::Status(text.to_owned()))),
+                missed: Box::new(move || missed(Fingers::Missed)),
                 matched: Box::new(move || matched(Fingers::Matched)),
                 done: Box::new(move || done(Fingers::Done)),
             },
@@ -254,7 +264,11 @@ impl Screen {
             if let Some(face) = &mut self.face {
                 face.hint.clear();
             }
-        } else if self.active && self.lock.is_some() && self.reader.is_none() {
+        } else if self.active
+            && self.lock.is_some()
+            && self.reader.is_none()
+            && !self.finger_tries.exhausted()
+        {
             self.start_reader();
         }
     }
@@ -346,6 +360,7 @@ impl Screen {
         self.checking = false;
         self.lock = None;
         self.face = None;
+        self.finger_tries.reset();
         if let Some(reader) = self.reader.take() {
             reader.stop();
         }
@@ -544,9 +559,16 @@ impl Screen {
         if generation != self.generation || !self.active {
             return;
         }
-        if matches!(fingers, Fingers::Matched) {
-            self.unlock();
-            return;
+        match fingers {
+            Fingers::Matched => {
+                self.unlock();
+                return;
+            }
+            Fingers::Missed => {
+                self.finger_tries.record_miss();
+                return;
+            }
+            _ => {}
         }
         let Some(face) = &mut self.face else {
             return;
@@ -556,7 +578,7 @@ impl Screen {
             Fingers::Ready(Scan::Swipe) => face.hint = tr!("or-swipe-a-finger-on-the"),
             Fingers::Status(text) if !self.checking => face.line = Line::Status(text),
             Fingers::Done => face.hint.clear(),
-            Fingers::Status(_) | Fingers::Matched => {}
+            Fingers::Status(_) | Fingers::Missed | Fingers::Matched => {}
         }
     }
 
@@ -638,6 +660,25 @@ impl Component for Screen {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct FingerprintTries {
+    misses: u32,
+}
+
+impl FingerprintTries {
+    fn record_miss(&mut self) {
+        self.misses = self.misses.saturating_add(1).min(fingerprint::TRIES);
+    }
+
+    fn exhausted(self) -> bool {
+        self.misses >= fingerprint::TRIES
+    }
+
+    fn reset(&mut self) {
+        self.misses = 0;
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EntrySwitch {
     Stay,
@@ -658,7 +699,8 @@ fn switch_pin_target(active_pin: Option<usize>, pin: Option<(u8, u8)>) -> EntryS
 
 #[cfg(test)]
 mod tests {
-    use super::{EntrySwitch, switch_pin_target};
+    use super::{EntrySwitch, FingerprintTries, switch_pin_target};
+    use crate::fingerprint::TRIES;
 
     #[test]
     fn exhausted_pin_cannot_be_switched_back_to() {
@@ -669,5 +711,28 @@ mod tests {
             switch_pin_target(Some(6), Some((6, 2))),
             EntrySwitch::Password
         );
+    }
+
+    #[test]
+    fn fingerprint_tries_lock_out_at_limit_and_reset() {
+        let mut tries = FingerprintTries::default();
+        assert!(!tries.exhausted());
+
+        for expected in 1..TRIES {
+            tries.record_miss();
+            assert_eq!(tries.misses, expected);
+            assert!(!tries.exhausted());
+        }
+
+        tries.record_miss();
+        assert_eq!(tries.misses, TRIES);
+        assert!(tries.exhausted());
+
+        tries.record_miss();
+        assert_eq!(tries.misses, TRIES);
+
+        tries.reset();
+        assert_eq!(tries.misses, 0);
+        assert!(!tries.exhausted());
     }
 }
