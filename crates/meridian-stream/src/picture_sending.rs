@@ -6,9 +6,15 @@ use std::{
     fs::File,
     io::{self, BufWriter, Write as _},
     net::{SocketAddr, UdpSocket},
+    os::fd::{AsFd, BorrowedFd, OwnedFd},
     sync::{Arc, Condvar, Mutex, PoisonError},
     thread,
     time::{Duration, Instant},
+};
+
+use rustix::{
+    event::{EventfdFlags, eventfd},
+    io::Errno,
 };
 
 use crate::{
@@ -21,7 +27,7 @@ use crate::{
     serve::{ServeError, clock_us, send_sealed},
 };
 
-const BURST: usize = 16;
+const BURST: usize = 4;
 /// Pictures encoded and waiting, past which encoding waits for them: the newest
 /// frame is then the one encoded next, not one from a while ago.
 const MAX_WAITING: usize = 1;
@@ -74,6 +80,7 @@ impl Queue {
 
 pub struct PictureSending {
     queue: Arc<Queue>,
+    room_wake: Arc<OwnedFd>,
 }
 
 impl PictureSending {
@@ -88,7 +95,11 @@ impl PictureSending {
         log: Option<BufWriter<File>>,
     ) -> io::Result<Self> {
         let queue = Arc::new(Queue::default());
+        let room_wake = Arc::new(
+            eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).map_err(io::Error::from)?,
+        );
         let taking = Arc::clone(&queue);
+        let waking = Arc::clone(&room_wake);
         thread::Builder::new()
             .name("picture sending".to_owned())
             .spawn(move || {
@@ -101,12 +112,33 @@ impl PictureSending {
                     // Xorshift: nothing here has to be unpredictable.
                     random: clock_us() | 1,
                     queue: taking,
+                    room_wake: waking,
                     kept: VecDeque::new(),
                 }
                 .run();
                 meridian_realtime::leave(tid);
             })?;
-        Ok(Self { queue })
+        Ok(Self { queue, room_wake })
+    }
+
+    /// Whether a picture can be queued without waiting on the sender thread.
+    pub fn has_room(&self) -> bool {
+        self.queue.jobs().pictures.len() < MAX_WAITING
+    }
+
+    /// Eventfd signaled when the sender pops a picture and frees queue room.
+    pub fn room_wake(&self) -> BorrowedFd<'_> {
+        self.room_wake.as_fd()
+    }
+
+    /// Clears pending room-available notifications before polling.
+    pub fn drain_room_wake(&self) {
+        let mut drained = [0_u8; 8];
+        if let Err(error) = rustix::io::read(&*self.room_wake, &mut drained)
+            && error != Errno::AGAIN
+        {
+            tracing::warn!("could not drain picture-sending wakeup: {error}");
+        }
     }
 
     /// Sends a picture, waiting while the one before it is still going out.
@@ -167,10 +199,18 @@ struct Sending {
     log: Option<BufWriter<File>>,
     random: u64,
     queue: Arc<Queue>,
+    room_wake: Arc<OwnedFd>,
     kept: VecDeque<Sent>,
 }
 
 impl Sending {
+    fn signal_room(&self) {
+        if let Err(error) = rustix::io::write(&*self.room_wake, &1_u64.to_ne_bytes())
+            && error != Errno::AGAIN
+        {
+            tracing::warn!("could not signal picture-sending wakeup: {error}");
+        }
+    }
     fn run(&mut self) {
         while let Some(job) = self.next_job() {
             match job {
@@ -204,7 +244,12 @@ impl Sending {
                 return Some(Job::Repair(repair));
             }
             if let Some(picture) = jobs.pictures.pop_front() {
+                let has_room = jobs.pictures.len() < MAX_WAITING;
                 self.queue.changed.notify_all();
+                drop(jobs);
+                if has_room {
+                    self.signal_room();
+                }
                 return Some(Job::Picture(picture));
             }
             if jobs.ended {
@@ -388,5 +433,57 @@ impl Sending {
             shards: cut,
         });
         Ok((picture, count, took))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rustix::event::{PollFd, PollFlags, poll};
+    use rustix::time::Timespec;
+
+    use super::*;
+
+    #[test]
+    fn burst_is_bounded_to_four_shards() {
+        const { assert!(BURST <= 4) };
+    }
+
+    #[test]
+    fn room_wake_signals_when_queued_picture_is_taken() {
+        let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").expect("loopback socket"));
+        let sending = PictureSending::start(Arc::clone(&socket), 0, None).expect("sender starts");
+        assert!(sending.has_room());
+        let (server, _client) = crate::net::secure::test_channels();
+        let picture = Picture {
+            address: socket.local_addr().expect("local addr"),
+            channel: Arc::new(server),
+            number: 1,
+            refers_to: None,
+            refines: false,
+            quantizer: None,
+            key: true,
+            stream: vec![0_u8; 64],
+            told_us: 0,
+            after_input: 0,
+            overhead: shards::Recovery {
+                share: 0.0,
+                least: 0,
+            },
+            pace: 100_000_000,
+            shard_bytes: 1200,
+            bits: 10_000_000,
+            told: 10_000_000,
+        };
+        sending.send(picture);
+        let wake = sending.room_wake();
+        let mut fds = [PollFd::new(&wake, PollFlags::IN)];
+        let timeout = Timespec {
+            tv_sec: 1,
+            tv_nsec: 0,
+        };
+        let ready = poll(&mut fds, Some(&timeout)).expect("poll succeeds");
+        assert!(ready > 0, "room_wake should become readable once popped");
+        sending.drain_room_wake();
+        assert!(sending.has_room());
     }
 }

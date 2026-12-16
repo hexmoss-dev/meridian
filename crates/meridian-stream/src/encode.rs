@@ -728,7 +728,7 @@ pub fn run(cli: &EncodeArgs) -> Result<(), RunError> {
             continue;
         }
         // Either a line came, or it closed, which is all it is there for.
-        if source.wait(stdin.as_fd(), None)? {
+        if source.wait(stdin.as_fd(), None, None)? {
             return Ok(());
         }
     }

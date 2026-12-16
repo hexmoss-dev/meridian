@@ -279,14 +279,15 @@ impl FrameSource {
         }
     }
 
-    /// Waits until the compositor tells something or `input` can be read, no
-    /// longer than `within` if any: whether it can.
+    /// Waits until the compositor tells something, `input` can be read, or
+    /// `extra` can be read, up to `within` if any: whether `input` can be read.
     ///
     /// # Errors
     /// When the compositor is gone.
     pub fn wait(
         &mut self,
         input: BorrowedFd<'_>,
+        extra: Option<BorrowedFd<'_>>,
         within: Option<Duration>,
     ) -> Result<bool, FramesError> {
         self.connection.flush().map_err(|_| FramesError::Lost)?;
@@ -295,16 +296,23 @@ impl FrameSource {
             return Ok(false);
         };
         let connection = guard.connection_fd();
-        let mut fds = [
+        let third = extra.unwrap_or(input);
+        let mut fds_buf = [
             PollFd::new(&connection, PollFlags::IN),
             PollFd::new(&input, PollFlags::IN),
+            PollFd::new(&third, PollFlags::IN),
         ];
+        let fds = if extra.is_some() {
+            &mut fds_buf[..]
+        } else {
+            &mut fds_buf[..2]
+        };
         let timeout = within.map(|within| Timespec {
             tv_sec: i64::try_from(within.as_secs()).unwrap_or(i64::MAX),
             tv_nsec: i64::from(within.subsec_nanos()),
         });
         loop {
-            match poll(&mut fds, timeout.as_ref()) {
+            match poll(fds, timeout.as_ref()) {
                 Ok(_) => break,
                 Err(Errno::INTR) => {}
                 Err(_) => return Err(FramesError::Lost),

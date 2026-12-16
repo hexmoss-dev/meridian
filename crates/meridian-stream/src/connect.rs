@@ -43,7 +43,7 @@ use crate::{
         look::Gathering,
         secure::{self, Channel, SESSION},
         shards::{Assembler, ShardError},
-        steer::{Steering, refreshes_a_picture},
+        steer::Steering,
         wire::{
             self, Arrival, Message, Quality, Reader, Repair, Report, Rumble, ShardHeader,
             WantedDisplay,
@@ -791,6 +791,7 @@ impl Listening {
         let mut heard = Instant::now();
         let mut timers = LoopTimers::new(heard);
         let mut leaving = false;
+        self.send_ping(heard, &mut timers)?;
         loop {
             let now = Instant::now();
             let due = self.next_due(
@@ -952,6 +953,13 @@ impl Listening {
         }
     }
 
+    fn send_ping(&mut self, now: Instant, timers: &mut LoopTimers) -> Result<(), ConnectError> {
+        timers.last_ping = Some(now);
+        let mut ping = vec![wire::PING];
+        ping.extend_from_slice(&clock_us().to_le_bytes());
+        self.send(&ping)
+    }
+
     fn tick(&mut self, now: Instant, timers: &mut LoopTimers) -> Result<bool, ConnectError> {
         self.advance(now)?;
         if self.lost.is_some() && now.duration_since(timers.last_loss_said) >= LOSS_AGAIN_EVERY {
@@ -966,10 +974,7 @@ impl Listening {
             .last_ping
             .is_none_or(|last| now.duration_since(last) >= PING_EVERY)
         {
-            timers.last_ping = Some(now);
-            let mut ping = vec![wire::PING];
-            ping.extend_from_slice(&clock_us().to_le_bytes());
-            self.send(&ping)?;
+            self.send_ping(now, timers)?;
         }
         let leaving = self.pass_on_said();
         if let Some(word) = self.control.due(now) {
@@ -1514,10 +1519,7 @@ impl Player {
             self.warming_since = None;
             self.window.forget_buffers();
         }
-        self.steering = Steering::new(
-            Instant::now(),
-            refreshes_a_picture(panel.millihertz, reached.millihertz),
-        );
+        self.steering = Steering::new(Instant::now(), Some(reached.millihertz));
         self.queue.clear();
         self.counts.lines.clear();
         let choosing_quality = cli.quality == Quality::Automatic && reached.accepted.qualities;
@@ -1882,38 +1884,56 @@ impl Player {
         let Some(decoder) = &mut self.decoder else {
             return Ok(false);
         };
-        loop {
-            match decoder.take() {
-                Ok(Some((index, number))) => {
-                    if !self.window.has_buffers() {
-                        self.window.take_buffers(decoder.buffers());
-                        self.warming_since = None;
-                    }
-                    if let Some(line) = self.counts.lines.get_mut(&number) {
-                        line.decoded_us = clock_us();
-                        if let Some(trying) = &mut self.trying {
-                            let took = line.decoded_us.saturating_sub(line.fed_us);
-                            trying.record_decode(
-                                u32::try_from(took).unwrap_or(u32::MAX),
-                                line.warming,
-                            );
-                        }
-                        line.committed_us = clock_us();
-                    }
-                    // At once, whatever the display is doing: a picture waiting to hear
-                    // the last one was shown would miss the refresh it arrived in time
-                    // for, and the compositor shows the newest it has anyway.
-                    self.window.show(index, number)?;
+        let window = &mut self.window;
+        let warming_since = &mut self.warming_since;
+        let counts = &mut self.counts;
+        let trying = &mut self.trying;
+        let mut replaced = Vec::new();
+        let latest = take_latest_decoded(
+            decoder,
+            |decoder| decoder.take(),
+            |decoder, number| {
+                if !window.has_buffers() {
+                    window.take_buffers(decoder.buffers());
+                    *warming_since = None;
                 }
-                Ok(None) => return Ok(false),
-                Err(error) if Self::is_size_changed(&error) => {
-                    self.decoder = None;
-                    self.warming_since = None;
-                    self.window.forget_buffers();
-                    return Ok(true);
+                if let Some(line) = counts.lines.get_mut(&number) {
+                    line.decoded_us = clock_us();
+                    if let Some(trying) = trying {
+                        let took = line.decoded_us.saturating_sub(line.fed_us);
+                        trying.record_decode(u32::try_from(took).unwrap_or(u32::MAX), line.warming);
+                    }
                 }
-                Err(error) => return Err(error.into()),
+            },
+            |decoder, old_index, old_number| {
+                decoder.give_back(old_index)?;
+                replaced.push(old_number);
+                Ok(())
+            },
+        );
+        for old_number in replaced {
+            self.counts.replaced += 1;
+            self.counts.lines.remove(&old_number);
+        }
+        match latest {
+            Ok(Some((index, number))) => {
+                if let Some(line) = self.counts.lines.get_mut(&number) {
+                    line.committed_us = clock_us();
+                }
+                // At once, whatever the display is doing: a picture waiting to hear
+                // the last one was shown would miss the refresh it arrived in time
+                // for, and the compositor shows the newest it has anyway.
+                self.window.show(index, number)?;
+                Ok(false)
             }
+            Ok(None) => Ok(false),
+            Err(error) if Self::is_size_changed(&error) => {
+                self.decoder = None;
+                self.warming_since = None;
+                self.window.forget_buffers();
+                Ok(true)
+            }
+            Err(error) => Err(error.into()),
         }
     }
 
@@ -2086,6 +2106,22 @@ fn open_log(path: Option<&Path>) -> Result<Option<io::BufWriter<std::fs::File>>,
         .transpose()?)
 }
 
+fn take_latest_decoded<S, E>(
+    source: &mut S,
+    mut take: impl FnMut(&mut S) -> Result<Option<(usize, u64)>, E>,
+    mut on_frame: impl FnMut(&S, u64),
+    mut on_replaced: impl FnMut(&mut S, usize, u64) -> Result<(), E>,
+) -> Result<Option<(usize, u64)>, E> {
+    let mut latest: Option<(usize, u64)> = None;
+    while let Some((index, number)) = take(source)? {
+        on_frame(source, number);
+        if let Some((old_index, old_number)) = latest.replace((index, number)) {
+            on_replaced(source, old_index, old_number)?;
+        }
+    }
+    Ok(latest)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2166,5 +2202,25 @@ mod tests {
             trial.record_decode(2_900, false);
         }
         assert_eq!(trial.judge(now + TRIAL_FOR * 3), Some(Verdict::Stay));
+    }
+
+    #[test]
+    fn decoded_burst_coalesces_to_newest_and_returns_superseded_buffers() {
+        let mut ready = VecDeque::from([(0usize, 10u64), (1, 11), (2, 12)]);
+        let mut seen = Vec::new();
+        let mut returned = Vec::new();
+        let latest = take_latest_decoded(
+            &mut ready,
+            |queue| Ok::<_, DecodeError>(queue.pop_front()),
+            |_, number| seen.push(number),
+            |_, index, number| {
+                returned.push((index, number));
+                Ok(())
+            },
+        )
+        .expect("drained");
+        assert_eq!(latest, Some((2, 12)));
+        assert_eq!(seen, vec![10, 11, 12]);
+        assert_eq!(returned, vec![(0, 10), (1, 11)]);
     }
 }

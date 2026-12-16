@@ -689,7 +689,11 @@ impl Decoder for V4l2 {
     }
 
     fn ready_for(&self) -> PollFlags {
-        PollFlags::IN | PollFlags::PRI
+        let mut flags = PollFlags::IN | PollFlags::PRI;
+        if self.output_free.is_empty() {
+            flags |= PollFlags::OUT;
+        }
+        flags
     }
 
     fn feed(&mut self, number: u64, picture: &[u8]) -> Result<Fed, DecodeError> {
@@ -702,6 +706,9 @@ impl Decoder for V4l2 {
     }
 
     fn take(&mut self) -> Result<Option<(usize, u64)>, DecodeError> {
+        if self.output_free.is_empty() {
+            self.reclaim_output()?;
+        }
         self.hear()?;
         if !self.capture_on {
             return Ok(None);
@@ -843,5 +850,16 @@ mod tests {
         assert_eq!(v4l2_timestamp_us(-1, 500), 500);
         assert_eq!(v4l2_timestamp_us(1, -500), 1_000_000);
         assert_eq!(v4l2_timestamp_us(i64::MAX, i64::MAX), u64::MAX);
+    }
+
+    #[test]
+    fn ready_for_includes_out_only_when_output_buffers_are_full() {
+        let mut decoder = test_decoder(64);
+        assert_eq!(decoder.ready_for(), PollFlags::IN | PollFlags::PRI);
+        decoder.output_free.clear();
+        assert_eq!(
+            decoder.ready_for(),
+            PollFlags::IN | PollFlags::PRI | PollFlags::OUT
+        );
     }
 }
