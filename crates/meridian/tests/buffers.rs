@@ -575,11 +575,13 @@ fn a_buffer_in_memory_shows_in_the_byte_order_of_its_format() {
 fn a_buffer_in_memory_whose_rows_are_padded_shows_none_of_the_padding() {
     let session = Session::start();
     let (_client, window, surface) = green_window(&session);
-    let _shown = shm::padded_subsurface(&surface, [0, 0, 0xFF, 0xFF], [0xFF, 0, 0, 0xFF]);
+    // Offset clear of the window's rounded corner clip so all four buffer corners show.
+    let at = (32, 32);
+    let _shown = shm::padded_subsurface(&surface, at, [0, 0, 0xFF, 0xFF], [0xFF, 0, 0, 0xFF]);
     session.settle();
     let shot = session.screenshot();
     for (x, y) in [(14, 2), (8, 8), (1, 14), (14, 14)] {
-        assert_color(&shot, (window.x + x, window.y + y), RED);
+        assert_color(&shot, (window.x + at.0 + x, window.y + at.1 + y), RED);
     }
 }
 
