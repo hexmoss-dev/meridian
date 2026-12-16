@@ -2,9 +2,9 @@
 //! While the shell runs, logind leaves those keys and switches alone and the
 //! shell acts according to the power settings. Should logind refuse, the
 //! displays go dark, locked as sleep would have left them. On a phone or a
-//! tablet the power button locks and turns the screen off; the device then
-//! sleeps on its own, and meridian lights the screen for a press on a dark one
-//! without telling the shell.
+//! tablet the power button turns the screen off and locks behind the dark
+//! screen; the device then sleeps on its own, and meridian lights the screen
+//! for a press on a dark one without telling the shell.
 
 use meridian_locale::tr;
 use std::{
@@ -38,18 +38,14 @@ impl DarkenGate {
         next
     }
 
-    fn cancel(&self) -> bool {
+    fn cancel(&self) {
         let next = self.generation.get().wrapping_add(1);
         self.generation.set(next);
-        self.pending.replace(false)
-    }
-
-    fn is_current(&self, token: u64) -> bool {
-        self.generation.get() == token && self.pending.get()
+        self.pending.set(false);
     }
 
     fn finish(&self, token: u64) -> bool {
-        if !self.is_current(token) {
+        if self.generation.get() != token || !self.pending.get() {
             return false;
         }
         self.pending.set(false);
@@ -82,7 +78,7 @@ impl PowerButton {
         application.add(LID_CLOSE_ACTION, None, move |_| for_lid_close.lid_closed());
         let for_lid_open = Rc::clone(&button);
         application.add(LID_OPEN_ACTION, None, move |_| {
-            let _ = for_lid_open.gate.cancel();
+            for_lid_open.gate.cancel();
         });
         let weak = Rc::downgrade(&button);
         meridian_loop::spawn(async move {
@@ -105,10 +101,7 @@ impl PowerButton {
         // As the lock does before the machine sleeps.
         let lock = config::get::<groups::Privacy>().automatic_screen_lock;
         if meridian_device::current().handheld() {
-            if self.gate.cancel() {
-                return;
-            }
-            self.lock_and_darken(lock);
+            self.darken_and_lock(lock);
             return;
         }
         let method = match config::get::<groups::Power>().power_button {
@@ -127,7 +120,7 @@ impl PowerButton {
         let lock = config::get::<groups::Privacy>().automatic_screen_lock;
         match config::get::<groups::Power>().lid_close {
             groups::LidClose::Suspend => self.call_logind_or_darken("Suspend", lock),
-            groups::LidClose::Lock => self.lock_and_darken(true),
+            groups::LidClose::Lock => self.darken_and_lock(true),
             groups::LidClose::Nothing => {}
         }
     }
@@ -140,125 +133,169 @@ impl PowerButton {
                 Ok(()) => gate.clear_if(token),
                 Err(error) => {
                     tracing::warn!("{method} failed, so the displays only go dark: {error}");
-                    if !gate.is_current(token) {
-                        return;
-                    }
-                    Box::pin(run_lock_and_darken(
-                        gate,
-                        token,
-                        async move {
-                            if lock {
-                                session::lock_and_wait().await;
-                            }
-                        },
-                        || meridian_control::tell("output power off"),
-                    ))
+                    run_darken_and_lock(gate, token, blank_outputs, move || {
+                        if lock {
+                            session::lock();
+                        }
+                    })
                     .await;
                 }
             }
         });
     }
 
-    fn lock_and_darken(&self, lock: bool) {
+    fn darken_and_lock(&self, lock: bool) {
         let gate = self.gate.clone();
         let token = gate.begin();
-        meridian_loop::spawn(run_lock_and_darken(
-            gate,
-            token,
-            async move {
-                if lock {
-                    session::lock_and_wait().await;
-                }
-            },
-            || meridian_control::tell("output power off"),
-        ));
+        meridian_loop::spawn(run_darken_and_lock(gate, token, blank_outputs, move || {
+            if lock {
+                session::lock();
+            }
+        }));
     }
 }
 
-async fn run_lock_and_darken<F>(gate: DarkenGate, token: u64, wait_lock: F, darken: impl FnOnce())
-where
-    F: Future<Output = ()>,
-{
-    wait_lock.await;
-    if gate.finish(token) {
-        darken();
+async fn blank_outputs() {
+    if let Err(error) = meridian_control::ask(&["output", "power", "off"]).await {
+        tracing::warn!("meridian was not told output power off: {error}");
     }
+}
+
+async fn run_darken_and_lock<D>(
+    gate: DarkenGate,
+    token: u64,
+    darken: impl FnOnce() -> D,
+    lock: impl FnOnce(),
+) where
+    D: Future<Output = ()>,
+{
+    if !gate.finish(token) {
+        return;
+    }
+    darken().await;
+    lock();
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::Cell, rc::Rc};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
 
-    use super::{DarkenGate, run_lock_and_darken};
+    use super::{DarkenGate, run_darken_and_lock};
 
     #[test]
-    fn lock_and_darken_skips_output_off_when_wake_arrives_mid_lock() {
+    fn darken_and_lock_blanks_before_locking() {
         let mut running = meridian_loop::Loop::new().expect("event loop");
         let gate = DarkenGate::default();
         let (done_tx, done_rx) = async_channel::bounded::<()>(1);
-        let darkened = Rc::new(Cell::new(false));
-        let darkened_cb = Rc::clone(&darkened);
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let darken_events = Rc::clone(&events);
+        let lock_events = Rc::clone(&events);
 
         let token = gate.begin();
         let task_gate = gate.clone();
         meridian_loop::spawn(async move {
-            run_lock_and_darken(
+            run_darken_and_lock(
                 task_gate,
                 token,
-                async move {
+                move || async move {
+                    darken_events.borrow_mut().push("darken-start");
                     let _ = done_rx.recv().await;
+                    darken_events.borrow_mut().push("darken-done");
                 },
-                move || darkened_cb.set(true),
+                move || lock_events.borrow_mut().push("lock"),
             )
             .await;
             meridian_loop::quit();
         });
 
-        // Lid reopens / device wakes before lock completes.
-        assert!(gate.cancel());
-        done_tx.try_send(()).expect("release lock wait");
+        done_tx.try_send(()).expect("release darken");
+        running.run().expect("run loop");
+        assert_eq!(*events.borrow(), ["darken-start", "darken-done", "lock"]);
+    }
+
+    #[test]
+    fn darken_and_lock_skips_when_canceled_before_darken() {
+        let mut running = meridian_loop::Loop::new().expect("event loop");
+        let gate = DarkenGate::default();
+        let (wait_tx, wait_rx) = async_channel::bounded::<()>(1);
+        let darkened = Rc::new(Cell::new(false));
+        let locked = Rc::new(Cell::new(false));
+        let darkened_cb = Rc::clone(&darkened);
+        let locked_cb = Rc::clone(&locked);
+
+        let token = gate.begin();
+        let task_gate = gate.clone();
+        meridian_loop::spawn(async move {
+            let _ = wait_rx.recv().await;
+            run_darken_and_lock(
+                task_gate,
+                token,
+                move || async move {
+                    darkened_cb.set(true);
+                },
+                move || locked_cb.set(true),
+            )
+            .await;
+            meridian_loop::quit();
+        });
+
+        // Lid reopens while an async logind call is still in flight.
+        gate.cancel();
+        wait_tx.try_send(()).expect("release logind wait");
 
         running.run().expect("run loop");
         assert!(
             !darkened.get(),
-            "output power off must not run after lid-open/wake canceled lock_and_darken"
+            "output power off must not run after lid-open canceled the gate"
+        );
+        assert!(
+            !locked.get(),
+            "lock must not run after lid-open canceled the gate"
         );
     }
 
     #[test]
-    fn lock_and_darken_runs_when_uninterrupted_and_ignores_superseded_token() {
+    fn darken_and_lock_ignores_superseded_token() {
         let mut running = meridian_loop::Loop::new().expect("event loop");
         let gate = DarkenGate::default();
         let (first_tx, first_rx) = async_channel::bounded::<()>(1);
         let (second_tx, second_rx) = async_channel::bounded::<()>(1);
         let dark_count = Rc::new(Cell::new(0_u32));
+        let lock_count = Rc::new(Cell::new(0_u32));
 
         let first = gate.begin();
         let first_gate = gate.clone();
-        let first_count = Rc::clone(&dark_count);
+        let first_dark = Rc::clone(&dark_count);
+        let first_lock = Rc::clone(&lock_count);
         meridian_loop::spawn(async move {
-            run_lock_and_darken(
+            let _ = first_rx.recv().await;
+            run_darken_and_lock(
                 first_gate,
                 first,
-                async move {
-                    let _ = first_rx.recv().await;
+                move || async move {
+                    first_dark.set(first_dark.get() + 1);
                 },
-                move || first_count.set(first_count.get() + 1),
+                move || first_lock.set(first_lock.get() + 1),
             )
             .await;
         });
 
         let second = gate.begin();
         let second_gate = gate.clone();
-        let second_count = Rc::clone(&dark_count);
+        let second_dark = Rc::clone(&dark_count);
+        let second_lock = Rc::clone(&lock_count);
         meridian_loop::spawn(async move {
-            run_lock_and_darken(
+            let _ = second_rx.recv().await;
+            run_darken_and_lock(
                 second_gate,
                 second,
-                async move {
-                    let _ = second_rx.recv().await;
+                move || async move {
+                    second_dark.set(second_dark.get() + 1);
                 },
-                move || second_count.set(second_count.get() + 1),
+                move || second_lock.set(second_lock.get() + 1),
             )
             .await;
             meridian_loop::quit();
@@ -269,6 +306,6 @@ mod tests {
 
         running.run().expect("run loop");
         assert_eq!(dark_count.get(), 1);
-        assert!(!gate.cancel());
+        assert_eq!(lock_count.get(), 1);
     }
 }
