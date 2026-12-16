@@ -353,12 +353,15 @@ impl MemoryScreen {
                 });
             match rendered {
                 Ok(finished) => {
+                    let taken_immediately =
+                        self.taker.is_some() && !shell.holds_frames_back(&self.output);
                     // No commit to a card tells the GPU when a frame for a
-                    // tick is wanted.
-                    if at > now
+                    // tick is wanted; when an encoder takes it immediately,
+                    // ask the GPU to finish at once instead of waiting for `at`.
+                    if let Some(by) = memory_fence_deadline(now, at, taken_immediately)
                         && let Some(fence) = finished.sync_file()
                     {
-                        want_signalled_by(fence, at);
+                        want_signalled_by(fence, by);
                     }
                     ended = Some(finished);
                     self.images.drawn(index);
@@ -486,9 +489,29 @@ impl Images {
     }
 }
 
+fn memory_fence_deadline(now: Instant, at: Instant, taken_immediately: bool) -> Option<Instant> {
+    if taken_immediately {
+        Some(now)
+    } else if at > now {
+        Some(at)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encoder_taker_hints_fence_deadline_immediately() {
+        let now = Instant::now();
+        let at = now + Duration::from_millis(4);
+        assert_eq!(memory_fence_deadline(now, at, false), Some(at));
+        assert_eq!(memory_fence_deadline(now, now, false), None);
+        assert_eq!(memory_fence_deadline(now, at, true), Some(now));
+        assert_eq!(memory_fence_deadline(now, now, true), Some(now));
+    }
 
     #[test]
     fn a_period_no_display_has_is_not_steered_to() {

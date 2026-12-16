@@ -208,6 +208,16 @@ impl State {
         else {
             return;
         };
+        if tick.flip.submitted.is_some() {
+            if let (Some(ticket), Some(submitted), Some(fenced)) =
+                (tick.flip.ticket, tick.flip.submitted, tick.flip.fenced)
+            {
+                tty.wake
+                    .shown(ticket, submitted, fenced, tick.flip.unfinished);
+            } else {
+                tty.wake.cancelled();
+            }
+        }
         if let Some(log) = &mut tty.log
             && let Err(error) = log.write(
                 &output.name(),
