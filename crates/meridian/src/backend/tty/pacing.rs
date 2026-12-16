@@ -172,6 +172,18 @@ impl DrawnFor {
         self.refresh
     }
 
+    /// Reclaims an over-aimed refresh when a queued frame finishes and flips
+    /// on an earlier refresh than `drawn_for` predicted.
+    pub fn shown(&mut self, refreshed: Instant, period: Duration) {
+        if !period.is_zero()
+            && self
+                .refresh
+                .is_some_and(|drawn| drawn > refreshed + period / 2)
+        {
+            self.refresh = Some(refreshed);
+        }
+    }
+
     pub fn shift(&mut self, shift_ns: i64) {
         if shift_ns == 0 {
             return;
@@ -1268,6 +1280,33 @@ mod tests {
         drawn.drawn(refresh, true);
         drawn.let_through();
         assert_eq!(drawn.refresh(), Some(refresh));
+    }
+
+    #[test]
+    fn early_flip_reclaims_over_aimed_refresh_for_next_deadline() {
+        let start = Instant::now();
+        let period = Duration::from_micros(8_333);
+        let first = start + period;
+        let second = start + period * 2;
+        let mut drawn = DrawnFor::default();
+        // Rested lead > period aimed two refreshes ahead, but the frame
+        // finished in time to flip on `first`.
+        drawn.drawn(second, true);
+        drawn.shown(first, period);
+        let now = first + Duration::from_micros(200);
+        let due = deadline(
+            now,
+            first,
+            drawn.refresh(),
+            period,
+            Lead {
+                ahead: 4 * MS,
+                least: 2 * MS,
+            },
+            false,
+            false,
+        );
+        assert_eq!(due + 4 * MS, second);
     }
 
     /// A frame handed over `rest` after the last, done `handed` later, of
