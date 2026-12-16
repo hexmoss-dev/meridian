@@ -3933,3 +3933,118 @@ fn transfers_applet_hides_when_idle_shows_on_report_and_cleans_up_on_disconnect(
         !report(&client_b, "2", "Extracting", 0.5)
     });
 }
+
+fn listen_transfer_signals(
+    client: &zbus::blocking::Connection,
+) -> Arc<Mutex<Vec<(String, String)>>> {
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .sender("io.github.meridian_de.Shell")
+        .expect("sender")
+        .interface("io.github.meridian_de.Transfers")
+        .expect("interface")
+        .path("/io/github/meridian_de/Transfers")
+        .expect("path")
+        .build();
+    let signals = zbus::blocking::MessageIterator::for_match_rule(rule, client, None)
+        .expect("transfer signals");
+    let heard: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let hearing = Arc::clone(&heard);
+    thread::spawn(move || {
+        for message in signals {
+            let Ok(signal) = message else { break };
+            let Some(member) = signal.header().member().map(ToString::to_string) else {
+                continue;
+            };
+            if let Ok((id,)) = signal.body().deserialize::<(String,)>() {
+                hearing.lock().expect("heard").push((member, id));
+            }
+        }
+    });
+    heard
+}
+
+fn report_pausable_transfer(client: &zbus::blocking::Connection, id: &str, state: &str) {
+    let info: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::from([
+        (
+            "title",
+            zbus::zvariant::Value::from("Copying archive.tar.zst"),
+        ),
+        ("detail", zbus::zvariant::Value::from("45 MB of 100 MB")),
+        ("progress", zbus::zvariant::Value::from(0.45)),
+        ("state", zbus::zvariant::Value::from(state)),
+        ("pausable", zbus::zvariant::Value::from(true)),
+        ("cancellable", zbus::zvariant::Value::from(true)),
+        ("can-open", zbus::zvariant::Value::from(false)),
+    ]);
+    let shown: bool = client
+        .call_method(
+            Some("io.github.meridian_de.Shell"),
+            "/io/github/meridian_de/Transfers",
+            Some("io.github.meridian_de.Transfers"),
+            "Report",
+            &(id, info),
+        )
+        .expect("Report call")
+        .body()
+        .deserialize()
+        .expect("shown bool");
+    assert!(shown);
+}
+
+#[test]
+fn transfers_pause_and_resume_round_trip() {
+    let dock = Dock::start_with(Dock::builder().config::<groups::Dock>(|dock| {
+        dock.applets = list(&["apps", "separator", "transfers"]);
+    }));
+    let before = dock.plate_ends();
+    let client = dock.session.session_bus().connect();
+    let heard = listen_transfer_signals(&client);
+
+    report_pausable_transfer(&client, "job-1", "running");
+    wait_until("transfers applet joins the dock", || {
+        let (left, right) = dock.plate_ends();
+        right - left > before.1 - before.0
+    });
+    dock.settle();
+
+    let (_, right) = dock.plate_ends();
+    let applet = (right - 30, dock.dock_centre().1);
+    let card_bounds = || {
+        let image = dock.screenshot();
+        let on = |x: i32, y: i32| close_to(image.pixel(x, y), CARD, 8);
+        let rows = dock.usable().y..dock.usable_bottom() - 10;
+        let top = rows.clone().find(|&y| on(applet.0, y))?;
+        let max_x = rows
+            .flat_map(|y| (0..dock.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| on(x, y))
+            .map(|(x, _)| x)
+            .max()?;
+        Some((top, max_x + 1))
+    };
+
+    dock.click(applet);
+    wait_until("transfers card opens", || card_bounds().is_some());
+    dock.settle();
+    let (top, card_right) = card_bounds().expect("transfers card");
+    let pause_resume_btn = (card_right - 68, top + 62);
+
+    dock.click(pause_resume_btn);
+    wait_until("Pause signal received", || {
+        heard
+            .lock()
+            .expect("heard")
+            .contains(&("Pause".to_owned(), "job-1".to_owned()))
+    });
+
+    report_pausable_transfer(&client, "job-1", "paused");
+    dock.settle();
+
+    dock.click(pause_resume_btn);
+    wait_until("Resume signal received", || {
+        heard
+            .lock()
+            .expect("heard")
+            .contains(&("Resume".to_owned(), "job-1".to_owned()))
+    });
+}
