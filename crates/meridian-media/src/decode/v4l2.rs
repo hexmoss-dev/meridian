@@ -370,13 +370,15 @@ impl Drop for Mapped {
 }
 
 pub struct V4l2 {
-    file: File,
     path: PathBuf,
     output: Vec<Mapped>,
     output_free: Vec<u32>,
     capture: Vec<Planes>,
     capture_on: bool,
     fed: u64,
+    // Declared last so mapped input buffers and exported capture dmabufs drop
+    // before the V4L2 device descriptor closes.
+    file: File,
 }
 
 impl V4l2 {
@@ -757,12 +759,47 @@ impl Decoder for V4l2 {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TeardownStep {
+    StreamOff(u32),
+    ClearBuffers,
+    ReleaseQueue(u32),
+}
+
+fn teardown_v4l2(mut step: impl FnMut(TeardownStep)) {
+    // Stop input before capture so stateful firmware finishes draining without
+    // writing into a stopped capture queue, then unmap/close buffers before
+    // freeing kernel queues and closing the device fd.
+    for kind in [OUTPUT, CAPTURE] {
+        step(TeardownStep::StreamOff(kind));
+    }
+    step(TeardownStep::ClearBuffers);
+    for kind in [OUTPUT, CAPTURE] {
+        step(TeardownStep::ReleaseQueue(kind));
+    }
+}
+
 impl Drop for V4l2 {
     fn drop(&mut self) {
-        for kind in [CAPTURE, OUTPUT] {
-            let mut kind = kind.cast_signed();
-            let _ = stream_off(&self.file, &mut kind);
-        }
+        teardown_v4l2(|step| match step {
+            TeardownStep::StreamOff(kind) => {
+                let mut kind = kind.cast_signed();
+                let _ = stream_off(&self.file, &mut kind);
+            }
+            TeardownStep::ClearBuffers => {
+                self.output.clear();
+                self.capture.clear();
+            }
+            TeardownStep::ReleaseQueue(kind) => {
+                let mut release = RequestBuffers {
+                    count: 0,
+                    kind,
+                    memory: MEMORY_MMAP,
+                    ..zeroed()
+                };
+                let _ = request_buffers(&self.file, &mut release);
+            }
+        });
     }
 }
 
@@ -860,6 +897,22 @@ mod tests {
         assert_eq!(
             decoder.ready_for(),
             PollFlags::IN | PollFlags::PRI | PollFlags::OUT
+        );
+    }
+
+    #[test]
+    fn teardown_stops_output_before_capture_and_unmaps_before_reqbufs_zero() {
+        let mut steps = Vec::new();
+        teardown_v4l2(|step| steps.push(step));
+        assert_eq!(
+            steps,
+            vec![
+                TeardownStep::StreamOff(OUTPUT),
+                TeardownStep::StreamOff(CAPTURE),
+                TeardownStep::ClearBuffers,
+                TeardownStep::ReleaseQueue(OUTPUT),
+                TeardownStep::ReleaseQueue(CAPTURE),
+            ]
         );
     }
 }
