@@ -538,12 +538,17 @@ impl Power {
             return;
         };
         self.history_request += 1;
+        let live = self
+            .battery
+            .as_ref()
+            .map(|charge| (charge.percentage, charge.state));
         fetch_history(
             self.bus.clone(),
             self.sender.clone(),
             self.history_request,
             device,
             self.history_range,
+            live,
         );
     }
 
@@ -889,12 +894,14 @@ fn fetch_history(
     request: u64,
     device: &str,
     range: HistoryRange,
+    live: Option<(f64, u32)>,
 ) {
     let device = device.to_owned();
     meridian_loop::spawn(async move {
+        let raw = query_history(bus, &device, range).await;
         let now = graph::now_unix();
-        let history = match query_history(bus, &device, range).await {
-            Some(raw) => graph::sanitize(raw, range, now),
+        let history = match raw {
+            Some(samples) => graph::sanitize(samples, range, now, live),
             None => History::empty(range, now),
         };
         sender.send(Shown::Power(Message::HistoryLoaded {
@@ -911,14 +918,14 @@ async fn query_history(
     range: HistoryRange,
 ) -> Option<Vec<(u32, f64, u32)>> {
     let connection = connection_or_system(bus).await.ok()?;
-    let timespan = u32::try_from(range.timespan_secs()).unwrap_or(u32::MAX);
+    let timespan = u32::try_from(range.query_timespan_secs()).unwrap_or(u32::MAX);
     let reply = connection
         .call_method(
             Some(UPOWER),
             device,
             Some(DEVICE),
             "GetHistory",
-            &("charge", timespan, range.resolution()),
+            &("charge", timespan, range.query_resolution()),
         )
         .await
         .inspect_err(|error| tracing::debug!("battery history unavailable for {device}: {error}"))
@@ -1619,6 +1626,7 @@ mod tests {
             ],
             HistoryRange::Day,
             now,
+            None,
         );
         let mut app = AppDriver::new(|sender| PowerHarness {
             page: Power::new(&sender, None),
@@ -1669,6 +1677,7 @@ mod tests {
             vec![(13_600, 20.0, 2), (56_800, 60.0, 1), (100_000, 95.0, 2)],
             HistoryRange::Day,
             now,
+            None,
         );
         let driver = AppDriver::new(|sender| PowerHarness {
             page: Power::new(&sender, None),
