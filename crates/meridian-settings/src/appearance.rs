@@ -948,6 +948,33 @@ impl Appearance {
         section(tr!("corners")).rows(rows).key("corners").into()
     }
 
+    fn layout_group() -> View<Shown> {
+        let rows = [
+            config::choices::<groups::Appearance, _>(
+                |appearance| &mut appearance.density,
+                "density",
+                tr!("density"),
+                "",
+                vec![
+                    (groups::Density::Compact, tr!("compact")),
+                    (groups::Density::Default, tr!("default")),
+                    (groups::Density::Comfortable, tr!("comfortable")),
+                ],
+            ),
+            config::choices::<groups::Appearance, _>(
+                |appearance| &mut appearance.submenus,
+                "submenus",
+                tr!("submenus"),
+                "",
+                vec![
+                    (groups::Submenus::Cascading, tr!("cascading")),
+                    (groups::Submenus::Inline, tr!("slide-in")),
+                ],
+            ),
+        ];
+        section(tr!("layout")).rows(rows).key("layout").into()
+    }
+
     fn shell_group(ui: &Ui) -> View<Shown> {
         let glass = config::get::<groups::Glass>();
         let dimmed = |row: View<Shown>, on: bool| {
@@ -1342,6 +1369,7 @@ impl Page for Appearance {
                 .key("style-section")
                 .into(),
             Self::corners_group(),
+            Self::layout_group(),
             self.background_groups(),
             Self::shell_group(ui),
             Self::windows_group(ui),
@@ -1553,5 +1581,14 @@ mod tests {
         );
         assert!(appearance.trashing.is_empty());
         app.settle();
+    }
+
+    #[test]
+    fn layout_section_renders_density_and_submenus_rows() {
+        let mut app = AppDriver::new(|sender| Settings::new(sender, None));
+        app.send(Shown::Show("appearance".to_owned()));
+        assert!(app.shows("Layout"));
+        assert!(app.shows("Density"));
+        assert!(app.shows("Submenus"));
     }
 }

@@ -112,6 +112,117 @@ pub enum Scheme {
     Dark,
 }
 
+/// Static spacing and control sizing tier across apps and shell surfaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Density {
+    Compact,
+    #[default]
+    Default,
+    Comfortable,
+}
+
+/// Control, toolbar, row, and menu dimensions for one [`Density`] tier.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DensityMetrics {
+    pub regular_button: f32,
+    pub regular_button_radius: f32,
+    pub small_button: f32,
+    pub small_button_radius: f32,
+    pub large_button: f32,
+    pub large_button_radius: f32,
+    pub capsule_height: f32,
+    pub capsule_radius: f32,
+    pub row_height: f32,
+    pub row_ends: f32,
+    pub sidebar_row: f32,
+    pub table_row: f32,
+    pub menu_item: f32,
+    pub switch_width: f32,
+    pub switch_height: f32,
+    pub switch_knob_off: f32,
+    pub switch_knob_on: f32,
+    pub slider_height: f32,
+    pub slider_track: f32,
+    pub slider_knob: f32,
+}
+
+impl Density {
+    pub const ALL: [Self; 3] = [Self::Compact, Self::Default, Self::Comfortable];
+
+    /// Control and row dimensions for this density tier.
+    #[must_use]
+    pub const fn metrics(self) -> DensityMetrics {
+        match self {
+            Self::Compact => DensityMetrics {
+                regular_button: 30.0,
+                regular_button_radius: 8.0,
+                small_button: 24.0,
+                small_button_radius: 6.0,
+                large_button: 40.0,
+                large_button_radius: 11.0,
+                capsule_height: 30.0,
+                capsule_radius: 8.0,
+                row_height: 38.0,
+                row_ends: 5.0,
+                sidebar_row: 36.0,
+                table_row: 30.0,
+                menu_item: 28.0,
+                switch_width: 36.0,
+                switch_height: 22.0,
+                switch_knob_off: 9.0,
+                switch_knob_on: 16.0,
+                slider_height: 28.0,
+                slider_track: 4.0,
+                slider_knob: 18.0,
+            },
+            Self::Default => DensityMetrics {
+                regular_button: 34.0,
+                regular_button_radius: 9.0,
+                small_button: 28.0,
+                small_button_radius: 7.0,
+                large_button: 44.0,
+                large_button_radius: 12.0,
+                capsule_height: 34.0,
+                capsule_radius: 9.0,
+                row_height: 44.0,
+                row_ends: 6.0,
+                sidebar_row: 40.0,
+                table_row: 36.0,
+                menu_item: 32.0,
+                switch_width: 40.0,
+                switch_height: 24.0,
+                switch_knob_off: 10.0,
+                switch_knob_on: 18.0,
+                slider_height: 32.0,
+                slider_track: 4.0,
+                slider_knob: 20.0,
+            },
+            Self::Comfortable => DensityMetrics {
+                regular_button: 38.0,
+                regular_button_radius: 10.0,
+                small_button: 32.0,
+                small_button_radius: 8.0,
+                large_button: 48.0,
+                large_button_radius: 13.0,
+                capsule_height: 38.0,
+                capsule_radius: 10.0,
+                row_height: 50.0,
+                row_ends: 8.0,
+                sidebar_row: 44.0,
+                table_row: 42.0,
+                menu_item: 36.0,
+                switch_width: 44.0,
+                switch_height: 26.0,
+                switch_knob_off: 11.0,
+                switch_knob_on: 20.0,
+                slider_height: 36.0,
+                slider_track: 5.0,
+                slider_knob: 22.0,
+            },
+        }
+    }
+}
+
 /// What the session's settings choose the look by.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Choices {
@@ -149,6 +260,10 @@ pub struct Choices {
     pub simple_corners: bool,
     /// Whether floating elements and boxed cards cast a soft shadow.
     pub shadows: bool,
+    /// Static spacing and control sizing tier.
+    pub density: Density,
+    /// Whether submenus slide in inside the same menu card instead of cascading.
+    pub inline_submenus: bool,
 }
 
 impl Choices {
@@ -175,6 +290,8 @@ impl Choices {
             accent: meridian_accent::named("slate"),
             corner_scale: 1.0,
             simple_corners: false,
+            density: Density::Default,
+            inline_submenus: false,
             ..self
         }
     }
@@ -196,6 +313,8 @@ impl Default for Choices {
             corner_scale: 1.5,
             simple_corners: false,
             shadows: false,
+            density: Density::Default,
+            inline_submenus: false,
         }
     }
 }
@@ -522,56 +641,60 @@ pub struct Style {
     pub simple_corners: bool,
     /// Whether floating elements and boxed cards cast a soft shadow.
     pub shadows_enabled: bool,
+    /// Static spacing and control sizing tier.
+    pub density: Density,
+    /// Whether submenus slide in inside the same menu card instead of cascading.
+    pub inline_submenus: bool,
     glass_clarity: f32,
     glass_tint: f32,
+}
+
+fn surface_palette(accent: u32, dark: bool, surface_tint: f32) -> (Color, [Color; 6]) {
+    // Grays by their Oklab lightness and chroma, in the accent's hue.
+    let grey =
+        |lightness: f32, chroma: f32| rgb(meridian_accent::grey(accent, lightness, chroma), 1.0);
+    let ink = if dark {
+        grey(0.966, 0.0064)
+    } else {
+        grey(0.199, 0.0146)
+    };
+    let base = if dark {
+        [
+            grey(0.204, 0.0076),
+            grey(0.233, 0.0088),
+            grey(0.233, 0.0088),
+            grey(0.27, 0.0099),
+            grey(0.306, 0.011),
+            grey(0.352, 0.012),
+        ]
+    } else {
+        [
+            grey(0.976, 0.0042),
+            grey(0.95, 0.0075),
+            grey(0.963, 0.0058),
+            WHITE,
+            WHITE,
+            WHITE,
+        ]
+    };
+    let accent_color = rgb(accent, 1.0);
+    (
+        ink,
+        base.map(|surface| mixed(surface, accent_color, surface_tint)),
+    )
 }
 
 impl Style {
     pub fn new(choices: Choices) -> Self {
         let (scheme, accent) = (choices.scheme, choices.accent);
         let dark = scheme == Scheme::Dark;
-        // Grays by their Oklab lightness and chroma, in the accent's hue.
-        let grey = |lightness: f32, chroma: f32| {
-            rgb(meridian_accent::grey(accent, lightness, chroma), 1.0)
-        };
-        let ink = if dark {
-            grey(0.966, 0.0064)
-        } else {
-            grey(0.199, 0.0146)
-        };
+        let (ink, [ground, sidebar, list_bg, raised, overlay, thumb]) =
+            surface_palette(accent, dark, choices.surface_tint);
         let surface = |background: Color| Card {
             background,
             foreground: ink,
             rim: alpha(ink, LINE),
         };
-        let (ground, sidebar, list_bg, raised, overlay, thumb) = if dark {
-            (
-                grey(0.204, 0.0076),
-                grey(0.233, 0.0088),
-                grey(0.233, 0.0088),
-                grey(0.27, 0.0099),
-                grey(0.306, 0.011),
-                grey(0.352, 0.012),
-            )
-        } else {
-            (
-                grey(0.976, 0.0042),
-                grey(0.95, 0.0075),
-                grey(0.963, 0.0058),
-                WHITE,
-                WHITE,
-                WHITE,
-            )
-        };
-        let tinted = |surface: Color| mixed(surface, rgb(accent, 1.0), choices.surface_tint);
-        let (ground, sidebar, list_bg, raised, overlay, thumb) = (
-            tinted(ground),
-            tinted(sidebar),
-            tinted(list_bg),
-            tinted(raised),
-            tinted(overlay),
-            tinted(thumb),
-        );
         let (danger, green, yellow) = if dark {
             (0xd73431, 0x26a269, 0xcd9309)
         } else {
@@ -631,7 +754,15 @@ impl Style {
             corner_scale: choices.corner_scale,
             simple_corners: choices.simple_corners,
             shadows_enabled: choices.shadows,
+            density: choices.density,
+            inline_submenus: choices.inline_submenus,
         }
+    }
+
+    /// Control and row dimensions for this style's density tier.
+    #[must_use]
+    pub const fn metrics(&self) -> DensityMetrics {
+        self.density.metrics()
     }
 
     /// A control's shades; one `on_glass`, set into glass and filled at
@@ -1043,5 +1174,89 @@ mod tests {
             ..Choices::default()
         };
         assert_eq!(dark.for_shell().scheme, Scheme::Dark);
+    }
+
+    #[test]
+    fn density_metrics_scale_proportionally_and_match_capsule_invariants() {
+        const CAPSULE_ROOM: f32 = 3.0;
+        let compact = Density::Compact.metrics();
+        let default = Density::Default.metrics();
+        let comfortable = Density::Comfortable.metrics();
+
+        for metrics in [compact, default, comfortable] {
+            assert_eq!(
+                metrics.capsule_height,
+                metrics.small_button + 2.0 * CAPSULE_ROOM
+            );
+            assert_eq!(metrics.capsule_height, metrics.regular_button);
+            assert_eq!(metrics.capsule_radius, metrics.regular_button_radius);
+        }
+        assert_eq!(
+            (
+                compact.regular_button,
+                default.regular_button,
+                comfortable.regular_button
+            ),
+            (30.0, 34.0, 38.0)
+        );
+        assert_eq!(
+            (
+                compact.small_button,
+                default.small_button,
+                comfortable.small_button
+            ),
+            (24.0, 28.0, 32.0)
+        );
+        assert_eq!(
+            (
+                compact.large_button,
+                default.large_button,
+                comfortable.large_button
+            ),
+            (40.0, 44.0, 48.0)
+        );
+        assert_eq!(
+            (
+                compact.row_height,
+                default.row_height,
+                comfortable.row_height
+            ),
+            (38.0, 44.0, 50.0)
+        );
+        assert_eq!(
+            (
+                compact.sidebar_row,
+                default.sidebar_row,
+                comfortable.sidebar_row
+            ),
+            (36.0, 40.0, 44.0)
+        );
+        assert_eq!(
+            (compact.table_row, default.table_row, comfortable.table_row),
+            (30.0, 36.0, 42.0)
+        );
+        assert_eq!(
+            (compact.menu_item, default.menu_item, comfortable.menu_item),
+            (28.0, 32.0, 36.0)
+        );
+        assert_eq!(
+            (
+                compact.switch_width,
+                compact.switch_height,
+                default.switch_width,
+                default.switch_height,
+                comfortable.switch_width,
+                comfortable.switch_height,
+            ),
+            (36.0, 22.0, 40.0, 24.0, 44.0, 26.0)
+        );
+        assert_eq!(
+            (
+                compact.slider_height,
+                default.slider_height,
+                comfortable.slider_height
+            ),
+            (28.0, 32.0, 36.0)
+        );
     }
 }

@@ -8,14 +8,22 @@ use futures_util::{Stream, StreamExt};
 use meridian_config::{
     Group, Store,
     groups::{
-        Appearance, Corners, Fonts, Glass, Motion, StandaloneAppearance, Style, Surfaces, Themes,
-        WallpaperAccent,
+        Appearance, Corners, Density as ConfigDensity, Fonts, Glass, Motion, StandaloneAppearance,
+        Style, Submenus, Surfaces, Themes, WallpaperAccent,
     },
 };
 
 use zbus::{Connection, Message, zvariant::OwnedValue};
 
-use crate::{Choices, Scheme};
+use crate::{Choices, Density, Scheme};
+
+fn density_of(density: ConfigDensity) -> Density {
+    match density {
+        ConfigDensity::Compact => Density::Compact,
+        ConfigDensity::Default => Density::Default,
+        ConfigDensity::Comfortable => Density::Comfortable,
+    }
+}
 
 /// The choices the appearance, glass and surface settings hold, with the
 /// accents the shell took from the `wallpaper`.
@@ -42,6 +50,8 @@ pub fn choices(
         corner_scale: appearance.corners.scale(),
         simple_corners: appearance.simple_corners,
         shadows: surfaces.shadows,
+        density: density_of(appearance.density),
+        inline_submenus: appearance.submenus == Submenus::Inline,
     }
 }
 
@@ -118,7 +128,7 @@ const MERIDIAN_APPEARANCE: &str = "io.github.meridian_de.appearance";
 const MERIDIAN_GLASS: &str = "io.github.meridian_de.glass";
 const MERIDIAN_MOTION: &str = "io.github.meridian_de.motion";
 const MERIDIAN_SURFACES: &str = "io.github.meridian_de.surfaces";
-const LOOK_KEYS: [&str; 20] = [
+const LOOK_KEYS: [&str; 22] = [
     "color-scheme",
     "accent-color",
     "font-name",
@@ -132,6 +142,8 @@ const LOOK_KEYS: [&str; 20] = [
     "contrast",
     "corners",
     "simple-corners",
+    "density",
+    "submenus",
     "enabled",
     "clarity",
     "refraction",
@@ -527,6 +539,7 @@ impl Portal {
                 byte(red) << 16 | byte(green) << 8 | byte(blue)
             });
         let (corner_scale, simple_corners) = self.corners(fallback);
+        let (density, inline_submenus) = self.layout();
         let (surface_tint, shadows) = self.surfaces(fallback);
         let glass = self.glass(fallback);
         Choices {
@@ -541,8 +554,36 @@ impl Portal {
             corner_scale,
             simple_corners,
             shadows,
+            density,
+            inline_submenus,
             ..defaults
         }
+    }
+
+    fn layout(&self) -> (Density, bool) {
+        if !self.has_meridian_appearance() {
+            return (Density::Default, false);
+        }
+        let defaults = Appearance::default();
+        let density = self
+            .value(MERIDIAN_APPEARANCE, "density")
+            .and_then(|value| String::try_from(value).ok())
+            .and_then(|told| {
+                ConfigDensity::ALL
+                    .into_iter()
+                    .find(|density| density.name() == told)
+            })
+            .unwrap_or(defaults.density);
+        let submenus = self
+            .value(MERIDIAN_APPEARANCE, "submenus")
+            .and_then(|value| String::try_from(value).ok())
+            .and_then(|told| {
+                Submenus::ALL
+                    .into_iter()
+                    .find(|submenus| submenus.name() == told)
+            })
+            .unwrap_or(defaults.submenus);
+        (density_of(density), submenus == Submenus::Inline)
     }
 
     fn corners(&self, fallback: &Store) -> (f32, bool) {
@@ -765,6 +806,8 @@ mod tests {
         let meridian = values(vec![
             ("corners", "large".into()),
             ("simple-corners", true.into()),
+            ("density", "comfortable".into()),
+            ("submenus", "inline".into()),
         ]);
         let motion = values(vec![("speed", 2.0.into())]);
         let surfaces = values(vec![("tint", true.into()), ("tint-strength", 0.0.into())]);
@@ -780,6 +823,8 @@ mod tests {
         assert_eq!((chosen.scheme, chosen.accent), (Scheme::Dark, 0x0080ff));
         assert!((chosen.corner_scale - 1.5).abs() < f32::EPSILON);
         assert!(chosen.simple_corners);
+        assert_eq!(chosen.density, crate::Density::Comfortable);
+        assert!(chosen.inline_submenus);
         assert!((chosen.surface_tint - 0.02).abs() < 1e-6);
         assert_eq!(session.text(), ("Inter 11".to_owned(), 1.25));
         assert_eq!(
@@ -797,7 +842,8 @@ mod tests {
     #[test]
     fn the_appearance_s_style_and_accent_are_chosen() {
         use meridian_config::groups::{
-            Accent, Appearance, Corners, Glass, Style, Surfaces, WallpaperAccent,
+            Accent, Appearance, Corners, Density as ConfigDensity, Glass, Style, Submenus,
+            Surfaces, WallpaperAccent,
         };
         let (wallpaper, glass, surfaces) = (
             WallpaperAccent::default(),
@@ -814,12 +860,16 @@ mod tests {
             shell_dark: true,
             corners: Corners::None,
             simple_corners: true,
+            density: ConfigDensity::Compact,
+            submenus: Submenus::Inline,
             ..Appearance::default()
         };
         let chosen = choices(&appearance, &wallpaper, &glass, &surfaces);
         assert_eq!((chosen.scheme, chosen.accent), (Scheme::Dark, 0x2f6fed));
         assert!(chosen.shell_dark);
         assert!(chosen.corner_scale.abs() < f32::EPSILON && chosen.simple_corners);
+        assert_eq!(chosen.density, crate::Density::Compact);
+        assert!(chosen.inline_submenus);
         assert!(chosen.glass);
         assert!((chosen.glass_tint - meridian_accent::glass_tint(0.5)).abs() < 1e-6);
         assert!((chosen.surface_tint - meridian_accent::surface_tint(0.5)).abs() < 1e-6);
