@@ -11,7 +11,6 @@ publish = false
 [dependencies]
 async-channel.workspace = true
 futures-util = { workspace = true, features = ["std"] }
-jiff.workspace = true
 libpam-sys.workspace = true
 meridian-dirs.workspace = true
 meridian-log.workspace = true
