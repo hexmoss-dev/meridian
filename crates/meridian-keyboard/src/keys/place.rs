@@ -118,17 +118,22 @@ impl Keys {
             return;
         };
         self.orientation = orientation;
-        self.height = if self.login_screen {
+        self.height = if self.restricted() {
             1.0
         } else {
             self.kept.height(orientation)
         };
-        self.centred = self.kept.centred_width(orientation);
+        self.centred = if self.restricted() {
+            None
+        } else {
+            self.kept.centred_width(orientation)
+        };
         self.one_handed_side = self.kept.side();
         self.floating = self.kept.floating(orientation);
         let mode = match self.kept.mode(orientation) {
-            _ if self.login_screen => Mode::Docked,
+            _ if self.login_screen => Mode::Centred,
             _ if self.pulled => Mode::Floating,
+            _ if self.locked => Mode::Centred,
             mode => mode,
         };
         self.apply_mode(mode);
@@ -136,7 +141,9 @@ impl Keys {
 
     pub(super) fn set_mode(&mut self, mode: Mode) {
         self.pulled = false;
-        self.kept.set_mode(self.orientation, mode);
+        if !self.restricted() {
+            self.kept.set_mode(self.orientation, mode);
+        }
         self.apply_mode(mode);
     }
 
@@ -154,7 +161,9 @@ impl Keys {
 
     pub(super) fn swap_sides(&mut self) {
         self.one_handed_side = self.one_handed_side.other();
-        self.kept.set_side(self.one_handed_side);
+        if !self.restricted() {
+            self.kept.set_side(self.one_handed_side);
+        }
     }
 
     fn row_height(&self, display: &Output) -> i32 {
@@ -197,7 +206,9 @@ impl Keys {
     pub(super) fn set_floating_width(&mut self, width: i32) {
         self.floating.width = Some(width);
         self.move_floating(0, 0);
-        self.kept.set_floating(self.orientation, self.floating);
+        if !self.restricted() {
+            self.kept.set_floating(self.orientation, self.floating);
+        }
     }
 
     pub(super) fn floating_width(&self) -> i32 {
@@ -215,7 +226,9 @@ impl Keys {
         self.floating.left = Some(left);
         self.floating.bottom = Some(bottom);
         self.move_floating(0, 0);
-        self.kept.set_floating(self.orientation, self.floating);
+        if !self.restricted() {
+            self.kept.set_floating(self.orientation, self.floating);
+        }
         self.floating != before
     }
 
@@ -467,7 +480,9 @@ impl Keys {
                 } else {
                     let before = self.floating;
                     self.move_floating(0, 0);
-                    self.kept.set_floating(self.orientation, self.floating);
+                    if !self.restricted() {
+                        self.kept.set_floating(self.orientation, self.floating);
+                    }
                     self.floating != before
                 }
             }
@@ -610,8 +625,10 @@ impl Keys {
                 }
                 // Kept while still resizing, or the first kept would set the
                 // plate out again as the rest was.
-                self.kept
-                    .set_size(self.orientation, self.height, self.centred, self.floating);
+                if !self.restricted() {
+                    self.kept
+                        .set_size(self.orientation, self.height, self.centred, self.floating);
+                }
                 self.resizing = false;
             }
         }

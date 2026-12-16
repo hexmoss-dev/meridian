@@ -121,13 +121,16 @@ edge, clicking the On-Screen Keyboard panel applet, or running
 `meridian on-screen-keyboard on`. Hide it with the Hide button, a swipe down on
 the top bar, the panel toggle, or by dragging the floating keyboard more than a
 third of its width past a side edge. Dragging the floating keyboard flush to
-the bottom edge parks it cleanly at the bottom without hiding it. It also shows
-over the lock screen, docked in dark theme, to type the password.
+the bottom edge parks it cleanly at the bottom without hiding it. Over the
+login screen and the lock screen it defaults to Centered mode along the bottom
+in dark theme without Mode, Clipboard, or Resize controls, and hides as soon as
+credentials are submitted.
 
-Pulling inward from a side edge reveals the floating keyboard directly under
-the finger and tracks it in two dimensions. Releasing past a third of its width
-leaves it where released (clamped on-screen) and saves that position for future
-openings; releasing before that threshold slides it back off the edge.
+Pulling inward from a side edge leads the floating keyboard ahead of the finger
+until its top center drag handle aligns under the finger, then tracks 1:1 in
+two dimensions. Releasing past a quarter of its width leaves it where released
+(clamped on-screen) and saves that position for future openings; releasing
+before that threshold slides it back off the edge.
 
 In Docked mode along the bottom, a window that fills the screen is fitted into
 the room above the keys, and a floating window in use moves up just far enough

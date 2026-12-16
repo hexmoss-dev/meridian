@@ -5,8 +5,8 @@ use std::{
 
 use meridian_config::groups::{self, KeysMode, Windows};
 use meridian_testing::{
-    Client, Fake, LayerInfo, Path, Reply, Service, Session, SessionBuilder, Switch, TouchAction,
-    Window, wait_until,
+    Client, Fake, LayerInfo, Locker, Locking, Path, Reply, Service, Session, SessionBuilder,
+    Switch, TouchAction, Window, wait_until,
 };
 
 const HISTORY_PATH: &str = "/io/github/meridian_de/Shell/ClipboardHistory";
@@ -1765,6 +1765,7 @@ fn login_screen_hides_session_tools_and_never_writes_settings() {
     let keyboard = Keyboard::start_for_login_screen(Session::builder());
     let editor = Window::open_with_text_field(keyboard.session.compositor(), "editor");
     keyboard.bring_up();
+    keyboard.centred.set(Some(CENTRED));
 
     keyboard.tap_at(keyboard.tool(2));
     std::thread::sleep(Duration::from_millis(200));
@@ -1775,7 +1776,7 @@ fn login_screen_hides_session_tools_and_never_writes_settings() {
 
     keyboard.tap_at(keyboard.tool(0));
     std::thread::sleep(Duration::from_millis(500));
-    let (x, y, _, _) = keyboard.keys(Mode::Docked);
+    let (x, y, _, _) = keyboard.keys(Mode::Centred);
     keyboard.tap_at((x + 24, y + 24));
     wait_until("login screen emoji typed", || {
         editor
@@ -1919,4 +1920,59 @@ fn slide_shift_used_as_modifier_does_not_emit_extra_letter_on_release() {
         "Q",
         "releasing Shift after multi-touch chord emitted an extra shifted letter"
     );
+}
+
+#[test]
+fn login_screen_keys_default_to_centred_block() {
+    let keyboard = Keyboard::start_for_login_screen(Session::builder());
+    let editor = Window::open_with_text_field(keyboard.session.compositor(), "editor");
+    keyboard.bring_up();
+    assert_eq!(keyboard.width(), keyboard.display_width());
+
+    // x = left + 95 lands inside Q in full-width Docked mode, but lies outside the 720 px centered block.
+    let (left, top, _, _) = keyboard.whole_plate();
+    keyboard.tap_at((left + 95, top + ABOVE + 20));
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(
+        editor.typed(),
+        "",
+        "outer strip outside centered block must not type"
+    );
+
+    keyboard.centred.set(Some(CENTRED));
+    keyboard.tap_in(Mode::Centred, Q);
+    editor.wait_typed("q");
+}
+
+#[test]
+fn locking_session_uses_centred_keyboard_without_overwriting_saved_floating_mode() {
+    let keyboard =
+        Keyboard::start_with(Session::builder().config::<groups::Keyboard>(|keyboard| {
+            keyboard.mode_landscape = KeysMode::Floating;
+        }));
+    keyboard.bring_up();
+    let floating_width = keyboard.width();
+    assert!(
+        floating_width < keyboard.display_width(),
+        "session should start floating ({floating_width} < {})",
+        keyboard.display_width()
+    );
+
+    let compositor = keyboard.session.compositor();
+    let locker = Locker::lock(compositor, 0x1e_1e24);
+    locker.wait_for(Locking::Locked);
+    wait_until("keyboard switches to centered bottom bar on lock", || {
+        keyboard.width() == keyboard.display_width()
+    });
+    assert_eq!(
+        keyboard.kept().mode_landscape,
+        KeysMode::Floating,
+        "locking must not overwrite saved session mode"
+    );
+
+    locker.unlock();
+    wait_until("keyboard restores saved floating mode on unlock", || {
+        keyboard.width() == floating_width
+    });
+    assert_eq!(keyboard.kept().mode_landscape, KeysMode::Floating);
 }

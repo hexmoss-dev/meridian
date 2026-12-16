@@ -345,6 +345,7 @@ impl Screen {
     }
 
     fn unlock(&mut self) {
+        meridian_control::tell("on-screen-keyboard off");
         if let Some(lock) = &self.lock {
             lock.unlock();
         }
@@ -426,6 +427,7 @@ impl Screen {
             return;
         }
         let password = Zeroizing::new(std::mem::take(&mut face.password).as_str().to_owned());
+        face.hide_keys();
         self.checking = true;
         face.waiting = true;
         face.line = Line::Busy;
