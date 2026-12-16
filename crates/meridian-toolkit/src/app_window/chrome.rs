@@ -8,12 +8,11 @@ use crate::{
     dialog::scrim_sink,
     menu::MenuItem,
     navigation, paint,
-    view::{Align, Axis, Drag, Finger, Insets, Sink, View, Widget, empty, scroll},
+    view::{Align, Axis, Finger, Insets, Sink, View, Widget, empty, scroll},
 };
 
 use super::{
-    AppWindow, AppWindowMessage, Dispatch, INFO_KEY, PANEL_TOP, Page, SIDEBAR_KEY, SLIDE,
-    SWIPE_EDGE,
+    AppWindow, Dispatch, INFO_KEY, PANEL_TOP, Page, SIDEBAR_KEY, SLIDE, SWIPE_EDGE, SWIPE_FAR,
 };
 
 pub(super) struct Chrome<'a, M> {
@@ -230,15 +229,6 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             .align(if start { Align::Start } else { Align::End }, Align::Fill)
     }
 
-    fn swipe_message(drag: Drag) -> AppWindowMessage {
-        let along = if drag.finger == Finger::Pointer {
-            0.0
-        } else {
-            drag.dx
-        };
-        AppWindowMessage::SidebarSwiped(along)
-    }
-
     #[track_caller]
     pub(super) fn with_sidebar(
         &self,
@@ -268,8 +258,10 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             } else {
                 panel
             };
-            self.told
-                .attach_drag_across(panel, Self::swipe_message)
+            away.clone()
+                .attach_swipe(panel, None, |drag| {
+                    drag.finger != Finger::Pointer && drag.dx <= -SWIPE_FAR
+                })
                 .modal()
         } else {
             panel
@@ -278,8 +270,11 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         let page = self.page(page, !docked, None, true, narrow);
         let page = crossfade_keyed_page(page, page_key, "sidebar-page-stack");
         let page = if narrow && !out {
-            self.told
-                .attach_edge_swipe(page, SWIPE_EDGE, Self::swipe_message)
+            self.sidebar_toggle
+                .clone()
+                .attach_swipe(page, Some(SWIPE_EDGE), |drag| {
+                    drag.finger != Finger::Pointer && drag.dx >= SWIPE_FAR
+                })
         } else {
             page
         };
@@ -317,19 +312,19 @@ impl<M: Clone + 'static> Chrome<'_, M> {
                     .key("detail")
             });
             let mut list = list;
-            let top_bar = self.narrow_list_top();
-            let first: View<M> =
-                if apply_narrow_list_scroll(&mut list, self.window.toolbar_height()) {
-                    crate::overlay![list.expand(), top_bar]
-                        .background(paint::WINDOW)
-                        .key("list")
-                        .into()
-                } else {
-                    crate::column![top_bar, list.expand()]
-                        .background(paint::WINDOW)
-                        .key("list")
-                        .into()
-                };
+            let scrolled = apply_narrow_list_scroll(&mut list, self.window.toolbar_height());
+            let top_bar = self.narrow_list_top(scrolled);
+            let first: View<M> = if scrolled {
+                crate::overlay![list.expand(), top_bar]
+                    .background(paint::WINDOW)
+                    .key("list")
+                    .into()
+            } else {
+                crate::column![top_bar, list.expand()]
+                    .background(paint::WINDOW)
+                    .key("list")
+                    .into()
+            };
             let first = if has_detail {
                 first.enabled(false).hidden_from_access()
             } else {
@@ -597,8 +592,8 @@ fn faded_shade<M: Clone>(shown: bool, away: Sink<M>) -> View<M> {
 mod tests {
     use super::*;
     use crate::{
-        About, Body, draw::drawn, navigation::PillAction, surface::WindowOptions, tree::Node,
-        view::Key,
+        About, Body, app_window::AppWindowMessage, draw::drawn, navigation::PillAction,
+        surface::WindowOptions, tree::Node, view::Key,
     };
 
     fn noop_run() -> Rc<dyn Fn(AppWindowMessage)> {

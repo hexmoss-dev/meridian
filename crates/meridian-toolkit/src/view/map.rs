@@ -280,7 +280,7 @@ fn handlers<M: 'static, N: 'static>(
         zoom: handlers.zoom.map(|zoom| owned(zoom, told)),
         scroll: handlers.scroll.map(|scroll| owned(scroll, told)),
         pinch: handlers.pinch.map(|pinch| owned(pinch, told)),
-        drag: handlers.drag.map(|drag| owned(drag, told)),
+        drag: handlers.drag.map(|drag| owned_maybe(drag, told)),
         band: handlers.band.map(|band| owned(band, told)),
         step: handlers.step.map(|(at, stepped)| {
             let told = Rc::clone(told);
@@ -376,6 +376,7 @@ fn handlers<M: 'static, N: 'static>(
         no_maximize: handlers.no_maximize,
         backdrop: handlers.backdrop,
         reach: handlers.reach,
+        touch_reach: handlers.touch_reach,
         window: handlers.window,
         access: handlers
             .access

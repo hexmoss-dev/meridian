@@ -12,9 +12,9 @@ use super::{
     band::{EDGE_TICK, band_at_edge, drag_at_edge, scroll_on},
     gestures::{ended, felt_touch, moved, set_share, touched},
     hit::{
-        band_under, bar_at, cursor, deepest, drawn_over, edge_in, find, finger_menu, gesture,
-        holder, reading_fingers, scroll_at_edge, scroll_taker, scrolled, take_thumb,
-        takes_text_pointer, turned, zoomed,
+        band_under, bar_at, carries_target, cursor, deepest, drawn_over, edge_in, find,
+        finger_menu, gesture, holder, reading_fingers, scroll_at_edge, scroll_taker, scrolled,
+        take_thumb, takes_text_pointer, turned, zoomed,
     },
     hover::{Resting, left_tooltips, mark, pointed, pointed_with, rested, rested_long, resting_in},
     scroll::{rest, rest_bars, speed, stop_glides, wheel},
@@ -141,6 +141,7 @@ impl Fingers {
         self.rests = rests;
     }
 
+    #[cfg(test)]
     pub(crate) fn has_active_presses(&self) -> bool {
         self.presses
             .iter()
@@ -155,6 +156,13 @@ impl Fingers {
 
     pub(crate) fn clear_long_press_touch(&mut self) {
         self.long_press_touch = None;
+    }
+
+    pub(crate) fn cancel_finger(&mut self, finger: Finger) {
+        self.presses.retain(|press| press.by != finger);
+        if self.long_press_touch == Some(finger) {
+            self.long_press_touch = None;
+        }
     }
 
     pub(crate) fn is_pressed(&self, finger: Finger) -> bool {
@@ -379,10 +387,11 @@ impl Fingers {
             return None;
         }
         stop_glides(root, Frame::SURFACE, (x, y), now);
+        let touch = matches!(by, Finger::Touch(_));
         let (target, held) = (by == Finger::Pointer)
             .then(|| take_thumb(root, (x, y)).or_else(|| band_under(root, (x, y))))
             .flatten()
-            .or_else(|| reading_fingers(root, (x, y)).map(|target| (target, Held::Touch)))
+            .or_else(|| reading_fingers(root, (x, y), touch).map(|target| (target, Held::Touch)))
             .or_else(|| gesture(root, by, (x, y), (at, now)))?;
         let mut press = Press {
             by,
@@ -451,7 +460,7 @@ impl Fingers {
         let Some((node, frame)) = find(root, press.target, Frame::SURFACE) else {
             return;
         };
-        if !frame.covers(node, press.at) {
+        if !frame.covers_for(node, press.at, matches!(press.by, Finger::Touch(_))) {
             return;
         }
         let Some(handlers) = node.handlers.get() else {
@@ -498,7 +507,7 @@ impl Fingers {
             && f32::hypot(press.at.0 - press.from.0, press.at.1 - press.from.1) <= NEAR
             && at.saturating_duration_since(press.since) < LONG_PRESS;
         let Some(tapped) = find(root, press.target, Frame::SURFACE)
-            .filter(|(node, frame)| tap && frame.covers(node, press.at))
+            .filter(|(node, frame)| tap && frame.covers_for(node, press.at, true))
             .and_then(|(node, _)| node.handlers.get()?.double_tap.as_ref())
         else {
             return;
@@ -867,9 +876,22 @@ impl Fingers {
                                 local,
                                 keyed: false,
                                 touch: matches!(press.by, Finger::Touch(_)).then_some(press.by),
+                                builtin_text: false,
+                            });
+                        }
+                        super::Secondary::TextMenu(id, local) => {
+                            self.pressed.context_menus.push(ContextMenuOpen {
+                                id,
+                                local,
+                                keyed: false,
+                                touch: matches!(press.by, Finger::Touch(_)).then_some(press.by),
+                                builtin_text: true,
                             });
                         }
                     }
+                    self.felt.push(Haptic::Press);
+                } else if matches!(press.by, Finger::Touch(_)) && carries_target(root, press.target)
+                {
                     self.felt.push(Haptic::Press);
                 }
             }

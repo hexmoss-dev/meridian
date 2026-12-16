@@ -484,6 +484,11 @@ impl Field {
         self.line(typesetter).caret_place(caret)
     }
 
+    pub(crate) fn caret_at(&mut self, byte: usize, typesetter: &mut Typesetter) -> (f32, f32, f32) {
+        let shown = self.to_shown(byte.min(self.text.0.len()));
+        self.line(typesetter).caret_place(shown)
+    }
+
     pub(crate) fn wrap_in(&mut self, width: f32) {
         if self.lines && self.wrap != Some(width) {
             self.wrap = Some(width);
@@ -568,7 +573,7 @@ impl Field {
         self.scroll = scroll;
     }
 
-    pub(crate) fn point(&mut self, x: f32, y: f32, extend: bool, typesetter: &mut Typesetter) {
+    pub(crate) fn index_at_point(&mut self, x: f32, y: f32, typesetter: &mut Typesetter) -> usize {
         let lines = self.lines;
         let line = self.line(typesetter);
         let shown = if lines {
@@ -576,22 +581,115 @@ impl Field {
         } else {
             line.index_at(x)
         };
+        self.to_text(shown)
+    }
+
+    pub(crate) fn point(&mut self, x: f32, y: f32, extend: bool, typesetter: &mut Typesetter) {
+        let at = self.index_at_point(x, y, typesetter);
         self.column = None;
-        self.caret = self.to_text(shown);
+        self.caret = at;
         if !extend {
             self.anchor = self.caret;
         }
     }
 
-    pub(crate) fn select_word(&mut self, typesetter: &mut Typesetter) {
+    pub(crate) fn set_selection(&mut self, anchor: usize, caret: usize) {
+        let len = self.text.0.len();
+        self.column = None;
+        self.anchor = self.text.0.floor_char_boundary(anchor.min(len));
+        self.caret = self.text.0.floor_char_boundary(caret.min(len));
+    }
+
+    pub(crate) fn word_span_at(
+        &mut self,
+        x: f32,
+        y: f32,
+        typesetter: &mut Typesetter,
+    ) -> (usize, usize) {
+        if self.dotted() {
+            return (0, self.text.0.len());
+        }
+        let at = self.index_at_point(x, y, typesetter);
+        crate::layout::text::word_span(self.text.as_str(), at)
+    }
+
+    pub(crate) fn line_span_at(
+        &mut self,
+        x: f32,
+        y: f32,
+        typesetter: &mut Typesetter,
+    ) -> (usize, usize) {
+        if self.dotted() || !self.lines {
+            return (0, self.text.0.len());
+        }
+        let at = self.index_at_point(x, y, typesetter);
+        crate::layout::text::line_span(self.text.as_str(), at)
+    }
+
+    pub(crate) fn select_word(&mut self, typesetter: &mut Typesetter) -> (usize, usize) {
         if self.dotted() {
             self.select_all();
-            return;
+            return (self.anchor, self.caret);
         }
         let caret = self.to_shown(self.caret);
         let word = self.line(typesetter).word_at(caret);
-        self.anchor = self.to_text(word.start);
-        self.caret = self.to_text(word.end);
+        let span = if word.start < word.end {
+            (self.to_text(word.start), self.to_text(word.end))
+        } else {
+            crate::layout::text::word_span(self.text.as_str(), self.caret)
+        };
+        self.anchor = span.0;
+        self.caret = span.1;
+        span
+    }
+
+    pub(crate) fn select_line(&mut self) -> (usize, usize) {
+        if self.dotted() || !self.lines {
+            self.select_all();
+            return (self.anchor, self.caret);
+        }
+        let span = crate::layout::text::line_span(self.text.as_str(), self.caret);
+        self.anchor = span.0;
+        self.caret = span.1;
+        span
+    }
+
+    pub(crate) fn selected_text(&self) -> Option<String> {
+        let range = self.selection();
+        (!self.secret && !range.is_empty()).then(|| self.text.0[range].to_owned())
+    }
+
+    pub(crate) fn cut_selection(&mut self) -> Option<String> {
+        if self.read_only || self.secret || self.selection().is_empty() {
+            return None;
+        }
+        self.keep();
+        match self.copy(true) {
+            Struck::Copy { text, cut: true } => Some(text),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn max_scroll_x(&mut self, width: f32, typesetter: &mut Typesetter) -> f32 {
+        if self.lines {
+            0.0
+        } else {
+            (self.line(typesetter).width() - width).max(0.0)
+        }
+    }
+
+    pub(crate) fn max_scroll_y(
+        &mut self,
+        width: f32,
+        height: f32,
+        typesetter: &mut Typesetter,
+    ) -> f32 {
+        if !self.lines {
+            return 0.0;
+        }
+        let gutter = self.gutter_width(typesetter);
+        self.wrap_in((width - gutter).max(1.0));
+        (self.line(typesetter).height() - height).max(0.0)
     }
 
     pub(crate) fn select_all(&mut self) {

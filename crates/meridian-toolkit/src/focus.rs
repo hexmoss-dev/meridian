@@ -2,11 +2,26 @@
 //! then the views it is in, moved by Tab and by presses; Enter and Space
 //! press it, and a text field with it is typed in.
 
+mod text;
+#[cfg(test)]
+mod text_tests;
+mod touch;
+#[cfg(test)]
+pub(crate) mod touch_tests;
+
 use std::{ops::ControlFlow, time::Instant};
 
 use meridian_canvas::NodeId;
 use meridian_text::Typesetter;
 
+pub(crate) use self::text::{
+    SelectionGranularity, TextAction, build_text_context_menu, edge_scroll_delta,
+    outside_edge_depth, text_capabilities,
+};
+pub(crate) use self::touch::{
+    CARET_DROP_Y, HANDLE_RADIUS, HandleKind, TouchBarAction, TouchBarLayout, TouchConsume,
+    VisibleHandle,
+};
 use crate::{
     access::Role,
     entry::{Composed, Field, Secret, Struck},
@@ -21,7 +36,9 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Clip {
     Paste(NodeId),
+    PastePrimary(NodeId),
     Copy(String),
+    Primary(String),
 }
 
 #[derive(Debug, Default)]
@@ -30,13 +47,16 @@ pub(crate) struct Focus {
     visible: bool,
     keyboard: bool,
     spaced: Option<NodeId>,
-    selecting: Option<NodeId>,
+    selecting: Option<text::ActiveSelection>,
     clicked: Option<(NodeId, Instant, (f32, f32), u8)>,
+    last_primary: Option<String>,
+    pending_primary: Option<String>,
     within: Vec<NodeId>,
     visible_within: Vec<NodeId>,
     revealing: bool,
     in_modal: bool,
     outside: Option<NodeId>,
+    touch: touch::TouchSelection,
     pub(crate) pressed: Pressed,
 }
 
@@ -44,6 +64,10 @@ impl Focus {
     pub(crate) fn keyboard(&mut self, on: bool) {
         self.keyboard = on;
         self.spaced = None;
+        if !on {
+            self.selecting = None;
+            self.touch.clear();
+        }
     }
 
     pub(crate) fn focused(&self) -> Option<NodeId> {
@@ -64,16 +88,48 @@ impl Focus {
         self.revealing = true;
     }
 
+    pub(crate) fn focus_silent(&mut self, id: NodeId) {
+        self.node = Some(id);
+        self.visible = false;
+    }
+
+    pub(crate) fn select_at<M>(
+        &mut self,
+        root: &mut Node<M>,
+        id: NodeId,
+        at: (f32, f32),
+        granularity: SelectionGranularity,
+        (extend, selects): (bool, bool),
+        typesetter: &mut Typesetter,
+    ) -> bool {
+        let Some(anchor) = text::press_text_widget(root, id, at, granularity, extend, typesetter)
+        else {
+            self.selecting = None;
+            return false;
+        };
+        self.selecting = selects.then_some(text::ActiveSelection {
+            node: id,
+            granularity,
+            anchor,
+            pointer: at,
+            edged: None,
+        });
+        self.sync_primary(root, id);
+        true
+    }
+
     pub(crate) fn pressed<M>(
         &mut self,
         root: &mut Node<M>,
-        (x, y): (f32, f32),
+        at: (f32, f32),
         selects: bool,
         extend: bool,
         time: Instant,
         typesetter: &mut Typesetter,
     ) -> bool {
-        let at = (x, y);
+        if selects {
+            self.touch.dismiss_on_non_touch();
+        }
         let focusable = deepest(root, Frame::SURFACE, at, &|node| node.focusable());
         let id = match (framed_field(root, at, focusable), focusable) {
             (Some(field), _) => field,
@@ -86,123 +142,109 @@ impl Focus {
                             .is_some_and(|h| h.focusable == Some(false))
                 });
                 if declined != Some(id) {
+                    text::clear_read_only_selections(root, None);
+                    self.selecting = None;
                     return false;
                 }
                 id
             }
-            (None, None) => return false,
+            (None, None) => {
+                text::clear_read_only_selections(root, None);
+                self.selecting = None;
+                return false;
+            }
         };
+        text::clear_read_only_selections(root, Some(id));
         let extend = extend && self.node == Some(id);
         self.node = Some(id);
         self.visible = false;
-        let Some((field, place)) = entry(root, id) else {
-            if let Some((editor, place)) = code_editor(root, id) {
-                let local = (place.across(x), place.down(y));
-                let clicks = next_click_count(&mut self.clicked, id, extend, selects, time, (x, y));
-                let editor_place = Place {
-                    x: 0.0,
-                    y: 0.0,
-                    width: place.width,
-                    height: place.height,
-                };
-                editor.handle_pointer_press(local, editor_place, clicks, extend, typesetter);
-                self.selecting = (selects && clicks == 1).then_some(id);
-                return true;
-            }
-            if let Some((text, place, aligned)) = selectable_label(root, id) {
-                let (origin_x, origin_y) = text
-                    .origin(place.width, place.height, aligned)
-                    .unwrap_or((0.0, 0.0));
-                let local = (place.across(x) - origin_x, place.down(y) - origin_y);
-                text.point(local, extend);
-                let clicks = next_click_count(&mut self.clicked, id, extend, selects, time, (x, y));
-                if selects && clicks >= 2 {
-                    text.select_word();
-                    self.selecting = None;
-                } else {
-                    self.selecting = selects.then_some(id);
-                }
-                return true;
-            }
-            if self.press_rich_text(root, id, (x, y), selects, extend, time) {
-                return true;
-            }
-            return custom_ime_of(root, id).is_some();
-        };
-        let (across, down) = field_point(field, place, (x, y), typesetter);
-        field.point(across, down, extend, typesetter);
-        let clicks = next_click_count(&mut self.clicked, id, extend, selects, time, (x, y));
-        if selects && clicks >= 2 {
-            field.select_word(typesetter);
-            self.selecting = None;
-        } else {
-            self.selecting = selects.then_some(id);
+        if text::text_capabilities(root, id).is_some() {
+            let clicks = next_click_count(&mut self.clicked, id, extend, selects, time, at);
+            let granularity = text::granularity_for_clicks(clicks, extend);
+            return self.select_at(root, id, at, granularity, (extend, selects), typesetter);
         }
-        true
+        self.selecting = None;
+        custom_ime_of(root, id).is_some()
     }
 
     pub(crate) fn pointed<M>(
         &mut self,
         root: &mut Node<M>,
-        (x, y): (f32, f32),
+        at: (f32, f32),
         typesetter: &mut Typesetter,
     ) {
-        let Some(id) = self.selecting else {
+        let Some(active) = &mut self.selecting else {
             return;
         };
-        if let Some((field, place)) = entry(root, id) {
-            let (across, down) = field_point(field, place, (x, y), typesetter);
-            field.point(across, down, true, typesetter);
-        } else if let Some((editor, place)) = code_editor(root, id) {
-            let local = (place.across(x), place.down(y));
-            let editor_place = Place {
-                x: 0.0,
-                y: 0.0,
-                width: place.width,
-                height: place.height,
-            };
-            editor.handle_pointer_drag(local, editor_place, typesetter);
-        } else if let Some((text, place, aligned)) = selectable_label(root, id) {
-            let (origin_x, origin_y) = text
-                .origin(place.width, place.height, aligned)
-                .unwrap_or((0.0, 0.0));
-            text.point((place.across(x) - origin_x, place.down(y) - origin_y), true);
-        } else if let Some((rich, place, aligned)) = selectable_rich_text(root, id) {
-            let (origin_x, origin_y) = rich
-                .origin(place.width, place.height, aligned)
-                .unwrap_or((0.0, 0.0));
-            rich.point((place.across(x) - origin_x, place.down(y) - origin_y), true);
-        }
+        active.pointer = at;
+        let snapshot = *active;
+        text::drag_text_widget(root, snapshot, at, typesetter);
+        self.sync_primary(root, snapshot.node);
     }
 
-    fn press_rich_text<M>(
+    pub(crate) fn tick<M>(
+        &mut self,
+        root: &mut Node<M>,
+        now: Instant,
+        typesetter: &mut Typesetter,
+        told: &mut Vec<M>,
+    ) -> Option<Instant> {
+        let touch_wake = self.tick_touch(root, now, typesetter);
+        let edge_wake = if let Some(active) = self.selecting.as_mut() {
+            let wake = text::tick_edge_scroll(root, active, now, typesetter, told);
+            let node = active.node;
+            self.sync_primary(root, node);
+            self.refresh_touch_loupe(root, typesetter);
+            wake
+        } else {
+            None
+        };
+        touch_wake.into_iter().chain(edge_wake).min()
+    }
+
+    pub(crate) fn middle_pressed<M>(
+        &mut self,
+        root: &mut Node<M>,
+        at: (f32, f32),
+        typesetter: &mut Typesetter,
+    ) -> Option<NodeId> {
+        self.touch.dismiss_on_non_touch();
+        let id = text::middle_press_editable(root, at, typesetter)?;
+        text::clear_read_only_selections(root, Some(id));
+        self.node = Some(id);
+        self.visible = false;
+        self.selecting = None;
+        Some(id)
+    }
+
+    pub(crate) fn perform_text_action<M>(
         &mut self,
         root: &mut Node<M>,
         id: NodeId,
-        (x, y): (f32, f32),
-        selects: bool,
-        extend: bool,
-        time: Instant,
-    ) -> bool {
-        let Some((rich, place, aligned)) = selectable_rich_text(root, id) else {
-            return false;
+        action: TextAction,
+        told: &mut Vec<M>,
+    ) -> Option<Clip> {
+        text::perform_text_action(self, root, id, action, told)
+    }
+
+    pub(crate) fn sync_primary<M>(&mut self, root: &Node<M>, id: NodeId) {
+        let Some(selected) = text::non_secret_selected_text(root, id) else {
+            self.last_primary = None;
+            return;
         };
-        let (origin_x, origin_y) = rich
-            .origin(place.width, place.height, aligned)
-            .unwrap_or((0.0, 0.0));
-        let local = (place.across(x) - origin_x, place.down(y) - origin_y);
-        rich.point(local, extend);
-        let clicks = next_click_count(&mut self.clicked, id, extend, selects, time, (x, y));
-        if selects && clicks >= 3 {
-            rich.select_all();
-            self.selecting = None;
-        } else if selects && clicks == 2 {
-            rich.select_word();
-            self.selecting = None;
-        } else {
-            self.selecting = selects.then_some(id);
+        if selected.is_empty() {
+            self.last_primary = None;
+            return;
         }
-        true
+        if self.last_primary.as_deref() == Some(selected.as_str()) {
+            return;
+        }
+        self.last_primary = Some(selected.clone());
+        self.pending_primary = Some(selected);
+    }
+
+    pub(crate) fn take_primary(&mut self) -> Option<String> {
+        self.pending_primary.take()
     }
 
     pub(crate) fn let_go(&mut self) {
@@ -216,6 +258,9 @@ impl Focus {
         typesetter: &mut Typesetter,
         told: &mut Vec<M>,
     ) -> Option<Clip> {
+        if keystroke.pressed {
+            self.touch.on_typing();
+        }
         self.settle(root);
         let active = scope(root);
         let mut path = Vec::new();
@@ -233,7 +278,11 @@ impl Focus {
         if let Some(id) = focused
             && let ControlFlow::Break(clip) = field_key(root, id, keystroke, typesetter, told)
         {
+            self.sync_primary(root, id);
             return clip;
+        }
+        if plain_escape(keystroke) && text::clear_read_only_selections(root, None) {
+            return None;
         }
         let active = scope(root);
         if let Some(message) = ancestor_key(active, focused, keystroke) {
@@ -324,6 +373,18 @@ impl Focus {
                             local,
                             keyed: true,
                             touch: None,
+                            builtin_text: false,
+                        });
+                }
+                Some(Secondary::TextMenu(id, local)) => {
+                    self.pressed
+                        .context_menus
+                        .push(crate::input::ContextMenuOpen {
+                            id,
+                            local,
+                            keyed: true,
+                            touch: None,
+                            builtin_text: true,
                         });
                 }
                 None => {}
@@ -440,6 +501,7 @@ impl Focus {
         pasted: &Secret,
         told: &mut Vec<M>,
     ) {
+        self.touch.on_typing();
         self.settle(root);
         if self.node != Some(id) {
             return;
@@ -458,6 +520,9 @@ impl Focus {
     }
 
     pub(crate) fn compose<M>(&mut self, root: &mut Node<M>, composed: Composed, told: &mut Vec<M>) {
+        if composed.commit.is_some() || composed.preedit.is_some() || composed.delete != (0, 0) {
+            self.touch.on_typing();
+        }
         self.settle(root);
         let Some((node, _)) = self.node.and_then(|id| find_mut(root, id, Frame::SURFACE)) else {
             return;
@@ -892,9 +957,16 @@ fn field_key<M>(
         if let Shown::Label(text) = &mut node.shown
             && text.label.selectable
         {
+            if plain_escape(keystroke) && text.clear_selection() {
+                node.sent.subtree_clean = false;
+                return ControlFlow::Break(None);
+            }
             return match text.key(keystroke) {
                 crate::layout::LabelKey::Passed => ControlFlow::Continue(()),
-                crate::layout::LabelKey::Changed => ControlFlow::Break(None),
+                crate::layout::LabelKey::Changed => {
+                    node.sent.subtree_clean = false;
+                    ControlFlow::Break(None)
+                }
                 crate::layout::LabelKey::Copy(copied) => {
                     ControlFlow::Break(Some(Clip::Copy(copied)))
                 }
@@ -903,6 +975,10 @@ fn field_key<M>(
         if let Shown::RichText(rich) = &mut node.shown
             && rich.spec.selectable
         {
+            if plain_escape(keystroke) && rich.clear_selection() {
+                node.sent.subtree_clean = false;
+                return ControlFlow::Break(None);
+            }
             return match rich.key(keystroke) {
                 crate::layout::LabelKey::Passed => ControlFlow::Continue(()),
                 crate::layout::LabelKey::Changed => {
@@ -1397,7 +1473,19 @@ impl Framed {
     }
 }
 
-fn framed_field<M>(root: &Node<M>, at: (f32, f32), focusable: Option<NodeId>) -> Option<NodeId> {
+fn plain_escape(keystroke: &Keystroke) -> bool {
+    keystroke.pressed
+        && keystroke.keysym == Keysym::Escape
+        && !keystroke.modifiers.control
+        && !keystroke.modifiers.alt
+        && !keystroke.modifiers.logo
+}
+
+pub(crate) fn framed_field<M>(
+    root: &Node<M>,
+    at: (f32, f32),
+    focusable: Option<NodeId>,
+) -> Option<NodeId> {
     let frame = deepest(root, Frame::SURFACE, at, &|node| node.look.focus_within)?;
     let inside = focusable.is_none_or(|focusable| {
         find(root, focusable, Frame::SURFACE)
@@ -2447,7 +2535,7 @@ mod tests {
         let menu = focus.pressed.context_menus.remove(0);
         assert!(menu.keyed);
         assert_eq!(menu.touch, None);
-        assert!(root.open_context_menu(menu, false));
+        assert!(root.open_context_menu(menu));
         let popover = root.popover.as_mut().expect("context menu opened");
         popover.root.allocate_root(
             Place {
@@ -2494,15 +2582,15 @@ mod tests {
         inline_focus.keyboard(true);
         inline_focus.mark(&mut inline_root);
         let inline_id = crate::input::id_of(&inline_root).expect("root id");
-        assert!(inline_root.open_context_menu(
-            crate::input::ContextMenuOpen {
+        assert!(
+            inline_root.open_context_menu(crate::input::ContextMenuOpen {
                 id: inline_id,
                 local: (0.0, 0.0),
                 keyed: true,
                 touch: None,
-            },
-            false,
-        ));
+                builtin_text: false,
+            })
+        );
         let inline_popover = inline_root.popover.as_mut().expect("inline menu opened");
         inline_popover.root.allocate_root(
             Place {

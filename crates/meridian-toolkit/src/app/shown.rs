@@ -284,6 +284,9 @@ impl<M: 'static> Shown<M> {
             self.come_back();
             return;
         }
+        self.drawn.focus.touch_cancelled();
+        self.drawn.focus.dismiss_touch();
+        self.surface.showing().set_text_loupe(None);
         if let Shell::Layer { surface, .. } = &self.surface {
             surface.let_go();
         }

@@ -307,7 +307,11 @@ fn mark_in<M>(
                         ..
                     }
                 )
-                && frame.covers(node, press.at)
+                && frame.covers_for(
+                    node,
+                    press.at,
+                    matches!(press.by, crate::view::Finger::Touch(_)),
+                )
         })
     });
     node.touched.held = held
@@ -317,7 +321,13 @@ fn mark_in<M>(
             })
         });
     let reached = pointer.is_some_and(|at| frame.may_hold(node, at))
-        || presses.iter().any(|press| frame.may_hold(node, press.at))
+        || presses.iter().any(|press| {
+            frame.may_hold_for(
+                node,
+                press.at,
+                matches!(press.by, crate::view::Finger::Touch(_)),
+            )
+        })
         || taking.is_some_and(|(_, at)| frame.may_hold(node, at));
     let mut within = false;
     let mut dirty = node.touched != was;

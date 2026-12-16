@@ -741,6 +741,7 @@ pub(crate) struct Popover<M> {
     pub(crate) keyed: bool,
     pub(crate) at: Option<(f32, f32)>,
     pub(crate) lazy: bool,
+    pub(crate) builtin_text: bool,
     pub(crate) touch_finger: Option<crate::view::Finger>,
 }
 
@@ -756,6 +757,7 @@ impl<M> Popover<M> {
             keyed: false,
             at: None,
             lazy: false,
+            builtin_text: false,
             touch_finger: None,
         })
     }
@@ -775,6 +777,7 @@ impl<M> Popover<M> {
             keyed,
             at: None,
             lazy: true,
+            builtin_text: false,
             touch_finger: None,
         })
     }
@@ -784,6 +787,7 @@ impl<M> Popover<M> {
         at: (f32, f32),
         keyed: bool,
         touch: Option<crate::view::Finger>,
+        builtin_text: bool,
     ) -> Box<Self> {
         let mut root = Node::new(view);
         root.arrived();
@@ -801,6 +805,7 @@ impl<M> Popover<M> {
             keyed,
             at: Some(at),
             lazy: true,
+            builtin_text,
             touch_finger: touch,
         })
     }
@@ -818,6 +823,7 @@ impl<M> Popover<M> {
             keyed: false,
             at: None,
             lazy: false,
+            builtin_text: false,
             touch_finger: None,
         })
     }
@@ -1004,8 +1010,11 @@ impl<M> Node<M> {
                 }));
             }
         }
+        let settling = scrolled.glide.is_some_and(|glide| glide.cookie.is_some());
         if let Some(turned) = &handlers.turned
             && let Some(paged) = &mut scrolled.paged
+            && !paged.held
+            && !settling
             && paged.told != paged.page
         {
             paged.told = paged.page;
@@ -1189,11 +1198,14 @@ impl<M> Node<M> {
         options: Option<Box<PopoverOptions<M>>>,
     ) {
         let Some(new) = popover else {
-            let keep_lazy = self.popover.as_ref().is_some_and(|open| open.lazy)
-                && self
-                    .handlers
-                    .get()
-                    .is_some_and(|h| h.context_menu.is_some() || h.lazy_popover.is_some());
+            let keep_lazy = self.popover.as_ref().is_some_and(|open| {
+                open.lazy
+                    && (open.builtin_text
+                        || self
+                            .handlers
+                            .get()
+                            .is_some_and(|h| h.context_menu.is_some() || h.lazy_popover.is_some()))
+            });
             if !keep_lazy {
                 self.popover = None;
             }
@@ -1225,11 +1237,7 @@ impl<M> Node<M> {
         }
     }
 
-    pub(crate) fn open_context_menu(
-        &mut self,
-        menu: crate::input::ContextMenuOpen,
-        touch_density: bool,
-    ) -> bool {
+    pub(crate) fn open_context_menu(&mut self, menu: crate::input::ContextMenuOpen) -> bool {
         let opened = if crate::input::id_of(self) == Some(menu.id) {
             if let Some(make) = self
                 .handlers
@@ -1237,14 +1245,9 @@ impl<M> Node<M> {
                 .and_then(|h| h.context_menu.as_ref())
                 .cloned()
             {
-                let use_touch = if menu.keyed {
-                    touch_density
-                } else {
-                    menu.touch.is_some()
-                };
-                let view = crate::density::with_touch(use_touch, || make());
+                let view = make();
                 self.popover = Some(Popover::context_menu(
-                    view, menu.local, menu.keyed, menu.touch,
+                    view, menu.local, menu.keyed, menu.touch, false,
                 ));
                 true
             } else {
@@ -1253,7 +1256,50 @@ impl<M> Node<M> {
         } else {
             self.children
                 .iter_mut()
-                .any(|child| child.open_context_menu(menu, touch_density))
+                .any(|child| child.open_context_menu(menu))
+        };
+        if opened {
+            self.sent.subtree_clean = false;
+            self.sum();
+        }
+        opened
+    }
+
+    pub(crate) fn open_text_context_menu(
+        &mut self,
+        menu: crate::input::ContextMenuOpen,
+        actions: &Rc<std::cell::RefCell<Vec<(NodeId, crate::focus::TextAction)>>>,
+    ) -> bool
+    where
+        M: Clone + 'static,
+    {
+        let Some(caps) = crate::focus::text_capabilities(self, menu.id) else {
+            return false;
+        };
+        let mut view = Some(crate::focus::build_text_context_menu(
+            caps, menu.id, actions,
+        ));
+        self.install_text_context_menu(menu, &mut view)
+    }
+
+    fn install_text_context_menu(
+        &mut self,
+        menu: crate::input::ContextMenuOpen,
+        view: &mut Option<View<M>>,
+    ) -> bool {
+        let opened = if crate::input::id_of(self) == Some(menu.id) {
+            if let Some(built) = view.take() {
+                self.popover = Some(Popover::context_menu(
+                    built, menu.local, menu.keyed, menu.touch, true,
+                ));
+                true
+            } else {
+                false
+            }
+        } else {
+            self.children
+                .iter_mut()
+                .any(|child| child.install_text_context_menu(menu, view))
         };
         if opened {
             self.sent.subtree_clean = false;
@@ -1809,6 +1855,14 @@ impl<M> Node<M> {
                 .is_some_and(|glide| glide.cookie == Some(cookie))
         {
             scrolled.glide = None;
+            if let Some(turned) = self.handlers.get().and_then(|h| h.turned.as_ref())
+                && let Some(paged) = &mut scrolled.paged
+                && !paged.held
+                && paged.told != paged.page
+            {
+                paged.told = paged.page;
+                told.push(turned(paged.page));
+            }
             changed = true;
         }
         for child in &mut self.children {

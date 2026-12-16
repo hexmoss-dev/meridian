@@ -10,16 +10,21 @@ use crate::{
     view::{Align, Insets, Look, View, Widget, icon, label},
 };
 
-pub(crate) const REGULAR: f32 = 34.0;
-pub(crate) const REGULAR_RADIUS: f32 = 9.0;
-pub(crate) const LARGE: f32 = 44.0;
-pub(crate) const LARGE_RADIUS: f32 = 12.0;
-pub(crate) const SMALL: f32 = 28.0;
-pub(crate) const SMALL_RADIUS: f32 = 7.0;
-const REGULAR_TOUCH: f32 = LARGE;
-const REGULAR_RADIUS_TOUCH: f32 = LARGE_RADIUS;
-const SMALL_TOUCH: f32 = 36.0;
-const SMALL_RADIUS_TOUCH: f32 = 9.0;
+#[cfg(any(test, all(feature = "testing", feature = "own-drawing")))]
+pub(crate) const REGULAR: f32 = meridian_style::Density::Default.metrics().regular_button;
+pub(crate) const REGULAR_RADIUS: f32 = meridian_style::Density::Default
+    .metrics()
+    .regular_button_radius;
+#[cfg(all(feature = "testing", feature = "own-drawing"))]
+pub(crate) const LARGE: f32 = meridian_style::Density::Default.metrics().large_button;
+#[cfg(all(feature = "testing", feature = "own-drawing"))]
+pub(crate) const LARGE_RADIUS: f32 = meridian_style::Density::Default
+    .metrics()
+    .large_button_radius;
+pub(crate) const SMALL: f32 = meridian_style::Density::Default.metrics().small_button;
+pub(crate) const SMALL_RADIUS: f32 = meridian_style::Density::Default
+    .metrics()
+    .small_button_radius;
 pub(crate) const SIDES: f32 = 10.0;
 pub(crate) const SYMBOL: f32 = 16.0;
 
@@ -40,7 +45,6 @@ pub struct Button<M> {
     on_glass: bool,
     large: bool,
     small: bool,
-    fixed: bool,
     square: bool,
     text: Option<String>,
     icon_name: Option<String>,
@@ -103,7 +107,6 @@ impl<M> Button<M> {
             on_glass: false,
             large: false,
             small: false,
-            fixed: false,
             square,
             text,
             icon_name,
@@ -194,16 +197,6 @@ impl<M> Button<M> {
         .shaped()
     }
 
-    /// Keeps pointer dimensions regardless of touch density, for buttons inside
-    /// fixed-height toolbars and capsules.
-    pub(crate) fn fixed_size(self) -> Self {
-        Self {
-            fixed: true,
-            ..self
-        }
-        .shaped()
-    }
-
     /// As one on a toolbar: small, flat unless it is suggested or
     /// destructive, concentric with its capsule, and keeping its full label
     /// width so overflow moves it into the window menu before its text clips.
@@ -217,31 +210,20 @@ impl<M> Button<M> {
         } else {
             self
         };
-        button.fixed_size().small().radius_within(
+        button.small().radius_within(
             crate::navigation::capsule_radius(),
             crate::navigation::CAPSULE_ROOM,
         )
     }
 
     fn shaped(self) -> Self {
+        let metrics = crate::density::density_metrics();
         let (height, radius) = if self.large {
-            (LARGE, LARGE_RADIUS)
+            (metrics.large_button, metrics.large_button_radius)
         } else if self.small {
-            if self.fixed {
-                (SMALL, SMALL_RADIUS)
-            } else {
-                (
-                    crate::density::density_sized(SMALL, SMALL_TOUCH),
-                    crate::density::density_sized(SMALL_RADIUS, SMALL_RADIUS_TOUCH),
-                )
-            }
-        } else if self.fixed {
-            (REGULAR, REGULAR_RADIUS)
+            (metrics.small_button, metrics.small_button_radius)
         } else {
-            (
-                crate::density::density_sized(REGULAR, REGULAR_TOUCH),
-                crate::density::density_sized(REGULAR_RADIUS, REGULAR_RADIUS_TOUCH),
-            )
+            (metrics.regular_button, metrics.regular_button_radius)
         };
         let square = self.square;
         let width = if square { height } else { 0.0 };
@@ -402,45 +384,48 @@ mod tests {
     }
 
     #[test]
-    fn touch_density_enlarges_content_buttons_while_keeping_toolbar_buttons_fixed() {
-        assert!(!crate::touch_density());
-        assert_eq!(crate::density_sized(10.0, 20.0), 10.0);
+    fn buttons_and_toolbar_capsules_scale_proportionally_across_density_tiers() {
+        assert_eq!(crate::density(), meridian_style::Density::Default);
 
-        let style = meridian_style::Style::new(meridian_style::Choices::default());
-        let pointer_toolbar = View::from(button::<()>("Save").on_toolbar()).styled_in(&style);
-        let pointer_icon = View::from(icon_button::<()>("list-add-symbolic", "Add").on_toolbar())
-            .styled_in(&style);
+        for tier in meridian_style::Density::ALL {
+            let expected = tier.metrics();
+            let style = meridian_style::Style::new(meridian_style::Choices {
+                density: tier,
+                ..meridian_style::Choices::default()
+            });
+            crate::density::with_density(tier, || {
+                assert_eq!(crate::density(), tier);
 
-        crate::density::with_touch(true, || {
-            assert!(crate::touch_density());
-            assert_eq!(crate::density_sized(10.0, 20.0), 20.0);
+                let regular = View::from(button::<()>("Save"));
+                assert_eq!(regular.layout.least[1], expected.regular_button);
+                assert_eq!(regular.look.radii, [expected.regular_button_radius; 4]);
 
-            let regular = View::from(button::<()>("Save"));
-            assert_eq!(regular.layout.least[1], super::REGULAR_TOUCH);
-            assert_eq!(regular.look.radii, [12.0; 4]);
+                let small = View::from(button::<()>("Find").small());
+                assert_eq!(small.layout.least[1], expected.small_button);
+                assert_eq!(small.look.radii, [expected.small_button_radius; 4]);
 
-            let small = View::from(button::<()>("Find").small());
-            assert_eq!(small.layout.least[1], super::SMALL_TOUCH);
-            assert_eq!(small.look.radii, [9.0; 4]);
+                let large = View::from(button::<()>("Continue").large());
+                assert_eq!(large.layout.least[1], expected.large_button);
+                assert_eq!(large.look.radii, [expected.large_button_radius; 4]);
 
-            let toolbar = View::from(button::<()>("Save").on_toolbar()).styled_in(&style);
-            assert_eq!(toolbar.layout.least[1], super::SMALL);
-            assert_eq!(toolbar.look.radii, pointer_toolbar.look.radii);
+                let toolbar = View::from(button::<()>("Save").on_toolbar()).styled_in(&style);
+                assert_eq!(toolbar.layout.least[1], expected.small_button);
 
-            let toolbar_icon =
-                View::from(icon_button::<()>("list-add-symbolic", "Add").on_toolbar())
-                    .styled_in(&style);
-            assert_eq!(toolbar_icon.layout.least, [super::SMALL, super::SMALL]);
-            assert_eq!(toolbar_icon.look.radii, pointer_icon.look.radii);
+                let toolbar_icon =
+                    View::from(icon_button::<()>("list-add-symbolic", "Add").on_toolbar())
+                        .styled_in(&style);
+                assert_eq!(
+                    toolbar_icon.layout.least,
+                    [expected.small_button, expected.small_button]
+                );
 
-            assert_eq!(
-                crate::navigation::capsule_height(),
-                crate::navigation::CAPSULE
-            );
-            assert_eq!(
-                crate::navigation::capsule_radius(),
-                crate::navigation::CAPSULE_RADIUS
-            );
-        });
+                assert_eq!(crate::navigation::capsule_height(), expected.capsule_height);
+                assert_eq!(crate::navigation::capsule_radius(), expected.capsule_radius);
+                assert_eq!(
+                    crate::navigation::capsule_height(),
+                    expected.small_button + 2.0 * crate::navigation::CAPSULE_ROOM
+                );
+            });
+        }
     }
 }

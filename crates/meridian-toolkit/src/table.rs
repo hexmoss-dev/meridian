@@ -16,8 +16,8 @@ use crate::{
     widgets::{LazyGrid, Scroll},
 };
 
-pub(crate) const ROW: f32 = 36.0;
-const ROW_TOUCH: f32 = 48.0;
+#[cfg(all(feature = "testing", feature = "own-drawing"))]
+pub(crate) const ROW: f32 = meridian_style::Density::Default.metrics().table_row;
 pub(crate) const CELL_SIDES: f32 = 8.0;
 const ARROW: f32 = 12.0;
 const EDGE: f32 = 8.0;
@@ -27,7 +27,7 @@ const TREE_CHEVRON: f32 = 20.0;
 const TREE_CHEVRON_TOUCH: f32 = 36.0;
 
 fn row_height() -> f32 {
-    crate::density::density_sized(ROW, ROW_TOUCH)
+    crate::density::density_metrics().table_row
 }
 
 /// A column of a table: its title, width (fixed or filling remaining room),
@@ -505,7 +505,7 @@ fn header_cell<M: 'static>(
 
 fn tree_cell<M: 'static>(content: View<M>, info: TreeRow<M>) -> View<M> {
     let indent = (info.depth > 0).then(|| empty().min_size(info.depth as f32 * TREE_INDENT, 0.0));
-    let chevron_size = crate::density::density_sized(TREE_CHEVRON, TREE_CHEVRON_TOUCH);
+    let chevron_slop = (TREE_CHEVRON_TOUCH - TREE_CHEVRON) / 2.0;
     let chevron: View<M> = match info.expanded {
         Some(open) => {
             let button = crate::overlay![
@@ -515,7 +515,8 @@ fn tree_cell<M: 'static>(content: View<M>, info: TreeRow<M>) -> View<M> {
                     .animate(Spring::QUICK)
                     .key("chevron")
             ]
-            .min_size(chevron_size, chevron_size)
+            .min_size(TREE_CHEVRON, TREE_CHEVRON)
+            .touch_hit_slop(Insets::all(chevron_slop))
             .radius(6.0)
             .hover_background(Paint::Foreground(0.08))
             .pressed_background(Paint::Foreground(0.16))
@@ -530,11 +531,12 @@ fn tree_cell<M: 'static>(content: View<M>, info: TreeRow<M>) -> View<M> {
                 None => button.into(),
             }
         }
-        None => empty().min_size(chevron_size, chevron_size),
+        None => empty().min_size(TREE_CHEVRON, TREE_CHEVRON),
     };
     crate::row![..indent, chevron, content.expand_width()]
         .spacing(4.0)
         .align(Align::Fill, Align::Center)
+        .input_overflow()
         .into()
 }
 
@@ -766,8 +768,21 @@ fn edged<M: 'static>(
     } else {
         (Align::End, 1.0)
     };
+    let slop = EDGE_TOUCH - EDGE;
+    let touch_slop = if at_start {
+        Insets {
+            right: slop,
+            ..Insets::default()
+        }
+    } else {
+        Insets {
+            left: slop,
+            ..Insets::default()
+        }
+    };
     let edge = empty()
-        .min_size(crate::density::density_sized(EDGE, EDGE_TOUCH), 0.0)
+        .min_size(EDGE, 0.0)
+        .touch_hit_slop(touch_slop)
         .align(side, Align::Fill)
         .cursor(Cursor::ColumnResize)
         .on_drag(move |drag| {
@@ -1085,37 +1100,87 @@ mod tests {
         check(0, 0);
     }
 
+    fn run_finger_inputs<M: Clone>(
+        fingers: &mut Fingers,
+        root: &mut crate::tree::Node<M>,
+        now: Instant,
+        inputs: &[Input],
+    ) -> Vec<M> {
+        let mut told = Vec::new();
+        for input in inputs {
+            fingers.take(root, input, now, now, &mut told, &mut Vec::new());
+        }
+        told
+    }
+
     #[test]
-    fn touch_density_enlarges_rows_resize_edges_and_tree_chevrons() {
-        let pointer_view = table([TableColumn::<()>::new("Name")], 1, |_, _| empty());
-        let pointer_root = drawn(pointer_view, 320.0, 200.0);
-        let pointer_row = &pointer_root.children[1].children[0].children[0].children[0];
-        assert!((pointer_row.place.height - super::ROW).abs() < 0.01);
+    fn table_rows_scale_by_density_while_touch_hit_slop_keeps_visual_geometry_fixed() {
+        for tier in meridian_style::Density::ALL {
+            let expected = tier.metrics();
+            crate::density::with_density(tier, || {
+                let view = table([TableColumn::<()>::new("Name")], 1, |_, _| empty());
+                let root = drawn(view, 320.0, 200.0);
+                let row = &root.children[1].children[0].children[0].children[0];
+                assert!((row.place.height - expected.table_row).abs() < 0.01);
+            });
+        }
 
-        crate::density::with_touch(true, || {
-            let columns = [
-                TableColumn::new("Name"),
-                TableColumn::new("Size").width(100.0).resizable(),
-            ];
-            let view = table(columns, 1, |_, _| empty().background([1.0, 0.0, 0.0, 1.0]))
-                .tree(|_| TreeRow::branch(0, false, Some(0)))
-                .on_resize(|r| Some(r.column));
-            let mut root = drawn(view, 320.0, 200.0);
+        let columns = [
+            TableColumn::new("Name"),
+            TableColumn::new("Size").width(100.0).resizable(),
+        ];
+        let view = table(columns, 1, |_, _| empty().background([1.0, 0.0, 0.0, 1.0]))
+            .tree(|_| TreeRow::branch(0, false, Some(99)))
+            .on_resize(|r| Some(r.column));
+        let mut root = drawn(view, 320.0, 200.0);
 
+        let row_y = {
             let first_row = &root.children[1].children[0].children[0].children[0];
-            assert!((first_row.place.height - super::ROW_TOUCH).abs() < 0.01);
-
             let chevron = &first_row.children[0].children[0].children[0];
-            assert!((chevron.layout.least[0] - super::TREE_CHEVRON_TOUCH).abs() < 0.01);
-            assert!((chevron.layout.least[1] - super::TREE_CHEVRON_TOUCH).abs() < 0.01);
+            assert!((chevron.layout.least[0] - super::TREE_CHEVRON).abs() < 0.01);
+            assert!((chevron.layout.least[1] - super::TREE_CHEVRON).abs() < 0.01);
+            first_row.place.y + root.children[1].place.y + first_row.place.height / 2.0
+        };
 
-            // Touch resize edge is 16 px wide from x = 214.0 (start of column 1).
-            let mut fingers = Fingers::default();
-            let now = Instant::now();
-            let mut told = Vec::new();
-            let by = Finger::Touch(0);
-            let keys = Modifiers::default();
-            for input in [
+        // Column 1 resize edge is visually 8 px from x = 214.0, with touch slop expanding to 16 px.
+        let mut fingers = Fingers::default();
+        let now = Instant::now();
+        let keys = Modifiers::default();
+
+        // Pointer drag at x = 226.0 (12 px in, outside visual 8 px edge) does not resize column 1.
+        let pointer_told = run_finger_inputs(
+            &mut fingers,
+            &mut root,
+            now,
+            &[
+                Input::Down {
+                    by: Finger::Pointer,
+                    x: 226.0,
+                    y: 20.0,
+                    keys,
+                },
+                Input::Moved {
+                    by: Finger::Pointer,
+                    x: 200.0,
+                    y: 20.0,
+                },
+                Input::Up {
+                    by: Finger::Pointer,
+                },
+            ],
+        );
+        assert!(
+            !pointer_told.into_iter().flatten().any(|col| col == 1),
+            "pointer drag outside visual 8 px edge must not hit touch-only slop"
+        );
+
+        // Touch drag at the same x = 226.0 hits the invisible 16 px touch slop.
+        let by = Finger::Touch(0);
+        let touch_told = run_finger_inputs(
+            &mut fingers,
+            &mut root,
+            now,
+            &[
                 Input::Down {
                     by,
                     x: 226.0,
@@ -1128,14 +1193,33 @@ mod tests {
                     y: 20.0,
                 },
                 Input::Up { by },
-            ] {
-                fingers.take(&mut root, &input, now, now, &mut told, &mut Vec::new());
-            }
-            assert!(
-                told.into_iter().flatten().any(|col| col == 1),
-                "touch drag inside the 16 px resize edge should resize column 1"
-            );
-        });
+            ],
+        );
+        assert!(
+            touch_told.into_iter().flatten().any(|col| col == 1),
+            "touch drag inside the 16 px touch slop should resize column 1"
+        );
+
+        // Tree chevron visually spans x = [14, 34] (row inset 6 + cell padding 8);
+        // touch tap at x = 9 (5 px left of visual chevron, inside 8 px touch slop) activates toggle.
+        let chevron_told = run_finger_inputs(
+            &mut fingers,
+            &mut root,
+            now,
+            &[
+                Input::Down {
+                    by,
+                    x: 9.0,
+                    y: row_y,
+                    keys,
+                },
+                Input::Up { by },
+            ],
+        );
+        assert!(
+            chevron_told.into_iter().flatten().any(|msg| msg == 99),
+            "touch tap inside chevron touch slop should toggle tree branch"
+        );
     }
 
     #[test]

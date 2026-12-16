@@ -576,13 +576,34 @@ impl CodeBuffer {
         self.break_coalescing();
     }
 
-    /// Selects the word surrounding `pos` on its line.
-    pub fn select_word_at(&mut self, pos: CodePos) {
+    /// Returns the word span `(start, end)` surrounding `pos` on its line.
+    #[must_use]
+    pub fn word_span_at(&self, pos: CodePos) -> (CodePos, CodePos) {
         let pos = self.clamp_pos(pos);
         let text = &self.lines[pos.line].text;
         let (start, end) = word_bounds_at(text, pos.col);
-        self.anchor = CodePos::new(pos.line, start);
-        self.cursor = CodePos::new(pos.line, end);
+        (CodePos::new(pos.line, start), CodePos::new(pos.line, end))
+    }
+
+    /// Returns the line span `(start, end)` for 0-based `line` (including its
+    /// trailing newline when another line follows).
+    #[must_use]
+    pub fn line_span(&self, line: usize) -> (CodePos, CodePos) {
+        let line = line.min(self.lines.len() - 1);
+        let start = CodePos::new(line, 0);
+        let end = if line + 1 < self.lines.len() {
+            CodePos::new(line + 1, 0)
+        } else {
+            CodePos::new(line, self.lines[line].text.len())
+        };
+        (start, end)
+    }
+
+    /// Selects the word surrounding `pos` on its line.
+    pub fn select_word_at(&mut self, pos: CodePos) {
+        let (start, end) = self.word_span_at(pos);
+        self.anchor = start;
+        self.cursor = end;
         self.preferred_char_col = None;
         self.break_coalescing();
     }
@@ -590,13 +611,9 @@ impl CodeBuffer {
     /// Selects the entire 0-based `line` (including its trailing newline when
     /// another line follows).
     pub fn select_line(&mut self, line: usize) {
-        let line = line.min(self.lines.len() - 1);
-        self.anchor = CodePos::new(line, 0);
-        self.cursor = if line + 1 < self.lines.len() {
-            CodePos::new(line + 1, 0)
-        } else {
-            CodePos::new(line, self.lines[line].text.len())
-        };
+        let (start, end) = self.line_span(line);
+        self.anchor = start;
+        self.cursor = end;
         self.preferred_char_col = None;
         self.break_coalescing();
     }

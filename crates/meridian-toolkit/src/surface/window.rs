@@ -119,6 +119,10 @@ impl Showing for WindowSurface {
         self.cursor.set(cursor);
         self.painted.told().cursor = self.on_frame.get().or(cursor);
     }
+
+    fn set_text_loupe(&self, loupe: Option<(f64, f64, f64)>) {
+        self.painted.set_text_loupe(loupe);
+    }
 }
 
 impl WindowSurface {

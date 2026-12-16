@@ -14,7 +14,7 @@ use crate::{
     navigation::PillAction,
     rows::toggle_group,
     tree::Node,
-    view::{Key, label},
+    view::{Axis, Key, label},
 };
 
 fn noop_run() -> Rc<dyn Fn(AppWindowMessage)> {

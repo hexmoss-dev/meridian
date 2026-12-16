@@ -578,12 +578,13 @@ pub(crate) fn tooltip<M>(text: &str) -> View<M> {
     .into()
 }
 
-pub(crate) const SLIDER: f32 = 32.0;
-pub(crate) const SLIDER_TRACK: f32 = 4.0;
-pub(crate) const SLIDER_KNOB: f32 = 20.0;
-pub(crate) const SLIDER_TOUCH: f32 = 40.0;
-pub(crate) const SLIDER_TRACK_TOUCH: f32 = 6.0;
-pub(crate) const SLIDER_KNOB_TOUCH: f32 = 24.0;
+#[cfg(any(test, all(feature = "testing", feature = "own-drawing")))]
+pub(crate) const SLIDER: f32 = meridian_style::Density::Default.metrics().slider_height;
+#[cfg(all(feature = "testing", feature = "own-drawing"))]
+pub(crate) const SLIDER_TRACK: f32 = meridian_style::Density::Default.metrics().slider_track;
+#[cfg(any(test, all(feature = "testing", feature = "own-drawing")))]
+pub(crate) const SLIDER_KNOB: f32 = meridian_style::Density::Default.metrics().slider_knob;
+const SLIDER_TOUCH_SLOP: f32 = 8.0;
 const TRACK_SHARE: f32 = 0.15;
 const TRACK_HOVERED: f32 = 0.2;
 pub(crate) const HELD_KNOB: f32 = 1.3;
@@ -793,11 +794,12 @@ fn track_and_knob<M: 'static>(
     slid: impl Fn(f32, bool) -> M + 'static,
 ) -> View<M> {
     let value = value.clamp(0.0, 1.0);
-    let (height, track, knob_size) = if density::touch_density() {
-        (SLIDER_TOUCH, SLIDER_TRACK_TOUCH, SLIDER_KNOB_TOUCH)
-    } else {
-        (SLIDER, SLIDER_TRACK, SLIDER_KNOB)
-    };
+    let metrics = density::density_metrics();
+    let (height, track, knob_size) = (
+        metrics.slider_height,
+        metrics.slider_track,
+        metrics.slider_knob,
+    );
     let mut filled = Vec::new();
     if let Some(normal) = normal {
         if value > normal {
@@ -860,6 +862,11 @@ fn track_and_knob<M: 'static>(
     let slider = crate::overlay![track, knob]
         .min_size(0.0, height)
         .expand_width()
+        .touch_hit_slop(Insets {
+            top: SLIDER_TOUCH_SLOP,
+            bottom: SLIDER_TOUCH_SLOP,
+            ..Insets::default()
+        })
         .on_touch(move |touch| {
             let held = matches!(touch.phase, Phase::Down | Phase::Moved);
             Some(slid(share_at(&touch, parks, knob_size), held))
@@ -925,12 +932,15 @@ fn adjusted<M: 'static>(slider: View<M>, value: f32, set: impl Fn(f32) -> M + 's
     )
 }
 
-pub(crate) const SWITCH: (f32, f32) = (40.0, 24.0);
-pub(crate) const SWITCH_KNOB_OFF: f32 = 10.0;
-pub(crate) const SWITCH_KNOB_ON: f32 = 18.0;
-pub(crate) const SWITCH_TOUCH: (f32, f32) = (46.0, 28.0);
-pub(crate) const SWITCH_KNOB_OFF_TOUCH: f32 = 12.0;
-pub(crate) const SWITCH_KNOB_ON_TOUCH: f32 = 22.0;
+#[cfg(any(test, all(feature = "testing", feature = "own-drawing")))]
+pub(crate) const SWITCH: (f32, f32) = (
+    meridian_style::Density::Default.metrics().switch_width,
+    meridian_style::Density::Default.metrics().switch_height,
+);
+#[cfg(any(test, all(feature = "testing", feature = "own-drawing")))]
+pub(crate) const SWITCH_KNOB_OFF: f32 = meridian_style::Density::Default.metrics().switch_knob_off;
+#[cfg(any(test, all(feature = "testing", feature = "own-drawing")))]
+pub(crate) const SWITCH_KNOB_ON: f32 = meridian_style::Density::Default.metrics().switch_knob_on;
 pub(crate) const SWITCH_RING: f32 = 1.5;
 const SWITCH_RING_SHARE: f32 = 0.5;
 const SWITCH_KNOB_SHARE: f32 = 0.55;
@@ -942,13 +952,9 @@ pub(crate) const LIST_RADIUS: f32 = 12.0;
 #[doc(alias = "toggle")]
 #[track_caller]
 pub fn switch<M>(on: bool) -> View<M> {
-    let touch = density::touch_density();
-    let (width, height) = if touch { SWITCH_TOUCH } else { SWITCH };
-    let (off_size, on_size) = if touch {
-        (SWITCH_KNOB_OFF_TOUCH, SWITCH_KNOB_ON_TOUCH)
-    } else {
-        (SWITCH_KNOB_OFF, SWITCH_KNOB_ON)
-    };
+    let metrics = density::density_metrics();
+    let (width, height) = (metrics.switch_width, metrics.switch_height);
+    let (off_size, on_size) = (metrics.switch_knob_off, metrics.switch_knob_on);
     let track_radius = meridian_style::control_radius(height);
     let inset = (height - on_size) / 2.0;
     // Scaling the full-size knob keeps its squircle corner ratio proportional
@@ -2262,5 +2268,85 @@ mod tests {
         assert!(!super::CheckState::Mixed.is_checked());
         assert!(super::CheckState::Mixed.is_mixed());
         assert!(super::CheckState::Checked.is_checked());
+    }
+
+    #[test]
+    fn switch_and_slider_scale_by_density_and_slider_has_touch_only_hit_slop() {
+        use crate::{
+            WidgetLayout,
+            draw::drawn,
+            input::Fingers,
+            seat::Input,
+            view::{Align, Finger, Insets, Modifiers},
+        };
+        use std::time::Instant;
+
+        for tier in meridian_style::Density::ALL {
+            let expected = tier.metrics();
+            crate::density::with_density(tier, || {
+                let sw = super::switch::<()>(true);
+                assert_eq!(
+                    sw.layout.least,
+                    [expected.switch_width, expected.switch_height]
+                );
+
+                let sl = super::slider(0.5, |v, _| v);
+                assert_eq!(sl.layout.least[1], expected.slider_height);
+            });
+        }
+
+        // Slider centered in a 60 px host (y = 14..46 at Default height 32):
+        // y = 9 is 5 px above the visual slider, inside 8 px touch slop.
+        let host = crate::overlay![
+            super::slider(0.0, |v, _| v)
+                .align(Align::Fill, Align::Center)
+                .margin(Insets {
+                    left: 10.0,
+                    right: 10.0,
+                    ..Insets::default()
+                })
+        ];
+        let mut root = drawn(host, 200.0, 60.0);
+        let mut fingers = Fingers::default();
+        let now = Instant::now();
+        let keys = Modifiers::default();
+
+        let mut pointer_told = Vec::new();
+        fingers.take(
+            &mut root,
+            &Input::Down {
+                by: Finger::Pointer,
+                x: 100.0,
+                y: 9.0,
+                keys,
+            },
+            now,
+            now,
+            &mut pointer_told,
+            &mut Vec::new(),
+        );
+        assert!(
+            pointer_told.is_empty(),
+            "pointer press outside slider visual bounds must not hit touch-only slop"
+        );
+
+        let mut touch_told = Vec::new();
+        fingers.take(
+            &mut root,
+            &Input::Down {
+                by: Finger::Touch(0),
+                x: 100.0,
+                y: 9.0,
+                keys,
+            },
+            now,
+            now,
+            &mut touch_told,
+            &mut Vec::new(),
+        );
+        assert!(
+            !touch_told.is_empty(),
+            "touch press inside slider touch slop must engage the slider"
+        );
     }
 }

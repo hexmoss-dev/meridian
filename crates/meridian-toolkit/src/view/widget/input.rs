@@ -308,7 +308,7 @@ pub trait WidgetInput: Widget {
     #[must_use]
     fn on_drag(self, dragged: impl Fn(Drag) -> Self::Message + 'static) -> Self {
         self.with_view(move |mut view| {
-            view.handlers_mut().drag = Some(Rc::new(dragged));
+            view.handlers_mut().drag = Some(Rc::new(move |drag| Some(dragged(drag))));
             view
         })
     }
@@ -320,7 +320,7 @@ pub trait WidgetInput: Widget {
     #[must_use]
     fn on_drag_along(self, axis: Axis, dragged: impl Fn(Drag) -> Self::Message + 'static) -> Self {
         self.with_view(move |mut view| {
-            view.handlers_mut().drag = Some(Rc::new(dragged));
+            view.handlers_mut().drag = Some(Rc::new(move |drag| Some(dragged(drag))));
             view.handlers_mut().drag_along = Some(axis);
             view
         })
@@ -333,7 +333,7 @@ pub trait WidgetInput: Widget {
     #[must_use]
     fn on_drag_by_handle(self, dragged: impl Fn(Drag) -> Self::Message + 'static) -> Self {
         self.with_view(move |mut view| {
-            view.handlers_mut().drag = Some(Rc::new(dragged));
+            view.handlers_mut().drag = Some(Rc::new(move |drag| Some(dragged(drag))));
             view.handlers_mut().dragged_by_handle = true;
             view
         })
@@ -702,6 +702,17 @@ pub trait WidgetInput: Widget {
         let beyond = beyond.into();
         self.with_view(move |mut view| {
             view.handlers_mut().reach = beyond;
+            view
+        })
+    }
+
+    /// Takes touch presses and drags `beyond` its edges without changing
+    /// pointer hit-testing or visual geometry.
+    #[must_use]
+    fn touch_hit_slop(self, beyond: impl Into<Insets>) -> Self {
+        let beyond = beyond.into();
+        self.with_view(move |mut view| {
+            view.handlers_mut().touch_reach = beyond;
             view
         })
     }

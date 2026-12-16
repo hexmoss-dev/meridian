@@ -68,16 +68,18 @@ impl<M> Node<M> {
                     rows
                 })
                 .collect();
-            let freed = leave_out_to_fit(&mut lanes, (&measures, &limits), whole.width, typesetter);
-            for (measure, freed) in measures.iter_mut().zip(freed) {
-                *measure = (measure.0 - freed.0, measure.1 - freed.1);
-            }
+            leave_out_to_fit(&mut lanes, (&measures, &limits), whole.width, typesetter);
             for child in &mut self.children {
                 child.collapse_emptied();
                 // What holds a view left out takes less room than it was
                 // measured to.
                 child.forget_measures();
             }
+            measures = self
+                .children
+                .iter_mut()
+                .map(|child| child.measure(Axis::Across, Some(whole.height), typesetter))
+                .collect();
         }
         let [start, middle, end] =
             [0, 1, 2].map(|at| measures.get(at).copied().unwrap_or_default());
@@ -211,14 +213,13 @@ fn wanted(measures: &[(f32, f32)], limits: &[Option<f32>]) -> f32 {
 /// Leaves out of `lanes`, the rows holding views that give way in each of
 /// a centered row's start, middle and end measured as `measures` with the
 /// `limits` they shrink to, those views of the lowest rank first until
-/// the three want no more than `room`: how much less each then takes,
-/// least and natural.
+/// the three want no more than `room`.
 fn leave_out_to_fit<M>(
     lanes: &mut [Vec<&mut Node<M>>],
     (measures, limits): (&[(f32, f32)], &[Option<f32>]),
     room: f32,
     typesetter: &mut Typesetter,
-) -> Vec<(f32, f32)> {
+) {
     let mut giving: Vec<(u32, usize, usize, usize)> = lanes
         .iter()
         .enumerate()
@@ -261,7 +262,6 @@ fn leave_out_to_fit<M>(
             row.leave_out(left, more);
         }
     }
-    freed
 }
 
 /// Where a start, a middle and an end measured as `measures` start and

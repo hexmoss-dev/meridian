@@ -618,11 +618,12 @@ impl LineLayoutCache {
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "caret geometry requires buffer, wrap setting, highlight cache, preedit, and typesetter"
+        reason = "position geometry requires buffer, wrap setting, highlight cache, preedit, and typesetter"
     )]
-    pub(crate) fn caret_geometry(
+    pub(crate) fn pos_geometry(
         &mut self,
         buffer: &CodeBuffer,
+        pos: CodePos,
         word_wrap: bool,
         text_width: f32,
         highlighter: Option<&Rc<dyn SyntaxHighlighter>>,
@@ -630,7 +631,7 @@ impl LineLayoutCache {
         preedit: Option<&Preedit>,
         typesetter: &mut Typesetter,
     ) -> (f32, f32, f32) {
-        let pos = buffer.cursor();
+        let pos = buffer.clamp_pos(pos);
         let line_top = self.line_top(buffer, pos.line, word_wrap, text_width);
         let shaped = self.ensure_line(
             buffer,
@@ -654,6 +655,32 @@ impl LineLayoutCache {
         };
         let (x, y, h) = shaped.editable.caret_place(disp_col);
         (x, line_top + y, h.max(self.line_height))
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "caret geometry requires buffer, wrap setting, highlight cache, preedit, and typesetter"
+    )]
+    pub(crate) fn caret_geometry(
+        &mut self,
+        buffer: &CodeBuffer,
+        word_wrap: bool,
+        text_width: f32,
+        highlighter: Option<&Rc<dyn SyntaxHighlighter>>,
+        highlights: &mut HighlightCache,
+        preedit: Option<&Preedit>,
+        typesetter: &mut Typesetter,
+    ) -> (f32, f32, f32) {
+        self.pos_geometry(
+            buffer,
+            buffer.cursor(),
+            word_wrap,
+            text_width,
+            highlighter,
+            highlights,
+            preedit,
+            typesetter,
+        )
     }
 
     #[expect(

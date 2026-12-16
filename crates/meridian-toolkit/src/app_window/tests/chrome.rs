@@ -421,8 +421,8 @@ fn body_list_supports_leading_title_tight_narrow_top_and_animated_slide() {
         top.place.height
     );
     assert!(
-        body_y <= INSET + navigation::CAPSULE + 1.0,
-        "list body should start directly under narrow top bar without extra gap: body_y={body_y}"
+        (body_y - (2.0 * INSET + navigation::CAPSULE)).abs() < 0.5,
+        "non-scrolled list body should leave bottom inset below narrow top bar: body_y={body_y}"
     );
 }
 
@@ -815,75 +815,82 @@ fn body_page_crossfades_when_page_key_changes() {
 }
 
 #[test]
-fn touch_density_keeps_toolbar_panel_top_and_narrow_list_top_at_capsule_height() {
+fn toolbar_panel_top_and_narrow_list_top_scale_with_density_capsule_height() {
     let _loop = meridian_loop::Loop::new().expect("loop");
-    let style = meridian_style::Style::new(meridian_style::Choices::default());
-    crate::density::with_touch(true, || {
-        assert!((navigation::capsule_height() - navigation::CAPSULE).abs() < 1e-4);
-        assert!((toolbar_height(1.0) - crate::TOOLBAR).abs() < 1e-4);
+    for tier in meridian_style::Density::ALL {
+        let expected = tier.metrics();
+        let style = meridian_style::Style::new(meridian_style::Choices {
+            density: tier,
+            ..meridian_style::Choices::default()
+        });
+        crate::density::with_density(tier, || {
+            assert!((navigation::capsule_height() - expected.capsule_height).abs() < 1e-4);
+            let expected_toolbar = expected.capsule_height + 2.0 * crate::app_window::INSET;
+            assert!((toolbar_height(1.0) - expected_toolbar).abs() < 1e-4);
 
-        let mut wide = AppWindow::on_run(None, About::default(), &noop_run());
-        wide.update(AppWindowMessage::Sized(900.0, 600.0));
-        let wide_surface = wide.managed_window(
-            Key::of("wide"),
-            WindowOptions::default(),
-            Body::sidebar(
-                empty().expand(),
-                Page::new(empty::<()>().expand()).title("Files").action(
-                    icon_button("list-add-symbolic", "Add")
-                        .on_press(())
-                        .key("add"),
-                ),
-            )
-            .list_title("Places"),
-            noop_run(),
-            Rc::new(|| {}),
-            1.0,
-        );
-        let wide_node = drawn(wide_surface.into_root().styled_in(&style), 900.0, 600.0);
-        let (panel_top, _, _) =
-            find_key(&wide_node, Key::of("panel-top")).expect("panel-top present");
-        assert!(
-            (panel_top.place.height - navigation::CAPSULE).abs() < 0.5,
-            "touch panel-top height {} must stay CAPSULE ({})",
-            panel_top.place.height,
-            navigation::CAPSULE
-        );
-        let (toolbar, _, _) = find_key(&wide_node, Key::of("toolbar")).expect("toolbar present");
-        assert!(
-            (toolbar.place.height - crate::TOOLBAR).abs() < 0.5,
-            "touch toolbar height {} must stay TOOLBAR ({})",
-            toolbar.place.height,
-            crate::TOOLBAR
-        );
-        let (add_btn, _, _) = find_key(&wide_node, Key::of("add")).expect("add button present");
-        assert!(
-            (add_btn.place.height - crate::button::SMALL).abs() < 0.5,
-            "touch toolbar button height {} must stay SMALL ({})",
-            add_btn.place.height,
-            crate::button::SMALL
-        );
+            let mut wide = AppWindow::on_run(None, About::default(), &noop_run());
+            wide.update(AppWindowMessage::Sized(900.0, 600.0));
+            let wide_surface = wide.managed_window(
+                Key::of("wide"),
+                WindowOptions::default(),
+                Body::sidebar(
+                    empty().expand(),
+                    Page::new(empty::<()>().expand()).title("Files").action(
+                        icon_button("list-add-symbolic", "Add")
+                            .on_press(())
+                            .key("add"),
+                    ),
+                )
+                .list_title("Places"),
+                noop_run(),
+                Rc::new(|| {}),
+                1.0,
+            );
+            let wide_node = drawn(wide_surface.into_root().styled_in(&style), 900.0, 600.0);
+            let (panel_top, _, _) =
+                find_key(&wide_node, Key::of("panel-top")).expect("panel-top present");
+            assert!(
+                (panel_top.place.height - expected.capsule_height).abs() < 0.5,
+                "{tier:?} panel-top height {} must equal capsule_height ({})",
+                panel_top.place.height,
+                expected.capsule_height
+            );
+            let (toolbar, _, _) =
+                find_key(&wide_node, Key::of("toolbar")).expect("toolbar present");
+            assert!(
+                (toolbar.place.height - expected_toolbar).abs() < 0.5,
+                "{tier:?} toolbar height {} must equal {expected_toolbar}",
+                toolbar.place.height,
+            );
+            let (add_btn, _, _) = find_key(&wide_node, Key::of("add")).expect("add button present");
+            assert!(
+                (add_btn.place.height - expected.small_button).abs() < 0.5,
+                "{tier:?} toolbar button height {} must equal small_button ({})",
+                add_btn.place.height,
+                expected.small_button
+            );
 
-        let mut narrow = AppWindow::on_run(None, About::default(), &noop_run());
-        narrow.update(AppWindowMessage::Sized(420.0, 600.0));
-        let narrow_surface = narrow.managed_window(
-            Key::of("narrow"),
-            WindowOptions::default(),
-            Body::list(empty().expand(), None, ()).list_title("Places"),
-            noop_run(),
-            Rc::new(|| {}),
-            1.0,
-        );
-        let narrow_node = drawn(narrow_surface.into_root().styled_in(&style), 420.0, 600.0);
-        let (narrow_top, _, _) =
-            find_key(&narrow_node, Key::of("narrow-list-top")).expect("narrow-list-top present");
-        assert!(
-            (narrow_top.place.height - navigation::CAPSULE).abs() < 0.5,
-            "touch narrow-list-top height {} must stay CAPSULE ({})",
-            narrow_top.place.height,
-            navigation::CAPSULE
-        );
-    });
+            let mut narrow = AppWindow::on_run(None, About::default(), &noop_run());
+            narrow.update(AppWindowMessage::Sized(420.0, 600.0));
+            let narrow_surface = narrow.managed_window(
+                Key::of("narrow"),
+                WindowOptions::default(),
+                Body::list(empty().expand(), None, ()).list_title("Places"),
+                noop_run(),
+                Rc::new(|| {}),
+                1.0,
+            );
+            let narrow_node = drawn(narrow_surface.into_root().styled_in(&style), 420.0, 600.0);
+            let (narrow_top, _, _) = find_key(&narrow_node, Key::of("narrow-list-top"))
+                .expect("narrow-list-top present");
+            assert!(
+                (narrow_top.place.height - expected.capsule_height).abs() < 0.5,
+                "{tier:?} narrow-list-top height {} must equal capsule_height ({})",
+                narrow_top.place.height,
+                expected.capsule_height
+            );
+        });
+    }
 }
 
 #[test]
@@ -1781,4 +1788,324 @@ fn toolbar_title_and_subtitle_align_on_baseline() {
             "scale={scale}: title baseline ({title_y}) and separator dot baseline ({dot_y}) must align"
         );
     }
+}
+
+#[test]
+fn controlled_sidebar_open_responds_to_left_edge_and_dismiss_touch_swipes() {
+    use crate::{input::Fingers, seat::Input};
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let mut win = AppWindow::on_run(None, About::default(), &noop_run());
+    win.update(AppWindowMessage::Sized(420.0, 600.0));
+
+    let swipe = |root: &mut crate::tree::Node<&'static str>, from_x: f32, steps: &[f32]| {
+        let mut fingers = Fingers::default();
+        let now = std::time::Instant::now();
+        let mut told = Vec::new();
+        let finger = Finger::Touch(1);
+        fingers.take(
+            root,
+            &Input::Down {
+                by: finger,
+                x: from_x,
+                y: 200.0,
+                keys: Modifiers::default(),
+            },
+            now,
+            now,
+            &mut told,
+            &mut Vec::new(),
+        );
+        for &x in steps {
+            fingers.take(
+                root,
+                &Input::Moved {
+                    by: finger,
+                    x,
+                    y: 200.0,
+                },
+                now,
+                now,
+                &mut told,
+                &mut Vec::new(),
+            );
+        }
+        fingers.take(
+            root,
+            &Input::Up { by: finger },
+            now,
+            now,
+            &mut told,
+            &mut Vec::new(),
+        );
+        told
+    };
+
+    // Controlled closed sidebar: right touch swipe from left edge emits Toggle once.
+    let closed_surface = win.managed_window(
+        Key::of("ctrl-closed"),
+        WindowOptions::default(),
+        Body::sidebar(label("Nav"), Page::new(empty().expand()).title("Home"))
+            .sidebar_open(false, "toggle"),
+        noop_run(),
+        Rc::new(|| {}),
+        1.0,
+    );
+    let mut closed_root = drawn(closed_surface.into_root(), 420.0, 600.0);
+    assert_eq!(
+        swipe(&mut closed_root, 6.0, &[20.0, 56.0, 80.0]),
+        vec!["toggle"],
+        "left-edge touch swipe must dispatch controlled sidebar toggle once"
+    );
+    assert!(
+        swipe(&mut closed_root, 6.0, &[20.0, 30.0]).is_empty(),
+        "short touch swipe below threshold must not toggle sidebar"
+    );
+
+    // Controlled open sidebar: left touch swipe across panel emits Toggle once.
+    let open_surface = win.managed_window(
+        Key::of("ctrl-open"),
+        WindowOptions::default(),
+        Body::sidebar(label("Nav"), Page::new(empty().expand()).title("Home"))
+            .sidebar_open(true, "toggle"),
+        noop_run(),
+        Rc::new(|| {}),
+        1.0,
+    );
+    let mut open_root = drawn(open_surface.into_root(), 420.0, 600.0);
+    assert_eq!(
+        swipe(&mut open_root, 120.0, &[100.0, 60.0, 40.0]),
+        vec!["toggle"],
+        "leftward touch swipe on open floating sidebar must dispatch controlled dismiss once"
+    );
+
+    // Uncontrolled sidebar still opens and closes via touch swipes.
+    let messages = Rc::new(RefCell::new(Vec::new()));
+    let sink_msgs = Rc::clone(&messages);
+    let run: Rc<dyn Fn(AppWindowMessage)> = Rc::new(move |msg| sink_msgs.borrow_mut().push(msg));
+    let mut unctrl_win = AppWindow::on_run(None, About::default(), &run);
+    unctrl_win.update(AppWindowMessage::Sized(420.0, 600.0));
+    let unctrl_closed = unctrl_win.managed_window(
+        Key::of("unctrl-closed"),
+        WindowOptions::default(),
+        Body::sidebar(label("Nav"), Page::new(empty().expand()).title("Home")),
+        Rc::clone(&run),
+        Rc::new(|| {}),
+        1.0,
+    );
+    let mut unctrl_root = drawn(unctrl_closed.into_root(), 420.0, 600.0);
+    let _ = swipe(&mut unctrl_root, 6.0, &[60.0, 80.0]);
+    assert!(matches!(
+        messages.borrow().as_slice(),
+        [AppWindowMessage::Sidebar]
+    ));
+}
+
+#[test]
+fn narrow_list_top_keeps_scrolled_overlay_and_overflows_actions() {
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let messages = Rc::new(RefCell::new(Vec::new()));
+    let sink_msgs = Rc::clone(&messages);
+    let run: Rc<dyn Fn(AppWindowMessage)> = Rc::new(move |msg| sink_msgs.borrow_mut().push(msg));
+    let mut win = AppWindow::on_run(None, About::default(), &run);
+    win.update(AppWindowMessage::Layout(ButtonLayout::parse(
+        "appmenu:minimize,maximize,close",
+    )));
+    win.update(AppWindowMessage::Sized(280.0, 600.0));
+
+    let build = |win: &AppWindow| {
+        let body = Body::list(
+            scroll(Axis::Down, label("Rows").min_size(200.0, 800.0)).key("list-scroll"),
+            None,
+            "back",
+        )
+        .list_title("Conversations")
+        .action(icon_button("list-add-symbolic", "New").on_press("new"))
+        .action(icon_button("edit-find-symbolic", "Search").on_press("search"))
+        .action(icon_button("view-refresh-symbolic", "Refresh").on_press("refresh"))
+        .action(icon_button("mail-send-symbolic", "Send").on_press("send"));
+        let surface = win.managed_window(
+            Key::of("narrow-overflow"),
+            WindowOptions::default(),
+            body,
+            Rc::clone(&run),
+            Rc::new(|| {}),
+            1.0,
+        );
+        let mut root = drawn(surface.into_root(), 280.0, 600.0);
+        let mut told = Vec::new();
+        root.tell_laid_out(&mut told);
+        root
+    };
+
+    // Scrolled narrow list keeps tight overlay with top_bar at top inset and scroll starting at y=0.
+    let first = build(&win);
+    let (_, _, scroll_y) = find_key(&first, Key::of("list-scroll")).expect("list scroll");
+    assert!(
+        scroll_y.abs() < 0.5,
+        "scrolled narrow list must sit underneath overlay top bar at y=0: scroll_y={scroll_y}"
+    );
+    let overflow_msgs: Vec<AppWindowMessage> = std::mem::take(&mut *messages.borrow_mut());
+    let has_overflow = overflow_msgs.iter().any(
+        |msg| matches!(msg, AppWindowMessage::ActionsLeftOut(key, dropped) if key.starts_with("\0list:") && !dropped.is_empty()),
+    );
+    assert!(
+        has_overflow,
+        "cramped narrow list actions must report overflow: {overflow_msgs:?}"
+    );
+
+    // Applying the overflow update moves dropped actions into the window menu button.
+    for msg in overflow_msgs {
+        win.update(msg);
+    }
+    let mut second = build(&win);
+    let mut typesetter = meridian_text::Typesetter::default();
+    let mut ids = crate::draw::Ids::default();
+    let menu_button = find_popover_button_mut(&mut second).expect("window menu popover");
+    let popover = menu_button
+        .closed_popover
+        .as_mut()
+        .expect("closed window menu popover");
+    popover.root.allocate_root(
+        crate::tree::Place {
+            x: 0.0,
+            y: 0.0,
+            width: 240.0,
+            height: 300.0,
+        },
+        &mut typesetter,
+    );
+    crate::draw::unseen(&mut popover.root, &mut typesetter, &mut ids);
+    let update = crate::access::tree(&popover.root, (crate::access::Role::Menu, ""), None, &[]);
+    let labels: Vec<&str> = update.nodes.iter().filter_map(|(_, n)| n.label()).collect();
+    assert!(
+        labels
+            .iter()
+            .any(|l| matches!(*l, "New" | "Search" | "Refresh" | "Send")),
+        "overflowed narrow list actions must appear in window menu: {labels:?}"
+    );
+}
+
+fn find_popover_button_mut<M>(
+    node: &mut crate::tree::Node<M>,
+) -> Option<&mut crate::tree::Node<M>> {
+    if node.closed_popover.is_some() {
+        return Some(node);
+    }
+    node.children.iter_mut().find_map(find_popover_button_mut)
+}
+
+fn paged_cookie<M>(node: &crate::tree::Node<M>) -> Option<u32> {
+    if let crate::tree::Shown::Scroll(scrolled) = &node.shown
+        && scrolled.paged.is_some()
+        && let Some(cookie) = scrolled.glide.and_then(|g| g.cookie)
+    {
+        return Some(cookie);
+    }
+    node.children.iter().find_map(paged_cookie)
+}
+
+#[test]
+fn narrow_list_back_swipe_waits_for_exit_glide_settle_before_emitting_back() {
+    use std::time::{Duration, Instant};
+
+    use crate::draw::{Ids, drawn_with};
+    use crate::input::Fingers;
+    use crate::seat::Input;
+    use crate::tree::{Node, Place};
+    use meridian_style::{Choices, Style};
+    use meridian_text::Typesetter;
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let mut win = AppWindow::on_run(None, About::default(), &noop_run());
+    win.update(AppWindowMessage::Sized(400.0, 600.0));
+    let style = Style::new(Choices::default());
+    let mut typesetter = Typesetter::default();
+    let mut ids = Ids::default();
+
+    let body = Body::list(
+        label("List").key("list-body"),
+        Some(Page::new(label("Detail Body").expand()).title("Detail")),
+        "back",
+    );
+    let view = win
+        .managed_window(
+            Key::of("swipe-back"),
+            WindowOptions::default(),
+            body,
+            noop_run(),
+            Rc::new(|| {}),
+            1.0,
+        )
+        .into_root()
+        .styled_in(&style);
+    let mut root = Node::new(view);
+    let bounds = Place {
+        x: 0.0,
+        y: 0.0,
+        width: 400.0,
+        height: 600.0,
+    };
+    root.allocate(bounds, &mut typesetter);
+    let mut edits = Vec::new();
+    drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+
+    // Swipe right on the detail page to navigate back to the list page.
+    let mut fingers = Fingers::default();
+    let finger = Finger::Touch(1);
+    let mut now = Instant::now();
+    let mut told = Vec::new();
+    let mut lifts = Vec::new();
+    let events = [
+        Input::Down {
+            by: finger,
+            x: 30.0,
+            y: 300.0,
+            keys: Modifiers::default(),
+        },
+        Input::Moved {
+            by: finger,
+            x: 90.0,
+            y: 300.0,
+        },
+        Input::Moved {
+            by: finger,
+            x: 190.0,
+            y: 300.0,
+        },
+        Input::Moved {
+            by: finger,
+            x: 260.0,
+            y: 300.0,
+        },
+        Input::Up { by: finger },
+    ];
+    for event in &events {
+        let _ = fingers.take(&mut root, event, now, now, &mut told, &mut lifts);
+        now += Duration::from_millis(12);
+    }
+
+    // Draw frame 1 after release: starts exit glide with a settle cookie.
+    root.allocate(bounds, &mut typesetter);
+    edits.clear();
+    drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+    root.tell_laid_out(&mut told);
+    assert_eq!(
+        told,
+        Vec::<&str>::new(),
+        "on_page_changed must wait while exit settle glide is active"
+    );
+    assert!(
+        find_key(&root, Key::of("detail")).is_some(),
+        "detail page must stay mounted during exit settle glide"
+    );
+
+    let cookie = paged_cookie(&root).expect("active paged glide cookie");
+    let mut gone = Vec::new();
+    root.settle(cookie, &mut gone, &mut told);
+    assert_eq!(
+        told,
+        vec!["back"],
+        "settling exit glide must emit on_page_changed once"
+    );
 }

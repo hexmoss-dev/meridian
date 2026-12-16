@@ -332,7 +332,7 @@ fn context_menu_opens_on_secondary_click_and_touch_long_press() {
     assert_eq!(menu.local, (60.0, 40.0));
     assert!(!menu.keyed);
     assert_eq!(menu.touch, Some(FINGER));
-    assert!(surface.root.open_context_menu(menu, false));
+    assert!(surface.root.open_context_menu(menu));
     assert_eq!(built.get(), 1);
     assert!(surface.root.popover.is_some());
 }

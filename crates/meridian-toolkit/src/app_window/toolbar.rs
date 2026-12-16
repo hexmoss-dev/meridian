@@ -309,7 +309,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
     }
 
     #[track_caller]
-    pub(super) fn narrow_list_top(&self) -> View<M> {
+    pub(super) fn narrow_list_top(&self, scrolled: bool) -> View<M> {
         let inset = self.window.inset();
         let start = self.start(Backdrop::Flat(None));
         let left = if start.is_some() {
@@ -326,10 +326,9 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         let leading = self.leading.take();
         let leading = (!leading.is_empty()).then(|| navigation::capsule(leading));
         let title = self.panel_title.take();
-        let actions = self.actions.take();
-        let actions = (!actions.is_empty()).then(|| navigation::capsule(actions));
-        let menu = (self.show_window_menu || self.has_app_menu())
-            .then(|| navigation::capsule([self.menu_button(Vec::new(), None)]));
+        let overflow_key = format!("\0list:{}", title.as_deref().unwrap_or_default());
+        let [actions, menu] =
+            self.trailing(overflow_key, self.actions.take(), (Vec::new(), None), true);
         let leading_lane = Self::lane(vec![(start, "start"), (leading, "leading")], Align::Start);
         let trailing_lane = Self::lane(
             vec![(actions, "actions"), (menu, "trailing"), (end, "end")],
@@ -338,13 +337,14 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         let middle = Self::title(title, None)
             .align(Align::Center, Align::Center)
             .margin(Insets::x(TOOLBAR_SPACING))
+            .shrink_limit(MIDDLE_LEAST)
             .key("list-title");
         self.as_window_handle(
             crate::centered_row(leading_lane, middle, trailing_lane)
                 .margin(Insets {
                     top: inset,
                     right,
-                    bottom: 0.0,
+                    bottom: if scrolled { 0.0 } else { inset },
                     left,
                 })
                 .min_size(0.0, navigation::capsule_height())

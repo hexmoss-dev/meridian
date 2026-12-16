@@ -407,6 +407,44 @@ impl<M> Dialog<M> {
     }
 }
 
+fn has_vertical_scroll<M>(view: &View<M>) -> bool {
+    match &view.kind {
+        Kind::Scroll(scroll) if scroll.axis == Axis::Down => true,
+        Kind::Scroll(scroll) => has_vertical_scroll(&scroll.content),
+        Kind::Overlay(children) | Kind::Boxed(crate::view::Boxed { children, .. }) => {
+            children.iter().any(has_vertical_scroll)
+        }
+        Kind::Stack(stack) => stack.children.iter().any(has_vertical_scroll),
+        _ => false,
+    }
+}
+
+fn scrolls_vertically<M>(view: &View<M>) -> bool {
+    match &view.kind {
+        Kind::Scroll(scroll) if scroll.axis == Axis::Down => true,
+        Kind::Scroll(scroll) if scroll.paged.is_some() => has_vertical_scroll(&scroll.content),
+        _ => false,
+    }
+}
+
+#[track_caller]
+fn scroll_dialog_content<M>(
+    content: View<M>,
+    max_height: Option<f32>,
+    bottom_corner: crate::view::CornerClearance,
+) -> View<M> {
+    if max_height.is_none() && scrolls_vertically(&content) {
+        return content;
+    }
+    scroll(Axis::Down, content)
+        .bar_ends_with_corners(
+            (0.0, crate::view::CornerClearance::None),
+            (0.0, bottom_corner),
+        )
+        .max_content_size(max_height.unwrap_or(f32::INFINITY))
+        .into()
+}
+
 impl<M: Clone> From<Dialog<M>> for View<M> {
     fn from(dialog: Dialog<M>) -> Self {
         let Dialog {
@@ -434,16 +472,11 @@ impl<M: Clone> From<Dialog<M>> for View<M> {
             .min_size(0.0, DIALOG_HEADER)
             .window_handle()
             .key("header");
-        let content: View<M> = match max_height {
-            Some(most) => scroll(Axis::Down, content)
-                .bar_ends_with_corners(
-                    (0.0, crate::view::CornerClearance::None),
-                    (0.0, crate::view::CornerClearance::Scaled(SHEET_RADIUS)),
-                )
-                .max_content_size(most)
-                .into(),
-            None => content,
-        };
+        let content = scroll_dialog_content(
+            content,
+            max_height,
+            crate::view::CornerClearance::Scaled(SHEET_RADIUS),
+        );
         sheet.kind = Kind::Overlay(vec![
             crate::column![header, content.expand().key("content")].into(),
         ]);
@@ -555,6 +588,50 @@ impl<M> FormDialog<M> {
     }
 }
 
+fn style_form_button<M>(
+    btn: crate::button::Button<M>,
+    along_bottom: bool,
+) -> crate::button::Button<M> {
+    if along_bottom {
+        btn.large()
+            .min_size(0.0, BOTTOM_ANSWER)
+            .radius(meridian_style::control_radius(BOTTOM_ANSWER))
+            .expand_width()
+    } else {
+        btn
+    }
+}
+
+fn form_action_buttons<M: Clone>(
+    cancel: Option<&(String, M)>,
+    confirm: Option<&(String, Option<M>, bool)>,
+    along_bottom: bool,
+) -> Vec<View<M>> {
+    let mut buttons = Vec::new();
+    if let Some((text, msg)) = cancel {
+        let btn = button(text.clone()).on_press(msg.clone());
+        buttons.push(style_form_button(btn, along_bottom).key("cancel").into());
+    }
+    if let Some((text, msg, destructive)) = confirm {
+        let styled = if *destructive {
+            if along_bottom {
+                button(text.clone()).foreground(paint::DESTRUCTIVE_TEXT)
+            } else {
+                button(text.clone()).destructive()
+            }
+        } else {
+            button(text.clone()).suggested()
+        };
+        let btn = match msg {
+            Some(pressed) => styled.on_press(pressed.clone()),
+            // A button still, though it does nothing yet.
+            None => styled.enabled(false).opacity(DISABLED).role(Role::Button),
+        };
+        buttons.push(style_form_button(btn, along_bottom).key("confirm").into());
+    }
+    buttons
+}
+
 impl<M: Clone> From<FormDialog<M>> for View<M> {
     fn from(dialog: FormDialog<M>) -> Self {
         let FormDialog {
@@ -569,47 +646,29 @@ impl<M: Clone> From<FormDialog<M>> for View<M> {
         } = dialog;
         let mut sheet = apply_width(sheet, width);
         let escaped = cancel.as_ref().map(|(_, msg)| msg.clone());
-        let mut buttons: Vec<View<M>> = Vec::new();
-        if let Some((text, msg)) = cancel {
-            buttons.push(button(text).on_press(msg).key("cancel").into());
-        }
-        if let Some((text, msg, destructive)) = confirm {
-            let styled = if destructive {
-                button(text).destructive()
-            } else {
-                button(text).suggested()
-            };
-            let btn = match msg {
-                Some(pressed) => styled.on_press(pressed),
-                // A button still, though it does nothing yet.
-                None => styled.enabled(false).opacity(DISABLED).role(Role::Button),
-            }
-            .key("confirm");
-            buttons.push(btn.into());
-        }
+        let has_buttons = cancel.is_some() || confirm.is_some();
         let header = crate::overlay![heading(title.clone(), ALERT_SIDES)]
             .min_size(0.0, DIALOG_HEADER)
             .window_handle()
             .key("header");
-        let bottom_corner = if buttons.is_empty() {
-            crate::view::CornerClearance::Scaled(SHEET_RADIUS)
-        } else {
+        let bottom_corner = if has_buttons {
             crate::view::CornerClearance::None
+        } else {
+            crate::view::CornerClearance::Scaled(SHEET_RADIUS)
         };
-        let content: View<M> = match max_height {
-            Some(most) => scroll(Axis::Down, content)
-                .bar_ends_with_corners(
-                    (0.0, crate::view::CornerClearance::None),
-                    (0.0, bottom_corner),
-                )
-                .max_content_size(most)
-                .into(),
-            None => content,
-        };
-        let answers = (!buttons.is_empty()).then(|| {
-            crate::row(buttons)
-                .spacing(ANSWER_SPACING)
-                .align(Align::End, Align::Center)
+        let content = scroll_dialog_content(content, max_height, bottom_corner);
+        let answers = has_buttons.then(|| {
+            let beside = crate::row(form_action_buttons(
+                cancel.as_ref(),
+                confirm.as_ref(),
+                false,
+            ))
+            .spacing(ANSWER_SPACING)
+            .align(Align::End, Align::Center);
+            let stacked =
+                crate::column(form_action_buttons(cancel.as_ref(), confirm.as_ref(), true))
+                    .spacing(BOTTOM_ANSWER_SPACING);
+            responsive(width + 2.0 * DIALOG_ROOM, stacked, beside)
                 .margin(Insets {
                     top: 0.0,
                     right: ALERT_SIDES,
@@ -943,12 +1002,26 @@ impl<M: Clone> From<Alert<M>> for View<M> {
                 ..Insets::default()
             }));
         }
-        let message = column(message).spacing(10.0).margin(Insets {
-            top: ALERT_TOP,
-            right: ALERT_SIDES,
-            bottom: 9.0,
-            left: ALERT_SIDES,
-        });
+        let message_bottom = if answers.is_empty() {
+            crate::view::CornerClearance::Scaled(ALERT_RADIUS)
+        } else {
+            crate::view::CornerClearance::None
+        };
+        let message = scroll(
+            Axis::Down,
+            column(message).spacing(10.0).margin(Insets {
+                top: ALERT_TOP,
+                right: ALERT_SIDES,
+                bottom: 9.0,
+                left: ALERT_SIDES,
+            }),
+        )
+        .bar_ends_with_corners(
+            (0.0, crate::view::CornerClearance::Scaled(ALERT_RADIUS)),
+            (0.0, message_bottom),
+        )
+        .max_content_size(f32::INFINITY)
+        .expand();
         let beside = row(answers
             .iter()
             .cloned()
@@ -1192,7 +1265,7 @@ pub fn color_chooser<M: Clone + 'static>(
                     .align(Align::Center, Align::Center)
             });
             overlay(tick)
-                .min_size(SWATCH, SWATCH)
+                .min_size(0.0, SWATCH)
                 .radius(meridian_style::control_radius(SWATCH))
                 .background(color_of(color))
                 .border(1.0, Paint::Foreground(0.15))
@@ -1238,7 +1311,8 @@ pub fn color_chooser<M: Clone + 'static>(
     let content = crate::column![
         grid(swatches)
             .spacing(SWATCH_SPACING)
-            .align(Align::Center, Align::Start)
+            .grid_homogeneous(true, false)
+            .align(Align::Fill, Align::Start)
             .key("palette"),
         custom.key("custom"),
     ]
@@ -1980,6 +2054,189 @@ mod tests {
         assert!(enabled_view.handlers_mut().take_focus);
 
         let reenabled = dialog.answer_enabled(0, true);
-        assert_eq!(reenabled.disabled, []);
+        assert_eq!(reenabled.disabled, [] as [usize; 0]);
+    }
+
+    fn framed_place<M>(root: &crate::tree::Node<M>, key: crate::view::Key) -> (f32, f32, f32, f32) {
+        fn walk<M>(
+            node: &crate::tree::Node<M>,
+            key: crate::view::Key,
+            ox: f32,
+            oy: f32,
+        ) -> Option<(f32, f32, f32, f32)> {
+            let x = ox + node.place.x;
+            let y = oy + node.place.y;
+            if node.key == Some(key) {
+                return Some((x, y, node.place.width, node.place.height));
+            }
+            for child in &node.children {
+                if !node.shown.shows(child) {
+                    continue;
+                }
+                if let Some(found) = walk(child, key, x, y) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        walk(root, key, 0.0, 0.0).expect("keyed node in tree")
+    }
+
+    fn laid_out_root<M: 'static>(
+        view: View<M>,
+        style: &Style,
+        width: f32,
+        height: f32,
+    ) -> crate::tree::Node<M> {
+        let mut node = crate::tree::Node::new(view.styled_in(style));
+        let mut typesetter = meridian_text::Typesetter::default();
+        node.allocate_root(
+            crate::tree::Place {
+                x: 0.0,
+                y: 0.0,
+                width,
+                height,
+            },
+            &mut typesetter,
+        );
+        node
+    }
+
+    #[test]
+    fn color_chooser_scales_swatches_within_narrow_bottom_sheet_without_clipping() {
+        for (width, corner_scale) in [(360.0, 1.0), (320.0, 1.0), (360.0, 2.0), (600.0, 1.0)] {
+            let style = Style::new(Choices {
+                corner_scale,
+                ..Choices::default()
+            });
+            let view: View<()> = super::color_chooser("Color", None, "#3584e4", |_| (), |_| (), ());
+            let root = laid_out_root(view, &style, width, 600.0);
+            let sheet = &root.children[1];
+            let palette = keyed(&root, crate::view::Key::of("palette")).expect("palette grid");
+            if width < 456.0 {
+                let inset = crate::app_window::window_inset(corner_scale);
+                assert!(
+                    (sheet.place.width - (width - 2.0 * inset)).abs() < 0.5,
+                    "width={width}: expected bottom sheet width {}, got {}",
+                    width - 2.0 * inset,
+                    sheet.place.width
+                );
+            }
+            assert!(
+                palette.place.width <= sheet.place.width + 0.5,
+                "width={width} scale={corner_scale}: palette ({}) must fit inside sheet ({})",
+                palette.place.width,
+                sheet.place.width
+            );
+            assert_eq!(palette.children.len(), 45);
+            for swatch in &palette.children {
+                assert!(
+                    swatch.place.x >= -0.5
+                        && swatch.place.x + swatch.place.width <= palette.place.width + 0.5,
+                    "width={width} scale={corner_scale}: swatch {:?} clips outside palette width {}",
+                    swatch.place,
+                    palette.place.width
+                );
+                assert!(
+                    swatch.place.width >= 16.0,
+                    "swatch width too small: {:?}",
+                    swatch.place
+                );
+                if width >= 600.0 {
+                    assert!(
+                        (swatch.place.width - super::SWATCH).abs() < 0.5
+                            && (swatch.place.height - super::SWATCH).abs() < 0.5,
+                        "wide color_chooser must keep {}x{} swatches, got {:?}",
+                        super::SWATCH,
+                        super::SWATCH,
+                        swatch.place
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_alert_dialog_and_form_dialog_scroll_content_and_stack_form_buttons() {
+        use crate::{WidgetLayout, tree::Shown, view::empty};
+
+        let style = Style::new(Choices::default());
+
+        // 1. Short narrow Alert scrolls its message area and keeps answers unclipped inside sheet.
+        let long_body = "Line of detailed alert explanation text. ".repeat(30);
+        let alert_view: View<u8> = super::alert("Confirm Action")
+            .body(long_body)
+            .answer("Cancel", super::Answer::Plain, 0)
+            .answer("Proceed", super::Answer::Suggested, 1)
+            .into();
+        let alert_root = laid_out_root(alert_view, &style, 360.0, 260.0);
+        let alert_sheet = &alert_root.children[1];
+        let alert_msg = keyed(alert_sheet, crate::view::Key::of("message")).expect("alert message");
+        let Shown::Scroll(alert_scroll) = &alert_msg.shown else {
+            panic!("alert message area must scroll when constrained");
+        };
+        assert!(
+            alert_scroll.most > 0.0,
+            "long alert message must overflow into scroll"
+        );
+        let (_, ans_y, _, ans_h) = framed_place(alert_sheet, crate::view::Key::of("answers"));
+        assert!(
+            ans_y + ans_h <= alert_sheet.place.y + alert_sheet.place.height + 0.5,
+            "alert answers ({ans_y}..{}) must stay inside sheet ({}..{})",
+            ans_y + ans_h,
+            alert_sheet.place.y,
+            alert_sheet.place.y + alert_sheet.place.height
+        );
+
+        // 2. Dialog without max_height scrolls tall content when viewport shrinks (e.g. docked OSK).
+        let dlg_view: View<()> = super::dialog("Info", (), empty().min_size(0.0, 500.0)).into();
+        let dlg_root = laid_out_root(dlg_view, &style, 360.0, 240.0);
+        let dlg_sheet = &dlg_root.children[1];
+        let dlg_scroll = crate::draw::find_scroll(dlg_sheet).expect("fallback dialog scroll");
+        assert!(dlg_scroll.most > 0.0);
+        assert!(dlg_sheet.place.height <= 240.0);
+
+        // 3. Narrow short FormDialog without max_height scrolls content AND stacks full-width buttons.
+        let form_view: View<u8> = super::form_dialog("Edit Item", empty().min_size(0.0, 500.0))
+            .cancel("Cancel", 0)
+            .confirm("Save", Some(1))
+            .into();
+        let form_narrow = laid_out_root(form_view, &style, 360.0, 280.0);
+        let form_sheet = &form_narrow.children[1];
+        let form_scroll = crate::draw::find_scroll(form_sheet).expect("fallback form scroll");
+        assert!(form_scroll.most > 0.0);
+        let (_, cancel_y, cancel_w, cancel_h) =
+            framed_place(form_sheet, crate::view::Key::of("cancel"));
+        let (_, confirm_y, confirm_w, confirm_h) =
+            framed_place(form_sheet, crate::view::Key::of("confirm"));
+        assert!(
+            confirm_y >= cancel_y + cancel_h - 0.5,
+            "narrow FormDialog buttons must stack vertically: cancel_y={cancel_y} h={cancel_h} confirm_y={confirm_y}"
+        );
+        assert!(
+            (cancel_h - super::BOTTOM_ANSWER).abs() < 0.5
+                && (confirm_h - super::BOTTOM_ANSWER).abs() < 0.5
+                && (cancel_w - confirm_w).abs() < 0.5,
+            "stacked FormDialog buttons must use full-width bottom answer sizing"
+        );
+        assert!(
+            confirm_y + confirm_h <= form_sheet.place.y + form_sheet.place.height + 0.5,
+            "stacked FormDialog buttons must not clip below sheet"
+        );
+
+        // 4. Wide FormDialog keeps Cancel and Confirm side by side.
+        let form_wide_view: View<u8> =
+            super::form_dialog("Edit Item", empty().min_size(0.0, 120.0))
+                .cancel("Cancel", 0)
+                .confirm("Save", Some(1))
+                .into();
+        let form_wide = laid_out_root(form_wide_view, &style, 700.0, 600.0);
+        let wide_sheet = &form_wide.children[1];
+        let (wx1, wy1, _, _) = framed_place(wide_sheet, crate::view::Key::of("cancel"));
+        let (wx2, wy2, _, _) = framed_place(wide_sheet, crate::view::Key::of("confirm"));
+        assert!(
+            (wy1 - wy2).abs() < 1.0 && wx2 > wx1,
+            "wide FormDialog buttons must sit side by side: cancel=({wx1},{wy1}) confirm=({wx2},{wy2})"
+        );
     }
 }

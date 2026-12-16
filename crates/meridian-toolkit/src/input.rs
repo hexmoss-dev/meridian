@@ -24,8 +24,9 @@ pub(crate) use self::{
     fingers::Taken,
     gestures::picked_within,
     hit::{
-        Secondary, deepest, drawn_as, drawn_at, find, find_mut, holding_indexed, id_of, middle,
-        other_menu, pressed_within, secondary, solid, submenu_anchor, unlaid,
+        Secondary, deepest, drawn_as, drawn_at, find, find_mut, has_custom_touch_long_press,
+        holding_indexed, id_of, middle, other_menu, pressed_within, secondary, solid,
+        submenu_anchor, unlaid,
     },
 };
 use crate::{
@@ -197,6 +198,7 @@ pub(crate) struct ContextMenuOpen {
     pub(crate) local: (f32, f32),
     pub(crate) keyed: bool,
     pub(crate) touch: Option<Finger>,
+    pub(crate) builtin_text: bool,
 }
 
 #[derive(Debug, Default)]
@@ -221,6 +223,7 @@ impl Pressed {
 }
 
 pub(crate) struct Lift<M> {
+    pub(crate) by: Finger,
     pub(crate) carried: DropData,
     pub(crate) thrown_away: bool,
     pub(crate) icon: MakesIcon<M>,
@@ -305,7 +308,26 @@ impl Frame {
     }
 
     fn covers<M>(self, node: &Node<M>, at: (f32, f32)) -> bool {
-        let reach = node.handlers.get().map(|h| h.reach).unwrap_or_default();
+        self.covers_for(node, at, false)
+    }
+
+    pub(super) fn covers_for<M>(self, node: &Node<M>, at: (f32, f32), touch: bool) -> bool {
+        let reach = node
+            .handlers
+            .get()
+            .map(|h| {
+                if touch {
+                    crate::view::Insets {
+                        top: h.reach.top.max(h.touch_reach.top),
+                        right: h.reach.right.max(h.touch_reach.right),
+                        bottom: h.reach.bottom.max(h.touch_reach.bottom),
+                        left: h.reach.left.max(h.touch_reach.left),
+                    }
+                } else {
+                    h.reach
+                }
+            })
+            .unwrap_or_default();
         self.local(at).is_some_and(|(x, y)| {
             x >= -reach.left
                 && y >= -reach.top
@@ -315,7 +337,11 @@ impl Frame {
     }
 
     fn may_hold<M>(self, node: &Node<M>, at: (f32, f32)) -> bool {
-        node.handlers.spills() || self.covers(node, at)
+        self.may_hold_for(node, at, false)
+    }
+
+    pub(super) fn may_hold_for<M>(self, node: &Node<M>, at: (f32, f32), touch: bool) -> bool {
+        node.handlers.spills() || self.covers_for(node, at, touch)
     }
 }
 

@@ -1714,6 +1714,49 @@ impl<M> Sink<M> {
         }
         view
     }
+
+    pub(crate) fn attach_swipe(
+        self,
+        mut view: View<M>,
+        edge: Option<f32>,
+        matches: impl Fn(Drag) -> bool + 'static,
+    ) -> View<M>
+    where
+        M: Clone + 'static,
+    {
+        if let Some(edge) = edge {
+            view.handlers_mut().drag_edge = Some(edge);
+        }
+        view.handlers_mut().drag_along = Some(Axis::Across);
+        let fired = std::cell::Cell::new(false);
+        let trigger = move |drag: Drag| {
+            if drag.phase == DragPhase::Began {
+                fired.set(false);
+            }
+            let hit = !fired.get() && matches(drag);
+            if hit {
+                fired.set(true);
+            }
+            if matches!(drag.phase, DragPhase::Ended | DragPhase::Refused) {
+                fired.set(false);
+            }
+            hit
+        };
+        match self {
+            Self::Tell(message) => {
+                view.handlers_mut().drag =
+                    Some(Rc::new(move |drag| trigger(drag).then(|| message.clone())));
+            }
+            Self::Run(run) => {
+                view.run_mut().drag = Some(Rc::new(move |drag| {
+                    if trigger(drag) {
+                        run();
+                    }
+                }));
+            }
+        }
+        view
+    }
 }
 
 #[derive(Clone)]
@@ -1755,7 +1798,7 @@ pub(crate) struct Handlers<M> {
     pub(crate) zoom: Option<Rc<dyn Fn(f32) -> M>>,
     pub(crate) scroll: Option<Rc<dyn Fn(ScrollDelta) -> M>>,
     pub(crate) pinch: Option<Rc<dyn Fn(Pinch) -> M>>,
-    pub(crate) drag: Option<Rc<dyn Fn(Drag) -> M>>,
+    pub(crate) drag: Option<Rc<dyn Fn(Drag) -> Option<M>>>,
     pub(crate) band: Option<Rc<dyn Fn(Band) -> M>>,
     pub(crate) step: Option<Steps<M>>,
     pub(crate) drag_along: Option<Axis>,
@@ -1814,6 +1857,7 @@ pub(crate) struct Handlers<M> {
     pub(crate) no_maximize: bool,
     pub(crate) backdrop: bool,
     pub(crate) reach: Insets,
+    pub(crate) touch_reach: Insets,
     pub(crate) window: Option<WindowControl>,
     pub(crate) access: Option<Box<Access<M>>>,
     pub(crate) settled: Option<M>,
@@ -1902,6 +1946,7 @@ impl<M> Default for Handlers<M> {
             no_maximize: false,
             backdrop: false,
             reach: Insets::default(),
+            touch_reach: Insets::default(),
             window: None,
             access: None,
             settled: None,

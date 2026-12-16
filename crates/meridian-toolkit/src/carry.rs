@@ -30,7 +30,7 @@ use crate::{
     display::{Display, Heard},
     input::Taken,
     seat::{self, Input},
-    view::{Carry, DragData, DropAction, DropData, DropPhase},
+    view::{Carry, DragData, DropAction, DropData, DropPhase, Finger},
 };
 
 const INTERNAL: &str = "application/x-meridian-toolkit-internal";
@@ -260,6 +260,7 @@ impl Drop for Lifted {
 impl Display {
     pub(crate) fn lift(
         &self,
+        by: Finger,
         carried: DropData,
         thrown_away: bool,
         carries_windows: bool,
@@ -268,10 +269,18 @@ impl Display {
     ) -> Option<Lifted> {
         let shared = self.shared();
         let mut heard = shared.heard.borrow_mut();
-        let (Some(manager), Some(device), Some((_, serial))) = (
+        let serial = match by {
+            Finger::Touch(id) => heard.touch_serials.get(&id).map(|(_, serial)| *serial),
+            Finger::Pointer => heard
+                .pointer_pressed
+                .as_ref()
+                .or(heard.pressed.as_ref())
+                .map(|(_, serial)| *serial),
+        };
+        let (Some(manager), Some(device), Some(serial)) = (
             heard.clipboard.manager.as_ref(),
             heard.clipboard.device.as_ref(),
-            heard.pressed.as_ref(),
+            serial,
         ) else {
             return None;
         };
@@ -301,7 +310,7 @@ impl Display {
             .as_ref()
             .filter(|_| carries_windows)
             .map(|drags| drags.get_xdg_toplevel_drag(&source, &shared.handle, ()));
-        device.start_drag(Some(&source), origin, Some(icon), *serial);
+        device.start_drag(Some(&source), origin, Some(icon), serial);
         // Answered after it enters what it begins over.
         shared
             .connection
@@ -658,7 +667,7 @@ mod tests {
         let _ = stream.write_all(&msg);
     }
 
-    fn run_carry_stub_server(mut stream: UnixStream) {
+    fn run_carry_stub_server(mut stream: UnixStream, drag_serials: &std::sync::Mutex<Vec<u32>>) {
         let mut header = [0_u8; 8];
         let mut payload = Vec::new();
         let (mut reg_id, mut comp_id, mut manager_id, mut device_id) = (None, None, None, None);
@@ -711,6 +720,10 @@ mod tests {
                 device_id = Some(u32::from_ne_bytes([
                     payload[0], payload[1], payload[2], payload[3],
                 ]));
+            } else if Some(object) == device_id && opcode == 0 && payload.len() >= 16 {
+                let serial =
+                    u32::from_ne_bytes([payload[12], payload[13], payload[14], payload[15]]);
+                drag_serials.lock().expect("drag serials").push(serial);
             } else if Some(object) == comp_id
                 && opcode == 0
                 && payload.len() >= 4
@@ -735,6 +748,7 @@ mod tests {
 
     struct CarryHarness {
         display: Display,
+        drag_serials: Arc<std::sync::Mutex<Vec<u32>>>,
         _loop: meridian_loop::Loop,
         _server: JoinOnDrop,
     }
@@ -743,10 +757,13 @@ mod tests {
         fn new() -> Self {
             let looping = meridian_loop::Loop::new().expect("loop");
             let (client, server_sock) = UnixStream::pair().expect("socket pair");
-            let server = std::thread::spawn(move || run_carry_stub_server(server_sock));
+            let drag_serials = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let recorded = Arc::clone(&drag_serials);
+            let server = std::thread::spawn(move || run_carry_stub_server(server_sock, &recorded));
             let display = Display::from_socket(client).expect("display");
             Self {
                 display,
+                drag_serials,
                 _loop: looping,
                 _server: JoinOnDrop(Some(server)),
             }
@@ -881,6 +898,7 @@ mod tests {
         let first = harness
             .display
             .lift(
+                Finger::Pointer,
                 DropData::Text("first".into()),
                 false,
                 false,
@@ -891,6 +909,7 @@ mod tests {
         let second = harness
             .display
             .lift(
+                Finger::Pointer,
                 DropData::Text("second".into()),
                 false,
                 false,
@@ -953,6 +972,7 @@ mod tests {
         let lifted = harness
             .display
             .lift(
+                Finger::Pointer,
                 DropData::Files(vec!["file:///tmp/a".into()]),
                 false,
                 false,
@@ -1013,5 +1033,138 @@ mod tests {
         assert_eq!(lifted.action(), None);
 
         harness.display.cancel(lifted);
+    }
+
+    fn dispatch_touch_event(
+        display: &Display,
+        touch: &wayland_client::protocol::wl_touch::WlTouch,
+        event: wayland_client::protocol::wl_touch::Event,
+    ) {
+        use std::sync::Mutex;
+        use wayland_client::protocol::wl_touch::WlTouch;
+
+        let shared = display.shared();
+        let mut heard = shared.heard.borrow_mut();
+        let touching = touch.data::<Mutex<seat::Touching>>().expect("touching");
+        <Heard as Dispatch<WlTouch, Mutex<seat::Touching>>>::event(
+            &mut heard,
+            touch,
+            event,
+            touching,
+            &shared.connection,
+            &shared.handle,
+        );
+    }
+
+    fn enable_seat_touch(display: &Display) -> wayland_client::protocol::wl_touch::WlTouch {
+        use std::sync::Mutex;
+        use wayland_client::{
+            WEnum,
+            protocol::wl_seat::{self, Capability, WlSeat},
+        };
+
+        let shared = display.shared();
+        let mut heard = shared.heard.borrow_mut();
+        let seat = heard.seats[0].clone();
+        let devices = seat.data::<Mutex<seat::Devices>>().expect("seat devices");
+        <Heard as Dispatch<WlSeat, Mutex<seat::Devices>>>::event(
+            &mut heard,
+            &seat,
+            wl_seat::Event::Capabilities {
+                capabilities: WEnum::Value(Capability::Touch),
+            },
+            devices,
+            &shared.connection,
+            &shared.handle,
+        );
+        devices.lock().expect("devices").touch().expect("touch")
+    }
+
+    #[test]
+    fn multitouch_drag_uses_dragging_fingers_own_serial_and_clears_on_up() {
+        use wayland_client::protocol::wl_touch;
+
+        let harness = CarryHarness::new();
+        let (surface, _) = harness.create_surface();
+        let (icon, _) = harness.create_surface();
+        let touch = enable_seat_touch(&harness.display);
+
+        dispatch_touch_event(
+            &harness.display,
+            &touch,
+            wl_touch::Event::Down {
+                serial: 101,
+                time: 10,
+                surface: surface.clone(),
+                id: 1,
+                x: 20.0,
+                y: 20.0,
+            },
+        );
+        // Second finger taps with a newer serial, overwriting heard.pressed.
+        dispatch_touch_event(
+            &harness.display,
+            &touch,
+            wl_touch::Event::Down {
+                serial: 202,
+                time: 20,
+                surface: surface.clone(),
+                id: 2,
+                x: 60.0,
+                y: 20.0,
+            },
+        );
+        assert_eq!(
+            harness
+                .display
+                .shared()
+                .heard
+                .borrow()
+                .pressed
+                .as_ref()
+                .map(|(_, s)| *s),
+            Some(202)
+        );
+
+        let lift_text = |finger: Finger, label: &str| {
+            harness.display.lift(
+                finger,
+                DropData::Text(label.into()),
+                false,
+                false,
+                &surface,
+                &icon,
+            )
+        };
+        let lifted = lift_text(Finger::Touch(1), "finger-one").expect("finger 1 drag");
+        harness.roundtrip();
+        assert_eq!(
+            *harness.drag_serials.lock().expect("drag serials"),
+            vec![101],
+            "start_drag must send finger 1's own touch-down serial, not finger 2's"
+        );
+        harness.display.cancel(lifted);
+
+        // Lifting finger 1 clears its serial while leaving finger 2 intact.
+        dispatch_touch_event(
+            &harness.display,
+            &touch,
+            wl_touch::Event::Up {
+                serial: 203,
+                time: 30,
+                id: 1,
+            },
+        );
+        assert!(
+            lift_text(Finger::Touch(1), "gone").is_none(),
+            "lifted finger must not reuse another finger's serial"
+        );
+        let lifted_two = lift_text(Finger::Touch(2), "finger-two").expect("finger 2 drag");
+        harness.roundtrip();
+        assert_eq!(
+            *harness.drag_serials.lock().expect("drag serials"),
+            vec![101, 202]
+        );
+        harness.display.cancel(lifted_two);
     }
 }

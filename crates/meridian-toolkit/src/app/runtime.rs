@@ -162,21 +162,8 @@ impl<C: Component + 'static> Runtime<C> {
 
     fn update_and_describe(&self, now: Instant) -> RenderPhase1<C::Message> {
         let state = &mut *self.state.borrow_mut();
-        let (messages, wakes, more, used_by_touch) = self.take_input_turn(state, now);
-        let compositor_touch = self.display.compositor_touch();
-        let compositor_changed = if compositor_touch == state.last_compositor_touch {
-            None
-        } else {
-            state.last_compositor_touch = compositor_touch;
-            compositor_touch
-        };
-        let active_press = state
-            .shown
-            .iter()
-            .any(|shown| shown.drawn.has_active_presses());
-        let densified = state.follow_density(used_by_touch.or(compositor_changed), active_press);
+        let (messages, wakes, more) = self.take_input_turn(state, now);
         let mut changed = state.component.poll_internal();
-        changed |= densified;
         for message in messages {
             changed |= state.component.update_changed(message);
         }
@@ -256,7 +243,7 @@ impl<C: Component + 'static> Runtime<C> {
         &self,
         state: &mut State<C>,
         now: Instant,
-    ) -> (Vec<C::Message>, Vec<Instant>, bool, Option<bool>) {
+    ) -> (Vec<C::Message>, Vec<Instant>, bool) {
         let mut messages = std::mem::take(&mut state.told);
         let mut wakes = Vec::new();
         let mut clips = Vec::new();
@@ -264,7 +251,6 @@ impl<C: Component + 'static> Runtime<C> {
         let mut taking = None;
         let mut more = false;
         let mut felt = Vec::new();
-        let mut used_by_touch = None;
         if self.restyled.get() {
             self.motion_pace.set(motion_pace(&self.session.rendering()));
         }
@@ -281,8 +267,6 @@ impl<C: Component + 'static> Runtime<C> {
                 taking: &mut taking,
                 more: &mut more,
                 felt: &mut felt,
-                used_by_touch: &mut used_by_touch,
-                touch: state.touch,
             };
             let settled = shown.drawn.take(
                 shown.surface.showing(),
@@ -305,7 +289,7 @@ impl<C: Component + 'static> Runtime<C> {
         self.ask_display(clips, felt);
         // Taken after what the fingers did, which comes first.
         messages.append(&mut self.inbox.borrow_mut());
-        (messages, wakes, more, used_by_touch)
+        (messages, wakes, more)
     }
 
     fn apply_initial_messages(&self, state: &mut State<C>, initial: &mut Vec<C::Message>) -> bool {
@@ -326,21 +310,13 @@ impl<C: Component + 'static> Runtime<C> {
         state: &mut State<C>,
         initial: &mut Vec<C::Message>,
     ) -> bool {
-        let compositor_touch = self.display.compositor_touch();
-        let mut changed = if compositor_touch == state.last_compositor_touch {
-            false
-        } else {
-            state.last_compositor_touch = compositor_touch;
-            state.follow_density(compositor_touch, false)
-        };
         for shown in &mut state.shown {
             if !shown.drawn_once && !shown.surface.closed() {
                 initial.extend(shown.window_told());
                 initial.extend(shown.output_told(&self.display));
             }
         }
-        changed |= self.apply_initial_messages(state, initial);
-        changed
+        self.apply_initial_messages(state, initial)
     }
 
     fn settle_initial_configure(
@@ -379,7 +355,7 @@ impl<C: Component + 'static> Runtime<C> {
         told: &mut Vec<C::Message>,
     ) -> (Vec<Subscription<C::Message>>, bool) {
         state.described = true;
-        crate::density::describing(state.touch);
+        crate::density::describing(style);
         let cx = Context::of(style);
         let mut surfaces = state.component.view(&cx);
         for surface in &mut surfaces {
@@ -726,7 +702,9 @@ impl<C: Component + 'static> Runtime<C> {
         for clip in clips {
             match clip {
                 Clip::Paste(_) => self.display.paste(),
+                Clip::PastePrimary(_) => self.display.paste_primary(),
                 Clip::Copy(text) => self.display.copy(text),
+                Clip::Primary(text) => self.display.copy_primary(text),
             }
         }
         for feel in felt {

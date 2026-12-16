@@ -25,7 +25,6 @@ use crate::{
     },
 };
 
-pub(crate) const TAB_HEIGHT: f32 = crate::button::SMALL;
 pub(crate) const TAB_LEAST: f32 = 120.0;
 pub(crate) const TAB_MOST: f32 = 220.0;
 pub(crate) const TAB_CLOSE: f32 = 22.0;
@@ -570,8 +569,9 @@ fn tab_face<M: Clone + 'static>(spec: TabFaceSpec<'_, M>) -> View<M> {
     let closing = spec
         .closable
         .then(|| tab_close_button(spec.close, spec.chosen, spec.focusable));
+    let tab_height = crate::density::density_metrics().small_button;
     let right_margin = if spec.closable {
-        (TAB_HEIGHT - TAB_CLOSE) / 2.0
+        ((tab_height - TAB_CLOSE) / 2.0).max(0.0)
     } else {
         TAB_SIDES
     };
@@ -583,7 +583,7 @@ fn tab_face<M: Clone + 'static>(spec: TabFaceSpec<'_, M>) -> View<M> {
             ..Insets::default()
         });
     let tab = crate::overlay![tab]
-        .min_size(TAB_LEAST, TAB_HEIGHT)
+        .min_size(TAB_LEAST, tab_height)
         .max_width(TAB_MOST)
         .radius_within(capsule_radius(), CAPSULE_ROOM);
     if spec.chosen {

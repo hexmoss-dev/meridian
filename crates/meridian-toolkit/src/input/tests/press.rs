@@ -868,3 +868,118 @@ fn opens_menu_with_sends_menu_message_instead_of_press_when_switching_menus() {
         [Told::Pressed(2)]
     );
 }
+
+#[test]
+fn touch_long_press_on_pressable_child_inside_draggable_ancestor_lifts_and_gives_haptic() {
+    use crate::haptics::Haptic;
+
+    let card: crate::View<Told> =
+        crate::overlay![empty().min_size(80.0, 40.0).on_press(Told::Pressed(1))]
+            .min_size(120.0, 60.0)
+            .draggable("payload", |_| empty())
+            .into();
+    let mut surface = Surface::new(card);
+
+    // Short tap still activates the pressable child without lifting.
+    surface.take(&down(30.0, 20.0));
+    assert_eq!(surface.take(&UP), [Told::Pressed(1)]);
+    assert_eq!(surface.fingers.felt, [] as [Haptic; 0]);
+
+    // Long press arms on the pressable child, fires haptic cue, and lifts on move.
+    let wake = {
+        let mut told = Vec::new();
+        surface.fingers.take(
+            &mut surface.root,
+            &down(30.0, 20.0),
+            surface.now,
+            surface.now,
+            &mut told,
+            &mut Vec::new(),
+        )
+    };
+    assert_eq!(wake, Some(surface.now + LONG_PRESS));
+    assert_eq!(surface.wait(LONG_PRESS), []);
+    assert_eq!(
+        std::mem::take(&mut surface.fingers.felt),
+        vec![Haptic::Press],
+        "touch long-press on pressable child of draggable ancestor must emit Haptic::Press"
+    );
+    let (_, lifted) = surface.lifting(&moved(60.0, 20.0));
+    assert_eq!(lifted, vec!["payload".to_owned()]);
+}
+
+#[test]
+fn touch_slip_after_long_press_menu_does_not_scroll_or_move_away() {
+    let view: crate::View<Told> = crate::scroll(
+        crate::Axis::Down,
+        crate::column![
+            empty()
+                .min_size(200.0, 60.0)
+                .on_press(Told::Pressed(1))
+                .context_menu(empty),
+            empty().min_size(200.0, 300.0),
+        ],
+    )
+    .into();
+    let mut surface = Surface::new(view);
+
+    surface.take(&down(50.0, 30.0));
+    let _ = surface.wait(LONG_PRESS);
+    assert_eq!(surface.fingers.pressed.context_menus.len(), 1);
+    surface.fingers.pressed.context_menus.clear();
+
+    // Small fingertip slip (> NEAR = 8 px) after menu opened must not start scrolling.
+    surface.take(&moved(50.0, 44.0));
+    assert!(
+        !surface.fingers.moved_away(FINGER),
+        "slip after long-press menu on non-draggable item must not enter Held::Scroll"
+    );
+    assert_eq!(super::offset(&surface).0, 0.0);
+    surface.take(&UP);
+
+    // Slipping past NEAR before LONG_PRESS still enters Held::Scroll normally.
+    surface.take(&down(50.0, 60.0));
+    surface.take(&moved(50.0, 40.0));
+    surface.take(&moved(50.0, 20.0));
+    assert!(surface.fingers.moved_away(FINGER));
+    assert!(super::offset(&surface).0 > 0.0);
+}
+
+#[test]
+fn pure_touch_draggable_emits_haptic_on_long_press_without_duplicate_on_menu() {
+    use crate::haptics::Haptic;
+
+    let pure_drag = empty()
+        .min_size(100.0, 100.0)
+        .draggable("card", |_| empty());
+    let mut surface = Surface::new(pure_drag);
+    surface.take(&down(30.0, 30.0));
+    assert_eq!(surface.wait(LONG_PRESS), []);
+    assert_eq!(
+        std::mem::take(&mut surface.fingers.felt),
+        vec![Haptic::Press],
+        "pure touch-draggable item must emit Haptic::Press when long-press arms drag"
+    );
+    surface.take(&UP);
+
+    // Pointer press on the same draggable item does not emit a touch lift haptic.
+    surface.take(&down_pointer(30.0, 30.0));
+    assert_eq!(surface.wait(LONG_PRESS), []);
+    assert_eq!(surface.fingers.felt, [] as [Haptic; 0]);
+    surface.take(&Input::Up {
+        by: Finger::Pointer,
+    });
+
+    // Draggable item with a context menu emits Haptic::Press exactly once.
+    let with_menu = empty()
+        .min_size(100.0, 100.0)
+        .draggable("card", |_| empty())
+        .context_menu(empty);
+    let mut menu_surface = Surface::new(with_menu);
+    menu_surface.take(&down(30.0, 30.0));
+    assert_eq!(menu_surface.wait(LONG_PRESS), []);
+    assert_eq!(
+        std::mem::take(&mut menu_surface.fingers.felt),
+        vec![Haptic::Press]
+    );
+}

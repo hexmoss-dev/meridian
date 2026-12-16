@@ -14,11 +14,13 @@ mod scroll;
 )]
 #[allow(clippy::float_cmp, reason = "colors are compared as they were given")]
 mod tests;
+mod touch;
 mod traverse;
 
 pub(crate) use self::{
     content::push_bucket as push_spot_bucket,
     look::{DrawnFrom, decoration_lines},
+    touch::{TouchBarDraw, TouchOverlay},
 };
 
 use std::{

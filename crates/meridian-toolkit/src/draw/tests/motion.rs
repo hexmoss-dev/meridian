@@ -614,7 +614,7 @@ fn tracked_arrivals_clear_when_replaced_snapped_or_unmounted() {
     // Snapping Translation via Edit::Node drops the remaining Translation cookie.
     canvas.mode.snap_layout = true;
     let _ = canvas.draw(Some(card(40.0, 0.6)));
-    assert_eq!(canvas.ids.arrival_cookies(), []);
+    assert_eq!(canvas.ids.arrival_cookies(), [] as [u32; 0]);
 
     // Unmounting an arriving node drops its pending cookie via Edit::Destroy.
     let unmounted_card =
@@ -624,7 +624,7 @@ fn tracked_arrivals_clear_when_replaced_snapped_or_unmounted() {
     let _ = unmount_canvas.draw(None);
     assert_eq!(unmount_canvas.ids.arrival_cookies().len(), 1);
     let _ = unmount_canvas.draw(Some(empty()));
-    assert_eq!(unmount_canvas.ids.arrival_cookies(), []);
+    assert_eq!(unmount_canvas.ids.arrival_cookies(), [] as [u32; 0]);
 
     // Changing scale about center replaces both Scale and Translation.
     let scaled = |scale: f32| -> View<()> {
@@ -644,7 +644,7 @@ fn tracked_arrivals_clear_when_replaced_snapped_or_unmounted() {
     let _ = scaled_canvas.draw(None);
     assert_eq!(scaled_canvas.ids.arrival_cookies().len(), 2);
     let _ = scaled_canvas.draw(Some(scaled(0.94)));
-    assert_eq!(scaled_canvas.ids.arrival_cookies(), []);
+    assert_eq!(scaled_canvas.ids.arrival_cookies(), [] as [u32; 0]);
 }
 
 #[test]

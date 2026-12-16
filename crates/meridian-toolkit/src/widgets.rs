@@ -181,19 +181,19 @@ impl<M> Widget for Entry<M> {
     }
 }
 
-/// Concentric 28 px flat icon button sized to sit inside a 34 px field pill
-/// with a 3 px inset.
+/// Concentric flat icon button sized to sit inside a field pill with a 3 px inset.
 #[track_caller]
 pub(crate) fn inline_icon_button<M>(icon_name: &str, name: impl Into<String>) -> View<M> {
     use crate::{WidgetAccess, WidgetLayout, WidgetLook, WidgetMotion, access::Role, view::Align};
+    let metrics = crate::density::density_metrics();
     crate::overlay![
         crate::icon(icon_name, 16.0)
             .opacity(meridian_style::DIM)
             .align(Align::Center, Align::Center)
     ]
-    .min_size(28.0, 28.0)
+    .min_size(metrics.small_button, metrics.small_button)
     .radius_within(
-        crate::rows::SPIN_BUTTON_RADIUS,
+        metrics.regular_button_radius,
         crate::navigation::CAPSULE_ROOM,
     )
     .hover_background(Paint::Foreground(0.07))

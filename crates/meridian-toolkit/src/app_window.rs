@@ -41,7 +41,7 @@ use crate::{
     sender::{NotOpened, ToastAsk},
     shortcuts::ShortcutSection,
     surface::{WindowOptions, WindowState},
-    view::{Axis, Drag, Insets, Key, Sink, View, Widget, empty},
+    view::{Insets, Key, Sink, View, Widget, empty},
 };
 
 use self::{
@@ -112,9 +112,6 @@ pub enum AppWindowMessage {
     /// The sidebar shown over the page was done with: a row picked, or a
     /// press beside it.
     SidebarAway,
-    /// A finger swiped in from the start of a narrow window, or across the
-    /// sidebar shown over the page, this far along.
-    SidebarSwiped(f32),
     /// Show or Hide Details in the window menu, or the info sidebar's key,
     /// was pressed, or a button an app has for it.
     Info,
@@ -235,35 +232,6 @@ impl<M: 'static> Dispatch<M> {
             Self::Run(run) => {
                 let run = Rc::clone(run);
                 Sink::Run(Rc::new(move || run(message.clone())))
-            }
-        }
-    }
-
-    fn attach_edge_swipe(
-        &self,
-        mut view: View<M>,
-        edge: f32,
-        map: impl Fn(Drag) -> AppWindowMessage + 'static,
-    ) -> View<M> {
-        view.handlers_mut().drag_edge = Some(edge);
-        self.attach_drag_across(view, map)
-    }
-
-    fn attach_drag_across(
-        &self,
-        mut view: View<M>,
-        map: impl Fn(Drag) -> AppWindowMessage + 'static,
-    ) -> View<M> {
-        match self {
-            Self::Tell(told) => {
-                let told = Rc::clone(told);
-                view.on_drag_along(Axis::Across, move |drag| told(map(drag)))
-            }
-            Self::Run(run) => {
-                let run = Rc::clone(run);
-                view.handlers_mut().drag_along = Some(Axis::Across);
-                view.run_mut().drag = Some(Rc::new(move |drag| run(map(drag))));
-                view
             }
         }
     }

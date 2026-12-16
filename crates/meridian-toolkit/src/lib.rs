@@ -203,9 +203,9 @@ pub mod prelude {
         carousel, centered_row, check, check_state, code_editor, col, color_chooser, columns,
         combo_row, count_badge, desktop_icon, dialog, drag_handle, dropdown, empty, empty_state,
         entry, entry_row, expander_row, find_matches, first_fitting, fitted, fitted_image,
-        fitted_picture, fitted_picture_bytes, font_picker_row, form_dialog, frame_sink,
-        frame_sink_contain, frame_sink_exact, frame_sink_with, grid, icon, icon_button, image,
-        image_part, index_bar, keycaps, label, lazy_grid, lazy_list, level, level_bar,
+        fitted_picture, fitted_picture_bytes, floating_surface, font_picker_row, form_dialog,
+        frame_sink, frame_sink_contain, frame_sink_exact, frame_sink_with, grid, icon, icon_button,
+        image, image_part, index_bar, keycaps, label, lazy_grid, lazy_list, level, level_bar,
         level_slider, levels, lightbox, list_row, list_section, log_view, marquee, memo, menu,
         menu_at, menu_card, monospace_font_families, navigation, overlay, password_entry, path,
         path_bar, path_bar_with, path_bar_with_menu, picture, picture_bytes, pill, pixel_path,
@@ -279,7 +279,7 @@ pub use controls::{
     card_list, check, check_state, count_badge, level, level_bar, level_slider, progress, radio,
     slider, swatch, switch, symbol, volume_slider,
 };
-pub use density::{density_sized, touch_density};
+pub use density::{density, density_metrics, inline_submenus};
 pub use dialog::{
     Alert, Answer, Banner, BusyDialog, Dialog, FormDialog, Lightbox, SHEET_RADIUS as DIALOG_RADIUS,
     Toast, alert, banner, busy_dialog, color_chooser, color_of, dialog, form_dialog, hex, lightbox,
@@ -303,10 +303,11 @@ pub use meridian_desktop::Icon as DesktopIcon;
 pub use meridian_loop::Loop;
 pub use meridian_motion::Spring;
 pub use meridian_style as style;
+pub use meridian_style::{Density, DensityMetrics};
 pub use meridian_text::{Font, Weight};
 pub use navigation::{
-    Crumb, EmptyState, PillAction, action_pill, capsule, empty_state, index_bar, list_section,
-    navigation, path_bar, path_bar_with, path_bar_with_menu, pill, view_switcher,
+    Crumb, EmptyState, PillAction, action_pill, capsule, empty_state, floating_surface, index_bar,
+    list_section, navigation, path_bar, path_bar_with, path_bar_with_menu, pill, view_switcher,
 };
 pub use picture::KeptPicture;
 pub use portal::PortalError;

@@ -339,28 +339,50 @@ impl Text {
         self.selection = Some((anchor, at));
     }
 
-    pub(crate) fn select_word(&mut self) {
+    pub(crate) fn set_selection(&mut self, anchor: usize, caret: usize) {
+        let len = self.label.text.len();
+        self.selection = Some((anchor.min(len), caret.min(len)));
+    }
+
+    pub(crate) fn select_all(&mut self) {
+        let len = self.label.text.len();
+        self.selection = (len > 0).then_some((0, len));
+    }
+
+    pub(crate) fn clear_selection(&mut self) -> bool {
+        self.selection.take().is_some_and(|(a, b)| a != b)
+    }
+
+    pub(crate) fn word_span_at(&self, local: (f32, f32)) -> (usize, usize) {
+        word_span(&self.label.text, self.byte_at(local))
+    }
+
+    pub(crate) fn line_span_at(&self, local: (f32, f32)) -> (usize, usize) {
+        line_span(&self.label.text, self.byte_at(local))
+    }
+
+    pub(crate) fn select_word(&mut self) -> (usize, usize) {
         let text = self.label.text.as_str();
         let at = self.selection.map_or(0, |(_, caret)| caret.min(text.len()));
         if text.is_empty() {
             self.selection = None;
-            return;
+            return (0, 0);
         }
-        let is_word = |c: char| c.is_alphanumeric() || c == '_';
-        let start = text[..at]
-            .char_indices()
-            .rev()
-            .take_while(|&(_, c)| is_word(c))
-            .last()
-            .map_or(at, |(idx, _)| idx);
-        let end = text[at..]
-            .char_indices()
-            .take_while(|&(_, c)| is_word(c))
-            .last()
-            .map_or(at, |(idx, c)| at + idx + c.len_utf8());
-        if start < end {
-            self.selection = Some((start, end));
+        let span = word_span(text, at);
+        self.selection = Some(span);
+        span
+    }
+
+    pub(crate) fn select_line(&mut self) -> (usize, usize) {
+        let text = self.label.text.as_str();
+        let at = self.selection.map_or(0, |(_, caret)| caret.min(text.len()));
+        if text.is_empty() {
+            self.selection = None;
+            return (0, 0);
         }
+        let span = line_span(text, at);
+        self.selection = Some(span);
+        span
     }
 
     pub(crate) fn selected_range(&self) -> Option<std::ops::Range<usize>> {
@@ -373,6 +395,10 @@ impl Text {
     pub(crate) fn selected_text(&self) -> Option<String> {
         let range = self.selected_range()?;
         self.label.text.get(range).map(str::to_owned)
+    }
+
+    pub(crate) fn caret_point_at(&self, byte: usize) -> Option<(f32, f32, f32)> {
+        spot_caret_point(self.shown()?, byte)
     }
 
     pub(crate) fn selection_boxes(&self) -> Vec<[f32; 4]> {
@@ -506,6 +532,116 @@ impl Text {
 
 pub(crate) fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
+}
+
+fn non_word_span(text: &str, at: usize) -> (usize, usize) {
+    let probe = if at < text.len() {
+        at
+    } else {
+        text.char_indices().next_back().map_or(0, |(idx, _)| idx)
+    };
+    let Some(pivot) = text[probe..].chars().next() else {
+        return (at, at);
+    };
+    if pivot == '\n' {
+        return (probe, probe + 1);
+    }
+    let same_class = |ch: char| {
+        if pivot == '\u{FFFC}' {
+            false
+        } else if pivot.is_whitespace() {
+            ch.is_whitespace() && ch != '\n'
+        } else {
+            !is_word_char(ch) && !ch.is_whitespace() && ch != '\u{FFFC}'
+        }
+    };
+    let start = text[..probe]
+        .char_indices()
+        .rev()
+        .take_while(|&(_, ch)| same_class(ch))
+        .last()
+        .map_or(probe, |(idx, _)| idx);
+    let end = text[probe..]
+        .char_indices()
+        .take_while(|&(_, ch)| same_class(ch))
+        .last()
+        .map_or(probe, |(idx, ch)| probe + idx + ch.len_utf8());
+    (start, end)
+}
+
+pub(crate) fn word_span(text: &str, at: usize) -> (usize, usize) {
+    if text.is_empty() {
+        return (0, 0);
+    }
+    let at = text.floor_char_boundary(at.min(text.len()));
+    if let Some(ch) = text[at..].chars().next()
+        && ch == '\u{FFFC}'
+    {
+        return (at, at + ch.len_utf8());
+    }
+    if at > 0
+        && let Some((prev, ch)) = text[..at].char_indices().next_back()
+        && ch == '\u{FFFC}'
+        && !text[at..].chars().next().is_some_and(is_word_char)
+    {
+        return (prev, at);
+    }
+    let word_start = text[..at]
+        .char_indices()
+        .rev()
+        .take_while(|&(_, c)| is_word_char(c))
+        .last()
+        .map_or(at, |(idx, _)| idx);
+    let word_end = text[at..]
+        .char_indices()
+        .take_while(|&(_, c)| is_word_char(c))
+        .last()
+        .map_or(at, |(idx, c)| at + idx + c.len_utf8());
+    if word_start < word_end {
+        (word_start, word_end)
+    } else {
+        non_word_span(text, at)
+    }
+}
+
+pub(crate) fn line_span(text: &str, at: usize) -> (usize, usize) {
+    if text.is_empty() {
+        return (0, 0);
+    }
+    let at = text.floor_char_boundary(at.min(text.len()));
+    let start = text[..at].rfind('\n').map_or(0, |nl| nl + 1);
+    let end = text[at..].find('\n').map_or(text.len(), |nl| at + nl + 1);
+    (start, end)
+}
+
+pub(crate) fn spot_caret_point(set: &Set, byte: usize) -> Option<(f32, f32, f32)> {
+    let mut best: Option<&meridian_text::Spot> = None;
+    for spot in set.spots.iter().filter(|s| !s.text.is_empty()) {
+        if byte >= spot.text.start && byte <= spot.text.end {
+            let span = spot.text.end.saturating_sub(spot.text.start);
+            let frac = if span > 0 {
+                (byte - spot.text.start) as f32 / span as f32
+            } else {
+                0.0
+            };
+            let x = spot.left + (spot.right - spot.left) * frac;
+            return Some((x, spot.top, (spot.bottom - spot.top).max(1.0)));
+        }
+        if spot.text.end <= byte {
+            best = Some(spot);
+        } else if best.is_none() {
+            return Some((spot.left, spot.top, (spot.bottom - spot.top).max(1.0)));
+        }
+    }
+    best.map(|spot| (spot.right, spot.top, (spot.bottom - spot.top).max(1.0)))
+}
+
+pub(crate) fn extend_span<T: Ord + Copy>(anchor: (T, T), current: (T, T)) -> (T, T) {
+    if current.0 < anchor.0 {
+        (anchor.1.max(current.1), current.0)
+    } else {
+        (anchor.0, anchor.1.max(current.1))
+    }
 }
 
 pub(crate) fn prev_word_boundary(text: &str, caret: usize) -> usize {

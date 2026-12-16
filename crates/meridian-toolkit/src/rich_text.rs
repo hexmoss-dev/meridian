@@ -959,13 +959,49 @@ impl<M> RichTextNode<M> {
         self.selection = Some((anchor, at));
     }
 
-    pub(crate) fn select_word(&mut self) {
+    pub(crate) fn set_selection(&mut self, anchor: usize, caret: usize) {
+        let len = self.doc.shaped_text.len();
+        let anchor = self.doc.shaped_text.floor_char_boundary(anchor.min(len));
+        let caret = self.doc.shaped_text.floor_char_boundary(caret.min(len));
+        self.selection = Some((anchor, caret));
+    }
+
+    pub(crate) fn word_span_at(&self, local: (f32, f32)) -> (usize, usize) {
+        let at = self.byte_at(local);
+        select_word_range(&self.doc.shaped_text, at).unwrap_or((at, at))
+    }
+
+    pub(crate) fn line_span_at(&self, local: (f32, f32)) -> (usize, usize) {
+        let at = self.byte_at(local);
+        crate::layout::text::line_span(&self.doc.shaped_text, at)
+    }
+
+    pub(crate) fn select_word(&mut self) -> (usize, usize) {
         let at = self
             .selection
             .map_or(0, |(_, caret)| caret.min(self.doc.shaped_text.len()));
         if let Some(range) = select_word_range(&self.doc.shaped_text, at) {
             self.selection = Some(range);
+            return range;
         }
+        (at, at)
+    }
+
+    pub(crate) fn select_line(&mut self) -> (usize, usize) {
+        let at = self
+            .selection
+            .map_or(0, |(_, caret)| caret.min(self.doc.shaped_text.len()));
+        if self.doc.shaped_text.is_empty() {
+            self.selection = None;
+            return (0, 0);
+        }
+        let range = crate::layout::text::line_span(&self.doc.shaped_text, at);
+        self.selection = Some(range);
+        range
+    }
+
+    pub(crate) fn clear_selection(&mut self) -> bool {
+        self.selection.take().is_some_and(|(a, b)| a != b)
     }
 
     pub(crate) fn select_all(&mut self) {
@@ -983,6 +1019,10 @@ impl<M> RichTextNode<M> {
     pub(crate) fn selected_text(&self) -> Option<String> {
         let range = self.selected_range()?;
         Some(self.doc.extract_plain(&self.spec.runs, range))
+    }
+
+    pub(crate) fn caret_point_at(&self, byte: usize) -> Option<(f32, f32, f32)> {
+        crate::layout::text::spot_caret_point(self.shown()?, byte)
     }
 
     pub(crate) fn selection_boxes(&self) -> Vec<[f32; 4]> {

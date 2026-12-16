@@ -100,6 +100,7 @@ pub struct Driver<C: Component> {
     fullscreen: Option<bool>,
     quit_requested: Rc<Cell<bool>>,
     clipboard_text: Option<String>,
+    primary_text: Option<String>,
     clipboard_image: Option<ClipboardImage>,
     clipboard_files: Option<ClipboardFiles>,
     handle_dirty: Rc<Cell<bool>>,
@@ -113,7 +114,10 @@ struct Laid<M> {
     ids: Ids,
     focus: Focus,
     fingers: Fingers,
+    #[cfg(test)]
+    felt: Vec<crate::haptics::Haptic>,
     popover_focus: Option<(meridian_canvas::NodeId, Focus)>,
+    text_actions: Rc<RefCell<Vec<(meridian_canvas::NodeId, crate::focus::TextAction)>>>,
 }
 
 /// Settling is what the driver does after each message, so nothing waits
@@ -172,6 +176,7 @@ impl<C: Component + 'static> Driver<C> {
             opens_nothing: false,
             quit_requested,
             clipboard_text: None,
+            primary_text: None,
             clipboard_image: None,
             clipboard_files: None,
             handle_dirty: Rc::new(Cell::new(false)),
@@ -529,32 +534,76 @@ impl<C: Component + 'static> Driver<C> {
                 )
             }
         };
-        match clip {
-            Some(Clip::Copy(text)) => self.clipboard_text = Some(text),
-            Some(Clip::Paste(id)) => {
-                if let Some(text) = self.clipboard_text.clone() {
-                    let laid = &mut self.surfaces[at];
-                    let pasted = crate::entry::Secret::from(text.as_str());
-                    if let Some(anchor_id) = topmost_popover_id(&laid.root)
-                        && let Some((focused_anchor, focus)) = &mut laid.popover_focus
-                        && *focused_anchor == anchor_id
-                        && let Some(anchor) = crate::app::anchor_of(&mut laid.root, anchor_id)
-                        && let Some(popover) = &mut anchor.popover
-                    {
-                        focus.paste(&mut popover.root, id, &pasted, &mut told);
-                    } else {
-                        laid.focus.paste(&mut laid.root, id, &pasted, &mut told);
-                    }
-                }
-            }
-            None => {}
+        self.apply_clip(at, clip, &mut told);
+        if let Some(primary) = self.surfaces[at].focus.take_primary() {
+            self.primary_text = Some(primary);
         }
-        let changed = popover_changed || self.apply_focus_pressed(at);
+        let changed = popover_changed
+            || self.apply_focus_pressed(at)
+            || self.drain_text_actions(at, &mut told);
         if changed {
             self.relayout(at);
         }
         self.inbox.borrow_mut().extend(told);
         self.settle();
+    }
+
+    fn apply_clip(&mut self, at: usize, clip: Option<Clip>, told: &mut Vec<C::Message>) {
+        match clip {
+            Some(Clip::Copy(text)) => self.clipboard_text = Some(text),
+            Some(Clip::Primary(text)) => self.primary_text = Some(text),
+            Some(Clip::Paste(id)) => {
+                if let Some(text) = self.clipboard_text.clone() {
+                    self.paste_into(at, id, &text, told);
+                }
+            }
+            Some(Clip::PastePrimary(id)) => {
+                if let Some(text) = self.primary_text.clone() {
+                    self.paste_into(at, id, &text, told);
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn paste_into(
+        &mut self,
+        at: usize,
+        id: meridian_canvas::NodeId,
+        text: &str,
+        told: &mut Vec<C::Message>,
+    ) {
+        let laid = &mut self.surfaces[at];
+        let pasted = crate::entry::Secret::from(text);
+        if let Some(anchor_id) = topmost_popover_id(&laid.root)
+            && let Some((focused_anchor, focus)) = &mut laid.popover_focus
+            && *focused_anchor == anchor_id
+            && let Some(anchor) = crate::app::anchor_of(&mut laid.root, anchor_id)
+            && let Some(popover) = &mut anchor.popover
+        {
+            focus.paste(&mut popover.root, id, &pasted, told);
+        } else {
+            laid.focus.paste(&mut laid.root, id, &pasted, told);
+        }
+    }
+
+    fn drain_text_actions(&mut self, at: usize, told: &mut Vec<C::Message>) -> bool {
+        let actions = std::mem::take(&mut *self.surfaces[at].text_actions.borrow_mut());
+        if actions.is_empty() {
+            return false;
+        }
+        for (id, action) in actions {
+            let clip = {
+                let laid = &mut self.surfaces[at];
+                laid.focus
+                    .perform_text_action(&mut laid.root, id, action, told)
+            };
+            self.apply_clip(at, clip, told);
+            if let Some(primary) = self.surfaces[at].focus.take_primary() {
+                self.primary_text = Some(primary);
+            }
+        }
+        true
     }
 
     /// Scrolls the first scrollable view on the active surface by `by` logical
@@ -682,6 +731,16 @@ impl<C: Component + 'static> Driver<C> {
         self.clipboard_text = text.map(Into::into);
     }
 
+    /// Returns the last text placed on the primary selection.
+    pub fn primary_selection_text(&self) -> Option<&str> {
+        self.primary_text.as_deref()
+    }
+
+    /// Seeds plain text on the primary selection for middle-click paste tests.
+    pub fn set_primary_selection_text(&mut self, text: Option<impl Into<String>>) {
+        self.primary_text = text.map(Into::into);
+    }
+
     /// Seeds an image on the test clipboard for [`Sender::read_clipboard_image`].
     pub fn set_clipboard_image(&mut self, image: Option<ClipboardImage>) {
         self.clipboard_image = image;
@@ -706,27 +765,51 @@ impl<C: Component + 'static> Driver<C> {
         else {
             panic!("open_context_menu: view {name:?} has no canvas id");
         };
+        let style = self.style;
+        let menu = crate::input::ContextMenuOpen {
+            id,
+            local: (0.0, 0.0),
+            keyed: true,
+            touch: None,
+            builtin_text: false,
+        };
+        let opened = crate::density::with_style(&style, || {
+            let laid = &mut self.surfaces[at];
+            laid.root.open_context_menu(menu)
+                || laid.root.open_text_context_menu(
+                    crate::input::ContextMenuOpen {
+                        builtin_text: true,
+                        ..menu
+                    },
+                    &laid.text_actions,
+                )
+        });
         assert!(
-            self.surfaces[at].root.open_context_menu(
-                crate::input::ContextMenuOpen {
-                    id,
-                    local: (0.0, 0.0),
-                    keyed: true,
-                    touch: None,
-                },
-                false,
-            ),
+            opened,
             "open_context_menu: view {name:?} has no context menu"
         );
         self.relayout(at);
     }
 
     fn apply_focus_pressed(&mut self, at: usize) -> bool {
+        let style = self.style;
         let laid = &mut self.surfaces[at];
         let mut any = false;
-        for id in std::mem::take(&mut laid.focus.pressed.opened) {
-            any |= laid.root.open_popover(id, true);
-        }
+        crate::density::with_style(&style, || {
+            for id in std::mem::take(&mut laid.focus.pressed.opened) {
+                any |= laid.root.open_popover(id, true);
+            }
+            for menu in std::mem::take(&mut laid.focus.pressed.context_menus)
+                .into_iter()
+                .chain(std::mem::take(&mut laid.fingers.pressed.context_menus))
+            {
+                any |= if menu.builtin_text {
+                    laid.root.open_text_context_menu(menu, &laid.text_actions)
+                } else {
+                    laid.root.open_context_menu(menu)
+                };
+            }
+        });
         for (id, page) in std::mem::take(&mut laid.focus.pressed.switches) {
             any |= laid.root.switch_stack(id, page);
         }
@@ -735,9 +818,6 @@ impl<C: Component + 'static> Driver<C> {
         }
         for id in std::mem::take(&mut laid.focus.pressed.toggles_expand) {
             any |= laid.root.toggle_expand(id);
-        }
-        for menu in std::mem::take(&mut laid.focus.pressed.context_menus) {
-            any |= laid.root.open_context_menu(menu, false);
         }
         any
     }
@@ -760,6 +840,9 @@ impl<C: Component + 'static> Driver<C> {
         let mut focus_told = Vec::new();
         laid.focus.tell(&mut laid.root, &mut focus_told);
         laid.focus.mark(&mut laid.root);
+        let _ =
+            laid.focus
+                .sync_touch_layout(&mut laid.root, &mut self.typesetter, Some(&self.style));
         sync_popover_focus(laid, &mut focus_told);
         self.inbox.borrow_mut().extend(focus_told);
     }
@@ -821,6 +904,19 @@ impl<C: Component + 'static> Driver<C> {
         self.pointer_up();
     }
 
+    /// Clicks the secondary pointer button at `(x, y)` on the primary surface and settles.
+    pub fn secondary_click_at(&mut self, x: f32, y: f32) {
+        self.pointer_move(x, y);
+        self.dispatch_pointer(&Input::Secondary { x, y });
+        self.dispatch_pointer(&Input::SecondaryUp { x, y });
+    }
+
+    /// Clicks the middle pointer button at `(x, y)` on the primary surface and settles.
+    pub fn middle_click_at(&mut self, x: f32, y: f32) {
+        self.pointer_move(x, y);
+        self.dispatch_pointer(&Input::Middle { x, y });
+    }
+
     /// Active pointer cursor shape on the primary surface, if the pointer is inside it.
     #[must_use]
     pub fn cursor(&self) -> Option<crate::Cursor> {
@@ -829,10 +925,127 @@ impl<C: Component + 'static> Driver<C> {
             .and_then(|laid| laid.fingers.cursor(&laid.root))
     }
 
+    #[cfg(test)]
+    pub(crate) fn touch_event(&mut self, input: &Input, at: Instant) {
+        assert!(!self.surfaces.is_empty(), "touch: no open surface");
+        let mut told = Vec::new();
+        let clip = {
+            let laid = &mut self.surfaces[0];
+            let style = Some(&self.style);
+            let (consumed, clip) =
+                dispatch_driver_touch(laid, input, at, &mut self.typesetter, style, &mut told);
+            if consumed == crate::focus::TouchConsume::PassThrough {
+                if let Input::Focused(on) = *input {
+                    laid.focus.keyboard(on);
+                } else if let Input::Down { by, x, y, keys } = *input {
+                    laid.focus.pressed(
+                        &mut laid.root,
+                        (x, y),
+                        by == crate::Finger::Pointer,
+                        keys.shift,
+                        at,
+                        &mut self.typesetter,
+                    );
+                }
+                let mut lifts = Vec::new();
+                let _ = laid
+                    .fingers
+                    .take(&mut laid.root, input, at, at, &mut told, &mut lifts);
+            }
+            laid.felt.append(&mut laid.fingers.felt);
+            laid.felt.extend(laid.focus.take_touch_felt());
+            laid.focus.tell(&mut laid.root, &mut told);
+            laid.focus.mark(&mut laid.root);
+            unseen(&mut laid.root, &mut self.typesetter, &mut laid.ids);
+            let _ = laid
+                .focus
+                .sync_touch_layout(&mut laid.root, &mut self.typesetter, style);
+            clip
+        };
+        if let Some(primary) = self.surfaces[0].focus.take_primary() {
+            self.primary_text = Some(primary);
+        }
+        self.apply_clip(0, clip, &mut told);
+        let changed = self.apply_focus_pressed(0) || self.drain_text_actions(0, &mut told);
+        if changed {
+            self.relayout(0);
+        }
+        self.inbox.borrow_mut().extend(told);
+        self.settle();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tick_at(&mut self, now: Instant) -> Option<Instant> {
+        assert!(!self.surfaces.is_empty(), "tick: no open surface");
+        let mut told = Vec::new();
+        let wake = {
+            let laid = &mut self.surfaces[0];
+            let held = laid.fingers.tick(&mut laid.root, now, &mut told);
+            let selecting = laid
+                .focus
+                .tick(&mut laid.root, now, &mut self.typesetter, &mut told);
+            if let Some(finger) = laid.focus.take_cancelled_finger() {
+                laid.fingers.cancel_finger(finger);
+            }
+            laid.felt.append(&mut laid.fingers.felt);
+            laid.felt.extend(laid.focus.take_touch_felt());
+            let _ = laid.focus.sync_touch_layout(
+                &mut laid.root,
+                &mut self.typesetter,
+                Some(&self.style),
+            );
+            held.into_iter().chain(selecting).min()
+        };
+        if let Some(primary) = self.surfaces[0].focus.take_primary() {
+            self.primary_text = Some(primary);
+        }
+        let changed = self.apply_focus_pressed(0) || self.drain_text_actions(0, &mut told);
+        if changed {
+            self.relayout(0);
+        }
+        self.inbox.borrow_mut().extend(told);
+        self.settle();
+        wake
+    }
+
+    #[cfg(test)]
+    pub(crate) fn text_loupe(&self) -> Option<(f64, f64, f64)> {
+        self.surfaces
+            .first()
+            .and_then(|laid| laid.focus.text_loupe())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn touch_handles(&self) -> &[crate::focus::VisibleHandle] {
+        self.surfaces
+            .first()
+            .map_or(&[], |laid| laid.focus.touch_handles())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn touch_bar(&self) -> Option<&crate::focus::TouchBarLayout> {
+        self.surfaces
+            .first()
+            .and_then(|laid| laid.focus.touch_bar())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take_haptics(&mut self) -> Vec<crate::haptics::Haptic> {
+        self.surfaces
+            .first_mut()
+            .map_or_else(Vec::new, |laid| std::mem::take(&mut laid.felt))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn primary_root(&self) -> &Node<C::Message> {
+        &self.surfaces[0].root
+    }
+
     fn dispatch_pointer(&mut self, input: &Input) {
         assert!(!self.surfaces.is_empty(), "pointer: no open surface");
         let now = Instant::now();
         let mut told = Vec::new();
+        let mut clip = None;
         {
             let laid = &mut self.surfaces[0];
             match *input {
@@ -857,6 +1070,17 @@ impl<C: Component + 'static> Driver<C> {
                     by: crate::Finger::Pointer,
                 }
                 | Input::Left => laid.focus.let_go(),
+                Input::Secondary { x, y } => queue_secondary(laid, (x, y), &mut told),
+                Input::Middle { x, y } => {
+                    if let Some(message) = crate::input::middle(&laid.root, (x, y)) {
+                        told.push(message);
+                    } else if let Some(id) =
+                        laid.focus
+                            .middle_pressed(&mut laid.root, (x, y), &mut self.typesetter)
+                    {
+                        clip = Some(Clip::PastePrimary(id));
+                    }
+                }
                 _ => {}
             }
             let mut lifts = Vec::new();
@@ -866,6 +1090,19 @@ impl<C: Component + 'static> Driver<C> {
             laid.focus.tell(&mut laid.root, &mut told);
             laid.focus.mark(&mut laid.root);
             unseen(&mut laid.root, &mut self.typesetter, &mut laid.ids);
+            let _ = laid.focus.sync_touch_layout(
+                &mut laid.root,
+                &mut self.typesetter,
+                Some(&self.style),
+            );
+        }
+        if let Some(primary) = self.surfaces[0].focus.take_primary() {
+            self.primary_text = Some(primary);
+        }
+        self.apply_clip(0, clip, &mut told);
+        let changed = self.apply_focus_pressed(0) || self.drain_text_actions(0, &mut told);
+        if changed {
+            self.relayout(0);
         }
         self.inbox.borrow_mut().extend(told);
         self.settle();
@@ -1116,6 +1353,9 @@ impl<C: Component + 'static> Driver<C> {
             }
             None => {}
         }
+        if self.drain_text_actions(at, &mut told) {
+            self.relayout(at);
+        }
         self.inbox.borrow_mut().extend(told);
         self.settle();
     }
@@ -1124,7 +1364,7 @@ impl<C: Component + 'static> Driver<C> {
         self.described = true;
         self.style = Style::new(self.component.choices(Choices::default()));
         let cx = Context::of(&self.style);
-        let surfaces = self.component.view(&cx);
+        let surfaces = crate::density::with_style(&self.style, || self.component.view(&cx));
         let mut laid_out = Vec::with_capacity(surfaces.len());
         for surface in surfaces {
             let crate::app::LaidSurface {
@@ -1150,10 +1390,19 @@ impl<C: Component + 'static> Driver<C> {
                     ids: Ids::default(),
                     focus,
                     fingers: Fingers::default(),
+                    #[cfg(test)]
+                    felt: Vec::new(),
                     popover_focus: None,
+                    text_actions: Rc::default(),
                 }
             };
             let (width, height) = laid.size;
+            laid.focus.set_touch_viewport(meridian_canvas::Rect {
+                x: 0.0,
+                y: 0.0,
+                width,
+                height,
+            });
             laid.focus.allocate(
                 &mut laid.root,
                 Place {
@@ -1169,6 +1418,11 @@ impl<C: Component + 'static> Driver<C> {
             let mut told = Vec::new();
             laid.focus.tell(&mut laid.root, &mut told);
             laid.focus.mark(&mut laid.root);
+            let _ = laid.focus.sync_touch_layout(
+                &mut laid.root,
+                &mut self.typesetter,
+                Some(&self.style),
+            );
             sync_popover_focus(&mut laid, &mut told);
             laid.root.tell_laid_out(&mut told);
             let noop: Rc<dyn Fn()> = Rc::new(|| {});
@@ -1233,6 +1487,85 @@ impl<C: Component + 'static> Driver<C> {
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+fn dispatch_driver_touch<M>(
+    laid: &mut Laid<M>,
+    input: &Input,
+    at: Instant,
+    typesetter: &mut Typesetter,
+    style: Option<&Style>,
+    told: &mut Vec<M>,
+) -> (crate::focus::TouchConsume, Option<Clip>) {
+    match *input {
+        Input::Down {
+            by: finger @ crate::Finger::Touch(_),
+            x,
+            y,
+            ..
+        } => (
+            laid.focus
+                .touch_down(&mut laid.root, finger, (x, y), at, typesetter, style),
+            None,
+        ),
+        Input::Moved {
+            by: finger @ crate::Finger::Touch(_),
+            x,
+            y,
+        } => (
+            laid.focus
+                .touch_moved(&mut laid.root, finger, (x, y), typesetter),
+            None,
+        ),
+        Input::Up {
+            by: finger @ crate::Finger::Touch(_),
+        } => laid
+            .focus
+            .touch_up(&mut laid.root, finger, at, typesetter, style, told),
+        Input::Cancelled => {
+            laid.focus.touch_cancelled();
+            (crate::focus::TouchConsume::PassThrough, None)
+        }
+        Input::Scroll { .. } => {
+            laid.focus.on_scroll();
+            (crate::focus::TouchConsume::PassThrough, None)
+        }
+        _ => (crate::focus::TouchConsume::PassThrough, None),
+    }
+}
+
+fn queue_secondary<M>(laid: &mut Laid<M>, (x, y): (f32, f32), told: &mut Vec<M>) {
+    laid.focus.dismiss_touch();
+    match crate::input::secondary(&laid.root, x, y) {
+        Some(crate::input::Secondary::Tell(message)) => told.push(message),
+        Some(crate::input::Secondary::Menu(id, local)) => {
+            laid.fingers
+                .pressed
+                .context_menus
+                .push(crate::input::ContextMenuOpen {
+                    id,
+                    local,
+                    keyed: false,
+                    touch: None,
+                    builtin_text: false,
+                });
+        }
+        Some(crate::input::Secondary::TextMenu(id, local)) => {
+            laid.focus.focus_silent(id);
+            laid.fingers
+                .pressed
+                .context_menus
+                .push(crate::input::ContextMenuOpen {
+                    id,
+                    local,
+                    keyed: false,
+                    touch: None,
+                    builtin_text: true,
+                });
+        }
+        None => {}
     }
 }
 
