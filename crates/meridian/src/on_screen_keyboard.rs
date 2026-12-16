@@ -598,11 +598,28 @@ impl State {
         if roomed == place.as_ref().map(|(output, height)| (output, *height)) {
             return;
         }
+        let same_output = roomed
+            .as_ref()
+            .zip(place.as_ref())
+            .is_some_and(|((prev, _), (next, _))| *prev == next);
         let Some(height) = place.as_ref().map(|(_, height)| *height) else {
+            self.cancel_settling();
             self.move_back();
             self.make_room(None);
+            self.queue_frame();
             return;
         };
+        if !same_output {
+            self.cancel_settling();
+            self.move_out_of_the_way();
+            self.make_room(place);
+            self.queue_frame();
+            return;
+        }
+        self.settle_room(height, place);
+    }
+
+    fn settle_room(&mut self, height: i32, place: Option<(Output, i32)>) {
         // Committed again only as it is drawn, it keeps the wait it started.
         match self.shell.on_screen_keyboard.settling.take() {
             Some((waiting, settling)) if settling == height => {
@@ -629,6 +646,12 @@ impl State {
                 tracing::warn!("the keys' height does not settle: {error}");
                 self.make_room(place);
             }
+        }
+    }
+
+    fn cancel_settling(&mut self) {
+        if let Some((waiting, _)) = self.shell.on_screen_keyboard.settling.take() {
+            self.loop_handle.remove(waiting);
         }
     }
 
