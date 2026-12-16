@@ -10,7 +10,7 @@
 %global rustflags_debuginfo 1
 
 Name:           meridian
-Version:        0.4.0
+Version:        0.4.1
 Release:        1%{?dist}
 Summary:        Wayland desktop environment and compositor
 
@@ -686,6 +686,13 @@ test -s %{buildroot}%{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 %{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 
 %changelog
+* Wed Dec 16 2026 sachesi <xsachesi@pm.me> - 0.4.1-1
+- Add pause and resume controls to the dock Transfers applet and D-Bus service
+- Blank displays before locking on handheld power-button presses, lid-close locks, and refused suspend fallbacks, and preserve fingerprint attempt lockouts across sleep
+- Lead the edge-pulled on-screen keyboard onto its drag handle, center the login and lock keyboard with immediate dismissal on submit, clip cached glass backdrops to docked keyboard bounds, and clear dock space immediately when docking
+- Keep rendering logout fade-out curtain frames while shutting down, re-apply refresh policy and notify outputs after seamless mode probes, release held stylus buttons and tool proximity on dark displays, and keep the battery charge history graph continuous across restarts and window edges
+- Recommend udisks2 from the main package and use line-table debuginfo with higher build parallelism in RPM packaging
+
 * Wed Dec 16 2026 sachesi <xsachesi@pm.me> - 0.4.0-1
 - Add meridian-drives crate for UDisks2 block devices, mounts, LUKS unlock, and encrypted drive icons
 - Add adaptive seamless refresh switching, lid and cover power policy, and suspend-resume reliability in the compositor and shell
