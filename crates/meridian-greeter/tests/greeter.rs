@@ -16,7 +16,9 @@ use std::{
 };
 
 use meridian_dm::protocol::{self, Reply, Request, Session as Desktop, User};
-use meridian_testing::{Client, Fake, Reply as BusReply, Service, Session, value, wait_until};
+use meridian_testing::{
+    Client, Fake, Keys, Reply as BusReply, Service, Session, Switch, value, wait_until,
+};
 use zbus::zvariant::OwnedObjectPath;
 
 const GREETER: &str = env!("CARGO_BIN_EXE_meridian-greeter");
@@ -449,4 +451,33 @@ fn the_login_screen_wears_the_slate_accent() {
         "the desktop picked is in the accent"
     );
     assert!(!shows(&session, TEAL));
+}
+
+#[test]
+fn submitting_login_hides_on_screen_keyboard_immediately() {
+    let session = Session::builder().start();
+    let compositor = session.compositor();
+    compositor.fake(Fake::Touchscreen(true));
+    let _keys = Keys::open(compositor, 200, 0x30_A040);
+    compositor.settle();
+    let desktop = middle(&session);
+    let (dm, socket) = Dm::start(&session);
+    let _login = greeter(&session, &socket);
+    dm.wait_for(&log_in_as_ada());
+    wait_until("the login screen", || middle(&session) != desktop);
+    compositor.settle();
+
+    compositor.on_screen_keyboard(Some(Switch::On));
+    wait_until("the on-screen keyboard up", || {
+        compositor.on_screen_keyboard(None)
+    });
+
+    compositor.type_text("wrong");
+    compositor.tap("Return");
+    dm.wait_for(&Request::Answer {
+        text: "wrong".to_owned(),
+    });
+    wait_until("the on-screen keyboard hidden on submit", || {
+        !compositor.on_screen_keyboard(None)
+    });
 }

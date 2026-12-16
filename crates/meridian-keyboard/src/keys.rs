@@ -35,7 +35,7 @@ use meridian_control::{Follower, Layouts};
 use meridian_toolkit::{
     Context, Display, Drag, Haptic, Placed as PopoverPlaced, Sender, Spring, Timer, Touch, View,
     Widget, WidgetInput, WidgetLayout, grid, overlay, row, stack,
-    style::{Choices, Style},
+    style::{Choices, Scheme, Style},
     surface::{Component, Output, Surface, layer},
 };
 use meridian_typing::{Key as Pressed, Modifiers, Named};
@@ -161,6 +161,8 @@ pub enum Message {
     /// Compositor on-screen keyboard state update (shown, edge-pulled floating,
     /// and edge-dropped coordinates).
     KeyboardState(meridian_control::Keys),
+    /// Whether the session lock screen is currently active.
+    Locked(bool),
 }
 
 pub struct Keys {
@@ -213,6 +215,7 @@ pub struct Keys {
     recent_writer: meridian_emoji::RecentWriter,
     clipboard: Option<ClipboardPage>,
     login_screen: bool,
+    locked: bool,
 }
 
 impl Keys {
@@ -230,14 +233,18 @@ impl Keys {
         let told = sender.clone();
         display.on_outputs(move |outputs| told.send(Message::Outputs(outputs.to_vec())));
         let told = sender.clone();
-        let follower =
-            meridian_control::follow(&["keyboard-layout", "on-screen-keyboard"], move |event| {
+        let follower = meridian_control::follow(
+            &["keyboard-layout", "on-screen-keyboard", "lock"],
+            move |event| {
                 if event["event"] == "on-screen-keyboard" {
                     told.send(Message::KeyboardState(meridian_control::Keys::told(event)));
+                } else if event["event"] == "lock" {
+                    told.send(Message::Locked(event["locked"].as_bool().unwrap_or(false)));
                 } else {
                     told.send(Message::Layouts(Layouts::told(event)));
                 }
-            });
+            },
+        );
         let mut emoji = EmojiPage::new(sender.clone());
         emoji.preload(!login_screen);
         let mut keys = Self {
@@ -290,9 +297,14 @@ impl Keys {
             recent_writer: meridian_emoji::RecentWriter::new(),
             clipboard: None,
             login_screen,
+            locked: false,
         };
         keys.take_up_kept();
         keys
+    }
+
+    pub(super) fn restricted(&self) -> bool {
+        self.login_screen || self.locked
     }
 
     fn follow_field(&mut self) -> bool {
@@ -564,7 +576,7 @@ impl Keys {
     }
 
     fn turn_to(&mut self, shown: Shown) {
-        if self.login_screen && shown == Shown::Clipboard {
+        if self.restricted() && shown == Shown::Clipboard {
             return;
         }
         self.let_go_of_presses();
@@ -575,10 +587,11 @@ impl Keys {
         self.shown = shown;
         match shown {
             Shown::Emoji => {
+                let keep_recents = !self.restricted();
                 let sender = self.sender.clone();
                 self.emoji
                     .get_or_insert_with(|| EmojiPage::new(sender))
-                    .show(!self.login_screen);
+                    .show(keep_recents);
             }
             Shown::Clipboard => {
                 let sender = self.sender.clone();
@@ -595,7 +608,7 @@ impl Keys {
         let had_strip = self.strip.is_some();
         self.type_text(emoji);
         let mut changed = self.shift != before_shift || had_strip != self.strip.is_some();
-        if !self.login_screen {
+        if !self.restricted() {
             self.recent_writer.keep(emoji);
             if let Some(page) = &mut self.emoji {
                 changed |= page.pick(emoji) && self.shown == Shown::Emoji;
@@ -663,6 +676,23 @@ impl Keys {
             changed |= self.restore_floating();
         }
         changed
+    }
+
+    fn apply_locked(&mut self, locked: bool) -> bool {
+        if self.locked == locked {
+            return false;
+        }
+        self.locked = locked;
+        self.pulled = false;
+        self.modes_open = false;
+        self.resizing = false;
+        self.dragging = None;
+        self.let_go_of_presses();
+        if locked && self.shown == Shown::Clipboard {
+            self.shown = Shown::Keys;
+        }
+        self.take_up_kept();
+        true
     }
 
     fn update_pages(&mut self, message: Message) -> bool {
@@ -768,6 +798,7 @@ impl Keys {
                 Ok(false)
             }
             Message::KeyboardState(state) => Ok(self.apply_keyboard_state(&state)),
+            Message::Locked(locked) => Ok(self.apply_locked(locked)),
             other => Err(other),
         }
     }
@@ -788,7 +819,7 @@ impl Keys {
             | Message::SwapSides
             | Message::Resize(_)
             | Message::ClearClipboard
-                if self.login_screen =>
+                if self.restricted() =>
             {
                 return std::mem::take(&mut self.modes_open);
             }
@@ -867,6 +898,11 @@ impl Component for Keys {
     fn choices(&self, session: Choices) -> Choices {
         if self.login_screen {
             session.for_login_screen()
+        } else if self.locked {
+            Choices {
+                scheme: Scheme::Dark,
+                ..session
+            }
         } else {
             session
         }

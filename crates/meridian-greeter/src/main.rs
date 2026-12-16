@@ -440,6 +440,7 @@ impl Greeter {
             return;
         }
         self.asked = false;
+        self.face.hide_keys();
         let mut request = Request::Answer {
             text: std::mem::take(&mut self.face.password).as_str().to_owned(),
         };

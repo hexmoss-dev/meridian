@@ -46,7 +46,7 @@ pub enum Tool {
 
 impl Keys {
     pub(super) fn use_tool(&mut self, tool: Tool) {
-        if self.login_screen && !matches!(tool, Tool::Emoji | Tool::Hide) {
+        if self.restricted() && !matches!(tool, Tool::Emoji | Tool::Hide) {
             return;
         }
         match tool {
@@ -105,7 +105,7 @@ impl Keys {
             Message::Tool(Tool::Hide),
             false,
         );
-        if self.login_screen {
+        if self.restricted() {
             return row([emoji, empty().expand_width(), hide])
                 .spacing(TOOL_SPACING)
                 .key(Bar::Tools)

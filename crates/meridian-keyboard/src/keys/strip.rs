@@ -124,7 +124,9 @@ impl Keys {
             return;
         }
         Arc::make_mut(words).add(&word);
-        self.kept.keep_word(&word);
+        if !self.restricted() {
+            self.kept.keep_word(&word);
+        }
         self.offer();
     }
 

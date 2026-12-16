@@ -397,6 +397,10 @@ impl Face {
         self.menu = None;
     }
 
+    pub fn hide_keys(&self) {
+        meridian_control::tell("on-screen-keyboard off");
+    }
+
     /// The face on `output`, in `style`, with `parts` on it; what it says
     /// going to the component as `wrap` makes messages of it.
     pub fn view<M: Clone + 'static>(
