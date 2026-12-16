@@ -211,13 +211,6 @@ pub struct Solid {
     pub keypad_field: bool,
     /// Where its text field's cursor is on its window.
     pub text_cursor: (i32, i32, i32, i32),
-    /// Its text field's cursor goes across with a finger moving on it, as a
-    /// selection's handle dragged takes it.
-    pub text_cursor_following: bool,
-    /// Points a popup at its text field's line under a finger moving on
-    /// it, like GTK's text magnifier, without moving the cursor.
-    pub pointing_popup: bool,
-    pub touch_context_popup: bool,
     /// Asks to be moved by the press of each finger down on it, as a
     /// titlebar does.
     pub moving_on_touch: bool,
@@ -428,9 +421,6 @@ impl Solid {
             own_keys: false,
             keypad_field: false,
             text_cursor: TEXT_CURSOR,
-            text_cursor_following: false,
-            pointing_popup: false,
-            touch_context_popup: false,
             moving_on_touch: false,
             moving_once_dragged: false,
             filling_bounds: false,
@@ -790,30 +780,6 @@ impl Solid {
 
     pub fn with_text_field(mut self) -> Self {
         self.text_field = true;
-        self.with_input()
-    }
-
-    /// Has its text field's cursor `y` down its window.
-    pub fn text_cursor_down(mut self, y: i32) -> Self {
-        self.text_cursor.1 = y;
-        self
-    }
-
-    /// Has its text field's cursor go across with a finger moving on it.
-    pub fn text_cursor_following(mut self) -> Self {
-        self.text_cursor_following = true;
-        self
-    }
-
-    /// Has a popup point at its text field's line under a moving finger.
-    pub fn pointing_popup(mut self) -> Self {
-        self.pointing_popup = true;
-        self
-    }
-
-    /// Opens an ungrabbed context-menu popup anchored around the touch point.
-    pub fn touch_context_popup(mut self) -> Self {
-        self.touch_context_popup = true;
         self.with_input()
     }
 
@@ -1463,26 +1429,6 @@ impl Client {
             drawn: false,
             closed: false,
         });
-    }
-
-    fn point_popup(&mut self, handle: &QueueHandle<Self>, x: i32) {
-        let (_, y, _, height) = self.options.text_cursor;
-        let anchor = (x, y, 8, height);
-        let popup = self.windows.iter().find_map(|window| match &window.role {
-            Role::Popup { popup, .. } => Some(popup.clone()),
-            _ => None,
-        });
-        let Some(popup) = popup else {
-            self.open_popup(handle, 0, anchor);
-            return;
-        };
-        let positioner = self.wm_base.create_positioner(handle, ());
-        positioner.set_size(120, 80);
-        positioner.set_anchor_rect(anchor.0, anchor.1, anchor.2, anchor.3);
-        positioner.set_anchor(xdg_positioner::Anchor::BottomLeft);
-        positioner.set_gravity(xdg_positioner::Gravity::BottomRight);
-        popup.reposition(&positioner, 0);
-        positioner.destroy();
     }
 
     fn open_popup(
@@ -2737,7 +2683,7 @@ impl Dispatch<wl_touch::WlTouch, ()> for Client {
         event: wl_touch::Event,
         (): &(),
         _: &Connection,
-        handle: &QueueHandle<Self>,
+        _: &QueueHandle<Self>,
     ) {
         if client.options.stamped
             && let wl_touch::Event::Down { time, .. }
@@ -2768,11 +2714,8 @@ impl Dispatch<wl_touch::WlTouch, ()> for Client {
             text_input.set_content_type(hint, zwp_text_input_v3::ContentPurpose::Normal);
             text_input.commit();
         }
-        if let wl_touch::Event::Down { serial, x, y, .. } = event {
+        if let wl_touch::Event::Down { serial, .. } = event {
             client.hear(Heard::Touched { serial });
-            if client.options.touch_context_popup && client.windows.len() == 1 {
-                client.open_popup(handle, 0, (x as i32 - 12, y as i32 - 28, 24, 56));
-            }
             if client.options.moving_once_dragged {
                 client.to_move_by = Some(serial);
             }
@@ -2793,18 +2736,6 @@ impl Dispatch<wl_touch::WlTouch, ()> for Client {
             )
         {
             toplevel._move(seat, serial);
-        }
-        if let wl_touch::Event::Motion { x, .. } = event
-            && client.options.pointing_popup
-        {
-            client.point_popup(handle, x as i32);
-        }
-        if let (wl_touch::Event::Motion { x, .. }, Some(text_input)) = (&event, &client.text_input)
-            && client.options.text_cursor_following
-        {
-            let (_, y, width, height) = client.options.text_cursor;
-            text_input.set_cursor_rectangle(*x as i32, y, width, height);
-            text_input.commit();
         }
         let touching = match event {
             wl_touch::Event::Down { id, x, y, .. } => Touching::Down { id, x, y },

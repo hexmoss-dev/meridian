@@ -372,6 +372,7 @@ impl State {
             return;
         };
         map_of(&output).unmap(&layer, &output);
+        self.clear_text_loupe_for(layer.wl_surface());
         if layer.namespace() == on_screen_keyboard::NAMESPACE {
             self.keyboard_gone();
         }

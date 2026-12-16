@@ -68,9 +68,6 @@ impl State {
             self.seat.set_touch(true);
         }
         self.touchscreens += 1;
-        if self.pointer_devices == 0 && !self.input_mode_explicit {
-            self.set_touch_input(true);
-        }
     }
 
     pub(crate) fn remove_touchscreen(&mut self) {
@@ -78,10 +75,6 @@ impl State {
         if self.touchscreens == 0 {
             self.cancel_touches();
             self.seat.set_touch(false);
-            self.set_touch_input(false);
-            if self.pointer_devices == 0 {
-                self.input_mode_explicit = false;
-            }
         }
     }
 
@@ -89,8 +82,6 @@ impl State {
         if self.lid.is_closed() || self.dark_touch_down(id, at, time) {
             return;
         }
-        self.input_mode_explicit = true;
-        self.set_touch_input(true);
         self.seat_used();
         self.rest_pointer();
         self.backend.log_event(
@@ -127,7 +118,6 @@ impl State {
             }
             Finger::Surface(hit, _) => {
                 self.touch_down_on(id, hit.clone(), at, time);
-                self.text_loupe_down(id, &hit.0, at);
             }
             Finger::Nothing => {}
         }
@@ -175,11 +165,9 @@ impl State {
                     Doing::Holding => self.pointer_moved(at, time),
                 }
             }
-            Some(Finger::Surface(hit, last)) => {
+            Some(Finger::Surface(_, last)) => {
                 *last = at;
-                let surface = hit.0.clone();
                 self.touch_motion(id, at, time);
-                self.text_loupe_moved(id, &surface, at);
             }
             Some(Finger::Nothing) | None => {}
         }
@@ -223,10 +211,12 @@ impl State {
                 self.put_pointer_away(time);
             }
             Some(Finger::Surface(..)) => {
-                self.text_loupe_up(id);
                 self.touch_up_of(id, time);
             }
             Some(Finger::Nothing) | None => {}
+        }
+        if self.touches.is_empty() && !self.seat.touch.has_fingers() {
+            self.hide_text_loupe();
         }
     }
 
@@ -264,17 +254,8 @@ impl State {
                 }
             }
             Some(Finger::Surface(..)) => {
-                let mut lifted = Vec::new();
-                self.touches.retain(|&id, finger| {
-                    let on_surface = matches!(finger, Finger::Surface(..));
-                    if on_surface {
-                        lifted.push(id);
-                    }
-                    !on_surface
-                });
-                for id in lifted {
-                    self.text_loupe_up(id);
-                }
+                self.touches
+                    .retain(|_, finger| !matches!(finger, Finger::Surface(..)));
                 self.touch_cancel_all();
             }
             Some(Finger::Nothing) => {
@@ -434,6 +415,8 @@ impl State {
 
     fn pointer_finger(&self) -> Finger {
         let held = self.seat.pointer.is_grabbed()
+            || self.seat.touch.grab().is_some()
+            || self.seat.touch.holds_window()
             || self.pressed_button.is_some()
             || self
                 .touches
@@ -444,5 +427,47 @@ impl State {
         } else {
             Finger::Pointer
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use calloop::EventLoop;
+
+    use super::*;
+    use crate::{
+        config::{BackendKind, Config, SettingsSource},
+        geometry::Size,
+        grabs::{FingerGrab, MoveGrab},
+        window::WindowId,
+    };
+
+    #[test]
+    fn pointer_finger_is_blocked_while_touch_holds_window() {
+        let mut event_loop = EventLoop::try_new().expect("event loop");
+        let config = Config {
+            backend: BackendKind::Headless { outputs: 1 },
+            output_size: Some(Size::from((800, 600))),
+            settings: SettingsSource::Fixed,
+            ..Config::default()
+        };
+        let mut state = State::new(&config, &mut event_loop, false).expect("headless state");
+
+        assert!(matches!(state.pointer_finger(), Finger::Pointer));
+
+        state.hold_window_by_finger(
+            1,
+            FingerGrab::Move(MoveGrab {
+                start: (200.0, 100.0).into(),
+                window: WindowId(1),
+                origin: (150, 80).into(),
+                unfill: false,
+                by_touch: true,
+            }),
+        );
+        assert!(matches!(state.pointer_finger(), Finger::Nothing));
+
+        state.touch_up_of(1, InputTime::from_millis(10));
+        assert!(matches!(state.pointer_finger(), Finger::Pointer));
     }
 }

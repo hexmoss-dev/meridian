@@ -21,6 +21,7 @@ use crate::{
 };
 
 const EDGE: f64 = 2.0;
+const TOUCH_EDGE: f64 = 24.0;
 const CORNER: f64 = 0.2;
 
 /// The states telling a client it is tiled, one for each edge.
@@ -603,22 +604,30 @@ fn on_line(
     }
 }
 
-/// Where a window dragged with the pointer at `point` goes when dropped,
-/// on an output covering `output`: at its edges only where the pointer
-/// cannot go on to another output, which `open` tells.
+/// Where a window dragged with the pointer or a finger at `point` goes when
+/// dropped, on an output covering `output` with `usable` area: at its edges
+/// only where the input cannot go on to another output, which `open` tells.
 pub fn snap_at(
     point: Point<f64, Logical>,
     output: Rectangle<i32, Logical>,
+    usable: Rectangle<i32, Logical>,
+    by_touch: bool,
     open: impl Fn(Point<f64, Logical>) -> bool,
 ) -> Option<Snap> {
+    let edge = if by_touch { TOUCH_EDGE } else { EDGE };
+    let top_edge = if by_touch {
+        f64::from(usable.loc.y - output.loc.y).max(TOUCH_EDGE)
+    } else {
+        EDGE
+    };
     let output = output.to_f64();
     let (left, top) = (output.loc.x, output.loc.y);
     let (right, bottom) = (left + output.size.w, top + output.size.h);
     let wall = |at: bool, beyond: Point<f64, Logical>| at && !open(beyond);
-    let at_left = wall(point.x < left + EDGE, (left - 1.0, point.y).into());
-    let at_right = wall(point.x >= right - EDGE, (right, point.y).into());
-    let at_top = wall(point.y < top + EDGE, (point.x, top - 1.0).into());
-    let at_bottom = wall(point.y >= bottom - EDGE, (point.x, bottom).into());
+    let at_left = wall(point.x < left + edge, (left - 1.0, point.y).into());
+    let at_right = wall(point.x >= right - edge, (right, point.y).into());
+    let at_top = wall(point.y < top + top_edge, (point.x, top - 1.0).into());
+    let at_bottom = wall(point.y >= bottom - edge, (point.x, bottom).into());
     let near_left = point.x < left + output.size.w * CORNER;
     let near_right = point.x >= right - output.size.w * CORNER;
     let near_top = point.y < top + output.size.h * CORNER;
@@ -655,7 +664,7 @@ mod tests {
     }
 
     fn alone(point: (f64, f64)) -> Option<Snap> {
-        snap_at(point.into(), output(), |_| false)
+        snap_at(point.into(), output(), output(), false, |_| false)
     }
 
     #[test]
@@ -679,9 +688,12 @@ mod tests {
     #[test]
     fn an_edge_another_output_goes_on_from_is_no_wall() {
         let right_of = |point: Point<f64, Logical>| point.x >= 1000.0;
-        assert_eq!(snap_at((999.0, 400.0).into(), output(), right_of), None);
         assert_eq!(
-            snap_at((0.0, 400.0).into(), output(), right_of),
+            snap_at((999.0, 400.0).into(), output(), output(), false, right_of),
+            None
+        );
+        assert_eq!(
+            snap_at((0.0, 400.0).into(), output(), output(), false, right_of),
             Some(Snap::Tile(Tile::LEFT))
         );
     }
@@ -877,6 +889,52 @@ mod tests {
         assert_eq!(
             Tile::RIGHT_TWO_THIRDS.area(area, TileGaps::default()).loc.x,
             middle.loc.x
+        );
+    }
+
+    #[test]
+    fn touch_edges_use_wider_threshold_and_top_bar_zone() {
+        let full = output();
+        let with_bar = Rectangle::new((0, 32).into(), (1000, 768).into());
+        let pointer = |point: (f64, f64)| snap_at(point.into(), full, with_bar, false, |_| false);
+        let touch = |point: (f64, f64)| snap_at(point.into(), full, with_bar, true, |_| false);
+
+        // Pointer keeps 2 px walls and ignores the top bar interior.
+        assert_eq!(pointer((500.0, 1.0)), Some(Snap::Maximize));
+        assert_eq!(pointer((500.0, 2.0)), None);
+        assert_eq!(pointer((500.0, 20.0)), None);
+        assert_eq!(pointer((10.0, 400.0)), None);
+        assert_eq!(pointer((985.0, 400.0)), None);
+        assert_eq!(pointer((950.0, 785.0)), None);
+
+        // Touch triggers Maximize across the whole top bar zone and 24 px side/corner zones.
+        assert_eq!(touch((500.0, 31.0)), Some(Snap::Maximize));
+        assert_eq!(touch((500.0, 32.0)), None);
+        assert_eq!(touch((50.0, 20.0)), Some(Snap::Tile(Tile::TOP_LEFT)));
+        assert_eq!(touch((950.0, 20.0)), Some(Snap::Tile(Tile::TOP_RIGHT)));
+        assert_eq!(touch((23.0, 400.0)), Some(Snap::Tile(Tile::LEFT)));
+        assert_eq!(touch((24.0, 400.0)), None);
+        assert_eq!(touch((976.0, 400.0)), Some(Snap::Tile(Tile::RIGHT)));
+        assert_eq!(touch((975.0, 400.0)), None);
+        assert_eq!(touch((950.0, 776.0)), Some(Snap::Tile(Tile::BOTTOM_RIGHT)));
+        assert_eq!(touch((950.0, 775.0)), None);
+        assert_eq!(touch((500.0, 776.0)), None);
+
+        // Without a top bar, top touch zone falls back to 24 px.
+        assert_eq!(
+            snap_at((500.0, 23.0).into(), full, full, true, |_| false),
+            Some(Snap::Maximize)
+        );
+        assert_eq!(
+            snap_at((500.0, 24.0).into(), full, full, true, |_| false),
+            None
+        );
+
+        // Shared seam with a neighbor output above does not snap.
+        let stacked_above = |point: Point<f64, Logical>| point.y < 0.0;
+        assert_eq!(
+            snap_at((500.0, 10.0).into(), full, with_bar, true, stacked_above),
+            None
         );
     }
 }

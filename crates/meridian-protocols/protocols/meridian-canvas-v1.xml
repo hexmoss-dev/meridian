@@ -22,7 +22,7 @@
     DEALINGS IN THE SOFTWARE.
   </copyright>
 
-  <interface name="meridian_canvas_manager_v1" version="12">
+  <interface name="meridian_canvas_manager_v1" version="13">
     <description summary="surfaces drawn by the compositor from a tree of nodes">
       A canvas gives a surface its content as a tree of nodes the compositor
       keeps and draws: rectangles, shadows, glass, text, icons, images and
@@ -131,9 +131,9 @@
     </request>
 
     <event name="input_mode" since="12">
-      <description summary="whether the session is currently in touch input mode">
-        Sent once when the manager is bound and whenever the session's active
-        input mode switches between pointer (0) and touch (1).
+      <description summary="deprecated and unused">
+        Retained solely for wire compatibility with v12 clients and servers.
+        Servers no longer send this event and clients ignore it.
       </description>
       <arg name="touch" type="uint"/>
     </event>
@@ -146,7 +146,7 @@
     </enum>
   </interface>
 
-  <interface name="meridian_canvas_v1" version="11">
+  <interface name="meridian_canvas_v1" version="13">
     <description summary="a surface's tree of nodes">
       Edits are double-buffered: they are taken in the order they are sent
       and applied, in that order, by the surface's next commit. The edits of
@@ -273,6 +273,19 @@
       <arg name="release_timeline" type="object" interface="meridian_canvas_timeline_v1" allow-null="true"/>
       <arg name="release_point_hi" type="uint"/>
       <arg name="release_point_lo" type="uint"/>
+    </request>
+
+    <request name="text_loupe" since="13">
+      <description summary="show or hide the magnified loupe over a text line">
+        Shows the compositor's 1.5x text loupe pill centered horizontally on
+        x above the text line spanning y..y+height in surface coordinates.
+        A height of 0 hides the loupe. Applied immediately while a touch
+        finger drags a caret or selection handle on this surface, and
+        dismissed automatically when focus leaves or the surface is destroyed.
+      </description>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+      <arg name="height" type="fixed"/>
     </request>
 
     <event name="started">

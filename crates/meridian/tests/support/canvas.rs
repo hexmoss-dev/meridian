@@ -151,6 +151,26 @@ impl Painted {
         self.roundtrip();
     }
 
+    /// Shows or hides the compositor text loupe at `(x, y)` with line `height`.
+    pub fn text_loupe(&mut self, x: f64, y: f64, height: f64) {
+        self.canvas.text_loupe(x, y, height);
+        self.roundtrip();
+    }
+
+    /// Binds `wl_seat` and `wl_touch` so this client receives touch events.
+    pub fn bind_touch(&mut self) {
+        let handle = self.queue.handle();
+        let seat: WlSeat = self.globals.bind(&handle, 5..=9, ()).expect("a seat");
+        seat.get_touch(&handle, ());
+        self.seat = Some(seat);
+        self.roundtrip();
+    }
+
+    /// Commits an empty canvas root so the surface unmaps while staying alive.
+    pub fn unmap(&mut self) {
+        self.edit(&[Edit::Root(None)]);
+    }
+
     /// A window of `app_id`, its canvas as round at its corners as
     /// `radius` says, as the toolkit's windows are.
     pub fn window(stream: std::os::unix::net::UnixStream, app_id: &str, radius: u32) -> Self {
@@ -175,7 +195,7 @@ impl Painted {
         let handle = queue.handle();
         let compositor: WlCompositor = globals.bind(&handle, 4..=6, ()).expect("wl_compositor");
         let manager: MeridianCanvasManagerV1 = globals
-            .bind(&handle, 1..=9, ())
+            .bind(&handle, 1..=13, ())
             .expect("meridian_canvas_manager_v1");
         let shm: WlShm = globals.bind(&handle, 1..=1, ()).expect("wl_shm");
         let output: WlOutput = globals.bind(&handle, 1..=4, ()).expect("an output");

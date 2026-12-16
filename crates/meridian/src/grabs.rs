@@ -132,6 +132,8 @@ pub struct MoveGrab {
     /// Grabbed filling its output: dragged far enough, it goes back to its
     /// floating size.
     pub unfill: bool,
+    /// Dragged by a finger rather than a pointer device.
+    pub by_touch: bool,
 }
 
 /// A window a finger holds, as its client asked, moving or resizing it as

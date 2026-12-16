@@ -42,6 +42,7 @@ const CORNER_TIME: Duration = Duration::from_secs(1);
 /// How far the pointer goes from the corner before pushing counts again.
 const CORNER_REARM: f64 = 16.0;
 const WORKSPACE_SCROLL: f64 = 60.0;
+const MIN_VISIBLE_STRIP: i32 = 48;
 
 /// The top left corner of the outputs, pushed into.
 #[derive(Debug)]
@@ -78,8 +79,6 @@ impl State {
     }
 
     pub(crate) fn pointer_device_used(&mut self) {
-        self.input_mode_explicit = true;
-        self.set_touch_input(false);
         if self.shell.cursor.used(Instant::now()) {
             self.queue_frame();
         }
@@ -527,7 +526,7 @@ impl State {
         };
         if super_held && (button == BTN_LEFT || button == resize_button) {
             if button == BTN_LEFT {
-                self.start_move(id, serial, point);
+                self.start_move(id, serial, point, false);
             } else if let Some(frame) = self.shell.window(id).map(Window::frame) {
                 self.start_resize(id, Edges::nearest(frame, point), serial, point);
             }
@@ -564,10 +563,16 @@ impl State {
             }
             _ => {
                 self.last_titlebar_click = Some((id, now));
-                self.start_move(id, serial, point);
+                self.start_move(id, serial, point, self.pointer_is_touch());
             }
         }
         true
+    }
+
+    fn pointer_is_touch(&self) -> bool {
+        self.touches
+            .values()
+            .any(|finger| matches!(finger, crate::touch::Finger::Pointer))
     }
 
     fn press_reach(&self) -> i32 {
@@ -742,13 +747,24 @@ impl State {
         edges
     }
 
-    pub(crate) fn start_move(&mut self, id: WindowId, serial: Serial, start: Point<f64, Logical>) {
-        if let Some(grab) = self.move_grab(id, start) {
+    pub(crate) fn start_move(
+        &mut self,
+        id: WindowId,
+        serial: Serial,
+        start: Point<f64, Logical>,
+        by_touch: bool,
+    ) {
+        if let Some(grab) = self.move_grab(id, start, by_touch) {
             self.set_pointer_grab(PointerGrab::Move(grab), serial, true);
         }
     }
 
-    pub(crate) fn move_grab(&self, id: WindowId, start: Point<f64, Logical>) -> Option<MoveGrab> {
+    pub(crate) fn move_grab(
+        &self,
+        id: WindowId,
+        start: Point<f64, Logical>,
+        by_touch: bool,
+    ) -> Option<MoveGrab> {
         let id = self.attached_to(id).unwrap_or(id);
         let window = self
             .shell
@@ -759,6 +775,7 @@ impl State {
             window: id,
             origin: window.location,
             unfill: window.fitted(),
+            by_touch,
         })
     }
 
@@ -918,45 +935,86 @@ impl State {
         self.keep_tiles(&resized);
     }
 
-    pub(crate) fn drag_window(&mut self, grab: &mut MoveGrab, location: Point<f64, Logical>) {
+    fn unfill_for_drag(&mut self, grab: &mut MoveGrab, location: Point<f64, Logical>) -> bool {
         let start = grab.start;
-        if grab.unfill {
-            let delta = location - start;
-            if delta.x.hypot(delta.y) < UNFILL_DISTANCE {
-                return;
-            }
-            grab.unfill = false;
-            // Dragged far enough, a maximized window goes back to its
-            // floating size under the pointer, held at the same share of its
-            // width.
-            let Some(window) = self.shell.window(grab.window) else {
-                return;
-            };
-            let filled = window.frame();
-            let share = if filled.size.w > 0 {
-                (start.x - f64::from(filled.loc.x)) / f64::from(filled.size.w)
-            } else {
-                0.5
-            };
-            self.float(grab.window);
-            let Some(size) = self
-                .shell
-                .window(grab.window)
-                .map(|window| window.target_frame().size)
-            else {
-                return;
-            };
-            let down = (start.y - f64::from(filled.loc.y)).min(f64::from(size.h) / 2.0);
-            grab.origin =
-                Point::from((start.x - share * f64::from(size.w), start.y - down)).to_i32_round();
-            // Where it would be with the pointer still at the start, as it
-            // shows filling the output, for its shrinking to follow the
-            // pointer from there.
-            self.move_to(grab.window, grab.origin);
+        let delta = location - start;
+        if delta.x.hypot(delta.y) < UNFILL_DISTANCE {
+            return false;
         }
-        let to = grab.origin + (location - start).to_i32_round();
+        grab.unfill = false;
+        // Dragged far enough, a maximized window goes back to its
+        // floating size under the pointer, held at the same share of its
+        // width.
+        let Some(window) = self.shell.window(grab.window) else {
+            return false;
+        };
+        let filled = window.frame();
+        let share = if filled.size.w > 0 {
+            (start.x - f64::from(filled.loc.x)) / f64::from(filled.size.w)
+        } else {
+            0.5
+        };
+        self.float(grab.window);
+        let Some(size) = self
+            .shell
+            .window(grab.window)
+            .map(|window| window.target_frame().size)
+        else {
+            return false;
+        };
+        let down = (start.y - f64::from(filled.loc.y)).min(f64::from(size.h) / 2.0);
+        grab.origin =
+            Point::from((start.x - share * f64::from(size.w), start.y - down)).to_i32_round();
+        // Where it would be with the pointer still at the start, as it
+        // shows filling the output, for its shrinking to follow the
+        // pointer from there.
+        self.move_to(grab.window, grab.origin);
+        true
+    }
+
+    fn clamp_touch_move(
+        &self,
+        id: WindowId,
+        to: Point<i32, Logical>,
+        location: Point<f64, Logical>,
+    ) -> Point<i32, Logical> {
+        let Some(frame) = self.shell.window(id).map(Window::target_frame) else {
+            return to;
+        };
+        let on = |point: Point<f64, Logical>| {
+            self.shell
+                .outputs
+                .iter()
+                .find(|output| output_area(output).to_f64().contains(point))
+        };
+        let output = on(location)
+            .cloned()
+            .or_else(|| self.output_at(crate::window::center(frame)));
+        let Some(output) = output else {
+            return to;
+        };
+        clamp_touch_drag(
+            to,
+            frame.size.w,
+            location,
+            output_area(&output),
+            crate::layers::usable_area(&output),
+            |beyond| on(beyond).is_some(),
+        )
+    }
+
+    pub(crate) fn drag_window(&mut self, grab: &mut MoveGrab, location: Point<f64, Logical>) {
+        if grab.unfill && !self.unfill_for_drag(grab, location) {
+            return;
+        }
+        let raw_to = grab.origin + (location - grab.start).to_i32_round();
+        let to = if grab.by_touch {
+            self.clamp_touch_move(grab.window, raw_to, location)
+        } else {
+            raw_to
+        };
         // A press that drags the window is no click, nor the first of two.
-        if to != grab.origin {
+        if raw_to != grab.origin {
             self.last_titlebar_click = None;
         }
         if let Some(window) = self.shell.window_mut(grab.window) {
@@ -972,16 +1030,16 @@ impl State {
             }
         }
         self.move_to(grab.window, to);
-        self.hold_against_edges(grab.window, location);
+        self.hold_against_edges(grab.window, location, grab.by_touch);
     }
 
-    fn hold_against_edges(&mut self, id: WindowId, point: Point<f64, Logical>) {
+    fn hold_against_edges(&mut self, id: WindowId, point: Point<f64, Logical>, by_touch: bool) {
         let tiles = self.shell.desktop.behaviour.edge_tiling
             && self
                 .shell
                 .window(id)
                 .is_some_and(|window| !window.picture_in_picture && !window.is_fixed_size());
-        let snap = tiles.then(|| self.snap_at(id, point)).flatten();
+        let snap = tiles.then(|| self.snap_at(id, point, by_touch)).flatten();
         let Some((output, snap)) = snap else {
             self.shell.snapping = None;
             return;
@@ -1005,7 +1063,12 @@ impl State {
         }
     }
 
-    fn snap_at(&self, dragged: WindowId, point: Point<f64, Logical>) -> Option<(Output, Snap)> {
+    fn snap_at(
+        &self,
+        dragged: WindowId,
+        point: Point<f64, Logical>,
+        by_touch: bool,
+    ) -> Option<(Output, Snap)> {
         let on = |point: Point<f64, Logical>| {
             self.shell
                 .outputs
@@ -1013,8 +1076,13 @@ impl State {
                 .find(|output| output_area(output).to_f64().contains(point))
         };
         let output = on(point)?;
-        let snap = match tiling::snap_at(point, output_area(output), |beyond| on(beyond).is_some())?
-        {
+        let snap = match tiling::snap_at(
+            point,
+            output_area(output),
+            crate::layers::usable_area(output),
+            by_touch,
+            |beyond| on(beyond).is_some(),
+        )? {
             Snap::Tile(tile) => Snap::Tile(self.tile_beside(dragged, output, tile)),
             Snap::Maximize => {
                 let window = self.shell.window(dragged)?;
@@ -1078,5 +1146,377 @@ impl State {
         {
             floating.loc = origin;
         }
+    }
+}
+
+pub(crate) fn clamp_touch_drag(
+    to: Point<i32, Logical>,
+    width: i32,
+    location: Point<f64, Logical>,
+    area: Rectangle<i32, Logical>,
+    usable: Rectangle<i32, Logical>,
+    open: impl Fn(Point<f64, Logical>) -> bool,
+) -> Point<i32, Logical> {
+    let bounds = area.to_f64();
+    let (left, top) = (bounds.loc.x, bounds.loc.y);
+    let (right, bottom) = (left + bounds.size.w, top + bounds.size.h);
+    let probe_x = location.x.clamp(left, (right - 1.0).max(left));
+    let probe_y = location.y.clamp(top, (bottom - 1.0).max(top));
+    let strip = MIN_VISIBLE_STRIP.min(width.max(1)).min(area.size.w.max(1));
+    let mut clamped = to;
+    if !open((left - 1.0, probe_y).into()) {
+        clamped.x = clamped.x.max(area.loc.x + strip - width);
+    }
+    if !open((right, probe_y).into()) {
+        clamped.x = clamped.x.min(area.loc.x + area.size.w - strip);
+    }
+    if !open((probe_x, bottom).into()) {
+        clamped.y = clamped
+            .y
+            .min((usable.loc.y + usable.size.h - MIN_VISIBLE_STRIP).max(usable.loc.y));
+    }
+    if !open((probe_x, top - 1.0).into()) {
+        clamped.y = clamped.y.max(usable.loc.y);
+    }
+    clamped
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        os::{fd::AsFd, unix::net::UnixStream},
+        time::{Duration, Instant},
+    };
+
+    use calloop::EventLoop;
+    use wayland_client::{
+        Connection, Dispatch, QueueHandle,
+        globals::{GlobalListContents, registry_queue_init},
+        protocol::{
+            wl_buffer::WlBuffer, wl_compositor::WlCompositor, wl_registry::WlRegistry,
+            wl_shm::WlShm, wl_shm_pool::WlShmPool, wl_surface::WlSurface,
+        },
+    };
+    use wayland_protocols::xdg::shell::client::{
+        xdg_surface::{self, XdgSurface},
+        xdg_toplevel::XdgToplevel,
+        xdg_wm_base::{self, XdgWmBase},
+    };
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
+        zwlr_layer_surface_v1::{self, Anchor, ZwlrLayerSurfaceV1},
+    };
+
+    use super::*;
+    use crate::{
+        config::{BackendKind, Config, SettingsSource},
+        geometry::Size,
+        layers::usable_area,
+    };
+
+    #[derive(Default)]
+    struct DragClient {
+        window_configured: bool,
+        bar_configured: bool,
+    }
+
+    macro_rules! ignore_dispatch {
+        ($($ty:ty),+ $(,)?) => {
+            $(
+                impl Dispatch<$ty, ()> for DragClient {
+                    fn event(
+                        _: &mut Self,
+                        _: &$ty,
+                        _: <$ty as wayland_client::Proxy>::Event,
+                        (): &(),
+                        _: &Connection,
+                        _: &QueueHandle<Self>,
+                    ) {}
+                }
+            )+
+        };
+    }
+
+    ignore_dispatch!(
+        WlCompositor,
+        WlShm,
+        WlShmPool,
+        WlBuffer,
+        WlSurface,
+        XdgToplevel,
+        ZwlrLayerShellV1,
+    );
+
+    impl Dispatch<WlRegistry, GlobalListContents> for DragClient {
+        fn event(
+            _: &mut Self,
+            _: &WlRegistry,
+            _: wayland_client::protocol::wl_registry::Event,
+            _: &GlobalListContents,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    impl Dispatch<XdgWmBase, ()> for DragClient {
+        fn event(
+            _: &mut Self,
+            wm: &XdgWmBase,
+            event: xdg_wm_base::Event,
+            (): &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let xdg_wm_base::Event::Ping { serial } = event {
+                wm.pong(serial);
+            }
+        }
+    }
+
+    impl Dispatch<XdgSurface, ()> for DragClient {
+        fn event(
+            state: &mut Self,
+            surface: &XdgSurface,
+            event: xdg_surface::Event,
+            (): &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let xdg_surface::Event::Configure { serial } = event {
+                surface.ack_configure(serial);
+                state.window_configured = true;
+            }
+        }
+    }
+
+    impl Dispatch<ZwlrLayerSurfaceV1, ()> for DragClient {
+        fn event(
+            state: &mut Self,
+            surface: &ZwlrLayerSurfaceV1,
+            event: zwlr_layer_surface_v1::Event,
+            (): &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let zwlr_layer_surface_v1::Event::Configure { serial, .. } = event {
+                surface.ack_configure(serial);
+                state.bar_configured = true;
+            }
+        }
+    }
+
+    fn shm_buffer(shm: &WlShm, width: i32, height: i32, qh: &QueueHandle<DragClient>) -> WlBuffer {
+        let len = (width * height * 4).cast_unsigned();
+        let file = tempfile::tempfile().expect("shm file");
+        file.set_len(u64::from(len)).expect("set len");
+        let pool = shm.create_pool(file.as_fd(), len.cast_signed(), qh, ());
+        pool.create_buffer(
+            0,
+            width,
+            height,
+            width * 4,
+            wayland_client::protocol::wl_shm::Format::Argb8888,
+            qh,
+            (),
+        )
+    }
+
+    fn spawn_window_and_bar(
+        client_end: UnixStream,
+        ready_tx: std::sync::mpsc::Sender<()>,
+        done_rx: std::sync::mpsc::Receiver<()>,
+    ) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            let conn = Connection::from_socket(client_end).expect("wayland connection");
+            let (globals, mut queue) = registry_queue_init::<DragClient>(&conn).expect("registry");
+            let qh = queue.handle();
+            let compositor: WlCompositor = globals.bind(&qh, 1..=6, ()).expect("wl_compositor");
+            let shm: WlShm = globals.bind(&qh, 1..=1, ()).expect("wl_shm");
+            let wm_base: XdgWmBase = globals.bind(&qh, 1..=6, ()).expect("xdg_wm_base");
+            let layers: ZwlrLayerShellV1 = globals.bind(&qh, 1..=4, ()).expect("layer_shell");
+
+            let bar_surf = compositor.create_surface(&qh, ());
+            let bar =
+                layers.get_layer_surface(&bar_surf, None, Layer::Top, "panel".to_owned(), &qh, ());
+            bar.set_anchor(Anchor::Top | Anchor::Left | Anchor::Right);
+            bar.set_size(0, 32);
+            bar.set_exclusive_zone(32);
+            bar_surf.commit();
+
+            let win_surf = compositor.create_surface(&qh, ());
+            let xdg_surface = wm_base.get_xdg_surface(&win_surf, &qh, ());
+            let _toplevel = xdg_surface.get_toplevel(&qh, ());
+            win_surf.commit();
+
+            let mut client = DragClient::default();
+            while !client.window_configured || !client.bar_configured {
+                queue.blocking_dispatch(&mut client).expect("configure");
+            }
+            let bar_buf = shm_buffer(&shm, 800, 32, &qh);
+            bar_surf.attach(Some(&bar_buf), 0, 0);
+            bar_surf.commit();
+
+            let win_buf = shm_buffer(&shm, 300, 200, &qh);
+            win_surf.attach(Some(&win_buf), 0, 0);
+            win_surf.commit();
+
+            queue.roundtrip(&mut client).expect("mapped");
+            ready_tx.send(()).expect("ready");
+            let _ = done_rx.recv();
+        })
+    }
+
+    #[test]
+    fn clamp_touch_drag_keeps_titlebar_below_top_bar_and_strips_reachable() {
+        let area = Rectangle::new((0, 0).into(), (1000, 800).into());
+        let usable = Rectangle::new((0, 32).into(), (1000, 768).into());
+        let clamp = |to: (i32, i32), loc: (f64, f64)| {
+            clamp_touch_drag(to.into(), 400, loc.into(), area, usable, |_| false)
+        };
+
+        assert_eq!(clamp((100, -20), (200.0, 10.0)), (100, 32).into());
+        assert_eq!(clamp((-500, 200), (10.0, 220.0)), (-352, 200).into());
+        assert_eq!(clamp((980, 200), (990.0, 220.0)), (952, 200).into());
+        assert_eq!(clamp((100, 790), (200.0, 795.0)), (100, 752).into());
+    }
+
+    #[test]
+    fn clamp_touch_drag_stays_above_bottom_panel() {
+        let area = Rectangle::new((0, 0).into(), (1000, 800).into());
+        let usable = Rectangle::new((0, 32).into(), (1000, 720).into());
+        assert_eq!(
+            clamp_touch_drag(
+                (100, 740).into(),
+                400,
+                (200.0, 795.0).into(),
+                area,
+                usable,
+                |_| false,
+            ),
+            (100, 704).into()
+        );
+
+        let tight = Rectangle::new((0, 32).into(), (1000, 20).into());
+        assert_eq!(
+            clamp_touch_drag(
+                (100, 740).into(),
+                400,
+                (200.0, 795.0).into(),
+                area,
+                tight,
+                |_| false,
+            ),
+            (100, 32).into()
+        );
+    }
+
+    #[test]
+    fn clamp_touch_drag_leaves_shared_multi_monitor_seam_unclamped() {
+        let top_out = Rectangle::new((0, 0).into(), (1000, 800).into());
+        let bot_out = Rectangle::new((0, 800).into(), (1000, 800).into());
+        let top_usable = Rectangle::new((0, 32).into(), (1000, 768).into());
+        let bot_usable = Rectangle::new((0, 832).into(), (1000, 768).into());
+        let open = |point: Point<f64, Logical>| {
+            top_out.to_f64().contains(point) || bot_out.to_f64().contains(point)
+        };
+
+        // Dragging up across the shared seam from the bottom monitor stays unclamped.
+        assert_eq!(
+            clamp_touch_drag(
+                (200, 780).into(),
+                400,
+                (300.0, 810.0).into(),
+                bot_out,
+                bot_usable,
+                open
+            ),
+            (200, 780).into()
+        );
+        // Dragging down across the shared seam from the top monitor stays unclamped.
+        assert_eq!(
+            clamp_touch_drag(
+                (200, 790).into(),
+                400,
+                (300.0, 795.0).into(),
+                top_out,
+                top_usable,
+                open
+            ),
+            (200, 790).into()
+        );
+        // The outer top wall of the top monitor still clamps flush below its top bar.
+        assert_eq!(
+            clamp_touch_drag(
+                (200, -10).into(),
+                400,
+                (300.0, 5.0).into(),
+                top_out,
+                top_usable,
+                open
+            ),
+            (200, 32).into()
+        );
+    }
+
+    #[test]
+    fn touch_drag_clamps_against_top_bar_while_triggering_maximize_and_mouse_stays_free() {
+        let mut event_loop = EventLoop::try_new().expect("event loop");
+        let config = Config {
+            backend: BackendKind::Headless { outputs: 1 },
+            output_size: Some(Size::from((800, 600))),
+            settings: SettingsSource::Fixed,
+            ..Config::default()
+        };
+        let mut state = State::new(&config, &mut event_loop, false).expect("headless state");
+        let output = state.shell.outputs[0].clone();
+        let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+        state.add_client(server_end);
+
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let handle = spawn_window_and_bar(client_end, ready_tx, done_rx);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while ready_rx.try_recv().is_err() {
+            assert!(Instant::now() < deadline, "timed out waiting for client");
+            state
+                .turn(&mut event_loop, Some(Duration::from_millis(5)))
+                .expect("turn");
+        }
+
+        assert_eq!(usable_area(&output).loc.y, 32);
+        let id = state.shell.windows[0].id;
+        state.move_to(id, (200, 100).into());
+
+        // Touch drag sliding into the top bar clamps y to 32 yet still triggers Maximize snap.
+        let mut touch_grab = state
+            .move_grab(id, (300.0, 150.0).into(), true)
+            .expect("touch move grab");
+        state.drag_window(&mut touch_grab, (300.0, 10.0).into());
+        assert_eq!(state.shell.window(id).expect("window").location.y, 32);
+        assert_eq!(
+            state.shell.snapping.as_ref().map(|s| s.snap),
+            Some(Snap::Maximize)
+        );
+
+        // Moving back below the bar keeps the clamped position intact when dropped unsnapped.
+        state.drag_window(&mut touch_grab, (300.0, 60.0).into());
+        assert!(state.shell.snapping.is_none());
+        let expected_y = state.shell.window(id).expect("window").location.y;
+        assert_eq!(expected_y, 32);
+        state.drop_window(id, touch_grab.origin);
+        assert_eq!(state.shell.window(id).expect("window").location.y, 32);
+
+        // Mouse drag to the same location moves freely past y=32 and does not snap at y=10.
+        state.move_to(id, (200, 100).into());
+        let mut mouse_grab = state
+            .move_grab(id, (300.0, 150.0).into(), false)
+            .expect("mouse move grab");
+        state.drag_window(&mut mouse_grab, (300.0, 10.0).into());
+        assert_eq!(state.shell.window(id).expect("window").location.y, -40);
+        assert!(state.shell.snapping.is_none());
+
+        let _ = done_tx.send(());
+        handle.join().expect("client thread");
     }
 }

@@ -762,8 +762,9 @@ impl State {
             return;
         }
         let serial = Serial::next();
-        if let Some(left) = keyboard.focus.take() {
-            keyboard.leave(&left, serial);
+        let left = keyboard.focus.take();
+        if let Some(left) = &left {
+            keyboard.leave(left, serial);
         }
         keyboard.last_enter = None;
         keyboard.text_typed = false;
@@ -772,6 +773,9 @@ impl State {
         }
         let focused = focus.clone();
         keyboard.focus = focus;
+        if let Some(left) = left {
+            self.clear_text_loupe_for(&left);
+        }
         self.keyboard_focus_changed(focused.as_ref());
     }
 
