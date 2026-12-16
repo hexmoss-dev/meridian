@@ -372,6 +372,7 @@ impl Window {
             buffer.destroy();
         }
         self.state.released.clear();
+        let _ = self.connection.flush();
     }
 
     /// Updates how incoming buffers are turned, taking effect on the next commit.

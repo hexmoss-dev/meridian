@@ -1515,9 +1515,7 @@ impl Player {
         let codec = codec_from_wire(reached.accepted.codec);
         if self.codec != codec {
             self.codec = codec;
-            self.decoder = None;
-            self.warming_since = None;
-            self.window.forget_buffers();
+            self.reset_decoder();
         }
         self.steering = Steering::new(Instant::now(), Some(reached.millihertz));
         self.queue.clear();
@@ -1578,9 +1576,7 @@ impl Player {
                         if self.codec != codec || self.size != (width, height) {
                             self.codec = codec;
                             self.size = (width, height);
-                            self.decoder = None;
-                            self.warming_since = None;
-                            self.window.forget_buffers();
+                            self.reset_decoder();
                         }
                         if self.trying.as_mut().is_some_and(Trial::accepted) {
                             let _ = self.asks.send(Message::TryPictures);
@@ -1873,6 +1869,12 @@ impl Player {
         }
     }
 
+    fn reset_decoder(&mut self) {
+        self.window.forget_buffers();
+        self.decoder = None;
+        self.warming_since = None;
+    }
+
     fn is_size_changed(error: &DecodeError) -> bool {
         matches!(
             error,
@@ -1928,9 +1930,7 @@ impl Player {
             }
             Ok(None) => Ok(false),
             Err(error) if Self::is_size_changed(&error) => {
-                self.decoder = None;
-                self.warming_since = None;
-                self.window.forget_buffers();
+                self.reset_decoder();
                 Ok(true)
             }
             Err(error) => Err(error.into()),
@@ -1940,7 +1940,7 @@ impl Player {
     fn decode(&mut self) -> Result<(), ConnectError> {
         const WARMUP_WAIT: Duration = Duration::from_millis(100);
         let mut retried = false;
-        while let Some(next) = self.queue.front() {
+        while !self.queue.is_empty() {
             if !self.window.has_buffers()
                 && self
                     .warming_since
@@ -1948,39 +1948,47 @@ impl Player {
             {
                 break;
             }
-            let mut sets = nal::ParameterSets::default();
-            sets.hear_ahead(self.codec, &next.bytes);
-            let told = sets
-                .sps
-                .as_deref()
-                .and_then(|sps| nal::size(self.codec, sps));
+            let (has_sps, told) = {
+                let next = self.queue.front().expect("checked non-empty");
+                let mut sets = nal::ParameterSets::default();
+                sets.hear_ahead(self.codec, &next.bytes);
+                let told = sets
+                    .sps
+                    .as_deref()
+                    .and_then(|sps| nal::size(self.codec, sps));
+                (sets.sps.is_some(), told)
+            };
             if let Some(told) = told
                 && self.decoder.is_some()
                 && told != self.size
             {
-                self.decoder = None;
-                self.warming_since = None;
-                self.window.forget_buffers();
+                self.reset_decoder();
             }
             if self.decoder.is_none() {
+                if !has_sps {
+                    self.queue.pop_front();
+                    continue;
+                }
                 self.size = told.unwrap_or(self.size);
                 let largest = (self.size.0 as usize) * (self.size.1 as usize) * 3 / 2;
+                let first = &self.queue.front().expect("checked non-empty").bytes;
                 self.decoder = Some(play::decoder(
                     &self.window,
                     self.codec,
-                    &next.bytes,
+                    first,
                     self.size,
                     largest,
                     self.rgb,
                 )?);
                 self.warming_since = None;
             }
-            let number = u64::from(next.number);
-            let fed = {
+            let (number, fed) = {
+                let next = self.queue.front().expect("checked non-empty");
+                let number = u64::from(next.number);
                 let Some(decoder) = &mut self.decoder else {
                     return Ok(());
                 };
-                decoder.feed(number, &next.bytes)
+                (number, decoder.feed(number, &next.bytes))
             };
             match fed {
                 Ok(Fed::Full) => break,
@@ -2018,9 +2026,7 @@ impl Player {
                 }
                 Err(error) if Self::is_size_changed(&error) && !retried => {
                     retried = true;
-                    self.decoder = None;
-                    self.warming_since = None;
-                    self.window.forget_buffers();
+                    self.reset_decoder();
                 }
                 Err(error) => return Err(error.into()),
             }
