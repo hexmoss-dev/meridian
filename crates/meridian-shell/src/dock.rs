@@ -78,7 +78,7 @@ struct Listeners {
     apps: u64,
     _following: [config::Following; 3],
     _enabled: Rc<Enabled>,
-    devices: u64,
+    devices: devices::DeviceWatch,
     _trash: trash::Following,
 }
 
@@ -115,7 +115,7 @@ impl Drop for Dock {
         let listeners = &mut self.listeners;
         self.shell.wayland.disconnect(listeners.wayland);
         self.shell.apps.disconnect(listeners.apps);
-        self.shell.drives.disconnect(listeners.devices);
+        listeners.devices.disconnect(&self.shell);
         if let Some(id) = self.app.with(|row| row.transfers_following) {
             self.shell.transfers.unfollow(id);
         }

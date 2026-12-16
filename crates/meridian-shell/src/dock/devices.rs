@@ -5,7 +5,7 @@
 
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -18,12 +18,15 @@ use super::{Message, Row};
 use crate::{
     Shell,
     apps::Face,
+    mtp::{MtpDevice, MtpError, MtpState},
     notify,
     question::{Answer, Asked, Question, Typed},
 };
 
 /// Prefix before a volume's `UDisks2` block object path in its dock item key.
 pub(super) const DEVICE_KEY: &str = "device:";
+const MTP_KEY_PREFIX: &str = "mtp:";
+pub(super) const MTP_DEVICE_KEY: &str = "device:mtp:";
 const ENCRYPTED_REMOVABLE_ICON: &str = "drive-removable-media-encrypted";
 const ENCRYPTED_HARDDISK_ICON: &str = "drive-harddisk-encrypted";
 const FALLBACK_LOCK_BADGE: &str = "changes-prevent-symbolic";
@@ -96,15 +99,11 @@ impl BusyDevices {
         }
     }
 
-    pub(super) fn prune(&mut self, volumes: &[Volume]) -> Vec<String> {
+    pub(super) fn prune(&mut self, volumes: &[Volume], mtp_devices: &[MtpDevice]) -> Vec<String> {
         let gone: Vec<String> = self
             .active
             .keys()
-            .filter(|path| {
-                !volumes
-                    .iter()
-                    .any(|volume| volume.object_path.as_str() == path.as_str())
-            })
+            .filter(|path| !device_path_present(path, volumes, mtp_devices))
             .cloned()
             .collect();
         for path in &gone {
@@ -157,7 +156,7 @@ impl DevicePrompts {
         self.busy.remove(path);
     }
 
-    fn prune(&mut self, volumes: &[Volume]) {
+    fn prune(&mut self, volumes: &[Volume], mtp_devices: &[MtpDevice]) {
         let gone_unlock: Vec<String> = self
             .unlock
             .keys()
@@ -176,11 +175,7 @@ impl DevicePrompts {
         let gone_busy: Vec<String> = self
             .busy
             .keys()
-            .filter(|path| {
-                !volumes
-                    .iter()
-                    .any(|volume| volume.object_path.as_str() == path.as_str())
-            })
+            .filter(|path| !device_path_present(path, volumes, mtp_devices))
             .cloned()
             .collect();
         for path in gone_busy {
@@ -188,6 +183,27 @@ impl DevicePrompts {
                 asked.dismiss();
             }
         }
+    }
+}
+
+fn device_path_present(path: &str, volumes: &[Volume], mtp_devices: &[MtpDevice]) -> bool {
+    if let Some(mtp_id) = path.strip_prefix(MTP_KEY_PREFIX) {
+        return mtp_devices.iter().any(|device| device.id == mtp_id);
+    }
+    volumes
+        .iter()
+        .any(|volume| volume.object_path.as_str() == path)
+}
+
+pub(super) struct DeviceWatch {
+    drives: u64,
+    mtp: u64,
+}
+
+impl DeviceWatch {
+    pub(super) fn disconnect(&self, shell: &Shell) {
+        shell.drives.disconnect(self.drives);
+        shell.mtp.disconnect(self.mtp);
     }
 }
 
@@ -234,12 +250,31 @@ fn volume_of(shell: &Shell, key: &str) -> Option<Volume> {
     shell.drives.find(key.strip_prefix(DEVICE_KEY)?)
 }
 
+fn mtp_busy_path(id: &str) -> String {
+    format!("{MTP_KEY_PREFIX}{id}")
+}
+
+fn mtp_of(shell: &Shell, key: &str) -> Option<MtpDevice> {
+    shell.mtp.find(key.strip_prefix(MTP_DEVICE_KEY)?)
+}
+
+fn mtp_by_busy_path(shell: &Shell, path: &str) -> Option<MtpDevice> {
+    shell.mtp.find(path.strip_prefix(MTP_KEY_PREFIX)?)
+}
+
 pub(super) fn keys(shell: &Shell) -> Vec<String> {
     shell
         .drives
         .volumes()
-        .iter()
+        .into_iter()
         .map(|volume| format!("{DEVICE_KEY}{}", volume.object_path.as_str()))
+        .chain(
+            shell
+                .mtp
+                .devices()
+                .into_iter()
+                .map(|device| format!("{MTP_DEVICE_KEY}{}", device.id)),
+        )
         .collect()
 }
 
@@ -310,9 +345,39 @@ pub(super) fn shown_for(volume: &Volume, op: Option<DeviceOp>) -> ShownDevice {
     shown_for_with_encrypted_icon(volume, has_encrypted_icon, op)
 }
 
+fn is_generic_folder_icon(name: &str) -> bool {
+    name == "folder" || name.starts_with("folder-") || name == "inode-directory"
+}
+
+pub(super) fn mtp_icon_names(icon_name: &str) -> Vec<String> {
+    let mut names = Vec::with_capacity(4);
+    let trimmed = icon_name.trim();
+    let base = trimmed.strip_suffix("-symbolic").unwrap_or(trimmed);
+    if !base.is_empty() && !is_generic_folder_icon(base) {
+        push_unique(&mut names, base);
+    }
+    push_unique(&mut names, "phone");
+    push_unique(&mut names, "multimedia-player");
+    push_unique(&mut names, "drive-removable-media");
+    names
+}
+
+pub(super) fn shown_for_mtp(device: &MtpDevice, op: Option<DeviceOp>) -> ShownDevice {
+    ShownDevice {
+        face: Face::Themed(mtp_icon_names(&device.icon_name)),
+        badge: None,
+        name: device.name.clone(),
+        dimmed: !device.is_mounted(),
+        spinning: matches!(op, Some(DeviceOp::Mounting | DeviceOp::Ejecting)),
+    }
+}
+
 pub(super) fn shown(shell: &Shell, key: &str, op: Option<DeviceOp>) -> Option<ShownDevice> {
-    let volume = volume_of(shell, key)?;
-    Some(shown_for(&volume, op))
+    if let Some(volume) = volume_of(shell, key) {
+        return Some(shown_for(&volume, op));
+    }
+    let device = mtp_of(shell, key)?;
+    Some(shown_for_mtp(&device, op))
 }
 
 pub(super) fn menu_entries_for(volume: &Volume, has_siblings: bool) -> Vec<DeviceMenuEntry> {
@@ -351,22 +416,37 @@ pub(super) fn menu_entries_for(volume: &Volume, has_siblings: bool) -> Vec<Devic
     }
 }
 
-pub(super) fn menu_entries(shell: &Shell, key: &str) -> Vec<DeviceMenuEntry> {
-    let Some(volume) = volume_of(shell, key) else {
-        return Vec::new();
-    };
-    let siblings = shell.drives.has_active_siblings(&volume);
-    menu_entries_for(&volume, siblings)
+pub(super) fn menu_entries_for_mtp(device: &MtpDevice) -> Vec<DeviceMenuEntry> {
+    match device.state {
+        MtpState::Mounted { .. } => vec![DeviceMenuEntry::Open, DeviceMenuEntry::Unmount],
+        MtpState::Discovered => vec![DeviceMenuEntry::Mount],
+    }
 }
 
-pub(super) fn watch(shell: &Shell, sender: &Sender<Message>) -> u64 {
-    let sender = sender.clone();
-    shell.drives.connect(move |before, now| {
+pub(super) fn menu_entries(shell: &Shell, key: &str) -> Vec<DeviceMenuEntry> {
+    if let Some(volume) = volume_of(shell, key) {
+        let siblings = shell.drives.has_active_siblings(&volume);
+        return menu_entries_for(&volume, siblings);
+    }
+    let Some(device) = mtp_of(shell, key) else {
+        return Vec::new();
+    };
+    menu_entries_for_mtp(&device)
+}
+
+pub(super) fn watch(shell: &Shell, sender: &Sender<Message>) -> DeviceWatch {
+    let drives_sender = sender.clone();
+    let drives = shell.drives.connect(move |before, now| {
         if meridian_drives::external_volumes_in(before) != meridian_drives::external_volumes_in(now)
         {
-            sender.send(Message::Refresh);
+            drives_sender.send(Message::Refresh);
         }
-    })
+    });
+    let mtp_sender = sender.clone();
+    let mtp = shell.mtp.connect(move || {
+        mtp_sender.send(Message::Refresh);
+    });
+    DeviceWatch { drives, mtp }
 }
 
 fn click_action_for(volume: &Volume, busy: bool) -> ClickAction {
@@ -377,6 +457,16 @@ fn click_action_for(volume: &Volume, busy: bool) -> ClickAction {
         VolumeState::Mounted { mount_point, .. } => ClickAction::OpenPath(mount_point.clone()),
         VolumeState::Unmounted => ClickAction::MountAndOpen,
         VolumeState::Locked => ClickAction::PromptUnlock,
+    }
+}
+
+fn click_action_for_mtp(device: &MtpDevice, busy: bool) -> ClickAction {
+    if busy {
+        return ClickAction::IgnoreBusy;
+    }
+    match &device.state {
+        MtpState::Mounted { mount_path, .. } => ClickAction::OpenPath(mount_path.clone()),
+        MtpState::Discovered => ClickAction::MountAndOpen,
     }
 }
 
@@ -447,6 +537,21 @@ fn lock_effect(name: &str, outcome: Result<LockOutcome, DriveError>, forced: boo
     }
 }
 
+fn mtp_unmount_effect(name: &str, outcome: Result<(), MtpError>, forced: bool) -> DriveEffect {
+    match outcome {
+        Ok(()) => DriveEffect::None,
+        Err(MtpError::Busy(_)) if !forced => DriveEffect::AskForce(Vec::new()),
+        Err(MtpError::Busy(_)) => DriveEffect::Notify {
+            summary: tr!("drive-was-not-taken-out", drive = name),
+            body: tr!("apps-still-use-it"),
+        },
+        Err(error) => DriveEffect::Notify {
+            summary: tr!("drive-was-not-taken-out", drive = name),
+            body: error.to_string(),
+        },
+    }
+}
+
 impl Row {
     pub(super) fn device_op(&self, key: &str) -> Option<DeviceOp> {
         let path = key.strip_prefix(DEVICE_KEY)?;
@@ -462,7 +567,8 @@ impl Row {
             }
             DeviceMessage::UnlockPromptClosed(path) => self.device_prompts.remove_unlock(&path),
             DeviceMessage::BusyPromptOpened(path, asked) => {
-                let present = self.shell.drives.find(&path).is_some();
+                let present = self.shell.drives.find(&path).is_some()
+                    || mtp_by_busy_path(&self.shell, &path).is_some();
                 self.device_prompts.insert_busy(path, asked, present);
             }
             DeviceMessage::BusyPromptClosed(path) => self.device_prompts.remove_busy(&path),
@@ -471,28 +577,44 @@ impl Row {
 
     pub(super) fn prune_device_state(&mut self) {
         let volumes = self.shell.drives.volumes();
-        self.device_prompts.prune(&volumes);
-        let _ = self.busy_devices.prune(&volumes);
+        let mtp_devices = self.shell.mtp.devices();
+        self.device_prompts.prune(&volumes, &mtp_devices);
+        let _ = self.busy_devices.prune(&volumes, &mtp_devices);
     }
 
     pub(super) fn open_device(&mut self, key: &str) {
-        let Some(volume) = volume_of(&self.shell, key) else {
+        if let Some(volume) = volume_of(&self.shell, key) {
+            let busy = self.busy_devices.is_busy(volume.object_path.as_str());
+            match click_action_for(&volume, busy) {
+                ClickAction::IgnoreBusy => {}
+                ClickAction::OpenPath(mount_point) => {
+                    self.hop(key);
+                    crate::apps::open_uri(&meridian_desktop::exec::uri_of_path(&mount_point));
+                }
+                ClickAction::MountAndOpen => {
+                    self.hop(key);
+                    self.start_mount(key, volume, true);
+                }
+                ClickAction::PromptUnlock => {
+                    self.hop(key);
+                    self.unlock_device(key);
+                }
+            }
+            return;
+        }
+        let Some(device) = mtp_of(&self.shell, key) else {
             return;
         };
-        let busy = self.busy_devices.is_busy(volume.object_path.as_str());
-        match click_action_for(&volume, busy) {
-            ClickAction::IgnoreBusy => {}
-            ClickAction::OpenPath(mount_point) => {
+        let busy = self.busy_devices.is_busy(&mtp_busy_path(&device.id));
+        match click_action_for_mtp(&device, busy) {
+            ClickAction::IgnoreBusy | ClickAction::PromptUnlock => {}
+            ClickAction::OpenPath(mount_path) => {
                 self.hop(key);
-                crate::apps::open_uri(&meridian_desktop::exec::uri_of_path(&mount_point));
+                crate::apps::open_uri(&meridian_desktop::exec::uri_of_path(&mount_path));
             }
             ClickAction::MountAndOpen => {
                 self.hop(key);
-                self.start_mount(key, volume, true);
-            }
-            ClickAction::PromptUnlock => {
-                self.hop(key);
-                self.unlock_device(key);
+                self.start_mtp_mount(key, device, false);
             }
         }
     }
@@ -545,10 +667,39 @@ impl Row {
     }
 
     pub(super) fn mount_device(&mut self, key: &str) {
-        let Some(volume) = volume_of(&self.shell, key) else {
+        if let Some(volume) = volume_of(&self.shell, key) {
+            self.start_mount(key, volume, false);
+            return;
+        }
+        let Some(device) = mtp_of(&self.shell, key) else {
             return;
         };
-        self.start_mount(key, volume, false);
+        self.start_mtp_mount(key, device, false);
+    }
+
+    fn start_mtp_mount(&mut self, key: &str, device: MtpDevice, open_after: bool) {
+        let path = mtp_busy_path(&device.id);
+        let Some(token) = self.busy_devices.start(&path, DeviceOp::Mounting) else {
+            return;
+        };
+        self.update_item(key);
+        let sender = self.sender.clone();
+        meridian_loop::spawn(async move {
+            let result = crate::mtp::mount(&device.uri).await;
+            sender.send(Message::Device(DeviceMessage::Busy(path, token, None)));
+            match result {
+                Ok(info) if open_after && !info.mount_path.is_empty() => {
+                    crate::apps::open_uri(&meridian_desktop::exec::uri_of_path(Path::new(
+                        &info.mount_path,
+                    )));
+                }
+                Ok(_) => {}
+                Err(error) => tell_notice(
+                    &tr!("drive-was-not-mounted", drive = &device.name),
+                    &error.to_string(),
+                ),
+            }
+        });
     }
 
     fn start_mount(&mut self, key: &str, volume: Volume, open_after: bool) {
@@ -575,21 +726,43 @@ impl Row {
     }
 
     pub(super) fn eject_device(&mut self, key: &str) {
-        let Some(volume) = volume_of(&self.shell, key) else {
+        if let Some(volume) = volume_of(&self.shell, key) {
+            let path = volume.object_path.as_str().to_owned();
+            let Some(token) = self.busy_devices.start(&path, DeviceOp::Ejecting) else {
+                return;
+            };
+            self.update_item(key);
+            let snapshot = self.shell.drives.objects_snapshot();
+            let shell = Rc::downgrade(&self.shell);
+            let sender = self.sender.clone();
+            meridian_loop::spawn(async move {
+                let outcome = meridian_drives::remove(&volume, &snapshot, false).await;
+                sender.send(Message::Device(DeviceMessage::Busy(path, token, None)));
+                handle_remove_outcome(&shell, &sender, volume, outcome, false).await;
+            });
+            return;
+        }
+        let Some(device) = mtp_of(&self.shell, key) else {
             return;
         };
-        let path = volume.object_path.as_str().to_owned();
+        self.start_mtp_unmount(key, device);
+    }
+
+    fn start_mtp_unmount(&mut self, key: &str, device: MtpDevice) {
+        let Some(mount_id) = device.mount_id().map(str::to_owned) else {
+            return;
+        };
+        let path = mtp_busy_path(&device.id);
         let Some(token) = self.busy_devices.start(&path, DeviceOp::Ejecting) else {
             return;
         };
         self.update_item(key);
-        let snapshot = self.shell.drives.objects_snapshot();
         let shell = Rc::downgrade(&self.shell);
         let sender = self.sender.clone();
         meridian_loop::spawn(async move {
-            let outcome = meridian_drives::remove(&volume, &snapshot, false).await;
+            let outcome = crate::mtp::unmount(&mount_id, false).await;
             sender.send(Message::Device(DeviceMessage::Busy(path, token, None)));
-            handle_remove_outcome(&shell, &sender, volume, outcome, false).await;
+            handle_mtp_unmount_outcome(&shell, &sender, device, mount_id, outcome, false);
         });
     }
 
@@ -708,6 +881,18 @@ async fn ask_while_busy(
         answer_by_default: false,
         typed: Typed::Nothing,
     };
+    open_busy_prompt(shell, &sender, path, question, move |weak, sender| {
+        spawn_forced_busy_action(weak, sender, volume, action);
+    });
+}
+
+fn open_busy_prompt(
+    shell: &Rc<Shell>,
+    sender: &Sender<Message>,
+    path: String,
+    question: Question,
+    on_force: impl FnOnce(std::rc::Weak<Shell>, Sender<Message>) + 'static,
+) {
     let weak = Rc::downgrade(shell);
     let answer_sender = sender.clone();
     let left_sender = sender.clone();
@@ -719,7 +904,7 @@ async fn ask_while_busy(
             answer_sender.send(Message::Device(DeviceMessage::BusyPromptClosed(
                 answer_path,
             )));
-            spawn_forced_busy_action(weak, answer_sender, volume, action);
+            on_force(weak, answer_sender);
         },
         move || left_sender.send(Message::Device(DeviceMessage::BusyPromptClosed(left_path))),
     );
@@ -774,6 +959,68 @@ fn app_names(shell: &Shell, apps: Vec<String>) -> Vec<String> {
         }
     }
     names
+}
+
+fn handle_mtp_unmount_outcome(
+    shell: &std::rc::Weak<Shell>,
+    sender: &Sender<Message>,
+    device: MtpDevice,
+    mount_id: String,
+    outcome: Result<(), MtpError>,
+    forced: bool,
+) {
+    match mtp_unmount_effect(&device.name, outcome, forced) {
+        DriveEffect::None => {}
+        DriveEffect::Notify { summary, body } => tell_notice(&summary, &body),
+        DriveEffect::AskForce(_) => {
+            if let Some(shell) = shell.upgrade() {
+                ask_mtp_while_busy(&shell, sender, device, mount_id);
+            }
+        }
+    }
+}
+
+fn ask_mtp_while_busy(
+    shell: &Rc<Shell>,
+    sender: &Sender<Message>,
+    device: MtpDevice,
+    mount_id: String,
+) {
+    if shell.mtp.find(&device.id).is_none() {
+        return;
+    }
+    let path = mtp_busy_path(&device.id);
+    let question = Question {
+        heading: tr!("drive-is-in-use", drive = &device.name),
+        body: tr!("apps-still-use-it"),
+        answer: tr!("take-out-anyway"),
+        kind: Answer::Destructive,
+        answer_by_default: false,
+        typed: Typed::Nothing,
+    };
+    open_busy_prompt(shell, sender, path, question, move |weak, sender| {
+        spawn_forced_mtp_unmount(weak, sender, device, mount_id);
+    });
+}
+
+fn spawn_forced_mtp_unmount(
+    weak: std::rc::Weak<Shell>,
+    sender: Sender<Message>,
+    device: MtpDevice,
+    mount_id: String,
+) {
+    let path = mtp_busy_path(&device.id);
+    let token = next_busy_token();
+    sender.send(Message::Device(DeviceMessage::Busy(
+        path.clone(),
+        token,
+        Some(DeviceOp::Ejecting),
+    )));
+    meridian_loop::spawn(async move {
+        let outcome = crate::mtp::unmount(&mount_id, true).await;
+        sender.send(Message::Device(DeviceMessage::Busy(path, token, None)));
+        handle_mtp_unmount_outcome(&weak, &sender, device, mount_id, outcome, true);
+    });
 }
 
 fn tell_notice(summary: &str, body: &str) {
@@ -902,7 +1149,7 @@ mod tests {
         let mut busy = BusyDevices::default();
         let stale_token = busy.start(&path, DeviceOp::Mounting).expect("first op");
         assert!(busy.is_busy(&path));
-        assert_eq!(busy.prune(&[]), vec![path.clone()]);
+        assert_eq!(busy.prune(&[], &[]), vec![path.clone()]);
         assert!(!busy.is_busy(&path));
 
         let fresh_token = busy.start(&path, DeviceOp::Mounting).expect("replugged op");
@@ -932,13 +1179,13 @@ mod tests {
         assert_eq!(questions.count(), 1);
 
         // Present volume keeps the prompt open.
-        prompts.prune(&[volume]);
+        prompts.prune(&[volume], &[]);
         questions.settle();
         assert_eq!(questions.count(), 1);
         assert!(!dismissed.get());
 
         // Unplugging removes the volume and dismisses the prompt cleanly.
-        prompts.prune(&[]);
+        prompts.prune(&[], &[]);
         questions.settle();
         assert_eq!(questions.count(), 0);
         assert!(dismissed.get());
@@ -1163,5 +1410,189 @@ mod tests {
                 "drive-removable-media",
             ]
         );
+    }
+
+    fn sample_mtp(state: MtpState, icon_name: &str) -> MtpDevice {
+        MtpDevice {
+            id: "pixel-8".to_owned(),
+            uri: "mtp://pixel-8/".to_owned(),
+            name: "Pixel 8".to_owned(),
+            icon_name: icon_name.to_owned(),
+            state,
+        }
+    }
+
+    #[test]
+    fn mtp_icon_names_strips_symbolic_and_never_falls_back_to_blank_or_folder() {
+        assert_eq!(
+            mtp_icon_names("phone-symbolic"),
+            vec!["phone", "multimedia-player", "drive-removable-media"]
+        );
+        assert_eq!(
+            mtp_icon_names("camera-photo-symbolic"),
+            vec![
+                "camera-photo",
+                "phone",
+                "multimedia-player",
+                "drive-removable-media"
+            ]
+        );
+        assert_eq!(
+            mtp_icon_names(""),
+            vec!["phone", "multimedia-player", "drive-removable-media"]
+        );
+        assert_eq!(
+            mtp_icon_names("folder-remote-symbolic"),
+            vec!["phone", "multimedia-player", "drive-removable-media"]
+        );
+        assert_eq!(
+            mtp_icon_names("folder"),
+            vec!["phone", "multimedia-player", "drive-removable-media"]
+        );
+    }
+
+    #[test]
+    fn mtp_shown_dims_discovered_and_shows_spinner_while_mounting_or_unmounting() {
+        let mounted = sample_mtp(
+            MtpState::Mounted {
+                mount_id: "pixel-8".to_owned(),
+                mount_path: PathBuf::from("/run/user/1000/spiral-vfs/mtp-pixel-8"),
+            },
+            "phone-symbolic",
+        );
+        let discovered = sample_mtp(MtpState::Discovered, "phone-symbolic");
+
+        let shown_mounted = shown_for_mtp(&mounted, None);
+        assert!(!shown_mounted.dimmed);
+        assert!(!shown_mounted.spinning);
+
+        let shown_unmounting = shown_for_mtp(&mounted, Some(DeviceOp::Ejecting));
+        assert!(shown_unmounting.spinning);
+
+        let shown_discovered = shown_for_mtp(&discovered, None);
+        assert!(shown_discovered.dimmed);
+        assert!(!shown_discovered.spinning);
+
+        let shown_mounting = shown_for_mtp(&discovered, Some(DeviceOp::Mounting));
+        assert!(shown_mounting.spinning);
+    }
+
+    #[test]
+    fn mtp_click_actions_and_menu_entries_match_mounted_and_discovered_states() {
+        let mount_path = PathBuf::from("/run/user/1000/spiral-vfs/mtp-pixel-8");
+        let mounted = sample_mtp(
+            MtpState::Mounted {
+                mount_id: "pixel-8".to_owned(),
+                mount_path: mount_path.clone(),
+            },
+            "phone-symbolic",
+        );
+        let discovered = sample_mtp(MtpState::Discovered, "phone-symbolic");
+
+        assert_eq!(
+            click_action_for_mtp(&mounted, false),
+            ClickAction::OpenPath(mount_path)
+        );
+        assert_eq!(
+            click_action_for_mtp(&mounted, true),
+            ClickAction::IgnoreBusy
+        );
+        assert_eq!(
+            click_action_for_mtp(&discovered, false),
+            ClickAction::MountAndOpen
+        );
+        assert_eq!(
+            click_action_for_mtp(&discovered, true),
+            ClickAction::IgnoreBusy
+        );
+
+        assert_eq!(
+            menu_entries_for_mtp(&mounted),
+            vec![DeviceMenuEntry::Open, DeviceMenuEntry::Unmount]
+        );
+        assert_eq!(
+            menu_entries_for_mtp(&discovered),
+            vec![DeviceMenuEntry::Mount]
+        );
+    }
+
+    #[test]
+    fn mtp_unmount_effect_prompts_force_when_busy_and_notifies_on_failure() {
+        assert_eq!(
+            mtp_unmount_effect("Pixel 8", Ok(()), false),
+            DriveEffect::None
+        );
+        assert_eq!(
+            mtp_unmount_effect(
+                "Pixel 8",
+                Err(MtpError::Busy("target is busy".to_owned())),
+                false
+            ),
+            DriveEffect::AskForce(Vec::new())
+        );
+        assert_eq!(
+            mtp_unmount_effect(
+                "Pixel 8",
+                Err(MtpError::Busy("target is busy".to_owned())),
+                true
+            ),
+            DriveEffect::Notify {
+                summary: tr!("drive-was-not-taken-out", drive = "Pixel 8"),
+                body: tr!("apps-still-use-it"),
+            }
+        );
+        assert_eq!(
+            mtp_unmount_effect("Pixel 8", Err(MtpError::Call("io error".to_owned())), false),
+            DriveEffect::Notify {
+                summary: tr!("drive-was-not-taken-out", drive = "Pixel 8"),
+                body: "io error".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn unplug_prunes_mtp_busy_state_and_prompts() {
+        use std::{cell::Cell, rc::Rc};
+
+        let device = sample_mtp(MtpState::Discovered, "phone-symbolic");
+        let path = mtp_busy_path(&device.id);
+        let mut busy = BusyDevices::default();
+        let token = busy.start(&path, DeviceOp::Mounting).expect("starts op");
+        assert!(busy.is_busy(&path));
+        assert_eq!(
+            busy.prune(&[], std::slice::from_ref(&device)),
+            Vec::<String>::new()
+        );
+        assert_eq!(busy.prune(&[], &[]), vec![path.clone()]);
+        assert!(!busy.is_busy(&path));
+        // Stale completion does not resurrect or interfere.
+        busy.apply(path.clone(), token, None);
+        assert!(!busy.is_busy(&path));
+
+        let mut questions = crate::question::TestQuestions::new();
+        let mut prompts = DevicePrompts::default();
+        let dismissed = Rc::new(Cell::new(false));
+        let dismissed_cb = Rc::clone(&dismissed);
+        let asked = questions.ask(
+            Question {
+                heading: "Pixel 8 is in use".to_owned(),
+                body: "Apps still use it".to_owned(),
+                answer: "Eject Anyway".to_owned(),
+                kind: Answer::Destructive,
+                answer_by_default: false,
+                typed: Typed::Nothing,
+            },
+            move || dismissed_cb.set(true),
+        );
+        prompts.insert_busy(path, asked, true);
+        prompts.prune(&[], &[device]);
+        questions.settle();
+        assert_eq!(questions.count(), 1);
+        assert!(!dismissed.get());
+
+        prompts.prune(&[], &[]);
+        questions.settle();
+        assert_eq!(questions.count(), 0);
+        assert!(dismissed.get());
     }
 }
