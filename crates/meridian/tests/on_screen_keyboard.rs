@@ -1,17 +1,27 @@
 use crate::support;
-use std::time::Duration;
+use std::{num::NonZeroU32, time::Duration};
 
 use meridian::{
     WindowId,
     control::{Event, Fake, KeyAction, Request, Response, Switch, TouchAction},
 };
+use meridian_canvas::{Contrast, Edit, Glass, Group, NodeData, NodeId, Rect};
+use wayland_client::{
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle,
+    globals::{GlobalListContents, registry_queue_init},
+    protocol::{wl_compositor::WlCompositor, wl_registry, wl_surface::WlSurface},
+};
 use wayland_protocols_wlr::layer_shell::v1::client::{
-    zwlr_layer_shell_v1::Layer,
-    zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity},
+    zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
+    zwlr_layer_surface_v1::{self, Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1},
 };
 
 use support::{
-    BACKGROUND, Heard, SIZE, Session, Solid, close_to,
+    BACKGROUND, Decorations, Heard, SIZE, Session, Solid,
+    canvas::protocol::{
+        meridian_canvas_manager_v1::MeridianCanvasManagerV1, meridian_canvas_v1::MeridianCanvasV1,
+    },
+    close_to,
     heard::Touching,
     locker::Locker,
     solid::{Layered, Running, TEXT_CURSOR},
@@ -736,4 +746,236 @@ fn a_finger_on_the_bottom_edge_over_the_keys_reaches_them_at_once() {
         .any(|heard| matches!(heard, Heard::Touch(_)));
     session.request(Request::Touch(TouchAction::Up { finger: 1 }));
     assert!(reached, "the finger held back from the keys");
+}
+
+#[derive(Default)]
+struct CanvasKeyboardState {
+    configured: Option<(u32, u32, u32)>,
+}
+
+struct CanvasKeyboard {
+    _connection: Connection,
+    queue: EventQueue<CanvasKeyboardState>,
+    state: CanvasKeyboardState,
+    surface: WlSurface,
+    layer: ZwlrLayerSurfaceV1,
+    canvas: MeridianCanvasV1,
+}
+
+impl CanvasKeyboard {
+    fn open(session: &Session, anchor: Anchor, size: (u32, u32), frost: Option<u8>) -> Self {
+        session.request(Request::Fake(Fake::Touchscreen(true)));
+        let connection = Connection::from_socket(session.connect()).expect("connection");
+        let (globals, queue) =
+            registry_queue_init::<CanvasKeyboardState>(&connection).expect("registry");
+        let handle = queue.handle();
+        let compositor: WlCompositor = globals.bind(&handle, 4..=6, ()).expect("wl_compositor");
+        let shell: ZwlrLayerShellV1 = globals.bind(&handle, 1..=4, ()).expect("layer shell");
+        let manager: MeridianCanvasManagerV1 = globals
+            .bind(&handle, 1..=9, ())
+            .expect("meridian_canvas_manager_v1");
+        let surface = compositor.create_surface(&handle, ());
+        let layer = shell.get_layer_surface(
+            &surface,
+            None,
+            Layer::Overlay,
+            "keyboard".to_owned(),
+            &handle,
+            (),
+        );
+        layer.set_exclusive_zone(-1);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        let canvas = manager.get_canvas(&surface, &handle, ());
+        let mut keyboard = Self {
+            _connection: connection,
+            queue,
+            state: CanvasKeyboardState::default(),
+            surface,
+            layer,
+            canvas,
+        };
+        keyboard.reconfigure(anchor, size, frost);
+        keyboard
+    }
+
+    fn reconfigure(&mut self, anchor: Anchor, (width, height): (u32, u32), frost: Option<u8>) {
+        self.state.configured = None;
+        self.layer.set_anchor(anchor);
+        self.layer.set_size(width, height);
+        self.surface.commit();
+        while self.state.configured.is_none() {
+            self.queue.roundtrip(&mut self.state).expect("configure");
+        }
+        let (serial, configured_w, configured_h) = self.state.configured.expect("configured");
+        self.layer.ack_configure(serial);
+        let id = NodeId(NonZeroU32::new(1).expect("non-zero"));
+        let node = match frost {
+            Some(frost) => NodeData::Glass(Glass {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: configured_w as f32,
+                    height: configured_h as f32,
+                },
+                radii: [0.0; 4],
+                opacity: 1.0,
+                contrast: Contrast::None,
+                frost,
+                fade: 0.0,
+            }),
+            None => NodeData::Group(Group::default()),
+        };
+        let mut bytes = Vec::new();
+        for edit in [
+            Edit::Size {
+                width: configured_w,
+                height: configured_h,
+            },
+            Edit::Node { id, node },
+            Edit::Root(Some(id)),
+        ] {
+            edit.write(&mut bytes);
+        }
+        self.canvas.edit(bytes);
+        self.surface.commit();
+        self.queue.roundtrip(&mut self.state).expect("commit");
+    }
+}
+
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for CanvasKeyboardState {
+    fn event(
+        _: &mut Self,
+        _: &wl_registry::WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ZwlrLayerSurfaceV1, ()> for CanvasKeyboardState {
+    fn event(
+        state: &mut Self,
+        _: &ZwlrLayerSurfaceV1,
+        event: zwlr_layer_surface_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwlr_layer_surface_v1::Event::Configure {
+            serial,
+            width,
+            height,
+        } = event
+        {
+            state.configured = Some((serial, width, height));
+        }
+    }
+}
+
+macro_rules! ignore_events {
+    ($($interface:ty),*) => {$(
+        impl Dispatch<$interface, ()> for CanvasKeyboardState {
+            fn event(
+                _: &mut Self,
+                _: &$interface,
+                _: <$interface as Proxy>::Event,
+                (): &(),
+                _: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+            }
+        }
+    )*};
+}
+
+ignore_events!(
+    WlCompositor,
+    WlSurface,
+    ZwlrLayerShellV1,
+    MeridianCanvasManagerV1,
+    MeridianCanvasV1
+);
+
+#[test]
+fn switching_floating_keyboard_to_docked_hides_dock_immediately() {
+    let session = Session::start();
+    let dock = session.open(
+        Solid::new("dock", 0x30_60C0)
+            .size(300, DOCK_HEIGHT)
+            .layered(Layered {
+                anchor: Anchor::Bottom,
+                zone: DOCK_HEIGHT,
+                ..Layered::default()
+            }),
+    );
+    dock.heard()
+        .wait_for("the dock drawn", |heard| *heard == Heard::Drawn);
+    let mut keys = CanvasKeyboard::open(
+        &session,
+        Anchor::Bottom,
+        (FLOATING.0 as u32, FLOATING.1 as u32),
+        None,
+    );
+    session.settle();
+
+    session.request(Request::OnScreenKeyboard(Some(Switch::On)));
+    session.settle();
+    let under_dock = (SIZE.0 / 2, SIZE.1 - DOCK_HEIGHT / 2);
+    assert!(
+        close_to(
+            session.screenshot().pixel(under_dock.0, under_dock.1),
+            DOCK_COLOR,
+        ),
+        "dock must remain visible while keyboard is floating"
+    );
+
+    keys.reconfigure(
+        Anchor::Left | Anchor::Right | Anchor::Bottom,
+        (0, KEYS_HEIGHT as u32),
+        None,
+    );
+    session.settle();
+    let after = session.screenshot().pixel(under_dock.0, under_dock.1);
+    assert!(
+        close_to(after, BACKGROUND),
+        "dock must hide immediately on floating-to-docked commit, saw {after:02x?}"
+    );
+}
+
+#[test]
+fn shrunk_docked_glass_keyboard_does_not_bleed_wallpaper_clear_color() {
+    let session = Session::start();
+    let (_blue_client, blue) = session.open_window(
+        Solid::new("blue", 0x10_2080)
+            .decorations(Decorations::Client)
+            .size(SIZE.0, SIZE.1),
+    );
+    session.move_window(blue.id, 0, 0);
+    let mut keys = CanvasKeyboard::open(
+        &session,
+        Anchor::Left | Anchor::Right | Anchor::Bottom,
+        (0, 300),
+        Some(6),
+    );
+    session.settle();
+
+    session.request(Request::OnScreenKeyboard(Some(Switch::On)));
+    session.settle();
+
+    keys.reconfigure(
+        Anchor::Left | Anchor::Right | Anchor::Bottom,
+        (0, KEYS_HEIGHT as u32),
+        Some(6),
+    );
+    session.settle();
+
+    let near_top = session
+        .screenshot()
+        .pixel(SIZE.0 / 2, SIZE.1 - KEYS_HEIGHT + 8);
+    assert!(
+        close_to(near_top, [0x10, 0x20, 0x80]),
+        "shrunk docked glass keyboard bled clear color near top edge: {near_top:02x?}"
+    );
 }

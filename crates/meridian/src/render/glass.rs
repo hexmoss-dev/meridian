@@ -105,7 +105,7 @@ impl Panes {
             .map(|glazed| &mut glazed.backdrop)
             .filter(|backdrop| (backdrop.halvings, backdrop.spread) == blur);
         if let Some(backdrop) = kept {
-            if backdrop.area.contains_rect(needed) {
+            if backdrop.area.contains_rect(needed) && whole.contains_rect(backdrop.area) {
                 return Ok(());
             }
             // Glass moving, as a window's does on its way into the
@@ -115,11 +115,11 @@ impl Panes {
                 return Ok(());
             }
         }
-        let outgrew = self
-            .surfaces
-            .get(&key)
-            .is_some_and(|glazed| (glazed.backdrop.halvings, glazed.backdrop.spread) == blur);
-        let backdrop = if let Some(backdrop) = self.spare_for(needed, blur) {
+        let outgrew = self.surfaces.get(&key).is_some_and(|glazed| {
+            (glazed.backdrop.halvings, glazed.backdrop.spread) == blur
+                && !glazed.backdrop.area.contains_rect(needed)
+        });
+        let backdrop = if let Some(backdrop) = self.spare_for(needed, whole, blur) {
             backdrop
         } else {
             Backdrop::new(
@@ -143,11 +143,13 @@ impl Panes {
     fn spare_for(
         &mut self,
         needed: Rectangle<i32, Physical>,
+        whole: Rectangle<i32, Physical>,
         blur: (u32, f32),
     ) -> Option<Backdrop> {
         let (backdrop, _) = self.spare.take_if(|(spare, _)| {
             (spare.halvings, spare.spread) == blur
                 && spare.area.contains_rect(needed)
+                && whole.contains_rect(spare.area)
                 && pixels(spare.area) <= 2 * pixels(needed)
         })?;
         Some(backdrop)
@@ -994,5 +996,38 @@ mod tests {
             assert!(area.contains_rect(needed));
             assert!(whole.contains_rect(area));
         }
+    }
+
+    #[test]
+    fn fit_and_spare_never_reuse_backdrop_extending_outside_surface_clip() {
+        let mut renderer = renderer::open(None, false).expect("software Vulkan renderer");
+        let mut panes = Panes::default();
+        let key = Id::new();
+        let tall = Rectangle::new((0, 100).into(), (400, 300).into());
+        let short = Rectangle::new((0, 200).into(), (400, 200).into());
+
+        panes
+            .fit(&mut renderer, key, tall, tall, (4, 1.0))
+            .expect("tall fit");
+        panes
+            .fit(&mut renderer, key, short, short, (4, 1.0))
+            .expect("shrunk fit");
+        let kept_area = panes.surfaces[&key].backdrop.area;
+        assert!(
+            short.contains_rect(kept_area),
+            "kept backdrop {kept_area:?} extends outside surface clip {short:?}"
+        );
+
+        let spare = Backdrop::new(&mut renderer, tall, (4, 1.0)).expect("tall spare");
+        panes.keep(spare, Instant::now());
+        let second = Id::new();
+        panes
+            .fit(&mut renderer, second, short, short, (4, 1.0))
+            .expect("spare fit");
+        let second_area = panes.surfaces[&second].backdrop.area;
+        assert!(
+            short.contains_rect(second_area),
+            "reused spare backdrop {second_area:?} extends outside surface clip {short:?}"
+        );
     }
 }
