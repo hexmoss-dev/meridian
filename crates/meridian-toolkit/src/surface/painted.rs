@@ -32,6 +32,7 @@ impl Painted {
             told,
             seen: Seen::new(),
             shown: true,
+            text_loupe: std::cell::Cell::new(None),
         }
     }
 
@@ -66,6 +67,7 @@ impl Painted {
 
     pub(super) fn paint_shown(&mut self, shown: bool) {
         self.shown = shown;
+        self.text_loupe.set(None);
         let shared = self.display.shared();
         self.canvas = Some(match &shared.globals.canvases {
             Canvases::Compositor(manager) => {
@@ -114,6 +116,23 @@ impl Painted {
         let (width, height, below) = asked.unwrap_or_default();
         canvas.tint(0.0, f64::from(height), f64::from(width), f64::from(below));
         self.surface.commit();
+        self.display.flush();
+    }
+
+    pub(super) fn set_text_loupe(&self, target: Option<(f64, f64, f64)>) {
+        let normalized = target.filter(|&(x, y, height)| {
+            x.is_finite() && y.is_finite() && height.is_finite() && height > 0.0
+        });
+        let key = normalized.map(|(x, y, height)| (x.to_bits(), y.to_bits(), height.to_bits()));
+        if self.text_loupe.get() == key {
+            return;
+        }
+        self.text_loupe.set(key);
+        let Some(canvas) = self.compositor(13) else {
+            return;
+        };
+        let (x, y, height) = normalized.unwrap_or((0.0, 0.0, 0.0));
+        canvas.text_loupe(x, y, height);
         self.display.flush();
     }
 

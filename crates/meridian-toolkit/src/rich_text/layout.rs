@@ -6,7 +6,6 @@ use std::ops::Range;
 use meridian_text::{InlineBoxSpec, Set, Spot, StyleSpan, Weight};
 
 use super::{RichRun, RichSegment};
-use crate::layout::text::is_word_char;
 
 #[derive(Debug, Clone)]
 pub(crate) struct SegmentEntry {
@@ -303,34 +302,8 @@ pub(crate) fn select_word_range(shaped_text: &str, at: usize) -> Option<(usize, 
     if shaped_text.is_empty() {
         return None;
     }
-    let clamped = shaped_text.floor_char_boundary(at.min(shaped_text.len()));
-    if let Some(ch) = shaped_text[clamped..].chars().next()
-        && ch == '\u{FFFC}'
-    {
-        return Some((clamped, clamped + ch.len_utf8()));
-    }
-    if clamped > 0
-        && let Some((prev_idx, ch)) = shaped_text[..clamped].char_indices().next_back()
-        && ch == '\u{FFFC}'
-        && !shaped_text[clamped..]
-            .chars()
-            .next()
-            .is_some_and(is_word_char)
-    {
-        return Some((prev_idx, clamped));
-    }
-    let start = shaped_text[..clamped]
-        .char_indices()
-        .rev()
-        .take_while(|&(_, c)| is_word_char(c))
-        .last()
-        .map_or(clamped, |(idx, _)| idx);
-    let end = shaped_text[clamped..]
-        .char_indices()
-        .take_while(|&(_, c)| is_word_char(c))
-        .last()
-        .map_or(clamped, |(idx, c)| clamped + idx + c.len_utf8());
-    (start < end).then_some((start, end))
+    let span = crate::layout::text::word_span(shaped_text, at);
+    (span.0 < span.1).then_some(span)
 }
 
 #[derive(Default)]

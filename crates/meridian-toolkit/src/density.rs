@@ -1,53 +1,75 @@
-//! How roomy rows and controls are: tighter under a pointer, roomier while
-//! the app is used by touch, as the input it took last asks. Each app keeps
-//! its own and is described again when it changes; its views read it as
-//! they are made, the description being the only thing running then.
+//! Static UI density and submenu mode for the app being described.
+//! Each app updates these from its active [`Style`] before building views,
+//! keeping widget sizing and submenu style consistent across pointer, stylus,
+//! and touch input.
 
 use std::cell::Cell;
 
-use crate::{seat::Input, view::Finger};
+use meridian_style::{Density, DensityMetrics, Style};
 
 thread_local! {
-    static TOUCH: Cell<bool> = const { Cell::new(false) };
+    static DENSITY: Cell<Density> = const { Cell::new(Density::Default) };
+    static INLINE_SUBMENUS: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Whether the app being described was last used by touch.
+/// Static density tier of the app currently being described.
 #[must_use]
-pub fn touch_density() -> bool {
-    TOUCH.get()
+pub fn density() -> Density {
+    DENSITY.get()
 }
 
-pub(crate) fn describing(touch: bool) {
-    TOUCH.set(touch);
-}
-
-/// `pointer`, or `touch` while the app is used by touch.
+/// Control, toolbar, row, and menu dimensions for the active density tier.
 #[must_use]
-pub fn density_sized(pointer: f32, touch: f32) -> f32 {
-    if touch_density() { touch } else { pointer }
+pub fn density_metrics() -> DensityMetrics {
+    DENSITY.get().metrics()
 }
 
-pub(crate) fn used_by_touch(input: &Input) -> Option<bool> {
-    Some(match input {
-        Input::Down { by, .. } => matches!(by, Finger::Touch(_)),
-        Input::Moved {
-            by: Finger::Pointer,
-            ..
+/// Whether submenus open as slide-in pages inside the same menu card.
+#[must_use]
+pub fn inline_submenus() -> bool {
+    INLINE_SUBMENUS.get()
+}
+
+pub(crate) fn describing(style: &Style) {
+    DENSITY.set(style.density);
+    INLINE_SUBMENUS.set(style.inline_submenus);
+}
+
+pub(crate) fn with_style<R>(style: &Style, f: impl FnOnce() -> R) -> R {
+    struct Reset(Density, bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            DENSITY.set(self.0);
+            INLINE_SUBMENUS.set(self.1);
         }
-        | Input::Scroll { .. }
-        | Input::Secondary { .. }
-        | Input::Middle { .. } => false,
-        _ => return None,
-    })
+    }
+    let _reset = Reset(
+        DENSITY.replace(style.density),
+        INLINE_SUBMENUS.replace(style.inline_submenus),
+    );
+    f()
 }
 
-pub(crate) fn with_touch<R>(touch: bool, f: impl FnOnce() -> R) -> R {
+#[cfg(test)]
+pub(crate) fn with_density<R>(density: Density, f: impl FnOnce() -> R) -> R {
+    struct Reset(Density);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            DENSITY.set(self.0);
+        }
+    }
+    let _reset = Reset(DENSITY.replace(density));
+    f()
+}
+
+#[cfg(test)]
+pub(crate) fn with_inline_submenus<R>(inline: bool, f: impl FnOnce() -> R) -> R {
     struct Reset(bool);
     impl Drop for Reset {
         fn drop(&mut self) {
-            TOUCH.set(self.0);
+            INLINE_SUBMENUS.set(self.0);
         }
     }
-    let _reset = Reset(TOUCH.replace(touch));
+    let _reset = Reset(INLINE_SUBMENUS.replace(inline));
     f()
 }

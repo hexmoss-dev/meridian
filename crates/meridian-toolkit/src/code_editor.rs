@@ -1110,9 +1110,9 @@ impl<M> CodeEditorNode<M> {
         click_count: u8,
         extend: bool,
         typesetter: &mut Typesetter,
-    ) {
+    ) -> (CodePos, CodePos) {
         let metrics = self.current_metrics(place.width, place.height, typesetter);
-        let wake = {
+        let (anchor, wake) = {
             let mut state = self.spec.handle.borrow_mut();
             let scroll = (state.scroll_x, state.scroll_y);
             let pos = self.layout.point_to_pos(
@@ -1126,12 +1126,82 @@ impl<M> CodeEditorNode<M> {
                 &mut self.highlights,
                 typesetter,
             );
-            match click_count {
-                2 if !extend => state.buffer.select_word_at(pos),
-                3 if !extend => state.buffer.select_line(pos.line),
-                _ => state.buffer.set_cursor_extending(pos, extend),
-            }
+            let span = match click_count {
+                2 if !extend => {
+                    state.buffer.select_word_at(pos);
+                    state.buffer.word_span_at(pos)
+                }
+                3 if !extend => {
+                    state.buffer.select_line(pos.line);
+                    state.buffer.line_span(pos.line)
+                }
+                _ => {
+                    state.buffer.set_cursor_extending(pos, extend);
+                    (state.buffer.anchor(), state.buffer.anchor())
+                }
+            };
             state.reveal_caret = RevealCaret::EnsureVisible;
+            (span, state.wake_handle())
+        };
+        if let Some(wake) = wake {
+            wake();
+        }
+        anchor
+    }
+
+    pub(crate) fn handle_pointer_drag(
+        &mut self,
+        local: (f32, f32),
+        place: Place,
+        granularity: crate::focus::SelectionGranularity,
+        anchor: (CodePos, CodePos),
+        typesetter: &mut Typesetter,
+    ) {
+        let metrics = self.current_metrics(place.width, place.height, typesetter);
+        let clamped_local = (
+            local
+                .0
+                .clamp(metrics.text_x, place.width.max(metrics.text_x)),
+            local.1.clamp(0.0, place.height.max(0.0)),
+        );
+        let outside = local.1 < 0.0
+            || local.1 > place.height
+            || (!self.spec.word_wrap && (local.0 < metrics.text_x || local.0 > place.width));
+        let wake = {
+            let mut state = self.spec.handle.borrow_mut();
+            let scroll = (state.scroll_x, state.scroll_y);
+            let pos = self.layout.point_to_pos(
+                &state.buffer,
+                clamped_local,
+                scroll,
+                metrics.text_x,
+                metrics.text_width,
+                self.spec.word_wrap,
+                self.spec.highlighter.as_ref(),
+                &mut self.highlights,
+                typesetter,
+            );
+            match granularity {
+                crate::focus::SelectionGranularity::Caret => {
+                    state.buffer.set_cursor_extending(pos, false);
+                }
+                crate::focus::SelectionGranularity::Char => {
+                    state.buffer.set_cursor_extending(pos, true);
+                }
+                crate::focus::SelectionGranularity::Word => {
+                    let current = state.buffer.word_span_at(pos);
+                    let (a, f) = crate::layout::text::extend_span(anchor, current);
+                    state.buffer.set_selection(a, f);
+                }
+                crate::focus::SelectionGranularity::Line => {
+                    let current = state.buffer.line_span(pos.line);
+                    let (a, f) = crate::layout::text::extend_span(anchor, current);
+                    state.buffer.set_selection(a, f);
+                }
+            }
+            if !outside {
+                state.reveal_caret = RevealCaret::EnsureVisible;
+            }
             state.wake_handle()
         };
         if let Some(wake) = wake {
@@ -1139,31 +1209,90 @@ impl<M> CodeEditorNode<M> {
         }
     }
 
-    pub(crate) fn handle_pointer_drag(
+    pub(crate) fn auto_scroll_edge(
         &mut self,
         local: (f32, f32),
         place: Place,
+        dt: f32,
         typesetter: &mut Typesetter,
-    ) {
+        told: &mut Vec<M>,
+    ) -> (bool, bool) {
         let metrics = self.current_metrics(place.width, place.height, typesetter);
+        let depth_y = crate::focus::outside_edge_depth(local.1, 0.0, place.height);
+        let depth_x = if self.spec.word_wrap {
+            0.0
+        } else {
+            crate::focus::outside_edge_depth(local.0, metrics.text_x, place.width)
+        };
+        let (has_room, moved, wake) = {
+            let mut state = self.spec.handle.borrow_mut();
+            let room_y = (depth_y < 0.0 && state.scroll_y > 0.0)
+                || (depth_y > 0.0 && state.scroll_y < metrics.max_scroll_y);
+            let room_x = (depth_x < 0.0 && state.scroll_x > 0.0)
+                || (depth_x > 0.0 && state.scroll_x < metrics.max_scroll_x);
+            if !room_y && !room_x {
+                return (false, false);
+            }
+            let prev = (state.scroll_x, state.scroll_y);
+            if room_y && dt > 0.0 {
+                let by = crate::focus::edge_scroll_delta(depth_y, dt);
+                state.scroll_y = (state.scroll_y + by).clamp(0.0, metrics.max_scroll_y);
+            }
+            if room_x && dt > 0.0 {
+                let by = crate::focus::edge_scroll_delta(depth_x, dt);
+                state.scroll_x = (state.scroll_x + by).clamp(0.0, metrics.max_scroll_x);
+            }
+            let moved = state.scroll_x.to_bits() != prev.0.to_bits()
+                || state.scroll_y.to_bits() != prev.1.to_bits();
+            if moved {
+                state.reveal_caret = RevealCaret::None;
+                state.visible_lines = self.layout.visible_range(
+                    &state.buffer,
+                    state.scroll_y,
+                    place.height,
+                    self.spec.word_wrap,
+                    metrics.text_width,
+                );
+            }
+            (true, moved, moved.then(|| state.wake_handle()).flatten())
+        };
+        if moved {
+            self.emit_callbacks(told);
+            if let Some(wake) = wake {
+                wake();
+            }
+        }
+        (has_room, moved)
+    }
+
+    pub(crate) fn cut_selection(&mut self, told: &mut Vec<M>) -> Option<String> {
+        if self.spec.read_only {
+            return None;
+        }
+        let (cut, wake) = {
+            let mut state = self.spec.handle.borrow_mut();
+            let cut = state.buffer.cut_selection();
+            if cut.is_some() {
+                state.reveal_caret = RevealCaret::EnsureVisible;
+            }
+            (cut, state.wake_handle())
+        };
+        if cut.is_some() {
+            self.emit_callbacks(told);
+            if let Some(wake) = wake {
+                wake();
+            }
+        }
+        cut
+    }
+
+    pub(crate) fn select_all_text(&mut self, told: &mut Vec<M>) {
         let wake = {
             let mut state = self.spec.handle.borrow_mut();
-            let scroll = (state.scroll_x, state.scroll_y);
-            let pos = self.layout.point_to_pos(
-                &state.buffer,
-                local,
-                scroll,
-                metrics.text_x,
-                metrics.text_width,
-                self.spec.word_wrap,
-                self.spec.highlighter.as_ref(),
-                &mut self.highlights,
-                typesetter,
-            );
-            state.buffer.set_cursor_extending(pos, true);
-            state.reveal_caret = RevealCaret::EnsureVisible;
+            state.buffer.select_all();
             state.wake_handle()
         };
+        self.emit_callbacks(told);
         if let Some(wake) = wake {
             wake();
         }
@@ -1245,6 +1374,31 @@ impl<M> CodeEditorNode<M> {
             surrounding,
             caret: (local_x, local_y, caret_h),
         }
+    }
+
+    pub(crate) fn pos_local_geometry(
+        &mut self,
+        pos: CodePos,
+        width: f32,
+        height: f32,
+        typesetter: &mut Typesetter,
+    ) -> ((f32, f32, f32), f32) {
+        let metrics = self.current_metrics(width, height, typesetter);
+        let state = self.spec.handle.borrow();
+        let (x, y, h) = self.layout.pos_geometry(
+            &state.buffer,
+            pos,
+            self.spec.word_wrap,
+            metrics.text_width,
+            self.spec.highlighter.as_ref(),
+            &mut self.highlights,
+            None,
+            typesetter,
+        );
+        (
+            (metrics.text_x + x - state.scroll_x, y - state.scroll_y, h),
+            metrics.text_x,
+        )
     }
 
     pub(crate) fn set_accessible_value(&self, text: &str) -> Vec<M> {

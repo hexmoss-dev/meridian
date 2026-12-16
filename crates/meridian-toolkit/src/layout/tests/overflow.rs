@@ -284,3 +284,41 @@ fn what_stands_for_views_left_out_takes_no_room_while_none_are() {
     assert!((node.place.width - 40.0).abs() < f32::EPSILON);
     assert!(node.children[1].left_out);
 }
+
+#[test]
+fn collapsed_empty_pill_leaves_no_phantom_width_for_centered_middle() {
+    use crate::tree::Shown;
+
+    let action_pill = crate::overlay![
+        crate::row![empty::<()>().min_size(40.0, 10.0).overflow_priority(0),]
+            .margin(Insets::x(12.0))
+    ]
+    .padding(Insets::x(8.0))
+    .collapse_when_empty();
+    let end = crate::row![action_pill, empty().min_size(30.0, 10.0)]
+        .spacing(10.0)
+        .align(Align::End, Align::Center);
+    let start = empty::<()>()
+        .min_size(30.0, 10.0)
+        .align(Align::Start, Align::Center);
+    let middle = empty::<()>()
+        .min_size(100.0, 10.0)
+        .align(Align::Center, Align::Center);
+
+    // Full width needs 30 (start) + 100 (middle) + (40 + 24 + 16 + 10 + 30 = 120) = 250.
+    // At 180 px, the action pill empties and collapses; end shrinks to 30 px (not 30 + 24 + 16 + 10 = 80).
+    let node = laid_out(centered_row(start, middle, end), 180.0, 10.0);
+    assert!(
+        node.children[2].children[0].left_out,
+        "action pill collapsed"
+    );
+    let Shown::Centred(fit) = &node.shown else {
+        panic!("expected centred row");
+    };
+    assert_eq!(
+        fit.middle_available, 120.0,
+        "collapsed pill margin/padding and spacing must not subtract phantom width"
+    );
+    assert_eq!(node.children[1].place.width, 100.0);
+    assert_eq!(node.children[1].place.x, 40.0);
+}

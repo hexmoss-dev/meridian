@@ -38,7 +38,7 @@ use crate::{
     carry::Lifted,
     display::Display,
     draw::Ids,
-    focus::{Clip, Focus},
+    focus::{Clip, Focus, TextAction},
     haptics::Haptic,
     image::Pixels,
     input::{Fingers, Lift},
@@ -650,24 +650,6 @@ struct State<C: Component> {
     told: Vec<C::Message>,
     subscribed: Subscribed,
     typesetter: Typesetter,
-    touch: bool,
-    pending_touch: Option<bool>,
-    last_compositor_touch: Option<bool>,
-}
-
-impl<C: Component> State<C> {
-    fn follow_density(&mut self, used_by_touch: Option<bool>, active_press: bool) -> bool {
-        if let Some(touch) = used_by_touch {
-            self.pending_touch = Some(touch);
-        }
-        if active_press {
-            return false;
-        }
-        let Some(touch) = self.pending_touch.take() else {
-            return false;
-        };
-        std::mem::replace(&mut self.touch, touch) != touch
-    }
 }
 
 struct Carrying<M> {
@@ -733,6 +715,7 @@ impl<M: 'static> Carrying<M> {
     ) -> Result<Self, Option<M>> {
         let surface = IconSurface::new(display);
         let Some(lifted) = display.lift(
+            lift.by,
             lift.carried,
             lift.thrown_away,
             lift.detach.is_some(),
@@ -1031,6 +1014,7 @@ struct Drawn {
     fingers: Fingers,
     focus: Focus,
     text_input: TextInput,
+    text_actions: Rc<RefCell<Vec<(NodeId, TextAction)>>>,
     pasting: Option<NodeId>,
     pictures: picture::Shown,
     popups: Vec<Popup>,
@@ -1045,6 +1029,7 @@ struct Drawn {
     content_origin: (f32, f32),
     submenu_hover: SubmenuHover,
     blinks_until: Option<Instant>,
+    touch_overlay: crate::draw::TouchOverlay,
 }
 
 #[derive(Default)]
@@ -1189,9 +1174,6 @@ impl<C: Component + 'static> Running<C> {
                     told: Vec::new(),
                     subscribed: Subscribed::new(),
                     typesetter: Typesetter::default(),
-                    touch: display.initial_touch(),
-                    pending_touch: None,
-                    last_compositor_touch: display.compositor_touch(),
                 }),
                 sender,
             }
@@ -1260,8 +1242,6 @@ struct Heard<'a, M> {
     taking: &'a mut Option<crate::input::Taken>,
     more: &'a mut bool,
     felt: &'a mut Vec<Haptic>,
-    used_by_touch: &'a mut Option<bool>,
-    touch: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -1300,51 +1280,6 @@ impl<M> crate::meridian::LayerEvents<M> for Surface<M> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct Dummy;
-
-    impl Component for Dummy {
-        type Message = ();
-        fn update(&mut self, (): ()) {}
-        fn view(&self, _cx: &Context) -> Vec<Surface<()>> {
-            Vec::new()
-        }
-    }
-
-    fn dummy_state() -> State<Dummy> {
-        State {
-            component: Dummy,
-            described: false,
-            shown: Vec::new(),
-            carrying: Vec::new(),
-            told: Vec::new(),
-            subscribed: Subscribed::new(),
-            typesetter: Typesetter::default(),
-            touch: false,
-            pending_touch: None,
-            last_compositor_touch: None,
-        }
-    }
-
-    #[test]
-    fn follow_density_defers_switch_until_active_presses_finish() {
-        let mut state = dummy_state();
-        assert!(!state.follow_density(Some(true), true));
-        assert!(
-            !state.touch,
-            "density must not rebuild while finger is down"
-        );
-        assert!(!state.follow_density(None, true));
-        assert!(!state.touch);
-        assert!(state.follow_density(None, false));
-        assert!(state.touch, "deferred density switch applies on release");
-        assert!(!state.follow_density(None, false));
-
-        assert!(!state.follow_density(Some(false), true));
-        assert!(state.touch);
-        assert!(state.follow_density(None, false));
-        assert!(!state.touch);
-    }
 
     #[test]
     fn drag_hotspot_offsets_above_finger_for_touch_and_keeps_explicit() {
@@ -1494,6 +1429,7 @@ mod tests {
                 .into()
         });
         Lift {
+            by: crate::view::Finger::Pointer,
             carried: DropData::Files(vec!["file:///tmp/a".into(), "file:///tmp/b".into()]),
             thrown_away: false,
             icon,
@@ -1600,6 +1536,7 @@ mod tests {
 
     fn test_drag_lift(icon: MakesIcon<()>) -> Lift<()> {
         Lift {
+            by: crate::view::Finger::Pointer,
             carried: crate::view::DropData::Files(vec!["file:///tmp/a".into()]),
             thrown_away: false,
             icon,
@@ -1768,14 +1705,14 @@ mod tests {
         let (tdx, tdy) = crate::menu::FROM_POINT_TOUCH;
         let anchor = (100, 100, 1, 1);
 
-        // Even while thread-local touch density is active, an explicit pointer
-        // context menu keeps pointer clearance instead of reading thread-local state.
-        crate::density::with_touch(true, || {
+        // Pointer context menus keep pointer clearance regardless of static density tier.
+        crate::density::with_density(meridian_style::Density::Comfortable, || {
             let mut pointer_pop = crate::tree::Popover::<()>::context_menu(
                 crate::view::empty(),
                 (0.0, 0.0),
                 false,
                 None,
+                false,
             );
             let pointer_place =
                 describe::placement(&mut pointer_pop, anchor, (800, 600), &mut typesetter, false);
@@ -1795,6 +1732,7 @@ mod tests {
             (0.0, 0.0),
             false,
             Some(crate::view::Finger::Touch(0)),
+            false,
         );
         let touch_place =
             describe::placement(&mut touch_pop, anchor, (800, 600), &mut typesetter, true);
@@ -1823,6 +1761,7 @@ mod tests {
                 (0.0, 0.0),
                 false,
                 None,
+                false,
             );
             pop.options.pointer = true;
             pop

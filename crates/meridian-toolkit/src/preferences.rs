@@ -30,7 +30,8 @@ const PORTAL_SETTINGS: &str = "org.freedesktop.portal.Settings";
 
 /// A page in the sidebar: this tall, this round, this far apart and from
 /// the sidebar's sides; its icon this far in and its title after it.
-pub(crate) const SIDEBAR_ITEM: f32 = 40.0;
+#[cfg(all(feature = "testing", feature = "own-drawing"))]
+pub(crate) const SIDEBAR_ITEM: f32 = meridian_style::Density::Default.metrics().sidebar_row;
 pub(crate) const SIDEBAR_ITEM_RADIUS: f32 = 8.0;
 pub(crate) const SIDEBAR_SPACING: f32 = 4.0;
 pub(crate) const SIDEBAR_SIDES: f32 = 6.0;
@@ -265,7 +266,7 @@ pub fn sidebar_item<M>(
         shown
     };
     let item = crate::overlay![shown]
-        .min_size(0.0, SIDEBAR_ITEM)
+        .min_size(0.0, crate::density::density_metrics().sidebar_row)
         .radius(SIDEBAR_ITEM_RADIUS)
         .hover_background(paint::LIST_ROW_HOVER)
         .pressed_background(paint::LIST_ROW_PRESSED)
@@ -599,7 +600,7 @@ fn owned_tab_switcher<M: 'static>(names: &[String], active: usize) -> View<M> {
         .iter()
         .enumerate()
         .map(|(at, name)| {
-            let tab = crate::button::button(name.clone()).fixed_size();
+            let tab = crate::button::button(name.clone());
             let tab = if at == active { tab } else { tab.flat() };
             let mut view: View<M> = tab
                 .role(Role::Tab)
@@ -1500,5 +1501,18 @@ mod tests {
             "SettingsDialog search must match nested styled and wrap_box labels"
         );
         assert!(!driver.shows("Plain Row"));
+    }
+
+    #[test]
+    fn sidebar_item_and_list_row_scale_across_density_tiers() {
+        for tier in meridian_style::Density::ALL {
+            let expected = tier.metrics();
+            crate::density::with_density(tier, || {
+                let item = super::sidebar_item("user-home-symbolic", "Home", false, ());
+                assert_eq!(item.layout.least[1], expected.sidebar_row);
+                assert_eq!(crate::row_height(), expected.row_height);
+                assert_eq!(crate::rows::row_ends(), expected.row_ends);
+            });
+        }
     }
 }

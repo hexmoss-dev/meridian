@@ -138,8 +138,14 @@ fn plain_text_and_find_matches_handle_mixed_runs_inline_boxes_and_unicode() {
     let text = plain_text(&runs);
     assert_eq!(text, "Solve Alpha + x^2 and ALPHA + Привіт");
 
-    assert_eq!(find_matches(&runs, "", false), []);
-    assert_eq!(find_matches(&runs, "missing", false), []);
+    assert_eq!(
+        find_matches(&runs, "", false),
+        [] as [std::ops::Range<usize>; 0]
+    );
+    assert_eq!(
+        find_matches(&runs, "missing", false),
+        [] as [std::ops::Range<usize>; 0]
+    );
 
     let insensitive = find_matches(&runs, "alpha", false);
     assert_eq!(insensitive.len(), 2);

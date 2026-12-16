@@ -18,9 +18,9 @@ pub(crate) const RADIUS: f32 = 14.5;
 pub const PADDING: f32 = 5.0;
 /// How tall an item is, and how far its label is from its ends. Its
 /// corners bend over as far as the card's less the padding.
-pub(crate) const ITEM: f32 = 32.0;
+#[cfg(any(test, all(feature = "testing", feature = "own-drawing")))]
+pub(crate) const ITEM: f32 = meridian_style::Density::Default.metrics().menu_item;
 pub(crate) const ITEM_SIDES: f32 = 10.0;
-const ITEM_TOUCH: f32 = 44.0;
 /// The mark of an item that is on, and the room kept for it before every
 /// label once one item is checked.
 pub(crate) const CHECK: f32 = 16.0;
@@ -30,8 +30,8 @@ pub(crate) const SPACING: f32 = 6.0;
 pub(crate) const LINE: f32 = 0.1;
 pub(crate) const LINE_ENDS: f32 = 4.0;
 pub(crate) const FROM_POINT: (f32, f32) = (12.0, 8.0);
-/// Clearance for a menu opened from touch so the card clears the fingertip.
-pub(crate) const FROM_POINT_TOUCH: (f32, f32) = (12.0, 28.0);
+/// Modest vertical fingertip clearance for point-anchored menus opened via touch.
+pub(crate) const FROM_POINT_TOUCH: (f32, f32) = (12.0, 24.0);
 
 pub(crate) fn from_point_for(touch: bool) -> (f32, f32) {
     if touch { FROM_POINT_TOUCH } else { FROM_POINT }
@@ -324,7 +324,7 @@ fn uses_inline_submenu<M>(sections: &[Vec<MenuItem<M>>]) -> bool {
         let Some(sub) = &item.submenu else {
             return false;
         };
-        item.inline_submenu || crate::density::touch_density() || uses_inline_submenu(sub)
+        item.inline_submenu || crate::density::inline_submenus() || uses_inline_submenu(sub)
     })
 }
 
@@ -689,7 +689,7 @@ pub fn menu_at<M: Clone + 'static>(
     dismissed: M,
 ) -> View<M> {
     let menu = menu.into();
-    let (dx, vertical) = from_point_for(crate::density::touch_density());
+    let (dx, vertical) = FROM_POINT;
     let (side, dy) = if downward {
         (Side::Bottom, vertical)
     } else {
@@ -912,7 +912,7 @@ fn title_row<M: Clone + 'static>(title: String, back: M) -> View<M> {
 }
 
 pub(crate) fn item_height() -> f32 {
-    crate::density::density_sized(ITEM, ITEM_TOUCH)
+    crate::density::density_metrics().menu_item
 }
 
 #[track_caller]
@@ -1351,8 +1351,55 @@ mod tests {
         assert!(!sub_col.children[2].handlers.autofocus());
     }
 
+    fn assert_submenu_inline_preference_and_density() {
+        let cascading_view = crate::density::with_inline_submenus(false, || {
+            submenu(
+                "Parent",
+                0,
+                [vec![MenuItem::submenu(
+                    "More",
+                    [vec![MenuItem::new("Deep", 2)]],
+                )]],
+            )
+        });
+        let cascading_node = drawn(cascading_view, 240.0, 240.0);
+        let cascading_trigger = &cascading_node.children[0].children[0].children[2];
+        assert!(
+            cascading_trigger
+                .handlers
+                .get()
+                .and_then(|h| h.switch_page)
+                .is_none(),
+            "cascading submenus preference keeps popover submenus"
+        );
+
+        let inline_view = crate::density::with_inline_submenus(true, || {
+            submenu(
+                "Parent",
+                0,
+                [vec![MenuItem::submenu(
+                    "More",
+                    [vec![MenuItem::new("Deep", 2)]],
+                )]],
+            )
+        });
+        let inline_node = drawn(inline_view, 240.0, 240.0);
+        let trigger = &inline_node.children[0].children[0].children[0].children[2];
+        assert!(
+            trigger.handlers.get().and_then(|h| h.switch_page).is_some(),
+            "inline submenus preference switches nested submenus in place"
+        );
+        assert!(trigger.popover.is_none());
+
+        for tier in meridian_style::Density::ALL {
+            crate::density::with_density(tier, || {
+                assert_eq!(super::item_height(), tier.metrics().menu_item);
+            });
+        }
+    }
+
     #[test]
-    fn submenu_supports_inline_submenus_and_touch_density() {
+    fn submenu_follows_inline_submenus_preference_and_item_density() {
         let mut typesetter = meridian_text::Typesetter::default();
         let mut ids = crate::draw::Ids::default();
         let mut root = crate::tree::Node::new(submenu(
@@ -1428,24 +1475,7 @@ mod tests {
             "Left on root submenu page emits back after returning from nested page"
         );
 
-        let touch_view = crate::density::with_touch(true, || {
-            submenu(
-                "Parent",
-                0,
-                [vec![MenuItem::submenu(
-                    "More",
-                    [vec![MenuItem::new("Deep", 2)]],
-                )]],
-            )
-        });
-        let touch_node = drawn(touch_view, 240.0, 240.0);
-        let page0 = &touch_node.children[0].children[0].children[0];
-        let trigger = &page0.children[2];
-        assert!(
-            trigger.handlers.get().and_then(|h| h.switch_page).is_some(),
-            "nested submenu inside submenu() under touch density must use inline page switching"
-        );
-        assert!(trigger.popover.is_none());
+        assert_submenu_inline_preference_and_density();
     }
 
     #[test]

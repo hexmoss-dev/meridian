@@ -52,3 +52,7 @@ unsaved-changes = Незбережені зміни
 pinned = Закріплено
 use-system-default = Використовувати системний
 search-font-name = Пошук шрифтів
+cut = Вирізати
+copy = Копіювати
+paste = Вставити
+select-all = Виділити все

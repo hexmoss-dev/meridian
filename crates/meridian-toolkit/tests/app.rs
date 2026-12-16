@@ -994,7 +994,7 @@ fn a_switch_flipped_ticks_the_motor() {
 }
 
 #[test]
-fn rows_are_roomier_while_the_app_is_used_by_touch() {
+fn rows_keep_static_density_across_touch_and_pointer_input() {
     let session = Session::start();
     let compositor = session.compositor();
     compositor.fake(Fake::Touchscreen(true));
@@ -1009,15 +1009,17 @@ fn rows_are_roomier_while_the_app_is_used_by_touch() {
                 .map(|layer| layer.height)
         };
         run_until("shown", || height().is_some_and(|height| height > 0));
-        let pointed = height().unwrap();
+        let initial = height().unwrap();
         compositor.tap_touch(50, 20);
-        run_until("roomier after a finger", || {
-            height().is_some_and(|touched| touched > pointed)
-        });
+        compositor.settle();
+        assert_eq!(height(), Some(initial), "touch input must not resize rows");
         compositor.click(50, 20);
-        run_until("tighter again under the pointer", || {
-            height() == Some(pointed)
-        });
+        compositor.settle();
+        assert_eq!(
+            height(),
+            Some(initial),
+            "pointer input must keep the same row height"
+        );
     })
     .unwrap();
 }
@@ -8178,7 +8180,7 @@ fn tagged_windows_keep_separate_remembered_sizes_from_untagged_windows() {
 }
 
 struct DensityProbe {
-    seen: Rc<std::cell::RefCell<Vec<bool>>>,
+    seen: Rc<std::cell::RefCell<Vec<meridian_toolkit::Density>>>,
 }
 
 impl Component for DensityProbe {
@@ -8187,9 +8189,7 @@ impl Component for DensityProbe {
     fn update(&mut self, (): ()) {}
 
     fn view(&self, _: &Context) -> Vec<Surface<()>> {
-        self.seen
-            .borrow_mut()
-            .push(meridian_toolkit::touch_density());
+        self.seen.borrow_mut().push(meridian_toolkit::density());
         vec![window(
             "density-probe",
             WindowOptions::new().title("density-probe").size(240, 180),
@@ -8199,7 +8199,7 @@ impl Component for DensityProbe {
 }
 
 #[test]
-fn initial_touch_density_matches_compositor_input_mode() {
+fn static_density_ignores_touch_and_pointer_input_switches() {
     let session = Session::start();
     let compositor = session.compositor();
     compositor.fake(Fake::Touchscreen(true));
@@ -8212,10 +8212,10 @@ fn initial_touch_density_matches_compositor_input_mode() {
         run_until("initial frame described", || !seen.borrow().is_empty());
         assert_eq!(
             seen.borrow().first().copied(),
-            Some(true),
-            "first frame in a touch session must open at touch density"
+            Some(meridian_toolkit::Density::Default),
+            "first frame must open at static Default density"
         );
-        let before_tap = seen.borrow().len();
+        let before_input = seen.borrow().len();
 
         let id = compositor
             .windows()
@@ -8226,21 +8226,15 @@ fn initial_touch_density_matches_compositor_input_mode() {
         let win = compositor.window(id);
         compositor.tap_touch(win.x + 80, win.y + 80);
         compositor.settle();
+        compositor.move_pointer(win.x + 20, win.y + 20);
+        compositor.settle();
+        compositor.tap_touch(win.x + 80, win.y + 80);
+        compositor.settle();
         assert_eq!(
             seen.borrow().len(),
-            before_tap,
-            "first tap in touch session must not trigger a density rebuild"
+            before_input,
+            "switching between touch and pointer must not trigger a density rebuild"
         );
-
-        compositor.move_pointer(win.x + 20, win.y + 20);
-        run_until("pointer input switches to pointer density", || {
-            seen.borrow().last().copied() == Some(false)
-        });
-
-        compositor.tap_touch(win.x + 80, win.y + 80);
-        run_until("touch input switches back to touch density", || {
-            seen.borrow().last().copied() == Some(true)
-        });
     })
     .expect("thread loop");
 }

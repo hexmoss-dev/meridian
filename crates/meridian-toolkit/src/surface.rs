@@ -502,6 +502,7 @@ struct Painted {
     told: Shared,
     seen: Arc<Seen>,
     shown: bool,
+    text_loupe: Cell<Option<(u64, u64, u64)>>,
 }
 
 enum Canvas {
@@ -540,6 +541,7 @@ pub(crate) trait Showing {
         whole.max(1) as f32
     }
     fn want_cursor(&self, cursor: Option<Cursor>);
+    fn set_text_loupe(&self, _loupe: Option<(f64, f64, f64)>) {}
 }
 
 macro_rules! showing {
@@ -591,6 +593,10 @@ macro_rules! showing {
 
             fn want_cursor(&self, cursor: Option<Cursor>) {
                 self.painted.told().cursor = cursor;
+            }
+
+            fn set_text_loupe(&self, loupe: Option<(f64, f64, f64)>) {
+                self.painted.set_text_loupe(loupe);
             }
         }
     };

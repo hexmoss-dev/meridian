@@ -28,14 +28,15 @@ pub(crate) const EMPTY_STATE_SIDES: f32 = 24.0;
 pub(crate) const EMPTY_STATE_WIDTH: f32 = 360.0;
 pub(crate) const CAPSULE_ROOM: f32 = 3.0;
 pub(crate) const CAPSULE: f32 = crate::button::SMALL + 2.0 * CAPSULE_ROOM;
+#[cfg(all(feature = "testing", feature = "own-drawing"))]
 pub(crate) const CAPSULE_RADIUS: f32 = crate::button::REGULAR_RADIUS;
 
-pub(crate) const fn capsule_height() -> f32 {
-    CAPSULE
+pub(crate) fn capsule_height() -> f32 {
+    crate::density::density_metrics().capsule_height
 }
 
-pub(crate) const fn capsule_radius() -> f32 {
-    CAPSULE_RADIUS
+pub(crate) fn capsule_radius() -> f32 {
+    crate::density::density_metrics().capsule_radius
 }
 /// A mark of an index bar: how wide, and how tall at least.
 pub(crate) const INDEX_WIDTH: f32 = 20.0;
@@ -289,17 +290,25 @@ pub fn capsule<M>(buttons: impl IntoIterator<Item = impl IntoView<M>>) -> View<M
     )
 }
 
-/// `content` on a pill floating over a page as a capsule does, `room`
-/// in from its edges: a field on the toolbar, as tall as its other parts
-/// and never narrower than a circle.
+/// `content` on a floating surface over a page with the bar fill, rim, shadow,
+/// and capsule rounding, `room` in from its edges, without clamping its height.
+/// Use [`pill`] for toolbar-height controls.
+#[track_caller]
+pub fn floating_surface<M>(content: impl IntoView<M>, room: impl Into<Insets>) -> View<M> {
+    over_page(crate::overlay![content.into().margin(room)]).radius(capsule_radius())
+}
+
+/// `content` on a toolbar-height pill floating over a page as a capsule does,
+/// `room` in from its edges: constrained to the toolbar capsule height and
+/// never narrower than a circle. Use [`floating_surface`] when content needs
+/// to grow taller than a toolbar row.
 #[track_caller]
 pub fn pill<M>(content: impl IntoView<M>, room: impl Into<Insets>) -> View<M> {
     let size = capsule_height();
-    over_page(crate::overlay![content.into().margin(room)])
+    floating_surface(content, room)
         .min_size(size, size)
         .max_height(size)
         .visible_height(size)
-        .radius(capsule_radius())
 }
 
 /// An action on what is chosen in a list, on its [`action_pill`].
@@ -416,7 +425,7 @@ pub fn view_switcher<M: 'static>(
         .enumerate()
         .map(|(at, name)| {
             let name: String = name.into();
-            let tab = button(name.clone()).fixed_size().on_press(choose(at));
+            let tab = button(name.clone()).on_press(choose(at));
             let tab = if at == chosen { tab } else { tab.flat() };
             tab.role(Role::Tab)
                 .accessible_name(name)
@@ -430,8 +439,9 @@ pub fn view_switcher<M: 'static>(
 }
 
 pub(crate) fn switcher_capsule<M: 'static>(tabs: Vec<View<M>>) -> View<M> {
-    let inner_radius = crate::button::REGULAR_RADIUS;
-    let size = crate::button::REGULAR + 2.0 * CAPSULE_ROOM;
+    let metrics = crate::density::density_metrics();
+    let inner_radius = metrics.regular_button_radius;
+    let size = metrics.regular_button + 2.0 * CAPSULE_ROOM;
     let mut view = over_page(crate::overlay![
         crate::row(tabs)
             .spacing(CAPSULE_ROOM)
@@ -565,7 +575,6 @@ fn steps<M: Clone + 'static>(
                 None => button(crumb.name.clone()),
             },
         }
-        .fixed_size()
         .small()
         .radius_within(capsule_radius(), CAPSULE_ROOM);
         let step = if at == last { step } else { step.flat() };
@@ -592,7 +601,6 @@ fn steps<M: Clone + 'static>(
             .collect();
         button("…")
             .flat()
-            .fixed_size()
             .small()
             .radius_within(capsule_radius(), CAPSULE_ROOM)
             .accessible_name(tr!("folded-steps"))
@@ -1043,97 +1051,99 @@ mod tests {
     }
 
     #[test]
-    fn touch_density_keeps_path_bar_tab_bar_and_view_switcher_fixed_and_concentric() {
+    fn path_bar_tab_bar_and_view_switcher_scale_and_stay_concentric_across_density_tiers() {
         use crate::{WidgetLayout, view::Align};
 
-        let style = Style::new(Choices::default());
         let divisor = meridian_style::CONTINUOUS;
-        let pointer_switcher = crate::draw::drawn(
-            super::view_switcher(["One", "Two"], 0, |i| i)
+        for tier in meridian_style::Density::ALL {
+            let expected = tier.metrics();
+            let style = Style::new(Choices {
+                density: tier,
+                ..Choices::default()
+            });
+            crate::density::with_density(tier, || {
+                let bar_view = super::path_bar(vec![
+                    Crumb {
+                        icon: None,
+                        name: "Home".to_owned(),
+                        open: (),
+                    },
+                    Crumb {
+                        icon: None,
+                        name: "Docs".to_owned(),
+                        open: (),
+                    },
+                ])
                 .align(Align::Start, Align::Start)
-                .styled_in(&style),
-            300.0,
-            60.0,
-        );
-        let pointer_switcher_outer = pointer_switcher
-            .look
-            .drawn_radii(pointer_switcher.place.width, pointer_switcher.place.height)[0];
+                .styled_in(&style);
+                let bar_node = crate::draw::drawn(bar_view, 300.0, 60.0);
+                assert!(
+                    (bar_node.place.height - expected.capsule_height).abs() < 0.01,
+                    "{tier:?} path_bar height must equal capsule_height ({}), got {}",
+                    expected.capsule_height,
+                    bar_node.place.height
+                );
+                let bar_outer = bar_node
+                    .look
+                    .drawn_radii(bar_node.place.width, bar_node.place.height)[0];
+                let step = &bar_node.children[0].children[0].children[0];
+                let step_inner = step.look.drawn_radii(step.place.width, step.place.height)[0];
+                assert!(
+                    ((bar_outer - step_inner) - super::CAPSULE_ROOM / divisor).abs() < 1e-4,
+                    "{tier:?} path_bar: outer={bar_outer} inner={step_inner}"
+                );
 
-        crate::density::with_touch(true, || {
-            let bar_view = super::path_bar(vec![
-                Crumb {
-                    icon: None,
-                    name: "Home".to_owned(),
-                    open: (),
-                },
-                Crumb {
-                    icon: None,
-                    name: "Docs".to_owned(),
-                    open: (),
-                },
-            ])
-            .align(Align::Start, Align::Start)
-            .styled_in(&style);
-            let bar_node = crate::draw::drawn(bar_view, 300.0, 60.0);
-            assert!(
-                (bar_node.place.height - CAPSULE).abs() < 0.01,
-                "touch path_bar height must stay CAPSULE ({CAPSULE}), got {}",
-                bar_node.place.height
-            );
-            let bar_outer = bar_node
-                .look
-                .drawn_radii(bar_node.place.width, bar_node.place.height)[0];
-            let step = &bar_node.children[0].children[0].children[0];
-            let step_inner = step.look.drawn_radii(step.place.width, step.place.height)[0];
-            assert!(
-                ((bar_outer - step_inner) - super::CAPSULE_ROOM / divisor).abs() < 1e-4,
-                "touch path_bar: outer={bar_outer} inner={step_inner}"
-            );
+                let tab_view = crate::View::from(
+                    crate::tabs::tab_bar(["One"], 0, |_| (), |_| ())
+                        .align(Align::Start, Align::Start),
+                )
+                .styled_in(&style);
+                let tab_node = crate::draw::drawn(tab_view, 300.0, 60.0);
+                let tab_pill = &tab_node.children[0].children[0].children[0].children[0];
+                assert!(
+                    (tab_pill.place.height - expected.capsule_height).abs() < 0.01,
+                    "{tier:?} tab_bar pill height must equal capsule_height ({}), got {}",
+                    expected.capsule_height,
+                    tab_pill.place.height
+                );
+                let tab_outer = tab_pill
+                    .look
+                    .drawn_radii(tab_pill.place.width, tab_pill.place.height)[0];
+                let tab_face = &tab_pill.children[0];
+                let tab_inner = tab_face
+                    .look
+                    .drawn_radii(tab_face.place.width, tab_face.place.height)[0];
+                assert!(
+                    ((tab_outer - tab_inner) - super::CAPSULE_ROOM / divisor).abs() < 1e-4,
+                    "{tier:?} tab_bar: outer={tab_outer} inner={tab_inner}"
+                );
 
-            let tab_view = crate::View::from(
-                crate::tabs::tab_bar(["One"], 0, |_| (), |_| ()).align(Align::Start, Align::Start),
-            )
-            .styled_in(&style);
-            let tab_node = crate::draw::drawn(tab_view, 300.0, 60.0);
-            let tab_pill = &tab_node.children[0].children[0].children[0].children[0];
-            assert!(
-                (tab_pill.place.height - CAPSULE).abs() < 0.01,
-                "touch tab_bar pill height must stay CAPSULE ({CAPSULE}), got {}",
-                tab_pill.place.height
-            );
-            let tab_outer = tab_pill
-                .look
-                .drawn_radii(tab_pill.place.width, tab_pill.place.height)[0];
-            let tab_face = &tab_pill.children[0];
-            let tab_inner = tab_face
-                .look
-                .drawn_radii(tab_face.place.width, tab_face.place.height)[0];
-            assert!(
-                ((tab_outer - tab_inner) - super::CAPSULE_ROOM / divisor).abs() < 1e-4,
-                "touch tab_bar: outer={tab_outer} inner={tab_inner}"
-            );
-
-            let touch_switcher = crate::draw::drawn(
-                super::view_switcher(["One", "Two"], 0, |i| i)
-                    .align(Align::Start, Align::Start)
-                    .styled_in(&style),
-                300.0,
-                60.0,
-            );
-            assert!(
-                (touch_switcher.place.height - pointer_switcher.place.height).abs() < 0.01,
-                "touch view_switcher height {} must match pointer {}",
-                touch_switcher.place.height,
-                pointer_switcher.place.height
-            );
-            let touch_switcher_outer = touch_switcher
-                .look
-                .drawn_radii(touch_switcher.place.width, touch_switcher.place.height)[0];
-            assert!(
-                (touch_switcher_outer - pointer_switcher_outer).abs() < 1e-4,
-                "touch view_switcher radius {touch_switcher_outer} must match pointer {pointer_switcher_outer}"
-            );
-        });
+                let switcher = crate::draw::drawn(
+                    super::view_switcher(["One", "Two"], 0, |i| i)
+                        .align(Align::Start, Align::Start)
+                        .styled_in(&style),
+                    300.0,
+                    60.0,
+                );
+                let expected_switcher = expected.regular_button + 2.0 * super::CAPSULE_ROOM;
+                assert!(
+                    (switcher.place.height - expected_switcher).abs() < 0.01,
+                    "{tier:?} view_switcher height {} must equal {expected_switcher}",
+                    switcher.place.height
+                );
+                let switcher_outer = switcher
+                    .look
+                    .drawn_radii(switcher.place.width, switcher.place.height)[0];
+                let tab_btn = &switcher.children[0].children[0];
+                let tab_btn_inner = tab_btn
+                    .look
+                    .drawn_radii(tab_btn.place.width, tab_btn.place.height)[0];
+                assert!(
+                    ((switcher_outer - tab_btn_inner) - super::CAPSULE_ROOM / divisor).abs() < 1e-4,
+                    "{tier:?} view_switcher: outer={switcher_outer} inner={tab_btn_inner}"
+                );
+            });
+        }
     }
 
     #[test]
@@ -1198,5 +1208,38 @@ mod tests {
             height > 32.0,
             "long EmptyState title must wrap to multiple lines at 360 px: height={height}"
         );
+    }
+
+    #[test]
+    fn floating_surface_applies_floating_look_without_toolbar_height_clamp() {
+        use crate::WidgetLayout;
+
+        let tall = crate::view::empty::<()>().min_size(120.0, 96.0);
+        let surface = super::floating_surface(tall, super::Insets::all(8.0))
+            .align(super::Align::Start, super::Align::Start);
+        let surface_root = crate::draw::drawn(crate::overlay![surface], 300.0, 300.0);
+        let surface_node = &surface_root.children[0];
+        assert!(
+            (surface_node.place.height - 112.0).abs() < 0.5,
+            "floating_surface must not clamp height to capsule_height: {}",
+            surface_node.place.height
+        );
+
+        let clamped = super::pill(
+            crate::view::empty::<()>().min_size(120.0, 96.0),
+            super::Insets::all(8.0),
+        )
+        .align(super::Align::Start, super::Align::Start);
+        let pill_root = crate::draw::drawn(crate::overlay![clamped], 300.0, 300.0);
+        let pill_node = &pill_root.children[0];
+        assert!(
+            (pill_node.place.height - super::capsule_height()).abs() < 0.5,
+            "pill must remain constrained to capsule_height: {}",
+            pill_node.place.height
+        );
+        assert_eq!(surface_node.look.fill, pill_node.look.fill);
+        assert_eq!(surface_node.look.radii, pill_node.look.radii);
+        assert!(surface_node.look.fill.is_some());
+        assert!(surface_node.look.radii[0] > 0.0);
     }
 }

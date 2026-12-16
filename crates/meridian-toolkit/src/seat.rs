@@ -191,6 +191,11 @@ impl Devices {
             ..Self::default()
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn touch(&self) -> Option<WlTouch> {
+        self.touch.clone()
+    }
 }
 
 pub(crate) fn global_name(seat: &WlSeat) -> Option<u32> {
@@ -233,6 +238,10 @@ fn cancel_touches(heard: &mut Heard, surfaces: &mut HashMap<i32, WlSurface>) {
 fn release_touch(heard: &mut Heard, gone: &WlTouch) {
     if let Some(touching) = gone.data::<Mutex<Touching>>() {
         let mut touching = touching.lock().unwrap_or_else(PoisonError::into_inner);
+        let seat_id = touching.seat.id();
+        heard
+            .touch_serials
+            .retain(|_, (touch_seat, _)| touch_seat.id() != seat_id);
         cancel_touches(heard, &mut touching.surfaces);
         touching.stamps.destroy();
     }
@@ -267,7 +276,6 @@ fn release_text_input(heard: &mut Heard, gone: &ZwpTextInputV3) {
 
 pub(crate) fn release_seat(heard: &mut Heard, seat: &WlSeat) {
     let seat_id = seat.id();
-    heard.pointers.remove(&seat_id);
     let had_touchscreen = !heard.touchscreens.is_empty();
     if heard.touchscreens.remove(&seat_id) && had_touchscreen && heard.touchscreens.is_empty() {
         heard.touchscreen_changed = true;
@@ -279,6 +287,16 @@ pub(crate) fn release_seat(heard: &mut Heard, seat: &WlSeat) {
     {
         heard.pressed = None;
     }
+    if heard
+        .pointer_pressed
+        .as_ref()
+        .is_some_and(|(pressed_seat, _)| pressed_seat.id() == seat_id)
+    {
+        heard.pointer_pressed = None;
+    }
+    heard
+        .touch_serials
+        .retain(|_, (touch_seat, _)| touch_seat.id() != seat_id);
     if heard
         .grab_serial
         .as_ref()
@@ -345,11 +363,6 @@ impl Dispatch<WlSeat, Mutex<Devices>> for Heard {
         };
         let mut devices = devices.lock().unwrap_or_else(PoisonError::into_inner);
         let pointer = capabilities.contains(Capability::Pointer);
-        if pointer {
-            heard.pointers.insert(seat.id());
-        } else {
-            heard.pointers.remove(&seat.id());
-        }
         if pointer && devices.pointer.is_none() {
             let pointing = Pointing {
                 seat: Some(seat.clone()),
@@ -626,6 +639,7 @@ fn pointer_button(
         && let Some(seat) = &pointing.seat
     {
         heard.pressed = Some((seat.clone(), serial));
+        heard.pointer_pressed = Some((seat.clone(), serial));
         heard.grab_serial = Some((seat.clone(), serial));
         pressed_by(seat, false);
     }
@@ -885,6 +899,7 @@ impl Dispatch<WlTouch, Mutex<Touching>> for Heard {
                 if surface::close_menus_beside(heard, &surface) {
                     return;
                 }
+                heard.touch_serials.insert(id, (seat.clone(), serial));
                 let by = Finger::Touch(id);
                 let (x, y) = (x as f32, y as f32);
                 let keys = heard.keys.modifiers();
@@ -901,6 +916,7 @@ impl Dispatch<WlTouch, Mutex<Touching>> for Heard {
                 }
             }
             wl_touch::Event::Up { time, id, .. } => {
+                heard.touch_serials.remove(&id);
                 let stamped = stamps.take();
                 if let Some(surface) = surfaces.remove(&id) {
                     let by = Finger::Touch(id);
@@ -908,6 +924,10 @@ impl Dispatch<WlTouch, Mutex<Touching>> for Heard {
                 }
             }
             wl_touch::Event::Cancel => {
+                let seat_id = seat.id();
+                heard
+                    .touch_serials
+                    .retain(|_, (touch_seat, _)| touch_seat.id() != seat_id);
                 cancel_touches(heard, surfaces);
             }
             _ => {}
@@ -1724,36 +1744,6 @@ mod tests {
             .clone()
             .expect("seat 2 data device must remain active");
         assert!(dev_two.is_alive());
-    }
-
-    #[test]
-    fn initial_touch_uses_compositor_mode_and_touch_only_seat_fallback() {
-        let mut harness = SeatHarness::new();
-        let seat_one = harness.add_seat(2);
-        assert!(!harness.heard.initial_touch());
-
-        // Non-Meridian / older compositor fallback: Touch without Pointer -> true.
-        harness.dispatch_capabilities(&seat_one, Capability::Touch);
-        assert!(harness.heard.initial_touch());
-
-        // Pointer advertised alongside Touch -> false without compositor override.
-        harness.dispatch_capabilities(&seat_one, Capability::Touch | Capability::Pointer);
-        assert!(!harness.heard.initial_touch());
-
-        // Compositor input_mode takes precedence over wl_seat capabilities.
-        harness.heard.compositor_touch = Some(true);
-        assert!(harness.heard.initial_touch());
-        harness.heard.compositor_touch = Some(false);
-        harness.dispatch_capabilities(&seat_one, Capability::Touch);
-        assert!(!harness.heard.initial_touch());
-
-        // Removing a pointer seat leaves a touch-only seat in touch fallback.
-        harness.heard.compositor_touch = None;
-        let seat_two = harness.add_seat(3);
-        harness.dispatch_capabilities(&seat_two, Capability::Pointer);
-        assert!(!harness.heard.initial_touch());
-        harness.remove_global(3);
-        assert!(harness.heard.initial_touch());
     }
 
     #[test]

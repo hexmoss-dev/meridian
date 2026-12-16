@@ -264,6 +264,19 @@ impl Display {
         }));
     }
 
+    pub(crate) fn paste_primary(&self) {
+        let weak = Rc::downgrade(&self.0);
+        self.read_primary_text(move |text| {
+            let Some(text) = text else {
+                return;
+            };
+            let Some(shared) = weak.upgrade() else {
+                return;
+            };
+            Display(shared).pasted(text.as_bytes());
+        });
+    }
+
     pub(crate) fn receive(
         &self,
         offer: &WlDataOffer,

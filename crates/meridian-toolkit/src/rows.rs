@@ -24,20 +24,15 @@ use crate::{
 };
 
 pub(crate) fn row_ends() -> f32 {
-    crate::density::density_sized(ROW_ENDS, ROW_ENDS_TOUCH)
+    crate::density::density_metrics().row_ends
 }
 
 /// How tall a row is at least, and how far what is in it is from the row's
 /// top and bottom, and from its sides.
-pub(crate) const ROW: f32 = 44.0;
-const ROW_ENDS: f32 = 6.0;
+#[cfg(all(feature = "testing", feature = "own-drawing"))]
+pub(crate) const ROW: f32 = meridian_style::Density::Default.metrics().row_height;
 pub(crate) const ROW_SIDES: f32 = 14.0;
-const ROW_TOUCH: f32 = 56.0;
-const ROW_ENDS_TOUCH: f32 = 8.0;
 pub(crate) const ROW_SPACING: f32 = 12.0;
-/// The concentric box of a field action icon sitting inside a 34 px entry pill
-/// with a 3 px inset.
-pub(crate) const SUFFIX: f32 = 28.0;
 const INLINE_INSET: f32 = 3.0;
 const INLINE_SPACING: f32 = 2.0;
 const ENTRY_ROW_SPACING: f32 = 6.0;
@@ -74,11 +69,10 @@ pub(crate) fn fill_line<M>(mut line: View<M>, content: View<M>) -> View<M> {
         .color_transition(Spring::QUICK)
 }
 
-/// How tall a row is at least, under a pointer or while the app is used by
-/// touch, for an app's own rows to stand as tall as the toolkit's.
+/// Minimum height of a list, settings, or action row at the active density tier.
 #[must_use]
 pub fn row_height() -> f32 {
-    crate::density::density_sized(ROW, ROW_TOUCH)
+    crate::density::density_metrics().row_height
 }
 
 /// A row of a list, from [`list_row`]: its title, a subtitle under it, and
@@ -275,10 +269,11 @@ pub(crate) fn form_line<M>(title: String, subtitle: String, control: impl IntoVi
 /// middle.
 #[track_caller]
 pub fn suffix<M>(content: impl IntoView<M>) -> View<M> {
+    let metrics = crate::density::density_metrics();
     let content = content.into();
     crate::overlay![content.align(Align::Center, Align::Center)]
-        .min_size(SUFFIX, SUFFIX)
-        .radius(crate::button::SMALL_RADIUS)
+        .min_size(metrics.small_button, metrics.small_button)
+        .radius(metrics.small_button_radius)
         .align(Align::Center, Align::Center)
         .into()
 }
@@ -370,14 +365,18 @@ impl<M> EntryRow<M> {
     }
 }
 
-/// Compacts icon-sized controls to fit concentrically inside the 28 px slot
-/// of a 34 px entry pill without distorting text buttons.
+/// Compacts icon-sized controls to fit concentrically inside the entry pill
+/// without distorting text buttons.
 fn compact_inline<M>(mut view: View<M>) -> View<M> {
+    let metrics = crate::density::density_metrics();
     let [w, h] = view.layout.least;
-    if (28.0..=44.0).contains(&w) && (28.0..=44.0).contains(&h) && (w - h).abs() <= 4.0 {
-        view.layout.least = [SUFFIX, SUFFIX];
+    if (metrics.small_button..=44.0).contains(&w)
+        && (metrics.small_button..=44.0).contains(&h)
+        && (w - h).abs() <= 4.0
+    {
+        view.layout.least = [metrics.small_button, metrics.small_button];
         if let Some(look) = view.look.get_mut() {
-            look.radii = look.radii.map(|r| r.min(crate::button::SMALL_RADIUS));
+            look.radii = look.radii.map(|r| r.min(metrics.small_button_radius));
         }
     }
     view.align(Align::Center, Align::Center)
@@ -410,6 +409,7 @@ impl<M> From<EntryRow<M>> for View<M> {
         .align(Align::Fill, Align::Center)
         .expand_width()
         .into();
+        let metrics = crate::density::density_metrics();
         let mut pill = crate::overlay![
             inner
                 .align(Align::Fill, Align::Center)
@@ -424,8 +424,8 @@ impl<M> From<EntryRow<M>> for View<M> {
                 })
                 .key("field")
         ]
-        .min_size(0.0, SPIN_BUTTON_HEIGHT)
-        .radius(SPIN_BUTTON_RADIUS)
+        .min_size(0.0, metrics.regular_button)
+        .radius(metrics.regular_button_radius)
         .clip()
         .background(Paint::Foreground(0.1))
         .color_transition(Spring::QUICK)
@@ -694,7 +694,9 @@ impl<M: 'static> From<Dropdown<M>> for View<M> {
             flat,
             leading,
         } = dropdown;
-        let height = crate::button::REGULAR;
+        let metrics = crate::density::density_metrics();
+        let height = metrics.regular_button;
+        let radius = metrics.regular_button_radius;
         let mut parts: Vec<View<M>> = Vec::with_capacity(3);
         if let Some(lead) = leading {
             parts.push(lead.align(Align::Center, Align::Center));
@@ -730,7 +732,7 @@ impl<M: 'static> From<Dropdown<M>> for View<M> {
         access.shows.get_or_insert(shown);
         let mut view = button
             .min_size(0.0, height)
-            .radius(meridian_style::control_radius(height))
+            .radius(radius)
             .hover_background(paint::ROW_HOVER)
             .pressed_background(paint::LIST_ROW_PRESSED)
             .color_transition(Spring::QUICK)
@@ -1098,6 +1100,7 @@ impl<M: 'static> Widget for SearchComboRow<M> {
 }
 
 pub(crate) const SPIN_FIELD: f32 = 48.0;
+#[cfg(any(test, all(feature = "testing", feature = "own-drawing")))]
 pub(crate) const SPIN_BUTTON: f32 = crate::button::SMALL;
 pub(crate) const SPIN_SPACING: f32 = 8.0;
 const NESTED_INDENT: f32 = 24.0;
@@ -1286,6 +1289,9 @@ impl<M: 'static> From<SpinRow<M>> for View<M> {
         access.role.get_or_insert(Role::Group);
         access.name.get_or_insert(title.clone());
         access.description.get_or_insert(subtitle.clone());
+        let metrics = crate::density::density_metrics();
+        let button_size = metrics.small_button;
+        let button_radius = metrics.small_button_radius;
         let mut field = crate::overlay![
             number
                 .field(
@@ -1298,8 +1304,8 @@ impl<M: 'static> From<SpinRow<M>> for View<M> {
                 .align(Align::Fill, Align::Center)
                 .margin(Insets::x(8.0))
         ]
-        .min_size(SPIN_FIELD, SPIN_BUTTON)
-        .radius(crate::button::SMALL_RADIUS)
+        .min_size(SPIN_FIELD, button_size)
+        .radius(button_radius)
         .clip()
         .background(Paint::Foreground(0.1))
         .focus_within()
@@ -1311,8 +1317,8 @@ impl<M: 'static> From<SpinRow<M>> for View<M> {
         let step = |name: &str, by: f64| {
             number
                 .step(name, by)
-                .min_size(SPIN_BUTTON, SPIN_BUTTON)
-                .radius(crate::button::SMALL_RADIUS)
+                .min_size(button_size, button_size)
+                .radius(button_radius)
                 .align(Align::Center, Align::Center)
                 .background(Paint::Foreground(0.1))
                 .hover_background(Paint::Foreground(0.15))
@@ -1358,7 +1364,7 @@ fn step_name(icon: &str) -> String {
     }
 }
 
-pub(crate) const SPIN_BUTTON_HEIGHT: f32 = 34.0;
+#[cfg(all(feature = "testing", feature = "own-drawing"))]
 pub(crate) const SPIN_BUTTON_RADIUS: f32 = crate::button::REGULAR_RADIUS;
 pub(crate) const SPIN_BUTTON_STEP: f32 = 32.0;
 pub(crate) const SPIN_BUTTON_TEXT: f32 = 14.0;
@@ -1381,10 +1387,11 @@ pub fn spin_button<M: 'static>(
     steps: Steps,
     set: impl Fn(f64) -> M + 'static,
 ) -> SpinButton<M> {
+    let metrics = crate::density::density_metrics();
     SpinButton {
         pill: crate::row(Vec::<View<M>>::new())
-            .min_size(0.0, SPIN_BUTTON_HEIGHT)
-            .radius(SPIN_BUTTON_RADIUS)
+            .min_size(0.0, metrics.regular_button)
+            .radius(metrics.regular_button_radius)
             .clip()
             .background(Paint::Foreground(0.1))
             .focus_within()
@@ -1900,10 +1907,11 @@ pub fn search_entry<M: 'static>(
     } else {
         placeholder
     };
+    let metrics = crate::density::density_metrics();
     SearchEntry {
         pill: crate::overlay(Vec::<View<M>>::new())
-            .min_size(0.0, SPIN_BUTTON_HEIGHT)
-            .radius(SPIN_BUTTON_RADIUS)
+            .min_size(0.0, metrics.regular_button)
+            .radius(metrics.regular_button_radius)
             .clip()
             .background(Paint::Foreground(0.1))
             .focus_within()
@@ -3154,5 +3162,89 @@ mod tests {
             return crate::input::id_of(node);
         }
         node.children.iter().find_map(find_entry_id)
+    }
+
+    fn assert_density_controls(tier: meridian_style::Density) {
+        use crate::{Widget, view::Align};
+
+        let expected = tier.metrics();
+        let drop_view: crate::View<()> = super::dropdown(["One", "Two"], 0, |_| ()).into();
+        let drop_root = drawn(
+            crate::column![drop_view.align(Align::Start, Align::Start).key("drop")],
+            300.0,
+            100.0,
+        );
+        let drop_node = keyed(&drop_root, Key::of("drop")).expect("dropdown");
+        assert_eq!(drop_node.place.height, expected.regular_button);
+        assert_eq!(drop_node.look.radii, [expected.regular_button_radius; 4]);
+
+        let spin_row_node = drawn(
+            super::spin_row("Port", 8.0, Steps::new(0.0, 48.0, 1.0), |_| ()),
+            600.0,
+            200.0,
+        );
+        let field = keyed(&spin_row_node, Key::of("field")).expect("spin_row field");
+        assert_eq!(field.place.height, expected.small_button);
+        assert_eq!(field.look.radii, [expected.small_button_radius; 4]);
+        for name in ["list-remove-symbolic", "list-add-symbolic"] {
+            let btn = keyed(&spin_row_node, Key::of(name)).expect(name);
+            assert_eq!(
+                (btn.place.width, btn.place.height),
+                (expected.small_button, expected.small_button)
+            );
+            assert_eq!(btn.look.radii, [expected.small_button_radius; 4]);
+        }
+
+        let entry_row_node = drawn(
+            super::entry_row("Name", crate::entry::<()>("Alice")),
+            400.0,
+            200.0,
+        );
+        let pill = keyed(&entry_row_node, Key::of("pill")).expect("entry_row pill");
+        assert_eq!(pill.place.height, expected.regular_button);
+        assert_eq!(pill.look.radii, [expected.regular_button_radius; 4]);
+
+        let spin_btn_root = drawn(
+            crate::column![
+                super::spin_button(1.0, Steps::new(0.0, 10.0, 1.0), |_| ())
+                    .align(Align::Start, Align::Start)
+                    .key("spin-btn")
+            ],
+            240.0,
+            100.0,
+        );
+        let spin_btn_node = keyed(&spin_btn_root, Key::of("spin-btn")).expect("spin_button");
+        assert_eq!(spin_btn_node.place.height, expected.regular_button);
+        assert_eq!(
+            spin_btn_node.look.radii,
+            [expected.regular_button_radius; 4]
+        );
+
+        let search_root = drawn(
+            crate::column![
+                super::search_entry("q", "Search", |_| ())
+                    .align(Align::Fill, Align::Start)
+                    .key("search")
+            ],
+            300.0,
+            100.0,
+        );
+        let search_node = keyed(&search_root, Key::of("search")).expect("search_entry");
+        assert_eq!(search_node.place.height, expected.regular_button);
+        assert_eq!(search_node.look.radii, [expected.regular_button_radius; 4]);
+        let clear = keyed(search_node, Key::of("clear")).expect("search clear button");
+        assert_eq!(
+            (clear.place.width, clear.place.height),
+            (expected.small_button, expected.small_button)
+        );
+    }
+
+    #[test]
+    fn dropdown_spin_row_and_field_controls_follow_density_metrics() {
+        use meridian_style::Density;
+
+        for tier in [Density::Compact, Density::Default, Density::Comfortable] {
+            crate::density::with_density(tier, || assert_density_controls(tier));
+        }
     }
 }

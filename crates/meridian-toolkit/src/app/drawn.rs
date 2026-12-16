@@ -40,14 +40,6 @@ impl Drawn {
         }
     }
 
-    pub(super) fn has_active_presses(&self) -> bool {
-        self.fingers.has_active_presses()
-            || self
-                .popups
-                .iter()
-                .any(|popup| popup.drawn.has_active_presses())
-    }
-
     fn dismiss_matching<M: Clone>(
         &mut self,
         root: &mut Node<M>,
@@ -81,7 +73,9 @@ impl Drawn {
     }
 
     fn dismiss_ungrabbed<M: Clone>(&mut self, root: &mut Node<M>, told: &mut Vec<M>) {
-        self.dismiss_matching(root, told, |popup| !popup.grabs && popup.interactive);
+        self.dismiss_matching(root, told, |popup| {
+            !popup.grabs && (popup.interactive || popup.deferred_touch.is_some())
+        });
     }
 
     fn sync_deferred_popups<M: Clone>(
@@ -115,7 +109,10 @@ impl Drawn {
         }
         if let Input::Up { by } = *input {
             for popup in &mut self.popups {
-                if popup.deferred_touch == Some(by) && !self.fingers.is_pressed(by) {
+                if !popup.dismissed
+                    && popup.deferred_touch == Some(by)
+                    && !self.fingers.is_pressed(by)
+                {
                     popup.deferred_touch = None;
                     popup.interactive = true;
                     popup.surface.register_menu();
@@ -180,14 +177,34 @@ impl Drawn {
         true
     }
 
-    fn open_pressed<M: Clone>(&mut self, root: &mut Node<M>, touch: bool) -> bool {
+    fn with_active_style<R>(&self, f: impl FnOnce() -> R) -> R {
+        match &self.style {
+            Some(style) => crate::density::with_style(style, f),
+            None => f(),
+        }
+    }
+
+    fn open_pressed<M: Clone + 'static>(&mut self, root: &mut Node<M>) -> bool {
         let mut any = false;
-        crate::density::with_touch(touch, || {
-            for id in std::mem::take(&mut self.fingers.pressed.opened) {
+        let opened_fingers = std::mem::take(&mut self.fingers.pressed.opened);
+        let opened_focus = std::mem::take(&mut self.focus.pressed.opened);
+        let context_menus: Vec<_> = std::mem::take(&mut self.fingers.pressed.context_menus)
+            .into_iter()
+            .chain(std::mem::take(&mut self.focus.pressed.context_menus))
+            .collect();
+        self.with_active_style(|| {
+            for id in opened_fingers {
                 any |= root.open_popover(id, false);
             }
-            for id in std::mem::take(&mut self.focus.pressed.opened) {
+            for id in opened_focus {
                 any |= root.open_popover(id, true);
+            }
+            for menu in context_menus {
+                any |= if menu.builtin_text {
+                    root.open_text_context_menu(menu, &self.text_actions)
+                } else {
+                    root.open_context_menu(menu)
+                };
             }
         });
         for (id, page) in std::mem::take(&mut self.fingers.pressed.switches)
@@ -208,13 +225,74 @@ impl Drawn {
         {
             any |= root.toggle_expand(id);
         }
-        for menu in std::mem::take(&mut self.fingers.pressed.context_menus)
-            .into_iter()
-            .chain(std::mem::take(&mut self.focus.pressed.context_menus))
-        {
-            any |= root.open_context_menu(menu, touch);
-        }
         any
+    }
+
+    fn record_clip<M>(&mut self, clip: Option<Clip>, heard: &mut Heard<'_, M>) {
+        if let Some(Clip::Paste(id)) = clip {
+            self.pasting = Some(id);
+        }
+        heard.clips.extend(clip);
+        heard
+            .clips
+            .extend(self.focus.take_primary().map(Clip::Primary));
+    }
+
+    fn route_touch_text<M: Clone>(
+        &mut self,
+        (input, at): (&Input, Instant),
+        root: &mut Node<M>,
+        heard: &mut Heard<'_, M>,
+    ) -> focus::TouchConsume {
+        let style = self.style.as_ref();
+        match *input {
+            Input::Down {
+                by: finger @ Finger::Touch(_),
+                x,
+                y,
+                ..
+            } => {
+                let consumed =
+                    self.focus
+                        .touch_down(root, finger, (x, y), at, heard.typesetter, style);
+                heard.felt.extend(self.focus.take_touch_felt());
+                heard
+                    .clips
+                    .extend(self.focus.take_primary().map(Clip::Primary));
+                consumed
+            }
+            Input::Moved {
+                by: finger @ Finger::Touch(_),
+                x,
+                y,
+            } => {
+                let consumed = self
+                    .focus
+                    .touch_moved(root, finger, (x, y), heard.typesetter);
+                heard
+                    .clips
+                    .extend(self.focus.take_primary().map(Clip::Primary));
+                consumed
+            }
+            Input::Up {
+                by: finger @ Finger::Touch(_),
+            } => {
+                let (consumed, clip) =
+                    self.focus
+                        .touch_up(root, finger, at, heard.typesetter, style, heard.told);
+                self.record_clip(clip, heard);
+                consumed
+            }
+            Input::Cancelled => {
+                self.focus.touch_cancelled();
+                focus::TouchConsume::PassThrough
+            }
+            Input::Scroll { .. } => {
+                self.focus.on_scroll();
+                focus::TouchConsume::PassThrough
+            }
+            _ => focus::TouchConsume::PassThrough,
+        }
     }
 
     fn route<M: Clone>(
@@ -223,9 +301,6 @@ impl Drawn {
         root: &mut Node<M>,
         heard: &mut Heard<'_, M>,
     ) {
-        if let Some(touch) = crate::density::used_by_touch(input) {
-            *heard.used_by_touch = Some(touch);
-        }
         let typesetter = &mut *heard.typesetter;
         match input {
             Input::Focused(on) => {
@@ -240,6 +315,9 @@ impl Drawn {
                     self.pasting = Some(id);
                 }
                 heard.clips.extend(clip);
+                heard
+                    .clips
+                    .extend(self.focus.take_primary().map(Clip::Primary));
             }
             Input::Pasted(pasted) => {
                 if let Some(id) = self.pasting.take() {
@@ -259,6 +337,7 @@ impl Drawn {
                 }
             }
             &Input::Down { by, x, y, keys } => {
+                self.pasting = None;
                 if self.focus.pressed(
                     root,
                     (x, y),
@@ -269,12 +348,20 @@ impl Drawn {
                 ) {
                     self.text_input.pressed();
                 }
+                heard
+                    .clips
+                    .extend(self.focus.take_primary().map(Clip::Primary));
             }
             &Input::Moved {
                 by: Finger::Pointer,
                 x,
                 y,
-            } => self.focus.pointed(root, (x, y), typesetter),
+            } => {
+                self.focus.pointed(root, (x, y), typesetter);
+                heard
+                    .clips
+                    .extend(self.focus.take_primary().map(Clip::Primary));
+            }
             Input::Up { by } => {
                 self.closed_by_press = false;
                 if *by == Finger::Pointer {
@@ -293,6 +380,7 @@ impl Drawn {
     }
 
     fn open_secondary<M: Clone>(&mut self, root: &Node<M>, (x, y): (f32, f32), told: &mut Vec<M>) {
+        self.focus.dismiss_touch();
         match input::secondary(root, x, y) {
             Some(input::Secondary::Tell(message)) => told.push(message),
             Some(input::Secondary::Menu(id, local)) => {
@@ -304,6 +392,20 @@ impl Drawn {
                         local,
                         keyed: false,
                         touch: None,
+                        builtin_text: false,
+                    });
+            }
+            Some(input::Secondary::TextMenu(id, local)) => {
+                self.focus.focus_silent(id);
+                self.fingers
+                    .pressed
+                    .context_menus
+                    .push(input::ContextMenuOpen {
+                        id,
+                        local,
+                        keyed: false,
+                        touch: None,
+                        builtin_text: true,
                     });
             }
             None => {}
@@ -332,7 +434,13 @@ impl Drawn {
                 }
             }
             Input::Middle { x, y } => {
-                heard.told.extend(input::middle(root, (x, y)));
+                if let Some(message) = input::middle(root, (x, y)) {
+                    heard.told.push(message);
+                } else if let Some(id) = self.focus.middle_pressed(root, (x, y), heard.typesetter) {
+                    self.text_input.pressed();
+                    self.pasting = Some(id);
+                    heard.clips.push(Clip::PastePrimary(id));
+                }
             }
             _ => {}
         }
@@ -427,7 +535,7 @@ impl Drawn {
         rest
     }
 
-    pub(super) fn take<M: Clone>(
+    pub(super) fn take<M: Clone + 'static>(
         &mut self,
         surface: &dyn Showing,
         (root, gone): (&mut Node<M>, &mut Vec<Node<M>>),
@@ -475,37 +583,41 @@ impl Drawn {
                 continue;
             };
             if closed.is_empty() {
-                if let Input::Down { x, y, .. }
-                | Input::Secondary { x, y }
-                | Input::Middle { x, y } = input
+                if self.route_touch_text((&input, at), root, heard)
+                    == focus::TouchConsume::PassThrough
                 {
-                    input::pressed_within(root, input::Frame::SURFACE, (x, y), heard.told);
+                    if let Input::Down { x, y, .. }
+                    | Input::Secondary { x, y }
+                    | Input::Middle { x, y } = input
+                    {
+                        input::pressed_within(root, input::Frame::SURFACE, (x, y), heard.told);
+                    }
+                    self.route((&input, at), root, heard);
+                    if let Input::Key(keystroke) = &input
+                        && heard.told.len() == telling
+                        && closes_menu_key(
+                            keystroke,
+                            is_submenu,
+                            !self.focus.pressed.switches.is_empty(),
+                        )
+                    {
+                        self.escaped = true;
+                        heard.told.extend(escaped.cloned());
+                    }
+                    self.submenu_hover_input(root, &input, heard.now, heard.told);
+                    let mut lifts = Vec::new();
+                    let _ = self
+                        .fingers
+                        .take(root, &input, at, heard.now, heard.told, &mut lifts);
+                    self.sync_deferred_popups(root, &input, !lifts.is_empty(), heard.told);
+                    self.route_pointer_buttons(&input, root, heard);
+                    let origin = surface.wl_surface();
+                    heard
+                        .lifts
+                        .extend(lifts.into_iter().map(|lift| (lift, origin.clone())));
+                    self.picked |= std::mem::take(&mut self.fingers.pressed.picked)
+                        | std::mem::take(&mut self.focus.pressed.picked);
                 }
-                self.route((&input, at), root, heard);
-                if let Input::Key(keystroke) = &input
-                    && heard.told.len() == telling
-                    && closes_menu_key(
-                        keystroke,
-                        is_submenu,
-                        !self.focus.pressed.switches.is_empty(),
-                    )
-                {
-                    self.escaped = true;
-                    heard.told.extend(escaped.cloned());
-                }
-                self.submenu_hover_input(root, &input, heard.now, heard.told);
-                let mut lifts = Vec::new();
-                let _ = self
-                    .fingers
-                    .take(root, &input, at, heard.now, heard.told, &mut lifts);
-                self.sync_deferred_popups(root, &input, !lifts.is_empty(), heard.told);
-                self.route_pointer_buttons(&input, root, heard);
-                let origin = surface.wl_surface();
-                heard
-                    .lifts
-                    .extend(lifts.into_iter().map(|lift| (lift, origin.clone())));
-                self.picked |= std::mem::take(&mut self.fingers.pressed.picked)
-                    | std::mem::take(&mut self.focus.pressed.picked);
             } else {
                 self.closed_by_press = matches!(input, Input::Secondary { .. });
                 let _ = self.fingers.rest(root, &input, heard.now);
@@ -527,20 +639,56 @@ impl Drawn {
             // What comes after input the component is told of, or that
             // opened a popover, goes to its views as they are once it has
             // changed them, as a key typed after Enter moved the focus.
-            let opened = self.open_pressed(root, heard.used_by_touch.unwrap_or(heard.touch));
+            let opened = self.open_pressed(root);
             if (heard.told.len() > telling || opened) && inputs.len() > 0 {
                 surface.put_back(inputs.collect());
                 *heard.more = true;
                 break;
             }
         }
-        let held = self.fingers.tick(root, heard.now, heard.told);
-        self.submenu_hover_tick(root, heard.now, heard.told, heard.wakes);
-        let _ = self.open_pressed(root, heard.used_by_touch.unwrap_or(heard.touch));
-        heard.wakes.extend(held);
-        heard.felt.append(&mut self.fingers.felt);
-        self.take_popups(root, heard);
+        self.finish_input_turn(surface, root, heard);
         settled
+    }
+
+    fn finish_input_turn<M: Clone + 'static>(
+        &mut self,
+        surface: &dyn Showing,
+        root: &mut Node<M>,
+        heard: &mut Heard<'_, M>,
+    ) {
+        let held = self.fingers.tick(root, heard.now, heard.told);
+        let selecting = self
+            .focus
+            .tick(root, heard.now, heard.typesetter, heard.told);
+        if let Some(finger) = self.focus.take_cancelled_finger() {
+            self.fingers.cancel_finger(finger);
+        }
+        self.submenu_hover_tick(root, heard.now, heard.told, heard.wakes);
+        let _ = self.open_pressed(root);
+        heard.wakes.extend(held);
+        heard.wakes.extend(selecting);
+        heard
+            .clips
+            .extend(self.focus.take_primary().map(Clip::Primary));
+        heard.felt.append(&mut self.fingers.felt);
+        heard.felt.extend(self.focus.take_touch_felt());
+        self.take_popups(root, heard);
+        self.drain_text_actions(root, heard);
+        surface.set_text_loupe(self.focus.text_loupe());
+    }
+
+    fn drain_text_actions<M: Clone>(&mut self, root: &mut Node<M>, heard: &mut Heard<'_, M>) {
+        let actions = std::mem::take(&mut *self.text_actions.borrow_mut());
+        for (id, action) in actions {
+            let clip = self.focus.perform_text_action(root, id, action, heard.told);
+            if let Some(Clip::Paste(target)) = clip {
+                self.pasting = Some(target);
+            }
+            heard.clips.extend(clip);
+            heard
+                .clips
+                .extend(self.focus.take_primary().map(Clip::Primary));
+        }
     }
 
     fn submenu_hover_input<M: Clone>(
@@ -675,7 +823,7 @@ impl Drawn {
         }
     }
 
-    fn take_popups<M: Clone>(&mut self, root: &mut Node<M>, heard: &mut Heard<'_, M>) {
+    fn take_popups<M: Clone + 'static>(&mut self, root: &mut Node<M>, heard: &mut Heard<'_, M>) {
         let mut closing = Vec::new();
         for popup in &mut self.popups {
             if let Some(popover) = popover(root, popup.anchor) {
@@ -801,6 +949,12 @@ impl Drawn {
         }
         self.fingers.mark(root);
         self.focus.mark(root);
+        self.focus.set_touch_viewport(meridian_canvas::Rect {
+            x: on.content.x,
+            y: on.content.y,
+            width: on.content.width,
+            height: on.content.height,
+        });
         if self.text_input.tell(root, &self.focus, typesetter) {
             display.flush();
         }
@@ -853,13 +1007,16 @@ impl Drawn {
             if scheme_changed {
                 drawing.cancel_transitions(root);
             }
+            let pre_draw_scroll = self.focus.touch_scroll_signature(root);
             let (drawn, faded) = drawing.root(root, fade);
+            finish_touch_overlay(
+                (&mut self.focus, &mut self.touch_overlay, &mut self.root),
+                &mut drawing,
+                root,
+                (drawn, on.shows, pre_draw_scroll),
+                style,
+            );
             self.blinks_until = drawing.blinks_until;
-            let drawn = on.shows.then_some(drawn);
-            if self.root != drawn {
-                edits.push(Edit::Root(drawn));
-                self.root = drawn;
-            }
             asking.finish(display);
             faded
         };
@@ -868,6 +1025,8 @@ impl Drawn {
             on.surface.edit(&edits);
         }
         on.surface.want_cursor(self.fingers.cursor(root));
+        on.surface
+            .set_text_loupe(on.shows.then(|| self.focus.text_loupe()).flatten());
         self.ids.sent();
         self.content_origin = (on.content.x, on.content.y);
         self.popovers(on.parent, on.content, root, display, typesetter, style);
@@ -1063,22 +1222,17 @@ impl Popup {
         popover.gone.clear();
         let dismissible = popover.options.dismissed.is_some() || popover.options.owned;
         // A menu opened from the keyboard holds it as one clicked open does;
-        // a cascading submenu inherits its parent menu's grab serial so even a
-        // hover-opened submenu takes the nested grab cleanly without grabbing
-        // over an ungrabbed parent.
-        let grabbing = if deferred_touch.is_some() {
+        // any child popup of a popup inherits its parent's grab serial so a
+        // popover opened inside an ungrabbed touch popup never grabs over an
+        // ungrabbed parent (which would trigger NotTheTopmostPopup).
+        let grabbing = if deferred_touch.is_some() || !dismissible {
             None
-        } else if popover.options.submenu
-            && let Parent::Popup(parent_popup) = parent
-        {
-            parent_popup.grab()
-        } else if dismissible {
-            match parent {
-                Parent::Layer(_) => display.last_input(),
-                Parent::Window(_) | Parent::Popup(_) => display.popup_grab(),
-            }
         } else {
-            None
+            match parent {
+                Parent::Popup(parent_popup) => parent_popup.grab(),
+                Parent::Layer(_) => display.last_input(),
+                Parent::Window(_) => display.popup_grab(),
+            }
         };
         let interactive = dismissible && !popover.options.passive && deferred_touch.is_none();
         let mut drawn = Drawn::default();
@@ -1277,6 +1431,47 @@ fn anchored<M>(node: &Node<M>, parent: Frame, anchors: &mut Vec<(NodeId, Bounds)
     }
 }
 
+fn finish_touch_overlay<M: 'static>(
+    (focus, overlay, current_root): (
+        &mut focus::Focus,
+        &mut crate::draw::TouchOverlay,
+        &mut Option<NodeId>,
+    ),
+    drawing: &mut Drawing<'_>,
+    root: &mut Node<M>,
+    (content_root, shows, pre_draw_scroll): (NodeId, bool, Option<u64>),
+    style: &Style,
+) {
+    focus.refresh_touch_scroll_after_draw(root, pre_draw_scroll);
+    let drawn = if shows {
+        let touch_bar_node = focus.sync_touch_layout(root, drawing.typesetter, Some(style));
+        let bar =
+            touch_bar_node
+                .zip(focus.touch_bar())
+                .map(|(node, layout)| crate::draw::TouchBarDraw {
+                    node,
+                    layout,
+                    pressed: focus.touch_bar_pressed(),
+                });
+        drawing.apply_touch_overlay(
+            overlay,
+            content_root,
+            current_root,
+            focus.touch_handles(),
+            bar,
+            style.accent.background,
+        )
+    } else {
+        drawing.clear_touch_overlay(overlay, current_root);
+        content_root
+    };
+    let target_root = shows.then_some(drawn);
+    if *current_root != target_root {
+        drawing.edits.push(Edit::Root(target_root));
+        *current_root = target_root;
+    }
+}
+
 #[cfg(test)]
 mod submenu_tests {
     use super::in_safe_triangle;
@@ -1307,7 +1502,6 @@ mod submenu_tests {
         let mut taking = None;
         let mut more = false;
         let mut felt = Vec::new();
-        let mut used_by_touch = None;
         let mut heard = crate::app::Heard {
             now,
             typesetter,
@@ -1318,8 +1512,6 @@ mod submenu_tests {
             taking: &mut taking,
             more: &mut more,
             felt: &mut felt,
-            used_by_touch: &mut used_by_touch,
-            touch: false,
         };
         drawn_state.route((input, now), root, &mut heard);
         let mut local_lifts = Vec::new();
@@ -1502,10 +1694,10 @@ mod submenu_tests {
             view::{Finger, Modifiers, View, empty},
         };
 
-        let seen_touch = Rc::new(Cell::new(None));
-        let recorded = Rc::clone(&seen_touch);
+        let seen_density = Rc::new(Cell::new(None));
+        let recorded = Rc::clone(&seen_density);
         let view: View<()> = empty().min_size(100.0, 100.0).context_menu(move || {
-            recorded.set(Some(crate::touch_density()));
+            recorded.set(Some(crate::density()));
             empty()
         });
         let mut root = drawn(view, 100.0, 100.0);
@@ -1513,9 +1705,8 @@ mod submenu_tests {
         let now = Instant::now();
         let mut typesetter = Typesetter::default();
 
-        // Pointer right-click while thread-local touch density is still true
-        // must build the menu with pointer density and pointer clearance.
-        crate::density::with_touch(true, || {
+        // Pointer right-click keeps static density and pointer clearance.
+        crate::density::with_density(meridian_style::Density::Comfortable, || {
             let _ = dispatch_input(
                 &mut drawn_state,
                 &mut root,
@@ -1523,17 +1714,19 @@ mod submenu_tests {
                 now,
                 &Input::Secondary { x: 40.0, y: 40.0 },
             );
-            assert!(drawn_state.open_pressed(&mut root, false));
+            assert!(drawn_state.open_pressed(&mut root));
         });
-        assert_eq!(seen_touch.get(), Some(false));
+        assert_eq!(
+            seen_density.get(),
+            Some(meridian_style::Density::Comfortable)
+        );
         let popover = root.popover.as_ref().expect("pointer context menu opened");
         assert_eq!(popover.options.offset, crate::menu::FROM_POINT);
         assert_eq!(popover.touch_finger, None);
         root.popover = None;
 
-        // Touch long-press while thread-local touch density is false must build
-        // the menu with touch density, touch clearance, and originating finger.
-        crate::density::with_touch(false, || {
+        // Touch long-press keeps static density while applying touch fingertip clearance and finger tracking.
+        crate::density::with_density(meridian_style::Density::Compact, || {
             let finger = Finger::Touch(3);
             let _ = dispatch_input(
                 &mut drawn_state,
@@ -1553,8 +1746,8 @@ mod submenu_tests {
                 now + std::time::Duration::from_secs(1),
                 &mut told,
             );
-            assert!(drawn_state.open_pressed(&mut root, false));
-            assert_eq!(seen_touch.get(), Some(true));
+            assert!(drawn_state.open_pressed(&mut root));
+            assert_eq!(seen_density.get(), Some(meridian_style::Density::Compact));
             let popover = root.popover.as_ref().expect("touch context menu opened");
             assert_eq!(popover.options.offset, crate::menu::FROM_POINT_TOUCH);
             assert_eq!(popover.touch_finger, Some(finger));
@@ -1606,7 +1799,7 @@ mod submenu_tests {
             now,
             &Input::Secondary { x: 60.0, y: 60.0 },
         );
-        assert!(drawn_state.open_pressed(&mut root, false));
+        assert!(drawn_state.open_pressed(&mut root));
         let popover = root.popover.as_ref().expect("context menu opened");
         assert_eq!(
             popover
@@ -1693,7 +1886,6 @@ mod submenu_tests {
         let mut taking = None;
         let mut more = false;
         let mut felt = Vec::new();
-        let mut used_by_touch = None;
         let mut heard = crate::app::Heard {
             now,
             typesetter: &mut typesetter,
@@ -1704,8 +1896,6 @@ mod submenu_tests {
             taking: &mut taking,
             more: &mut more,
             felt: &mut felt,
-            used_by_touch: &mut used_by_touch,
-            touch: false,
         };
         let _ = drawn_state.take(&showing, (root, &mut gone), None, false, &mut heard);
         wakes
@@ -1954,5 +2144,538 @@ mod submenu_tests {
         let _ = take_wakes(&mut drawn_state, &mut root, Vec::new(), now + TOOLTIP_WAIT);
         drawn_state.tooltips(&mut root, &style);
         assert!(root.children[0].tooltip.is_none());
+    }
+
+    fn write_wl_global(
+        stream: &mut std::os::unix::net::UnixStream,
+        registry: u32,
+        name: u32,
+        interface: &str,
+        version: u32,
+    ) {
+        use std::io::Write;
+
+        let len = interface.len() + 1;
+        let padded = (len + 3) & !3;
+        let size = u32::try_from(8 + 4 + 4 + padded + 4).expect("global size");
+        let mut msg = Vec::with_capacity(size as usize);
+        msg.extend_from_slice(&registry.to_ne_bytes());
+        msg.extend_from_slice(&(size << 16).to_ne_bytes());
+        msg.extend_from_slice(&name.to_ne_bytes());
+        msg.extend_from_slice(&u32::try_from(len).expect("str len").to_ne_bytes());
+        msg.extend_from_slice(interface.as_bytes());
+        msg.resize(msg.len() + (padded - interface.len()), 0);
+        msg.extend_from_slice(&version.to_ne_bytes());
+        let _ = stream.write_all(&msg);
+    }
+
+    type PopupStubServer = (
+        std::os::unix::net::UnixStream,
+        std::sync::Arc<std::sync::Mutex<Vec<(u32, u32)>>>,
+        std::thread::JoinHandle<()>,
+    );
+
+    fn spawn_popup_stub_server() -> PopupStubServer {
+        use std::io::{Read, Write};
+        use std::sync::{Arc, Mutex};
+
+        let (client, mut server) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+        let grabs = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&grabs);
+        let thread = std::thread::spawn(move || {
+            let mut header = [0_u8; 8];
+            let mut payload = Vec::new();
+            let (mut reg_id, mut wm_base_id) = (None, None);
+            let mut xdg_surfaces = Vec::new();
+            let mut xdg_popups = Vec::new();
+            while server.read_exact(&mut header).is_ok() {
+                let object = u32::from_ne_bytes(header[0..4].try_into().expect("obj"));
+                let word = u32::from_ne_bytes(header[4..8].try_into().expect("word"));
+                let size = (word >> 16) as usize;
+                let opcode = word & 0xFFFF;
+                if size < 8 {
+                    break;
+                }
+                payload.resize(size - 8, 0);
+                if server.read_exact(&mut payload).is_err() {
+                    break;
+                }
+                if object == 1 && opcode == 1 && payload.len() >= 4 {
+                    let reg = u32::from_ne_bytes(payload[0..4].try_into().expect("reg"));
+                    reg_id = Some(reg);
+                    write_wl_global(&mut server, reg, 1, "wl_compositor", 4);
+                    write_wl_global(&mut server, reg, 2, "xdg_wm_base", 3);
+                    write_wl_global(&mut server, reg, 3, "meridian_canvas_manager_v1", 11);
+                    write_wl_global(&mut server, reg, 4, "wl_seat", 5);
+                } else if object == 1 && opcode == 0 && payload.len() >= 4 {
+                    let cb = u32::from_ne_bytes(payload[0..4].try_into().expect("cb"));
+                    let mut reply = Vec::with_capacity(24);
+                    reply.extend_from_slice(&cb.to_ne_bytes());
+                    reply.extend_from_slice(&(12_u32 << 16).to_ne_bytes());
+                    reply.extend_from_slice(&0_u32.to_ne_bytes());
+                    reply.extend_from_slice(&1_u32.to_ne_bytes());
+                    reply.extend_from_slice(&((12_u32 << 16) | 1).to_ne_bytes());
+                    reply.extend_from_slice(&cb.to_ne_bytes());
+                    let _ = server.write_all(&reply);
+                } else if Some(object) == reg_id && opcode == 0 && payload.len() >= 8 {
+                    let name = u32::from_ne_bytes(payload[0..4].try_into().expect("name"));
+                    let tail = payload.len() - 4;
+                    let new_id = u32::from_ne_bytes(payload[tail..].try_into().expect("id"));
+                    if name == 2 {
+                        wm_base_id = Some(new_id);
+                    }
+                } else if Some(object) == wm_base_id && opcode == 2 && payload.len() >= 4 {
+                    xdg_surfaces.push(u32::from_ne_bytes(payload[0..4].try_into().expect("xdg")));
+                } else if xdg_surfaces.contains(&object) && opcode == 2 && payload.len() >= 4 {
+                    xdg_popups.push(u32::from_ne_bytes(payload[0..4].try_into().expect("popup")));
+                } else if xdg_popups.contains(&object) && opcode == 1 && payload.len() >= 8 {
+                    let serial = u32::from_ne_bytes(payload[4..8].try_into().expect("serial"));
+                    recorded.lock().expect("grabs").push((object, serial));
+                }
+            }
+        });
+        (client, grabs, thread)
+    }
+
+    fn dummy_placement() -> crate::surface::Placement {
+        crate::surface::Placement {
+            anchor: (0, 0, 10, 10),
+            size: (80, 40),
+            side: crate::view::Side::Bottom,
+            align: crate::view::Align::Start,
+            offset: (0, 0),
+            pointer: false,
+        }
+    }
+
+    fn dismissible_popover<M>(dismissed: M, submenu: bool) -> crate::tree::Popover<M> {
+        crate::tree::Popover {
+            side: crate::view::Side::Bottom,
+            options: crate::view::PopoverOptions {
+                dismissed: Some(dismissed),
+                submenu,
+                ..crate::view::PopoverOptions::default()
+            },
+            root: crate::tree::Node::new(crate::view::empty()),
+            gone: Vec::new(),
+            keyed: false,
+            at: None,
+            lazy: false,
+            builtin_text: false,
+            touch_finger: None,
+        }
+    }
+
+    fn test_node_id(raw: u32) -> meridian_canvas::NodeId {
+        meridian_canvas::NodeId(std::num::NonZeroU32::new(raw).expect("non-zero id"))
+    }
+
+    #[test]
+    fn child_popup_inherits_parent_grab_even_when_not_a_submenu() {
+        use crate::{
+            app::Popup,
+            display::Display,
+            surface::{Parent, WindowOptions, WindowSurface},
+            view::Finger,
+        };
+
+        let _loop = meridian_loop::Loop::new().expect("loop");
+        let (client, grabs, server) = spawn_popup_stub_server();
+        let display = Display::from_socket(client).expect("display");
+        {
+            let shared = display.shared();
+            let mut heard = shared.heard.borrow_mut();
+            let seat = heard.seats[0].clone();
+            heard.grab_serial = Some((seat, 77));
+        }
+        let window = WindowSurface::new(&display, &WindowOptions::default(), (0, 0), (0, 0), None);
+
+        // Ungrabbed parent popup (e.g. deferred touch context menu) with a
+        // non-submenu dismissible child popover: child must NOT grab.
+        let mut parent_pop = dismissible_popover(1_u8, false);
+        let ungrabbed_parent = Popup::new(
+            test_node_id(1),
+            dummy_placement(),
+            &mut parent_pop,
+            (&display, Parent::Window(&window)),
+            Some(Finger::Touch(1)),
+            true,
+        );
+        assert!(!ungrabbed_parent.grabs);
+
+        let mut child_pop = dismissible_popover(2_u8, false);
+        let child_of_ungrabbed = Popup::new(
+            test_node_id(2),
+            dummy_placement(),
+            &mut child_pop,
+            (&display, Parent::Popup(&ungrabbed_parent.surface)),
+            None,
+            false,
+        );
+        display.roundtrip();
+        assert!(
+            !child_of_ungrabbed.grabs,
+            "non-submenu popover under an ungrabbed parent must not grab"
+        );
+        assert!(
+            grabs.lock().expect("grabs").is_empty(),
+            "no xdg_popup::grab request may be sent over an ungrabbed parent"
+        );
+
+        // Grabbed parent popup with a non-submenu dismissible child popover:
+        // child inherits the parent's grab serial.
+        let mut grabbed_parent_pop = dismissible_popover(3_u8, false);
+        let grabbed_parent = Popup::new(
+            test_node_id(3),
+            dummy_placement(),
+            &mut grabbed_parent_pop,
+            (&display, Parent::Window(&window)),
+            None,
+            false,
+        );
+        assert!(grabbed_parent.grabs);
+
+        let mut child_pop_grabbed = dismissible_popover(4_u8, false);
+        let child_of_grabbed = Popup::new(
+            test_node_id(4),
+            dummy_placement(),
+            &mut child_pop_grabbed,
+            (&display, Parent::Popup(&grabbed_parent.surface)),
+            None,
+            false,
+        );
+        display.roundtrip();
+        assert!(child_of_grabbed.grabs);
+        let sent_serials: Vec<u32> = grabs
+            .lock()
+            .expect("grabs")
+            .iter()
+            .map(|&(_, serial)| serial)
+            .collect();
+        assert_eq!(sent_serials, vec![77, 77]);
+
+        drop(child_of_grabbed);
+        drop(grabbed_parent);
+        drop(child_of_ungrabbed);
+        drop(ungrabbed_parent);
+        drop(window);
+        drop(display);
+        server.join().expect("server thread");
+    }
+
+    fn assert_non_owned_deferred_popup_does_not_promote(
+        display: &crate::display::Display,
+        window: &crate::surface::WindowSurface,
+        finger: crate::view::Finger,
+        now: std::time::Instant,
+        typesetter: &mut meridian_text::Typesetter,
+    ) {
+        use crate::{
+            WidgetLayout,
+            app::{Drawn, Popup},
+            draw::drawn,
+            seat::Input,
+            surface::Parent,
+            view::empty,
+        };
+
+        let mut root_ext = drawn(empty::<u8>().min_size(100.0, 100.0), 100.0, 100.0);
+        let ext_anchor = crate::input::id_of(&root_ext).expect("ext anchor");
+        root_ext.popover = Some(Box::new(dismissible_popover(9_u8, false)));
+        let mut ext_drawn = Drawn::default();
+        let ext_popover = root_ext.popover.as_mut().expect("ext popover");
+        ext_drawn.popups.push(Popup::new(
+            ext_anchor,
+            dummy_placement(),
+            ext_popover,
+            (display, Parent::Window(window)),
+            Some(finger),
+            true,
+        ));
+        let emitted = dispatch_input(
+            &mut ext_drawn,
+            &mut root_ext,
+            typesetter,
+            now,
+            &Input::Focused(false),
+        );
+        assert_eq!(emitted, vec![9_u8]);
+        assert!(ext_drawn.popups[0].dismissed);
+
+        let mut up_told = Vec::new();
+        ext_drawn.sync_deferred_popups(
+            &mut root_ext,
+            &Input::Up { by: finger },
+            false,
+            &mut up_told,
+        );
+        assert!(
+            !ext_drawn.popups[0].interactive,
+            "dismissed deferred touch popup must not promote when finger lifts"
+        );
+    }
+
+    #[test]
+    fn focus_loss_dismisses_deferred_touch_popup_and_blocks_promotion_on_lift() {
+        use std::time::Instant;
+
+        use meridian_text::Typesetter;
+
+        use crate::{
+            WidgetInput, WidgetLayout,
+            app::{Drawn, Popup},
+            display::Display,
+            draw::drawn,
+            seat::Input,
+            surface::{Parent, WindowOptions, WindowSurface},
+            view::{Finger, Modifiers, View, empty},
+        };
+
+        let _loop = meridian_loop::Loop::new().expect("loop");
+        let (client, _grabs, server) = spawn_popup_stub_server();
+        let display = Display::from_socket(client).expect("display");
+        let window = WindowSurface::new(&display, &WindowOptions::default(), (0, 0), (0, 0), None);
+
+        // Case 1: owned deferred touch context menu is torn down immediately on focus loss.
+        let finger = Finger::Touch(2);
+        let view: View<u8> = empty().min_size(100.0, 100.0).context_menu(empty);
+        let mut root = drawn(view, 100.0, 100.0);
+        let anchor = crate::input::id_of(&root).expect("anchor");
+        let mut drawn_state = Drawn::default();
+        let now = Instant::now();
+        let mut typesetter = Typesetter::default();
+
+        let _ = dispatch_input(
+            &mut drawn_state,
+            &mut root,
+            &mut typesetter,
+            now,
+            &Input::Down {
+                by: finger,
+                x: 40.0,
+                y: 40.0,
+                keys: Modifiers::default(),
+            },
+        );
+        let mut told = Vec::new();
+        let _ = drawn_state
+            .fingers
+            .tick(&mut root, now + crate::input::LONG_PRESS, &mut told);
+        assert!(drawn_state.open_pressed(&mut root));
+        let popover = root.popover.as_mut().expect("opened context menu");
+        drawn_state.popups.push(Popup::new(
+            anchor,
+            dummy_placement(),
+            popover,
+            (&display, Parent::Window(&window)),
+            Some(finger),
+            true,
+        ));
+        assert_eq!(drawn_state.popups.len(), 1);
+        assert!(!drawn_state.popups[0].interactive);
+        assert_eq!(drawn_state.popups[0].deferred_touch, Some(finger));
+
+        let _ = dispatch_input(
+            &mut drawn_state,
+            &mut root,
+            &mut typesetter,
+            now,
+            &Input::Focused(false),
+        );
+        assert!(
+            drawn_state.popups.is_empty(),
+            "owned deferred touch popup must be torn down on focus loss"
+        );
+        assert!(root.popover.is_none());
+
+        assert_non_owned_deferred_popup_does_not_promote(
+            &display,
+            &window,
+            finger,
+            now,
+            &mut typesetter,
+        );
+
+        drop(drawn_state);
+        drop(window);
+        drop(display);
+        server.join().expect("server thread");
+    }
+
+    fn make_test_shown(
+        window: crate::surface::WindowSurface,
+        options: crate::surface::WindowOptions,
+        root: crate::tree::Node<()>,
+        gone: Vec<crate::tree::Node<()>>,
+        drawn: crate::app::Drawn,
+    ) -> crate::app::Shown<()> {
+        crate::app::Shown {
+            key: crate::view::Key::of("test"),
+            surface: crate::app::Shell::Window {
+                options: options.clone(),
+                sent: options,
+                chosen: None,
+                surface: Box::new(window),
+            },
+            root,
+            gone,
+            drawn,
+            access: None,
+            access_told: None,
+            access_keyboard: None,
+            access_stale: false,
+            access_pushed: std::rc::Rc::new(std::cell::Cell::new(false)),
+            handle_pushed: std::rc::Rc::new(std::cell::Cell::new(false)),
+            covered: false,
+            told_covered: None,
+            gauged: None,
+            behind: None,
+            told_behind: None,
+            tinting: None,
+            tint: None,
+            told_tint: None,
+            output: None,
+            told_output: None,
+            active_output: None,
+            told_output_info: None,
+            scale: None,
+            told_scale: None,
+            told_close: None,
+            state: None,
+            told_state: None,
+            told_shortcuts: None,
+            runs: crate::app::SurfaceRuns::default(),
+            drawn_once: true,
+            told_shown: None,
+            told_gone: None,
+            fading: None,
+            leaving: None,
+            fading_out: false,
+            left: false,
+            hidden: false,
+        }
+    }
+
+    fn begin_test_word_drag(
+        drawn: &mut crate::app::Drawn,
+        root: &mut crate::tree::Node<()>,
+        typesetter: &mut meridian_text::Typesetter,
+        style: &meridian_style::Style,
+    ) {
+        use std::time::{Duration, Instant};
+
+        let finger = crate::view::Finger::Touch(1);
+        let mut t = Instant::now();
+        let mut told = Vec::new();
+        let _ = drawn
+            .focus
+            .touch_down(root, finger, (48.0, 98.0), t, typesetter, Some(style));
+        drawn
+            .focus
+            .pressed(root, (48.0, 98.0), false, false, t, typesetter);
+        t += Duration::from_millis(30);
+        let _ = drawn
+            .focus
+            .touch_up(root, finger, t, typesetter, Some(style), &mut told);
+        t += Duration::from_millis(60);
+        let _ = drawn
+            .focus
+            .touch_down(root, finger, (48.0, 98.0), t, typesetter, Some(style));
+    }
+
+    #[test]
+    fn hiding_surface_clears_text_loupe_and_touch_selection_state() {
+        use meridian_style::{Choices, Style};
+        use meridian_text::Typesetter;
+
+        use crate::{
+            WidgetLayout,
+            app::{Drawn, On},
+            display::Display,
+            draw::unseen,
+            focus::touch_tests::spawn_loupe_stub_server,
+            surface::{WindowOptions, WindowSurface},
+            tree::{Node, Place},
+            view::{View, empty, entry},
+        };
+
+        let _loop = meridian_loop::Loop::new().expect("loop");
+        let (client, loupes, server) = spawn_loupe_stub_server(13);
+        let display = Display::from_socket(client).expect("display");
+        let options = WindowOptions::default().size(440, 320);
+        let window = WindowSurface::new(&display, &options, (0, 0), (0, 0), None);
+        let style = Style::new(Choices::default());
+        let mut typesetter = Typesetter::default();
+
+        let body: View<()> = crate::column![
+            empty().min_size(0.0, 80.0),
+            entry("alpha beta gamma").min_size(360.0, 36.0),
+        ]
+        .into();
+        let mut root = Node::new(body);
+        let area = Place {
+            x: 0.0,
+            y: 0.0,
+            width: 440.0,
+            height: 320.0,
+        };
+        let mut drawn = Drawn::default();
+        drawn.focus.keyboard(true);
+        drawn.focus.allocate(&mut root, area, &mut typesetter);
+        unseen(&mut root, &mut typesetter, &mut drawn.ids);
+        drawn.focus.set_touch_viewport(meridian_canvas::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 440.0,
+            height: 320.0,
+        });
+        begin_test_word_drag(&mut drawn, &mut root, &mut typesetter, &style);
+        assert!(drawn.focus.text_loupe().is_some());
+
+        let mut gone = Vec::new();
+        for (shows, expected_len, cleared) in [(true, 1, false), (false, 2, true), (true, 3, false)]
+        {
+            let on = On {
+                surface: &window,
+                parent: None,
+                size: (440, 320),
+                content: area,
+                solid: None,
+                shows,
+                track_arrivals: false,
+                snap_layout: false,
+            };
+            let _ = drawn.draw(
+                on,
+                &mut root,
+                &mut gone,
+                None,
+                &display,
+                &mut typesetter,
+                &style,
+            );
+            display.roundtrip();
+            let recorded = loupes.lock().expect("loupes");
+            assert_eq!(recorded.len(), expected_len);
+            if cleared {
+                assert_eq!(recorded.last().copied(), Some((0.0, 0.0, 0.0)));
+            }
+        }
+
+        let mut shown = make_test_shown(window, options, root, gone, drawn);
+        let mut told = Vec::new();
+        shown.hide(true, &mut told);
+        display.roundtrip();
+        assert_eq!(shown.drawn.focus.text_loupe(), None);
+        assert_eq!(shown.drawn.focus.touch_handles(), []);
+        assert!(shown.drawn.focus.touch_bar().is_none());
+        assert_eq!(
+            loupes.lock().expect("loupes").last().copied(),
+            Some((0.0, 0.0, 0.0))
+        );
+
+        drop(shown);
+        drop(display);
+        server.join().expect("server thread");
     }
 }

@@ -11,11 +11,23 @@ use crate::{
 
 use super::{
     ActiveToast, AppWindow, AppWindowMessage, Dispatch, INFO_KEY, LIST_LEAST, LIST_MOST,
-    LIST_SHARE, PAGE_LEAST, Rooms, SIDEBAR_KEY, SIDEBAR_LEAST, SIDEBAR_MOST, SIDEBAR_SHARE,
-    SWIPE_FAR, Shown, TOAST_FOR,
+    LIST_SHARE, PAGE_LEAST, Rooms, SIDEBAR_KEY, SIDEBAR_LEAST, SIDEBAR_MOST, SIDEBAR_SHARE, Shown,
+    TOAST_FOR,
 };
 
+const MIN_SCRIM_GAP: f32 = 48.0;
+
 impl AppWindow {
+    fn floating_panel_width(&self, panel: f32, width: f32, docked: bool) -> f32 {
+        if docked {
+            panel
+        } else {
+            panel
+                .min((width - 2.0 * self.inset() - MIN_SCRIM_GAP).max(0.0))
+                .round()
+        }
+    }
+
     fn sidebar_width_for(&self, width: f32) -> f32 {
         let (sb_min, sb_max) = self
             .sidebar_bounds
@@ -87,7 +99,6 @@ impl AppWindow {
                 self.sidebar_out = false;
                 changed
             }
-            AppWindowMessage::SidebarSwiped(along) => self.swipe_sidebar(along),
             AppWindowMessage::Info => self.toggle_info(),
             AppWindowMessage::InfoAway => {
                 let changed = self.info_out;
@@ -147,20 +158,25 @@ impl AppWindow {
         let was_width = self.width;
         let was_narrow = self.narrow();
         let was_info_docks = self.info_docks();
-        let was_sidebar = was_width.map(|w| self.sidebar_width_for(w));
+        let was_sidebar =
+            was_width.map(|w| self.floating_panel_width(self.sidebar_width_for(w), w, !was_narrow));
         let was_list = was_width.map(|w| self.list_width_for(w));
-        let was_info = was_width.map(|w| self.info_width_for(w));
+        let was_info =
+            was_width.map(|w| self.floating_panel_width(self.info_width_for(w), w, was_info_docks));
         self.width = Some(width);
         self.height = Some(height);
         let now_narrow = self.narrow();
         let now_info_docks = self.info_docks();
+        let now_sidebar =
+            self.floating_panel_width(self.sidebar_width_for(width), width, !now_narrow);
+        let now_info = self.floating_panel_width(self.info_width_for(width), width, now_info_docks);
         let mut changed = was_width.is_none()
             || self.size_read.get()
             || was_narrow != now_narrow
             || was_info_docks != now_info_docks
-            || (self.has_sidebar.get() && was_sidebar != Some(self.sidebar_width_for(width)))
+            || (self.has_sidebar.get() && was_sidebar != Some(now_sidebar))
             || (self.has_list.get() && !now_narrow && was_list != Some(self.list_width_for(width)))
-            || (self.has_info.get() && was_info != Some(self.info_width_for(width)));
+            || (self.has_info.get() && was_info != Some(now_info));
         if !now_narrow && self.sidebar_out {
             self.sidebar_out = false;
             changed = true;
@@ -187,20 +203,6 @@ impl AppWindow {
             self.sidebar_out = false;
         }
         true
-    }
-
-    fn swipe_sidebar(&mut self, along: f32) -> bool {
-        if !self.narrow() {
-            return false;
-        }
-        let was = (self.sidebar_out, self.info_out);
-        if along >= SWIPE_FAR {
-            self.sidebar_out = true;
-            self.info_out = false;
-        } else if along <= -SWIPE_FAR {
-            self.sidebar_out = false;
-        }
-        was != (self.sidebar_out, self.info_out)
     }
 
     fn toggle_info(&mut self) -> bool {
@@ -266,7 +268,7 @@ impl AppWindow {
     ) -> Rooms {
         let inset = self.inset();
         let narrow = self.narrow();
-        let sidebar = self.sidebar_width_for(width);
+        let sidebar = self.floating_panel_width(self.sidebar_width_for(width), width, !narrow);
         let list = self.list_width_for(width);
         let (sidebar_shown, sidebar_out) = if let Some(open) = controlled_sidebar {
             (open, narrow && open)
@@ -281,8 +283,9 @@ impl AppWindow {
             (shown, out)
         };
         let left = self.left_room_for(width);
-        let info = self.info_width_for(width);
-        let info_docked = info_docks(width, left, info, inset);
+        let info_base = self.info_width_for(width);
+        let info_docked = info_docks(width, left, info_base, inset);
+        let info = self.floating_panel_width(info_base, width, info_docked);
         let (info_shown, info_out) = if let Some(open) = controlled_info {
             (open, !info_docked && open)
         } else {
@@ -673,5 +676,63 @@ mod tests {
         );
         assert_eq!(merged[0].title, localized);
         assert_eq!(merged[0].shortcuts.len(), 2);
+    }
+
+    #[test]
+    fn floating_sidebar_and_info_widths_clamp_to_leave_visible_scrim_strip() {
+        let _loop = meridian_loop::Loop::new().expect("loop");
+        let mut win = AppWindow::on_run(None, About::default(), &noop_run());
+        win.update(AppWindowMessage::Sized(240.0, 600.0));
+        win.update(AppWindowMessage::Sidebar);
+
+        let body = Body::<()>::sidebar(empty().expand(), Page::new(empty().expand()).title("Home"))
+            .info(empty().expand())
+            .sidebar_width(280.0, 320.0)
+            .info_width(280.0, 320.0);
+        let surface = win.managed_window(
+            Key::of("narrow-clamp"),
+            WindowOptions::default(),
+            body,
+            noop_run(),
+            Rc::new(|| {}),
+            1.0,
+        );
+        let root = drawn(surface.into_root(), 240.0, 600.0);
+        let inset = win.inset();
+        let expected_max = (240.0 - 2.0 * inset - super::MIN_SCRIM_GAP).max(0.0);
+
+        let (sidebar, _) = find_key(&root, Key::of("sidebar")).expect("sidebar panel");
+        let (info, _) = find_key(&root, Key::of("info")).expect("info panel");
+        assert!(
+            sidebar.place.width <= expected_max + 0.5,
+            "floating sidebar width {} must clamp to <= {expected_max} to keep scrim strip visible",
+            sidebar.place.width
+        );
+        assert!(
+            info.place.width <= expected_max + 0.5,
+            "floating info width {} must clamp to <= {expected_max} to keep scrim strip visible",
+            info.place.width
+        );
+
+        // Resizing while clamped must report changed so floating panel width updates.
+        assert!(
+            win.update_changed(AppWindowMessage::Sized(260.0, 600.0)),
+            "changing narrow width while floating panels are clamped must trigger redraw"
+        );
+
+        // Docked wide sidebar is not clamped by the floating scrim strip rule.
+        win.update(AppWindowMessage::Sized(1100.0, 600.0));
+        let wide_surface = win.managed_window(
+            Key::of("wide-docked"),
+            WindowOptions::default(),
+            Body::<()>::sidebar(empty().expand(), Page::new(empty().expand()).title("Home"))
+                .sidebar_width(280.0, 320.0),
+            noop_run(),
+            Rc::new(|| {}),
+            1.0,
+        );
+        let wide_root = drawn(wide_surface.into_root(), 1100.0, 600.0);
+        let (wide_sidebar, _) = find_key(&wide_root, Key::of("sidebar")).expect("wide sidebar");
+        assert!((wide_sidebar.place.width - 280.0).abs() < 0.5);
     }
 }

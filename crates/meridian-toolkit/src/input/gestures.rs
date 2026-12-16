@@ -104,7 +104,7 @@ pub(super) fn dragged<M>(
     };
     if let Some(handlers) = node.handlers.get() {
         if let Some(drag) = &handlers.drag {
-            told.push(drag(event));
+            told.extend(drag(event));
         }
         if let Some(drag) = handlers.run.as_deref().and_then(|r| r.drag.as_ref()) {
             drag(event);
@@ -157,6 +157,7 @@ pub(super) fn moved<M: Clone>(
     let (node, frame) = find(root, press.target, Frame::SURFACE)?;
     let Held::Gesture {
         dragging,
+        done,
         long,
         held_long,
         recent,
@@ -165,6 +166,7 @@ pub(super) fn moved<M: Clone>(
     else {
         return None;
     };
+    let done = *done;
     recent.retain(|&(when, _)| at.saturating_duration_since(when) <= RECENT);
     recent.push((at, press.at));
     let velocity = drag_velocity(recent, at);
@@ -201,7 +203,7 @@ pub(super) fn moved<M: Clone>(
                 press.held = Held::Lifted(turned_down);
                 return Some(Away::Lift(lift));
             }
-        } else if !scroll_with(root, press, at, now) && list_moves_window {
+        } else if !done && !scroll_with(root, press, at, now) && list_moves_window {
             press.held = Held::Lifted(Rc::new(Cell::new(false)));
             return Some(Away::Window);
         }
@@ -222,6 +224,7 @@ fn build_lift<M: Clone>(
     let turned_down = Rc::new(Cell::new(false));
     let (cell, fellows) = fellows(root, press.target).unwrap_or_default();
     let lift = Lift {
+        by: press.by,
         carried: carries.carried.resolve(),
         thrown_away: carries.thrown_away,
         icon: Rc::clone(&carries.icon),
@@ -361,7 +364,14 @@ pub(super) fn ended<M: Clone>(
             };
             dragged(node, press, DragPhase::Ended, velocity, told);
         }
-        Held::Gesture { done: false, .. } if !cancelled && frame.covers(node, press.at) => {
+        Held::Gesture { done: false, .. }
+            if !cancelled
+                && frame.covers_for(
+                    node,
+                    press.at,
+                    matches!(press.by, crate::view::Finger::Touch(_)),
+                ) =>
+        {
             activate_gesture_release(root, node, frame, press, told, felt, &mut pressed);
         }
         Held::Gesture { .. }
