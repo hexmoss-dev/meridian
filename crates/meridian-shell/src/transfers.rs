@@ -42,17 +42,21 @@ const PROGRESS_COALESCE: Duration = Duration::from_millis(50);
 const CARD_MIN_WIDTH: f32 = 300.0;
 const CARD_MAX_WIDTH: f32 = 360.0;
 const LIST_MAX_HEIGHT: f32 = 320.0;
-const RING_TRACK_ALPHA: f32 = 0.22;
-const RING_INSET: f32 = 0.08;
-const RING_STROKE_RATIO: f32 = 0.09;
-const ICON_RATIO: f32 = 0.44;
+const RING_TRACK_ALPHA: f32 = 0.28;
+const RING_INSET: f32 = 0.12;
+const RING_STROKE_RATIO: f32 = 0.08;
+const ICON_RATIO: f32 = 0.42;
+const PAUSED_BORDER: f32 = 1.0;
 const BADGE_MIN: f32 = 16.0;
+const BADGE_BORDER: f32 = 1.5;
 const BADGE_PADDING: Insets = Insets {
     top: 1.0,
     right: 5.0,
     bottom: 1.0,
     left: 5.0,
 };
+const TILE_ACCENT: Paint = Paint::styled(|style| Paint::Color(style.accent.button));
+const TILE_ON_ACCENT: Paint = Paint::Color([1.0; 4]);
 
 const INTROSPECTION: &str = r#"<node><interface name="io.github.meridian_de.Transfers">
   <method name="Report">
@@ -664,29 +668,64 @@ pub fn tooltip(summary: &Summary) -> String {
     }
 }
 
-pub fn tile<M: 'static>(summary: &Summary, size: f32) -> View<M> {
-    let stroke = (size * RING_STROKE_RATIO).clamp(2.5, 6.0);
-    let ring_paint = if summary.waiting {
-        paint::WARNING_TEXT
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TilePalette {
+    background: Paint,
+    foreground: Paint,
+    progress_alpha: f32,
+    border: Option<(f32, Paint)>,
+}
+
+fn tile_palette(summary: &Summary) -> TilePalette {
+    if summary.waiting {
+        TilePalette {
+            background: paint::WARNING,
+            foreground: paint::ON_WARNING,
+            progress_alpha: 1.0,
+            border: None,
+        }
     } else if summary.failed && summary.active == 0 {
-        paint::ERROR_TEXT
+        TilePalette {
+            background: paint::ERROR,
+            foreground: paint::ON_ERROR,
+            progress_alpha: 1.0,
+            border: None,
+        }
     } else if summary.paused {
-        Paint::Foreground(DIM)
+        TilePalette {
+            background: paint::CARD,
+            foreground: paint::ON_CARD,
+            progress_alpha: DIM,
+            border: Some((PAUSED_BORDER, paint::CARD_RIM)),
+        }
     } else {
-        paint::ACCENT
-    };
+        TilePalette {
+            background: TILE_ACCENT,
+            foreground: TILE_ON_ACCENT,
+            progress_alpha: 1.0,
+            border: None,
+        }
+    }
+}
+
+pub fn tile<M: 'static>(summary: &Summary, size: f32) -> View<M> {
+    let palette = tile_palette(summary);
+    let stroke = (size * RING_STROKE_RATIO).clamp(2.5, 5.5);
     let track = path(
         arc_segments(1.0),
         Trace::Line(stroke, Paint::Foreground(RING_TRACK_ALPHA)),
     )
     .min_size(size, size);
-    let mut layers: Vec<View<M>> = vec![track.into()];
+    let mut disc_layers: Vec<View<M>> = vec![track.into()];
     if let Some(fraction) = summary.progress
         && fraction > 0.005
     {
-        let arc =
-            path(arc_segments(fraction), Trace::Line(stroke, ring_paint)).min_size(size, size);
-        layers.push(arc.into());
+        let arc = path(
+            arc_segments(fraction),
+            Trace::Line(stroke, Paint::Foreground(palette.progress_alpha)),
+        )
+        .min_size(size, size);
+        disc_layers.push(arc.into());
     }
     let center: View<M> = if summary.paused {
         icon("media-playback-pause-symbolic", (size * ICON_RATIO).round())
@@ -699,7 +738,14 @@ pub fn tile<M: 'static>(summary: &Summary, size: f32) -> View<M> {
             .align(Align::Center, Align::Center)
             .into()
     };
-    layers.push(center);
+    disc_layers.push(center);
+    let disc = overlay(disc_layers)
+        .min_size(size, size)
+        .radius(size / 2.0)
+        .background(palette.background)
+        .foreground(palette.foreground)
+        .when_some(palette.border, |view, (width, rim)| view.border(width, rim));
+    let mut layers: Vec<View<M>> = vec![disc.into()];
     if summary.active > 1 {
         let badge = overlay![
             label(summary.active.to_string())
@@ -709,8 +755,9 @@ pub fn tile<M: 'static>(summary: &Summary, size: f32) -> View<M> {
         ]
         .min_size(BADGE_MIN, BADGE_MIN)
         .radius(BADGE_MIN / 2.0)
-        .background(paint::ACCENT)
-        .foreground(paint::ON_ACCENT)
+        .background(TILE_ACCENT)
+        .foreground(TILE_ON_ACCENT)
+        .border(BADGE_BORDER, paint::CARD)
         .align(Align::End, Align::End);
         layers.push(badge.into());
     }
@@ -1477,5 +1524,199 @@ mod tests {
         let driver = Driver::with_size(800.0, 600.0, |_| Probe(entries, summary, None));
         let placed = driver.with(|probe| probe.2).expect("paused card laid out");
         assert!(placed.width >= CARD_MIN_WIDTH && placed.height > 0.0);
+    }
+
+    fn resolve_paint(paint: Paint, style: &meridian_toolkit::style::Style) -> [f32; 4] {
+        match paint {
+            Paint::Color(color) => color,
+            Paint::Styled { of, opacity } => {
+                meridian_toolkit::style::alpha(resolve_paint(of(style), style), opacity)
+            }
+            Paint::Foreground(_) => panic!("unexpected relative foreground paint"),
+            _ => panic!("unsupported paint variant"),
+        }
+    }
+
+    fn composite_over(fg: [f32; 4], bg: [f32; 4]) -> [f32; 4] {
+        let a = fg[3];
+        [
+            fg[0] * a + bg[0] * (1.0 - a),
+            fg[1] * a + bg[1] * (1.0 - a),
+            fg[2] * a + bg[2] * (1.0 - a),
+            1.0,
+        ]
+    }
+
+    fn sample_summary(
+        active: usize,
+        progress: Option<f32>,
+        waiting: bool,
+        paused: bool,
+        failed: bool,
+    ) -> Summary {
+        Summary {
+            total: active.max(1),
+            active,
+            progress,
+            waiting,
+            paused,
+            failed,
+        }
+    }
+
+    #[test]
+    fn tile_palette_selects_state_paints() {
+        let active = sample_summary(1, Some(0.5), false, false, false);
+        let waiting = sample_summary(1, Some(0.5), true, false, false);
+        let paused = sample_summary(1, Some(0.5), false, true, false);
+        let failed = sample_summary(0, Some(0.5), false, false, true);
+        let failed_with_active = sample_summary(1, Some(0.5), false, false, true);
+
+        assert_eq!(
+            tile_palette(&active),
+            TilePalette {
+                background: TILE_ACCENT,
+                foreground: TILE_ON_ACCENT,
+                progress_alpha: 1.0,
+                border: None,
+            }
+        );
+        assert_eq!(tile_palette(&failed_with_active), tile_palette(&active));
+        assert_eq!(
+            tile_palette(&waiting),
+            TilePalette {
+                background: paint::WARNING,
+                foreground: paint::ON_WARNING,
+                progress_alpha: 1.0,
+                border: None,
+            }
+        );
+        assert_eq!(
+            tile_palette(&failed),
+            TilePalette {
+                background: paint::ERROR,
+                foreground: paint::ON_ERROR,
+                progress_alpha: 1.0,
+                border: None,
+            }
+        );
+        assert_eq!(
+            tile_palette(&paused),
+            TilePalette {
+                background: paint::CARD,
+                foreground: paint::ON_CARD,
+                progress_alpha: DIM,
+                border: Some((PAUSED_BORDER, paint::CARD_RIM)),
+            }
+        );
+    }
+
+    #[test]
+    fn tile_palette_meets_wcag_contrast_in_light_and_dark() {
+        use meridian_toolkit::style::{Choices, Scheme, Style, alpha, contrast_ratio};
+
+        let states = [
+            ("active", sample_summary(1, Some(0.5), false, false, false)),
+            ("waiting", sample_summary(1, Some(0.5), true, false, false)),
+            ("paused", sample_summary(1, Some(0.5), false, true, false)),
+            ("failed", sample_summary(0, Some(0.5), false, false, true)),
+        ];
+        for scheme in [Scheme::Light, Scheme::Dark] {
+            for preset in meridian_accent::NAMED {
+                let style = Style::new(Choices {
+                    scheme,
+                    accent: preset.color,
+                    ..Choices::default()
+                });
+                for (name, summary) in &states {
+                    let palette = tile_palette(summary);
+                    let bg = resolve_paint(palette.background, &style);
+                    let fg = resolve_paint(palette.foreground, &style);
+                    let ratio = contrast_ratio(bg, composite_over(fg, bg));
+                    assert!(
+                        ratio >= 4.5,
+                        "{name} contrast {ratio:.2} < 4.5 in {scheme:?} ({})",
+                        preset.name
+                    );
+                    let arc_ratio =
+                        contrast_ratio(bg, composite_over(alpha(fg, palette.progress_alpha), bg));
+                    assert!(
+                        arc_ratio >= 4.5,
+                        "{name} arc contrast {arc_ratio:.2} < 4.5 in {scheme:?} ({})",
+                        preset.name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tile_lays_out_all_states_with_ring_inset_and_multi_badge() {
+        #[derive(Clone)]
+        enum Msg {
+            Placed(Placed),
+        }
+        struct Probe(Summary, Option<Placed>);
+        impl Component for Probe {
+            type Message = Msg;
+            fn update(&mut self, Msg::Placed(placed): Msg) {
+                self.1 = Some(placed);
+            }
+            fn view(&self, _: &Context) -> Vec<Surface<Msg>> {
+                let view: View<Msg> = tile(&self.0, 48.0)
+                    .align(Align::Start, Align::Start)
+                    .on_placed(Msg::Placed);
+                vec![window("transfers-tile", WindowOptions::default(), view)]
+            }
+        }
+
+        for size in [32.0_f32, 48.0, 64.0] {
+            let stroke = (size * RING_STROKE_RATIO).clamp(2.5, 5.5);
+            assert!(RING_INSET * size > stroke / 2.0);
+        }
+
+        let cases = [
+            (
+                "active",
+                sample_summary(1, Some(0.65), false, false, false),
+                None,
+            ),
+            (
+                "indeterminate",
+                sample_summary(1, None, false, false, false),
+                None,
+            ),
+            (
+                "waiting",
+                sample_summary(1, Some(0.4), true, false, false),
+                None,
+            ),
+            (
+                "paused",
+                sample_summary(1, Some(0.3), false, true, false),
+                None,
+            ),
+            (
+                "failed",
+                sample_summary(0, Some(0.8), false, false, true),
+                None,
+            ),
+            (
+                "multi",
+                sample_summary(3, Some(0.5), false, false, false),
+                Some("3"),
+            ),
+        ];
+
+        for (name, summary, expected_badge) in cases {
+            let driver = Driver::with_size(200.0, 200.0, |_| Probe(summary, None));
+            let placed = driver
+                .with(|probe| probe.1)
+                .unwrap_or_else(|| panic!("{name} tile laid out"));
+            assert!(placed.width >= 48.0 && placed.height >= 48.0);
+            if let Some(badge) = expected_badge {
+                assert!(driver.shows(badge), "{name} tile missing badge {badge}");
+            }
+        }
     }
 }
