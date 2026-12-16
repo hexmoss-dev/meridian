@@ -277,6 +277,45 @@ struct Bars {
     switcher: switcher::Switcher,
 }
 
+fn merge_detected_availability(
+    current: meridian_pages::Availability,
+    detected: meridian_pages::Availability,
+) -> meridian_pages::Availability {
+    current.merge(detected)
+}
+
+fn follow_availability(shell: &Rc<Shell>, sender: &Sender<Message>) {
+    let changed = sender.clone();
+    let shell_streams = Rc::downgrade(shell);
+    shell.streams.follow(move || {
+        let changed_async = changed.clone();
+        let shell_async = shell_streams.clone();
+        meridian_loop::spawn(async move {
+            if let Ok(installed) =
+                meridian_loop::off_thread(meridian_pages::streaming_installed).await
+                && let Some(shell) = shell_async.upgrade()
+                && shell.update_availability(|avail| avail.streaming = installed)
+            {
+                changed_async.send(Message::Center(control_center::Event::Changed));
+            }
+        });
+        changed.send(Message::Center(control_center::Event::Changed));
+    });
+    let changed = sender.clone();
+    let shell_probe = Rc::downgrade(shell);
+    meridian_loop::spawn(async move {
+        let bus = meridian_loop::bus::system().await.ok();
+        let detected = meridian_pages::Availability::detect(bus.as_ref()).await;
+        if let Some(shell) = shell_probe.upgrade()
+            && shell.update_availability(|avail| {
+                *avail = merge_detected_availability(*avail, detected);
+            })
+        {
+            changed.send(Message::Center(control_center::Event::Changed));
+        }
+    });
+}
+
 impl Bars {
     fn new(
         sender: Sender<Message>,
@@ -291,10 +330,7 @@ impl Bars {
         shell
             .notifications
             .follow(move || changed.send(Message::Center(control_center::Event::Changed)));
-        let changed = sender.clone();
-        shell
-            .streams
-            .follow(move || changed.send(Message::Center(control_center::Event::Changed)));
+        follow_availability(shell, &sender);
         let playback =
             now_playing::Playback::new(&shell.media, &shell.display, &sender, Message::NowPlaying);
         let calendar = Calendar::default();
@@ -872,7 +908,7 @@ fn clock_schedule(clock_seconds: bool, subsec_nanos: i32) -> ClockSchedule {
 mod tests {
     use std::time::Duration;
 
-    use super::{ClockSchedule, clock_schedule};
+    use super::{ClockSchedule, clock_schedule, merge_detected_availability};
 
     #[test]
     fn clock_uses_wall_clock_minutes_when_seconds_are_hidden() {
@@ -883,6 +919,24 @@ mod tests {
         assert_eq!(
             clock_schedule(true, 250_000_000),
             ClockSchedule::After(Duration::from_millis(760))
+        );
+    }
+
+    #[test]
+    fn detected_availability_merge_keeps_live_confirmed_flags() {
+        let live = meridian_pages::Availability {
+            streaming: true,
+            bluetooth: true,
+            wifi: false,
+        };
+        let detected = meridian_pages::Availability {
+            streaming: false,
+            bluetooth: false,
+            wifi: true,
+        };
+        assert_eq!(
+            merge_detected_availability(live, detected),
+            meridian_pages::Availability::all()
         );
     }
 }

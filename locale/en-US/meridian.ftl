@@ -1627,3 +1627,9 @@ count-recording =
         [one] { $count } recording
        *[other] { $count } recording
     }
+streaming-not-installed = Streaming Is Not Installed
+install-streaming-to-use = Install meridian-stream to stream displays with other computers.
+bluetooth-unavailable = Bluetooth Is Not Available
+bluetooth-service-or-adapter-missing = Install Bluetooth support and connect an adapter to use Bluetooth.
+wifi-unavailable = Wi-Fi Is Not Available
+wifi-service-or-adapter-missing = Install NetworkManager and connect a wireless adapter to use Wi-Fi.

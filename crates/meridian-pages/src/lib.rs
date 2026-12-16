@@ -4,7 +4,11 @@
 //! page. Search finds pages by them; Settings' own search finds the rows
 //! too and opens a page at the row found.
 
+pub mod availability;
+
 use meridian_locale::{tr, tr_noop};
+
+pub use self::availability::{Availability, Probe, streaming_installed};
 
 /// A page of Settings.
 pub struct Page {
@@ -49,17 +53,22 @@ impl Page {
     pub fn needs(&self) -> Needs {
         match self.name {
             "mobile-network" => Needs::Modem,
+            "streaming" => Needs::Streaming,
+            "bluetooth" => Needs::Bluetooth,
+            "wifi" => Needs::Wifi,
             _ => Needs::Nothing,
         }
     }
 }
 
-/// What a page is listed only with: the mobile network's while there is
-/// a modem.
+/// What a page is listed only with: hardware or an optional service.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Needs {
     Nothing,
     Modem,
+    Streaming,
+    Bluetooth,
+    Wifi,
 }
 
 impl Row {

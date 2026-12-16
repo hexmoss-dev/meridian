@@ -95,6 +95,8 @@ pub struct Shell {
     pub open_card: control_center::open_card::OpenCard,
     /// Whether there is a mobile modem, as the Control Center hears.
     pub modem: Cell<bool>,
+    /// Installed-component availability for optional Settings pages and tiles.
+    pub availability: Cell<meridian_pages::Availability>,
     /// Streams from the PCs paired with.
     pub streams: Rc<streams::Streams>,
     /// The drives `UDisks2` has.
@@ -103,6 +105,23 @@ pub struct Shell {
     pub mtp: Rc<mtp::Mtp>,
     /// Active file transfers reported over the session bus.
     pub transfers: Rc<transfers::Transfers>,
+}
+
+impl Shell {
+    pub fn update_availability(
+        &self,
+        change: impl FnOnce(&mut meridian_pages::Availability),
+    ) -> bool {
+        let before = self.availability.get();
+        let mut next = before;
+        change(&mut next);
+        if next == before {
+            false
+        } else {
+            self.availability.set(next);
+            true
+        }
+    }
 }
 
 fn dark_style_hours() -> (Rc<Schedule>, config::Following) {
@@ -203,6 +222,7 @@ fn main() -> ExitCode {
         notifications,
         open_card: control_center::open_card::OpenCard::default(),
         modem: Cell::new(false),
+        availability: Cell::new(meridian_pages::Availability::none()),
     });
     let search = SearchCard::install(&shell, application);
     let started = Started {

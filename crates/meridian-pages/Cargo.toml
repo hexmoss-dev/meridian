@@ -9,7 +9,14 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+meridian-desktop.workspace = true
+meridian-dirs.workspace = true
 meridian-locale.workspace = true
+meridian-loop.workspace = true
+zbus.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

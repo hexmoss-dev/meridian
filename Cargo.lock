@@ -3402,7 +3402,12 @@ dependencies = [
 name = "meridian-pages"
 version = "0.4.1"
 dependencies = [
+ "meridian-desktop",
+ "meridian-dirs",
  "meridian-locale",
+ "meridian-loop",
+ "tempfile",
+ "zbus",
 ]
 
 [[package]]

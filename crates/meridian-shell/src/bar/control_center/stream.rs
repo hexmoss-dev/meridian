@@ -32,7 +32,7 @@ const ROW_SPACING: f32 = 5.0;
 
 impl Bars {
     pub(super) fn stream_shows(&self) -> bool {
-        !self.shell.streams.pcs().is_empty()
+        self.shell.availability.get().streaming && !self.shell.streams.pcs().is_empty()
     }
 
     pub(super) fn stream_heard(&mut self, event: StreamEvent) {

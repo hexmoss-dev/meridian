@@ -10,11 +10,12 @@ use std::{
 };
 
 use meridian_modem::Modem;
+use meridian_pages::{Availability, Needs};
 use meridian_toolkit::{
     Align, Answer, App, Axis, Body, Context, Display, Insets, Keystroke, Keysym, Modifiers, Paint,
     Placed, Role, Scroll, Secret, Sender, View, Widget, WidgetAccess, WidgetInput, WidgetLayout,
-    WidgetLook, alert, column, empty, icon, label, overlay, paint, password_entry, row, scroll,
-    sidebar, sidebar_item, sidebar_title, surface::Output, toast,
+    WidgetLook, alert, column, empty, empty_state, icon, label, overlay, paint, password_entry,
+    row, scroll, sidebar, sidebar_item, sidebar_title, surface::Output, toast,
 };
 
 use crate::{
@@ -436,6 +437,15 @@ fn follow_modems(sender: &Sender<Message>) {
     });
 }
 
+fn probe_availability(sender: &Sender<Message>) {
+    let sender = sender.clone();
+    meridian_loop::spawn(async move {
+        let bus = meridian_loop::bus::system().await.ok();
+        let detected = Availability::detect(bus.as_ref()).await;
+        sender.send(Message::Availability(detected));
+    });
+}
+
 fn in_order() -> impl Iterator<Item = &'static Entry> {
     SECTIONS.iter().flat_map(|(_, pages)| pages.iter())
 }
@@ -527,6 +537,8 @@ pub enum Message {
     TypedSearch(String),
     /// The search field took the keyboard's focus, or lost it.
     SearchFocused(bool),
+    /// The floating sidebar toggled or dismissed in narrow mode.
+    ToggleNarrowSidebar,
     /// The page of this name at the row of this key, as the search found it.
     Found(&'static str, &'static str),
     /// The window was asked to close.
@@ -567,6 +579,7 @@ pub enum Message {
     Outputs(Rc<[Output]>),
     Motor(bool),
     Modems(Rc<[Modem]>),
+    Availability(Availability),
     Applets(applets::Owner, applets::Message),
     Sources(applet_sources::Message),
     Panel(edge_style::Message),
@@ -649,6 +662,9 @@ pub struct Settings {
     search: String,
     searching: bool,
     search_focused: bool,
+    narrow: Cell<bool>,
+    narrow_sidebar_open: Cell<bool>,
+    availability: Availability,
 }
 
 impl Settings {
@@ -668,10 +684,12 @@ impl Settings {
         }
     }
 
-    /// The settings, the pictures they show handed to the compositor on
-    /// `display`, where there is one.
-    pub fn new(sender: Sender<Message>, display: Option<Display>) -> Self {
-        let mut settings = Self {
+    fn without_watchers(
+        sender: Sender<Message>,
+        display: Option<Display>,
+        availability: Availability,
+    ) -> Self {
+        Self {
             pages: in_order().map(|_| None).collect(),
             nm: None,
             sender,
@@ -687,18 +705,54 @@ impl Settings {
             search: String::new(),
             searching: false,
             search_focused: false,
-        };
+            narrow: Cell::new(false),
+            narrow_sidebar_open: Cell::new(false),
+            availability,
+        }
+    }
+
+    /// The settings, the pictures they show handed to the compositor on
+    /// `display`, where there is one.
+    pub fn new(sender: Sender<Message>, display: Option<Display>) -> Self {
+        let mut settings = Self::without_watchers(sender, display, Availability::none());
         settings.show(0);
         follow_modems(&settings.sender);
+        probe_availability(&settings.sender);
         crate::config::follow(&settings.sender);
         settings
     }
 
+    fn component_available(&self, name: &str) -> bool {
+        match meridian_pages::page(name).map_or(Needs::Nothing, meridian_pages::Page::needs) {
+            Needs::Streaming => self.availability.streaming,
+            Needs::Bluetooth => self.availability.bluetooth,
+            Needs::Wifi => self.availability.wifi,
+            Needs::Nothing | Needs::Modem => true,
+        }
+    }
+
+    fn shown_available(&self) -> bool {
+        self.active_page_name()
+            .is_none_or(|name| self.component_available(name))
+    }
+
+    fn apply_availability(&mut self, availability: Availability) {
+        let was_available = self.shown_available();
+        self.availability = availability;
+        if self.shown_available() && !was_available {
+            self.show(self.shown);
+        } else if !self.shown_available()
+            && was_available
+            && let Some(page) = self.pages[self.shown].as_mut()
+        {
+            page.showing(false);
+        }
+    }
+
     fn lists(&self, entry: &Entry, place: usize) -> bool {
-        let wanted = match entry.name {
-            mobile_network::NAME => !self.ui.modems.is_empty(),
-            _ => true,
-        };
+        let wanted = self
+            .availability
+            .lists_name(entry.name, !self.ui.modems.is_empty());
         wanted || place == self.shown
     }
 
@@ -718,7 +772,9 @@ impl Settings {
         self.shown = at;
         self.ui.open = None;
         if self.pages[at].is_none()
-            && let Some(make) = in_order().nth(at).and_then(|entry| entry.make)
+            && let Some(entry) = in_order().nth(at)
+            && let Some(make) = entry.make
+            && self.component_available(entry.name)
         {
             let page = match make {
                 Maker::Page(make) => make(&self.sender),
@@ -729,7 +785,9 @@ impl Settings {
             };
             self.pages[at] = Some(page);
         }
-        if let Some(page) = self.pages[at].as_mut() {
+        if self.shown_available()
+            && let Some(page) = self.pages[at].as_mut()
+        {
             page.showing(true);
         }
     }
@@ -751,7 +809,19 @@ impl Settings {
 
     fn start_search(&mut self) {
         self.searching = true;
+        if self.narrow.get() {
+            self.narrow_sidebar_open.set(true);
+        }
         self.sender.focus_typing(SEARCH_FIELD);
+    }
+
+    fn clear_search(&mut self) {
+        self.search.clear();
+        self.searching = false;
+        self.search_focused = false;
+        if !self.narrow.get() {
+            self.narrow_sidebar_open.set(false);
+        }
     }
 
     fn search_field(&self) -> View<Message> {
@@ -817,9 +887,10 @@ impl Settings {
 
     fn found_list(&self) -> Scroll<Message> {
         let text = self.search.trim().to_lowercase();
+        let has_modem = !self.ui.modems.is_empty();
         let mut items = Vec::new();
-        for (place, entry) in in_order().enumerate() {
-            if !self.lists(entry, place) {
+        for entry in in_order() {
+            if !self.availability.lists_name(entry.name, has_modem) {
                 continue;
             }
             let indexed = meridian_pages::page(entry.name);
@@ -860,10 +931,23 @@ impl Settings {
 
     fn page(&self, corner_scale: f32) -> meridian_toolkit::Page<Message> {
         let entry = in_order().nth(self.shown).expect("a page shown");
+        let title = tr!(entry.title);
+        if !self.component_available(entry.name)
+            && let Some((heading, description)) = meridian_pages::page(entry.name)
+                .map(meridian_pages::Page::needs)
+                .and_then(unavailable_copy)
+        {
+            return meridian_toolkit::Page::new(
+                empty_state(entry.icon, heading)
+                    .description(description)
+                    .key(("unavailable", entry.name)),
+            )
+            .title(title);
+        }
         let shown = self.pages[self.shown].as_ref();
         let content = shown.map_or_else(empty, |page| page.view(&self.ui));
         let page = meridian_toolkit::Page::scrolled(content.key(entry.name))
-            .title(tr!(entry.title))
+            .title(title)
             .when_some(
                 shown.and_then(|page| page.pinned(corner_scale)),
                 meridian_toolkit::Page::sticky_overlay,
@@ -978,6 +1062,24 @@ fn typed(keystroke: &Keystroke) -> Option<String> {
     (keystroke.pressed && plain && !keystroke.text.chars().any(char::is_control))
         .then(|| keystroke.text.clone())
         .filter(|text| !text.is_empty())
+}
+
+fn unavailable_copy(needs: Needs) -> Option<(String, String)> {
+    match needs {
+        Needs::Streaming => Some((
+            tr!("streaming-not-installed"),
+            tr!("install-streaming-to-use"),
+        )),
+        Needs::Bluetooth => Some((
+            tr!("bluetooth-unavailable"),
+            tr!("bluetooth-service-or-adapter-missing"),
+        )),
+        Needs::Wifi => Some((
+            tr!("wifi-unavailable"),
+            tr!("wifi-service-or-adapter-missing"),
+        )),
+        Needs::Nothing | Needs::Modem => None,
+    }
 }
 
 fn found_row(page: &'static str, found: &meridian_pages::Row) -> View<Message> {
@@ -1117,6 +1219,13 @@ impl App for Settings {
                 }
                 active
             }
+            Message::Availability(availability) => {
+                if self.availability == availability {
+                    return false;
+                }
+                self.update(Message::Availability(availability));
+                true
+            }
             Message::Both(messages) => {
                 let mut changed = false;
                 for message in messages.iter() {
@@ -1146,12 +1255,20 @@ impl App for Settings {
                 self.search_focused = focused;
                 if !focused && self.search.trim().is_empty() {
                     self.searching = false;
+                    if !self.narrow.get() {
+                        self.narrow_sidebar_open.set(false);
+                    }
+                }
+            }
+            Message::ToggleNarrowSidebar => {
+                let open = !self.narrow_sidebar_open.get();
+                self.narrow_sidebar_open.set(open);
+                if !open {
+                    self.clear_search();
                 }
             }
             Message::Escape if self.search_focused => {
-                self.search.clear();
-                self.searching = false;
-                self.search_focused = false;
+                self.clear_search();
             }
             Message::Found(name, key) => {
                 self.show_named(name, false);
@@ -1203,6 +1320,7 @@ impl App for Settings {
                 self.ui.modems = Rc::clone(&modems);
                 let _ = self.forward_to_pages(&Message::Modems(modems));
             }
+            Message::Availability(availability) => self.apply_availability(availability),
             Message::Ask(asked) => {
                 self.ui.drafts.remove(ASKED_FIELD);
                 self.asked_secret = Secret::default();
@@ -1226,7 +1344,10 @@ impl App for Settings {
         if let Some((_, height)) = cx.size() {
             self.ui.height.set(height);
         }
-        let shown = self.pages[self.shown].as_ref();
+        let shown = self
+            .shown_available()
+            .then(|| self.pages[self.shown].as_ref())
+            .flatten();
         let mut over = Vec::new();
         over.extend(shown.and_then(|page| page.lifted()));
         if let Some(dialog) = shown.and_then(|page| page.dialog(&self.ui)) {
@@ -1244,19 +1365,29 @@ impl App for Settings {
             over.push(toast.key(("toast", *count)).into());
         }
         let keeps_keys = shown.is_some_and(|page| page.keeps_keys());
-        let body = Body::sidebar(self.sidebar(), self.page(cx.style().corner_scale))
-            .over(over)
-            .on_key(move |keystroke| {
-                if keeps_keys {
-                    Some(Message::Struck(keystroke.clone()))
-                } else if keystroke.pressed && keystroke.keysym == Keysym::Escape {
-                    Some(Message::Escape)
-                } else {
-                    typed(keystroke).map(Message::TypedSearch)
-                }
-            })
-            .shortcut("<Control>f", Message::StartSearch)
-            .on_close(Message::Close);
+        let narrow = cx.narrow();
+        self.narrow.set(narrow);
+        if !narrow {
+            self.narrow_sidebar_open.set(false);
+        }
+        let body = Body::sidebar(self.sidebar(), self.page(cx.style().corner_scale));
+        let body = if narrow {
+            body.sidebar_open(self.narrow_sidebar_open.get(), Message::ToggleNarrowSidebar)
+        } else {
+            body
+        }
+        .over(over)
+        .on_key(move |keystroke| {
+            if keeps_keys {
+                Some(Message::Struck(keystroke.clone()))
+            } else if keystroke.pressed && keystroke.keysym == Keysym::Escape {
+                Some(Message::Escape)
+            } else {
+                typed(keystroke).map(Message::TypedSearch)
+            }
+        })
+        .shortcut("<Control>f", Message::StartSearch)
+        .on_close(Message::Close);
         if keeps_keys {
             body.keeps_shortcuts(Message::ShortcutsTakenBack)
         } else {
@@ -1305,10 +1436,20 @@ mod tests {
         }
     }
 
+    fn test_settings(
+        sender: super::Sender<super::Message>,
+        availability: super::Availability,
+    ) -> super::Settings {
+        let mut settings = super::Settings::without_watchers(sender, None, availability);
+        settings.show(0);
+        settings
+    }
+
     #[test]
     fn network_pages_share_one_network_manager_watcher() {
-        let mut app =
-            meridian_toolkit::testing::AppDriver::new(|sender| super::Settings::new(sender, None));
+        let mut app = meridian_toolkit::testing::AppDriver::new(|sender| {
+            test_settings(sender, super::Availability::all())
+        });
         app.send(super::Message::Show("wifi".to_owned()));
         let first = app.with(|settings| {
             settings
@@ -1408,6 +1549,9 @@ mod tests {
                     search: String::new(),
                     searching: false,
                     search_focused: false,
+                    narrow: Cell::new(false),
+                    narrow_sidebar_open: Cell::new(false),
+                    availability: super::Availability::all(),
                 },
                 scrolled: scrolled_in_harness,
             }
@@ -1457,6 +1601,9 @@ mod tests {
             search: String::new(),
             searching: false,
             search_focused: false,
+            narrow: std::cell::Cell::new(false),
+            narrow_sidebar_open: std::cell::Cell::new(false),
+            availability: super::Availability::all(),
         });
         let mut settings = super::Settings {
             pages: in_order().map(|_| None).collect(),
@@ -1471,6 +1618,9 @@ mod tests {
             search: String::new(),
             searching: false,
             search_focused: false,
+            narrow: std::cell::Cell::new(false),
+            narrow_sidebar_open: std::cell::Cell::new(false),
+            availability: super::Availability::all(),
         };
 
         assert!(settings.update_changed(super::Message::Pick("sound".to_owned())));
@@ -1522,5 +1672,129 @@ mod tests {
         assert!(
             !settings.update_changed(super::Message::Power(super::power::Message::Battery(None)))
         );
+    }
+
+    #[test]
+    fn narrow_search_opens_floating_sidebar_focuses_field_and_clears_on_dismiss() {
+        let mut app = meridian_toolkit::testing::AppDriver::with_size(480.0, 600.0, |sender| {
+            test_settings(sender, super::Availability::all())
+        });
+        assert!(!app.with(|settings| settings.narrow_sidebar_open.get()));
+
+        app.shortcut("<Control>f");
+        assert!(app.with(|settings| settings.narrow_sidebar_open.get() && settings.searching));
+        assert!(
+            app.with(|settings| settings.search_focused),
+            "Ctrl+F in narrow mode must open the floating sidebar and focus the search field"
+        );
+
+        app.send(super::Message::Search("appearance".to_owned()));
+        app.send(super::Message::ToggleNarrowSidebar);
+        assert!(app.with(|settings| {
+            !settings.narrow_sidebar_open.get() && !settings.searching && settings.search.is_empty()
+        }));
+
+        app.send(super::Message::TypedSearch("d".to_owned()));
+        assert!(app.with(|settings| {
+            settings.narrow_sidebar_open.get()
+                && settings.searching
+                && settings.search == "d"
+                && settings.search_focused
+        }));
+    }
+
+    #[test]
+    fn wide_search_does_not_leave_narrow_sidebar_open_after_resize() {
+        let mut app = meridian_toolkit::testing::AppDriver::with_size(1200.0, 900.0, |sender| {
+            test_settings(sender, super::Availability::all())
+        });
+        assert!(!app.with(|settings| settings.narrow.get()));
+        assert!(!app.with(|settings| settings.narrow_sidebar_open.get()));
+
+        app.shortcut("<Control>f");
+        assert!(app.with(|settings| settings.searching && !settings.narrow_sidebar_open.get()));
+
+        app.send(super::Message::Escape);
+        assert!(app.with(|settings| !settings.searching && !settings.narrow_sidebar_open.get()));
+
+        app.resize(480.0, 600.0);
+        assert!(app.with(|settings| settings.narrow.get() && !settings.narrow_sidebar_open.get()));
+
+        // Opening the narrow sidebar then resizing wide resets narrow_sidebar_open.
+        app.shortcut("<Control>f");
+        assert!(app.with(|settings| settings.narrow_sidebar_open.get()));
+        app.resize(1200.0, 900.0);
+        assert!(app.with(|settings| !settings.narrow.get() && !settings.narrow_sidebar_open.get()));
+        app.resize(480.0, 600.0);
+        assert!(app.with(|settings| settings.narrow.get() && !settings.narrow_sidebar_open.get()));
+    }
+
+    #[test]
+    fn unavailable_wifi_deep_link_does_not_instantiate_page_or_start_nm() {
+        let mut app = meridian_toolkit::testing::AppDriver::with_size(1200.0, 900.0, |sender| {
+            test_settings(sender, super::Availability::none())
+        });
+        app.send(super::Message::Show("wifi".to_owned()));
+
+        let wifi_at = in_order()
+            .position(|entry| entry.name == "wifi")
+            .expect("wifi entry");
+        assert!(app.shows("Wi-Fi Is Not Available"));
+        assert!(app.with(|settings| settings.nm.is_none()));
+        assert!(app.with(|settings| settings.pages[wifi_at].is_none()));
+
+        app.send(super::Message::Availability(super::Availability::all()));
+        assert!(app.with(|settings| settings.nm.is_some()));
+        assert!(app.with(|settings| settings.pages[wifi_at].is_some()));
+    }
+
+    #[test]
+    fn uninstalled_optional_pages_hide_from_sidebar_and_search_and_show_empty_state_on_deep_link() {
+        let mut app = meridian_toolkit::testing::AppDriver::with_size(1200.0, 900.0, |sender| {
+            test_settings(sender, super::Availability::none())
+        });
+
+        // Optional pages are omitted from the sidebar when uninstalled.
+        assert!(!app.shows("Streaming"));
+        assert!(!app.shows("Bluetooth"));
+        assert!(!app.shows("Wi-Fi"));
+        assert!(app.shows("Displays"));
+
+        // Settings search also excludes uninstalled pages and their rows.
+        app.send(super::Message::StartSearch);
+        app.send(super::Message::Search("streaming".to_owned()));
+        assert!(app.shows("No Results"));
+        app.send(super::Message::Search("bluetooth".to_owned()));
+        assert!(app.shows("No Results"));
+        app.send(super::Message::Search("wifi".to_owned()));
+        assert!(app.shows("No Results"));
+        app.send(super::Message::Search(String::new()));
+
+        // Direct deep-link shows a localized empty state with zero interactive controls,
+        // and keeps the open entry visible in the sidebar (`wanted || place == self.shown`).
+        app.send(super::Message::Show("streaming".to_owned()));
+        assert!(app.shows("Streaming Is Not Installed"));
+        assert!(!app.shows("Allow Connections"));
+        assert!(!app.shows("Ask Here Each Time"));
+        assert!(!app.shows("Live Previews"));
+        assert!(app.with(|settings| {
+            let place = in_order()
+                .position(|entry| entry.name == "streaming")
+                .expect("streaming entry");
+            let entry = in_order().nth(place).expect("streaming entry");
+            settings.lists(entry, place)
+        }));
+
+        app.send(super::Message::Show("bluetooth".to_owned()));
+        assert!(app.shows("Bluetooth Is Not Available"));
+        app.send(super::Message::Show("wifi".to_owned()));
+        assert!(app.shows("Wi-Fi Is Not Available"));
+
+        // Becoming available restores sidebar visibility and normal search matches.
+        app.send(super::Message::Availability(super::Availability::all()));
+        app.send(super::Message::Pick("displays".to_owned()));
+        assert!(app.shows("Streaming"));
+        assert!(app.shows("Bluetooth"));
+        assert!(app.shows("Wi-Fi"));
     }
 }

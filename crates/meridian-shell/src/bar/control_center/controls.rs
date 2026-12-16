@@ -425,11 +425,12 @@ impl Bars {
     }
 
     pub(super) fn control_view_shows(&self, id: &str) -> bool {
+        let available = self.shell.availability.get();
         match id {
             "media" => true,
             made if made.starts_with(MADE_PREFIX) => true,
-            "network" => self.center.network.shows(),
-            "bluetooth" => self.center.bluetooth.shows(),
+            "network" => self.center.network.shows(available.wifi),
+            "bluetooth" => available.bluetooth && self.center.bluetooth.shows(),
             MOBILE_DATA => self.center.network.mobile_shows(),
             "stream" => self.stream_shows(),
             "display" => self.display_shows(),
