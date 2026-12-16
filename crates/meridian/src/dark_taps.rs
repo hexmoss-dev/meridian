@@ -98,7 +98,7 @@ impl State {
         if self.displays_dark() {
             self.cancel_touches();
             self.touch_gesture = None;
-            self.pen = crate::tablet::Pen::default();
+            self.cancel_pen();
         }
     }
 }

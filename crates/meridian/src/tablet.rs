@@ -23,6 +23,7 @@ use crate::{
         events::{ButtonState, InputTime},
         tablet::{Axes, Capabilities, Tablet, Tool},
     },
+    serial::Serial,
     state::State,
     touch::{Finger, Pressing},
 };
@@ -39,6 +40,7 @@ enum Held {
 /// What the pen holds down.
 #[derive(Debug, Default)]
 pub struct Pen {
+    tool: Option<Tool>,
     tip: Option<Held>,
     buttons: Vec<(u32, Held)>,
 }
@@ -196,6 +198,7 @@ impl State {
         if self.pen_suppressed_dark() {
             return;
         }
+        self.pen.tool = Some(*tool);
         self.tool_near(tool, tablet);
         self.pointer_device_used();
         self.pointer_moved(at, time);
@@ -281,25 +284,105 @@ impl State {
         }
     }
 
+    pub(crate) fn cancel_pen(&mut self) {
+        let pen = std::mem::take(&mut self.pen);
+        let time = InputTime::now();
+        let tool = pen.tool;
+        self.release_pen_buttons(pen, true, time);
+        if let Some(tool) = tool {
+            self.tool_away(&tool, time);
+        }
+    }
+
     fn pen_away(&mut self, tool: &Tool, time: InputTime) {
         let pen = std::mem::take(&mut self.pen);
-        if self.pen_suppressed_dark() {
-            return;
-        }
+        let dark = self.pen_suppressed_dark();
+        self.release_pen_buttons(pen, dark, time);
+        self.tool_away(tool, time);
+    }
+
+    fn release_pen_buttons(&mut self, pen: Pen, quiet: bool, time: InputTime) {
         for held in pen
             .tip
             .into_iter()
             .chain(pen.buttons.into_iter().map(|(_, held)| held))
         {
             if let Held::Pointer(button) = held {
-                self.pointer_button(button, ButtonState::Released, time);
+                if quiet {
+                    self.release_pointer_button_quietly(button, time);
+                } else {
+                    self.pointer_button(button, ButtonState::Released, time);
+                }
             }
         }
-        self.tool_away(tool, time);
+    }
+
+    fn release_pointer_button_quietly(&mut self, button: u32, time: InputTime) {
+        if self.closing_press == Some(button) {
+            self.closing_press = None;
+            return;
+        }
+        if button == BTN_LEFT && self.pressed_button.take().is_some() {
+            return;
+        }
+        let serial = Serial::next();
+        self.pointer_button_motion(button, ButtonState::Released, serial, time);
+        self.pointer_frame();
     }
 
     fn drawn_on(&self, tool: &Tool, at: Point<f64, Logical>) -> Option<SurfaceHit> {
         self.surface_under(at)
             .filter(|(surface, _)| self.takes_tool(tool, surface))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use calloop::EventLoop;
+
+    use super::{BTN_STYLUS, made_up};
+    use crate::{
+        config::{BackendKind, Config, SettingsSource},
+        geometry::Size,
+        pointer::{BTN_LEFT, BTN_RIGHT},
+        seat::{
+            events::{ButtonState, InputTime},
+            tablet::Axes,
+        },
+        state::State,
+    };
+
+    #[test]
+    fn dark_screen_pen_away_releases_pointer_buttons_without_waking() {
+        let mut event_loop = EventLoop::try_new().expect("event loop");
+        let config = Config {
+            backend: BackendKind::Headless { outputs: 1 },
+            output_size: Some(Size::from((64, 48))),
+            settings: SettingsSource::Fixed,
+            ..Config::default()
+        };
+        let mut state = State::new(&config, &mut event_loop, false).expect("headless state");
+        state.shell.desktop.behaviour.handheld = true;
+
+        let (tablet, tool) = made_up();
+        let time = InputTime::now();
+        state.add_tablet(&tablet);
+        state.pen_near(&tablet, &tool, (10.0, 10.0).into(), Axes::default(), time);
+        state.pen_tip(&tool, true, time);
+        state.pen_button(&tool, BTN_STYLUS, ButtonState::Pressed, time);
+        assert_eq!(state.seat.pointer.pressed(), &[BTN_LEFT, BTN_RIGHT]);
+
+        let output = state.shell.outputs[0].clone();
+        state.set_lit(&output, false);
+        assert!(state.displays_dark());
+        assert!(state.pen_suppressed_dark());
+
+        state.pen_away(&tool, time);
+
+        assert!(state.displays_dark());
+        assert_eq!(state.seat.pointer.pressed().len(), 0);
+        assert!(!state.seat.pointer.is_grabbed());
+        assert!(state.pen.tip.is_none());
+        assert_eq!(state.pen.buttons.len(), 0);
     }
 }
