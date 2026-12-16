@@ -147,11 +147,15 @@ fn a_finger_in_from_a_side_edge_pulls_the_keys_in_2d_and_drops_where_released() 
         }));
     }
     session.settle();
-    let expected_left = (drop_x as i32) - FLOATING.0;
-    let expected_top = (drop_y as i32) - FLOATING.1 / 2;
+    let expected_left = (drop_x as i32) - FLOATING.0 / 2;
+    let expected_top = (drop_y as i32) - 34;
     let expected_center = (
         expected_left + FLOATING.0 / 2,
         expected_top + FLOATING.1 / 2,
+    );
+    assert!(
+        keys_at(&session, (drop_x as i32, drop_y as i32)),
+        "the top drag handle not aligned directly under the finger"
     );
     assert!(
         keys_at(&session, expected_center),
@@ -191,13 +195,16 @@ fn a_finger_pulling_past_threshold_near_edge_clamps_on_screen_at_finger_y() {
     let session = Session::start();
     let _keys = floating_keyboard(&session, Anchor::Bottom, 60);
     session.settle();
-    finger_across(&session, (2.0, 220.0), 200.0);
+    finger_across(&session, (2.0, 220.0), 110.0);
     session.settle();
     assert!(
-        keys_at(&session, (150, 220)),
-        "the keys not under the finger"
+        keys_at(&session, (200, 220)),
+        "the keys did not lead ahead of the finger"
     );
-    assert!(!keys_at(&session, (250, 220)), "the keys past the finger");
+    assert!(
+        !keys_at(&session, (280, 220)),
+        "the keys reached past their lead"
+    );
     lift(&session);
     wait_until(
         || keys_at(&session, (FLOATING.0 / 2, 220)),
