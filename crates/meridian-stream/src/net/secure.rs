@@ -155,6 +155,9 @@ impl Channel {
 }
 
 #[cfg(test)]
+pub(crate) use tests::test_channels;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -206,6 +209,11 @@ mod tests {
         let n = a.write_message(&[], &mut message)?;
         b.read_message(&message[..n], &mut read)?;
         Ok((Channel::new(a)?, Channel::new(b)?))
+    }
+
+    pub(crate) fn test_channels() -> (Channel, Channel) {
+        let (a, b) = pair(SESSION, None);
+        talk(a, b).expect("handshake completes")
     }
 
     #[test]

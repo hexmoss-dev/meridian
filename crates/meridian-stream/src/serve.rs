@@ -900,6 +900,10 @@ impl Server<'_> {
         for older in frames {
             active.source.release(older.serial);
         }
+        if !self.pictures.has_room() {
+            active.stash_hidden(newest);
+            return;
+        }
         let Some(Encoded {
             took,
             plan,
@@ -973,9 +977,18 @@ impl Server<'_> {
             if let Some(due) = active.control.due_at(now) {
                 within = within.min(due.saturating_duration_since(now));
             }
+            self.pictures.drain_room_wake();
+            if active.dirty_while_hidden
+                && active.hidden != Some(0)
+                && active.encoder.is_some()
+                && self.pictures.has_room()
+            {
+                return Ok(());
+            }
+            let room_wake = (!self.pictures.has_room()).then(|| self.pictures.room_wake());
             active
                 .source
-                .wait(self.arrivals.wake().as_fd(), Some(within))?;
+                .wait(self.arrivals.wake().as_fd(), room_wake, Some(within))?;
             return Ok(());
         }
         let knock_in = self.cli.knock.map(|_| {
