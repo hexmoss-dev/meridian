@@ -1157,6 +1157,12 @@ pub async fn watch(
 }
 
 impl Watched {
+    /// The underlying D-Bus connection.
+    #[must_use]
+    pub fn connection(&self) -> &Connection {
+        &self.0.connection
+    }
+
     /// Whether the service behind this object is present on the bus.
     #[must_use]
     pub fn owned(&self) -> bool {

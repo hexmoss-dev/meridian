@@ -17,7 +17,8 @@ use futures_util::StreamExt;
 use meridian_config::groups;
 use meridian_desktop::{DesktopEntry, Icon};
 use meridian_services::audio::{
-    self, DAEMON, INTERFACE as AUDIO, PATH as AUDIO_PATH, SliderHolds, Stream as Playing,
+    self, CallQueue, DAEMON, INTERFACE as AUDIO, PATH as AUDIO_PATH, PaceAction, SliderHolds,
+    SliderPace, Stream as Playing,
 };
 use meridian_themes::{Theme, folders, sound_themes};
 use meridian_toolkit::{
@@ -151,6 +152,7 @@ pub enum Message {
     Device(bool, usize),
     Profile(bool, usize),
     Slide(Slid, f64, bool),
+    SliderFlush,
     Mute(bool, bool),
     AppMute(u32, bool),
     AppTarget(u32, String),
@@ -172,6 +174,9 @@ struct Sound {
     shown: bool,
     levels: (f64, f64),
     moved: SliderHolds<Slid>,
+    slider_pace: SliderPace<Slid>,
+    slider_flush: Option<Timer>,
+    audio_queue: CallQueue,
     testing: bool,
     apps: bool,
     installed: Option<Rc<[DesktopEntry]>>,
@@ -189,6 +194,9 @@ pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
         shown: false,
         levels: (0.0, 0.0),
         moved: SliderHolds::default(),
+        slider_pace: SliderPace::default(),
+        slider_flush: None,
+        audio_queue: CallQueue::new(),
         testing: false,
         apps: false,
         installed: None,
@@ -227,10 +235,47 @@ impl Sound {
 
     fn watch_levels(&mut self, watched: bool) {
         if watched {
-            audio::call("WatchLevels", ());
+            self.audio_queue.call("WatchLevels", ());
         } else {
-            audio::call("UnwatchLevels", ());
+            self.audio_queue.call("UnwatchLevels", ());
             self.levels = (0.0, 0.0);
+        }
+    }
+
+    fn send_slider(&self, slid: Slid, value: f64) {
+        match slid {
+            Slid::Volume(output) => {
+                let kind = if output { &OUTPUT } else { &INPUT };
+                self.audio_queue.call(kind.set_volume, (value,));
+            }
+            Slid::Balance => self.audio_queue.call("SetBalance", (value,)),
+            Slid::App(id) => self.audio_queue.call("SetStreamVolume", (id, value)),
+        }
+    }
+
+    fn slide(&mut self, slid: Slid, value: f64, held: bool) {
+        let now = Instant::now();
+        self.moved.set(slid, value, held, now);
+        match self.slider_pace.submit(slid, value, held, now) {
+            PaceAction::SendNow(sent) => self.send_slider(slid, sent),
+            PaceAction::Defer(after) => {
+                if self.slider_flush.is_none() {
+                    self.slider_flush =
+                        Some(self.sender.after(after, Shown::Sound(Message::SliderFlush)));
+                }
+            }
+            PaceAction::Skip => {}
+        }
+    }
+
+    fn flush_sliders(&mut self) {
+        self.slider_flush = None;
+        let (ready, next) = self.slider_pace.flush_due(Instant::now());
+        for (slid, value) in ready {
+            self.send_slider(slid, value);
+        }
+        if let Some(after) = next {
+            self.slider_flush = Some(self.sender.after(after, Shown::Sound(Message::SliderFlush)));
         }
     }
 
@@ -768,37 +813,35 @@ impl Page for Sound {
             &Message::Device(output, at) => {
                 let kind = if output { &OUTPUT } else { &INPUT };
                 if let Some((name, _)) = self.devices(kind).get(at) {
-                    audio::call(kind.set_default, (name.clone(),));
+                    self.slider_pace.clear(&Slid::Volume(output));
+                    self.audio_queue.call(kind.set_default, (name.clone(),));
                 }
             }
             &Message::Profile(output, at) => {
                 let kind = if output { &OUTPUT } else { &INPUT };
                 let profiles: Vec<(i32, String)> = self.cached(kind.profiles).unwrap_or_default();
                 if let Some((index, _)) = profiles.get(at) {
-                    audio::call(kind.set_profile, (*index,));
+                    self.slider_pace.clear(&Slid::Volume(output));
+                    self.audio_queue.call(kind.set_profile, (*index,));
                 }
             }
-            &Message::Slide(slid, value, held) => {
-                self.moved.set(slid, value, held, Instant::now());
-                match slid {
-                    Slid::Volume(output) => {
-                        let kind = if output { &OUTPUT } else { &INPUT };
-                        audio::call(kind.set_volume, (value,));
-                    }
-                    Slid::Balance => audio::call("SetBalance", (value,)),
-                    Slid::App(id) => audio::call("SetStreamVolume", (id, value)),
-                }
-            }
+            &Message::Slide(slid, value, held) => self.slide(slid, value, held),
+            Message::SliderFlush => self.flush_sliders(),
             &Message::Mute(output, muted) => {
                 let kind = if output { &OUTPUT } else { &INPUT };
-                audio::call(kind.set_muted, (muted,));
+                self.slider_pace.clear(&Slid::Volume(output));
+                self.audio_queue.call(kind.set_muted, (muted,));
             }
-            &Message::AppMute(id, muted) => audio::call("SetStreamMuted", (id, muted)),
+            &Message::AppMute(id, muted) => {
+                self.slider_pace.clear(&Slid::App(id));
+                self.audio_queue.call("SetStreamMuted", (id, muted));
+            }
             Message::AppTarget(id, name) => {
-                audio::call("SetStreamTarget", (*id, name.clone()));
+                self.audio_queue
+                    .call("SetStreamTarget", (*id, name.clone()));
             }
             &Message::Testing(testing) => self.testing = testing,
-            Message::TestChannel(speaker) => audio::call("TestChannel", (*speaker,)),
+            Message::TestChannel(speaker) => self.audio_queue.call("TestChannel", (*speaker,)),
             &Message::Apps(apps) => {
                 self.apps = apps;
                 if apps && self.installed.is_none() {
@@ -822,7 +865,7 @@ impl Page for Sound {
             }
             Message::Preview => {
                 self.preview = None;
-                audio::call("Play", (PREVIEW_SOUND,));
+                self.audio_queue.call("Play", (PREVIEW_SOUND,));
             }
         }
     }

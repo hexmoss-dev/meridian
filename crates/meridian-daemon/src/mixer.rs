@@ -27,7 +27,7 @@ use pipewire::{
         param::ParamType,
         pod::{Object, Value, ValueArray},
         sys as spa,
-        utils::dict::DictRef,
+        utils::{dict::DictRef, result::AsyncSeq},
     },
     stream::{StreamRc, StreamWeak},
     types::ObjectType,
@@ -146,14 +146,23 @@ impl Mixer {
         };
         let registry = core.core.get_registry_rc()?;
         let graph = Rc::new(RefCell::new(Graph {
+            core: Some(core.core.clone()),
             changed: Notice::new(changed),
             made: Rc::clone(&core.made),
             ..Graph::default()
         }));
         let lost = Notice::new(lost);
+        let done_graph = Rc::downgrade(&graph);
         let core_listener = core
             .core
             .add_listener_local()
+            .done(move |id, seq| {
+                if id == PW_ID_CORE
+                    && let Some(graph) = done_graph.upgrade()
+                {
+                    graph.borrow_mut().finish_sync(seq);
+                }
+            })
             .error(move |id, _seq, res, message| {
                 if id == PW_ID_CORE && res == -Errno::PIPE.raw_os_error() {
                     tracing::warn!("PipeWire went away: {message}");
@@ -212,26 +221,42 @@ impl Mixer {
     }
 
     /// Sets the default output's volume and whether it is muted.
-    pub fn set_volume(&self, volume: f64, muted: bool) {
-        let graph = self.graph.borrow();
+    pub fn set_volume(&self, volume: f64, muted: bool, save: bool) {
+        let mut graph = self.graph.borrow_mut();
         if let Some(id) = graph.default_node(SINK) {
-            graph.set_volume(id, Some(volume), muted);
+            graph.set_volume(id, Some(volume), muted, save);
         }
     }
 
     /// Mutes the default output or lets it be heard, its volume left as it
     /// is by then.
     pub fn set_muted(&self, muted: bool) {
-        let graph = self.graph.borrow();
+        let mut graph = self.graph.borrow_mut();
         if let Some(id) = graph.default_node(SINK) {
-            graph.set_volume(id, None, muted);
+            graph.set_volume(id, None, muted, true);
         }
     }
 
-    pub fn set_balance(&self, balance: f64) {
+    pub fn set_balance(&self, balance: f64, save: bool) {
+        let mut graph = self.graph.borrow_mut();
+        if let Some(id) = graph.default_node(SINK) {
+            graph.set_balance(id, balance, save);
+        }
+    }
+
+    /// Persists the default output's route volume once a burst settles.
+    pub fn save_output_route(&self) {
         let graph = self.graph.borrow();
         if let Some(id) = graph.default_node(SINK) {
-            graph.set_balance(id, balance);
+            graph.save_route(id);
+        }
+    }
+
+    /// Persists the default input's route volume once a burst settles.
+    pub fn save_input_route(&self) {
+        let graph = self.graph.borrow();
+        if let Some(id) = graph.default_node(SOURCE) {
+            graph.save_route(id);
         }
     }
 
@@ -245,26 +270,26 @@ impl Mixer {
     }
 
     pub fn set_input_muted(&self, muted: bool) {
-        let graph = self.graph.borrow();
+        let mut graph = self.graph.borrow_mut();
         if let Some(id) = graph.default_node(SOURCE) {
-            graph.set_volume(id, None, muted);
+            graph.set_volume(id, None, muted, true);
         }
     }
 
     /// Sets the default input's volume and whether it is muted.
-    pub fn set_input_volume(&self, volume: f64, muted: bool) {
-        let graph = self.graph.borrow();
+    pub fn set_input_volume(&self, volume: f64, muted: bool, save: bool) {
+        let mut graph = self.graph.borrow_mut();
         if let Some(id) = graph.default_node(SOURCE) {
-            graph.set_volume(id, Some(volume), muted);
+            graph.set_volume(id, Some(volume), muted, save);
         }
     }
 
     /// Sets the volume of the stream with the node `id`, and whether it is
     /// muted, leaving the volume be for none.
     pub fn set_stream_volume(&self, id: u32, volume: Option<f64>, muted: bool) {
-        let graph = self.graph.borrow();
+        let mut graph = self.graph.borrow_mut();
         if graph.stream_class(id).is_some() {
-            graph.set_volume(id, volume, muted);
+            graph.set_volume(id, volume, muted, true);
         }
     }
 
@@ -507,7 +532,7 @@ pub const POSITIONS: [(&str, u32); 9] = [
     ("SR", spa::SPA_AUDIO_CHANNEL_SR),
 ];
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 struct Route {
     index: i32,
     device: i32,
@@ -573,8 +598,10 @@ struct ClientEntry {
 #[derive(Default)]
 struct DeviceParams {
     routes: Vec<Route>,
+    pending_routes: Vec<Route>,
     route_seq: Option<i32>,
     profiles: Vec<Profile>,
+    pending_profiles: Vec<Profile>,
     profile_seq: Option<i32>,
     profile: Option<i32>,
     next_seq: i32,
@@ -589,42 +616,58 @@ impl DeviceParams {
         self.next_seq
     }
 
-    fn prepare_enum(&mut self, kind: ParamType) -> (i32, bool) {
+    fn prepare_enum(&mut self, kind: ParamType) -> i32 {
         let seq = self.next_seq();
-        let cleared = match kind {
+        match kind {
             ParamType::Route => {
-                let had = !self.routes.is_empty();
-                self.routes.clear();
-                self.route_seq = None;
-                had
+                self.pending_routes.clear();
+                self.route_seq = Some(seq);
             }
             ParamType::EnumProfile => {
-                let had = !self.profiles.is_empty();
-                self.profiles.clear();
-                self.profile_seq = None;
-                had
+                self.pending_profiles.clear();
+                self.profile_seq = Some(seq);
             }
-            _ => false,
-        };
-        (seq, cleared)
+            _ => {}
+        }
+        seq
     }
 
     fn apply_route(&mut self, seq: i32, route: Route) {
         if self.route_seq != Some(seq) {
-            self.routes.clear();
-            self.route_seq = Some(seq);
+            return;
         }
-        self.routes.retain(|kept| kept.device != route.device);
-        self.routes.push(route);
+        self.pending_routes
+            .retain(|kept| kept.device != route.device);
+        self.pending_routes.push(route);
     }
 
     fn apply_profile_choice(&mut self, seq: i32, profile: Profile) {
         if self.profile_seq != Some(seq) {
-            self.profiles.clear();
-            self.profile_seq = Some(seq);
+            return;
         }
-        self.profiles.retain(|kept| kept.index != profile.index);
-        self.profiles.push(profile);
+        self.pending_profiles
+            .retain(|kept| kept.index != profile.index);
+        self.pending_profiles.push(profile);
+    }
+
+    fn finish_enum(&mut self, kind: ParamType, seq: i32) -> bool {
+        match kind {
+            ParamType::Route if self.route_seq == Some(seq) => {
+                self.route_seq = None;
+                let next = std::mem::take(&mut self.pending_routes);
+                let changed = self.routes != next;
+                self.routes = next;
+                changed
+            }
+            ParamType::EnumProfile if self.profile_seq == Some(seq) => {
+                self.profile_seq = None;
+                let next = std::mem::take(&mut self.pending_profiles);
+                let changed = self.profiles != next;
+                self.profiles = next;
+                changed
+            }
+            _ => false,
+        }
     }
 }
 
@@ -657,12 +700,22 @@ fn offered(profiles: &[Profile], current: Option<i32>) -> Profiles {
     }
 }
 
+enum PendingSync {
+    DeviceEnum(u32, ParamType, i32),
+    VolumeSet(u32, u64),
+    VolumeConfirmed(u32, u64),
+}
+
 #[derive(Default)]
 struct Graph {
+    core: Option<CoreRc>,
     nodes: HashMap<u32, NodeEntry>,
     devices: HashMap<u32, DeviceEntry>,
     clients: HashMap<u32, ClientEntry>,
     links: HashMap<u32, (u32, u32)>,
+    pending_syncs: Vec<(AsyncSeq, PendingSync)>,
+    staged_volumes: HashMap<u32, (u64, Volume)>,
+    next_stage: u64,
     made: Rc<RefCell<Vec<StreamWeak>>>,
     metadata: Option<(Metadata, MetadataListener)>,
     metadata_id: Option<u32>,
@@ -679,8 +732,25 @@ enum Target<'a> {
 
 impl Graph {
     fn forget(&mut self, id: u32) {
-        let known = self.nodes.remove(&id).is_some()
-            || self.devices.remove(&id).is_some()
+        let removed_node = self.nodes.remove(&id).is_some();
+        let removed_device = self.devices.remove(&id).is_some();
+        if removed_node {
+            self.staged_volumes.remove(&id);
+            self.pending_syncs.retain(|(_, sync)| {
+                !matches!(
+                    sync,
+                    PendingSync::VolumeSet(node, _) | PendingSync::VolumeConfirmed(node, _)
+                        if *node == id
+                )
+            });
+        }
+        if removed_device {
+            self.pending_syncs.retain(
+                |(_, sync)| !matches!(sync, PendingSync::DeviceEnum(device, ..) if *device == id),
+            );
+        }
+        let known = removed_node
+            || removed_device
             || self.clients.remove(&id).is_some()
             || self.links.remove(&id).is_some();
         if self.metadata_id == Some(id) {
@@ -693,6 +763,56 @@ impl Graph {
             return;
         }
         self.changed.post();
+    }
+
+    fn finish_sync(&mut self, seq: AsyncSeq) {
+        let mut changed = false;
+        let mut followups = Vec::new();
+        let mut i = 0;
+        while i < self.pending_syncs.len() {
+            if self.pending_syncs[i].0 == seq {
+                match self.pending_syncs.swap_remove(i).1 {
+                    PendingSync::DeviceEnum(device_id, kind, enum_seq) => {
+                        if let Some(device) = self.devices.get_mut(&device_id) {
+                            changed |= device.params.finish_enum(kind, enum_seq);
+                        }
+                    }
+                    PendingSync::VolumeSet(node_id, stage) => {
+                        if self
+                            .staged_volumes
+                            .get(&node_id)
+                            .is_some_and(|&(kept, _)| kept == stage)
+                        {
+                            // Wait one additional round-trip so enum_params triggered by the
+                            // set_param's info event delivers its updated Props/Route first.
+                            if let Some(core) = self.core.as_ref()
+                                && let Ok(confirm) = core.sync(0)
+                            {
+                                followups
+                                    .push((confirm, PendingSync::VolumeConfirmed(node_id, stage)));
+                            } else {
+                                self.staged_volumes.remove(&node_id);
+                            }
+                        }
+                    }
+                    PendingSync::VolumeConfirmed(node_id, stage) => {
+                        if self
+                            .staged_volumes
+                            .get(&node_id)
+                            .is_some_and(|&(kept, _)| kept == stage)
+                        {
+                            self.staged_volumes.remove(&node_id);
+                        }
+                    }
+                }
+            } else {
+                i += 1;
+            }
+        }
+        self.pending_syncs.extend(followups);
+        if changed {
+            self.changed.post();
+        }
     }
 
     fn named(&self, name: &str, class: &str) -> Option<u32> {
@@ -935,37 +1055,85 @@ impl Graph {
         }
     }
 
-    fn set_volume(&self, id: u32, level: Option<f64>, muted: bool) {
+    fn set_volume(&mut self, id: u32, level: Option<f64>, muted: bool, save: bool) {
         self.set_channels(
             id,
             |volume| level.map(|level| volume.at_level(level)),
             muted,
+            save,
         );
     }
 
-    fn set_balance(&self, id: u32, balance: f64) {
-        let Some((_, volume)) = self.volume(id) else {
+    fn set_balance(&mut self, id: u32, balance: f64, save: bool) {
+        let Some(volume) = self.effective_volume(id) else {
             return;
         };
         if volume.balance().is_some() {
-            self.set_channels(id, |volume| Some(volume.balanced(balance)), volume.muted);
+            let muted = volume.muted;
+            self.set_channels(id, |volume| Some(volume.balanced(balance)), muted, save);
         }
     }
 
+    fn effective_volume(&self, id: u32) -> Option<Volume> {
+        self.staged_volumes
+            .get(&id)
+            .map(|(_, volume)| volume.clone())
+            .or_else(|| self.volume(id).map(|(_, volume)| volume))
+    }
+
+    fn save_route(&self, id: u32) {
+        let Some((Target::Route(device, route), observed)) = self.volume(id) else {
+            return;
+        };
+        let volume = self
+            .staged_volumes
+            .get(&id)
+            .map_or(observed, |(_, staged)| staged.clone());
+        let props = Object {
+            type_: spa::SPA_TYPE_OBJECT_Props,
+            id: spa::SPA_PARAM_Props,
+            properties: vec![
+                property(spa::SPA_PROP_mute, Value::Bool(volume.muted)),
+                property(
+                    spa::SPA_PROP_channelVolumes,
+                    Value::ValueArray(ValueArray::Float(volume.channels)),
+                ),
+            ],
+        };
+        send_route_props(device, route, props, true);
+    }
+
     fn set_channels(
-        &self,
+        &mut self,
         id: u32,
         channels: impl FnOnce(&Volume) -> Option<Vec<f32>>,
         muted: bool,
+        save: bool,
     ) {
-        let Some((target, volume)) = self.volume(id) else {
+        let Some((target, observed)) = self.volume(id) else {
             return;
         };
-        let mut properties = vec![property(spa::SPA_PROP_mute, Value::Bool(muted))];
-        if let Some(channels) = channels(&volume) {
+        let volume = self
+            .staged_volumes
+            .get(&id)
+            .map_or(observed, |(_, staged)| staged.clone());
+        let next_channels = channels(&volume);
+        let mute_changed = muted != volume.muted || next_channels.is_none();
+        let channels_changed = next_channels
+            .as_ref()
+            .is_some_and(|next| channels_differ(&volume.channels, next));
+        let persist_route = save && matches!(target, Target::Route(..));
+        if !mute_changed && !channels_changed && !persist_route {
+            return;
+        }
+        let mut properties = Vec::with_capacity(2);
+        if mute_changed {
+            properties.push(property(spa::SPA_PROP_mute, Value::Bool(muted)));
+        }
+        if let Some(channels) = &next_channels {
             properties.push(property(
                 spa::SPA_PROP_channelVolumes,
-                Value::ValueArray(ValueArray::Float(channels)),
+                Value::ValueArray(ValueArray::Float(channels.clone())),
             ));
         }
         let props = Object {
@@ -977,21 +1145,45 @@ impl Graph {
             Target::Node(node) => {
                 with_pod(props, |pod| node.set_param(ParamType::Props, 0, pod));
             }
-            Target::Route(device, route) => {
-                let route = Object {
-                    type_: spa::SPA_TYPE_OBJECT_ParamRoute,
-                    id: spa::SPA_PARAM_Route,
-                    properties: vec![
-                        property(spa::SPA_PARAM_ROUTE_index, Value::Int(route.index)),
-                        property(spa::SPA_PARAM_ROUTE_device, Value::Int(route.device)),
-                        property(spa::SPA_PARAM_ROUTE_props, Value::Object(props)),
-                        property(spa::SPA_PARAM_ROUTE_save, Value::Bool(true)),
-                    ],
-                };
-                with_pod(route, |pod| device.set_param(ParamType::Route, 0, pod));
-            }
+            Target::Route(device, route) => send_route_props(device, route, props, save),
+        }
+        let staged = Volume {
+            muted,
+            channels: next_channels.unwrap_or(volume.channels),
+            positions: volume.positions,
+        };
+        self.next_stage = self.next_stage.wrapping_add(1);
+        let stage = self.next_stage;
+        self.staged_volumes.insert(id, (stage, staged));
+        if let Some(core) = self.core.clone()
+            && let Ok(sync) = core.sync(0)
+        {
+            self.pending_syncs
+                .push((sync, PendingSync::VolumeSet(id, stage)));
         }
     }
+}
+
+fn channels_differ(current: &[f32], next: &[f32]) -> bool {
+    current.len() != next.len()
+        || current
+            .iter()
+            .zip(next)
+            .any(|(before, after)| (before - after).abs() > 1e-6)
+}
+
+fn send_route_props(device: &Device, route: &Route, props: Object, save: bool) {
+    let route = Object {
+        type_: spa::SPA_TYPE_OBJECT_ParamRoute,
+        id: spa::SPA_PARAM_Route,
+        properties: vec![
+            property(spa::SPA_PARAM_ROUTE_index, Value::Int(route.index)),
+            property(spa::SPA_PARAM_ROUTE_device, Value::Int(route.device)),
+            property(spa::SPA_PARAM_ROUTE_props, Value::Object(props)),
+            property(spa::SPA_PARAM_ROUTE_save, Value::Bool(save)),
+        ],
+    };
+    with_pod(route, |pod| device.set_param(ParamType::Route, 0, pod));
 }
 
 fn is_audio_input(media_class: &str) -> bool {
@@ -1318,16 +1510,24 @@ fn follow_device(proxy: &Device, id: u32, graph: Weak<RefCell<Graph>>) -> Device
             let Some(device) = graph.devices.get_mut(&id) else {
                 return;
             };
-            let mut cleared = false;
+            let mut syncs = Vec::new();
             for kind in [ParamType::Route, ParamType::EnumProfile, ParamType::Profile] {
                 if readable(info.params(), kind) {
-                    let (seq, emptied) = device.params.prepare_enum(kind);
-                    cleared |= emptied;
+                    let seq = device.params.prepare_enum(kind);
                     device.proxy.enum_params(seq, Some(kind), 0, u32::MAX);
+                    if matches!(kind, ParamType::Route | ParamType::EnumProfile) {
+                        syncs.push((kind, seq));
+                    }
                 }
             }
-            if cleared {
-                graph.changed.post();
+            if let Some(core) = graph.core.clone() {
+                for (kind, seq) in syncs {
+                    if let Ok(sync) = core.sync(0) {
+                        graph
+                            .pending_syncs
+                            .push((sync, PendingSync::DeviceEnum(id, kind, seq)));
+                    }
+                }
             }
         })
         .param(move |seq, kind, _index, _next, pod| {
@@ -1343,21 +1543,24 @@ fn follow_device(proxy: &Device, id: u32, graph: Weak<RefCell<Graph>>) -> Device
             };
             match kind {
                 ParamType::Route => {
-                    let Some(route) = Route::from_param(&object) else {
-                        return;
-                    };
-                    device.params.apply_route(seq, route);
+                    if let Some(route) = Route::from_param(&object) {
+                        device.params.apply_route(seq, route);
+                    }
                 }
                 ParamType::EnumProfile => {
-                    let Some(profile) = Profile::from_param(&object) else {
-                        return;
-                    };
-                    device.params.apply_profile_choice(seq, profile);
+                    if let Some(profile) = Profile::from_param(&object) {
+                        device.params.apply_profile_choice(seq, profile);
+                    }
                 }
-                ParamType::Profile => device.params.profile = Profile::current(&object),
-                _ => return,
+                ParamType::Profile => {
+                    let current = Profile::current(&object);
+                    if device.params.profile != current {
+                        device.params.profile = current;
+                        graph.changed.post();
+                    }
+                }
+                _ => {}
             }
-            graph.changed.post();
         })
         .register()
 }
@@ -1496,35 +1699,48 @@ mod tests {
     }
 
     #[test]
-    fn device_routes_drop_stale_entries_on_reenumeration_and_seq_change() {
+    fn device_routes_stay_intact_during_reenumeration_and_drop_stale_entries_on_finish() {
         let mut params = DeviceParams::default();
-        let (seq1, cleared) = params.prepare_enum(ParamType::Route);
-        assert!(!cleared);
+        let seq1 = params.prepare_enum(ParamType::Route);
         params.apply_route(seq1, test_route(0, 0));
         params.apply_route(seq1, test_route(1, 1));
+        assert!(params.finish_enum(ParamType::Route, seq1));
         assert_eq!(
             params.routes.iter().map(|r| r.device).collect::<Vec<_>>(),
             [0, 1]
         );
 
-        let (seq2, cleared) = params.prepare_enum(ParamType::Route);
-        assert!(cleared);
-        assert!(params.routes.is_empty());
+        // Re-enumeration keeps previous routes live until sync completes so
+        // mid-drag volume writes never fall back to node software volume.
+        let seq2 = params.prepare_enum(ParamType::Route);
+        assert_eq!(
+            params.routes.iter().map(|r| r.device).collect::<Vec<_>>(),
+            [0, 1]
+        );
         params.apply_route(seq2, test_route(2, 2));
+        assert!(params.finish_enum(ParamType::Route, seq2));
         assert_eq!(
             params.routes.iter().map(|r| r.device).collect::<Vec<_>>(),
             [2]
         );
 
-        let (seq3, _) = params.prepare_enum(ParamType::Route);
-        let (seq4, _) = params.prepare_enum(ParamType::Route);
+        // Overlapping enumerations drop stale items from earlier sequences.
+        let seq3 = params.prepare_enum(ParamType::Route);
+        let seq4 = params.prepare_enum(ParamType::Route);
         assert_ne!(seq3, seq4);
         params.apply_route(seq3, test_route(2, 2));
         params.apply_route(seq4, test_route(3, 3));
+        assert!(!params.finish_enum(ParamType::Route, seq3));
+        assert!(params.finish_enum(ParamType::Route, seq4));
         assert_eq!(
             params.routes.iter().map(|r| r.device).collect::<Vec<_>>(),
             [3]
         );
+
+        // An empty re-enumeration (e.g. profile switched off) clears stale routes on finish.
+        let seq5 = params.prepare_enum(ParamType::Route);
+        assert!(params.finish_enum(ParamType::Route, seq5));
+        assert_eq!(params.routes, []);
     }
 
     #[test]

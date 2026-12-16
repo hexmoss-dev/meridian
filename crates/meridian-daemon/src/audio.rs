@@ -12,7 +12,7 @@ use std::{
     path::PathBuf,
     rc::{Rc, Weak},
     sync::{Arc, Mutex, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use meridian_loop::{
@@ -56,6 +56,10 @@ const PRIVACY: &str = "io.github.meridian_de.Privacy";
 const PRIVACY_PROPERTY_NAMES: [&str; 3] = ["Recording", "Filming", "SharingScreen"];
 const MAX_VOLUME: f64 = 1.5;
 const LEVELS_EVERY: Duration = Duration::from_millis(50);
+/// Caps rapid PipeWire volume writes to ~30 Hz while applying the first write immediately.
+const VOLUME_PACE: Duration = Duration::from_millis(33);
+/// Persists PipeWire route state once a volume burst has been quiet for this long.
+const ROUTE_SAVE_DELAY: Duration = Duration::from_millis(300);
 /// How long to wait before trying PipeWire again.
 const RETRY: Duration = Duration::from_secs(2);
 
@@ -376,6 +380,122 @@ pub struct Audio {
     _shared: Rc<Shared>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum VolumeTarget {
+    Output,
+    Input,
+    Balance,
+    Stream(u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum VolumeAction {
+    ApplyNow { value: f64, save: bool },
+    Defer(Duration),
+}
+
+struct PacedTarget {
+    last_applied: Instant,
+    pending: Option<f64>,
+}
+
+#[derive(Default)]
+struct VolumePacer {
+    entries: HashMap<VolumeTarget, PacedTarget>,
+    flush_timer: Option<Source>,
+    save_output: bool,
+    save_input: bool,
+    save_timer: Option<Source>,
+}
+
+impl VolumePacer {
+    fn submit(&mut self, target: VolumeTarget, value: f64, now: Instant) -> VolumeAction {
+        self.entries.retain(|key, entry| {
+            !matches!(key, VolumeTarget::Stream(_))
+                || *key == target
+                || entry.pending.is_some()
+                || now.saturating_duration_since(entry.last_applied) < ROUTE_SAVE_DELAY
+        });
+        match self.entries.get_mut(&target) {
+            None => {
+                self.entries.insert(
+                    target,
+                    PacedTarget {
+                        last_applied: now,
+                        pending: None,
+                    },
+                );
+                VolumeAction::ApplyNow { value, save: true }
+            }
+            Some(entry) => {
+                let elapsed = now.saturating_duration_since(entry.last_applied);
+                if elapsed >= VOLUME_PACE {
+                    let save = elapsed >= ROUTE_SAVE_DELAY;
+                    entry.last_applied = now;
+                    entry.pending = None;
+                    VolumeAction::ApplyNow { value, save }
+                } else {
+                    entry.pending = Some(value);
+                    VolumeAction::Defer(VOLUME_PACE.saturating_sub(elapsed))
+                }
+            }
+        }
+    }
+
+    fn flush_due(&mut self, now: Instant) -> (Vec<(VolumeTarget, f64)>, Option<Duration>) {
+        let mut ready = Vec::new();
+        let mut next_wait: Option<Duration> = None;
+        for (&target, entry) in &mut self.entries {
+            let Some(value) = entry.pending else {
+                continue;
+            };
+            let wait =
+                VOLUME_PACE.saturating_sub(now.saturating_duration_since(entry.last_applied));
+            if wait.is_zero() {
+                entry.pending = None;
+                entry.last_applied = now;
+                ready.push((target, value));
+            } else {
+                next_wait = Some(next_wait.map_or(wait, |prev| prev.min(wait)));
+            }
+        }
+        (ready, next_wait)
+    }
+
+    fn take_pending(&mut self, target: VolumeTarget, now: Instant) -> Option<f64> {
+        let entry = self.entries.get_mut(&target)?;
+        let value = entry.pending.take()?;
+        entry.last_applied = now;
+        Some(value)
+    }
+
+    fn drop_target(&mut self, target: VolumeTarget) {
+        self.entries.remove(&target);
+    }
+
+    fn mark_unsaved(&mut self, target: VolumeTarget) -> bool {
+        match target {
+            VolumeTarget::Output | VolumeTarget::Balance => {
+                self.save_output = true;
+                true
+            }
+            VolumeTarget::Input => {
+                self.save_input = true;
+                true
+            }
+            VolumeTarget::Stream(_) => false,
+        }
+    }
+
+    fn clear_all(&mut self) {
+        self.entries.clear();
+        self.flush_timer = None;
+        self.save_output = false;
+        self.save_input = false;
+        self.save_timer = None;
+    }
+}
+
 struct Shared {
     connection: Connection,
     outbox: Outbox,
@@ -384,6 +504,7 @@ struct Shared {
     told_sound: Arc<Mutex<Sound>>,
     told_watched: Arc<Mutex<Watched>>,
     mixer: RefCell<Option<Mixer>>,
+    volumes: RefCell<VolumePacer>,
     sounds: Sounds,
     levels: RefCell<Levels>,
     context: ContextRc,
@@ -413,6 +534,7 @@ impl Audio {
             told_sound: Arc::default(),
             told_watched: Arc::default(),
             mixer: RefCell::default(),
+            volumes: RefCell::default(),
             sounds: Sounds::watching(),
             levels: RefCell::default(),
             context,
@@ -581,43 +703,200 @@ impl Shared {
         });
     }
 
-    fn call(&self, call: Set) {
+    fn apply_volume(&self, target: VolumeTarget, value: f64, save: bool) {
         let mixer = self.mixer.borrow();
         let Some(mixer) = mixer.as_ref() else {
             return;
         };
         let sound = self.sound.borrow();
-        match call {
-            Set::Volume(volume) => {
+        match target {
+            VolumeTarget::Output => {
                 // Turning it up unmutes it.
-                mixer.set_volume(volume.clamp(0.0, MAX_VOLUME), sound.muted && volume <= 0.0);
+                mixer.set_volume(value, sound.muted && value <= 0.0, save);
             }
-            Set::Muted(muted) => mixer.set_muted(muted),
-            Set::Balance(balance) => mixer.set_balance(balance),
-            Set::OutputProfile(index) => mixer.set_output_profile(index),
-            Set::InputProfile(index) => mixer.set_input_profile(index),
-            Set::InputMuted(muted) => mixer.set_input_muted(muted),
-            Set::DefaultOutput(name) => mixer.set_default_output(&name),
-            Set::DefaultInput(name) => mixer.set_default_input(&name),
-            Set::InputVolume(volume) => mixer.set_input_volume(
-                volume.clamp(0.0, MAX_VOLUME),
-                sound.input_muted.unwrap_or(false) && volume <= 0.0,
+            VolumeTarget::Balance => mixer.set_balance(value, save),
+            VolumeTarget::Input => mixer.set_input_volume(
+                value,
+                sound.input_muted.unwrap_or(false) && value <= 0.0,
+                save,
             ),
-            Set::StreamVolume(id, volume) => {
+            VolumeTarget::Stream(id) => {
                 let muted = sound
                     .streams
                     .iter()
                     .chain(&sound.recording_streams)
                     .find(|stream| stream.id == id)
                     .is_some_and(|stream| stream.muted);
-                mixer.set_stream_volume(
-                    id,
-                    Some(volume.clamp(0.0, MAX_VOLUME)),
-                    muted && volume <= 0.0,
-                );
+                mixer.set_stream_volume(id, Some(value), muted && value <= 0.0);
             }
-            Set::StreamMuted(id, muted) => mixer.set_stream_volume(id, None, muted),
-            Set::StreamTarget(id, name) => mixer.set_stream_target(id, &name),
+        }
+    }
+
+    fn arm_volume_flush(self: &Rc<Self>, delay: Duration) {
+        let weak = Rc::downgrade(self);
+        self.volumes.borrow_mut().flush_timer = Some(meridian_loop::after(delay, move || {
+            if let Some(shared) = weak.upgrade() {
+                shared.flush_volumes();
+            }
+        }));
+    }
+
+    fn arm_route_save(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.volumes.borrow_mut().save_timer =
+            Some(meridian_loop::after(ROUTE_SAVE_DELAY, move || {
+                if let Some(shared) = weak.upgrade() {
+                    shared.save_routes();
+                }
+            }));
+    }
+
+    fn submit_volume(self: &Rc<Self>, target: VolumeTarget, value: f64) {
+        let now = Instant::now();
+        let action = self.volumes.borrow_mut().submit(target, value, now);
+        match action {
+            VolumeAction::ApplyNow { value, save } => {
+                self.apply_volume(target, value, save);
+                if !save && self.volumes.borrow_mut().mark_unsaved(target) {
+                    self.arm_route_save();
+                }
+            }
+            VolumeAction::Defer(delay) => {
+                if self.volumes.borrow().flush_timer.is_none() {
+                    self.arm_volume_flush(delay);
+                }
+            }
+        }
+    }
+
+    fn flush_volumes(self: &Rc<Self>) {
+        let (ready, next) = {
+            let mut pacer = self.volumes.borrow_mut();
+            pacer.flush_timer = None;
+            pacer.flush_due(Instant::now())
+        };
+        let mut needs_save = false;
+        for (target, value) in ready {
+            self.apply_volume(target, value, false);
+            needs_save |= self.volumes.borrow_mut().mark_unsaved(target);
+        }
+        if needs_save {
+            self.arm_route_save();
+        }
+        if let Some(delay) = next {
+            self.arm_volume_flush(delay);
+        }
+    }
+
+    fn save_routes(&self) {
+        let (output, input) = {
+            let mut pacer = self.volumes.borrow_mut();
+            pacer.save_timer = None;
+            (
+                std::mem::take(&mut pacer.save_output),
+                std::mem::take(&mut pacer.save_input),
+            )
+        };
+        let mixer = self.mixer.borrow();
+        let Some(mixer) = mixer.as_ref() else {
+            return;
+        };
+        if output {
+            mixer.save_output_route();
+        }
+        if input {
+            mixer.save_input_route();
+        }
+    }
+
+    fn flush_pending_target(&self, target: VolumeTarget) {
+        let pending = self
+            .volumes
+            .borrow_mut()
+            .take_pending(target, Instant::now());
+        if let Some(value) = pending {
+            self.apply_volume(target, value, true);
+        }
+    }
+
+    fn drop_output_pending(&self) {
+        let mut pacer = self.volumes.borrow_mut();
+        pacer.drop_target(VolumeTarget::Output);
+        pacer.drop_target(VolumeTarget::Balance);
+        pacer.save_output = false;
+    }
+
+    fn drop_input_pending(&self) {
+        let mut pacer = self.volumes.borrow_mut();
+        pacer.drop_target(VolumeTarget::Input);
+        pacer.save_input = false;
+    }
+
+    fn call(self: &Rc<Self>, call: Set) {
+        if self.mixer.borrow().is_none() {
+            return;
+        }
+        match call {
+            Set::Volume(volume) => {
+                self.submit_volume(VolumeTarget::Output, volume.clamp(0.0, MAX_VOLUME));
+            }
+            Set::Balance(balance) => self.submit_volume(VolumeTarget::Balance, balance),
+            Set::InputVolume(volume) => {
+                self.submit_volume(VolumeTarget::Input, volume.clamp(0.0, MAX_VOLUME));
+            }
+            Set::StreamVolume(id, volume) => {
+                self.submit_volume(VolumeTarget::Stream(id), volume.clamp(0.0, MAX_VOLUME));
+            }
+            Set::Muted(muted) => {
+                self.flush_pending_target(VolumeTarget::Output);
+                if let Some(mixer) = self.mixer.borrow().as_ref() {
+                    mixer.set_muted(muted);
+                }
+            }
+            Set::InputMuted(muted) => {
+                self.flush_pending_target(VolumeTarget::Input);
+                if let Some(mixer) = self.mixer.borrow().as_ref() {
+                    mixer.set_input_muted(muted);
+                }
+            }
+            Set::StreamMuted(id, muted) => {
+                self.flush_pending_target(VolumeTarget::Stream(id));
+                if let Some(mixer) = self.mixer.borrow().as_ref() {
+                    mixer.set_stream_volume(id, None, muted);
+                }
+            }
+            Set::OutputProfile(index) => {
+                self.drop_output_pending();
+                if let Some(mixer) = self.mixer.borrow().as_ref() {
+                    mixer.set_output_profile(index);
+                }
+            }
+            Set::InputProfile(index) => {
+                self.drop_input_pending();
+                if let Some(mixer) = self.mixer.borrow().as_ref() {
+                    mixer.set_input_profile(index);
+                }
+            }
+            Set::DefaultOutput(name) => {
+                self.drop_output_pending();
+                if let Some(mixer) = self.mixer.borrow().as_ref() {
+                    mixer.set_default_output(&name);
+                }
+            }
+            Set::DefaultInput(name) => {
+                self.drop_input_pending();
+                if let Some(mixer) = self.mixer.borrow().as_ref() {
+                    mixer.set_default_input(&name);
+                }
+            }
+            Set::StreamTarget(id, name) => {
+                self.volumes
+                    .borrow_mut()
+                    .drop_target(VolumeTarget::Stream(id));
+                if let Some(mixer) = self.mixer.borrow().as_ref() {
+                    mixer.set_stream_target(id, &name);
+                }
+            }
         }
     }
 
@@ -740,6 +1019,7 @@ fn connect(shared: &Rc<Shared>) {
         move || {
             if let Some(shared) = lost.upgrade() {
                 shared.levels.borrow_mut().stop();
+                shared.volumes.borrow_mut().clear_all();
                 shared.sounds.clear_playing();
                 shared.sounds.stop_key_stream();
                 shared.mixer.replace(None);
@@ -853,5 +1133,59 @@ mod tests {
 
         sound.muted = false;
         assert!(output_audible(&sound), "unmuted positive volume");
+    }
+
+    fn at(ms: u64) -> Instant {
+        thread_local!(static START: Instant = Instant::now());
+        START.with(|start| *start + Duration::from_millis(ms))
+    }
+
+    #[test]
+    fn volume_pacer_applies_first_immediately_coalesces_bursts_and_defers_route_saves() {
+        let mut pacer = VolumePacer::default();
+        assert_eq!(
+            pacer.submit(VolumeTarget::Output, 0.50, at(1_000)),
+            VolumeAction::ApplyNow {
+                value: 0.50,
+                save: true,
+            }
+        );
+        // Calls inside VOLUME_PACE coalesce to the latest value.
+        assert_eq!(
+            pacer.submit(VolumeTarget::Output, 0.55, at(1_008)),
+            VolumeAction::Defer(VOLUME_PACE.saturating_sub(Duration::from_millis(8)))
+        );
+        assert_eq!(
+            pacer.submit(VolumeTarget::Output, 0.62, at(1_016)),
+            VolumeAction::Defer(VOLUME_PACE.saturating_sub(Duration::from_millis(16)))
+        );
+        assert_eq!(
+            pacer.flush_due(at(1_000) + VOLUME_PACE),
+            (vec![(VolumeTarget::Output, 0.62)], None)
+        );
+        // Follow-up inside ROUTE_SAVE_DELAY applies immediately without repeating route save.
+        assert_eq!(
+            pacer.submit(
+                VolumeTarget::Output,
+                0.70,
+                at(1_000) + VOLUME_PACE * 2 + Duration::from_millis(10)
+            ),
+            VolumeAction::ApplyNow {
+                value: 0.70,
+                save: false,
+            }
+        );
+        // After ROUTE_SAVE_DELAY of quiet, a single write saves immediately again.
+        assert_eq!(
+            pacer.submit(
+                VolumeTarget::Output,
+                0.75,
+                at(1_000) + VOLUME_PACE * 2 + Duration::from_millis(10) + ROUTE_SAVE_DELAY
+            ),
+            VolumeAction::ApplyNow {
+                value: 0.75,
+                save: true,
+            }
+        );
     }
 }

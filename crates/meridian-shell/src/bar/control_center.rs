@@ -41,7 +41,7 @@ use self::{
     sound::{KeyStep, Slider, volume_icon},
 };
 use meridian_applets::Placement;
-use meridian_services::audio::{self, HeldSlider};
+use meridian_services::audio::{self, CallQueue, HeldSlider, KeySoundPace, SliderPace};
 
 use super::{
     Bars, Message, Spot,
@@ -134,6 +134,7 @@ pub(super) enum Event {
     Pressed(String),
     Held(&'static str),
     Slide(Slider, f64, bool),
+    SliderFlush,
     SliderSettled,
     Wheel(Slider, f32),
     Mute,
@@ -204,6 +205,10 @@ pub(super) struct Center {
     _following: [config::Following; 8],
     held: Option<HeldSlider<Slider>>,
     held_settle: Option<Timer>,
+    slider_pace: SliderPace<Slider>,
+    slider_flush: Option<Timer>,
+    key_sound: KeySoundPace,
+    audio_queue: Option<CallQueue>,
     asking_for_light: bool,
     key_volume: KeyStep,
     osd: Rc<Osd>,
@@ -285,6 +290,10 @@ impl Center {
             _following: following,
             held: None,
             held_settle: None,
+            slider_pace: SliderPace::default(),
+            slider_flush: None,
+            key_sound: KeySoundPace::default(),
+            audio_queue: None,
             asking_for_light: false,
             key_volume: KeyStep::default(),
             osd: {
@@ -311,6 +320,8 @@ impl Center {
         self.faded = None;
         self.held = None;
         self.held_settle = None;
+        self.slider_pace.clear_all();
+        self.slider_flush = None;
         self.surface_placed = None;
         self.card_placed = None;
         self.tile_page = 0;
@@ -569,6 +580,9 @@ impl Bars {
         match event {
             Event::Network(heard) => return self.network_heard(heard),
             Event::Connected(service, watched) => {
+                if service == Service::Audio {
+                    self.center.audio_queue = Some(CallQueue::on(watched.connection().clone()));
+                }
                 *self.center.services.of(service) = Some(watched);
                 self.ask_for_light_sensor();
                 self.center.place_auto_brightness();
@@ -593,26 +607,7 @@ impl Bars {
             Event::Open(page) => self.turn_to(page),
             Event::Back => self.turn_to(Page::Card),
             Event::Faded => self.page_faded(),
-            Event::Screenshot => {
-                let Some(open) = self.open.clone() else {
-                    return false;
-                };
-                self.menu_closed();
-                // Wait for the closed card to unmap on the compositor and finish
-                // fading before freezing the display for the screenshot tool.
-                let wayland = Rc::clone(&self.shell.wayland);
-                let sender = self.sender.clone();
-                let wait = motion::settles(CARD_FADE);
-                self.center.shooting = Some(meridian_loop::Task::start(async move {
-                    wayland.caught_up().await;
-                    wayland.caught_up().await;
-                    if !wait.is_zero() {
-                        meridian_loop::sleep(wait).await;
-                    }
-                    wayland.caught_up().await;
-                    sender.send(Message::Center(Event::Shoot(open.output)));
-                }));
-            }
+            Event::Screenshot => return self.start_screenshot(),
             Event::Shoot(output) => {
                 self.center.shooting = None;
                 self.shell.screenshots.open(Some(output));
@@ -628,7 +623,10 @@ impl Bars {
                 self.menu_closed();
                 apps::open_settings_page(page);
             }
-            Event::Slide(slider, value, held) => self.slide(slider, value, held),
+            Event::Slide(slider, value, held) => {
+                self.slide(slider, value, held);
+            }
+            Event::SliderFlush => self.flush_sliders(),
             Event::SliderSettled => self.slider_settled(),
             Event::Wheel(slider, notches) => self.wheel(&slider, notches),
             Event::Mute => self.toggle_mute(false),
@@ -663,6 +661,28 @@ impl Bars {
             Event::LightClaimFailed => self.center.asking_for_light = false,
             Event::OsdSlid(sets, value, held) => self.osd_slid(sets, value, held),
         }
+        true
+    }
+
+    fn start_screenshot(&mut self) -> bool {
+        let Some(open) = self.open.clone() else {
+            return false;
+        };
+        self.menu_closed();
+        // Wait for the closed card to unmap on the compositor and finish
+        // fading before freezing the display for the screenshot tool.
+        let wayland = Rc::clone(&self.shell.wayland);
+        let sender = self.sender.clone();
+        let wait = motion::settles(CARD_FADE);
+        self.center.shooting = Some(meridian_loop::Task::start(async move {
+            wayland.caught_up().await;
+            wayland.caught_up().await;
+            if !wait.is_zero() {
+                meridian_loop::sleep(wait).await;
+            }
+            wayland.caught_up().await;
+            sender.send(Message::Center(Event::Shoot(open.output)));
+        }));
         true
     }
 
