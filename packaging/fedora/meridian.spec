@@ -10,7 +10,7 @@
 %global rustflags_debuginfo 1
 
 Name:           meridian
-Version:        0.4.1
+Version:        0.5.0
 Release:        1%{?dist}
 Summary:        Wayland desktop environment and compositor
 
@@ -686,6 +686,14 @@ test -s %{buildroot}%{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 %{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 
 %changelog
+* Wed Dec 16 2026 sachesi <xsachesi@pm.me> - 0.5.0-1
+- Add static Density (Compact, Default, Comfortable) and Submenus (Cascading, Slide-in) Appearance settings, replace dynamic touch-density switching with static DensityMetrics and SubmenuMode in meridian-toolkit, and unify pointer and touch text selection, floating edit controls, and meridian-canvas-v1 v13 text_loupe requests
+- Clamp touch window drags to the top bar and screen edges with finger-tuned edge tiling and top-bar maximize
+- Show removable MTP devices alongside block drives in the dock with open and unmount actions
+- Hide unavailable Streaming, Bluetooth, Wi-Fi, and power-profile controls from Settings, search, and Control Center, show localized empty states for deep links to uninstalled components, and open the floating sidebar on Ctrl+F search in narrow Settings windows
+- Calibrate display refresh periods from flip timestamps, pace fullscreen and virtual-display frames with GPU wake tracking and immediate signaled syncobj commits, track live refresh in stream clock steering, and tear down V4L2 hardware decoders cleanly on format switches
+- Pace volume sliders, volume-key feedback, and PipeWire route synchronization across the daemon, shell, and settings, and draw a high-contrast circular dock transfers tile across light and dark themes
+
 * Wed Dec 16 2026 sachesi <xsachesi@pm.me> - 0.4.1-1
 - Add pause and resume controls to the dock Transfers applet and D-Bus service
 - Blank displays before locking on handheld power-button presses, lid-close locks, and refused suspend fallbacks, and preserve fingerprint attempt lockouts across sleep
