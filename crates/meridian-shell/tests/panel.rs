@@ -709,6 +709,45 @@ fn power_button_pressed(panel: &Panel) {
 }
 
 #[test]
+fn handheld_power_button_blanks_before_locking() {
+    const SCREENSAVER: &str = "org.freedesktop.ScreenSaver";
+    const SCREENSAVER_PATH: &str = "/org/freedesktop/ScreenSaver";
+    const SCREENSAVER_XML: &str = r#"<node><interface name="org.freedesktop.ScreenSaver">
+  <method name="GetActive"><arg type="b" direction="out"/></method>
+  <method name="Lock"/>
+  <signal name="ActiveChanged"><arg type="b"/></signal>
+</interface></node>"#;
+
+    let (panel, _screensaver) = Panel::start_beside(
+        Panel::builder().config::<DeviceSettings>(|device| {
+            device.device_type = DeviceType::Tablet;
+        }),
+        |session| {
+            Service::builder(SCREENSAVER)
+                .object(SCREENSAVER_PATH, SCREENSAVER_XML, |call| {
+                    if call.method == "GetActive" {
+                        return Ok(Reply::with((false,)));
+                    }
+                    Ok(Reply::empty())
+                })
+                .start(session.session_bus().address())
+        },
+    );
+    power_button_pressed(&panel);
+    panel.wait_called("Lock");
+    assert!(
+        panel
+            .session
+            .compositor()
+            .outputs()
+            .iter()
+            .all(|output| !output.powered),
+        "displays must already be dark when Lock is requested"
+    );
+    assert!(panel.logind.calls_to("Suspend").is_empty());
+}
+
+#[test]
 fn the_power_button_suspends() {
     let panel = Panel::start();
     power_button_pressed(&panel);
