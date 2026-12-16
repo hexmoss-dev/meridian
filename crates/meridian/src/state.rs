@@ -1356,7 +1356,8 @@ impl State {
         {
             self.queue_frame();
         }
-        if !self.stopped.get()
+        let closing_curtain = self.shell.curtain.as_ref().is_some_and(Curtain::closing);
+        if (!self.stopped.get() || (closing_curtain && !self.backend.gpu().renderer.device_lost()))
             && self.next_frame.is_some_and(|due| due <= now)
             && self.backend.takes_frame(self.shell.performance.draws(now))
         {
@@ -2458,5 +2459,49 @@ mod tests {
 
         drop(cmd_tx);
         client_thread.join().expect("client thread");
+    }
+
+    #[test]
+    fn go_under_curtain_draws_to_black_after_stop() {
+        let (mut event_loop, mut state, output) = headless_state();
+        state.shell.desktop.animations.enabled = true;
+        state.shell.desktop.animations.speed = 4.0;
+        state.frame();
+
+        let before = drawn_image(&mut state, &output);
+        assert_ne!(
+            before.pixel(0, 0),
+            [0, 0, 0],
+            "initial desktop frame must show non-black wallpaper"
+        );
+
+        state.stop();
+        state.go_under_curtain(&mut event_loop);
+
+        let after = drawn_image(&mut state, &output);
+        assert_eq!(
+            after.pixel(0, 0),
+            [0, 0, 0],
+            "curtain must fade the output all the way to black after stop()"
+        );
+        assert!(state.stopped.get());
+    }
+
+    #[test]
+    fn go_under_curtain_returns_immediately_when_gpu_is_lost() {
+        let (mut event_loop, mut state, _output) = headless_state();
+        state.shell.desktop.animations.enabled = true;
+        state.frame();
+
+        state.backend.gpu().renderer.device().mark_lost();
+        state.stop();
+
+        let started = Instant::now();
+        state.go_under_curtain(&mut event_loop);
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "go_under_curtain must not stall on a lost GPU device"
+        );
+        assert!(state.shell.curtain.is_none());
     }
 }
