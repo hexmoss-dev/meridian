@@ -21,6 +21,7 @@ mod gtk_loupe;
 mod low_battery;
 mod monitor;
 mod motion;
+mod mtp;
 mod notice;
 mod notifications;
 mod notify;
@@ -98,6 +99,8 @@ pub struct Shell {
     pub streams: Rc<streams::Streams>,
     /// The drives `UDisks2` has.
     pub drives: Rc<drives::Drives>,
+    /// Removable MTP devices reported over the session bus when available.
+    pub mtp: Rc<mtp::Mtp>,
     /// Active file transfers reported over the session bus.
     pub transfers: Rc<transfers::Transfers>,
 }
@@ -187,6 +190,7 @@ fn main() -> ExitCode {
     let shell = Rc::new(Shell {
         streams: streams::Streams::new(Rc::clone(&questions), application),
         drives: drives::Drives::follow(),
+        mtp: mtp::Mtp::follow(),
         transfers: transfers::Transfers::serve(application),
         questions,
         display,
