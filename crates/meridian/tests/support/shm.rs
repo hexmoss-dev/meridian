@@ -127,17 +127,30 @@ pub struct Shown {
 /// a buffer of 16×16 `pixel`s, four bytes each in `format`, and `parent`
 /// committed with it; its file cut to nothing first if `cut`.
 pub fn subsurface(parent: &WlSurface, format: wl_shm::Format, pixel: [u8; 4], cut: bool) -> Shown {
-    show(parent, format, (pixel, [0; 4]), 0, cut)
+    show(parent, (0, 0), format, (pixel, [0; 4]), 0, cut)
 }
 
-/// As [`subsurface`], in ARGB8888, each row followed by four pixels of
-/// `padding` that are not the buffer's.
-pub fn padded_subsurface(parent: &WlSurface, pixel: [u8; 4], padding: [u8; 4]) -> Shown {
-    show(parent, wl_shm::Format::Argb8888, (pixel, padding), 4, false)
+/// As [`subsurface`], in ARGB8888, placed at `at` relative to `parent`, each
+/// row followed by four pixels of `padding` that are not the buffer's.
+pub fn padded_subsurface(
+    parent: &WlSurface,
+    at: (i32, i32),
+    pixel: [u8; 4],
+    padding: [u8; 4],
+) -> Shown {
+    show(
+        parent,
+        at,
+        wl_shm::Format::Argb8888,
+        (pixel, padding),
+        4,
+        false,
+    )
 }
 
 fn show(
     parent: &WlSurface,
+    at: (i32, i32),
     format: wl_shm::Format,
     (pixel, padding): ([u8; 4], [u8; 4]),
     padded: i32,
@@ -164,6 +177,7 @@ fn show(
     }
     let surface = compositor.create_surface(&handle, ());
     let subsurface = subcompositor.get_subsurface(&surface, parent, &handle, ());
+    subsurface.set_position(at.0, at.1);
     surface.attach(Some(&buffer), 0, 0);
     surface.damage_buffer(0, 0, SIDE, SIDE);
     surface.commit();

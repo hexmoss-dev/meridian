@@ -379,10 +379,11 @@ fn a_stream_s_card_shows_nothing_of_what_is_under_it() {
         );
     }
     let [red, green, _] = shot.pixel(x, edge);
-    let mixed = f64::from(red) / 255.0 + f64::from(green) / f64::from(backdrop[1]);
+    let backdrop_share = f64::from(green) / f64::from(backdrop[1]);
+    let expected_red = 255.0 * (1.0 - backdrop_share) + f64::from(backdrop[0]) * backdrop_share;
     assert!(
-        (mixed - 1.0).abs() < 0.1,
-        "the edge at {edge} is {red}, {green}"
+        (f64::from(red) - expected_red).abs() < 12.0,
+        "the edge at {edge} is {red}, {green} (expected red near {expected_red:.1} over {backdrop:?})"
     );
 }
 
@@ -435,7 +436,6 @@ fn a_stream_s_button_ending_it_shows_while_the_pointer_is_over_its_picture() {
 }
 
 const DOCK_HEIGHT: i32 = 100;
-const CHIP: [u8; 3] = [12, 12, 14];
 
 #[test]
 fn a_stream_s_chip_stays_above_the_dock() {
@@ -455,8 +455,10 @@ fn a_stream_s_chip_stays_above_the_dock() {
     session.settle();
     let shot = session.screenshot();
     let (x, above) = (SIZE.0 / 2 - 30, SIZE.1 - DOCK_HEIGHT - 1);
+    let backdrop = shot.pixel(x, above);
+    let chip = backdrop.map(|channel| (f64::from(channel) * 0.4).round() as u8);
     assert!(
-        (0..above).any(|y| close_to(shot.pixel(x, y), CHIP)),
+        (0..above).any(|y| close_to(shot.pixel(x, y), chip)),
         "no chip over the dock"
     );
     assert_eq!(
@@ -466,7 +468,6 @@ fn a_stream_s_chip_stays_above_the_dock() {
     );
 }
 
-const KEEP: [u8; 3] = [71, 71, 75];
 const END: [u8; 3] = [217, 51, 51];
 
 fn thrown(session: &Session) -> (Running, (i32, i32), (i32, i32)) {
@@ -502,9 +503,11 @@ fn thrown(session: &Session) -> (Running, (i32, i32), (i32, i32)) {
     };
     let ((left, right), (top, bottom)) = (span(&xs), span(&ys));
     let y = i32::midpoint(top, bottom);
+    let backdrop = shot.pixel(0, y);
+    let keep_color = backdrop.map(|channel| (f64::from(channel) * 0.88).round() as u8);
     // The button keeping it is beside it, on its left.
     let keep: Vec<i32> = (0..left)
-        .filter(|&x| close_to(shot.pixel(x, y), KEEP))
+        .filter(|&x| close_to(shot.pixel(x, y), keep_color))
         .collect();
     let keep = span(&keep);
     (

@@ -76,7 +76,8 @@ fn the_panel_is_glass_as_the_shell_is() {
         session.key("Tab", KeyAction::Tap);
         wait_until(|| shows(&session, THIRD, RED), "the row");
         session.settle();
-        let [red, green, _] = session.screenshot().pixel(160, 215);
+        // Top padding of the switcher panel past the rounded corner, over the red window.
+        let [red, green, _] = session.screenshot().pixel(200, 215);
         session.key("Escape", KeyAction::Tap);
         session.key("Alt_L", KeyAction::Release);
         wait_until(|| !shows(&session, THIRD, RED), "the row gone");
