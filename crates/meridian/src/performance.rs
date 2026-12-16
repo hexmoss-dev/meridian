@@ -36,6 +36,9 @@ const MOSTLY_OUT_OF: usize = 10;
 /// Consecutive frames that must all take long before a cold start after an
 /// idle span draws ahead without waiting for ten frames.
 const RUN_FRAMES: usize = 3;
+/// Recent frames used to size the scheduling lead so a single outlier spike
+/// recovers quickly while repeated heavy frames stay covered.
+const RECENT_FRAMES: usize = 24;
 const FONT: Font = Font::MONOSPACE.size(10.0);
 /// Text inset in the panel, and the panel's room from the usable area's
 /// corner; inset and rounded as the control center.
@@ -72,6 +75,8 @@ pub struct Performance {
 pub struct Draws {
     /// The longest; none when none did.
     pub longest: Option<Duration>,
+    /// The longest among the most recent frames in the span.
+    pub recent: Option<Duration>,
     /// The longest once the tenth that took longer are left out: what one
     /// frame long now and then does not change. None with fewer than ten.
     pub mostly: Option<Duration>,
@@ -85,6 +90,12 @@ pub struct Draws {
     /// The longest the CPU took of it: how long drawing a frame keeps the
     /// loop from anything else.
     pub drawing: Option<Duration>,
+}
+
+impl Draws {
+    pub(crate) fn for_lead(self) -> Option<Duration> {
+        self.recent.or(self.longest)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -281,6 +292,8 @@ impl Performance {
             return cached.draws;
         }
         let mut longest: Option<Duration> = None;
+        let mut recent: Option<Duration> = None;
+        let mut recent_seen = 0usize;
         let mut drawing: Option<Duration> = None;
         let mut run_min: Option<Duration> = None;
         let mut completed_seen = 0usize;
@@ -295,6 +308,10 @@ impl Performance {
             }
             let took = frame.took();
             longest = Some(longest.map_or(took, |best| best.max(took)));
+            if recent_seen < RECENT_FRAMES {
+                recent = Some(recent.map_or(took, |best| best.max(took)));
+                recent_seen += 1;
+            }
             drawing = Some(drawing.map_or(frame.drawing, |best| best.max(frame.drawing)));
             oldest_in_span =
                 Some(oldest_in_span.map_or(frame.drawn, |oldest| oldest.min(frame.drawn)));
@@ -305,6 +322,7 @@ impl Performance {
         }
         let draws = Draws {
             longest,
+            recent,
             mostly: self
                 .mostly
                 .zip(longest)
@@ -832,5 +850,21 @@ mod tests {
         out_of_order.drawn(start, start + 20 * MS, true, None);
         out_of_order.drawn(start + 11 * MS, start + 16 * MS, true, None);
         assert_eq!(out_of_order.draws(start + 1017 * MS).longest, Some(20 * MS));
+    }
+
+    #[test]
+    fn lead_draw_recovers_after_recent_window_while_preserving_span_longest() {
+        let start = Instant::now();
+        let mut performance = Performance::default();
+        // Single spike followed by 24 fast frames at 120 Hz (~200 ms).
+        performance.drawn(start, start + 9 * MS, true, None);
+        for index in 1..=24 {
+            let at = start + 8 * MS * index + 10 * MS;
+            performance.drawn(at, at + 2 * MS, true, None);
+        }
+        let now = start + 220 * MS;
+        let draws = performance.draws(now);
+        assert_eq!(draws.longest, Some(9 * MS));
+        assert_eq!(draws.for_lead(), Some(2 * MS));
     }
 }

@@ -12,7 +12,7 @@ use super::{
         super::gpu::want_signalled_by,
         committer::Hold,
         overlay::{Overlay, Zpos},
-        pacing::{fence_deadline, vrr_fence_deadline},
+        pacing::{fence_deadline, shown_at, vrr_fence_deadline},
         yuv,
     },
     CursorShown, LayoutCheck, Pending, Primary, Queued, Screen, Signal, raw,
@@ -38,7 +38,7 @@ impl Screen {
             proven: self.layout_proven,
             failing: self.failing,
             modeset: how.modeset,
-            cursor_changed: self.cursor_changed(),
+            cursor_changed: self.cursor_needs_check(how.immediate),
             overlays_changed: self.overlays.iter().any(Overlay::changed),
             signal_same: self.committed.as_ref() == Some(&self.wanted),
             immediate_same: self.checked_immediate == how.immediate,
@@ -186,9 +186,8 @@ impl Screen {
         )? {
             return Ok(());
         }
-        if hold.is_some()
-            && let Some(fence) = &fence
-            && let Some(by) = self.fence_deadline()
+        if let Some(fence) = &fence
+            && let Some(by) = self.fence_deadline(shown)
         {
             want_signalled_by(fence.as_fd(), by);
         }
@@ -343,7 +342,7 @@ impl Screen {
             let expected = self.rhythm.expected_interval(self.longest);
             vrr_fence_deadline(self.refreshed, self.period(), self.longest, expected)
         } else {
-            self.fence_deadline()
+            self.fence_deadline(None)
         };
         let Some(by) = by else {
             return;
@@ -356,14 +355,15 @@ impl Screen {
         }
     }
 
-    fn fence_deadline(&self) -> Option<Instant> {
+    pub(super) fn fence_deadline(&self, shown: Option<Instant>) -> Option<Instant> {
         let mode = self.wanted.mode?;
         let period = self.period();
+        let target =
+            shown.unwrap_or_else(|| shown_at(Instant::now(), self.refreshed, period, false));
         let (_, active) = mode.size();
         let (sync_start, _, lines) = mode.vsync();
         Some(fence_deadline(
-            Instant::now(),
-            self.refreshed,
+            target,
             period,
             (active.min(sync_start), lines),
         ))

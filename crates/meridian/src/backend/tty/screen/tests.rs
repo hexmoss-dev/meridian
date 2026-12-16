@@ -1,6 +1,7 @@
 use super::{
     cursor::{
-        CursorFit, FitResult, cursor_size_for, cursor_sizes, fit_cursor_state, unheld_cursor_moved,
+        CursorFit, FitResult, cursor_hold_active, cursor_moved_in_bounds, cursor_size_for,
+        cursor_sizes, fit_cursor_state, unheld_cursor_moved,
     },
     direct::direct_source_rect,
     swapchain::raw_damage_bounds,
@@ -561,4 +562,48 @@ fn failed_mode_switch_while_stepped_down_preserves_configured_mode() {
     assert_eq!(wanted.mode, Some(m90));
     assert_eq!(policy.configured(), m90);
     assert!(!policy.probed());
+}
+
+#[test]
+fn cursor_hold_disengages_after_pointer_stops_moving() {
+    let t0 = Instant::now();
+    assert!(!cursor_hold_active(None, t0));
+    assert!(cursor_hold_active(Some(t0), t0));
+    assert!(cursor_hold_active(
+        Some(t0),
+        t0 + Duration::from_millis(250)
+    ));
+    assert!(!cursor_hold_active(
+        Some(t0),
+        t0 + Duration::from_millis(251)
+    ));
+}
+
+#[test]
+fn in_bounds_same_slot_cursor_move_can_skip_atomic_check() {
+    let mode = (1800_u16, 2880_u16);
+    let size = (64_u32, 64_u32);
+    let inside_a = CursorShown::At(0, Point::from((100, 200)));
+    let inside_b = CursorShown::At(0, Point::from((120, 210)));
+    let other_slot = CursorShown::At(1, Point::from((120, 210)));
+    let negative = CursorShown::At(0, Point::from((-4, 200)));
+    let clipped = CursorShown::At(0, Point::from((1750, 200)));
+
+    assert!(cursor_moved_in_bounds(inside_a, inside_b, size, mode));
+    assert!(!cursor_moved_in_bounds(inside_a, other_slot, size, mode));
+    assert!(!cursor_moved_in_bounds(
+        CursorShown::Off,
+        inside_b,
+        size,
+        mode
+    ));
+    assert!(!cursor_moved_in_bounds(
+        inside_a,
+        CursorShown::Off,
+        size,
+        mode
+    ));
+    assert!(!cursor_moved_in_bounds(inside_a, negative, size, mode));
+    assert!(!cursor_moved_in_bounds(negative, inside_b, size, mode));
+    assert!(!cursor_moved_in_bounds(inside_a, clipped, size, mode));
 }

@@ -101,7 +101,7 @@ impl Tty {
                 continue;
             }
             let started = Instant::now();
-            let lead = super::pacing::lead(ctx.draws.longest, ctx.wait, display.period());
+            let lead = super::pacing::lead(ctx.draws.for_lead(), ctx.wait, display.period());
             let at = display.drawn_for(ctx.now, lead);
             let ended = display.screen.draw(&mut self.gpu, shell, ctx.now, at);
             let asked = display.asked;
@@ -140,6 +140,16 @@ impl Tty {
         }
     }
 
+    pub(super) fn sync_in_flight(&mut self) {
+        let screens: usize = self.screens.iter().map(Screen::in_flight_gpu_frames).sum();
+        let virtuals = self
+            .virtuals
+            .iter()
+            .filter(|display| display.is_queued())
+            .count();
+        self.wake.set_in_flight(screens + virtuals);
+    }
+
     /// Queues a frame on every display that shows what it did and has
     /// shown its last one, those `later` aside, and hands out the pictures
     /// waiting for a frame. The outputs whose picture changed.
@@ -153,6 +163,7 @@ impl Tty {
     ) -> Vec<Output> {
         let mut changed = Vec::new();
         self.last_ticket = None;
+        self.sync_in_flight();
         let ctx = RenderPass {
             active: self.session.is_active(),
             animating: shell.animating(),
@@ -206,6 +217,9 @@ impl Tty {
             screen.asked = Some(screen.asked.map_or(first, |kept| kept.min(first)));
         }
         screen.pointing = ctx.pointing;
+        if ctx.pointing.moved {
+            screen.note_pointer_move(ctx.now);
+        }
         if later.contains(&screen.output) {
             return ScreenOutcome::default();
         }
@@ -217,7 +231,7 @@ impl Tty {
         if screen.queued
             && !screen.dark
             && screen.captures.is_empty()
-            && ahead_of(screen, ctx.draws, &self.wake, ctx.wait).is_none()
+            && ahead_of(screen, ctx.draws, &self.wake, ctx.wait, ctx.now).is_none()
         {
             return ScreenOutcome::default();
         }
@@ -238,7 +252,7 @@ impl Tty {
         }
         let ahead = screen
             .queued
-            .then(|| ahead_of(screen, ctx.draws, &self.wake, ctx.wait))
+            .then(|| ahead_of(screen, ctx.draws, &self.wake, ctx.wait, ctx.now))
             .flatten();
         if screen.queued && ahead.is_none() && screen.captures.is_empty() {
             return ScreenOutcome::default();
@@ -419,6 +433,10 @@ impl Tty {
     /// The pointer moved: a commit held back for the cursor puts it where
     /// the pointer is now, while it may lead the frame (`leads`).
     pub fn pointer_moved(&mut self, shell: &Shell, leads: bool) {
+        let now = Instant::now();
+        for screen in &mut self.screens {
+            screen.note_pointer_move(now);
+        }
         if !leads {
             return;
         }

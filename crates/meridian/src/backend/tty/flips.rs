@@ -52,6 +52,7 @@ impl State {
             );
         }
         screen.commit_failed(&failed.error, active);
+        tty.sync_in_flight();
         if active {
             self.queue_frame();
         }
@@ -283,13 +284,17 @@ fn finish_tty_flip(tty: &mut super::Tty, flip: KmsFlip) -> Option<ShownFlip> {
     if tty.log.is_some() {
         screen.flip.fenced = screen.pending.as_ref().and_then(screen::Pending::fenced);
     }
-    if let (Some(ticket), Some(submitted), Some(drawn)) = (
-        screen.flip.ticket,
-        screen.flip.submitted,
-        screen.pending.as_ref().and_then(screen::Pending::drawn),
-    ) {
-        tty.wake
-            .shown(ticket, submitted, drawn, screen.flip.unfinished);
+    if screen.flip.submitted.is_some() {
+        if let (Some(ticket), Some(submitted), Some(drawn)) = (
+            screen.flip.ticket,
+            screen.flip.submitted,
+            screen.pending.as_ref().and_then(screen::Pending::drawn),
+        ) {
+            tty.wake
+                .shown(ticket, submitted, drawn, screen.flip.unfinished);
+        } else {
+            tty.wake.cancelled();
+        }
     }
     let commit_at = screen
         .pending
@@ -305,13 +310,14 @@ fn finish_tty_flip(tty: &mut super::Tty, flip: KmsFlip) -> Option<ShownFlip> {
         monotonic,
         screen.flip.torn,
     );
-    let period = screen.period();
+    let nominal = screen.nominal_period();
     screen.refreshed = if screen.following() {
         screen.grid.forget();
         stamped
     } else {
-        screen.grid.place(stamped, period)
+        screen.grid.place(stamped, nominal)
     };
+    let period = screen.period();
     if screen.ahead.is_none() {
         screen.drawn_for.shown(screen.refreshed, period);
     }
@@ -353,7 +359,11 @@ fn finish_tty_flip(tty: &mut super::Tty, flip: KmsFlip) -> Option<ShownFlip> {
         send_flip_feedback(feedback, screen, flip.sequence, hw_clock);
     }
     let seamless_discovered = screen.ensure_seamless_probed(&tty.device);
+    let had_ahead = screen.ahead.is_some();
     let followed = tty.session.is_active() && screen.commit_ahead(&tty.device);
+    if had_ahead && !followed {
+        tty.wake.cancelled();
+    }
     Some(ShownFlip {
         drawn: screen.flip.ended,
         refreshed: screen.refreshed,
