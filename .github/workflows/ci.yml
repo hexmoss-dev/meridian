@@ -39,6 +39,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        # zizmor: ignore[cache-poisoning] check-only job; release runs isolated without cache
+        with:
+          key: check-fedora-${{ matrix.fedora }}
+          cache-on-failure: true
       - name: Lint
         run: just check
       - name: Docs
@@ -76,6 +81,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        # zizmor: ignore[cache-poisoning] test-only job; release runs isolated without cache
+        with:
+          key: unit-test-fedora-44
+          cache-on-failure: true
       - name: Test
         env:
           MERIDIAN_TESTS_WITHOUT_GPU: "1"
@@ -100,10 +110,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check with the version Cargo.toml names
+      - name: Install the version Cargo.toml names
         run: |
           rustup-init -y --profile minimal --default-toolchain "$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)"
-          ~/.cargo/bin/cargo check --workspace --all-targets --locked
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        # zizmor: ignore[cache-poisoning] check-only job; release runs isolated without cache
+        with:
+          key: msrv-fedora-44
+          cache-on-failure: true
+      - name: Check with the version Cargo.toml names
+        run: cargo check --workspace --all-targets --locked
 
   deny:
     name: Dependencies
