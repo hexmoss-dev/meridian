@@ -312,6 +312,9 @@ fn finish_tty_flip(tty: &mut super::Tty, flip: KmsFlip) -> Option<ShownFlip> {
     } else {
         screen.grid.place(stamped, period)
     };
+    if screen.ahead.is_none() {
+        screen.drawn_for.shown(screen.refreshed, period);
+    }
     screen.sequence = Some(u64::from(flip.sequence));
     let late = screen
         .flip

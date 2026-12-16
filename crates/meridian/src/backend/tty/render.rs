@@ -331,20 +331,17 @@ impl Tty {
         if frame.scene_changed {
             screen.next_picture.fill_from(&frame.painted);
         }
-        let held = (waits && !unchanged)
-            .then(|| {
-                screen.held(
-                    ctx.now,
-                    frame.period,
-                    &screen.next_picture,
-                    shell.desktop.full_rate_pointer,
-                )
-            })
-            .flatten();
+        let held = (waits && !unchanged).then(|| {
+            screen.held(
+                ctx.now,
+                frame.period,
+                &screen.next_picture,
+                shell.desktop.full_rate_pointer,
+            )
+        });
         let free = !screen.queued;
         let drew = ctx.logging.then(|| drew(&frame.painted.elements));
-        let mut queued_or_held = held.is_some();
-        if let Some((due, reason)) = held {
+        let action = if let Some((due, reason)) = held.flatten() {
             self.held = Some(self.held.map_or(due, |held| held.min(due)));
             screen.hold = Some(reason);
             log_screen_hold(
@@ -356,6 +353,7 @@ impl Tty {
                 committed,
                 &screen.next_picture.changes(&screen.picture),
             );
+            FrameAction::Held
         } else if let Some(queued) = queue_screen_frame(
             screen,
             &self.device,
@@ -371,7 +369,6 @@ impl Tty {
                 unchanged,
             },
         ) {
-            queued_or_held = true;
             if screen.submitted.is_some() {
                 self.wake.handed();
                 outcome.handed = true;
@@ -405,10 +402,12 @@ impl Tty {
                 frame.scene_changed,
             );
             changed.push(screen.output.clone());
-        }
+            FrameAction::Queued
+        } else {
+            FrameAction::Skipped
+        };
         screen.next_picture.clear();
-        if free || frame.ahead && queued_or_held {
-            screen.drawn_for.drawn(frame.at, queued_or_held);
+        if record_drawn_for(&mut screen.drawn_for, frame.at, free, frame.ahead, action) {
             screen.asked = None;
         } else if frame.ahead {
             screen.ahead_tried = true;
@@ -810,9 +809,47 @@ fn record_screen_flip(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FrameAction {
+    Skipped,
+    Held,
+    Queued,
+}
+
+fn record_drawn_for(
+    drawn_for: &mut super::pacing::DrawnFor,
+    at: Instant,
+    free: bool,
+    has_ahead: bool,
+    action: FrameAction,
+) -> bool {
+    if free || (has_ahead && action != FrameAction::Skipped) {
+        drawn_for.drawn(at, action == FrameAction::Queued);
+        true
+    } else {
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn held_vrr_frame_lets_subsequent_client_commit_through() {
+        let now = Instant::now();
+        let mut drawn_for = super::super::pacing::DrawnFor::default();
+        assert!(record_drawn_for(
+            &mut drawn_for,
+            now,
+            true,
+            false,
+            FrameAction::Held,
+        ));
+        assert_eq!(drawn_for.refresh(), Some(now));
+        drawn_for.let_through();
+        assert_eq!(drawn_for.refresh(), None);
+    }
 
     #[test]
     fn apply_turn_off_keeps_screen_lit_and_requests_retry_on_error() {
