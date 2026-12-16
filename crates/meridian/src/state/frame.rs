@@ -462,7 +462,8 @@ impl State {
         changed: &[Output],
         later: &[Output],
     ) -> Vec<Output> {
-        let slid = self.shell.workspaces.finish_slides(now);
+        let settled = self.backend.rendered_at(now, later);
+        let slid = self.shell.workspaces.finish_slides(settled);
         if slid {
             self.tidy_workspaces();
         }
@@ -471,11 +472,11 @@ impl State {
         self.lock_drawn();
         self.tell_idle();
         let had_overview = self.shell.overview.is_some();
-        self.shell.finish_animations(now);
+        self.shell.finish_animations(settled);
         if had_overview && self.shell.overview.is_none() {
             self.tty_refresh_policy();
         }
-        self.settle_canvases(now);
+        self.settle_canvases(settled);
         let showing = self.backend.showing();
         let live = showing && self.draw_live_pictures();
         self.tell_outputs();

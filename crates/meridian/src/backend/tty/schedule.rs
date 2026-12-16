@@ -42,7 +42,7 @@ impl Tty {
         let wait = self.wake.expected(now);
         if let Some(display) = self.virtual_display(output) {
             let period = display.period();
-            let base = lead(draws.longest, wait, period);
+            let base = lead(draws.for_lead(), wait, period);
             let chosen = if display.is_queued() {
                 base.behind_one(period)
             } else {
@@ -58,7 +58,7 @@ impl Tty {
         }
         let screen = self.screen(output)?;
         let period = screen.period();
-        let ahead = ahead_of(screen, draws, &self.wake, wait);
+        let ahead = ahead_of(screen, draws, &self.wake, wait, now);
         let (chosen, shown) =
             target_show_time(screen, ahead, draws, &self.wake, now, period, cursor_only);
         Some(RefreshTarget {
@@ -93,7 +93,7 @@ impl Tty {
             || self.screens.iter().any(|screen| {
                 !screen.queued
                     || screen.lost(now).is_some()
-                    || ahead_of(screen, draws, &self.wake, wait).is_some()
+                    || ahead_of(screen, draws, &self.wake, wait, now).is_some()
             })
             || self.virtuals.iter().any(|display| !display.is_queued())
     }
@@ -101,9 +101,28 @@ impl Tty {
     /// Whether a frame drawn now on an output's display is drawn to follow
     /// the one queued there, frames taking as long as `draws` tells.
     pub fn draws_ahead_on(&self, output: &Output, draws: Draws) -> bool {
-        let wait = self.wake.expected(Instant::now());
+        let now = Instant::now();
+        let wait = self.wake.expected(now);
         self.screen(output)
-            .is_some_and(|screen| ahead_of(screen, draws, &self.wake, wait).is_some())
+            .is_some_and(|screen| ahead_of(screen, draws, &self.wake, wait, now).is_some())
+    }
+
+    /// Earliest scanout instant rendered for active displays in the last pass,
+    /// falling back to `now` when any display was deferred or drew ahead.
+    pub fn rendered_at(&self, now: Instant, later: &[Output]) -> Instant {
+        let has_ahead = self.screens.iter().any(|screen| screen.ahead.is_some());
+        let targets = self
+            .screens
+            .iter()
+            .filter(|screen| !screen.dark)
+            .map(|screen| screen.drawn_for.refresh())
+            .chain(
+                self.virtuals
+                    .iter()
+                    .filter(|display| !display.dark)
+                    .map(|display| display.drawn_for.refresh()),
+            );
+        animation_settle_time(now, later.is_empty(), has_ahead, targets)
     }
 
     /// When the next frame is to be drawn: at the earliest deadline of the
@@ -118,10 +137,13 @@ impl Tty {
         let wait = self.wake.expected(now);
         let due = |screen: &Screen| self.due_on(screen, now, draws, wait, cursor_only);
         let lit_virtuals = || self.virtuals.iter().filter(|display| !display.dark);
-        let due_virtual =
-            |display: &VirtualDisplay| display.due(now, |period| lead(draws.longest, wait, period));
+        let due_virtual = |display: &VirtualDisplay| {
+            display.due(now, |period| lead(draws.for_lead(), wait, period))
+        };
         lit()
-            .filter(|screen| !screen.queued || ahead_of(screen, draws, &self.wake, wait).is_some())
+            .filter(|screen| {
+                !screen.queued || ahead_of(screen, draws, &self.wake, wait, now).is_some()
+            })
             .map(due)
             .chain(
                 lit_virtuals()
@@ -146,7 +168,7 @@ impl Tty {
             screen.refreshed,
             screen.drawn_for.refresh(),
             period,
-            ahead_of(screen, draws, &self.wake, wait)
+            ahead_of(screen, draws, &self.wake, wait, now)
                 .unwrap_or_else(|| lead_of(screen, draws, &self.wake, now, period, cursor_only)),
             screen.following(),
             screen.queued,
@@ -176,7 +198,7 @@ impl Tty {
             .iter()
             .filter(|screen| {
                 !screen.dark
-                    && (!screen.queued || ahead_of(screen, draws, &self.wake, wait).is_some())
+                    && (!screen.queued || ahead_of(screen, draws, &self.wake, wait, now).is_some())
             })
             .map(|screen| {
                 let may_wait = !screen.queued && !screen.following();
@@ -188,7 +210,7 @@ impl Tty {
             .iter()
             .filter(|display| !display.dark && !display.is_queued())
             .map(|display| {
-                let due = display.due(now, |period| lead(draws.longest, wait, period));
+                let due = display.due(now, |period| lead(draws.for_lead(), wait, period));
                 (display.output(), due, true, display.asked.is_some())
             });
         let dues: Vec<(&Output, Instant, bool, bool)> = screens.chain(virtuals).collect();
@@ -202,11 +224,17 @@ impl Tty {
     }
 }
 
-pub(super) fn ahead_of(screen: &Screen, draws: Draws, wake: &Wake, wait: Duration) -> Option<Lead> {
+pub(super) fn ahead_of(
+    screen: &Screen,
+    draws: Draws,
+    wake: &Wake,
+    wait: Duration,
+    now: Instant,
+) -> Option<Lead> {
     let period = screen.period();
     screen
         .draws_ahead()
-        .then(|| ahead_lead(draws, wake, wait, period))
+        .then(|| ahead_lead(draws, wake, wait, period, now))
         .flatten()
 }
 
@@ -222,7 +250,7 @@ pub(super) fn lead_of(
         LastFlip::DirectScanout
     } else if screen.flipped.is_some() && screen.flip.submitted.is_none() {
         LastFlip::CursorOnly {
-            shown: screen.cursor_shown(),
+            shown: screen.cursor_shown() && screen.cursor_recently_moved(now),
         }
     } else {
         LastFlip::Drawn
@@ -231,7 +259,7 @@ pub(super) fn lead_of(
         return direct_lead(period);
     }
     let wait = wake.expected(now);
-    let lead = match draws.longest.or(draws.before) {
+    let lead = match draws.for_lead().or(draws.before) {
         Some(draw) if after_a_rest(wake, now, period) => rested_lead(draw, wait, period),
         draw => lead(draw, wait, period),
     };
@@ -239,5 +267,61 @@ pub(super) fn lead_of(
         lead.behind_one(period)
     } else {
         lead
+    }
+}
+
+pub(super) fn animation_settle_time(
+    now: Instant,
+    later_empty: bool,
+    has_ahead: bool,
+    targets: impl IntoIterator<Item = Option<Instant>>,
+) -> Instant {
+    if !later_empty || has_ahead {
+        return now;
+    }
+    let mut earliest: Option<Instant> = None;
+    for target in targets {
+        let Some(at) = target else {
+            return now;
+        };
+        earliest = Some(earliest.map_or(at, |best| best.min(at)));
+    }
+    earliest.map_or(now, |at| at.max(now))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::animation_settle_time;
+
+    const MS: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn animation_settle_time_uses_earliest_rendered_target_unless_deferred_or_ahead() {
+        let now = Instant::now();
+        let target_a = now + 4 * MS;
+        let target_b = now + 8 * MS;
+        assert_eq!(
+            animation_settle_time(now, true, false, [Some(target_a), Some(target_b)]),
+            target_a
+        );
+        assert_eq!(
+            animation_settle_time(now, false, false, [Some(target_a)]),
+            now
+        );
+        assert_eq!(
+            animation_settle_time(now, true, true, [Some(target_a)]),
+            now
+        );
+        assert_eq!(
+            animation_settle_time(now, true, false, [Some(target_a), None]),
+            now
+        );
+        assert_eq!(
+            animation_settle_time(now, true, false, [now.checked_sub(2 * MS)]),
+            now
+        );
+        assert_eq!(animation_settle_time(now, true, false, []), now);
     }
 }

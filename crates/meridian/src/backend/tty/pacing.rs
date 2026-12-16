@@ -233,8 +233,11 @@ pub(super) fn rested_lead(draw: Duration, wait: Duration, period: Duration) -> L
     waiting(alone(draw), wait, period)
 }
 
+/// Idle span after which a GPU may have dropped clocks or powered down.
+const REST_THRESHOLD: Duration = Duration::from_millis(50);
+
 pub(super) fn after_a_rest(wake: &Wake, now: Instant, period: Duration) -> bool {
-    wake.rested(now, period * 2)
+    wake.rested(now, (period * 3).max(REST_THRESHOLD))
 }
 
 fn alone(draw: Duration) -> Duration {
@@ -273,11 +276,12 @@ pub(super) fn ahead_lead(
     wake: &Wake,
     wait: Duration,
     period: Duration,
+    now: Instant,
 ) -> Option<Lead> {
-    let draw = draws.longest?;
+    let draw = draws.for_lead()?;
     let mostly = draws.mostly.max(draws.run)?;
     let most = most_lead(period);
-    let one_at_a_time = wake.expected_after(period.saturating_sub(mostly));
+    let one_at_a_time = wake.expected_after(period.saturating_sub(mostly), now);
     (mostly + one_at_a_time + DRAW_MARGIN > most).then(|| {
         let alone = draw * 3 / 2 + DRAW_MARGIN;
         let ahead = (alone + wait).min(period + most);
@@ -314,6 +318,108 @@ pub(super) fn uses_direct_lead(last: LastFlip, cursor_only_expected: bool) -> bo
 
 /// How many refreshes back the flips a display's grid is fitted to reach.
 const GRID_SPAN: u32 = 64;
+/// Largest gap in refreshes bridged into one period-calibration run so
+/// integer period counting stays unambiguous even at the drift cap.
+const MAX_FIT_GAP: i128 = 150;
+/// Shortest continuous refresh span before a fitted period is used.
+const MIN_FIT_SPAN: i128 = 240;
+const MIN_FIT_SAMPLES: u64 = 4;
+/// Cap on samples per run so thermal crystal drift can still be re-estimated.
+const MAX_FIT_SAMPLES: u64 = 8_192;
+/// Largest accepted deviation from the nominal mode period (0.5%).
+const MAX_DRIFT_PPM: i128 = 5_000;
+/// Minimum change in nanoseconds before updating a locked period estimate,
+/// preventing 1 ns flip-to-flip oscillation in presentation refresh events.
+const PERIOD_DEADBAND_NS: u128 = 50;
+
+/// Online ordinary-least-squares fit of actual panel refresh period from
+/// flip timestamps, tracking residuals against the mode's nominal period.
+#[derive(Debug, Default)]
+struct PeriodFit {
+    origin: Option<Instant>,
+    last: Option<Instant>,
+    last_n: i128,
+    count: u64,
+    sum_n: i128,
+    sum_n2: i128,
+    sum_y: i128,
+    sum_ny: i128,
+    measured: Option<Duration>,
+}
+
+impl PeriodFit {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    fn start_run(&mut self, at: Instant) {
+        self.origin = Some(at);
+        self.last = Some(at);
+        self.last_n = 0;
+        self.count = 1;
+        self.sum_n = 0;
+        self.sum_n2 = 0;
+        self.sum_y = 0;
+        self.sum_ny = 0;
+    }
+
+    fn observe(&mut self, at: Instant, nominal: Duration) {
+        let (Some(origin), Some(last)) = (self.origin, self.last) else {
+            self.start_run(at);
+            return;
+        };
+        if at <= last || self.count >= MAX_FIT_SAMPLES {
+            self.start_run(at);
+            return;
+        }
+        let step_ns = nanos(self.measured.unwrap_or(nominal));
+        let delta_n = (apart(at, last) + step_ns / 2) / step_ns;
+        if delta_n == 0 {
+            return;
+        }
+        if delta_n > MAX_FIT_GAP {
+            self.start_run(at);
+            return;
+        }
+        let nominal_ns = nanos(nominal);
+        let n = self.last_n + delta_n;
+        let y = apart(at, origin) - n * nominal_ns;
+        self.last = Some(at);
+        self.last_n = n;
+        self.count += 1;
+        self.sum_n += n;
+        self.sum_n2 += n * n;
+        self.sum_y += y;
+        self.sum_ny += n * y;
+        if self.count >= MIN_FIT_SAMPLES && n >= MIN_FIT_SPAN {
+            self.update_estimate(nominal_ns);
+        }
+    }
+
+    fn update_estimate(&mut self, nominal_ns: i128) {
+        let count = i128::from(self.count);
+        let denom = count * self.sum_n2 - self.sum_n * self.sum_n;
+        if denom <= 0 {
+            return;
+        }
+        let num = count * self.sum_ny - self.sum_n * self.sum_y;
+        let slope = if num >= 0 {
+            (num + denom / 2) / denom
+        } else {
+            (num - denom / 2) / denom
+        };
+        let max_delta = nominal_ns * MAX_DRIFT_PPM / 1_000_000;
+        if slope.abs() <= max_delta
+            && let Ok(ns) = u64::try_from(nominal_ns + slope)
+            && ns > 0
+            && self
+                .measured
+                .is_none_or(|prev| prev.as_nanos().abs_diff(u128::from(ns)) >= PERIOD_DEADBAND_NS)
+        {
+            self.measured = Some(Duration::from_nanos(ns));
+        }
+    }
+}
 
 /// A display's refreshes, placed by the flips it told of lately. The time a
 /// flip event carries can be off its refresh: on the tablet's msm they lie
@@ -328,6 +434,7 @@ const GRID_SPAN: u32 = 64;
 pub(super) struct Grid {
     heard: VecDeque<Instant>,
     period: Duration,
+    fit: PeriodFit,
 }
 
 impl Grid {
@@ -336,16 +443,19 @@ impl Grid {
     pub fn place(&mut self, at: Instant, period: Duration) -> Instant {
         if period != self.period {
             self.heard.clear();
+            self.fit.reset();
             self.period = period;
         }
         if period.is_zero() {
             return at;
         }
-        let reach = period * GRID_SPAN;
+        self.fit.observe(at, period);
+        let active = self.period(period);
+        let reach = active * GRID_SPAN;
         self.heard
             .retain(|&time| time <= at && at.duration_since(time) < reach);
         self.heard.push_back(at);
-        let period = nanos(period);
+        let period = nanos(active);
         let sum: i128 = self
             .heard
             .iter()
@@ -362,6 +472,17 @@ impl Grid {
     /// Flips that come as soon as a frame is ready say nothing of a grid.
     pub fn forget(&mut self) {
         self.heard.clear();
+        self.fit.reset();
+    }
+
+    /// Calibrated panel period when enough flips of `nominal` have been
+    /// observed, otherwise `nominal`.
+    pub fn period(&self, nominal: Duration) -> Duration {
+        if nominal == self.period {
+            self.fit.measured.unwrap_or(nominal)
+        } else {
+            nominal
+        }
     }
 }
 
@@ -402,18 +523,13 @@ pub(super) fn vrr_fence_deadline(
     Some(target.checked_sub(margin).unwrap_or(refreshed))
 }
 
-pub(super) fn fence_deadline(
-    now: Instant,
-    refreshed: Instant,
-    period: Duration,
-    blank: (u16, u16),
-) -> Instant {
-    let last = callback_time(now, refreshed, period, false, None);
+pub(super) fn fence_deadline(shown: Instant, period: Duration, blank: (u16, u16)) -> Instant {
     let (start, lines) = blank;
-    if lines == 0 {
-        return last;
+    if lines == 0 || start >= lines {
+        return shown;
     }
-    last + period * u32::from(start) / u32::from(lines)
+    let blank_span = period.saturating_sub(period * u32::from(start) / u32::from(lines));
+    shown.checked_sub(blank_span).unwrap_or(shown)
 }
 
 /// Rests told apart: under 1 ms, 1-2, 2-4 and on, doubling, the last for
@@ -425,6 +541,11 @@ const KEPT: usize = 4;
 /// has to be for frames drawn while something moves to be spared it, the
 /// GPU kept from that rest instead.
 const WORTH_KEEPING_AWAKE: Duration = Duration::from_millis(1);
+/// Active-interval wait samples expire faster so transient contention spikes
+/// do not inflate leads indefinitely; cold-wake samples live longer because
+/// they are observed rarely.
+const SHORT_WAIT_EXPIRY: Duration = Duration::from_secs(30);
+const COLD_WAIT_EXPIRY: Duration = Duration::from_secs(300);
 
 /// The most unpaired display frames or GPU runs kept waiting for their
 /// counterpart's ticket.
@@ -438,22 +559,33 @@ const UNPAIRED: usize = 8;
 #[derive(Debug, Default)]
 pub(super) struct Wake {
     rested_since: Option<Instant>,
-    busy: bool,
-    unpaired_shown: VecDeque<(u64, Duration, Duration)>,
+    in_flight: usize,
+    unpaired_shown: VecDeque<(u64, Duration, Duration, Instant)>,
     unpaired_gpu: VecDeque<(u64, Duration)>,
-    waits: [[Option<Duration>; KEPT]; RESTS],
+    waits: [[Option<(Duration, Instant)>; KEPT]; RESTS],
     next: [usize; RESTS],
 }
 
 impl Wake {
     /// A frame was handed to the GPU.
     pub fn handed(&mut self) {
-        self.busy = true;
+        self.in_flight += 1;
     }
 
-    fn record(&mut self, rest: Duration, handed: Duration, took: Duration) {
+    /// A frame handed to the GPU finished without a fence timestamp or was
+    /// dropped before showing.
+    pub fn cancelled(&mut self) {
+        self.in_flight = self.in_flight.saturating_sub(1);
+    }
+
+    /// Reconciles the in-flight counter with the backend's active GPU frames.
+    pub fn set_in_flight(&mut self, count: usize) {
+        self.in_flight = count;
+    }
+
+    fn record(&mut self, rest: Duration, handed: Duration, took: Duration, at_time: Instant) {
         let at = rested(rest);
-        self.waits[at][self.next[at]] = Some(handed.saturating_sub(took));
+        self.waits[at][self.next[at]] = Some((handed.saturating_sub(took), at_time));
         self.next[at] = (self.next[at] + 1) % KEPT;
     }
 
@@ -470,16 +602,17 @@ impl Wake {
                 .position(|&(t, _)| t == ticket)
                 .and_then(|pos| self.unpaired_gpu.remove(pos));
             if let Some((_, took)) = matched {
-                self.record(rest, handed, took);
+                self.record(rest, handed, took, fenced);
             } else {
                 if self.unpaired_shown.len() >= UNPAIRED {
                     self.unpaired_shown.pop_front();
                 }
-                self.unpaired_shown.push_back((ticket, rest, handed));
+                self.unpaired_shown
+                    .push_back((ticket, rest, handed, fenced));
             }
         }
         self.rested_since = Some(self.rested_since.map_or(fenced, |since| since.max(fenced)));
-        self.busy = false;
+        self.in_flight = self.in_flight.saturating_sub(1);
     }
 
     /// What the GPU itself took over the run with timeline `ticket`: the
@@ -489,10 +622,10 @@ impl Wake {
         let matched = self
             .unpaired_shown
             .iter()
-            .position(|&(t, _, _)| t == ticket)
+            .position(|&(t, _, _, _)| t == ticket)
             .and_then(|pos| self.unpaired_shown.remove(pos));
-        if let Some((_, rest, handed)) = matched {
-            self.record(rest, handed, took);
+        if let Some((_, rest, handed, fenced)) = matched {
+            self.record(rest, handed, took, fenced);
         } else {
             if self.unpaired_gpu.len() >= UNPAIRED {
                 self.unpaired_gpu.pop_front();
@@ -505,11 +638,11 @@ impl Wake {
     /// enough by then to wait as it did after rests as long, which a frame
     /// is better spared: it is kept from that rest.
     pub fn rests_too_long_by(&self, next: Instant) -> bool {
-        if self.busy || self.rested_since.is_none() {
+        if self.in_flight > 0 || self.rested_since.is_none() {
             return false;
         }
         let shortest = (0..RESTS)
-            .find_map(|at| self.waits[at].iter().flatten().max().copied())
+            .find_map(|at| self.longest(at, next))
             .unwrap_or_default();
         self.expected(next) >= shortest + WORTH_KEEPING_AWAKE
     }
@@ -523,7 +656,7 @@ impl Wake {
     /// Whether the GPU has had nothing to do for a whole `period` by `now`,
     /// its clock coming down meanwhile.
     pub fn rested(&self, now: Instant, period: Duration) -> bool {
-        !self.busy
+        self.in_flight == 0
             && self
                 .rested_since
                 .is_some_and(|since| now.saturating_duration_since(since) >= period)
@@ -536,23 +669,37 @@ impl Wake {
         let Some(since) = self.rested_since else {
             return Duration::ZERO;
         };
-        if self.busy {
+        if self.in_flight > 0 {
             return (0..RESTS)
-                .find_map(|at| self.longest(at))
+                .find_map(|at| self.longest(at, now))
                 .unwrap_or_default();
         }
-        self.expected_after(now.saturating_duration_since(since))
+        self.expected_after(now.saturating_duration_since(since), now)
     }
 
-    fn expected_after(&self, rest: Duration) -> Duration {
+    fn expected_after(&self, rest: Duration, now: Instant) -> Duration {
         (0..=rested(rest))
             .rev()
-            .find_map(|at| self.longest(at))
+            .find_map(|at| self.longest(at, now))
             .unwrap_or_default()
     }
 
-    fn longest(&self, at: usize) -> Option<Duration> {
-        self.waits[at].iter().flatten().max().copied()
+    fn longest(&self, at: usize, now: Instant) -> Option<Duration> {
+        let expiry = wait_expiry(at);
+        self.waits[at]
+            .iter()
+            .flatten()
+            .filter(|&&(_, recorded)| now.saturating_duration_since(recorded) <= expiry)
+            .map(|&(wait, _)| wait)
+            .max()
+    }
+}
+
+fn wait_expiry(bucket: usize) -> Duration {
+    if bucket < rested(REST_THRESHOLD) {
+        SHORT_WAIT_EXPIRY
+    } else {
+        COLD_WAIT_EXPIRY
     }
 }
 
@@ -575,15 +722,24 @@ mod tests {
         let refreshed = Instant::now();
         let blank = (1080, 1125);
         let start = |refresh: u32| refreshed + PERIOD * refresh + PERIOD * 1080 / 1125;
-        assert_eq!(
-            fence_deadline(refreshed + PERIOD / 2, refreshed, PERIOD, blank),
-            start(0)
-        );
+        let next_shown = shown_at(refreshed + PERIOD / 2, refreshed, PERIOD, false);
+        assert_eq!(fence_deadline(next_shown, PERIOD, blank), start(0));
         let in_blank = refreshed + PERIOD * 99 / 100;
-        assert_eq!(fence_deadline(in_blank, refreshed, PERIOD, blank), start(0));
+        let in_blank_shown = shown_at(in_blank, refreshed, PERIOD, false);
+        assert_eq!(fence_deadline(in_blank_shown, PERIOD, blank), start(0));
         assert!(start(0) < in_blank);
-        let later = refreshed + PERIOD * 3 + PERIOD / 4;
-        assert_eq!(fence_deadline(later, refreshed, PERIOD, blank), start(3));
+        let later = shown_at(
+            refreshed + PERIOD * 3 + PERIOD / 4,
+            refreshed,
+            PERIOD,
+            false,
+        );
+        assert_eq!(fence_deadline(later, PERIOD, blank), start(3));
+        // A frame aimed two refreshes ahead targets the blank before its own refresh.
+        assert_eq!(
+            fence_deadline(refreshed + PERIOD * 2, PERIOD, blank),
+            start(1)
+        );
     }
 
     #[test]
@@ -990,6 +1146,7 @@ mod tests {
     fn draws(longest: u32, mostly: u32) -> Draws {
         Draws {
             longest: Some(longest * MS),
+            recent: Some(longest * MS),
             mostly: Some(mostly * MS),
             run: None,
             before: None,
@@ -1010,22 +1167,23 @@ mod tests {
     #[test]
     fn frames_fitting_in_the_most_lead_are_not_drawn_ahead() {
         let ninety = Duration::from_micros(11_111);
+        let now = Instant::now();
         let unknown = Wake::default();
         assert_eq!(
-            ahead_lead(Draws::default(), &unknown, Duration::ZERO, ninety),
+            ahead_lead(Draws::default(), &unknown, Duration::ZERO, ninety, now),
             None
         );
         assert_eq!(
-            ahead_lead(draws(8, 8), &unknown, Duration::ZERO, ninety),
+            ahead_lead(draws(8, 8), &unknown, Duration::ZERO, ninety, now),
             None
         );
         // The wait for the GPU to wake that frames one at a time get, after
         // the 3 ms the period leaves them, counts too.
-        let (waking, _) = waking(3 * MS, MS);
-        assert!(ahead_lead(draws(8, 8), &waking, Duration::ZERO, ninety).is_some());
+        let (waking, at) = waking(3 * MS, MS);
+        assert!(ahead_lead(draws(8, 8), &waking, Duration::ZERO, ninety, at).is_some());
         // One long frame now and then is not enough.
         assert_eq!(
-            ahead_lead(draws(20, 6), &unknown, Duration::ZERO, ninety),
+            ahead_lead(draws(20, 6), &unknown, Duration::ZERO, ninety, now),
             None
         );
     }
@@ -1036,26 +1194,27 @@ mod tests {
         let (mut wake, at) = waking(3 * MS, MS);
         let now = at + 3 * MS;
         let rested = wake.expected(now);
-        let ahead_rested = ahead_lead(draws(8, 8), &wake, rested, ninety);
-        let fits_rested = ahead_lead(draws(7, 7), &wake, rested, ninety);
+        let ahead_rested = ahead_lead(draws(8, 8), &wake, rested, ninety, now);
+        let fits_rested = ahead_lead(draws(7, 7), &wake, rested, ninety, now);
         wake.handed();
         let busy = wake.expected(now);
         assert!(busy < rested);
         assert!(ahead_rested.is_some());
-        assert!(ahead_lead(draws(8, 8), &wake, busy, ninety).is_some());
+        assert!(ahead_lead(draws(8, 8), &wake, busy, ninety, now).is_some());
         assert_eq!(fits_rested, None);
-        assert_eq!(ahead_lead(draws(7, 7), &wake, busy, ninety), None);
+        assert_eq!(ahead_lead(draws(7, 7), &wake, busy, ninety, now), None);
     }
 
     #[test]
     fn frames_longer_than_one_lead_gives_are_drawn_ahead_by_the_longest() {
         let ninety = Duration::from_micros(11_111);
+        let now = Instant::now();
         let unknown = Wake::default();
-        let ahead = ahead_lead(draws(12, 9), &unknown, Duration::ZERO, ninety).unwrap();
+        let ahead = ahead_lead(draws(12, 9), &unknown, Duration::ZERO, ninety, now).unwrap();
         assert_eq!(ahead.ahead, 20 * MS);
         assert_eq!(ahead.least, 10 * MS);
         // At most a period more than one frame at a time has.
-        let longest = ahead_lead(draws(20, 9), &unknown, Duration::ZERO, ninety).unwrap();
+        let longest = ahead_lead(draws(20, 9), &unknown, Duration::ZERO, ninety, now).unwrap();
         assert_eq!(longest.ahead, ninety + ninety.saturating_sub(FLIP_HEARD));
     }
 
@@ -1434,6 +1593,7 @@ mod tests {
         let period = Duration::from_micros(8_333);
         let draws = Draws {
             longest: Some(Duration::from_micros(1_200)),
+            recent: Some(Duration::from_micros(1_200)),
             mostly: Some(MS),
             run: Some(MS),
             before: None,
@@ -1444,13 +1604,25 @@ mod tests {
         shown_after(&mut wake, &mut at, 6 * MS, 2 * MS);
         shown_after(&mut wake, &mut at, 6 * MS, 2 * MS);
         assert_eq!(
-            ahead_lead(draws, &wake, wake.expected(at + 6 * MS), period),
+            ahead_lead(
+                draws,
+                &wake,
+                wake.expected(at + 6 * MS),
+                period,
+                at + 6 * MS
+            ),
             None
         );
 
         shown_after(&mut wake, &mut at, 6 * MS, 10 * MS);
-        let contended = ahead_lead(draws, &wake, wake.expected(at + 6 * MS), period)
-            .expect("contended ring wait exceeds one refresh");
+        let contended = ahead_lead(
+            draws,
+            &wake,
+            wake.expected(at + 6 * MS),
+            period,
+            at + 6 * MS,
+        )
+        .expect("contended ring wait exceeds one refresh");
         assert!(contended.ahead > period, "{contended:?}");
         assert!(contended.least < contended.ahead, "{contended:?}");
 
@@ -1458,7 +1630,13 @@ mod tests {
             shown_after(&mut wake, &mut at, 6 * MS, 2 * MS);
         }
         assert_eq!(
-            ahead_lead(draws, &wake, wake.expected(at + 6 * MS), period),
+            ahead_lead(
+                draws,
+                &wake,
+                wake.expected(at + 6 * MS),
+                period,
+                at + 6 * MS
+            ),
             None
         );
     }
@@ -1494,7 +1672,8 @@ mod tests {
         // Started at once, done 3 ms in, the next asked for once it shows.
         let next = at + after.ahead.saturating_sub(3 * MS);
         assert!(!after_a_rest(&wake, next, period));
-        assert!(after_a_rest(&wake, at + period * 2, period));
+        assert!(!after_a_rest(&wake, at + period * 2, period));
+        assert!(after_a_rest(&wake, at + REST_THRESHOLD, period));
     }
 
     #[test]
@@ -1590,5 +1769,119 @@ mod tests {
         ));
         // After a GPU-drawn frame, never direct_lead unless direct scanout.
         assert!(!uses_direct_lead(LastFlip::Drawn, true));
+    }
+
+    #[test]
+    fn grid_period_remains_stable_once_locked_within_deadband() {
+        let start = Instant::now();
+        let nominal = Duration::from_nanos(8_333_333);
+        let actual = Duration::from_nanos(8_333_038);
+        let jitter_us = [-280_i128, 310, -140, 220, -90, 175, -240, 110, 45];
+        let mut grid = Grid::default();
+        let mut changes_after_lock = 0_u32;
+        let mut prev = nominal;
+        for (refresh, &off) in (0_u32..1000).zip(jitter_us.iter().cycle()) {
+            let at = shifted(start + actual * refresh, off * 1000);
+            grid.place(at, nominal);
+            let cur = grid.period(nominal);
+            if refresh > 400 && cur != prev {
+                changes_after_lock += 1;
+            }
+            prev = cur;
+        }
+        assert!(
+            changes_after_lock <= 2,
+            "period jiggled {changes_after_lock} times after lock"
+        );
+    }
+
+    #[test]
+    fn grid_calibrates_actual_panel_period_under_timestamp_jitter() {
+        let start = Instant::now();
+        let nominal = Duration::from_nanos(8_333_333);
+        let actual = Duration::from_nanos(8_333_038);
+        let jitter_us = [-280_i128, 310, -140, 220, -90, 175, -240, 110, 45];
+        let mut grid = Grid::default();
+        let mut placed = start;
+        for (refresh, &off) in (0_u32..600).zip(jitter_us.iter().cycle()) {
+            let at = shifted(start + actual * refresh, off * 1000);
+            placed = grid.place(at, nominal);
+        }
+        let calibrated = grid.period(nominal);
+        let drift_60s = apart(
+            shown_at(
+                shifted(start + actual * 7800, -1_000_000),
+                placed,
+                calibrated,
+                false,
+            ),
+            start + actual * 7800,
+        );
+        assert!(
+            drift_60s.abs() < 350_000,
+            "60s drift too large: {drift_60s} ns (calibrated={calibrated:?})"
+        );
+        grid.forget();
+        assert_eq!(grid.period(nominal), nominal);
+    }
+
+    #[test]
+    fn after_a_rest_ignores_steady_60hz_and_30hz_cadences_on_high_refresh_panels() {
+        let period_144 = PERIOD;
+        let period_120 = Duration::from_micros(8_333);
+        let mut wake = Wake::default();
+        let mut at = Instant::now();
+        shown_after(&mut wake, &mut at, MS, 2 * MS);
+        assert!(!after_a_rest(
+            &wake,
+            at + Duration::from_micros(16_667),
+            period_144
+        ));
+        assert!(!after_a_rest(
+            &wake,
+            at + Duration::from_micros(33_333),
+            period_120
+        ));
+        assert!(after_a_rest(&wake, at + 50 * MS, period_120));
+    }
+
+    #[test]
+    fn wake_tracks_concurrent_in_flight_frames_and_expires_stale_samples() {
+        let mut wake = Wake::default();
+        let mut at = Instant::now();
+        shown_after(&mut wake, &mut at, MS, 2 * MS);
+        shown_after(&mut wake, &mut at, 4 * MS, 6 * MS);
+        shown_after(&mut wake, &mut at, 300 * MS, 8 * MS);
+
+        // Two overlapping GPU frames: finishing the first must keep GPU busy.
+        wake.handed();
+        wake.handed();
+        wake.shown(900, at + MS, at + 2 * MS, false);
+        assert!(
+            !wake.rested(at + 100 * MS, PERIOD),
+            "second frame is still in flight"
+        );
+        wake.shown(901, at + 2 * MS, at + 3 * MS, false);
+        assert!(wake.rested(at + 100 * MS, PERIOD));
+
+        // Short-rest spike expires after 30 s while cold-wake sample persists until 300 s.
+        let base = at + 3 * MS;
+        assert_eq!(wake.expected(base + 4 * MS), 5 * MS);
+        assert_eq!(wake.expected(base + Duration::from_secs(31)), 7 * MS);
+        // After 31 s, a fresh short rest (4 ms) must not inherit the expired 5 ms spike.
+        wake.kept_awake(base + Duration::from_secs(31));
+        assert_eq!(
+            wake.expected(base + Duration::from_secs(31) + 4 * MS),
+            Duration::ZERO
+        );
+        assert_eq!(
+            wake.expected(base + Duration::from_secs(60) + 300 * MS),
+            7 * MS
+        );
+        wake.kept_awake(base + Duration::from_secs(301));
+        assert_eq!(
+            wake.expected(base + Duration::from_secs(301) + 300 * MS),
+            Duration::ZERO
+        );
     }
 }

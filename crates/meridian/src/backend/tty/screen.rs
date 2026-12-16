@@ -321,6 +321,7 @@ pub(super) struct Screen {
     wanted_cursor: CursorShown,
     committed_cursor: CursorShown,
     cursor_commit_at: Option<Instant>,
+    last_pointer_move: Option<Instant>,
     feed: Arc<CursorFeed>,
     /// The pointer as the frame at hand is drawn. Where the cursor may lead
     /// the frame, a commit waits until just before its refresh for the
@@ -439,6 +440,7 @@ impl Screen {
             wanted_cursor: CursorShown::Off,
             committed_cursor: CursorShown::Unknown,
             cursor_commit_at: None,
+            last_pointer_move: None,
             feed: Arc::default(),
             pointing: Pointing::default(),
             wanted: Signal {
@@ -497,7 +499,7 @@ impl Screen {
 
     /// Active refresh period of the display, reflecting any seamless refresh
     /// cap or step-down without perturbing client `wl_output` mode events.
-    pub fn period(&self) -> Duration {
+    pub fn nominal_period(&self) -> Duration {
         if let Some(mode) = self.wanted.mode {
             let mhz = refresh::mode_millihertz(mode);
             if mhz > 0 {
@@ -505,6 +507,21 @@ impl Screen {
             }
         }
         refresh_period(&self.output).unwrap_or(FRAME)
+    }
+
+    /// Calibrated panel refresh period, falling back to `nominal_period`
+    /// until enough flips have been observed.
+    pub fn period(&self) -> Duration {
+        self.grid.period(self.nominal_period())
+    }
+
+    pub fn note_pointer_move(&mut self, at: Instant) {
+        self.last_pointer_move = Some(at);
+    }
+
+    pub fn in_flight_gpu_frames(&self) -> usize {
+        usize::from(self.queued && self.flip.submitted.is_some())
+            + usize::from(self.ahead.is_some())
     }
 
     pub fn refresh(&self) -> Refresh {

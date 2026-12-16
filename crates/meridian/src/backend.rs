@@ -522,6 +522,14 @@ impl Backend {
         }
     }
 
+    /// Scanout instant rendered across active displays in the last frame pass.
+    pub fn rendered_at(&self, now: Instant, later: &[Output]) -> Instant {
+        match self {
+            Self::Headless(_) | Self::Nested(_) => now,
+            Self::Tty(tty) => tty.rendered_at(now, later),
+        }
+    }
+
     /// Keeps what clients asked to hear of the frame queued on an output
     /// until its display shows it; gives it back, to be told at once, where
     /// no frame waits to be shown.

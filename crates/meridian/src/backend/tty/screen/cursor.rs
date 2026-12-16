@@ -1,7 +1,7 @@
 use std::{
     os::fd::{AsRawFd, OwnedFd},
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use meridian_kms::{
@@ -59,13 +59,42 @@ impl Screen {
         self.cursor.is_some() && self.committed_cursor != self.wanted_cursor
     }
 
+    pub(super) fn cursor_needs_check(&self, immediate: bool) -> bool {
+        if !self.cursor_changed() {
+            return false;
+        }
+        if immediate {
+            return true;
+        }
+        let Some((cursor, mode)) = self.cursor.as_ref().zip(self.wanted.mode) else {
+            return true;
+        };
+        cursor.fence.is_some()
+            || !cursor_moved_in_bounds(
+                self.committed_cursor,
+                self.wanted_cursor,
+                cursor.swapchain.size(),
+                mode.size(),
+            )
+    }
+
     /// Whether the cursor is currently placed on its hardware plane.
     pub fn cursor_shown(&self) -> bool {
         matches!(self.wanted_cursor, CursorShown::At(..))
     }
 
+    /// Whether the pointer moved within the cursor-hold activity window.
+    pub fn cursor_recently_moved(&self, now: Instant) -> bool {
+        cursor_hold_active(self.last_pointer_move, now)
+    }
+
     pub(super) fn hold_for(&self, shown: Instant, at_once: bool) -> Option<Hold> {
-        if at_once || !self.pointing.leads || self.wanted.vrr {
+        let now = Instant::now();
+        if at_once
+            || !self.pointing.leads
+            || self.wanted.vrr
+            || !cursor_hold_active(self.last_pointer_move, now)
+        {
             return None;
         }
         let CursorShown::At(..) = self.wanted_cursor else {
@@ -74,7 +103,7 @@ impl Screen {
         let cursor = self.cursor.as_ref()?;
         let period = self.period();
         let until = shown.checked_sub(direct_lead(period).ahead)?;
-        if until <= Instant::now() {
+        if until <= now {
             return None;
         }
         let props = &cursor.plane.props;
@@ -536,4 +565,34 @@ pub(super) fn unheld_cursor_moved(
     at: Instant,
 ) -> Option<Instant> {
     (unheld && cursor_changed && cursor_shown).then_some(at)
+}
+
+/// Window after pointer motion during which frame commits stay held back
+/// for late cursor-plane updates.
+const POINTER_HOLD_WINDOW: Duration = Duration::from_millis(250);
+
+pub(super) fn cursor_hold_active(last_pointer_move: Option<Instant>, now: Instant) -> bool {
+    last_pointer_move.is_some_and(|at| now.saturating_duration_since(at) <= POINTER_HOLD_WINDOW)
+}
+
+pub(super) fn cursor_moved_in_bounds(
+    committed: CursorShown,
+    wanted: CursorShown,
+    cursor_size: (u32, u32),
+    mode_size: (u16, u16),
+) -> bool {
+    let (CursorShown::At(prev_slot, prev), CursorShown::At(next_slot, next)) = (committed, wanted)
+    else {
+        return false;
+    };
+    if prev_slot != next_slot {
+        return false;
+    }
+    let in_bounds = |at: Point<i32, Physical>| {
+        at.x >= 0
+            && at.y >= 0
+            && i64::from(at.x) + i64::from(cursor_size.0) <= i64::from(mode_size.0)
+            && i64::from(at.y) + i64::from(cursor_size.1) <= i64::from(mode_size.1)
+    };
+    in_bounds(prev) && in_bounds(next)
 }

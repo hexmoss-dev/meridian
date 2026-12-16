@@ -6,7 +6,10 @@ use tracing::warn;
 
 use super::{
     super::{
-        super::{flip_log::Flip, gpu::Gpu},
+        super::{
+            flip_log::Flip,
+            gpu::{Gpu, want_signalled_by},
+        },
         overlay::Overlay,
         picture,
     },
@@ -245,6 +248,11 @@ impl Screen {
             self.damage.reset();
             return false;
         };
+        if let Some(fence) = ended.sync_file()
+            && let Some(by) = self.fence_deadline(Some(drawing.at))
+        {
+            want_signalled_by(fence, by);
+        }
         self.submitted = Some(Instant::now());
         self.ticket = Some(ended.ticket());
         if let Some(swapchain) = &mut self.swapchain {
