@@ -56,6 +56,11 @@ impl Curtain {
         self.held
     }
 
+    /// Whether it is closing to black as the session ends.
+    pub fn closing(&self) -> bool {
+        !self.held && self.black.target() >= 1.0
+    }
+
     /// Whether it is lifted all the way.
     pub fn gone(&self, now: Instant) -> bool {
         !self.held && self.black.target() <= 0.0 && self.black.done(now)
@@ -119,7 +124,7 @@ impl State {
     /// most for it to be drawn black.
     pub fn go_under_curtain(&mut self, event_loop: &mut EventLoop<'static, State>) {
         let animations = self.shell.desktop.animations;
-        if !animations.enabled {
+        if !animations.enabled || self.backend.gpu().renderer.device_lost() {
             return;
         }
         let now = Instant::now();
@@ -131,6 +136,9 @@ impl State {
         while let Some(left) = deadline.checked_duration_since(Instant::now()) {
             if let Err(error) = self.turn(event_loop, Some(left)) {
                 warn!("the session did not go dark: {error}");
+                return;
+            }
+            if self.backend.gpu().renderer.device_lost() {
                 return;
             }
         }
@@ -147,11 +155,13 @@ mod tests {
         let held = Curtain::held(now);
         assert!(held.alpha(now + PATIENCE) >= 1.0);
         assert!(!held.gone(now + PATIENCE));
+        assert!(!held.closing());
 
         let lifting = Curtain::moving(now, 1.0, 0.0, Spring::SLOW);
         let lifted = lifting.alpha(now + Duration::from_millis(160));
         assert!(lifted > 0.3 && lifted < 0.7, "{lifted}");
         assert!(!lifting.gone(now + Duration::from_millis(160)));
+        assert!(!lifting.closing());
         assert!(lifting.alpha(now + PATIENCE) <= 0.0);
         assert!(lifting.gone(now + PATIENCE));
     }
@@ -160,6 +170,7 @@ mod tests {
     fn going_under_it_ends_black_and_stays() {
         let now = Instant::now();
         let falling = Curtain::moving(now, 0.0, 1.0, Spring::SMOOTH);
+        assert!(falling.closing());
         assert!(falling.alpha(now) <= 0.0);
         assert!(falling.alpha(falling.black.ends()) >= 1.0);
         assert!(!falling.gone(falling.black.ends()));
