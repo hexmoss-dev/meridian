@@ -116,9 +116,9 @@ impl State {
 
     pub(super) fn move_asked(&mut self, toplevel: &Toplevel, serial: Serial) {
         match self.requested_grab(toplevel, serial) {
-            Some((id, Holder::Pointer { at })) => self.start_move(id, serial, at),
+            Some((id, Holder::Pointer { at })) => self.start_move(id, serial, at, false),
             Some((id, Holder::Finger { slot, at })) => {
-                if let Some(grab) = self.move_grab(id, at) {
+                if let Some(grab) = self.move_grab(id, at, true) {
                     self.hold_window_by_finger(slot, FingerGrab::Move(grab));
                 }
             }
@@ -245,7 +245,6 @@ impl State {
     pub(super) fn popup_repositioned(&mut self, popup: &Popup, token: u32) {
         self.place_popup(popup);
         popup.send_repositioned(token);
-        self.text_loupe_pointed(popup, popup.positioner().anchor_rect);
     }
 
     pub(super) fn popup_grab(&mut self, popup: Popup, serial: Serial) {

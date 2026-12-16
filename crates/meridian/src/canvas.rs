@@ -65,7 +65,7 @@ use crate::render::{
     },
 };
 
-const VERSION: u32 = 12;
+const VERSION: u32 = 13;
 
 pub fn create_global(display: &DisplayHandle) {
     display.create_global::<State, MeridianCanvasManagerV1, _>(VERSION, ManagerGlobal);
@@ -353,7 +353,8 @@ pub fn tell_covered(surface: &WlSurface, covered: bool) {
     });
 }
 
-fn let_go_of_canvas(_state: &mut State, surface: &WlSurface) {
+fn let_go_of_canvas(state: &mut State, surface: &WlSurface) {
+    state.clear_text_loupe_for(surface);
     with_states(surface, |states| *kept(states).borrow_mut() = None);
 }
 
@@ -488,31 +489,17 @@ struct ManagerGlobal;
 impl Binds<MeridianCanvasManagerV1> for ManagerGlobal {
     fn bind(
         &self,
-        state: &mut State,
+        _state: &mut State,
         _display: &DisplayHandle,
         _client: &Client,
         resource: New<MeridianCanvasManagerV1>,
         data_init: &mut DataInit<'_, State>,
     ) {
-        let manager = data_init.init(resource, Manager(Arc::new(Shared::new())));
-        if manager.version() >= meridian_canvas_manager_v1::EVT_INPUT_MODE_SINCE {
-            manager.input_mode(u32::from(state.touch_input));
-            state.canvas_managers.retain(Resource::is_alive);
-            state.canvas_managers.push(manager);
-        }
+        data_init.init(resource, Manager(Arc::new(Shared::new())));
     }
 
     fn can_view(&self, client: &Client) -> bool {
         unsandboxed(client)
-    }
-}
-
-impl State {
-    pub(crate) fn tell_input_mode(&mut self, touch: bool) {
-        self.canvas_managers.retain(Resource::is_alive);
-        for manager in &self.canvas_managers {
-            manager.input_mode(u32::from(touch));
-        }
     }
 }
 
@@ -614,10 +601,6 @@ impl Requests<MeridianCanvasManagerV1> for Manager {
             }
             _ => {}
         }
-    }
-
-    fn destroyed(&self, state: &mut State, _client: ClientId, resource: &MeridianCanvasManagerV1) {
-        state.canvas_managers.retain(|manager| manager != resource);
     }
 }
 
@@ -1005,12 +988,16 @@ impl Requests<MeridianCanvasV1> for Object {
                 let release = sync_point(release_timeline, release_point_hi, release_point_lo);
                 present_image(&surface, slot, source, acquire, release);
             }
+            meridian_canvas_v1::Request::TextLoupe { x, y, height } => {
+                state.set_text_loupe(&surface, x, y, height);
+            }
             _ => {}
         }
     }
 
-    fn destroyed(&self, _state: &mut State, _client: ClientId, _resource: &MeridianCanvasV1) {
+    fn destroyed(&self, state: &mut State, _client: ClientId, _resource: &MeridianCanvasV1) {
         if let Ok(surface) = self.0.upgrade() {
+            state.clear_text_loupe_for(&surface);
             pending(&surface, |pending| pending.0.push(Step::End));
         }
     }

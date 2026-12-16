@@ -17,7 +17,6 @@ mod drives;
 mod edge;
 mod emoji_picker;
 mod graph;
-mod gtk_loupe;
 mod low_battery;
 mod monitor;
 mod motion;
@@ -202,7 +201,6 @@ fn main() -> ExitCode {
     // gone, and comes back with the next session.
     display.on_lost(meridian_loop::quit);
     apps::start_from(&display);
-    gtk_loupe::keep_hidden();
     let notifications = notifications::Notifications::new(&display);
     let screenshots = Screenshots::new(&display, &wayland, application);
     let questions = Rc::new(Questions::new(&display));

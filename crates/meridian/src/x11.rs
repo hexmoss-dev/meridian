@@ -889,7 +889,7 @@ impl State {
             return;
         };
         let Some(edge) = edge else {
-            self.start_move(id, Serial::next(), self.shell.pointer);
+            self.start_move(id, Serial::next(), self.shell.pointer, false);
             return;
         };
         let edge = match edge {

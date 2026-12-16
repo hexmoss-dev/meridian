@@ -22,8 +22,8 @@ use crate::{
     window::WindowId,
 };
 
-/// The first finger down while no other was, for as long as a finger is
-/// down: a client may begin a drag with its serial.
+/// A finger down on a surface: a client may begin a drag or window move/resize
+/// with its serial while the slot stays held.
 #[derive(Debug, Clone)]
 pub struct TouchPress {
     pub serial: Serial,
@@ -36,7 +36,7 @@ pub struct TouchPress {
 pub struct Touch {
     resources: Vec<WlTouch>,
     fingers: Vec<(u32, SurfaceHit)>,
-    press: Option<TouchPress>,
+    presses: Vec<TouchPress>,
     last_down: Option<(Serial, WlSurface)>,
     grab: Option<DragGrab>,
     window: Option<(u32, FingerGrab)>,
@@ -45,13 +45,13 @@ pub struct Touch {
 }
 
 impl Touch {
-    /// The press `serial` was sent with, while a finger is still down.
+    /// The press `serial` was sent with, while that finger slot is still down.
     pub fn held_press(&self, serial: Serial) -> Option<&TouchPress> {
-        self.press.as_ref().filter(|press| press.serial == serial)
+        self.presses.iter().find(|press| press.serial == serial)
     }
 
     pub fn press(&self) -> Option<&TouchPress> {
-        self.press.as_ref()
+        self.presses.last()
     }
 
     pub fn last_down(&self) -> Option<&(Serial, WlSurface)> {
@@ -60,6 +60,15 @@ impl Touch {
 
     pub fn grab(&self) -> Option<&DragGrab> {
         self.grab.as_ref()
+    }
+
+    pub fn has_fingers(&self) -> bool {
+        !self.fingers.is_empty()
+    }
+
+    /// Whether a finger is currently down on `surface`.
+    pub fn has_finger_on(&self, surface: &WlSurface) -> bool {
+        self.fingers.iter().any(|(_, (held, _))| held == surface)
     }
 
     /// Whether a finger moves or resizes a window.
@@ -126,14 +135,13 @@ impl State {
         serials::note(surface, serial);
         touch.unframed(surface);
         touch.last_down = Some((serial, surface.clone()));
-        if touch.fingers.is_empty() {
-            touch.press = Some(TouchPress {
-                serial,
-                slot,
-                focus: hit.clone(),
-                location,
-            });
-        }
+        touch.presses.retain(|press| press.slot != slot);
+        touch.presses.push(TouchPress {
+            serial,
+            slot,
+            focus: hit.clone(),
+            location,
+        });
         touch.fingers.retain(|&(held, _)| held != slot);
         let surface = hit.0.clone();
         touch.fingers.push((slot, hit));
@@ -218,8 +226,12 @@ impl State {
             if let Some((_, grab)) = self.seat.touch.window.take() {
                 self.let_go_of_window(grab);
             }
+            self.seat.touch.presses.retain(|press| press.slot != slot);
             if self.seat.touch.fingers.is_empty() && self.seat.touch.grab.is_none() {
-                self.seat.touch.press = None;
+                self.seat.touch.presses.clear();
+            }
+            if self.seat.touch.fingers.is_empty() {
+                self.hide_text_loupe();
             }
             return;
         }
@@ -236,8 +248,10 @@ impl State {
             }
             grab.dropping = true;
             self.drag_let_go(grab.session, grab.dropping);
+            self.seat.touch.presses.retain(|press| press.slot != slot);
             if self.seat.touch.fingers.is_empty() {
-                self.seat.touch.press = None;
+                self.seat.touch.presses.clear();
+                self.hide_text_loupe();
             }
             return;
         }
@@ -246,7 +260,13 @@ impl State {
             return;
         };
         let (_, (surface, _)) = touch.fingers.remove(at);
+        touch.presses.retain(|press| press.slot != slot);
         self.send_touch_up(slot, &surface, time);
+        if self.seat.touch.fingers.is_empty() {
+            self.hide_text_loupe();
+        } else if !self.seat.touch.has_finger_on(&surface) {
+            self.clear_text_loupe_for(&surface);
+        }
     }
 
     fn send_touch_up(&mut self, slot: u32, surface: &WlSurface, time: InputTime) {
@@ -259,7 +279,7 @@ impl State {
         serials::note(surface, serial);
         touch.unframed(surface);
         if touch.fingers.is_empty() && touch.grab.is_none() {
-            touch.press = None;
+            touch.presses.clear();
         }
     }
 
@@ -297,7 +317,7 @@ impl State {
             }
         }
         touch.unframed.clear();
-        touch.press = None;
+        touch.presses.clear();
         let window = touch.window.take();
         if let Some(grab) = touch.grab.take() {
             self.drag_let_go(grab.session, false);
@@ -305,6 +325,7 @@ impl State {
         if let Some((_, grab)) = window {
             self.let_go_of_window(grab);
         }
+        self.hide_text_loupe();
     }
 
     pub(crate) fn hold_window_by_finger(&mut self, slot: u32, grab: FingerGrab) {
@@ -328,6 +349,9 @@ impl State {
             touch
                 .fingers
                 .retain(|(_, (other, _))| !other.id().same_client_as(&surface.id()));
+            touch
+                .presses
+                .retain(|press| !press.focus.0.id().same_client_as(&surface.id()));
             touch
                 .unframed
                 .retain(|other| !other.id().same_client_as(&surface.id()));
@@ -355,6 +379,9 @@ impl State {
         }
         let touch = &mut self.seat.touch;
         touch.fingers.retain(|&(slot, _)| Some(slot) != grab.finger);
+        touch
+            .presses
+            .retain(|press| Some(press.slot) != grab.finger);
         if let Some(held) = touch.grab.replace(grab) {
             self.drag_let_go(held.session, false);
         }
@@ -362,6 +389,12 @@ impl State {
 
     pub(crate) fn unset_touch_grab(&mut self) {
         if let Some(grab) = self.seat.touch.grab.take() {
+            if let Some(slot) = grab.finger {
+                self.seat.touch.presses.retain(|press| press.slot != slot);
+            }
+            if self.seat.touch.fingers.is_empty() {
+                self.seat.touch.presses.clear();
+            }
             self.drag_let_go(grab.session, false);
         }
     }
@@ -396,5 +429,164 @@ impl Requests<WlTouch> for TouchData {
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &WlTouch) {
         state.seat.touch.resources.retain(|touch| touch != resource);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        os::unix::net::UnixStream,
+        time::{Duration, Instant},
+    };
+
+    use calloop::EventLoop;
+    use wayland_client::{
+        Connection, Dispatch, Proxy, QueueHandle,
+        globals::{GlobalListContents, registry_queue_init},
+        protocol::{
+            wl_compositor::WlCompositor, wl_registry::WlRegistry, wl_seat::WlSeat,
+            wl_surface::WlSurface as ClientSurface, wl_touch::WlTouch as ClientTouch,
+        },
+    };
+
+    use super::*;
+    use crate::{
+        config::{BackendKind, Config, SettingsSource},
+        geometry::Size,
+        selection::drag::DragGrab,
+    };
+
+    #[derive(Default)]
+    struct TouchClient;
+
+    impl Dispatch<WlRegistry, GlobalListContents> for TouchClient {
+        fn event(
+            _: &mut Self,
+            _: &WlRegistry,
+            _: wayland_client::protocol::wl_registry::Event,
+            _: &GlobalListContents,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    macro_rules! ignore_touch_dispatch {
+        ($($ty:ty),+ $(,)?) => {
+            $(
+                impl Dispatch<$ty, ()> for TouchClient {
+                    fn event(
+                        _: &mut Self,
+                        _: &$ty,
+                        _: <$ty as wayland_client::Proxy>::Event,
+                        (): &(),
+                        _: &Connection,
+                        _: &QueueHandle<Self>,
+                    ) {}
+                }
+            )+
+        };
+    }
+
+    ignore_touch_dispatch!(WlCompositor, ClientSurface, WlSeat, ClientTouch);
+
+    fn state_with_touch_surface() -> (
+        EventLoop<'static, State>,
+        State,
+        WlSurface,
+        std::sync::mpsc::Sender<()>,
+        std::thread::JoinHandle<()>,
+    ) {
+        let mut event_loop = EventLoop::try_new().expect("event loop");
+        let config = Config {
+            backend: BackendKind::Headless { outputs: 1 },
+            output_size: Some(Size::from((800, 600))),
+            settings: SettingsSource::Fixed,
+            ..Config::default()
+        };
+        let mut state = State::new(&config, &mut event_loop, false).expect("headless state");
+        state.add_touchscreen();
+        let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+        state.add_client(server_end);
+
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let conn = Connection::from_socket(client_end).expect("wayland connection");
+            let (globals, mut queue) = registry_queue_init::<TouchClient>(&conn).expect("registry");
+            let qh = queue.handle();
+            let compositor: WlCompositor = globals.bind(&qh, 1..=6, ()).expect("wl_compositor");
+            let seat: WlSeat = globals.bind(&qh, 1..=7, ()).expect("wl_seat");
+            let _touch = seat.get_touch(&qh, ());
+            let surf = compositor.create_surface(&qh, ());
+            surf.commit();
+            let mut client = TouchClient;
+            queue.roundtrip(&mut client).expect("roundtrip");
+            ready_tx.send(surf.id().protocol_id()).expect("ready");
+            let _ = done_rx.recv();
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let surface_id = loop {
+            if let Ok(id) = ready_rx.try_recv() {
+                break id;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for client");
+            state
+                .turn(&mut event_loop, Some(Duration::from_millis(5)))
+                .expect("turn");
+        };
+        let surface = state
+            .seat
+            .touch
+            .resources
+            .first()
+            .and_then(Resource::client)
+            .expect("client")
+            .object_from_protocol_id::<WlSurface>(&state.display, surface_id)
+            .expect("client surface");
+        (event_loop, state, surface, done_tx, handle)
+    }
+
+    #[test]
+    fn multi_touch_tracks_serial_per_slot_and_unset_touch_grab_clears_press() {
+        let (_loop, mut state, surface, done_tx, handle) = state_with_touch_surface();
+        let hit: SurfaceHit = (surface.clone(), (0.0, 0.0).into());
+        let now = InputTime::now();
+
+        state.touch_down_on(0, hit.clone(), (100.0, 100.0).into(), now);
+        let serial0 = state.seat.touch.last_down().expect("slot 0 serial").0;
+
+        state.touch_down_on(1, hit, (200.0, 140.0).into(), now);
+        let serial1 = state.seat.touch.last_down().expect("slot 1 serial").0;
+        assert_ne!(serial0, serial1);
+
+        // Both held slots resolve through held_press simultaneously.
+        assert_eq!(
+            state.seat.touch.held_press(serial0).map(|p| p.slot),
+            Some(0)
+        );
+        assert_eq!(
+            state.seat.touch.held_press(serial1).map(|p| p.slot),
+            Some(1)
+        );
+
+        // Lifting slot 0 invalidates serial0 while slot 1 stays valid.
+        state.touch_up_of(0, now);
+        assert!(state.seat.touch.held_press(serial0).is_none());
+        assert_eq!(
+            state.seat.touch.held_press(serial1).map(|p| p.slot),
+            Some(1)
+        );
+
+        // Cancelling a touch drag mid-flight via unset_touch_grab leaves no stale press.
+        state.set_touch_grab(DragGrab::new(99, surface, None, Some(1)));
+        state.unset_touch_grab();
+        assert!(state.seat.touch.grab().is_none());
+        assert!(state.seat.touch.press().is_none());
+        assert!(state.seat.touch.held_press(serial1).is_none());
+
+        let _ = done_tx.send(());
+        handle.join().expect("client thread");
     }
 }

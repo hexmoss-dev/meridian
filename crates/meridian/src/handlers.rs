@@ -53,6 +53,9 @@ impl State {
             .then(|| brought(surface));
         let client_scale = crate::compositor::client_scale_of(surface);
         scene::committed(surface, client_scale, self.shell.desktop.animations);
+        if !scene::is_mapped(surface) {
+            self.clear_text_loupe_for(surface);
+        }
         if let Some(brought) = brought {
             self.log_brought(surface, brought);
         }

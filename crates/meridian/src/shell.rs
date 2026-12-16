@@ -157,6 +157,7 @@ impl State {
     }
 
     pub(crate) fn remove_window(&mut self, surface: &WlSurface) {
+        self.clear_text_loupe_for(surface);
         let Some(id) = self
             .shell
             .window_by_surface(surface)
@@ -603,6 +604,13 @@ impl State {
     }
 
     fn unmap(&mut self, id: WindowId) {
+        if let Some(surface) = self
+            .shell
+            .window(id)
+            .map(|window| window.wl_surface().clone())
+        {
+            self.clear_text_loupe_for(&surface);
+        }
         self.notify(WindowChange::Close, id);
         let was_focused = self.focused() == Some(id);
         let terminal = self.give_terminal_back(id);
