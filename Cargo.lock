@@ -2849,7 +2849,6 @@ version = "0.4.0"
 dependencies = [
  "async-process",
  "futures-channel",
- "futures-util",
  "jiff",
  "meridian-config",
  "meridian-desktop",
@@ -2860,7 +2859,6 @@ dependencies = [
  "meridian-services",
  "meridian-testing",
  "percent-encoding",
- "serde",
  "serde_json",
  "tempfile",
  "thiserror",
@@ -3261,7 +3259,6 @@ version = "0.4.0"
 dependencies = [
  "async-channel",
  "futures-util",
- "jiff",
  "libpam-sys",
  "meridian-config",
  "meridian-control",
@@ -3501,7 +3498,6 @@ dependencies = [
  "meridian-desktop",
  "meridian-device",
  "meridian-dirs",
- "meridian-displays",
  "meridian-eis",
  "meridian-locale",
  "meridian-log",

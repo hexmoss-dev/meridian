@@ -88,6 +88,7 @@ Recommends:     power-profiles-daemon
 Recommends:     pulse
 Recommends:     reel
 Recommends:     spiral
+Recommends:     udisks2
 Recommends:     upower
 Recommends:     wireplumber
 Recommends:     xdg-user-dirs
