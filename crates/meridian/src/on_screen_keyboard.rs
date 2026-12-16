@@ -3,9 +3,11 @@
 //! Visibility is always manual: text-field focus, focus loss, and hardware
 //! keyboard presses never open or hide it.
 //!
-//! A finger inward from either side edge pulls the keys in floating, tracking
-//! 1:1 in X and Y; releasing past a third of their width drops them where
-//! released (clamped on-screen), while releasing short slides them back out.
+//! A finger inward from either side edge pulls the keys in floating, leading
+//! ahead of the finger until the top drag handle centers under it, then
+//! tracking 1:1 in X and Y; releasing past a quarter of their width drops
+//! them where released (clamped on-screen), while releasing short slides
+//! them back out.
 //! Dragging floating keys past a side edge slides them out and hides them.
 //!
 //! When docked along the full bottom edge, the room they take comes off what
@@ -45,6 +47,10 @@ const ROOM_SETTLES: Duration = Duration::from_millis(250);
 // Bounds how long PullPhase::Settling waits for meridian-keyboard to commit
 // dropped margins after the settling spring finishes.
 const PULL_SETTLE_TIMEOUT: Duration = Duration::from_millis(500);
+// Matches FLOATING_MARGIN.top (12) + PADDING.top (4) + TOOLBAR_HEIGHT / 2 (18)
+// in meridian-keyboard so the top drag handle lands directly under the finger.
+const FLOATING_HANDLE_Y: f64 = 34.0;
+const PULL_STAY_SHARE: f64 = 0.25;
 
 #[derive(Debug, Default)]
 struct KeyboardRoom(AtomicI32);
@@ -97,23 +103,64 @@ struct Pull {
     committed_placed: bool,
 }
 
+fn pull_lead_x(from_left: bool, at_x: f64, width: f64, area_w: f64, max_x: f64) -> (f64, f64) {
+    let came_in = if from_left { at_x } else { area_w - at_x };
+    if came_in <= 0.0 {
+        let x = if from_left { -width } else { area_w };
+        return (x, 0.0);
+    }
+    let lead = width / 2.0;
+    let (offset, gain) = if lead > 0.0 && came_in < lead {
+        let u = came_in / lead;
+        (came_in + lead * u * (2.0 - u), 1.0 + 2.0 * (1.0 - u))
+    } else {
+        (came_in + lead, 1.0)
+    };
+    let raw_x = if from_left {
+        -width + offset
+    } else {
+        area_w - offset
+    };
+    if from_left && raw_x >= max_x {
+        (max_x, 0.0)
+    } else if !from_left && raw_x <= 0.0 {
+        (0.0, 0.0)
+    } else {
+        (raw_x, gain)
+    }
+}
+
 impl Pull {
+    fn held_motion(
+        &self,
+        at: Point<f64, Logical>,
+        size: Size<i32, Logical>,
+        area: Size<i32, Logical>,
+    ) -> (Point<f64, Logical>, Point<f64, Logical>) {
+        let (width, height) = (f64::from(size.w), f64::from(size.h));
+        let area_w = f64::from(area.w);
+        let max_x = f64::from((area.w - size.w).max(0));
+        let max_y = f64::from((area.h - size.h).max(0));
+        let (x, gain_x) = pull_lead_x(self.from_left, at.x, width, area_w, max_x);
+        let handle_y = FLOATING_HANDLE_Y.min(height / 2.0);
+        let raw_y = at.y - handle_y;
+        let (y, gain_y) = if raw_y <= 0.0 {
+            (0.0, 0.0)
+        } else if raw_y >= max_y {
+            (max_y, 0.0)
+        } else {
+            (raw_y, 1.0)
+        };
+        (Point::from((x, y)), Point::from((gain_x, gain_y)))
+    }
+
     fn held_pos(
         &self,
         at: Point<f64, Logical>,
         size: Size<i32, Logical>,
         area: Size<i32, Logical>,
     ) -> Point<f64, Logical> {
-        let (width, height) = (f64::from(size.w), f64::from(size.h));
-        let max_x = f64::from((area.w - size.w).max(0));
-        let max_y = f64::from((area.h - size.h).max(0));
-        let x = if self.from_left {
-            (at.x - width).min(max_x)
-        } else {
-            at.x.max(0.0)
-        };
-        let y = (at.y - height / 2.0).clamp(0.0, max_y);
-        Point::from((x, y))
+        self.held_motion(at, size, area).0
     }
 
     fn sliding_out(&self) -> bool {
@@ -173,8 +220,9 @@ impl Pull {
         } else {
             f64::from(area.w) - at.x
         };
-        let stays = !cancelled && came_in >= f64::from(place.size.w) / 3.0;
-        let draw = self.held_pos(at, place.size, area);
+        let stays = !cancelled && came_in >= f64::from(place.size.w) * PULL_STAY_SHARE;
+        let (draw, gain) = self.held_motion(at, place.size, area);
+        let draw_velocity = Point::<f64, Logical>::from((velocity.x * gain.x, velocity.y * gain.y));
         let now = Instant::now();
         if stays {
             let final_left = (draw.x.round() as i32).clamp(0, (area.w - place.size.w).max(0));
@@ -185,12 +233,18 @@ impl Pull {
             self.phase = PullPhase::Settling {
                 x: Animated::landing(
                     draw.x,
-                    velocity.x,
+                    draw_velocity.x,
                     f64::from(final_left),
                     settle_spring,
                     now,
                 ),
-                y: Animated::landing(draw.y, velocity.y, f64::from(final_top), settle_spring, now),
+                y: Animated::landing(
+                    draw.y,
+                    draw_velocity.y,
+                    f64::from(final_top),
+                    settle_spring,
+                    now,
+                ),
                 origin: place.loc,
                 settled_at: None,
             };
@@ -203,7 +257,7 @@ impl Pull {
             self.placed = None;
             self.committed_placed = false;
             self.phase = PullPhase::SlidingOut {
-                x: Animated::landing(draw.x, velocity.x, out_x, dismiss_spring, now),
+                x: Animated::landing(draw.x, draw_velocity.x, out_x, dismiss_spring, now),
                 y: draw.y,
             };
         }
@@ -857,6 +911,136 @@ mod tests {
         assert!(
             matches!(osk.pull.as_ref().map(|p| &p.phase), Some(PullPhase::Placed)),
             "skipped apply_placed must not wedge PullPhase::Settling indefinitely"
+        );
+    }
+
+    #[test]
+    fn edge_pull_leads_ahead_of_finger_and_centers_drag_handle_c1_smoothly() {
+        let output = test_output(1440, 900);
+        let area = output_area(&output).size;
+        let size = Size::from((600, 300));
+        let lead = f64::from(size.w) / 2.0;
+        let handle_y = 34.0;
+
+        for from_left in [true, false] {
+            let pull = Pull {
+                output: output.clone(),
+                from_left,
+                phase: PullPhase::Placed,
+                floated: true,
+                placed: None,
+                committed_placed: false,
+            };
+            let at = |came_in: f64, y: f64| {
+                let x = if from_left {
+                    came_in
+                } else {
+                    f64::from(area.w) - came_in
+                };
+                Point::from((x, y))
+            };
+
+            let start = pull.held_pos(at(0.0, 260.0), size, area);
+            let expected_start_x = if from_left {
+                -f64::from(size.w)
+            } else {
+                f64::from(area.w)
+            };
+            assert!((start.x - expected_start_x).abs() < 1e-6, "{start:?}");
+            assert!((start.y - (260.0 - handle_y)).abs() < 1e-6, "{start:?}");
+
+            // Quarter width inward: keyboard leads ahead of finger (62.5% revealed).
+            let mid = pull.held_pos(at(lead / 2.0, 260.0), size, area);
+            let revealed = if from_left {
+                mid.x + f64::from(size.w)
+            } else {
+                f64::from(area.w) - mid.x
+            };
+            assert!(
+                (revealed - 0.625 * f64::from(size.w)).abs() < 1e-6,
+                "from_left={from_left}: revealed={revealed}"
+            );
+
+            // At lead = width/2 and beyond, horizontal center and drag handle track finger 1:1.
+            let joined = pull.held_pos(at(lead, 260.0), size, area);
+            let finger_at_lead = at(lead, 260.0);
+            assert!(
+                ((joined.x + f64::from(size.w) / 2.0) - finger_at_lead.x).abs() < 1e-6,
+                "from_left={from_left}: {joined:?}"
+            );
+            assert!(
+                ((joined.y + handle_y) - finger_at_lead.y).abs() < 1e-6,
+                "from_left={from_left}: {joined:?}"
+            );
+
+            // C1 continuity across came_in == lead: derivative matches 1.0 on both sides.
+            let eps = 1e-3;
+            let before = pull.held_pos(at(lead - eps, 260.0), size, area);
+            let after = pull.held_pos(at(lead + eps, 260.0), size, area);
+            let sign = if from_left { 1.0 } else { -1.0 };
+            let slope_before = sign * (joined.x - before.x) / eps;
+            let slope_after = sign * (after.x - joined.x) / eps;
+            assert!(
+                (slope_before - 1.0).abs() < 1e-3 && (slope_after - 1.0).abs() < 1e-6,
+                "from_left={from_left}: slopes=({slope_before}, {slope_after})"
+            );
+        }
+    }
+
+    #[test]
+    fn edge_pull_release_uses_drawn_velocity_and_quarter_width_threshold() {
+        let output = test_output(1200, 800);
+        let area = output_area(&output).size;
+        let size = Size::from((300, 160));
+        let place = Rectangle::new(Point::from((450, 580)), size);
+
+        // Quarter width inward stays and clamps left margin to 0.
+        let mut stay = Pull {
+            output: output.clone(),
+            from_left: true,
+            phase: PullPhase::Held {
+                at: Point::from((75.0, 220.0)),
+                last: None,
+                velocity: Point::from((400.0, 0.0)),
+            },
+            floated: true,
+            placed: None,
+            committed_placed: false,
+        };
+        stay.release(place, area, false, Spring::QUICK, Spring::SWIFT);
+        assert!(
+            matches!(stay.phase, PullPhase::Settling { .. }),
+            "quarter-width pull should stay"
+        );
+        assert_eq!(stay.placed, Some((0, 800 - (220 - 34) - size.h)));
+
+        // Below quarter width dismisses with drawn velocity scaled by lead gain (2.2x at u = 0.4).
+        let mut dismiss = Pull {
+            output,
+            from_left: true,
+            phase: PullPhase::Held {
+                at: Point::from((60.0, 220.0)),
+                last: None,
+                velocity: Point::from((-400.0, 0.0)),
+            },
+            floated: true,
+            placed: None,
+            committed_placed: false,
+        };
+        let draw_start = dismiss.held_pos(Point::from((60.0, 220.0)), size, area);
+        dismiss.release(place, area, false, Spring::QUICK, Spring::SWIFT);
+        let PullPhase::SlidingOut { x, .. } = &dismiss.phase else {
+            panic!("expected SlidingOut below quarter-width threshold");
+        };
+        let now = Instant::now();
+        let sample_at = now + Duration::from_millis(16);
+        let actual_step = draw_start.x - x.value(sample_at);
+        let raw_vel_step = draw_start.x
+            - Animated::landing(draw_start.x, -400.0, -f64::from(size.w), Spring::SWIFT, now)
+                .value(sample_at);
+        assert!(
+            actual_step > raw_vel_step + 4.0,
+            "dismiss spring should carry drawn velocity, not raw finger velocity: actual={actual_step}, raw={raw_vel_step}"
         );
     }
 }
