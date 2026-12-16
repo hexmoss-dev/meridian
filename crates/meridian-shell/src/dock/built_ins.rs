@@ -214,6 +214,14 @@ impl Row {
         }
     }
 
+    pub(super) fn pause_transfer(&mut self, key: &TransferKey) {
+        self.shell.transfers.pause(key);
+    }
+
+    pub(super) fn resume_transfer(&mut self, key: &TransferKey) {
+        self.shell.transfers.resume(key);
+    }
+
     pub(super) fn cancel_transfer(&mut self, key: &TransferKey) {
         self.shell.transfers.cancel(key);
     }
@@ -240,7 +248,13 @@ impl Row {
             if entries.is_empty() {
                 return None;
             }
-            transfers::card(&entries, Message::CancelTransfer, Message::OpenTransfer)
+            transfers::card(
+                &entries,
+                Message::PauseTransfer,
+                Message::ResumeTransfer,
+                Message::CancelTransfer,
+                Message::OpenTransfer,
+            )
         } else {
             return None;
         };

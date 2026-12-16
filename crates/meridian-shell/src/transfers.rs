@@ -63,6 +63,12 @@ const INTROSPECTION: &str = r#"<node><interface name="io.github.meridian_de.Tran
   <method name="Remove">
     <arg name="id" type="s" direction="in"/>
   </method>
+  <signal name="Pause">
+    <arg name="id" type="s"/>
+  </signal>
+  <signal name="Resume">
+    <arg name="id" type="s"/>
+  </signal>
   <signal name="Cancel">
     <arg name="id" type="s"/>
   </signal>
@@ -76,6 +82,7 @@ const INTROSPECTION: &str = r#"<node><interface name="io.github.meridian_de.Tran
 pub enum TransferState {
     Running,
     Waiting,
+    Paused,
     Done,
     Cancelled,
     Failed,
@@ -83,13 +90,14 @@ pub enum TransferState {
 
 impl TransferState {
     pub fn is_active(self) -> bool {
-        matches!(self, Self::Running | Self::Waiting)
+        matches!(self, Self::Running | Self::Waiting | Self::Paused)
     }
 
     fn from_wire(value: &str) -> Option<Self> {
         match value {
             "running" => Some(Self::Running),
             "waiting" => Some(Self::Waiting),
+            "paused" => Some(Self::Paused),
             "done" => Some(Self::Done),
             "cancelled" => Some(Self::Cancelled),
             "failed" => Some(Self::Failed),
@@ -111,6 +119,7 @@ pub struct Transfer {
     pub detail: String,
     pub progress: Option<f32>,
     pub state: TransferState,
+    pub pausable: bool,
     pub cancellable: bool,
     pub can_open: bool,
     pub app_id: Option<String>,
@@ -122,6 +131,7 @@ pub struct Summary {
     pub active: usize,
     pub progress: Option<f32>,
     pub waiting: bool,
+    pub paused: bool,
     pub failed: bool,
 }
 
@@ -138,6 +148,7 @@ fn progress_percent(progress: Option<f32>) -> Option<u8> {
 
 fn visible_change(previous: &Transfer, next: &Transfer) -> ChangeKind {
     if previous.state != next.state
+        || previous.pausable != next.pausable
         || previous.cancellable != next.cancellable
         || previous.can_open != next.can_open
     {
@@ -204,6 +215,7 @@ impl Registry {
 
     fn summary(&self) -> Summary {
         let mut active = 0usize;
+        let mut paused_active = 0usize;
         let mut determinate = 0usize;
         let mut sum = 0.0_f64;
         let mut waiting = false;
@@ -211,6 +223,9 @@ impl Registry {
         for entry in &self.entries {
             if entry.state.is_active() {
                 active += 1;
+                if entry.state == TransferState::Paused {
+                    paused_active += 1;
+                }
                 if let Some(fraction) = entry.progress {
                     sum += f64::from(fraction);
                     determinate += 1;
@@ -235,8 +250,27 @@ impl Registry {
             active,
             progress,
             waiting,
+            paused: active > 0 && paused_active == active,
             failed,
         }
+    }
+
+    fn can_pause(&self, key: &TransferKey) -> bool {
+        self.entries.iter().any(|entry| {
+            &entry.key == key && entry.pausable && entry.state == TransferState::Running
+        })
+    }
+
+    fn can_resume(&self, key: &TransferKey) -> bool {
+        self.entries.iter().any(|entry| {
+            &entry.key == key && entry.pausable && entry.state == TransferState::Paused
+        })
+    }
+
+    fn can_cancel(&self, key: &TransferKey) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| &entry.key == key && entry.cancellable && entry.state.is_active())
     }
 }
 
@@ -289,6 +323,7 @@ fn parse_transfer(sender: &str, id: String, info: &Properties) -> Result<Transfe
         .unwrap_or_default();
     let progress = parse_progress(info)?;
     let state = parse_state(info)?;
+    let pausable = bus::get::<bool>(info, "pausable").unwrap_or(false);
     let cancellable = bus::get::<bool>(info, "cancellable").unwrap_or(true);
     let can_open = bus::get::<bool>(info, "can-open").unwrap_or(false);
     let app_id = bus::get::<String>(info, "app-id")
@@ -303,6 +338,7 @@ fn parse_transfer(sender: &str, id: String, info: &Properties) -> Result<Transfe
         detail,
         progress,
         state,
+        pausable,
         cancellable,
         can_open,
         app_id,
@@ -462,14 +498,22 @@ impl Transfers {
             .and_then(|entry| entry.app_id.clone())
     }
 
+    pub fn pause(&self, key: &TransferKey) {
+        if self.registry.borrow().can_pause(key) {
+            self.actions
+                .signal_to(Some(&key.sender), PATH, INTERFACE, "Pause", &(&key.id,));
+        }
+    }
+
+    pub fn resume(&self, key: &TransferKey) {
+        if self.registry.borrow().can_resume(key) {
+            self.actions
+                .signal_to(Some(&key.sender), PATH, INTERFACE, "Resume", &(&key.id,));
+        }
+    }
+
     pub fn cancel(&self, key: &TransferKey) {
-        let allowed = self
-            .registry
-            .borrow()
-            .entries
-            .iter()
-            .any(|entry| &entry.key == key && entry.cancellable && entry.state.is_active());
-        if allowed {
+        if self.registry.borrow().can_cancel(key) {
             self.actions
                 .signal_to(Some(&key.sender), PATH, INTERFACE, "Cancel", &(&key.id,));
         }
@@ -605,14 +649,18 @@ async fn watch_disconnects(weak: Weak<Transfers>, connection: zbus::Connection) 
 }
 
 pub fn tooltip(summary: &Summary) -> String {
+    let base = match summary.active {
+        0 | 1 => tr!("transfers"),
+        count => tr!("count-transfer", count = count),
+    };
     let pct = summary
         .progress
         .map(|fraction| (fraction.clamp(0.0, 1.0) * 100.0).round() as u32);
-    match (summary.active, pct) {
-        (0 | 1, Some(pct)) => format!("{} · {pct}%", tr!("transfers")),
-        (0 | 1, None) => tr!("transfers"),
-        (count, Some(pct)) => format!("{} · {pct}%", tr!("count-transfer", count = count)),
-        (count, None) => tr!("count-transfer", count = count),
+    match (summary.paused, pct) {
+        (true, Some(pct)) => format!("{base} · {} · {pct}%", tr!("paused")),
+        (true, None) => format!("{base} · {}", tr!("paused")),
+        (false, Some(pct)) => format!("{base} · {pct}%"),
+        (false, None) => base,
     }
 }
 
@@ -622,6 +670,8 @@ pub fn tile<M: 'static>(summary: &Summary, size: f32) -> View<M> {
         paint::WARNING_TEXT
     } else if summary.failed && summary.active == 0 {
         paint::ERROR_TEXT
+    } else if summary.paused {
+        Paint::Foreground(DIM)
     } else {
         paint::ACCENT
     };
@@ -638,7 +688,11 @@ pub fn tile<M: 'static>(summary: &Summary, size: f32) -> View<M> {
             path(arc_segments(fraction), Trace::Line(stroke, ring_paint)).min_size(size, size);
         layers.push(arc.into());
     }
-    let center: View<M> = if summary.progress.is_none() && summary.active > 0 {
+    let center: View<M> = if summary.paused {
+        icon("media-playback-pause-symbolic", (size * ICON_RATIO).round())
+            .align(Align::Center, Align::Center)
+            .into()
+    } else if summary.progress.is_none() && summary.active > 0 {
         spinner().align(Align::Center, Align::Center)
     } else {
         icon("file-transfer-symbolic", (size * ICON_RATIO).round())
@@ -665,6 +719,8 @@ pub fn tile<M: 'static>(summary: &Summary, size: f32) -> View<M> {
 
 pub fn card<M: Clone + 'static>(
     entries: &[Transfer],
+    on_pause: impl Fn(TransferKey) -> M + 'static,
+    on_resume: impl Fn(TransferKey) -> M + 'static,
     on_cancel: impl Fn(TransferKey) -> M + 'static,
     on_open: impl Fn(TransferKey) -> M + 'static,
 ) -> View<M> {
@@ -687,7 +743,7 @@ pub fn card<M: Clone + 'static>(
     }
     let rows: Vec<View<M>> = entries
         .iter()
-        .map(|entry| transfer_row(entry, &on_cancel, &on_open))
+        .map(|entry| transfer_row(entry, &on_pause, &on_resume, &on_cancel, &on_open))
         .collect();
     let list = scroll(Axis::Down, column(rows).spacing(8.0)).max_content_size(LIST_MAX_HEIGHT);
     column![row(header_parts).spacing(8.0), list]
@@ -699,6 +755,8 @@ pub fn card<M: Clone + 'static>(
 
 fn transfer_row<M: Clone + 'static>(
     entry: &Transfer,
+    on_pause: &impl Fn(TransferKey) -> M,
+    on_resume: &impl Fn(TransferKey) -> M,
     on_cancel: &impl Fn(TransferKey) -> M,
     on_open: &impl Fn(TransferKey) -> M,
 ) -> View<M> {
@@ -710,17 +768,8 @@ fn transfer_row<M: Clone + 'static>(
             .expand_width()
             .into(),
     ];
-    if entry.cancellable && entry.state.is_active() {
-        heading.push(
-            icon_button("process-stop-symbolic", tr!("cancel"))
-                .flat()
-                .small()
-                .on_press(on_cancel(entry.key.clone()))
-                .into(),
-        );
-    }
-    let mut lines: Vec<View<M>> = vec![row(heading).spacing(8.0).into()];
-    lines.push(transfer_meter(entry));
+    heading.extend(row_actions(entry, on_pause, on_resume, on_cancel));
+    let mut lines: Vec<View<M>> = vec![row(heading).spacing(8.0).into(), transfer_meter(entry)];
     if !entry.detail.is_empty() {
         lines.push(
             label(&entry.detail)
@@ -745,6 +794,42 @@ fn transfer_row<M: Clone + 'static>(
     }
 }
 
+fn row_actions<M: Clone + 'static>(
+    entry: &Transfer,
+    on_pause: &impl Fn(TransferKey) -> M,
+    on_resume: &impl Fn(TransferKey) -> M,
+    on_cancel: &impl Fn(TransferKey) -> M,
+) -> Vec<View<M>> {
+    let mut buttons = Vec::new();
+    if entry.pausable && entry.state == TransferState::Running {
+        buttons.push(
+            icon_button("media-playback-pause-symbolic", tr!("pause"))
+                .flat()
+                .small()
+                .on_press(on_pause(entry.key.clone()))
+                .into(),
+        );
+    } else if entry.pausable && entry.state == TransferState::Paused {
+        buttons.push(
+            icon_button("media-playback-start-symbolic", tr!("resume"))
+                .flat()
+                .small()
+                .on_press(on_resume(entry.key.clone()))
+                .into(),
+        );
+    }
+    if entry.cancellable && entry.state.is_active() {
+        buttons.push(
+            icon_button("process-stop-symbolic", tr!("cancel"))
+                .flat()
+                .small()
+                .on_press(on_cancel(entry.key.clone()))
+                .into(),
+        );
+    }
+    buttons
+}
+
 fn transfer_meter<M: 'static>(entry: &Transfer) -> View<M> {
     match entry.state {
         TransferState::Running => match entry.progress {
@@ -754,6 +839,13 @@ fn transfer_meter<M: 'static>(entry: &Transfer) -> View<M> {
         TransferState::Waiting => match entry.progress {
             Some(fraction) => progress(paint::WARNING_TEXT, fraction),
             None => spinner().align(Align::Start, Align::Center),
+        },
+        TransferState::Paused => match entry.progress {
+            Some(fraction) => progress(Paint::Foreground(DIM), fraction),
+            None => icon("media-playback-pause-symbolic", 16.0)
+                .opacity(DIM)
+                .align(Align::Start, Align::Center)
+                .into(),
         },
         TransferState::Done => progress(paint::ACCENT, 1.0),
         TransferState::Cancelled => icon("action-unavailable-symbolic", 16.0)
@@ -882,7 +974,7 @@ mod tests {
         }
         let bad_state = props(&[
             ("title", Value::from("Copy")),
-            ("state", Value::from("paused")),
+            ("state", Value::from("unknown")),
         ]);
         assert_eq!(
             reg.report(":1.1", "1".into(), &bad_state).unwrap_err().0,
@@ -1017,10 +1109,15 @@ mod tests {
                 }
             }
             fn view(&self, _: &Context) -> Vec<Surface<Msg>> {
-                let view: View<Msg> =
-                    crate::program::applet_card(card(&self.entries, |_| Msg::Act, |_| Msg::Act))
-                        .align(Align::Start, Align::Start)
-                        .on_placed(Msg::Placed);
+                let view: View<Msg> = crate::program::applet_card(card(
+                    &self.entries,
+                    |_| Msg::Act,
+                    |_| Msg::Act,
+                    |_| Msg::Act,
+                    |_| Msg::Act,
+                ))
+                .align(Align::Start, Align::Start)
+                .on_placed(Msg::Placed);
                 vec![window("transfers-probe", WindowOptions::default(), view)]
             }
         }
@@ -1034,6 +1131,7 @@ mod tests {
             detail: format!("120 MB of 400 MB, 5 seconds left ({long})"),
             progress: Some(0.3),
             state: TransferState::Running,
+            pausable: true,
             cancellable: true,
             can_open: true,
             app_id: Some("org.example.Files".into()),
@@ -1154,5 +1252,230 @@ mod tests {
         dock.applets
             .push(("center".to_owned(), APPLET_ID.to_owned()));
         assert!(dock_applet_placed_in(&dock));
+    }
+
+    #[test]
+    fn report_accepts_paused_state_and_tracks_active_summary() {
+        let mut reg = Registry::default();
+        let paused = props(&[
+            ("title", Value::from("Copying archive")),
+            ("progress", Value::from(0.45)),
+            ("state", Value::from("paused")),
+            ("pausable", Value::from(true)),
+        ]);
+        assert_eq!(
+            reg.report(":1.1", "1".into(), &paused).unwrap(),
+            ChangeKind::Immediate
+        );
+        assert_eq!(reg.entries[0].state, TransferState::Paused);
+        assert!(reg.entries[0].pausable);
+        assert!(reg.entries[0].state.is_active());
+        let summary = reg.summary();
+        assert_eq!(summary.active, 1);
+        assert!(summary.paused);
+        assert!(INTROSPECTION.contains(r#"<signal name="Pause">"#));
+        assert!(INTROSPECTION.contains(r#"<signal name="Resume">"#));
+
+        // Adding a running transfer clears the all-paused summary flag.
+        let running = props(&[
+            ("title", Value::from("Extracting")),
+            ("progress", Value::from(0.55)),
+            ("state", Value::from("running")),
+        ]);
+        reg.report(":1.1", "2".into(), &running).unwrap();
+        let mixed = reg.summary();
+        assert_eq!(mixed.active, 2);
+        assert!(!mixed.paused);
+
+        // Once the second transfer finishes, the remaining active one is paused again.
+        let done = props(&[
+            ("title", Value::from("Extracting")),
+            ("progress", Value::from(1.0)),
+            ("state", Value::from("done")),
+        ]);
+        reg.report(":1.1", "2".into(), &done).unwrap();
+        let paused_again = reg.summary();
+        assert_eq!(paused_again.active, 1);
+        assert!(paused_again.paused);
+    }
+
+    #[test]
+    fn pausable_change_triggers_immediate_update() {
+        let mut reg = Registry::default();
+        let initial = props(&[
+            ("title", Value::from("Copying archive")),
+            ("progress", Value::from(0.45)),
+            ("state", Value::from("running")),
+        ]);
+        assert_eq!(
+            reg.report(":1.1", "1".into(), &initial).unwrap(),
+            ChangeKind::Immediate
+        );
+        assert!(!reg.entries[0].pausable);
+        let now_pausable = props(&[
+            ("title", Value::from("Copying archive")),
+            ("progress", Value::from(0.45)),
+            ("state", Value::from("running")),
+            ("pausable", Value::from(true)),
+        ]);
+        assert_eq!(
+            reg.report(":1.1", "1".into(), &now_pausable).unwrap(),
+            ChangeKind::Immediate
+        );
+        assert!(reg.entries[0].pausable);
+    }
+
+    #[test]
+    fn pause_resume_and_cancel_gating_respects_state_and_pausable() {
+        let mut reg = Registry::default();
+        let key = |id: &str| TransferKey {
+            sender: ":1.1".into(),
+            id: id.into(),
+        };
+        let report_one = |reg: &mut Registry, id: &str, state: &str, pausable: bool| {
+            let p = props(&[
+                ("title", Value::from("Job")),
+                ("state", Value::from(state)),
+                ("pausable", Value::from(pausable)),
+            ]);
+            reg.report(":1.1", id.into(), &p).unwrap();
+        };
+
+        report_one(&mut reg, "run-no", "running", false);
+        assert!(!reg.can_pause(&key("run-no")));
+        assert!(!reg.can_resume(&key("run-no")));
+        assert!(reg.can_cancel(&key("run-no")));
+
+        report_one(&mut reg, "run-yes", "running", true);
+        assert!(reg.can_pause(&key("run-yes")));
+        assert!(!reg.can_resume(&key("run-yes")));
+        assert!(reg.can_cancel(&key("run-yes")));
+
+        report_one(&mut reg, "paused-yes", "paused", true);
+        assert!(!reg.can_pause(&key("paused-yes")));
+        assert!(reg.can_resume(&key("paused-yes")));
+        assert!(reg.can_cancel(&key("paused-yes")));
+
+        report_one(&mut reg, "paused-no", "paused", false);
+        assert!(!reg.can_pause(&key("paused-no")));
+        assert!(!reg.can_resume(&key("paused-no")));
+        assert!(reg.can_cancel(&key("paused-no")));
+
+        report_one(&mut reg, "wait-yes", "waiting", true);
+        assert!(!reg.can_pause(&key("wait-yes")));
+        assert!(!reg.can_resume(&key("wait-yes")));
+        assert!(reg.can_cancel(&key("wait-yes")));
+
+        report_one(&mut reg, "done-yes", "done", true);
+        assert!(!reg.can_pause(&key("done-yes")));
+        assert!(!reg.can_resume(&key("done-yes")));
+        assert!(!reg.can_cancel(&key("done-yes")));
+    }
+
+    #[test]
+    fn tooltip_includes_paused_state_when_all_active_are_paused() {
+        let single_det = Summary {
+            total: 1,
+            active: 1,
+            progress: Some(0.45),
+            waiting: false,
+            paused: true,
+            failed: false,
+        };
+        assert_eq!(
+            tooltip(&single_det),
+            format!("{} · {} · 45%", tr!("transfers"), tr!("paused"))
+        );
+
+        let single_indet = Summary {
+            progress: None,
+            ..single_det.clone()
+        };
+        assert_eq!(
+            tooltip(&single_indet),
+            format!("{} · {}", tr!("transfers"), tr!("paused"))
+        );
+
+        let multi = Summary {
+            total: 2,
+            active: 2,
+            progress: Some(0.45),
+            waiting: false,
+            paused: true,
+            failed: false,
+        };
+        assert_eq!(
+            tooltip(&multi),
+            format!(
+                "{} · {} · 45%",
+                tr!("count-transfer", count = 2),
+                tr!("paused")
+            )
+        );
+    }
+
+    fn sample_transfer(id: &str, state: TransferState, progress: Option<f32>) -> Transfer {
+        Transfer {
+            key: TransferKey {
+                sender: ":1.1".into(),
+                id: id.into(),
+            },
+            title: format!("Transfer {id}"),
+            detail: String::new(),
+            progress,
+            state,
+            pausable: true,
+            cancellable: true,
+            can_open: false,
+            app_id: None,
+        }
+    }
+
+    #[test]
+    fn card_and_tile_lay_out_paused_and_pausable_entries() {
+        #[derive(Clone)]
+        enum Msg {
+            Placed(Placed),
+            Act,
+        }
+        struct Probe(Vec<Transfer>, Summary, Option<Placed>);
+        impl Component for Probe {
+            type Message = Msg;
+            fn update(&mut self, msg: Msg) {
+                if let Msg::Placed(placed) = msg {
+                    self.2 = Some(placed);
+                }
+            }
+            fn view(&self, _: &Context) -> Vec<Surface<Msg>> {
+                let card_view = crate::program::applet_card(card(
+                    &self.0,
+                    |_| Msg::Act,
+                    |_| Msg::Act,
+                    |_| Msg::Act,
+                    |_| Msg::Act,
+                ));
+                let view: View<Msg> = column(vec![tile(&self.1, 48.0), card_view])
+                    .spacing(8.0)
+                    .align(Align::Start, Align::Start)
+                    .on_placed(Msg::Placed)
+                    .into();
+                vec![window("transfers-paused", WindowOptions::default(), view)]
+            }
+        }
+        let entries = vec![
+            sample_transfer("1", TransferState::Running, Some(0.45)),
+            sample_transfer("2", TransferState::Paused, None),
+        ];
+        let summary = Summary {
+            total: 2,
+            active: 2,
+            progress: None,
+            waiting: false,
+            paused: true,
+            failed: false,
+        };
+        let driver = Driver::with_size(800.0, 600.0, |_| Probe(entries, summary, None));
+        let placed = driver.with(|probe| probe.2).expect("paused card laid out");
+        assert!(placed.width >= CARD_MIN_WIDTH && placed.height > 0.0);
     }
 }
