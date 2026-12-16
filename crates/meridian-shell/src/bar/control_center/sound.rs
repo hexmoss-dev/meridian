@@ -11,11 +11,15 @@ use std::{
 };
 
 use meridian_config::groups;
-use meridian_services::audio::{self, HELD as SLID_KEPT, HeldSlider, Stream as Playing};
+use meridian_services::audio::{
+    self, HELD as SLID_KEPT, HeldSlider, PaceAction, Stream as Playing,
+};
 use meridian_toolkit::{
     Align, View, Widget, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook, column, icon,
     level_slider, overlay, style::Style, surface::WidgetMaterial, symbol,
 };
+use serde::Serialize;
+use zbus::zvariant::DynamicType;
 
 use super::{
     Event, Page,
@@ -37,7 +41,7 @@ const APP_ICON: f32 = 24.0;
 
 type Displays = Vec<(String, f64, bool)>;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(in crate::bar) enum Slider {
     Brightness,
     Display(String),
@@ -333,20 +337,54 @@ impl Bars {
             .collect()
     }
 
-    pub(super) fn slide(&mut self, slider: Slider, value: f64, held: bool) {
-        let duplicate = self
-            .center
-            .held
-            .as_ref()
-            .is_some_and(|prev| prev.same_value(&slider, value));
-        if !duplicate {
-            self.set_slider(&slider, value);
+    fn call_audio(&self, method: &'static str, body: impl Serialize + DynamicType + 'static) {
+        if let Some(queue) = &self.center.audio_queue {
+            queue.call(method, body);
         }
-        self.center.held = Some(HeldSlider::new(slider, value, held, Instant::now()));
+    }
+
+    pub(super) fn slide(&mut self, slider: Slider, value: f64, held: bool) -> bool {
+        let now = Instant::now();
+        let sent = match self
+            .center
+            .slider_pace
+            .submit(slider.clone(), value, held, now)
+        {
+            PaceAction::SendNow(sent) => {
+                self.set_slider(&slider, sent);
+                true
+            }
+            PaceAction::Defer(after) => {
+                if self.center.slider_flush.is_none() {
+                    self.center.slider_flush = Some(
+                        self.sender
+                            .after(after, Message::Center(Event::SliderFlush)),
+                    );
+                }
+                false
+            }
+            PaceAction::Skip => false,
+        };
+        self.center.held = Some(HeldSlider::new(slider, value, held, now));
         self.center.held_settle = (!held).then(|| {
             self.sender
                 .after(SLID_KEPT, Message::Center(Event::SliderSettled))
         });
+        sent
+    }
+
+    pub(super) fn flush_sliders(&mut self) {
+        self.center.slider_flush = None;
+        let (ready, next) = self.center.slider_pace.flush_due(Instant::now());
+        for (slider, value) in ready {
+            self.set_slider(&slider, value);
+        }
+        if let Some(after) = next {
+            self.center.slider_flush = Some(
+                self.sender
+                    .after(after, Message::Center(Event::SliderFlush)),
+            );
+        }
     }
 
     pub(super) fn slider_settled(&mut self) {
@@ -376,18 +414,17 @@ impl Bars {
     pub(super) fn osd_slid(&mut self, sets: Sets, value: f64, held: bool) {
         match sets {
             Sets::Volume => {
-                self.slide(Slider::Volume, value, held);
-                if let Some(audio) = &self.center.services.audio
-                    && value > 0.0
-                    && bus::flag(Some(audio), "Muted")
-                {
-                    audio.call("SetMuted", (false,));
+                let sent = self.slide(Slider::Volume, value, held);
+                if sent && value > 0.0 && bus::flag(self.center.services.audio.as_ref(), "Muted") {
+                    self.call_audio("SetMuted", (false,));
                 }
                 self.center
                     .osd
                     .set_icon(Sets::Volume, volume_icon(value, value <= 0.0));
             }
-            Sets::Brightness => self.slide(Slider::Brightness, value, held),
+            Sets::Brightness => {
+                self.slide(Slider::Brightness, value, held);
+            }
         }
     }
 
@@ -428,12 +465,12 @@ impl Bars {
         let from = self.slid(slider, current);
         let value = (from + step).clamp(0.0, top.max(from));
         self.clear_held(|held| held == slider);
+        self.center.slider_pace.clear(slider);
         self.set_slider(slider, value);
     }
 
     fn set_slider(&self, slider: &Slider, value: f64) {
-        let services = &self.center.services;
-        let (backlight, audio) = (services.backlight.as_ref(), services.audio.as_ref());
+        let backlight = self.center.services.backlight.as_ref();
         match slider {
             Slider::Brightness => {
                 if let Some(backlight) = backlight {
@@ -451,14 +488,10 @@ impl Bars {
                 } else {
                     "SetInputVolume"
                 };
-                if let Some(audio) = audio {
-                    audio.call(method, (value,));
-                }
+                self.call_audio(method, (value,));
             }
             Slider::App(id) => {
-                if let Some(audio) = audio {
-                    audio.call("SetStreamVolume", (*id, value));
-                }
+                self.call_audio("SetStreamVolume", (*id, value));
             }
             Slider::Peak(name) => {
                 if let Some(hdr) = &self.center.hdr {
@@ -471,24 +504,26 @@ impl Bars {
     pub(super) fn toggle_mute(&mut self, input: bool) {
         let target = if input { Slider::Input } else { Slider::Volume };
         self.clear_held(|held| *held == target);
+        self.center.slider_pace.clear(&target);
         if let Some(audio) = &self.center.services.audio {
             let property = if input { "InputMuted" } else { "Muted" };
             let method = if input { "SetInputMuted" } else { "SetMuted" };
             let muted = bus::flag(Some(audio), property);
-            audio.call(method, (!muted,));
+            self.call_audio(method, (!muted,));
         }
     }
 
     pub(super) fn choose_device(&mut self, name: &str, input: bool) {
         let target = if input { Slider::Input } else { Slider::Volume };
         self.clear_held(|held| *held == target);
-        if let Some(audio) = &self.center.services.audio {
+        self.center.slider_pace.clear(&target);
+        if self.center.services.audio.is_some() {
             let method = if input {
                 "SetDefaultInput"
             } else {
                 "SetDefaultOutput"
             };
-            audio.call(method, (name.to_owned(),));
+            self.call_audio(method, (name.to_owned(),));
         }
     }
 
@@ -536,6 +571,7 @@ impl Bars {
 
     fn key_mute(&mut self) {
         self.clear_held(|held| *held == Slider::Volume);
+        self.center.slider_pace.clear(&Slider::Volume);
         let Some(audio) = self
             .center
             .services
@@ -546,8 +582,8 @@ impl Bars {
             return;
         };
         let muted = !bus::flag(Some(audio), "Muted");
-        audio.call("SetMuted", (muted,));
         let level = bus::level(Some(audio), "Volume");
+        self.call_audio("SetMuted", (muted,));
         self.show_volume(
             if muted { 0.0 } else { level },
             muted || level <= 0.0,
@@ -557,6 +593,7 @@ impl Bars {
 
     fn key_input_mute(&mut self) {
         self.clear_held(|held| *held == Slider::Input);
+        self.center.slider_pace.clear(&Slider::Input);
         let Some(audio) = self
             .center
             .services
@@ -567,7 +604,7 @@ impl Bars {
             return;
         };
         let muted = !bus::flag(Some(audio), "InputMuted");
-        audio.call("SetInputMuted", (muted,));
+        self.call_audio("SetInputMuted", (muted,));
         self.center.osd.show(
             if muted {
                 "microphone-disabled-symbolic"
@@ -591,13 +628,14 @@ impl Bars {
         };
         let current = self.slid(&Slider::Volume, bus::level(Some(&audio), "Volume"));
         self.clear_held(|held| *held == Slider::Volume);
-        let level = self
-            .center
-            .key_volume
-            .stepped(Instant::now(), current, step, top);
-        audio.call("SetVolume", (level,));
+        self.center.slider_pace.clear(&Slider::Volume);
+        let now = Instant::now();
+        let level = self.center.key_volume.stepped(now, current, step, top);
+        self.call_audio("SetVolume", (level,));
         // After the volume set, so that it is heard at the new volume.
-        audio.call("PlayIfQuiet", ("audio-volume-change",));
+        if self.center.key_sound.should_play(now) {
+            self.call_audio("PlayIfQuiet", ("audio-volume-change",));
+        }
         self.show_volume(level, level <= 0.0, top.max(level));
     }
 

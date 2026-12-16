@@ -2,14 +2,18 @@
 //! and slider-hold state while daemon updates catch up.
 
 use std::{
-    collections::HashMap,
+    cell::RefCell,
+    collections::{HashMap, VecDeque},
+    future::Future,
     hash::Hash,
+    pin::Pin,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
 use meridian_loop::bus;
 use serde::Serialize;
-use zbus::{Message, zvariant::DynamicType};
+use zbus::{Connection, Message, zvariant::DynamicType};
 
 pub const DAEMON: &str = "io.github.meridian_de.Daemon";
 pub const PATH: &str = "/io/github/meridian_de/Audio";
@@ -21,6 +25,16 @@ pub const LOUDER: f64 = 1.5;
 /// How long a released slider keeps its user-set value while the audio daemon
 /// catches up over D-Bus.
 pub const HELD: Duration = Duration::from_millis(500);
+
+/// Minimum interval between dispatched updates while a slider is held, aligned
+/// with PipeWire's 20 ms DSP quantum and smooth enough to avoid audible steps.
+pub const SLIDER_PACE: Duration = Duration::from_millis(33);
+
+/// Sub-pixel tremor threshold ignored while a slider stays held.
+pub const SLIDER_DEADBAND: f64 = 0.002;
+
+/// Minimum spacing between volume-key feedback clicks during continuous hold.
+pub const KEY_SOUND_COOLDOWN: Duration = Duration::from_millis(150);
 
 /// An application audio stream reported by `io.github.meridian_de.Audio`:
 /// `(id, name, icon_name, app_id, volume, muted, target)`.
@@ -93,6 +107,213 @@ impl<K: Eq + Hash> SliderHolds<K> {
     }
 }
 
+/// Decision returned by [`SliderPace::submit`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PaceAction {
+    /// Dispatch `value` to the service right away.
+    SendNow(f64),
+    /// Arm a flush timer for the returned delay; the latest value is queued.
+    Defer(Duration),
+    /// Ignore a duplicate or sub-deadband tremor while held.
+    Skip,
+}
+
+struct PacedSlider {
+    last_sent: Option<(f64, Instant)>,
+    pending: Option<f64>,
+}
+
+/// Coalesces high-rate slider drags to [`SLIDER_PACE`] while filtering
+/// sub-pixel touchscreen jitter and flushing the exact value on release.
+pub struct SliderPace<K> {
+    entries: HashMap<K, PacedSlider>,
+}
+
+impl<K> Default for SliderPace<K> {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+        }
+    }
+}
+
+impl<K: Eq + Hash + Clone> SliderPace<K> {
+    pub fn submit(&mut self, key: K, value: f64, held: bool, now: Instant) -> PaceAction {
+        if !held {
+            let duplicate = self
+                .entries
+                .remove(&key)
+                .and_then(|entry| entry.last_sent)
+                .is_some_and(|(sent, _)| (sent - value).abs() <= f64::EPSILON);
+            return if duplicate {
+                PaceAction::Skip
+            } else {
+                PaceAction::SendNow(value)
+            };
+        }
+        let entry = self.entries.entry(key).or_insert(PacedSlider {
+            last_sent: None,
+            pending: None,
+        });
+        let Some((sent, at)) = entry.last_sent else {
+            entry.pending = None;
+            entry.last_sent = Some((value, now));
+            return PaceAction::SendNow(value);
+        };
+        let crossing_zero = value <= 0.0 && sent > 0.0;
+        if !crossing_zero && (value - sent).abs() < SLIDER_DEADBAND {
+            entry.pending = None;
+            return PaceAction::Skip;
+        }
+        let elapsed = now.saturating_duration_since(at);
+        if elapsed >= SLIDER_PACE {
+            entry.pending = None;
+            entry.last_sent = Some((value, now));
+            PaceAction::SendNow(value)
+        } else {
+            entry.pending = Some(value);
+            PaceAction::Defer(SLIDER_PACE.saturating_sub(elapsed))
+        }
+    }
+
+    /// Returns all pending updates whose pace window has elapsed, plus the
+    /// earliest remaining delay if another slider is still waiting to flush.
+    pub fn flush_due(&mut self, now: Instant) -> (Vec<(K, f64)>, Option<Duration>) {
+        let mut ready = Vec::new();
+        let mut next_wait: Option<Duration> = None;
+        for (key, entry) in &mut self.entries {
+            let Some(value) = entry.pending else {
+                continue;
+            };
+            let wait = entry
+                .last_sent
+                .map(|(_, at)| SLIDER_PACE.saturating_sub(now.saturating_duration_since(at)))
+                .unwrap_or_default();
+            if wait.is_zero() {
+                entry.pending = None;
+                entry.last_sent = Some((value, now));
+                ready.push((key.clone(), value));
+            } else {
+                next_wait = Some(next_wait.map_or(wait, |prev| prev.min(wait)));
+            }
+        }
+        (ready, next_wait)
+    }
+
+    pub fn clear(&mut self, key: &K) {
+        self.entries.remove(key);
+    }
+
+    pub fn clear_all(&mut self) {
+        self.entries.clear();
+    }
+}
+
+/// Rate-limits volume-key feedback sounds so holding a volume key produces
+/// spaced ticks instead of rapid PipeWire stream churn.
+#[derive(Default)]
+pub struct KeySoundPace {
+    last_played: Option<Instant>,
+}
+
+impl KeySoundPace {
+    pub fn should_play(&mut self, now: Instant) -> bool {
+        let ready = self
+            .last_played
+            .is_none_or(|prev| now.saturating_duration_since(prev) >= KEY_SOUND_COOLDOWN);
+        if ready {
+            self.last_played = Some(now);
+        }
+        ready
+    }
+}
+
+type QueuedCall = Box<dyn FnOnce(Connection) -> Pin<Box<dyn Future<Output = ()>>> + 'static>;
+
+#[derive(Default)]
+struct QueueState {
+    connection: Option<Connection>,
+    pending: VecDeque<QueuedCall>,
+    running: bool,
+}
+
+/// Serializes `io.github.meridian_de.Audio` D-Bus calls in strict FIFO order so
+/// concurrent tasks cannot reorder volume updates or sound feedback.
+#[derive(Clone, Default)]
+pub struct CallQueue(Rc<RefCell<QueueState>>);
+
+impl CallQueue {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn on(connection: Connection) -> Self {
+        Self(Rc::new(RefCell::new(QueueState {
+            connection: Some(connection),
+            pending: VecDeque::new(),
+            running: false,
+        })))
+    }
+
+    pub fn call(&self, method: &'static str, body: impl Serialize + DynamicType + 'static) {
+        let job: QueuedCall = Box::new(move |connection| {
+            Box::pin(async move {
+                if let Err(error) = connection
+                    .call_method(Some(DAEMON), PATH, Some(INTERFACE), method, &body)
+                    .await
+                {
+                    tracing::warn!("{method} failed: {error}");
+                }
+            })
+        });
+        let should_start = {
+            let mut state = self.0.borrow_mut();
+            state.pending.push_back(job);
+            let start = !state.running;
+            state.running = true;
+            start
+        };
+        if should_start {
+            let state = Rc::clone(&self.0);
+            meridian_loop::spawn(async move {
+                drain_queue(state).await;
+            });
+        }
+    }
+}
+
+async fn drain_queue(state: Rc<RefCell<QueueState>>) {
+    loop {
+        let (connection, next) = {
+            let mut guard = state.borrow_mut();
+            let Some(next) = guard.pending.pop_front() else {
+                guard.running = false;
+                return;
+            };
+            (guard.connection.clone(), next)
+        };
+        let connection = match connection {
+            Some(connection) => connection,
+            None => match bus::session().await {
+                Ok(connection) => {
+                    state.borrow_mut().connection = Some(connection.clone());
+                    connection
+                }
+                Err(error) => {
+                    tracing::warn!("audio session bus unavailable: {error}");
+                    let mut guard = state.borrow_mut();
+                    guard.pending.clear();
+                    guard.running = false;
+                    return;
+                }
+            },
+        };
+        next(connection).await;
+    }
+}
+
 /// Calls `method` on `io.github.meridian_de.Audio` over the session bus.
 pub fn call(method: &'static str, body: impl Serialize + DynamicType + 'static) {
     meridian_loop::spawn(async move {
@@ -125,7 +346,8 @@ mod tests {
     use zbus::Message;
 
     use super::{
-        HELD, HeldSlider, INTERFACE, LOUDER, PATH, SliderHolds, levels_from_signal, max_volume,
+        HELD, HeldSlider, INTERFACE, KEY_SOUND_COOLDOWN, KeySoundPace, LOUDER, PATH, PaceAction,
+        SLIDER_DEADBAND, SLIDER_PACE, SliderHolds, SliderPace, levels_from_signal, max_volume,
     };
 
     fn at(ms: u64) -> Instant {
@@ -180,5 +402,86 @@ mod tests {
             .build(&(0.5_f64, 0.25_f64))
             .expect("body");
         assert_eq!(levels_from_signal(&other), None);
+    }
+
+    #[test]
+    fn slider_pace_filters_held_jitter_coalesces_bursts_and_flushes_release() {
+        let mut pace = SliderPace::default();
+        assert_eq!(
+            pace.submit("vol", 0.50, true, at(1_000)),
+            PaceAction::SendNow(0.50)
+        );
+        // Sub-deadband finger tremor while held is ignored.
+        assert_eq!(
+            pace.submit("vol", 0.50 + SLIDER_DEADBAND * 0.4, true, at(1_004)),
+            PaceAction::Skip
+        );
+        // Rapid drag within SLIDER_PACE defers and keeps only the latest value.
+        assert_eq!(
+            pace.submit("vol", 0.55, true, at(1_008)),
+            PaceAction::Defer(SLIDER_PACE.saturating_sub(Duration::from_millis(8)))
+        );
+        assert_eq!(
+            pace.submit("vol", 0.62, true, at(1_016)),
+            PaceAction::Defer(SLIDER_PACE.saturating_sub(Duration::from_millis(16)))
+        );
+        assert_eq!(
+            pace.flush_due(at(1_020)),
+            (
+                Vec::new(),
+                Some(SLIDER_PACE.saturating_sub(Duration::from_millis(20)))
+            )
+        );
+        assert_eq!(
+            pace.flush_due(at(1_000) + SLIDER_PACE),
+            (vec![("vol", 0.62)], None)
+        );
+        // Release immediately flushes exact final position even inside pace window.
+        assert_eq!(
+            pace.submit(
+                "vol",
+                0.6205,
+                false,
+                at(1_000) + SLIDER_PACE + Duration::from_millis(4)
+            ),
+            PaceAction::SendNow(0.6205)
+        );
+        // A later click at the same spot after release (e.g. after an external
+        // volume change) still sends immediately.
+        assert_eq!(
+            pace.submit("vol", 0.6205, true, at(2_000)),
+            PaceAction::SendNow(0.6205)
+        );
+        // Releasing at the exact same spot as the drag sent does not duplicate.
+        assert_eq!(
+            pace.submit("vol", 0.6205, false, at(2_004)),
+            PaceAction::Skip
+        );
+    }
+
+    #[test]
+    fn slider_pace_allows_reaching_exact_zero_inside_deadband() {
+        let mut pace = SliderPace::default();
+        assert_eq!(
+            pace.submit("vol", 0.001, true, at(2_000)),
+            PaceAction::SendNow(0.001)
+        );
+        assert_eq!(
+            pace.submit("vol", 0.0, true, at(2_000) + SLIDER_PACE),
+            PaceAction::SendNow(0.0)
+        );
+    }
+
+    #[test]
+    fn key_sound_pace_throttles_repeats_to_cooldown() {
+        let mut pace = KeySoundPace::default();
+        assert!(pace.should_play(at(1_000)));
+        assert!(!pace.should_play(at(1_033)));
+        assert!(
+            !pace.should_play(
+                at(1_000) + KEY_SOUND_COOLDOWN.saturating_sub(Duration::from_millis(1))
+            )
+        );
+        assert!(pace.should_play(at(1_000) + KEY_SOUND_COOLDOWN));
     }
 }
