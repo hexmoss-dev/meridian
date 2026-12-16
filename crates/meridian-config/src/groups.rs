@@ -358,14 +358,6 @@ impl Default for Panel {
 
 impl Group for Panel {
     const NAME: &'static str = "panel";
-
-    fn default_on(device: Device) -> Self {
-        let mut panel = Self::default();
-        if device == Device::Tablet {
-            panel.height = 40;
-        }
-        panel
-    }
 }
 
 /// Where an applet enabled to run was enabled from.
@@ -2223,6 +2215,10 @@ pub struct Appearance {
     pub corners: Corners,
     /// Corners are circular arcs, not curves easing into their sides.
     pub simple_corners: bool,
+    /// Spacing and sizing tier for controls, rows, toolbars, and menus.
+    pub density: Density,
+    /// How submenus open: cascading popups beside the parent or slide-in pages.
+    pub submenus: Submenus,
 }
 
 impl Default for Appearance {
@@ -2237,6 +2233,8 @@ impl Default for Appearance {
             shell_dark: false,
             corners: Corners::Large,
             simple_corners: false,
+            density: Density::Default,
+            submenus: Submenus::Cascading,
         }
     }
 }
@@ -2310,6 +2308,50 @@ impl Corners {
             Self::Default => 1.0,
             Self::Large => 1.5,
             Self::Largest => 2.0,
+        }
+    }
+}
+
+/// Static spacing and control sizing tier across apps and shell surfaces.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Choices)]
+#[serde(rename_all = "kebab-case")]
+pub enum Density {
+    Compact,
+    #[default]
+    Default,
+    Comfortable,
+}
+
+impl Density {
+    pub const ALL: [Self; 3] = [Self::Compact, Self::Default, Self::Comfortable];
+
+    /// As its settings name it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Compact => "compact",
+            Self::Default => "default",
+            Self::Comfortable => "comfortable",
+        }
+    }
+}
+
+/// How submenus open inside menus.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Choices)]
+#[serde(rename_all = "kebab-case")]
+pub enum Submenus {
+    #[default]
+    Cascading,
+    Inline,
+}
+
+impl Submenus {
+    pub const ALL: [Self; 2] = [Self::Cascading, Self::Inline];
+
+    /// As its settings name it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Cascading => "cascading",
+            Self::Inline => "inline",
         }
     }
 }

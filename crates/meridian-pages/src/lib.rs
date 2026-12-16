@@ -219,9 +219,11 @@ pub const PAGES: &[Page] = &[
         name: "appearance",
         title: tr_noop!("appearance"),
         icon: "preferences-desktop-appearance-symbolic",
-        keywords: "dark light style accent colour color wallpaper background glass titlebar buttons animations corners rounded radius shadows flat",
+        keywords: "dark light style accent colour color wallpaper background glass titlebar buttons animations corners rounded radius shadows flat density compact comfortable submenus",
         rows: &[
             row(tr_noop!("style"), "style"),
+            row(tr_noop!("density"), "density"),
+            row(tr_noop!("submenus"), "submenus"),
             row(tr_noop!("tint-surfaces"), "surface-tint"),
             row(tr_noop!("surface-shadows"), "surface-shadows"),
             row(tr_noop!("corner-size"), "corner-size"),
@@ -474,5 +476,20 @@ mod tests {
                 "query {query:?} should match privacy page"
             );
         }
+    }
+
+    #[test]
+    fn appearance_search_matches_density_and_submenus() {
+        for query in ["density", "compact", "comfortable", "submenus"] {
+            assert!(
+                pages(query).contains(&"appearance"),
+                "query {query:?} should match appearance page"
+            );
+        }
+        let appearance = page("appearance").expect("the Appearance page");
+        let density_rows: Vec<&str> = appearance.rows_found("density").map(|r| r.key).collect();
+        assert_eq!(density_rows, ["density"]);
+        let submenu_rows: Vec<&str> = appearance.rows_found("submenus").map(|r| r.key).collect();
+        assert_eq!(submenu_rows, ["submenus"]);
     }
 }

@@ -978,6 +978,33 @@ fn a_handheld_locks_later() {
 }
 
 #[test]
+fn panel_and_appearance_defaults_match_across_devices() {
+    use crate::groups::{Appearance, Density, Panel as PanelGroup, Submenus};
+    let folder = tempfile::tempdir().unwrap();
+    let store = Store::at(folder.path());
+    for device in [
+        super::Device::Desktop,
+        super::Device::Laptop,
+        super::Device::Tablet,
+    ] {
+        let on = store.clone().on(device);
+        assert_eq!(on.get::<PanelGroup>().height, 32);
+        let appearance = on.get::<Appearance>();
+        assert_eq!(appearance.density, Density::Default);
+        assert_eq!(appearance.submenus, Submenus::Cascading);
+    }
+    store
+        .update::<Appearance>(|appearance| {
+            appearance.density = Density::Comfortable;
+            appearance.submenus = Submenus::Inline;
+        })
+        .expect("written");
+    let updated = store.get::<Appearance>();
+    assert_eq!(updated.density, Density::Comfortable);
+    assert_eq!(updated.submenus, Submenus::Inline);
+}
+
+#[test]
 fn an_app_keeps_its_settings_in_its_own_folders_with_no_administrator_s() {
     let root = tempfile::tempdir().expect("a folder");
     let (config, state) = (root.path().join("config"), root.path().join("state"));
