@@ -153,6 +153,9 @@ fn end_waits(_state: &mut State, surface: &WlSurface) {
 
 impl State {
     fn wait_until_drawn(&mut self, surface: &WlSurface, acquire: &Point, dmabuf: Dmabuf) {
+        if acquire.is_signalled() {
+            return;
+        }
         let Some(client) = surface.client() else {
             return;
         };

@@ -113,6 +113,20 @@ impl Point {
         Arc::ptr_eq(&self.timeline, &release.timeline) && release.value <= self.value
     }
 
+    /// Whether the point has already signaled on the GPU.
+    pub fn is_signalled(&self) -> bool {
+        drm_ffi::syncobj::timeline_wait(
+            self.timeline.device.as_fd(),
+            &[self.timeline.handle],
+            &[self.value],
+            0,
+            false,
+            false,
+            false,
+        )
+        .is_ok()
+    }
+
     /// A wait for the point to be signaled: for the work queued on the
     /// GPU before it to end, not only to be queued.
     pub fn wait(&self) -> io::Result<Signalled> {
@@ -422,5 +436,23 @@ mod tests {
         drm_ffi::syncobj::query(device.as_fd(), &[timeline.handle], &mut signalled, false)
             .expect("the timeline");
         assert_eq!(signalled, [5]);
+    }
+
+    #[test]
+    fn is_signalled_reports_timeline_and_binary_point_state() {
+        let Some(device) = render_node() else { return };
+        let timeline = Arc::new(Syncobj::create(&device).expect("a timeline"));
+        assert!(!Point::new(Arc::clone(&timeline), 5).is_signalled());
+        Point::new(Arc::clone(&timeline), 5)
+            .signal()
+            .expect("point 5 signaled");
+        assert!(Point::new(Arc::clone(&timeline), 3).is_signalled());
+        assert!(Point::new(Arc::clone(&timeline), 5).is_signalled());
+        assert!(!Point::new(Arc::clone(&timeline), 6).is_signalled());
+
+        let binary = Arc::new(Syncobj::create(&device).expect("a binary syncobj"));
+        assert!(!Point::new(Arc::clone(&binary), 0).is_signalled());
+        drm_ffi::syncobj::signal(device.as_fd(), &[binary.handle]).expect("binary signaled");
+        assert!(Point::new(binary, 0).is_signalled());
     }
 }
