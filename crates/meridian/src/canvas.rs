@@ -1262,6 +1262,9 @@ fn wait_for_slots(state: &mut State, surface: &WlSurface) {
             .collect()
     });
     for acquire in acquires {
+        if acquire.is_signalled() {
+            continue;
+        }
         let Ok(signalled) = acquire.wait() else {
             continue;
         };

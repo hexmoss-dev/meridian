@@ -253,19 +253,28 @@ impl State {
             (true, false) => self.unmap(id),
             _ => {}
         }
-        let in_front = self.shell.outputs.iter().any(|output| {
+        let (in_front, tearing) =
             self.shell
-                .covering_in_front(output)
-                .is_some_and(|window| window.id == id)
-        });
-        // Under VRR a frame shows as soon as it is drawn, so any window's
+                .outputs
+                .iter()
+                .fold((false, false), |(front, tearing), output| {
+                    let covers = self
+                        .shell
+                        .covering_in_front(output)
+                        .is_some_and(|window| window.id == id);
+                    (
+                        front || covers,
+                        tearing || (covers && self.shell.tearing(output)),
+                    )
+                });
+        // Under VRR or tearing a frame shows as soon as it is drawn, so a
         // commit is drawn immediately instead of waiting for the frame clock grid.
         let following = self
             .shell
             .window(id)
             .and_then(|window| self.home_of(window))
             .is_some_and(|output| self.follows_refresh(&output));
-        if in_front || following {
+        if should_frame_early_on_commit(in_front, tearing, following) {
             self.frame_early(false);
         }
     }
@@ -1499,5 +1508,24 @@ impl State {
                     .contains(point))
                 .then_some((window.id, None))
             })
+    }
+}
+
+fn should_frame_early_on_commit(in_front: bool, tearing: bool, following: bool) -> bool {
+    (in_front && tearing) || following
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_frame_early_on_commit;
+
+    #[test]
+    fn fixed_refresh_fullscreen_commit_waits_for_frame_clock() {
+        assert!(!should_frame_early_on_commit(false, false, false));
+        assert!(!should_frame_early_on_commit(true, false, false));
+        assert!(!should_frame_early_on_commit(false, true, false));
+        assert!(should_frame_early_on_commit(true, true, false));
+        assert!(should_frame_early_on_commit(false, false, true));
+        assert!(should_frame_early_on_commit(true, false, true));
     }
 }
