@@ -63,6 +63,11 @@ fn shift_instant(instant: Instant, shift_ns: i64) -> Instant {
     }
 }
 
+fn clamp_shift_ns(shift_ns: i64, period: Duration) -> i64 {
+    let cap = i64::try_from(period.as_nanos()).unwrap_or(i64::MAX);
+    shift_ns.clamp(-cap, cap)
+}
+
 impl Clock {
     fn next_refresh(&self, now: Instant, period: Duration) -> (Instant, u64) {
         let at = shown_at(now, self.refreshed, period, false);
@@ -75,14 +80,16 @@ impl Clock {
         at
     }
 
-    fn steer(&mut self, shift_ns: i32, queued: bool) -> i64 {
+    fn steer(&mut self, shift_ns: i32, period: Duration, queued: bool) -> i64 {
         let shift = i64::from(shift_ns);
         if queued {
-            self.pending_shift_ns = self.pending_shift_ns.saturating_add(shift);
+            self.pending_shift_ns =
+                clamp_shift_ns(self.pending_shift_ns.saturating_add(shift), period);
             0
         } else {
-            self.refreshed = shift_instant(self.refreshed, shift);
-            shift
+            let clamped = clamp_shift_ns(shift, period);
+            self.refreshed = shift_instant(self.refreshed, clamped);
+            clamped
         }
     }
 
@@ -140,7 +147,8 @@ impl VirtualDisplay {
     /// not zero, and `shift_ns` later.
     pub fn steer(&mut self, period_ns: u32, shift_ns: i32) {
         self.screen.steer(period_ns, shift_ns);
-        let applied = self.clock.steer(shift_ns, self.queued.is_some());
+        let period = self.period();
+        let applied = self.clock.steer(shift_ns, period, self.queued.is_some());
         self.drawn_for.shift(applied);
     }
 
@@ -274,7 +282,7 @@ mod tests {
         drawn_for.drawn(queued_at, true);
         let shift_ns = -3_000_000_i32;
         let shift = Duration::from_millis(3);
-        assert_eq!(clock.steer(shift_ns, true), 0);
+        assert_eq!(clock.steer(shift_ns, PERIOD, true), 0);
         let (_, applied) = clock.ticked(queued_at, PERIOD);
         assert_eq!(applied, i64::from(shift_ns));
         drawn_for.shift(applied);
@@ -316,10 +324,31 @@ mod tests {
         let mut drawn_for = DrawnFor::default();
         drawn_for.drawn(start, true);
         let shift = Duration::from_millis(2);
-        let applied = clock.steer(2_000_000, false);
+        let applied = clock.steer(2_000_000, PERIOD, false);
         assert_eq!(applied, 2_000_000);
         drawn_for.shift(applied);
         assert_eq!(clock.refreshed, start + shift);
         assert_eq!(drawn_for.refresh(), Some(start + shift));
+    }
+
+    #[test]
+    fn steering_clamps_immediate_and_accumulated_queued_shifts_to_one_period() {
+        let start = Instant::now();
+        let mut clock = Clock {
+            refreshed: start,
+            sequence: 0,
+            told: None,
+            pending_shift_ns: 0,
+        };
+        let period_ns = i64::try_from(PERIOD.as_nanos()).unwrap();
+        // Repeated steers while queued must clamp accumulated shift to [-period, +period].
+        assert_eq!(clock.steer(7_000_000, PERIOD, true), 0);
+        assert_eq!(clock.steer(7_000_000, PERIOD, true), 0);
+        let (_, applied) = clock.ticked(start + PERIOD, PERIOD);
+        assert_eq!(applied, period_ns);
+
+        // Oversized negative steer while idle clamps to -period.
+        let idle_applied = clock.steer(-25_000_000, PERIOD, false);
+        assert_eq!(idle_applied, -period_ns);
     }
 }

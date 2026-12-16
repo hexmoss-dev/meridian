@@ -13,7 +13,7 @@ use super::{
     Tty, fourccs_for,
     pacing::{Lead, Wake, drawn_for, shown_at},
     picture::drew,
-    schedule::{ahead_of, lead_of},
+    schedule::{ahead_of, drawn_lead, lead_of},
     screen::{Drawing, Screen},
     virtual_display::Queued,
 };
@@ -101,7 +101,7 @@ impl Tty {
                 continue;
             }
             let started = Instant::now();
-            let lead = super::pacing::lead(ctx.draws.for_lead(), ctx.wait, display.period());
+            let lead = drawn_lead(ctx.draws, &self.wake, ctx.wait, ctx.now, display.period());
             let at = display.drawn_for(ctx.now, lead);
             let ended = display.screen.draw(&mut self.gpu, shell, ctx.now, at);
             let asked = display.asked;
@@ -117,16 +117,21 @@ impl Tty {
             if !free {
                 continue;
             }
+            let ticket = ended.ticket();
+            self.wake.handed();
+            self.last_ticket = Some(self.last_ticket.map_or(ticket, |k| k.max(ticket)));
             let mut flip = Flip::new(ctx.now);
             flip.started = started;
             flip.listed = started;
             flip.ended = Instant::now();
             flip.submitted = Some(flip.ended);
+            flip.ticket = Some(ticket);
             flip.aimed = Some(at);
             flip.asked = asked;
             flip.due = ctx.asked.due;
             flip.lead = Some(lead.ahead);
             flip.wait = Some(ctx.wait);
+            flip.unfinished = ctx.unfinished;
             display.queue(Queued { at, ended, flip });
             let inserted =
                 self.handle

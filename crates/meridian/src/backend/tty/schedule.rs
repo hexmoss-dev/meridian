@@ -42,7 +42,7 @@ impl Tty {
         let wait = self.wake.expected(now);
         if let Some(display) = self.virtual_display(output) {
             let period = display.period();
-            let base = lead(draws.for_lead(), wait, period);
+            let base = drawn_lead(draws, &self.wake, wait, now, period);
             let chosen = if display.is_queued() {
                 base.behind_one(period)
             } else {
@@ -138,7 +138,9 @@ impl Tty {
         let due = |screen: &Screen| self.due_on(screen, now, draws, wait, cursor_only);
         let lit_virtuals = || self.virtuals.iter().filter(|display| !display.dark);
         let due_virtual = |display: &VirtualDisplay| {
-            display.due(now, |period| lead(draws.for_lead(), wait, period))
+            display.due(now, |period| {
+                drawn_lead(draws, &self.wake, wait, now, period)
+            })
         };
         lit()
             .filter(|screen| {
@@ -210,7 +212,9 @@ impl Tty {
             .iter()
             .filter(|display| !display.dark && !display.is_queued())
             .map(|display| {
-                let due = display.due(now, |period| lead(draws.for_lead(), wait, period));
+                let due = display.due(now, |period| {
+                    drawn_lead(draws, &self.wake, wait, now, period)
+                });
                 (display.output(), due, true, display.asked.is_some())
             });
         let dues: Vec<(&Output, Instant, bool, bool)> = screens.chain(virtuals).collect();
@@ -238,6 +242,19 @@ pub(super) fn ahead_of(
         .flatten()
 }
 
+pub(super) fn drawn_lead(
+    draws: Draws,
+    wake: &Wake,
+    wait: Duration,
+    now: Instant,
+    period: Duration,
+) -> Lead {
+    match draws.for_lead().or(draws.before) {
+        Some(draw) if after_a_rest(wake, now, period) => rested_lead(draw, wait, period),
+        draw => lead(draw, wait, period),
+    }
+}
+
 pub(super) fn lead_of(
     screen: &Screen,
     draws: Draws,
@@ -259,10 +276,7 @@ pub(super) fn lead_of(
         return direct_lead(period);
     }
     let wait = wake.expected(now);
-    let lead = match draws.for_lead().or(draws.before) {
-        Some(draw) if after_a_rest(wake, now, period) => rested_lead(draw, wait, period),
-        draw => lead(draw, wait, period),
-    };
+    let lead = drawn_lead(draws, wake, wait, now, period);
     if screen.queued {
         lead.behind_one(period)
     } else {
