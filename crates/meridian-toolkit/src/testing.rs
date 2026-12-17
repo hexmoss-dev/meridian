@@ -837,9 +837,11 @@ impl<C: Component + 'static> Driver<C> {
         );
         unseen(&mut laid.root, &mut self.typesetter, &mut laid.ids);
         layout_popovers(&mut laid.root, &mut self.typesetter, &mut laid.ids);
+        laid.fingers.mark(&mut laid.root);
         let mut focus_told = Vec::new();
         laid.focus.tell(&mut laid.root, &mut focus_told);
         laid.focus.mark(&mut laid.root);
+        unseen(&mut laid.root, &mut self.typesetter, &mut laid.ids);
         let _ =
             laid.focus
                 .sync_touch_layout(&mut laid.root, &mut self.typesetter, Some(&self.style));
@@ -925,6 +927,27 @@ impl<C: Component + 'static> Driver<C> {
             .and_then(|laid| laid.fingers.cursor(&laid.root))
     }
 
+    /// Drawn background rectangle of the visible node keyed `key` (with `rect`
+    /// in surface coordinates), if it currently paints a background or border.
+    #[must_use]
+    pub fn drawn_background_of_key(&self, key: impl Hash) -> Option<meridian_canvas::Rectangle> {
+        let key = Key::of(key);
+        self.surfaces
+            .iter()
+            .find_map(|laid| find_background_of_key(&laid.root, crate::input::Frame::SURFACE, key))
+    }
+
+    /// Drawn background rectangles across open surfaces and popovers (with each
+    /// `rect` in surface coordinates), in pre-order.
+    #[must_use]
+    pub fn drawn_backgrounds(&self) -> Vec<meridian_canvas::Rectangle> {
+        let mut out = Vec::new();
+        for laid in &self.surfaces {
+            collect_backgrounds(&laid.root, crate::input::Frame::SURFACE, &mut out);
+        }
+        out
+    }
+
     #[cfg(test)]
     pub(crate) fn touch_event(&mut self, input: &Input, at: Instant) {
         assert!(!self.surfaces.is_empty(), "touch: no open surface");
@@ -954,6 +977,7 @@ impl<C: Component + 'static> Driver<C> {
             }
             laid.felt.append(&mut laid.fingers.felt);
             laid.felt.extend(laid.focus.take_touch_felt());
+            laid.fingers.mark(&mut laid.root);
             laid.focus.tell(&mut laid.root, &mut told);
             laid.focus.mark(&mut laid.root);
             unseen(&mut laid.root, &mut self.typesetter, &mut laid.ids);
@@ -1087,6 +1111,7 @@ impl<C: Component + 'static> Driver<C> {
             let _ = laid
                 .fingers
                 .take(&mut laid.root, input, now, now, &mut told, &mut lifts);
+            laid.fingers.mark(&mut laid.root);
             laid.focus.tell(&mut laid.root, &mut told);
             laid.focus.mark(&mut laid.root);
             unseen(&mut laid.root, &mut self.typesetter, &mut laid.ids);
@@ -1415,9 +1440,11 @@ impl<C: Component + 'static> Driver<C> {
             );
             unseen(&mut laid.root, &mut self.typesetter, &mut laid.ids);
             layout_popovers(&mut laid.root, &mut self.typesetter, &mut laid.ids);
+            laid.fingers.mark(&mut laid.root);
             let mut told = Vec::new();
             laid.focus.tell(&mut laid.root, &mut told);
             laid.focus.mark(&mut laid.root);
+            unseen(&mut laid.root, &mut self.typesetter, &mut laid.ids);
             let _ = laid.focus.sync_touch_layout(
                 &mut laid.root,
                 &mut self.typesetter,
@@ -1598,6 +1625,73 @@ fn subtree_has_key<M>(node: &Node<M>, key: Key, in_keyed: bool, target: &Node<M>
     node.popover
         .as_ref()
         .is_some_and(|popover| subtree_has_key(&popover.root, key, matched, target))
+}
+
+fn background_at<M>(
+    node: &Node<M>,
+    frame: crate::input::Frame,
+) -> Option<meridian_canvas::Rectangle> {
+    if node.sent.background_leaving.is_some() {
+        return None;
+    }
+    let (_, meridian_canvas::NodeData::Rectangle(rect)) = node.sent.background.as_ref()? else {
+        return None;
+    };
+    if rect.color[3] <= 0.0 && rect.border.is_none() {
+        return None;
+    }
+    let mut rect = *rect;
+    rect.rect.x = frame.x + rect.rect.x * frame.scale;
+    rect.rect.y = frame.y + rect.rect.y * frame.scale;
+    rect.rect.width *= frame.scale;
+    rect.rect.height *= frame.scale;
+    rect.radii = rect.radii.map(|radius| radius * frame.scale);
+    if let Some(border) = &mut rect.border {
+        border.width *= frame.scale;
+    }
+    Some(rect)
+}
+
+fn find_background_of_key<M>(
+    node: &Node<M>,
+    frame: crate::input::Frame,
+    key: Key,
+) -> Option<meridian_canvas::Rectangle> {
+    let here = frame.of(node);
+    if node.key == Some(key) {
+        return background_at(node, here);
+    }
+    for (index, child) in node.children.iter().enumerate() {
+        if !node.shown.shows(child) {
+            continue;
+        }
+        if let Some(found) = find_background_of_key(child, here.within_child(node, index), key) {
+            return Some(found);
+        }
+    }
+    node.popover.as_ref().and_then(|popover| {
+        find_background_of_key(&popover.root, crate::input::Frame::SURFACE, key)
+    })
+}
+
+fn collect_backgrounds<M>(
+    node: &Node<M>,
+    frame: crate::input::Frame,
+    out: &mut Vec<meridian_canvas::Rectangle>,
+) {
+    let here = frame.of(node);
+    if let Some(rect) = background_at(node, here) {
+        out.push(rect);
+    }
+    for (index, child) in node.children.iter().enumerate() {
+        if !node.shown.shows(child) {
+            continue;
+        }
+        collect_backgrounds(child, here.within_child(node, index), out);
+    }
+    if let Some(popover) = &node.popover {
+        collect_backgrounds(&popover.root, crate::input::Frame::SURFACE, out);
+    }
 }
 
 fn parse_shortcut(accelerator: &str) -> Keystroke {
@@ -2318,5 +2412,115 @@ mod tests {
         assert_eq!(driver.check_state("Archive"), Some(CheckState::Checked));
         driver.shortcut("Return");
         assert_eq!(driver.check_state("Archive"), Some(CheckState::Unchecked));
+    }
+
+    #[test]
+    fn driver_exposes_drawn_backgrounds_with_hover_fill_and_drawn_radii() {
+        use crate::{WidgetLook, overlay};
+
+        struct Boxes;
+
+        impl Component for Boxes {
+            type Message = ();
+
+            fn update(&mut self, (): ()) {}
+
+            fn view(&self, _: &Context) -> Vec<Surface<()>> {
+                let content = crate::col![
+                    overlay![empty().min_size(80.0, 40.0)]
+                        .washed_item(false)
+                        .radius(meridian_style::control_radius(40.0))
+                        .on_press(())
+                        .key("unselected"),
+                    overlay![empty().min_size(80.0, 40.0)]
+                        .washed_item(true)
+                        .radius(meridian_style::control_radius(40.0))
+                        .on_press(())
+                        .key("selected"),
+                ]
+                .spacing(10.0)
+                .align(crate::Align::Start, crate::Align::Start);
+                vec![window(
+                    "boxes",
+                    WindowOptions::default().size(200, 120),
+                    content,
+                )]
+            }
+        }
+
+        let mut driver = Driver::with_size(200.0, 120.0, |_| Boxes);
+        assert_eq!(driver.drawn_background_of_key("missing"), None);
+        assert_eq!(driver.drawn_background_of_key("unselected"), None);
+
+        let selected = driver
+            .drawn_background_of_key("selected")
+            .expect("selected tile paints a background");
+        assert!((selected.rect.y - 50.0).abs() < 0.5);
+        assert!((selected.rect.width - 80.0).abs() < 0.5);
+        assert!((selected.rect.height - 40.0).abs() < 0.5);
+        assert!(selected.radii[0] > 0.0 && selected.radii[0] < 20.0);
+        assert!(driver.drawn_backgrounds().contains(&selected));
+
+        driver.pointer_move(40.0, 20.0);
+        let unselected_hover = driver
+            .drawn_background_of_key("unselected")
+            .expect("hovered unselected tile paints a background");
+
+        driver.pointer_move(40.0, 70.0);
+        let selected_hover = driver
+            .drawn_background_of_key("selected")
+            .expect("hovered selected tile paints a background");
+        assert_ne!(unselected_hover.color, selected_hover.color);
+        assert_ne!(selected.color, selected_hover.color);
+    }
+
+    #[test]
+    fn drawn_background_excludes_fading_out_and_scales_bounds() {
+        use crate::{Spring, WidgetLook, WidgetMotion, overlay, paint};
+
+        struct ScaledAndFading;
+
+        impl Component for ScaledAndFading {
+            type Message = ();
+
+            fn update(&mut self, (): ()) {}
+
+            fn view(&self, _: &Context) -> Vec<Surface<()>> {
+                let content = crate::col![
+                    overlay![empty().min_size(80.0, 40.0)]
+                        .washed_item(false)
+                        .color_transition(Spring::QUICK)
+                        .on_press(())
+                        .key("fading"),
+                    overlay![empty().min_size(80.0, 40.0)]
+                        .background(paint::ACCENT)
+                        .radius(10.0)
+                        .scale(0.5)
+                        .key("scaled"),
+                ]
+                .spacing(10.0)
+                .align(crate::Align::Start, crate::Align::Start);
+                vec![window(
+                    "scaled-fading",
+                    WindowOptions::default().size(200, 120),
+                    content,
+                )]
+            }
+        }
+
+        let mut driver = Driver::with_size(200.0, 120.0, |_| ScaledAndFading);
+        driver.pointer_move(40.0, 20.0);
+        assert!(driver.drawn_background_of_key("fading").is_some());
+        driver.pointer_leave();
+        assert_eq!(driver.drawn_background_of_key("fading"), None);
+
+        let scaled = driver
+            .drawn_background_of_key("scaled")
+            .expect("scaled box drawn");
+        assert!((scaled.rect.x - 20.0).abs() < 0.5);
+        assert!((scaled.rect.y - 60.0).abs() < 0.5);
+        assert!((scaled.rect.width - 40.0).abs() < 0.5);
+        assert!((scaled.rect.height - 20.0).abs() < 0.5);
+        assert!(scaled.radii[0] > 0.0 && scaled.radii[0] < 10.0);
     }
 }
