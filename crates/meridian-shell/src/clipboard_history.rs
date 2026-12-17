@@ -49,7 +49,6 @@ const SHOWN_LINES: usize = 2;
 const TITLE_SIDES: f32 = 12.0;
 const HEADER_GAP: f32 = 8.0;
 const CLEAR_HEIGHT: f32 = 28.0;
-const CLEAR_RADIUS: f32 = 10.0;
 const CLEAR_SIDES: f32 = 12.0;
 const EMPTY_OPACITY: f32 = 0.7;
 const EMPTY_ENDS: f32 = 24.0;
@@ -318,7 +317,7 @@ impl Card {
                 })
         ]
         .min_size(0.0, CLEAR_HEIGHT)
-        .radius(CLEAR_RADIUS)
+        .radius(meridian_toolkit::style::control_radius(CLEAR_HEIGHT))
         .control(true)
         .focusable(false)
         .on_press(Message::Clear)
