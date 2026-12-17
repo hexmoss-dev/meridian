@@ -286,4 +286,46 @@ mod tests {
             "FP16 backdrop quantized sub-8-bit value {fine}: got {pixel:?}"
         );
     }
+
+    #[test]
+    fn dual_kawase_reach_prevents_slack_clear_color_bleeding_into_glass() {
+        let mut gpu = Gpu::any().expect("a GPU");
+        let halvings = 4;
+        let spread = 1.0_f32;
+        let bounds = Rectangle::new((160, 160).into(), (64, 64).into());
+        let needed = crate::glass::grown(bounds, crate::glass::reach(halvings, spread));
+        let area = crate::glass::grown(needed, crate::glass::SLACK);
+        let mut backdrop =
+            Backdrop::new(&mut gpu.renderer, area, (halvings, spread)).expect("backdrop");
+        let green = Element::new(Id::new(), area, Draw::Solid([0.0, 1.0, 0.0, 1.0]));
+        let magenta = [1.0, 0.0, 1.0, 1.0];
+        assert!(
+            backdrop
+                .update(&mut gpu.renderer, &[green], needed, magenta)
+                .expect("update")
+        );
+        let blurred = backdrop.blurred();
+        let (bw, bh) = blurred.size();
+        // Sample the blurred edge right inside `bounds` (halved texture at halvings >= 4).
+        let x = ((bounds.loc.x - area.loc.x) * bw.cast_signed() / area.size.w).cast_unsigned();
+        let y = ((bounds.loc.y - area.loc.y) * bh.cast_signed() / area.size.h).cast_unsigned();
+        let edge = gpu
+            .renderer
+            .read_halves(
+                blurred,
+                meridian_vulkan::Region {
+                    x,
+                    y,
+                    width: 1,
+                    height: 1,
+                },
+            )
+            .expect("readback")
+            .halves()
+            .expect("halves")[0];
+        assert!(
+            edge[0] < 1e-3 && edge[2] < 1e-3,
+            "clear color bled from slack border into glass edge: {edge:?}"
+        );
+    }
 }

@@ -16,6 +16,8 @@ uniform vec4 inner_radii;
 
 //_COVERAGE_
 
+//_DITHER_
+
 void main() {
     vec2 point = v_coords * shape_size;
     float covered = coverage(point, shape_size, radii);
@@ -29,6 +31,8 @@ void main() {
     float along = dot(point - 0.5 * shape_size, direction) / max(span, 0.001) + 0.5;
     vec4 painted = mix(color, bottom, clamp(along, 0.0, 1.0));
     vec4 shaded = painted * alpha * covered;
+    if (color != bottom)
+        shaded = dithered(shaded);
 
     gl_FragColor = debug_tinted(shaded);
 }

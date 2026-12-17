@@ -12,6 +12,7 @@ uniform vec4 fade;
 
 #if defined(CONVERT)
 //_COLOR_
+//_DITHER_
 #endif
 
 vec4 texel(vec2 coords) {
@@ -40,6 +41,9 @@ void main() {
     vec4 faded = mix(vec4(1.0), ramp, step(vec4(1e-6), fade));
     color = color * (faded.x * faded.y * faded.z * faded.w);
     color = color * alpha;
+#if defined(CONVERT)
+    color = dithered(color);
+#endif
 
     gl_FragColor = debug_tinted(color);
 }

@@ -1,4 +1,4 @@
-// Compiled from src/shaders by tests/programs.rs, fingerprint 2788758baa45c078.
+// Compiled from src/shaders by tests/programs.rs, fingerprint 42855ebd4077a889.
 
 pub mod rounded_texture {
     pub const SHADER: meridian_vulkan::Shader = meridian_vulkan::Shader {
@@ -33,7 +33,7 @@ pub mod rounded_texture_converted {
         name: "rounded_texture_converted",
         spirv: include_bytes!("rounded_texture_converted.frag.spv"),
         sampled: true,
-        params: 192,
+        params: 208,
     };
 
     #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -46,11 +46,12 @@ pub mod rounded_texture_converted {
         pub tf_power: f32,
         pub source_lum: [f32; 3],
         pub output_lum: [f32; 3],
+        pub output_luma: [f32; 3],
         pub to_output: [[f32; 3]; 3],
     }
 
     impl meridian_vulkan::Params for Params {
-        const SIZE: usize = 192;
+        const SIZE: usize = 208;
 
         fn write(&self, block: &mut [u8]) {
             meridian_vulkan::put_mat3(block, 0, &self.to_shape);
@@ -61,7 +62,8 @@ pub mod rounded_texture_converted {
             meridian_vulkan::put(block, 100, &[self.tf_power]);
             meridian_vulkan::put(block, 112, &self.source_lum);
             meridian_vulkan::put(block, 128, &self.output_lum);
-            meridian_vulkan::put_mat3(block, 144, &self.to_output);
+            meridian_vulkan::put(block, 144, &self.output_luma);
+            meridian_vulkan::put_mat3(block, 160, &self.to_output);
         }
     }
 }

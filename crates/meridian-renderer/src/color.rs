@@ -232,6 +232,8 @@ pub struct Conversion {
     pub matrix: [f32; 9],
     /// Minimum, maximum and reference white luminances of the output.
     pub output: [f32; 3],
+    /// Output primaries' CIE Y luminance weights, for gamut mapping.
+    pub output_luma: [f32; 3],
 }
 
 impl Conversion {
@@ -266,6 +268,7 @@ impl Conversion {
                 .as_mat3()
                 .to_cols_array(),
             output: luminances(&to.luminances),
+            output_luma: luma_weights(&to.primaries),
         })
     }
 
@@ -292,6 +295,7 @@ impl Conversion {
                 to.luminances.max as f32,
                 to.luminances.reference as f32,
             ],
+            output_luma: luma_weights(&to.primaries),
         }
     }
 }
@@ -315,7 +319,7 @@ impl Conversion {
         let relative = (light - DVec3::splat(low)) / (reference - low);
         let white = (out_reference - out_low) / (out_high - out_low);
         let matrix = DMat3::from_cols_array(&self.matrix.map(f64::from));
-        let luma_weights = output_luma_weights(out_high);
+        let luma_weights = DVec3::from_array(self.output_luma.map(f64::from));
         let shown = gamut_map_low(matrix * relative * white, luma_weights);
         let brightest = (high - low) / (reference - low) * white;
         let shown = gamut_map_high(eased(shown, brightest, white), luma_weights);
@@ -356,19 +360,10 @@ impl Conversion {
     }
 }
 
-const SRGB_LUMA: DVec3 = DVec3::new(0.2126, 0.7152, 0.0722);
 const BT2020_LUMA: DVec3 = DVec3::new(0.2627, 0.6780, 0.0593);
 const HLG_A: f64 = 0.178_832_77;
 const HLG_B: f64 = 0.284_668_92;
 const HLG_C: f64 = 0.559_910_73;
-
-fn output_luma_weights(out_high: f64) -> DVec3 {
-    if out_high > 100.0 {
-        BT2020_LUMA
-    } else {
-        SRGB_LUMA
-    }
-}
 
 fn mirrored_power(encoded: f64, exponent: f64) -> f64 {
     if encoded == 0.0 {
@@ -491,6 +486,15 @@ fn rgb_to_xyz(primaries: &Primaries) -> DMat3 {
     let [r, g, b] = [primaries.red, primaries.green, primaries.blue].map(xyz);
     let scale = DMat3::from_cols(r, g, b).inverse() * xyz(primaries.white);
     DMat3::from_cols(r * scale.x, g * scale.y, b * scale.z)
+}
+
+fn luma_weights(primaries: &Primaries) -> [f32; 3] {
+    let to_xyz = rgb_to_xyz(primaries);
+    [
+        to_xyz.x_axis.y as f32,
+        to_xyz.y_axis.y as f32,
+        to_xyz.z_axis.y as f32,
+    ]
 }
 
 fn adapt(from: Chromaticity, to: Chromaticity) -> DMat3 {
@@ -701,6 +705,7 @@ mod tests {
             tf_power: conversion.transfer.1,
             source_lum: conversion.source,
             output_lum: conversion.output,
+            output_luma: conversion.output_luma,
             to_output: conversion.to_output(),
         };
         let standard = Standard {
@@ -1013,6 +1018,7 @@ mod tests {
                 to.luminances.max as f32,
                 to.luminances.reference as f32,
             ],
+            output_luma: luma_weights(&to.primaries),
         }
     }
 
@@ -1122,5 +1128,224 @@ mod tests {
         );
         assert_eq!(conv.transfer, (13.0, 1000.0));
         assert_eq!(conv.source, [0.005, 600.0, 203.0]);
+    }
+
+    #[test]
+    fn output_luma_follows_output_primaries_regardless_of_peak() {
+        let mut gpu = crate::gpu::testing::Gpu::any().expect("a GPU");
+        let scrgb = ext_linear_description(TransferFunction::ExtLinear.default_luminances(), None);
+        let low_peak_bt2020 = Description::hdr(0.0, 80.0, 80.0);
+        let high_peak_srgb = Description {
+            luminances: Luminances::new(0.2, 200.0, 80.0),
+            ..OUTPUT
+        };
+        let p3_sdr = Description {
+            primaries: NamedPrimaries::DisplayP3.primaries(),
+            named: Some(NamedPrimaries::DisplayP3),
+            ..OUTPUT
+        };
+
+        let bt2020_conv = Conversion::between(&scrgb, &low_peak_bt2020).expect("scRGB to BT.2020");
+        let srgb_conv = Conversion::between(&scrgb, &high_peak_srgb).expect("scRGB to bright sRGB");
+        let p3_conv = Conversion::between(&scrgb, &p3_sdr).expect("scRGB to P3");
+        assert!(
+            close(f64::from(bt2020_conv.output_luma[0]), 0.2627)
+                && close(f64::from(bt2020_conv.output_luma[1]), 0.6780),
+            "low-peak BT.2020 must use BT.2020 luma: {:?}",
+            bt2020_conv.output_luma
+        );
+        assert!(
+            close(f64::from(srgb_conv.output_luma[0]), 0.2126)
+                && close(f64::from(srgb_conv.output_luma[1]), 0.7152),
+            "high-peak sRGB must use sRGB luma: {:?}",
+            srgb_conv.output_luma
+        );
+        assert!(
+            close(f64::from(p3_conv.output_luma[0]), 0.2290)
+                && close(f64::from(p3_conv.output_luma[1]), 0.6917),
+            "Display P3 must use P3 luma: {:?}",
+            p3_conv.output_luma
+        );
+
+        let sample = [1.0, -0.15, 0.0, 1.0];
+        let raw = DMat3::from_cols_array(&bt2020_conv.matrix.map(f64::from))
+            * DVec3::new(1.0, -0.15, 0.0);
+        let mapped = bt2020_conv.apply(sample);
+        let mapped_luma = linear_rgb(mapped).dot(BT2020_LUMA);
+        assert!(
+            (mapped_luma - raw.dot(BT2020_LUMA)).abs() < 0.005,
+            "low-peak BT.2020 gamut map shifted luminance: {mapped_luma} vs {}",
+            raw.dot(BT2020_LUMA)
+        );
+        let shader = draw_converted_fp16(&mut gpu, bt2020_conv, sample)[0];
+        for ch in 0..3 {
+            assert!(
+                (shader[ch] - mapped[ch]).abs() < 0.015,
+                "shader {shader:?} != cpu {mapped:?}"
+            );
+        }
+    }
+
+    fn read_8bit_reds(
+        gpu: &mut crate::gpu::testing::Gpu,
+        tex: &meridian_vulkan::Texture,
+    ) -> Vec<u8> {
+        use crate::geometry::{Rectangle, Size};
+        let (w, h) = tex.size();
+        crate::gpu::testing::read(
+            &mut gpu.renderer,
+            tex,
+            Rectangle::from_size(Size::from((w.cast_signed(), h.cast_signed()))),
+        )
+        .expect("8-bit readback")
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|px| px[0])
+        .collect()
+    }
+
+    fn dither_standard_16x16() -> meridian_vulkan::Standard {
+        meridian_vulkan::Standard {
+            matrix: [[1.0 / 8.0, 0.0], [0.0, 1.0 / 8.0], [-1.0, -1.0]],
+            tex_matrix: [[1.0 / 16.0, 0.0], [0.0, 1.0 / 16.0], [0.0, 0.0]],
+            alpha: 1.0,
+            ..meridian_vulkan::Standard::default()
+        }
+    }
+
+    #[test]
+    fn converted_texture_dithers_on_8bit_target() {
+        use drm_fourcc::DrmFourcc;
+        use glam::Mat3;
+
+        use crate::gpu::programs::rounded_texture_converted;
+
+        let mut gpu = crate::gpu::testing::Gpu::any().expect("a GPU");
+        let source = crate::gpu::texture_of(
+            &mut gpu.renderer,
+            "dither-src",
+            DrmFourcc::Abgr16161616f,
+            (16, 16),
+        )
+        .expect("FP16 source");
+        let target = crate::gpu::texture_of(
+            &mut gpu.renderer,
+            "dither-dst",
+            DrmFourcc::Abgr8888,
+            (16, 16),
+        )
+        .expect("8-bit target");
+        let standard = dither_standard_16x16();
+        let rects = [[0.0, 0.0, 16.0, 16.0]];
+
+        let mut fill = gpu.renderer.frame(&source, (16, 16)).expect("fill");
+        fill.solid(standard.matrix, &rects, [0.5, 0.5, 0.5, 1.0], false);
+        fill.finish().expect("fill finish");
+
+        let srgb_src = Description {
+            transfer: TransferFunction::Srgb,
+            ..OUTPUT
+        };
+        let conv = Conversion::between(&srgb_src, &OUTPUT).expect("sRGB to OUTPUT");
+        let params = rounded_texture_converted::Params {
+            to_shape: Mat3::IDENTITY.to_cols_array_2d(),
+            shape_size: [-1.0, -1.0],
+            radii: [0.0; 4],
+            fade: [0.0; 4],
+            tf: conv.transfer.0,
+            tf_power: conv.transfer.1,
+            source_lum: conv.source,
+            output_lum: conv.output,
+            output_luma: conv.output_luma,
+            to_output: conv.to_output(),
+        };
+        let mut draw = gpu.renderer.frame(&target, (16, 16)).expect("conv draw");
+        draw.effect(
+            &rounded_texture_converted::SHADER,
+            &params,
+            Some(&source),
+            standard,
+            &rects,
+            false,
+        )
+        .expect("conv effect");
+        draw.finish().expect("conv finish");
+
+        let reds = read_8bit_reds(&mut gpu, &target);
+        assert_eq!(
+            (*reds.iter().min().unwrap(), *reds.iter().max().unwrap()),
+            (126, 127),
+            "converted 8-bit draw must dither across adjacent codes: {reds:?}"
+        );
+    }
+
+    #[test]
+    fn gradient_rounded_rect_dithers_while_solid_stays_uniform() {
+        use drm_fourcc::DrmFourcc;
+
+        use crate::gpu::programs::rounded_rect;
+
+        let mut gpu = crate::gpu::testing::Gpu::any().expect("a GPU");
+        let target = crate::gpu::texture_of(
+            &mut gpu.renderer,
+            "rect-dither-dst",
+            DrmFourcc::Abgr8888,
+            (16, 16),
+        )
+        .expect("8-bit target");
+        let standard = dither_standard_16x16();
+        let rects = [[0.0, 0.0, 16.0, 16.0]];
+
+        let grad_params = rounded_rect::Params {
+            color: [100.45 / 255.0, 100.45 / 255.0, 100.45 / 255.0, 1.0],
+            bottom: [100.55 / 255.0, 100.55 / 255.0, 100.55 / 255.0, 1.0],
+            direction: [0.0, 1.0],
+            shape_size: [16.0, 16.0],
+            ..rounded_rect::Params::default()
+        };
+        let mut draw = gpu.renderer.frame(&target, (16, 16)).expect("grad draw");
+        draw.effect(
+            &rounded_rect::SHADER,
+            &grad_params,
+            None,
+            standard,
+            &rects,
+            false,
+        )
+        .expect("grad effect");
+        draw.finish().expect("grad finish");
+        let mid_row = &read_8bit_reds(&mut gpu, &target)[8 * 16..9 * 16];
+        assert_eq!(
+            (
+                *mid_row.iter().min().unwrap(),
+                *mid_row.iter().max().unwrap()
+            ),
+            (100, 101),
+            "gradient rounded_rect must dither along a constant-Y row: {mid_row:?}"
+        );
+
+        let solid_params = rounded_rect::Params {
+            bottom: grad_params.color,
+            ..grad_params
+        };
+        let mut draw = gpu.renderer.frame(&target, (16, 16)).expect("solid draw");
+        draw.effect(
+            &rounded_rect::SHADER,
+            &solid_params,
+            None,
+            standard,
+            &rects,
+            false,
+        )
+        .expect("solid effect");
+        draw.finish().expect("solid finish");
+        let solid_reds = read_8bit_reds(&mut gpu, &target);
+        assert_eq!(
+            solid_reds.iter().min(),
+            solid_reds.iter().max(),
+            "flat rounded_rect must stay uniform without dither noise: {solid_reds:?}"
+        );
     }
 }

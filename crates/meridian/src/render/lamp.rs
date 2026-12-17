@@ -142,6 +142,7 @@ impl Lamp {
                         tf_power: conversion.transfer.1,
                         source_lum: conversion.source,
                         output_lum: conversion.output,
+                        output_luma: conversion.output_luma,
                         to_output: conversion.to_output(),
                     },
                     input.clone(),

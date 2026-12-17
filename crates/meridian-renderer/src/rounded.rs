@@ -274,6 +274,7 @@ pub fn faded(
                 tf_power: conversion.transfer.1,
                 source_lum: conversion.source,
                 output_lum: conversion.output,
+                output_luma: conversion.output_luma,
                 to_output: conversion.to_output(),
             },
             input,
@@ -827,12 +828,24 @@ mod tests {
 
     #[test]
     fn a_shape_shades_from_corner_to_corner_along_its_angle() {
+        let same_within_dither =
+            |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 1);
         let across = shaded(0.0);
         assert!(across(0, 25)[0] > 0xF0 && across(99, 25)[2] > 0xF0);
-        assert_eq!(across(50, 0), across(50, 49), "the same all the way down");
+        assert!(
+            same_within_dither(across(50, 0), across(50, 49)),
+            "the same all the way down: {:?} vs {:?}",
+            across(50, 0),
+            across(50, 49)
+        );
         let down = shaded(90.0);
         assert!(down(50, 0)[0] > 0xF0 && down(50, 49)[2] > 0xF0);
-        assert_eq!(down(0, 25), down(99, 25), "the same all the way across");
+        assert!(
+            same_within_dither(down(0, 25), down(99, 25)),
+            "the same all the way across: {:?} vs {:?}",
+            down(0, 25),
+            down(99, 25)
+        );
         // Diagonally, its corners are its ends, the top right further
         // along than the bottom left.
         let diagonal = shaded(45.0);
@@ -945,6 +958,7 @@ mod tests {
             source: [0.2, 80.0, 80.0],
             matrix: Mat3::IDENTITY.to_cols_array(),
             output: [0.2, 80.0, 80.0],
+            output_luma: [0.2126, 0.7152, 0.0722],
         };
         let Draw::Effect { shader, params, .. } = faded(
             sampled,
