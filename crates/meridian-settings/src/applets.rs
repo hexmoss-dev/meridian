@@ -1365,7 +1365,7 @@ impl Applets {
         let color = parse_hex(text);
         let swatch = empty()
             .min_size(24.0, 24.0)
-            .radius(6.0)
+            .radius(meridian_toolkit::style::control_radius(24.0))
             .background(color.map_or([0.0; 4], meridian_toolkit::color_of))
             .border(1.0, Paint::Foreground(0.15))
             .align(Align::Center, Align::Center);
@@ -1666,13 +1666,14 @@ pub fn flat_button(
     } else {
         10.0
     };
+    let metrics = meridian_toolkit::density_metrics();
     let button = overlay![row(content).spacing(6.0).margin(Insets {
         left: sides,
         right: sides,
         ..Insets::default()
     })]
-    .min_size(34.0, 34.0)
-    .radius(8.0)
+    .min_size(metrics.regular_button, metrics.regular_button)
+    .radius(metrics.regular_button_radius)
     .hover_background(Paint::Foreground(0.07))
     .pressed_background(Paint::Foreground(0.16))
     .on_press(pressed)
@@ -1736,9 +1737,10 @@ pub fn launcher_icon_row() -> View<Shown> {
             }
         });
     }));
+    let metrics = meridian_toolkit::density_metrics();
     let choose = overlay![image.align(Align::Center, Align::Center)]
-        .min_size(34.0, 34.0)
-        .radius(8.0)
+        .min_size(metrics.regular_button, metrics.regular_button)
+        .radius(metrics.regular_button_radius)
         .hover_background(Paint::Foreground(0.07))
         .pressed_background(Paint::Foreground(0.16))
         .tooltip(tr!("choose-image"))

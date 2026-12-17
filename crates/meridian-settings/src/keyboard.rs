@@ -25,7 +25,6 @@ use crate::{
 
 const ADD_WIDTH: f32 = 420.0;
 const ADD_HEIGHT: f32 = 480.0;
-const LAYOUT: f32 = 44.0;
 /// The milliseconds before a held key repeats, and between repeats.
 const DELAY: (f64, f64) = (100.0, 2000.0);
 const INTERVAL: (f64, f64) = (10.0, 110.0);
@@ -280,6 +279,8 @@ impl Page for Keyboard {
         let search = self.adding.as_ref()?;
         let offered = self.offered(search);
         let first = offered.first().map(|(_, id)| (*id).to_owned());
+        let row_height = meridian_toolkit::density_metrics().sidebar_row;
+        let row_radius = meridian_toolkit::style::control_radius(row_height);
         let list = column(offered.into_iter().map(|(description, id)| {
             overlay![
                 label(description)
@@ -291,8 +292,8 @@ impl Page for Keyboard {
                         ..Insets::default()
                     })
             ]
-            .min_size(0.0, LAYOUT)
-            .radius(8.0)
+            .min_size(0.0, row_height)
+            .radius(row_radius)
             .hover_background(Paint::Foreground(0.05))
             .pressed_background(Paint::Foreground(0.1))
             .on_press(Shown::Keyboard(Message::Add(id.to_owned())))

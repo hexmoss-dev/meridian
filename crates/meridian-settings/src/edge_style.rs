@@ -147,7 +147,7 @@ impl EdgeStyle {
             let color = parse_hex(&kept.color());
             let swatch = empty()
                 .min_size(24.0, 24.0)
-                .radius(6.0)
+                .radius(meridian_toolkit::style::control_radius(24.0))
                 .background(color.map_or([0.0; 4], color_of))
                 .border(1.0, Paint::Foreground(0.15))
                 .align(Align::Center, Align::Center);
