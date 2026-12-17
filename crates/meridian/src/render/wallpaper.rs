@@ -8,7 +8,7 @@ use meridian_vulkan::{Renderer, Texture, VulkanError};
 
 use super::{OutputElement, whole};
 use crate::{
-    geometry::{Buffer, Logical, Physical, Rectangle, Scale, Size, Transform},
+    geometry::{Buffer, Logical, Physical, Rectangle, Size, Transform},
     outputs::Output,
     renderer::{
         self,
@@ -221,17 +221,12 @@ pub fn warm_frosted(
 }
 
 /// An output's wallpaper as painted for its size and place in a layout
-/// spanning `bounds`, shown at `scale`, and over it, while `fading` is
-/// some, the wallpaper as it was that much.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the renderer, the output and the wallpaper with its fade"
-)]
+/// spanning `bounds`, and over it, while `fading` is some, the wallpaper as it
+/// was that much.
 pub fn elements(
     renderer: &mut Renderer,
     uploaded: &Uploaded,
     output: &Output,
-    scale: Scale<f64>,
     wallpaper: &Wallpaper,
     picture: Option<&Arc<Picture>>,
     bounds: Rectangle<i32, Logical>,
@@ -240,8 +235,7 @@ pub fn elements(
     let Some(painted) = painted(output, wallpaper, picture, bounds) else {
         return Ok(Vec::new());
     };
-    let geometry =
-        Rectangle::from_size(painted.area.size.to_f64().to_physical(scale).to_i32_round());
+    let geometry = Rectangle::from_size(painted.size);
     let mut drawn = drawn_of(output).borrow_mut();
     refresh(renderer, uploaded, &mut drawn, painted)?;
     if fading.is_none() {
@@ -558,7 +552,6 @@ mod tests {
             &mut renderer,
             &uploaded,
             &output,
-            Scale::from(1.0),
             &wallpaper,
             None,
             bounds,
@@ -606,5 +599,47 @@ mod tests {
         assert!(needs_frosted(&renderer, &output, true));
         assert!(warm_frosted(&mut renderer, &output, true).expect("re-warm after clear"));
         renderer.flush().expect("flush re-warmed blur");
+    }
+
+    #[test]
+    fn wallpaper_geometry_matches_exact_physical_mode_at_fractional_scales() {
+        use crate::outputs::{Mode, PhysicalProperties, Subpixel};
+
+        let mut renderer = renderer::open(None, false).expect("software Vulkan renderer");
+        let output = Output::new(
+            "DSI-1".to_owned(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: String::new(),
+                model: String::new(),
+                serial_number: String::new(),
+            },
+        );
+        let mode = Mode {
+            size: (1800, 2880).into(),
+            refresh: 120_000,
+        };
+        output.add_mode(mode);
+        output.set_preferred(mode);
+        for (transform, scale, expected) in [
+            (Transform::_90, 1.75, (2880, 1800)),
+            (Transform::_270, 2.75, (2880, 1800)),
+        ] {
+            output.change_current_state(Some(mode), Some(transform), Some(scale), None);
+            let bounds = crate::shell::output_area(&output);
+            let drawn = elements(
+                &mut renderer,
+                &Uploaded::default(),
+                &output,
+                &Wallpaper::default(),
+                None,
+                bounds,
+                None,
+            )
+            .expect("paint wallpaper");
+            assert_eq!(drawn.len(), 1);
+            assert_eq!(drawn[0].geometry, Rectangle::from_size(expected.into()));
+        }
     }
 }

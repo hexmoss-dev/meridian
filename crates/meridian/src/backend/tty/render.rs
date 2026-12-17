@@ -707,8 +707,10 @@ fn queue_screen_frame(
         return None;
     }
     let mut placed = None;
-    if plan.has_ahead {
-        let on_plane = screen.place_cursor(device, gpu, painted);
+    if plan.has_ahead
+        && let Some(ahead_cursor) = screen.plan_ahead_cursor(painted)
+    {
+        let on_plane = matches!(ahead_cursor, super::screen::CursorShown::At(..));
         let cursor = (!painted.cursor.is_empty()).then_some(!on_plane);
         let keep_painted = !screen.captures.is_empty() || plan.free;
         let elements = select_frame_elements(painted, on_plane, keep_painted);
@@ -718,7 +720,14 @@ fn queue_screen_frame(
                 at: plan.at,
                 cursor,
             };
-            if screen.queue_ahead(gpu, elements, plan.clear, plan.logging, drawing) {
+            if screen.queue_ahead(
+                gpu,
+                elements,
+                plan.clear,
+                plan.logging,
+                drawing,
+                ahead_cursor,
+            ) {
                 return Some(QueuedFrame {
                     direct: false,
                     placed,
@@ -761,7 +770,24 @@ fn queue_screen_frame(
             at: plan.at,
             cursor,
         };
-        screen.queue(gpu, device, elements, plan.clear, plan.logging, drawing)
+        let ok = screen.queue(gpu, device, elements, plan.clear, plan.logging, drawing);
+        if !ok && on_plane && screen.is_failing() && screen.cursor_shown() {
+            // Cursor-plane placement was rejected by the card; fall back to compositing it.
+            screen.disable_cursor_plane();
+            let fallback = Drawing {
+                at: plan.at,
+                cursor: Some(true),
+            };
+            return screen.queue(
+                gpu,
+                device,
+                painted.elements.clone(),
+                plan.clear,
+                plan.logging,
+                fallback,
+            );
+        }
+        ok
     });
     queued.then_some(QueuedFrame { direct, placed })
 }

@@ -1,8 +1,9 @@
 use super::{
-    commit::signal_needs_modeset,
+    commit::{crtc_color_resets, plane_rotation_reset, signal_needs_modeset},
     cursor::{
-        CursorFit, FitResult, cursor_cache_matches, cursor_hold_active, cursor_moved_in_bounds,
-        cursor_plane_allowed, cursor_size_for, cursor_sizes, fit_cursor_state, unheld_cursor_moved,
+        CursorFit, FitResult, cursor_cache_matches, cursor_hold_active, cursor_in_bounds,
+        cursor_moved_in_bounds, cursor_plane_allowed, cursor_size_for, cursor_sizes,
+        fit_cursor_state, unheld_cursor_moved,
     },
     direct::direct_source_rect,
     swapchain::{CandidateError, raw_damage_bounds, select_swapchain},
@@ -777,4 +778,53 @@ fn vrr_toggle_requires_modeset_once_cached_for_crtc() {
     assert!(!signal_needs_modeset(&committed, &wanted, false, |_| true));
     assert!(signal_needs_modeset(&committed, &wanted, true, |_| true));
     assert!(!signal_needs_modeset(&wanted, &wanted, true, |_| true));
+}
+
+#[test]
+fn rotated_panel_edge_cursor_detects_negative_crtc_coordinates() {
+    let panel = Size::<i32, Physical>::from((1800, 2880));
+    let side = Size::<i32, Physical>::from((64, 64));
+    // Visible cursor near right edge of 2880x1800 landscape (Transform::_90) yields negative CRTC_Y.
+    let at_right = on_panel(Point::from((2850, 200)), side, Transform::_90, panel);
+    assert!(at_right.y < 0);
+    assert!(!cursor_in_bounds(at_right, (64, 64), (1800, 2880)));
+
+    let centered = on_panel(Point::from((1000, 500)), side, Transform::_90, panel);
+    assert!(cursor_in_bounds(centered, (64, 64), (1800, 2880)));
+}
+
+#[test]
+fn modeset_resets_mutable_plane_rotation_and_crtc_color_properties() {
+    use meridian_kms::{
+        Prop, Props,
+        drm::control::{from_u32, property},
+    };
+
+    let prop = |id, name: &str, kind, mutable| Prop {
+        name: name.to_owned(),
+        handle: from_u32(id).expect("prop handle"),
+        value: 0,
+        kind,
+        mutable,
+    };
+    let mutable_rot = Props::from(vec![prop(
+        1,
+        "rotation",
+        property::ValueType::Bitmask,
+        true,
+    )]);
+    let immutable_rot = Props::from(vec![prop(
+        2,
+        "rotation",
+        property::ValueType::Bitmask,
+        false,
+    )]);
+    assert_eq!(plane_rotation_reset(&mutable_rot), Some(1));
+    assert_eq!(plane_rotation_reset(&immutable_rot), None);
+
+    let crtc_props = Props::from(vec![
+        prop(3, "CTM", property::ValueType::Blob, true),
+        prop(4, "DEGAMMA_LUT", property::ValueType::Blob, false),
+    ]);
+    assert_eq!(crtc_color_resets(&crtc_props), vec!["CTM"]);
 }

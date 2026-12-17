@@ -2,7 +2,7 @@
 //! into a swapchain and queued to its primary plane, the signal it is sent
 //! beyond them, and when it showed what.
 
-mod commit;
+pub(super) mod commit;
 mod cursor;
 mod direct;
 mod frame;
@@ -221,6 +221,7 @@ impl Scanned {
     fn laid_out_as(&self, other: &Self) -> bool {
         let (this, that) = (&self.held.dmabuf, &other.held.dmabuf);
         self.src == other.src
+            && self.held.encoding == other.held.encoding
             && this.size() == that.size()
             && this.format() == that.format()
             && this
@@ -245,7 +246,7 @@ const OPAQUE_FOURCCS: [u32; 6] = [
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CursorShown {
+pub(crate) enum CursorShown {
     Unknown,
     Off,
     At(usize, Point<i32, Physical>),
@@ -265,6 +266,8 @@ pub(super) struct Ahead {
     ended: vulkan::Ended,
     drawing: Drawing,
     transform: Transform,
+    /// Cursor plane state staged for when this frame commits.
+    cursor: CursorShown,
     /// How it came to be, for the pacing log once it is shown.
     pub flip: Flip,
     /// Covering fullscreen window and frame count recorded with this frame.
@@ -742,8 +745,18 @@ impl Screen {
         }
     }
 
+    /// Whether the most recent atomic commit failed.
+    pub fn is_failing(&self) -> bool {
+        self.failing
+    }
+
+    /// Takes the cursor off its hardware plane for the next commit.
+    pub fn disable_cursor_plane(&mut self) {
+        self.wanted_cursor = CursorShown::Off;
+    }
+
     /// Takes up what `objects`, read as the session came back, say of its
-    /// connector and of the planes another session left lit on its CRTC.
+    /// connector, CRTC, and of the planes another session left lit on its CRTC.
     pub fn read_again(&mut self, objects: &meridian_kms::Objects) {
         if let Some(connector) = objects
             .connectors
@@ -751,6 +764,17 @@ impl Screen {
             .find(|connector| connector.handle == self.connector.handle)
         {
             self.connector.props = connector.props.clone();
+            if !connector.modes.is_empty() {
+                self.connector.modes.clone_from(&connector.modes);
+                self.modes.clone_from(&connector.modes);
+            }
+        }
+        if let Some(crtc) = objects
+            .crtcs
+            .iter()
+            .find(|crtc| crtc.handle == self.crtc.handle)
+        {
+            self.crtc.props = crtc.props.clone();
         }
         self.left_lit = objects
             .planes

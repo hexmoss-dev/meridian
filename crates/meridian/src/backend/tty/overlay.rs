@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use meridian_kms::{Format, Framebuffer, KmsError, Plane, Request, drm::control::crtc};
 
-use super::screen::raw;
+use super::screen::{commit::reset_plane_rotation, raw};
 use crate::{
     geometry::{Physical, Rectangle},
     scene::{ClientBuffer, Id},
@@ -33,12 +33,32 @@ pub(super) struct OnPlane {
 
 impl OnPlane {
     fn laid_out_as(&self, other: &Self) -> bool {
-        self.format == other.format && self.src == other.src && self.dst == other.dst
+        plane_layout_matches(
+            (self.format, self.src, self.dst, self.held.encoding),
+            (other.format, other.src, other.dst, other.held.encoding),
+        )
     }
 
     fn same_as(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.framebuffer, &other.framebuffer) && self.laid_out_as(other)
     }
+}
+
+fn plane_layout_matches(
+    first: (
+        Format,
+        [u64; 4],
+        Rectangle<i32, Physical>,
+        meridian_vulkan::Encoding,
+    ),
+    second: (
+        Format,
+        [u64; 4],
+        Rectangle<i32, Physical>,
+        meridian_vulkan::Encoding,
+    ),
+) -> bool {
+    first == second
 }
 
 pub(super) struct Overlay {
@@ -196,6 +216,9 @@ impl Overlay {
         };
         request.set(plane, props, "FB_ID", raw(on.framebuffer.handle()))?;
         request.set(plane, props, "CRTC_ID", raw(crtc))?;
+        if all {
+            reset_plane_rotation(request, &self.plane)?;
+        }
         if let Some(zpos) = self.zpos {
             request.set(plane, props, "zpos", zpos)?;
         }
@@ -539,5 +562,41 @@ mod tests {
         overlay.forget_queued();
         assert!(overlay.changed());
         assert!(!overlay.is_off());
+    }
+
+    #[test]
+    fn overlay_layout_comparison_includes_yuv_color_encoding() {
+        use meridian_vulkan::{Encoding, Matrix};
+
+        let format = Format {
+            fourcc: u32::from_le_bytes(*b"NV12"),
+            modifier: 0,
+        };
+        let src = [0, 0, 1920 << 16, 1080 << 16];
+        let dst = Rectangle::from_size((1920, 1080).into());
+        let bt601 = Encoding {
+            matrix: Matrix::Bt601,
+            full_range: false,
+        };
+        let bt709 = Encoding {
+            matrix: Matrix::Bt709,
+            full_range: false,
+        };
+        let bt709_full = Encoding {
+            matrix: Matrix::Bt709,
+            full_range: true,
+        };
+        assert!(plane_layout_matches(
+            (format, src, dst, bt709),
+            (format, src, dst, bt709)
+        ));
+        assert!(!plane_layout_matches(
+            (format, src, dst, bt601),
+            (format, src, dst, bt709)
+        ));
+        assert!(!plane_layout_matches(
+            (format, src, dst, bt709),
+            (format, src, dst, bt709_full)
+        ));
     }
 }

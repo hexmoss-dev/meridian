@@ -13,7 +13,7 @@ use tracing::warn;
 use wayland_server::protocol::wl_surface::WlSurface;
 
 use crate::{
-    geometry::{Logical, Point},
+    geometry::{Logical, Point, Size},
     scene::Pixels,
 };
 
@@ -51,8 +51,10 @@ struct Shape {
 #[derive(Debug)]
 pub struct Frame {
     pub buffer: Pixels,
+    /// Logical size the cursor draws at.
+    pub size: Size<f64, Logical>,
     /// Where in the image the pointer is.
-    pub hotspot: Point<i32, Logical>,
+    pub hotspot: Point<f64, Logical>,
     delay: Duration,
 }
 
@@ -237,10 +239,10 @@ impl Cursor {
             .and_then(|content| xcursor::parser::parse_xcursor(&content))
             .filter(|images| !images.is_empty());
         let frames = match images {
-            Some(images) => frames(&images, pixels, self.scale),
+            Some(images) => frames(&images, self.size, pixels, self.scale),
             None if icon == CursorIcon::Default => {
                 warn!("the cursor theme has no arrow; drawing one");
-                vec![arrow(pixels, self.scale)]
+                vec![arrow(self.size, pixels, self.scale)]
             }
             None => return,
         };
@@ -248,12 +250,18 @@ impl Cursor {
     }
 }
 
-fn frames(images: &[xcursor::parser::Image], pixels: u32, scale: i32) -> Vec<Frame> {
+fn frames(
+    images: &[xcursor::parser::Image],
+    target_size: u32,
+    pixels: u32,
+    scale: i32,
+) -> Vec<Frame> {
     let nearest = images
         .iter()
         .map(|image| image.size)
         .min_by_key(|&size| size.abs_diff(pixels))
         .unwrap_or(pixels);
+    let effective_scale = f64::from(nearest.max(1)) / f64::from(target_size.max(1));
     images
         .iter()
         .filter(|image| image.size == nearest)
@@ -266,16 +274,23 @@ fn frames(images: &[xcursor::parser::Image], pixels: u32, scale: i32) -> Vec<Fra
                 (image.width.cast_signed(), image.height.cast_signed()),
                 scale,
             ),
-            hotspot: Point::from((image.xhot.cast_signed(), image.yhot.cast_signed()))
-                .downscale(scale),
+            size: Size::from((
+                f64::from(image.width) / effective_scale,
+                f64::from(image.height) / effective_scale,
+            )),
+            hotspot: Point::from((
+                f64::from(image.xhot) / effective_scale,
+                f64::from(image.yhot) / effective_scale,
+            )),
             delay: Duration::from_millis(u64::from(image.delay)),
         })
         .collect()
 }
 
-fn arrow(pixels: u32, scale: i32) -> Frame {
+fn arrow(target_size: u32, pixels: u32, scale: i32) -> Frame {
     let side = pixels.clamp(1, 256);
     let pixmap = drawn_arrow(side);
+    let target = f64::from(target_size.max(1));
     let side = side.cast_signed();
     Frame {
         // tiny-skia's premultiplied RGBA, byte by byte.
@@ -285,7 +300,8 @@ fn arrow(pixels: u32, scale: i32) -> Frame {
             (side, side),
             scale,
         ),
-        hotspot: Point::from((1, 1)),
+        size: Size::from((target, target)),
+        hotspot: Point::from((target / 24.0, target / 24.0)),
         delay: Duration::ZERO,
     }
 }
@@ -344,5 +360,26 @@ mod tests {
         let edge = pixel(2, 20);
         assert_eq!((edge.red(), edge.alpha()), (0, 255));
         assert_eq!(pixel(40, 8).alpha(), 0, "nothing beside it");
+    }
+
+    #[test]
+    fn xcursor_frames_preserve_fractional_hotspot_and_scale_to_target_size() {
+        let image = xcursor::parser::Image {
+            size: 48,
+            width: 48,
+            height: 48,
+            xhot: 15,
+            yhot: 9,
+            delay: 0,
+            pixels_rgba: vec![0; 48 * 48 * 4],
+            pixels_argb: Vec::new(),
+        };
+        let exact = frames(std::slice::from_ref(&image), 24, 48, 2);
+        assert_eq!(exact[0].size, Size::from((24.0, 24.0)));
+        assert_eq!(exact[0].hotspot, Point::from((7.5, 4.5)));
+
+        let scaled = frames(std::slice::from_ref(&image), 32, 64, 2);
+        assert_eq!(scaled[0].size, Size::from((32.0, 32.0)));
+        assert_eq!(scaled[0].hotspot, Point::from((10.0, 6.0)));
     }
 }

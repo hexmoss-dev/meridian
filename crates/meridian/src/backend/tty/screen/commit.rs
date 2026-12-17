@@ -4,7 +4,10 @@ use std::{
     time::Instant,
 };
 
-use meridian_kms::{Commit, Device, KmsError, Request, drm::control::framebuffer};
+use meridian_kms::{
+    Commit, Device, KmsError, Plane, Request,
+    drm::control::{framebuffer, property},
+};
 use meridian_vulkan as vulkan;
 
 use super::{
@@ -421,6 +424,7 @@ impl Screen {
             request.set(crtc, crtc_props, "MODE_ID", blob.id())?;
             blobs.push(blob);
             request.set(crtc, crtc_props, "ACTIVE", 1)?;
+            reset_crtc_color(request, crtc, crtc_props)?;
             for plane in &self.left_lit {
                 request.set(plane.handle, &plane.props, "FB_ID", 0)?;
                 request.set(plane.handle, &plane.props, "CRTC_ID", 0)?;
@@ -435,10 +439,11 @@ impl Screen {
             return Ok(blobs);
         };
         let (plane, props) = (self.plane.handle, &self.plane.props);
-        if before.is_none()
-            && let Some(primary_zpos) = Zpos::of(&self.plane).filter(|zpos| zpos.mutable)
-        {
-            request.set(plane, props, "zpos", primary_zpos.base())?;
+        if before.is_none() {
+            reset_plane_rotation(request, &self.plane)?;
+            if let Some(primary_zpos) = Zpos::of(&self.plane).filter(|zpos| zpos.mutable) {
+                request.set(plane, props, "zpos", primary_zpos.base())?;
+            }
         }
         request.set(plane, props, "FB_ID", raw(framebuffer))?;
         request.set(plane, props, "CRTC_ID", raw(crtc))?;
@@ -569,6 +574,44 @@ impl Screen {
         self.retired.clear();
         Ok(())
     }
+}
+
+/// Linux DRM `DRM_MODE_ROTATE_0` bitmask value (`1 << 0`).
+const DRM_MODE_ROTATE_0: u64 = 1;
+
+pub(super) fn plane_rotation_reset(props: &meridian_kms::Props) -> Option<u64> {
+    props
+        .get("rotation")
+        .filter(|prop| prop.mutable && prop.kind == property::ValueType::Bitmask)
+        .map(|_| DRM_MODE_ROTATE_0)
+}
+
+pub(in super::super) fn reset_plane_rotation(
+    request: &mut Request,
+    plane: &Plane,
+) -> Result<(), KmsError> {
+    if let Some(value) = plane_rotation_reset(&plane.props) {
+        request.set(plane.handle, &plane.props, "rotation", value)?;
+    }
+    Ok(())
+}
+
+pub(super) fn crtc_color_resets(props: &meridian_kms::Props) -> Vec<&'static str> {
+    ["CTM", "DEGAMMA_LUT"]
+        .into_iter()
+        .filter(|name| props.get(name).is_some_and(|prop| prop.mutable))
+        .collect()
+}
+
+pub(super) fn reset_crtc_color(
+    request: &mut Request,
+    crtc: meridian_kms::drm::control::crtc::Handle,
+    props: &meridian_kms::Props,
+) -> Result<(), KmsError> {
+    for name in crtc_color_resets(props) {
+        request.set(crtc, props, name, 0)?;
+    }
+    Ok(())
 }
 
 pub(super) fn signal_needs_modeset(

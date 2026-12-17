@@ -13,7 +13,7 @@ use super::{
         overlay::Overlay,
         picture,
     },
-    Ahead, Drawing, Primary, Queued, Screen,
+    Ahead, CursorShown, Drawing, Primary, Queued, Screen,
     swapchain::copied,
 };
 use crate::{
@@ -63,8 +63,10 @@ impl Screen {
             }
         }
         // Taken in and drawn, a format the card calls invalid is the
-        // card's to refuse.
-        if !self.proven && error.os_error() == Some(libc::EINVAL) {
+        // card's to refuse, unless a cursor or overlay plane may have caused it.
+        let primary_only = !matches!(self.wanted_cursor, CursorShown::At(..))
+            && self.overlays.iter().all(|overlay| overlay.wanted.is_none());
+        if !self.proven && primary_only && error.os_error() == Some(libc::EINVAL) {
             self.refused.push(swapchain.format());
             self.swapchain = None;
         }
@@ -218,13 +220,14 @@ impl Screen {
     /// Draws what changed into a free buffer for the refresh after the one
     /// a frame is queued for, to be committed once that one is shown:
     /// whether there was anything to draw.
-    pub fn queue_ahead(
+    pub(crate) fn queue_ahead(
         &mut self,
         gpu: &mut Gpu,
         elements: Vec<OutputElement>,
         clear: [f32; 4],
         logging: bool,
         drawing: Drawing,
+        cursor: CursorShown,
     ) -> bool {
         let Some((slot, age)) = self.swapchain.as_ref().and_then(Swapchain::acquire) else {
             return false;
@@ -264,6 +267,7 @@ impl Screen {
             ended,
             drawing,
             transform,
+            cursor,
             flip: Flip::new(Instant::now()),
             game: None,
             feedback: None,
@@ -286,6 +290,8 @@ impl Screen {
         }
         let primary = Primary::Slot(ahead.slot);
         let fence = ahead.ended.sync_file();
+        let previous_cursor = self.wanted_cursor;
+        self.wanted_cursor = ahead.cursor;
         let committed = self.commit(
             device,
             &primary,
@@ -308,6 +314,7 @@ impl Screen {
                 true
             }
             Err(error) => {
+                self.wanted_cursor = previous_cursor;
                 swapchain.forget_ahead();
                 if !std::mem::replace(&mut self.failing, true) {
                     warn!(

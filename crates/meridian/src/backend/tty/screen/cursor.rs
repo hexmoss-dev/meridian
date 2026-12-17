@@ -5,7 +5,8 @@ use std::{
 };
 
 use meridian_kms::{
-    Commit, Device, Format, KmsError, MOD_LINEAR, Plane, Request, Swapchain, drm::control::crtc,
+    Commit, Device, Format, KmsError, MOD_LINEAR, Plane, Request, Swapchain,
+    drm::control::{crtc, framebuffer},
 };
 use meridian_vulkan::{self as vulkan, Texture};
 use tracing::warn;
@@ -18,7 +19,9 @@ use super::{
         pacing::direct_lead,
         picture::unchanged,
     },
-    AR24, CursorPlane, CursorShown, Screen, on_panel, raw, renders,
+    AR24, CursorPlane, CursorShown, Screen,
+    commit::reset_plane_rotation,
+    on_panel, raw, renders,
     swapchain::import_all,
 };
 use crate::{
@@ -366,8 +369,66 @@ impl Screen {
         };
         let (across, down) = mode.size();
         let display = Size::from((i32::from(across), i32::from(down)));
-        self.wanted_cursor = CursorShown::At(slot, on_panel(area.loc, side, turn, display));
+        let at = on_panel(area.loc, side, turn, display);
+        if !cursor_in_bounds(at, (width, height), mode.size()) {
+            let accepted = self.committed.is_some()
+                && takes_cursor_at(
+                    device,
+                    self.crtc.handle,
+                    &cursor.plane,
+                    cursor.swapchain.slot(slot).framebuffer(),
+                    (width, height),
+                    at,
+                ) == Some(true);
+            if !accepted {
+                cursor.fence = None;
+                return false;
+            }
+        }
+        self.wanted_cursor = CursorShown::At(slot, at);
         true
+    }
+
+    /// Computes cursor plane placement for a frame drawn ahead without mutating
+    /// live cursor state, swapchain, or fences while the current flip is in flight.
+    /// Returns `None` when a shape/size/bounds change requires waiting for commit.
+    pub(crate) fn plan_ahead_cursor(&self, painted: &Painted) -> Option<CursorShown> {
+        let shown = &painted.elements[painted.cursor.clone()];
+        if !cursor_plane_allowed(shown.is_empty(), self.captured) {
+            return Some(CursorShown::Off);
+        }
+        let CursorShown::At(slot, _) = self.committed_cursor else {
+            return None;
+        };
+        let (cursor, mode) = (self.cursor.as_ref()?, self.wanted.mode?);
+        let area = shown
+            .iter()
+            .map(|element| element.geometry)
+            .reduce(Rectangle::merge)?;
+        let turn = self.output.current_transform();
+        if !cursor_cache_matches(cursor.turn, turn, cursor.target, self.target) {
+            return None;
+        }
+        let (width, height) = cursor.swapchain.size();
+        let side = turn.transform_size(Size::<i32, Physical>::from((
+            width.cast_signed(),
+            height.cast_signed(),
+        )));
+        if area.size.w > side.w || area.size.h > side.h {
+            return None;
+        }
+        let origin = Point::default() - area.loc;
+        let image: Vec<OutputElement> = shown
+            .iter()
+            .map(|element| element.bare().moved(origin))
+            .collect();
+        if !unchanged(&cursor.images[slot], &image) {
+            return None;
+        }
+        let (across, down) = mode.size();
+        let display = Size::from((i32::from(across), i32::from(down)));
+        let at = on_panel(area.loc, side, turn, display);
+        cursor_in_bounds(at, (width, height), mode.size()).then_some(CursorShown::At(slot, at))
     }
 
     pub(super) fn build_cursor(
@@ -404,6 +465,9 @@ impl Screen {
         request.set(plane, props, "CRTC_Y", i64::from(at.y).cast_unsigned())?;
         request.set(plane, props, "CRTC_W", u64::from(width))?;
         request.set(plane, props, "CRTC_H", u64::from(height))?;
+        if all {
+            reset_plane_rotation(request, &cursor.plane)?;
+        }
         if (all || !matches!(self.committed_cursor, CursorShown::At(..)))
             && let Some(cursor_zpos) = Zpos::of(&cursor.plane).filter(|zpos| zpos.mutable)
             && let Some((low, high)) = cursor_zpos.range
@@ -539,18 +603,35 @@ fn takes_cursor(
     plane: &Plane,
     swapchain: &Swapchain,
 ) -> Option<bool> {
-    let (width, height) = swapchain.size();
+    takes_cursor_at(
+        device,
+        crtc,
+        plane,
+        swapchain.slot(0).framebuffer(),
+        swapchain.size(),
+        Point::default(),
+    )
+}
+
+fn takes_cursor_at(
+    device: &Device,
+    crtc: crtc::Handle,
+    plane: &Plane,
+    fb: framebuffer::Handle,
+    (width, height): (u32, u32),
+    at: Point<i32, Physical>,
+) -> Option<bool> {
     let (handle, props) = (plane.handle, &plane.props);
     let mut request = Request::new();
     let built = (|| {
-        request.set(handle, props, "FB_ID", raw(swapchain.slot(0).framebuffer()))?;
+        request.set(handle, props, "FB_ID", raw(fb))?;
         request.set(handle, props, "CRTC_ID", raw(crtc))?;
         request.set(handle, props, "SRC_X", 0)?;
         request.set(handle, props, "SRC_Y", 0)?;
         request.set(handle, props, "SRC_W", u64::from(width) << 16)?;
         request.set(handle, props, "SRC_H", u64::from(height) << 16)?;
-        request.set(handle, props, "CRTC_X", 0)?;
-        request.set(handle, props, "CRTC_Y", 0)?;
+        request.set(handle, props, "CRTC_X", i64::from(at.x).cast_unsigned())?;
+        request.set(handle, props, "CRTC_Y", i64::from(at.y).cast_unsigned())?;
         request.set(handle, props, "CRTC_W", u64::from(width))?;
         request.set(handle, props, "CRTC_H", u64::from(height))
     })();
@@ -579,6 +660,17 @@ pub(super) fn cursor_hold_active(last_pointer_move: Option<Instant>, now: Instan
     last_pointer_move.is_some_and(|at| now.saturating_duration_since(at) <= POINTER_HOLD_WINDOW)
 }
 
+pub(super) fn cursor_in_bounds(
+    at: Point<i32, Physical>,
+    cursor_size: (u32, u32),
+    mode_size: (u16, u16),
+) -> bool {
+    at.x >= 0
+        && at.y >= 0
+        && i64::from(at.x) + i64::from(cursor_size.0) <= i64::from(mode_size.0)
+        && i64::from(at.y) + i64::from(cursor_size.1) <= i64::from(mode_size.1)
+}
+
 pub(super) fn cursor_moved_in_bounds(
     committed: CursorShown,
     wanted: CursorShown,
@@ -589,16 +681,9 @@ pub(super) fn cursor_moved_in_bounds(
     else {
         return false;
     };
-    if prev_slot != next_slot {
-        return false;
-    }
-    let in_bounds = |at: Point<i32, Physical>| {
-        at.x >= 0
-            && at.y >= 0
-            && i64::from(at.x) + i64::from(cursor_size.0) <= i64::from(mode_size.0)
-            && i64::from(at.y) + i64::from(cursor_size.1) <= i64::from(mode_size.1)
-    };
-    in_bounds(prev) && in_bounds(next)
+    prev_slot == next_slot
+        && cursor_in_bounds(prev, cursor_size, mode_size)
+        && cursor_in_bounds(next, cursor_size, mode_size)
 }
 
 pub(super) fn cursor_plane_allowed(empty: bool, captured: Option<bool>) -> bool {
