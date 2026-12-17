@@ -751,9 +751,8 @@ impl Applets {
         if self.zones.is_none() {
             let (sender, owner) = (self.sender.clone(), self.owner);
             meridian_loop::spawn(async move {
-                if let Some(zones) = time_zones().await {
-                    sender.send(Shown::Applets(owner, Message::Listed(zones)));
-                }
+                let zones = time_zones().await;
+                sender.send(Shown::Applets(owner, Message::Listed(zones)));
             });
         }
     }
