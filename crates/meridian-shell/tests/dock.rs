@@ -4048,3 +4048,63 @@ fn transfers_pause_and_resume_round_trip() {
             .contains(&("Resume".to_owned(), "job-1".to_owned()))
     });
 }
+
+fn dock_tile_bounds(dock: &Dock, pred: impl Fn([u8; 3]) -> bool) -> Option<(i32, i32, i32, i32)> {
+    let (left, right) = dock.plate_ends();
+    let top = dock.dock_centre().1 - 50;
+    let image = dock.screenshot();
+    let mut bounds: Option<(i32, i32, i32, i32)> = None;
+    for y in top..dock.height {
+        for x in left..right {
+            if pred(image.pixel(x, y)) {
+                bounds = Some(match bounds {
+                    Some((x0, y0, x1, y1)) => (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),
+                    None => (x, y, x, y),
+                });
+            }
+        }
+    }
+    bounds
+}
+
+#[test]
+fn transfers_and_system_monitor_tiles_use_guide_square_squircle_geometry() {
+    const TILE: u32 = 0x1c_1c_20;
+    let dock = Dock::start_with(Dock::builder().config::<groups::Dock>(|dock| {
+        dock.icon_size = 64;
+        dock.applets = list(&["system-monitor", "transfers"]);
+    }));
+    let client = dock.session.session_bus().connect();
+    report_pausable_transfer(&client, "job-1", "running");
+
+    let is_accent = |p: [u8; 3]| i32::from(p[2]) > i32::from(p[0]) + 40;
+    let is_monitor = |p: [u8; 3]| close_to(p, TILE, 6);
+
+    wait_until("transfers tile drawn", || {
+        dock_tile_bounds(&dock, is_accent).is_some()
+    });
+    dock.settle();
+
+    let mon = dock_tile_bounds(&dock, is_monitor).expect("system monitor tile");
+    let tr = dock_tile_bounds(&dock, is_accent).expect("transfers tile");
+    let (mon_w, mon_h) = (mon.2 - mon.0 + 1, mon.3 - mon.1 + 1);
+    let (tr_w, tr_h) = (tr.2 - tr.0 + 1, tr.3 - tr.1 + 1);
+    assert!(
+        (mon_w - 52).abs() <= 2 && (mon_h - 52).abs() <= 2,
+        "system monitor tile must match 52x52 guide-square at icon_size=64, got {mon_w}x{mon_h}"
+    );
+    assert!(
+        (tr_w - 52).abs() <= 2 && (tr_h - 52).abs() <= 2,
+        "transfers tile must match 52x52 guide-square at icon_size=64, got {tr_w}x{tr_h}"
+    );
+    assert!(
+        ((mon.1 + mon.3) - (tr.1 + tr.3)).abs() <= 2,
+        "tiles must align vertically: monitor={mon:?} transfers={tr:?}"
+    );
+
+    let image = dock.screenshot();
+    assert!(!is_monitor(image.pixel(mon.0, mon.1)));
+    assert!(is_monitor(image.pixel(mon.0 + 6, mon.1 + 6)));
+    assert!(!is_accent(image.pixel(tr.0, tr.1)));
+    assert!(is_accent(image.pixel(tr.0 + 6, tr.1 + 6)));
+}
