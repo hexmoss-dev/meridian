@@ -333,6 +333,7 @@ impl State {
         if let Some((_, held)) = self.seat.touch.window.replace((slot, grab)) {
             self.let_go_of_window(held);
         }
+        self.update_hot_corner(self.shell.pointer);
     }
 
     pub(crate) fn take_finger_from_client(&mut self, slot: u32) {

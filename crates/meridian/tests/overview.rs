@@ -614,6 +614,109 @@ fn the_corner_is_left_to_a_fullscreen_window() {
     assert!(!overview.active());
 }
 
+fn rearm_and_push_corner(session: &Session) {
+    push(session, 40.0, 40.0);
+    push(session, -40.0, -40.0);
+    push(session, -40.0, -40.0);
+}
+
+#[test]
+fn dragging_a_window_into_the_top_left_corner_tiles_instead_of_opening_overview() {
+    let overview = Overview::start(false);
+    let session = &overview.session;
+    let id = overview.window("blue").id;
+    session.move_window(id, 200, 150);
+    session.settle();
+    let window = session.window(id);
+
+    session.request(Request::Pointer(PointerAction::MoveTo {
+        x: f64::from(window.x + 100),
+        y: f64::from(window.y + 20),
+    }));
+    session.request(Request::Pointer(PointerAction::Press(BTN_LEFT)));
+    push(session, -350.0, -250.0);
+    push(session, -50.0, -50.0);
+    assert!(!overview.active(), "hot corner opened during window drag");
+
+    session.request(Request::Pointer(PointerAction::Release(BTN_LEFT)));
+    session.settle();
+    assert!(!overview.active(), "hot corner opened on drag release");
+    let tiled = session.window(id);
+    assert_eq!(
+        (tiled.x, tiled.y, tiled.width, tiled.height),
+        (8, 8, (session.size.0 - 24) / 2, (session.size.1 - 24) / 2)
+    );
+
+    push(session, -50.0, -50.0);
+    assert!(
+        !overview.active(),
+        "hot corner fired after drag release without leaving corner"
+    );
+
+    rearm_and_push_corner(session);
+    assert!(overview.active(), "hot corner did not recover after rearm");
+}
+
+#[test]
+fn resizing_a_window_into_the_top_left_corner_leaves_overview_closed() {
+    let overview = Overview::start(false);
+    let session = &overview.session;
+    let id = overview.window("blue").id;
+    session.move_window(id, 100, 100);
+    session.settle();
+    let window = session.window(id);
+
+    session.request(Request::Pointer(PointerAction::MoveTo {
+        x: f64::from(window.x - 3),
+        y: f64::from(window.y - 3),
+    }));
+    session.request(Request::Pointer(PointerAction::Press(BTN_LEFT)));
+    push(session, -150.0, -150.0);
+    push(session, -50.0, -50.0);
+    assert!(!overview.active(), "hot corner opened during window resize");
+
+    session.request(Request::Pointer(PointerAction::Release(BTN_LEFT)));
+    session.settle();
+    let resized = session.window(id);
+    assert!(resized.x < window.x && resized.y < window.y);
+
+    push(session, -50.0, -50.0);
+    assert!(
+        !overview.active(),
+        "hot corner fired after resize release without leaving corner"
+    );
+
+    rearm_and_push_corner(session);
+    assert!(overview.active(), "hot corner did not recover after resize");
+}
+
+#[test]
+fn dragging_a_window_in_overview_into_the_top_left_corner_keeps_it_open() {
+    let overview = Overview::start(false);
+    let session = &overview.session;
+    overview.open();
+    let place = overview.place(overview.window("blue").id);
+
+    session.request(Request::Pointer(PointerAction::MoveTo {
+        x: f64::from(place.x + place.width / 2),
+        y: f64::from(place.y + place.height / 2),
+    }));
+    session.request(Request::Pointer(PointerAction::Press(BTN_LEFT)));
+    push(session, -1000.0, -1000.0);
+    push(session, -50.0, -50.0);
+    assert!(overview.active(), "hot corner closed overview during drag");
+
+    session.request(Request::Pointer(PointerAction::Release(BTN_LEFT)));
+    push(session, -50.0, -50.0);
+    assert!(overview.active(), "hot corner closed overview on release");
+
+    rearm_and_push_corner(session);
+    assert!(
+        !overview.active(),
+        "hot corner did not close overview after rearm"
+    );
+}
+
 fn in_strip(workspace: usize, point: (i32, i32)) -> (i32, i32) {
     in_strip_of(2, workspace, point)
 }

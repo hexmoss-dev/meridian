@@ -63,10 +63,19 @@ impl Default for HotCorner {
     }
 }
 
+impl HotCorner {
+    fn disarm(&mut self) {
+        self.pressure = 0.0;
+        self.since = None;
+        self.armed = false;
+    }
+}
+
 impl State {
     pub(crate) fn pointer_moved(&mut self, location: Point<f64, Logical>, time: InputTime) {
         self.seat_used();
         self.shell.pointer = location;
+        self.update_hot_corner(location);
         self.trail.push(time.instant(), location);
         if self.switcher_shown() {
             self.switcher_hover(location);
@@ -107,6 +116,7 @@ impl State {
         self.pointer_away = true;
         if let Some(home) = self.pointer_home.take() {
             self.shell.pointer = home;
+            self.update_hot_corner(home);
         }
         self.let_snap_layouts_go();
         self.overview_pointer_away();
@@ -215,21 +225,43 @@ impl State {
         self.cross_barriers(from, moved);
     }
 
-    fn push_corner(&mut self, at: Point<f64, Logical>, past: Point<f64, Logical>) {
-        let Some(output) = self
-            .shell
-            .outputs
-            .iter()
-            .find(|output| output_area(output).to_f64().contains(at))
-            .cloned()
-        else {
-            return;
-        };
-        let corner = output_area(&output).loc.to_f64();
+    fn hot_corner_blocked(&self) -> bool {
+        self.seat.pointer.is_grabbed()
+            || !self.seat.pointer.pressed().is_empty()
+            || self.pressed_button.is_some()
+            || self.seat.touch.holds_window()
+            || self.seat.touch.grab().is_some()
+            || self.overview_pressed()
+    }
+
+    pub(crate) fn update_hot_corner(
+        &mut self,
+        at: Point<f64, Logical>,
+    ) -> Option<(usize, Point<f64, Logical>)> {
+        let (index, corner) =
+            self.shell
+                .outputs
+                .iter()
+                .enumerate()
+                .find_map(|(index, output)| {
+                    let area = output_area(output).to_f64();
+                    area.contains(at).then_some((index, area.loc))
+                })?;
         if (at.x - corner.x).max(at.y - corner.y) > CORNER_REARM {
             self.hot_corner = HotCorner::default();
-            return;
+            return None;
         }
+        if self.hot_corner_blocked() {
+            self.hot_corner.disarm();
+            return None;
+        }
+        Some((index, corner))
+    }
+
+    fn push_corner(&mut self, at: Point<f64, Logical>, past: Point<f64, Logical>) {
+        let Some((index, corner)) = self.update_hot_corner(at) else {
+            return;
+        };
         let pushed = (-past.x).max(0.0) + (-past.y).max(0.0);
         let cornered = at.x < corner.x + 1.0 && at.y < corner.y + 1.0;
         if !self.hot_corner.armed
@@ -255,11 +287,12 @@ impl State {
             return;
         }
         hot.armed = false;
+        let output = &self.shell.outputs[index];
         let filled = self
             .shell
             .windows
             .iter()
-            .any(|window| window.covers(&output) && self.shell.shows(window));
+            .any(|window| window.covers(output) && self.shell.shows(window));
         if !self.locked() && !filled {
             self.toggle_overview();
         }
@@ -756,6 +789,7 @@ impl State {
     ) {
         if let Some(grab) = self.move_grab(id, start, by_touch) {
             self.set_pointer_grab(PointerGrab::Move(grab), serial, true);
+            self.update_hot_corner(self.shell.pointer);
         }
     }
 
@@ -789,6 +823,7 @@ impl State {
         if let Some(grab) = self.resize_grab(id, edges, start) {
             self.shell.cursor.hold(Some(grab.edges.cursor()));
             self.set_pointer_grab(PointerGrab::Resize(grab), serial, true);
+            self.update_hot_corner(self.shell.pointer);
         }
     }
 
@@ -1518,5 +1553,67 @@ mod tests {
 
         let _ = done_tx.send(());
         handle.join().expect("client thread");
+    }
+
+    fn headless_state() -> (EventLoop<'static, State>, State) {
+        let mut event_loop = EventLoop::try_new().expect("event loop");
+        let config = Config {
+            backend: BackendKind::Headless { outputs: 1 },
+            output_size: Some(Size::from((800, 600))),
+            settings: SettingsSource::Fixed,
+            ..Config::default()
+        };
+        let state = State::new(&config, &mut event_loop, false).expect("headless state");
+        (event_loop, state)
+    }
+
+    fn dummy_touch_move() -> crate::grabs::FingerGrab {
+        crate::grabs::FingerGrab::Move(MoveGrab {
+            start: (200.0, 100.0).into(),
+            window: WindowId(1),
+            origin: (150, 80).into(),
+            unfill: false,
+            by_touch: true,
+        })
+    }
+
+    #[test]
+    fn touch_window_drag_blocks_hot_corner_until_rearmed() {
+        let (_loop, mut state) = headless_state();
+        let time = InputTime::from_millis(10);
+        state.pointer_moved((5.0, 5.0).into(), time);
+        state.hold_window_by_finger(1, dummy_touch_move());
+
+        state.pointer_moved_by((-50.0, -50.0).into(), (-50.0, -50.0).into(), time);
+        assert!(!state.overview_active());
+
+        state.touch_up_of(1, time);
+        state.pointer_moved_by((-50.0, -50.0).into(), (-50.0, -50.0).into(), time);
+        assert!(!state.overview_active());
+
+        state.pointer_moved_by((40.0, 40.0).into(), (40.0, 40.0).into(), time);
+        state.pointer_moved_by((-40.0, -40.0).into(), (-40.0, -40.0).into(), time);
+        state.pointer_moved_by((-40.0, -40.0).into(), (-40.0, -40.0).into(), time);
+        assert!(state.overview_active());
+    }
+
+    #[test]
+    fn hot_corner_clears_prior_pressure_on_corner_drag_and_stays_armed_off_corner() {
+        let (_loop, mut state) = headless_state();
+        let time = InputTime::from_millis(10);
+        state.pointer_moved((0.0, 0.0).into(), time);
+        state.pointer_moved_by((-20.0, -20.0).into(), (-20.0, -20.0).into(), time);
+        assert!(!state.overview_active());
+
+        state.hold_window_by_finger(1, dummy_touch_move());
+        state.touch_up_of(1, time);
+        state.pointer_moved_by((-20.0, -20.0).into(), (-20.0, -20.0).into(), time);
+        assert!(!state.overview_active());
+
+        state.pointer_moved((400.0, 300.0).into(), time);
+        state.hold_window_by_finger(2, dummy_touch_move());
+        state.touch_up_of(2, time);
+        state.pointer_moved_by((-500.0, -400.0).into(), (-500.0, -400.0).into(), time);
+        assert!(state.overview_active());
     }
 }
