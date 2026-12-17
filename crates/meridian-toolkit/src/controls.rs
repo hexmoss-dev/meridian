@@ -718,7 +718,7 @@ fn level_fill<M: 'static>(share: f32, louder: bool, height: f32) -> View<M> {
         .animate(Spring::QUICK);
     crate::overlay![fill]
         .min_size(0.0, height)
-        .radius(LEVEL_RADIUS.min(height / 2.0))
+        .radius(LEVEL_RADIUS.min(meridian_style::control_radius(height)))
         .clip()
         .into()
 }
@@ -1849,6 +1849,34 @@ mod tests {
         assert_eq!(widths(&louder, dark.accent.soft), [] as [f32; 0]);
         let silent: f32 = widths(&drawn(0.0), dark.accent.soft).iter().sum();
         assert_eq!(silent, 0.0, "nothing filled at none");
+    }
+
+    #[test]
+    fn level_fill_keeps_squircle_radii_at_compact_heights() {
+        for (scale, expected) in [
+            (1.0_f32, meridian_style::control_radius(20.0)),
+            (1.5_f32, 20.0 / (2.0 * meridian_style::CONTINUOUS)),
+        ] {
+            let styled = Style::new(Choices {
+                corner_scale: scale,
+                ..Choices::default()
+            });
+            let view = super::level_slider(
+                (empty(), "Volume".to_owned()),
+                None,
+                (0.5, 1.0),
+                20.0,
+                |_, _| (),
+            )
+            .styled_in(&styled);
+            let node = crate::draw::drawn(view, 150.0, 20.0);
+            let bar = &node.children[0];
+            let drawn_r = bar.look.drawn_radii(bar.place.width, bar.place.height)[0];
+            assert!(
+                (drawn_r - expected).abs() < 1e-4,
+                "scale={scale}: expected squircle radius {expected}, got {drawn_r}"
+            );
+        }
     }
 
     #[test]
