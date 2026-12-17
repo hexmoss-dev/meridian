@@ -23,7 +23,11 @@ pub fn reach(halvings: u32, spread: f32) -> i32 {
     if halvings == 0 {
         (spread.max(0.0) * 3.0).ceil() as i32 + 1
     } else {
-        2 << halvings
+        let halvings = halvings.min(16);
+        // Down passes tap levels 0..halvings-1 and up passes tap levels
+        // halvings..1, each reaching spread + 0.5 bilinear texels at its level.
+        let taps = (3_i32 << halvings) - 3;
+        ((f64::from(spread.max(0.0)) + 0.5) * f64::from(taps)).ceil() as i32 + 1
     }
 }
 
@@ -108,6 +112,10 @@ mod tests {
         assert!(near(thinned(3, 0.0, 2.0), (4, 1.0)));
         assert!(near(thinned(3, 1.0, 2.0), (0, 2.5)));
         assert!(reach(0, 2.5) >= 8);
+        assert!(reach(3, 1.0) >= 32);
+        assert!(reach(4, 1.0) >= 68);
+        assert!(reach(5, 1.0) >= 140);
+        assert!(reach(4, 0.5) < reach(4, 1.0));
     }
 
     #[test]

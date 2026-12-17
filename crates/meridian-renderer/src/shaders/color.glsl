@@ -13,10 +13,11 @@ uniform float tf_power;
 // content's peak.
 uniform vec3 source_lum;
 uniform vec3 output_lum;
+// Luminance weights (CIE Y row) of the output primaries for gamut mapping.
+uniform vec3 output_luma;
 // From the source's linear RGB to the output's.
 uniform mat3 to_output;
 
-const vec3 SRGB_LUMA = vec3(0.2126, 0.7152, 0.0722);
 const vec3 BT2020_LUMA = vec3(0.2627, 0.6780, 0.0593);
 
 bool is(float code) {
@@ -113,10 +114,6 @@ vec3 eased(vec3 shown, float brightest, float white) {
     return shown * (eased / top);
 }
 
-vec3 output_luma_weights() {
-    return output_lum.y > 100.0 ? BT2020_LUMA : SRGB_LUMA;
-}
-
 vec3 gamut_map_low(vec3 rgb, vec3 luma_weights) {
     float min_c = min(rgb.r, min(rgb.g, rgb.b));
     if (min_c >= 0.0)
@@ -147,9 +144,8 @@ vec4 convert(vec4 color) {
     float low = source_lum.x;
     vec3 relative = (light(color.rgb / color.a) - low) / (source_lum.z - low);
     float white = (output_lum.z - output_lum.x) / (output_lum.y - output_lum.x);
-    vec3 luma_weights = output_luma_weights();
-    vec3 shown = gamut_map_low(to_output * relative * white, luma_weights);
+    vec3 shown = gamut_map_low(to_output * relative * white, output_luma);
     float brightest = (source_lum.y - low) / (source_lum.z - low) * white;
-    shown = clamp(gamut_map_high(eased(shown, brightest, white), luma_weights), 0.0, 1.0);
+    shown = clamp(gamut_map_high(eased(shown, brightest, white), output_luma), 0.0, 1.0);
     return vec4(pow(shown, vec3(1.0 / 2.2)) * color.a, color.a);
 }
