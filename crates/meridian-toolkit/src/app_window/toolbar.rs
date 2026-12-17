@@ -19,9 +19,10 @@ use super::{
 };
 
 /// A widget that can sit in a page's toolbar ([`Page::leading`],
-/// [`Page::action`], or [`Body::action`](super::Body::action)). [`Button`] is
-/// styled for the toolbar automatically; other widgets such as segmented
-/// toggles or fields are placed as given.
+/// [`Page::action`], [`Body::action`](super::Body::action), or
+/// [`capsule`](crate::capsule)). [`Button`] is styled for the toolbar
+/// automatically; other widgets such as segmented toggles or fields are placed
+/// as given.
 pub trait ToolbarItem<M> {
     /// Converts this widget into a toolbar-ready [`View`].
     fn into_toolbar_item(self) -> View<M>;
@@ -88,6 +89,24 @@ impl<M> ToolbarItem<M> for crate::widgets::Stack<M> {
 }
 
 impl<M> ToolbarItem<M> for crate::widgets::Overlay<M> {
+    fn into_toolbar_item(self) -> View<M> {
+        self.into()
+    }
+}
+
+impl<M> ToolbarItem<M> for crate::Avatar<M> {
+    fn into_toolbar_item(self) -> View<M> {
+        self.into()
+    }
+}
+
+impl<M> ToolbarItem<M> for crate::widgets::Path<M> {
+    fn into_toolbar_item(self) -> View<M> {
+        self.into()
+    }
+}
+
+impl<M: 'static> ToolbarItem<M> for crate::rows::SpinButton<M> {
     fn into_toolbar_item(self) -> View<M> {
         self.into()
     }

@@ -737,3 +737,17 @@ fn a_sections_heading_hides_the_rows_going_by_under_it() {
     })
     .unwrap();
 }
+
+#[test]
+fn capsule_accepts_toolbar_items_and_button_exposes_on_toolbar() {
+    use meridian_toolkit::{capsule, dropdown, icon, icon_button, label, row};
+
+    let _explicit = icon_button::<()>("document-edit-symbolic", "Edit").on_toolbar();
+    let _plain = capsule([icon_button::<()>("document-edit-symbolic", "Edit")]);
+    let _suggested = capsule([icon_button::<()>("document-edit-symbolic", "Edit").suggested()]);
+    let _view = capsule([empty::<()>()]);
+    let _label = capsule([label::<()>("1/3")]);
+    let _icon = capsule([icon::<()>("emblem-ok-symbolic", 16.0)]);
+    let _row = capsule([row![label::<()>("A")]]);
+    let _dropdown = capsule([dropdown(["A", "B"], 0, |_| ())]);
+}
