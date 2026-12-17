@@ -6,7 +6,10 @@ use std::{
     ptr,
 };
 
-use super::{AV_NOPTS_VALUE, Api, AvcodecError, FrameFields, SendStatus, Session, load_symbol};
+use super::{
+    AV_NOPTS_VALUE, Api, AvBufferRefHead, AvChannelLayout, AvCodecParametersHead, AvcodecError,
+    FrameFields, SendStatus, Session, load_symbol,
+};
 
 /// `AV_INPUT_BUFFER_PADDING_SIZE` since `libavcodec` 58: bytes past the end
 /// of `extradata` that decoders may read.
@@ -18,33 +21,6 @@ const MAX_EXTRADATA_BYTES: usize = 1 << 20;
 const MAX_CHANNELS: usize = 64;
 /// Most samples per channel in one decoded frame (a FLAC block is at most 65535).
 const MAX_FRAME_SAMPLES: usize = 1 << 16;
-
-/// The leading `AVCodecParameters` fields, unchanged since `libavcodec` 57.
-#[repr(C)]
-struct AvCodecParametersHead {
-    codec_type: c_int,
-    codec_id: c_int,
-    codec_tag: u32,
-    extradata: *mut u8,
-    extradata_size: c_int,
-}
-
-/// `AVChannelLayout` (`libavutil` 57.24 and later).
-#[repr(C)]
-struct AvChannelLayout {
-    order: c_int,
-    nb_channels: c_int,
-    mask: u64,
-    opaque: *mut c_void,
-}
-
-/// `AVBufferRef` (`libavutil` 57 and later, where `size` is `size_t`).
-#[repr(C)]
-struct AvBufferRefHead {
-    buffer: *mut c_void,
-    data: *mut u8,
-    size: usize,
-}
 
 /// Entry points the audio decoder needs beyond the shared decoder API; they
 /// exist from `libavutil` 57.24 (`av_opt_get_chlayout`) on.
@@ -246,7 +222,7 @@ impl SampleKind {
 
 /// An audio decoder from runtime-loaded `libavcodec`, producing interleaved
 /// `f32` samples in the stream's own channel count.
-pub(crate) struct AvcodecAudio {
+pub struct AvcodecAudio {
     session: Session,
     audio: &'static AudioApi,
     sample_rate: u32,
@@ -273,6 +249,38 @@ impl AvcodecAudio {
                 audio.set_extradata(ctx, extradata)
             }
         })?;
+        let (opened_rate, opened_channels) = audio.format(session.ctx)?;
+        Ok(Self {
+            session,
+            audio,
+            sample_rate: if opened_rate == 0 {
+                sample_rate
+            } else {
+                opened_rate
+            },
+            channels: if opened_channels == 0 {
+                channels
+            } else {
+                opened_channels
+            },
+        })
+    }
+
+    /// Opens the decoder for `codec_id` configured from a demuxer's `AVCodecParameters`.
+    ///
+    /// # Safety
+    /// `codecpar` must point to a valid `AVCodecParameters` matching `avcodec_major`.
+    pub(crate) unsafe fn open_from_parameters(
+        codec_id: c_int,
+        codecpar: *const c_void,
+        avcodec_major: u32,
+        sample_rate: u32,
+        channels: usize,
+    ) -> Result<Self, AvcodecError> {
+        let api: &'static Api = super::load_api()?;
+        let audio = api.audio.as_ref().map_err(Clone::clone)?;
+        // SAFETY: upheld by caller.
+        let session = unsafe { Session::open_from_parameters(codec_id, codecpar, avcodec_major)? };
         let (opened_rate, opened_channels) = audio.format(session.ctx)?;
         Ok(Self {
             session,

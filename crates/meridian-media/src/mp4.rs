@@ -1,12 +1,12 @@
 //! Pure-Rust MP4 / ISO BMFF demuxer supporting standard (`moov`/`stbl`) and
-//! fragmented (`mvex`/`moof`/`mdat`) files with H.264/HEVC video, `tkhd`
-//! display orientation, and AAC, Opus, MP3, FLAC, ALAC, AC-3, E-AC-3 and PCM
-//! audio tracks.
+//! fragmented (`mvex`/`moof`/`mdat`) files with H.264/HEVC/AV1/VP9/VP8 video,
+//! `tkhd` display orientation, and AAC, Opus, MP3, MP2, FLAC, ALAC, AC-3,
+//! E-AC-3, DTS, `TrueHD` and PCM audio tracks.
 
 mod boxes;
 mod parse;
 
-pub(crate) use parse::{parse_avcc, parse_hvcc};
+pub(crate) use parse::{orientation_from_matrix, parse_avcc, parse_hvcc};
 
 use std::{
     fs::File,
@@ -15,7 +15,7 @@ use std::{
     time::Duration,
 };
 
-use crate::nal::{Codec, ParameterSets};
+use crate::{container::VideoCodec, nal::ParameterSets};
 
 /// Maximum single video or audio sample read into memory (64 MiB).
 const MAX_SAMPLE_BYTES: usize = 64 << 20;
@@ -31,7 +31,7 @@ pub enum Mp4Error {
     Malformed(&'static str),
     #[error("MP4 exceeds parser bound: {0}")]
     Limit(&'static str),
-    #[error("MP4 has no supported H.264 or H.265 video track")]
+    #[error("MP4 has no supported video track")]
     NoVideoTrack,
 }
 
@@ -86,7 +86,7 @@ pub struct VideoSample {
 /// Decoded video track metadata and sample table.
 #[derive(Debug, Clone)]
 pub struct VideoTrack {
-    pub codec: Codec,
+    pub codec: VideoCodec,
     pub width: u32,
     pub height: u32,
     pub orientation: Orientation,
@@ -142,10 +142,14 @@ pub enum AudioCodec {
     Aac { config: Vec<u8> },
     /// Opus packets (always decoded at 48 kHz).
     Opus,
+    /// Multistream Opus packets configured by an RFC 7845 `OpusHead` header.
+    OpusMultistream { head: Vec<u8> },
     /// Vorbis packets configured by the three Xiph header packets (ident, comment, setup).
     Vorbis { headers: [Vec<u8>; 3] },
     /// MPEG-1/2 Layer III frames.
     Mp3,
+    /// MPEG-1/2 Layer II frames.
+    Mp2,
     /// FLAC frames configured by the 34-byte `STREAMINFO` block body.
     Flac { stream_info: Vec<u8> },
     /// ALAC frames configured by the 24- or 48-byte `ALACSpecificConfig`.
@@ -154,6 +158,10 @@ pub enum AudioCodec {
     Ac3,
     /// E-AC-3 frames.
     Eac3,
+    /// DTS (DCA) frames.
+    Dts,
+    /// Dolby `TrueHD` frames.
+    TrueHd,
     /// Linear PCM frames of `bits`-wide samples.
     Pcm {
         bits: u8,
@@ -167,13 +175,16 @@ impl AudioCodec {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::Aac { .. } => "AAC",
-            Self::Opus => "Opus",
+            Self::Opus | Self::OpusMultistream { .. } => "Opus",
             Self::Vorbis { .. } => "Vorbis",
             Self::Mp3 => "MP3",
+            Self::Mp2 => "MP2",
             Self::Flac { .. } => "FLAC",
             Self::Alac { .. } => "ALAC",
             Self::Ac3 => "AC-3",
             Self::Eac3 => "E-AC-3",
+            Self::Dts => "DTS",
+            Self::TrueHd => "TrueHD",
             Self::Pcm { .. } => "PCM",
         }
     }
@@ -234,8 +245,20 @@ impl Mp4Index {
     /// # Errors
     /// When the stream is malformed, exceeds bounds, or lacks a supported video track.
     pub fn parse<R: Read + Seek>(reader: &mut R) -> Result<Self, Mp4Error> {
-        let (video, audio) = parse::finalize_tracks(parse_tracks(reader)?)?;
+        let (video, mut audio) = parse::finalize_tracks(parse_tracks(reader)?)?;
+        refine_mpeg_audio_layers(reader, &mut audio);
         Ok(Self { video, audio })
+    }
+
+    /// Parses an audio-only (or mixed) MP4/M4A container, returning every
+    /// supported audio track even when no video track is present.
+    ///
+    /// # Errors
+    /// When the stream is malformed, exceeds bounds, or lacks a supported audio track.
+    pub fn parse_audio<R: Read + Seek>(reader: &mut R) -> Result<Vec<AudioTrack>, Mp4Error> {
+        let mut audio = parse::finalize_audio_tracks(parse_tracks(reader)?)?;
+        refine_mpeg_audio_layers(reader, &mut audio);
+        Ok(audio)
     }
 
     /// Overall presentation duration.
@@ -263,14 +286,18 @@ impl Mp4Index {
             .ok_or(Mp4Error::Malformed("video sample index out of range"))?;
         let raw = read_sample_bytes(reader, sample.offset, sample.size)?;
         out.clear();
-        if include_parameter_sets {
-            if self.video.parameter_sets_annex_b.is_empty() {
-                out.extend_from_slice(&self.video.parameter_sets.annex_b());
-            } else {
-                out.extend_from_slice(&self.video.parameter_sets_annex_b);
+        if self.video.codec.as_nal_codec().is_some() && self.video.nal_length_size > 0 {
+            if include_parameter_sets {
+                if self.video.parameter_sets_annex_b.is_empty() {
+                    out.extend_from_slice(&self.video.parameter_sets.annex_b());
+                } else {
+                    out.extend_from_slice(&self.video.parameter_sets_annex_b);
+                }
             }
+            length_prefixed_to_annex_b(&raw, self.video.nal_length_size, out)?;
+        } else {
+            out.extend_from_slice(&raw);
         }
-        length_prefixed_to_annex_b(&raw, self.video.nal_length_size, out)?;
         Ok(())
     }
 
@@ -298,6 +325,31 @@ impl Mp4Index {
         out.extend_from_slice(&raw);
         Ok(())
     }
+}
+
+/// Distinguishes MPEG-1/2 Layer II (`MP2`) from Layer III (`MP3`) when an MP4
+/// `mp4a` `esds` carries `objectTypeIndication` `0x69` or `0x6b`, which covers
+/// all three MPEG audio layers.
+fn refine_mpeg_audio_layers<R: Read + Seek>(reader: &mut R, tracks: &mut [AudioTrack]) {
+    for track in tracks {
+        if track.codec != AudioCodec::Mp3 {
+            continue;
+        }
+        let Some(sample) = track.samples.first().filter(|sample| sample.size >= 2) else {
+            continue;
+        };
+        let mut header = [0u8; 2];
+        if reader.seek(SeekFrom::Start(sample.offset)).is_ok()
+            && reader.read_exact(&mut header).is_ok()
+            && is_mpeg_layer2_header(header)
+        {
+            track.codec = AudioCodec::Mp2;
+        }
+    }
+}
+
+fn is_mpeg_layer2_header(header: [u8; 2]) -> bool {
+    header[0] == 0xff && (header[1] & 0xe0) == 0xe0 && ((header[1] >> 1) & 0x03) == 0b10
 }
 
 /// The tracks of an MP4 stream, from its `moov` and every `moof` fragment.
@@ -361,8 +413,10 @@ impl Fragment {
     /// When either is malformed or exceeds a parser bound.
     pub fn parse(init: &[u8], segment: &[u8]) -> Result<Self, Mp4Error> {
         let bytes = [init, segment].concat();
-        let tracks = parse_tracks(&mut io::Cursor::new(&bytes))?;
-        let (video, audio) = parse::fragment_tracks(tracks);
+        let mut cursor = io::Cursor::new(&bytes);
+        let tracks = parse_tracks(&mut cursor)?;
+        let (video, mut audio) = parse::fragment_tracks(tracks);
+        refine_mpeg_audio_layers(&mut cursor, &mut audio);
         Ok(Self {
             video,
             audio,
@@ -388,14 +442,19 @@ impl Fragment {
             .ok_or(Mp4Error::Malformed("video sample index out of range"))?;
         let raw = self.sample_bytes(sample.offset, sample.size)?;
         out.clear();
-        if include_parameter_sets {
-            if video.parameter_sets_annex_b.is_empty() {
-                out.extend_from_slice(&video.parameter_sets.annex_b());
-            } else {
-                out.extend_from_slice(&video.parameter_sets_annex_b);
+        if video.codec.as_nal_codec().is_some() && video.nal_length_size > 0 {
+            if include_parameter_sets {
+                if video.parameter_sets_annex_b.is_empty() {
+                    out.extend_from_slice(&video.parameter_sets.annex_b());
+                } else {
+                    out.extend_from_slice(&video.parameter_sets_annex_b);
+                }
             }
+            length_prefixed_to_annex_b(raw, video.nal_length_size, out)
+        } else {
+            out.extend_from_slice(raw);
+            Ok(())
         }
-        length_prefixed_to_annex_b(raw, video.nal_length_size, out)
     }
 
     /// The bytes of packet `index` of audio track `track`.
@@ -720,7 +779,7 @@ pub(crate) mod tests {
         let mut cursor = Cursor::new(bytes);
         let index = Mp4Index::parse(&mut cursor).expect("parses standard MP4");
 
-        assert_eq!(index.video.codec, Codec::H264);
+        assert_eq!(index.video.codec, VideoCodec::H264);
         assert_eq!((index.video.width, index.video.height), (1280, 720));
         assert_eq!(index.video.orientation, Orientation::Rotate90);
         assert_eq!(index.video.orientation.transform_wire(), 1);
@@ -951,7 +1010,7 @@ pub(crate) mod tests {
         let mut cursor = Cursor::new(file_bytes);
         let index = Mp4Index::parse(&mut cursor).expect("parses fragmented MP4");
 
-        assert_eq!(index.video.codec, Codec::H265);
+        assert_eq!(index.video.codec, VideoCodec::H265);
         assert_eq!(index.video.samples.len(), 1);
         assert!(index.video.samples[0].keyframe);
         let mut packet = Vec::new();
@@ -990,7 +1049,7 @@ pub(crate) mod tests {
         let (init, segment) = split_at_moof(&file);
         let fragment = Fragment::parse(init, segment).expect("parses");
         let video = fragment.video.as_ref().expect("video track");
-        assert_eq!(video.codec, Codec::H265);
+        assert_eq!(video.codec, VideoCodec::H265);
         assert_eq!(video.samples.len(), 1);
         let mut annex_b = Vec::new();
         fragment
@@ -1101,7 +1160,7 @@ pub(crate) mod tests {
     #[test]
     fn keyframe_lookup_handles_out_of_order_pts_and_length_prefix_rejects_truncation() {
         let track = VideoTrack {
-            codec: Codec::H264,
+            codec: VideoCodec::H264,
             width: 640,
             height: 480,
             orientation: Orientation::Normal,
@@ -1333,5 +1392,239 @@ pub(crate) mod tests {
         let index = Mp4Index::parse(&mut Cursor::new(moov)).expect("non-media track skipped");
         assert_eq!(index.video.samples.len(), 0);
         assert!(index.audio.is_empty());
+    }
+
+    fn build_non_nal_video_mp4(fourcc: [u8; 4], sample_payload: &[u8]) -> Vec<u8> {
+        let ftyp = box_of(*b"ftyp", b"isom\0\0\x02\0isommp41");
+        let mut visual_entry = vec![0u8; 24];
+        visual_entry.extend_from_slice(&1920u16.to_be_bytes());
+        visual_entry.extend_from_slice(&1080u16.to_be_bytes());
+        visual_entry.extend_from_slice(&[0u8; 50]);
+        let visual_box = box_of(fourcc, &visual_entry);
+
+        let mut stsd_body = Vec::new();
+        stsd_body.extend_from_slice(&1u32.to_be_bytes());
+        stsd_body.extend_from_slice(&visual_box);
+        let sample_desc = full_box(*b"stsd", 0, 0, &stsd_body);
+
+        let mdat = box_of(*b"mdat", sample_payload);
+        let sample_offset = (ftyp.len() + 8) as u32;
+
+        let time_box = full_box(
+            *b"stts",
+            0,
+            0,
+            &[
+                1u32.to_be_bytes(),
+                1u32.to_be_bytes(),
+                3000u32.to_be_bytes(),
+            ]
+            .concat(),
+        );
+        let chunk_map = full_box(
+            *b"stsc",
+            0,
+            0,
+            &[
+                1u32.to_be_bytes(),
+                1u32.to_be_bytes(),
+                1u32.to_be_bytes(),
+                1u32.to_be_bytes(),
+            ]
+            .concat(),
+        );
+        let size_box = full_box(
+            *b"stsz",
+            0,
+            0,
+            &[
+                0u32.to_be_bytes(),
+                1u32.to_be_bytes(),
+                (sample_payload.len() as u32).to_be_bytes(),
+            ]
+            .concat(),
+        );
+        let offset_box = full_box(
+            *b"stco",
+            0,
+            0,
+            &[1u32.to_be_bytes(), sample_offset.to_be_bytes()].concat(),
+        );
+        let stbl = box_of(
+            *b"stbl",
+            &[sample_desc, time_box, chunk_map, size_box, offset_box].concat(),
+        );
+        let minf = box_of(*b"minf", &stbl);
+        let mut mdhd = vec![0u8; 8];
+        mdhd.extend_from_slice(&90_000u32.to_be_bytes());
+        mdhd.extend_from_slice(&3000u32.to_be_bytes());
+        mdhd.extend_from_slice(&[0u8; 4]);
+        let mdhd = full_box(*b"mdhd", 0, 0, &mdhd);
+        let mut hdlr = vec![0u8; 4];
+        hdlr.extend_from_slice(b"vide");
+        hdlr.extend_from_slice(&[0u8; 12]);
+        let hdlr = full_box(*b"hdlr", 0, 0, &hdlr);
+        let identity = [0x0001_0000, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000];
+        let trak = box_of(
+            *b"trak",
+            &[
+                tkhd_with_matrix(1, identity, 1920, 1080),
+                box_of(*b"mdia", &[mdhd, hdlr, minf].concat()),
+            ]
+            .concat(),
+        );
+        let moov = box_of(*b"moov", &trak);
+        [ftyp, mdat, moov].concat()
+    }
+
+    #[test]
+    fn parses_mp4_av01_vp09_and_vp08_video_entries_as_raw_samples() {
+        for (fourcc, expected) in [
+            (*b"av01", VideoCodec::Av1),
+            (*b"vp09", VideoCodec::Vp9),
+            (*b"vp08", VideoCodec::Vp8),
+        ] {
+            let payload = [0x12, 0x00, 0x0a, 0x0b, 0x0c];
+            let bytes = build_non_nal_video_mp4(fourcc, &payload);
+            let mut cursor = Cursor::new(bytes);
+            let index = Mp4Index::parse(&mut cursor).expect("parses non-NAL MP4");
+            assert_eq!(index.video.codec, expected);
+            assert_eq!((index.video.width, index.video.height), (1920, 1080));
+            assert_eq!(index.video.nal_length_size, 0);
+            assert_eq!(index.video.samples.len(), 1);
+            let mut out = Vec::new();
+            index
+                .read_video_annex_b(&mut cursor, 0, true, &mut out)
+                .expect("reads raw packet");
+            assert_eq!(out, payload);
+        }
+    }
+
+    fn build_aac_mp4a_box() -> Vec<u8> {
+        let asc = [0x11u8, 0x90];
+        let dsi = [0x05, asc.len() as u8, asc[0], asc[1]];
+        let mut dec_cfg = vec![0x04, (13 + dsi.len()) as u8, 0x40, 0x15];
+        dec_cfg.extend_from_slice(&[0u8; 11]);
+        dec_cfg.extend_from_slice(&dsi);
+        let mut es_desc = vec![0x03, (3 + dec_cfg.len()) as u8, 0, 1, 0];
+        es_desc.extend_from_slice(&dec_cfg);
+        let esds = full_box(*b"esds", 0, 0, &es_desc);
+        let mut mp4a = vec![0u8; 16];
+        mp4a.extend_from_slice(&2u16.to_be_bytes());
+        mp4a.extend_from_slice(&16u16.to_be_bytes());
+        mp4a.extend_from_slice(&0u32.to_be_bytes());
+        mp4a.extend_from_slice(&(48_000u32 << 16).to_be_bytes());
+        mp4a.extend_from_slice(&esds);
+        box_of(*b"mp4a", &mp4a)
+    }
+
+    #[test]
+    fn parse_audio_reads_audio_only_mp4_without_video_track() {
+        let ftyp = box_of(*b"ftyp", b"M4A \0\0\x02\0M4A isom");
+        let audio_payload = [0xde, 0xad, 0xbe, 0xef];
+        let mdat = box_of(*b"mdat", &audio_payload);
+        let offset = (ftyp.len() + 8) as u32;
+        let sample_desc = full_box(
+            *b"stsd",
+            0,
+            0,
+            &[1u32.to_be_bytes().as_slice(), &build_aac_mp4a_box()].concat(),
+        );
+        let time_to_sample = full_box(
+            *b"stts",
+            0,
+            0,
+            &[
+                1u32.to_be_bytes(),
+                1u32.to_be_bytes(),
+                1024u32.to_be_bytes(),
+            ]
+            .concat(),
+        );
+        let chunk_map = full_box(*b"stsc", 0, 0, &[1u32.to_be_bytes(); 4].concat());
+        let sample_sizes = full_box(
+            *b"stsz",
+            0,
+            0,
+            &[0u32, 1, audio_payload.len() as u32]
+                .map(u32::to_be_bytes)
+                .concat(),
+        );
+        let chunk_offsets = full_box(
+            *b"stco",
+            0,
+            0,
+            &[1u32, offset].map(u32::to_be_bytes).concat(),
+        );
+        let stbl = box_of(
+            *b"stbl",
+            &[
+                sample_desc,
+                time_to_sample,
+                chunk_map,
+                sample_sizes,
+                chunk_offsets,
+            ]
+            .concat(),
+        );
+        let mut mdhd = vec![0u8; 8];
+        mdhd.extend_from_slice(&48_000u32.to_be_bytes());
+        mdhd.extend_from_slice(&1024u32.to_be_bytes());
+        mdhd.extend_from_slice(&[0u8; 4]);
+        let mut hdlr = vec![0u8; 4];
+        hdlr.extend_from_slice(b"soun");
+        hdlr.extend_from_slice(&[0u8; 12]);
+        let identity = [0x0001_0000, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000];
+        let mdia = box_of(
+            *b"mdia",
+            &[
+                full_box(*b"mdhd", 0, 0, &mdhd),
+                full_box(*b"hdlr", 0, 0, &hdlr),
+                box_of(*b"minf", &stbl),
+            ]
+            .concat(),
+        );
+        let trak = box_of(
+            *b"trak",
+            &[tkhd_with_matrix(1, identity, 0, 0), mdia].concat(),
+        );
+        let bytes = [ftyp, mdat, box_of(*b"moov", &trak)].concat();
+        let mut cursor = Cursor::new(bytes);
+        assert!(matches!(
+            Mp4Index::parse(&mut cursor),
+            Err(Mp4Error::NoVideoTrack)
+        ));
+        cursor.set_position(0);
+        let tracks = Mp4Index::parse_audio(&mut cursor).expect("audio-only M4A parses");
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].samples.len(), 1);
+        assert_eq!(tracks[0].samples[0].size, 4);
+    }
+
+    #[test]
+    fn mp4_mpeg_audio_layer2_frame_header_switches_mp3_to_mp2() {
+        assert!(is_mpeg_layer2_header([0xff, 0xfc])); // MPEG-1 Layer II
+        assert!(is_mpeg_layer2_header([0xff, 0xf4])); // MPEG-2 Layer II
+        assert!(!is_mpeg_layer2_header([0xff, 0xfb])); // MPEG-1 Layer III
+        assert!(!is_mpeg_layer2_header([0x00, 0xfc])); // not frame sync
+
+        let mut track = AudioTrack {
+            codec: AudioCodec::Mp3,
+            sample_rate: 48_000,
+            channels: 2,
+            pre_skip: 0,
+            timescale: 48_000,
+            samples: vec![AudioSample {
+                offset: 4,
+                size: 4,
+                pts: Duration::ZERO,
+                duration: Duration::from_millis(24),
+            }],
+            language: None,
+            title: None,
+        };
+        let mut cursor = Cursor::new(vec![0, 0, 0, 0, 0xff, 0xfc, 0x80, 0x00]);
+        refine_mpeg_audio_layers(&mut cursor, std::slice::from_mut(&mut track));
+        assert_eq!(track.codec, AudioCodec::Mp2);
     }
 }

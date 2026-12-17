@@ -355,7 +355,7 @@ fn psi_section(payload: &[u8], table_id: u8) -> Result<&[u8], TsError> {
 
 fn parse_pat(payload: &[u8]) -> Result<Option<u16>, TsError> {
     let section = psi_section(payload, 0x00)?;
-    Ok(section[8..].chunks_exact(4).find_map(|entry| {
+    Ok(section[8..].as_chunks::<4>().0.iter().find_map(|entry| {
         let program = u16::from_be_bytes([entry[0], entry[1]]);
         (program != 0).then(|| u16::from_be_bytes([entry[2] & 0x1f, entry[3]]))
     }))

@@ -5,7 +5,7 @@
 use std::{
     collections::HashMap,
     io::{self, Read, Seek, SeekFrom},
-    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak},
     thread,
     time::Duration,
 };
@@ -79,6 +79,8 @@ pub enum HttpError {
     TooLarge { url: String, largest: u64 },
     #[error("cannot start the fetch thread: {0}")]
     Thread(#[source] Arc<io::Error>),
+    #[error("stream open canceled")]
+    Canceled,
 }
 
 impl HttpError {
@@ -196,6 +198,9 @@ impl StreamSource {
             request = request.header(header::USER_AGENT, user_agent);
         }
         for (name, value) in &self.headers.custom {
+            if is_managed_header(name) {
+                continue;
+            }
             request = request.header(name, value);
         }
         if let Some(range) = range {
@@ -280,6 +285,17 @@ impl StreamSource {
                 })?;
         Ok((bytes, landed))
     }
+}
+
+/// Headers managed by the HTTP range reader itself; caller-supplied copies
+/// would corrupt byte offsets, framing, or connection reuse.
+fn is_managed_header(name: &str) -> bool {
+    name.eq_ignore_ascii_case("accept-encoding")
+        || name.eq_ignore_ascii_case("range")
+        || name.eq_ignore_ascii_case("host")
+        || name.eq_ignore_ascii_case("connection")
+        || name.eq_ignore_ascii_case("content-length")
+        || name.eq_ignore_ascii_case("transfer-encoding")
 }
 
 /// How much of a stream is ready around the read position.
@@ -389,6 +405,58 @@ impl StreamCancel {
     }
 }
 
+/// Cooperative cancellation flag shared across one or more in-flight
+/// [`HttpReader::open_with_cancel`] calls and the readers they produce.
+#[derive(Clone, Default)]
+pub struct CancelFlag(Arc<Mutex<CancelFlagInner>>);
+
+#[derive(Default)]
+struct CancelFlagInner {
+    canceled: bool,
+    readers: Vec<Weak<Shared>>,
+}
+
+impl CancelFlag {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn is_canceled(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .canceled
+    }
+
+    /// Marks the flag canceled and wakes every attached reader immediately.
+    pub fn cancel(&self) {
+        let readers = {
+            let mut inner = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            inner.canceled = true;
+            std::mem::take(&mut inner.readers)
+        };
+        for weak in readers {
+            if let Some(shared) = weak.upgrade() {
+                shared.lock().closed = true;
+                shared.changed.notify_all();
+            }
+        }
+    }
+
+    fn attach(&self, shared: &Arc<Shared>) -> bool {
+        let mut inner = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if inner.canceled {
+            shared.lock().closed = true;
+            return false;
+        }
+        inner.readers.retain(|weak| weak.strong_count() > 0);
+        inner.readers.push(Arc::downgrade(shared));
+        true
+    }
+}
+
 impl HttpReader {
     /// Returns a handle that cancels this reader and wakes any blocked `read`.
     #[must_use]
@@ -403,6 +471,22 @@ impl HttpReader {
     /// # Errors
     /// When the source is invalid, or every address fails.
     pub fn open(source: StreamSource) -> Result<Self, HttpError> {
+        Self::open_inner(source, None)
+    }
+
+    /// Same as [`Self::open`], aborting promptly with [`HttpError::Canceled`]
+    /// if `cancel` is triggered before or during the initial probe.
+    ///
+    /// # Errors
+    /// When canceled, the source is invalid, or every address fails.
+    pub fn open_with_cancel(source: StreamSource, cancel: &CancelFlag) -> Result<Self, HttpError> {
+        Self::open_inner(source, Some(cancel))
+    }
+
+    fn open_inner(source: StreamSource, cancel: Option<&CancelFlag>) -> Result<Self, HttpError> {
+        if cancel.is_some_and(CancelFlag::is_canceled) {
+            return Err(HttpError::Canceled);
+        }
         source.validate()?;
         let start = source.start;
         let shared = Arc::new(Shared {
@@ -417,14 +501,20 @@ impl HttpReader {
             }),
             changed: Condvar::new(),
         });
+        if cancel.is_some_and(|flag| !flag.attach(&shared)) {
+            return Err(HttpError::Canceled);
+        }
         let fetcher = Fetcher::new(Arc::clone(&shared), source);
         thread::Builder::new()
             .name("http-stream".to_owned())
             .spawn(move || fetcher.run())
             .map_err(|error| HttpError::Thread(Arc::new(error)))?;
         let mut state = shared.lock();
-        while state.ranges.is_none() && state.failure.is_none() {
+        while state.ranges.is_none() && state.failure.is_none() && !state.closed {
             state = shared.wait(state);
+        }
+        if state.closed {
+            return Err(HttpError::Canceled);
         }
         if let Some(failure) = state.failure.clone() {
             return Err(failure);
@@ -581,6 +671,7 @@ impl Fetcher {
                     attempt = 0;
                     backoff = FIRST_BACKOFF;
                 }
+                Err(_) if self.shared.lock().closed => return,
                 Err(error) if error.is_transient() && attempt + 1 < MAX_ATTEMPTS => {
                     attempt += 1;
                     tracing::debug!(%error, attempt, "retrying stream fetch");
@@ -677,9 +768,15 @@ impl Fetcher {
     /// Opens a connection reading from `start`, or from byte 0 when the
     /// server ignores ranges. Returns `true` when `start` is past the end.
     fn open(&mut self, start: u64) -> Result<bool, HttpError> {
+        if self.shared.lock().closed {
+            return Ok(true);
+        }
         let url = self.urls[self.url].clone();
         let range = format!("bytes={start}-");
         let response = self.source.get(&self.agent, &url, Some(&range))?;
+        if self.shared.lock().closed {
+            return Ok(true);
+        }
         let Some(span) = self.span(&url, start, &response)? else {
             return Ok(true);
         };
@@ -1091,5 +1188,77 @@ mod tests {
             source.fetch(&agent, &source.url, Some((u64::MAX - 2, 10)), 1024),
             Err(HttpError::Range { .. })
         ));
+    }
+
+    #[test]
+    fn custom_headers_skip_transport_managed_names() {
+        let seen = Arc::new(Mutex::new(String::new()));
+        let seen_srv = Arc::clone(&seen);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = thread::spawn(move || {
+            use std::io::Write;
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req = [0u8; 4096];
+                let n = stream.read(&mut req).unwrap_or(0);
+                *seen_srv.lock().unwrap() = String::from_utf8_lossy(&req[..n]).into_owned();
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndata",
+                );
+            }
+        });
+        let mut source = StreamSource::new(format!("http://127.0.0.1:{port}/clip"));
+        source.headers.custom = vec![
+            ("Accept-Encoding".to_owned(), "gzip, br".to_owned()),
+            ("Range".to_owned(), "bytes=99-100".to_owned()),
+            ("Host".to_owned(), "spoofed.invalid".to_owned()),
+            ("X-Auth".to_owned(), "ok".to_owned()),
+        ];
+        let agent = source.agent();
+        let (body, _) = source
+            .fetch(&agent, &source.url, None, 1024)
+            .expect("fetches");
+        let _ = server.join();
+        assert_eq!(body, b"data");
+        let raw = seen.lock().unwrap().to_ascii_lowercase();
+        assert!(raw.contains("x-auth: ok"), "got {raw}");
+        assert!(
+            !raw.contains("gzip"),
+            "managed Accept-Encoding leaked: {raw}"
+        );
+        assert!(!raw.contains("bytes=99-100"), "managed Range leaked: {raw}");
+        assert!(
+            !raw.contains("spoofed.invalid"),
+            "managed Host leaked: {raw}"
+        );
+    }
+
+    #[test]
+    fn open_with_cancel_aborts_stalled_handshake_immediately() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = thread::spawn(move || {
+            if let Ok((_stream, _)) = listener.accept() {
+                thread::sleep(Duration::from_millis(800));
+            }
+        });
+        let mut source = StreamSource::new(format!("http://127.0.0.1:{port}/slow"));
+        source.read_timeout = Duration::from_millis(700);
+        let flag = CancelFlag::new();
+        let trigger = flag.clone();
+        let canceller = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(30));
+            trigger.cancel();
+        });
+        let started = Instant::now();
+        let res = HttpReader::open_with_cancel(source, &flag);
+        canceller.join().expect("canceller");
+        let elapsed = started.elapsed();
+        let _ = server.join();
+        assert!(matches!(res, Err(HttpError::Canceled)));
+        assert!(
+            elapsed < Duration::from_millis(300),
+            "open cancel took {elapsed:?}"
+        );
     }
 }

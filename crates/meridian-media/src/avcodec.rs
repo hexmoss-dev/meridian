@@ -1,10 +1,7 @@
-//! Runtime-loaded `libavcodec`: a software H.264 decoder for High-profile,
-//! B-frame, 8x8dct, and scaling-list streams that `OpenH264` cannot decode
-//! (`video` feature), and audio decoders for codecs no other backend in the
-//! build handles (`audio` feature).
-//!
-//! Only `libavcodec`'s native decoders are selected by name, so distributions
-//! shipping `libavcodec-free` without one cleanly fall back to the next backend.
+//! Runtime-loaded `libavcodec`: software video decoders (H.264 plus arbitrary
+//! codecs opened by name or from `AVCodecParameters` across 8/10/12/16-bit YUV,
+//! NV12/P010, and planar/packed RGB pixel formats, `video` feature) and audio
+//! decoders for codecs no other backend in the build handles (`audio` feature).
 
 #![expect(
     unsafe_code,
@@ -15,7 +12,7 @@
 mod audio;
 
 #[cfg(feature = "audio")]
-pub(crate) use audio::AvcodecAudio;
+pub use audio::AvcodecAudio;
 
 use std::{
     ffi::{CStr, c_char, c_int, c_uint, c_void},
@@ -101,16 +98,374 @@ struct AvFrameHeadV59 {
     pts: i64,
 }
 
+/// Leading `AVCodecParameters` fields unchanged across `libavcodec` 57..=63.
+#[repr(C)]
+pub(crate) struct AvCodecParametersHead {
+    pub codec_type: c_int,
+    pub codec_id: c_int,
+    pub codec_tag: u32,
+    pub extradata: *mut u8,
+    pub extradata_size: c_int,
+}
+
+/// `AVChannelLayout` (`libavutil` 57.24 and later).
+#[repr(C)]
+pub(crate) struct AvChannelLayout {
+    pub order: c_int,
+    pub nb_channels: c_int,
+    pub mask: u64,
+    pub opaque: *mut c_void,
+}
+
+/// `AVBufferRef` (`libavutil` 57 and later, where `size` is `size_t`).
+#[repr(C)]
+pub(crate) struct AvBufferRefHead {
+    pub buffer: *mut c_void,
+    pub data: *mut u8,
+    pub size: usize,
+}
+
 #[cfg(feature = "video")]
-struct PixFmts {
-    yuv420p: c_int,
-    yuvj420p: c_int,
-    yuv420p10le: c_int,
-    yuv422p: c_int,
-    yuvj422p: c_int,
-    yuv444p: c_int,
-    yuvj444p: c_int,
-    gray8: c_int,
+struct PixFmts(Vec<(c_int, PixSpec)>);
+
+#[cfg(feature = "video")]
+const PIX_SPECS: &[(&CStr, PixSpec)] = &[
+    (
+        c"yuv420p",
+        PixSpec::PlanarYuv {
+            layout: Chroma::Half,
+            depth: 8,
+            full_range: false,
+        },
+    ),
+    (
+        c"yuvj420p",
+        PixSpec::PlanarYuv {
+            layout: Chroma::Half,
+            depth: 8,
+            full_range: true,
+        },
+    ),
+    (
+        c"yuv420p9le",
+        PixSpec::PlanarYuv {
+            layout: Chroma::Half,
+            depth: 9,
+            full_range: false,
+        },
+    ),
+    (
+        c"yuv420p10le",
+        PixSpec::PlanarYuv {
+            layout: Chroma::Half,
+            depth: 10,
+            full_range: false,
+        },
+    ),
+    (
+        c"yuv420p12le",
+        PixSpec::PlanarYuv {
+            layout: Chroma::Half,
+            depth: 12,
+            full_range: false,
+        },
+    ),
+    (
+        c"yuv420p14le",
+        PixSpec::PlanarYuv {
+            layout: Chroma::Half,
+            depth: 14,
+            full_range: false,
+        },
+    ),
+    (
+        c"yuv420p16le",
+        PixSpec::PlanarYuv {
+            layout: Chroma::Half,
+            depth: 16,
+            full_range: false,
+        },
+    ),
+    (
+        c"yuva420p",
+        PixSpec::PlanarYuv {
+            layout: Chroma::Half,
+            depth: 8,
+            full_range: false,
+        },
+    ),
+    (
+        c"yuv422p",
+        PixSpec::PlanarYuv {
+            layout: Chroma::HalfWidth,
+            depth: 8,
+            full_range: false,
+        },
+    ),
+    (
+        c"yuvj422p",
+        PixSpec::PlanarYuv {
+            layout: Chroma::HalfWidth,
+            depth: 8,
+            full_range: true,
+        },
+    ),
+    (
+        c"yuv422p9le",
+        PixSpec::PlanarYuv {
+            layout: Chroma::HalfWidth,
+            depth: 9,
+            full_range: false,
+        },
+    ),
+    (
+        c"yuv422p10le",
+        PixSpec::PlanarYuv {
+            layout: Chroma::HalfWidth,
+            depth: 10,
+            full_range: false,
+        },
+    ),
+    (
+        c"yuv422p12le",
+        PixSpec::PlanarYuv {
+            layout: Chroma::HalfWidth,
+            depth: 12,
+            full_range: false,
+        },
+    ),
+    (
+        c"yuv422p14le",
+        PixSpec::PlanarYuv {
+            layout: Chroma::HalfWidth,
+            depth: 14,
+            full_range: false,
+        },
+    ),
+    (
+        c"yuv422p16le",
+        PixSpec::PlanarYuv {
+            layout: Chroma::HalfWidth,
+            depth: 16,
+            full_range: false,
+        },
+    ),
+    (
+        c"yuva422p",
+        PixSpec::PlanarYuv {
+            layout: Chroma::HalfWidth,
+            depth: 8,
+            full_range: false,
+        },
+    ),
+    (
+        c"yuv444p",
+        PixSpec::PlanarYuv {
+            layout: Chroma::Full,
+            depth: 8,
+            full_range: false,
+        },
+    ),
+    (
+        c"yuvj444p",
+        PixSpec::PlanarYuv {
+            layout: Chroma::Full,
+            depth: 8,
+            full_range: true,
+        },
+    ),
+    (
+        c"yuv444p9le",
+        PixSpec::PlanarYuv {
+            layout: Chroma::Full,
+            depth: 9,
+            full_range: false,
+        },
+    ),
+    (
+        c"yuv444p10le",
+        PixSpec::PlanarYuv {
+            layout: Chroma::Full,
+            depth: 10,
+            full_range: false,
+        },
+    ),
+    (
+        c"yuv444p12le",
+        PixSpec::PlanarYuv {
+            layout: Chroma::Full,
+            depth: 12,
+            full_range: false,
+        },
+    ),
+    (
+        c"yuv444p14le",
+        PixSpec::PlanarYuv {
+            layout: Chroma::Full,
+            depth: 14,
+            full_range: false,
+        },
+    ),
+    (
+        c"yuv444p16le",
+        PixSpec::PlanarYuv {
+            layout: Chroma::Full,
+            depth: 16,
+            full_range: false,
+        },
+    ),
+    (
+        c"yuva444p",
+        PixSpec::PlanarYuv {
+            layout: Chroma::Full,
+            depth: 8,
+            full_range: false,
+        },
+    ),
+    (
+        c"gray",
+        PixSpec::PlanarYuv {
+            layout: Chroma::Mono,
+            depth: 8,
+            full_range: true,
+        },
+    ),
+    (
+        c"gray10le",
+        PixSpec::PlanarYuv {
+            layout: Chroma::Mono,
+            depth: 10,
+            full_range: true,
+        },
+    ),
+    (
+        c"gray12le",
+        PixSpec::PlanarYuv {
+            layout: Chroma::Mono,
+            depth: 12,
+            full_range: true,
+        },
+    ),
+    (
+        c"gray16le",
+        PixSpec::PlanarYuv {
+            layout: Chroma::Mono,
+            depth: 16,
+            full_range: true,
+        },
+    ),
+    (
+        c"nv12",
+        PixSpec::SemiPlanar {
+            swap_uv: false,
+            msb_u16: false,
+        },
+    ),
+    (
+        c"nv21",
+        PixSpec::SemiPlanar {
+            swap_uv: true,
+            msb_u16: false,
+        },
+    ),
+    (
+        c"p010le",
+        PixSpec::SemiPlanar {
+            swap_uv: false,
+            msb_u16: true,
+        },
+    ),
+    (
+        c"p012le",
+        PixSpec::SemiPlanar {
+            swap_uv: false,
+            msb_u16: true,
+        },
+    ),
+    (
+        c"p016le",
+        PixSpec::SemiPlanar {
+            swap_uv: false,
+            msb_u16: true,
+        },
+    ),
+    (c"gbrp", PixSpec::PlanarGbr { depth: 8 }),
+    (c"gbrp10le", PixSpec::PlanarGbr { depth: 10 }),
+    (c"gbrp12le", PixSpec::PlanarGbr { depth: 12 }),
+    (c"gbrp16le", PixSpec::PlanarGbr { depth: 16 }),
+    (c"gbrap", PixSpec::PlanarGbr { depth: 8 }),
+    (c"rgb24", PixSpec::PackedRgb(PackedRgbLayout::Rgb24)),
+    (c"bgr24", PixSpec::PackedRgb(PackedRgbLayout::Bgr24)),
+    (c"rgba", PixSpec::PackedRgb(PackedRgbLayout::Rgba)),
+    (c"rgb0", PixSpec::PackedRgb(PackedRgbLayout::Rgba)),
+    (c"bgra", PixSpec::PackedRgb(PackedRgbLayout::Bgra)),
+    (c"bgr0", PixSpec::PackedRgb(PackedRgbLayout::Bgra)),
+    (c"argb", PixSpec::PackedRgb(PackedRgbLayout::Argb)),
+    (c"0rgb", PixSpec::PackedRgb(PackedRgbLayout::Argb)),
+    (c"abgr", PixSpec::PackedRgb(PackedRgbLayout::Abgr)),
+    (c"0bgr", PixSpec::PackedRgb(PackedRgbLayout::Abgr)),
+];
+
+/// Channel ordering of packed 24- or 32-bit RGB frames from `libavcodec`.
+#[cfg(feature = "video")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackedRgbLayout {
+    Rgb24,
+    Bgr24,
+    Rgba,
+    Bgra,
+    Argb,
+    Abgr,
+}
+
+#[cfg(feature = "video")]
+impl PackedRgbLayout {
+    #[must_use]
+    pub const fn bytes_per_pixel(self) -> usize {
+        match self {
+            Self::Rgb24 | Self::Bgr24 => 3,
+            Self::Rgba | Self::Bgra | Self::Argb | Self::Abgr => 4,
+        }
+    }
+}
+
+/// Decoded picture yielded by [`AvcodecVideo::receive_picture`].
+#[cfg(feature = "video")]
+#[derive(Debug, Clone, Copy)]
+pub enum AvcodecPicture<'a> {
+    Yuv(Planes<'a>),
+    SemiPlanar {
+        luma: Plane<'a>,
+        uv: Plane<'a>,
+        swap_uv: bool,
+        /// MSB-aligned 16-bit samples (`p010le`, `p012le`, `p016le`).
+        msb_u16: bool,
+        colour: Colour,
+    },
+    PlanarGbr {
+        green: Plane<'a>,
+        blue: Plane<'a>,
+        red: Plane<'a>,
+        depth: u8,
+    },
+    PackedRgb {
+        plane: Plane<'a>,
+        layout: PackedRgbLayout,
+        flipped: bool,
+    },
+}
+
+#[cfg(feature = "video")]
+impl AvcodecPicture<'_> {
+    #[must_use]
+    pub const fn dimensions(&self) -> (u32, u32) {
+        match self {
+            Self::Yuv(planes) => (planes.luma.width, planes.luma.height),
+            Self::SemiPlanar { luma, .. } => (luma.width, luma.height),
+            Self::PlanarGbr { green, .. } => (green.width, green.height),
+            Self::PackedRgb { plane, .. } => (plane.width, plane.height),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,13 +494,16 @@ fn frame_layout_for_abi(
 
 struct Api {
     _lib: libloading::Library,
+    avcodec_major: u32,
     frame_layout: FrameLayout,
     #[cfg(feature = "video")]
     pix: PixFmts,
     #[cfg(feature = "audio")]
     audio: Result<audio::AudioApi, AvcodecError>,
+    find_decoder: unsafe extern "C" fn(c_int) -> *const c_void,
     find_decoder_by_name: unsafe extern "C" fn(*const c_char) -> *const c_void,
     alloc_context3: unsafe extern "C" fn(*const c_void) -> *mut c_void,
+    parameters_to_context: unsafe extern "C" fn(*mut c_void, *const c_void) -> c_int,
     open2: unsafe extern "C" fn(*mut c_void, *const c_void, *mut *mut c_void) -> c_int,
     send_packet: unsafe extern "C" fn(*mut c_void, *const AvPacketHead) -> c_int,
     receive_frame: unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int,
@@ -158,6 +516,8 @@ struct Api {
     frame_alloc: unsafe extern "C" fn() -> *mut c_void,
     frame_unref: unsafe extern "C" fn(*mut c_void),
     frame_free: unsafe extern "C" fn(*mut *mut c_void),
+    #[cfg(feature = "video")]
+    frame_get_plane_buffer: unsafe extern "C" fn(*const c_void, c_int) -> *const AvBufferRefHead,
 }
 
 // SAFETY: `Api` holds function pointers resolved from a process-lifetime shared library.
@@ -186,20 +546,15 @@ fn load_symbol<T: Copy>(lib: &libloading::Library, name: &[u8]) -> Result<T, Avc
 fn resolve_pix_fmts(lib: &libloading::Library) -> Result<PixFmts, AvcodecError> {
     let get_pix_fmt: unsafe extern "C" fn(*const c_char) -> c_int =
         load_symbol(lib, b"av_get_pix_fmt\0")?;
-    let pix_id = |fmt: &CStr| -> c_int {
-        // SAFETY: static NUL-terminated ASCII name.
-        unsafe { get_pix_fmt(fmt.as_ptr()) }
-    };
-    Ok(PixFmts {
-        yuv420p: pix_id(c"yuv420p"),
-        yuvj420p: pix_id(c"yuvj420p"),
-        yuv420p10le: pix_id(c"yuv420p10le"),
-        yuv422p: pix_id(c"yuv422p"),
-        yuvj422p: pix_id(c"yuvj422p"),
-        yuv444p: pix_id(c"yuv444p"),
-        yuvj444p: pix_id(c"yuvj444p"),
-        gray8: pix_id(c"gray"),
-    })
+    let mut entries = Vec::with_capacity(PIX_SPECS.len());
+    for &(name, spec) in PIX_SPECS {
+        // SAFETY: `name` is a static NUL-terminated ASCII pixel format name.
+        let id = unsafe { get_pix_fmt(name.as_ptr()) };
+        if id >= 0 {
+            entries.push((id, spec));
+        }
+    }
+    Ok(PixFmts(entries))
 }
 
 fn try_load_library(name: &str) -> Result<Api, AvcodecError> {
@@ -214,13 +569,16 @@ fn try_load_library(name: &str) -> Result<Api, AvcodecError> {
         unsafe { (avcodec_version() >> 16, avutil_version() >> 16) };
     let frame_layout = frame_layout_for_abi(avcodec_major, avutil_major)?;
     Ok(Api {
+        avcodec_major,
         frame_layout,
         #[cfg(feature = "video")]
         pix: resolve_pix_fmts(&lib)?,
         #[cfg(feature = "audio")]
         audio: audio::AudioApi::load(&lib),
+        find_decoder: load_symbol(&lib, b"avcodec_find_decoder\0")?,
         find_decoder_by_name: load_symbol(&lib, b"avcodec_find_decoder_by_name\0")?,
         alloc_context3: load_symbol(&lib, b"avcodec_alloc_context3\0")?,
+        parameters_to_context: load_symbol(&lib, b"avcodec_parameters_to_context\0")?,
         open2: load_symbol(&lib, b"avcodec_open2\0")?,
         send_packet: load_symbol(&lib, b"avcodec_send_packet\0")?,
         receive_frame: load_symbol(&lib, b"avcodec_receive_frame\0")?,
@@ -233,6 +591,8 @@ fn try_load_library(name: &str) -> Result<Api, AvcodecError> {
         frame_alloc: load_symbol(&lib, b"av_frame_alloc\0")?,
         frame_unref: load_symbol(&lib, b"av_frame_unref\0")?,
         frame_free: load_symbol(&lib, b"av_frame_free\0")?,
+        #[cfg(feature = "video")]
+        frame_get_plane_buffer: load_symbol(&lib, b"av_frame_get_plane_buffer\0")?,
         _lib: lib,
     })
 }
@@ -299,6 +659,57 @@ impl Session {
                 name.to_string_lossy()
             )));
         }
+        Self::open_codec(api, codec, configure)
+    }
+
+    /// Opens the decoder for `codec_id` and copies stream parameters from `codecpar`.
+    ///
+    /// # Safety
+    /// `codecpar` must point to a valid `AVCodecParameters` created by a
+    /// library whose `libavcodec` ABI major version equals `avcodec_major`.
+    unsafe fn open_from_parameters(
+        codec_id: c_int,
+        codecpar: *const c_void,
+        avcodec_major: u32,
+    ) -> Result<Self, AvcodecError> {
+        let api = load_api()?;
+        if api.avcodec_major != avcodec_major {
+            return Err(AvcodecError::Unavailable(format!(
+                "libavcodec ABI mismatch: loaded {}, demuxer {}",
+                api.avcodec_major, avcodec_major
+            )));
+        }
+        if codecpar.is_null() {
+            return Err(AvcodecError::Call {
+                what: "avcodec_parameters_to_context",
+                code: -libc::EINVAL,
+            });
+        }
+        // SAFETY: pure lookup by AVCodecID.
+        let codec = unsafe { (api.find_decoder)(codec_id) };
+        if codec.is_null() {
+            return Err(AvcodecError::Unavailable(format!(
+                "missing decoder for codec id {codec_id}"
+            )));
+        }
+        Self::open_codec(api, codec, |api, ctx| {
+            // SAFETY: `ctx` is an unopened AVCodecContext and `codecpar` matches `api.avcodec_major`.
+            let copied = unsafe { (api.parameters_to_context)(ctx, codecpar) };
+            if copied < 0 {
+                return Err(AvcodecError::Call {
+                    what: "avcodec_parameters_to_context",
+                    code: copied,
+                });
+            }
+            Ok(())
+        })
+    }
+
+    fn open_codec(
+        api: &'static Api,
+        codec: *const c_void,
+        configure: impl FnOnce(&Api, *mut c_void) -> Result<(), AvcodecError>,
+    ) -> Result<Self, AvcodecError> {
         // SAFETY: `codec` is non-null.
         let ctx = unsafe { (api.alloc_context3)(codec) };
         if ctx.is_null() {
@@ -478,11 +889,91 @@ pub fn h264_available() -> bool {
     load_api().is_ok_and(|api| api.has_decoder(c"h264"))
 }
 
+/// Generic software video decoder backed by runtime-loaded `libavcodec`.
+///
+/// Supports arbitrary codecs opened by name or from an `AVCodecParameters`
+/// stream (`avcodec_find_decoder` + `avcodec_parameters_to_context`) and yields
+/// planar YUV (8..=16-bit 4:2:0/4:2:2/4:4:4/gray), semi-planar NV12/NV21/P010,
+/// planar GBRP, and packed RGB frames.
+#[cfg(feature = "video")]
+pub struct AvcodecVideo {
+    session: Session,
+}
+
+#[cfg(feature = "video")]
+impl AvcodecVideo {
+    /// Opens the `libavcodec` decoder named `name` (for example `c"h264"`,
+    /// `c"hevc"`, `c"vp9"`, `c"av1"`).
+    ///
+    /// # Errors
+    /// When `libavcodec` or decoder `name` cannot be loaded or opened.
+    pub fn open_by_name(name: &CStr) -> Result<Self, AvcodecError> {
+        Ok(Self {
+            session: Session::open(name, |_, _| Ok(()))?,
+        })
+    }
+
+    /// Opens the decoder for `codec_id` configured with `codecpar`.
+    ///
+    /// # Safety
+    /// `codecpar` must point to a valid `AVCodecParameters` matching `avcodec_major`.
+    pub(crate) unsafe fn open_from_parameters(
+        codec_id: c_int,
+        codecpar: *const c_void,
+        avcodec_major: u32,
+    ) -> Result<Self, AvcodecError> {
+        Ok(Self {
+            // SAFETY: upheld by caller.
+            session: unsafe { Session::open_from_parameters(codec_id, codecpar, avcodec_major)? },
+        })
+    }
+
+    /// Submits one encoded packet with presentation timestamp `pts`.
+    ///
+    /// # Errors
+    /// When `libavcodec` rejects the packet or allocation fails.
+    pub fn send_packet(&mut self, pts: i64, picture: &[u8]) -> Result<SendStatus, AvcodecError> {
+        self.session.send(pts, picture)
+    }
+
+    /// Enters drain mode so buffered reordered frames can be pulled with
+    /// [`Self::receive_picture`].
+    ///
+    /// # Errors
+    /// When `libavcodec` rejects the drain signal.
+    pub fn send_eof(&mut self) -> Result<(), AvcodecError> {
+        self.session.send_eof()
+    }
+
+    /// Resets internal decoder buffers (for example after a seek).
+    pub fn flush(&mut self) {
+        self.session.flush();
+    }
+
+    /// Pulls at most one decoded picture in any supported pixel format and
+    /// passes it to `on_frame`.
+    ///
+    /// # Errors
+    /// When `libavcodec` returns a decode error or an unsupported pixel format.
+    pub fn receive_picture<T, E>(
+        &mut self,
+        fallback_pts: i64,
+        on_frame: impl FnOnce(&AvcodecPicture<'_>, i64) -> Result<T, E>,
+    ) -> Result<Option<Result<T, E>>, AvcodecError> {
+        if !self.session.receive()? {
+            return Ok(None);
+        }
+        let res = emit_current_picture(&self.session, fallback_pts, on_frame);
+        self.session.unref_frame();
+        res.map(Some)
+    }
+}
+
 /// Software H.264 decoder backed by runtime-loaded `libavcodec`'s native `"h264"`
 /// decoder (supporting Baseline, Main, High, High 10, 8x8dct, scaling lists, and B-frames).
 #[cfg(feature = "video")]
 pub struct AvcodecH264 {
-    session: Session,
+    video: AvcodecVideo,
 }
 
 #[cfg(feature = "video")]
@@ -493,7 +984,7 @@ impl AvcodecH264 {
     /// When `libavcodec` or its native `"h264"` decoder cannot be loaded or opened.
     pub fn new() -> Result<Self, AvcodecError> {
         Ok(Self {
-            session: Session::open(c"h264", |_, _| Ok(()))?,
+            video: AvcodecVideo::open_by_name(c"h264")?,
         })
     }
 
@@ -505,7 +996,7 @@ impl AvcodecH264 {
     /// # Errors
     /// When `libavcodec` rejects the packet or allocation fails.
     pub fn send_packet(&mut self, pts: i64, picture: &[u8]) -> Result<SendStatus, AvcodecError> {
-        self.session.send(pts, picture)
+        self.video.send_packet(pts, picture)
     }
 
     /// Enters drain mode so buffered reordered frames (e.g. B-frames) can be
@@ -514,66 +1005,232 @@ impl AvcodecH264 {
     /// # Errors
     /// When `libavcodec` rejects the drain signal.
     pub fn send_eof(&mut self) -> Result<(), AvcodecError> {
-        self.session.send_eof()
+        self.video.send_eof()
     }
 
-    /// Pulls at most one decoded picture and passes its planes and PTS to `on_frame`.
+    /// Pulls at most one decoded planar YUV picture and passes its planes and PTS to `on_frame`.
     ///
     /// Automatically calls `avcodec_flush_buffers` once EOF is reached so the
     /// decoder can accept new packets after draining.
     ///
     /// # Errors
-    /// When `libavcodec` returns a decode error or an unsupported frame layout.
+    /// When `libavcodec` returns a decode error or a non-YUV/unsupported frame layout.
     pub fn receive_frame<T, E>(
         &mut self,
         fallback_pts: i64,
         on_frame: impl FnOnce(&Planes<'_>, i64) -> Result<T, E>,
     ) -> Result<Option<Result<T, E>>, AvcodecError> {
-        if !self.session.receive()? {
+        if !self.video.session.receive()? {
             return Ok(None);
         }
-        let res = self.emit_current_frame(fallback_pts, on_frame);
-        self.session.unref_frame();
+        let head = self.video.session.frame_fields();
+        let res = match build_picture(&self.video.session.api.pix, &head, None) {
+            Ok((AvcodecPicture::Yuv(planes), pts)) => {
+                let resolved_pts = if pts == AV_NOPTS_VALUE {
+                    fallback_pts
+                } else {
+                    pts
+                };
+                Ok(on_frame(&planes, resolved_pts))
+            }
+            Ok(_) => Err(AvcodecError::UnsupportedFrame(head.format)),
+            Err(err) => Err(err),
+        };
+        self.video.session.unref_frame();
         res.map(Some)
     }
+}
 
-    fn emit_current_frame<T, E>(
-        &self,
-        fallback_pts: i64,
-        on_frame: impl FnOnce(&Planes<'_>, i64) -> Result<T, E>,
-    ) -> Result<Result<T, E>, AvcodecError> {
-        let head = self.session.frame_fields();
-        let (width, height) = validated_dimensions(head.width, head.height, head.format)?;
-        let (layout, depth, full_range) = resolve_pix_fmt(&self.session.api.pix, head.format)?;
-        let bytes_per_sample = if depth > 8 { 2usize } else { 1usize };
-        let luma = slice_plane(
-            head.data[0],
-            head.linesize[0],
-            width,
-            height,
-            bytes_per_sample,
-            head.format,
-        )?;
-        let chroma = slice_chroma_planes(&head, (width, height), layout, bytes_per_sample)?;
-        let planes = Planes {
-            luma,
-            chroma,
+#[cfg(feature = "video")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PixSpec {
+    PlanarYuv {
+        layout: Chroma,
+        depth: u8,
+        full_range: bool,
+    },
+    SemiPlanar {
+        swap_uv: bool,
+        msb_u16: bool,
+    },
+    PlanarGbr {
+        depth: u8,
+    },
+    PackedRgb(PackedRgbLayout),
+}
+
+#[cfg(feature = "video")]
+fn emit_current_picture<T, E>(
+    session: &Session,
+    fallback_pts: i64,
+    on_frame: impl FnOnce(&AvcodecPicture<'_>, i64) -> Result<T, E>,
+) -> Result<Result<T, E>, AvcodecError> {
+    let head = session.frame_fields();
+    let plane0_buf = frame_plane_buffer(session, 0);
+    let (picture, raw_pts) = build_picture(&session.api.pix, &head, plane0_buf)?;
+    let pts = if raw_pts == AV_NOPTS_VALUE {
+        fallback_pts
+    } else {
+        raw_pts
+    };
+    Ok(on_frame(&picture, pts))
+}
+
+#[cfg(feature = "video")]
+fn frame_plane_buffer(session: &Session, plane: c_int) -> Option<(*const u8, usize)> {
+    // SAFETY: `session.frame` is a valid decoded `AVFrame` until `av_frame_unref`.
+    let buf = unsafe { (session.api.frame_get_plane_buffer)(session.frame.cast_const(), plane) };
+    if buf.is_null() {
+        return None;
+    }
+    // SAFETY: `buf` is a non-null `AVBufferRef` owned by `session.frame`.
+    let (data, size) = unsafe { ((*buf).data.cast_const(), (*buf).size) };
+    (!data.is_null()).then_some((data, size))
+}
+
+#[cfg(feature = "video")]
+fn build_picture<'a>(
+    pix: &PixFmts,
+    head: &FrameFields,
+    plane0_buf: Option<(*const u8, usize)>,
+) -> Result<(AvcodecPicture<'a>, i64), AvcodecError> {
+    let dims = validated_dimensions(head.width, head.height, head.format)?;
+    let picture = match resolve_pix_spec(pix, head.format)? {
+        PixSpec::PlanarYuv {
             layout,
             depth,
-            siting: Siting::Left,
-            colour: Colour {
-                full_range,
-                // BT.709 for HD (>= 720p), BT.601 for SD.
-                matrix: if height >= 720 { 1 } else { 6 },
-                ..Colour::default()
-            },
-        };
-        let pts = if head.pts == AV_NOPTS_VALUE {
-            fallback_pts
-        } else {
-            head.pts
-        };
-        Ok(on_frame(&planes, pts))
+            full_range,
+        } => build_planar_yuv(head, dims, layout, depth, full_range)?,
+        PixSpec::SemiPlanar { swap_uv, msb_u16 } => {
+            build_semi_planar(head, dims, swap_uv, msb_u16)?
+        }
+        PixSpec::PlanarGbr { depth } => build_planar_gbr(head, dims, depth)?,
+        PixSpec::PackedRgb(layout) => {
+            let (plane, flipped) = slice_packed_rgb_plane(
+                head.data[0],
+                head.linesize[0],
+                dims,
+                layout.bytes_per_pixel(),
+                head.format,
+                plane0_buf,
+            )?;
+            AvcodecPicture::PackedRgb {
+                plane,
+                layout,
+                flipped,
+            }
+        }
+    };
+    Ok((picture, head.pts))
+}
+
+#[cfg(feature = "video")]
+fn build_planar_yuv<'a>(
+    head: &FrameFields,
+    (width, height): (u32, u32),
+    layout: Chroma,
+    depth: u8,
+    full_range: bool,
+) -> Result<AvcodecPicture<'a>, AvcodecError> {
+    let bps = if depth > 8 { 2usize } else { 1usize };
+    let luma = slice_plane(
+        head.data[0],
+        head.linesize[0],
+        width,
+        height,
+        bps,
+        head.format,
+    )?;
+    let chroma = slice_chroma_planes(head, (width, height), layout, bps)?;
+    Ok(AvcodecPicture::Yuv(Planes {
+        luma,
+        chroma,
+        layout,
+        depth,
+        siting: Siting::Left,
+        colour: default_colour(height, full_range),
+    }))
+}
+
+#[cfg(feature = "video")]
+fn build_semi_planar<'a>(
+    head: &FrameFields,
+    (width, height): (u32, u32),
+    swap_uv: bool,
+    msb_u16: bool,
+) -> Result<AvcodecPicture<'a>, AvcodecError> {
+    let bps = if msb_u16 { 2usize } else { 1usize };
+    let luma = slice_plane(
+        head.data[0],
+        head.linesize[0],
+        width,
+        height,
+        bps,
+        head.format,
+    )?;
+    let uv = slice_plane(
+        head.data[1],
+        head.linesize[1],
+        width.div_ceil(2),
+        height.div_ceil(2),
+        bps * 2,
+        head.format,
+    )?;
+    Ok(AvcodecPicture::SemiPlanar {
+        luma,
+        uv,
+        swap_uv,
+        msb_u16,
+        colour: default_colour(height, false),
+    })
+}
+
+#[cfg(feature = "video")]
+fn build_planar_gbr<'a>(
+    head: &FrameFields,
+    (width, height): (u32, u32),
+    depth: u8,
+) -> Result<AvcodecPicture<'a>, AvcodecError> {
+    let bps = if depth > 8 { 2usize } else { 1usize };
+    let green = slice_plane(
+        head.data[0],
+        head.linesize[0],
+        width,
+        height,
+        bps,
+        head.format,
+    )?;
+    let blue = slice_plane(
+        head.data[1],
+        head.linesize[1],
+        width,
+        height,
+        bps,
+        head.format,
+    )?;
+    let red = slice_plane(
+        head.data[2],
+        head.linesize[2],
+        width,
+        height,
+        bps,
+        head.format,
+    )?;
+    Ok(AvcodecPicture::PlanarGbr {
+        green,
+        blue,
+        red,
+        depth,
+    })
+}
+
+#[cfg(feature = "video")]
+fn default_colour(height: u32, full_range: bool) -> Colour {
+    Colour {
+        full_range,
+        // BT.709 for HD (>= 720p), BT.601 for SD.
+        matrix: if height >= 720 { 1 } else { 6 },
+        ..Colour::default()
     }
 }
 
@@ -629,21 +1286,70 @@ fn validated_dimensions(
 }
 
 #[cfg(feature = "video")]
-fn resolve_pix_fmt(pix: &PixFmts, format: c_int) -> Result<(Chroma, u8, bool), AvcodecError> {
-    let table = [
-        (pix.yuv420p, (Chroma::Half, 8u8, false)),
-        (pix.yuvj420p, (Chroma::Half, 8, true)),
-        (pix.yuv420p10le, (Chroma::Half, 10, false)),
-        (pix.yuv422p, (Chroma::HalfWidth, 8, false)),
-        (pix.yuvj422p, (Chroma::HalfWidth, 8, true)),
-        (pix.yuv444p, (Chroma::Full, 8, false)),
-        (pix.yuvj444p, (Chroma::Full, 8, true)),
-        (pix.gray8, (Chroma::Mono, 8, true)),
-    ];
-    table
-        .into_iter()
-        .find_map(|(id, spec)| (id >= 0 && format == id).then_some(spec))
+fn resolve_pix_spec(pix: &PixFmts, format: c_int) -> Result<PixSpec, AvcodecError> {
+    if format < 0 {
+        return Err(AvcodecError::UnsupportedFrame(format));
+    }
+    pix.0
+        .iter()
+        .find_map(|&(id, spec)| (id == format).then_some(spec))
         .ok_or(AvcodecError::UnsupportedFrame(format))
+}
+
+#[cfg(feature = "video")]
+fn slice_packed_rgb_plane<'a>(
+    ptr: *mut u8,
+    stride_i: c_int,
+    (width, height): (u32, u32),
+    bytes_per_pixel: usize,
+    format: c_int,
+    plane_buf: Option<(*const u8, usize)>,
+) -> Result<(Plane<'a>, bool), AvcodecError> {
+    if stride_i >= 0 {
+        let plane = slice_plane(ptr, stride_i, width, height, bytes_per_pixel, format)?;
+        return Ok((plane, false));
+    }
+    if ptr.is_null() {
+        return Err(AvcodecError::UnsupportedFrame(format));
+    }
+    let stride = stride_i.unsigned_abs() as usize;
+    let row_bytes = (width as usize)
+        .checked_mul(bytes_per_pixel)
+        .ok_or(AvcodecError::UnsupportedFrame(format))?;
+    if stride < row_bytes {
+        return Err(AvcodecError::UnsupportedFrame(format));
+    }
+    let len = stride
+        .checked_mul(height as usize)
+        .ok_or(AvcodecError::UnsupportedFrame(format))?;
+    let back_offset = stride
+        .checked_mul((height as usize).saturating_sub(1))
+        .ok_or(AvcodecError::UnsupportedFrame(format))?;
+    let (buf_data, buf_size) = plane_buf.ok_or(AvcodecError::UnsupportedFrame(format))?;
+    let base_addr = (ptr as usize)
+        .checked_sub(back_offset)
+        .ok_or(AvcodecError::UnsupportedFrame(format))?;
+    let buf_start = buf_data as usize;
+    let buf_end = buf_start
+        .checked_add(buf_size)
+        .ok_or(AvcodecError::UnsupportedFrame(format))?;
+    let needed_end = base_addr
+        .checked_add(len)
+        .ok_or(AvcodecError::UnsupportedFrame(format))?;
+    if base_addr < buf_start || needed_end > buf_end {
+        return Err(AvcodecError::UnsupportedFrame(format));
+    }
+    // SAFETY: `base_addr..needed_end` lies within the frame's validated `AVBufferRef`.
+    let samples = unsafe { std::slice::from_raw_parts(ptr.sub(back_offset).cast_const(), len) };
+    Ok((
+        Plane {
+            samples,
+            stride,
+            width,
+            height,
+        },
+        true,
+    ))
 }
 
 #[cfg(feature = "video")]
@@ -683,25 +1389,88 @@ fn slice_plane<'a>(
 mod tests {
     use super::*;
 
+    #[cfg(feature = "video")]
+    fn sample_pix_fmts() -> PixFmts {
+        let lookup = |name: &CStr| -> c_int {
+            match name.to_bytes() {
+                b"yuv420p" => 0,
+                b"yuv422p10le" => 64,
+                b"yuv444p10le" => 68,
+                b"yuv420p12le" => 123,
+                b"nv12" => 23,
+                b"p010le" => 158,
+                b"gbrp" => 71,
+                b"rgb24" => 2,
+                _ => -1,
+            }
+        };
+        PixFmts(
+            PIX_SPECS
+                .iter()
+                .filter_map(|&(name, spec)| {
+                    let id = lookup(name);
+                    (id >= 0).then_some((id, spec))
+                })
+                .collect(),
+        )
+    }
+
     #[test]
     #[cfg(feature = "video")]
     fn frame_validation_rejects_bad_dimensions_formats_and_planes() {
-        let pix = PixFmts {
-            yuv420p: 0,
-            yuvj420p: 12,
-            yuv420p10le: 62,
-            yuv422p: 4,
-            yuvj422p: 13,
-            yuv444p: 5,
-            yuvj444p: 14,
-            gray8: 8,
-        };
+        let pix = sample_pix_fmts();
+        assert_eq!(
+            resolve_pix_spec(&pix, 64).expect("yuv422p10le"),
+            PixSpec::PlanarYuv {
+                layout: Chroma::HalfWidth,
+                depth: 10,
+                full_range: false,
+            }
+        );
+        assert_eq!(
+            resolve_pix_spec(&pix, 68).expect("yuv444p10le"),
+            PixSpec::PlanarYuv {
+                layout: Chroma::Full,
+                depth: 10,
+                full_range: false,
+            }
+        );
+        assert_eq!(
+            resolve_pix_spec(&pix, 123).expect("yuv420p12le"),
+            PixSpec::PlanarYuv {
+                layout: Chroma::Half,
+                depth: 12,
+                full_range: false,
+            }
+        );
+        assert_eq!(
+            resolve_pix_spec(&pix, 23).expect("nv12"),
+            PixSpec::SemiPlanar {
+                swap_uv: false,
+                msb_u16: false,
+            }
+        );
+        assert_eq!(
+            resolve_pix_spec(&pix, 158).expect("p010le"),
+            PixSpec::SemiPlanar {
+                swap_uv: false,
+                msb_u16: true,
+            }
+        );
+        assert_eq!(
+            resolve_pix_spec(&pix, 71).expect("gbrp"),
+            PixSpec::PlanarGbr { depth: 8 }
+        );
+        assert_eq!(
+            resolve_pix_spec(&pix, 2).expect("rgb24"),
+            PixSpec::PackedRgb(PackedRgbLayout::Rgb24)
+        );
         assert!(matches!(
-            resolve_pix_fmt(&pix, 999),
+            resolve_pix_spec(&pix, 999),
             Err(AvcodecError::UnsupportedFrame(999))
         ));
         assert!(matches!(
-            resolve_pix_fmt(&pix, -1),
+            resolve_pix_spec(&pix, -1),
             Err(AvcodecError::UnsupportedFrame(-1))
         ));
         assert!(matches!(
@@ -731,6 +1500,38 @@ mod tests {
             Err(AvcodecError::UnsupportedFrame(0))
         ));
         assert!(slice_plane(buf.as_mut_ptr(), 8, 8, 4, 1, 0).is_ok());
+    }
+
+    #[test]
+    #[cfg(feature = "video")]
+    fn packed_rgb_validates_bottom_up_negative_linesize_against_buffer_bounds() {
+        let mut rgb = [0u8; 12]; // 2x2 BGR24, 6 bytes per row
+        // SAFETY: `rgb` has 2 rows of 6 bytes; row 1 starts at offset 6.
+        let bottom_row = unsafe { rgb.as_mut_ptr().add(6) };
+        let (plane, flipped) = slice_packed_rgb_plane(
+            bottom_row,
+            -6,
+            (2, 2),
+            3,
+            3,
+            Some((rgb.as_ptr(), rgb.len())),
+        )
+        .expect("validated negative linesize succeeds");
+        assert!(flipped);
+        assert_eq!(plane.stride, 6);
+        assert_eq!(plane.samples.len(), 12);
+        assert!(slice_packed_rgb_plane(bottom_row, -6, (2, 2), 3, 3, None).is_err());
+        assert!(
+            slice_packed_rgb_plane(
+                bottom_row,
+                -6,
+                (2, 2),
+                3,
+                3,
+                Some((bottom_row.cast_const(), 6))
+            )
+            .is_err()
+        );
     }
 
     #[test]

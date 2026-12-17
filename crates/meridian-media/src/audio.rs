@@ -297,11 +297,115 @@ fn i16_sample(sample: i16) -> f32 {
     f32::from(sample) / 32768.0
 }
 
+#[derive(Clone, Copy)]
+enum ChannelOrder {
+    /// Standard SMPTE / WAVE / `FFmpeg` channel order (`FL, FR, FC, LFE, BL, BR, ...`).
+    Smpte,
+    /// Vorbis I specification channel order (`FL, FC, FR, BL, BR, LFE, ...`).
+    Vorbis,
+}
+
+fn downmix_frame_smpte<S: Copy>(frame: &[S], to_f32: &impl Fn(S) -> f32) -> (f32, f32) {
+    let mut left = to_f32(frame[0]);
+    let mut right = to_f32(frame[1]);
+    match frame.len() {
+        3 => {
+            let center = to_f32(frame[2]) * 0.707;
+            left += center;
+            right += center;
+        }
+        4 => {
+            left += to_f32(frame[2]) * 0.5;
+            right += to_f32(frame[3]) * 0.5;
+        }
+        5 => {
+            let center = to_f32(frame[2]) * 0.707;
+            left += center + to_f32(frame[3]) * 0.5;
+            right += center + to_f32(frame[4]) * 0.5;
+        }
+        6 => {
+            // Skip LFE (`frame[3]`) per ITU-R BS.775 stereo downmix.
+            let center = to_f32(frame[2]) * 0.707;
+            left += center + to_f32(frame[4]) * 0.5;
+            right += center + to_f32(frame[5]) * 0.5;
+        }
+        7 => {
+            // 6.1: `[FL, FR, FC, LFE, BC, SL, SR]`.
+            let center = to_f32(frame[2]) * 0.707 + to_f32(frame[4]) * 0.5;
+            left += center + to_f32(frame[5]) * 0.5;
+            right += center + to_f32(frame[6]) * 0.5;
+        }
+        _ => {
+            // 7.1+ `[FL, FR, FC, LFE, BL, BR, SL, SR, ...]`: skip LFE (`frame[3]`).
+            let center = to_f32(frame[2]) * 0.707;
+            left += center;
+            right += center;
+            for pair in frame[4..].chunks(2) {
+                if let Some(&r) = pair.get(1) {
+                    left += to_f32(pair[0]) * 0.5;
+                    right += to_f32(r) * 0.5;
+                } else {
+                    let rear = to_f32(pair[0]) * 0.5;
+                    left += rear;
+                    right += rear;
+                }
+            }
+        }
+    }
+    (left.clamp(-1.0, 1.0), right.clamp(-1.0, 1.0))
+}
+
+fn downmix_frame_vorbis<S: Copy>(frame: &[S], to_f32: &impl Fn(S) -> f32) -> (f32, f32) {
+    let (left, right) = match frame.len() {
+        3 => {
+            let c = to_f32(frame[1]) * 0.707;
+            (to_f32(frame[0]) + c, to_f32(frame[2]) + c)
+        }
+        4 => (
+            to_f32(frame[0]) + to_f32(frame[2]) * 0.5,
+            to_f32(frame[1]) + to_f32(frame[3]) * 0.5,
+        ),
+        5 | 6 => {
+            let c = to_f32(frame[1]) * 0.707;
+            (
+                to_f32(frame[0]) + c + to_f32(frame[3]) * 0.5,
+                to_f32(frame[2]) + c + to_f32(frame[4]) * 0.5,
+            )
+        }
+        7 => {
+            let c = to_f32(frame[1]) * 0.707 + to_f32(frame[5]) * 0.5;
+            (
+                to_f32(frame[0]) + c + to_f32(frame[3]) * 0.5,
+                to_f32(frame[2]) + c + to_f32(frame[4]) * 0.5,
+            )
+        }
+        8 => {
+            let c = to_f32(frame[1]) * 0.707;
+            (
+                to_f32(frame[0]) + c + f32::midpoint(to_f32(frame[3]), to_f32(frame[5])),
+                to_f32(frame[2]) + c + f32::midpoint(to_f32(frame[4]), to_f32(frame[6])),
+            )
+        }
+        _ => return downmix_frame_smpte(frame, to_f32),
+    };
+    (left.clamp(-1.0, 1.0), right.clamp(-1.0, 1.0))
+}
+
 /// Appends interleaved `pcm` of `channels` channels to `out` as `f32` in
 /// `-1.0..=1.0`, folding layouts wider than stereo into two channels.
 fn append_downmixed<S: Copy>(
     pcm: &[S],
     channels: usize,
+    out: &mut Vec<f32>,
+    to_f32: impl Fn(S) -> f32,
+) {
+    append_downmixed_with_order(pcm, channels, ChannelOrder::Smpte, out, to_f32);
+}
+
+fn append_downmixed_with_order<S: Copy>(
+    pcm: &[S],
+    channels: usize,
+    order: ChannelOrder,
     out: &mut Vec<f32>,
     to_f32: impl Fn(S) -> f32,
 ) {
@@ -312,22 +416,12 @@ fn append_downmixed<S: Copy>(
     let frames = pcm.len() / channels;
     out.reserve(frames * OUTPUT_MAX_CHANNELS);
     for frame in pcm.chunks_exact(channels) {
-        // Fold multichannel layouts (typically C, L, R, Ls, Rs, LFE) into stereo.
-        let mut left = to_f32(frame[0]);
-        let mut right = to_f32(frame[1]);
-        if channels >= 3 {
-            let center = to_f32(frame[2]) * 0.707;
-            left += center;
-            right += center;
-        }
-        for pair in frame[3..].chunks(2) {
-            left += to_f32(pair[0]) * 0.5;
-            if let Some(&r) = pair.get(1) {
-                right += to_f32(r) * 0.5;
-            }
-        }
-        out.push(left.clamp(-1.0, 1.0));
-        out.push(right.clamp(-1.0, 1.0));
+        let (left, right) = match order {
+            ChannelOrder::Smpte => downmix_frame_smpte(frame, &to_f32),
+            ChannelOrder::Vorbis => downmix_frame_vorbis(frame, &to_f32),
+        };
+        out.push(left);
+        out.push(right);
     }
 }
 
@@ -372,7 +466,13 @@ impl VorbisDecoder {
             )
             .map_err(|err| AudioError::Vorbis(err.to_string()))?;
         let src_channels = usize::from(self.ident.audio_channels).max(1);
-        append_downmixed(&decoded.samples, src_channels, out, i16_sample);
+        append_downmixed_with_order(
+            &decoded.samples,
+            src_channels,
+            ChannelOrder::Vorbis,
+            out,
+            i16_sample,
+        );
         Ok(())
     }
 
@@ -410,6 +510,7 @@ impl AudioDecoder {
     pub fn open(track: &AudioTrack) -> Result<Self, AudioError> {
         let inner = match &track.codec {
             AudioCodec::Opus => open_opus(track)?,
+            AudioCodec::OpusMultistream { head } => open_multichannel_opus_head(track, head)?,
             AudioCodec::Aac { config } => open_aac(track, config)?,
             AudioCodec::Vorbis { headers } => {
                 AudioDecoderInner::Vorbis(Box::new(VorbisDecoder::new(headers)?))
@@ -417,6 +518,17 @@ impl AudioDecoder {
             _ => open_lossless_or_avcodec(track)?,
         };
         Ok(Self(inner))
+    }
+
+    /// Wraps an already-opened [`AvcodecAudio`] decoder (for example one opened
+    /// from an `AVCodecParameters` stream), automatically downmixing >2 channels
+    /// to stereo.
+    #[must_use]
+    pub fn from_avcodec(decoder: AvcodecAudio) -> Self {
+        Self(AudioDecoderInner::Avcodec {
+            decoder: Box::new(decoder),
+            scratch: Vec::new(),
+        })
     }
 
     pub fn sample_rate(&self) -> u32 {
@@ -502,6 +614,7 @@ fn open_opus(track: &AudioTrack) -> Result<AudioDecoderInner, AudioError> {
     let opus_channels = match track.channels {
         1 => opus::Channels::Mono,
         2 => opus::Channels::Stereo,
+        3..=8 => return open_multichannel_opus(track),
         other => return Err(AudioError::Channels(other)),
     };
     let channels = usize::from(track.channels);
@@ -514,6 +627,50 @@ fn open_opus(track: &AudioTrack) -> Result<AudioDecoderInner, AudioError> {
         pre_skip,
         scratch: vec![0.0f32; OPUS_MAX_FRAME * channels],
     })
+}
+
+/// Builds a standard RFC 7845 `OpusHead` (channel mapping family 1, Vorbis
+/// layout order) for 3..=8 channel streams so `libavcodec`'s native `"opus"`
+/// decoder handles multistream packets and `AudioDecoder` downmixes to stereo.
+fn opus_multistream_head(channels: u8, pre_skip: u16) -> Option<Vec<u8>> {
+    let (streams, coupled, mapping): (u8, u8, &[u8]) = match channels {
+        3 => (2, 1, &[0, 2, 1]),
+        4 => (2, 2, &[0, 1, 2, 3]),
+        5 => (3, 2, &[0, 4, 1, 2, 3]),
+        6 => (4, 2, &[0, 4, 1, 2, 3, 5]),
+        7 => (5, 2, &[0, 4, 1, 2, 3, 5, 6]),
+        8 => (5, 3, &[0, 6, 1, 2, 3, 4, 5, 7]),
+        _ => return None,
+    };
+    let mut head = Vec::with_capacity(21 + mapping.len());
+    head.extend_from_slice(b"OpusHead");
+    head.push(1);
+    head.push(channels);
+    head.extend_from_slice(&pre_skip.to_le_bytes());
+    head.extend_from_slice(&OPUS_RATE.to_le_bytes());
+    head.extend_from_slice(&0i16.to_le_bytes());
+    head.push(1);
+    head.push(streams);
+    head.push(coupled);
+    head.extend_from_slice(mapping);
+    Some(head)
+}
+
+fn open_multichannel_opus_head(
+    track: &AudioTrack,
+    head: &[u8],
+) -> Result<AudioDecoderInner, AudioError> {
+    let decoder = AvcodecAudio::new(c"opus", head, OPUS_RATE, usize::from(track.channels))?;
+    Ok(AudioDecoderInner::Avcodec {
+        decoder: Box::new(decoder),
+        scratch: Vec::new(),
+    })
+}
+
+fn open_multichannel_opus(track: &AudioTrack) -> Result<AudioDecoderInner, AudioError> {
+    let head = opus_multistream_head(track.channels, track.pre_skip)
+        .ok_or(AudioError::Channels(track.channels))?;
+    open_multichannel_opus_head(track, &head)
 }
 
 /// AAC-LC decodes in pure Rust when the build has it; HE-AAC, and AAC-LC
@@ -539,10 +696,13 @@ fn open_lossless_or_avcodec(track: &AudioTrack) -> Result<AudioDecoderInner, Aud
     }
     let (name, extradata): (&CStr, Cow<'_, [u8]>) = match &track.codec {
         AudioCodec::Mp3 => (c"mp3float", Cow::Borrowed(&[])),
+        AudioCodec::Mp2 => (c"mp2float", Cow::Borrowed(&[])),
         AudioCodec::Flac { stream_info } => (c"flac", Cow::Borrowed(stream_info)),
         AudioCodec::Alac { config } => (c"alac", Cow::Owned(alac_atom(config))),
         AudioCodec::Ac3 => (c"ac3", Cow::Borrowed(&[])),
         AudioCodec::Eac3 => (c"eac3", Cow::Borrowed(&[])),
+        AudioCodec::Dts => (c"dca", Cow::Borrowed(&[])),
+        AudioCodec::TrueHd => (c"truehd", Cow::Borrowed(&[])),
         codec => return Err(AudioError::Unsupported(codec.name())),
     };
     open_avcodec(track, name, &extradata)
@@ -778,6 +938,24 @@ impl AudioOutput {
                 Err(AudioError::PipeWire(pipewire::Error::CreationFailed))
             }
         }
+    }
+
+    /// Output sample rate configured on this PipeWire stream.
+    #[must_use]
+    pub fn sample_rate(&self) -> u32 {
+        self.shared.sample_rate
+    }
+
+    /// Output channel count configured on this PipeWire stream.
+    #[must_use]
+    pub fn channels(&self) -> usize {
+        self.shared.channels
+    }
+
+    /// Whether output is currently muted.
+    #[must_use]
+    pub fn is_muted(&self) -> bool {
+        self.shared.muted.load(Ordering::Acquire)
     }
 
     /// Whether the PipeWire playback stream is still running.
@@ -1202,20 +1380,22 @@ mod tests {
 
     #[test]
     fn rejects_unsupported_opus_channel_count() {
-        let track = AudioTrack {
-            codec: AudioCodec::Opus,
-            sample_rate: 48_000,
-            channels: 6,
-            pre_skip: 0,
-            timescale: 48_000,
-            samples: Vec::new(),
-            language: None,
-            title: None,
-        };
-        assert!(matches!(
-            AudioDecoder::open(&track),
-            Err(AudioError::Channels(6))
-        ));
+        for channels in [0u8, 9] {
+            let track = AudioTrack {
+                codec: AudioCodec::Opus,
+                sample_rate: 48_000,
+                channels,
+                pre_skip: 0,
+                timescale: 48_000,
+                samples: Vec::new(),
+                language: None,
+                title: None,
+            };
+            assert!(matches!(
+                AudioDecoder::open(&track),
+                Err(AudioError::Channels(c)) if c == channels
+            ));
+        }
     }
 
     #[test]
@@ -1291,5 +1471,118 @@ mod tests {
             max_left > 0.05 && max_right < 0.001,
             "expected surround-left tone on left stereo channel, got L={max_left} R={max_right}"
         );
+    }
+
+    #[test]
+    fn multichannel_opus_opens_and_downmixes_51_to_stereo() {
+        let head = opus_multistream_head(6, 312).expect("5.1 OpusHead");
+        assert_eq!(&head[..8], b"OpusHead");
+        assert_eq!(head[9], 6);
+        assert_eq!(head[18], 1);
+        assert_eq!(&head[19..], &[4, 2, 0, 4, 1, 2, 3, 5]);
+        assert!(opus_multistream_head(2, 0).is_none());
+        assert!(opus_multistream_head(9, 0).is_none());
+
+        let track = AudioTrack {
+            codec: AudioCodec::Opus,
+            sample_rate: 48_000,
+            channels: 6,
+            pre_skip: 312,
+            timescale: 48_000,
+            samples: Vec::new(),
+            language: None,
+            title: None,
+        };
+        let Ok(mut decoder) = AudioDecoder::open(&track) else {
+            return;
+        };
+        assert_eq!(decoder.sample_rate(), 48_000);
+        assert_eq!(decoder.channels(), 2);
+
+        // Generate a real 5.1 Opus packet using `ffmpeg` if installed and verify stereo downmix.
+        let Ok(dir) = tempfile::tempdir() else {
+            return;
+        };
+        let ogg_path = dir.path().join("opus51.webm");
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000:duration=0.1",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=48000:cl=mono:d=0.1",
+                "-filter_complex",
+                "[0:a][1:a][1:a][1:a][1:a][1:a]join=inputs=6:channel_layout=5.1[a]",
+                "-map",
+                "[a]",
+                "-c:a",
+                "libopus",
+                "-threads",
+                "1",
+            ])
+            .arg(&ogg_path)
+            .status();
+        if !status.is_ok_and(|s| s.success()) {
+            return;
+        }
+        let mut file = std::fs::File::open(&ogg_path).expect("open 5.1 webm");
+        let audio_index =
+            crate::container::MediaAudioIndex::parse(&mut file).expect("parse 5.1 webm");
+        assert_eq!(audio_index.audio[0].channels, 6);
+        let mut pkt = Vec::new();
+        let mut pcm = Vec::new();
+        for idx in 0..audio_index.audio[0].samples.len().min(4) {
+            audio_index
+                .read_audio_packet(&mut file, 0, idx, &mut pkt)
+                .expect("read opus packet");
+            decoder.decode(&pkt, &mut pcm).expect("5.1 opus decodes");
+        }
+        assert_eq!(decoder.channels(), 2);
+        assert_ne!(pcm, [] as [f32; 0]);
+        assert_eq!(pcm.len() % 2, 0);
+        let peak_left = pcm
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| pair[0].abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            peak_left > 0.05,
+            "expected audible left channel, got {peak_left}"
+        );
+    }
+
+    #[test]
+    fn smpte_and_vorbis_51_downmix_route_surround_and_skip_lfe() {
+        // SMPTE 5.1: [FL, FR, FC, LFE, BL, BR]
+        let mut out = Vec::new();
+        append_downmixed(&[0.0f32, 0.0, 0.0, 0.8, 0.0, 0.0], 6, &mut out, |s| s);
+        assert_eq!(out, [0.0, 0.0], "LFE must not pan left");
+
+        out.clear();
+        append_downmixed(&[0.0f32, 0.0, 0.0, 0.0, 0.6, 0.0], 6, &mut out, |s| s);
+        assert!((out[0] - 0.3).abs() < 1e-6 && out[1].abs() < 1e-6);
+
+        out.clear();
+        append_downmixed(&[0.0f32, 0.0, 0.0, 0.0, 0.0, 0.6], 6, &mut out, |s| s);
+        assert!(out[0].abs() < 1e-6 && (out[1] - 0.3).abs() < 1e-6);
+
+        // Vorbis 5.1: [FL, FC, FR, BL, BR, LFE]
+        out.clear();
+        append_downmixed_with_order(
+            &[0.0f32, 0.0, 0.0, 0.6, 0.0, 0.8],
+            6,
+            ChannelOrder::Vorbis,
+            &mut out,
+            |s| s,
+        );
+        assert!((out[0] - 0.3).abs() < 1e-6 && out[1].abs() < 1e-6);
     }
 }

@@ -120,7 +120,14 @@ fn codec_parameters(track: &AudioTrack) -> Option<CodecParameters> {
                 .with_bits_per_coded_sample(u32::from(bits))
                 .with_max_frames_per_packet((largest as usize / frame_bytes.max(1)) as u64);
         }
-        AudioCodec::Opus | AudioCodec::Vorbis { .. } | AudioCodec::Ac3 | AudioCodec::Eac3 => {
+        AudioCodec::Opus
+        | AudioCodec::OpusMultistream { .. }
+        | AudioCodec::Vorbis { .. }
+        | AudioCodec::Ac3
+        | AudioCodec::Eac3
+        | AudioCodec::Dts
+        | AudioCodec::TrueHd
+        | AudioCodec::Mp2 => {
             return None;
         }
     }

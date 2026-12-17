@@ -14,7 +14,6 @@ use super::{
 use crate::{
     container::VideoCodec,
     mp4::{AudioTrack, Fragment, Mp4Error},
-    nal::Codec,
 };
 
 /// Largest playlist fetched: a long VOD's media playlist with margin.
@@ -646,11 +645,10 @@ fn fragment_video(
             data,
         });
     }
-    let codec = match video.codec {
-        Codec::H264 => VideoCodec::H264,
-        Codec::H265 => VideoCodec::H265,
-    };
-    Ok(Some(VideoPackets { codec, packets }))
+    Ok(Some(VideoPackets {
+        codec: video.codec,
+        packets,
+    }))
 }
 
 fn ticks_to_duration(ticks: u64) -> Duration {

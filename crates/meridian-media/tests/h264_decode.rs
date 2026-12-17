@@ -160,7 +160,7 @@ fn cpu_decoder_decodes_high_profile_h264_with_bframes() {
     }
 
     assert_eq!(decoded_pts, vec![0, 1, 2, 3, 4]);
-    assert_ne!(last_pixels, []);
+    assert_ne!(last_pixels, [] as [u8; 0]);
     assert_eq!(last_stride, 128 * 4);
 }
 

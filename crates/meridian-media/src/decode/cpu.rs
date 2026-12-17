@@ -17,7 +17,7 @@ use rustix::{
 };
 
 use crate::{
-    avcodec::{AvcodecH264, SendStatus},
+    avcodec::{AvcodecPicture, AvcodecVideo, PackedRgbLayout, SendStatus},
     container::VideoCodec,
     cpu::Openh264Decoder,
     dav1d::{Dav1d, Dav1dError},
@@ -49,7 +49,7 @@ impl Drop for Mapped {
 }
 
 enum Backend {
-    H264Avcodec(AvcodecH264),
+    Avcodec(AvcodecVideo),
     H264Openh264(Box<Openh264Decoder>),
     H265(De265),
     Av1(Dav1d),
@@ -84,8 +84,7 @@ impl SlotPool {
         !self.free.is_empty() && (!self.auto_resize || self.done.is_empty())
     }
 
-    fn write_planes(&mut self, planes: &Planes<'_>, pts: u64) -> Result<bool, DecodeError> {
-        let actual = (planes.luma.width, planes.luma.height);
+    fn prepare_slot(&mut self, actual: (u32, u32)) -> Result<Option<usize>, DecodeError> {
         if actual != self.size {
             if !self.auto_resize {
                 return Err(DecodeError::SizeChanged);
@@ -97,7 +96,12 @@ impl SlotPool {
             self.free = (0..BUFFERS).rev().collect();
             self.done.clear();
         }
-        let Some(index) = self.free.last().copied() else {
+        Ok(self.free.last().copied())
+    }
+
+    fn write_planes(&mut self, planes: &Planes<'_>, pts: u64) -> Result<bool, DecodeError> {
+        let actual = (planes.luma.width, planes.luma.height);
+        let Some(index) = self.prepare_slot(actual)? else {
             return Ok(false);
         };
         let mapped = &self.mapped[index];
@@ -108,6 +112,33 @@ impl SlotPool {
         self.free.pop();
         self.done.push_back((index, pts));
         Ok(true)
+    }
+
+    fn write_picture(
+        &mut self,
+        picture: &AvcodecPicture<'_>,
+        pts: u64,
+    ) -> Result<bool, DecodeError> {
+        let actual = picture.dimensions();
+        let Some(index) = self.prepare_slot(actual)? else {
+            return Ok(false);
+        };
+        let mapped = &self.mapped[index];
+        // SAFETY: buffer is in `self.free`, so the caller is not reading it,
+        // and the mapping covers `mapped.length` bytes.
+        let target = unsafe { std::slice::from_raw_parts_mut(mapped.at, mapped.length) };
+        avcodec_picture_to_bgrx(picture, target, self.size)?;
+        self.free.pop();
+        self.done.push_back((index, pts));
+        Ok(true)
+    }
+
+    fn clear_queued(&mut self) {
+        while let Some((slot, _)) = self.done.pop_front() {
+            if !self.free.contains(&slot) {
+                self.free.push(slot);
+            }
+        }
     }
 }
 
@@ -127,15 +158,16 @@ impl CpuDecoder {
     }
 
     /// Creates a CPU decoder for `codec` (native `libavcodec` H.264 falling back to
-    /// openh264 for H.264, libde265 for H.265, dav1d for AV1, libvpx for VP8/VP9)
+    /// openh264 for H.264, libde265 for H.265, dav1d for AV1, libvpx for VP8/VP9,
+    /// falling back to runtime `libavcodec` when a dedicated codec library is absent)
     /// outputting `size` XRGB8888 shared-memory buffers.
     ///
     /// # Errors
     /// When the CPU library or shared-memory allocation fails.
     pub fn open(codec: impl Into<VideoCodec>, size: (u32, u32)) -> Result<Self, DecodeError> {
         let (backend, device) = match codec.into() {
-            VideoCodec::H264 => match AvcodecH264::new() {
-                Ok(dec) => (Backend::H264Avcodec(dec), "libavcodec"),
+            VideoCodec::H264 => match AvcodecVideo::open_by_name(c"h264") {
+                Ok(dec) => (Backend::Avcodec(dec), "libavcodec"),
                 Err(err) => {
                     tracing::debug!(%err, "libavcodec H.264 unavailable, falling back to openh264");
                     (
@@ -144,19 +176,56 @@ impl CpuDecoder {
                     )
                 }
             },
-            VideoCodec::H265 => (Backend::H265(De265::new()?), "libde265"),
-            VideoCodec::Av1 => (
-                Backend::Av1(Dav1d::with_limit(
-                    4,
-                    u32::try_from(MAX_SHM_BYTES / 4).unwrap_or(u32::MAX),
-                )?),
-                "dav1d",
-            ),
-            VideoCodec::Vp8 => (Backend::Vpx(VpxDecoder::new(VpxCodec::Vp8)?), "libvpx"),
-            VideoCodec::Vp9 => (Backend::Vpx(VpxDecoder::new(VpxCodec::Vp9)?), "libvpx"),
+            VideoCodec::H265 => match De265::new() {
+                Ok(dec) => (Backend::H265(dec), "libde265"),
+                Err(err) => match AvcodecVideo::open_by_name(c"hevc") {
+                    Ok(dec) => (Backend::Avcodec(dec), "libavcodec"),
+                    Err(_) => return Err(err.into()),
+                },
+            },
+            VideoCodec::Av1 => {
+                match Dav1d::with_limit(4, u32::try_from(MAX_SHM_BYTES / 4).unwrap_or(u32::MAX)) {
+                    Ok(dec) => (Backend::Av1(dec), "dav1d"),
+                    Err(err) => match AvcodecVideo::open_by_name(c"libdav1d")
+                        .or_else(|_| AvcodecVideo::open_by_name(c"libaom-av1"))
+                    {
+                        Ok(dec) => (Backend::Avcodec(dec), "libavcodec"),
+                        Err(_) => return Err(err.into()),
+                    },
+                }
+            }
+            VideoCodec::Vp8 => match VpxDecoder::new(VpxCodec::Vp8) {
+                Ok(dec) => (Backend::Vpx(dec), "libvpx"),
+                Err(err) => match AvcodecVideo::open_by_name(c"vp8") {
+                    Ok(dec) => (Backend::Avcodec(dec), "libavcodec"),
+                    Err(_) => return Err(err.into()),
+                },
+            },
+            VideoCodec::Vp9 => match VpxDecoder::new(VpxCodec::Vp9) {
+                Ok(dec) => (Backend::Vpx(dec), "libvpx"),
+                Err(err) => match AvcodecVideo::open_by_name(c"vp9") {
+                    Ok(dec) => (Backend::Avcodec(dec), "libavcodec"),
+                    Err(_) => return Err(err.into()),
+                },
+            },
         };
         let slots = SlotPool::new(size, device)?;
         Ok(Self { backend, slots })
+    }
+
+    /// Wraps an already-opened [`AvcodecVideo`] decoder (for example one opened
+    /// from an `AVCodecParameters` stream) into a [`Decoder`] with shared-memory
+    /// XRGB8888 output buffers.
+    ///
+    /// # Errors
+    /// When shared-memory buffer allocation fails.
+    pub fn from_avcodec(decoder: AvcodecVideo, size: (u32, u32)) -> Result<Self, DecodeError> {
+        let initial = (size.0.max(2), size.1.max(2));
+        let slots = SlotPool::new(initial, "libavcodec")?;
+        Ok(Self {
+            backend: Backend::Avcodec(decoder),
+            slots,
+        })
     }
 
     /// Reallocates internal shared-memory buffers automatically when a decoded
@@ -168,8 +237,16 @@ impl CpuDecoder {
         self
     }
 
+    /// Resets internal decoder buffers and drops queued output slots (used on seek).
+    pub fn reset(&mut self) {
+        if let Backend::Avcodec(decoder) = &mut self.backend {
+            decoder.flush();
+        }
+        self.slots.clear_queued();
+    }
+
     fn drain_avcodec(&mut self, fallback_pts: u64) -> Result<bool, DecodeError> {
-        let Backend::H264Avcodec(decoder) = &mut self.backend else {
+        let Backend::Avcodec(decoder) = &mut self.backend else {
             return Ok(false);
         };
         drain_avcodec_slots(decoder, &mut self.slots, fallback_pts)
@@ -474,17 +551,182 @@ fn yuv_planes_to_bgrx_generic(
     }
 }
 
+fn avcodec_picture_to_bgrx(
+    picture: &AvcodecPicture<'_>,
+    target: &mut [u8],
+    expected: (u32, u32),
+) -> Result<(), DecodeError> {
+    match picture {
+        AvcodecPicture::Yuv(planes) => yuv_planes_to_bgrx(planes, target, expected),
+        AvcodecPicture::SemiPlanar {
+            luma,
+            uv,
+            swap_uv,
+            msb_u16,
+            colour,
+        } => semi_planar_to_bgrx(luma, uv, *swap_uv, *msb_u16, *colour, target, expected),
+        AvcodecPicture::PlanarGbr {
+            green,
+            blue,
+            red,
+            depth,
+        } => planar_gbr_to_bgrx(green, blue, red, *depth, target, expected),
+        AvcodecPicture::PackedRgb {
+            plane,
+            layout,
+            flipped,
+        } => packed_rgb_to_bgrx(plane, *layout, *flipped, target, expected),
+    }
+}
+
+fn validate_bgrx_target(
+    actual: (u32, u32),
+    expected: (u32, u32),
+    target: &[u8],
+) -> Result<(usize, usize), DecodeError> {
+    if actual != expected {
+        return Err(DecodeError::SizeChanged);
+    }
+    let width = actual.0 as usize;
+    let height = actual.1 as usize;
+    let required = width
+        .checked_mul(height)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or(DecodeError::SizeChanged)?;
+    if target.len() < required {
+        return Err(DecodeError::SizeChanged);
+    }
+    Ok((width, height))
+}
+
+fn semi_planar_to_bgrx(
+    luma: &Plane<'_>,
+    uv: &Plane<'_>,
+    swap_uv: bool,
+    msb_u16: bool,
+    colour: Colour,
+    target: &mut [u8],
+    expected: (u32, u32),
+) -> Result<(), DecodeError> {
+    let (width, height) = validate_bgrx_target((luma.width, luma.height), expected, target)?;
+    let bps = if msb_u16 { 2usize } else { 1usize };
+    let chroma_w = width.div_ceil(2);
+    let chroma_h = height.div_ceil(2);
+    validate_plane_bounds(luma, height, width, bps)?;
+    validate_plane_bounds(uv, chroma_h, chroma_w, bps * 2)?;
+    let coeff = yuv_coefficients(colour);
+    for row in 0..height {
+        let y_off = row * luma.stride;
+        let uv_off = (row >> 1) * uv.stride;
+        let dst_row = &mut target[row * width * 4..(row + 1) * width * 4];
+        for col in 0..width {
+            let y_val = if msb_u16 {
+                let at = y_off + col * 2;
+                i32::from(u16::from_le_bytes([luma.samples[at], luma.samples[at + 1]]) >> 8)
+            } else {
+                i32::from(luma.samples[y_off + col])
+            };
+            let c_idx = col >> 1;
+            let (u_val, v_val) = if msb_u16 {
+                let at = uv_off + c_idx * 4;
+                let a = i32::from(u16::from_le_bytes([uv.samples[at], uv.samples[at + 1]]) >> 8);
+                let b =
+                    i32::from(u16::from_le_bytes([uv.samples[at + 2], uv.samples[at + 3]]) >> 8);
+                if swap_uv { (b, a) } else { (a, b) }
+            } else {
+                let at = uv_off + c_idx * 2;
+                let a = i32::from(uv.samples[at]);
+                let b = i32::from(uv.samples[at + 1]);
+                if swap_uv { (b, a) } else { (a, b) }
+            };
+            let cb = u_val - 128;
+            let cr = v_val - 128;
+            let base = coeff.luma_scale * (y_val - coeff.luma_offset) + 128;
+            let at = col * 4;
+            dst_row[at] = ((base + coeff.blue_from_u * cb) >> 8).clamp(0, 255) as u8;
+            dst_row[at + 1] = ((base - coeff.green_from_u * cb - coeff.green_from_v * cr) >> 8)
+                .clamp(0, 255) as u8;
+            dst_row[at + 2] = ((base + coeff.red_from_v * cr) >> 8).clamp(0, 255) as u8;
+            dst_row[at + 3] = 0xff;
+        }
+    }
+    Ok(())
+}
+
+fn planar_gbr_to_bgrx(
+    green: &Plane<'_>,
+    blue: &Plane<'_>,
+    red: &Plane<'_>,
+    depth: u8,
+    target: &mut [u8],
+    expected: (u32, u32),
+) -> Result<(), DecodeError> {
+    if !(8..=16).contains(&depth) {
+        return Err(DecodeError::SizeChanged);
+    }
+    let (width, height) = validate_bgrx_target((green.width, green.height), expected, target)?;
+    let shift = depth.saturating_sub(8);
+    let bps = if shift == 0 { 1usize } else { 2usize };
+    validate_plane_bounds(green, height, width, bps)?;
+    validate_plane_bounds(blue, height, width, bps)?;
+    validate_plane_bounds(red, height, width, bps)?;
+    for row in 0..height {
+        let dst_row = &mut target[row * width * 4..(row + 1) * width * 4];
+        for col in 0..width {
+            let at = col * 4;
+            dst_row[at] = sample_u8(blue, row, col, shift) as u8;
+            dst_row[at + 1] = sample_u8(green, row, col, shift) as u8;
+            dst_row[at + 2] = sample_u8(red, row, col, shift) as u8;
+            dst_row[at + 3] = 0xff;
+        }
+    }
+    Ok(())
+}
+
+fn packed_rgb_to_bgrx(
+    plane: &Plane<'_>,
+    layout: PackedRgbLayout,
+    flipped: bool,
+    target: &mut [u8],
+    expected: (u32, u32),
+) -> Result<(), DecodeError> {
+    let (width, height) = validate_bgrx_target((plane.width, plane.height), expected, target)?;
+    let bpp = layout.bytes_per_pixel();
+    validate_plane_bounds(plane, height, width, bpp)?;
+    for row in 0..height {
+        let src_row_idx = if flipped { height - 1 - row } else { row };
+        let src_off = src_row_idx * plane.stride;
+        let src_row = &plane.samples[src_off..src_off + width * bpp];
+        let dst_row = &mut target[row * width * 4..(row + 1) * width * 4];
+        for col in 0..width {
+            let s = &src_row[col * bpp..col * bpp + bpp];
+            let (b, g, r) = match layout {
+                PackedRgbLayout::Rgb24 | PackedRgbLayout::Rgba => (s[2], s[1], s[0]),
+                PackedRgbLayout::Bgr24 | PackedRgbLayout::Bgra => (s[0], s[1], s[2]),
+                PackedRgbLayout::Argb => (s[3], s[2], s[1]),
+                PackedRgbLayout::Abgr => (s[1], s[2], s[3]),
+            };
+            let at = col * 4;
+            dst_row[at] = b;
+            dst_row[at + 1] = g;
+            dst_row[at + 2] = r;
+            dst_row[at + 3] = 0xff;
+        }
+    }
+    Ok(())
+}
+
 fn drain_avcodec_slots(
-    decoder: &mut AvcodecH264,
+    decoder: &mut AvcodecVideo,
     slots: &mut SlotPool,
     fallback_pts: u64,
 ) -> Result<bool, DecodeError> {
     let fallback_i64 = i64::try_from(fallback_pts).unwrap_or(i64::MAX);
     let mut produced = false;
     while slots.can_accept_frame() {
-        let Some(wrote) = decoder.receive_frame(fallback_i64, |planes, out_pts| {
+        let Some(wrote) = decoder.receive_picture(fallback_i64, |picture, out_pts| {
             let out_number = u64::try_from(out_pts).unwrap_or(fallback_pts);
-            slots.write_planes(planes, out_number)
+            slots.write_picture(picture, out_number)
         })?
         else {
             break;
@@ -497,7 +739,7 @@ fn drain_avcodec_slots(
 }
 
 fn feed_avcodec(
-    decoder: &mut AvcodecH264,
+    decoder: &mut AvcodecVideo,
     slots: &mut SlotPool,
     number: u64,
     picture: &[u8],
@@ -560,9 +802,7 @@ impl Decoder for CpuDecoder {
 
     fn feed(&mut self, number: u64, picture: &[u8]) -> Result<Fed, DecodeError> {
         match &mut self.backend {
-            Backend::H264Avcodec(decoder) => {
-                feed_avcodec(decoder, &mut self.slots, number, picture)
-            }
+            Backend::Avcodec(decoder) => feed_avcodec(decoder, &mut self.slots, number, picture),
             Backend::H264Openh264(decoder) => {
                 if !self.slots.can_accept_frame() {
                     return Ok(Fed::Full);
@@ -628,7 +868,7 @@ impl Decoder for CpuDecoder {
 
     fn flush(&mut self) -> Result<(), DecodeError> {
         match &mut self.backend {
-            Backend::H264Avcodec(decoder) => {
+            Backend::Avcodec(decoder) => {
                 decoder.send_eof()?;
                 self.drain_avcodec(0)?;
             }
@@ -847,5 +1087,166 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn semi_planar_nv12_nv21_and_p010le_convert_to_opaque_bgrx() {
+        let y8 = [128u8; 4];
+        let uv8 = [128u8, 128u8];
+        let luma8 = Plane {
+            samples: &y8,
+            stride: 2,
+            width: 2,
+            height: 2,
+        };
+        let uv_plane8 = Plane {
+            samples: &uv8,
+            stride: 2,
+            width: 1,
+            height: 1,
+        };
+        for swap_uv in [false, true] {
+            let mut dst = vec![0u8; 16];
+            semi_planar_to_bgrx(
+                &luma8,
+                &uv_plane8,
+                swap_uv,
+                false,
+                Colour::default(),
+                &mut dst,
+                (2, 2),
+            )
+            .expect("nv12/nv21 converts");
+            for px in dst.as_chunks::<4>().0 {
+                assert_eq!(px[3], 0xff);
+                assert!((124..=136).contains(&px[0]) && px[0] == px[1] && px[1] == px[2]);
+            }
+        }
+
+        let y16: Vec<u8> = [0x8000u16; 4]
+            .into_iter()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let uv16: Vec<u8> = [0x8000u16, 0x8000u16]
+            .into_iter()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let luma16 = Plane {
+            samples: &y16,
+            stride: 4,
+            width: 2,
+            height: 2,
+        };
+        let uv_plane16 = Plane {
+            samples: &uv16,
+            stride: 4,
+            width: 1,
+            height: 1,
+        };
+        let mut dst = vec![0u8; 16];
+        semi_planar_to_bgrx(
+            &luma16,
+            &uv_plane16,
+            false,
+            true,
+            Colour::default(),
+            &mut dst,
+            (2, 2),
+        )
+        .expect("p010le converts");
+        for px in dst.as_chunks::<4>().0 {
+            assert_eq!(px[3], 0xff);
+            assert!((124..=136).contains(&px[0]) && px[0] == px[1] && px[1] == px[2]);
+        }
+    }
+
+    #[test]
+    fn planar_gbr_and_packed_rgb_preserve_channel_order() {
+        fn mk_plane(samples: &[u8], stride: usize) -> Plane<'_> {
+            Plane {
+                samples,
+                stride,
+                width: 2,
+                height: 2,
+            }
+        }
+        let g = [0x22u8; 4];
+        let b = [0x33u8; 4];
+        let r = [0x11u8; 4];
+        let mut dst = vec![0u8; 16];
+        planar_gbr_to_bgrx(
+            &mk_plane(&g, 2),
+            &mk_plane(&b, 2),
+            &mk_plane(&r, 2),
+            8,
+            &mut dst,
+            (2, 2),
+        )
+        .expect("gbrp converts");
+        assert_eq!(&dst[..4], &[0x33, 0x22, 0x11, 0xff]);
+
+        let g10: Vec<u8> = [(0x22u16 << 2); 4]
+            .into_iter()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let b10: Vec<u8> = [(0x33u16 << 2); 4]
+            .into_iter()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let r10: Vec<u8> = [(0x11u16 << 2); 4]
+            .into_iter()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        planar_gbr_to_bgrx(
+            &mk_plane(&g10, 4),
+            &mk_plane(&b10, 4),
+            &mk_plane(&r10, 4),
+            10,
+            &mut dst,
+            (2, 2),
+        )
+        .expect("gbrp10le converts");
+        assert_eq!(&dst[..4], &[0x33, 0x22, 0x11, 0xff]);
+
+        for (layout, sample) in [
+            (PackedRgbLayout::Rgb24, &[0x11u8, 0x22, 0x33][..]),
+            (PackedRgbLayout::Bgr24, &[0x33u8, 0x22, 0x11][..]),
+            (PackedRgbLayout::Rgba, &[0x11u8, 0x22, 0x33, 0x00][..]),
+            (PackedRgbLayout::Bgra, &[0x33u8, 0x22, 0x11, 0x00][..]),
+            (PackedRgbLayout::Argb, &[0x00u8, 0x11, 0x22, 0x33][..]),
+            (PackedRgbLayout::Abgr, &[0x00u8, 0x33, 0x22, 0x11][..]),
+        ] {
+            let src = Plane {
+                samples: sample,
+                stride: sample.len(),
+                width: 1,
+                height: 1,
+            };
+            let mut px = [0u8; 4];
+            packed_rgb_to_bgrx(&src, layout, false, &mut px, (1, 1)).expect("packed rgb converts");
+            assert_eq!(px, [0x33, 0x22, 0x11, 0xff], "layout {layout:?}");
+        }
+
+        // Bottom-up packed RGB flips rows vertically.
+        let two_rows = [0x11u8, 0x22, 0x33, 0xaa, 0xbb, 0xcc];
+        let flipped_plane = Plane {
+            samples: &two_rows,
+            stride: 3,
+            width: 1,
+            height: 2,
+        };
+        let mut flipped_dst = [0u8; 8];
+        packed_rgb_to_bgrx(
+            &flipped_plane,
+            PackedRgbLayout::Rgb24,
+            true,
+            &mut flipped_dst,
+            (1, 2),
+        )
+        .expect("bottom-up rgb24 converts");
+        assert_eq!(
+            flipped_dst,
+            [0xcc, 0xbb, 0xaa, 0xff, 0x33, 0x22, 0x11, 0xff]
+        );
     }
 }
