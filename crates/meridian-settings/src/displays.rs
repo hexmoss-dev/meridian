@@ -276,6 +276,14 @@ impl Page for Displays {
                 .key("layout"),
             );
         }
+        if heads.is_empty() {
+            groups.push(
+                section(tr!("displays"))
+                    .description(tr!("no-displays-detected"))
+                    .key("no-displays")
+                    .into(),
+            );
+        }
         for head in &heads {
             groups.push(self.head_group(head, head.enabled && enabled == 1));
         }

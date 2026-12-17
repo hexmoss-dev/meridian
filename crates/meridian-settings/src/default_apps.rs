@@ -15,7 +15,10 @@ use meridian_desktop::{
     mime::Database,
     terminal,
 };
-use meridian_toolkit::{Choice, Sender, View, search_combo_row, sections};
+use meridian_toolkit::{
+    Align, Choice, Sender, View, WidgetLayout, overlay, search_combo_row, section, sections,
+    spinner,
+};
 
 use crate::{
     rows::group,
@@ -109,6 +112,7 @@ pub struct Loaded {
 struct DefaultApps {
     sender: Sender<Shown>,
     generation: u64,
+    loaded: bool,
     kinds: Vec<Option<Apps>>,
     terminals: Option<Apps>,
 }
@@ -127,6 +131,7 @@ pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
     Box::new(DefaultApps {
         sender: sender.clone(),
         generation,
+        loaded: false,
         kinds: Vec::new(),
         terminals: None,
     })
@@ -187,6 +192,7 @@ impl Page for DefaultApps {
         match message {
             Message::Read(generation, loaded) => {
                 if *generation == self.generation {
+                    self.loaded = true;
                     self.kinds.clone_from(&loaded.kinds);
                     self.terminals.clone_from(&loaded.terminals);
                 }
@@ -198,22 +204,27 @@ impl Page for DefaultApps {
                 let app = app.clone();
                 let reply = self.sender.clone();
                 meridian_loop::spawn(async move {
-                    if let Ok(loaded) = meridian_loop::off_thread(move || {
-                        match list {
+                    if let Ok((saved, loaded)) = meridian_loop::off_thread(move || {
+                        let saved = match list {
                             List::Kind(at) => set_default(&KINDS[at], &app),
-                            List::Terminal => {
-                                if let Err(error) = terminal::set_preferred(app.id()) {
+                            List::Terminal => match terminal::set_preferred(app.id()) {
+                                Ok(()) => true,
+                                Err(error) => {
                                     tracing::warn!(
                                         "cannot put {} first among the terminals: {error}",
                                         app.id()
                                     );
+                                    false
                                 }
-                            }
-                        }
-                        read_all()
+                            },
+                        };
+                        (saved, read_all())
                     })
                     .await
                     {
+                        if !saved {
+                            reply.send(Shown::Toast(tr!("could-not-update-default-app")));
+                        }
                         reply.send(Shown::DefaultApps(Message::Read(
                             generation,
                             Rc::new(loaded),
@@ -225,6 +236,15 @@ impl Page for DefaultApps {
     }
 
     fn view(&self, ui: &Ui) -> View<Shown> {
+        if !self.loaded {
+            return sections([section(tr!("default-apps"))
+                .description(tr!("the-apps-links-files-and-media"))
+                .content(
+                    overlay![spinner().align(Align::Center, Align::Center)].min_size(0.0, 96.0),
+                )
+                .key("loading")])
+            .into();
+        }
         let mut rows = Vec::new();
         let mut add = |list: List, title: String, apps: &Apps| {
             let id = match list {
@@ -267,6 +287,12 @@ impl Page for DefaultApps {
                 add(List::Terminal, tr!("terminal"), terminals);
             }
         }
+        if rows.is_empty() {
+            return sections([section(tr!("default-apps"))
+                .description(tr!("no-default-apps-found"))
+                .key("empty")])
+            .into();
+        }
         sections([group(
             tr!("default-apps"),
             tr!("the-apps-links-files-and-media"),
@@ -294,7 +320,7 @@ fn apps(candidates: &[&DesktopEntry], current: Option<&DesktopEntry>) -> Option<
     Some(Apps { apps: list, chosen })
 }
 
-fn set_default(kind: &Kind, app: &DesktopEntry) {
+fn set_default(kind: &Kind, app: &DesktopEntry) -> bool {
     let opened = app.mime_types();
     let types: Vec<&str> = std::iter::once(kind.content_type)
         .chain(kind.also.iter().copied())
@@ -316,7 +342,9 @@ fn set_default(kind: &Kind, app: &DesktopEntry) {
             kind.content_type,
             app.id()
         );
+        return false;
     }
+    true
 }
 
 #[cfg(test)]
