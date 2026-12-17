@@ -20,7 +20,8 @@ pub const CARD_RADIUS: f32 = 16.0;
 /// The toolbar's buttons: their least width, their corners and the room
 /// between them.
 pub const TOOL_WIDTH: f32 = 40.0;
-const TOOL_RADIUS: f32 = 16.0;
+const TOOL_HEIGHT: f32 = 32.0;
+const TOOL_RADIUS: f32 = meridian_toolkit::style::control_radius(TOOL_HEIGHT);
 pub const TOOL_SPACING: f32 = 4.0;
 const ICON: f32 = 16.0;
 
@@ -200,7 +201,7 @@ fn function(text: &str) -> View<Message> {
 /// does as `said`, telling `message`, in the accent while it is `on`.
 pub fn tool(name: &str, said: String, message: Message, on: bool) -> View<Message> {
     let button = overlay![icon(name, ICON).align(Align::Center, Align::Center)]
-        .min_size(TOOL_WIDTH, 32.0)
+        .min_size(TOOL_WIDTH, TOOL_HEIGHT)
         .radius(TOOL_RADIUS)
         .flat_control()
         .tooltip(said)
@@ -224,7 +225,7 @@ pub fn strip_word(word: &str, typed: bool, picked: Message, kept: Message) -> Vi
             .ellipsize()
             .align(Align::Center, Align::Center)
     ]
-    .min_size(0.0, 32.0)
+    .min_size(0.0, TOOL_HEIGHT)
     .expand_width()
     .radius(TOOL_RADIUS)
     .flat_control()
@@ -244,12 +245,24 @@ pub fn worded(text: &str, message: Message, suggested: bool) -> View<Message> {
             })
             .align(Align::Center, Align::Center)
     ]
-    .min_size(TOOL_WIDTH, 32.0)
+    .min_size(TOOL_WIDTH, TOOL_HEIGHT)
     .radius(TOOL_RADIUS)
     .on_press(message);
     if suggested {
         button.chosen(true).into()
     } else {
         button.flat_control().into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toolbar_control_radius_stays_below_circular_half_height() {
+        const {
+            assert!(TOOL_RADIUS < TOOL_HEIGHT / 2.0 - 0.01);
+        }
     }
 }
