@@ -10,7 +10,7 @@ use std::{
 };
 
 use meridian_modem::Modem;
-use meridian_pages::{Availability, Needs};
+use meridian_pages::{Availability, Needs, Probe};
 use meridian_toolkit::{
     Align, Answer, App, Axis, Body, Context, Display, Insets, Keystroke, Keysym, Modifiers, Paint,
     Placed, Role, Scroll, Secret, Sender, View, Widget, WidgetAccess, WidgetInput, WidgetLayout,
@@ -437,12 +437,18 @@ fn follow_modems(sender: &Sender<Message>) {
     });
 }
 
-fn probe_availability(sender: &Sender<Message>) {
+fn probe_availability(sender: &Sender<Message>, local: Probe) {
+    let initial = Availability::from_probe(&local);
+    if !initial.needs_bus_probe() {
+        return;
+    }
     let sender = sender.clone();
     meridian_loop::spawn(async move {
         let bus = meridian_loop::bus::system().await.ok();
-        let detected = Availability::detect(bus.as_ref()).await;
-        sender.send(Message::Availability(detected));
+        let detected = Availability::detect_with(local, bus.as_ref()).await;
+        if detected != initial {
+            sender.send(Message::Availability(detected));
+        }
     });
 }
 
@@ -711,15 +717,20 @@ impl Settings {
         }
     }
 
+    fn with_local_probe(sender: Sender<Message>, display: Option<Display>, local: Probe) -> Self {
+        let initial = Availability::from_probe(&local);
+        let mut settings = Self::without_watchers(sender, display, initial);
+        settings.show(0);
+        follow_modems(&settings.sender);
+        probe_availability(&settings.sender, local);
+        crate::config::follow(&settings.sender);
+        settings
+    }
+
     /// The settings, the pictures they show handed to the compositor on
     /// `display`, where there is one.
     pub fn new(sender: Sender<Message>, display: Option<Display>) -> Self {
-        let mut settings = Self::without_watchers(sender, display, Availability::none());
-        settings.show(0);
-        follow_modems(&settings.sender);
-        probe_availability(&settings.sender);
-        crate::config::follow(&settings.sender);
-        settings
+        Self::with_local_probe(sender, display, Probe::local())
     }
 
     fn component_available(&self, name: &str) -> bool {
@@ -1796,5 +1807,126 @@ mod tests {
         assert!(app.shows("Streaming"));
         assert!(app.shows("Bluetooth"));
         assert!(app.shows("Wi-Fi"));
+    }
+
+    #[test]
+    fn initial_sidebar_matches_local_availability_without_post_open_shift() {
+        let local = super::Availability::local();
+        let initial_availability = std::rc::Rc::new(std::cell::Cell::new(None));
+        let initial_listed = std::rc::Rc::new(std::cell::Cell::new((false, false, false)));
+        let capture_availability = std::rc::Rc::clone(&initial_availability);
+        let capture_listed = std::rc::Rc::clone(&initial_listed);
+        let lists_by_name = |settings: &super::Settings, name: &str| {
+            let place = in_order()
+                .position(|entry| entry.name == name)
+                .expect("optional entry exists");
+            let entry = in_order().nth(place).expect("optional entry exists");
+            settings.lists(entry, place)
+        };
+        let mut app = meridian_toolkit::testing::AppDriver::with_size(1200.0, 900.0, |sender| {
+            let settings = super::Settings::new(sender, None);
+            capture_availability.set(Some(settings.availability));
+            capture_listed.set((
+                lists_by_name(&settings, "streaming"),
+                lists_by_name(&settings, "bluetooth"),
+                lists_by_name(&settings, "wifi"),
+            ));
+            settings
+        });
+        assert_eq!(
+            initial_availability.get(),
+            Some(local),
+            "Settings::new must seed availability synchronously before first frame"
+        );
+        assert_eq!(
+            initial_listed.get(),
+            (local.streaming, local.bluetooth, local.wifi),
+            "first-frame sidebar entries must match local availability before async probes settle"
+        );
+        let settled_texts = app.texts();
+        assert_eq!(app.shows("Streaming"), local.streaming);
+        assert_eq!(app.shows("Bluetooth"), local.bluetooth);
+        assert_eq!(app.shows("Wi-Fi"), local.wifi);
+
+        app.send(super::Message::Availability(local));
+        assert_eq!(
+            app.texts(),
+            settled_texts,
+            "sidebar labels must not shift when the matching availability probe arrives"
+        );
+    }
+
+    #[test]
+    fn local_probe_populates_first_frame_sidebar_and_skips_redundant_redraw() {
+        use meridian_toolkit::App;
+
+        let full_probe = super::Probe {
+            stream_binary: true,
+            bluez_unit: true,
+            bluetooth_adapter: true,
+            nm_unit: true,
+            wireless_interface: true,
+            ..super::Probe::default()
+        };
+        let initial = std::rc::Rc::new(std::cell::Cell::new(None));
+        let capture = std::rc::Rc::clone(&initial);
+        let mut app = meridian_toolkit::testing::AppDriver::with_size(1200.0, 900.0, |sender| {
+            let settings = super::Settings::with_local_probe(sender, None, full_probe.clone());
+            capture.set(Some(settings.availability));
+            settings
+        });
+        assert_eq!(initial.get(), Some(super::Availability::all()));
+
+        let labels = app.texts();
+        let pos = |text: &str| {
+            labels
+                .iter()
+                .position(|shown| shown == text)
+                .unwrap_or_else(|| panic!("{text} missing from initial sidebar"))
+        };
+        assert!(pos("Displays") < pos("Wi-Fi"));
+        assert!(pos("Wi-Fi") < pos("Network"));
+        assert!(pos("Network") < pos("Bluetooth"));
+        assert!(pos("Bluetooth") < pos("Sound"));
+        assert!(pos("Streaming") < pos("Date & Time"));
+
+        // Deep-linking opens directly instead of flashing an unavailable empty state.
+        app.send(super::Message::Show("wifi".to_owned()));
+        assert!(!app.shows("Wi-Fi Is Not Available"));
+        let wifi_at = in_order()
+            .position(|entry| entry.name == "wifi")
+            .expect("wifi entry");
+        assert!(app.with(|settings| settings.pages[wifi_at].is_some()));
+
+        let mut direct = super::Settings::with_local_probe(app.sender(), None, full_probe);
+        assert!(!direct.update_changed(super::Message::Availability(super::Availability::all())));
+    }
+
+    #[test]
+    fn partial_local_probe_hides_missing_pages_and_skips_matching_redraw() {
+        use meridian_toolkit::App;
+
+        let wired_probe = super::Probe {
+            stream_unit: true,
+            bluez_bus_activatable: true,
+            bluetooth_adapter: true,
+            nm_unit: true,
+            ..super::Probe::default()
+        };
+        let expected = super::Availability {
+            streaming: true,
+            bluetooth: true,
+            wifi: false,
+        };
+        let app = meridian_toolkit::testing::AppDriver::with_size(1200.0, 900.0, |sender| {
+            super::Settings::with_local_probe(sender, None, wired_probe.clone())
+        });
+        assert!(app.shows("Streaming"));
+        assert!(app.shows("Bluetooth"));
+        assert!(!app.shows("Wi-Fi"));
+
+        let mut direct = super::Settings::with_local_probe(app.sender(), None, wired_probe);
+        assert_eq!(direct.availability, expected);
+        assert!(!direct.update_changed(super::Message::Availability(expected)));
     }
 }

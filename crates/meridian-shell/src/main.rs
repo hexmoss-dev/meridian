@@ -204,6 +204,7 @@ fn main() -> ExitCode {
     let notifications = notifications::Notifications::new(&display);
     let screenshots = Screenshots::new(&display, &wayland, application);
     let questions = Rc::new(Questions::new(&display));
+    let local_probe = meridian_pages::Probe::local();
     let shell = Rc::new(Shell {
         streams: streams::Streams::new(Rc::clone(&questions), application),
         drives: drives::Drives::follow(),
@@ -220,12 +221,12 @@ fn main() -> ExitCode {
         notifications,
         open_card: control_center::open_card::OpenCard::default(),
         modem: Cell::new(false),
-        availability: Cell::new(meridian_pages::Availability::none()),
+        availability: Cell::new(meridian_pages::Availability::from_probe(&local_probe)),
     });
     let search = SearchCard::install(&shell, application);
     let started = Started {
         _dock: Dock::install(&shell, application, &search),
-        _bar: bar::Bar::install(&shell, application),
+        _bar: bar::Bar::install(&shell, application, local_probe),
         _banners: banners::Banners::install(&shell),
         _window_menu: WindowMenu::new(&shell, application),
         _clipboard_history: ClipboardHistory::new(&shell, application),
