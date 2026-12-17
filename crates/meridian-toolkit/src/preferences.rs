@@ -543,7 +543,7 @@ fn view_matches<M>(view: &mut View<M>, needle: &str, style: &Style) -> bool {
     if matches!(view.kind, Kind::Styled(_))
         && let Kind::Styled(make) = std::mem::replace(&mut view.kind, Kind::Empty)
     {
-        view.kind = Kind::Overlay(vec![make(style)]);
+        view.kind = Kind::Overlay(vec![crate::density::with_style(style, || make(style))]);
     }
     let any =
         |children: &mut [View<M>]| children.iter_mut().any(|c| view_matches(c, needle, style));

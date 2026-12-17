@@ -1339,6 +1339,7 @@ impl<C: Component + 'static> Driver<C> {
             target_node: target,
             data,
         };
+        let style = self.style;
         let laid = &mut self.surfaces[at];
         let mut told = Vec::new();
         match access::act(&laid.root, &request) {
@@ -1350,7 +1351,9 @@ impl<C: Component + 'static> Driver<C> {
             }
             Some(Asked::Open(id, pressed)) => {
                 told.extend(pressed);
-                laid.root.open_popover(id, false);
+                crate::density::with_style(&style, || {
+                    laid.root.open_popover(id, false);
+                });
                 self.relayout(at);
                 self.described = false;
             }

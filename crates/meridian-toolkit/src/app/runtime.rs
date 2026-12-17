@@ -666,7 +666,9 @@ impl<C: Component + 'static> Runtime<C> {
                 Some(Asked::Focus(id)) => shown.drawn.focus.focus_on(id),
                 Some(Asked::Open(id, told)) => {
                     self.inbox.borrow_mut().extend(told);
-                    shown.root.open_popover(id, false);
+                    shown.drawn.with_active_style(|| {
+                        shown.root.open_popover(id, false);
+                    });
                 }
                 Some(Asked::Switch(id, page)) => {
                     shown.root.switch_stack(id, page);
