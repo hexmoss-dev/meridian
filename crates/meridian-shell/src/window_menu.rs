@@ -29,6 +29,7 @@ struct Asked {
     above: bool,
     sticky: bool,
     maximized: bool,
+    can_maximize: bool,
     workspace: u32,
     workspaces: u32,
 }
@@ -44,6 +45,7 @@ impl Asked {
             above: bus::get(&told, "above")?,
             sticky: bus::get(&told, "sticky")?,
             maximized: bus::get(&told, "maximized")?,
+            can_maximize: bus::get(&told, "can-maximize").unwrap_or(true),
             workspace: bus::get(&told, "workspace")?,
             workspaces: bus::get(&told, "workspaces")?,
         })
@@ -174,7 +176,8 @@ fn sections(asked: &Asked) -> Vec<Vec<MenuItem<Message>>> {
             item(
                 maximize,
                 format!("window maximize {id} {}", on_off(!asked.maximized)),
-            ),
+            )
+            .enabled(asked.maximized || asked.can_maximize),
         ],
         vec![
             item(
@@ -210,6 +213,7 @@ mod tests {
             above: false,
             sticky,
             maximized: true,
+            can_maximize: true,
             workspace,
             workspaces: 3,
         }
@@ -234,6 +238,7 @@ mod tests {
             ("above", Value::from(asked.above)),
             ("sticky", Value::from(asked.sticky)),
             ("maximized", Value::from(asked.maximized)),
+            ("can-maximize", Value::from(asked.can_maximize)),
             ("workspace", Value::from(asked.workspace)),
             ("workspaces", Value::from(asked.workspaces)),
         ]));
@@ -268,5 +273,50 @@ mod tests {
                 .iter()
                 .any(|label| label.starts_with("Move"))
         );
+    }
+
+    fn payload(maximized: bool, can_maximize: Option<bool>) -> OwnedValue {
+        let mut map = HashMap::from([
+            ("window", Value::from(7_u32)),
+            ("output", Value::from("HEADLESS-1")),
+            ("x", Value::from(10.0_f64)),
+            ("y", Value::from(20.0_f64)),
+            ("above", Value::from(false)),
+            ("sticky", Value::from(false)),
+            ("maximized", Value::from(maximized)),
+            ("workspace", Value::from(1_u32)),
+            ("workspaces", Value::from(2_u32)),
+        ]);
+        if let Some(allowed) = can_maximize {
+            map.insert("can-maximize", Value::from(allowed));
+        }
+        Value::from(map)
+            .try_to_owned()
+            .expect("no file descriptors")
+    }
+
+    fn item_enabled(sections: &[Vec<MenuItem<Message>>], wanted: &str) -> bool {
+        sections
+            .iter()
+            .flatten()
+            .find(|item| item.label() == wanted)
+            .unwrap_or_else(|| panic!("missing menu item {wanted:?}"))
+            .is_enabled()
+    }
+
+    #[test]
+    fn non_maximizable_window_disables_maximize_and_keeps_restore_enabled() {
+        let fixed = Asked::from_value(payload(false, Some(false))).expect("fixed payload");
+        assert!(!item_enabled(&sections(&fixed), "Maximize"));
+        assert!(item_enabled(&sections(&fixed), "Minimize"));
+
+        let resizable = Asked::from_value(payload(false, Some(true))).expect("resizable payload");
+        assert!(item_enabled(&sections(&resizable), "Maximize"));
+
+        let legacy = Asked::from_value(payload(false, None)).expect("payload without can-maximize");
+        assert!(item_enabled(&sections(&legacy), "Maximize"));
+
+        let maximized = Asked::from_value(payload(true, Some(false))).expect("maximized payload");
+        assert!(item_enabled(&sections(&maximized), "Restore"));
     }
 }

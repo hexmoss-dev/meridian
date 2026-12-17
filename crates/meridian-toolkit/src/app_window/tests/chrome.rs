@@ -2109,3 +2109,35 @@ fn narrow_list_back_swipe_waits_for_exit_glide_settle_before_emitting_back() {
         "settling exit glide must emit on_page_changed once"
     );
 }
+
+#[test]
+fn window_buttons_hide_maximize_when_non_maximizable_but_keep_restore_when_maximized() {
+    use meridian_style::{Choices, Style};
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let style = Style::new(Choices::default());
+
+    let non_max = draw_window_buttons_root(
+        Page::new(empty().expand()),
+        &style,
+        crate::surface::WindowState::default()
+            .active(true)
+            .no_maximize(true),
+        false,
+    );
+    assert!(find_key(&non_max, Key::of("window-minimize-symbolic")).is_some());
+    assert!(find_key(&non_max, Key::of("window-close-symbolic")).is_some());
+    assert!(find_key(&non_max, Key::of("window-maximize-symbolic")).is_none());
+    assert!(find_key(&non_max, Key::of("window-restore-symbolic")).is_none());
+
+    let maximized_non_max = draw_window_buttons_root(
+        Page::new(empty().expand()),
+        &style,
+        crate::surface::WindowState::default()
+            .active(true)
+            .maximized(true)
+            .no_maximize(true),
+        false,
+    );
+    assert!(find_key(&maximized_non_max, Key::of("window-restore-symbolic")).is_some());
+}

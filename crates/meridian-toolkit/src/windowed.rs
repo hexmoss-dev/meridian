@@ -492,6 +492,7 @@ impl<A: App> Windowed<A> {
                     .shortcuts(self.shortcuts.clone())
             });
             win.reset_size_read();
+            win.set_fixed_size(options.is_fixed_size());
             let win_cx = win.context(cx);
             let mut body = (spec.body)(&win_cx);
             win.note_size_read(win_cx.size_read.get());
@@ -637,6 +638,7 @@ impl<A: App> Component for Windowed<A> {
 
     fn view(&self, cx: &Context) -> Vec<Surface<Self::Message>> {
         self.window.reset_size_read();
+        self.window.set_fixed_size(self.options.is_fixed_size());
         let main_cx = self.window.context(cx);
         let main_key = Key::of("main");
         let mut surfaces = Vec::new();
@@ -1435,5 +1437,62 @@ mod tests {
 
         let fixed = inspect(WindowOptions::new().size(420, 560).resizable(false));
         assert_eq!(fixed, [(true, true, false), (true, true, false)]);
+    }
+
+    #[test]
+    fn fixed_size_app_and_extra_window_report_no_maximize_on_initial_body() {
+        struct ObservedFixed {
+            main_no_maximize: Cell<Option<bool>>,
+            extra_no_maximize: Rc<Cell<Option<bool>>>,
+        }
+
+        impl App for ObservedFixed {
+            type Message = ();
+
+            fn update(&mut self, (): ()) {}
+
+            fn body(&self, cx: &Context) -> Body<()> {
+                self.main_no_maximize
+                    .set(Some(cx.window_state().no_maximize));
+                Body::page(Page::new(label("Fixed Main")))
+            }
+
+            fn windows(&self) -> Vec<ExtraWindow<()>> {
+                let extra = Rc::clone(&self.extra_no_maximize);
+                vec![
+                    ExtraWindow::new("tool", "Tool", move |win_cx| {
+                        extra.set(Some(win_cx.window_state().no_maximize));
+                        Body::page(Page::new(label("Fixed Extra")))
+                    })
+                    .size(320, 240)
+                    .min_size(320, 240)
+                    .max_size(320, 240),
+                ]
+            }
+        }
+
+        let extra_seen = Rc::new(Cell::new(None));
+        let extra_for_app = Rc::clone(&extra_seen);
+        let driver = Driver::new(move |sender| {
+            Windowed::new(
+                &sender,
+                None,
+                Made {
+                    options: WindowOptions::new().size(420, 560).resizable(false),
+                    about: About::default(),
+                    shortcuts: Vec::new(),
+                    keeps_running: false,
+                },
+                move |_| ObservedFixed {
+                    main_no_maximize: Cell::new(None),
+                    extra_no_maximize: extra_for_app,
+                },
+            )
+        });
+        assert_eq!(
+            driver.with(|windowed| windowed.app().main_no_maximize.get()),
+            Some(true)
+        );
+        assert_eq!(extra_seen.get(), Some(true));
     }
 }
