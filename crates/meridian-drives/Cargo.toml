@@ -13,6 +13,7 @@ include = ["src/**", "LICENSE-MIT", "LICENSE-APACHE", "README.md"]
 
 [dependencies]
 meridian-loop.workspace = true
+rustix = { workspace = true, features = ["fs"] }
 thiserror.workspace = true
 tracing.workspace = true
 zbus.workspace = true

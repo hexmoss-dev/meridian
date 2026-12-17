@@ -310,6 +310,7 @@ struct Row {
     programs: HashMap<String, program::Applet<Message>>,
     busy_devices: devices::BusyDevices,
     device_prompts: devices::DevicePrompts,
+    pending_removals: devices::PendingRemovals,
 }
 
 impl Row {
@@ -371,6 +372,7 @@ impl Row {
             programs: HashMap::new(),
             busy_devices: devices::BusyDevices::default(),
             device_prompts: devices::DevicePrompts::default(),
+            pending_removals: devices::PendingRemovals::default(),
         };
         row.refresh();
         row

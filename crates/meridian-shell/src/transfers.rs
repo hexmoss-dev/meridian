@@ -4,6 +4,7 @@
 use std::{
     cell::{Cell, RefCell},
     f32::consts::FRAC_PI_2,
+    path::{Path, PathBuf},
     rc::{Rc, Weak},
     time::{Duration, Instant},
 };
@@ -32,6 +33,10 @@ const MAX_ID_BYTES: usize = 128;
 const MAX_TEXT_BYTES: usize = 512;
 /// Bounds desktop application identifiers stored for activation tokens.
 const MAX_APP_ID_BYTES: usize = 256;
+/// Caps unique target paths attached to a transfer for mount-matching before eject.
+const MAX_TARGETS_PER_JOB: usize = 16;
+/// Caps byte length of one serialized target URI or absolute path.
+const MAX_TARGET_BYTES: usize = 4096;
 /// Caps concurrent entries one D-Bus connection can register.
 const MAX_JOBS_PER_SENDER: usize = 32;
 /// Caps total rows kept and rendered across all reporting applications.
@@ -127,6 +132,7 @@ pub struct Transfer {
     pub cancellable: bool,
     pub can_open: bool,
     pub app_id: Option<String>,
+    pub targets: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -155,6 +161,7 @@ fn visible_change(previous: &Transfer, next: &Transfer) -> ChangeKind {
         || previous.pausable != next.pausable
         || previous.cancellable != next.cancellable
         || previous.can_open != next.can_open
+        || previous.targets != next.targets
     {
         return ChangeKind::Immediate;
     }
@@ -276,6 +283,30 @@ impl Registry {
             .iter()
             .any(|entry| &entry.key == key && entry.cancellable && entry.state.is_active())
     }
+
+    fn active_for_mounts(&self, mounts: &[PathBuf]) -> Vec<Transfer> {
+        if mounts.is_empty() {
+            return Vec::new();
+        }
+        self.entries
+            .iter()
+            .filter(|entry| entry.state.is_active() && entry_touches_mounts(entry, mounts))
+            .cloned()
+            .collect()
+    }
+}
+
+pub fn entry_touches_mounts(entry: &Transfer, mounts: &[PathBuf]) -> bool {
+    entry
+        .targets
+        .iter()
+        .any(|target| path_on_mounts(target, mounts))
+}
+
+fn path_on_mounts(target: &Path, mounts: &[PathBuf]) -> bool {
+    mounts
+        .iter()
+        .any(|mount| !mount.as_os_str().is_empty() && target.starts_with(mount))
 }
 
 fn parse_progress(info: &Properties) -> Result<Option<f32>, Refusal> {
@@ -311,6 +342,40 @@ fn parse_state(info: &Properties) -> Result<TransferState, Refusal> {
         .ok_or_else(|| (bus::error::INVALID_ARGS, format!("unknown state {raw}")))
 }
 
+fn decode_target_path(raw: &str) -> Option<PathBuf> {
+    if raw.is_empty() || raw.len() > MAX_TARGET_BYTES {
+        return None;
+    }
+    if let Some(path) = meridian_desktop::exec::path_of_uri(raw) {
+        return path.is_absolute().then_some(path);
+    }
+    (raw.starts_with('/') && !raw.as_bytes().contains(&0)).then(|| PathBuf::from(raw))
+}
+
+fn parse_targets(info: &Properties) -> Result<Vec<PathBuf>, Refusal> {
+    if !info.contains_key("targets") {
+        return Ok(Vec::new());
+    }
+    let raw_targets = bus::get::<Vec<String>>(info, "targets").ok_or_else(|| {
+        (
+            bus::error::INVALID_ARGS,
+            "targets must be an array of strings".to_owned(),
+        )
+    })?;
+    let mut targets = Vec::new();
+    for raw in raw_targets {
+        if targets.len() >= MAX_TARGETS_PER_JOB {
+            break;
+        }
+        if let Some(path) = decode_target_path(&raw)
+            && !targets.contains(&path)
+        {
+            targets.push(path);
+        }
+    }
+    Ok(targets)
+}
+
 fn parse_transfer(sender: &str, id: String, info: &Properties) -> Result<Transfer, Refusal> {
     if sender.is_empty() || id.is_empty() || id.len() > MAX_ID_BYTES {
         return Err((
@@ -333,6 +398,7 @@ fn parse_transfer(sender: &str, id: String, info: &Properties) -> Result<Transfe
     let app_id = bus::get::<String>(info, "app-id")
         .map(|text| truncate_utf8(&text, MAX_APP_ID_BYTES))
         .filter(|text| !text.trim().is_empty());
+    let targets = parse_targets(info)?;
     Ok(Transfer {
         key: TransferKey {
             sender: sender.to_owned(),
@@ -346,6 +412,7 @@ fn parse_transfer(sender: &str, id: String, info: &Properties) -> Result<Transfe
         cancellable,
         can_open,
         app_id,
+        targets,
     })
 }
 
@@ -487,6 +554,10 @@ impl Transfers {
 
     pub fn entries(&self) -> Vec<Transfer> {
         self.registry.borrow().entries.clone()
+    }
+
+    pub fn active_for_mounts(&self, mounts: &[PathBuf]) -> Vec<Transfer> {
+        self.registry.borrow().active_for_mounts(mounts)
     }
 
     pub fn summary(&self) -> Summary {
@@ -1182,6 +1253,7 @@ mod tests {
             cancellable: true,
             can_open: true,
             app_id: Some("org.example.Files".into()),
+            targets: Vec::new(),
         }];
         let driver = Driver::with_size(1200.0, 800.0, |_| Probe {
             entries,
@@ -1475,6 +1547,7 @@ mod tests {
             cancellable: true,
             can_open: false,
             app_id: None,
+            targets: Vec::new(),
         }
     }
 
@@ -1718,5 +1791,95 @@ mod tests {
                 assert!(driver.shows(badge), "{name} tile missing badge {badge}");
             }
         }
+    }
+
+    #[test]
+    fn report_parses_file_uri_and_path_targets_with_bounds_and_rejects_bad_type() {
+        let mut reg = Registry::default();
+        let bad_type = props(&[
+            ("title", Value::from("Copy")),
+            ("targets", Value::from("not-an-array")),
+        ]);
+        assert_eq!(
+            reg.report(":1.1", "bad".into(), &bad_type).unwrap_err().0,
+            bus::error::INVALID_ARGS
+        );
+
+        let mut many: Vec<String> = (0..20)
+            .map(|i| format!("file:///run/media/alice/USB/dir{i}"))
+            .collect();
+        many.insert(0, "file:///run/media/alice/USB/dir0".to_owned());
+        many.insert(1, "/run/media/alice/USB/raw%20path".to_owned());
+        many.insert(2, "relative/path".to_owned());
+        many.insert(3, format!("/{}", "a".repeat(5000)));
+        let valid = props(&[
+            ("title", Value::from("Copying")),
+            ("targets", Value::from(many)),
+        ]);
+        reg.report(":1.1", "ok".into(), &valid).unwrap();
+        let targets = &reg.entries[0].targets;
+        assert_eq!(targets.len(), 16);
+        assert_eq!(targets[0], PathBuf::from("/run/media/alice/USB/dir0"));
+        assert_eq!(targets[1], PathBuf::from("/run/media/alice/USB/raw%20path"));
+    }
+
+    #[test]
+    fn active_for_mounts_matches_component_boundaries_and_active_states_only() {
+        let mut reg = Registry::default();
+        let make = |title: &str, state: &str, target: &str| {
+            props(&[
+                ("title", Value::from(title)),
+                ("state", Value::from(state)),
+                ("targets", Value::from(vec![target.to_owned()])),
+            ])
+        };
+        reg.report(
+            ":1.1",
+            "1".into(),
+            &make("Copy", "running", "file:///run/media/alice/USB/Photos"),
+        )
+        .unwrap();
+        reg.report(
+            ":1.1",
+            "2".into(),
+            &make("Paused", "paused", "file:///run/media/alice/USB"),
+        )
+        .unwrap();
+        reg.report(
+            ":1.1",
+            "3".into(),
+            &make("Other", "running", "file:///run/media/alice/USB2/Photos"),
+        )
+        .unwrap();
+        reg.report(
+            ":1.1",
+            "4".into(),
+            &make("Done", "done", "file:///run/media/alice/USB/Old"),
+        )
+        .unwrap();
+
+        let matched = reg.active_for_mounts(&[PathBuf::from("/run/media/alice/USB")]);
+        let ids: Vec<&str> = matched.iter().map(|entry| entry.key.id.as_str()).collect();
+        assert_eq!(ids, vec!["1", "2"]);
+    }
+
+    #[test]
+    fn report_preserves_non_utf8_percent_encoded_file_uri_targets() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+        let mut reg = Registry::default();
+        let raw_path = Path::new(OsStr::from_bytes(b"/run/media/alice/USB/\xFFdir"));
+        let uri = meridian_desktop::exec::uri_of_path(raw_path);
+        let info = props(&[
+            ("title", Value::from("Copy")),
+            ("targets", Value::from(vec![uri])),
+        ]);
+        reg.report(":1.1", "raw".into(), &info).unwrap();
+        assert_eq!(reg.entries[0].targets, vec![raw_path.to_path_buf()]);
+        assert_eq!(
+            reg.active_for_mounts(&[PathBuf::from("/run/media/alice/USB")])
+                .len(),
+            1
+        );
     }
 }
