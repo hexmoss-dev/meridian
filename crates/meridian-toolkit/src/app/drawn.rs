@@ -177,7 +177,7 @@ impl Drawn {
         true
     }
 
-    fn with_active_style<R>(&self, f: impl FnOnce() -> R) -> R {
+    pub(super) fn with_active_style<R>(&self, f: impl FnOnce() -> R) -> R {
         match &self.style {
             Some(style) => crate::density::with_style(style, f),
             None => f(),
@@ -753,7 +753,9 @@ impl Drawn {
                             self.submenu_hover.pending_open = None;
                             self.submenu_hover.pending_close = None;
                             self.close(root, open_anchor, told);
-                            root.open_popover(next_anchor, false);
+                            self.with_active_style(|| {
+                                root.open_popover(next_anchor, false);
+                            });
                         }
                     }
                     (Some(next_anchor), None) => {
@@ -816,7 +818,9 @@ impl Drawn {
                 for other in others {
                     self.close(root, other, told);
                 }
-                root.open_popover(anchor, false);
+                self.with_active_style(|| {
+                    root.open_popover(anchor, false);
+                });
             } else {
                 wakes.push(until);
             }
