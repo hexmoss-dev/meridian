@@ -205,7 +205,8 @@ impl Tty {
             .map(|screen| {
                 let may_wait = !screen.queued && !screen.following();
                 let due = self.due_on(screen, now, draws, wait, cursor_only);
-                (&screen.output, due, may_wait, screen.asked.is_some())
+                let owed = deferred_screen_owed(screen.asked.is_some(), screen.signal_changed());
+                (&screen.output, due, may_wait, owed)
             });
         let virtuals = self
             .virtuals
@@ -226,6 +227,10 @@ impl Tty {
             .map(|((output, due, _, owed), _)| (output.clone(), (asked || owed).then_some(due)))
             .collect()
     }
+}
+
+pub(super) fn deferred_screen_owed(screen_asked: bool, signal_changed: bool) -> bool {
+    screen_asked || signal_changed
 }
 
 pub(super) fn ahead_of(

@@ -79,7 +79,8 @@ impl Screen {
         }
         if let Err(error) = device.check(request, how) {
             if !how.modeset
-                && self.retry_without_seamless_mode(device, primary, fence, how.immediate, shown)
+                && (self.retry_without_seamless_mode(device, primary, fence, how.immediate, shown)
+                    || self.retry_vrr_with_modeset(device, primary, fence, shown))
             {
                 return Ok(true);
             }
@@ -98,21 +99,9 @@ impl Screen {
         let Some(committed) = &self.committed else {
             return true;
         };
-        if !self.wanted.modeset_from(committed) {
-            return false;
-        }
-        if self.wanted.colorspace != committed.colorspace
-            || self.wanted.metadata != committed.metadata
-            || self.wanted.max_bpc != committed.max_bpc
-        {
-            return true;
-        }
-        match (committed.mode, self.wanted.mode) {
-            (Some(before), Some(after)) => {
-                before.size() != after.size() || !self.refresh_policy.is_seamless(after)
-            }
-            _ => true,
-        }
+        signal_needs_modeset(committed, &self.wanted, self.vrr_needs_modeset, |mode| {
+            self.refresh_policy.is_seamless(mode)
+        })
     }
 
     pub(super) fn commit(
@@ -246,6 +235,13 @@ impl Screen {
         }
         self.record_checked(primary, how);
         self.async_refused &= !self.resets_async_refusal();
+        if self
+            .committed
+            .as_ref()
+            .is_some_and(|before| before.mode != self.wanted.mode)
+        {
+            self.grid.forget();
+        }
         self.committed = Some(self.wanted.clone());
         self.queued = true;
         self.pending = Some(pending);
@@ -311,6 +307,41 @@ impl Screen {
             return true;
         }
         self.wanted.mode = Some(rejected);
+        false
+    }
+
+    /// Retries a rejected flip with `ALLOW_MODESET` when toggling `VRR_ENABLED`,
+    /// caching per-CRTC modeset requirement or reverting VRR if even modeset fails.
+    fn retry_vrr_with_modeset(
+        &mut self,
+        device: &Device,
+        primary: &Primary,
+        fence: Option<BorrowedFd<'_>>,
+        shown: Option<Instant>,
+    ) -> bool {
+        let Some(before_vrr) = self
+            .committed
+            .as_ref()
+            .map(|before| before.vrr)
+            .filter(|&before| before != self.wanted.vrr)
+        else {
+            return false;
+        };
+        if self
+            .commit(device, primary, fence, true, false, shown)
+            .is_ok()
+        {
+            self.vrr_needs_modeset = true;
+            return true;
+        }
+        self.wanted.vrr = before_vrr;
+        if self
+            .commit(device, primary, fence, false, false, shown)
+            .is_ok()
+        {
+            return true;
+        }
+        self.wanted.vrr = !before_vrr;
         false
     }
 
@@ -495,7 +526,10 @@ impl Screen {
         let Some(before) = &self.committed else {
             return Ok(());
         };
-        if before == &self.wanted || self.wanted.modeset_from(before) {
+        if before == &self.wanted
+            || self.wanted.modeset_from(before)
+            || (self.vrr_needs_modeset && before.vrr != self.wanted.vrr)
+        {
             return Ok(());
         }
         self.commits.idle();
@@ -534,5 +568,29 @@ impl Screen {
         self.taken_back();
         self.retired.clear();
         Ok(())
+    }
+}
+
+pub(super) fn signal_needs_modeset(
+    committed: &Signal,
+    wanted: &Signal,
+    vrr_needs_modeset: bool,
+    is_seamless: impl FnOnce(meridian_kms::drm::control::Mode) -> bool,
+) -> bool {
+    if vrr_needs_modeset && wanted.vrr != committed.vrr {
+        return true;
+    }
+    if !wanted.modeset_from(committed) {
+        return false;
+    }
+    if wanted.colorspace != committed.colorspace
+        || wanted.metadata != committed.metadata
+        || wanted.max_bpc != committed.max_bpc
+    {
+        return true;
+    }
+    match (committed.mode, wanted.mode) {
+        (Some(before), Some(after)) => before.size() != after.size() || !is_seamless(after),
+        _ => true,
     }
 }

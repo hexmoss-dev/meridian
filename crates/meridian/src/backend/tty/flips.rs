@@ -13,8 +13,11 @@ use super::{
     virtual_display::VirtualDisplay,
 };
 use crate::{
-    clock, outputs::Output, presentation::Presented,
-    protocols::presentation_time::wp_presentation_feedback::Kind, state::State,
+    clock,
+    outputs::Output,
+    presentation::{Presented, Refresh},
+    protocols::presentation_time::wp_presentation_feedback::Kind,
+    state::State,
 };
 
 impl State {
@@ -91,6 +94,9 @@ impl State {
         let animating = self.shell.animating();
         let mut changed = false;
         for screen in &mut tty.screens {
+            if !screen.queued && !self.shell.tearing(&screen.output) {
+                screen.torn = false;
+            }
             if note_input {
                 screen.refresh_policy.note_input();
             }
@@ -157,6 +163,9 @@ impl State {
         let mut next_due: Option<Duration> = None;
         for screen in &mut tty.screens {
             if !screen.queued && !screen.dark {
+                if !self.shell.tearing(&screen.output) {
+                    screen.torn = false;
+                }
                 let app_cap_hz = self.shell.refresh_cap_on(&screen.output);
                 changed |= screen.apply_refresh_policy(
                     &tty.device,
@@ -321,7 +330,8 @@ fn finish_tty_flip(tty: &mut super::Tty, flip: KmsFlip) -> Option<ShownFlip> {
         screen.flip.torn,
     );
     let nominal = screen.nominal_period();
-    screen.refreshed = if screen.following() {
+    let flip_following = screen.following() || screen.flip.torn;
+    screen.refreshed = if flip_following {
         screen.grid.forget();
         stamped
     } else {
@@ -424,13 +434,22 @@ fn send_flip_feedback(feedback: Presented, screen: &Screen, sequence: u32, hw_cl
     flags.set(Kind::HwClock, hw_clock);
     flags.set(Kind::ZeroCopy, screen.flip.direct);
     flags.set(Kind::Vsync, !screen.flip.torn);
+    let refresh = if screen.flip.torn {
+        Refresh::Variable(screen.period())
+    } else {
+        screen.refresh()
+    };
     feedback.presented(
         clock::of(screen.refreshed),
-        screen.refresh(),
+        refresh,
         u64::from(sequence),
         flags,
     );
 }
+
+/// Largest future lead a hardware pageflip timestamp may carry ahead of
+/// userspace wakeup before it is treated as invalid (e.g. start-of-active stamps).
+const MAX_FUTURE_FLIP_STAMP: Duration = Duration::from_millis(50);
 
 pub(super) fn flip_shown_timestamp(
     event_time: Duration,
@@ -443,9 +462,16 @@ pub(super) fn flip_shown_timestamp(
     if !monotonic {
         return (received, false);
     }
-    let stamped = received
-        .checked_sub(clock_now.saturating_sub(event_time))
-        .unwrap_or(received);
+    let stamped = if let Some(ahead) = event_time.checked_sub(clock_now) {
+        if ahead > MAX_FUTURE_FLIP_STAMP {
+            return (received, false);
+        }
+        received + ahead
+    } else {
+        received
+            .checked_sub(clock_now.saturating_sub(event_time))
+            .unwrap_or(received)
+    };
     // Some drivers stamp async page-flip events with the preceding vblank.
     if torn && stamped < committed_at {
         return (received, false);
@@ -456,7 +482,7 @@ pub(super) fn flip_shown_timestamp(
 fn flip_cadence(screen: &Screen, game: bool, period: Duration) -> Duration {
     cadence_for(
         &screen.rhythm,
-        screen.following(),
+        screen.following() || screen.flip.torn,
         game,
         screen.flip.lead,
         period,

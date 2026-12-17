@@ -1,4 +1,5 @@
 use super::{
+    commit::signal_needs_modeset,
     cursor::{
         CursorFit, FitResult, cursor_cache_matches, cursor_hold_active, cursor_moved_in_bounds,
         cursor_plane_allowed, cursor_size_for, cursor_sizes, fit_cursor_state, unheld_cursor_moved,
@@ -746,4 +747,34 @@ fn hardware_cursor_plane_works_in_hdr_and_invalidates_cache_on_target_change() {
         hdr_427,
         hdr_427
     ));
+}
+
+#[test]
+fn nominal_period_prefers_committed_mode_over_pending_seamless_mode() {
+    let m60 = refresh::fake_mode(1800, 2880, 60);
+    let m120 = refresh::fake_mode(1800, 2880, 120);
+    let p60 = Duration::from_nanos(1_000_000_000_000 / 60_000);
+    let p120 = Duration::from_nanos(1_000_000_000_000 / 120_000);
+
+    assert_eq!(nominal_period_for(Some(m60), Some(m120), FRAME), p60);
+    assert_eq!(nominal_period_for(None, Some(m120), FRAME), p120);
+    assert_eq!(nominal_period_for(None, None, FRAME), FRAME);
+}
+
+#[test]
+fn vrr_toggle_requires_modeset_once_cached_for_crtc() {
+    let mode = refresh::fake_mode(1920, 1080, 144);
+    let committed = Signal {
+        mode: Some(mode),
+        vrr: false,
+        ..Signal::default()
+    };
+    let wanted = Signal {
+        mode: Some(mode),
+        vrr: true,
+        ..Signal::default()
+    };
+    assert!(!signal_needs_modeset(&committed, &wanted, false, |_| true));
+    assert!(signal_needs_modeset(&committed, &wanted, true, |_| true));
+    assert!(!signal_needs_modeset(&wanted, &wanted, true, |_| true));
 }
