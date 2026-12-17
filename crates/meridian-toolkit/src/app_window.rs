@@ -469,12 +469,16 @@ impl AppWindow {
         self.width.is_some_and(|width| width < SPLIT_WIDTH)
     }
 
+    pub(crate) fn set_fixed_size(&self, fixed: bool) {
+        self.fixed_size.set(fixed);
+    }
+
     pub(crate) fn geometry(&self) -> Option<WindowGeometry> {
         let (width, height) = self.width.zip(self.height)?;
         Some(WindowGeometry {
             width,
             height,
-            state: self.state,
+            state: self.effective_state(),
             output: self.output.clone(),
         })
     }
@@ -498,7 +502,7 @@ impl AppWindow {
             narrow,
             scale: self.scale,
             size: self.width.zip(self.height),
-            state: self.state,
+            state: self.effective_state(),
             output: self.output.clone(),
             sidebar_open,
             sidebar_floating: narrow,

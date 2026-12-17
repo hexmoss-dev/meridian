@@ -64,6 +64,7 @@ impl State {
         let count = self
             .row_of_window(id)
             .map_or(0, |row| u32::try_from(row.count()).unwrap_or_default());
+        let can_maximize = self.can_maximize_window(window, None);
         let menu: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::from([
             ("window", zbus::zvariant::Value::from(id.0)),
             ("output", zbus::zvariant::Value::from(output.name())),
@@ -72,6 +73,7 @@ impl State {
             ("above", zbus::zvariant::Value::from(window.above)),
             ("sticky", zbus::zvariant::Value::from(window.sticky)),
             ("maximized", zbus::zvariant::Value::from(window.maximized())),
+            ("can-maximize", zbus::zvariant::Value::from(can_maximize)),
             ("workspace", zbus::zvariant::Value::from(number)),
             ("workspaces", zbus::zvariant::Value::from(count)),
         ]);

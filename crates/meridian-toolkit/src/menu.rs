@@ -227,6 +227,11 @@ impl<M> MenuItem<M> {
         &self.label
     }
 
+    /// Reports whether the item is interactive.
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
     /// A toggle, marked while `on`.
     pub fn checked(mut self, on: bool) -> Self {
         self.check = Some(on);

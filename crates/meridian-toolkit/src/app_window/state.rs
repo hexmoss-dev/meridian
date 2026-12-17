@@ -356,11 +356,10 @@ impl AppWindow {
         &self,
         buttons: &'a [WindowButton],
     ) -> impl Iterator<Item = WindowButton> + 'a {
-        let no_maximize = self.effective_state().no_maximize;
-        buttons
-            .iter()
-            .copied()
-            .filter(move |&button| button != WindowButton::Maximize || !no_maximize)
+        let state = self.effective_state();
+        buttons.iter().copied().filter(move |&button| {
+            button != WindowButton::Maximize || !state.no_maximize || state.maximized
+        })
     }
 
     pub(super) fn record_body_shortcuts<M>(

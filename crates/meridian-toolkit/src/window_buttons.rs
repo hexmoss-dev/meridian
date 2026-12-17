@@ -51,9 +51,9 @@ pub(crate) fn window_buttons_sink<M: Clone>(
     backdrop: Backdrop,
 ) -> View<M> {
     let floating = matches!(backdrop, Backdrop::Floating);
-    let shown = buttons
-        .iter()
-        .filter(|&&button| button != WindowButton::Maximize || !state.no_maximize);
+    let shown = buttons.iter().filter(|&&button| {
+        button != WindowButton::Maximize || !state.no_maximize || state.maximized
+    });
     let at_rest = if state.active { AT_REST } else { UNFOCUSED };
     let circles = shown.map(|&button| {
         let (name, called) = match button {

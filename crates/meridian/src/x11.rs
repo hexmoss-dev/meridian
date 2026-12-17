@@ -860,6 +860,7 @@ impl State {
                 shown.x11_parent = parent;
             }
         }
+        self.sync_window_capabilities(id);
     }
 
     fn x11_state_request(&mut self, window: XWindow, states: States, mask: States) {

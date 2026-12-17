@@ -1,7 +1,10 @@
 use crate::support;
 use std::time::{Duration, Instant};
 
-use meridian::control::{KeyAction, PointerAction, Request, Switch};
+use meridian::{
+    WindowId,
+    control::{KeyAction, PointerAction, Request, Switch},
+};
 
 use support::{
     BACKGROUND, BLUE, Decorations, Heard, RED, Session, Solid, assert_color,
@@ -1225,4 +1228,89 @@ fn resizable_window_keeps_maximize_capability_tiling_and_resize() {
     session.drag((right_edge, mid_y), (right_edge + 100, mid_y));
     session.settle();
     assert!(session.window(id2).width > before.width);
+}
+
+fn window_menu_payloads(
+    shell: &meridian_testing::Service,
+) -> Vec<std::collections::HashMap<String, zbus::zvariant::OwnedValue>> {
+    shell
+        .calls_to("Activate")
+        .iter()
+        .filter_map(|call| {
+            let (action, params, _) = call
+                .try_args::<(
+                    String,
+                    Vec<zbus::zvariant::OwnedValue>,
+                    std::collections::HashMap<String, zbus::zvariant::OwnedValue>,
+                )>()
+                .ok()?;
+            if action != "window-menu" {
+                return None;
+            }
+            let first = params.into_iter().next()?;
+            std::collections::HashMap::<String, zbus::zvariant::OwnedValue>::try_from(first).ok()
+        })
+        .collect()
+}
+
+fn open_window_menu_with_super_middle(session: &Session, id: WindowId) {
+    const MENU_BTN_MIDDLE: u32 = 0x112;
+    let info = session.window(id);
+    let (x, y) = (
+        f64::from(info.x + info.width / 2),
+        f64::from(info.y + info.height / 2),
+    );
+    session.request(Request::Pointer(PointerAction::MoveTo { x, y }));
+    session.key("Super_L", KeyAction::Press);
+    session.request(Request::Pointer(PointerAction::Press(MENU_BTN_MIDDLE)));
+    session.request(Request::Pointer(PointerAction::Release(MENU_BTN_MIDDLE)));
+    session.key("Super_L", KeyAction::Release);
+    session.settle();
+}
+
+#[test]
+fn window_menu_reports_can_maximize_for_fixed_bounded_and_resizable_windows() {
+    let (_dir, _bus, shell, session) = shell_session();
+    let cases = [
+        (
+            Solid::new("fixed-menu", 0x336699)
+                .with_input()
+                .size(360, 260)
+                .min_size(360, 260)
+                .max_size(360, 260),
+            false,
+        ),
+        (
+            Solid::new("bounded-menu", 0x339966)
+                .with_input()
+                .size(360, 260)
+                .min_size(240, 200)
+                .max_size(500, 400),
+            false,
+        ),
+        (
+            Solid::new("resizable-menu", 0x996633)
+                .with_input()
+                .size(360, 260),
+            true,
+        ),
+    ];
+
+    for (index, (spec, expected)) in cases.into_iter().enumerate() {
+        let (_client, window) = session.open_window(spec);
+        session.move_window(window.id, 140, 120);
+        session.settle();
+        open_window_menu_with_super_middle(&session, window.id);
+        let target_count = index + 1;
+        wait_until(
+            || window_menu_payloads(&shell).len() >= target_count,
+            "window-menu payload delivered",
+        );
+        let payloads = window_menu_payloads(&shell);
+        let latest = &payloads[target_count - 1];
+        let can_maximize = latest
+            .get("can-maximize")
+            .and_then(|value| value.downcast_ref::<bool>().ok());
+        assert_eq!(can_maximize, Some(expected), "case {index}: {latest:?}");
+    }
 }
