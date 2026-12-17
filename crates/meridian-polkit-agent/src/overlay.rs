@@ -26,7 +26,7 @@ pub const SPACING: f32 = 12.0;
 const DIMMED: f32 = 0.3;
 const CAPS_LOCK: f32 = 0.3;
 /// Of a dialog's card lists.
-pub const LIST_RADIUS: f32 = 20.0;
+pub const LIST_RADIUS: f32 = 12.0;
 
 /// A password field on a card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -375,5 +375,18 @@ impl Card for CountingCard {
 
     fn heard(self: Rc<Self>, said: Said) -> bool {
         Rc::clone(&self.inner).heard(said)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LIST_RADIUS;
+
+    #[test]
+    fn list_radius_stays_below_compact_single_row_squircle_cap() {
+        const {
+            let compact_row = meridian_toolkit::Density::Compact.metrics().row_height;
+            assert!(LIST_RADIUS < compact_row / (2.0 * meridian_toolkit::style::CONTINUOUS));
+        }
     }
 }
