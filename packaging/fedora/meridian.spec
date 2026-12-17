@@ -10,7 +10,7 @@
 %global rustflags_debuginfo 1
 
 Name:           meridian
-Version:        0.5.1
+Version:        0.6.0
 Release:        1%{?dist}
 Summary:        Wayland desktop environment and compositor
 
@@ -690,6 +690,14 @@ test -s %{buildroot}%{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 %{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 
 %changelog
+* Thu Dec 17 2026 sachesi <xsachesi@pm.me> - 0.6.0-1
+- Add runtime libavformat fallback, native MP4 AV1/VP9/VP8 and MKV header-removal support, multichannel audio downmixing, V4L2 8-bit 4:2:0 profile checks with CPU fallback, and synchronized dual-stream HTTP playback to meridian-media and meridian-toolkit
+- Expose Button::on_toolbar and style buttons placed inside capsule() through ToolbarItem in meridian-toolkit, scoping active style density around deferred view builders
+- Keep activatable D-Bus properties across service idle exits in meridian-loop so Settings Date & Time, About, and Users stay populated after systemd-timedated or systemd-hostnamed idle timeouts, with local read-only date, time, and IANA timezone fallbacks
+- Move Time Format and Week Numbers in the Calendar onto Date & Time with bidirectional links to Panel Clock, move Overview and Window Tiling onto Multitasking, add loading, empty, and error states across Settings pages, index missing search rows in meridian-pages, and align custom Settings controls to density metrics and squircle radii
+- Size the dock transfers applet tile and badges to match sibling dock applets and clamp level fills, clipboard clear buttons, keyboard grips, and polkit dialogs through control_radius
+- Keep VRR fallback, tearing, and refresh pacing synchronized across tty commits, align fractional output layers, wallpapers, and hardware cursor planes, and add output-scaled glass reach, consistent luma derivation, and 8-bit dithering to meridian-renderer
+
 * Thu Dec 17 2026 sachesi <xsachesi@pm.me> - 0.5.1-1
 - Sync mounted filesystems with syncfs before unmounting or locking external drives in meridian-drives, report per-stage removal progress, guard active transfers targeting the drive before canceling or proceeding, and open unmounted MTP devices after left-click mount
 - Hide the titlebar maximize button on fixed-size and non-maximizable windows in meridian-toolkit, ignore double-click maximize gestures, and disable the Maximize item in the shell window menu
