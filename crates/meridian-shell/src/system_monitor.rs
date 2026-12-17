@@ -45,7 +45,7 @@ const TILE: Color = [0.110, 0.110, 0.125, 1.0];
 const TILE_BESIDE: f32 = 0.08;
 const TILE_ABOVE: f32 = 0.12;
 const TILE_SPACING: f32 = 2.0;
-const TILE_ROUNDING: f32 = 0.22;
+const TILE_RATIO: f32 = 52.0 / 64.0;
 
 /// What one System Monitor shows, as its settings say.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -221,9 +221,10 @@ pub fn tile<M: 'static>(choice: &Choice, history: &VecDeque<Sample>, size: f32) 
         .filter(|resource| latest.is_none_or(|sample| resource.value(sample).is_some()))
         .take(TILE_GRAPHS)
         .collect();
-    let (beside, above) = ((size * TILE_BESIDE).round(), (size * TILE_ABOVE).round());
+    let inner = (size * TILE_RATIO).round();
+    let (beside, above) = ((inner * TILE_BESIDE).round(), (inner * TILE_ABOVE).round());
     let count = shown.len().max(1) as f32;
-    let height = ((size - 2.0 * above - TILE_SPACING * (count - 1.0)) / count).max(0.0);
+    let height = ((inner - 2.0 * above - TILE_SPACING * (count - 1.0)) / count).max(0.0);
     let graphs = shown.into_iter().map(|resource| {
         let (values, ceiling) = series(resource, history);
         graph::view(
@@ -234,17 +235,18 @@ pub fn tile<M: 'static>(choice: &Choice, history: &VecDeque<Sample>, size: f32) 
             resource.color(&Readings::DARK),
         )
     });
-    overlay![column(graphs).spacing(TILE_SPACING).margin(Insets {
+    let body = overlay![column(graphs).spacing(TILE_SPACING).margin(Insets {
         top: above,
         right: beside,
         bottom: above,
         left: beside,
     })]
-    .min_size(size, size)
+    .min_size(inner, inner)
     .background(TILE)
-    .radius(size * TILE_ROUNDING)
+    .radius(meridian_toolkit::style::control_radius(inner))
     .clip()
-    .into()
+    .align(Align::Center, Align::Center);
+    overlay![body].min_size(size, size).into()
 }
 
 /// What the tile shows, in words, for its name over it.
@@ -343,4 +345,50 @@ fn cores<M: 'static>(shares: &[f64], color: Color) -> View<M> {
         .clip()
     });
     row(bars).spacing(CORES_SPACING).homogeneous().into()
+}
+
+#[cfg(test)]
+mod tests {
+    use meridian_toolkit::{
+        Align, Context, Placed, View, WidgetLayout,
+        surface::{Component, Surface, WindowOptions, window},
+        testing::Driver,
+    };
+
+    use super::*;
+
+    #[test]
+    fn tile_keeps_slot_size_and_guide_square_squircle_geometry() {
+        #[derive(Clone)]
+        enum Msg {
+            Placed(Placed),
+        }
+        struct Probe(Option<Placed>);
+        impl Component for Probe {
+            type Message = Msg;
+            fn update(&mut self, Msg::Placed(placed): Msg) {
+                self.0 = Some(placed);
+            }
+            fn view(&self, _: &Context) -> Vec<Surface<Msg>> {
+                let choice = Choice {
+                    graphs: true,
+                    labels: false,
+                    resources: vec![Resource::Cpu, Resource::Memory],
+                };
+                let view: View<Msg> = tile(&choice, &VecDeque::new(), 64.0)
+                    .align(Align::Start, Align::Start)
+                    .on_placed(Msg::Placed);
+                vec![window("monitor-tile", WindowOptions::default(), view)]
+            }
+        }
+
+        let driver = Driver::with_size(200.0, 200.0, |_| Probe(None));
+        let placed = driver.with(|probe| probe.0).expect("monitor tile laid out");
+        assert!((placed.width - 64.0).abs() < 0.01 && (placed.height - 64.0).abs() < 0.01);
+        for size in [32.0_f32, 48.0, 64.0, 96.0] {
+            let inner = (size * TILE_RATIO).round();
+            assert_eq!(inner, (size * (52.0 / 64.0)).round());
+            assert!(meridian_toolkit::style::control_radius(inner) < inner / 2.0 - 0.01);
+        }
+    }
 }

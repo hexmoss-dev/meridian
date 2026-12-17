@@ -47,10 +47,13 @@ const PROGRESS_COALESCE: Duration = Duration::from_millis(50);
 const CARD_MIN_WIDTH: f32 = 300.0;
 const CARD_MAX_WIDTH: f32 = 360.0;
 const LIST_MAX_HEIGHT: f32 = 320.0;
+const TILE_RATIO: f32 = 52.0 / 64.0;
 const RING_TRACK_ALPHA: f32 = 0.28;
-const RING_INSET: f32 = 0.12;
+const RING_INSET: f32 = 0.16;
 const RING_STROKE_RATIO: f32 = 0.08;
-const ICON_RATIO: f32 = 0.42;
+const ICON_RATIO: f32 = 0.40;
+/// Intrinsic layout size of `meridian_toolkit::spinner()`.
+const SPINNER_INTRINSIC: f32 = 16.0;
 const PAUSED_BORDER: f32 = 1.0;
 const BADGE_MIN: f32 = 16.0;
 const BADGE_BORDER: f32 = 1.5;
@@ -779,15 +782,59 @@ fn tile_palette(summary: &Summary) -> TilePalette {
     }
 }
 
+fn tile_size(size: f32) -> f32 {
+    (size * TILE_RATIO).round()
+}
+
+fn count_badge<M: 'static>(count: usize) -> View<M> {
+    overlay![
+        label(count.to_string())
+            .font(Font::SMALL.bold().tabular())
+            .margin(BADGE_PADDING)
+            .align(Align::Center, Align::Center)
+    ]
+    .min_size(BADGE_MIN, BADGE_MIN)
+    .radius(meridian_toolkit::style::control_radius(BADGE_MIN))
+    .background(TILE_ACCENT)
+    .foreground(TILE_ON_ACCENT)
+    .border(BADGE_BORDER, paint::CARD)
+    .align(Align::End, Align::End)
+    .into()
+}
+
+fn tile_spinner_scale(icon_size: f32) -> f32 {
+    (icon_size / SPINNER_INTRINSIC).min(1.0)
+}
+
+fn tile_center<M: 'static>(summary: &Summary, icon_size: f32) -> View<M> {
+    if summary.paused {
+        icon("media-playback-pause-symbolic", icon_size)
+            .align(Align::Center, Align::Center)
+            .into()
+    } else if summary.progress.is_none() && summary.active > 0 {
+        let spin = spinner()
+            .min_size(icon_size, icon_size)
+            .align(Align::Center, Align::Center);
+        let scale = tile_spinner_scale(icon_size);
+        if scale < 1.0 { spin.scale(scale) } else { spin }
+    } else {
+        icon("file-transfer-symbolic", icon_size)
+            .align(Align::Center, Align::Center)
+            .into()
+    }
+}
+
 pub fn tile<M: 'static>(summary: &Summary, size: f32) -> View<M> {
     let palette = tile_palette(summary);
-    let stroke = (size * RING_STROKE_RATIO).clamp(2.5, 5.5);
+    let inner = tile_size(size);
+    let stroke = (inner * RING_STROKE_RATIO).clamp(2.0, 5.0);
+    let icon_size = (inner * ICON_RATIO).round();
     let track = path(
         arc_segments(1.0),
         Trace::Line(stroke, Paint::Foreground(RING_TRACK_ALPHA)),
     )
-    .min_size(size, size);
-    let mut disc_layers: Vec<View<M>> = vec![track.into()];
+    .min_size(inner, inner);
+    let mut tile_layers: Vec<View<M>> = vec![track.into()];
     if let Some(fraction) = summary.progress
         && fraction > 0.005
     {
@@ -795,42 +842,20 @@ pub fn tile<M: 'static>(summary: &Summary, size: f32) -> View<M> {
             arc_segments(fraction),
             Trace::Line(stroke, Paint::Foreground(palette.progress_alpha)),
         )
-        .min_size(size, size);
-        disc_layers.push(arc.into());
+        .min_size(inner, inner);
+        tile_layers.push(arc.into());
     }
-    let center: View<M> = if summary.paused {
-        icon("media-playback-pause-symbolic", (size * ICON_RATIO).round())
-            .align(Align::Center, Align::Center)
-            .into()
-    } else if summary.progress.is_none() && summary.active > 0 {
-        spinner().align(Align::Center, Align::Center)
-    } else {
-        icon("file-transfer-symbolic", (size * ICON_RATIO).round())
-            .align(Align::Center, Align::Center)
-            .into()
-    };
-    disc_layers.push(center);
-    let disc = overlay(disc_layers)
-        .min_size(size, size)
-        .radius(size / 2.0)
+    tile_layers.push(tile_center(summary, icon_size));
+    let body = overlay(tile_layers)
+        .min_size(inner, inner)
+        .radius(meridian_toolkit::style::control_radius(inner))
         .background(palette.background)
         .foreground(palette.foreground)
-        .when_some(palette.border, |view, (width, rim)| view.border(width, rim));
-    let mut layers: Vec<View<M>> = vec![disc.into()];
+        .when_some(palette.border, |view, (width, rim)| view.border(width, rim))
+        .align(Align::Center, Align::Center);
+    let mut layers: Vec<View<M>> = vec![body.into()];
     if summary.active > 1 {
-        let badge = overlay![
-            label(summary.active.to_string())
-                .font(Font::SMALL.bold().tabular())
-                .margin(BADGE_PADDING)
-                .align(Align::Center, Align::Center)
-        ]
-        .min_size(BADGE_MIN, BADGE_MIN)
-        .radius(BADGE_MIN / 2.0)
-        .background(TILE_ACCENT)
-        .foreground(TILE_ON_ACCENT)
-        .border(BADGE_BORDER, paint::CARD)
-        .align(Align::End, Align::End);
-        layers.push(badge.into());
+        layers.push(count_badge(summary.active));
     }
     overlay(layers).min_size(size, size).into()
 }
@@ -1723,31 +1748,57 @@ mod tests {
         }
     }
 
+    #[derive(Clone)]
+    enum TileProbeMsg {
+        Placed(Placed),
+    }
+
+    struct TileProbe<F>(F, Option<Placed>);
+
+    impl<F: Fn() -> View<TileProbeMsg>> Component for TileProbe<F> {
+        type Message = TileProbeMsg;
+        fn update(&mut self, TileProbeMsg::Placed(placed): TileProbeMsg) {
+            self.1 = Some(placed);
+        }
+        fn view(&self, _: &Context) -> Vec<Surface<TileProbeMsg>> {
+            let view = (self.0)()
+                .align(Align::Start, Align::Start)
+                .on_placed(TileProbeMsg::Placed);
+            vec![window("transfers-tile", WindowOptions::default(), view)]
+        }
+    }
+
     #[test]
-    fn tile_lays_out_all_states_with_ring_inset_and_multi_badge() {
-        #[derive(Clone)]
-        enum Msg {
-            Placed(Placed),
-        }
-        struct Probe(Summary, Option<Placed>);
-        impl Component for Probe {
-            type Message = Msg;
-            fn update(&mut self, Msg::Placed(placed): Msg) {
-                self.1 = Some(placed);
-            }
-            fn view(&self, _: &Context) -> Vec<Surface<Msg>> {
-                let view: View<Msg> = tile(&self.0, 48.0)
-                    .align(Align::Start, Align::Start)
-                    .on_placed(Msg::Placed);
-                vec![window("transfers-tile", WindowOptions::default(), view)]
-            }
-        }
+    fn tile_geometry_and_spinner_clear_ring_across_dock_sizes() {
+        let indeterminate = sample_summary(1, None, false, false, false);
+        for size in [32.0_f32, 40.0, 48.0, 64.0, 96.0] {
+            let inner = tile_size(size);
+            let stroke = (inner * RING_STROKE_RATIO).clamp(2.0, 5.0);
+            let icon_size = (inner * ICON_RATIO).round();
+            let ring_inner_radius = (0.5 - RING_INSET) * inner - stroke / 2.0;
+            assert_eq!(inner, (size * (52.0 / 64.0)).round());
+            assert!(meridian_toolkit::style::control_radius(inner) < inner / 2.0 - 0.01);
+            assert!(RING_INSET * inner > stroke / 2.0 + 1.0);
+            assert!(ring_inner_radius > icon_size * 0.5);
 
-        for size in [32.0_f32, 48.0, 64.0] {
-            let stroke = (size * RING_STROKE_RATIO).clamp(2.5, 5.5);
-            assert!(RING_INSET * size > stroke / 2.0);
+            let summary = indeterminate.clone();
+            let driver = Driver::with_size(200.0, 200.0, |_| {
+                TileProbe(move || tile_center(&summary, icon_size), None)
+            });
+            let placed = driver.with(|probe| probe.1).expect("spinner laid out");
+            let visual_side = placed.width.max(placed.height) * tile_spinner_scale(icon_size);
+            assert!(
+                visual_side * 0.5 < ring_inner_radius,
+                "scaled spinner ({visual_side}px) must clear inner ring ({:.2}px) at {size}",
+                ring_inner_radius * 2.0
+            );
+            assert!((visual_side - icon_size).abs() < 0.01);
         }
+        assert!(meridian_toolkit::style::control_radius(BADGE_MIN) < BADGE_MIN / 2.0 - 0.01);
+    }
 
+    #[test]
+    fn tile_lays_out_all_states_and_multi_badge() {
         let cases = [
             (
                 "active",
@@ -1780,9 +1831,10 @@ mod tests {
                 Some("3"),
             ),
         ];
-
         for (name, summary, expected_badge) in cases {
-            let driver = Driver::with_size(200.0, 200.0, |_| Probe(summary, None));
+            let driver = Driver::with_size(200.0, 200.0, |_| {
+                TileProbe(move || tile(&summary, 48.0), None)
+            });
             let placed = driver
                 .with(|probe| probe.1)
                 .unwrap_or_else(|| panic!("{name} tile laid out"));

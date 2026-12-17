@@ -466,10 +466,7 @@ impl<M: Clone + 'static> Playback<M> {
             Size::Dock => (12.0, (6.0, 14.0), 170.0),
         };
         let cover_size = (height - inset).max(0.0);
-        let rounding = |side: f32| match size {
-            Size::Bar => meridian_toolkit::style::control_radius(side),
-            Size::Dock => side * 0.22,
-        };
+        let rounding = meridian_toolkit::style::control_radius;
         let cover = self.cover_view(cover_size, rounding(cover_size), cover_size / 2.0);
         let words = match size {
             Size::Bar => {

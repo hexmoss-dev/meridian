@@ -31,7 +31,6 @@ pub(crate) fn plate_radius(icon_height: f32) -> f32 {
     (((icon_height + 2.0 * PLATE_PADDING) * 0.30).clamp(12.0, 28.0) * 2.0).round() * 0.5
 }
 const POPOVER_GAP: f32 = 8.0;
-const DROP_TARGET_RADIUS: f32 = 16.0;
 const PRESSED: Filter = Filter {
     blur: 0.0,
     brightness: 0.7,
@@ -350,7 +349,9 @@ impl Row {
         }
         if self.drop_target.as_ref() == Some(&item.key) {
             inner = inner
-                .radius(DROP_TARGET_RADIUS)
+                .radius(meridian_toolkit::style::control_radius(
+                    shown_width.min(shown_height),
+                ))
                 .background(paint::GLASS_CONTROL_PRESSED);
         }
         // Dropped, it snaps straight to its resting size without fading and
