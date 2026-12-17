@@ -421,7 +421,8 @@ enum Start {
     Command(Vec<String>),
 }
 
-const TERMINALS: [&str; 7] = [
+const TERMINALS: [&str; 8] = [
+    "io.github.meridian_de.caret.desktop",
     "org.gnome.Ptyxis.desktop",
     "org.gnome.Console.desktop",
     "foot.desktop",
@@ -963,6 +964,39 @@ mod tests {
             *states.borrow(),
             vec![true, false],
             "follow-up settled scan must notify once settling ends even when catalog is unchanged"
+        );
+    }
+
+    #[test]
+    fn fallback_terminals_prefer_caret_ahead_of_other_terminals() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (id, name) in [
+            ("org.gnome.Ptyxis.desktop", "Ptyxis"),
+            ("foot.desktop", "Foot"),
+            ("io.github.meridian_de.caret.desktop", "Caret"),
+        ] {
+            fs::write(
+                dir.path().join(id),
+                format!(
+                    "[Desktop Entry]\nType=Application\nName={name}\nExec=true\n\
+                     Categories=System;TerminalEmulator;\n"
+                ),
+            )
+            .expect("write terminal entry");
+        }
+        let entries = meridian_desktop::apps::all_in(&[dir.path().to_path_buf()]);
+        assert_eq!(
+            terminal::preferred_in(&[], &entries, &TERMINALS).map(DesktopEntry::id),
+            Some("io.github.meridian_de.caret.desktop")
+        );
+
+        let without_caret: Vec<DesktopEntry> = entries
+            .into_iter()
+            .filter(|entry| entry.id() != "io.github.meridian_de.caret.desktop")
+            .collect();
+        assert_eq!(
+            terminal::preferred_in(&[], &without_caret, &TERMINALS).map(DesktopEntry::id),
+            Some("org.gnome.Ptyxis.desktop")
         );
     }
 }

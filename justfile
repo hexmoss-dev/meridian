@@ -133,6 +133,7 @@ install:
     {{paths}} data/meridian-fonts.conf.in | install -Dm644 /dev/stdin {{sysconfdir}}/fonts/conf.d/60-meridian-fonts.conf
     # Default session handlers, below whatever the user chose.
     install -Dm644 data/meridian-mimeapps.list {{datadir}}/applications/meridian-mimeapps.list
+    install -Dm644 data/meridian-xdg-terminals.list {{datadir}}/xdg-terminal-exec/meridian-xdg-terminals.list
     install -Dm644 data/meridian-lock.pam {{sysconfdir}}/pam.d/meridian-lock
     install -Dm644 data/meridian-stream.pam {{sysconfdir}}/pam.d/meridian-stream
     # The display manager: its service, its PAM services and the login screen's user.
@@ -229,7 +230,7 @@ uninstall:
     rm -f {{pamdir}}/pam_meridian_keyring.so
     rm -f {{sysusersdir}}/meridian-dm.conf {{tmpfilesdir}}/meridian-dm.conf {{systemunitdir}}/meridian-dm.service {{systemunitdir}}/meridian-dmem.service {{systemunitdir}}/meridian-ddc.socket {{systemunitdir}}/meridian-ddc.service {{systemunitdir}}/meridian-uinput.socket {{systemunitdir}}/meridian-uinput.service
     rm -f {{sysconfdir}}/udev/rules.d/60-meridian-i2c.rules {{sysconfdir}}/udev/rules.d/60-meridian-uinput.rules {{sysconfdir}}/modules-load.d/meridian-i2c.conf
-    rm -f {{datadir}}/wayland-sessions/meridian.desktop {{datadir}}/applications/io.github.meridian_de.settings.desktop {{datadir}}/applications/org.meridian.Settings.desktop {{datadir}}/applications/org.meridian.Stream.desktop {{datadir}}/applications/meridian-mimeapps.list
+    rm -f {{datadir}}/wayland-sessions/meridian.desktop {{datadir}}/applications/io.github.meridian_de.settings.desktop {{datadir}}/applications/org.meridian.Settings.desktop {{datadir}}/applications/org.meridian.Stream.desktop {{datadir}}/applications/meridian-mimeapps.list {{datadir}}/xdg-terminal-exec/meridian-xdg-terminals.list
     rm -f {{datadir}}/spiral/desktop-menu/meridian-background.desktop {{datadir}}/spiral/desktop-menu/meridian-displays.desktop
     rm -f {{datadir}}/spiral/item-menu/meridian-wallpaper.desktop
     rm -f {{datadir}}/meridian/locale-data.postcard {{datadir}}/meridian/locale-data-LICENSE.txt

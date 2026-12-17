@@ -77,8 +77,8 @@ What gets installed:
   `meridian-stream-serve` receive `cap_sys_nice=p` on live installs)
 - the portal configuration, the session's desktop entry
   in `wayland-sessions`, the Settings app's desktop entry,
-  `meridian-mimeapps.list`, file-manager desktop and item menu entries, and the
-  translations
+  `meridian-mimeapps.list`, `meridian-xdg-terminals.list`, file-manager desktop
+  and item menu entries, and the translations
 - the systemd units: `meridian-dm.service`, `meridian-dmem.service`,
   `meridian-ddc.socket`, `meridian-ddc.service`, `meridian-uinput.socket` and
   `meridian-uinput.service` for the system, and for each user the session
