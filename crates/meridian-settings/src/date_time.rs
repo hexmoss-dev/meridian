@@ -14,7 +14,7 @@ use meridian_toolkit::{
 use crate::{
     bus::{self, Properties, get},
     config,
-    rows::{clock_format, clock_with_step, group, row_button},
+    rows::{clock_format, clock_with_step, group, nav_row, row_button},
     window::{Message as Shown, Page, Ui},
 };
 
@@ -311,7 +311,7 @@ impl Page for DateTime {
     }
 
     fn view(&self, _: &Ui) -> View<Shown> {
-        let mut groups = vec![self.system_time_group()];
+        let mut groups = vec![self.system_time_group(), clock_group()];
         {
             let clocks: Vec<View<Shown>> = config::get::<groups::Panel>()
                 .world_clocks
@@ -345,12 +345,6 @@ impl Page for DateTime {
                     .into(),
             );
         }
-        groups.push(
-            section("")
-                .description(tr!("how-the-clock-shows-the-time"))
-                .key("note")
-                .into(),
-        );
         sections(groups).into()
     }
 
@@ -373,6 +367,38 @@ impl Page for DateTime {
             Open::Time(chosen) => Some(time_dialog(chosen)),
         }
     }
+}
+
+fn clock_group() -> View<Shown> {
+    group(
+        tr!("clock"),
+        "",
+        [
+            config::choices::<groups::Panel, _>(
+                |panel| &mut panel.clock_format,
+                "clock-format",
+                tr!("time-format"),
+                "",
+                vec![
+                    (groups::HourFormat::TwentyFourHour, tr!("n-24-hour")),
+                    (groups::HourFormat::TwelveHour, tr!("am-pm")),
+                ],
+            ),
+            config::switch::<groups::Panel>(
+                |panel| &mut panel.week_numbers,
+                "show-weekdate",
+                tr!("week-numbers-in-the-calendar"),
+                "",
+            ),
+            nav_row(
+                tr!("panel-clock"),
+                tr!("panel-clock-subtitle"),
+                Shown::Found("panel", "clock"),
+                "panel-clock",
+            ),
+        ],
+    )
+    .key("clock")
 }
 
 /// The time zones timedated lists, falling back to the local IANA database.

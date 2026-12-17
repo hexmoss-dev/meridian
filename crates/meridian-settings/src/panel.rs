@@ -12,7 +12,7 @@ use crate::{
     applets::{Applets, Owner},
     config,
     edge_style::{EdgeStyle, PanelSettings},
-    rows::group,
+    rows::{group, nav_row},
     window::{Message as Shown, Page, Ui},
 };
 
@@ -72,16 +72,6 @@ impl Page for Panel {
         }
         groups.push(group(tr!("panel"), "", rows).key("bar"));
         let clock = [
-            config::choices::<groups::Panel, _>(
-                |panel| &mut panel.clock_format,
-                "clock-format",
-                tr!("time-format"),
-                "",
-                vec![
-                    (groups::HourFormat::TwentyFourHour, tr!("n-24-hour")),
-                    (groups::HourFormat::TwelveHour, tr!("am-pm")),
-                ],
-            ),
             config::switch::<groups::Panel>(
                 |panel| &mut panel.clock_date,
                 "clock-show-date",
@@ -100,11 +90,11 @@ impl Page for Panel {
                 tr!("show-seconds"),
                 "",
             ),
-            config::switch::<groups::Panel>(
-                |panel| &mut panel.week_numbers,
-                "show-weekdate",
-                tr!("week-numbers-in-the-calendar"),
-                "",
+            nav_row(
+                tr!("date-time"),
+                tr!("date-time-clock-subtitle"),
+                Shown::Found("date-time", "clock"),
+                "date-time-link",
             ),
         ];
         groups.push(group(tr!("clock"), "", clock).key("clock"));

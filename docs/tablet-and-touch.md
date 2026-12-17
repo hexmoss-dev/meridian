@@ -25,7 +25,7 @@ One or two fingers anywhere else reach the app, so pinching to zoom a picture or
 map works as the app has it.
 
 A tablet held in one hand cannot make the three-finger swipes, so with One
-Finger from the Bottom on, in Settings > Behavior, one finger from the bottom
+Finger from the Bottom on, in Settings > Multitasking, one finger from the bottom
 edge makes them instead. Up past the dock and held, it opens the overview,
 which follows the finger and opens or falls back as three fingers would leave
 it. Let go while still moving up, it goes home instead: the windows on the

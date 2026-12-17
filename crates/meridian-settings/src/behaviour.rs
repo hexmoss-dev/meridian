@@ -1,13 +1,14 @@
-//! How windows answer the pointer, what the overview shows, whether frame
-//! rates show, whether CPU and VRAM are prioritized for the focused app, and
-//! whether Num Lock is on as the session starts, which meridian reads, and where and how the
-//! shell saves screenshots and recordings.
+//! How windows open and answer the pointer, whether frame rates show,
+//! whether CPU and VRAM are prioritized for the focused app, whether Num Lock
+//! is on as the session starts, and where and how the shell saves screenshots
+//! and recordings.
+
+use std::collections::HashMap;
 
 use meridian_locale::tr;
-use meridian_toolkit::{Widget, WidgetInput, WidgetLook, style::DISABLED, switch_row};
-use std::{collections::HashMap, rc::Rc};
-
-use meridian_toolkit::{Sender, Steps, View, expander_row, list_row, sections};
+use meridian_toolkit::{
+    Sender, View, Widget, WidgetInput, WidgetLook, list_row, sections, style::DISABLED, switch_row,
+};
 use serde::Deserialize;
 use zbus::{proxy::MethodFlags, zvariant::OwnedValue};
 
@@ -101,43 +102,6 @@ pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
     })
 }
 
-fn gaps_row(ui: &Ui) -> View<Shown> {
-    const GAPS: &str = "window-gaps";
-    let on = config::get::<groups::Windows>().window_gaps;
-    let expanded = ui.is_expanded(GAPS);
-    let enable = if on {
-        config::changing::<groups::Windows>(|windows| windows.window_gaps = false)
-    } else {
-        Shown::Both(Rc::from([
-            config::changing::<groups::Windows>(|windows| windows.window_gaps = true),
-            Shown::Expand(GAPS.to_owned(), true),
-        ]))
-    };
-    let (least, most) = groups::Windows::GAPS.into_inner();
-    let steps = Steps::new(f64::from(least), f64::from(most), 1.0);
-    let room =
-        |field, key, title: String| config::spin::<groups::Windows>(field, key, title, "", steps);
-    expander_row(
-        tr!("window-gaps"),
-        [
-            room(
-                |windows| &mut windows.tile_gap_inner,
-                "tile-gap-inner",
-                tr!("room-between-windows"),
-            ),
-            room(
-                |windows| &mut windows.tile_gap_outer,
-                "tile-gap-outer",
-                tr!("room-around-windows"),
-            ),
-        ],
-    )
-    .on_expand(expanded, Shown::Expand(GAPS.to_owned(), !expanded))
-    .enable_switch(on, enable)
-    .key(GAPS)
-    .into()
-}
-
 #[derive(Deserialize)]
 struct Answer {
     priority: Priority,
@@ -181,10 +145,9 @@ impl Page for Behaviour {
         }
     }
 
-    fn view(&self, ui: &Ui) -> View<Shown> {
+    fn view(&self, _: &Ui) -> View<Shown> {
         let mut groups = vec![
-            windows_section(ui),
-            overview_section(),
+            windows_section(),
             screenshots_section(),
             recordings_section(),
             self.performance_section(),
@@ -206,16 +169,7 @@ fn windows_switch(
     config::switch::<groups::Windows>(field, key, title, subtitle)
 }
 
-fn device_switch(
-    field: fn(&mut groups::DeviceSettings) -> &mut bool,
-    key: &'static str,
-    title: String,
-    subtitle: String,
-) -> View<Shown> {
-    config::switch::<groups::DeviceSettings>(field, key, title, subtitle)
-}
-
-fn windows_section(ui: &Ui) -> View<Shown> {
+fn windows_section() -> View<Shown> {
     group(
         tr!("windows"),
         "",
@@ -233,19 +187,6 @@ fn windows_section(ui: &Ui) -> View<Shown> {
                 tr!("resize-with-right-button-subtitle"),
             ),
             windows_switch(
-                |windows| &mut windows.edge_tiling,
-                "edge-tiling",
-                tr!("tile-at-screen-edges"),
-                tr!("tile-at-screen-edges-subtitle"),
-            ),
-            gaps_row(ui),
-            windows_switch(
-                |windows| &mut windows.snap_layouts,
-                "snap-layouts",
-                tr!("snap-layouts"),
-                tr!("snap-layouts-subtitle"),
-            ),
-            windows_switch(
                 |windows| &mut windows.swallow_terminals,
                 "swallow-terminals",
                 tr!("open-in-the-terminals-place"),
@@ -254,40 +195,6 @@ fn windows_section(ui: &Ui) -> View<Shown> {
         ],
     )
     .key("windows")
-}
-
-fn overview_section() -> View<Shown> {
-    group(
-        tr!("overview"),
-        "",
-        [
-            windows_switch(
-                |windows| &mut windows.hot_corner,
-                "hot-corner",
-                tr!("hot-corner"),
-                tr!("hot-corner-subtitle"),
-            ),
-            windows_switch(
-                |windows| &mut windows.overview_hides_top_bar,
-                "overview-hides-top-bar",
-                tr!("hide-panel"),
-                tr!("while-the-overview-is-open"),
-            ),
-            windows_switch(
-                |windows| &mut windows.overview_hides_dock,
-                "overview-hides-dock",
-                tr!("hide-dock"),
-                tr!("while-the-overview-is-open"),
-            ),
-            device_switch(
-                |device| &mut device.bottom_edge_gestures,
-                "bottom-edge-gestures",
-                tr!("one-finger-from-the-bottom"),
-                tr!("one-finger-from-the-bottom-subtitle"),
-            ),
-        ],
-    )
-    .key("overview")
 }
 
 fn screenshots_section() -> View<Shown> {
@@ -336,7 +243,7 @@ fn keyboard_section() -> View<Shown> {
     group(
         tr!("keyboard"),
         "",
-        [device_switch(
+        [config::switch::<groups::DeviceSettings>(
             |device| &mut device.num_lock_at_start,
             "num-lock-at-start",
             tr!("num-lock-on-at-start"),

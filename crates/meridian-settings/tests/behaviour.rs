@@ -22,32 +22,41 @@ fn resizing_with_the_middle_button() {
     });
 }
 
+fn multitasking() -> Settings {
+    let settings = Settings::start(Session::builder().size(1600, 1100)).tall(1050);
+    settings.open(Page::Multitasking);
+    settings
+}
+
 #[test]
 fn no_tiling_at_the_edges() {
-    let settings = settings();
+    let settings = multitasking();
     settings.click_on(Role::ToggleButton, "Tile at Screen Edges");
     wait_until("edge-tiling off", || !windows(&settings).edge_tiling);
 }
 
 #[test]
 fn no_gaps_between_windows() {
-    let settings = settings();
+    let settings = multitasking();
     settings.click_on(Role::ToggleButton, "Window Gaps");
     wait_until("window-gaps off", || !windows(&settings).window_gaps);
 }
 
 #[test]
 fn more_room_between_and_around_windows() {
-    let settings = settings();
+    let settings = multitasking();
     settings.click_on(Role::Panel, "Window Gaps");
-    // Room between windows, then room around them.
-    let increase = |row: usize| {
-        let (x, y) = settings.views(&[], Role::Button, "Increase")[row].middle();
-        settings.click(x, y);
-    };
-    increase(0);
+    settings.click_within(
+        &[(Role::Panel, "Room Between Windows")],
+        Role::Button,
+        "Increase",
+    );
     wait_until("9 pixels", || windows(&settings).tile_gap_inner == 9);
-    increase(1);
+    settings.click_within(
+        &[(Role::Panel, "Room Around Windows")],
+        Role::Button,
+        "Increase",
+    );
     wait_until("9 pixels", || windows(&settings).tile_gap_outer == 9);
 }
 
@@ -62,22 +71,21 @@ fn windows_opened_in_the_terminal_s_place() {
 
 #[test]
 fn no_snap_layouts() {
-    let settings = settings();
+    let settings = multitasking();
     settings.click_on(Role::ToggleButton, "Snap Layouts");
     wait_until("snap-layouts off", || !windows(&settings).snap_layouts);
 }
 
 #[test]
 fn no_hot_corner() {
-    let settings = settings();
+    let settings = multitasking();
     settings.click_on(Role::ToggleButton, "Hot Corner");
     wait_until("hot-corner off", || !windows(&settings).hot_corner);
 }
 
 #[test]
 fn the_top_bar_hidden_in_the_overview() {
-    let settings = Settings::standard().tall(1025);
-    settings.open(Page::Behaviour);
+    let settings = multitasking();
     settings.click_on(Role::ToggleButton, "Hide Panel");
     wait_until("overview-hides-top-bar on", || {
         windows(&settings).overview_hides_top_bar
@@ -86,8 +94,7 @@ fn the_top_bar_hidden_in_the_overview() {
 
 #[test]
 fn the_dock_hidden_in_the_overview() {
-    let settings = Settings::standard().tall(1025);
-    settings.open(Page::Behaviour);
+    let settings = multitasking();
     settings.click_on(Role::ToggleButton, "Hide Dock");
     wait_until("overview-hides-dock on", || {
         windows(&settings).overview_hides_dock
@@ -96,8 +103,7 @@ fn the_dock_hidden_in_the_overview() {
 
 #[test]
 fn one_finger_from_the_bottom_for_three() {
-    let settings = Settings::standard().tall(1025);
-    settings.open(Page::Behaviour);
+    let settings = multitasking();
     settings.click_on(Role::ToggleButton, "One Finger from the Bottom");
     wait_until("bottom-edge-gestures on", || {
         device(&settings).bottom_edge_gestures

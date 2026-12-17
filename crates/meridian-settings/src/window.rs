@@ -1282,7 +1282,7 @@ impl App for Settings {
                 self.clear_search();
             }
             Message::Found(name, key) => {
-                self.show_named(name, false);
+                self.show_named(name, true);
                 self.sender.reveal(key);
             }
             Message::Close => {

@@ -265,10 +265,8 @@ pub const PAGES: &[Page] = &[
         keywords: "top bar clock date tray",
         rows: &[
             row(tr_noop!("clock"), "clock"),
-            row(tr_noop!("time-format"), "clock-format"),
             row(tr_noop!("show-the-date"), "clock-show-date"),
             row(tr_noop!("show-seconds"), "clock-show-seconds"),
-            row(tr_noop!("week-numbers-in-the-calendar"), "show-weekdate"),
             row(tr_noop!("applets"), "applets"),
         ],
     },
@@ -309,9 +307,8 @@ pub const PAGES: &[Page] = &[
         name: "behaviour",
         title: tr_noop!("behaviour"),
         icon: "preferences-system-symbolic",
-        keywords: "behaviour windows tiling snap layouts overview hot corner screenshots performance overlay frame rate",
+        keywords: "behaviour windows screenshots performance overlay frame rate",
         rows: &[
-            row(tr_noop!("overview"), "overview"),
             row(tr_noop!("screenshots"), "screenshots"),
             row(tr_noop!("screen-recordings"), "recordings"),
             row(tr_noop!("performance"), "performance"),
@@ -321,10 +318,11 @@ pub const PAGES: &[Page] = &[
         name: "multitasking",
         title: tr_noop!("multitasking"),
         icon: "preferences-desktop-multitasking-symbolic",
-        keywords: "workspaces switcher alt tab",
+        keywords: "workspaces switcher alt tab overview hot corner tiling snap layouts",
         rows: &[
             row(tr_noop!("dynamic-workspaces"), "dynamic"),
             row(tr_noop!("number-of-workspaces"), "count"),
+            row(tr_noop!("overview"), "overview"),
         ],
     },
     Page {
@@ -377,7 +375,11 @@ pub const PAGES: &[Page] = &[
         title: tr_noop!("date-time"),
         icon: "preferences-system-time-symbolic",
         keywords: "clock time zone timezone network ntp calendar day",
-        rows: &[row(tr_noop!("world-clocks"), "clocks")],
+        rows: &[
+            row(tr_noop!("time-format"), "clock-format"),
+            row(tr_noop!("week-numbers-in-the-calendar"), "show-weekdate"),
+            row(tr_noop!("world-clocks"), "clocks"),
+        ],
     },
     Page {
         name: "screen-time",
