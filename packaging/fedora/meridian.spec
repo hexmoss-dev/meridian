@@ -429,6 +429,8 @@ render_template data/io.github.meridian_de.settings.desktop.in \
   %{buildroot}%{_datadir}/applications/io.github.meridian_de.settings.desktop
 install -Dpm 0644 data/meridian-mimeapps.list \
   %{buildroot}%{_datadir}/applications/meridian-mimeapps.list
+install -Dpm 0644 data/meridian-xdg-terminals.list \
+  %{buildroot}%{_datadir}/xdg-terminal-exec/meridian-xdg-terminals.list
 
 for entry in meridian-background meridian-displays; do
   render_template "data/desktop-menu/${entry}.desktop.in" \
@@ -562,6 +564,8 @@ test -s %{buildroot}%{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 %{_datadir}/wayland-sessions/meridian.desktop
 %{_datadir}/applications/io.github.meridian_de.settings.desktop
 %{_datadir}/applications/meridian-mimeapps.list
+%dir %{_datadir}/xdg-terminal-exec
+%{_datadir}/xdg-terminal-exec/meridian-xdg-terminals.list
 %{_datadir}/dbus-1/services/io.github.meridian_de.Daemon.service
 
 %files dm

@@ -26,6 +26,7 @@ struct Kind {
     title: &'static str,
     content_type: &'static str,
     also: &'static [&'static str],
+    direct_only: bool,
 }
 
 const KINDS: [Kind; 8] = [
@@ -33,41 +34,50 @@ const KINDS: [Kind; 8] = [
         title: tr_noop!("web"),
         content_type: "x-scheme-handler/http",
         also: &["x-scheme-handler/https", "text/html"],
+        direct_only: false,
     },
     Kind {
         title: tr_noop!("mail"),
         content_type: "x-scheme-handler/mailto",
         also: &[],
+        direct_only: false,
     },
     Kind {
         title: tr_noop!("calendar"),
         content_type: "text/calendar",
         also: &[],
+        // text/calendar inherits text/plain; ignore parent types so text editors are excluded.
+        direct_only: true,
     },
     Kind {
         title: tr_noop!("music"),
-        content_type: "audio/x-vorbis+ogg",
+        content_type: "audio/mpeg",
         also: &["audio/"],
+        direct_only: false,
     },
     Kind {
         title: tr_noop!("video"),
-        content_type: "video/x-ogm+ogg",
+        content_type: "video/mp4",
         also: &["video/"],
+        direct_only: false,
     },
     Kind {
         title: tr_noop!("photos"),
         content_type: "image/jpeg",
         also: &["image/"],
+        direct_only: false,
     },
     Kind {
         title: tr_noop!("files"),
         content_type: "inode/directory",
         also: &[],
+        direct_only: false,
     },
     Kind {
         title: tr_noop!("text-editor"),
         content_type: "text/plain",
         also: &[],
+        direct_only: false,
     },
 ];
 
@@ -128,13 +138,7 @@ fn read_all() -> Loaded {
     let associations = Associations::load();
     let kinds = KINDS
         .iter()
-        .map(|kind| {
-            let current = associations.default_for(kind.content_type, &installed, &types);
-            apps(
-                associations.all_for(kind.content_type, &installed, &types),
-                current,
-            )
-        })
+        .map(|kind| kind_apps(kind, &installed, &types, &associations))
         .collect();
     let terminals = find_program("xdg-terminal-exec")
         .is_some()
@@ -143,10 +147,36 @@ fn read_all() -> Loaded {
                 .iter()
                 .filter(|app| app.shows() && terminal::is_terminal(app))
                 .collect();
-            apps(terminals, terminal::preferred(&installed, &[]))
+            apps(&terminals, terminal::preferred(&installed, &[]))
         })
         .flatten();
     Loaded { kinds, terminals }
+}
+
+fn kind_apps(
+    kind: &Kind,
+    installed: &[DesktopEntry],
+    types: &Database,
+    associations: &Associations,
+) -> Option<Apps> {
+    let candidates = if kind.direct_only {
+        associations.recommended_for(kind.content_type, installed, types)
+    } else {
+        associations.all_for(kind.content_type, installed, types)
+    };
+    let default = associations.default_for(kind.content_type, installed, types);
+    let current = if kind.direct_only {
+        default
+            .filter(|app| {
+                candidates
+                    .iter()
+                    .any(|candidate| candidate.id() == app.id())
+            })
+            .or_else(|| candidates.first().copied())
+    } else {
+        default
+    };
+    apps(&candidates, current)
 }
 
 impl Page for DefaultApps {
@@ -246,15 +276,22 @@ impl Page for DefaultApps {
     }
 }
 
-fn apps(apps: Vec<&DesktopEntry>, current: Option<&DesktopEntry>) -> Option<Apps> {
-    let mut apps: Vec<DesktopEntry> = apps.into_iter().cloned().collect();
-    apps.sort_by_cached_key(|app| app.name().to_lowercase());
-    apps.dedup_by(|a, b| a.id() == b.id());
-    if apps.is_empty() {
+fn apps(candidates: &[&DesktopEntry], current: Option<&DesktopEntry>) -> Option<Apps> {
+    let mut list: Vec<DesktopEntry> = candidates.iter().copied().cloned().collect();
+    if let Some(selected) = current
+        && !list.iter().any(|app| app.id() == selected.id())
+    {
+        list.push(selected.clone());
+    }
+    list.sort_by_cached_key(|app| app.name().to_lowercase());
+    list.dedup_by(|first, second| first.id() == second.id());
+    if list.is_empty() {
         return None;
     }
-    let chosen = current.and_then(|current| apps.iter().position(|app| app.id() == current.id()));
-    Some(Apps { apps, chosen })
+    let chosen = current
+        .and_then(|selected| list.iter().position(|app| app.id() == selected.id()))
+        .or(Some(0));
+    Some(Apps { apps: list, chosen })
 }
 
 fn set_default(kind: &Kind, app: &DesktopEntry) {
@@ -279,5 +316,190 @@ fn set_default(kind: &Kind, app: &DesktopEntry) {
             kind.content_type,
             app.id()
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, path::Path};
+
+    use meridian_desktop::KeyFile;
+
+    use super::*;
+
+    const REEL_MIME: &str = "video/mp4;video/x-matroska;video/webm;video/quicktime;\
+        video/x-m4v;video/mp2t;application/vnd.apple.mpegurl;application/x-mpegurl;";
+    const PULSE_MIME: &str = "audio/mpeg;audio/flac;audio/x-flac;audio/ogg;\
+        audio/x-vorbis+ogg;audio/opus;audio/mp4;audio/aac;audio/x-aac;\
+        audio/wav;audio/x-wav;audio/x-matroska;audio/webm;";
+
+    fn app_entry(id: &str, name: &str, mime_types: &str) -> DesktopEntry {
+        DesktopEntry::of(
+            id,
+            Path::new("/usr/share/applications").join(id).as_path(),
+            KeyFile::parse(&format!(
+                "[Desktop Entry]\nType=Application\nName={name}\nExec=true %U\n\
+                 MimeType={mime_types}\n"
+            )),
+        )
+        .unwrap()
+    }
+
+    fn mime_database(root: &Path) -> Database {
+        let mime = root.join("mime");
+        fs::create_dir_all(&mime).unwrap();
+        fs::write(
+            mime.join("subclasses"),
+            "text/calendar text/plain\n\
+             audio/x-vorbis+ogg audio/ogg\n\
+             audio/ogg application/ogg\n\
+             video/x-ogm+ogg video/ogg\n\
+             video/ogg application/ogg\n",
+        )
+        .unwrap();
+        fs::write(
+            mime.join("aliases"),
+            "application/ics text/calendar\n\
+             text/x-vcalendar text/calendar\n\
+             audio/mp3 audio/mpeg\n\
+             video/x-m4v video/mp4\n\
+             video/x-matroska video/matroska\n",
+        )
+        .unwrap();
+        Database::load_from(&[mime])
+    }
+
+    fn shipped_mimeapps_path() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/meridian-mimeapps.list")
+    }
+
+    fn shipped_associations() -> Associations {
+        Associations::load_from(&[shipped_mimeapps_path()])
+    }
+
+    fn kind_by_title(title: &str) -> &'static Kind {
+        KINDS
+            .iter()
+            .find(|kind| kind.title == title)
+            .expect("known default-app kind")
+    }
+
+    fn listed_ids(listed: &Apps) -> Vec<&str> {
+        listed.apps.iter().map(DesktopEntry::id).collect()
+    }
+
+    #[test]
+    fn apps_includes_current_default_absent_from_candidates() {
+        let other = app_entry("org.example.Other.desktop", "Other Player", "video/mp4;");
+        let reel = app_entry("io.github.meridian_de.reel.desktop", "Reel", REEL_MIME);
+
+        let listed = apps(&[&other], Some(&reel)).expect("row present");
+        let chosen = listed.chosen.expect("row must have a selected app");
+        assert_eq!(listed.apps[chosen].id(), reel.id());
+        assert_eq!(listed_ids(&listed), [other.id(), reel.id()]);
+
+        let only_current = apps(&[], Some(&reel)).expect("configured default shown");
+        assert_eq!(only_current.chosen, Some(0));
+        assert_eq!(listed_ids(&only_current), [reel.id()]);
+
+        let fallback = apps(&[&other], None).expect("candidate row present");
+        assert_eq!(fallback.chosen, Some(0));
+        assert_eq!(listed_ids(&fallback), [other.id()]);
+
+        assert!(apps(&[], None).is_none());
+    }
+
+    #[test]
+    fn video_kind_selects_reel_with_its_real_mime_types() {
+        let root = tempfile::tempdir().unwrap();
+        let types = mime_database(root.path());
+        let associations = shipped_associations();
+        let video = kind_by_title("video");
+
+        let reel = app_entry("io.github.meridian_de.reel.desktop", "Reel", REEL_MIME);
+        let ogg_handler = app_entry("org.example.Ogg.desktop", "Ogg Handler", "video/ogg;");
+        let other_player = app_entry(
+            "org.example.Player.desktop",
+            "Other Player",
+            "video/mp4;video/x-matroska;",
+        );
+
+        let with_ogg = kind_apps(video, &[reel.clone(), ogg_handler], &types, &associations)
+            .expect("video row present");
+        assert_eq!(listed_ids(&with_ogg), [reel.id()]);
+        assert_eq!(with_ogg.chosen, Some(0));
+
+        let with_other = kind_apps(
+            video,
+            &[reel.clone(), other_player.clone()],
+            &types,
+            &associations,
+        )
+        .expect("video row present");
+        assert_eq!(listed_ids(&with_other), [other_player.id(), reel.id()]);
+        assert_eq!(with_other.chosen, Some(1));
+    }
+
+    #[test]
+    fn music_kind_selects_pulse_without_ogg_container_handlers() {
+        let root = tempfile::tempdir().unwrap();
+        let types = mime_database(root.path());
+        let associations = shipped_associations();
+        let music = kind_by_title("music");
+
+        let pulse = app_entry("io.github.meridian_de.pulse.desktop", "Pulse", PULSE_MIME);
+        let mp3_player = app_entry("org.example.Mp3.desktop", "MP3 Player", "audio/mpeg;");
+        let ogg_tool = app_entry(
+            "org.example.OggTool.desktop",
+            "Ogg Tool",
+            "application/ogg;",
+        );
+
+        let listed = kind_apps(
+            music,
+            &[pulse.clone(), mp3_player.clone(), ogg_tool],
+            &types,
+            &associations,
+        )
+        .expect("music row present");
+        assert_eq!(listed_ids(&listed), [mp3_player.id(), pulse.id()]);
+        assert_eq!(listed.chosen, Some(1));
+    }
+
+    #[test]
+    fn calendar_kind_ignores_plain_text_handlers() {
+        let root = tempfile::tempdir().unwrap();
+        let types = mime_database(root.path());
+        let shipped = shipped_mimeapps_path();
+        let associations = Associations::load_from(std::slice::from_ref(&shipped));
+        let calendar = kind_by_title("calendar");
+
+        let chord = app_entry(
+            "io.github.meridian_de.chord.desktop",
+            "Chord",
+            "text/plain;",
+        );
+        let calendar_app = app_entry("org.example.Calendar.desktop", "Alpha", "text/calendar;");
+        let events_app = app_entry("org.example.Events.desktop", "Beta", "application/ics;");
+
+        let only_chord = [chord.clone()];
+        assert!(kind_apps(calendar, &only_chord, &types, &associations).is_none());
+
+        let single_apps = [chord.clone(), calendar_app.clone()];
+        let single = kind_apps(calendar, &single_apps, &types, &associations).expect("row present");
+        assert_eq!(listed_ids(&single), [calendar_app.id()]);
+        assert_eq!(single.chosen, Some(0));
+
+        let user_list = root.path().join("mimeapps.list");
+        fs::write(
+            &user_list,
+            "[Default Applications]\ntext/calendar=org.example.Events.desktop;\n",
+        )
+        .unwrap();
+        let with_user = Associations::load_from(&[user_list, shipped]);
+        let multi_apps = [chord, calendar_app.clone(), events_app.clone()];
+        let multi = kind_apps(calendar, &multi_apps, &types, &with_user).expect("row present");
+        assert_eq!(listed_ids(&multi), [calendar_app.id(), events_app.id()]);
+        assert_eq!(multi.chosen, Some(1));
     }
 }

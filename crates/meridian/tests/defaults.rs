@@ -14,7 +14,9 @@ const PULSE: &str = "io.github.meridian_de.pulse.desktop";
 const REEL: &str = "io.github.meridian_de.reel.desktop";
 const CHORD: &str = "io.github.meridian_de.chord.desktop";
 const BLINK: &str = "io.github.meridian_de.blink.desktop";
+const CARET: &str = "io.github.meridian_de.caret.desktop";
 const OTHER: &str = "org.example.Other.desktop";
+const OTHER_TERMINAL: &str = "org.example.Terminal.desktop";
 
 fn entry(directory: &Path, id: &str, mime: &str) {
     fs::write(
@@ -175,7 +177,12 @@ fn core_apps_open_media_and_text_types_in_a_meridian_session() {
         ("audio/x-vorbis+ogg", PULSE),
         ("video/mp4", REEL),
         ("video/x-matroska", REEL),
-        ("video/x-ogm+ogg", REEL),
+        ("video/x-m4v", REEL),
+        ("video/webm", REEL),
+        ("video/quicktime", REEL),
+        ("video/mp2t", REEL),
+        ("application/vnd.apple.mpegurl", REEL),
+        ("application/x-mpegurl", REEL),
         ("text/plain", CHORD),
         ("text/markdown", BLINK),
         ("text/x-markdown", BLINK),
@@ -188,4 +195,117 @@ fn core_apps_open_media_and_text_types_in_a_meridian_session() {
         let fallback = Desktop::with_mime(mime, &[OTHER]);
         assert_eq!(fallback.default_for("meridian", mime), OTHER, "{mime}");
     }
+}
+
+#[test]
+fn reel_is_not_assigned_unsupported_video_types() {
+    for mime in [
+        "video/x-ogm+ogg",
+        "video/ogg",
+        "video/x-theora+ogg",
+        "video/mpeg",
+    ] {
+        let desktop = Desktop::with_mime(mime, &[REEL, OTHER]);
+        assert_eq!(desktop.default_for("meridian", mime), OTHER, "{mime}");
+    }
+}
+
+#[test]
+fn hls_playlists_open_in_reel_instead_of_chord() {
+    let root = tempfile::tempdir().unwrap();
+    let applications = root.path().join("applications");
+    let mime_dir = root.path().join("mime");
+    fs::create_dir_all(&applications).unwrap();
+    fs::create_dir_all(&mime_dir).unwrap();
+    entry(
+        &applications,
+        REEL,
+        "application/vnd.apple.mpegurl;application/x-mpegurl",
+    );
+    entry(&applications, CHORD, "text/plain");
+    fs::write(
+        mime_dir.join("subclasses"),
+        "application/vnd.apple.mpegurl text/plain\n",
+    )
+    .unwrap();
+
+    let installed = meridian_desktop::apps::all_in(&[applications]);
+    let types = meridian_desktop::mime::Database::load_from(&[mime_dir]);
+    let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/meridian-mimeapps.list");
+    let associations = meridian_desktop::defaults::Associations::load_from(&[shipped]);
+
+    for hls_mime in ["application/vnd.apple.mpegurl", "application/x-mpegurl"] {
+        assert_eq!(
+            associations
+                .default_for(hls_mime, &installed, &types)
+                .map(meridian_desktop::DesktopEntry::id),
+            Some(REEL),
+            "{hls_mime}"
+        );
+    }
+}
+
+#[test]
+fn caret_is_the_default_terminal_in_a_meridian_session() {
+    let root = tempfile::tempdir().unwrap();
+    let applications = root.path().join("share/applications");
+    let terminals_dir = root.path().join("share/xdg-terminal-exec");
+    let config_dir = root.path().join("config");
+    fs::create_dir_all(&applications).unwrap();
+    fs::create_dir_all(&terminals_dir).unwrap();
+    fs::create_dir_all(&config_dir).unwrap();
+    for (id, name) in [(CARET, "Caret"), (OTHER_TERMINAL, "Other Terminal")] {
+        fs::write(
+            applications.join(id),
+            format!(
+                "[Desktop Entry]\nType=Application\nName={name}\nExec=true\n\
+                 Categories=System;TerminalEmulator;\n"
+            ),
+        )
+        .unwrap();
+    }
+    let shipped =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/meridian-xdg-terminals.list");
+    let meridian_list = terminals_dir.join("meridian-xdg-terminals.list");
+    fs::copy(&shipped, &meridian_list).expect("shipped meridian-xdg-terminals.list must exist");
+    let generic_list = terminals_dir.join("xdg-terminals.list");
+    fs::write(&generic_list, format!("{OTHER_TERMINAL}\n")).unwrap();
+
+    let installed = meridian_desktop::apps::all_in(&[applications]);
+    assert_eq!(
+        meridian_desktop::terminal::preferred_in(
+            &[meridian_list.clone(), generic_list.clone()],
+            &installed,
+            &[],
+        )
+        .map(meridian_desktop::DesktopEntry::id),
+        Some(CARET)
+    );
+
+    let without_caret: Vec<_> = installed
+        .iter()
+        .filter(|entry| entry.id() != CARET)
+        .cloned()
+        .collect();
+    assert_eq!(
+        meridian_desktop::terminal::preferred_in(
+            &[meridian_list.clone(), generic_list.clone()],
+            &without_caret,
+            &[],
+        )
+        .map(meridian_desktop::DesktopEntry::id),
+        Some(OTHER_TERMINAL)
+    );
+
+    let user_list = config_dir.join("xdg-terminals.list");
+    fs::write(&user_list, format!("{OTHER_TERMINAL}\n")).unwrap();
+    assert_eq!(
+        meridian_desktop::terminal::preferred_in(
+            &[user_list, meridian_list, generic_list],
+            &installed,
+            &[],
+        )
+        .map(meridian_desktop::DesktopEntry::id),
+        Some(OTHER_TERMINAL)
+    );
 }
