@@ -169,6 +169,7 @@ struct Sound {
     sender: Sender<Shown>,
     audio: Properties,
     owner: Option<String>,
+    owner_checked: bool,
     themes: Vec<Theme>,
     theme: String,
     shown: bool,
@@ -189,6 +190,7 @@ pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
         sender: sender.clone(),
         audio: Properties::new(),
         owner: None,
+        owner_checked: false,
         themes: sound_themes(&folders("sounds")),
         theme: config::get::<groups::Sound>().theme,
         shown: false,
@@ -213,6 +215,7 @@ impl Sound {
         meridian_loop::spawn(async move {
             if let Err(error) = follow(&sender).await {
                 tracing::warn!("the sound is not followed: {error}");
+                sender.send(Shown::Sound(Message::Owner(None)));
             }
         });
     }
@@ -799,6 +802,7 @@ impl Page for Sound {
         match message {
             Message::Audio(audio) => self.audio.clone_from(audio),
             Message::Owner(owner) => {
+                self.owner_checked = true;
                 // A daemon started again has forgotten who watched.
                 if *owner != self.owner {
                     self.owner.clone_from(owner);
@@ -875,6 +879,19 @@ impl Page for Sound {
             .into_iter()
             .filter_map(|kind| self.endpoint(kind))
             .collect();
+        if groups.is_empty() && self.owner_checked {
+            let description = if self.there() {
+                tr!("no-audio-devices")
+            } else {
+                tr!("sound-service-unavailable")
+            };
+            groups.push(
+                section(tr!("sound"))
+                    .description(description)
+                    .key("status")
+                    .into(),
+            );
+        }
         groups.extend(self.apps_group());
         groups.push(self.alerts_group(ui));
         groups.extend(Self::vibration_group(ui));

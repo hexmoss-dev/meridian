@@ -152,9 +152,16 @@ pub struct Panel {
     millihertz: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ServiceState {
+    Checking,
+    Available(bool),
+    Unavailable,
+}
+
 struct Streaming {
     sender: Sender<Shown>,
-    allowed: Option<bool>,
+    allowed: ServiceState,
     devices: Vec<Machine>,
     pairing: Option<Pairing>,
     pcs: Vec<Machine>,
@@ -164,26 +171,24 @@ struct Streaming {
 }
 
 pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
-    let told = sender.clone();
-    meridian_loop::spawn(async move {
-        told.send(Shown::Streaming(Message::Allowed(allowed().await)));
-    });
-    let told_panel = sender.clone();
-    meridian_loop::spawn(async move {
-        if let Ok(panel) = meridian_loop::off_thread(panel).await {
-            told_panel.send(Shown::Streaming(Message::Panel(panel)));
-        }
-    });
-    Box::new(Streaming {
+    let page = Streaming {
         sender: sender.clone(),
-        allowed: None,
+        allowed: ServiceState::Checking,
         devices: meridian_paired::machines(List::Devices),
         pairing: None,
         pcs: meridian_paired::machines(List::Pcs),
         panel: None,
         pc_pairing: None,
         details: None,
-    })
+    };
+    page.check_allowed();
+    let told_panel = sender.clone();
+    meridian_loop::spawn(async move {
+        if let Ok(panel) = meridian_loop::off_thread(panel).await {
+            told_panel.send(Shown::Streaming(Message::Panel(panel)));
+        }
+    });
+    Box::new(page)
 }
 
 fn panel() -> Option<Panel> {
@@ -450,6 +455,13 @@ fn connect(key: &str) {
 }
 
 impl Streaming {
+    fn check_allowed(&self) {
+        let told = self.sender.clone();
+        meridian_loop::spawn(async move {
+            told.send(Shown::Streaming(Message::Allowed(allowed().await)));
+        });
+    }
+
     fn read_machines(&mut self) {
         self.devices = meridian_paired::machines(List::Devices);
         self.pcs = meridian_paired::machines(List::Pcs);
@@ -544,8 +556,13 @@ impl Streaming {
 
     fn this_pc_group(&self) -> View<Shown> {
         let mut allowing: Vec<View<_>> = Vec::new();
-        if let Some(allowed) = self.allowed {
-            allowing.push(
+        match self.allowed {
+            ServiceState::Checking => allowing.push(
+                list_row(tr!("allow-connections"))
+                    .subtitle(tr!("checking-availability"))
+                    .into(),
+            ),
+            ServiceState::Available(allowed) => allowing.push(
                 switch_row(
                     tr!("allow-connections"),
                     allowed,
@@ -553,13 +570,12 @@ impl Streaming {
                 )
                 .subtitle(tr!("asks-for-your-password-each-time"))
                 .into(),
-            );
-        } else {
-            allowing.push(
+            ),
+            ServiceState::Unavailable => allowing.push(
                 list_row(tr!("allow-connections"))
                     .subtitle(tr!("not-available-in-this-session"))
                     .into(),
-            );
+            ),
         }
         let confirm = config::get::<groups::Stream>().confirm_connections;
         allowing.push(
@@ -586,6 +602,10 @@ impl Streaming {
             })
             .map(Into::into)
             .collect();
+        let mut cards = vec![card_list(allowing).key("allowing")];
+        if !paired.is_empty() {
+            cards.push(card_list(paired).key("devices"));
+        }
         section(tr!("connect-to-this-pc"))
             .description(tr!("paired-devices-can-show-and-control"))
             .suffix(
@@ -596,8 +616,7 @@ impl Streaming {
                 )
                 .key("pair"),
             )
-            .content(card_list(allowing).key("allowing"))
-            .content(card_list(paired).key("devices"))
+            .contents(cards)
             .key("this-pc")
             .into()
     }
@@ -628,10 +647,11 @@ impl Streaming {
         )
         .subtitle(tr!("streams-not-shown-keep-playing-in"))
         .key("live-previews");
-        let lists = vec![
-            card_list(pcs).key("pcs"),
-            card_list([previews]).key("previews"),
-        ];
+        let mut lists = Vec::new();
+        if !pcs.is_empty() {
+            lists.push(card_list(pcs).key("pcs"));
+        }
+        lists.push(card_list([previews]).key("previews"));
         section(tr!("connect-to-another-pc"))
             .description(tr!("its-screen-shows-here-on-a"))
             .suffix(
@@ -859,7 +879,12 @@ impl Page for Streaming {
             _ => return,
         };
         match message {
-            Message::Allowed(allowed) => self.allowed = *allowed,
+            Message::Allowed(allowed) => {
+                self.allowed = match *allowed {
+                    Some(on) => ServiceState::Available(on),
+                    None => ServiceState::Unavailable,
+                };
+            }
             Message::Panel(panel) => self.panel = *panel,
             &Message::Confirm(confirm) => {
                 config::change::<groups::Stream>(move |stream| {
@@ -871,10 +896,11 @@ impl Page for Streaming {
             }
             Message::Allow(allowing) => {
                 let (allowing, told) = (*allowing, self.sender.clone());
-                self.allowed = Some(allowing);
+                self.allowed = ServiceState::Available(allowing);
                 meridian_loop::spawn(async move {
                     if let Err(error) = allow(allowing).await {
                         tracing::warn!("cannot turn {UNIT} on or off: {error}");
+                        told.send(Shown::Toast(tr!("could-not-change-streaming")));
                     }
                     told.send(Shown::Streaming(Message::Allowed(allowed().await)));
                 });
@@ -958,6 +984,7 @@ impl Page for Streaming {
     fn showing(&mut self, shown: bool) {
         if shown {
             self.read_machines();
+            self.check_allowed();
         }
     }
 }
@@ -1044,7 +1071,7 @@ docker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
         let app = meridian_toolkit::testing::AppDriver::new(|sender| {
             let mut streaming = Streaming {
                 sender,
-                allowed: None,
+                allowed: ServiceState::Checking,
                 devices: Vec::new(),
                 pairing: None,
                 pcs: Vec::new(),
@@ -1060,6 +1087,10 @@ docker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
             };
             streaming.update(&ui, &Shown::Streaming(Message::Panel(Some(loaded))));
             assert_eq!(streaming.panel, Some(loaded));
+            streaming.update(&ui, &Shown::Streaming(Message::Allowed(None)));
+            assert_eq!(streaming.allowed, ServiceState::Unavailable);
+            streaming.update(&ui, &Shown::Streaming(Message::Allowed(Some(true))));
+            assert_eq!(streaming.allowed, ServiceState::Available(true));
             crate::window::Settings::new(streaming.sender.clone(), None)
         });
         drop(app);
