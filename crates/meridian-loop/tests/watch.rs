@@ -709,3 +709,96 @@ fn watch_objects_activates_service_only_when_start_is_true() {
         Some("USB")
     );
 }
+
+const EXITING_SERVICE: &str = r#"
+import sys
+from gi.repository import Gio, GLib
+
+level = int(sys.argv[1])
+xml = """<node>
+  <interface name="org.example.Flood">
+    <property name="Level" type="u" access="read"/>
+  </interface>
+</node>"""
+
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+info = Gio.DBusNodeInfo.new_for_xml(xml).interfaces[0]
+
+def get_prop(*_):
+    return GLib.Variant("u", level)
+
+bus.register_object("/org/example/Flood", info, None, get_prop, None)
+Gio.bus_own_name_on_connection(
+    bus,
+    "org.example.Flood",
+    Gio.BusNameOwnerFlags.NONE,
+    lambda *_: print("owned", flush=True),
+    None,
+)
+GLib.MainLoop().run()
+"#;
+
+fn start_exiting_service(folder: &Path, address: &str, level: u32) -> Killed {
+    let script = folder.join(format!("exiting-{level}.py"));
+    std::fs::write(&script, EXITING_SERVICE).unwrap();
+    let mut service = Command::new("python3")
+        .arg(&script)
+        .arg(level.to_string())
+        .env("DBUS_SESSION_BUS_ADDRESS", address)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(service.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line.trim(), "owned");
+    Killed(service)
+}
+
+#[test]
+fn watch_activatable_properties_keeps_state_when_service_exits_and_rereads_on_return() {
+    let folder = tempfile::tempdir().unwrap();
+    let (_daemon, address) = start_bus(folder.path());
+    let first = start_exiting_service(folder.path(), &address, 10);
+    let connection = connect(&address);
+
+    let mut watched = zbus::block_on(async {
+        Box::pin(
+            bus::watch_activatable_properties(&connection, (NAME, PATH, NAME))
+                .await
+                .unwrap(),
+        )
+    });
+    let initial = zbus::block_on(watched.next()).unwrap();
+    assert_eq!(bus::get::<u32>(&initial, "Level"), Some(10));
+
+    // Drop the first owner (simulating an idle exit) and confirm no empty map arrives.
+    drop(first);
+    let exited_empty = zbus::block_on(async {
+        let next = watched.next();
+        let pause = async_io::Timer::after(Duration::from_millis(250));
+        matches!(
+            futures_util::future::select(std::pin::pin!(next), std::pin::pin!(pause)).await,
+            futures_util::future::Either::Left(_)
+        )
+    });
+    assert!(
+        !exited_empty,
+        "activatable watcher must not emit empty properties on idle exit"
+    );
+
+    // Start a fresh owner with an updated value; the watcher re-reads and emits it.
+    let _second = start_exiting_service(folder.path(), &address, 25);
+    let returned = zbus::block_on(async {
+        let next = watched.next();
+        let timeout = async_io::Timer::after(Duration::from_secs(5));
+        match futures_util::future::select(std::pin::pin!(next), std::pin::pin!(timeout)).await {
+            futures_util::future::Either::Left((item, _)) => item,
+            futures_util::future::Either::Right(_) => None,
+        }
+    })
+    .expect("restarted service emits updated properties");
+    assert_eq!(bus::get::<u32>(&returned, "Level"), Some(25));
+}

@@ -877,6 +877,29 @@ pub async fn watch_properties(
     (service, path, interface): (&str, &str, &str),
     start: bool,
 ) -> zbus::Result<impl Stream<Item = Properties> + use<>> {
+    watch_properties_mode(bus, (service, path, interface), start, true).await
+}
+
+/// Like [`watch_properties`] with `start = true`, for on-demand D-Bus
+/// services (such as `systemd-timedated` and `systemd-hostnamed`) that exit
+/// after an idle timeout. Keeps the last read properties when the service
+/// leaves the bus and re-reads them whenever it returns.
+///
+/// # Errors
+/// When they cannot be followed.
+pub async fn watch_activatable_properties(
+    bus: &Connection,
+    (service, path, interface): (&str, &str, &str),
+) -> zbus::Result<impl Stream<Item = Properties> + use<>> {
+    watch_properties_mode(bus, (service, path, interface), true, false).await
+}
+
+async fn watch_properties_mode(
+    bus: &Connection,
+    (service, path, interface): (&str, &str, &str),
+    start: bool,
+    clear_on_exit: bool,
+) -> zbus::Result<impl Stream<Item = Properties> + use<>> {
     let cut = Cut::default();
     let rule = MatchRule::builder()
         .msg_type(message::Type::Signal)
@@ -900,35 +923,45 @@ pub async fn watch_properties(
     } else {
         (Properties::new(), false)
     };
-    let later = futures_util::stream::unfold(
-        (there, changed, now.clone(), present, target),
-        move |(mut there, mut changed, mut now, mut present, target)| {
-            let cut = cut.clone();
-            async move {
-                loop {
-                    let step = next_property_step(
-                        &target,
-                        &cut,
-                        &mut there,
-                        &mut changed,
-                        &mut now,
-                        &mut present,
-                    )
-                    .await?;
-                    match step {
-                        WatchStep::Skip => continue,
-                        WatchStep::Emit => {}
-                        WatchStep::Reread => {
-                            (now, present) =
-                                read_properties(&target, &cut, &mut there, present).await;
-                        }
-                    }
-                    return Some((now.clone(), (there, changed, now, present, target)));
-                }
-            }
-        },
-    );
+    let state = (there, changed, now.clone(), present, target);
+    let later = futures_util::stream::unfold(state, move |mut state| {
+        let cut = cut.clone();
+        async move {
+            let emitted = advance_properties(&mut state, &cut, clear_on_exit).await?;
+            Some((emitted, state))
+        }
+    });
     Ok(futures_util::stream::once(std::future::ready(now)).chain(later))
+}
+
+async fn advance_properties<P: Stream<Item = PresenceEvent> + Unpin>(
+    (there, changed, now, present, target): &mut (
+        P,
+        DrainedStream<Message>,
+        Properties,
+        bool,
+        PropertyTarget,
+    ),
+    cut: &Cut,
+    clear_on_exit: bool,
+) -> Option<Properties> {
+    loop {
+        let step =
+            next_property_step(target, cut, there, changed, now, present, clear_on_exit).await?;
+        match step {
+            WatchStep::Skip => continue,
+            WatchStep::Emit => {}
+            WatchStep::Reread => {
+                let (read, next_present) = read_properties(target, cut, there, *present).await;
+                *present = next_present;
+                if !clear_on_exit && !*present && read.is_empty() && !now.is_empty() {
+                    continue;
+                }
+                *now = read;
+            }
+        }
+        return Some(now.clone());
+    }
 }
 
 async fn next_property_step(
@@ -938,12 +971,15 @@ async fn next_property_step(
     changed: &mut (impl Stream<Item = Drained<Message>> + Unpin),
     now: &mut Properties,
     present: &mut bool,
+    clear_on_exit: bool,
 ) -> Option<WatchStep> {
     match futures_util::future::select(there.next(), changed.next()).await {
         Either::Left((None, _)) | Either::Right((None, _)) => None,
-        Either::Left((Some(event), _)) => {
-            Some(step_presence(present, cut, now, HashMap::clear, event))
-        }
+        Either::Left((Some(event), _)) => Some(if clear_on_exit {
+            step_presence(present, cut, now, HashMap::clear, event)
+        } else {
+            step_presence_retained(present, cut, event)
+        }),
         Either::Right((Some(event), _)) => Some(step_signal(
             *present,
             cut,
@@ -951,6 +987,18 @@ async fn next_property_step(
             |signal, props| apply_properties_changed(&target.interface, signal, props),
             now,
         )),
+    }
+}
+
+fn step_presence_retained(present: &mut bool, cut: &Cut, (seq, now): PresenceEvent) -> WatchStep {
+    *present = now;
+    if let Some(seq) = seq {
+        cut.advance(seq);
+    }
+    if now {
+        WatchStep::Reread
+    } else {
+        WatchStep::Skip
     }
 }
 
@@ -1945,5 +1993,37 @@ mod tests {
             &mut objects,
         );
         assert_eq!(stale_overflow, WatchStep::Skip);
+    }
+
+    #[test]
+    fn activatable_presence_retains_state_across_idle_exit_and_rereads_on_return() {
+        let cut = Cut::default();
+        let mut present = true;
+        let mut now = told(vec![("Level", Value::from(42_u32))]);
+        let stale = properties_signal("org.example.Test", 99);
+
+        let on_exit =
+            step_presence_retained(&mut present, &cut, (Some(stale.recv_position()), false));
+        assert_eq!(on_exit, WatchStep::Skip);
+        assert!(!present);
+        assert_eq!(get::<u32>(&now, "Level"), Some(42));
+
+        let stale_after_exit = step_signal(
+            present,
+            &cut,
+            Drained::Item(stale),
+            |signal, state| {
+                let (_, delta, invalidated) = body::<(String, Properties, Vec<String>)>(signal)?;
+                state.extend(delta);
+                Some(!invalidated.is_empty())
+            },
+            &mut now,
+        );
+        assert_eq!(stale_after_exit, WatchStep::Skip);
+        assert_eq!(get::<u32>(&now, "Level"), Some(42));
+
+        let on_return = step_presence_retained(&mut present, &cut, (None, true));
+        assert_eq!(on_return, WatchStep::Reread);
+        assert!(present);
     }
 }
