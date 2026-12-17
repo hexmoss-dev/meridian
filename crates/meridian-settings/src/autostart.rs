@@ -298,25 +298,12 @@ impl Page for Autostart {
     fn view(&self, _: &Ui) -> View<Shown> {
         let (added, system): (Vec<&Entry>, Vec<&Entry>) =
             self.entries.iter().partition(|entry| !entry.system);
-        let add = overlay![
-            row![
-                icon("list-add-symbolic", 16.0).align(Align::Center, Align::Center),
-                label(tr!("add")).align(Align::Center, Align::Center),
-            ]
-            .spacing(6.0)
-            .margin(Insets {
-                left: 10.0,
-                right: 10.0,
-                ..Insets::default()
-            })
-        ]
-        .min_size(0.0, 34.0)
-        .radius(8.0)
-        .hover_background(Paint::Foreground(0.07))
-        .pressed_background(Paint::Foreground(0.16))
-        .tooltip(tr!("add-an-app"))
-        .on_press(Shown::Autostart(Message::Adding))
-        .align(Align::Center, Align::Center)
+        let add = crate::applets::flat_button(
+            Some("list-add-symbolic"),
+            Some(tr!("add")),
+            &tr!("add-an-app"),
+            Shown::Autostart(Message::Adding),
+        )
         .key("add");
         let description = if added.is_empty() {
             tr!("nothing-of-yours-starts-at-login")
@@ -365,6 +352,8 @@ fn add_dialog(apps: &[DesktopEntry], search: &str) -> View<Shown> {
         .filter(|app| searched.is_empty() || app.name().to_lowercase().contains(&searched))
         .collect();
     let first = found.first().map(|&app| app.clone());
+    let row_height = meridian_toolkit::density_metrics().row_height.max(APP);
+    let row_radius = meridian_toolkit::style::control_radius(row_height);
     let list = column(found.into_iter().map(|app| {
         overlay![
             row![
@@ -381,8 +370,8 @@ fn add_dialog(apps: &[DesktopEntry], search: &str) -> View<Shown> {
                 ..Insets::default()
             })
         ]
-        .min_size(0.0, APP)
-        .radius(8.0)
+        .min_size(0.0, row_height)
+        .radius(row_radius)
         .hover_background(Paint::Foreground(0.05))
         .pressed_background(Paint::Foreground(0.1))
         .on_press(Shown::Autostart(Message::Add(app.clone())))
@@ -465,6 +454,7 @@ fn launch_arguments_row(value: &str) -> View<Shown> {
         .align(Align::Fill, Align::Center)
         .expand_width()
         .key("entry");
+    let metrics = meridian_toolkit::density_metrics();
     let pill = overlay![
         field
             .margin(Insets {
@@ -474,8 +464,8 @@ fn launch_arguments_row(value: &str) -> View<Shown> {
             })
             .key("field")
     ]
-    .min_size(0.0, 34.0)
-    .radius(8.0)
+    .min_size(0.0, metrics.regular_button)
+    .radius(metrics.regular_button_radius)
     .clip()
     .background(Paint::Foreground(0.1))
     .color_transition(Spring::QUICK)

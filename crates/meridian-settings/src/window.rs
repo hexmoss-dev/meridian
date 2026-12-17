@@ -406,14 +406,10 @@ const SECTIONS: [(&str, &[Entry]); 5] = [
 const FORMER_NAMES: [(&str, &str); 1] = [("passwords", "privacy")];
 
 const SIDEBAR_SIDES: f32 = 6.0;
-const SEARCH_HEIGHT: f32 = 34.0;
-const SEARCH_RADIUS: f32 = meridian_toolkit::style::control_radius(SEARCH_HEIGHT);
 const SEARCH_SIDES: f32 = 9.0;
 const SEARCH_SYMBOL_OPACITY: f32 = 0.55;
 const SEARCH_FIELD: &str = "search-field";
 const SEARCH_PULL: f32 = 40.0;
-const FOUND_HEIGHT: f32 = 34.0;
-const FOUND_RADIUS: f32 = 8.0;
 const FOUND_INDENT: f32 = 42.0;
 
 fn follow_modems(sender: &Sender<Message>) {
@@ -836,6 +832,7 @@ impl Settings {
     }
 
     fn search_field(&self) -> View<Message> {
+        let metrics = meridian_toolkit::density_metrics();
         let field = overlay![
             row![
                 icon("system-search-symbolic", 16.0)
@@ -858,8 +855,8 @@ impl Settings {
                 left: SEARCH_SIDES,
             })
         ]
-        .min_size(0.0, SEARCH_HEIGHT)
-        .radius(SEARCH_RADIUS)
+        .min_size(0.0, metrics.regular_button)
+        .radius(metrics.regular_button_radius)
         .background(Paint::Foreground(0.1))
         .focus_within();
         overlay![field]
@@ -1016,10 +1013,11 @@ impl Settings {
                 Some(submitted) => field.on_submit(submitted),
                 None => field,
             };
+            let metrics = meridian_toolkit::density_metrics();
             extra.push(
                 overlay![field]
-                    .min_size(0.0, 34.0)
-                    .radius(9.0)
+                    .min_size(0.0, metrics.regular_button)
+                    .radius(metrics.regular_button_radius)
                     .background(meridian_toolkit::Paint::Foreground(0.1))
                     .focus_within()
                     .key("field")
@@ -1095,6 +1093,7 @@ fn unavailable_copy(needs: Needs) -> Option<(String, String)> {
 
 fn found_row(page: &'static str, found: &meridian_pages::Row) -> View<Message> {
     let title = tr!(found.title);
+    let metrics = meridian_toolkit::density_metrics();
     overlay![
         label(title.clone())
             .ellipsize()
@@ -1106,8 +1105,8 @@ fn found_row(page: &'static str, found: &meridian_pages::Row) -> View<Message> {
                 left: FOUND_INDENT,
             })
     ]
-    .min_size(0.0, FOUND_HEIGHT)
-    .radius(FOUND_RADIUS)
+    .min_size(0.0, metrics.regular_button)
+    .radius(metrics.regular_button_radius)
     .hover_background(paint::LIST_ROW_HOVER)
     .pressed_background(paint::LIST_ROW_PRESSED)
     .on_press(Message::Found(page, found.key))

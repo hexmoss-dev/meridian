@@ -22,7 +22,6 @@ const TIMEDATED: &str = "org.freedesktop.timedate1";
 const TIMEDATED_PATH: &str = "/org/freedesktop/timedate1";
 const ZONES_WIDTH: f32 = 420.0;
 const ZONES_HEIGHT: f32 = 400.0;
-const ZONE: f32 = 40.0;
 /// A day in the calendar of the dialog setting the time.
 const DAY: f32 = 36.0;
 
@@ -488,29 +487,33 @@ pub fn zones_dialog(
                 .align(Align::Center, Align::Center)
         ]
         .into(),
-        Some(_) => scroll(
-            Axis::Down,
-            column(found.into_iter().map(|zone| {
-                overlay![
-                    label(zone.replace('_', " "))
-                        .ellipsize()
-                        .align(Align::Start, Align::Center)
-                        .margin(Insets {
-                            left: 12.0,
-                            right: 12.0,
-                            ..Insets::default()
-                        })
-                ]
-                .min_size(0.0, ZONE)
-                .radius(8.0)
-                .hover_background(Paint::Foreground(0.05))
-                .pressed_background(Paint::Foreground(0.1))
-                .on_press(picked(zone.clone()))
-                .key(zone)
-            }))
-            .arrow_navigation(),
-        )
-        .into(),
+        Some(_) => {
+            let row_height = meridian_toolkit::density_metrics().sidebar_row;
+            let row_radius = meridian_toolkit::style::control_radius(row_height);
+            scroll(
+                Axis::Down,
+                column(found.into_iter().map(|zone| {
+                    overlay![
+                        label(zone.replace('_', " "))
+                            .ellipsize()
+                            .align(Align::Start, Align::Center)
+                            .margin(Insets {
+                                left: 12.0,
+                                right: 12.0,
+                                ..Insets::default()
+                            })
+                    ]
+                    .min_size(0.0, row_height)
+                    .radius(row_radius)
+                    .hover_background(Paint::Foreground(0.05))
+                    .pressed_background(Paint::Foreground(0.1))
+                    .on_press(picked(zone.clone()))
+                    .key(zone)
+                }))
+                .arrow_navigation(),
+            )
+            .into()
+        }
     };
     let content = column![
         search_entry(search, tr!("search-for-a-city-or-region"), searched)

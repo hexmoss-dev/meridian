@@ -47,7 +47,6 @@ const APP_DEVICE: f32 = 160.0;
 const APPS_WIDTH: f32 = 640.0;
 const APPS_HEIGHT: f32 = 473.0;
 const TEST_WIDTH: f32 = 476.0;
-const MUTE: f32 = 34.0;
 const UNMUTED: f32 = 0.4;
 
 struct Kind {
@@ -603,6 +602,7 @@ impl Sound {
             .iter()
             .find(|(name, _)| name == target)
             .map_or_else(|| tr!("default"), |(_, description)| description.clone());
+        let metrics = meridian_toolkit::density_metrics();
         let mut chooser = overlay![
             row![
                 label(device)
@@ -618,9 +618,9 @@ impl Sound {
                 ..Insets::default()
             })
         ]
-        .min_size(APP_DEVICE, MUTE)
+        .min_size(APP_DEVICE, metrics.regular_button)
         .max_width(APP_DEVICE)
-        .radius(8.0)
+        .radius(metrics.regular_button_radius)
         .hover_background(Paint::Foreground(0.07))
         .pressed_background(Paint::Foreground(0.16))
         .tooltip(if kind.output {
@@ -923,13 +923,14 @@ impl Page for Sound {
 }
 
 fn mute_button(name: &str, muted: bool, pressed: Shown) -> View<Shown> {
+    let metrics = meridian_toolkit::density_metrics();
     overlay![
         icon(name, 16.0)
             .opacity(if muted { 1.0 } else { UNMUTED })
             .align(Align::Center, Align::Center)
     ]
-    .min_size(MUTE, MUTE)
-    .radius(8.0)
+    .min_size(metrics.regular_button, metrics.regular_button)
+    .radius(metrics.regular_button_radius)
     .hover_background(Paint::Foreground(0.07))
     .pressed_background(Paint::Foreground(0.16))
     .tooltip(if muted { tr!("unmute") } else { tr!("mute") })
