@@ -4,15 +4,18 @@
 //! prompt to unlock and mount.
 
 use std::{
+    cell::Cell,
     collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
 };
 
-use meridian_drives::{DriveError, LockOutcome, RemoveOutcome, Volume, VolumeState};
+use meridian_drives::{DriveError, LockOutcome, OpPhase, RemoveOutcome, Volume, VolumeState};
 use meridian_locale::tr;
 use meridian_toolkit::Sender;
+use zbus::zvariant::Value;
 
 use super::{Message, Row};
 use crate::{
@@ -20,7 +23,8 @@ use crate::{
     apps::Face,
     mtp::{MtpDevice, MtpError, MtpState},
     notify,
-    question::{Answer, Asked, Question, Typed},
+    question::{Answer, Asked, Choice, ChoiceQuestion, Question, Typed},
+    transfers::{Transfer, TransferKey, TransferState, entry_touches_mounts},
 };
 
 /// Prefix before a volume's `UDisks2` block object path in its dock item key.
@@ -30,6 +34,10 @@ pub(super) const MTP_DEVICE_KEY: &str = "device:mtp:";
 const ENCRYPTED_REMOVABLE_ICON: &str = "drive-removable-media-encrypted";
 const ENCRYPTED_HARDDISK_ICON: &str = "drive-harddisk-encrypted";
 const FALLBACK_LOCK_BADGE: &str = "changes-prevent-symbolic";
+/// Delay before a syncing/ejecting operation posts a "Writing data" warning.
+const SLOW_FLUSH_DELAY: Duration = Duration::from_secs(1);
+/// Maximum transfer titles listed in the active-transfers eject prompt.
+const MAX_LISTED_TRANSFERS: usize = 4;
 
 pub(super) struct ShownDevice {
     pub face: Face,
@@ -43,13 +51,26 @@ pub(super) struct ShownDevice {
 pub(super) enum DeviceOp {
     Unlocking,
     Mounting,
+    WaitingForTransfers,
+    Syncing,
     Locking,
     Ejecting,
 }
 
 impl DeviceOp {
-    pub(super) fn shows_spinner(self) -> bool {
-        matches!(self, Self::Unlocking | Self::Mounting)
+    pub(super) fn keeps_mounted_look(self) -> bool {
+        matches!(
+            self,
+            Self::WaitingForTransfers | Self::Syncing | Self::Locking | Self::Ejecting
+        )
+    }
+
+    fn from_phase(phase: OpPhase) -> Self {
+        match phase {
+            OpPhase::Syncing => Self::Syncing,
+            OpPhase::Unmounting | OpPhase::Ejecting => Self::Ejecting,
+            OpPhase::Locking => Self::Locking,
+        }
     }
 }
 
@@ -62,9 +83,12 @@ fn next_busy_token() -> u64 {
 #[derive(Clone)]
 pub(super) enum DeviceMessage {
     Busy(String, u64, Option<DeviceOp>),
+    Phase(String, u64, DeviceOp),
     UnlockPromptClosed(String),
     BusyPromptOpened(String, Asked),
     BusyPromptClosed(String),
+    QueueRemoval(PendingRequest, PendingReason),
+    TransfersChanged,
 }
 
 #[derive(Debug, Default)]
@@ -96,6 +120,14 @@ impl BusyDevices {
                     self.active.remove(&path);
                 }
             }
+        }
+    }
+
+    pub(super) fn update_phase(&mut self, path: &str, token: u64, op: DeviceOp) {
+        if let Some(entry) = self.active.get_mut(path)
+            && entry.0 == token
+        {
+            entry.1 = op;
         }
     }
 
@@ -198,12 +230,135 @@ fn device_path_present(path: &str, volumes: &[Volume], mtp_devices: &[MtpDevice]
 pub(super) struct DeviceWatch {
     drives: u64,
     mtp: u64,
+    transfers: u64,
 }
 
 impl DeviceWatch {
     pub(super) fn disconnect(&self, shell: &Shell) {
         shell.drives.disconnect(self.drives);
         shell.mtp.disconnect(self.mtp);
+        shell.transfers.unfollow(self.transfers);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PendingReason {
+    WhenFinished,
+    AfterCancel,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum PendingTarget {
+    Volume {
+        object_path: String,
+        action: BusyAction,
+    },
+    Mtp {
+        id: String,
+    },
+}
+
+impl PendingTarget {
+    fn action(&self) -> BusyAction {
+        match self {
+            Self::Volume { action, .. } => *action,
+            Self::Mtp { .. } => BusyAction::Eject,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PendingRequest {
+    busy_path: String,
+    dock_key: String,
+    drive_name: String,
+    mounts: Vec<PathBuf>,
+    target: PendingTarget,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingRemoval {
+    request: PendingRequest,
+    reason: PendingReason,
+    watched: Vec<TransferKey>,
+    token: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingDecision {
+    Wait,
+    Proceed,
+    AbortFailed,
+    AbortCanceled,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct PendingRemovals {
+    entries: Vec<PendingRemoval>,
+}
+
+impl PendingRemovals {
+    fn insert(&mut self, pending: PendingRemoval) {
+        self.entries
+            .retain(|kept| kept.request.busy_path != pending.request.busy_path);
+        self.entries.push(pending);
+    }
+
+    fn prune(&mut self, volumes: &[Volume], mtp_devices: &[MtpDevice]) {
+        self.entries
+            .retain(|entry| device_path_present(&entry.request.busy_path, volumes, mtp_devices));
+    }
+
+    fn take_resolved(&mut self, all: &[Transfer]) -> Vec<(PendingRemoval, PendingDecision)> {
+        let mut kept = Vec::with_capacity(self.entries.len());
+        let mut resolved = Vec::new();
+        for mut entry in std::mem::take(&mut self.entries) {
+            match evaluate_pending(&mut entry, all) {
+                PendingDecision::Wait => kept.push(entry),
+                decision => resolved.push((entry, decision)),
+            }
+        }
+        self.entries = kept;
+        resolved
+    }
+}
+
+fn evaluate_pending(pending: &mut PendingRemoval, all: &[Transfer]) -> PendingDecision {
+    let mut has_active = false;
+    for entry in all {
+        if entry.state.is_active() && entry_touches_mounts(entry, &pending.request.mounts) {
+            has_active = true;
+            if !pending.watched.contains(&entry.key) {
+                pending.watched.push(entry.key.clone());
+            }
+        }
+    }
+    if pending.reason == PendingReason::AfterCancel {
+        return if has_active {
+            PendingDecision::Wait
+        } else {
+            PendingDecision::Proceed
+        };
+    }
+    let mut remaining = Vec::with_capacity(pending.watched.len());
+    for key in std::mem::take(&mut pending.watched) {
+        let Some(entry) = all.iter().find(|entry| entry.key == key) else {
+            return PendingDecision::AbortFailed;
+        };
+        match entry.state {
+            TransferState::Failed => return PendingDecision::AbortFailed,
+            TransferState::Cancelled => return PendingDecision::AbortCanceled,
+            TransferState::Done => {}
+            TransferState::Running | TransferState::Waiting | TransferState::Paused => {
+                remaining.push(key);
+            }
+        }
+    }
+    pending.watched = remaining;
+    if has_active || !pending.watched.is_empty() {
+        PendingDecision::Wait
+    } else {
+        PendingDecision::Proceed
     }
 }
 
@@ -218,7 +373,7 @@ pub(super) enum DeviceMenuEntry {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BusyAction {
+pub(super) enum BusyAction {
     Eject,
     Lock,
 }
@@ -241,8 +396,16 @@ enum UnlockEffect {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum DriveEffect {
-    Notify { summary: String, body: String },
-    AskForce(Vec<u32>),
+    Notify {
+        replaces: u32,
+        summary: String,
+        body: String,
+    },
+    AskForce {
+        close_notice: u32,
+        pids: Vec<u32>,
+    },
+    CloseNotice(u32),
     None,
 }
 
@@ -323,19 +486,29 @@ fn theme_has_encrypted_drive_icon(volume: &Volume) -> bool {
     theme.find(primary, 48, 1).is_some() || theme.find(ENCRYPTED_HARDDISK_ICON, 48, 1).is_some()
 }
 
+fn op_display_name(name: &str, op: Option<DeviceOp>) -> String {
+    match op {
+        Some(DeviceOp::WaitingForTransfers) => tr!("drive-waiting-for-transfers", drive = name),
+        Some(DeviceOp::Syncing) => tr!("drive-syncing", drive = name),
+        Some(DeviceOp::Locking) => tr!("drive-locking", drive = name),
+        Some(DeviceOp::Ejecting) => tr!("drive-ejecting", drive = name),
+        Some(DeviceOp::Unlocking | DeviceOp::Mounting) | None => name.to_owned(),
+    }
+}
+
 pub(super) fn shown_for_with_encrypted_icon(
     volume: &Volume,
     has_encrypted_icon: bool,
     op: Option<DeviceOp>,
 ) -> ShownDevice {
-    let spinning = op.is_some_and(DeviceOp::shows_spinner);
+    let spinning = op.is_some();
     let badge = (!spinning && volume.is_locked() && !has_encrypted_icon)
         .then(|| Face::Named(FALLBACK_LOCK_BADGE.to_owned()));
     ShownDevice {
         face: Face::Themed(drive_icon_names(volume)),
         badge,
-        name: volume.name.clone(),
-        dimmed: !volume.is_mounted(),
+        name: op_display_name(&volume.name, op),
+        dimmed: !volume.is_mounted() && !op.is_some_and(DeviceOp::keeps_mounted_look),
         spinning,
     }
 }
@@ -366,9 +539,9 @@ pub(super) fn shown_for_mtp(device: &MtpDevice, op: Option<DeviceOp>) -> ShownDe
     ShownDevice {
         face: Face::Themed(mtp_icon_names(&device.icon_name)),
         badge: None,
-        name: device.name.clone(),
-        dimmed: !device.is_mounted(),
-        spinning: matches!(op, Some(DeviceOp::Mounting | DeviceOp::Ejecting)),
+        name: op_display_name(&device.name, op),
+        dimmed: !device.is_mounted() && !op.is_some_and(DeviceOp::keeps_mounted_look),
+        spinning: op.is_some(),
     }
 }
 
@@ -446,7 +619,15 @@ pub(super) fn watch(shell: &Shell, sender: &Sender<Message>) -> DeviceWatch {
     let mtp = shell.mtp.connect(move || {
         mtp_sender.send(Message::Refresh);
     });
-    DeviceWatch { drives, mtp }
+    let transfers_sender = sender.clone();
+    let transfers = shell.transfers.follow(move || {
+        transfers_sender.send(Message::Device(DeviceMessage::TransfersChanged));
+    });
+    DeviceWatch {
+        drives,
+        mtp,
+        transfers,
+    }
 }
 
 fn click_action_for(volume: &Volume, busy: bool) -> ClickAction {
@@ -467,6 +648,25 @@ fn click_action_for_mtp(device: &MtpDevice, busy: bool) -> ClickAction {
     match &device.state {
         MtpState::Mounted { mount_path, .. } => ClickAction::OpenPath(mount_path.clone()),
         MtpState::Discovered => ClickAction::MountAndOpen,
+    }
+}
+
+fn dispatch_mtp_click(
+    device: MtpDevice,
+    busy: bool,
+    open_path: impl FnOnce(PathBuf),
+    start_mount: impl FnOnce(MtpDevice, bool),
+) -> bool {
+    match click_action_for_mtp(&device, busy) {
+        ClickAction::IgnoreBusy | ClickAction::PromptUnlock => false,
+        ClickAction::OpenPath(mount_path) => {
+            open_path(mount_path);
+            true
+        }
+        ClickAction::MountAndOpen => {
+            start_mount(device, true);
+            true
+        }
     }
 }
 
@@ -493,62 +693,201 @@ fn unlock_effect(name: &str, outcome: Result<PathBuf, DriveError>) -> UnlockEffe
     }
 }
 
+fn active_transfers_question(
+    name: &str,
+    action: BusyAction,
+    active: &[Transfer],
+) -> ChoiceQuestion {
+    let lead = match action {
+        BusyAction::Eject => tr!("wait-for-transfers-to-eject"),
+        BusyAction::Lock => tr!("wait-for-transfers-to-lock"),
+    };
+    let mut lines = vec![lead];
+    for entry in active.iter().take(MAX_LISTED_TRANSFERS) {
+        lines.push(entry.title.clone());
+    }
+    if active
+        .iter()
+        .any(|entry| entry.state == TransferState::Paused)
+    {
+        lines.push(tr!("paused-transfers-warning"));
+    }
+    let (wait_label, cancel_label) = match action {
+        BusyAction::Eject => (
+            tr!("eject-when-finished"),
+            tr!("cancel-transfers-and-eject"),
+        ),
+        BusyAction::Lock => (tr!("lock-when-finished"), tr!("cancel-transfers-and-lock")),
+    };
+    ChoiceQuestion {
+        heading: tr!("drive-has-active-transfers", drive = name),
+        body: lines.join("\n"),
+        cancel: tr!("keep-copying"),
+        choices: vec![
+            Choice {
+                label: wait_label,
+                kind: Answer::Suggested,
+                by_default: true,
+            },
+            Choice {
+                label: cancel_label,
+                kind: Answer::Destructive,
+                by_default: false,
+            },
+        ],
+    }
+}
+
 fn remove_effect(
     name: &str,
     outcome: Result<RemoveOutcome, DriveError>,
     forced: bool,
+    slow_id: u32,
 ) -> DriveEffect {
     match outcome {
+        Ok(RemoveOutcome::Ejected | RemoveOutcome::Unmounted) if slow_id != 0 => {
+            DriveEffect::Notify {
+                replaces: slow_id,
+                summary: tr!("drive-safe-to-remove", drive = name),
+                body: String::new(),
+            }
+        }
+        Err(DriveError::Canceled) if slow_id != 0 => DriveEffect::CloseNotice(slow_id),
         Ok(RemoveOutcome::Ejected | RemoveOutcome::Unmounted) | Err(DriveError::Canceled) => {
             DriveEffect::None
         }
         Ok(RemoveOutcome::UnmountedSiblingsRemain) => DriveEffect::Notify {
+            replaces: slow_id,
             summary: tr!("drive-unmounted-siblings-remain", drive = name),
             body: tr!("other-partitions-still-mounted"),
         },
-        Err(DriveError::Busy(pids)) if !forced => DriveEffect::AskForce(pids),
+        Err(DriveError::Busy(pids)) if !forced => DriveEffect::AskForce {
+            close_notice: slow_id,
+            pids,
+        },
         Err(DriveError::Busy(_)) => DriveEffect::Notify {
+            replaces: slow_id,
             summary: tr!("drive-was-not-taken-out", drive = name),
             body: tr!("apps-still-use-it"),
         },
         Err(error) => DriveEffect::Notify {
+            replaces: slow_id,
             summary: tr!("drive-was-not-taken-out", drive = name),
             body: error.to_string(),
         },
     }
 }
 
-fn lock_effect(name: &str, outcome: Result<LockOutcome, DriveError>, forced: bool) -> DriveEffect {
+fn lock_effect(
+    name: &str,
+    outcome: Result<LockOutcome, DriveError>,
+    forced: bool,
+    slow_id: u32,
+) -> DriveEffect {
     match outcome {
         Ok(LockOutcome::Locked) => DriveEffect::Notify {
+            replaces: slow_id,
             summary: tr!("drive-locked", drive = name),
             body: String::new(),
         },
+        Ok(LockOutcome::AlreadyLocked) | Err(DriveError::Canceled) if slow_id != 0 => {
+            DriveEffect::CloseNotice(slow_id)
+        }
         Ok(LockOutcome::AlreadyLocked) | Err(DriveError::Canceled) => DriveEffect::None,
-        Err(DriveError::Busy(pids)) if !forced => DriveEffect::AskForce(pids),
+        Err(DriveError::Busy(pids)) if !forced => DriveEffect::AskForce {
+            close_notice: slow_id,
+            pids,
+        },
         Err(DriveError::Busy(_)) => DriveEffect::Notify {
+            replaces: slow_id,
             summary: tr!("drive-was-not-locked", drive = name),
             body: tr!("apps-still-use-it"),
         },
         Err(error) => DriveEffect::Notify {
+            replaces: slow_id,
             summary: tr!("drive-was-not-locked", drive = name),
             body: error.to_string(),
         },
     }
 }
 
-fn mtp_unmount_effect(name: &str, outcome: Result<(), MtpError>, forced: bool) -> DriveEffect {
+fn mtp_unmount_effect(
+    name: &str,
+    outcome: Result<(), MtpError>,
+    forced: bool,
+    slow_id: u32,
+) -> DriveEffect {
     match outcome {
+        Ok(()) if slow_id != 0 => DriveEffect::Notify {
+            replaces: slow_id,
+            summary: tr!("drive-safe-to-remove", drive = name),
+            body: String::new(),
+        },
         Ok(()) => DriveEffect::None,
-        Err(MtpError::Busy(_)) if !forced => DriveEffect::AskForce(Vec::new()),
+        Err(MtpError::Busy(_)) if !forced => DriveEffect::AskForce {
+            close_notice: slow_id,
+            pids: Vec::new(),
+        },
         Err(MtpError::Busy(_)) => DriveEffect::Notify {
+            replaces: slow_id,
             summary: tr!("drive-was-not-taken-out", drive = name),
             body: tr!("apps-still-use-it"),
         },
         Err(error) => DriveEffect::Notify {
+            replaces: slow_id,
             summary: tr!("drive-was-not-taken-out", drive = name),
             body: error.to_string(),
         },
+    }
+}
+
+struct SlowFlushGuard {
+    done: Rc<Cell<bool>>,
+    notice_id: Rc<Cell<u32>>,
+    _timer: meridian_loop::Source,
+}
+
+impl SlowFlushGuard {
+    fn start(drive_name: String) -> Self {
+        let done = Rc::new(Cell::new(false));
+        let notice_id = Rc::new(Cell::new(0));
+        let timer_done = Rc::clone(&done);
+        let timer_id = Rc::clone(&notice_id);
+        let timer = meridian_loop::after(SLOW_FLUSH_DELAY, move || {
+            if timer_done.get() {
+                return;
+            }
+            let summary = tr!("writing-data-to-drive", drive = &drive_name);
+            let body = tr!("do-not-unplug-drive");
+            let post_done = Rc::clone(&timer_done);
+            let post_id = Rc::clone(&timer_id);
+            meridian_loop::spawn(async move {
+                let notice = notify::Notice {
+                    app: &tr!("drives"),
+                    replaces: 0,
+                    icon: "drive-removable-media-symbolic",
+                    summary: &summary,
+                    body: &body,
+                    actions: &[],
+                    hints: HashMap::from([("transient", Value::from(true))]),
+                };
+                match notify::post(notice).await {
+                    Ok(id) if post_done.get() => close_notice(id),
+                    Ok(id) => post_id.set(id),
+                    Err(error) => tracing::warn!("drive notification was not posted: {error}"),
+                }
+            });
+        });
+        Self {
+            done,
+            notice_id,
+            _timer: timer,
+        }
+    }
+
+    fn finish(self) -> u32 {
+        self.done.set(true);
+        self.notice_id.get()
     }
 }
 
@@ -565,6 +904,11 @@ impl Row {
                 self.busy_devices.apply(path, token, op);
                 self.update_item(&key);
             }
+            DeviceMessage::Phase(path, token, op) => {
+                let key = format!("{DEVICE_KEY}{path}");
+                self.busy_devices.update_phase(&path, token, op);
+                self.update_item(&key);
+            }
             DeviceMessage::UnlockPromptClosed(path) => self.device_prompts.remove_unlock(&path),
             DeviceMessage::BusyPromptOpened(path, asked) => {
                 let present = self.shell.drives.find(&path).is_some()
@@ -572,6 +916,10 @@ impl Row {
                 self.device_prompts.insert_busy(path, asked, present);
             }
             DeviceMessage::BusyPromptClosed(path) => self.device_prompts.remove_busy(&path),
+            DeviceMessage::QueueRemoval(request, reason) => {
+                self.queue_or_run_pending(request, reason);
+            }
+            DeviceMessage::TransfersChanged => self.advance_pending_removals(),
         }
     }
 
@@ -579,6 +927,7 @@ impl Row {
         let volumes = self.shell.drives.volumes();
         let mtp_devices = self.shell.mtp.devices();
         self.device_prompts.prune(&volumes, &mtp_devices);
+        self.pending_removals.prune(&volumes, &mtp_devices);
         let _ = self.busy_devices.prune(&volumes, &mtp_devices);
     }
 
@@ -606,16 +955,15 @@ impl Row {
             return;
         };
         let busy = self.busy_devices.is_busy(&mtp_busy_path(&device.id));
-        match click_action_for_mtp(&device, busy) {
-            ClickAction::IgnoreBusy | ClickAction::PromptUnlock => {}
-            ClickAction::OpenPath(mount_path) => {
-                self.hop(key);
+        if dispatch_mtp_click(
+            device,
+            busy,
+            |mount_path| {
                 crate::apps::open_uri(&meridian_desktop::exec::uri_of_path(&mount_path));
-            }
-            ClickAction::MountAndOpen => {
-                self.hop(key);
-                self.start_mtp_mount(key, device, false);
-            }
+            },
+            |device, open_after| self.start_mtp_mount(key, device, open_after),
+        ) {
+            self.hop(key);
         }
     }
 
@@ -728,24 +1076,80 @@ impl Row {
     pub(super) fn eject_device(&mut self, key: &str) {
         if let Some(volume) = volume_of(&self.shell, key) {
             let path = volume.object_path.as_str().to_owned();
-            let Some(token) = self.busy_devices.start(&path, DeviceOp::Ejecting) else {
+            if self.busy_devices.is_busy(&path) {
                 return;
-            };
-            self.update_item(key);
-            let snapshot = self.shell.drives.objects_snapshot();
-            let shell = Rc::downgrade(&self.shell);
-            let sender = self.sender.clone();
-            meridian_loop::spawn(async move {
-                let outcome = meridian_drives::remove(&volume, &snapshot, false).await;
-                sender.send(Message::Device(DeviceMessage::Busy(path, token, None)));
-                handle_remove_outcome(&shell, &sender, volume, outcome, false).await;
-            });
+            }
+            if !self.prompt_if_transfers_active(
+                key,
+                &path,
+                &volume.name,
+                volume.mount_points().to_vec(),
+                PendingTarget::Volume {
+                    object_path: path.clone(),
+                    action: BusyAction::Eject,
+                },
+            ) {
+                self.start_volume_remove(key, volume);
+            }
             return;
         }
         let Some(device) = mtp_of(&self.shell, key) else {
             return;
         };
-        self.start_mtp_unmount(key, device);
+        let path = mtp_busy_path(&device.id);
+        if self.busy_devices.is_busy(&path) {
+            return;
+        }
+        let mounts = match &device.state {
+            MtpState::Mounted { mount_path, .. } => vec![mount_path.clone()],
+            MtpState::Discovered => Vec::new(),
+        };
+        if !self.prompt_if_transfers_active(
+            key,
+            &path,
+            &device.name,
+            mounts,
+            PendingTarget::Mtp {
+                id: device.id.clone(),
+            },
+        ) {
+            self.start_mtp_unmount(key, device);
+        }
+    }
+
+    fn prompt_if_transfers_active(
+        &mut self,
+        dock_key: &str,
+        busy_path: &str,
+        drive_name: &str,
+        mounts: Vec<PathBuf>,
+        target: PendingTarget,
+    ) -> bool {
+        let active = self.shell.transfers.active_for_mounts(&mounts);
+        if active.is_empty() {
+            return false;
+        }
+        let request = PendingRequest {
+            busy_path: busy_path.to_owned(),
+            dock_key: dock_key.to_owned(),
+            drive_name: drive_name.to_owned(),
+            mounts,
+            target,
+        };
+        self.prompt_active_transfers(request, &active);
+        true
+    }
+
+    fn start_volume_remove(&mut self, key: &str, volume: Volume) {
+        let path = volume.object_path.as_str().to_owned();
+        let Some(token) = self.busy_devices.start(&path, DeviceOp::Ejecting) else {
+            return;
+        };
+        self.update_item(key);
+        let snapshot = self.shell.drives.objects_snapshot();
+        let shell = Rc::downgrade(&self.shell);
+        let sender = self.sender.clone();
+        spawn_volume_remove(shell, sender, volume, snapshot, (path, token), false);
     }
 
     fn start_mtp_unmount(&mut self, key: &str, device: MtpDevice) {
@@ -760,9 +1164,18 @@ impl Row {
         let shell = Rc::downgrade(&self.shell);
         let sender = self.sender.clone();
         meridian_loop::spawn(async move {
+            let guard = SlowFlushGuard::start(device.name.clone());
             let outcome = crate::mtp::unmount(&mount_id, false).await;
+            let slow_id = guard.finish();
             sender.send(Message::Device(DeviceMessage::Busy(path, token, None)));
-            handle_mtp_unmount_outcome(&shell, &sender, device, mount_id, outcome, false);
+            handle_mtp_unmount_outcome(
+                &shell,
+                &sender,
+                (device, mount_id),
+                outcome,
+                false,
+                slow_id,
+            );
         });
     }
 
@@ -771,18 +1184,191 @@ impl Row {
             return;
         };
         let path = volume.object_path.as_str().to_owned();
+        if self.busy_devices.is_busy(&path) {
+            return;
+        }
+        if !self.prompt_if_transfers_active(
+            key,
+            &path,
+            &volume.name,
+            volume.mount_points().to_vec(),
+            PendingTarget::Volume {
+                object_path: path.clone(),
+                action: BusyAction::Lock,
+            },
+        ) {
+            self.start_volume_lock(key, volume);
+        }
+    }
+
+    fn start_volume_lock(&mut self, key: &str, volume: Volume) {
+        let path = volume.object_path.as_str().to_owned();
         let Some(token) = self.busy_devices.start(&path, DeviceOp::Locking) else {
             return;
         };
         self.update_item(key);
         let shell = Rc::downgrade(&self.shell);
         let sender = self.sender.clone();
-        meridian_loop::spawn(async move {
-            let outcome = meridian_drives::lock(&volume, false).await;
-            sender.send(Message::Device(DeviceMessage::Busy(path, token, None)));
-            handle_lock_outcome(&shell, &sender, volume, outcome, false).await;
-        });
+        spawn_volume_lock(shell, sender, volume, path, token, false);
     }
+
+    fn prompt_active_transfers(&mut self, request: PendingRequest, active: &[Transfer]) {
+        let question =
+            active_transfers_question(&request.drive_name, request.target.action(), active);
+        let path = request.busy_path.clone();
+        let choose_sender = self.sender.clone();
+        let left_sender = self.sender.clone();
+        let choose_path = path.clone();
+        let left_path = path.clone();
+        let asked = question.ask_or_leave(
+            &self.shell.questions,
+            move |index| {
+                choose_sender.send(Message::Device(DeviceMessage::BusyPromptClosed(
+                    choose_path,
+                )));
+                let reason = if index == 0 {
+                    PendingReason::WhenFinished
+                } else {
+                    PendingReason::AfterCancel
+                };
+                choose_sender.send(Message::Device(DeviceMessage::QueueRemoval(
+                    request, reason,
+                )));
+            },
+            move || left_sender.send(Message::Device(DeviceMessage::BusyPromptClosed(left_path))),
+        );
+        self.device_prompts.insert_busy(path, asked, true);
+    }
+
+    fn queue_or_run_pending(&mut self, request: PendingRequest, reason: PendingReason) {
+        let active = self.shell.transfers.active_for_mounts(&request.mounts);
+        if reason == PendingReason::AfterCancel {
+            for entry in &active {
+                self.shell.transfers.cancel(&entry.key);
+            }
+        }
+        if active.is_empty() {
+            self.execute_pending_target(&request);
+            return;
+        }
+        let op = match reason {
+            PendingReason::WhenFinished => DeviceOp::WaitingForTransfers,
+            PendingReason::AfterCancel => match request.target.action() {
+                BusyAction::Eject => DeviceOp::Ejecting,
+                BusyAction::Lock => DeviceOp::Locking,
+            },
+        };
+        let Some(token) = self.busy_devices.start(&request.busy_path, op) else {
+            return;
+        };
+        let key = request.dock_key.clone();
+        let watched = active.into_iter().map(|entry| entry.key).collect();
+        self.pending_removals.insert(PendingRemoval {
+            request,
+            reason,
+            watched,
+            token,
+        });
+        self.update_item(&key);
+    }
+
+    fn advance_pending_removals(&mut self) {
+        let entries = self.shell.transfers.entries();
+        for (pending, decision) in self.pending_removals.take_resolved(&entries) {
+            self.busy_devices
+                .apply(pending.request.busy_path.clone(), pending.token, None);
+            self.update_item(&pending.request.dock_key);
+            match decision {
+                PendingDecision::Proceed => self.execute_pending_target(&pending.request),
+                PendingDecision::AbortFailed => abort_pending_failed(&pending.request),
+                PendingDecision::AbortCanceled | PendingDecision::Wait => {}
+            }
+        }
+    }
+
+    fn execute_pending_target(&mut self, request: &PendingRequest) {
+        match &request.target {
+            PendingTarget::Volume {
+                object_path,
+                action,
+            } => {
+                let Some(volume) = self.shell.drives.find(object_path) else {
+                    return;
+                };
+                match action {
+                    BusyAction::Eject => self.start_volume_remove(&request.dock_key, volume),
+                    BusyAction::Lock => self.start_volume_lock(&request.dock_key, volume),
+                }
+            }
+            PendingTarget::Mtp { id } => {
+                if let Some(device) = self.shell.mtp.find(id) {
+                    self.start_mtp_unmount(&request.dock_key, device);
+                }
+            }
+        }
+    }
+}
+
+fn abort_pending_failed(request: &PendingRequest) {
+    let summary = match request.target.action() {
+        BusyAction::Eject => tr!("drive-eject-canceled", drive = &request.drive_name),
+        BusyAction::Lock => tr!("drive-lock-canceled", drive = &request.drive_name),
+    };
+    tell_notice(&summary, &tr!("queued-action-transfer-failed"));
+}
+
+fn phase_reporter(
+    sender: &Sender<Message>,
+    path: &str,
+    token: u64,
+) -> impl FnMut(OpPhase) + 'static {
+    let phase_sender = sender.clone();
+    let phase_path = path.to_owned();
+    move |phase| {
+        phase_sender.send(Message::Device(DeviceMessage::Phase(
+            phase_path.clone(),
+            token,
+            DeviceOp::from_phase(phase),
+        )));
+    }
+}
+
+fn spawn_volume_remove(
+    shell: std::rc::Weak<Shell>,
+    sender: Sender<Message>,
+    volume: Volume,
+    snapshot: meridian_loop::bus::Objects,
+    (path, token): (String, u64),
+    forced: bool,
+) {
+    meridian_loop::spawn(async move {
+        let guard = SlowFlushGuard::start(volume.name.clone());
+        let on_phase = phase_reporter(&sender, &path, token);
+        let outcome = meridian_drives::remove_with(&volume, &snapshot, forced, on_phase).await;
+        let slow_id = guard.finish();
+        sender.send(Message::Device(DeviceMessage::Busy(path, token, None)));
+        let effect = remove_effect(&volume.name, outcome, forced, slow_id);
+        apply_drive_effect(&shell, &sender, volume, effect, BusyAction::Eject).await;
+    });
+}
+
+fn spawn_volume_lock(
+    shell: std::rc::Weak<Shell>,
+    sender: Sender<Message>,
+    volume: Volume,
+    path: String,
+    token: u64,
+    forced: bool,
+) {
+    meridian_loop::spawn(async move {
+        let guard = SlowFlushGuard::start(volume.name.clone());
+        let on_phase = phase_reporter(&sender, &path, token);
+        let outcome = meridian_drives::lock_with(&volume, forced, on_phase).await;
+        let slow_id = guard.finish();
+        sender.send(Message::Device(DeviceMessage::Busy(path, token, None)));
+        let effect = lock_effect(&volume.name, outcome, forced, slow_id);
+        apply_drive_effect(&shell, &sender, volume, effect, BusyAction::Lock).await;
+    });
 }
 
 fn apply_unlock_effect(
@@ -811,37 +1397,30 @@ fn apply_unlock_effect(
     }
 }
 
-async fn handle_remove_outcome(
+async fn apply_drive_effect(
     shell: &std::rc::Weak<Shell>,
     sender: &Sender<Message>,
     volume: Volume,
-    outcome: Result<RemoveOutcome, DriveError>,
-    forced: bool,
+    effect: DriveEffect,
+    action: BusyAction,
 ) {
-    match remove_effect(&volume.name, outcome, forced) {
+    match effect {
         DriveEffect::None => {}
-        DriveEffect::Notify { summary, body } => tell_notice(&summary, &body),
-        DriveEffect::AskForce(pids) => {
-            if let Some(shell) = shell.upgrade() {
-                ask_while_busy(&shell, sender.clone(), volume, pids, BusyAction::Eject).await;
+        DriveEffect::CloseNotice(id) => close_notice(id),
+        DriveEffect::Notify {
+            replaces,
+            summary,
+            body,
+        } => tell_notice_replacing(replaces, &summary, &body),
+        DriveEffect::AskForce {
+            close_notice: id,
+            pids,
+        } => {
+            if id != 0 {
+                close_notice(id);
             }
-        }
-    }
-}
-
-async fn handle_lock_outcome(
-    shell: &std::rc::Weak<Shell>,
-    sender: &Sender<Message>,
-    volume: Volume,
-    outcome: Result<LockOutcome, DriveError>,
-    forced: bool,
-) {
-    match lock_effect(&volume.name, outcome, forced) {
-        DriveEffect::None => {}
-        DriveEffect::Notify { summary, body } => tell_notice(&summary, &body),
-        DriveEffect::AskForce(pids) => {
             if let Some(shell) = shell.upgrade() {
-                ask_while_busy(&shell, sender.clone(), volume, pids, BusyAction::Lock).await;
+                ask_while_busy(&shell, sender.clone(), volume, pids, action).await;
             }
         }
     }
@@ -930,24 +1509,16 @@ fn spawn_forced_busy_action(
         token,
         Some(op),
     )));
-    meridian_loop::spawn(async move {
-        match action {
-            BusyAction::Eject => {
-                let snapshot = weak
-                    .upgrade()
-                    .map(|shell| shell.drives.objects_snapshot())
-                    .unwrap_or_default();
-                let outcome = meridian_drives::remove(&volume, &snapshot, true).await;
-                sender.send(Message::Device(DeviceMessage::Busy(path, token, None)));
-                handle_remove_outcome(&weak, &sender, volume, outcome, true).await;
-            }
-            BusyAction::Lock => {
-                let outcome = meridian_drives::lock(&volume, true).await;
-                sender.send(Message::Device(DeviceMessage::Busy(path, token, None)));
-                handle_lock_outcome(&weak, &sender, volume, outcome, true).await;
-            }
+    match action {
+        BusyAction::Eject => {
+            let snapshot = weak
+                .upgrade()
+                .map(|shell| shell.drives.objects_snapshot())
+                .unwrap_or_default();
+            spawn_volume_remove(weak, sender, volume, snapshot, (path, token), true);
         }
-    });
+        BusyAction::Lock => spawn_volume_lock(weak, sender, volume, path, token, true),
+    }
 }
 
 fn app_names(shell: &Shell, apps: Vec<String>) -> Vec<String> {
@@ -964,15 +1535,25 @@ fn app_names(shell: &Shell, apps: Vec<String>) -> Vec<String> {
 fn handle_mtp_unmount_outcome(
     shell: &std::rc::Weak<Shell>,
     sender: &Sender<Message>,
-    device: MtpDevice,
-    mount_id: String,
+    (device, mount_id): (MtpDevice, String),
     outcome: Result<(), MtpError>,
     forced: bool,
+    slow_id: u32,
 ) {
-    match mtp_unmount_effect(&device.name, outcome, forced) {
+    match mtp_unmount_effect(&device.name, outcome, forced, slow_id) {
         DriveEffect::None => {}
-        DriveEffect::Notify { summary, body } => tell_notice(&summary, &body),
-        DriveEffect::AskForce(_) => {
+        DriveEffect::CloseNotice(id) => close_notice(id),
+        DriveEffect::Notify {
+            replaces,
+            summary,
+            body,
+        } => tell_notice_replacing(replaces, &summary, &body),
+        DriveEffect::AskForce {
+            close_notice: id, ..
+        } => {
+            if id != 0 {
+                close_notice(id);
+            }
             if let Some(shell) = shell.upgrade() {
                 ask_mtp_while_busy(&shell, sender, device, mount_id);
             }
@@ -1017,19 +1598,25 @@ fn spawn_forced_mtp_unmount(
         Some(DeviceOp::Ejecting),
     )));
     meridian_loop::spawn(async move {
+        let guard = SlowFlushGuard::start(device.name.clone());
         let outcome = crate::mtp::unmount(&mount_id, true).await;
+        let slow_id = guard.finish();
         sender.send(Message::Device(DeviceMessage::Busy(path, token, None)));
-        handle_mtp_unmount_outcome(&weak, &sender, device, mount_id, outcome, true);
+        handle_mtp_unmount_outcome(&weak, &sender, (device, mount_id), outcome, true, slow_id);
     });
 }
 
 fn tell_notice(summary: &str, body: &str) {
+    tell_notice_replacing(0, summary, body);
+}
+
+fn tell_notice_replacing(replaces: u32, summary: &str, body: &str) {
     let summary = summary.to_owned();
     let body = body.to_owned();
     meridian_loop::spawn(async move {
         let notice = notify::Notice {
             app: &tr!("drives"),
-            replaces: 0,
+            replaces,
             icon: "drive-removable-media-symbolic",
             summary: &summary,
             body: &body,
@@ -1038,6 +1625,14 @@ fn tell_notice(summary: &str, body: &str) {
         };
         if let Err(error) = notify::post(notice).await {
             tracing::warn!("drive notification was not posted: {error}");
+        }
+    });
+}
+
+fn close_notice(id: u32) {
+    meridian_loop::spawn(async move {
+        if let Err(error) = notify::close(id).await {
+            tracing::debug!("drive notification {id} was not closed: {error}");
         }
     });
 }
@@ -1094,7 +1689,7 @@ mod tests {
     }
 
     #[test]
-    fn shown_displays_spinner_only_for_unlocking_and_mounting() {
+    fn shown_displays_spinner_across_all_active_drive_operations() {
         let locked = sample_volume(VolumeState::Locked, true);
         let unmounted = sample_volume(VolumeState::Unmounted, true);
 
@@ -1108,12 +1703,31 @@ mod tests {
 
         let mounting = shown_for_with_encrypted_icon(&unmounted, true, Some(DeviceOp::Mounting));
         assert!(mounting.spinning);
+        assert!(mounting.dimmed);
+
+        let waiting =
+            shown_for_with_encrypted_icon(&unmounted, true, Some(DeviceOp::WaitingForTransfers));
+        assert!(waiting.spinning);
+        assert!(!waiting.dimmed);
+        assert_eq!(
+            waiting.name,
+            tr!("drive-waiting-for-transfers", drive = "USB")
+        );
+
+        let syncing = shown_for_with_encrypted_icon(&unmounted, true, Some(DeviceOp::Syncing));
+        assert!(syncing.spinning);
+        assert!(!syncing.dimmed);
+        assert_eq!(syncing.name, tr!("drive-syncing", drive = "USB"));
 
         let locking = shown_for_with_encrypted_icon(&unmounted, true, Some(DeviceOp::Locking));
-        assert!(!locking.spinning);
+        assert!(locking.spinning);
+        assert!(!locking.dimmed);
+        assert_eq!(locking.name, tr!("drive-locking", drive = "USB"));
 
         let ejecting = shown_for_with_encrypted_icon(&unmounted, true, Some(DeviceOp::Ejecting));
-        assert!(!ejecting.spinning);
+        assert!(ejecting.spinning);
+        assert!(!ejecting.dimmed);
+        assert_eq!(ejecting.name, tr!("drive-ejecting", drive = "USB"));
     }
 
     #[test]
@@ -1257,23 +1871,40 @@ mod tests {
     #[test]
     fn lock_effect_dispatches_notification_on_locked_and_prompts_force_when_busy() {
         assert_eq!(
-            lock_effect("Vault", Ok(LockOutcome::Locked), false),
+            lock_effect("Vault", Ok(LockOutcome::Locked), false, 0),
             DriveEffect::Notify {
+                replaces: 0,
                 summary: tr!("drive-locked", drive = "Vault"),
                 body: String::new(),
             }
         );
         assert_eq!(
-            lock_effect("Vault", Ok(LockOutcome::AlreadyLocked), false),
+            lock_effect("Vault", Ok(LockOutcome::Locked), false, 9),
+            DriveEffect::Notify {
+                replaces: 9,
+                summary: tr!("drive-locked", drive = "Vault"),
+                body: String::new(),
+            }
+        );
+        assert_eq!(
+            lock_effect("Vault", Ok(LockOutcome::AlreadyLocked), false, 0),
             DriveEffect::None
         );
         assert_eq!(
-            lock_effect("Vault", Err(DriveError::Busy(vec![42])), false),
-            DriveEffect::AskForce(vec![42])
+            lock_effect("Vault", Ok(LockOutcome::AlreadyLocked), false, 7),
+            DriveEffect::CloseNotice(7)
         );
         assert_eq!(
-            lock_effect("Vault", Err(DriveError::Busy(vec![42])), true),
+            lock_effect("Vault", Err(DriveError::Busy(vec![42])), false, 5),
+            DriveEffect::AskForce {
+                close_notice: 5,
+                pids: vec![42],
+            }
+        );
+        assert_eq!(
+            lock_effect("Vault", Err(DriveError::Busy(vec![42])), true, 0),
             DriveEffect::Notify {
+                replaces: 0,
                 summary: tr!("drive-was-not-locked", drive = "Vault"),
                 body: tr!("apps-still-use-it"),
             }
@@ -1517,33 +2148,98 @@ mod tests {
     }
 
     #[test]
+    fn clicking_unmounted_mtp_device_mounts_and_opens_after_mount() {
+        let mount_path = PathBuf::from("/run/user/1000/spiral-vfs/mtp-pixel-8");
+        let discovered = sample_mtp(MtpState::Discovered, "phone-symbolic");
+        let mut opened = None;
+        let mut mounted = None;
+        assert!(dispatch_mtp_click(
+            discovered.clone(),
+            false,
+            |path| opened = Some(path),
+            |device, open_after| mounted = Some((device.id, open_after)),
+        ));
+        assert_eq!(opened, None);
+        assert_eq!(mounted, Some(("pixel-8".to_owned(), true)));
+
+        let mut busy_opened = false;
+        let mut busy_mounted = false;
+        assert!(!dispatch_mtp_click(
+            discovered,
+            true,
+            |_| busy_opened = true,
+            |_, _| busy_mounted = true,
+        ));
+        assert!(!busy_opened);
+        assert!(!busy_mounted);
+
+        let mounted_device = sample_mtp(
+            MtpState::Mounted {
+                mount_id: "pixel-8".to_owned(),
+                mount_path: mount_path.clone(),
+            },
+            "phone-symbolic",
+        );
+        let mut opened_path = None;
+        let mut mounted_again = false;
+        assert!(dispatch_mtp_click(
+            mounted_device,
+            false,
+            |path| opened_path = Some(path),
+            |_, _| mounted_again = true,
+        ));
+        assert_eq!(opened_path, Some(mount_path));
+        assert!(!mounted_again);
+    }
+
+    #[test]
     fn mtp_unmount_effect_prompts_force_when_busy_and_notifies_on_failure() {
         assert_eq!(
-            mtp_unmount_effect("Pixel 8", Ok(()), false),
+            mtp_unmount_effect("Pixel 8", Ok(()), false, 0),
             DriveEffect::None
         );
         assert_eq!(
-            mtp_unmount_effect(
-                "Pixel 8",
-                Err(MtpError::Busy("target is busy".to_owned())),
-                false
-            ),
-            DriveEffect::AskForce(Vec::new())
+            mtp_unmount_effect("Pixel 8", Ok(()), false, 11),
+            DriveEffect::Notify {
+                replaces: 11,
+                summary: tr!("drive-safe-to-remove", drive = "Pixel 8"),
+                body: String::new(),
+            }
         );
         assert_eq!(
             mtp_unmount_effect(
                 "Pixel 8",
                 Err(MtpError::Busy("target is busy".to_owned())),
-                true
+                false,
+                4
+            ),
+            DriveEffect::AskForce {
+                close_notice: 4,
+                pids: Vec::new(),
+            }
+        );
+        assert_eq!(
+            mtp_unmount_effect(
+                "Pixel 8",
+                Err(MtpError::Busy("target is busy".to_owned())),
+                true,
+                0
             ),
             DriveEffect::Notify {
+                replaces: 0,
                 summary: tr!("drive-was-not-taken-out", drive = "Pixel 8"),
                 body: tr!("apps-still-use-it"),
             }
         );
         assert_eq!(
-            mtp_unmount_effect("Pixel 8", Err(MtpError::Call("io error".to_owned())), false),
+            mtp_unmount_effect(
+                "Pixel 8",
+                Err(MtpError::Call("io error".to_owned())),
+                false,
+                0
+            ),
             DriveEffect::Notify {
+                replaces: 0,
                 summary: tr!("drive-was-not-taken-out", drive = "Pixel 8"),
                 body: "io error".to_owned(),
             }
@@ -1594,5 +2290,213 @@ mod tests {
         questions.settle();
         assert_eq!(questions.count(), 0);
         assert!(dismissed.get());
+    }
+
+    #[test]
+    fn ejecting_and_locking_show_spinner_and_stay_undimmed_while_in_flight() {
+        let unmounted = sample_volume(VolumeState::Unmounted, true);
+        let ejecting = shown_for_with_encrypted_icon(&unmounted, true, Some(DeviceOp::Ejecting));
+        assert!(ejecting.spinning);
+        assert!(!ejecting.dimmed);
+        assert_ne!(ejecting.name, unmounted.name);
+
+        let locking = shown_for_with_encrypted_icon(&unmounted, true, Some(DeviceOp::Locking));
+        assert!(locking.spinning);
+        assert!(!locking.dimmed);
+        assert_ne!(locking.name, unmounted.name);
+    }
+
+    #[test]
+    fn remove_effect_replaces_slow_notice_with_safe_to_remove_and_stays_quiet_when_fast() {
+        assert_eq!(
+            remove_effect("USB", Ok(RemoveOutcome::Ejected), false, 0),
+            DriveEffect::None
+        );
+        assert_eq!(
+            remove_effect("USB", Ok(RemoveOutcome::Ejected), false, 42),
+            DriveEffect::Notify {
+                replaces: 42,
+                summary: tr!("drive-safe-to-remove", drive = "USB"),
+                body: String::new(),
+            }
+        );
+        assert_eq!(
+            remove_effect("USB", Ok(RemoveOutcome::Unmounted), false, 42),
+            DriveEffect::Notify {
+                replaces: 42,
+                summary: tr!("drive-safe-to-remove", drive = "USB"),
+                body: String::new(),
+            }
+        );
+        assert_eq!(
+            remove_effect("USB", Err(DriveError::Canceled), false, 42),
+            DriveEffect::CloseNotice(42)
+        );
+        assert_eq!(
+            remove_effect("USB", Err(DriveError::Busy(vec![99])), false, 42),
+            DriveEffect::AskForce {
+                close_notice: 42,
+                pids: vec![99],
+            }
+        );
+    }
+
+    #[test]
+    fn busy_devices_update_phase_respects_active_token_only() {
+        let mut busy = BusyDevices::default();
+        let path = "/org/freedesktop/UDisks2/block_devices/sdb1";
+        let token = busy.start(path, DeviceOp::Ejecting).expect("starts op");
+
+        busy.update_phase(path, token.wrapping_add(1), DeviceOp::Syncing);
+        assert_eq!(busy.op(path), Some(DeviceOp::Ejecting));
+
+        busy.update_phase(path, token, DeviceOp::Syncing);
+        assert_eq!(busy.op(path), Some(DeviceOp::Syncing));
+
+        busy.apply(path.to_owned(), token, None);
+        busy.update_phase(path, token, DeviceOp::Locking);
+        assert_eq!(busy.op(path), None);
+    }
+
+    fn transfer_on(id: &str, state: TransferState, target: &str) -> Transfer {
+        Transfer {
+            key: TransferKey {
+                sender: ":1.1".to_owned(),
+                id: id.to_owned(),
+            },
+            title: format!("Copying item {id}"),
+            detail: String::new(),
+            progress: Some(0.5),
+            state,
+            pausable: true,
+            cancellable: true,
+            can_open: true,
+            app_id: None,
+            targets: vec![PathBuf::from(target)],
+        }
+    }
+
+    fn pending_eject(reason: PendingReason, watched: &[&str]) -> PendingRemoval {
+        let object_path = "/org/freedesktop/UDisks2/block_devices/sdb1".to_owned();
+        PendingRemoval {
+            request: PendingRequest {
+                busy_path: object_path.clone(),
+                dock_key: format!("{DEVICE_KEY}{object_path}"),
+                drive_name: "USB".to_owned(),
+                mounts: vec![PathBuf::from("/run/media/alice/USB")],
+                target: PendingTarget::Volume {
+                    object_path,
+                    action: BusyAction::Eject,
+                },
+            },
+            reason,
+            watched: watched
+                .iter()
+                .map(|id| TransferKey {
+                    sender: ":1.1".to_owned(),
+                    id: (*id).to_owned(),
+                })
+                .collect(),
+            token: 1,
+        }
+    }
+
+    #[test]
+    fn active_transfers_question_lists_jobs_and_warns_when_paused() {
+        let running = vec![transfer_on(
+            "1",
+            TransferState::Running,
+            "/run/media/alice/USB/a",
+        )];
+        let eject_q = active_transfers_question("USB", BusyAction::Eject, &running);
+        assert_eq!(eject_q.choices.len(), 2);
+        assert_eq!(eject_q.choices[0].label, tr!("eject-when-finished"));
+        assert_eq!(eject_q.choices[1].label, tr!("cancel-transfers-and-eject"));
+        assert_eq!(eject_q.cancel, tr!("keep-copying"));
+        assert!(eject_q.body.contains("Copying item 1"));
+        assert!(!eject_q.body.contains(&tr!("paused-transfers-warning")));
+
+        let paused = vec![transfer_on(
+            "2",
+            TransferState::Paused,
+            "/run/media/alice/USB/b",
+        )];
+        let lock_q = active_transfers_question("Vault", BusyAction::Lock, &paused);
+        assert_eq!(lock_q.choices[0].label, tr!("lock-when-finished"));
+        assert_eq!(lock_q.choices[1].label, tr!("cancel-transfers-and-lock"));
+        assert!(lock_q.body.contains(&tr!("paused-transfers-warning")));
+    }
+
+    #[test]
+    fn pending_removals_proceeds_on_clean_completion_and_aborts_on_failure_or_disconnect() {
+        let mut pending = PendingRemovals::default();
+        pending.insert(pending_eject(PendingReason::WhenFinished, &["1", "2"]));
+
+        // First transfer finishes while second is still running; even after the
+        // first is removed post-Done, pending waits cleanly for the second.
+        let step1 = vec![
+            transfer_on("1", TransferState::Done, "/run/media/alice/USB/a"),
+            transfer_on("2", TransferState::Running, "/run/media/alice/USB/b"),
+        ];
+        assert_eq!(pending.take_resolved(&step1), Vec::new());
+
+        let step2 = vec![
+            transfer_on("2", TransferState::Paused, "/run/media/alice/USB/b"),
+            transfer_on("3", TransferState::Running, "/run/media/alice/USB/c"),
+        ];
+        assert_eq!(pending.take_resolved(&step2), Vec::new());
+
+        let step3 = vec![
+            transfer_on("2", TransferState::Done, "/run/media/alice/USB/b"),
+            transfer_on("3", TransferState::Done, "/run/media/alice/USB/c"),
+        ];
+        let resolved = pending.take_resolved(&step3);
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].1, PendingDecision::Proceed);
+
+        // Failure aborts queued eject.
+        pending.insert(pending_eject(PendingReason::WhenFinished, &["4"]));
+        let failed = vec![transfer_on(
+            "4",
+            TransferState::Failed,
+            "/run/media/alice/USB/d",
+        )];
+        let resolved = pending.take_resolved(&failed);
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].1, PendingDecision::AbortFailed);
+
+        // Manual cancellation aborts WhenFinished without error notice.
+        pending.insert(pending_eject(PendingReason::WhenFinished, &["5"]));
+        let canceled = vec![transfer_on(
+            "5",
+            TransferState::Cancelled,
+            "/run/media/alice/USB/e",
+        )];
+        let resolved = pending.take_resolved(&canceled);
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].1, PendingDecision::AbortCanceled);
+
+        // Sender disconnect while still running aborts as failed.
+        pending.insert(pending_eject(PendingReason::WhenFinished, &["6"]));
+        let resolved = pending.take_resolved(&[]);
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].1, PendingDecision::AbortFailed);
+
+        // AfterCancel waits until active transfers drain, then proceeds.
+        pending.insert(pending_eject(PendingReason::AfterCancel, &["7"]));
+        let still_stopping = vec![transfer_on(
+            "7",
+            TransferState::Running,
+            "/run/media/alice/USB/f",
+        )];
+        assert_eq!(pending.take_resolved(&still_stopping), Vec::new());
+        let drained = vec![transfer_on(
+            "7",
+            TransferState::Cancelled,
+            "/run/media/alice/USB/f",
+        )];
+        let resolved = pending.take_resolved(&drained);
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].1, PendingDecision::Proceed);
     }
 }

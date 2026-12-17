@@ -13,7 +13,10 @@ pub use self::{
         external_volumes_in, has_active_siblings, is_external_drive, is_system_mount,
         pick_mount_point, removable_drives_in,
     },
-    ops::{holders, holders_of, lock, mount, remove, unlock, unlock_and_mount},
+    ops::{
+        holders, holders_of, lock, lock_with, mount, remove, remove_with, sync, unlock,
+        unlock_and_mount,
+    },
 };
 
 pub const UDISKS_SERVICE: &str = "org.freedesktop.UDisks2";
@@ -103,6 +106,19 @@ impl Volume {
     pub fn can_safely_remove(&self) -> bool {
         self.ejectable || self.can_power_off
     }
+}
+
+/// Stage reported while a safe-removal or lock operation runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpPhase {
+    /// Flushing dirty kernel buffers to the device before unmounting.
+    Syncing,
+    /// Detaching mounted filesystems via `UDisks2.Filesystem.Unmount`.
+    Unmounting,
+    /// Locking the backing encrypted container via `UDisks2.Encrypted.Lock`.
+    Locking,
+    /// Ejecting or powering off the physical drive.
+    Ejecting,
 }
 
 /// Outcome of a safe-removal operation on a [`Volume`].

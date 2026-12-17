@@ -5,12 +5,16 @@ use std::{
 };
 
 use meridian_loop::bus::{self, OBJECT_MANAGER, Objects, PROPERTIES};
+use rustix::{
+    fs::{Mode, OFlags},
+    io::Errno,
+};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
 use crate::{
     ALREADY_MOUNTED_ERROR, CANCELLED_ERROR, DEVICE_BUSY_ERROR, DRIVE_IFACE, DriveError,
     ENCRYPTED_IFACE, FAILED_ERROR, FILESYSTEM_IFACE, LockOutcome, NOT_AUTHORIZED_CAN_OBTAIN_ERROR,
-    NOT_AUTHORIZED_DISMISSED_ERROR, NOT_AUTHORIZED_ERROR, RemoveOutcome, UDISKS_ROOT,
+    NOT_AUTHORIZED_DISMISSED_ERROR, NOT_AUTHORIZED_ERROR, OpPhase, RemoveOutcome, UDISKS_ROOT,
     UDISKS_SERVICE, UnlockOutcome, Volume,
     classify::{decode_nul_path, has_active_siblings, pick_mount_point},
 };
@@ -250,10 +254,53 @@ async fn read_existing_mount_point(
     pick_mount_point(&points)
 }
 
-/// Safely removes `volume`: unmounts if mounted, locks its `Encrypted` backing
-/// block if unlocked, and calls `Drive.Eject` (if `ejectable`) or
-/// `Drive.PowerOff` (if `can_power_off`) only when no sibling partition on the
-/// same drive remains active.
+/// Flushes dirty kernel buffers on each active mount root of `volume` via
+/// `syncfs(2)` off the main loop.
+///
+/// # Errors
+/// Returns [`DriveError::Call`] when syncing an existing mount fails with an
+/// unexpected I/O error.
+pub async fn sync(volume: &Volume) -> Result<(), DriveError> {
+    let roots = volume_mount_roots(volume);
+    if roots.is_empty() {
+        return Ok(());
+    }
+    meridian_loop::off_thread(move || sync_mount_roots(&roots))
+        .await
+        .map_err(|_| DriveError::Call("sync worker panicked".to_owned()))?
+        .map_err(|error| DriveError::Call(error.to_string()))
+}
+
+fn sync_mount_roots(roots: &[PathBuf]) -> std::io::Result<()> {
+    let mut synced_devs = Vec::with_capacity(roots.len());
+    for root in roots {
+        let dir = match rustix::fs::open(
+            root,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(dir) => dir,
+            Err(Errno::NOENT | Errno::NOTDIR) => continue,
+            Err(error) => return Err(std::io::Error::from(error)),
+        };
+        if let Ok(stat) = rustix::fs::fstat(&dir) {
+            if synced_devs.contains(&stat.st_dev) {
+                continue;
+            }
+            synced_devs.push(stat.st_dev);
+        }
+        match rustix::fs::syncfs(&dir) {
+            Ok(()) | Err(Errno::NOSYS | Errno::OPNOTSUPP | Errno::INVAL) => {}
+            Err(error) => return Err(std::io::Error::from(error)),
+        }
+    }
+    Ok(())
+}
+
+/// Safely removes `volume`: flushes mounted filesystems, unmounts if mounted,
+/// locks its `Encrypted` backing block if unlocked, and calls `Drive.Eject`
+/// (if `ejectable`) or `Drive.PowerOff` (if `can_power_off`) only when no
+/// sibling partition on the same drive remains active.
 ///
 /// # Errors
 /// Returns [`DriveError::Busy`] with PIDs holding open paths under the mount
@@ -264,30 +311,59 @@ pub async fn remove(
     objects: &Objects,
     force: bool,
 ) -> Result<RemoveOutcome, DriveError> {
+    remove_with(volume, objects, force, |_| {}).await
+}
+
+/// Like [`remove`], invoking `on_phase` as the operation advances through
+/// [`OpPhase`] stages.
+///
+/// # Errors
+/// Returns [`DriveError::Busy`] with PIDs holding open paths under the mount
+/// point when `UDisks2` reports `DeviceBusy`, or [`DriveError::Call`] on other
+/// D-Bus failures.
+pub async fn remove_with(
+    volume: &Volume,
+    objects: &Objects,
+    force: bool,
+    on_phase: impl FnMut(OpPhase),
+) -> Result<RemoveOutcome, DriveError> {
     let system = bus::system()
         .await
         .map_err(|error| DriveError::Call(error.to_string()))?;
-    remove_on(&system, volume, objects, force).await
+    remove_on_with(&system, volume, objects, force, on_phase, sync_mount_roots).await
 }
 
+async fn remove_on_with(
+    system: &zbus::Connection,
+    volume: &Volume,
+    objects: &Objects,
+    force: bool,
+    mut on_phase: impl FnMut(OpPhase),
+    sync_roots: impl Fn(&[PathBuf]) -> std::io::Result<()> + Send + 'static,
+) -> Result<RemoveOutcome, DriveError> {
+    unmount_if_mounted(system, volume, force, &mut on_phase, sync_roots).await?;
+    if !volume.is_locked()
+        && let Some(encrypted) = &volume.encrypted
+    {
+        on_phase(OpPhase::Locking);
+        call_void(system, encrypted, ENCRYPTED_IFACE, "Lock", &HashMap::new()).await?;
+    }
+    eject_if_last_active(system, volume, objects, &mut on_phase).await
+}
+
+#[cfg(test)]
 async fn remove_on(
     system: &zbus::Connection,
     volume: &Volume,
     objects: &Objects,
     force: bool,
 ) -> Result<RemoveOutcome, DriveError> {
-    unmount_if_mounted(system, volume, force).await?;
-    if !volume.is_locked()
-        && let Some(encrypted) = &volume.encrypted
-    {
-        call_void(system, encrypted, ENCRYPTED_IFACE, "Lock", &HashMap::new()).await?;
-    }
-    eject_if_last_active(system, volume, objects).await
+    remove_on_with(system, volume, objects, force, |_| {}, sync_mount_roots).await
 }
 
-/// Locks an unlocked encrypted `volume`: unmounts its filesystem first if
-/// mounted, then calls `UDisks2.Encrypted.Lock` without ejecting or powering
-/// off the underlying drive.
+/// Locks an unlocked encrypted `volume`: flushes and unmounts its filesystem
+/// first if mounted, then calls `UDisks2.Encrypted.Lock` without ejecting or
+/// powering off the underlying drive.
 ///
 /// # Errors
 /// Returns [`DriveError::NotEncrypted`] when `volume` has no encrypted backing
@@ -295,6 +371,22 @@ async fn remove_on(
 /// point when `UDisks2` reports `DeviceBusy`, or [`DriveError::Call`] on other
 /// D-Bus failures.
 pub async fn lock(volume: &Volume, force: bool) -> Result<LockOutcome, DriveError> {
+    lock_with(volume, force, |_| {}).await
+}
+
+/// Like [`lock`], invoking `on_phase` as the operation advances through
+/// [`OpPhase`] stages.
+///
+/// # Errors
+/// Returns [`DriveError::NotEncrypted`] when `volume` has no encrypted backing
+/// block, [`DriveError::Busy`] with PIDs holding open paths under the mount
+/// point when `UDisks2` reports `DeviceBusy`, or [`DriveError::Call`] on other
+/// D-Bus failures.
+pub async fn lock_with(
+    volume: &Volume,
+    force: bool,
+    on_phase: impl FnMut(OpPhase),
+) -> Result<LockOutcome, DriveError> {
     if volume.encrypted.is_none() {
         return Err(DriveError::NotEncrypted);
     }
@@ -304,13 +396,15 @@ pub async fn lock(volume: &Volume, force: bool) -> Result<LockOutcome, DriveErro
     let system = bus::system()
         .await
         .map_err(|error| DriveError::Call(error.to_string()))?;
-    lock_on(&system, volume, force).await
+    lock_on_with(&system, volume, force, on_phase, sync_mount_roots).await
 }
 
-async fn lock_on(
+async fn lock_on_with(
     system: &zbus::Connection,
     volume: &Volume,
     force: bool,
+    mut on_phase: impl FnMut(OpPhase),
+    sync_roots: impl Fn(&[PathBuf]) -> std::io::Result<()> + Send + 'static,
 ) -> Result<LockOutcome, DriveError> {
     let Some(encrypted) = &volume.encrypted else {
         return Err(DriveError::NotEncrypted);
@@ -318,20 +412,58 @@ async fn lock_on(
     if volume.is_locked() {
         return Ok(LockOutcome::AlreadyLocked);
     }
-    unmount_if_mounted(system, volume, force).await?;
+    unmount_if_mounted(system, volume, force, &mut on_phase, sync_roots).await?;
+    on_phase(OpPhase::Locking);
     call_void(system, encrypted, ENCRYPTED_IFACE, "Lock", &HashMap::new()).await?;
     Ok(LockOutcome::Locked)
+}
+
+#[cfg(test)]
+async fn lock_on(
+    system: &zbus::Connection,
+    volume: &Volume,
+    force: bool,
+) -> Result<LockOutcome, DriveError> {
+    lock_on_with(system, volume, force, |_| {}, sync_mount_roots).await
 }
 
 async fn unmount_if_mounted(
     system: &zbus::Connection,
     volume: &Volume,
     force: bool,
+    on_phase: &mut impl FnMut(OpPhase),
+    sync_roots: impl Fn(&[PathBuf]) -> std::io::Result<()> + Send + 'static,
 ) -> Result<(), DriveError> {
     let roots = volume_mount_roots(volume);
     if roots.is_empty() {
         return Ok(());
     }
+    let should_sync = if force {
+        true
+    } else {
+        let check_roots = roots.clone();
+        meridian_loop::off_thread(move || holders_of(&check_roots))
+            .await
+            .unwrap_or_default()
+            .is_empty()
+    };
+    if should_sync {
+        on_phase(OpPhase::Syncing);
+        let sync_list = roots.clone();
+        match meridian_loop::off_thread(move || sync_roots(&sync_list)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(
+                    "failed to flush {} before unmount: {error}",
+                    volume.device.display()
+                );
+            }
+            Err(_) => {
+                tracing::warn!("sync worker panicked for {}", volume.device.display());
+            }
+        }
+    }
+    on_phase(OpPhase::Unmounting);
     let options: HashMap<&str, Value<'_>> = if force {
         HashMap::from([("force", Value::from(true))])
     } else {
@@ -372,6 +504,7 @@ async fn eject_if_last_active(
     system: &zbus::Connection,
     volume: &Volume,
     fallback_objects: &Objects,
+    on_phase: &mut impl FnMut(OpPhase),
 ) -> Result<RemoveOutcome, DriveError> {
     let Some(drive) = &volume.drive else {
         return Ok(RemoveOutcome::Unmounted);
@@ -388,9 +521,11 @@ async fn eject_if_last_active(
     }
     let empty = HashMap::new();
     if volume.ejectable {
+        on_phase(OpPhase::Ejecting);
         call_void(system, drive, DRIVE_IFACE, "Eject", &empty).await?;
         Ok(RemoveOutcome::Ejected)
     } else if volume.can_power_off {
+        on_phase(OpPhase::Ejecting);
         call_void(system, drive, DRIVE_IFACE, "PowerOff", &empty).await?;
         Ok(RemoveOutcome::Ejected)
     } else {
@@ -1417,5 +1552,165 @@ mod tests {
             Err(DriveError::Call(ref msg)) if msg.contains("mount refused")
         ));
         assert_eq!(*log.lock().unwrap(), vec!["Unlock", "Mount"]);
+    }
+
+    #[test]
+    fn remove_syncs_mount_roots_before_unmount_and_reports_phases() {
+        let (_bus, _server, client, log) = fake_udisks_bus(false, false);
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        let mounted = unlocked_luks_volume(
+            VolumeState::Mounted {
+                mount_point: root.clone(),
+                mount_points: vec![root],
+            },
+            false,
+        );
+        let sync_log = std::sync::Arc::clone(&log);
+        let mut phases = Vec::new();
+        let outcome = zbus::block_on(remove_on_with(
+            &client,
+            &mounted,
+            &Objects::new(),
+            false,
+            |phase| phases.push(phase),
+            move |_| {
+                sync_log.lock().unwrap().push("Sync".to_owned());
+                Ok(())
+            },
+        ));
+        assert_eq!(outcome, Ok(RemoveOutcome::Ejected));
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec!["Sync", "Unmount", "Lock", "PowerOff"]
+        );
+        assert_eq!(
+            phases,
+            vec![
+                OpPhase::Syncing,
+                OpPhase::Unmounting,
+                OpPhase::Locking,
+                OpPhase::Ejecting,
+            ]
+        );
+    }
+
+    #[test]
+    fn remove_skips_pre_sync_when_non_force_mount_has_active_holders() {
+        let (_bus, _server, client, log) = fake_udisks_bus(true, false);
+        let folder = tempfile::tempdir().unwrap();
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .current_dir(folder.path())
+            .spawn()
+            .unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        let mounted = unlocked_luks_volume(
+            VolumeState::Mounted {
+                mount_point: root.clone(),
+                mount_points: vec![root],
+            },
+            false,
+        );
+        let sync_log = std::sync::Arc::clone(&log);
+        let mut phases = Vec::new();
+        let outcome = zbus::block_on(remove_on_with(
+            &client,
+            &mounted,
+            &Objects::new(),
+            false,
+            |phase| phases.push(phase),
+            move |_| {
+                sync_log.lock().unwrap().push("Sync".to_owned());
+                Ok(())
+            },
+        ));
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(matches!(outcome, Err(DriveError::Busy(ref pids)) if pids.contains(&child.id())));
+        assert_eq!(*log.lock().unwrap(), vec!["Unmount"]);
+        assert_eq!(phases, vec![OpPhase::Unmounting]);
+    }
+
+    #[test]
+    fn force_remove_and_force_lock_sync_mount_roots_before_forced_unmount() {
+        let (_bus, _server, client, log) = fake_udisks_bus(true, false);
+        let folder = tempfile::tempdir().unwrap();
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .current_dir(folder.path())
+            .spawn()
+            .unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        let mounted = unlocked_luks_volume(
+            VolumeState::Mounted {
+                mount_point: root.clone(),
+                mount_points: vec![root],
+            },
+            false,
+        );
+        let sync_log = std::sync::Arc::clone(&log);
+        let mut remove_phases = Vec::new();
+        let remove_res = zbus::block_on(remove_on_with(
+            &client,
+            &mounted,
+            &Objects::new(),
+            true,
+            |phase| remove_phases.push(phase),
+            move |_| {
+                sync_log.lock().unwrap().push("Sync".to_owned());
+                Ok(())
+            },
+        ));
+        assert_eq!(remove_res, Ok(RemoveOutcome::Ejected));
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec!["Sync", "Unmount(force)", "Lock", "PowerOff"]
+        );
+        assert_eq!(
+            remove_phases,
+            vec![
+                OpPhase::Syncing,
+                OpPhase::Unmounting,
+                OpPhase::Locking,
+                OpPhase::Ejecting,
+            ]
+        );
+
+        log.lock().unwrap().clear();
+        let sync_log = std::sync::Arc::clone(&log);
+        let mut lock_phases = Vec::new();
+        let lock_res = zbus::block_on(lock_on_with(
+            &client,
+            &mounted,
+            true,
+            |phase| lock_phases.push(phase),
+            move |_| {
+                sync_log.lock().unwrap().push("Sync".to_owned());
+                Ok(())
+            },
+        ));
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(lock_res, Ok(LockOutcome::Locked));
+        assert_eq!(*log.lock().unwrap(), vec!["Sync", "Unmount(force)", "Lock"]);
+        assert_eq!(
+            lock_phases,
+            vec![OpPhase::Syncing, OpPhase::Unmounting, OpPhase::Locking]
+        );
+    }
+
+    #[test]
+    fn sync_flushes_existing_mount_and_succeeds_on_unmounted_volume() {
+        let unmounted = sample_volume(VolumeState::Unmounted);
+        assert_eq!(zbus::block_on(sync(&unmounted)), Ok(()));
+
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        let mounted = sample_volume(VolumeState::Mounted {
+            mount_point: root.clone(),
+            mount_points: vec![root.clone(), root],
+        });
+        assert_eq!(zbus::block_on(sync(&mounted)), Ok(()));
     }
 }
