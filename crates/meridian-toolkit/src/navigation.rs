@@ -281,9 +281,13 @@ pub fn list_section<M: 'static>(
 /// Small buttons together on a capsule floating over a page, as on a
 /// window's toolbar: as tall as a button at the regular size, its room
 /// round them between them too, so one lit under the pointer stays clear
-/// of one chosen beside it.
+/// of one chosen beside it. Each [`Button`](crate::Button) is styled for the
+/// toolbar through [`ToolbarItem`](crate::ToolbarItem).
 #[track_caller]
-pub fn capsule<M>(buttons: impl IntoIterator<Item = impl IntoView<M>>) -> View<M> {
+pub fn capsule<M>(buttons: impl IntoIterator<Item = impl crate::ToolbarItem<M>>) -> View<M> {
+    let buttons = buttons
+        .into_iter()
+        .map(crate::ToolbarItem::into_toolbar_item);
     pill(
         crate::row(buttons).spacing(CAPSULE_ROOM),
         Insets::all(CAPSULE_ROOM),
@@ -1241,5 +1245,108 @@ mod tests {
         assert_eq!(surface_node.look.radii, pill_node.look.radii);
         assert!(surface_node.look.fill.is_some());
         assert!(surface_node.look.radii[0] > 0.0);
+    }
+
+    fn assert_capsule_button_geometry(
+        make: impl Fn() -> crate::button::Button<()>,
+        tier: meridian_style::Density,
+        expected_btn: f32,
+        expected_capsule: f32,
+        expected_radius: f32,
+        expected_fill: impl Fn(&Style) -> Option<crate::view::Fill>,
+    ) {
+        use crate::{WidgetLayout, view::Align};
+        use meridian_style::{CONTINUOUS, Choices};
+
+        for (simple, scale) in [
+            (false, 0.5),
+            (false, 1.0),
+            (false, 1.5),
+            (false, 2.0),
+            (true, 1.0),
+            (true, 2.0),
+        ] {
+            let divisor = if simple { 1.0 } else { CONTINUOUS };
+            let style = Style::new(Choices {
+                density: tier,
+                corner_scale: scale,
+                simple_corners: simple,
+                ..Choices::default()
+            });
+            let pill_view = super::capsule([make()])
+                .align(Align::Start, Align::Start)
+                .styled_in(&style);
+            let pill_node = crate::draw::drawn(pill_view, 200.0, 60.0);
+            assert!((pill_node.place.height - expected_capsule).abs() < 0.01);
+            if (scale - 1.0).abs() < 1e-6 {
+                assert!((pill_node.look.radii[0] - expected_radius).abs() < 0.01);
+            }
+            let btn = &pill_node.children[0].children[0];
+            assert!(
+                (btn.place.width - expected_btn).abs() < 0.01
+                    && (btn.place.height - expected_btn).abs() < 0.01,
+                "{tier:?} button placed {}x{}, expected {expected_btn}",
+                btn.place.width,
+                btn.place.height
+            );
+            assert_eq!(btn.look.fill, expected_fill(&style));
+            let outer_r = pill_node
+                .look
+                .drawn_radii(pill_node.place.width, pill_node.place.height)[0];
+            let inner_r = btn.look.drawn_radii(btn.place.width, btn.place.height)[0];
+            assert!(
+                ((outer_r - inner_r) - super::CAPSULE_ROOM / divisor).abs() < 1e-4,
+                "{tier:?} scale={scale} simple={simple}: outer={outer_r} inner={inner_r}"
+            );
+        }
+    }
+
+    #[test]
+    fn capsule_styles_buttons_across_density_tiers_with_concentric_radii() {
+        use crate::{
+            button::{Button, icon_button},
+            view::{icon, label},
+        };
+        use meridian_style::Density;
+
+        type CapsuleButtonCase = (fn() -> Button<()>, fn(&Style) -> Option<crate::view::Fill>);
+        let variants: [CapsuleButtonCase; 3] = [
+            (
+                || icon_button("document-edit-symbolic", "Edit").on_press(()),
+                |_| None,
+            ),
+            (
+                || {
+                    icon_button("document-edit-symbolic", "Edit")
+                        .suggested()
+                        .on_press(())
+                },
+                |style| Some(style.accent.button.into()),
+            ),
+            (
+                || {
+                    icon_button("user-trash-symbolic", "Delete")
+                        .destructive()
+                        .on_press(())
+                },
+                |style| Some(style.destructive.button.into()),
+            ),
+        ];
+        for (tier, btn, cap, rad) in [
+            (Density::Compact, 24.0, 30.0, 8.0),
+            (Density::Default, 28.0, 34.0, 9.0),
+            (Density::Comfortable, 32.0, 38.0, 10.0),
+        ] {
+            crate::density::with_density(tier, || {
+                for (make, fill) in variants {
+                    assert_capsule_button_geometry(make, tier, btn, cap, rad, fill);
+                }
+                let _view = super::capsule([empty::<()>()]);
+                let _label = super::capsule([label::<()>("1/3")]);
+                let _icon = super::capsule([icon::<()>("emblem-ok-symbolic", 16.0)]);
+                let _row = super::capsule([crate::row![label::<()>("A")]]);
+                let _dropdown = super::capsule([crate::dropdown(["A", "B"], 0, |_| ())]);
+            });
+        }
     }
 }

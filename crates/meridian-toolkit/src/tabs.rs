@@ -514,9 +514,7 @@ fn new_tab_button<M: Clone + 'static>(
     focusable: bool,
     menu: Option<Rc<dyn Fn(f32, f32) -> M>>,
 ) -> View<M> {
-    let mut btn = icon_button("list-add-symbolic", tr!("new-tab"))
-        .on_toolbar()
-        .on_press(add);
+    let mut btn = icon_button("list-add-symbolic", tr!("new-tab")).on_press(add);
     if !focusable {
         btn = btn.focusable(false);
     }

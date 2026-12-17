@@ -182,6 +182,7 @@ impl<M> Button<M> {
     pub fn large(self) -> Self {
         Self {
             large: true,
+            small: false,
             ..self
         }
         .shaped()
@@ -192,6 +193,7 @@ impl<M> Button<M> {
     pub fn small(self) -> Self {
         Self {
             small: true,
+            large: false,
             ..self
         }
         .shaped()
@@ -200,7 +202,7 @@ impl<M> Button<M> {
     /// As one on a toolbar: small, flat unless it is suggested or
     /// destructive, concentric with its capsule, and keeping its full label
     /// width so overflow moves it into the window menu before its text clips.
-    pub(crate) fn on_toolbar(mut self) -> Self {
+    pub fn on_toolbar(mut self) -> Self {
         if self.text.is_some() {
             self.ellipsize = false;
             self.rebuild_content();
@@ -407,6 +409,11 @@ mod tests {
                 let large = View::from(button::<()>("Continue").large());
                 assert_eq!(large.layout.least[1], expected.large_button);
                 assert_eq!(large.look.radii, [expected.large_button_radius; 4]);
+
+                let toolbar_from_large = View::from(button::<()>("Save").large().on_toolbar());
+                assert_eq!(toolbar_from_large.layout.least[1], expected.small_button);
+                let large_from_small = View::from(button::<()>("Continue").small().large());
+                assert_eq!(large_from_small.layout.least[1], expected.large_button);
 
                 let toolbar = View::from(button::<()>("Save").on_toolbar()).styled_in(&style);
                 assert_eq!(toolbar.layout.least[1], expected.small_button);
