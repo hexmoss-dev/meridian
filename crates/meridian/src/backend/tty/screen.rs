@@ -38,7 +38,7 @@ use super::{
     refresh,
 };
 use crate::{
-    color::Description,
+    color::{Description, Primaries},
     dmabuf::{Feedback, WeakDmabuf},
     geometry::{Physical, Point, Rectangle, Size, Transform},
     outputs::{Output, gamma::Ramps},
@@ -282,6 +282,7 @@ pub(super) struct CursorPlane {
     images: Vec<Vec<OutputElement>>,
     retired: Vec<(Swapchain, Vec<Texture>)>,
     turn: Transform,
+    target: Target,
     fence: Option<vulkan::Ended>,
 }
 
@@ -352,6 +353,7 @@ pub(super) struct Screen {
     /// Whether it shows 10 bits a color channel; none where the display or
     /// the GPU cannot.
     pub ten_bit: Option<bool>,
+    pub primaries: Option<Primaries>,
     pub hdr: Option<ScreenHdr>,
     pub target: Target,
     pub captures: Vec<Capture>,
@@ -458,6 +460,7 @@ impl Screen {
             dark: false,
             gamma: None,
             ten_bit: None,
+            primaries: None,
             hdr: None,
             target: Target::SDR,
             captures: Vec::new(),

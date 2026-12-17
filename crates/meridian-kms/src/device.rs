@@ -289,6 +289,12 @@ impl Prop {
 #[derive(Debug, Clone, Default)]
 pub struct Props(Vec<Prop>);
 
+impl From<Vec<Prop>> for Props {
+    fn from(props: Vec<Prop>) -> Self {
+        Self(props)
+    }
+}
+
 impl Props {
     pub fn get(&self, name: &str) -> Option<&Prop> {
         self.0.iter().find(|prop| prop.name == name)

@@ -8,6 +8,10 @@ uniform float radius;
 
 //_COVERAGE_
 
+#if defined(CONVERT)
+//_COLOR_
+#endif
+
 void main() {
     vec2 p = v_coords * size;
     vec2 cell = floor(v_coords * texels);
@@ -40,5 +44,9 @@ void main() {
     float inner = coverage(p - 3.0, size - 6.0, vec4(radius - 3.0));
     vec4 shown = mix(vec4(vec3(0.95), 1.0), vec4(color, 1.0), inner);
     shown = mix(vec4(0.0, 0.0, 0.0, 0.45), shown, rim);
-    gl_FragColor = debug_tinted(shown * outer * alpha);
+    vec4 out_color = shown * outer * alpha;
+#if defined(CONVERT)
+    out_color = convert(out_color);
+#endif
+    gl_FragColor = debug_tinted(out_color);
 }

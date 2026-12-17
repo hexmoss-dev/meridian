@@ -7,7 +7,7 @@ use support::{
 };
 use wayland_protocols::wp::color_management::v1::client::{
     wp_color_manager_v1::{Error as ColorManagerError, Feature, Primaries, TransferFunction},
-    wp_image_description_v1::Cause,
+    wp_image_description_v1::{Cause, Error as ImageDescriptionError},
 };
 
 fn middle_of(space: ColorSpace, gray: u32) -> [u8; 3] {
@@ -122,4 +122,98 @@ fn degenerate_custom_primaries_fail_image_description_creation() {
     );
     assert!(!collinear.ready);
     assert_eq!(collinear.failed, Some(Cause::Unsupported));
+}
+
+#[test]
+fn advertises_hlg_windows_scrgb_and_extended_target_volume() {
+    let session = Session::start();
+    let told = color::ask(session.connect());
+    assert!(told.features.contains(&Feature::WindowsScrgb));
+    assert!(told.features.contains(&Feature::ExtendedTargetVolume));
+    assert!(told.transfer_functions.contains(&TransferFunction::Hlg));
+}
+
+#[test]
+fn windows_scrgb_creates_ready_non_informative_description() {
+    let session = Session::start();
+    let created = color::create_windows_scrgb(session.connect(), false);
+    assert!(created.ready, "windows_scrgb failed: {created:?}");
+    assert!(
+        created.protocol_error.is_none(),
+        "unexpected protocol error: {:?}",
+        created.protocol_error
+    );
+
+    let with_info = color::create_windows_scrgb(session.connect(), true);
+    assert!(with_info.ready);
+    let error = with_info
+        .protocol_error
+        .expect("get_information on windows_scrgb must post no_information");
+    assert_eq!(error.object_interface, "wp_image_description_v1");
+    assert_eq!(error.code, ImageDescriptionError::NoInformation as u32);
+}
+
+#[test]
+fn hlg_image_description_is_accepted_by_parametric_creator() {
+    let session = Session::start();
+    let told = color::create_hlg(session.connect());
+    assert!(told.ready, "HLG creation failed: {told:?}");
+    assert!(
+        told.protocol_error.is_none(),
+        "unexpected protocol error: {:?}",
+        told.protocol_error
+    );
+    assert_eq!(told.failed, None);
+}
+
+#[test]
+fn mastering_display_primaries_are_validated_and_extended_target_volume_succeeds() {
+    let session = Session::start();
+    for bad in [
+        [
+            (200_000, 200_000),
+            (300_000, 300_000),
+            (400_000, 400_000),
+            (312_700, 329_000),
+        ],
+        [
+            (-100_000, 330_000),
+            (300_000, 600_000),
+            (150_000, 60_000),
+            (312_700, 329_000),
+        ],
+        [
+            (700_000, 600_000),
+            (300_000, 600_000),
+            (150_000, 60_000),
+            (312_700, 329_000),
+        ],
+        [
+            (640_000, 330_000),
+            (300_000, 600_000),
+            (150_000, 60_000),
+            (900_000, 50_000),
+        ],
+    ] {
+        let told = color::create_with_mastering_primaries(session.connect(), bad);
+        assert!(!told.ready, "invalid mastering primaries accepted: {bad:?}");
+        assert_eq!(told.failed, Some(Cause::Unsupported));
+        assert!(
+            told.protocol_error.is_none(),
+            "unexpected protocol error: {:?}",
+            told.protocol_error
+        );
+    }
+
+    let extended = color::create_extended_target_volume(session.connect());
+    assert!(
+        extended.ready,
+        "extended target volume failed: {extended:?}"
+    );
+    assert!(
+        extended.protocol_error.is_none(),
+        "unexpected protocol error: {:?}",
+        extended.protocol_error
+    );
+    assert_eq!(extended.failed, None);
 }

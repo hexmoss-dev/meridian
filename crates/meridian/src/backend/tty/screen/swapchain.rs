@@ -59,67 +59,40 @@ impl Screen {
             return self.make_memory_swapchain(device, gpu, size, ask);
         }
         let drawn = gpu.render_formats();
-        let mut last = None;
-        for &fourcc in fourccs {
-            let shared: Vec<u64> = self
-                .plane
-                .formats
-                .iter()
-                .filter(|format| {
-                    format.fourcc == fourcc
-                        && format.modifier != MOD_INVALID
-                        && !self.refused.contains(format)
-                        && renders(&drawn, **format)
-                })
-                .map(|format| format.modifier)
-                .collect();
-            let implicit = Format {
-                fourcc,
-                modifier: MOD_INVALID,
-            };
-            let tries = [
-                (!shared.is_empty()).then_some(Some(shared.as_slice())),
-                (self.plane.takes(implicit) && !self.refused.contains(&implicit)).then_some(None),
-            ];
-            for modifiers in tries.into_iter().flatten() {
-                let swapchain = match Swapchain::new(device, size, fourcc, modifiers) {
-                    Ok(swapchain) => swapchain,
-                    Err(error) => {
-                        last = Some(anyhow::Error::new(error));
-                        continue;
-                    }
-                };
-                let targets = match import_all(gpu, &swapchain) {
-                    Ok(targets) => targets,
-                    Err(error) => {
-                        self.refused.push(swapchain.format());
-                        last = Some(error);
-                        continue;
-                    }
-                };
+        let mut refused = std::mem::take(&mut self.refused);
+        let built = select_swapchain(
+            &self.output.name(),
+            &self.plane.formats,
+            &drawn,
+            &mut refused,
+            fourccs,
+            |fourcc, modifiers| {
+                let swapchain = Swapchain::new(device, size, fourcc, modifiers)
+                    .map_err(|error| CandidateError::Allocate(anyhow::Error::new(error)))?;
+                let targets = import_all(gpu, &swapchain)
+                    .map_err(|error| CandidateError::Refused(swapchain.format(), error))?;
                 if ask && !self.takes(device, &swapchain) {
-                    self.refused.push(swapchain.format());
-                    last = Some(anyhow::anyhow!(
-                        "the card would not show {:?}",
-                        swapchain.format()
+                    let format = swapchain.format();
+                    return Err(CandidateError::Refused(
+                        format,
+                        anyhow::anyhow!("the card would not show {format:?}"),
                     ));
-                    continue;
                 }
-                if let Some(previous) = self.swapchain.replace(swapchain) {
-                    self.retired.push(previous);
-                }
-                self.ahead = None;
-                self.targets = targets;
-                self.frames.forget();
-                self.damage.reset();
-                self.proven = false;
-                self.layout_proven = false;
-                return Ok(());
-            }
+                Ok((swapchain, targets))
+            },
+        );
+        self.refused = refused;
+        let (swapchain, targets) = built?;
+        if let Some(previous) = self.swapchain.replace(swapchain) {
+            self.retired.push(previous);
         }
-        Err(last.unwrap_or_else(|| {
-            anyhow::anyhow!("{} has no format to be shown in", self.output.name())
-        }))
+        self.ahead = None;
+        self.targets = targets;
+        self.frames.forget();
+        self.damage.reset();
+        self.proven = false;
+        self.layout_proven = false;
+        Ok(())
     }
 
     fn make_memory_swapchain(
@@ -152,6 +125,14 @@ impl Screen {
         Ok(())
     }
 
+    /// Whether the card accepts the current swapchain with `self.wanted` as a
+    /// modeset.
+    pub fn test_wanted(&self, device: &Device) -> bool {
+        self.swapchain
+            .as_ref()
+            .is_some_and(|swapchain| self.takes(device, swapchain))
+    }
+
     fn takes(&self, device: &Device, swapchain: &Swapchain) -> bool {
         let mut request = Request::new();
         let (width, height) = swapchain.size();
@@ -170,6 +151,86 @@ impl Screen {
             },
         )
     }
+}
+
+pub(super) enum CandidateError {
+    Allocate(anyhow::Error),
+    Refused(Format, anyhow::Error),
+}
+
+fn try_explicit_modifiers<T>(
+    fourcc: u32,
+    mut shared: Vec<u64>,
+    refused: &mut Vec<Format>,
+    try_make: &mut impl FnMut(u32, Option<&[u64]>) -> Result<T, CandidateError>,
+    last: &mut Option<anyhow::Error>,
+) -> Option<T> {
+    while !shared.is_empty() {
+        match try_make(fourcc, Some(&shared)) {
+            Ok(built) => return Some(built),
+            Err(CandidateError::Allocate(error)) => {
+                *last = Some(error);
+                return None;
+            }
+            Err(CandidateError::Refused(format, error)) => {
+                if !refused.contains(&format) {
+                    refused.push(format);
+                }
+                *last = Some(error);
+                let before = shared.len();
+                shared.retain(|&modifier| modifier != format.modifier);
+                if shared.len() == before {
+                    return None;
+                }
+            }
+        }
+    }
+    None
+}
+
+pub(super) fn select_swapchain<T>(
+    output_name: &str,
+    plane_formats: &[Format],
+    drawn: &[Format],
+    refused: &mut Vec<Format>,
+    fourccs: &[u32],
+    mut try_make: impl FnMut(u32, Option<&[u64]>) -> Result<T, CandidateError>,
+) -> anyhow::Result<T> {
+    let mut last = None;
+    for &fourcc in fourccs {
+        let shared: Vec<u64> = plane_formats
+            .iter()
+            .filter(|format| {
+                format.fourcc == fourcc
+                    && format.modifier != MOD_INVALID
+                    && !refused.contains(format)
+                    && renders(drawn, **format)
+            })
+            .map(|format| format.modifier)
+            .collect();
+        if let Some(built) =
+            try_explicit_modifiers(fourcc, shared, refused, &mut try_make, &mut last)
+        {
+            return Ok(built);
+        }
+        let implicit = Format {
+            fourcc,
+            modifier: MOD_INVALID,
+        };
+        if plane_formats.binary_search(&implicit).is_ok() && !refused.contains(&implicit) {
+            match try_make(fourcc, None) {
+                Ok(built) => return Ok(built),
+                Err(CandidateError::Allocate(error)) => last = Some(error),
+                Err(CandidateError::Refused(format, error)) => {
+                    if !refused.contains(&format) {
+                        refused.push(format);
+                    }
+                    last = Some(error);
+                }
+            }
+        }
+    }
+    Err(last.unwrap_or_else(|| anyhow::anyhow!("{output_name} has no format to be shown in")))
 }
 
 pub(super) fn import_all(

@@ -67,7 +67,6 @@ use crate::{
     outputs::{Mode, Output, PhysicalProperties, Subpixel},
     presentation::Presented,
     protocols::frames::meridian_output_frames_v1::MeridianOutputFramesV1,
-    render::target::Target,
     state::{Shell, State},
 };
 
@@ -118,6 +117,7 @@ pub struct Tty {
     failed: Sender<Failed>,
     /// Whether the system power profile is `power-saver` (caps refresh <= 60 Hz seamlessly).
     power_saver: bool,
+    hdr_changed: bool,
     idle_refresh_timer: Option<(RegistrationToken, Instant)>,
     /// Declared after `device` and `screens` so KMS handles drop before libseat closes the card.
     _card_device: SeatFd,
@@ -151,17 +151,24 @@ impl Tty {
         if active && let Some(node) = self.gpu.node() {
             console::draw_first(&self.device, node.dev_id());
         }
+        let software = self.gpu.node().is_none();
         for screen in &mut self.screens {
+            if software && color::drop_ten_bit_and_hdr(screen, self.warmth) {
+                self.hdr_changed = true;
+            }
             let fourccs = fourccs_for(screen.ten_bit == Some(true));
             screen.rebind_gpu(&self.device, &mut self.gpu, fourccs, active)?;
+            if screen.ten_bit == Some(true)
+                && screen
+                    .fourcc()
+                    .is_some_and(|fourcc| !TEN_BIT_FORMATS[..2].contains(&fourcc))
+                && color::drop_ten_bit_and_hdr(screen, self.warmth)
+            {
+                self.hdr_changed = true;
+            }
             screen.scanout = self
                 .gpu
                 .scanout_feedback(self.card, &screen.plane_formats());
-            if self.gpu.node().is_none() {
-                screen.ten_bit = None;
-                screen.hdr = None;
-                screen.target = Target::SDR;
-            }
         }
         for display in &mut self.virtuals {
             display.screen.rebind_gpu(&mut self.gpu)?;
@@ -294,6 +301,7 @@ impl Tty {
             leases: Leases::new(display, &path),
             failed,
             power_saver: false,
+            hdr_changed: false,
             idle_refresh_timer: None,
             _card_device: card_device,
         })
@@ -467,6 +475,12 @@ impl Tty {
     /// anyway, if one does.
     pub fn take_held(&mut self) -> Option<Instant> {
         self.held.take()
+    }
+
+    /// Whether a display's HDR or 10-bit capability changed during recovery
+    /// or swapchain fallback since last checked.
+    pub fn take_hdr_changed(&mut self) -> bool {
+        std::mem::take(&mut self.hdr_changed)
     }
 
     /// The buffers a window covering an output is best handed over in, and

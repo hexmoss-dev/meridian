@@ -42,8 +42,10 @@ uniform float scale;
 // blur regions.
 uniform float rimmed;
 
-// Rec. 709 weights, for linear light.
-const vec3 LUMINANCE = vec3(0.2126, 0.7152, 0.0722);
+// Rec. 709 and BT.2020 luma weights; a negative white selects BT.2020 so
+// glass::Params stays unchanged while HDR works even when white == 1.0.
+const vec3 REC709_LUMINANCE = vec3(0.2126, 0.7152, 0.0722);
+const vec3 BT2020_LUMINANCE = vec3(0.2627, 0.6780, 0.0593);
 // Blurring greys colours out; restore vibrancy without turning natural colours
 // neon, slightly stronger inside the curved bevel lip.
 const float DARK_SATURATION = 1.44;
@@ -89,9 +91,9 @@ vec4 at(vec2 pixel) {
 
 // Perceptual adaptive pearl frost for light glass: returns gamma-2.2 encoded
 // SDR color directly so callers avoid a linear round-trip.
-vec3 through_light_glass(vec3 color, float bevel_edge) {
+vec3 through_light_glass(vec3 color, float bevel_edge, vec3 luma) {
     vec3 enc = pow(clamp(color, 0.0, 1.0), vec3(1.0 / 2.2));
-    float el = dot(enc, LUMINANCE);
+    float el = dot(enc, luma);
     float floor_l = mix(LIGHT_DARK_VEIL, LIGHT_DARK_CLEAR_VEIL, clarity);
     float bright_veil = mix(LIGHT_BRIGHT_VEIL, LIGHT_BRIGHT_CLEAR_VEIL, clarity);
     float floor_curve = floor_l + LIGHT_FLOOR_SLOPE * el;
@@ -120,15 +122,15 @@ vec3 through_light_glass(vec3 color, float bevel_edge) {
 }
 
 // Smoked optical attenuation for dark glass in linear SDR light.
-vec3 through_dark_glass(vec3 color, float bevel_edge) {
+vec3 through_dark_glass(vec3 color, float bevel_edge, vec3 luma) {
     color = max(color, 0.0);
-    float grey = dot(color, LUMINANCE);
+    float grey = dot(color, luma);
     float saturation = mix(mix(DARK_SATURATION, DARK_CLEAR_SATURATION, clarity), BEVEL_SATURATION, bevel_edge);
     float least = min(min(color.r, color.g), color.b);
     if (least < grey)
         saturation = min(saturation, max(1.0, (grey - 0.5 * least) / (grey - least)));
     color = max(grey + saturation * (color - grey), 0.0);
-    float luminance = max(dot(color, LUMINANCE), 0.0);
+    float luminance = max(dot(color, luma), 0.0);
     float ceil_enc = mix(BRIGHTEST_UNDER_DARK, BRIGHTEST_UNDER_CLEAR_DARK, clarity);
     float ceil_lin = pow(ceil_enc, 2.2);
     float gain = mix(DARK_GAIN, DARK_CLEAR_GAIN, clarity);
@@ -145,7 +147,7 @@ vec3 through_dark_glass(vec3 color, float bevel_edge) {
         // Compensate perceptual chroma loss when dark glass compresses bright
         // scenes (so bright sky stays smoked sapphire rather than flat grey).
         float compress = clamp(1.0 - target / max(clamped_lum, 1e-6), 0.0, 1.0);
-        float t_lum = max(dot(color, LUMINANCE), 0.0);
+        float t_lum = max(dot(color, luma), 0.0);
         float boost = 1.0 + 0.38 * compress * (1.0 - 0.35 * clarity);
         float t_least = min(min(color.r, color.g), color.b);
         if (t_least < t_lum)
@@ -242,7 +244,7 @@ vec4 refracted_at(vec2 pixel, float depth, vec2 normal) {
 // Restrained, razor-thin opposing specular hairline tinted lightly by the
 // glass body, with a subtle outer cut edge on bright backdrops and no inward
 // fog halo.
-vec3 optical_rim(vec3 rgb, float depth, vec2 normal, bool light) {
+vec3 optical_rim(vec3 rgb, float depth, vec2 normal, bool light, vec3 luma) {
     float px = max(scale, 1.0);
     float facing = dot(normal, LIGHT_DIR);
     float top_catch = pow(max(facing, 0.0), 2.2);
@@ -250,7 +252,7 @@ vec3 optical_rim(vec3 rgb, float depth, vec2 normal, bool light) {
     float corner_arc = 1.0 + 0.22 * abs(normal.x * normal.y);
     float rim_base = light ? 0.06 : 0.05;
     float lit = clamp((rim_base + (1.0 - rim_base) * (top_catch + bot_bounce)) * corner_arc, 0.0, 1.0);
-    float lum = dot(rgb, LUMINANCE);
+    float lum = dot(rgb, luma);
 
     // Subtle outer cut-edge separation: light glass keeps a delicate dark
     // edge at depth 0 before the specular hairline so it separates cleanly
@@ -306,15 +308,17 @@ float shape_coverage(vec2 p) {
 
 void main() {
     vec2 pixel = v_coords * blur_size;
+    vec3 luma = white < 0.0 ? BT2020_LUMINANCE : REC709_LUMINANCE;
+    float sdr_white = abs(white);
 #if defined(INSIDE)
     vec4 color = at(pixel);
     if (contrast > 1.5 && color.a > 0.0) {
-        vec3 sdr = through_light_glass(color.rgb / (color.a * white), 0.0);
-        float white_enc = white == 1.0 ? 1.0 : pow(max(white, 1e-6), 1.0 / 2.2);
+        vec3 sdr = through_light_glass(color.rgb / (color.a * sdr_white), 0.0, luma);
+        float white_enc = sdr_white == 1.0 ? 1.0 : pow(max(sdr_white, 1e-6), 1.0 / 2.2);
         color = vec4(sdr * white_enc * color.a, color.a) * alpha;
     } else {
         if (contrast > 0.5 && color.a > 0.0)
-            color = vec4(through_dark_glass(color.rgb / (color.a * white), 0.0) * white * color.a, color.a);
+            color = vec4(through_dark_glass(color.rgb / (color.a * sdr_white), 0.0, luma) * sdr_white * color.a, color.a);
         color = to_encoded(color) * alpha;
     }
 #else
@@ -353,16 +357,16 @@ void main() {
             : 0.0;
         bool is_light = contrast > 1.5;
         vec3 sdr = is_light
-            ? through_light_glass(color.rgb / (color.a * white), bevel_edge)
-            : pow(through_dark_glass(color.rgb / (color.a * white), bevel_edge), vec3(1.0 / 2.2));
+            ? through_light_glass(color.rgb / (color.a * sdr_white), bevel_edge, luma)
+            : pow(through_dark_glass(color.rgb / (color.a * sdr_white), bevel_edge, luma), vec3(1.0 / 2.2));
         if (draw_rim)
-            sdr = optical_rim(sdr, max(depth, 0.0), normal, is_light);
-        float white_enc = white == 1.0 ? 1.0 : pow(max(white, 1e-6), 1.0 / 2.2);
+            sdr = optical_rim(sdr, max(depth, 0.0), normal, is_light, luma);
+        float white_enc = sdr_white == 1.0 ? 1.0 : pow(max(sdr_white, 1e-6), 1.0 / 2.2);
         color = vec4(sdr * white_enc * color.a, color.a) * weight;
     } else if (draw_rim) {
-        float white_enc = white == 1.0 ? 1.0 : pow(max(white, 1e-6), 1.0 / 2.2);
-        vec3 sdr = pow(max(color.rgb / (color.a * white), 0.0), vec3(1.0 / 2.2));
-        sdr = optical_rim(sdr, max(depth, 0.0), normal, false);
+        float white_enc = sdr_white == 1.0 ? 1.0 : pow(max(sdr_white, 1e-6), 1.0 / 2.2);
+        vec3 sdr = pow(max(color.rgb / (color.a * sdr_white), 0.0), vec3(1.0 / 2.2));
+        sdr = optical_rim(sdr, max(depth, 0.0), normal, false, luma);
         color = vec4(sdr * white_enc * color.a, color.a) * weight;
     } else {
         color = to_encoded(color) * weight;

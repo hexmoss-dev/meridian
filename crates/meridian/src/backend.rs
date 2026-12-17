@@ -17,6 +17,7 @@ use std::{
 use anyhow::bail;
 
 use crate::{
+    color::Primaries,
     dmabuf::Feedback,
     geometry::{Physical, Size},
     outputs::{Mode, Output, gamma::Ramps},
@@ -390,6 +391,15 @@ impl Backend {
         }
     }
 
+    /// Whether a display's HDR or 10-bit capability changed during recovery
+    /// or swapchain fallback since last checked.
+    pub fn take_hdr_changed(&mut self) -> bool {
+        match self {
+            Self::Headless(_) | Self::Nested(_) => false,
+            Self::Tty(tty) => tty.take_hdr_changed(),
+        }
+    }
+
     /// When a frame drawn on an output at `now` would be shown, how its
     /// display refreshes, and the refresh's sequence, where a display says
     /// when it refreshes.
@@ -621,6 +631,14 @@ impl Backend {
         match self {
             Self::Headless(_) | Self::Nested(_) => Target::SDR,
             Self::Tty(tty) => tty.target(output),
+        }
+    }
+
+    /// The display's EDID color primaries, when valid and reported.
+    pub fn primaries(&self, output: &Output) -> Option<Primaries> {
+        match self {
+            Self::Headless(_) | Self::Nested(_) => None,
+            Self::Tty(tty) => tty.primaries(output),
         }
     }
 

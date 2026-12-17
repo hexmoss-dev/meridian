@@ -1229,6 +1229,9 @@ impl State {
                 gpu.assets.theme_icons.set_accent(accent);
                 self.backend.forget_contents();
                 self.tell_buffer_preferences();
+                self.backend.take_hdr_changed();
+                self.hdr_refresh();
+                self.tell_colors();
                 self.captures.refresh_constraints(self.backend.gpu());
                 self.gpu_recovery.on_recovered();
                 self.idle_warming.arm(now);

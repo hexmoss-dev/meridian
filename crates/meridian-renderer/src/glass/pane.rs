@@ -7,9 +7,11 @@ use meridian_vulkan::Texture;
 
 use crate::{
     OutputElement,
+    color::NamedPrimaries,
     geometry::{Logical, Physical, Rectangle, Transform},
     gpu::programs::{glass, glass_inside},
     scene::{Content, Draw, Element, History, Id, Input, Sampled},
+    target::Target,
 };
 
 /// What shows through glass is kept within reach of what goes over it.
@@ -267,6 +269,18 @@ impl Pane {
     /// Its edges and corners, and apart from them its inside, cheaper to
     /// draw.
     pub fn elements(self) -> Vec<OutputElement> {
+        self.elements_with_luma(false)
+    }
+
+    /// As [`Self::elements`], selecting BT.2020 luma weights when `target`
+    /// uses BT.2020 primaries.
+    pub fn elements_for(self, target: &Target) -> Vec<OutputElement> {
+        let bt2020 = target.description.named == Some(NamedPrimaries::Bt2020)
+            || target.description.primaries == NamedPrimaries::Bt2020.primaries();
+        self.elements_with_luma(bt2020)
+    }
+
+    fn elements_with_luma(self, bt2020: bool) -> Vec<OutputElement> {
         let geometry = self.shape.extent().to_i32_up();
         let origin = self.shape.rect.loc - self.area.loc.to_f64();
         let size = self.shape.rect.size;
@@ -282,7 +296,7 @@ impl Pane {
             bends_outward: if self.bend == Bend::Outward { 1.0 } else { 0.0 },
             scale: self.shape.scale.max(1.0) as f32,
             rimmed: if self.rimmed { 1.0 } else { 0.0 },
-            ..pane_params(
+            ..pane_params_in(
                 self.area.size.to_f64(),
                 (origin.x, origin.y),
                 (size.w, size.h),
@@ -290,6 +304,7 @@ impl Pane {
                 self.contrast,
                 self.clarity,
                 self.white,
+                bt2020,
             )
         };
         let (width, height) = self.blur.size();
@@ -402,11 +417,39 @@ pub fn pane_params(
     clarity: f32,
     white: f32,
 ) -> glass::Params {
+    pane_params_in(
+        blur,
+        origin,
+        size,
+        (radii, fade),
+        contrast,
+        clarity,
+        white,
+        false,
+    )
+}
+
+/// As [`pane_params`], using BT.2020 luma weights when `bt2020` is true.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors pane_params with an explicit BT.2020 luma flag"
+)]
+pub fn pane_params_in(
+    blur: crate::geometry::Size<f64, Physical>,
+    origin: (f64, f64),
+    size: (f64, f64),
+    (radii, fade): ([f64; 4], f64),
+    contrast: Contrast,
+    clarity: f32,
+    white: f32,
+    bt2020: bool,
+) -> glass::Params {
     let contrast: f32 = match contrast {
         Contrast::None => 0.0,
         Contrast::Dark => 1.0,
         Contrast::Light => 2.0,
     };
+    let white = if bt2020 { -white.abs() } else { white };
     glass::Params {
         blur_size: [blur.w as f32, blur.h as f32],
         shape_origin: [origin.0 as f32, origin.1 as f32],
@@ -1053,34 +1096,7 @@ mod tests {
     }
 
     fn expected_light_glass(linear: [f32; 3], clarity: f32, white: f32) -> [u8; 3] {
-        let enc = linear.map(|c| (c / white).clamp(0.0, 1.0).powf(1.0 / 2.2));
-        let el = 0.2126 * enc[0] + 0.7152 * enc[1] + 0.0722 * enc[2];
-        let floor_l = 0.79 + (0.60 - 0.79) * clarity;
-        let bright_veil = 0.14 + (0.04 - 0.14) * clarity;
-        let floor_curve = floor_l + 0.06 * el;
-        let bright_curve = el + (1.0 - el) * bright_veil;
-        let h = (0.14 - (floor_curve - bright_curve).abs()).max(0.0) / 0.14;
-        let target_l = floor_curve.max(bright_curve) + 0.25 * 0.14 * h * h;
-        let veil = if el < 0.9999 {
-            ((target_l - el) / (1.0 - el)).clamp(bright_veil, 1.0)
-        } else {
-            bright_veil
-        };
-        let lift = ((veil - bright_veil) / (floor_l - bright_veil).max(1e-4)).clamp(0.0, 1.0);
-        let sat_b = 1.14 + (1.06 - 1.14) * clarity;
-        let sat_d = 2.35 + (1.95 - 2.35) * clarity;
-        let mut sat = sat_b + (sat_d - sat_b) * lift;
-        let least = enc[0].min(enc[1]).min(enc[2]);
-        if least < el {
-            sat = sat.min(((el - 0.5 * least) / (el - least)).max(1.0));
-        }
-        let veil_rgb = [0.97, 0.98, 1.0];
-        let white_enc = white.max(1e-6).powf(1.0 / 2.2);
-        [0, 1, 2].map(|ch| {
-            let boosted = (el + sat * (enc[ch] - el)).clamp(0.0, 1.0);
-            let mixed = (boosted + (veil_rgb[ch] - boosted) * veil).clamp(0.0, 1.0);
-            (mixed * white_enc * 255.0).round() as u8
-        })
+        expected_light_glass_with_luma(linear, clarity, white, [0.2126, 0.7152, 0.0722])
     }
 
     fn sample_half_glass(
@@ -1210,6 +1226,89 @@ mod tests {
                 .and_then(|r| r.rgba())
                 .expect("reads");
             assert_eq!(px, vec![0, 0, 0, 0], "pixel ({x}, {y}) should exit to zero");
+        }
+    }
+
+    fn expected_light_glass_with_luma(
+        linear: [f32; 3],
+        clarity: f32,
+        white: f32,
+        luma: [f32; 3],
+    ) -> [u8; 3] {
+        let enc = linear.map(|c| (c / white).clamp(0.0, 1.0).powf(1.0 / 2.2));
+        let el = luma[0] * enc[0] + luma[1] * enc[1] + luma[2] * enc[2];
+        let floor_l = 0.79 + (0.60 - 0.79) * clarity;
+        let bright_veil = 0.14 + (0.04 - 0.14) * clarity;
+        let floor_curve = floor_l + 0.06 * el;
+        let bright_curve = el + (1.0 - el) * bright_veil;
+        let h = (0.14 - (floor_curve - bright_curve).abs()).max(0.0) / 0.14;
+        let target_l = floor_curve.max(bright_curve) + 0.25 * 0.14 * h * h;
+        let veil = if el < 0.9999 {
+            ((target_l - el) / (1.0 - el)).clamp(bright_veil, 1.0)
+        } else {
+            bright_veil
+        };
+        let lift = ((veil - bright_veil) / (floor_l - bright_veil).max(1e-4)).clamp(0.0, 1.0);
+        let sat_b = 1.14 + (1.06 - 1.14) * clarity;
+        let sat_d = 2.35 + (1.95 - 2.35) * clarity;
+        let mut sat = sat_b + (sat_d - sat_b) * lift;
+        let least = enc[0].min(enc[1]).min(enc[2]);
+        if least < el {
+            sat = sat.min(((el - 0.5 * least) / (el - least)).max(1.0));
+        }
+        let veil_rgb = [0.97, 0.98, 1.0];
+        let white_enc = white.max(1e-6).powf(1.0 / 2.2);
+        [0, 1, 2].map(|ch| {
+            let boosted = (el + sat * (enc[ch] - el)).clamp(0.0, 1.0);
+            let mixed = (boosted + (veil_rgb[ch] - boosted) * veil).clamp(0.0, 1.0);
+            (mixed * white_enc * 255.0).round() as u8
+        })
+    }
+
+    #[test]
+    fn bt2020_glass_uses_bt2020_luma_weights_while_sdr_keeps_rec709() {
+        const BT2020: [f32; 3] = [0.2627, 0.6780, 0.0593];
+        const REC709: [f32; 3] = [0.2126, 0.7152, 0.0722];
+        let mut renderer = renderer();
+        let cases: [([u16; 3], [f32; 3], f32, f32); 2] = [
+            ([0x3400, 0x0000, 0x0000], [0.25, 0.0, 0.0], 0.5, 0.25),
+            ([0x3c00, 0x0000, 0x0000], [1.0, 0.0, 0.0], 0.5, 1.0),
+        ];
+        for (halves, linear, clarity, white) in cases {
+            let expected_709 = expected_light_glass_with_luma(linear, clarity, white, REC709);
+            let expected_2020 = expected_light_glass_with_luma(linear, clarity, white, BT2020);
+            assert_ne!(
+                expected_709, expected_2020,
+                "test color must distinguish BT.2020 from Rec. 709"
+            );
+            for shader in [&glass::SHADER, &glass_inside::SHADER] {
+                let got_709 = sample_half_glass(
+                    &mut renderer,
+                    shader,
+                    [halves[0], halves[1], halves[2], 0x3c00],
+                    clarity,
+                    white,
+                );
+                let got_2020 = sample_half_glass(
+                    &mut renderer,
+                    shader,
+                    [halves[0], halves[1], halves[2], 0x3c00],
+                    clarity,
+                    -white,
+                );
+                for ch in 0..3 {
+                    assert!(
+                        got_709[ch].abs_diff(expected_709[ch]) <= 1,
+                        "{} Rec. 709 white={white} ch={ch}: got {got_709:?}, expected {expected_709:?}",
+                        shader.name
+                    );
+                    assert!(
+                        got_2020[ch].abs_diff(expected_2020[ch]) <= 1,
+                        "{} BT.2020 white={white} ch={ch}: got {got_2020:?}, expected {expected_2020:?}",
+                        shader.name
+                    );
+                }
+            }
         }
     }
 }

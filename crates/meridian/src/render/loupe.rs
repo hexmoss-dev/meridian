@@ -3,6 +3,7 @@
 //! beside the pointer. And the one over text a finger selects: the text
 //! there larger in a pill with a card's rim and shadow.
 
+use meridian_kms::drm::buffer::DrmFourcc;
 use meridian_vulkan::{Renderer, Texture, VulkanError};
 
 use super::{
@@ -15,7 +16,10 @@ use super::{
 use crate::{
     geometry::{Logical, Physical, Point, Rectangle, Scale, Size, Transform},
     glass::CardGlass,
-    renderer::{self, programs::loupe},
+    renderer::{
+        self,
+        programs::{loupe, loupe_converted},
+    },
     scene::{self, Draw, Element, Id, Input},
     settings::Look,
     text_loupe::View,
@@ -27,20 +31,21 @@ const RADIUS: f64 = 20.0;
 const GAP: f64 = 24.0;
 
 /// The loupe for a pointer on the pixel `picked` of an output `output_size`
-/// large, shown at `scale`, over what `elements` draw, the cursor left out:
-/// none where nothing could be drawn.
+/// large, shown at `scale` in `target`, over SDR-mapped `elements`, the
+/// cursor left out: none where nothing could be drawn.
 pub fn element(
     renderer: &mut Renderer,
     elements: &[OutputElement],
     picked: Point<i32, Physical>,
     output_size: Size<i32, Physical>,
     scale: Scale<f64>,
+    target: &Target,
 ) -> Option<OutputElement> {
     let around = Rectangle::new(
         picked - Point::from((TEXELS / 2, TEXELS / 2)),
         Size::from((TEXELS, TEXELS)),
     );
-    let texture = pixels_around(renderer, elements, around)
+    let texture = pixels_around(renderer, elements, around, DrmFourcc::Abgr8888)
         .inspect_err(|error| {
             if !error.is_device_lost() {
                 tracing::warn!("no loupe: {error}");
@@ -66,18 +71,38 @@ pub fn element(
     )
     .to_i32_round();
     let shown = geometry.size.to_f64();
-    let params = loupe::Params {
-        texels: [TEXELS as f32, TEXELS as f32],
-        size: [shown.w as f32, shown.h as f32],
-        radius: (RADIUS * scale.x) as f32,
+    let texels = [TEXELS as f32, TEXELS as f32];
+    let extent = [shown.w as f32, shown.h as f32];
+    let radius = (RADIUS * scale.x) as f32;
+    let input = Input::Texture(whole(&texture));
+    let draw = match target.sdr {
+        Some(conversion) => Draw::effect(
+            &loupe_converted::SHADER,
+            &loupe_converted::Params {
+                texels,
+                size: extent,
+                radius,
+                tf: conversion.transfer.0,
+                tf_power: conversion.transfer.1,
+                source_lum: conversion.source,
+                output_lum: conversion.output,
+                to_output: conversion.to_output(),
+            },
+            input,
+        ),
+        None => Draw::effect(
+            &loupe::SHADER,
+            &loupe::Params {
+                texels,
+                size: extent,
+                radius,
+            },
+            input,
+        ),
     };
     // Drawn anew each frame, as what is under the pointer and where it is
     // change.
-    Some(Element::new(
-        Id::new(),
-        geometry,
-        Draw::effect(&loupe::SHADER, &params, Input::Texture(whole(&texture))),
-    ))
+    Some(Element::new(Id::new(), geometry, draw))
 }
 
 /// The loupe over text as `view` has it, on an output whose layout starts
@@ -101,7 +126,12 @@ pub fn text_elements(
     let local =
         |rect: Rectangle<f64, Logical>| Rectangle::new(rect.loc - origin.to_f64(), rect.size);
     let around = local(view.source).to_physical(scale).to_i32_round();
-    let texture = pixels_around(renderer, elements, around)
+    let fourcc = if *target == Target::SDR {
+        DrmFourcc::Abgr8888
+    } else {
+        DrmFourcc::Abgr16161616f
+    };
+    let texture = pixels_around(renderer, elements, around, fourcc)
         .inspect_err(|error| {
             if !error.is_device_lost() {
                 tracing::warn!("no loupe over the text: {error}");
@@ -150,13 +180,14 @@ fn pixels_around(
     renderer: &mut Renderer,
     elements: &[OutputElement],
     around: Rectangle<i32, Physical>,
+    fourcc: DrmFourcc,
 ) -> Result<Texture, VulkanError> {
     let offset = Point::from((-around.loc.x, -around.loc.y));
     let shown: Vec<OutputElement> = elements
         .iter()
         .map(|element| element.clone().moved(offset))
         .collect();
-    let texture = renderer::texture(renderer, "loupe", (around.size.w, around.size.h))?;
+    let texture = renderer::texture_of(renderer, "loupe", fourcc, (around.size.w, around.size.h))?;
     scene::draw_into(
         renderer,
         &texture,

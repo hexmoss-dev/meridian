@@ -13,6 +13,7 @@ use std::{
 
 use foldhash::HashMap;
 
+use meridian_kms::drm::buffer::DrmFourcc;
 use meridian_vulkan::{Renderer, Texture, VulkanError};
 use wayland_server::{Resource, protocol::wl_surface::WlSurface};
 
@@ -98,12 +99,13 @@ impl Panes {
         needed: Rectangle<i32, Physical>,
         whole: Rectangle<i32, Physical>,
         blur: (u32, f32),
+        fourcc: DrmFourcc,
     ) -> Result<(), VulkanError> {
         let kept = self
             .surfaces
             .get_mut(&key)
             .map(|glazed| &mut glazed.backdrop)
-            .filter(|backdrop| (backdrop.halvings, backdrop.spread) == blur);
+            .filter(|backdrop| matches_backdrop(backdrop, blur, fourcc));
         if let Some(backdrop) = kept {
             if backdrop.area.contains_rect(needed) && whole.contains_rect(backdrop.area) {
                 return Ok(());
@@ -116,16 +118,17 @@ impl Panes {
             }
         }
         let outgrew = self.surfaces.get(&key).is_some_and(|glazed| {
-            (glazed.backdrop.halvings, glazed.backdrop.spread) == blur
+            matches_backdrop(&glazed.backdrop, blur, fourcc)
                 && !glazed.backdrop.area.contains_rect(needed)
         });
-        let backdrop = if let Some(backdrop) = self.spare_for(needed, whole, blur) {
+        let backdrop = if let Some(backdrop) = self.spare_for(needed, whole, blur, fourcc) {
             backdrop
         } else {
-            Backdrop::new(
+            Backdrop::with_format(
                 renderer,
                 backdrop_area(needed, whole, blur.0, outgrew),
                 blur,
+                fourcc,
             )?
         };
         let glazed = Glazed {
@@ -145,15 +148,21 @@ impl Panes {
         needed: Rectangle<i32, Physical>,
         whole: Rectangle<i32, Physical>,
         blur: (u32, f32),
+        fourcc: DrmFourcc,
     ) -> Option<Backdrop> {
         let (backdrop, _) = self.spare.take_if(|(spare, _)| {
-            (spare.halvings, spare.spread) == blur
+            matches_backdrop(spare, blur, fourcc)
                 && spare.area.contains_rect(needed)
                 && whole.contains_rect(spare.area)
                 && pixels(spare.area) <= 2 * pixels(needed)
         })?;
         Some(backdrop)
     }
+}
+
+fn matches_backdrop(backdrop: &Backdrop, blur: (u32, f32), fourcc: DrmFourcc) -> bool {
+    (backdrop.halvings, backdrop.spread) == blur
+        && backdrop.behind().0.format().fourcc == fourcc as u32
 }
 
 fn backdrop_area(
@@ -706,7 +715,14 @@ fn glaze(
     if renderer.device_lost() {
         return 0;
     }
-    if let Err(error) = panes.fit(renderer, key, needed, whole, (halvings, spread)) {
+    if let Err(error) = panes.fit(
+        renderer,
+        key,
+        needed,
+        whole,
+        (halvings, spread),
+        backdrop_fourcc(target),
+    ) {
         if !error.is_device_lost() {
             tracing::warn!("cannot draw glass: {error}");
         }
@@ -734,10 +750,40 @@ fn glaze(
         .behinds
         .resize_with(placed.len().max(glazed.behinds.len()), Id::new);
     // Topmost first, and a shape added later is over those before it.
-    let backdrop = &glazed.backdrop;
     let can_cull_behind =
         placed.len() == 1 && behind == index + 1 && clear[3] >= 1.0 && *target == Target::SDR;
-    let panes: Vec<OutputElement> = placed
+    let panes: Vec<OutputElement> = pane_elements(
+        glazed,
+        &placed,
+        &glass,
+        (optics, refraction),
+        (target, can_cull_behind),
+    )
+    .into_iter()
+    .map(bound)
+    .collect();
+    let added = panes.len();
+    elements.splice(index + 1..=index, panes);
+    added
+}
+
+fn backdrop_fourcc(target: &Target) -> DrmFourcc {
+    if *target == Target::SDR {
+        DrmFourcc::Abgr8888
+    } else {
+        DrmFourcc::Abgr16161616f
+    }
+}
+
+fn pane_elements(
+    glazed: &Glazed,
+    placed: &[Placed],
+    glass: &Glass,
+    (optics, refraction): (Optics, f32),
+    (target, can_cull_behind): (&Target, bool),
+) -> Vec<OutputElement> {
+    let backdrop = &glazed.backdrop;
+    placed
         .iter()
         .zip(glazed.ids.iter().zip(&glazed.insides).zip(&glazed.behinds))
         .rev()
@@ -762,14 +808,9 @@ fn glaze(
                 rimmed: glass.bends && glass.contrast != Contrast::None,
                 behind: sharp_behind,
             }
-            .elements()
-            .into_iter()
-            .map(bound)
+            .elements_for(target)
         })
-        .collect();
-    let added = panes.len();
-    elements.splice(index + 1..=index, panes);
-    added
+        .collect()
 }
 
 fn find(surface: &WlSurface, elements: &[OutputElement]) -> Option<Found> {
@@ -1007,10 +1048,24 @@ mod tests {
         let short = Rectangle::new((0, 200).into(), (400, 200).into());
 
         panes
-            .fit(&mut renderer, key, tall, tall, (4, 1.0))
+            .fit(
+                &mut renderer,
+                key,
+                tall,
+                tall,
+                (4, 1.0),
+                DrmFourcc::Abgr8888,
+            )
             .expect("tall fit");
         panes
-            .fit(&mut renderer, key, short, short, (4, 1.0))
+            .fit(
+                &mut renderer,
+                key,
+                short,
+                short,
+                (4, 1.0),
+                DrmFourcc::Abgr8888,
+            )
             .expect("shrunk fit");
         let kept_area = panes.surfaces[&key].backdrop.area;
         assert!(
@@ -1022,12 +1077,106 @@ mod tests {
         panes.keep(spare, Instant::now());
         let second = Id::new();
         panes
-            .fit(&mut renderer, second, short, short, (4, 1.0))
+            .fit(
+                &mut renderer,
+                second,
+                short,
+                short,
+                (4, 1.0),
+                DrmFourcc::Abgr8888,
+            )
             .expect("spare fit");
         let second_area = panes.surfaces[&second].backdrop.area;
         assert!(
             short.contains_rect(second_area),
             "reused spare backdrop {second_area:?} extends outside surface clip {short:?}"
+        );
+    }
+
+    #[test]
+    fn hdr_target_allocates_fp16_backdrop_and_recreates_on_target_switch() {
+        use crate::{color::Description, scene::Draw};
+
+        let mut renderer = renderer::open(None, false).expect("software Vulkan renderer");
+        let whole = Rectangle::from_size((256, 256).into());
+        let rect = Rectangle::new((32.0, 32.0).into(), (128.0, 128.0).into());
+        let placed = Placed {
+            rect,
+            radii: [12.0; 4],
+            opacity: 1.0,
+            fade: 0.0,
+            scale: 1.0,
+            at_edge: [false; 4],
+        };
+        let key = Id::new();
+        let bg = Id::new();
+        let make_scene = || {
+            (
+                vec![Found {
+                    index: 0,
+                    behind: 1,
+                    glass: Glass {
+                        shapes: Vec::new(),
+                        contrast: Contrast::Dark,
+                        frost: 2,
+                        bends: false,
+                    },
+                    placed: vec![placed],
+                    room: None,
+                    within: None,
+                }],
+                vec![
+                    OutputElement::new(key, rect.to_i32_up(), Draw::Solid([0.0; 4])),
+                    OutputElement::new(bg, whole, Draw::Solid([0.2, 0.3, 0.4, 1.0])),
+                ],
+            )
+        };
+
+        let mut panes = Panes::default();
+        let hdr = Target::of(Description::hdr(0.01, 1000.0, 203.0));
+        let (found, mut elements) = make_scene();
+        glaze_all(
+            &mut renderer,
+            (&hdr, whole, 1.0),
+            found,
+            ([0.0, 0.0, 0.0, 1.0], Optics::default()),
+            &mut panes,
+            &mut elements,
+        );
+        assert_eq!(
+            panes.surfaces[&key].backdrop.behind().0.format().fourcc,
+            DrmFourcc::Abgr16161616f as u32,
+            "HDR glass backdrop must use 16-bit floating point"
+        );
+
+        let (found, mut elements) = make_scene();
+        glaze_all(
+            &mut renderer,
+            (&Target::SDR, whole, 1.0),
+            found,
+            ([0.0, 0.0, 0.0, 1.0], Optics::default()),
+            &mut panes,
+            &mut elements,
+        );
+        assert_eq!(
+            panes.surfaces[&key].backdrop.behind().0.format().fourcc,
+            DrmFourcc::Abgr8888 as u32,
+            "switching back to SDR must recreate 8-bit glass backdrop"
+        );
+
+        let (found, mut elements) = make_scene();
+        glaze_all(
+            &mut renderer,
+            (&hdr, whole, 1.0),
+            found,
+            ([0.0, 0.0, 0.0, 1.0], Optics::default()),
+            &mut panes,
+            &mut elements,
+        );
+        assert_eq!(
+            panes.surfaces[&key].backdrop.behind().0.format().fourcc,
+            DrmFourcc::Abgr16161616f as u32,
+            "switching back to HDR must not reuse SDR spare or backdrop"
         );
     }
 }

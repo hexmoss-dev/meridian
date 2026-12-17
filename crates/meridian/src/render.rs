@@ -2128,12 +2128,8 @@ fn conversions(root: &WlSurface, target: &Target) -> Vec<(Id, Conversion)> {
         &(),
         |_, _, ()| TraversalAction::DoChildren(()),
         |_, states, ()| {
-            let description = states
-                .cached_state
-                .get::<SurfaceColor>()
-                .current()
-                .description;
-            if let Some(conversion) = target.conversion(description.as_ref()) {
+            let color = *states.cached_state.get::<SurfaceColor>().current();
+            if let Some(conversion) = color.conversion(target) {
                 found.push((scene::surface_id_of(states), conversion));
             }
         },
