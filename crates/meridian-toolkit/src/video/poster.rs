@@ -10,7 +10,7 @@ use meridian_media::{
 };
 use rustix::event::{PollFd, PollFlags, poll};
 
-use super::{VideoError, worker};
+use super::{VideoError, fallback, worker};
 use crate::error::ArcError;
 
 /// Maximum time spent waiting for an asynchronous hardware decoder (V4L2 M2M)
@@ -83,8 +83,21 @@ impl PosterFrame {
 /// # Errors
 /// When the file cannot be demuxed or decoded by any available decoder.
 pub fn extract_poster(path: impl AsRef<Path>) -> Result<PosterFrame, VideoError> {
-    let (index, mut file) =
-        MediaIndex::open(path).map_err(|err| VideoError::Media(ArcError::new(err)))?;
+    let path = path.as_ref();
+    let (index, mut file) = match MediaIndex::open(path) {
+        Ok(opened) => opened,
+        Err(err) => {
+            if fallback::should_fallback_to_avformat(&err) {
+                match fallback::extract_avformat_poster(path) {
+                    Ok(poster) => return Ok(poster),
+                    Err(fb_err) => {
+                        tracing::debug!(%fb_err, "libavformat poster fallback failed");
+                    }
+                }
+            }
+            return Err(VideoError::Media(ArcError::new(err)));
+        }
+    };
     if index.video.samples.is_empty() {
         return Err(VideoError::NoFrames);
     }
@@ -98,6 +111,10 @@ pub fn extract_poster(path: impl AsRef<Path>) -> Result<PosterFrame, VideoError>
     };
     if let Some(poster) = try_hardware_poster(&index, &mut file, size)? {
         return Ok(poster);
+    }
+    match fallback::extract_avformat_poster(path) {
+        Ok(poster) => return Ok(poster),
+        Err(fb_err) => tracing::debug!(%fb_err, "libavformat poster fallback failed"),
     }
     Err(cpu_err)
 }
@@ -126,15 +143,18 @@ fn try_hardware_poster(
         return Ok(None);
     };
     let largest = index.video.largest_packet_bytes();
-    if let Ok(mut v4l2) = meridian_media::decode::v4l2::V4l2::open(nal_codec, size, largest)
-        && let Ok(poster) = decode_first_poster(&mut v4l2, index, file)
-    {
-        return Ok(Some(poster));
-    }
     let mut first_packet = Vec::new();
     index
         .read_video_packet(file, 0, true, &mut first_packet)
         .map_err(|err| VideoError::Media(ArcError::new(err)))?;
+    let v4l2_compatible =
+        meridian_media::nal::annex_b_is_8bit_420(nal_codec, &first_packet) != Some(false);
+    if v4l2_compatible
+        && let Ok(mut v4l2) = meridian_media::decode::v4l2::V4l2::open(nal_codec, size, largest)
+        && let Ok(poster) = decode_first_poster(&mut v4l2, index, file)
+    {
+        return Ok(Some(poster));
+    }
     if let Some(mut vulkan) = worker::open_vulkan_decoder(
         nal_codec,
         &first_packet,
@@ -578,5 +598,74 @@ mod tests {
             &idle,
             Instant::now() + Duration::from_millis(30)
         ));
+    }
+
+    #[test]
+    fn extract_poster_falls_back_to_libavformat_for_avi_and_mpeg_ts() {
+        if !meridian_media::avformat::available() {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        let avi = dir.path().join("green.avi");
+        if fallback::ffmpeg_clip(
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=green:s=64x48:d=0.3:r=25",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000:duration=0.3",
+                "-c:v",
+                "mpeg4",
+                "-c:a",
+                "mp2",
+            ],
+            &avi,
+        ) {
+            assert!(
+                MediaIndex::open(&avi).is_err(),
+                "AVI must use fallback demuxer"
+            );
+            let poster = extract_poster(&avi).expect("extract AVI poster");
+            assert_eq!((poster.width, poster.height), (64, 48));
+            assert!(poster.duration >= Duration::from_millis(200));
+            assert_eq!(poster.rgba.len(), 64 * 48 * 4);
+            assert!(poster.rgba[1] > poster.rgba[0] && poster.rgba[1] > poster.rgba[2]);
+            let png = poster.to_png().expect("encode AVI poster PNG");
+            assert_eq!(meridian_picture::dimensions(&png), Some((64, 48)));
+        }
+
+        let ts = dir.path().join("blue.ts");
+        if fallback::ffmpeg_clip(
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=blue:s=64x48:d=0.3:r=25",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000:duration=0.3",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+            ],
+            &ts,
+        ) {
+            assert!(
+                MediaIndex::open(&ts).is_err(),
+                "MPEG-TS must use fallback demuxer"
+            );
+            let poster = extract_poster(&ts).expect("extract MPEG-TS poster");
+            assert_eq!((poster.width, poster.height), (64, 48));
+            assert_eq!(poster.rgba.len(), 64 * 48 * 4);
+            assert!(poster.rgba[2] > poster.rgba[0] && poster.rgba[2] > poster.rgba[1]);
+        }
     }
 }

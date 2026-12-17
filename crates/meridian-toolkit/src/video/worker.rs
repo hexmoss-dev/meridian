@@ -25,6 +25,8 @@ use meridian_media::{
 };
 use rustix::event::{PollFd, PollFlags, poll};
 
+#[cfg(feature = "streaming")]
+use super::fallback::{CompanionAudio, combine_buffering};
 use super::{
     AudioTrackInfo, QualityInfo, VideoError,
     subtitles::{SubtitleBank, SubtitleTrackInfo},
@@ -323,27 +325,42 @@ pub(super) fn clamp_volume(volume: f32) -> f32 {
     }
 }
 
+pub(super) fn format_audio_track_info(
+    index: usize,
+    title: Option<&str>,
+    language: Option<&str>,
+    codec: String,
+    channels: u8,
+) -> AudioTrackInfo {
+    let base = match (title, language) {
+        (Some(title), Some(lang)) if !title.is_empty() && !lang.is_empty() => {
+            format!("{title} ({lang})")
+        }
+        (Some(title), _) if !title.is_empty() => title.to_owned(),
+        (_, Some(lang)) if !lang.is_empty() => lang.to_owned(),
+        _ => format!("Track {}", index + 1),
+    };
+    AudioTrackInfo {
+        index,
+        label: format!("{base} · {codec}"),
+        language: language.map(str::to_owned),
+        codec,
+        channels,
+    }
+}
+
 pub(super) fn describe_audio_tracks(tracks: &[AudioTrack]) -> Vec<AudioTrackInfo> {
     tracks
         .iter()
         .enumerate()
         .map(|(index, track)| {
-            let codec = track.codec.name().to_owned();
-            let base = match (&track.title, &track.language) {
-                (Some(title), Some(lang)) if !title.is_empty() && !lang.is_empty() => {
-                    format!("{title} ({lang})")
-                }
-                (Some(title), _) if !title.is_empty() => title.clone(),
-                (_, Some(lang)) if !lang.is_empty() => lang.clone(),
-                _ => format!("Track {}", index + 1),
-            };
-            AudioTrackInfo {
+            format_audio_track_info(
                 index,
-                label: format!("{base} · {codec}"),
-                language: track.language.clone(),
-                codec,
-                channels: track.channels,
-            }
+                track.title.as_deref(),
+                track.language.as_deref(),
+                track.codec.name().to_owned(),
+                track.channels,
+            )
         })
         .collect()
 }
@@ -353,6 +370,48 @@ pub(super) struct RunOptions {
     pub start_at: Duration,
     pub auto_play: bool,
     pub worker_gen: u64,
+}
+
+pub(super) enum ActiveDecoder {
+    Hardware(Box<dyn Decoder>),
+    Cpu(CpuDecoder),
+}
+
+impl ActiveDecoder {
+    pub(super) fn as_decoder(&self) -> &dyn Decoder {
+        match self {
+            Self::Hardware(dec) => &**dec,
+            Self::Cpu(dec) => dec,
+        }
+    }
+
+    pub(super) fn as_decoder_mut(&mut self) -> &mut dyn Decoder {
+        match self {
+            Self::Hardware(dec) => &mut **dec,
+            Self::Cpu(dec) => dec,
+        }
+    }
+
+    pub(super) fn is_hardware(&self) -> bool {
+        matches!(self, Self::Hardware(_))
+    }
+
+    pub(super) fn reset_cpu(&mut self) -> bool {
+        if let Self::Cpu(cpu) = self {
+            cpu.reset();
+            true
+        } else {
+            false
+        }
+    }
+
+    #[cfg(feature = "streaming")]
+    pub(super) fn into_boxed(self) -> Box<dyn Decoder> {
+        match self {
+            Self::Hardware(dec) => dec,
+            Self::Cpu(dec) => Box::new(dec),
+        }
+    }
 }
 
 pub(super) struct PlaybackCore {
@@ -368,6 +427,7 @@ pub(super) struct PlaybackCore {
     pub(super) audio_decoder: Option<AudioDecoder>,
     pub(super) audio_output: Option<AudioOutput>,
     pending_frame: Option<(usize, u64)>,
+    pub(super) has_presented_frame: bool,
     pub(super) playing: bool,
     pub(super) stopped: bool,
     pub(super) eof_flushed: bool,
@@ -404,6 +464,7 @@ impl PlaybackCore {
             audio_decoder: None,
             audio_output: None,
             pending_frame: None,
+            has_presented_frame: false,
             playing: false,
             stopped: false,
             eof_flushed: false,
@@ -481,6 +542,90 @@ impl PlaybackCore {
         }
         self.set_error(error.to_string());
     }
+
+    pub(super) fn audio_needs_samples(&self) -> bool {
+        self.audio_decoder.is_some()
+            && self
+                .audio_output
+                .as_ref()
+                .is_some_and(|out| out.queued_duration() < AUDIO_LEAD_TARGET)
+    }
+
+    pub(super) fn decode_and_push_audio(&mut self, packet: &[u8]) {
+        let Some(decoder) = self.audio_decoder.as_mut() else {
+            return;
+        };
+        self.pcm_buf.clear();
+        if decoder.decode(packet, &mut self.pcm_buf).is_err() || self.pcm_buf.is_empty() {
+            return;
+        }
+        let fallback_pos = self.clock.position(Instant::now());
+        self.sync_audio_output_format(fallback_pos);
+        if let Some(output) = &self.audio_output {
+            output.push(&self.pcm_buf);
+        }
+    }
+
+    fn sync_audio_output_format(&mut self, fallback_pos: Duration) {
+        let (Some(decoder), Some(output)) = (&self.audio_decoder, &self.audio_output) else {
+            return;
+        };
+        let rate = decoder.sample_rate();
+        let channels = decoder.channels();
+        if output.sample_rate() == rate && output.channels() == channels {
+            return;
+        }
+        let pos = if output.is_clock_active() {
+            output.position()
+        } else {
+            fallback_pos
+        };
+        let muted = output.is_muted();
+        let volume = output.volume();
+        let speed = output.rate();
+        self.audio_output = None;
+        match AudioOutput::start(&self.media_name, rate, channels, !self.playing) {
+            Ok(reopened) => {
+                reopened.set_muted(muted);
+                reopened.set_volume(volume);
+                reopened.set_rate(speed);
+                reopened.reset(pos);
+                self.audio_output = Some(reopened);
+            }
+            Err(error) => {
+                tracing::warn!("PipeWire audio reopen ({rate} Hz, {channels} ch) failed: {error}");
+                if self.is_active() {
+                    self.shared.has_audio.store(false, Ordering::Release);
+                    self.signal();
+                }
+            }
+        }
+    }
+
+    pub(super) fn install_audio_track(
+        &mut self,
+        active: Option<usize>,
+        decoder: Option<AudioDecoder>,
+        output: Option<AudioOutput>,
+        pos: Duration,
+    ) {
+        self.audio_decoder = decoder;
+        self.audio_output = output;
+        if let Some(audio_dec) = &mut self.audio_decoder {
+            audio_dec.reset();
+        }
+        if let Some(audio_out) = &self.audio_output {
+            audio_out.reset(pos);
+            audio_out.set_paused(!self.playing);
+        }
+        if self.is_active() {
+            self.shared
+                .has_audio
+                .store(self.audio_output.is_some(), Ordering::Release);
+            self.shared.set_active_audio_track(active);
+            self.signal();
+        }
+    }
 }
 
 pub(super) trait PlaybackBackend {
@@ -500,6 +645,12 @@ pub(super) trait PlaybackBackend {
         scrub_gen: Option<u64>,
     ) -> bool;
     fn select_audio_track(&mut self, core: &mut PlaybackCore, track_idx: usize, pos: Duration);
+    /// Attempts a one-time fallback from hardware decode to CPU decode after a
+    /// runtime hardware rejection (such as 10-bit profile, unsupported level, or
+    /// resolution limit). Returns `true` if decoding should retry on the CPU.
+    fn fallback_to_cpu(&mut self, _core: &mut PlaybackCore) -> bool {
+        false
+    }
     #[cfg(feature = "streaming")]
     fn select_quality(
         &mut self,
@@ -962,6 +1113,17 @@ impl<B: PlaybackBackend> PlaybackRunner<B> {
         }
     }
 
+    fn flush_decoder_eof(&mut self) -> bool {
+        self.core.eof_flushed = true;
+        if let Some(dec) = self.backend.decoder_mut()
+            && let Err(error) = dec.flush()
+        {
+            self.core.record_decode_error(&error);
+            return self.backend.fallback_to_cpu(&mut self.core);
+        }
+        true
+    }
+
     pub(super) fn decode_next_frame(&mut self) -> Option<(usize, u64)> {
         loop {
             if self.should_abort_decode() {
@@ -970,26 +1132,30 @@ impl<B: PlaybackBackend> PlaybackRunner<B> {
             self.reclaim_released();
             match self.take_decoded_frame() {
                 TakeOutcome::Frame(slot, pts_us) => return Some((slot, pts_us)),
+                TakeOutcome::Failed if self.backend.fallback_to_cpu(&mut self.core) => continue,
                 TakeOutcome::Failed => return None,
                 TakeOutcome::Pending => {}
             }
             if !self.core.eof_flushed {
                 match self.backend.feed_next_video(&mut self.core) {
                     FeedOutcome::Accepted => continue,
-                    FeedOutcome::Failed => return None,
-                    FeedOutcome::EndOfInput => {
-                        self.core.eof_flushed = true;
-                        if let Some(dec) = self.backend.decoder_mut()
-                            && let Err(error) = dec.flush()
-                        {
-                            self.core.record_decode_error(&error);
-                            return None;
-                        }
-                        continue;
-                    }
+                    FeedOutcome::Failed if self.backend.fallback_to_cpu(&mut self.core) => continue,
+                    FeedOutcome::EndOfInput if self.flush_decoder_eof() => continue,
+                    FeedOutcome::Failed | FeedOutcome::EndOfInput => return None,
                 }
             }
-            return self.drain_eof_frame();
+            if let Some(frame) = self.drain_eof_frame() {
+                return Some(frame);
+            }
+            if !self.core.has_presented_frame
+                && !self.core.stopped
+                && self.core.is_active()
+                && !self.has_queued_seek()
+                && self.backend.fallback_to_cpu(&mut self.core)
+            {
+                continue;
+            }
+            return None;
         }
     }
 
@@ -1010,6 +1176,7 @@ impl<B: PlaybackBackend> PlaybackRunner<B> {
             }
             return;
         }
+        self.core.has_presented_frame = true;
         self.backend.before_push_slot(&self.core, slot);
         let Some(dec) = self.backend.decoder_mut() else {
             return;
@@ -1047,33 +1214,54 @@ pub(super) fn poll_decoder(decoder: &dyn Decoder, timeout: Duration) -> PollOutc
 struct ContainerBackend<R: MediaStream> {
     index: MediaIndex,
     stream: R,
-    decoder: Box<dyn Decoder>,
+    decoder: ActiveDecoder,
+    hw_disabled: bool,
     audio_track: Option<usize>,
     video_cursor: usize,
+    last_keyframe_cursor: usize,
     audio_cursor: usize,
+    #[cfg(feature = "streaming")]
+    companion_audio: Option<CompanionAudio<R>>,
     packet_buf: Vec<u8>,
     audio_buf: Vec<u8>,
 }
 
 impl<R: MediaStream> ContainerBackend<R> {
+    fn open_cpu_decoder(&self) -> Result<CpuDecoder, VideoError> {
+        let size = (self.index.video.width, self.index.video.height);
+        Ok(CpuDecoder::open(self.index.video.codec, size)
+            .map_err(|err| VideoError::Decode(ArcError::new(err)))?
+            .with_auto_resize(true))
+    }
+
     fn reopen_decoder_at(
         &mut self,
         core: &mut PlaybackCore,
         key_idx: usize,
         scrub_gen: Option<u64>,
     ) -> bool {
-        if let Err(error) =
-            self.index
-                .read_video_packet(&mut self.stream, key_idx, true, &mut self.packet_buf)
-        {
-            tracing::warn!("seek read failed: {error}");
-            core.playing = false;
-            core.finish_scrub(scrub_gen);
-            core.set_error(error.to_string());
-            return false;
+        if self.decoder.reset_cpu() {
+            core.bump_decoder_gen();
+            return true;
         }
-        match open_hardware_first(&self.index, &self.packet_buf) {
+        let opened = if self.hw_disabled {
+            self.open_cpu_decoder().map(ActiveDecoder::Cpu)
+        } else {
+            if let Err(error) =
+                self.index
+                    .read_video_packet(&mut self.stream, key_idx, true, &mut self.packet_buf)
+            {
+                tracing::warn!("seek read failed: {error}");
+                core.playing = false;
+                core.finish_scrub(scrub_gen);
+                core.set_error(error.to_string());
+                return false;
+            }
+            open_hardware_first(&self.index, &self.packet_buf)
+        };
+        match opened {
             Ok(decoder) => {
+                self.hw_disabled |= !decoder.is_hardware();
                 self.decoder = decoder;
                 core.bump_decoder_gen();
                 true
@@ -1096,7 +1284,15 @@ impl<R: MediaStream> ContainerBackend<R> {
         clamped: Duration,
     ) {
         self.video_cursor = key_idx;
+        self.last_keyframe_cursor = key_idx;
         core.eof_flushed = false;
+        #[cfg(feature = "streaming")]
+        if let Some(companion) = &mut self.companion_audio {
+            companion.seek(clamped);
+        } else if let Some(audio) = self.audio_track.and_then(|idx| self.index.audio.get(idx)) {
+            self.audio_cursor = audio.sample_index_at(clamped);
+        }
+        #[cfg(not(feature = "streaming"))]
         if let Some(audio) = self.audio_track.and_then(|idx| self.index.audio.get(idx)) {
             self.audio_cursor = audio.sample_index_at(clamped);
         }
@@ -1116,11 +1312,11 @@ impl<R: MediaStream> PlaybackBackend for ContainerBackend<R> {
     }
 
     fn decoder(&self) -> Option<&dyn Decoder> {
-        Some(&*self.decoder)
+        Some(self.decoder.as_decoder())
     }
 
     fn decoder_mut(&mut self) -> Option<&mut (dyn Decoder + '_)> {
-        Some(&mut *self.decoder)
+        Some(self.decoder.as_decoder_mut())
     }
 
     fn has_more_video(&self) -> bool {
@@ -1128,36 +1324,56 @@ impl<R: MediaStream> PlaybackBackend for ContainerBackend<R> {
     }
 
     fn audio_at_eof(&self) -> bool {
+        #[cfg(feature = "streaming")]
+        if let Some(companion) = &self.companion_audio {
+            return companion.audio_at_eof();
+        }
         self.audio_track
             .and_then(|idx| self.index.audio.get(idx))
             .is_none_or(|track| self.audio_cursor >= track.samples.len())
     }
 
     fn resync_audio_to(&mut self, wall: Duration) {
+        #[cfg(feature = "streaming")]
+        if let Some(companion) = &mut self.companion_audio {
+            companion.resync_to(wall);
+            return;
+        }
         if let Some(audio) = self.audio_track.and_then(|idx| self.index.audio.get(idx)) {
             self.audio_cursor = audio.sample_index_at(wall);
         }
     }
 
     fn update_buffering(&mut self, core: &PlaybackCore) {
-        if let Some((buffering, buffered)) = self.stream.buffering_snapshot(self.index.duration()) {
+        let dur = self.index.duration();
+        let primary = self.stream.buffering_snapshot(dur);
+        #[cfg(feature = "streaming")]
+        let snapshot = combine_buffering(
+            primary,
+            self.companion_audio
+                .as_ref()
+                .and_then(|audio| audio.buffering_snapshot(dur)),
+        );
+        #[cfg(not(feature = "streaming"))]
+        let snapshot = primary;
+        if let Some((buffering, buffered)) = snapshot {
             core.set_buffering(buffering, buffered);
         }
     }
 
     fn pump_audio(&mut self, core: &mut PlaybackCore) {
-        let (Some(track_idx), Some(decoder), Some(output)) = (
-            self.audio_track,
-            core.audio_decoder.as_mut(),
-            core.audio_output.as_ref(),
-        ) else {
+        #[cfg(feature = "streaming")]
+        if let Some(companion) = &mut self.companion_audio {
+            companion.pump(core);
+            return;
+        }
+        let Some(track_idx) = self.audio_track else {
             return;
         };
-        let Some(track) = self.index.audio.get(track_idx) else {
+        let Some(sample_count) = self.index.audio.get(track_idx).map(|t| t.samples.len()) else {
             return;
         };
-        let sample_count = track.samples.len();
-        while output.queued_duration() < AUDIO_LEAD_TARGET && self.audio_cursor < sample_count {
+        while core.audio_needs_samples() && self.audio_cursor < sample_count {
             if self
                 .index
                 .read_audio_packet(
@@ -1171,12 +1387,7 @@ impl<R: MediaStream> PlaybackBackend for ContainerBackend<R> {
                 break;
             }
             self.audio_cursor += 1;
-            core.pcm_buf.clear();
-            if decoder.decode(&self.audio_buf, &mut core.pcm_buf).is_ok()
-                && !core.pcm_buf.is_empty()
-            {
-                output.push(&core.pcm_buf);
-            }
+            core.decode_and_push_audio(&self.audio_buf);
         }
     }
 
@@ -1185,6 +1396,9 @@ impl<R: MediaStream> PlaybackBackend for ContainerBackend<R> {
             return FeedOutcome::EndOfInput;
         }
         let sample = self.index.video.samples[self.video_cursor];
+        if sample.keyframe {
+            self.last_keyframe_cursor = self.video_cursor;
+        }
         let include_sets = self.video_cursor == 0 || sample.keyframe;
         if let Err(error) = self.index.read_video_packet(
             &mut self.stream,
@@ -1197,13 +1411,13 @@ impl<R: MediaStream> PlaybackBackend for ContainerBackend<R> {
             return FeedOutcome::Failed;
         }
         let pts_us = u64::try_from(sample.pts.as_micros()).unwrap_or(u64::MAX);
-        match self.decoder.feed(pts_us, &self.packet_buf) {
+        match self.decoder.as_decoder_mut().feed(pts_us, &self.packet_buf) {
             Ok(Fed::Accepted | Fed::Skipped) => {
                 self.video_cursor += 1;
                 FeedOutcome::Accepted
             }
             Ok(Fed::Full) => {
-                core.wait_on_full_decoder(&mut *self.decoder);
+                core.wait_on_full_decoder(self.decoder.as_decoder_mut());
                 FeedOutcome::Accepted
             }
             Err(error) => {
@@ -1231,6 +1445,11 @@ impl<R: MediaStream> PlaybackBackend for ContainerBackend<R> {
     }
 
     fn select_audio_track(&mut self, core: &mut PlaybackCore, track_idx: usize, pos: Duration) {
+        #[cfg(feature = "streaming")]
+        if let Some(companion) = &mut self.companion_audio {
+            companion.select_track(core, track_idx, pos);
+            return;
+        }
         if track_idx >= self.index.audio.len() || self.audio_track == Some(track_idx) {
             return;
         }
@@ -1244,25 +1463,31 @@ impl<R: MediaStream> PlaybackBackend for ContainerBackend<R> {
             &core.shared,
         );
         self.audio_track = active;
-        core.audio_decoder = decoder;
-        core.audio_output = output;
         self.audio_cursor = active
             .and_then(|idx| self.index.audio.get(idx))
             .map_or(0, |track| track.sample_index_at(pos));
-        if let Some(audio_dec) = &mut core.audio_decoder {
-            audio_dec.reset();
+        core.install_audio_track(active, decoder, output, pos);
+    }
+
+    fn fallback_to_cpu(&mut self, core: &mut PlaybackCore) -> bool {
+        if self.hw_disabled || !self.decoder.is_hardware() {
+            return false;
         }
-        if let Some(audio_out) = &core.audio_output {
-            audio_out.reset(pos);
-            audio_out.set_paused(!core.playing);
-        }
-        if core.is_active() {
-            core.shared
-                .has_audio
-                .store(core.audio_output.is_some(), Ordering::Release);
-            core.shared.set_active_audio_track(active);
-            core.signal();
-        }
+        self.hw_disabled = true;
+        let cpu = match self.open_cpu_decoder() {
+            Ok(cpu) => cpu,
+            Err(error) => {
+                tracing::debug!(%error, "software video fallback unavailable");
+                return false;
+            }
+        };
+        tracing::info!("switching container video playback from hardware decode to CPU");
+        self.decoder = ActiveDecoder::Cpu(cpu);
+        self.video_cursor = self.last_keyframe_cursor;
+        core.eof_flushed = false;
+        core.clear_error();
+        core.bump_decoder_gen();
+        true
     }
 }
 
@@ -1307,6 +1532,7 @@ pub(super) fn apply_rate_command(
 pub(super) fn run<R: MediaStream>(
     index: MediaIndex,
     mut stream: R,
+    #[cfg(feature = "streaming")] companion_audio: Option<CompanionAudio<R>>,
     pusher: FramePusher,
     shared: Arc<SharedState>,
     commands: Receiver<Command>,
@@ -1338,19 +1564,46 @@ pub(super) fn run<R: MediaStream>(
     }
     let start_at = options.start_at;
     let auto_play = options.auto_play;
-    let mut runner = init_worker(index, stream, decoder, pusher, shared, commands, options);
+    let mut runner = init_worker(
+        index,
+        stream,
+        #[cfg(feature = "streaming")]
+        companion_audio,
+        decoder,
+        pusher,
+        shared,
+        commands,
+        options,
+    );
     runner.run_session(start_at, auto_play);
 }
 
+#[cfg_attr(
+    feature = "streaming",
+    expect(
+        clippy::too_many_arguments,
+        reason = "worker init bundles container, optional companion audio, and runner handles"
+    )
+)]
 fn init_worker<R: MediaStream>(
     index: MediaIndex,
     mut stream: R,
-    decoder: Box<dyn Decoder>,
+    #[cfg(feature = "streaming")] mut companion_audio: Option<CompanionAudio<R>>,
+    decoder: ActiveDecoder,
     pusher: FramePusher,
     shared: Arc<SharedState>,
     commands: Receiver<Command>,
     options: RunOptions,
 ) -> PlaybackRunner<ContainerBackend<R>> {
+    #[cfg(feature = "streaming")]
+    let (audio_track, audio_decoder, audio_output, audio_cursor) =
+        if let Some(companion) = &mut companion_audio {
+            let (track, dec, out) = companion.open_track(0, &options.media_name, &shared);
+            (track, dec, out, 0)
+        } else {
+            open_audio_track(&index, &mut stream, 0, &options.media_name, &shared)
+        };
+    #[cfg(not(feature = "streaming"))]
     let (audio_track, audio_decoder, audio_output, audio_cursor) =
         open_audio_track(&index, &mut stream, 0, &options.media_name, &shared);
     if shared.is_active_worker(options.worker_gen) {
@@ -1369,13 +1622,18 @@ fn init_worker<R: MediaStream>(
     );
     core.audio_decoder = audio_decoder;
     core.audio_output = audio_output;
+    let hw_disabled = !decoder.is_hardware();
     let backend = ContainerBackend {
         index,
         stream,
         decoder,
+        hw_disabled,
         audio_track,
         video_cursor: 0,
+        last_keyframe_cursor: 0,
         audio_cursor,
+        #[cfg(feature = "streaming")]
+        companion_audio,
         packet_buf: Vec::new(),
         audio_buf: Vec::new(),
     };
@@ -1385,7 +1643,7 @@ fn init_worker<R: MediaStream>(
 pub(super) fn open_hardware_first(
     index: &MediaIndex,
     first_keyframe: &[u8],
-) -> Result<Box<dyn Decoder>, VideoError> {
+) -> Result<ActiveDecoder, VideoError> {
     let video = &index.video;
     let size = (video.width, video.height);
     let largest = video.largest_packet_bytes();
@@ -1397,19 +1655,24 @@ pub(super) fn open_decoder_for(
     size: (u32, u32),
     largest: usize,
     first_keyframe: &[u8],
-) -> Result<Box<dyn Decoder>, VideoError> {
+) -> Result<ActiveDecoder, VideoError> {
     if let Some(nal_codec) = codec.as_nal_codec() {
-        match V4l2::open(nal_codec, size, largest) {
-            Ok(v4l2) => return Ok(Box::new(v4l2)),
-            Err(err) => tracing::debug!(%err, "v4l2 video decode unavailable"),
+        let v4l2_compatible =
+            meridian_media::nal::annex_b_is_8bit_420(nal_codec, first_keyframe) != Some(false);
+        if v4l2_compatible {
+            match V4l2::open(nal_codec, size, largest) {
+                Ok(v4l2) => return Ok(ActiveDecoder::Hardware(Box::new(v4l2))),
+                Err(err) => tracing::debug!(%err, "v4l2 video decode unavailable"),
+            }
         }
         if let Some(vulkan) = open_vulkan_decoder(nal_codec, first_keyframe, largest, Output::Yuv) {
-            return Ok(Box::new(vulkan));
+            return Ok(ActiveDecoder::Hardware(Box::new(vulkan)));
         }
     }
-    Ok(Box::new(
-        CpuDecoder::open(codec, size).map_err(|err| VideoError::Decode(ArcError::new(err)))?,
-    ))
+    let cpu = CpuDecoder::open(codec, size)
+        .map_err(|err| VideoError::Decode(ArcError::new(err)))?
+        .with_auto_resize(true);
+    Ok(ActiveDecoder::Cpu(cpu))
 }
 
 pub(super) fn open_vulkan_decoder(
@@ -1447,19 +1710,42 @@ pub(super) fn open_vulkan_decoder(
     None
 }
 
-fn open_audio_track<R: MediaStream>(
-    index: &MediaIndex,
-    stream: &mut R,
+pub(super) fn start_audio_output(
+    media_name: &str,
+    decoder: &AudioDecoder,
+    shared: &SharedState,
+    initial_pcm: &[f32],
+) -> Option<AudioOutput> {
+    match AudioOutput::start(media_name, decoder.sample_rate(), decoder.channels(), true) {
+        Ok(output) => {
+            output.set_muted(shared.muted.load(Ordering::Acquire));
+            output.set_volume(shared.volume());
+            output.set_rate(shared.rate());
+            if !initial_pcm.is_empty() {
+                output.push(initial_pcm);
+            }
+            Some(output)
+        }
+        Err(error) => {
+            tracing::warn!("PipeWire audio sink unavailable, playing silently: {error}");
+            None
+        }
+    }
+}
+
+pub(super) fn open_indexed_audio_track_with(
+    tracks: &[AudioTrack],
     track_idx: usize,
     media_name: &str,
     shared: &SharedState,
+    read_first: impl FnOnce(&mut Vec<u8>) -> bool,
 ) -> (
     Option<usize>,
     Option<AudioDecoder>,
     Option<AudioOutput>,
     usize,
 ) {
-    let Some(track) = index.audio.get(track_idx) else {
+    let Some(track) = tracks.get(track_idx) else {
         return (None, None, None, 0);
     };
     let mut decoder = match AudioDecoder::open(track) {
@@ -1473,29 +1759,32 @@ fn open_audio_track<R: MediaStream>(
     let mut cursor = 0usize;
     if !track.samples.is_empty() {
         let mut pkt = Vec::new();
-        if index
-            .read_audio_packet(stream, track_idx, 0, &mut pkt)
-            .is_ok()
-        {
+        if read_first(&mut pkt) {
             cursor = 1;
             let _ = decoder.decode(&pkt, &mut initial_pcm);
         }
     }
-    match AudioOutput::start(media_name, decoder.sample_rate(), decoder.channels(), true) {
-        Ok(output) => {
-            output.set_muted(shared.muted.load(Ordering::Acquire));
-            output.set_volume(shared.volume());
-            output.set_rate(shared.rate());
-            if !initial_pcm.is_empty() {
-                output.push(&initial_pcm);
-            }
-            (Some(track_idx), Some(decoder), Some(output), cursor)
-        }
-        Err(error) => {
-            tracing::warn!("PipeWire audio sink unavailable, playing silently: {error}");
-            (None, None, None, 0)
-        }
+    match start_audio_output(media_name, &decoder, shared, &initial_pcm) {
+        Some(output) => (Some(track_idx), Some(decoder), Some(output), cursor),
+        None => (None, None, None, 0),
     }
+}
+
+fn open_audio_track<R: MediaStream>(
+    index: &MediaIndex,
+    stream: &mut R,
+    track_idx: usize,
+    media_name: &str,
+    shared: &SharedState,
+) -> (
+    Option<usize>,
+    Option<AudioDecoder>,
+    Option<AudioOutput>,
+    usize,
+) {
+    open_indexed_audio_track_with(&index.audio, track_idx, media_name, shared, |pkt| {
+        index.read_audio_packet(stream, track_idx, 0, pkt).is_ok()
+    })
 }
 
 pub(super) fn push_decoded_slot(
@@ -1823,10 +2112,14 @@ mod tests {
         let backend = ContainerBackend {
             index,
             stream: file,
-            decoder,
+            decoder: ActiveDecoder::Hardware(decoder),
+            hw_disabled: true,
             audio_track: None,
             video_cursor: 0,
+            last_keyframe_cursor: 0,
             audio_cursor: 0,
+            #[cfg(feature = "streaming")]
+            companion_audio: None,
             packet_buf: Vec::new(),
             audio_buf: Vec::new(),
         };
@@ -2274,5 +2567,43 @@ mod tests {
         assert!(!shared.has_error());
         assert_eq!(shared.position_ms.load(Ordering::Acquire), 7_000);
         assert_eq!(*returned.lock().expect("returned"), vec![3]);
+    }
+
+    #[test]
+    fn container_backend_falls_back_to_cpu_when_hardware_decoder_fails() {
+        struct RejectingHwDecoder;
+        impl Decoder for RejectingHwDecoder {
+            fn ready_on(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+                None
+            }
+            fn ready_for(&self) -> PollFlags {
+                PollFlags::empty()
+            }
+            fn feed(&mut self, _: u64, _: &[u8]) -> Result<Fed, DecodeError> {
+                Err(DecodeError::SizeChanged)
+            }
+            fn buffers(&self) -> DecodeBuffers<'_> {
+                DecodeBuffers::Dmabuf(&[])
+            }
+            fn take(&mut self) -> Result<Option<(usize, u64)>, DecodeError> {
+                Ok(None)
+            }
+            fn give_back(&mut self, _: usize) -> Result<(), DecodeError> {
+                Ok(())
+            }
+        }
+
+        if meridian_media::live::supported_live_encoders().is_empty() {
+            return;
+        }
+        let mut harness = make_test_worker(Vec::new(), Box::new(RejectingHwDecoder));
+        populate_two_keyframes(&mut harness.worker);
+        harness.worker.backend.hw_disabled = false;
+        assert!(harness.worker.backend.decoder.is_hardware());
+
+        let frame = harness.worker.decode_next_frame();
+        assert!(frame.is_some(), "CPU fallback must deliver the first frame");
+        assert!(!harness.worker.backend.decoder.is_hardware());
+        assert!(!harness.worker.core.shared.has_error());
     }
 }

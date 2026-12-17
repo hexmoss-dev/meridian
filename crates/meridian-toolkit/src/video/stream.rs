@@ -10,21 +10,23 @@ use std::{
 
 use meridian_media::{
     audio::{AudioDecoder, AudioOutput},
-    container::{MediaIndex, VideoCodec},
+    avformat::AvformatDemuxer,
+    container::{MediaAudioIndex, MediaIndex, VideoCodec},
     decode::{DecodeBuffers, Decoder, Fed, cpu::CpuDecoder},
     mp4::AudioTrack,
     stream::{
         hls::{Demuxed, HlsError, HlsStream, MediaPacket, Rendition, RenditionKind, Variant},
-        http::{HttpReader, StreamHeaders, StreamSource},
+        http::{CancelFlag, HttpError, HttpReader, StreamCancel, StreamHeaders, StreamSource},
     },
     subtitles::fetch as fetch_subtitles,
 };
 
 use super::{
     AudioTrackInfo, QualityInfo, VideoError,
+    fallback::{CompanionAudio, should_fallback_to_avformat},
     worker::{
-        AUDIO_LEAD_TARGET, AUDIO_RESYNC_THRESHOLD, Command, FeedOutcome, MediaStream,
-        PlaybackBackend, PlaybackCore, PlaybackRunner, SharedState, open_decoder_for,
+        AUDIO_RESYNC_THRESHOLD, ActiveDecoder, Command, FeedOutcome, MediaStream, PlaybackBackend,
+        PlaybackCore, PlaybackRunner, SharedState, open_decoder_for,
     },
 };
 use crate::{error::ArcError, image::FramePusher};
@@ -44,6 +46,7 @@ const MAX_AUDIO_QUEUE_PACKETS: usize = 2048;
 pub struct QualityOption {
     pub label: String,
     pub url: String,
+    pub audio_url: Option<String>,
     pub mirrors: Vec<String>,
     pub resolution: Option<(u32, u32)>,
     pub bandwidth: Option<u64>,
@@ -56,10 +59,18 @@ impl QualityOption {
         Self {
             label: label.into(),
             url: url.into(),
+            audio_url: None,
             mirrors: Vec::new(),
             resolution: None,
             bandwidth: None,
         }
+    }
+
+    /// Optional companion audio-only stream URL synchronized with `url`.
+    #[must_use]
+    pub fn audio_url(mut self, url: impl Into<String>) -> Self {
+        self.audio_url = Some(url.into());
+        self
     }
 
     /// Fallback URLs tried in order if the primary `url` fails.
@@ -89,6 +100,8 @@ impl QualityOption {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct StreamOptions {
+    /// Optional companion audio-only stream URL synchronized with the video URL.
+    pub audio_url: Option<String>,
     pub mirrors: Vec<String>,
     pub headers: StreamHeaders,
     /// Resume position to seek to before presenting the first frame.
@@ -106,6 +119,14 @@ impl StreamOptions {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Sets an optional companion audio-only stream URL synchronized with the
+    /// opened video URL.
+    #[must_use]
+    pub fn audio_url(mut self, url: impl Into<String>) -> Self {
+        self.audio_url = Some(url.into());
+        self
     }
 
     /// Sets the `Referer` HTTP header sent on every stream request.
@@ -187,10 +208,21 @@ impl MediaStream for HttpReader {
     }
 }
 
+pub(super) struct OpenedCompanionAudio {
+    pub source: CompanionAudio<HttpReader>,
+    pub cancel: StreamCancel,
+}
+
 pub(super) enum OpenedStream {
     Container {
-        index: MediaIndex,
+        index: Box<MediaIndex>,
         reader: HttpReader,
+        companion_audio: Option<OpenedCompanionAudio>,
+    },
+    Fallback {
+        demuxer: Box<AvformatDemuxer<HttpReader>>,
+        cancel: StreamCancel,
+        companion_audio: Option<OpenedCompanionAudio>,
     },
     Hls {
         stream: Box<HlsStream>,
@@ -208,7 +240,30 @@ pub(super) fn build_source(
     source
 }
 
-pub(super) fn open_remote_source(source: StreamSource) -> Result<OpenedStream, VideoError> {
+fn open_http_reader(
+    source: StreamSource,
+    cancel: Option<&CancelFlag>,
+) -> Result<HttpReader, VideoError> {
+    let opened = match cancel {
+        Some(flag) => HttpReader::open_with_cancel(source, flag),
+        None => HttpReader::open(source),
+    };
+    opened.map_err(|err| VideoError::Media(ArcError::new(err)))
+}
+
+fn check_canceled(cancel: Option<&CancelFlag>) -> Result<(), VideoError> {
+    if cancel.is_some_and(CancelFlag::is_canceled) {
+        return Err(VideoError::Media(ArcError::new(HttpError::Canceled)));
+    }
+    Ok(())
+}
+
+pub(super) fn open_remote_source(
+    source: StreamSource,
+    audio_source: Option<StreamSource>,
+    cancel: Option<&CancelFlag>,
+) -> Result<OpenedStream, VideoError> {
+    check_canceled(cancel)?;
     if url_looks_like_hls(&source.url) {
         let stream =
             HlsStream::open(source).map_err(|err| VideoError::Media(ArcError::new(err)))?;
@@ -216,22 +271,94 @@ pub(super) fn open_remote_source(source: StreamSource) -> Result<OpenedStream, V
             stream: Box::new(stream),
         });
     }
-    let mut reader =
-        HttpReader::open(source.clone()).map_err(|err| VideoError::Media(ArcError::new(err)))?;
+    let mut reader = open_http_reader(source.clone(), cancel)?;
+    let reader_cancel = reader.cancel_handle();
     let mut probe = [0u8; 16];
     let n = reader.read(&mut probe)?;
     reader.seek(SeekFrom::Start(0))?;
     if bytes_look_like_hls(&probe[..n]) {
         drop(reader);
+        check_canceled(cancel)?;
         let stream =
             HlsStream::open(source).map_err(|err| VideoError::Media(ArcError::new(err)))?;
         return Ok(OpenedStream::Hls {
             stream: Box::new(stream),
         });
     }
-    let index =
-        MediaIndex::parse(&mut reader).map_err(|err| VideoError::Media(ArcError::new(err)))?;
-    Ok(OpenedStream::Container { index, reader })
+    parse_remote_container(reader, reader_cancel, audio_source, cancel)
+}
+
+fn parse_remote_container(
+    mut reader: HttpReader,
+    reader_cancel: StreamCancel,
+    audio_source: Option<StreamSource>,
+    cancel: Option<&CancelFlag>,
+) -> Result<OpenedStream, VideoError> {
+    match MediaIndex::parse(&mut reader) {
+        Ok(index) if !index.video.samples.is_empty() => {
+            let companion_audio = audio_source
+                .map(|src| open_companion_audio(src, cancel))
+                .transpose()?;
+            Ok(OpenedStream::Container {
+                index: Box::new(index),
+                reader,
+                companion_audio,
+            })
+        }
+        Ok(_) => Err(VideoError::NoFrames),
+        Err(native_err) => {
+            check_canceled(cancel)?;
+            if should_fallback_to_avformat(&native_err) && reader.seek(SeekFrom::Start(0)).is_ok() {
+                match AvformatDemuxer::open(reader) {
+                    Ok(demuxer) => {
+                        let companion_audio = audio_source
+                            .map(|src| open_companion_audio(src, cancel))
+                            .transpose()?;
+                        return Ok(OpenedStream::Fallback {
+                            demuxer: Box::new(demuxer),
+                            cancel: reader_cancel,
+                            companion_audio,
+                        });
+                    }
+                    Err(err) => {
+                        tracing::debug!(%err, "libavformat remote demux fallback failed");
+                    }
+                }
+            }
+            Err(VideoError::Media(ArcError::new(native_err)))
+        }
+    }
+}
+
+fn open_companion_audio(
+    source: StreamSource,
+    cancel: Option<&CancelFlag>,
+) -> Result<OpenedCompanionAudio, VideoError> {
+    let mut reader = open_http_reader(source, cancel)?;
+    let reader_cancel = reader.cancel_handle();
+    match MediaAudioIndex::parse(&mut reader) {
+        Ok(index) => Ok(OpenedCompanionAudio {
+            source: CompanionAudio::from_indexed(index, reader),
+            cancel: reader_cancel,
+        }),
+        Err(native_err) => {
+            check_canceled(cancel)?;
+            if should_fallback_to_avformat(&native_err) && reader.seek(SeekFrom::Start(0)).is_ok() {
+                match AvformatDemuxer::open_audio_only(reader) {
+                    Ok(demuxer) => {
+                        return Ok(OpenedCompanionAudio {
+                            source: CompanionAudio::from_avformat(Box::new(demuxer)),
+                            cancel: reader_cancel,
+                        });
+                    }
+                    Err(err) => {
+                        tracing::debug!(%err, "libavformat companion audio fallback failed");
+                    }
+                }
+            }
+            Err(VideoError::Media(ArcError::new(native_err)))
+        }
+    }
 }
 
 pub(super) fn fetch_remote_subtitles(
@@ -462,7 +589,10 @@ impl HlsBackend {
         let opened = CpuDecoder::open(codec, hint)
             .map(|dec| Box::new(dec.with_auto_resize(true)) as Box<dyn Decoder>)
             .map_err(|err| VideoError::Decode(ArcError::new(err)))
-            .or_else(|_| open_decoder_for(codec, hint, HLS_DEFAULT_LARGEST_PACKET, first_packet));
+            .or_else(|_| {
+                open_decoder_for(codec, hint, HLS_DEFAULT_LARGEST_PACKET, first_packet)
+                    .map(ActiveDecoder::into_boxed)
+            });
         match opened {
             Ok(dec) => {
                 self.decoder = Some(dec);
@@ -641,19 +771,11 @@ impl PlaybackBackend for HlsBackend {
                 audio.packets,
             );
         }
-        let (Some(decoder), Some(output)) =
-            (core.audio_decoder.as_mut(), core.audio_output.as_ref())
-        else {
-            return;
-        };
-        while output.queued_duration() < AUDIO_LEAD_TARGET {
+        while core.audio_needs_samples() {
             let Some(packet) = self.audio_queue.pop_front() else {
                 break;
             };
-            core.pcm_buf.clear();
-            if decoder.decode(&packet.data, &mut core.pcm_buf).is_ok() && !core.pcm_buf.is_empty() {
-                output.push(&core.pcm_buf);
-            }
+            core.decode_and_push_audio(&packet.data);
         }
     }
 
@@ -897,6 +1019,7 @@ mod tests {
     #[test]
     fn stream_options_builder_populates_headers_mirrors_and_qualities() {
         let opts = StreamOptions::new()
+            .audio_url("https://media.example/audio.m4a")
             .referer("https://media.example/")
             .user_agent("TestAgent/1.0")
             .header("X-Token", "abc")
@@ -905,6 +1028,7 @@ mod tests {
             .qualities(
                 [
                     QualityOption::new("720p", "https://media.example/720.mp4")
+                        .audio_url("https://media.example/720-audio.m4a")
                         .resolution(1280, 720)
                         .bandwidth(2_500_000),
                     QualityOption::new("1080p", "https://media.example/1080.mp4")
@@ -913,6 +1037,10 @@ mod tests {
                 ],
                 1,
             );
+        assert_eq!(
+            opts.audio_url.as_deref(),
+            Some("https://media.example/audio.m4a")
+        );
         assert_eq!(
             opts.headers.referer.as_deref(),
             Some("https://media.example/")
@@ -925,6 +1053,11 @@ mod tests {
         assert_eq!(opts.mirrors, vec!["https://mirror.example/v.mp4"]);
         assert_eq!(opts.start_at, Duration::from_secs(30));
         assert_eq!(opts.qualities.len(), 2);
+        assert_eq!(
+            opts.qualities[0].audio_url.as_deref(),
+            Some("https://media.example/720-audio.m4a")
+        );
+        assert_eq!(opts.qualities[1].audio_url, None);
         assert_eq!(opts.initial_quality, 1);
     }
 
@@ -1194,5 +1327,387 @@ seg2.bin\n\
         assert_eq!(drop_before, None);
 
         server.join().expect("server thread");
+    }
+
+    struct RangeServer {
+        base_url: String,
+        stop: Arc<std::sync::atomic::AtomicBool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Drop for RangeServer {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Release);
+            if let Some(addr) = self.base_url.strip_prefix("http://") {
+                let _ = std::net::TcpStream::connect(addr);
+            }
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    fn serve_range_files(files: Vec<(String, Vec<u8>)>) -> RangeServer {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+            sync::atomic::AtomicBool,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind range server");
+        let addr = listener.local_addr().expect("local addr");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop);
+        let files = Arc::new(files);
+        let handle = std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                if stop_flag.load(Ordering::Acquire) {
+                    break;
+                }
+                let files = Arc::clone(&files);
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(&stream);
+                    let mut req_line = String::new();
+                    if reader.read_line(&mut req_line).is_err() {
+                        return;
+                    }
+                    let path = req_line.split_whitespace().nth(1).unwrap_or("/");
+                    let mut range_start = None::<u64>;
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+                            break;
+                        }
+                        if let Some((name, value)) = line.split_once(':')
+                            && name.trim().eq_ignore_ascii_case("range")
+                            && let Some(spec) = value.trim().strip_prefix("bytes=")
+                            && let Some((start, _)) = spec.split_once('-')
+                        {
+                            range_start = start.trim().parse().ok();
+                        }
+                    }
+                    let mut writer = &stream;
+                    let Some((_, body)) = files.iter().find(|(p, _)| p == path) else {
+                        let _ = writer.write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                        return;
+                    };
+                    let total = body.len() as u64;
+                    if let Some(start) = range_start {
+                        if start >= total {
+                            let hdr = format!(
+                                "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{total}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            );
+                            let _ = writer.write_all(hdr.as_bytes());
+                            return;
+                        }
+                        let slice = &body[start as usize..];
+                        let last = total - 1;
+                        let hdr = format!(
+                            "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{last}/{total}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            slice.len()
+                        );
+                        let _ = writer.write_all(hdr.as_bytes());
+                        let _ = writer.write_all(slice);
+                    } else {
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
+                        );
+                        let _ = writer.write_all(hdr.as_bytes());
+                        let _ = writer.write_all(body);
+                    }
+                });
+            }
+        });
+        RangeServer {
+            base_url: format!("http://{addr}"),
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    fn turn_until(
+        event_loop: &mut meridian_loop::Loop,
+        timeout: Duration,
+        mut pred: impl FnMut() -> bool,
+    ) -> bool {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if pred() {
+                return true;
+            }
+            event_loop
+                .turn(Some(Duration::from_millis(10)))
+                .expect("loop turn");
+        }
+        pred()
+    }
+
+    fn build_dual_stream_fixtures(dir: &std::path::Path) -> Option<Vec<(String, Vec<u8>)>> {
+        let v_only = dir.join("video_96.mp4");
+        let a_only = dir.join("audio.m4a");
+        let muxed = dir.join("muxed_64.mp4");
+        let avi = dir.join("fallback_80.avi");
+        let ok = super::super::fallback::ffmpeg_clip(
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=duration=0.6:size=96x64:rate=25",
+                "-an",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+            ],
+            &v_only,
+        ) && super::super::fallback::ffmpeg_clip(
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000:duration=0.6",
+                "-vn",
+                "-c:a",
+                "aac",
+                "-movflags",
+                "+faststart",
+            ],
+            &a_only,
+        ) && super::super::fallback::ffmpeg_clip(
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=red:s=64x48:d=0.6:r=25",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000:duration=0.6",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-movflags",
+                "+faststart",
+            ],
+            &muxed,
+        ) && super::super::fallback::ffmpeg_clip(
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=green:s=80x48:d=0.6:r=25",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000:duration=0.6",
+                "-c:v",
+                "mpeg4",
+                "-c:a",
+                "mp2",
+            ],
+            &avi,
+        );
+        ok.then(|| {
+            vec![
+                (
+                    "/v96.mp4".to_owned(),
+                    std::fs::read(&v_only).expect("read v96"),
+                ),
+                (
+                    "/audio.m4a".to_owned(),
+                    std::fs::read(&a_only).expect("read audio"),
+                ),
+                (
+                    "/muxed.mp4".to_owned(),
+                    std::fs::read(&muxed).expect("read muxed"),
+                ),
+                (
+                    "/clip.avi".to_owned(),
+                    std::fs::read(&avi).expect("read avi"),
+                ),
+            ]
+        })
+    }
+
+    fn open_url_blocking(
+        event_loop: &mut meridian_loop::Loop,
+        url: String,
+        options: StreamOptions,
+        sink: crate::FrameSink,
+    ) -> super::super::VideoPlayer {
+        let opened: std::rc::Rc<
+            std::cell::RefCell<Option<Result<super::super::VideoPlayer, VideoError>>>,
+        > = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let slot = std::rc::Rc::clone(&opened);
+        meridian_loop::spawn(async move {
+            let res = super::super::VideoPlayer::open_url(url, options, sink).await;
+            *slot.borrow_mut() = Some(res);
+        });
+        assert!(
+            turn_until(event_loop, Duration::from_secs(5), || {
+                opened.borrow().is_some()
+            }),
+            "open_url timed out"
+        );
+        opened
+            .borrow_mut()
+            .take()
+            .expect("result")
+            .expect("open_url succeeds")
+    }
+
+    #[test]
+    fn dual_stream_http_playback_syncs_and_switches_between_split_muxed_and_fallback() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let Some(files) = build_dual_stream_fixtures(dir.path()) else {
+            return;
+        };
+        let server = serve_range_files(files);
+        let v_url = format!("{}/v96.mp4", server.base_url);
+        let a_url = format!("{}/audio.m4a", server.base_url);
+        let m_url = format!("{}/muxed.mp4", server.base_url);
+        let avi_url = format!("{}/clip.avi", server.base_url);
+
+        let mut event_loop = meridian_loop::Loop::new().expect("event loop");
+        let sink = crate::FrameSink::headless();
+        let options = StreamOptions::new().title("Dual Stream Test").qualities(
+            [
+                QualityOption::new("96x64 Split", &v_url)
+                    .audio_url(&a_url)
+                    .resolution(96, 64),
+                QualityOption::new("64x48 Muxed", &m_url).resolution(64, 48),
+                QualityOption::new("80x48 AVI", &avi_url).resolution(80, 48),
+            ],
+            0,
+        );
+        let player = open_url_blocking(&mut event_loop, v_url, options, sink.clone());
+
+        assert!(
+            turn_until(&mut event_loop, Duration::from_secs(3), || {
+                sink.size() == Some((96, 64))
+            }),
+            "initial split-stream frame not delivered"
+        );
+        let state = player.state();
+        assert_eq!(state.error, None);
+        assert_eq!(state.audio_tracks.len(), 1);
+        assert_eq!(state.audio_tracks[0].codec, "AAC");
+        assert_eq!(state.active_quality, Some(0));
+
+        // Scrub, seek, rate, volume, mute, play, and pause on dual-stream.
+        player.scrub(Duration::from_millis(200));
+        assert_eq!(player.state().position, Duration::from_millis(200));
+        player.seek(Duration::from_millis(250));
+        player.set_rate(1.5);
+        player.set_volume(0.6);
+        player.set_muted(true);
+        player.play();
+        assert!(turn_until(&mut event_loop, Duration::from_secs(2), || {
+            player.state().playing && player.state().position >= Duration::from_millis(200)
+        }));
+        player.pause();
+        assert!(turn_until(&mut event_loop, Duration::from_secs(2), || {
+            !player.state().playing
+        }));
+        assert_eq!(player.state().error, None);
+
+        // Switch from split dual-stream -> muxed MP4.
+        player.select_quality(1);
+        assert!(
+            turn_until(&mut event_loop, Duration::from_secs(5), || {
+                sink.size() == Some((64, 48)) && player.state().active_quality == Some(1)
+            }),
+            "switch to muxed quality failed: state={:?}",
+            player.state()
+        );
+        assert_eq!(player.state().error, None);
+        assert_eq!(player.state().audio_tracks.len(), 1);
+
+        // Switch from muxed MP4 -> HTTP libavformat fallback AVI.
+        if meridian_media::avformat::available() {
+            player.select_quality(2);
+            assert!(
+                turn_until(&mut event_loop, Duration::from_secs(5), || {
+                    sink.size() == Some((80, 48)) && player.state().active_quality == Some(2)
+                }),
+                "switch to fallback AVI quality failed: state={:?}",
+                player.state()
+            );
+            assert_eq!(player.state().error, None);
+            assert_eq!(player.state().audio_tracks.len(), 1);
+            assert_eq!(player.state().audio_tracks[0].codec, "MP2");
+        }
+
+        // Switch back -> split dual-stream quality.
+        player.select_quality(0);
+        assert!(
+            turn_until(&mut event_loop, Duration::from_secs(5), || {
+                sink.size() == Some((96, 64)) && player.state().active_quality == Some(0)
+            }),
+            "switch back to split quality failed: state={:?}",
+            player.state()
+        );
+        assert_eq!(player.state().error, None);
+        assert_eq!(player.state().audio_tracks.len(), 1);
+        assert_eq!(player.state().audio_tracks[0].codec, "AAC");
+    }
+
+    #[test]
+    fn open_remote_source_fails_fast_when_companion_audio_returns_404() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let v_only = dir.path().join("video_only.mp4");
+        if !super::super::fallback::ffmpeg_clip(
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=blue:s=64x48:d=0.2:r=25",
+                "-an",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+            ],
+            &v_only,
+        ) {
+            return;
+        }
+        let server = serve_range_files(vec![(
+            "/video.mp4".to_owned(),
+            std::fs::read(&v_only).expect("read video"),
+        )]);
+        let video_src = StreamSource::new(format!("{}/video.mp4", server.base_url));
+        let missing_audio = StreamSource::new(format!("{}/missing.m4a", server.base_url));
+        let err = open_remote_source(video_src, Some(missing_audio), None);
+        assert!(matches!(err, Err(VideoError::Media(_))));
+    }
+
+    #[test]
+    fn should_fallback_to_avformat_rejects_transport_io_errors() {
+        use meridian_media::container::MediaError;
+        assert!(!should_fallback_to_avformat(&MediaError::Io(
+            io::Error::new(io::ErrorKind::Interrupted, "canceled")
+        )));
+        assert!(!should_fallback_to_avformat(&MediaError::Io(
+            io::Error::new(io::ErrorKind::TimedOut, "timeout")
+        )));
+        assert!(!should_fallback_to_avformat(&MediaError::Io(
+            io::Error::new(io::ErrorKind::ConnectionReset, "reset")
+        )));
+        assert!(should_fallback_to_avformat(&MediaError::Io(
+            io::Error::new(io::ErrorKind::UnexpectedEof, "short probe")
+        )));
+        assert!(should_fallback_to_avformat(&MediaError::Invalid(
+            "unsupported"
+        )));
     }
 }

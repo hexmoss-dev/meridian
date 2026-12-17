@@ -17,6 +17,7 @@
 //! ```
 
 mod controls;
+mod fallback;
 mod inhibit;
 mod mpris;
 mod poster;
@@ -29,6 +30,7 @@ use std::{
     any::Any,
     cell::{Cell, RefCell},
     fmt,
+    fs::File,
     hash::{Hash, Hasher},
     io,
     path::Path,
@@ -43,9 +45,9 @@ use std::{
 };
 
 use meridian_canvas::Transform;
-use meridian_media::container::MediaIndex;
 #[cfg(feature = "streaming")]
 pub use meridian_media::stream::http::{StreamHeaders, StreamSource};
+use meridian_media::{avformat::AvformatDemuxer, container::MediaIndex};
 pub use meridian_media::{
     clock::{PLAYBACK_RATES, clamp_rate},
     container::VideoCodec,
@@ -202,14 +204,16 @@ struct VideoPlayerInner {
     #[cfg(feature = "streaming")]
     swap_gen: Cell<u64>,
     #[cfg(feature = "streaming")]
-    cancel_reader: RefCell<Option<meridian_media::stream::http::StreamCancel>>,
+    pending_swap_cancel: RefCell<Option<meridian_media::stream::http::CancelFlag>>,
+    #[cfg(feature = "streaming")]
+    cancel_readers: RefCell<Vec<meridian_media::stream::http::StreamCancel>>,
 }
 
 struct WorkerHandle {
     commands: Sender<Command>,
     worker: JoinHandle<()>,
     #[cfg(feature = "streaming")]
-    cancel_reader: Option<meridian_media::stream::http::StreamCancel>,
+    cancel_readers: Vec<meridian_media::stream::http::StreamCancel>,
 }
 
 impl VideoPlayerInner {
@@ -241,7 +245,9 @@ impl VideoPlayerInner {
             #[cfg(feature = "streaming")]
             swap_gen: Cell::new(0),
             #[cfg(feature = "streaming")]
-            cancel_reader: RefCell::new(handle.cancel_reader),
+            pending_swap_cancel: RefCell::new(None),
+            #[cfg(feature = "streaming")]
+            cancel_readers: RefCell::new(handle.cancel_readers),
         })
     }
 
@@ -428,15 +434,14 @@ impl VideoPlayer {
             .and_then(|n| n.to_str())
             .unwrap_or("Video")
             .to_owned();
-        let (index, file) = meridian_loop::off_thread(move || MediaIndex::open(&path))
+        let opened = meridian_loop::off_thread(move || open_local_file(&path))
             .await
             .map_err(|_| {
                 VideoError::Io(Arc::new(io::Error::other(
                     "video index loader thread panicked",
                 )))
-            })?
-            .map_err(|err| VideoError::Media(ArcError::new(err)))?;
-        Self::from_stream(index, file, &media_name, sink, None, Duration::ZERO)
+            })??;
+        Self::from_opened_file(opened, &media_name, sink, None, Duration::ZERO)
     }
 
     /// Opens an MP4, MKV, or `WebM` file for playback into `sink` and calls `notify`
@@ -457,22 +462,41 @@ impl VideoPlayer {
         sink: FrameSink,
         notify: Option<Box<dyn Fn() + Send + Sync>>,
     ) -> Result<Self, VideoError> {
-        let (index, file) =
-            MediaIndex::open(path).map_err(|err| VideoError::Media(ArcError::new(err)))?;
+        let opened = open_local_file(path)?;
         let media_name = path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("Video")
             .to_owned();
-        Self::from_stream(index, file, &media_name, sink, notify, Duration::ZERO)
+        Self::from_opened_file(opened, &media_name, sink, notify, Duration::ZERO)
     }
 
-    /// Opens an HTTP(S) range MP4/MKV stream or unencrypted HLS (`.m3u8`)
-    /// playlist into `sink` without blocking the UI thread.
+    fn from_opened_file(
+        opened: OpenedFile,
+        media_name: &str,
+        sink: FrameSink,
+        notify: Option<Box<dyn Fn() + Send + Sync>>,
+        start_at: Duration,
+    ) -> Result<Self, VideoError> {
+        match opened {
+            OpenedFile::Container(index, file) => {
+                Self::from_stream(*index, file, media_name, sink, notify, start_at)
+            }
+            OpenedFile::Fallback(demuxer) => {
+                Self::from_fallback(demuxer, media_name, sink, notify, start_at)
+            }
+        }
+    }
+
+    /// Opens an HTTP(S) range stream, split video + audio URL pair, or
+    /// unencrypted HLS (`.m3u8`) playlist into `sink` without blocking the UI
+    /// thread.
     ///
     /// Supports custom headers, mirror failover, resume seek
-    /// ([`StreamOptions::start_at`]), HLS variants/renditions, and app-supplied
-    /// quality choices ([`StreamOptions::qualities`]).
+    /// ([`StreamOptions::start_at`]), synchronized companion audio
+    /// ([`StreamOptions::audio_url`] / [`QualityOption::audio_url`]), HLS
+    /// variants/renditions, and app-supplied quality choices
+    /// ([`StreamOptions::qualities`]).
     ///
     /// # Errors
     /// When the remote stream cannot be reached, parsed, or started.
@@ -487,10 +511,22 @@ impl VideoPlayer {
             .title
             .clone()
             .unwrap_or_else(|| stream::media_name_from_url(&url));
+        let initial_app_q = (!options.qualities.is_empty())
+            .then(|| options.initial_quality.min(options.qualities.len() - 1));
+        let companion_url = options.audio_url.clone().or_else(|| {
+            initial_app_q
+                .and_then(|idx| options.qualities.get(idx))
+                .filter(|opt| opt.url == url)
+                .and_then(|opt| opt.audio_url.clone())
+        });
         let source = stream::build_source(url, options.mirrors.clone(), options.headers.clone());
-        let opened = meridian_loop::off_thread(move || stream::open_remote_source(source))
-            .await
-            .map_err(|_| stream::off_thread_io_error())??;
+        let audio_source = companion_url
+            .map(|audio_url| stream::build_source(audio_url, Vec::new(), options.headers.clone()));
+        let opened = meridian_loop::off_thread(move || {
+            stream::open_remote_source(source, audio_source, None)
+        })
+        .await
+        .map_err(|_| stream::off_thread_io_error())??;
         Self::from_opened_stream(opened, media_name, &options, sink)
     }
 
@@ -508,24 +544,25 @@ impl VideoPlayer {
         });
         let initial_app_q = (!options.qualities.is_empty())
             .then(|| options.initial_quality.min(options.qualities.len() - 1));
+        let ctx = RemotePlayerContext {
+            media_name,
+            options,
+            initial_app_q,
+            app_qualities,
+            sink,
+        };
         match opened {
-            stream::OpenedStream::Container { index, reader } => open_container_player(
+            stream::OpenedStream::Container {
                 index,
                 reader,
-                media_name,
-                options,
-                initial_app_q,
-                app_qualities,
-                sink,
-            ),
-            stream::OpenedStream::Hls { stream } => open_hls_player(
-                *stream,
-                media_name,
-                options,
-                initial_app_q,
-                app_qualities,
-                sink,
-            ),
+                companion_audio,
+            } => open_container_player(*index, reader, companion_audio, ctx),
+            stream::OpenedStream::Fallback {
+                demuxer,
+                cancel,
+                companion_audio,
+            } => open_fallback_player(demuxer, cancel, companion_audio, ctx),
+            stream::OpenedStream::Hls { stream } => open_hls_player(*stream, ctx),
         }
     }
 
@@ -555,6 +592,8 @@ impl VideoPlayer {
         let (commands, worker) = spawn_container_worker(
             index,
             stream,
+            #[cfg(feature = "streaming")]
+            None,
             sink.pusher(),
             Arc::clone(&shared),
             worker::RunOptions {
@@ -572,7 +611,56 @@ impl VideoPlayer {
                 commands,
                 worker,
                 #[cfg(feature = "streaming")]
-                cancel_reader: None,
+                cancel_readers: Vec::new(),
+            },
+            media_name.to_owned(),
+            #[cfg(feature = "streaming")]
+            None,
+        )))
+    }
+
+    fn from_fallback<R: MediaStream>(
+        demuxer: Box<AvformatDemuxer<R>>,
+        media_name: &str,
+        sink: FrameSink,
+        notify: Option<Box<dyn Fn() + Send + Sync>>,
+        start_at: Duration,
+    ) -> Result<Self, VideoError> {
+        let video = demuxer.video().ok_or(VideoError::NoFrames)?;
+        let coded_size = fallback_coded_size(video);
+        let transform =
+            Transform::from_wire(video.orientation.transform_wire()).unwrap_or_default();
+        let audio_tracks = fallback::describe_avformat_audio_tracks(demuxer.audio_tracks());
+        let shared = Arc::new(SharedState::new(
+            coded_size,
+            demuxer.duration(),
+            audio_tracks,
+            Vec::new(),
+            notify,
+        ));
+        let worker_gen = shared.active_worker_gen();
+        let (commands, worker) = spawn_avformat_worker(
+            demuxer,
+            #[cfg(feature = "streaming")]
+            None,
+            sink.pusher(),
+            Arc::clone(&shared),
+            worker::RunOptions {
+                media_name: media_name.to_owned(),
+                start_at,
+                auto_play: false,
+                worker_gen,
+            },
+        )?;
+        Ok(Self(VideoPlayerInner::new(
+            sink,
+            transform,
+            shared,
+            WorkerHandle {
+                commands,
+                worker,
+                #[cfg(feature = "streaming")]
+                cancel_readers: Vec::new(),
             },
             media_name.to_owned(),
             #[cfg(feature = "streaming")]
@@ -772,48 +860,37 @@ impl VideoPlayer {
         let Some(opt) = app_q.options.get(index) else {
             return;
         };
-        let state = self.state();
-        if state.active_quality == Some(index) {
-            return;
+        if let Some(prev) = self.0.pending_swap_cancel.borrow_mut().take() {
+            prev.cancel();
         }
+        let state = self.state();
         let swap_id = self.0.swap_gen.get().wrapping_add(1);
         self.0.swap_gen.set(swap_id);
+        if state.active_quality == Some(index) {
+            self.0.shared.set_buffering(false, state.position);
+            return;
+        }
         self.0.shared.set_buffering(true, state.position);
-        self.0
-            .shared
-            .catalog
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .active_quality = Some(index);
         self.0.shared.signal();
 
+        let cancel = meridian_media::stream::http::CancelFlag::new();
+        *self.0.pending_swap_cancel.borrow_mut() = Some(cancel.clone());
         let source =
             stream::build_source(opt.url.clone(), opt.mirrors.clone(), app_q.headers.clone());
+        let audio_source = opt
+            .audio_url
+            .clone()
+            .map(|audio_url| stream::build_source(audio_url, Vec::new(), app_q.headers.clone()));
         let media_name = app_q.media_name.clone();
         let weak: Weak<VideoPlayerInner> = Rc::downgrade(&self.0);
         meridian_loop::spawn(async move {
-            let opened =
-                meridian_loop::off_thread(move || stream::open_remote_source(source)).await;
-            let Some(inner) = weak.upgrade() else {
-                return;
-            };
-            if inner.swap_gen.get() != swap_id {
-                return;
-            }
-            let opened = match opened {
-                Ok(Ok(opened)) => opened,
-                Ok(Err(error)) => {
-                    inner.shared.set_error(error.to_string());
-                    return;
-                }
-                Err(_) => {
-                    inner
-                        .shared
-                        .set_error(stream::off_thread_io_error().to_string());
-                    return;
-                }
-            };
-            install_swapped_stream(&inner, opened, media_name, state.position, state.playing);
+            let opened = meridian_loop::off_thread(move || {
+                stream::open_remote_source(source, audio_source, Some(&cancel))
+            })
+            .await
+            .map_err(|_| stream::off_thread_io_error())
+            .and_then(|res| res);
+            finish_app_quality_swap(&weak, swap_id, index, media_name, opened);
         });
     }
 
@@ -935,7 +1012,11 @@ impl Drop for VideoPlayerInner {
         self.inhibitor.shutdown();
         self.shared.advance_worker_gen();
         #[cfg(feature = "streaming")]
-        if let Some(cancel) = self.cancel_reader.borrow_mut().take() {
+        if let Some(cancel) = self.pending_swap_cancel.borrow_mut().take() {
+            cancel.cancel();
+        }
+        #[cfg(feature = "streaming")]
+        for cancel in self.cancel_readers.borrow_mut().drain(..) {
             cancel.cancel();
         }
         let _ = self
@@ -949,9 +1030,43 @@ impl Drop for VideoPlayerInner {
     }
 }
 
+enum OpenedFile {
+    Container(Box<MediaIndex>, File),
+    Fallback(Box<AvformatDemuxer<File>>),
+}
+
+fn open_local_file(path: &Path) -> Result<OpenedFile, VideoError> {
+    let native_err = match MediaIndex::open(path) {
+        Ok((index, file)) if !index.video.samples.is_empty() => {
+            return Ok(OpenedFile::Container(Box::new(index), file));
+        }
+        Ok(_) => return Err(VideoError::NoFrames),
+        Err(err) => err,
+    };
+    if !fallback::should_fallback_to_avformat(&native_err) {
+        return Err(VideoError::Media(ArcError::new(native_err)));
+    }
+    if let Ok(file) = File::open(path) {
+        match AvformatDemuxer::open(file) {
+            Ok(demuxer) => return Ok(OpenedFile::Fallback(Box::new(demuxer))),
+            Err(err) => tracing::debug!(%err, "libavformat local demux fallback failed"),
+        }
+    }
+    Err(VideoError::Media(ArcError::new(native_err)))
+}
+
+fn fallback_coded_size(video: &meridian_media::avformat::AvformatVideoInfo) -> (u32, u32) {
+    if video.width > 0 && video.height > 0 {
+        (video.width, video.height)
+    } else {
+        (640, 360)
+    }
+}
+
 fn spawn_container_worker<R: MediaStream>(
     index: MediaIndex,
     stream: R,
+    #[cfg(feature = "streaming")] companion_audio: Option<fallback::CompanionAudio<R>>,
     pusher: crate::FramePusher,
     shared: Arc<SharedState>,
     options: worker::RunOptions,
@@ -959,7 +1074,42 @@ fn spawn_container_worker<R: MediaStream>(
     let (commands, rx) = mpsc::channel();
     let worker = thread::Builder::new()
         .name("meridian-media".to_owned())
-        .spawn(move || worker::run(index, stream, pusher, shared, rx, options))?;
+        .spawn(move || {
+            worker::run(
+                index,
+                stream,
+                #[cfg(feature = "streaming")]
+                companion_audio,
+                pusher,
+                shared,
+                rx,
+                options,
+            );
+        })?;
+    Ok((commands, worker))
+}
+
+fn spawn_avformat_worker<R: MediaStream>(
+    demuxer: Box<AvformatDemuxer<R>>,
+    #[cfg(feature = "streaming")] companion_audio: Option<fallback::CompanionAudio<R>>,
+    pusher: crate::FramePusher,
+    shared: Arc<SharedState>,
+    options: worker::RunOptions,
+) -> Result<(Sender<Command>, JoinHandle<()>), VideoError> {
+    let (commands, rx) = mpsc::channel();
+    let worker = thread::Builder::new()
+        .name("meridian-media".to_owned())
+        .spawn(move || {
+            fallback::run_avformat(
+                demuxer,
+                #[cfg(feature = "streaming")]
+                companion_audio,
+                pusher,
+                shared,
+                rx,
+                options,
+            );
+        })?;
     Ok((commands, worker))
 }
 
@@ -978,26 +1128,54 @@ fn spawn_hls_worker(
 }
 
 #[cfg(feature = "streaming")]
-fn open_container_player(
-    index: MediaIndex,
-    reader: meridian_media::stream::http::HttpReader,
+struct RemotePlayerContext<'a> {
     media_name: String,
-    options: &StreamOptions,
+    options: &'a StreamOptions,
     initial_app_q: Option<usize>,
     app_qualities: Option<stream::AppQualities>,
     sink: FrameSink,
+}
+
+#[cfg(feature = "streaming")]
+struct RemoteStreamMeta {
+    coded_size: (u32, u32),
+    transform: Transform,
+    duration: Duration,
+    audio_tracks: Vec<AudioTrackInfo>,
+}
+
+#[cfg(feature = "streaming")]
+fn split_cancel_and_companion(
+    primary: meridian_media::stream::http::StreamCancel,
+    companion_audio: Option<stream::OpenedCompanionAudio>,
+) -> (
+    Vec<meridian_media::stream::http::StreamCancel>,
+    Option<fallback::CompanionAudio<meridian_media::stream::http::HttpReader>>,
+) {
+    let mut cancel_readers = vec![primary];
+    let companion = companion_audio.map(|opened| {
+        cancel_readers.push(opened.cancel);
+        opened.source
+    });
+    (cancel_readers, companion)
+}
+
+#[cfg(feature = "streaming")]
+fn open_remote_player(
+    meta: RemoteStreamMeta,
+    cancel_readers: Vec<meridian_media::stream::http::StreamCancel>,
+    ctx: RemotePlayerContext<'_>,
+    spawn: impl FnOnce(
+        crate::FramePusher,
+        Arc<SharedState>,
+        worker::RunOptions,
+    ) -> Result<(Sender<Command>, JoinHandle<()>), VideoError>,
 ) -> Result<VideoPlayer, VideoError> {
-    if index.video.samples.is_empty() {
-        return Err(VideoError::NoFrames);
-    }
-    let coded_size = (index.video.width, index.video.height);
-    let transform =
-        Transform::from_wire(index.video.orientation.transform_wire()).unwrap_or_default();
-    let qualities = stream::quality_infos_from_options(&options.qualities);
+    let qualities = stream::quality_infos_from_options(&ctx.options.qualities);
     let shared = Arc::new(SharedState::new(
-        coded_size,
-        index.duration(),
-        describe_audio_tracks(&index.audio),
+        meta.coded_size,
+        meta.duration,
+        meta.audio_tracks,
         qualities,
         None,
     ));
@@ -1005,48 +1183,93 @@ fn open_container_player(
         .catalog
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .active_quality = initial_app_q;
-    let cancel_reader = reader.cancel_handle();
+        .active_quality = ctx.initial_app_q;
     let worker_gen = shared.active_worker_gen();
-    let (commands, worker) = spawn_container_worker(
-        index,
-        reader,
-        sink.pusher(),
+    let (commands, worker) = spawn(
+        ctx.sink.pusher(),
         Arc::clone(&shared),
         worker::RunOptions {
-            media_name: media_name.clone(),
-            start_at: options.start_at,
+            media_name: ctx.media_name.clone(),
+            start_at: ctx.options.start_at,
             auto_play: false,
             worker_gen,
         },
     )?;
     Ok(VideoPlayer(VideoPlayerInner::new(
-        sink,
-        transform,
+        ctx.sink,
+        meta.transform,
         shared,
         WorkerHandle {
             commands,
             worker,
-            cancel_reader: Some(cancel_reader),
+            cancel_readers,
         },
-        media_name,
-        app_qualities,
+        ctx.media_name,
+        ctx.app_qualities,
     )))
+}
+
+#[cfg(feature = "streaming")]
+fn open_container_player(
+    index: MediaIndex,
+    reader: meridian_media::stream::http::HttpReader,
+    companion_audio: Option<stream::OpenedCompanionAudio>,
+    ctx: RemotePlayerContext<'_>,
+) -> Result<VideoPlayer, VideoError> {
+    if index.video.samples.is_empty() {
+        return Err(VideoError::NoFrames);
+    }
+    let audio_tracks = companion_audio.as_ref().map_or_else(
+        || describe_audio_tracks(&index.audio),
+        |companion| companion.source.describe_tracks(),
+    );
+    let meta = RemoteStreamMeta {
+        coded_size: (index.video.width, index.video.height),
+        transform: Transform::from_wire(index.video.orientation.transform_wire())
+            .unwrap_or_default(),
+        duration: index.duration(),
+        audio_tracks,
+    };
+    let (cancel_readers, companion) =
+        split_cancel_and_companion(reader.cancel_handle(), companion_audio);
+    open_remote_player(meta, cancel_readers, ctx, |pusher, shared, run_opts| {
+        spawn_container_worker(index, reader, companion, pusher, shared, run_opts)
+    })
+}
+
+#[cfg(feature = "streaming")]
+fn open_fallback_player(
+    demuxer: Box<AvformatDemuxer<meridian_media::stream::http::HttpReader>>,
+    cancel: meridian_media::stream::http::StreamCancel,
+    companion_audio: Option<stream::OpenedCompanionAudio>,
+    ctx: RemotePlayerContext<'_>,
+) -> Result<VideoPlayer, VideoError> {
+    let video = demuxer.video().ok_or(VideoError::NoFrames)?;
+    let audio_tracks = companion_audio.as_ref().map_or_else(
+        || fallback::describe_avformat_audio_tracks(demuxer.audio_tracks()),
+        |companion| companion.source.describe_tracks(),
+    );
+    let meta = RemoteStreamMeta {
+        coded_size: fallback_coded_size(video),
+        transform: Transform::from_wire(video.orientation.transform_wire()).unwrap_or_default(),
+        duration: demuxer.duration(),
+        audio_tracks,
+    };
+    let (cancel_readers, companion) = split_cancel_and_companion(cancel, companion_audio);
+    open_remote_player(meta, cancel_readers, ctx, |pusher, shared, run_opts| {
+        spawn_avformat_worker(demuxer, companion, pusher, shared, run_opts)
+    })
 }
 
 #[cfg(feature = "streaming")]
 fn open_hls_player(
     hls: meridian_media::stream::hls::HlsStream,
-    media_name: String,
-    options: &StreamOptions,
-    initial_app_q: Option<usize>,
-    app_qualities: Option<stream::AppQualities>,
-    sink: FrameSink,
+    ctx: RemotePlayerContext<'_>,
 ) -> Result<VideoPlayer, VideoError> {
-    let qualities = if options.qualities.is_empty() {
+    let qualities = if ctx.options.qualities.is_empty() {
         stream::quality_infos_from_variants(hls.variants())
     } else {
-        stream::quality_infos_from_options(&options.qualities)
+        stream::quality_infos_from_options(&ctx.options.qualities)
     };
     let coded_size = hls
         .variants()
@@ -1060,7 +1283,7 @@ fn open_hls_player(
         qualities,
         None,
     ));
-    if let Some(active) = initial_app_q {
+    if let Some(active) = ctx.initial_app_q {
         shared
             .catalog
             .lock()
@@ -1070,27 +1293,55 @@ fn open_hls_player(
     let worker_gen = shared.active_worker_gen();
     let (commands, worker) = spawn_hls_worker(
         hls,
-        sink.pusher(),
+        ctx.sink.pusher(),
         Arc::clone(&shared),
         stream::HlsRunOptions {
-            media_name: media_name.clone(),
-            start_at: options.start_at,
+            media_name: ctx.media_name.clone(),
+            start_at: ctx.options.start_at,
             auto_play: false,
             worker_gen,
         },
     )?;
     Ok(VideoPlayer(VideoPlayerInner::new(
-        sink,
+        ctx.sink,
         Transform::Normal,
         shared,
         WorkerHandle {
             commands,
             worker,
-            cancel_reader: None,
+            cancel_readers: Vec::new(),
         },
-        media_name,
-        app_qualities,
+        ctx.media_name,
+        ctx.app_qualities,
     )))
+}
+
+#[cfg(feature = "streaming")]
+fn update_swapped_metadata(
+    inner: &VideoPlayerInner,
+    transform: Transform,
+    coded_size: Option<(u32, u32)>,
+    duration: Duration,
+    audio_tracks: Vec<AudioTrackInfo>,
+) {
+    *inner.transform.borrow_mut() = transform;
+    if let Some(size) = coded_size {
+        *inner
+            .shared
+            .coded_size
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = size;
+    }
+    let dur_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+    inner.shared.duration_ms.store(dur_ms, Ordering::Release);
+    let active_audio = (!audio_tracks.is_empty()).then_some(0);
+    let mut catalog = inner
+        .shared
+        .catalog
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    catalog.audio_tracks = audio_tracks;
+    catalog.active_audio_track = active_audio;
 }
 
 #[cfg(feature = "streaming")]
@@ -1102,46 +1353,78 @@ fn start_swapped_worker(
     auto_play: bool,
     worker_gen: u64,
 ) -> Result<WorkerHandle, VideoError> {
+    let run_opts = worker::RunOptions {
+        media_name: media_name.clone(),
+        start_at,
+        auto_play,
+        worker_gen,
+    };
     match opened {
-        stream::OpenedStream::Container { index, reader } => {
-            *inner.transform.borrow_mut() =
-                Transform::from_wire(index.video.orientation.transform_wire()).unwrap_or_default();
-            *inner
-                .shared
-                .coded_size
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = (index.video.width, index.video.height);
-            let dur_ms = u64::try_from(index.duration().as_millis()).unwrap_or(u64::MAX);
-            inner.shared.duration_ms.store(dur_ms, Ordering::Release);
-            inner
-                .shared
-                .catalog
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .audio_tracks = describe_audio_tracks(&index.audio);
-            let cancel_reader = Some(reader.cancel_handle());
+        stream::OpenedStream::Container {
+            index,
+            reader,
+            companion_audio,
+        } => {
+            let audio_tracks = companion_audio.as_ref().map_or_else(
+                || describe_audio_tracks(&index.audio),
+                |companion| companion.source.describe_tracks(),
+            );
+            update_swapped_metadata(
+                inner,
+                Transform::from_wire(index.video.orientation.transform_wire()).unwrap_or_default(),
+                Some((index.video.width, index.video.height)),
+                index.duration(),
+                audio_tracks,
+            );
+            let (cancel_readers, companion) =
+                split_cancel_and_companion(reader.cancel_handle(), companion_audio);
             let (commands, worker) = spawn_container_worker(
-                index,
+                *index,
                 reader,
+                companion,
                 inner.sink.pusher(),
                 Arc::clone(&inner.shared),
-                worker::RunOptions {
-                    media_name,
-                    start_at,
-                    auto_play,
-                    worker_gen,
-                },
+                run_opts,
             )?;
             Ok(WorkerHandle {
                 commands,
                 worker,
-                cancel_reader,
+                cancel_readers,
+            })
+        }
+        stream::OpenedStream::Fallback {
+            demuxer,
+            cancel,
+            companion_audio,
+        } => {
+            let video = demuxer.video().ok_or(VideoError::NoFrames)?;
+            let audio_tracks = companion_audio.as_ref().map_or_else(
+                || fallback::describe_avformat_audio_tracks(demuxer.audio_tracks()),
+                |companion| companion.source.describe_tracks(),
+            );
+            update_swapped_metadata(
+                inner,
+                Transform::from_wire(video.orientation.transform_wire()).unwrap_or_default(),
+                Some(fallback_coded_size(video)),
+                demuxer.duration(),
+                audio_tracks,
+            );
+            let (cancel_readers, companion) = split_cancel_and_companion(cancel, companion_audio);
+            let (commands, worker) = spawn_avformat_worker(
+                demuxer,
+                companion,
+                inner.sink.pusher(),
+                Arc::clone(&inner.shared),
+                run_opts,
+            )?;
+            Ok(WorkerHandle {
+                commands,
+                worker,
+                cancel_readers,
             })
         }
         stream::OpenedStream::Hls { stream: hls } => {
-            *inner.transform.borrow_mut() = Transform::Normal;
-            let dur_ms = u64::try_from(hls.duration().as_millis()).unwrap_or(u64::MAX);
-            inner.shared.duration_ms.store(dur_ms, Ordering::Release);
+            update_swapped_metadata(inner, Transform::Normal, None, hls.duration(), Vec::new());
             let (commands, worker) = spawn_hls_worker(
                 *hls,
                 inner.sink.pusher(),
@@ -1156,10 +1439,48 @@ fn start_swapped_worker(
             Ok(WorkerHandle {
                 commands,
                 worker,
-                cancel_reader: None,
+                cancel_readers: Vec::new(),
             })
         }
     }
+}
+
+#[cfg(feature = "streaming")]
+fn finish_app_quality_swap(
+    weak: &Weak<VideoPlayerInner>,
+    swap_id: u64,
+    index: usize,
+    media_name: String,
+    opened: Result<stream::OpenedStream, VideoError>,
+) {
+    let Some(inner) = weak.upgrade() else {
+        return;
+    };
+    if inner.swap_gen.get() != swap_id {
+        return;
+    }
+    *inner.pending_swap_cancel.borrow_mut() = None;
+    let opened = match opened {
+        Ok(opened) => opened,
+        Err(error) => {
+            inner.shared.set_error(error.to_string());
+            return;
+        }
+    };
+    let current = inner.state();
+    inner
+        .shared
+        .catalog
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .active_quality = Some(index);
+    install_swapped_stream(
+        &inner,
+        opened,
+        media_name,
+        current.position,
+        current.playing,
+    );
 }
 
 #[cfg(feature = "streaming")]
@@ -1171,7 +1492,7 @@ fn install_swapped_stream(
     auto_play: bool,
 ) {
     let worker_gen = inner.shared.advance_worker_gen();
-    if let Some(cancel) = inner.cancel_reader.borrow_mut().take() {
+    for cancel in inner.cancel_readers.borrow_mut().drain(..) {
         cancel.cancel();
     }
     let _ = inner
@@ -1188,7 +1509,7 @@ fn install_swapped_stream(
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = handle.commands;
             *inner.worker.borrow_mut() = Some(handle.worker);
-            *inner.cancel_reader.borrow_mut() = handle.cancel_reader;
+            *inner.cancel_readers.borrow_mut() = handle.cancel_readers;
             inner.shared.set_buffering(false, start_at);
             inner.shared.signal();
         }
@@ -1393,7 +1714,7 @@ mod tests {
                 commands: tx,
                 worker,
                 #[cfg(feature = "streaming")]
-                cancel_reader: None,
+                cancel_readers: Vec::new(),
             },
             "Test".to_owned(),
             #[cfg(feature = "streaming")]
@@ -1843,5 +2164,70 @@ mod tests {
             controls.scrubbing,
             controls.timer.is_some()
         );
+    }
+
+    #[test]
+    fn video_player_opens_plays_and_seeks_avi_via_libavformat_fallback() {
+        if !meridian_media::avformat::available() {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let avi = dir.path().join("clip.avi");
+        if !fallback::ffmpeg_clip(
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=duration=0.6:size=64x48:rate=25",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000:duration=0.6",
+                "-c:v",
+                "mpeg4",
+                "-c:a",
+                "mp2",
+            ],
+            &avi,
+        ) {
+            return;
+        }
+        assert!(
+            MediaIndex::open(&avi).is_err(),
+            "AVI must enter fallback path"
+        );
+
+        let mut event_loop = meridian_loop::Loop::new().expect("loop");
+        let sink = FrameSink::headless();
+        let player = VideoPlayer::open(&avi, sink.clone()).expect("open AVI player");
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && sink.size().is_none() {
+            event_loop
+                .turn(Some(Duration::from_millis(10)))
+                .expect("loop turns");
+        }
+        let state = player.state();
+        assert_eq!(state.error, None);
+        assert_eq!(sink.size(), Some((64, 48)));
+        assert_eq!(state.coded_size, (64, 48));
+        assert_eq!(state.audio_tracks.len(), 1);
+        assert_eq!(state.audio_tracks[0].codec, "MP2");
+
+        player.seek(Duration::from_millis(300));
+        player.set_rate(1.5);
+        player.set_volume(0.5);
+        player.set_muted(true);
+        player.play();
+        spin_loop(&mut event_loop, Duration::from_millis(120));
+        player.pause();
+        spin_loop(&mut event_loop, Duration::from_millis(40));
+
+        let final_state = player.state();
+        assert_eq!(final_state.error, None);
+        assert!(!final_state.playing);
+        assert!((final_state.rate - 1.5).abs() < 1e-6);
+        assert!((final_state.volume - 0.5).abs() < 1e-6);
+        assert!(final_state.muted);
     }
 }
