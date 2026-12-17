@@ -91,9 +91,13 @@ pub const PAGES: &[Page] = &[
         name: "displays",
         title: tr_noop!("displays"),
         icon: "video-display-symbolic",
-        keywords: "monitors screens resolution scale refresh rate adaptive seamless brightness arrangement night light warm",
+        keywords: "monitors screens resolution scale refresh rate vrr hdr adaptive seamless brightness arrangement night light warm",
         rows: &[
             row(tr_noop!("arrangement"), "arrangement"),
+            row(tr_noop!("variable-refresh-rate"), "variable-refresh-rate"),
+            row(tr_noop!("adaptive-refresh-rate"), "adaptive-refresh-rate"),
+            row(tr_noop!("hdr"), "hdr"),
+            row(tr_noop!("overlay-planes"), "overlay-planes"),
             row(tr_noop!("brightness"), "brightness"),
             row(
                 tr_noop!("displays-plugged-in-by-cable"),
@@ -266,6 +270,7 @@ pub const PAGES: &[Page] = &[
         rows: &[
             row(tr_noop!("clock"), "clock"),
             row(tr_noop!("show-the-date"), "clock-show-date"),
+            row(tr_noop!("show-the-weekday"), "clock-show-weekday"),
             row(tr_noop!("show-seconds"), "clock-show-seconds"),
             row(tr_noop!("applets"), "applets"),
         ],
@@ -307,11 +312,15 @@ pub const PAGES: &[Page] = &[
         name: "behaviour",
         title: tr_noop!("behaviour"),
         icon: "preferences-system-symbolic",
-        keywords: "behaviour windows screenshots performance overlay frame rate",
+        keywords: "behaviour windows screenshots performance overlay frame rate desktop icons num lock",
         rows: &[
+            row(tr_noop!("cascade-new-windows"), "cascade-windows"),
             row(tr_noop!("screenshots"), "screenshots"),
             row(tr_noop!("screen-recordings"), "recordings"),
             row(tr_noop!("performance"), "performance"),
+            row(tr_noop!("performance-overlay"), "performance-overlay"),
+            row(tr_noop!("icons-on-the-desktop"), "desktop-icons"),
+            row(tr_noop!("num-lock-on-at-start"), "num-lock-at-start"),
         ],
     },
     Page {
@@ -323,6 +332,11 @@ pub const PAGES: &[Page] = &[
             row(tr_noop!("dynamic-workspaces"), "dynamic"),
             row(tr_noop!("number-of-workspaces"), "count"),
             row(tr_noop!("overview"), "overview"),
+            row(tr_noop!("hot-corner"), "hot-corner"),
+            row(tr_noop!("window-tiling"), "tiling"),
+            row(tr_noop!("tile-at-screen-edges"), "edge-tiling"),
+            row(tr_noop!("window-gaps"), "window-gaps"),
+            row(tr_noop!("snap-layouts"), "snap-layouts"),
         ],
     },
     Page {
@@ -376,6 +390,9 @@ pub const PAGES: &[Page] = &[
         icon: "preferences-system-time-symbolic",
         keywords: "clock time zone timezone network ntp calendar day",
         rows: &[
+            row(tr_noop!("set-automatically"), "automatic"),
+            row(tr_noop!("date-time"), "now"),
+            row(tr_noop!("time-zone"), "zone"),
             row(tr_noop!("time-format"), "clock-format"),
             row(tr_noop!("week-numbers-in-the-calendar"), "show-weekdate"),
             row(tr_noop!("world-clocks"), "clocks"),
@@ -493,5 +510,35 @@ mod tests {
         assert_eq!(density_rows, ["density"]);
         let submenu_rows: Vec<&str> = appearance.rows_found("submenus").map(|r| r.key).collect();
         assert_eq!(submenu_rows, ["submenus"]);
+    }
+
+    #[test]
+    fn indexed_rows_resolve_to_their_pages_and_keys() {
+        let cases = [
+            ("date-time", "time zone", "zone"),
+            ("date-time", "time format", "clock-format"),
+            ("panel", "weekday", "clock-show-weekday"),
+            ("multitasking", "snap", "snap-layouts"),
+            ("multitasking", "hot corner", "hot-corner"),
+            ("behaviour", "num lock", "num-lock-at-start"),
+            ("displays", "variable refresh", "variable-refresh-rate"),
+            ("displays", "hdr", "hdr"),
+        ];
+        for (page_name, query, expected_key) in cases {
+            assert!(
+                pages(query).contains(&page_name),
+                "query {query:?} should match {page_name}"
+            );
+            let found: Vec<&str> = page(page_name)
+                .expect("indexed page")
+                .rows_found(query)
+                .map(|row| row.key)
+                .collect();
+            assert!(
+                found.contains(&expected_key),
+                "query {query:?} on {page_name} returned {found:?}, expected {expected_key:?}"
+            );
+        }
+        assert!(pages("vrr").contains(&"displays"));
     }
 }
