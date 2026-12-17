@@ -1,10 +1,10 @@
 use super::{
     cursor::{
-        CursorFit, FitResult, cursor_hold_active, cursor_moved_in_bounds, cursor_size_for,
-        cursor_sizes, fit_cursor_state, unheld_cursor_moved,
+        CursorFit, FitResult, cursor_cache_matches, cursor_hold_active, cursor_moved_in_bounds,
+        cursor_plane_allowed, cursor_size_for, cursor_sizes, fit_cursor_state, unheld_cursor_moved,
     },
     direct::direct_source_rect,
-    swapchain::raw_damage_bounds,
+    swapchain::{CandidateError, raw_damage_bounds, select_swapchain},
     *,
 };
 use crate::geometry::Buffer;
@@ -606,4 +606,144 @@ fn in_bounds_same_slot_cursor_move_can_skip_atomic_check() {
     assert!(!cursor_moved_in_bounds(inside_a, negative, size, mode));
     assert!(!cursor_moved_in_bounds(negative, inside_b, size, mode));
     assert!(!cursor_moved_in_bounds(inside_a, clipped, size, mode));
+}
+
+#[test]
+fn swapchain_retries_remaining_modifiers_of_ten_bit_format_before_eight_bit() {
+    let xr30 = u32::from_le_bytes(*b"XR30");
+    let xr24 = u32::from_le_bytes(*b"XR24");
+    let mod_dcc = 0x0200_0000_0000_0001_u64;
+    let mod_tiled = 0x0200_0000_0000_0002_u64;
+    let mod_linear = 0_u64;
+    let mut plane_formats = vec![
+        Format {
+            fourcc: xr30,
+            modifier: mod_dcc,
+        },
+        Format {
+            fourcc: xr30,
+            modifier: mod_tiled,
+        },
+        Format {
+            fourcc: xr24,
+            modifier: mod_linear,
+        },
+    ];
+    plane_formats.sort_unstable();
+    let drawn = plane_formats.clone();
+
+    let mut refused = Vec::new();
+    let mut attempts = Vec::new();
+    let chosen = select_swapchain(
+        "DP-1",
+        &plane_formats,
+        &drawn,
+        &mut refused,
+        &[xr30, xr24],
+        |fourcc, modifiers| {
+            let mods = modifiers.map(<[u64]>::to_vec);
+            attempts.push((fourcc, mods.clone()));
+            let picked = modifiers
+                .and_then(|list| list.first().copied())
+                .expect("modifier");
+            let format = Format {
+                fourcc,
+                modifier: picked,
+            };
+            if format
+                == (Format {
+                    fourcc: xr30,
+                    modifier: mod_dcc,
+                })
+            {
+                return Err(CandidateError::Refused(
+                    format,
+                    anyhow::anyhow!("modifier refused"),
+                ));
+            }
+            Ok(format)
+        },
+    )
+    .expect("remaining XR30 modifier succeeds");
+
+    assert_eq!(
+        chosen,
+        Format {
+            fourcc: xr30,
+            modifier: mod_tiled,
+        }
+    );
+    assert_eq!(
+        refused,
+        vec![Format {
+            fourcc: xr30,
+            modifier: mod_dcc,
+        }]
+    );
+    assert_eq!(
+        attempts,
+        vec![
+            (xr30, Some(vec![mod_dcc, mod_tiled])),
+            (xr30, Some(vec![mod_tiled])),
+        ]
+    );
+
+    // A driver returning an unlisted modifier stops retrying instead of looping forever.
+    let mut refused_unknown = Vec::new();
+    let mut calls = 0_usize;
+    let failed = select_swapchain::<Format>(
+        "DP-1",
+        &plane_formats,
+        &drawn,
+        &mut refused_unknown,
+        &[xr30],
+        |fourcc, _| {
+            calls += 1;
+            Err(CandidateError::Refused(
+                Format {
+                    fourcc,
+                    modifier: 0xdead_beef,
+                },
+                anyhow::anyhow!("unlisted modifier refused"),
+            ))
+        },
+    );
+    assert!(failed.is_err());
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn hardware_cursor_plane_works_in_hdr_and_invalidates_cache_on_target_change() {
+    let hdr_427 = Target::of(Description::hdr(0.013, 427.0, 203.0));
+    let hdr_1000 = Target::of(Description::hdr(0.013, 1000.0, 203.0));
+
+    assert!(cursor_plane_allowed(false, None));
+    assert!(cursor_plane_allowed(false, Some(false)));
+    assert!(!cursor_plane_allowed(false, Some(true)));
+    assert!(!cursor_plane_allowed(true, None));
+
+    assert!(cursor_cache_matches(
+        Transform::Normal,
+        Transform::Normal,
+        hdr_427,
+        hdr_427
+    ));
+    assert!(!cursor_cache_matches(
+        Transform::Normal,
+        Transform::Normal,
+        Target::SDR,
+        hdr_427
+    ));
+    assert!(!cursor_cache_matches(
+        Transform::Normal,
+        Transform::Normal,
+        hdr_427,
+        hdr_1000
+    ));
+    assert!(!cursor_cache_matches(
+        Transform::Normal,
+        Transform::_90,
+        hdr_427,
+        hdr_427
+    ));
 }

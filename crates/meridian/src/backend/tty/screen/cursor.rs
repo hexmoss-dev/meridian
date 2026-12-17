@@ -152,7 +152,9 @@ impl Screen {
             .map(|element| element.bare().moved(origin))
             .collect();
         let turn = self.output.current_transform();
-        if cursor.turn != turn || !unchanged(&cursor.images[slot], &image) {
+        if !cursor_cache_matches(cursor.turn, turn, cursor.target, self.target)
+            || !unchanged(&cursor.images[slot], &image)
+        {
             return;
         }
         let (width, height) = cursor.swapchain.size();
@@ -230,6 +232,7 @@ impl Screen {
             sizes,
             images: vec![Vec::new(); swapchain.len()],
             turn: Transform::Normal,
+            target: Target::SDR,
             targets,
             swapchain,
             retired: Vec::new(),
@@ -278,14 +281,14 @@ impl Screen {
     }
 
     /// Puts the cursor `painted` shows on its plane where it can go there:
-    /// in SDR, fitting the plane's buffers, and not while pictures taken of
-    /// the display want it in them. The plane is not turned with the
-    /// display, so on a turned one the image is drawn turned into it.
-    /// Whether it did, for the rest to be drawn without it.
+    /// fitting the plane's buffers, and not while pictures taken of the
+    /// display want it in them. The plane is not turned with the display, so
+    /// on a turned one the image is drawn turned into it. Whether it did, for
+    /// the rest to be drawn without it.
     pub fn place_cursor(&mut self, device: &Device, gpu: &mut Gpu, painted: &Painted) -> bool {
         self.wanted_cursor = CursorShown::Off;
         let shown = &painted.elements[painted.cursor.clone()];
-        if shown.is_empty() || self.captured == Some(true) || self.target != Target::SDR {
+        if !cursor_plane_allowed(shown.is_empty(), self.captured) {
             return false;
         }
         let Some(mode) = self.wanted.mode else {
@@ -305,9 +308,10 @@ impl Screen {
         let Some(cursor) = &mut self.cursor else {
             return false;
         };
-        if cursor.turn != turn {
+        if !cursor_cache_matches(cursor.turn, turn, cursor.target, self.target) {
             cursor.images.iter_mut().for_each(Vec::clear);
             cursor.turn = turn;
+            cursor.target = self.target;
         }
         let (width, height) = cursor.swapchain.size();
         let side = turn.transform_size(Size::<i32, Physical>::from((
@@ -595,4 +599,17 @@ pub(super) fn cursor_moved_in_bounds(
             && i64::from(at.y) + i64::from(cursor_size.1) <= i64::from(mode_size.1)
     };
     in_bounds(prev) && in_bounds(next)
+}
+
+pub(super) fn cursor_plane_allowed(empty: bool, captured: Option<bool>) -> bool {
+    !empty && captured != Some(true)
+}
+
+pub(super) fn cursor_cache_matches(
+    cached_turn: Transform,
+    turn: Transform,
+    cached_target: Target,
+    target: Target,
+) -> bool {
+    cached_turn == turn && cached_target == target
 }

@@ -10,7 +10,8 @@ use super::super::{
     gpu::Gpu,
 };
 use super::{
-    Tty, fourccs_for,
+    EIGHT_BIT_FORMATS, TEN_BIT_FORMATS, Tty,
+    color::drop_ten_bit_and_hdr,
     pacing::{Lead, Wake, drawn_for, shown_at},
     picture::drew,
     schedule::{ahead_of, drawn_lead, lead_of},
@@ -209,7 +210,7 @@ impl Tty {
         later: &[Output],
         changed: &mut Vec<Output>,
     ) -> ScreenOutcome {
-        let screen = &mut self.screens[index];
+        let mut screen = &mut self.screens[index];
         let shown = shell.outputs.contains(&screen.output) && !shell.unlit.contains(&screen.output);
         if !ctx.active || !shown {
             if turn_off_screen(screen, &self.device, ctx.active) {
@@ -241,13 +242,10 @@ impl Tty {
             return ScreenOutcome::default();
         }
         if screen.fourcc().is_none() {
-            let fourccs = fourccs_for(screen.ten_bit == Some(true));
-            if let Err(error) = screen.make_swapchain(&self.device, &mut self.gpu, fourccs, true) {
-                if !self.gpu.renderer.device_lost() {
-                    warn!("{} cannot be shown: {error:#}", screen.output.name());
-                }
+            if !self.rebuild_screen_swapchain(index) {
                 return ScreenOutcome::default();
             }
+            screen = &mut self.screens[index];
         }
         if screen.dark {
             screen.dark = false;
@@ -264,6 +262,36 @@ impl Tty {
         }
         let frame = self.paint_screen_frame(index, shell, ctx, ahead);
         self.commit_screen_frame(index, shell, ctx, frame, changed)
+    }
+
+    fn rebuild_screen_swapchain(&mut self, index: usize) -> bool {
+        let screen = &mut self.screens[index];
+        if screen.ten_bit == Some(true) && self.gpu.node().is_some() {
+            match screen.make_swapchain(&self.device, &mut self.gpu, &TEN_BIT_FORMATS[..2], true) {
+                Ok(()) => return true,
+                Err(_) if self.gpu.renderer.device_lost() => return false,
+                Err(error) => {
+                    warn!(
+                        "{} lost 10-bit scanout, falling back to 8-bit: {error:#}",
+                        screen.output.name()
+                    );
+                    if drop_ten_bit_and_hdr(screen, self.warmth) {
+                        self.hdr_changed = true;
+                    }
+                }
+            }
+        } else if self.gpu.node().is_none() && drop_ten_bit_and_hdr(screen, self.warmth) {
+            self.hdr_changed = true;
+        }
+        if let Err(error) =
+            screen.make_swapchain(&self.device, &mut self.gpu, &EIGHT_BIT_FORMATS, true)
+        {
+            if !self.gpu.renderer.device_lost() {
+                warn!("{} cannot be shown: {error:#}", screen.output.name());
+            }
+            return false;
+        }
+        true
     }
 
     fn paint_screen_frame(

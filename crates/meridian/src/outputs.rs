@@ -224,11 +224,16 @@ impl State {
         if !on && self.backend.hdr(output) != Some(true) {
             return Ok(());
         }
-        self.backend.set_hdr(output, on)?;
-        info!(name = output.name(), hdr = on, "dynamic range");
-        if !on && eight_bit::is_held(&self.shell.desktop.eight_bit, &identity(output)) {
-            self.backend.set_ten_bit(output, false)?;
-        }
+        let held_eight_bit = eight_bit::is_held(&self.shell.desktop.eight_bit, &identity(output));
+        let name = output.name();
+        apply_hdr_switch(
+            &mut self.backend,
+            &name,
+            on,
+            held_eight_bit,
+            |backend, enable| backend.set_hdr(output, enable),
+            |backend, enable| backend.set_ten_bit(output, enable),
+        )?;
         self.queue_frame();
         Ok(())
     }
@@ -584,6 +589,25 @@ impl State {
     }
 }
 
+fn apply_hdr_switch<T>(
+    target: &mut T,
+    name: &str,
+    on: bool,
+    held_eight_bit: bool,
+    set_hdr: impl FnOnce(&mut T, bool) -> anyhow::Result<()>,
+    set_ten_bit: impl FnOnce(&mut T, bool) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    set_hdr(target, on)?;
+    info!(name, hdr = on, "dynamic range");
+    if !on
+        && held_eight_bit
+        && let Err(error) = set_ten_bit(target, false)
+    {
+        tracing::warn!("{name} keeps 10 bits after leaving HDR: {error}");
+    }
+    Ok(())
+}
+
 type Home = (Output, Rectangle<i32, Logical>);
 
 pub(crate) fn carried(
@@ -820,5 +844,38 @@ mod tests {
             .drawn_image(&first)
             .expect("first output image still valid");
         assert_eq!((drawn.width, drawn.height), (64, 48));
+    }
+
+    #[test]
+    fn switch_hdr_off_succeeds_even_if_restoring_eight_bit_fails() {
+        let mut called_eight_bit = false;
+        let outcome = super::apply_hdr_switch(
+            &mut called_eight_bit,
+            "DP-1",
+            false,
+            true,
+            |_, on| {
+                assert!(!on);
+                Ok(())
+            },
+            |called, on| {
+                assert!(!on);
+                *called = true;
+                Err(anyhow::anyhow!("8-bit swapchain refused"))
+            },
+        );
+        assert!(called_eight_bit);
+        assert!(outcome.is_ok());
+
+        let mut unused = ();
+        let failed_hdr = super::apply_hdr_switch(
+            &mut unused,
+            "DP-1",
+            true,
+            false,
+            |(), _| Err(anyhow::anyhow!("HDR modeset refused")),
+            |(), _| unreachable!("10-bit restore should not run on HDR enable"),
+        );
+        assert!(failed_hdr.is_err());
     }
 }

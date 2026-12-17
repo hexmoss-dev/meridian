@@ -12,7 +12,7 @@ mod swapchain;
 pub use device::{Blob, Caps, Card, Device, Flip, Prop, Props};
 pub use formats::{Format, MOD_INVALID, MOD_LINEAR, in_formats};
 pub use framebuffer::{DmabufPlane, Framebuffer};
-pub use objects::{Connector, Crtc, Objects, Plane};
+pub use objects::{Connector, Crtc, Objects, Plane, ProbedConnector};
 pub use request::{Commit, Request, pair};
 pub use swapchain::{Plane as BufferPlane, Slot, Swapchain};
 

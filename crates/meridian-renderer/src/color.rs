@@ -203,6 +203,10 @@ impl Description {
     }
 }
 
+/// Default primary color volume and reference white for ITU-R BT.2100 HLG,
+/// in cd/m², per `wp-color-management-v1` and Report ITU-R BT.2408.
+pub const HLG_DEFAULT_LUMINANCES: Luminances = Luminances::new(0.005, 1000.0, 203.0);
+
 /// What an output in SDR shows, and what a surface that says nothing is
 /// taken to be in: sRGB primaries on a display of gamma 2.2.
 pub const OUTPUT: Description = Description {
@@ -218,11 +222,11 @@ pub const OUTPUT: Description = Description {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Conversion {
     /// The source's transfer function, as the shader numbers it, and its
-    /// exponent.
+    /// exponent, or the primary volume's maximum luminance for `ExtLinear`.
     pub transfer: (f32, f32),
-    /// Minimum, maximum and reference white luminances of the source. For
-    /// PQ, whose light is absolute, the maximum is the content's peak
-    /// instead, which highlights are eased from.
+    /// Minimum, maximum and reference white luminances of the source. For PQ
+    /// and `ExtLinear`, the maximum is the content's peak instead, which
+    /// highlights are eased from.
     pub source: [f32; 3],
     /// From the source's linear RGB to the output's, column by column.
     pub matrix: [f32; 9],
@@ -243,18 +247,52 @@ impl Conversion {
             return None;
         }
         let luminances = |l: &Luminances| [l.min as f32, l.max as f32, l.reference as f32];
+        let mut transfer = from.transfer.code();
         let mut source = luminances(&from.luminances);
-        if from.transfer == TransferFunction::St2084Pq {
-            source[1] = from.peak.unwrap_or(from.luminances.max) as f32;
+        match from.transfer {
+            TransferFunction::St2084Pq => {
+                source[1] = from.peak.unwrap_or(from.luminances.max) as f32;
+            }
+            TransferFunction::ExtLinear => {
+                transfer.1 = from.luminances.max as f32;
+                source[1] = ext_linear_peak(from) as f32;
+            }
+            _ => {}
         }
         Some(Self {
-            transfer: from.transfer.code(),
+            transfer,
             source,
             matrix: rgb_to_rgb(&from.primaries, &to.primaries)
                 .as_mat3()
                 .to_cols_array(),
             output: luminances(&to.luminances),
         })
+    }
+
+    /// Conversion from an ITU-R BT.2100 HLG surface to `to`.
+    pub fn between_hlg(
+        primaries: &Primaries,
+        luminances: &Luminances,
+        peak: Option<f64>,
+        to: &Description,
+    ) -> Self {
+        let source_peak = peak.unwrap_or(luminances.max);
+        Self {
+            transfer: (13.0, luminances.max as f32),
+            source: [
+                luminances.min as f32,
+                source_peak as f32,
+                luminances.reference as f32,
+            ],
+            matrix: rgb_to_rgb(primaries, &to.primaries)
+                .as_mat3()
+                .to_cols_array(),
+            output: [
+                to.luminances.min as f32,
+                to.luminances.max as f32,
+                to.luminances.reference as f32,
+            ],
+        }
     }
 }
 
@@ -277,9 +315,10 @@ impl Conversion {
         let relative = (light - DVec3::splat(low)) / (reference - low);
         let white = (out_reference - out_low) / (out_high - out_low);
         let matrix = DMat3::from_cols_array(&self.matrix.map(f64::from));
-        let shown = (matrix * relative * white).max(DVec3::ZERO);
+        let luma_weights = output_luma_weights(out_high);
+        let shown = gamut_map_low(matrix * relative * white, luma_weights);
         let brightest = (high - low) / (reference - low) * white;
-        let shown = eased(shown, brightest, white);
+        let shown = gamut_map_high(eased(shown, brightest, white), luma_weights);
         let shown = shown.clamp(DVec3::ZERO, DVec3::ONE).powf(1.0 / 2.2) * f64::from(alpha);
         [shown.x as f32, shown.y as f32, shown.z as f32, alpha]
     }
@@ -291,6 +330,9 @@ impl Conversion {
         if is(11.0) {
             return each(&|e| 10_000.0 * pq(e));
         }
+        if is(13.0) {
+            return hlg_light(encoded, low, power);
+        }
         if is(1.0) {
             let white = high.powf(1.0 / 2.4);
             let black = low.powf(1.0 / 2.4);
@@ -298,14 +340,102 @@ impl Conversion {
             let lift = black / span;
             return each(&|e| span.powf(2.4) * (e + lift).max(0.0).powf(2.4));
         }
-        let linear = if is(5.0) {
-            encoded
-        } else if is(9.0) || is(14.0) {
+        if is(5.0) {
+            return DVec3::splat(low) + encoded * (power - low);
+        }
+        if is(100.0) {
+            let linear = each(&|e| mirrored_power(e, power));
+            return DVec3::splat(low) + linear * (high - low);
+        }
+        let linear = if is(9.0) || is(14.0) {
             each(&meridian_accent::srgb_to_linear)
         } else {
             each(&|e| e.max(0.0).powf(power))
         };
         DVec3::splat(low) + linear * (high - low)
+    }
+}
+
+const SRGB_LUMA: DVec3 = DVec3::new(0.2126, 0.7152, 0.0722);
+const BT2020_LUMA: DVec3 = DVec3::new(0.2627, 0.6780, 0.0593);
+const HLG_A: f64 = 0.178_832_77;
+const HLG_B: f64 = 0.284_668_92;
+const HLG_C: f64 = 0.559_910_73;
+
+fn output_luma_weights(out_high: f64) -> DVec3 {
+    if out_high > 100.0 {
+        BT2020_LUMA
+    } else {
+        SRGB_LUMA
+    }
+}
+
+fn mirrored_power(encoded: f64, exponent: f64) -> f64 {
+    if encoded == 0.0 {
+        0.0
+    } else {
+        encoded.signum() * encoded.abs().powf(exponent)
+    }
+}
+
+fn hlg_inv_oetf(encoded: f64) -> f64 {
+    let e = encoded.clamp(0.0, 1.0);
+    if e <= 0.5 {
+        e * e / 3.0
+    } else {
+        (((e - HLG_C) / HLG_A).exp() + HLG_B) / 12.0
+    }
+}
+
+fn hlg_light(encoded: DVec3, low: f64, peak: f64) -> DVec3 {
+    let scene = DVec3::new(
+        hlg_inv_oetf(encoded.x),
+        hlg_inv_oetf(encoded.y),
+        hlg_inv_oetf(encoded.z),
+    );
+    let y_s = scene.dot(BT2020_LUMA);
+    if y_s <= 0.0 {
+        return DVec3::splat(low);
+    }
+    let gamma = 1.2 + 0.42 * (peak.max(1.0) / 1000.0).log10();
+    let display = scene * y_s.powf(gamma - 1.0);
+    DVec3::splat(low) + display * (peak - low)
+}
+
+fn gamut_map_low(rgb: DVec3, luma_weights: DVec3) -> DVec3 {
+    let min_c = rgb.min_element();
+    if min_c >= 0.0 {
+        return rgb;
+    }
+    let luma = rgb.dot(luma_weights);
+    if luma <= 0.0 {
+        return DVec3::ZERO;
+    }
+    let scale = luma / (luma - min_c);
+    (DVec3::splat(luma) + (rgb - DVec3::splat(luma)) * scale).max(DVec3::ZERO)
+}
+
+fn gamut_map_high(rgb: DVec3, luma_weights: DVec3) -> DVec3 {
+    let max_c = rgb.max_element();
+    if max_c <= 1.0 {
+        return rgb;
+    }
+    let luma = rgb.dot(luma_weights);
+    if luma >= 1.0 {
+        return DVec3::ONE;
+    }
+    let scale = (1.0 - luma) / (max_c - luma);
+    (DVec3::splat(luma) + (rgb - DVec3::splat(luma)) * scale).clamp(DVec3::ZERO, DVec3::ONE)
+}
+
+fn ext_linear_peak(from: &Description) -> f64 {
+    if let Some(peak) = from.peak {
+        return peak;
+    }
+    if from.luminances.max > from.luminances.reference {
+        from.luminances.max
+    } else {
+        10_000.0
     }
 }
 
@@ -530,25 +660,27 @@ mod tests {
             .expect("half floats")
     }
 
-    #[test]
-    fn pq_shader_clamps_out_of_range_fp16_texels() {
+    fn draw_converted_fp16(
+        gpu: &mut crate::gpu::testing::Gpu,
+        conversion: Conversion,
+        color: [f32; 4],
+    ) -> Vec<[f32; 4]> {
         use drm_fourcc::DrmFourcc;
         use glam::Mat3;
         use meridian_vulkan::Standard;
 
         use crate::gpu::programs::rounded_texture_converted;
 
-        let mut gpu = crate::gpu::testing::Gpu::any().expect("a GPU");
         let source_tex = crate::gpu::texture_of(
             &mut gpu.renderer,
-            "pq-source",
+            "converted-source",
             DrmFourcc::Abgr16161616f,
             (4, 4),
         )
         .expect("FP16 source texture");
         let target_tex = crate::gpu::texture_of(
             &mut gpu.renderer,
-            "pq-target",
+            "converted-target",
             DrmFourcc::Abgr16161616f,
             (4, 4),
         )
@@ -557,10 +689,9 @@ mod tests {
         let to_clip = [[0.5, 0.0], [0.0, 0.5], [-1.0, -1.0]];
         let rects = [[0.0, 0.0, 4.0, 4.0]];
         let mut fill = gpu.renderer.frame(&source_tex, (4, 4)).expect("fill frame");
-        fill.solid(to_clip, &rects, [1.0, 1.0, 1.0, 0.5], false);
+        fill.solid(to_clip, &rects, color, false);
         fill.finish().expect("fill finish");
 
-        let conversion = pq_conversion();
         let params = rounded_texture_converted::Params {
             to_shape: Mat3::IDENTITY.to_cols_array_2d(),
             shape_size: [-1.0, -1.0],
@@ -587,10 +718,17 @@ mod tests {
             &rects,
             false,
         )
-        .expect("PQ draw");
+        .expect("converted draw");
         draw.finish().expect("draw finish");
 
-        for pixel in read_fp16_4x4(&mut gpu.renderer, &target_tex) {
+        read_fp16_4x4(&mut gpu.renderer, &target_tex)
+    }
+
+    #[test]
+    fn pq_shader_clamps_out_of_range_fp16_texels() {
+        let mut gpu = crate::gpu::testing::Gpu::any().expect("a GPU");
+        let conversion = pq_conversion();
+        for pixel in draw_converted_fp16(&mut gpu, conversion, [1.0, 1.0, 1.0, 0.5]) {
             assert!(
                 pixel.iter().all(|channel| channel.is_finite()),
                 "non-finite PQ shader pixel: {pixel:?}"
@@ -600,6 +738,101 @@ mod tests {
                 "expected clamped white at half alpha, got {pixel:?}"
             );
         }
+    }
+
+    fn ext_linear_description(luminances: Luminances, peak: Option<f64>) -> Description {
+        Description {
+            transfer: TransferFunction::ExtLinear,
+            primaries: SRGB,
+            named: Some(NamedPrimaries::Srgb),
+            luminances,
+            peak,
+        }
+    }
+
+    #[test]
+    fn ext_linear_hdr_highlights_tone_map_instead_of_hard_clipping() {
+        let hdr_display = Description::hdr(0.013, 427.0, 203.0);
+        let default_scrgb =
+            ext_linear_description(TransferFunction::ExtLinear.default_luminances(), None);
+        let conversion = Conversion::between(&default_scrgb, &hdr_display).expect("scRGB to HDR");
+        let white_shown = conversion.apply([1.0, 1.0, 1.0, 1.0])[0];
+        let white_nits = 0.013 + (427.0 - 0.013) * f64::from(white_shown).powf(2.2);
+        assert!((white_nits - 203.0).abs() < 2.0, "SDR white: {white_nits}");
+        let mid = conversion.apply([5.0, 5.0, 5.0, 1.0])[0];
+        let bright = conversion.apply([12.5, 12.5, 12.5, 1.0])[0];
+        assert!(
+            mid < bright && bright <= 1.0,
+            "default scRGB highlights must separate: mid={mid}, bright={bright}"
+        );
+        assert!(
+            bright - mid > 0.01,
+            "default scRGB highlight separation too small: mid={mid}, bright={bright}"
+        );
+
+        let peaked_scrgb = ext_linear_description(
+            TransferFunction::ExtLinear.default_luminances(),
+            Some(1000.0),
+        );
+        let peaked = Conversion::between(&peaked_scrgb, &hdr_display).expect("peaked scRGB");
+        let mid_peaked = peaked.apply([5.0, 5.0, 5.0, 1.0])[0];
+        let top_peaked = peaked.apply([12.5, 12.5, 12.5, 1.0])[0];
+        assert!(
+            mid_peaked < top_peaked && top_peaked <= 1.0 && top_peaked - mid_peaked > 0.01,
+            "peaked scRGB highlights must separate: mid={mid_peaked}, top={top_peaked}"
+        );
+
+        let custom_volume = ext_linear_description(Luminances::new(0.0, 1000.0, 203.0), None);
+        let custom = Conversion::between(&custom_volume, &hdr_display).expect("custom scRGB");
+        let custom_white = custom.apply([0.203, 0.203, 0.203, 1.0])[0];
+        let custom_white_nits = 0.013 + (427.0 - 0.013) * f64::from(custom_white).powf(2.2);
+        assert!(
+            (custom_white_nits - 203.0).abs() < 2.0,
+            "custom volume white: {custom_white_nits}"
+        );
+        let custom_mid = custom.apply([0.6, 0.6, 0.6, 1.0])[0];
+        let custom_top = custom.apply([1.0, 1.0, 1.0, 1.0])[0];
+        assert!(
+            custom_mid < custom_top && custom_top - custom_mid > 0.01,
+            "custom volume highlights must separate: mid={custom_mid}, top={custom_top}"
+        );
+
+        let to_sdr = Conversion::between(&default_scrgb, &OUTPUT).expect("scRGB to SDR");
+        let clipped = to_sdr.apply([4.0, 2.0, 0.4, 1.0]);
+        let linear = [clipped[0], clipped[1], clipped[2]].map(|c| f64::from(c).powf(2.2));
+        assert!(
+            close(linear[0], 1.0) && close(linear[1], 0.5) && close(linear[2], 0.1),
+            "SDR tone-mapping must preserve scRGB hue: {linear:?}"
+        );
+    }
+
+    #[test]
+    fn ext_linear_shader_tone_maps_fp16_highlights() {
+        let mut gpu = crate::gpu::testing::Gpu::any().expect("a GPU");
+        let hdr_display = Description::hdr(0.013, 427.0, 203.0);
+        let scrgb = ext_linear_description(
+            TransferFunction::ExtLinear.default_luminances(),
+            Some(1000.0),
+        );
+        let conversion = Conversion::between(&scrgb, &hdr_display).expect("scRGB to HDR");
+
+        let mid_expected = conversion.apply([5.0, 5.0, 5.0, 1.0])[0];
+        let top_expected = conversion.apply([12.5, 12.5, 12.5, 1.0])[0];
+        let mid_pixel = draw_converted_fp16(&mut gpu, conversion, [5.0, 5.0, 5.0, 1.0])[0];
+        let top_pixel = draw_converted_fp16(&mut gpu, conversion, [12.5, 12.5, 12.5, 1.0])[0];
+
+        assert!(
+            (mid_pixel[0] - mid_expected).abs() < 0.02,
+            "shader mid highlight {mid_pixel:?} != cpu {mid_expected}"
+        );
+        assert!(
+            (top_pixel[0] - top_expected).abs() < 0.02,
+            "shader top highlight {top_pixel:?} != cpu {top_expected}"
+        );
+        assert!(
+            top_pixel[0] - mid_pixel[0] > 0.01,
+            "shader highlights hard-clipped: mid={mid_pixel:?}, top={top_pixel:?}"
+        );
     }
 
     #[test]
@@ -667,5 +900,227 @@ mod tests {
             (center[0] - 1.0).abs() < 0.02 && (center[3] - 1.0).abs() < 0.02,
             "unexpected sector center pixel: {center:?}"
         );
+    }
+
+    fn linear_rgb(encoded: [f32; 4]) -> DVec3 {
+        DVec3::new(
+            f64::from(encoded[0]).powf(2.2),
+            f64::from(encoded[1]).powf(2.2),
+            f64::from(encoded[2]).powf(2.2),
+        )
+    }
+
+    fn srgb_luma(linear: DVec3) -> f64 {
+        linear.dot(DVec3::new(0.2126, 0.7152, 0.0722))
+    }
+
+    #[test]
+    fn out_of_gamut_colors_preserve_hue_and_luminance_while_in_gamut_sdr_stays_exact() {
+        let mut gpu = crate::gpu::testing::Gpu::any().expect("a GPU");
+        let srgb_piecewise = Description {
+            transfer: TransferFunction::Srgb,
+            ..OUTPUT
+        };
+        let sdr_conv = Conversion::between(&srgb_piecewise, &OUTPUT).expect("sRGB to OUTPUT");
+        for sample in [
+            [0.0, 0.0, 0.0, 1.0],
+            [0.25, 0.5, 0.75, 1.0],
+            [1.0, 0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0, 1.0],
+        ] {
+            let applied = sdr_conv.apply(sample);
+            let linear = linear_rgb(applied);
+            for (ch, s) in [linear.x, linear.y, linear.z].into_iter().zip(sample) {
+                let expected = meridian_accent::srgb_to_linear(f64::from(s));
+                assert!(
+                    (ch - expected).abs() < 1e-4,
+                    "in-gamut SDR {sample:?} drifted: got {linear:?}"
+                );
+            }
+        }
+
+        let bt2020 = Description {
+            primaries: NamedPrimaries::Bt2020.primaries(),
+            named: Some(NamedPrimaries::Bt2020),
+            ..OUTPUT
+        };
+        let p3 = Description {
+            primaries: NamedPrimaries::DisplayP3.primaries(),
+            named: Some(NamedPrimaries::DisplayP3),
+            ..OUTPUT
+        };
+        let bt2020_to_sdr = Conversion::between(&bt2020, &OUTPUT).expect("BT.2020 to SDR");
+        let p3_to_sdr = Conversion::between(&p3, &OUTPUT).expect("Display P3 to SDR");
+
+        let bt2020_green = linear_rgb(bt2020_to_sdr.apply([0.0, 1.0, 0.0, 1.0]));
+        assert!(
+            (srgb_luma(bt2020_green) - 0.6780).abs() < 0.01 && bt2020_green.z > 0.2,
+            "BT.2020 green hard-clipped instead of hue-preserving gamut map: {bt2020_green:?}"
+        );
+
+        let bt2020_red = linear_rgb(bt2020_to_sdr.apply([1.0, 0.0, 0.0, 1.0]));
+        let raw_red = rgb_to_rgb(&bt2020.primaries, &SRGB) * DVec3::X;
+        let expected_ratio = (raw_red.x - raw_red.y) / (raw_red.z - raw_red.y);
+        let mapped_ratio = (bt2020_red.x - bt2020_red.y) / (bt2020_red.z - bt2020_red.y);
+        assert!(
+            (srgb_luma(bt2020_red) - 0.2627).abs() < 0.01
+                && (mapped_ratio - expected_ratio).abs() < 0.5,
+            "BT.2020 red shifted luminance or hue: {bt2020_red:?}, ratio {mapped_ratio} vs {expected_ratio}"
+        );
+
+        let p3_green = linear_rgb(p3_to_sdr.apply([0.0, 1.0, 0.0, 1.0]));
+        let raw_p3_green = rgb_to_rgb(&p3.primaries, &SRGB) * DVec3::Y;
+        assert!(
+            (srgb_luma(p3_green) - srgb_luma(raw_p3_green)).abs() < 0.01 && p3_green.z > 0.08,
+            "Display P3 green hard-clipped: {p3_green:?}"
+        );
+
+        let bt2020_blue = linear_rgb(bt2020_to_sdr.apply([0.0, 0.0, 1.0, 1.0]));
+        assert!(
+            (srgb_luma(bt2020_blue) - 0.0593).abs() < 0.01,
+            "BT.2020 blue shifted luminance: {bt2020_blue:?}"
+        );
+
+        for (conv, sample) in [
+            (bt2020_to_sdr, [0.0, 1.0, 0.0, 1.0]),
+            (bt2020_to_sdr, [1.0, 0.0, 0.0, 1.0]),
+            (p3_to_sdr, [0.0, 1.0, 0.0, 1.0]),
+        ] {
+            let cpu = conv.apply(sample);
+            let shader = draw_converted_fp16(&mut gpu, conv, sample)[0];
+            for ch in 0..3 {
+                assert!(
+                    (shader[ch] - cpu[ch]).abs() < 0.015,
+                    "shader {shader:?} != cpu {cpu:?} for {sample:?}"
+                );
+            }
+        }
+    }
+
+    fn hlg_test_conversion(luminances: Luminances, to: &Description) -> Conversion {
+        Conversion {
+            transfer: (13.0, luminances.max as f32),
+            source: [
+                luminances.min as f32,
+                luminances.max as f32,
+                luminances.reference as f32,
+            ],
+            matrix: rgb_to_rgb(&NamedPrimaries::Bt2020.primaries(), &to.primaries)
+                .as_mat3()
+                .to_cols_array(),
+            output: [
+                to.luminances.min as f32,
+                to.luminances.max as f32,
+                to.luminances.reference as f32,
+            ],
+        }
+    }
+
+    #[test]
+    fn hlg_code_decodes_bt2100_reference_white_highlights_and_matches_gpu() {
+        let mut gpu = crate::gpu::testing::Gpu::any().expect("a GPU");
+        let hdr_display = Description::hdr(0.013, 427.0, 203.0);
+        let default_hlg = Luminances::new(0.005, 1000.0, 203.0);
+        let hdr_conv = hlg_test_conversion(default_hlg, &hdr_display);
+
+        let black = hdr_conv.apply([0.0, 0.0, 0.0, 1.0]);
+        assert!(black[0].is_finite() && black[0].abs() < 1e-4, "{black:?}");
+
+        let low_peak = hlg_test_conversion(Luminances::new(0.005, 200.0, 80.0), &hdr_display);
+        let low_black = low_peak.apply([0.0, 0.0, 0.0, 1.0]);
+        assert!(
+            low_black.iter().all(|c| c.is_finite()) && low_black[0].abs() < 1e-4,
+            "low-peak HLG black produced non-finite value: {low_black:?}"
+        );
+
+        let ref_white = hdr_conv.apply([0.75, 0.75, 0.75, 1.0])[0];
+        let ref_nits = 0.013 + (427.0 - 0.013) * f64::from(ref_white).powf(2.2);
+        assert!(
+            (ref_nits - 203.0).abs() < 2.0,
+            "HLG 75% signal should map to 203 cd/m2, got {ref_nits}"
+        );
+
+        let mid = hdr_conv.apply([0.85, 0.85, 0.85, 1.0])[0];
+        let top = hdr_conv.apply([1.0, 1.0, 1.0, 1.0])[0];
+        assert!(
+            mid < top && top <= 1.0 && top - mid > 0.01,
+            "HLG highlights must separate: mid={mid}, top={top}"
+        );
+
+        let output_sdr = hlg_test_conversion(default_hlg, &OUTPUT);
+        let sdr_white = output_sdr.apply([0.75, 0.75, 0.75, 1.0])[0];
+        assert!(
+            (sdr_white - 1.0).abs() < 0.02,
+            "HLG 75% on SDR should reach white, got {sdr_white}"
+        );
+
+        for sample in [
+            [0.0, 0.0, 0.0, 1.0],
+            [0.75, 0.75, 0.75, 1.0],
+            [0.9, 0.9, 0.9, 1.0],
+            [1.0, 1.0, 1.0, 1.0],
+            [1.5, -0.25, 0.75, 0.5],
+        ] {
+            let cpu = hdr_conv.apply(sample);
+            let shader = draw_converted_fp16(&mut gpu, hdr_conv, sample)[0];
+            assert!(
+                cpu.iter().all(|c| c.is_finite()) && shader.iter().all(|c| c.is_finite()),
+                "non-finite HLG output for {sample:?}: cpu={cpu:?}, shader={shader:?}"
+            );
+            for ch in 0..3 {
+                assert!(
+                    (shader[ch] - cpu[ch]).abs() < 0.02,
+                    "HLG shader {shader:?} != cpu {cpu:?} for {sample:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn power_transfer_mirrors_negative_values_and_ext_linear_preserves_wide_gamut() {
+        let mut gpu = crate::gpu::testing::Gpu::any().expect("a GPU");
+        let hdr_display = Description::hdr(0.0, 1000.0, 203.0);
+        let power_src = Description {
+            transfer: TransferFunction::Power(2.2),
+            ..OUTPUT
+        };
+        let power_conv = Conversion::between(&power_src, &hdr_display).expect("Power to HDR");
+        let clamped_zero = power_conv.apply([0.0, 1.0, 0.0, 1.0]);
+        let mirrored_neg = power_conv.apply([-0.5, 1.0, 0.0, 1.0]);
+        assert!(
+            mirrored_neg[0] + 0.05 < clamped_zero[0],
+            "Power must mirror negative values instead of clamping: neg={mirrored_neg:?}, zero={clamped_zero:?}"
+        );
+        let shader_neg = draw_converted_fp16(&mut gpu, power_conv, [-0.5, 1.0, 0.0, 1.0])[0];
+        for ch in 0..3 {
+            assert!(
+                (shader_neg[ch] - mirrored_neg[ch]).abs() < 0.015,
+                "Power shader {shader_neg:?} != cpu {mirrored_neg:?}"
+            );
+        }
+
+        let scrgb = ext_linear_description(TransferFunction::ExtLinear.default_luminances(), None);
+        let scrgb_conv = Conversion::between(&scrgb, &hdr_display).expect("scRGB to HDR");
+        let green = rgb_to_rgb(&NamedPrimaries::Bt2020.primaries(), &SRGB) * DVec3::Y;
+        let bt2020_green_in_srgb = [green.x as f32, green.y as f32, green.z as f32, 1.0];
+        let mapped = scrgb_conv.apply(bt2020_green_in_srgb);
+        let expected_g = (203.0_f64 / 1000.0).powf(1.0 / 2.2) as f32;
+        assert!(
+            mapped[0] < 0.02 && mapped[2] < 0.02 && (mapped[1] - expected_g).abs() < 0.02,
+            "scRGB wide-gamut green clipped before matrix: {mapped:?}"
+        );
+    }
+
+    #[test]
+    fn between_hlg_uses_default_and_custom_peaks() {
+        let hdr_display = Description::hdr(0.013, 427.0, 203.0);
+        let conv = Conversion::between_hlg(
+            &NamedPrimaries::Bt2020.primaries(),
+            &HLG_DEFAULT_LUMINANCES,
+            Some(600.0),
+            &hdr_display,
+        );
+        assert_eq!(conv.transfer, (13.0, 1000.0));
+        assert_eq!(conv.source, [0.005, 600.0, 203.0]);
     }
 }

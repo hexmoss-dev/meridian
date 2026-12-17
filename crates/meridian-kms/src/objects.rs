@@ -7,6 +7,16 @@ use crate::{
     formats::{self, Format, MOD_INVALID},
 };
 
+/// What a forced probe of a connector returned.
+#[derive(Debug, Clone)]
+pub struct ProbedConnector {
+    pub connected: bool,
+    pub modes: Vec<Mode>,
+    pub size: Option<(u32, u32)>,
+    pub subpixel: connector::SubPixel,
+    pub props: Props,
+}
+
 /// Everything on a card a display is driven through.
 #[derive(Debug, Clone, Default)]
 pub struct Objects {
@@ -42,6 +52,18 @@ impl Connector {
     /// Whether its display can follow a variable refresh rate.
     pub fn vrr_capable(&self) -> bool {
         self.props.value("vrr_capable") == Some(1)
+    }
+
+    /// Applies a forced probe to this connector, keeping prior modes when the
+    /// probe returned none.
+    pub fn apply_probe(&mut self, probed: ProbedConnector) {
+        self.connected = probed.connected;
+        if !probed.modes.is_empty() {
+            self.modes = probed.modes;
+        }
+        self.size = probed.size;
+        self.subpixel = probed.subpixel;
+        self.props = probed.props;
     }
 }
 
@@ -134,7 +156,7 @@ impl Device {
         for &handle in resources.connectors() {
             // Without forcing a probe, which can take a display's link down
             // for a moment: a connector about to be driven is probed alone
-            // (`probe_modes`).
+            // (`probe_connector`).
             let info = card
                 .get_connector(handle, false)
                 .map_err(|error| KmsError::Call("reading a connector", error))?;
@@ -208,17 +230,24 @@ impl Device {
         })
     }
 
-    /// The modes a connector's display has, probed for: reading it without
-    /// gives what the kernel last probed for, which can be the one mode it
-    /// was lit in at boot.
+    /// Forces a connector probe and reads its refreshed state and properties,
+    /// including EDID and capabilities populated by the probe.
     ///
     /// # Errors
     /// When the card cannot be read.
-    pub fn probe_modes(&self, handle: connector::Handle) -> Result<Vec<Mode>, KmsError> {
-        self.card()
+    pub fn probe_connector(&self, handle: connector::Handle) -> Result<ProbedConnector, KmsError> {
+        let info = self
+            .card()
             .get_connector(handle, true)
-            .map(|info| info.modes().to_vec())
-            .map_err(|error| KmsError::Call("probing a connector", error))
+            .map_err(|error| KmsError::Call("probing a connector", error))?;
+        let props = self.props(handle)?;
+        Ok(ProbedConnector {
+            connected: info.state() == connector::State::Connected,
+            modes: info.modes().to_vec(),
+            size: info.size(),
+            subpixel: info.subpixel(),
+            props,
+        })
     }
 
     fn formats_in(&self, props: &Props, name: &str) -> Option<Vec<Format>> {
@@ -233,5 +262,66 @@ impl Device {
     pub fn edid(&self, connector: &Connector) -> Option<Vec<u8>> {
         let blob = connector.props.value("EDID").filter(|&blob| blob != 0)?;
         self.blob_bytes(blob).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU32;
+
+    use drm::control::{connector, property};
+
+    use super::{Connector, ProbedConnector};
+    use crate::{Prop, Props};
+
+    fn blob_prop(handle: u32, name: &str, value: u64) -> Prop {
+        Prop {
+            name: name.to_owned(),
+            handle: property::Handle::from(NonZeroU32::new(handle).expect("non-zero handle")),
+            value,
+            kind: property::ValueType::Blob,
+            mutable: false,
+        }
+    }
+
+    #[test]
+    fn probing_a_connector_refreshes_props_size_subpixel_and_connection() {
+        let mut connector = Connector {
+            handle: connector::Handle::from(NonZeroU32::new(1).expect("non-zero handle")),
+            name: "DP-1".to_owned(),
+            connected: true,
+            modes: Vec::new(),
+            possible_crtcs: 1,
+            crtc: None,
+            size: None,
+            subpixel: connector::SubPixel::Unknown,
+            props: Props::from(vec![blob_prop(10, "EDID", 0)]),
+        };
+
+        connector.apply_probe(ProbedConnector {
+            connected: true,
+            modes: Vec::new(),
+            size: Some((600, 340)),
+            subpixel: connector::SubPixel::HorizontalRgb,
+            props: Props::from(vec![
+                blob_prop(10, "EDID", 177),
+                blob_prop(11, "HDR_OUTPUT_METADATA", 0),
+            ]),
+        });
+
+        assert!(connector.connected);
+        assert_eq!(connector.size, Some((600, 340)));
+        assert_eq!(connector.subpixel, connector::SubPixel::HorizontalRgb);
+        assert_eq!(connector.props.value("EDID"), Some(177));
+        assert!(connector.props.get("HDR_OUTPUT_METADATA").is_some());
+
+        connector.apply_probe(ProbedConnector {
+            connected: false,
+            modes: Vec::new(),
+            size: None,
+            subpixel: connector::SubPixel::Unknown,
+            props: Props::default(),
+        });
+        assert!(!connector.connected);
     }
 }

@@ -14,13 +14,14 @@ const MAX_REACH: i32 = 72;
 /// The blur's weights go four to a vec4, two layers at two distances.
 const WEIGHTS: i32 = MAX_REACH / 2 + 1;
 
-const PROGRAMS: [Program; 9] = [
+const PROGRAMS: [Program; 10] = [
     pixel("shadow_shape", "shadow_shape.frag"),
     texture("shadow_blur", "shadow_blur.frag"),
     texture("shadow", "shadow.frag"),
     texture("lamp", "lamp.frag"),
     defined(texture("lamp_converted", "lamp.frag"), &["CONVERT"]),
     texture("loupe", "loupe.frag"),
+    defined(texture("loupe_converted", "loupe.frag"), &["CONVERT"]),
     pixel("titlebar", "titlebar.frag"),
     pixel("wallpaper_colors", "wallpaper_colors.frag"),
     texture("wallpaper_picture", "wallpaper_picture.frag"),

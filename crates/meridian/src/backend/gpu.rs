@@ -40,12 +40,18 @@ use crate::{
     workspaces::WorkspaceId,
 };
 
+/// How long an unused HDR output's SDR capture glass cache stays alive.
+const SDR_CAPTURE_PANES_IDLE: Duration = Duration::from_secs(30);
+
 pub struct Gpu {
     pub renderer: Renderer,
     node: Option<DrmNode>,
     allocator: Option<gbm::Device<File>>,
     pub assets: Assets,
     targets: HashMap<WeakDmabuf, Texture>,
+    /// Persistent SDR glass pane caches for HDR screencasts and color picking,
+    /// keyed by output name so glass backdrops are not recreated every frame.
+    sdr_capture_panes: HashMap<String, (Panes, Instant)>,
 }
 
 /// A picture of an output waiting for its next frame.
@@ -241,6 +247,7 @@ impl Gpu {
             allocator,
             assets: Assets::default(),
             targets: HashMap::new(),
+            sdr_capture_panes: HashMap::new(),
         })
     }
 
@@ -316,15 +323,20 @@ impl Gpu {
         Ok(texture)
     }
 
-    /// Drops cached client render targets held on the current GPU device.
+    /// Drops cached client render targets and SDR capture glass panes held on
+    /// the current GPU device.
     pub fn drop_caches(&mut self) {
         self.targets.clear();
+        self.sdr_capture_panes.clear();
     }
 
     /// Lets go of what the GPU finished with, and of the clients' buffers
     /// that are gone.
     pub fn cleanup(&mut self) {
         self.targets.retain(|dmabuf, _| !dmabuf.is_gone());
+        let now = Instant::now();
+        self.sdr_capture_panes
+            .retain(|_, (_, used)| now.saturating_duration_since(*used) < SDR_CAPTURE_PANES_IDLE);
         self.renderer.cleanup();
     }
 
@@ -867,17 +879,28 @@ impl Gpu {
             .min();
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the output, what it shows and what it is drawn in"
-    )]
-    fn elements_of(
+    fn with_sdr_capture_panes<R>(
         &mut self,
         output: &Output,
-        target: &Target,
+        now: Instant,
+        draw: impl FnOnce(&mut Self, &mut Panes) -> R,
+    ) -> R {
+        let name = output.name();
+        let mut panes = self
+            .sdr_capture_panes
+            .remove(&name)
+            .map_or_else(Panes::default, |(panes, _)| panes);
+        let built = draw(self, &mut panes);
+        self.sdr_capture_panes.insert(name, (panes, now));
+        built
+    }
+
+    fn base_elements(
+        &mut self,
+        (output, target): (&Output, &Target),
         shell: &mut Shell,
         now: Instant,
-        cursor: bool,
+        (cursor, measure): (bool, bool),
         blackout: Option<&[WindowId]>,
         panes: &mut Panes,
     ) -> Painted {
@@ -892,7 +915,9 @@ impl Gpu {
             blackout,
         );
         let clear = target.color(shell.desktop.look.wallpaper.primary);
-        self.measure_for_canvases(output, shell, (clear, &painted.elements), panes);
+        if measure {
+            self.measure_for_canvases(output, shell, (clear, &painted.elements), panes);
+        }
         let drawn_panels = glass::panels(shell, output);
         let pictured: Vec<Pictured<'_>> = shell
             .leaving
@@ -915,12 +940,6 @@ impl Gpu {
                 room: panel.room,
             }))
             .collect();
-        let size = output.current_transform().transform_size(
-            output
-                .current_mode()
-                .map(|mode| mode.size)
-                .unwrap_or_default(),
-        );
         let before = painted.elements.len();
         glass::frost(
             &mut self.renderer,
@@ -933,20 +952,68 @@ impl Gpu {
             &mut painted.elements,
         );
         painted.wallpaper += painted.elements.len() - before;
+        painted
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the output, what it shows and what it is drawn in"
+    )]
+    fn elements_of(
+        &mut self,
+        output: &Output,
+        target: &Target,
+        shell: &mut Shell,
+        now: Instant,
+        cursor: bool,
+        blackout: Option<&[WindowId]>,
+        panes: &mut Panes,
+    ) -> Painted {
+        let mut painted = self.base_elements(
+            (output, target),
+            shell,
+            now,
+            (cursor, true),
+            blackout,
+            panes,
+        );
+        let size = output.current_transform().transform_size(
+            output
+                .current_mode()
+                .map(|mode| mode.size)
+                .unwrap_or_default(),
+        );
         let scale = Scale::from(output.current_scale());
         if matches!(shell.pick, Some((Pick::Color, _)))
             && output_area(output).to_f64().contains(shell.pointer)
-            && let Some(loupe) = loupe::element(
+        {
+            let loupe_source = if *target == Target::SDR {
+                painted.without_cursor()
+            } else {
+                self.with_sdr_capture_panes(output, now, |gpu, sdr_panes| {
+                    gpu.base_elements(
+                        (output, &Target::SDR),
+                        shell,
+                        now,
+                        (false, false),
+                        blackout,
+                        sdr_panes,
+                    )
+                    .elements
+                })
+            };
+            if let Some(loupe) = loupe::element(
                 &mut self.renderer,
-                &painted.without_cursor(),
+                &loupe_source,
                 pixel_under(output, shell.pointer),
                 size,
                 scale,
-            )
-        {
-            // Under the cursor, over all else.
-            painted.elements.insert(painted.cursor.end, loupe);
-            painted.wallpaper += 1;
+                target,
+            ) {
+                // Under the cursor, over all else.
+                painted.elements.insert(painted.cursor.end, loupe);
+                painted.wallpaper += 1;
+            }
         }
         if let Some(view) = shell.text_loupe_view(output, now)
             && let Some(loupe) = loupe::text_elements(
@@ -1083,6 +1150,9 @@ impl Gpu {
         let mut blacked: [Option<Painted>; 2] = [None, None];
         let mut in_sdr: [Option<Painted>; 2] = [None, None];
         let sdr = &Target::SDR;
+        if target == sdr {
+            self.sdr_capture_panes.remove(&output.name());
+        }
         for capture in captures.drain(..) {
             let shown = if let Some(kept_out) = kept_out.as_ref().filter(|_| !capture.as_shown) {
                 blacked[usize::from(capture.cursor)].get_or_insert_with(|| {
@@ -1092,8 +1162,9 @@ impl Gpu {
                 })
             } else if target != sdr {
                 in_sdr[usize::from(capture.cursor)].get_or_insert_with(|| {
-                    let panes = &mut Panes::default();
-                    self.output_elements(output, sdr, shell, now, capture.cursor, panes)
+                    self.with_sdr_capture_panes(output, now, |gpu, panes| {
+                        gpu.output_elements(output, sdr, shell, now, capture.cursor, panes)
+                    })
                 })
             } else {
                 painted
@@ -1431,5 +1502,169 @@ mod tests {
                 software_only: false
             }
         );
+    }
+
+    fn test_output() -> Output {
+        use crate::outputs::{Mode, PhysicalProperties, Subpixel};
+
+        let output = Output::new(
+            "HDR-TEST-1".to_owned(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: String::new(),
+                model: String::new(),
+                serial_number: String::new(),
+            },
+        );
+        let mode = Mode {
+            size: (640, 480).into(),
+            refresh: 60_000,
+        };
+        output.change_current_state(Some(mode), Some(Transform::Normal), None, None);
+        output
+    }
+
+    fn test_shell_with_glass(now: Instant) -> Shell {
+        use crate::{performance::Session, settings::Desktop};
+
+        let mut desktop = Desktop {
+            glass: true,
+            ..Desktop::default()
+        };
+        desktop.look.wallpaper.primary = [1.0, 1.0, 1.0, 1.0];
+        let mut shell = Shell::new(desktop);
+        shell.performance.shown = true;
+        shell
+            .performance
+            .write(&shell.typesetter, now, true, || Session {
+                renderer: "test".to_owned(),
+                up: Duration::ZERO,
+                windows: 0,
+                clients: 0,
+            });
+        shell
+    }
+
+    fn glass_backdrop_count(gpu: &Gpu) -> usize {
+        gpu.renderer
+            .gpu_memory()
+            .0
+            .iter()
+            .find(|holding| holding.what == "glass backdrop")
+            .map_or(0, |holding| holding.textures)
+    }
+
+    #[test]
+    fn hdr_capture_reuses_sdr_panes_across_frames_and_clears_on_drop_caches() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        use crate::color::Description;
+
+        let mut gpu = Gpu::vulkan(None).expect("software Vulkan GPU");
+        let output = test_output();
+        let now = Instant::now();
+        let mut shell = test_shell_with_glass(now);
+        let hdr = Target::of(Description::hdr(0.013, 1000.0, 203.0));
+        let empty = Painted::default();
+        let completed = Arc::new(AtomicUsize::new(0));
+
+        for frame in 1..=2 {
+            let done_count = Arc::clone(&completed);
+            let mut captures = vec![Capture {
+                cursor: false,
+                as_shown: true,
+                into: CaptureInto::Memory {
+                    region: Rectangle::new((0, 0).into(), (4, 4).into()),
+                    done: Box::new(move |image| {
+                        assert!(image.is_ok(), "HDR capture frame {frame} failed");
+                        done_count.fetch_add(1, Ordering::Relaxed);
+                    }),
+                },
+            }];
+            gpu.hand_out(
+                &mut captures,
+                &output,
+                &hdr,
+                &mut shell,
+                now,
+                &empty,
+                Some(frame),
+            );
+            gpu.cleanup();
+            assert_eq!(
+                glass_backdrop_count(&gpu),
+                1,
+                "HDR capture frame {frame} should retain a single persistent SDR glass backdrop"
+            );
+        }
+        assert_eq!(completed.load(Ordering::Relaxed), 2);
+
+        gpu.drop_caches();
+        gpu.cleanup();
+        assert_eq!(
+            glass_backdrop_count(&gpu),
+            0,
+            "drop_caches must release cached SDR capture panes"
+        );
+    }
+
+    #[test]
+    fn hdr_color_picker_loupe_samples_sdr_and_converts_to_target() {
+        use crate::{color::Description, control::Reply, settings::Desktop};
+
+        let mut gpu = Gpu::vulkan(None).expect("software Vulkan GPU");
+        let output = test_output();
+        let now = Instant::now();
+        let mut desktop = Desktop::default();
+        desktop.look.wallpaper.primary = [1.0, 0.0, 0.0, 1.0];
+        let mut shell = Shell::new(desktop);
+        shell.pointer = (100.0, 100.0).into();
+        shell.pick = Some((Pick::Color, Reply::new(|_| {})));
+
+        let hdr = Target::of(Description::hdr(0.013, 1000.0, 203.0));
+        let mut panes = Panes::default();
+        let painted = gpu.elements_of(&output, &hdr, &mut shell, now, false, None, &mut panes);
+        let clear = hdr.color(shell.desktop.look.wallpaper.primary);
+        let picture = gpu
+            .output_texture(&output, &hdr, clear, painted.elements)
+            .expect("HDR output texture");
+
+        let read_pixel = |renderer: &mut Renderer, x: u32, y: u32| -> [f32; 4] {
+            renderer
+                .read_halves(
+                    &picture,
+                    meridian_vulkan::Region {
+                        x,
+                        y,
+                        width: 1,
+                        height: 1,
+                    },
+                )
+                .expect("readback")
+                .halves()
+                .expect("halves")[0]
+        };
+        // The color-picker loupe sits at (124, 124) size 132x132: (126, 190) is
+        // the white rim, (154, 154) is the middle of magnified cell (2, 2).
+        let rim = read_pixel(&mut gpu.renderer, 126, 190);
+        let expected_rim = hdr.color([0.95, 0.95, 0.95, 1.0]);
+        for ch in 0..3 {
+            assert!(
+                (rim[ch] - expected_rim[ch]).abs() < 0.03,
+                "HDR loupe rim should match SDR white in HDR target, got {rim:?} vs {expected_rim:?}"
+            );
+        }
+        let sample = read_pixel(&mut gpu.renderer, 154, 154);
+        let expected_sample = hdr.color([1.0, 0.0, 0.0, 1.0]);
+        for ch in 0..3 {
+            assert!(
+                (sample[ch] - expected_sample[ch]).abs() < 0.03,
+                "HDR loupe cell should match SDR-mapped red in HDR target, got {sample:?} vs {expected_sample:?}"
+            );
+        }
     }
 }

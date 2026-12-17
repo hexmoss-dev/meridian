@@ -3,6 +3,7 @@
 
 use std::rc::Rc;
 
+use drm_fourcc::DrmFourcc;
 use meridian_vulkan::{Renderer, Texture, VulkanError};
 
 use super::chain::Chain;
@@ -42,12 +43,31 @@ impl Backdrop {
         area: Rectangle<i32, Physical>,
         (halvings, spread): (u32, f32),
     ) -> Result<Self, VulkanError> {
+        Self::with_format(renderer, area, (halvings, spread), DrmFourcc::Abgr8888)
+    }
+
+    /// As [`Self::new`], allocating the unblurred backdrop in `fourcc` (for
+    /// example FP16 for HDR displays to avoid 8-bit banding).
+    ///
+    /// # Errors
+    /// When the GPU has no memory for its pictures.
+    pub fn with_format(
+        renderer: &mut Renderer,
+        area: Rectangle<i32, Physical>,
+        (halvings, spread): (u32, f32),
+        fourcc: DrmFourcc,
+    ) -> Result<Self, VulkanError> {
         Ok(Self {
             area,
             halvings,
             spread,
             damage: Tracker::default(),
-            behind: gpu::texture(renderer, "glass backdrop", (area.size.w, area.size.h))?,
+            behind: gpu::texture_of(
+                renderer,
+                "glass backdrop",
+                fourcc,
+                (area.size.w, area.size.h),
+            )?,
             behind_history: Rc::new(History::default()),
             drawn: false,
             chain: Chain::new(
@@ -226,6 +246,44 @@ mod tests {
             backdrop
                 .update(&mut gpu.renderer, &[win_b, bg], grown, [0.0; 4])
                 .expect("growth into slack updates")
+        );
+    }
+
+    #[test]
+    fn fp16_backdrop_allocates_half_float_and_preserves_sub_8bit_steps() {
+        let mut gpu = Gpu::any().expect("a GPU");
+        let area = Rectangle::new((0, 0).into(), (32, 32).into());
+        let mut backdrop =
+            Backdrop::with_format(&mut gpu.renderer, area, (1, 1.0), DrmFourcc::Abgr16161616f)
+                .expect("FP16 backdrop");
+        assert_eq!(
+            backdrop.behind().0.format().fourcc,
+            DrmFourcc::Abgr16161616f as u32
+        );
+        let fine = 0.002_f32;
+        let bg = Element::new(Id::new(), area, Draw::Solid([fine, fine, fine, 1.0]));
+        assert!(
+            backdrop
+                .update(&mut gpu.renderer, &[bg], area, [0.0; 4])
+                .expect("FP16 update")
+        );
+        let pixel = gpu
+            .renderer
+            .read_halves(
+                backdrop.behind().0,
+                meridian_vulkan::Region {
+                    x: 16,
+                    y: 16,
+                    width: 1,
+                    height: 1,
+                },
+            )
+            .expect("readback")
+            .halves()
+            .expect("halves")[0];
+        assert!(
+            (pixel[0] - fine).abs() < 0.0005,
+            "FP16 backdrop quantized sub-8-bit value {fine}: got {pixel:?}"
         );
     }
 }

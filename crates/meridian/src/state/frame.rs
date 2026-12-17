@@ -480,6 +480,9 @@ impl State {
         let showing = self.backend.showing();
         let live = showing && self.draw_live_pictures();
         self.tell_outputs();
+        if self.backend.take_hdr_changed() {
+            self.hdr_refresh();
+        }
         self.tell_colors();
         self.tell_x11();
         // A display still to show an earlier frame lets its clients draw
