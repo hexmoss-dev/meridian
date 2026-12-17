@@ -37,8 +37,8 @@ A right-click on the titlebar also opens the window menu.
   Super+Up or Alt+F10. Super+Down or Alt+F5 puts it back.
 - Tile a window by dropping it at a side of the display to cover half of
   it, at a corner for a quarter, or at the top to maximize it; or with
-  Super+Left and Super+Right. Edge tiling can be turned off on the Behavior
-  page.
+  Super+Left and Super+Right. Edge tiling can be turned off on the
+  Multitasking page.
 - Snap layouts: rest the pointer on a window's maximize button and the
   ways it can lie on its display show under it, halves, thirds and quarters.
   Click a part to put the window there.
@@ -50,7 +50,7 @@ A right-click on the titlebar also opens the window menu.
   in Settings > Appearance.
 
 Tiled windows keep room between them and around them, 8 pixels each by default,
-set on the Behavior page. A maximized window keeps that room too, with its
+set on the Multitasking page. A maximized window keeps that room too, with its
 corners and shadow, while tiles keep room around them; with no room, it touches
 the edges, square. A window maximized from a tile goes back to that tile when
 put back; dragged away, it floats at its own size again.

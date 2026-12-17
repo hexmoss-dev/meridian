@@ -35,8 +35,8 @@ below, as in `meridian-settings window-rules`. Search finds the pages too.
 | Dock | `dock` | Dock position, style, auto-hide, icon size, magnification, pinned apps, and applets. See [the panel and the dock](panel-and-dock.md). |
 | Control Center | `control-center` | Card layout options and Custom Tiles (buttons running a command, or toggles with on, off, and status commands where exit status 0 marks the tile active and the first output line shows under the title). Arrange tiles directly in the Control Center with Edit Controls. |
 | Notifications | `notifications` | Do Not Disturb (manual and scheduled), lock screen visibility, and per-app notification controls. |
-| Behavior | `behaviour` | Pointer interactions (edge tiling, snap layouts, cascading, Super button bindings, tile gaps), terminal swallowing, hot corner and overview visibility, single-finger bottom-edge gestures, Num Lock at start, Performance Overlay, focused-app CPU/VRAM priority, and screenshot/recording folders and encoding options. |
-| Multitasking | `multitasking` | Dynamic workspaces as needed, or a fixed count. |
+| Behavior | `behaviour` | Window cascading, Super button bindings, terminal swallowing, Num Lock at start, Performance Overlay, focused-app CPU/VRAM priority, desktop icons, and screenshot/recording folders and encoding options. |
+| Multitasking | `multitasking` | Dynamic workspaces or a fixed count, overview visibility and hot corner, single-finger bottom-edge gestures, edge tiling, window gaps, and snap layouts. |
 | Window Rules | `window-rules` | Per-app, per-title, and per-tag window rules. See [windows](windows.md#window-rules). |
 
 The kind of machine reported by the system picks defaults that differ between a
@@ -59,7 +59,7 @@ system reports the wrong kind, `meridian settings set device device-type tablet`
 | Page | Argument | Summary |
 | --- | --- | --- |
 | Streaming | `streaming` | Enable incoming remote streaming, pair client devices, connect to paired computers, and toggle live overview previews. See [streaming](streaming.md). |
-| Date & Time | `date-time` | Automatic or manual clock, time zone, and world clocks shown in the calendar. |
+| Date & Time | `date-time` | Automatic or manual clock, time zone, 12/24-hour time format, calendar week numbers, and world clocks shown in the calendar. |
 | Screen Time | `screen-time` | Off by default. Tracks daily screen-on time and per-app foreground time over the Last 7 Days while a display is lit and unlocked, keeping four weeks and deleting all recorded data when turned off. |
 | Privacy & Security | `privacy` | Screen Lock (automatic lock, delay, and Lock When Switching Away), Clipboard History, Remembered Permissions (screen sharing, remote control, and shortcut-inhibition grants that can each be forgotten), keyrings, saved passwords, and SSH keys. See [keyring](keyring.md). |
 | Users | `users` | Account picture, name, password, and lock-screen PIN (changing either requires your password). Administrators also add or remove accounts and toggle administrator privileges. See [lock and login](lock-and-login.md). |

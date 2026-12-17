@@ -111,3 +111,38 @@ fn the_time_set_by_hand_an_hour_on() {
         .to_zoned_datetime(jiff::tz::TimeZone::system());
     assert_eq!(set.hour(), (hour + 1) % 24);
 }
+
+#[test]
+fn timedated_idle_exit_keeps_date_time_controls_visible() {
+    let (settings, timedated) = with_timedated(true);
+    settings.view(&[], Role::ToggleButton, "Set Automatically");
+    drop(timedated);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    settings.session.compositor().settle();
+    let views = settings.access().views(APPLICATION);
+    assert!(
+        views
+            .iter()
+            .any(|view| view.role == Role::ToggleButton as u32 && view.name == "Set Automatically"),
+        "Set Automatically disappeared after timedated exited"
+    );
+    assert!(
+        views
+            .iter()
+            .any(|view| view.role == Role::Button as u32 && view.name == "Time Zone"),
+        "Time Zone disappeared after timedated exited"
+    );
+}
+
+#[test]
+fn panel_clock_row_opens_panel_clock_section() {
+    let (settings, _timedated) = with_timedated(true);
+    settings.click_on(Role::Button, "Panel Clock");
+    wait_until("Show Date on Panel", || {
+        settings
+            .access()
+            .views(APPLICATION)
+            .iter()
+            .any(|view| view.role == Role::ToggleButton as u32 && view.name == "Show Date")
+    });
+}

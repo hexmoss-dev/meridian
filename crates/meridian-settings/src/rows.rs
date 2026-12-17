@@ -7,7 +7,8 @@ use meridian_config::groups;
 use meridian_desktop::{DesktopEntry, Icon};
 use meridian_toolkit::{
     Align, Insets, IntoView, Steps, View, Widget, WidgetAccess, WidgetInput, WidgetLayout,
-    WidgetLook, column, entry, entry_row, icon_button, label, overlay, row, section, spin_button,
+    WidgetLook, column, entry, entry_row, icon, icon_button, label, list_row, overlay, row,
+    section, spin_button,
 };
 
 use crate::{
@@ -115,6 +116,25 @@ pub fn row_button(icon: &str, tooltip: &str, pressed: Message) -> View<Message> 
         .flat()
         .on_press(pressed)
         .key(icon.to_owned())
+        .into()
+}
+
+/// A navigation row with a trailing chevron that opens another page or section.
+pub fn nav_row(
+    title: impl Into<String>,
+    subtitle: impl Into<String>,
+    pressed: Message,
+    key: &'static str,
+) -> View<Message> {
+    list_row(title)
+        .subtitle(subtitle)
+        .suffix(
+            icon("go-next-symbolic", 16.0)
+                .opacity(meridian_toolkit::style::DIM)
+                .align(Align::Center, Align::Center),
+        )
+        .on_press(pressed)
+        .key(key)
         .into()
 }
 
