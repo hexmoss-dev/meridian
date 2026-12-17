@@ -10,7 +10,7 @@
 %global rustflags_debuginfo 1
 
 Name:           meridian
-Version:        0.5.0
+Version:        0.5.1
 Release:        1%{?dist}
 Summary:        Wayland desktop environment and compositor
 
@@ -690,6 +690,13 @@ test -s %{buildroot}%{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 %{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 
 %changelog
+* Thu Dec 17 2026 sachesi <xsachesi@pm.me> - 0.5.1-1
+- Sync mounted filesystems with syncfs before unmounting or locking external drives in meridian-drives, report per-stage removal progress, guard active transfers targeting the drive before canceling or proceeding, and open unmounted MTP devices after left-click mount
+- Hide the titlebar maximize button on fixed-size and non-maximizable windows in meridian-toolkit, ignore double-click maximize gestures, and disable the Maximize item in the shell window menu
+- Restore DRM HDR capability probing, per-output HDR signaling, PQ and scRGB tone mapping, HDR glass and loupe compositing, and wp-color-management-v1 handling across hotplug and mode switches
+- Align Default Applications MIME mappings for video, HLS playlists, and calendars, ship system default terminal configuration in meridian-xdg-terminals.list, and seed optional Settings and bar page availability synchronously before the first frame
+- Block the top-left overview hot corner during pointer window drags until re-entry, release unencoded streaming frames with bounded send-queue wakeups in meridian-stream, and advance across pre-target audio packets in a single decode call after seeking in meridian-media
+
 * Wed Dec 16 2026 sachesi <xsachesi@pm.me> - 0.5.0-1
 - Add static Density (Compact, Default, Comfortable) and Submenus (Cascading, Slide-in) Appearance settings, replace dynamic touch-density switching with static DensityMetrics and SubmenuMode in meridian-toolkit, and unify pointer and touch text selection, floating edit controls, and meridian-canvas-v1 v13 text_loupe requests
 - Clamp touch window drags to the top bar and screen edges with finger-tuned edge tiling and top-bar maximize
