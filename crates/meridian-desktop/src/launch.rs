@@ -491,6 +491,10 @@ mod tests {
                 })
                 .count()
         };
+        let ready_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while count_reaper_threads() == 0 && std::time::Instant::now() < ready_deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         assert_eq!(count_reaper_threads(), 1);
 
         let launched: Vec<Launched> = (0..4)
