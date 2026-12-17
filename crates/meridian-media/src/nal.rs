@@ -155,11 +155,7 @@ pub fn h265_pictures(stream: &[u8]) -> Vec<&[u8]> {
     pictures
 }
 
-/// The size an H.265 sequence parameter set's pictures are coded at, cropped
-/// to what shows.
-pub fn h265_size(sps: &[u8]) -> Option<(u32, u32)> {
-    let rbsp = unescape(sps.get(2..)?);
-    let mut bits = Bits::new(&rbsp);
+fn parse_h265_sps_geometry(bits: &mut Bits<'_>) -> Option<(u32, u32, u32)> {
     bits.skip(4)?;
     let sub_layers = bits.read(3)? as usize;
     bits.skip(1)?;
@@ -183,7 +179,7 @@ pub fn h265_size(sps: &[u8]) -> Option<(u32, u32)> {
     let width = bits.golomb()?;
     let height = bits.golomb()?;
     if bits.bit()? == 0 {
-        return Some((width, height));
+        return Some((chroma, width, height));
     }
     let (sub_x, sub_y) = match chroma {
         1 => (2, 2),
@@ -193,9 +189,49 @@ pub fn h265_size(sps: &[u8]) -> Option<(u32, u32)> {
     let (left, right) = (bits.golomb()?, bits.golomb()?);
     let (top, bottom) = (bits.golomb()?, bits.golomb()?);
     Some((
+        chroma,
         width.checked_sub(left.checked_add(right)?.checked_mul(sub_x)?)?,
         height.checked_sub(top.checked_add(bottom)?.checked_mul(sub_y)?)?,
     ))
+}
+
+/// The size an H.265 sequence parameter set's pictures are coded at, cropped
+/// to what shows.
+pub fn h265_size(sps: &[u8]) -> Option<(u32, u32)> {
+    let rbsp = unescape(sps.get(2..)?);
+    let mut bits = Bits::new(&rbsp);
+    let (_, width, height) = parse_h265_sps_geometry(&mut bits)?;
+    Some((width, height))
+}
+
+fn h265_sps_is_8bit_420(sps: &[u8]) -> Option<bool> {
+    let rbsp = unescape(sps.get(2..)?);
+    let mut bits = Bits::new(&rbsp);
+    let (chroma, _, _) = parse_h265_sps_geometry(&mut bits)?;
+    let bit_depth_luma_minus8 = bits.golomb()?;
+    let bit_depth_chroma_minus8 = bits.golomb()?;
+    Some(chroma == 1 && bit_depth_luma_minus8 == 0 && bit_depth_chroma_minus8 == 0)
+}
+
+fn h264_sps_is_8bit_420(sps: &[u8]) -> Option<bool> {
+    let rbsp = unescape(sps.get(1..)?);
+    let mut bits = Bits::new(&rbsp);
+    let profile = bits.read(8)?;
+    bits.skip(16)?;
+    bits.golomb()?;
+    if !matches!(
+        profile,
+        100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 | 135
+    ) {
+        return Some(true);
+    }
+    let chroma = bits.golomb()?;
+    if chroma == 3 {
+        bits.skip(1)?;
+    }
+    let bit_depth_luma_minus8 = bits.golomb()?;
+    let bit_depth_chroma_minus8 = bits.golomb()?;
+    Some(chroma == 1 && bit_depth_luma_minus8 == 0 && bit_depth_chroma_minus8 == 0)
 }
 
 /// The size an H.264 sequence parameter set's pictures are coded at, cropped
@@ -289,6 +325,27 @@ pub fn size(codec: Codec, sps: &[u8]) -> Option<(u32, u32)> {
         Codec::H265 => h265_size(sps),
         Codec::H264 => h264_size(sps),
     }
+}
+
+/// Whether `sps` of `codec` describes an 8-bit 4:2:0 stream (NV12-compatible).
+#[must_use]
+pub fn sps_is_8bit_420(codec: Codec, sps: &[u8]) -> Option<bool> {
+    match codec {
+        Codec::H265 => h265_sps_is_8bit_420(sps),
+        Codec::H264 => h264_sps_is_8bit_420(sps),
+    }
+}
+
+/// Whether the first SPS in an Annex B `stream` describes an 8-bit 4:2:0 stream.
+#[must_use]
+pub fn annex_b_is_8bit_420(codec: Codec, stream: &[u8]) -> Option<bool> {
+    let sps_type = match codec {
+        Codec::H264 => 7,
+        Codec::H265 => 33,
+    };
+    units(stream)
+        .find(|unit| codec.unit_type(unit) == sps_type)
+        .and_then(|sps| sps_is_8bit_420(codec, sps))
 }
 
 /// Adds an MP4 sample to an Annex B stream: each unit after a start code
@@ -680,5 +737,104 @@ mod tests {
             zeros = if byte == 0 { zeros + 1 } else { 0 };
         }
         assert_eq!(h264_size(&sps), None);
+    }
+
+    fn push_test_ue(out: &mut Vec<bool>, val: u32) {
+        let code = val + 1;
+        let width = 32 - code.leading_zeros();
+        out.extend(std::iter::repeat_n(false, (width - 1) as usize));
+        for shift in (0..width).rev() {
+            out.push((code >> shift) & 1 == 1);
+        }
+    }
+
+    fn pack_test_nal(header: &[u8], bits: &mut Vec<bool>) -> Vec<u8> {
+        while !bits.len().is_multiple_of(8) {
+            bits.push(false);
+        }
+        let mut out = header.to_vec();
+        let mut zeros = 0usize;
+        for chunk in bits.chunks(8) {
+            let byte = chunk.iter().fold(0u8, |acc, &b| (acc << 1) | u8::from(b));
+            if zeros >= 2 && byte <= 3 {
+                out.push(0x03);
+                zeros = 0;
+            }
+            out.push(byte);
+            zeros = if byte == 0 { zeros + 1 } else { 0 };
+        }
+        out
+    }
+
+    #[test]
+    fn h264_sps_8bit_420_distinguishes_8bit_from_10bit_and_422_444() {
+        let baseline: &[u8] = &[0x67, 0x42, 0xc0, 0x28, 0xd9, 0x00, 0x78];
+        assert_eq!(sps_is_8bit_420(Codec::H264, baseline), Some(true));
+
+        let build_high = |profile: u8, chroma: u32, luma_m8: u32, chroma_m8: u32| -> Vec<u8> {
+            let mut bits = Vec::new();
+            for byte in [profile, 0u8, 40u8] {
+                for shift in (0..8).rev() {
+                    bits.push((byte >> shift) & 1 == 1);
+                }
+            }
+            push_test_ue(&mut bits, 0);
+            push_test_ue(&mut bits, chroma);
+            if chroma == 3 {
+                bits.push(false);
+            }
+            push_test_ue(&mut bits, luma_m8);
+            push_test_ue(&mut bits, chroma_m8);
+            pack_test_nal(&[0x67], &mut bits)
+        };
+        assert_eq!(
+            sps_is_8bit_420(Codec::H264, &build_high(100, 1, 0, 0)),
+            Some(true)
+        );
+        let high10 = build_high(110, 1, 2, 2);
+        assert_eq!(sps_is_8bit_420(Codec::H264, &high10), Some(false));
+        assert_eq!(
+            sps_is_8bit_420(Codec::H264, &build_high(122, 2, 0, 0)),
+            Some(false)
+        );
+        assert_eq!(
+            sps_is_8bit_420(Codec::H264, &build_high(244, 3, 0, 0)),
+            Some(false)
+        );
+
+        let mut annex_b = vec![0, 0, 0, 1];
+        annex_b.extend_from_slice(&high10);
+        assert_eq!(annex_b_is_8bit_420(Codec::H264, &annex_b), Some(false));
+    }
+
+    #[test]
+    fn h265_sps_8bit_420_distinguishes_main_from_main10_and_422() {
+        let build_h265 = |chroma: u32, luma_m8: u32, chroma_m8: u32| -> Vec<u8> {
+            let mut bits = vec![false, false, false, false, false, false, false, true];
+            bits.extend(std::iter::repeat_n(false, 96));
+            push_test_ue(&mut bits, 0);
+            push_test_ue(&mut bits, chroma);
+            if chroma == 3 {
+                bits.push(false);
+            }
+            push_test_ue(&mut bits, 64);
+            push_test_ue(&mut bits, 48);
+            bits.push(false);
+            push_test_ue(&mut bits, luma_m8);
+            push_test_ue(&mut bits, chroma_m8);
+            pack_test_nal(&[0x42, 0x01], &mut bits)
+        };
+        assert_eq!(
+            sps_is_8bit_420(Codec::H265, &build_h265(1, 0, 0)),
+            Some(true)
+        );
+        assert_eq!(
+            sps_is_8bit_420(Codec::H265, &build_h265(1, 2, 2)),
+            Some(false)
+        );
+        assert_eq!(
+            sps_is_8bit_420(Codec::H265, &build_h265(2, 0, 0)),
+            Some(false)
+        );
     }
 }

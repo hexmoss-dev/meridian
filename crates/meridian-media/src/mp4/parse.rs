@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use crate::nal::{Codec, ParameterSets};
+use crate::{container::VideoCodec, nal::ParameterSets};
 
 use super::{
     AudioCodec, AudioSample, AudioTrack, Mp4Error, Orientation, VideoSample, VideoTrack,
@@ -57,7 +57,7 @@ pub(crate) enum TrackKind {
 }
 
 pub(crate) struct VideoDescriptor {
-    pub codec: Codec,
+    pub codec: VideoCodec,
     pub width: u32,
     pub height: u32,
     pub nal_length_size: u8,
@@ -383,10 +383,38 @@ fn parse_stsd(body: &[u8], handler: [u8; 4]) -> Result<TrackKind, Mp4Error> {
     }
 }
 
+fn parse_video_children(
+    codec: VideoCodec,
+    cursor: &mut Cursor<'_>,
+) -> Result<(u8, ParameterSets, Vec<u8>), Mp4Error> {
+    let mut nal_length_size = if codec.as_nal_codec().is_some() {
+        4u8
+    } else {
+        0u8
+    };
+    let mut parameter_sets = ParameterSets::default();
+    let mut parameter_sets_annex_b = Vec::new();
+    while let Some((child_kind, child_body)) = cursor.next_child()? {
+        match (codec, &child_kind) {
+            (VideoCodec::H264, b"avcC") => {
+                (nal_length_size, parameter_sets, parameter_sets_annex_b) = parse_avcc(child_body)?;
+            }
+            (VideoCodec::H265, b"hvcC") => {
+                (nal_length_size, parameter_sets, parameter_sets_annex_b) = parse_hvcc(child_body)?;
+            }
+            _ => {}
+        }
+    }
+    Ok((nal_length_size, parameter_sets, parameter_sets_annex_b))
+}
+
 fn parse_video_entry(kind: [u8; 4], body: &[u8]) -> Result<TrackKind, Mp4Error> {
     let codec = match &kind {
-        b"avc1" | b"avc3" => Codec::H264,
-        b"hvc1" | b"hev1" => Codec::H265,
+        b"avc1" | b"avc3" => VideoCodec::H264,
+        b"hvc1" | b"hev1" => VideoCodec::H265,
+        b"av01" => VideoCodec::Av1,
+        b"vp09" => VideoCodec::Vp9,
+        b"vp08" => VideoCodec::Vp8,
         _ => return Ok(TrackKind::Other),
     };
     let mut cursor = Cursor::new(body);
@@ -394,25 +422,17 @@ fn parse_video_entry(kind: [u8; 4], body: &[u8]) -> Result<TrackKind, Mp4Error> 
     let width = u32::from(cursor.u16()?);
     let height = u32::from(cursor.u16()?);
     cursor.skip(50)?;
-    let mut nal_length_size = 4u8;
-    let mut parameter_sets = ParameterSets::default();
-    let mut parameter_sets_annex_b = Vec::new();
-    while let Some((child_kind, child_body)) = cursor.next_child()? {
-        match (codec, &child_kind) {
-            (Codec::H264, b"avcC") => {
-                (nal_length_size, parameter_sets, parameter_sets_annex_b) = parse_avcc(child_body)?;
-            }
-            (Codec::H265, b"hvcC") => {
-                (nal_length_size, parameter_sets, parameter_sets_annex_b) = parse_hvcc(child_body)?;
-            }
-            _ => {}
-        }
-    }
+    let (nal_length_size, parameter_sets, parameter_sets_annex_b) =
+        parse_video_children(codec, &mut cursor)?;
     let (width, height) = if width == 0 || height == 0 {
-        parameter_sets
-            .sps
-            .as_deref()
-            .and_then(|sps| crate::nal::size(codec, sps))
+        codec
+            .as_nal_codec()
+            .and_then(|nal_codec| {
+                parameter_sets
+                    .sps
+                    .as_deref()
+                    .and_then(|sps| crate::nal::size(nal_codec, sps))
+            })
             .unwrap_or((width, height))
     } else {
         (width, height)
@@ -523,6 +543,8 @@ fn parse_audio_entry(kind: [u8; 4], body: &[u8]) -> Result<TrackKind, Mp4Error> 
         b".mp3" => AudioCodec::Mp3,
         b"ac-3" => AudioCodec::Ac3,
         b"ec-3" => AudioCodec::Eac3,
+        b"dtsc" | b"dtse" | b"dtsh" | b"dtsl" => AudioCodec::Dts,
+        b"mlpa" => AudioCodec::TrueHd,
         b"fLaC" => AudioCodec::Flac {
             stream_info: child_full_box(&mut cursor, *b"dfLa")?
                 .and_then(flac_stream_info)
@@ -603,6 +625,40 @@ struct Esds {
     specific: Option<Vec<u8>>,
 }
 
+fn opus_head_from_dops(dops_body: &[u8]) -> Result<(u8, u16, Option<Vec<u8>>), Mp4Error> {
+    let mut dops = Cursor::new(dops_body);
+    let _version = dops.u8()?;
+    let raw_channels = dops.u8()?;
+    let out_channels = raw_channels.clamp(1, 8);
+    let pre_skip = dops.u16()?;
+    let input_rate = dops.u32()?;
+    let output_gain = dops.u16()?.cast_signed();
+    let mapping_family = dops.u8()?;
+    if mapping_family == 0 {
+        return Ok((out_channels, pre_skip, None));
+    }
+    let count = usize::from(raw_channels);
+    if count == 0 || dops.remaining() < 2 + count {
+        return Ok((out_channels, pre_skip, None));
+    }
+    let stream_count = dops.u8()?;
+    let coupled_count = dops.u8()?;
+    let mapping = dops.take(count)?;
+    // Convert big-endian ISOBMFF `dOps` fields into little-endian RFC 7845 `OpusHead`.
+    let mut head = Vec::with_capacity(21 + count);
+    head.extend_from_slice(b"OpusHead");
+    head.push(1);
+    head.push(raw_channels);
+    head.extend_from_slice(&pre_skip.to_le_bytes());
+    head.extend_from_slice(&input_rate.to_le_bytes());
+    head.extend_from_slice(&output_gain.to_le_bytes());
+    head.push(mapping_family);
+    head.push(stream_count);
+    head.push(coupled_count);
+    head.extend_from_slice(mapping);
+    Ok((out_channels, pre_skip, Some(head)))
+}
+
 fn parse_opus_children(
     cursor: &mut Cursor<'_>,
     sample_rate: u32,
@@ -610,16 +666,18 @@ fn parse_opus_children(
 ) -> Result<TrackKind, Mp4Error> {
     let mut out_channels = channels;
     let mut pre_skip = 0u16;
+    let mut multistream_head = None;
     while let Some((child_kind, child_body)) = cursor.next_child()? {
         if &child_kind == b"dOps" && child_body.len() >= 11 {
-            let mut dops = Cursor::new(child_body);
-            let _version = dops.u8()?;
-            out_channels = dops.u8()?.clamp(1, 8);
-            pre_skip = dops.u16()?;
+            (out_channels, pre_skip, multistream_head) = opus_head_from_dops(child_body)?;
         }
     }
+    let codec = match multistream_head {
+        Some(head) => AudioCodec::OpusMultistream { head },
+        None => AudioCodec::Opus,
+    };
     Ok(TrackKind::Audio(AudioDescriptor {
-        codec: AudioCodec::Opus,
+        codec,
         sample_rate: if sample_rate == 0 {
             48_000
         } else {
@@ -1278,6 +1336,22 @@ pub(crate) fn finalize_tracks(
     ))
 }
 
+pub(crate) fn finalize_audio_tracks(tracks: Vec<ParsedTrack>) -> Result<Vec<AudioTrack>, Mp4Error> {
+    let (_, audio) = split_tracks(tracks);
+    if audio.is_empty() {
+        return Err(Mp4Error::Malformed("MP4 has no supported audio track"));
+    }
+    let origin_nanos = audio
+        .iter()
+        .filter_map(|raw| min_pts_nanos(&raw.samples, raw.timescale))
+        .min()
+        .unwrap_or(0);
+    Ok(audio
+        .into_iter()
+        .map(|raw| build_audio_track(raw, origin_nanos))
+        .collect())
+}
+
 /// Tracks with the times their samples state, for media segments placed
 /// on a timeline by their container.
 pub(crate) fn fragment_tracks(tracks: Vec<ParsedTrack>) -> (Option<VideoTrack>, Vec<AudioTrack>) {
@@ -1487,5 +1561,30 @@ mod tests {
             entry_codec(*b"alac", &[]),
             Err(Mp4Error::Malformed(_))
         ));
+    }
+
+    #[test]
+    fn dops_multistream_builds_little_endian_opus_head() {
+        let mut dops = vec![0u8, 6];
+        dops.extend_from_slice(&312u16.to_be_bytes());
+        dops.extend_from_slice(&48_000u32.to_be_bytes());
+        dops.extend_from_slice(&(-128i16).to_be_bytes());
+        dops.extend_from_slice(&[1, 4, 2, 0, 4, 1, 2, 3, 5]);
+        let box_bytes = boxed(*b"dOps", &dops);
+        let Some(AudioCodec::OpusMultistream { head }) =
+            entry_codec(*b"Opus", &box_bytes).expect("dOps parses")
+        else {
+            panic!("expected OpusMultistream");
+        };
+        assert_eq!(&head[..8], b"OpusHead");
+        assert_eq!(head[8], 1);
+        assert_eq!(head[9], 6);
+        assert_eq!(u16::from_le_bytes([head[10], head[11]]), 312);
+        assert_eq!(
+            u32::from_le_bytes([head[12], head[13], head[14], head[15]]),
+            48_000
+        );
+        assert_eq!(i16::from_le_bytes([head[16], head[17]]), -128);
+        assert_eq!(&head[18..], &[1, 4, 2, 0, 4, 1, 2, 3, 5]);
     }
 }

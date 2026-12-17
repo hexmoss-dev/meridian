@@ -1787,8 +1787,8 @@ mod tests {
         let pusher = sink.pusher();
         let mut file = tempfile::tempfile().expect("temp video file");
         file.write_all(&[0u8; 16]).expect("write sample bytes");
-        let index = MediaIndex {
-            video: meridian_media::container::MediaVideoTrack {
+        let index = MediaIndex::from_tracks(
+            meridian_media::container::MediaVideoTrack {
                 codec: meridian_media::container::VideoCodec::H264,
                 width: 16,
                 height: 16,
@@ -1799,8 +1799,8 @@ mod tests {
                 duration: Duration::from_secs(1),
                 samples,
             },
-            audio: Vec::new(),
-        };
+            Vec::new(),
+        );
         let shared = Arc::new(SharedState::new(
             (16, 16),
             Duration::from_secs(1),

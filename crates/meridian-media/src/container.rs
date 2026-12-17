@@ -116,9 +116,36 @@ pub struct MediaIndex {
     pub video: MediaVideoTrack,
     /// Every supported audio track; callers pick one by its position.
     pub audio: Vec<AudioTrack>,
+    video_header_prefix: Vec<u8>,
+    audio_header_prefixes: Vec<Vec<u8>>,
 }
 
 impl MediaIndex {
+    /// Builds a [`MediaIndex`] directly from pre-parsed video and audio tracks.
+    #[must_use]
+    pub fn from_tracks(video: MediaVideoTrack, audio: Vec<AudioTrack>) -> Self {
+        Self {
+            video,
+            audio,
+            video_header_prefix: Vec::new(),
+            audio_header_prefixes: Vec::new(),
+        }
+    }
+
+    /// Bytes prepended to every video sample to undo Matroska header removal.
+    #[must_use]
+    pub fn video_header_prefix(&self) -> &[u8] {
+        &self.video_header_prefix
+    }
+
+    /// Bytes prepended to every sample of audio `track` to undo Matroska header removal.
+    #[must_use]
+    pub fn audio_header_prefix(&self, track: usize) -> &[u8] {
+        self.audio_header_prefixes
+            .get(track)
+            .map_or(&[], Vec::as_slice)
+    }
+
     /// Opens and parses an MP4, MKV, or `WebM` file from disk.
     ///
     /// # Errors
@@ -144,6 +171,10 @@ impl MediaIndex {
 
         if is_ebml {
             let mkv = MkvIndex::parse(reader)?;
+            let video_header_prefix = mkv.video_header_prefix().to_vec();
+            let audio_header_prefixes = (0..mkv.audio.len())
+                .map(|idx| mkv.audio_header_prefix(idx).to_vec())
+                .collect();
             Ok(Self {
                 video: MediaVideoTrack {
                     codec: mkv.video.codec,
@@ -157,12 +188,14 @@ impl MediaIndex {
                     samples: mkv.video.samples,
                 },
                 audio: mkv.audio,
+                video_header_prefix,
+                audio_header_prefixes,
             })
         } else {
             let mp4 = Mp4Index::parse(reader)?;
             Ok(Self {
                 video: MediaVideoTrack {
-                    codec: mp4.video.codec.into(),
+                    codec: mp4.video.codec,
                     width: mp4.video.width,
                     height: mp4.video.height,
                     orientation: mp4.video.orientation,
@@ -173,6 +206,8 @@ impl MediaIndex {
                     samples: mp4.video.samples,
                 },
                 audio: mp4.audio,
+                video_header_prefix: Vec::new(),
+                audio_header_prefixes: Vec::new(),
             })
         }
     }
@@ -201,7 +236,12 @@ impl MediaIndex {
             .samples
             .get(index)
             .ok_or(MediaError::Invalid("video sample index out of range"))?;
-        let raw = read_sample(reader, sample.offset, sample.size)?;
+        let raw = read_prefixed_sample(
+            reader,
+            sample.offset,
+            sample.size,
+            &self.video_header_prefix,
+        )?;
         out.clear();
         if self.video.codec.as_nal_codec().is_some() && self.video.nal_length_size > 0 {
             if include_parameter_sets {
@@ -229,32 +269,130 @@ impl MediaIndex {
         index: usize,
         out: &mut Vec<u8>,
     ) -> Result<(), MediaError> {
-        let audio = self
-            .audio
-            .get(track)
-            .ok_or(MediaError::Invalid("media has no such audio track"))?;
-        let sample = audio
-            .samples
-            .get(index)
-            .ok_or(MediaError::Invalid("audio sample index out of range"))?;
-        let raw = read_sample(reader, sample.offset, sample.size)?;
-        out.clear();
-        out.extend_from_slice(&raw);
-        Ok(())
+        read_audio_sample_into(
+            &self.audio,
+            self.audio_header_prefix(track),
+            reader,
+            track,
+            index,
+            out,
+        )
     }
 }
 
-fn read_sample<R: Read + Seek>(
+/// Container-agnostic audio-only index for split MP4/M4A and Matroska/`WebM`
+/// companion audio streams.
+#[derive(Debug, Clone)]
+pub struct MediaAudioIndex {
+    pub audio: Vec<AudioTrack>,
+    header_prefixes: Vec<Vec<u8>>,
+}
+
+impl MediaAudioIndex {
+    /// Builds an audio-only index directly from parsed tracks.
+    #[must_use]
+    pub fn from_tracks(audio: Vec<AudioTrack>) -> Self {
+        Self {
+            audio,
+            header_prefixes: Vec::new(),
+        }
+    }
+
+    /// Detects the container format by magic bytes and parses its audio tracks.
+    ///
+    /// # Errors
+    /// When the stream is malformed or lacks a supported audio track.
+    pub fn parse<R: Read + Seek>(reader: &mut R) -> Result<Self, MediaError> {
+        reader.seek(SeekFrom::Start(0))?;
+        let mut magic = [0u8; 4];
+        let is_ebml = reader.read_exact(&mut magic).is_ok() && magic == EBML_MAGIC;
+        reader.seek(SeekFrom::Start(0))?;
+
+        if is_ebml {
+            let (audio, header_prefixes) = MkvIndex::parse_audio(reader)?;
+            Ok(Self {
+                audio,
+                header_prefixes,
+            })
+        } else {
+            let audio = Mp4Index::parse_audio(reader)?;
+            Ok(Self {
+                audio,
+                header_prefixes: Vec::new(),
+            })
+        }
+    }
+
+    /// Overall presentation duration across all indexed audio tracks.
+    #[must_use]
+    pub fn duration(&self) -> Duration {
+        self.audio
+            .iter()
+            .filter_map(|track| {
+                track
+                    .samples
+                    .last()
+                    .map(|sample| sample.pts.saturating_add(sample.duration))
+            })
+            .max()
+            .unwrap_or(Duration::ZERO)
+    }
+
+    /// Reads raw packet `index` of audio track `track` into `out`.
+    ///
+    /// # Errors
+    /// When the container has no such audio track, reading fails, or the sample exceeds bounds.
+    pub fn read_audio_packet<R: Read + Seek>(
+        &self,
+        reader: &mut R,
+        track: usize,
+        index: usize,
+        out: &mut Vec<u8>,
+    ) -> Result<(), MediaError> {
+        let prefix = self
+            .header_prefixes
+            .get(track)
+            .map_or(&[][..], Vec::as_slice);
+        read_audio_sample_into(&self.audio, prefix, reader, track, index, out)
+    }
+}
+
+fn read_audio_sample_into<R: Read + Seek>(
+    tracks: &[AudioTrack],
+    prefix: &[u8],
+    reader: &mut R,
+    track: usize,
+    index: usize,
+    out: &mut Vec<u8>,
+) -> Result<(), MediaError> {
+    let audio = tracks
+        .get(track)
+        .ok_or(MediaError::Invalid("media has no such audio track"))?;
+    let sample = audio
+        .samples
+        .get(index)
+        .ok_or(MediaError::Invalid("audio sample index out of range"))?;
+    let raw = read_prefixed_sample(reader, sample.offset, sample.size, prefix)?;
+    out.clear();
+    out.extend_from_slice(&raw);
+    Ok(())
+}
+
+fn read_prefixed_sample<R: Read + Seek>(
     reader: &mut R,
     offset: u64,
     size: u32,
+    prefix: &[u8],
 ) -> Result<Vec<u8>, MediaError> {
     let len = size as usize;
-    if len > MAX_SAMPLE_BYTES {
-        return Err(MediaError::Invalid("sample exceeds 64 MiB limit"));
-    }
+    let total = prefix
+        .len()
+        .checked_add(len)
+        .filter(|&sum| sum <= MAX_SAMPLE_BYTES)
+        .ok_or(MediaError::Invalid("sample exceeds 64 MiB limit"))?;
     reader.seek(SeekFrom::Start(offset))?;
-    let mut buf = vec![0u8; len];
-    reader.read_exact(&mut buf)?;
+    let mut buf = vec![0u8; total];
+    buf[..prefix.len()].copy_from_slice(prefix);
+    reader.read_exact(&mut buf[prefix.len()..])?;
     Ok(buf)
 }

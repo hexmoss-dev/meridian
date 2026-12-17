@@ -37,6 +37,13 @@ const ID_LANGUAGE: u32 = 0x0022_B59C;
 const ID_LANGUAGE_BCP47: u32 = 0x0022_B59D;
 const ID_NAME: u32 = 0x536E;
 const ID_CONTENT_ENCODINGS: u32 = 0x6D80;
+const ID_CONTENT_ENCODING: u32 = 0x6240;
+const ID_CONTENT_ENCODING_ORDER: u32 = 0x5031;
+const ID_CONTENT_ENCODING_SCOPE: u32 = 0x5032;
+const ID_CONTENT_ENCODING_TYPE: u32 = 0x5033;
+const ID_CONTENT_COMPRESSION: u32 = 0x5034;
+const ID_CONTENT_COMP_ALGO: u32 = 0x4254;
+const ID_CONTENT_COMP_SETTINGS: u32 = 0x4255;
 const ID_VIDEO: u32 = 0xE0;
 const ID_PIXEL_WIDTH: u32 = 0xB0;
 const ID_PIXEL_HEIGHT: u32 = 0xBA;
@@ -64,6 +71,8 @@ const MAX_TRACKS: usize = 64;
 const MAX_HEADER_ELEMENT_BYTES: usize = 16 << 20;
 /// Maximum size of a `CodecPrivate` payload (1 MiB).
 const MAX_CODEC_PRIVATE_BYTES: usize = 1 << 20;
+/// Maximum combined header-removal prefix per track (16 KiB).
+const MAX_HEADER_STRIP_BYTES: usize = 16 << 10;
 /// Maximum number of indexed samples per track (2M samples ~= 9 hours at 60 fps).
 const MAX_SAMPLES: usize = 2_000_000;
 /// Maximum size of a single block payload (64 MiB).
@@ -105,6 +114,35 @@ pub struct MkvIndex {
     pub video: MkvVideoTrack,
     /// Every supported audio track, ordered by track number.
     pub audio: Vec<AudioTrack>,
+    video_header_prefix: Vec<u8>,
+    audio_header_prefixes: Vec<Vec<u8>>,
+}
+
+impl MkvIndex {
+    /// Bytes stripped from every video frame by Matroska header-removal
+    /// compression (`ContentCompAlgo = 3`), to prepend before decoding.
+    #[must_use]
+    pub fn video_header_prefix(&self) -> &[u8] {
+        &self.video_header_prefix
+    }
+
+    /// Bytes stripped from every frame of audio track `track` by Matroska
+    /// header-removal compression (`ContentCompAlgo = 3`).
+    #[must_use]
+    pub fn audio_header_prefix(&self, track: usize) -> &[u8] {
+        self.audio_header_prefixes
+            .get(track)
+            .map_or(&[], Vec::as_slice)
+    }
+}
+
+enum ContentEncodingState {
+    None,
+    HeaderStrip {
+        frame_prefix: Vec<u8>,
+        private_prefix: Vec<u8>,
+    },
+    Unsupported,
 }
 
 struct RawTrack {
@@ -114,7 +152,7 @@ struct RawTrack {
     codec_private: Vec<u8>,
     codec_delay_ns: u64,
     default_duration_ns: u64,
-    has_content_encodings: bool,
+    encoding: ContentEncodingState,
     width: u32,
     height: u32,
     orientation: Orientation,
@@ -135,7 +173,7 @@ impl Default for RawTrack {
             codec_private: Vec::new(),
             codec_delay_ns: 0,
             default_duration_ns: 0,
-            has_content_encodings: false,
+            encoding: ContentEncodingState::None,
             width: 0,
             height: 0,
             orientation: Orientation::Normal,
@@ -153,12 +191,14 @@ impl Default for RawTrack {
 struct SelectedVideo {
     number: u64,
     default_duration: Duration,
+    header_prefix: Vec<u8>,
     track: MkvVideoTrack,
 }
 
 struct SelectedAudio {
     number: u64,
     default_duration: Duration,
+    header_prefix: Vec<u8>,
     track: AudioTrack,
 }
 
@@ -168,30 +208,76 @@ impl MkvIndex {
     /// # Errors
     /// When the stream is malformed, exceeds bounds, or lacks a supported video track.
     pub fn parse<R: Read + Seek>(reader: &mut R) -> Result<Self, MkvError> {
-        let file_len = reader.seek(SeekFrom::End(0))?;
-        reader.seek(SeekFrom::Start(0))?;
+        let seg_end = open_segment(reader)?;
+        let (video, audio) = parse_segment(reader, seg_end)?;
+        let Some(video) = video else {
+            return Err(MkvError::NoVideoTrack);
+        };
+        let (audio_tracks, audio_header_prefixes) = unzip_audio(audio);
+        Ok(Self {
+            video: video.track,
+            audio: audio_tracks,
+            video_header_prefix: video.header_prefix,
+            audio_header_prefixes,
+        })
+    }
 
-        let (ebml_id, ebml_size) =
-            read_element_header(reader, file_len)?.ok_or(MkvError::Malformed("empty file"))?;
-        if ebml_id != ID_EBML {
-            return Err(MkvError::Malformed("missing EBML header"));
+    /// Parses an audio-only (or mixed) Matroska/`WebM` container, returning all
+    /// supported audio tracks and their header-removal prefixes even without a
+    /// video track.
+    ///
+    /// # Errors
+    /// When the stream is malformed, exceeds bounds, or lacks a supported audio track.
+    pub fn parse_audio<R: Read + Seek>(
+        reader: &mut R,
+    ) -> Result<(Vec<AudioTrack>, Vec<Vec<u8>>), MkvError> {
+        let seg_end = open_segment(reader)?;
+        let (_, audio) = parse_segment(reader, seg_end)?;
+        if audio.is_empty() {
+            return Err(MkvError::Malformed(
+                "Matroska/WebM has no supported audio track",
+            ));
         }
-        skip_element(reader, ebml_size, file_len)?;
-
-        let (seg_id, seg_size) = read_element_header(reader, file_len)?
-            .ok_or(MkvError::Malformed("missing Segment element"))?;
-        if seg_id != ID_SEGMENT {
-            return Err(MkvError::Malformed("expected Segment after EBML header"));
-        }
-        let seg_end = seg_size
-            .and_then(|s| reader.stream_position().ok()?.checked_add(s))
-            .map_or(file_len, |end| end.min(file_len));
-
-        parse_segment(reader, seg_end)
+        Ok(unzip_audio(audio))
     }
 }
 
-fn parse_segment<R: Read + Seek>(reader: &mut R, seg_end: u64) -> Result<MkvIndex, MkvError> {
+fn unzip_audio(audio: Vec<SelectedAudio>) -> (Vec<AudioTrack>, Vec<Vec<u8>>) {
+    let mut tracks = Vec::with_capacity(audio.len());
+    let mut prefixes = Vec::with_capacity(audio.len());
+    for selected in audio {
+        tracks.push(selected.track);
+        prefixes.push(selected.header_prefix);
+    }
+    (tracks, prefixes)
+}
+
+fn open_segment<R: Read + Seek>(reader: &mut R) -> Result<u64, MkvError> {
+    let file_len = reader.seek(SeekFrom::End(0))?;
+    reader.seek(SeekFrom::Start(0))?;
+
+    let (ebml_id, ebml_size) =
+        read_element_header(reader, file_len)?.ok_or(MkvError::Malformed("empty file"))?;
+    if ebml_id != ID_EBML {
+        return Err(MkvError::Malformed("missing EBML header"));
+    }
+    skip_element(reader, ebml_size, file_len)?;
+
+    let (seg_id, seg_size) = read_element_header(reader, file_len)?
+        .ok_or(MkvError::Malformed("missing Segment element"))?;
+    if seg_id != ID_SEGMENT {
+        return Err(MkvError::Malformed("expected Segment after EBML header"));
+    }
+    let seg_end = seg_size
+        .and_then(|s| reader.stream_position().ok()?.checked_add(s))
+        .map_or(file_len, |end| end.min(file_len));
+    Ok(seg_end)
+}
+
+fn parse_segment<R: Read + Seek>(
+    reader: &mut R,
+    seg_end: u64,
+) -> Result<(Option<SelectedVideo>, Vec<SelectedAudio>), MkvError> {
     let mut timestamp_scale_ns = DEFAULT_TIMESTAMP_SCALE_NS;
     let mut info_duration_ticks: Option<f64> = None;
     let mut video_track: Option<SelectedVideo> = None;
@@ -244,22 +330,15 @@ fn parse_segment<R: Read + Seek>(reader: &mut R, seg_end: u64) -> Result<MkvInde
         }
     }
 
-    let Some(mut video) = video_track else {
-        return Err(MkvError::NoVideoTrack);
-    };
-    finalize_video_durations(
-        &mut video.track,
-        video.default_duration,
-        info_duration_ticks,
-        timestamp_scale_ns,
-    );
-    Ok(MkvIndex {
-        video: video.track,
-        audio: audio_tracks
-            .into_iter()
-            .map(|selected| selected.track)
-            .collect(),
-    })
+    if let Some(video) = &mut video_track {
+        finalize_video_durations(
+            &mut video.track,
+            video.default_duration,
+            info_duration_ticks,
+            timestamp_scale_ns,
+        );
+    }
+    Ok((video_track, audio_tracks))
 }
 
 fn finalize_video_durations(
@@ -301,15 +380,21 @@ fn select_tracks(
     audio_out: &mut Vec<SelectedAudio>,
 ) -> Result<(), MkvError> {
     for raw in tracks {
-        if raw.number == 0 || raw.has_content_encodings {
+        if raw.number == 0 {
             continue;
         }
+        let header_prefix = match &raw.encoding {
+            ContentEncodingState::None => Vec::new(),
+            ContentEncodingState::HeaderStrip { frame_prefix, .. } => frame_prefix.clone(),
+            ContentEncodingState::Unsupported => continue,
+        };
         let default_duration = Duration::from_nanos(raw.default_duration_ns);
         if raw.track_type == 1 && video_out.is_none() {
             if let Some(track) = build_video_track(&raw)? {
                 *video_out = Some(SelectedVideo {
                     number: raw.number,
                     default_duration,
+                    header_prefix,
                     track,
                 });
             }
@@ -322,6 +407,7 @@ fn select_tracks(
             audio_out.push(SelectedAudio {
                 number: raw.number,
                 default_duration,
+                header_prefix,
                 track,
             });
         }
@@ -375,7 +461,7 @@ fn build_audio_track(raw: &RawTrack) -> Result<Option<AudioTrack>, MkvError> {
     let Some(codec) = audio_codec(raw)? else {
         return Ok(None);
     };
-    let pre_skip = if matches!(codec, AudioCodec::Opus) {
+    let pre_skip = if matches!(codec, AudioCodec::Opus | AudioCodec::OpusMultistream { .. }) {
         u16::try_from((raw.codec_delay_ns.saturating_mul(48_000)) / 1_000_000_000).unwrap_or(0)
     } else {
         0
@@ -402,7 +488,18 @@ fn audio_codec(raw: &RawTrack) -> Result<Option<AudioCodec>, MkvError> {
         })
     };
     let codec = match raw.codec_id.as_str() {
-        "A_OPUS" => AudioCodec::Opus,
+        "A_OPUS" => {
+            if (raw.channels > 2 || raw.codec_private.get(18).is_some_and(|&family| family != 0))
+                && raw.codec_private.starts_with(b"OpusHead")
+                && raw.codec_private.len() >= 19
+            {
+                AudioCodec::OpusMultistream {
+                    head: raw.codec_private.clone(),
+                }
+            } else {
+                AudioCodec::Opus
+            }
+        }
         "A_VORBIS" => AudioCodec::Vorbis {
             headers: parse_vorbis_codec_private(&raw.codec_private)?,
         },
@@ -410,6 +507,7 @@ fn audio_codec(raw: &RawTrack) -> Result<Option<AudioCodec>, MkvError> {
             config: raw.codec_private.clone(),
         },
         "A_MPEG/L3" => AudioCodec::Mp3,
+        "A_MPEG/L2" => AudioCodec::Mp2,
         "A_FLAC" => AudioCodec::Flac {
             stream_info: flac_stream_info(&raw.codec_private)
                 .ok_or(MkvError::Malformed("FLAC CodecPrivate without STREAMINFO"))?,
@@ -419,6 +517,8 @@ fn audio_codec(raw: &RawTrack) -> Result<Option<AudioCodec>, MkvError> {
         },
         "A_AC3" => AudioCodec::Ac3,
         "A_EAC3" => AudioCodec::Eac3,
+        "A_DTS" => AudioCodec::Dts,
+        "A_TRUEHD" => AudioCodec::TrueHd,
         "A_PCM/INT/LIT" => return Ok(pcm(false, false)),
         "A_PCM/INT/BIG" => return Ok(pcm(false, true)),
         "A_PCM/FLOAT/IEEE" => return Ok(pcm(true, false)),
@@ -526,13 +626,117 @@ fn parse_track_entry(bytes: &[u8]) -> Result<RawTrack, MkvError> {
             ID_LANGUAGE => track.language = payload.to_vec(),
             ID_LANGUAGE_BCP47 => track.language_bcp47 = payload.to_vec(),
             ID_NAME => track.name = payload.to_vec(),
-            ID_CONTENT_ENCODINGS => track.has_content_encodings = true,
+            ID_CONTENT_ENCODINGS => track.encoding = parse_content_encodings(payload)?,
             ID_VIDEO => parse_video_settings(payload, &mut track)?,
             ID_AUDIO => parse_audio_settings(payload, &mut track)?,
             _ => {}
         }
     }
+    if let ContentEncodingState::HeaderStrip { private_prefix, .. } = &track.encoding
+        && !private_prefix.is_empty()
+    {
+        if private_prefix
+            .len()
+            .saturating_add(track.codec_private.len())
+            > MAX_CODEC_PRIVATE_BYTES
+        {
+            return Err(MkvError::Limit("CodecPrivate exceeds 1 MiB"));
+        }
+        let mut combined = Vec::with_capacity(private_prefix.len() + track.codec_private.len());
+        combined.extend_from_slice(private_prefix);
+        combined.extend_from_slice(&track.codec_private);
+        track.codec_private = combined;
+    }
     Ok(track)
+}
+
+struct ParsedEncoding<'a> {
+    order: u64,
+    scope: u64,
+    settings: &'a [u8],
+}
+
+fn parse_content_encodings(bytes: &[u8]) -> Result<ContentEncodingState, MkvError> {
+    let mut cur = SliceCursor(bytes);
+    let mut entries: Vec<ParsedEncoding<'_>> = Vec::new();
+    while let Some((id, payload)) = cur.next_element()? {
+        if id != ID_CONTENT_ENCODING {
+            continue;
+        }
+        let Some(entry) = parse_single_content_encoding(payload)? else {
+            return Ok(ContentEncodingState::Unsupported);
+        };
+        entries.push(entry);
+    }
+    if entries.is_empty() {
+        return Ok(ContentEncodingState::None);
+    }
+    // Matroska applies encodings in ascending ContentEncodingOrder during muxing;
+    // demuxing reverses them from highest order down to 0.
+    entries.sort_by_key(|a| std::cmp::Reverse(a.order));
+    let mut frame_prefix = Vec::new();
+    let mut private_prefix = Vec::new();
+    for entry in entries {
+        if entry.scope & 0x01 != 0 {
+            append_strip_bytes(&mut frame_prefix, entry.settings)?;
+        }
+        if entry.scope & 0x02 != 0 {
+            append_strip_bytes(&mut private_prefix, entry.settings)?;
+        }
+    }
+    Ok(ContentEncodingState::HeaderStrip {
+        frame_prefix,
+        private_prefix,
+    })
+}
+
+fn parse_single_content_encoding(bytes: &[u8]) -> Result<Option<ParsedEncoding<'_>>, MkvError> {
+    let mut cur = SliceCursor(bytes);
+    let mut order = 0u64;
+    let mut scope = 1u64;
+    let mut enc_type = 0u64;
+    // Matroska defaults ContentCompAlgo to 0 (zlib) when omitted.
+    let mut comp_algo = 0u64;
+    let mut settings: &[u8] = &[];
+    while let Some((id, payload)) = cur.next_element()? {
+        match id {
+            ID_CONTENT_ENCODING_ORDER => order = read_uint_be(payload)?,
+            ID_CONTENT_ENCODING_SCOPE => scope = read_uint_be(payload)?,
+            ID_CONTENT_ENCODING_TYPE => enc_type = read_uint_be(payload)?,
+            ID_CONTENT_COMPRESSION => {
+                let mut comp = SliceCursor(payload);
+                while let Some((cid, cdata)) = comp.next_element()? {
+                    match cid {
+                        ID_CONTENT_COMP_ALGO => comp_algo = read_uint_be(cdata)?,
+                        ID_CONTENT_COMP_SETTINGS => settings = cdata,
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    // Skip encrypted tracks (type = 1), unknown types, non-header-removal
+    // compression (e.g. zlib = 0, bzlib = 1, lzo1x = 2), or unsupported scopes.
+    if enc_type != 0 || comp_algo != 3 || scope == 0 || (scope & !0x03) != 0 {
+        return Ok(None);
+    }
+    Ok(Some(ParsedEncoding {
+        order,
+        scope,
+        settings,
+    }))
+}
+
+fn append_strip_bytes(out: &mut Vec<u8>, prefix: &[u8]) -> Result<(), MkvError> {
+    if out.len().saturating_add(prefix.len()) > MAX_HEADER_STRIP_BYTES {
+        return Err(MkvError::Limit("ContentCompSettings exceeds 16 KiB"));
+    }
+    // Encodings arrive in descending ContentEncodingOrder, so each lower-order
+    // removal (stripped earlier during muxing) restores in front of bytes from
+    // higher-order removals.
+    out.splice(0..0, prefix.iter().copied());
+    Ok(())
 }
 
 fn parse_video_settings(bytes: &[u8], track: &mut RawTrack) -> Result<(), MkvError> {
@@ -1455,7 +1659,10 @@ mod tests {
             })
         );
         assert_eq!(codec(raw("A_PCM/INT/LIT", &[], 0)), None);
-        assert_eq!(codec(raw("A_TRUEHD", &[], 0)), None);
+        assert_eq!(codec(raw("A_DTS", &[], 0)), Some(AudioCodec::Dts));
+        assert_eq!(codec(raw("A_TRUEHD", &[], 0)), Some(AudioCodec::TrueHd));
+        assert_eq!(codec(raw("A_MPEG/L2", &[], 0)), Some(AudioCodec::Mp2));
+        assert_eq!(codec(raw("A_UNKNOWN_CODEC", &[], 0)), None);
 
         let mut flac_private = b"fLaC\x80\x00\x00\x22".to_vec();
         flac_private.extend_from_slice(&[7; 34]);
@@ -1478,5 +1685,134 @@ mod tests {
         assert_eq!(orientation_from_roll(90.0), Orientation::Rotate90);
         assert_eq!(orientation_from_roll(-90.0), Orientation::Rotate270);
         assert_eq!(orientation_from_roll(180.0), Orientation::Rotate180);
+    }
+
+    fn header_strip_encodings(settings: &[u8]) -> Vec<u8> {
+        let mut comp = Vec::new();
+        comp.extend_from_slice(&uint_elem(ID_CONTENT_COMP_ALGO, 3));
+        comp.extend_from_slice(&elem(ID_CONTENT_COMP_SETTINGS, settings));
+        let mut enc = Vec::new();
+        enc.extend_from_slice(&uint_elem(ID_CONTENT_ENCODING_TYPE, 0));
+        enc.extend_from_slice(&elem(ID_CONTENT_COMPRESSION, &comp));
+        elem(ID_CONTENT_ENCODINGS, &elem(ID_CONTENT_ENCODING, &enc))
+    }
+
+    #[test]
+    fn content_encodings_supports_header_removal_and_skips_encrypted_or_zlib() {
+        // Track 1: encrypted (ContentEncodingType = 1) -> must be skipped.
+        let mut enc_encrypted = Vec::new();
+        enc_encrypted.extend_from_slice(&uint_elem(ID_CONTENT_ENCODING_TYPE, 1));
+        let mut t1 = Vec::new();
+        t1.extend_from_slice(&uint_elem(ID_TRACK_NUMBER, 1));
+        t1.extend_from_slice(&uint_elem(ID_TRACK_TYPE, 1));
+        t1.extend_from_slice(&elem(ID_CODEC_ID, b"V_VP8"));
+        t1.extend_from_slice(&elem(
+            ID_CONTENT_ENCODINGS,
+            &elem(ID_CONTENT_ENCODING, &enc_encrypted),
+        ));
+
+        // Track 2: zlib (ContentCompAlgo = 0) -> skipped so libavformat fallback handles it.
+        let mut comp_zlib = Vec::new();
+        comp_zlib.extend_from_slice(&uint_elem(ID_CONTENT_COMP_ALGO, 0));
+        let mut enc_zlib = Vec::new();
+        enc_zlib.extend_from_slice(&uint_elem(ID_CONTENT_ENCODING_TYPE, 0));
+        enc_zlib.extend_from_slice(&elem(ID_CONTENT_COMPRESSION, &comp_zlib));
+        let mut t2 = Vec::new();
+        t2.extend_from_slice(&uint_elem(ID_TRACK_NUMBER, 2));
+        t2.extend_from_slice(&uint_elem(ID_TRACK_TYPE, 1));
+        t2.extend_from_slice(&elem(ID_CODEC_ID, b"V_VP8"));
+        t2.extend_from_slice(&elem(
+            ID_CONTENT_ENCODINGS,
+            &elem(ID_CONTENT_ENCODING, &enc_zlib),
+        ));
+
+        // Track 3: H.264 video with CompAlgo = 3 stripping leading [0x00, 0x00] of 4-byte NAL length.
+        let sps = [0x67u8, 0x42, 0xc0, 0x1e, 0xd9];
+        let pps = [0x68u8, 0xce, 0x38, 0x80];
+        let mut avcc = vec![1, 0x42, 0xc0, 0x1e, 0xff, 0xe1];
+        avcc.extend_from_slice(&(sps.len() as u16).to_be_bytes());
+        avcc.extend_from_slice(&sps);
+        avcc.push(1);
+        avcc.extend_from_slice(&(pps.len() as u16).to_be_bytes());
+        avcc.extend_from_slice(&pps);
+        let mut v_settings = Vec::new();
+        v_settings.extend_from_slice(&uint_elem(ID_PIXEL_WIDTH, 640));
+        v_settings.extend_from_slice(&uint_elem(ID_PIXEL_HEIGHT, 360));
+        let mut t3 = Vec::new();
+        t3.extend_from_slice(&uint_elem(ID_TRACK_NUMBER, 3));
+        t3.extend_from_slice(&uint_elem(ID_TRACK_TYPE, 1));
+        t3.extend_from_slice(&elem(ID_CODEC_ID, b"V_MPEG4/ISO/AVC"));
+        t3.extend_from_slice(&elem(ID_CODEC_PRIVATE, &avcc));
+        t3.extend_from_slice(&elem(ID_VIDEO, &v_settings));
+        t3.extend_from_slice(&header_strip_encodings(&[0x00, 0x00]));
+
+        // Track 4: AC-3 audio with CompAlgo = 3 stripping [0x0b, 0x77] sync word.
+        let mut a_settings = Vec::new();
+        a_settings.extend_from_slice(&elem(ID_SAMPLING_FREQUENCY, &48_000.0f64.to_be_bytes()));
+        a_settings.extend_from_slice(&uint_elem(ID_CHANNELS, 2));
+        let mut t4 = Vec::new();
+        t4.extend_from_slice(&uint_elem(ID_TRACK_NUMBER, 4));
+        t4.extend_from_slice(&uint_elem(ID_TRACK_TYPE, 2));
+        t4.extend_from_slice(&elem(ID_CODEC_ID, b"A_AC3"));
+        t4.extend_from_slice(&elem(ID_AUDIO, &a_settings));
+        t4.extend_from_slice(&header_strip_encodings(&[0x0b, 0x77]));
+
+        let tracks = [
+            elem(ID_TRACK_ENTRY, &t1),
+            elem(ID_TRACK_ENTRY, &t2),
+            elem(ID_TRACK_ENTRY, &t3),
+            elem(ID_TRACK_ENTRY, &t4),
+        ]
+        .concat();
+
+        // Video block has 2-byte suffix [0x00, 0x03] + 3-byte IDR NAL; prepending [0x00, 0x00] restores 4-byte length = 3.
+        let mut sb_video = vec![0x83, 0x00, 0x00, 0x80];
+        sb_video.extend_from_slice(&[0x00, 0x03, 0x65, 0xaa, 0xbb]);
+        // Audio block omits [0x0b, 0x77] sync word.
+        let mut sb_audio = vec![0x84, 0x00, 0x00, 0x80];
+        sb_audio.extend_from_slice(&[0x11, 0x22, 0x33]);
+
+        let mut cluster = uint_elem(ID_TIMESTAMP, 0);
+        cluster.extend_from_slice(&elem(ID_SIMPLE_BLOCK, &sb_video));
+        cluster.extend_from_slice(&elem(ID_SIMPLE_BLOCK, &sb_audio));
+        let bytes = build_minimal_mkv(&tracks, &elem(ID_CLUSTER, &cluster));
+
+        let mut cursor = Cursor::new(&bytes);
+        let mkv = MkvIndex::parse(&mut cursor).expect("selects header-stripped tracks");
+        assert_eq!(mkv.video.codec, VideoCodec::H264);
+        assert_eq!(mkv.video_header_prefix(), &[0x00, 0x00]);
+        assert_eq!(mkv.audio.len(), 1);
+        assert_eq!(mkv.audio[0].codec, AudioCodec::Ac3);
+        assert_eq!(mkv.audio_header_prefix(0), &[0x0b, 0x77]);
+
+        // Verify MediaIndex restores both video NAL length prefix and audio sync word.
+        cursor.set_position(0);
+        let media = crate::container::MediaIndex::parse(&mut cursor).expect("MediaIndex parses");
+        let mut v_out = Vec::new();
+        media
+            .read_video_packet(&mut cursor, 0, false, &mut v_out)
+            .expect("reads header-stripped video");
+        assert_eq!(v_out, &[0, 0, 0, 1, 0x65, 0xaa, 0xbb]);
+        let mut a_out = Vec::new();
+        media
+            .read_audio_packet(&mut cursor, 0, 0, &mut a_out)
+            .expect("reads header-stripped audio");
+        assert_eq!(a_out, &[0x0b, 0x77, 0x11, 0x22, 0x33]);
+
+        // Verify MediaAudioIndex works on audio-only MKV too.
+        let audio_only = build_minimal_mkv(&elem(ID_TRACK_ENTRY, &t4), &elem(ID_CLUSTER, &cluster));
+        let mut a_cursor = Cursor::new(&audio_only);
+        assert!(matches!(
+            MkvIndex::parse(&mut a_cursor),
+            Err(MkvError::NoVideoTrack)
+        ));
+        let audio_index =
+            crate::container::MediaAudioIndex::parse(&mut a_cursor).expect("audio-only MKV");
+        assert_eq!(audio_index.audio.len(), 1);
+        a_out.clear();
+        audio_index
+            .read_audio_packet(&mut a_cursor, 0, 0, &mut a_out)
+            .expect("reads audio-only MKV packet with prefix");
+        assert_eq!(a_out, &[0x0b, 0x77, 0x11, 0x22, 0x33]);
     }
 }

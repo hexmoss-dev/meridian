@@ -504,8 +504,8 @@ mod tests {
             height: 2,
             planes: vec![(OwnedFd::from(file), 0, 4)],
         }]);
-        let index = MediaIndex {
-            video: MediaVideoTrack {
+        let index = MediaIndex::from_tracks(
+            MediaVideoTrack {
                 codec: VideoCodec::H264,
                 width: 4,
                 height: 2,
@@ -516,8 +516,8 @@ mod tests {
                 duration: Duration::from_secs(3),
                 samples: Vec::new(),
             },
-            audio: Vec::new(),
-        };
+            Vec::new(),
+        );
         let poster = read_poster_slot(&decoder, 0, &index).expect("dmabuf poster");
         assert_eq!((poster.width, poster.height), (4, 2));
         assert_eq!(poster.duration, Duration::from_secs(3));

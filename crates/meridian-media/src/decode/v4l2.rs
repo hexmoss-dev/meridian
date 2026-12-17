@@ -461,6 +461,9 @@ impl V4l2 {
             .unwrap_or(u32::MAX)
             .max(MIN_PICTURE_BYTES);
         set_format(&self.file, &mut format).map_err(self.failed("setting what is decoded"))?;
+        if !v4l2_size_accepted((width, height), (format.width, format.height)) {
+            return Err(DecodeError::NoDecoder);
+        }
         let mut asked = RequestBuffers {
             count: OUTPUT_BUFFERS,
             kind: OUTPUT,
@@ -809,6 +812,13 @@ fn v4l2_timestamp_us(seconds: i64, microseconds: i64) -> u64 {
     seconds.saturating_mul(1_000_000).saturating_add(micros)
 }
 
+fn v4l2_size_accepted((req_w, req_h): (u32, u32), (got_w, got_h): (u32, u32)) -> bool {
+    got_w >= req_w
+        && got_h >= req_h
+        && got_w <= req_w.saturating_add(64)
+        && got_h <= req_h.saturating_add(64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -914,5 +924,13 @@ mod tests {
                 TeardownStep::ReleaseQueue(CAPTURE),
             ]
         );
+    }
+
+    #[test]
+    fn v4l2_size_guard_allows_alignment_and_rejects_clamped_sizes() {
+        assert!(v4l2_size_accepted((1920, 1080), (1920, 1088)));
+        assert!(v4l2_size_accepted((3840, 2160), (3840, 2176)));
+        assert!(!v4l2_size_accepted((7680, 4320), (3840, 2160)));
+        assert!(!v4l2_size_accepted((32, 32), (128, 128)));
     }
 }
