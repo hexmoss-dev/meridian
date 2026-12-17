@@ -240,7 +240,7 @@ fn menu_item(name: &str, text: String, message: Message, active: bool) -> View<M
             .align(Align::Start, Align::Center)
     ]
     .min_size(0.0, MODE_HEIGHT)
-    .radius(look::CARD_RADIUS)
+    .radius(meridian_toolkit::style::control_radius(MODE_HEIGHT))
     .flat_control()
     .on_press(message);
     if active {
@@ -254,7 +254,7 @@ fn drag_handle() -> View<Message> {
     overlay![
         empty()
             .min_size(52.0, 5.0)
-            .radius(3.0)
+            .radius(meridian_toolkit::style::control_radius(5.0))
             .background(Paint::Foreground(0.3))
             .align(Align::Center, Align::Center)
     ]

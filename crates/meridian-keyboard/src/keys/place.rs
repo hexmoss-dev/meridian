@@ -371,7 +371,7 @@ impl Keys {
         let mut grips = Vec::new();
         for across in ends {
             for down in ends {
-                let size = match (across, down) {
+                let size: (f32, f32) = match (across, down) {
                     (Align::Center, Align::Center) => continue,
                     (Align::Center, _) => (48.0, 6.0),
                     (_, Align::Center) => (6.0, 48.0),
@@ -387,7 +387,7 @@ impl Keys {
                 grips.push(
                     empty()
                         .min_size(size.0, size.1)
-                        .radius(99.0)
+                        .radius(meridian_toolkit::style::control_radius(size.0.min(size.1)))
                         .background(accent)
                         .margin(Insets::all(6.0))
                         .align(across, down),
