@@ -193,8 +193,9 @@ struct Active {
     told_bits: u64,
     refinement: Refinement,
     kept_frame: Option<(u32, usize, Duration, Option<OwnedFd>)>,
-    /// A frame arrived while the stream was paused (`hidden == Some(0)`), so
-    /// `kept_frame` is ahead of what the client last saw.
+    /// A frame arrived while the stream was paused (`hidden == Some(0)`) or
+    /// the send queue was full, so `kept_frame` is ahead of what the client
+    /// last saw.
     dirty_while_hidden: bool,
     accepted: bool,
     ended: Option<(String, Instant)>,
@@ -219,6 +220,55 @@ struct Encoded {
     told_us: u64,
     encode_us: u32,
     refines: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FrameDisposition {
+    Release,
+    Stash,
+    Encode,
+}
+
+fn frame_disposition(has_encoder: bool, hidden_paused: bool, has_room: bool) -> FrameDisposition {
+    if !has_encoder {
+        FrameDisposition::Release
+    } else if hidden_paused || !has_room {
+        FrameDisposition::Stash
+    } else {
+        FrameDisposition::Encode
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct PendingEncode {
+    can_encode: bool,
+    dirty: bool,
+    recovery: bool,
+    trial: bool,
+    refinement: bool,
+}
+
+impl PendingEncode {
+    const fn is_due(self) -> bool {
+        self.can_encode && (self.dirty || self.recovery || self.trial || self.refinement)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaitAction {
+    Immediate,
+    Poll { watch_room: bool },
+}
+
+fn decide_active_wait(pending: PendingEncode, mut has_room: impl FnMut() -> bool) -> WaitAction {
+    if !pending.is_due() {
+        return WaitAction::Poll { watch_room: false };
+    }
+    if has_room() {
+        WaitAction::Immediate
+    } else {
+        WaitAction::Poll { watch_room: true }
+    }
 }
 
 struct PickedEncode {
@@ -900,9 +950,22 @@ impl Server<'_> {
         for older in frames {
             active.source.release(older.serial);
         }
-        if !self.pictures.has_room() {
-            active.stash_hidden(newest);
-            return;
+        match frame_disposition(
+            active.encoder.is_some(),
+            active.hidden == Some(0),
+            self.pictures.has_room(),
+        ) {
+            FrameDisposition::Release => {
+                if let Some(frame) = newest {
+                    active.source.release(frame.serial);
+                }
+                return;
+            }
+            FrameDisposition::Stash => {
+                active.stash_hidden(newest);
+                return;
+            }
+            FrameDisposition::Encode => {}
         }
         let Some(Encoded {
             took,
@@ -967,9 +1030,14 @@ impl Server<'_> {
     fn wait(&mut self, watchdog: Option<Duration>) -> Result<(), ServeError> {
         if let Some(active) = &mut self.active {
             let now = Instant::now();
-            let mut within = active.refinement.next().map_or(LOOK_EVERY, |next| {
-                next.saturating_duration_since(now).min(LOOK_EVERY)
-            });
+            let pending = active.pending_encode(now);
+            let mut within = active
+                .refinement
+                .next()
+                .filter(|next| *next > now && active.to_try == 0 && active.hidden.is_none())
+                .map_or(LOOK_EVERY, |next| {
+                    next.saturating_duration_since(now).min(LOOK_EVERY)
+                });
             if active.to_try > 0 {
                 let period = Duration::from_secs(1) / active.pictures_a_second.max(1);
                 within = within.min(period);
@@ -978,14 +1046,10 @@ impl Server<'_> {
                 within = within.min(due.saturating_duration_since(now));
             }
             self.pictures.drain_room_wake();
-            if active.dirty_while_hidden
-                && active.hidden != Some(0)
-                && active.encoder.is_some()
-                && self.pictures.has_room()
-            {
-                return Ok(());
-            }
-            let room_wake = (!self.pictures.has_room()).then(|| self.pictures.room_wake());
+            let room_wake = match decide_active_wait(pending, || self.pictures.has_room()) {
+                WaitAction::Immediate => return Ok(()),
+                WaitAction::Poll { watch_room } => watch_room.then(|| self.pictures.room_wake()),
+            };
             active
                 .source
                 .wait(self.arrivals.wake().as_fd(), room_wake, Some(within))?;
@@ -1025,6 +1089,23 @@ impl Server<'_> {
 }
 
 impl Active {
+    fn pending_encode(&self, now: Instant) -> PendingEncode {
+        let period = Duration::from_secs(1) / self.pictures_a_second.max(1);
+        PendingEncode {
+            can_encode: self.ended.is_none()
+                && self.hidden != Some(0)
+                && self.encoder.is_some()
+                && self.kept_frame.is_some(),
+            dirty: self.dirty_while_hidden,
+            recovery: self.recovery.needs_a_picture(),
+            trial: self.to_try > 0
+                && self
+                    .last_trial
+                    .is_none_or(|at| now.duration_since(at) >= period),
+            refinement: self.to_try == 0 && self.hidden.is_none() && self.refinement.is_due(now),
+        }
+    }
+
     fn take_events(&mut self, bits: Option<u64>) -> Result<(), ServeError> {
         for event in self.source.take_events() {
             match event {
@@ -1185,14 +1266,14 @@ impl Active {
     }
 
     fn encode_due(&mut self, newest: Option<Frame>) -> Option<Encoded> {
-        if self.hidden == Some(0) {
-            self.stash_hidden(newest);
-            return None;
-        }
         if self.encoder.is_none() {
             if let Some(frame) = newest {
                 self.source.release(frame.serial);
             }
+            return None;
+        }
+        if self.hidden == Some(0) {
+            self.stash_hidden(newest);
             return None;
         }
         if newest.is_none() {
@@ -1788,5 +1869,115 @@ mod tests {
             "unanswered Pending::Greeting must expire after SILENCE"
         );
         assert_eq!(idle_wait_timeout(!pending.is_empty(), None, None), None);
+    }
+
+    #[test]
+    fn active_wait_snapshots_room_once_without_toctou_lost_wakeup() {
+        let pending = PendingEncode {
+            can_encode: true,
+            dirty: true,
+            ..PendingEncode::default()
+        };
+        let mut calls = 0usize;
+        let action = decide_active_wait(pending, || {
+            calls += 1;
+            calls > 1
+        });
+        assert_eq!(
+            calls, 1,
+            "wait must snapshot picture queue room once after draining room_wake"
+        );
+        assert_eq!(
+            action,
+            WaitAction::Poll { watch_room: true },
+            "room becoming free mid-wait must not drop room_wake and sleep without waking"
+        );
+    }
+
+    #[test]
+    fn active_wait_wakes_or_watches_room_for_recovery_trials_and_refinement() {
+        for pending in [
+            PendingEncode {
+                can_encode: true,
+                recovery: true,
+                ..PendingEncode::default()
+            },
+            PendingEncode {
+                can_encode: true,
+                trial: true,
+                ..PendingEncode::default()
+            },
+            PendingEncode {
+                can_encode: true,
+                refinement: true,
+                ..PendingEncode::default()
+            },
+        ] {
+            assert_eq!(decide_active_wait(pending, || true), WaitAction::Immediate);
+            assert_eq!(
+                decide_active_wait(pending, || false),
+                WaitAction::Poll { watch_room: true }
+            );
+        }
+
+        let blocked = PendingEncode {
+            can_encode: false,
+            dirty: true,
+            recovery: true,
+            trial: true,
+            refinement: true,
+        };
+        assert_eq!(
+            decide_active_wait(blocked, || true),
+            WaitAction::Poll { watch_room: false }
+        );
+        assert_eq!(
+            decide_active_wait(blocked, || false),
+            WaitAction::Poll { watch_room: false }
+        );
+    }
+
+    #[test]
+    fn frames_without_an_encoder_are_released_even_when_queue_is_full_or_hidden() {
+        assert_eq!(
+            frame_disposition(false, false, false),
+            FrameDisposition::Release
+        );
+        assert_eq!(
+            frame_disposition(false, true, false),
+            FrameDisposition::Release
+        );
+        assert_eq!(
+            frame_disposition(false, true, true),
+            FrameDisposition::Release
+        );
+        assert_eq!(
+            frame_disposition(false, false, true),
+            FrameDisposition::Release
+        );
+        assert_eq!(
+            frame_disposition(true, false, false),
+            FrameDisposition::Stash
+        );
+        assert_eq!(frame_disposition(true, true, true), FrameDisposition::Stash);
+        assert_eq!(
+            frame_disposition(true, false, true),
+            FrameDisposition::Encode
+        );
+    }
+
+    #[test]
+    fn active_wait_skips_room_watch_when_no_encode_is_due() {
+        let idle = PendingEncode {
+            can_encode: true,
+            ..PendingEncode::default()
+        };
+        let mut room_checks = 0usize;
+        let action = decide_active_wait(idle, || {
+            room_checks += 1;
+            false
+        });
+        assert_eq!(room_checks, 0);
+        assert_eq!(action, WaitAction::Poll { watch_room: false });
     }
 }
