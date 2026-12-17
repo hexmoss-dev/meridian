@@ -98,13 +98,9 @@ struct Device {
 
 pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
     let told = sender.clone();
-    bus::watch(
-        (HOSTNAMED, HOSTNAMED_PATH, HOSTNAMED),
-        true,
-        move |properties| {
-            told.send(Shown::About(Message::Hostname(properties.clone())));
-        },
-    );
+    bus::watch_activatable((HOSTNAMED, HOSTNAMED_PATH, HOSTNAMED), move |properties| {
+        told.send(Shown::About(Message::Hostname(properties.clone())));
+    });
     let told = sender.clone();
     meridian_loop::spawn(async move {
         match meridian_control::ask_json::<Told>(&["gpu"]).await {
@@ -175,17 +171,38 @@ impl About {
 }
 
 impl Page for About {
+    fn showing(&mut self, shown: bool) {
+        if !shown {
+            return;
+        }
+        let sender = self.sender.clone();
+        meridian_loop::spawn(async move {
+            let Ok(connection) = meridian_loop::bus::system().await else {
+                return;
+            };
+            let properties =
+                bus::properties(&connection, HOSTNAMED, HOSTNAMED_PATH, HOSTNAMED).await;
+            if !properties.is_empty() {
+                sender.send(Shown::About(Message::Hostname(properties)));
+            }
+        });
+    }
+
     fn update(&mut self, ui: &Ui, message: &Shown) {
         let Shown::About(message) = message else {
             return;
         };
         match message {
-            Message::Hostname(properties) => self.hostname.clone_from(properties),
+            Message::Hostname(properties) => {
+                if !properties.is_empty() {
+                    self.hostname.clone_from(properties);
+                }
+            }
             Message::Gpu(name) => self.gpu = (!name.is_empty()).then(|| name.clone()),
             Message::Rename(name) => {
                 let name = name.trim();
                 if self.running() && !name.is_empty() && name != self.name() {
-                    rename(name.to_owned());
+                    rename(&self.sender, name.to_owned());
                 }
             }
             Message::Copy => {
@@ -238,9 +255,11 @@ impl Page for About {
     }
 }
 
-fn rename(name: String) {
+fn rename(sender: &Sender<Shown>, name: String) {
+    let sender = sender.clone();
     meridian_loop::spawn(async move {
         let Ok(connection) = meridian_loop::bus::system().await else {
+            sender.send(Shown::Toast(tr!("could-not-rename-device")));
             return;
         };
         // No timeout: the administrator may take a while over the password.
@@ -251,14 +270,23 @@ fn rename(name: String) {
         };
         if let Err(error) = call("SetPrettyHostname", name.clone()).await {
             tracing::warn!("hostnamed did not rename the device to {name:?}: {error}");
+            if !bus::is_dismissed(&error) {
+                sender.send(Shown::Toast(tr!("could-not-rename-device")));
+            }
             return;
         }
         let network = network_name(&name);
-        if network.is_empty() {
-            return;
-        }
-        if let Err(error) = call("SetStaticHostname", network.clone()).await {
+        if !network.is_empty()
+            && let Err(error) = call("SetStaticHostname", network.clone()).await
+        {
             tracing::warn!("hostnamed did not set the hostname {network:?}: {error}");
+            if !bus::is_dismissed(&error) {
+                sender.send(Shown::Toast(tr!("could-not-rename-device")));
+            }
+        }
+        let properties = bus::properties(&connection, HOSTNAMED, HOSTNAMED_PATH, HOSTNAMED).await;
+        if !properties.is_empty() {
+            sender.send(Shown::About(Message::Hostname(properties)));
         }
     });
 }

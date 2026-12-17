@@ -64,8 +64,16 @@ struct Chosen {
     minute: f64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ServiceState {
+    Checking,
+    Available,
+    Unavailable,
+}
+
 struct DateTime {
     sender: Sender<Shown>,
+    service: ServiceState,
     timedated: Properties,
     zones: Option<Rc<[String]>>,
     open: Option<Open>,
@@ -74,15 +82,12 @@ struct DateTime {
 
 pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
     let told = sender.clone();
-    bus::watch(
-        (TIMEDATED, TIMEDATED_PATH, TIMEDATED),
-        true,
-        move |properties| {
-            told.send(Shown::DateTime(Message::Timedated(properties.clone())));
-        },
-    );
+    bus::watch_activatable((TIMEDATED, TIMEDATED_PATH, TIMEDATED), move |properties| {
+        told.send(Shown::DateTime(Message::Timedated(properties.clone())));
+    });
     Box::new(DateTime {
         sender: sender.clone(),
+        service: ServiceState::Checking,
         timedated: Properties::new(),
         zones: None,
         open: None,
@@ -91,12 +96,22 @@ pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
 }
 
 impl DateTime {
-    fn running(&self) -> bool {
-        !self.timedated.is_empty()
-    }
-
     fn flag(&self, name: &str) -> bool {
         get::<bool>(&self.timedated, name).unwrap_or(false)
+    }
+
+    fn refresh_timedated(&self) {
+        let sender = self.sender.clone();
+        meridian_loop::spawn(async move {
+            let Ok(connection) = meridian_loop::bus::system().await else {
+                return;
+            };
+            let properties =
+                bus::properties(&connection, TIMEDATED, TIMEDATED_PATH, TIMEDATED).await;
+            if !properties.is_empty() {
+                sender.send(Shown::DateTime(Message::Timedated(properties)));
+            }
+        });
     }
 
     fn list_zones(&self) {
@@ -105,9 +120,8 @@ impl DateTime {
         }
         let sender = self.sender.clone();
         meridian_loop::spawn(async move {
-            if let Some(zones) = time_zones().await {
-                sender.send(Shown::DateTime(Message::Listed(zones)));
-            }
+            let zones = time_zones().await;
+            sender.send(Shown::DateTime(Message::Listed(zones)));
         });
     }
 
@@ -117,7 +131,12 @@ impl DateTime {
         };
         match purpose {
             For::TimeZone => {
-                call("SetTimezone", (zone.to_owned(), true));
+                call(
+                    &self.sender,
+                    "SetTimezone",
+                    (zone.to_owned(), true),
+                    tr!("could-not-update-date-time"),
+                );
             }
             For::Clock => {
                 let zone = zone.to_owned();
@@ -129,6 +148,63 @@ impl DateTime {
             }
         }
     }
+
+    fn system_time_group(&self) -> View<Shown> {
+        if self.service != ServiceState::Available {
+            let description = if self.service == ServiceState::Unavailable {
+                tr!("time-service-unavailable")
+            } else {
+                String::new()
+            };
+            let rows: [View<Shown>; 2] = [
+                list_row(tr!("date-time")).subtitle(now()).key("now").into(),
+                list_row(tr!("time-zone"))
+                    .subtitle(system_zone_label())
+                    .key("zone")
+                    .into(),
+            ];
+            return group("", description, rows).key("time");
+        }
+        let ntp = self.flag("NTP");
+        let mut rows: Vec<View<Shown>> = Vec::new();
+        if self.flag("CanNTP") {
+            rows.push(
+                switch_row(
+                    tr!("set-automatically"),
+                    ntp,
+                    Shown::DateTime(Message::Automatic(!ntp)),
+                )
+                .subtitle(tr!("from-time-servers-on-the-network"))
+                .key("automatic")
+                .into(),
+            );
+        }
+        rows.push(
+            list_row(tr!("date-time"))
+                .subtitle(now())
+                .on_press_maybe((!ntp).then_some(Shown::DateTime(Message::SetTime)))
+                .enabled(!ntp)
+                .opacity(if ntp {
+                    meridian_toolkit::style::DISABLED
+                } else {
+                    1.0
+                })
+                .key("now")
+                .into(),
+        );
+        let zone: Option<String> = get(&self.timedated, "Timezone");
+        let zone_label = zone
+            .as_deref()
+            .map_or_else(system_zone_label, describe_zone);
+        rows.push(
+            list_row(tr!("time-zone"))
+                .subtitle(zone_label)
+                .on_press(Shown::DateTime(Message::Zones(For::TimeZone)))
+                .key("zone")
+                .into(),
+        );
+        group("", "", rows).key("time")
+    }
 }
 
 impl Page for DateTime {
@@ -137,6 +213,9 @@ impl Page for DateTime {
             self.sender
                 .every(Duration::from_secs(1), Shown::DateTime(Message::Tick))
         });
+        if shown && self.service != ServiceState::Checking {
+            self.refresh_timedated();
+        }
     }
 
     fn update(&mut self, _: &Ui, message: &Shown) {
@@ -146,9 +225,23 @@ impl Page for DateTime {
             _ => return,
         };
         match message {
-            Message::Timedated(properties) => self.timedated.clone_from(properties),
+            Message::Timedated(properties) => {
+                if properties.is_empty() {
+                    if self.service == ServiceState::Checking {
+                        self.service = ServiceState::Unavailable;
+                    }
+                } else {
+                    self.timedated.clone_from(properties);
+                    self.service = ServiceState::Available;
+                }
+            }
             Message::Tick => {}
-            &Message::Automatic(on) => call("SetNTP", (on, true)),
+            &Message::Automatic(on) => call(
+                &self.sender,
+                "SetNTP",
+                (on, true),
+                tr!("could-not-update-date-time"),
+            ),
             &Message::Zones(purpose) => {
                 self.open = Some(Open::Zones {
                     purpose,
@@ -195,7 +288,12 @@ impl Page for DateTime {
             Message::Set => {
                 if let Some(Open::Time(chosen)) = self.open.take() {
                     if let Some(set) = local_time(&chosen) {
-                        call("SetTime", (set.as_microsecond(), false, true));
+                        call(
+                            &self.sender,
+                            "SetTime",
+                            (set.as_microsecond(), false, true),
+                            tr!("could-not-update-date-time"),
+                        );
                     } else {
                         tracing::warn!(
                             "no such time: {}-{}-{} {}:{}",
@@ -213,45 +311,7 @@ impl Page for DateTime {
     }
 
     fn view(&self, _: &Ui) -> View<Shown> {
-        let mut groups = Vec::new();
-        if self.running() {
-            let ntp = self.flag("NTP");
-            let mut rows: Vec<View<Shown>> = Vec::new();
-            if self.flag("CanNTP") {
-                rows.push(
-                    switch_row(
-                        tr!("set-automatically"),
-                        ntp,
-                        Shown::DateTime(Message::Automatic(!ntp)),
-                    )
-                    .subtitle(tr!("from-time-servers-on-the-network"))
-                    .key("automatic")
-                    .into(),
-                );
-            }
-            rows.push(
-                list_row(tr!("date-time"))
-                    .subtitle(now())
-                    .on_press_maybe((!ntp).then_some(Shown::DateTime(Message::SetTime)))
-                    .enabled(!ntp)
-                    .opacity(if ntp {
-                        meridian_toolkit::style::DISABLED
-                    } else {
-                        1.0
-                    })
-                    .key("now")
-                    .into(),
-            );
-            let zone: Option<String> = get(&self.timedated, "Timezone");
-            rows.push(
-                list_row(tr!("time-zone"))
-                    .subtitle(zone.as_deref().map(describe_zone).unwrap_or_default())
-                    .on_press(Shown::DateTime(Message::Zones(For::TimeZone)))
-                    .key("zone")
-                    .into(),
-            );
-            groups.push(group("", "", rows).key("time"));
-        }
+        let mut groups = vec![self.system_time_group()];
         {
             let clocks: Vec<View<Shown>> = config::get::<groups::Panel>()
                 .world_clocks
@@ -270,13 +330,11 @@ impl Page for DateTime {
                 })
                 .map(Into::into)
                 .collect();
-            let running = self.running();
             let add = row_button(
                 "list-add-symbolic",
                 &tr!("add-city"),
                 Shown::DateTime(Message::Zones(For::Clock)),
-            )
-            .enabled(running);
+            );
             let content = (!clocks.is_empty()).then(|| meridian_toolkit::card_list(clocks));
             groups.push(
                 section(tr!("world-clocks"))
@@ -317,8 +375,17 @@ impl Page for DateTime {
     }
 }
 
-/// The time zones timedated lists.
-pub async fn time_zones() -> Option<Rc<[String]>> {
+/// The time zones timedated lists, falling back to the local IANA database.
+pub async fn time_zones() -> Rc<[String]> {
+    if let Some(zones) = timedated_time_zones().await
+        && !zones.is_empty()
+    {
+        return zones;
+    }
+    local_time_zones().into()
+}
+
+async fn timedated_time_zones() -> Option<Rc<[String]>> {
     let connection = meridian_loop::bus::system().await.ok()?;
     let listed = connection
         .call_method(
@@ -337,6 +404,29 @@ pub async fn time_zones() -> Option<Rc<[String]>> {
             None
         }
     }
+}
+
+fn local_time_zones() -> Vec<String> {
+    let mut zones: Vec<String> = jiff::tz::db()
+        .available()
+        .filter_map(|name| {
+            let zone = name.as_str();
+            if zone.starts_with("posix/") || zone.starts_with("right/") {
+                return None;
+            }
+            Some(canonical_zone(zone).to_owned())
+        })
+        .collect();
+    zones.sort_unstable();
+    zones.dedup();
+    zones
+}
+
+fn system_zone_label() -> String {
+    jiff::tz::TimeZone::system()
+        .iana_name()
+        .map(describe_zone)
+        .unwrap_or_default()
 }
 
 /// A dialog titled `title` listing `zones` with what is `search`ed for in
@@ -358,8 +448,21 @@ pub fn zones_dialog(
         .cloned()
         .collect();
     let first = found.first().cloned();
-    let list: View<_> = if zones.is_some() {
-        scroll(
+    let list: View<_> = match zones {
+        None => overlay![meridian_toolkit::spinner().align(Align::Center, Align::Center)].into(),
+        Some([]) => overlay![
+            label(tr!("no-time-zones-available"))
+                .opacity(meridian_toolkit::style::DIM)
+                .align(Align::Center, Align::Center)
+        ]
+        .into(),
+        Some(_) if found.is_empty() => overlay![
+            label(tr!("no-results"))
+                .opacity(meridian_toolkit::style::DIM)
+                .align(Align::Center, Align::Center)
+        ]
+        .into(),
+        Some(_) => scroll(
             Axis::Down,
             column(found.into_iter().map(|zone| {
                 overlay![
@@ -381,9 +484,7 @@ pub fn zones_dialog(
             }))
             .arrow_navigation(),
         )
-        .into()
-    } else {
-        overlay![meridian_toolkit::spinner().align(Align::Center, Align::Center)].into()
+        .into(),
     };
     let content = column![
         search_entry(search, tr!("search-for-a-city-or-region"), searched)
@@ -504,15 +605,34 @@ fn local_time(chosen: &Chosen) -> Option<jiff::Timestamp> {
         .map(|at| at.timestamp())
 }
 
-fn call(method: &'static str, body: impl serde::Serialize + zbus::zvariant::DynamicType + 'static) {
+fn call(
+    sender: &Sender<Shown>,
+    method: &'static str,
+    body: impl serde::Serialize + zbus::zvariant::DynamicType + 'static,
+    failed: String,
+) {
+    let sender = sender.clone();
     meridian_loop::spawn(async move {
         let asked = async {
             let connection = meridian_loop::bus::system().await?;
             let names = (TIMEDATED, TIMEDATED_PATH, TIMEDATED);
-            meridian_loop::bus::ask_authorized::<()>(&connection, names, method, &body).await
+            meridian_loop::bus::ask_authorized::<()>(&connection, names, method, &body).await?;
+            Ok::<_, zbus::Error>(connection)
         };
-        if let Err(error) = asked.await {
-            tracing::warn!("timedated did not {method}: {error}");
+        match asked.await {
+            Ok(connection) => {
+                let properties =
+                    bus::properties(&connection, TIMEDATED, TIMEDATED_PATH, TIMEDATED).await;
+                if !properties.is_empty() {
+                    sender.send(Shown::DateTime(Message::Timedated(properties)));
+                }
+            }
+            Err(error) => {
+                tracing::warn!("timedated did not {method}: {error}");
+                if !bus::is_dismissed(&error) {
+                    sender.send(Shown::Toast(failed));
+                }
+            }
         }
     });
 }
@@ -576,6 +696,7 @@ mod tests {
         let driver = Driver::new(|_| Empty);
         let mut page = DateTime {
             sender: driver.sender(),
+            service: ServiceState::Checking,
             timedated: Properties::new(),
             zones: None,
             open: None,
@@ -586,6 +707,39 @@ mod tests {
         assert!(page.clock.is_some());
         page.showing(false);
         assert!(page.clock.is_none());
+    }
+
+    #[test]
+    fn empty_timedated_update_after_available_preserves_controls() {
+        let driver = Driver::new(|_| Empty);
+        let mut page = DateTime {
+            sender: driver.sender(),
+            service: ServiceState::Checking,
+            timedated: Properties::new(),
+            zones: None,
+            open: None,
+            clock: None,
+        };
+        let ui = Ui::default();
+        let mut props = Properties::new();
+        props.insert("Timezone".to_owned(), bus::owned("Europe/Kyiv"));
+        page.update(&ui, &Shown::DateTime(Message::Timedated(props)));
+        assert_eq!(page.service, ServiceState::Available);
+
+        page.update(&ui, &Shown::DateTime(Message::Timedated(Properties::new())));
+        assert_eq!(page.service, ServiceState::Available);
+        assert_eq!(
+            get::<String>(&page.timedated, "Timezone").as_deref(),
+            Some("Europe/Kyiv")
+        );
+    }
+
+    #[test]
+    fn local_time_zones_lists_canonical_iana_zones() {
+        let zones = local_time_zones();
+        assert!(zones.iter().any(|zone| zone == "UTC"));
+        assert!(zones.iter().any(|zone| zone == "Europe/Kyiv"));
+        assert!(!zones.iter().any(|zone| zone.starts_with("posix/")));
     }
 
     #[test]

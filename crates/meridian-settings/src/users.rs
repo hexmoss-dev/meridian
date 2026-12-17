@@ -198,6 +198,7 @@ struct Users {
     user: String,
     connection: Option<zbus::Connection>,
     accounts: Rc<Vec<Account>>,
+    accounts_checked: bool,
     picture: Option<PathBuf>,
     kept: Kept,
     open: Option<Open>,
@@ -221,7 +222,7 @@ pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
     let user = meridian_desktop::system::user_name();
     let told_read = sender.clone();
     let own = user.clone();
-    bus::follow(accounts::SERVICE, move |connection, running| {
+    bus::follow_activatable(accounts::SERVICE, move |connection, running| {
         let (connection, told_read, own) = (connection.clone(), told_read.clone(), own.clone());
         meridian_loop::spawn(async move {
             let read = if running {
@@ -237,6 +238,7 @@ pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
         user,
         connection: None,
         accounts: Rc::default(),
+        accounts_checked: false,
         picture: None,
         kept: Kept::Reading,
         open: None,
@@ -910,6 +912,7 @@ impl Page for Users {
             Message::Read(connection, accounts) => {
                 self.connection = Some(connection.clone());
                 self.accounts = Rc::clone(accounts);
+                self.accounts_checked = true;
             }
             Message::Ask(asked) => {
                 self.open = Some(Open::Pin(PinForm {
@@ -970,8 +973,14 @@ impl Page for Users {
     }
 
     fn view(&self, ui: &Ui) -> View<Shown> {
+        let account_note = if self.accounts_checked && self.own().is_none() {
+            tr!("account-service-unavailable")
+        } else {
+            String::new()
+        };
         let mut groups: Vec<View<_>> = vec![
             section(tr!("your-account"))
+                .description(account_note)
                 .rows(self.own_rows(ui))
                 .key("account")
                 .into(),
@@ -1059,6 +1068,7 @@ mod tests {
             user: String::new(),
             connection: None,
             accounts: Rc::default(),
+            accounts_checked: false,
             picture: Some(picture.clone()),
             kept: Kept::Unkept,
             open: None,
