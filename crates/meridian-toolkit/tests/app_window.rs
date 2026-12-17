@@ -132,9 +132,10 @@ fn an_app_window_closes_by_its_button_and_keys_and_shows_its_shortcuts_and_about
         run_until("closed by its keys", || {
             app.with(|shown| shown.app().closes) == 2
         });
-        // The window's buttons end its toolbar, 44 tall at the default corner
-        // size, close last: a circle 14 wide, 18 in from the window's edge.
-        let close = (700 - 18 - 7, 22);
+        // The window's buttons end its toolbar, 50 tall at the default 1.5
+        // corner scale (8 px inset + 13 px panel sides = 21 px from edge),
+        // close last: a circle 14 wide.
+        let close = (700 - 21 - 7, 25);
         compositor.move_pointer(50 + close.0, 50 + close.1);
         run_until("close turning red under the pointer", || {
             let [red, green, blue] = pixel(close.0 + 4, close.1 - 3);
@@ -158,7 +159,7 @@ fn an_app_window_closes_by_its_button_and_keys_and_shows_its_shortcuts_and_about
 
         // The window menu's button, 28 wide, 3 into its pill, before the
         // window's three buttons, 60 wide, and the room between them.
-        compositor.click(50 + 700 - 18 - 60 - 8 - 17, 50 + 22);
+        compositor.click(50 + 700 - 21 - 60 - 8 - 17, 50 + 25);
         run_until("the menu", || pixel(560, 90) != [0, 0xFF, 0]);
         compositor.tap("Down");
         compositor.tap("Return");
@@ -357,6 +358,7 @@ struct Sided {
     list: bool,
     info: bool,
     corner_scale: f32,
+    shadows: bool,
     open: bool,
     new: u32,
     side_pressed: u32,
@@ -377,6 +379,7 @@ impl App for Sided {
     fn choices(&self, session: Choices) -> Choices {
         Choices {
             corner_scale: self.corner_scale,
+            shadows: self.shadows,
             ..session
         }
     }
@@ -402,6 +405,15 @@ impl App for Sided {
     }
 }
 
+#[derive(Clone, Copy)]
+struct SidedConfig {
+    list: bool,
+    info: bool,
+    corner_scale: f32,
+    shadows: bool,
+    touchscreen: bool,
+}
+
 fn sided(
     list: bool,
     info: bool,
@@ -411,7 +423,16 @@ fn sided(
 }
 
 fn sided_touched(check: impl FnOnce(&meridian_testing::Compositor, &Running<Windowed<Sided>>)) {
-    sided_in(false, false, 1.0, true, check);
+    sided_in(
+        SidedConfig {
+            list: false,
+            info: false,
+            corner_scale: 1.0,
+            shadows: false,
+            touchscreen: true,
+        },
+        check,
+    );
 }
 
 fn sided_rounded(
@@ -420,33 +441,56 @@ fn sided_rounded(
     corner_scale: f32,
     check: impl FnOnce(&meridian_testing::Compositor, &Running<Windowed<Sided>>),
 ) {
-    sided_in(list, info, corner_scale, false, check);
+    sided_in(
+        SidedConfig {
+            list,
+            info,
+            corner_scale,
+            shadows: false,
+            touchscreen: false,
+        },
+        check,
+    );
+}
+
+fn sided_shadowed(check: impl FnOnce(&meridian_testing::Compositor, &Running<Windowed<Sided>>)) {
+    sided_in(
+        SidedConfig {
+            list: false,
+            info: false,
+            corner_scale: 1.0,
+            shadows: true,
+            touchscreen: false,
+        },
+        check,
+    );
 }
 
 fn sided_in(
-    list: bool,
-    info: bool,
-    corner_scale: f32,
-    touchscreen: bool,
+    config: SidedConfig,
     check: impl FnOnce(&meridian_testing::Compositor, &Running<Windowed<Sided>>),
 ) {
     let session = Session::builder().size(1200, 800).start();
     let compositor = session.compositor();
-    compositor.fake(meridian_testing::Fake::Touchscreen(touchscreen));
+    compositor.fake(meridian_testing::Fake::Touchscreen(config.touchscreen));
     crate::looping::on_loop(|| {
         let display =
             Display::from_socket(compositor.connect()).expect("a connection to the session");
         let app = Program::new("org.example.Sided")
             .size(1000, 600)
             .show_on(&display, |_, _| Sided {
-                list,
-                info,
-                corner_scale,
+                list: config.list,
+                info: config.info,
+                corner_scale: config.corner_scale,
+                shadows: config.shadows,
                 open: true,
                 new: 0,
                 side_pressed: 0,
                 narrow: Cell::new(false),
             });
+        app.with(|windowed| {
+            windowed.set_button_layout(ButtonLayout::parse("appmenu:minimize,maximize,close"));
+        });
         let mut id = None;
         run_until("the window", || {
             id = compositor
@@ -576,7 +620,7 @@ fn a_finger_swiped_in_from_a_narrow_window_s_start_brings_the_sidebar_and_swiped
 
 #[test]
 fn a_docked_sidebar_casts_a_shadow_on_the_page_beside_it() {
-    sided(false, false, |compositor, _| {
+    sided_shadowed(|compositor, _| {
         let at = compositor.window(compositor.windows()[0].id);
         let y = at.y + 300;
         run_until("the sidebar", || {

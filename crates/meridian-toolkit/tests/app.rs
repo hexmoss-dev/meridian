@@ -5700,7 +5700,9 @@ fn pages_show_the_one_asked_for_and_turn_under_a_finger() {
         app.sender().send(2);
         run_until("turned to the next", || shows([0, 0, 0xFF]));
         compositor.touch_drag(&[((40, 50), (160, 50))], false);
-        run_until("turned back by a finger", || shows([0, 0xFF, 0]));
+        run_until("turned back by a finger", || {
+            shows([0, 0xFF, 0]) && app.with(|paging| paging.turned.as_slice() == [2, 1])
+        });
         assert_eq!(app.with(|paging| paging.turned.clone()), [2, 1]);
     })
     .unwrap();

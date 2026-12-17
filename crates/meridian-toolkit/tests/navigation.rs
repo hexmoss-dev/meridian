@@ -473,12 +473,10 @@ fn a_step_of_the_path_is_opened() {
     let session = Session::start();
     let compositor = session.compositor();
     crate::looping::on_loop(|| {
-        let bare = compositor.screenshot().pixel(200, 150);
+        let bare = compositor.screenshot().pixel(30, 20);
         let display = Display::from_socket(compositor.connect()).unwrap();
         let app = Running::new(&display, |_| Located::default());
-        run_until("the path", || {
-            compositor.screenshot().pixel(200, 150) != bare
-        });
+        run_until("the path", || compositor.screenshot().pixel(30, 20) != bare);
         for key in ["Tab", "Return", "Tab", "Return"] {
             compositor.tap(key);
         }
