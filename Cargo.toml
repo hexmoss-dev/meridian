@@ -137,7 +137,7 @@ realfft = "3.5"
 reed-solomon-simd = "3.1"
 regex = "1.13"
 reis = "0.7"
-resvg = { version = "0.50", default-features = false }
+resvg = { version = "0.51", default-features = false }
 roxmltree = "0.21"
 rustix = "1.1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
