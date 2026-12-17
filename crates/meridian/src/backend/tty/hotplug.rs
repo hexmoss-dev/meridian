@@ -218,16 +218,22 @@ impl Tty {
         }
         self.lend_out(&objects);
         for connector in &mut objects.connectors {
+            if !connector.connected || connector.non_desktop() {
+                continue;
+            }
             let driven = self
                 .screens
                 .iter()
-                .any(|screen| screen.connector.handle == connector.handle);
-            if !connector.connected || connector.non_desktop() || driven {
-                continue;
+                .position(|screen| screen.connector.handle == connector.handle);
+            let bad_link = connector.props.value("link-status") == Some(1);
+            if driven.is_none() || bad_link || connector.modes.is_empty() {
+                match self.device.probe_connector(connector.handle) {
+                    Ok(probed) => connector.apply_probe(probed),
+                    Err(error) => warn!("{} keeps the state last probed: {error}", connector.name),
+                }
             }
-            match self.device.probe_connector(connector.handle) {
-                Ok(probed) => connector.apply_probe(probed),
-                Err(error) => warn!("{} keeps the state last probed: {error}", connector.name),
+            if let Some(screen_index) = driven {
+                self.refresh_driven_screen(screen_index, connector, &objects.crtcs);
             }
         }
         let undriven: Vec<&Connector> = objects
@@ -318,6 +324,49 @@ impl Tty {
             })
             .collect();
         self.leases.offer(&lendable);
+    }
+
+    fn refresh_driven_screen(&mut self, index: usize, connector: &Connector, crtcs: &[Crtc]) {
+        let screen = &mut self.screens[index];
+        let edid_changed =
+            connector_edid_or_caps_changed(&screen.connector.props, &connector.props);
+        screen.connector.props = connector.props.clone();
+        if let Some(crtc) = crtcs.iter().find(|crtc| crtc.handle == screen.crtc.handle) {
+            screen.crtc.props = crtc.props.clone();
+        }
+        if !connector.modes.is_empty() && connector.modes != screen.modes {
+            screen.connector.modes.clone_from(&connector.modes);
+            screen.modes.clone_from(&connector.modes);
+            for &mode in &connector.modes {
+                screen.output.add_mode(mode.into());
+            }
+        }
+        if !edid_changed {
+            return;
+        }
+        let edid_bytes = self.device.edid(&screen.connector);
+        let info = edid_bytes
+            .as_deref()
+            .and_then(|bytes| Info::parse_edid(bytes).ok());
+        screen.longest = longest_wait(info.as_ref());
+        screen.primaries = info.as_ref().and_then(signal::display_primaries);
+        let refreshed_hdr = screen
+            .ten_bit
+            .and(info.as_ref())
+            .and_then(|parsed| signal::hdr_info(parsed, &screen.connector, &screen.crtc));
+        screen.hdr = match (refreshed_hdr, screen.hdr.take()) {
+            (Some(hdr_info), Some(prev)) => Some(ScreenHdr {
+                info: hdr_info,
+                ..prev
+            }),
+            (Some(hdr_info), None) => Some(ScreenHdr {
+                info: hdr_info,
+                peak: None,
+                on: false,
+                picture: 1.0,
+            }),
+            (None, _) => None,
+        };
     }
 
     fn primary_plane(&self, objects: &Objects, crtc: &Crtc) -> Option<Plane> {
@@ -471,6 +520,12 @@ fn longest_wait(info: Option<&Info>) -> Duration {
     Duration::from_secs(1) / hertz.cast_unsigned()
 }
 
+pub(super) fn connector_edid_or_caps_changed(before: &kms::Props, after: &kms::Props) -> bool {
+    ["EDID", "vrr_capable", "Colorspace", "HDR_OUTPUT_METADATA"]
+        .iter()
+        .any(|name| before.value(name) != after.value(name))
+}
+
 fn takes_ten_bits(info: &Info, edid_bytes: &[u8]) -> bool {
     let hdr = info.hdr_static_metadata();
     if hdr.pq || hdr.hlg {
@@ -572,7 +627,7 @@ fn cta_block_has_deep_color(tag: u8, payload: &[u8]) -> bool {
 mod tests {
     use libdisplay_info::info::Info;
 
-    use super::takes_ten_bits;
+    use super::{connector_edid_or_caps_changed, takes_ten_bits};
 
     fn edid_13_with_cta(blocks: &[u8]) -> Vec<u8> {
         let mut edid = vec![0_u8; 256];
@@ -674,5 +729,35 @@ mod tests {
         let displayid = edid_13_with_displayid_10bit();
         let parsed = Info::parse_edid(&displayid).expect("DisplayID EDID");
         assert!(takes_ten_bits(&parsed, &displayid));
+    }
+
+    #[test]
+    fn driven_connector_detects_edid_and_vrr_capability_changes() {
+        use meridian_kms::{
+            Prop, Props,
+            drm::control::{from_u32, property},
+        };
+
+        let make = |edid: u64, vrr: u64| {
+            Props::from(vec![
+                Prop {
+                    name: "EDID".to_owned(),
+                    handle: from_u32(1).expect("prop handle"),
+                    value: edid,
+                    kind: property::ValueType::Blob,
+                    mutable: false,
+                },
+                Prop {
+                    name: "vrr_capable".to_owned(),
+                    handle: from_u32(2).expect("prop handle"),
+                    value: vrr,
+                    kind: property::ValueType::UnsignedRange(0, 1),
+                    mutable: false,
+                },
+            ])
+        };
+        assert!(!connector_edid_or_caps_changed(&make(10, 0), &make(10, 0)));
+        assert!(connector_edid_or_caps_changed(&make(10, 0), &make(11, 0)));
+        assert!(connector_edid_or_caps_changed(&make(10, 0), &make(10, 1)));
     }
 }

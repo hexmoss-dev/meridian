@@ -99,10 +99,11 @@ impl Screen {
         let dmabuf = held.dmabuf.clone();
         let src = direct_source_rect(element.geometry, whole, sampled.src, dmabuf.size(), turn)?;
         let framebuffer = self.framebuffer_of(device, &dmabuf)?;
-        let same = self
-            .direct_shown
-            .as_ref()
-            .is_some_and(|shown| Rc::ptr_eq(&shown.framebuffer, &framebuffer) && shown.src == src);
+        let same = self.direct_shown.as_ref().is_some_and(|shown| {
+            Rc::ptr_eq(&shown.framebuffer, &framebuffer)
+                && shown.src == src
+                && shown.held.encoding == held.encoding
+        });
         let signal_changed = self.committed.as_ref() != Some(&self.wanted);
         let cursor_changed = self.cursor.is_some() && self.committed_cursor != self.wanted_cursor;
         for overlay in &mut self.overlays {

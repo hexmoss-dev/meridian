@@ -96,6 +96,17 @@ impl Place {
     fn physical_rect(&self, rect: Rectangle<f64, Logical>) -> Rectangle<f64, Physical> {
         Rectangle::new(self.physical(rect.loc), rect.size.to_physical(self.scale))
     }
+
+    fn output_size(&self, output: &Output) -> Size<i32, Physical> {
+        self.area.map_or_else(
+            || {
+                output_area(output)
+                    .size
+                    .to_physical_precise_round(self.scale)
+            },
+            |area| area.size,
+        )
+    }
 }
 
 /// The pixels a rectangle covers, each edge rounded to the nearest: two
@@ -1294,9 +1305,7 @@ impl<'a> Painter<'a> {
             return;
         };
         let alpha = curtain.alpha(self.now);
-        let size = output_area(output)
-            .size
-            .to_physical_precise_round(self.place.scale);
+        let size = self.place.output_size(output);
         self.solid(
             curtain.id,
             Rectangle::from_size(size),
@@ -1308,9 +1317,7 @@ impl<'a> Painter<'a> {
         let Some(dim) = dim else {
             return;
         };
-        let size = output_area(output)
-            .size
-            .to_physical_precise_round(self.place.scale);
+        let size = self.place.output_size(output);
         self.solid(
             dim.id,
             Rectangle::from_size(size),
@@ -1338,7 +1345,7 @@ impl<'a> Painter<'a> {
         sampled.transform = transform;
         let mut element = Element::new(
             picture.id,
-            edges(self.place.physical_rect(output_area(output).to_f64())),
+            Rectangle::from_size(self.place.output_size(output)),
             Draw::Texture(sampled),
         );
         element.alpha = alpha;
@@ -1545,7 +1552,7 @@ impl<'a> Painter<'a> {
                 );
             }
         }
-        let size = output_area(output).size;
+        let physical_area = Rectangle::from_size(self.place.output_size(output));
         let frosted = backing.and_then(|backing| backing.frosted);
         // The middle card grows out of the output, so what is under it
         // needs no fade of its own; with reduced motion the card only fades.
@@ -1555,21 +1562,14 @@ impl<'a> Painter<'a> {
             1.0
         };
         let color = overview::backdrop_color(self.look.shell_is_dark(), frosted.is_some());
-        self.shape(RoundedRect::new(
-            overview.dim,
-            Rectangle::from_size(size.to_f64()),
-            color,
-            Radii::default(),
-            alpha,
-        ));
+        self.solid(overview.dim, physical_area, color.map(|c| c * alpha));
         if let Some((id, texture)) = frosted {
-            self.texture(id, output_area(output).to_f64(), &texture, alpha);
-            // The wallpaper blurred is opaque, and what is under it hidden.
-            if alpha >= 1.0
-                && let Some(element) = self.elements.last_mut()
-            {
-                element.opaque = vec![element.geometry];
+            let mut element = Element::new(id, physical_area, Draw::Texture(whole(&texture)));
+            element.alpha = alpha;
+            if alpha >= 1.0 {
+                element.opaque = vec![physical_area];
             }
+            self.picture(element);
         }
     }
 
@@ -1705,7 +1705,6 @@ impl<'a> Painter<'a> {
             self.renderer,
             &self.assets.wallpaper,
             output,
-            self.place.scale,
             &shell.wallpaper.look,
             shell.wallpaper.picture.as_ref(),
             bounds,
@@ -1878,9 +1877,7 @@ impl<'a> Painter<'a> {
             return false;
         };
         let shown = locked.shown(self.now);
-        let size = output_area(output)
-            .size
-            .to_physical_precise_round(self.place.scale);
+        let size = self.place.output_size(output);
         if self.blackout.is_some() {
             self.solid(locked.cover, Rectangle::from_size(size), BLACK);
             return true;
@@ -1912,7 +1909,12 @@ impl<'a> Painter<'a> {
                 let Some(frame) = cursor.frame(*icon, self.now) else {
                     return;
                 };
-                self.pixels(&frame.buffer, pointer - frame.hotspot.to_f64(), None, 1.0);
+                self.pixels(
+                    &frame.buffer,
+                    pointer - frame.hotspot,
+                    Some(frame.size),
+                    1.0,
+                );
             }
         }
     }

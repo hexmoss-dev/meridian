@@ -827,10 +827,24 @@ struct Snapped {
     src: Option<Rectangle<f64, Buffer>>,
 }
 
+fn fits_output_edge(shown: f64, geom: i32, area: i32, scale: f64) -> bool {
+    if !(area.saturating_sub(1)..=area.saturating_add(1)).contains(&geom) {
+        return false;
+    }
+    let half = 0.5 * scale.max(1.0);
+    let target = f64::from(area);
+    if shown >= target {
+        shown - target <= half + 1e-6
+    } else {
+        target - shown < half - 1e-6
+    }
+}
+
 fn snap_output_overshoot(
     location: Point<f64, Physical>,
     geometry: Rectangle<i32, Physical>,
     shown: Size<f64, Physical>,
+    scale: Scale<f64>,
     area: Option<Rectangle<i32, Physical>>,
     src: Option<(Rectangle<f64, Buffer>, Transform)>,
 ) -> Snapped {
@@ -846,16 +860,16 @@ fn snap_output_overshoot(
         && (location.y - f64::from(area.loc.y)).abs() <= f64::EPSILON;
     let within_one = at_origin
         && geometry.loc == area.loc
-        && shown.w >= f64::from(area.size.w)
-        && shown.h >= f64::from(area.size.h)
-        && (area.size.w..=area.size.w + 1).contains(&geometry.size.w)
-        && (area.size.h..=area.size.h + 1).contains(&geometry.size.h);
+        && fits_output_edge(shown.w, geometry.size.w, area.size.w, scale.x)
+        && fits_output_edge(shown.h, geometry.size.h, area.size.h, scale.y);
     if !within_one {
         return unchanged;
     }
     let cropped = src.map(|(rect, transform)| {
         let turned = transform.transform_size(rect.size);
         let matches_overshoot = geometry.size != area.size
+            && geometry.size.w >= area.size.w
+            && geometry.size.h >= area.size.h
             && (turned.w - f64::from(geometry.size.w)).abs() <= f64::EPSILON
             && (turned.h - f64::from(geometry.size.h)).abs() <= f64::EPSILON;
         if !matches_overshoot {
@@ -908,6 +922,7 @@ fn element_of(
         location,
         raw_geometry,
         shown,
+        scale,
         area,
         raw_src.map(|rect| (rect, state.transform)),
     );
@@ -935,13 +950,24 @@ fn element_of(
             }
             _ => (0.0, 0.0),
         };
+        let opaque_scale = if view.dst.w > 0 && view.dst.h > 0 {
+            Scale::from((
+                shown.w / f64::from(view.dst.w),
+                shown.h / f64::from(view.dst.h),
+            ))
+        } else {
+            scale
+        };
         element.opaque = state
             .opaque
             .iter()
             .filter_map(|rect| {
                 let rect = rect.to_f64();
-                let loc = rect.loc.to_physical(scale) + location;
-                super::opaque_within(Rectangle::new(loc, rect.size.to_physical(scale)), margin)
+                let loc = rect.loc.to_physical(opaque_scale) + location;
+                super::opaque_within(
+                    Rectangle::new(loc, rect.size.to_physical(opaque_scale)),
+                    margin,
+                )
             })
             .filter_map(|rect| rect.intersection(geometry))
             .collect();
@@ -1104,12 +1130,14 @@ mod tests {
         let shown_2880 = Size::<f64, Physical>::from((1646.0 * 1.75, 1029.0 * 1.75));
         let raw_2880 = Rectangle::from_size((2881, 1801).into());
 
+        let s175 = Scale::from(1.75);
         // Native 2880x1800 buffer keeps its full source and zero texel margin.
         let native_src = Rectangle::<f64, Buffer>::from_size((2880.0, 1800.0).into());
         let snapped = snap_output_overshoot(
             zero,
             raw_2880,
             shown_2880,
+            s175,
             Some(area_2880),
             Some((native_src, Transform::Normal)),
         );
@@ -1127,6 +1155,7 @@ mod tests {
             zero,
             raw_2880,
             shown_2880,
+            s175,
             Some(area_2880),
             Some((turned_src, Transform::_270)),
         );
@@ -1140,13 +1169,72 @@ mod tests {
         // 2560x1440 at 1.75 rounds to 2560x1440 yet carries subpixel overshoot.
         let area_1440 = Rectangle::<i32, Physical>::from_size((2560, 1440).into());
         let shown_1440 = Size::<f64, Physical>::from((1463.0 * 1.75, 823.0 * 1.75));
-        let snapped = snap_output_overshoot(zero, area_1440, shown_1440, Some(area_1440), None);
+        let snapped =
+            snap_output_overshoot(zero, area_1440, shown_1440, s175, Some(area_1440), None);
         assert_eq!(snapped.geometry, area_1440);
         assert_eq!(snapped.shown, (2560.0, 1440.0).into());
 
         // Sliding surfaces away from the origin keep their unclipped geometry.
         let shifted = Point::<f64, Physical>::from((0.25, 0.0));
-        let snapped = snap_output_overshoot(shifted, raw_2880, shown_2880, Some(area_2880), None);
+        let snapped =
+            snap_output_overshoot(shifted, raw_2880, shown_2880, s175, Some(area_2880), None);
         assert_eq!(snapped.geometry, raw_2880);
+    }
+
+    #[test]
+    fn fractional_scale_undershoot_snaps_to_exact_output_without_snapping_smaller_windows() {
+        let zero = Point::<f64, Physical>::default();
+        let area_1080 = Rectangle::<i32, Physical>::from_size((1920, 1080).into());
+
+        // 1920x1080 at 1.75x: logical 1097x617 -> shown 1919.75x1079.75 (subpixel undershoot).
+        let snapped = snap_output_overshoot(
+            zero,
+            area_1080,
+            (1097.0 * 1.75, 617.0 * 1.75).into(),
+            Scale::from(1.75),
+            Some(area_1080),
+            None,
+        );
+        assert_eq!(snapped.geometry, area_1080);
+        assert_eq!(snapped.shown, (1920.0, 1080.0).into());
+
+        // 1920x1080 at 2.25x: logical 853x480 -> shown 1919.25x1080 (full-pixel undershoot).
+        let native_src = Rectangle::<f64, Buffer>::from_size((1920.0, 1080.0).into());
+        let snapped = snap_output_overshoot(
+            zero,
+            Rectangle::from_size((1919, 1080).into()),
+            (853.0 * 2.25, 480.0 * 2.25).into(),
+            Scale::from(2.25),
+            Some(area_1080),
+            Some((native_src, Transform::Normal)),
+        );
+        assert_eq!(snapped.geometry, area_1080);
+        assert_eq!(snapped.shown, (1920.0, 1080.0).into());
+        assert_eq!(snapped.src, Some(native_src));
+
+        // 2880x1800 at 2.75x: logical 1047x655 -> shown 2879.25x1801.25.
+        let area_2880 = Rectangle::<i32, Physical>::from_size((2880, 1800).into());
+        let snapped = snap_output_overshoot(
+            zero,
+            Rectangle::from_size((2879, 1801).into()),
+            (1047.0 * 2.75, 655.0 * 2.75).into(),
+            Scale::from(2.75),
+            Some(area_2880),
+            None,
+        );
+        assert_eq!(snapped.geometry, area_2880);
+        assert_eq!(snapped.shown, (2880.0, 1800.0).into());
+
+        // An intentionally 1 px smaller window at 1.0x must not snap.
+        let small = Rectangle::from_size((1919, 1080).into());
+        let snapped = snap_output_overshoot(
+            zero,
+            small,
+            (1919.0, 1080.0).into(),
+            Scale::from(1.0),
+            Some(area_1080),
+            None,
+        );
+        assert_eq!(snapped.geometry, small);
     }
 }
