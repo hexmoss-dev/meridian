@@ -295,6 +295,7 @@ impl AudioFile {
             let packet = match self.format.next_packet() {
                 Ok(packet) => packet,
                 Err(Error::IoError(err)) if err.kind() == io::ErrorKind::UnexpectedEof => {
+                    self.seek_target = None;
                     return Ok(None);
                 }
                 Err(Error::ResetRequired) => {
@@ -311,16 +312,27 @@ impl AudioFile {
             let spec = append_decoded(decoded, &mut self.samples, out);
             self.sample_rate = spec.rate;
             self.channels = spec.channels.count();
+            if out.len() == start {
+                continue;
+            }
             let pts = self.timestamp(packet.ts());
-            return Ok(Some(self.trim_to_seek_target(pts, start, out)));
+            if let Some(kept) = self.trim_to_seek_target(pts, start, out) {
+                return Ok(Some(kept));
+            }
         }
     }
 
     /// Drops the samples appended from `start` that lie before the pending
-    /// seek target, returning the time of the first sample kept.
-    fn trim_to_seek_target(&mut self, pts: Duration, start: usize, out: &mut Vec<f32>) -> Duration {
+    /// seek target, returning the time of the first sample kept or `None` when
+    /// the whole packet fell before it.
+    fn trim_to_seek_target(
+        &mut self,
+        pts: Duration,
+        start: usize,
+        out: &mut Vec<f32>,
+    ) -> Option<Duration> {
         let Some(target) = self.seek_target.take() else {
-            return pts;
+            return Some(pts);
         };
         let early = target.saturating_sub(pts);
         let frames = (early.as_secs_f64() * f64::from(self.sample_rate)).round() as usize;
@@ -328,10 +340,10 @@ impl AudioFile {
         if samples >= out.len() - start {
             out.truncate(start);
             self.seek_target = Some(target);
-            return target;
+            return None;
         }
         out.drain(start..start + samples);
-        pts.max(target)
+        Some(pts.max(target))
     }
 
     /// Picks the tracks up again after a chained stream changed them.
@@ -559,6 +571,14 @@ mod tests {
         frame
     }
 
+    fn mp3_frame_with_main_data_begin(offset: u16) -> Vec<u8> {
+        let mut frame = mp3_frame();
+        let bytes = (offset << 7).to_be_bytes();
+        frame[4] = bytes[0];
+        frame[5] = bytes[1];
+        frame
+    }
+
     fn adts_frame() -> Vec<u8> {
         [
             &[0xff, 0xf1, 0x50, 0x40, 0x01, 0x7f, 0xfc][..],
@@ -699,5 +719,41 @@ mod tests {
         pcm.clear();
         mp3.decode(&mp3_frame(), &mut pcm).expect("MP3 decodes");
         assert_eq!(pcm.len(), 1152);
+    }
+
+    #[test]
+    fn seek_skips_pre_target_packets_in_one_decode_next() {
+        let mut bytes = mp3_frame().repeat(3);
+        bytes.extend(mp3_frame_with_main_data_begin(500));
+        bytes.extend(mp3_frame());
+
+        let mut file = AudioFile::open(Cursor::new(bytes), Some("mp3")).expect("opens");
+        let landed = file.seek(Duration::from_millis(80)).expect("seeks");
+        assert_eq!(landed, Duration::from_millis(80));
+
+        let mut pcm = Vec::new();
+        let first = file.decode_next(&mut pcm).expect("decodes");
+        assert_eq!(first, Some(landed));
+        assert_eq!(pcm.len(), 1152 - 72);
+
+        let second = file.decode_next(&mut pcm).expect("decodes next");
+        assert!(second.is_some());
+        assert_eq!(pcm.len(), (1152 - 72) + 1152);
+        assert_eq!(file.decode_next(&mut pcm).expect("reaches eof"), None);
+    }
+
+    #[test]
+    fn seek_past_truncated_target_packet_reaches_eof() {
+        let mut bytes = mp3_frame().repeat(3);
+        bytes.extend_from_slice(&mp3_frame_with_main_data_begin(500)[..10]);
+
+        let mut file = AudioFile::open(Cursor::new(bytes), Some("mp3")).expect("opens");
+        let landed = file.seek(Duration::from_millis(80)).expect("seeks");
+        assert_eq!(landed, Duration::from_millis(80));
+
+        let mut pcm = Vec::new();
+        assert_eq!(file.decode_next(&mut pcm).expect("reaches eof"), None);
+        assert_eq!(pcm, [] as [f32; 0]);
+        assert_eq!(file.seek_target, None);
     }
 }
