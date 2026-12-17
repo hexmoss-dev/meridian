@@ -24,6 +24,8 @@ pub const BLUEZ_UNIT: &str = "bluetooth.service";
 pub const NM_SERVICE: &str = "org.freedesktop.NetworkManager";
 pub const NM_UNIT: &str = "NetworkManager.service";
 
+const BLUEZ_DBUS_SERVICE_FILE: &str = "org.bluez.service";
+const NM_DBUS_SERVICE_FILE: &str = "org.freedesktop.NetworkManager.service";
 const BLUEZ_ADAPTER_INTERFACE: &str = "org.bluez.Adapter1";
 const NM_PATH: &str = "/org/freedesktop/NetworkManager";
 const NM_DEVICE_INTERFACE: &str = "org.freedesktop.NetworkManager.Device";
@@ -35,6 +37,12 @@ const SYSTEM_UNIT_DIRS: &[&str] = &[
     "/usr/local/lib/systemd/system",
     "/usr/lib/systemd/system",
     "/lib/systemd/system",
+];
+
+const DBUS_SYSTEM_SERVICE_DIRS: &[&str] = &[
+    "/etc/dbus-1/system-services",
+    "/usr/local/share/dbus-1/system-services",
+    "/usr/share/dbus-1/system-services",
 ];
 
 const USER_SYSTEM_UNIT_DIRS: &[&str] = &[
@@ -61,6 +69,26 @@ pub struct Probe {
     pub nm_bus_owned: bool,
     pub nm_unit: bool,
     pub wireless_interface: bool,
+}
+
+impl Probe {
+    /// Synchronous filesystem-only probe (executables on `PATH`, systemd unit
+    /// files, D-Bus system service files, and kernel sysfs classes) without
+    /// waiting on D-Bus.
+    pub fn local() -> Self {
+        Self {
+            stream_binary: meridian_desktop::entry::find_program(STREAM_PROGRAM).is_some(),
+            stream_unit: unit_exists(&user_unit_dirs(), STREAM_UNIT),
+            bluez_bus_activatable: unit_exists(DBUS_SYSTEM_SERVICE_DIRS, BLUEZ_DBUS_SERVICE_FILE),
+            bluez_bus_owned: false,
+            bluez_unit: unit_exists(SYSTEM_UNIT_DIRS, BLUEZ_UNIT),
+            bluetooth_adapter: has_bluetooth_adapter_in(Path::new(SYS_BLUETOOTH)),
+            nm_bus_activatable: unit_exists(DBUS_SYSTEM_SERVICE_DIRS, NM_DBUS_SERVICE_FILE),
+            nm_bus_owned: false,
+            nm_unit: unit_exists(SYSTEM_UNIT_DIRS, NM_UNIT),
+            wireless_interface: has_wireless_interface_in(Path::new(SYS_NET)),
+        }
+    }
 }
 
 /// Which optional Settings pages and Control Center features are available on
@@ -116,23 +144,32 @@ impl Availability {
     }
 
     /// Synchronous filesystem-only probe (executables on `PATH`, systemd unit
-    /// files, and kernel sysfs classes) without waiting on D-Bus.
+    /// files, D-Bus system service files, and kernel sysfs classes) without
+    /// waiting on D-Bus.
     pub fn local() -> Self {
-        Self::from_probe(&local_probe())
+        Self::from_probe(&Probe::local())
     }
 
-    /// Full asynchronous probe combining off-thread filesystem checks with
-    /// system D-Bus `ListActivatableNames` and `ListNames`.
-    pub async fn detect(system_bus: Option<&Connection>) -> Self {
-        let mut probe = meridian_loop::off_thread(local_probe)
-            .await
-            .unwrap_or_default();
+    /// Whether a system D-Bus probe can still discover an additional optional
+    /// capability beyond what local filesystem checks already confirmed.
+    pub const fn needs_bus_probe(self) -> bool {
+        !self.bluetooth || !self.wifi
+    }
+
+    /// Completes a locally collected [`Probe`] with system D-Bus
+    /// `ListActivatableNames`, `ListNames`, and adapter/device checks for any
+    /// capability not already confirmed locally.
+    pub async fn detect_with(mut probe: Probe, system_bus: Option<&Connection>) -> Self {
+        let initial = Self::from_probe(&probe);
+        if !initial.needs_bus_probe() {
+            return initial;
+        }
         if let Some(bus) = system_bus {
             let (activatable, owned) = bus_names(bus).await;
-            probe.bluez_bus_activatable = activatable.contains(BLUEZ_SERVICE);
-            probe.bluez_bus_owned = owned.contains(BLUEZ_SERVICE);
-            probe.nm_bus_activatable = activatable.contains(NM_SERVICE);
-            probe.nm_bus_owned = owned.contains(NM_SERVICE);
+            probe.bluez_bus_activatable |= activatable.contains(BLUEZ_SERVICE);
+            probe.bluez_bus_owned |= owned.contains(BLUEZ_SERVICE);
+            probe.nm_bus_activatable |= activatable.contains(NM_SERVICE);
+            probe.nm_bus_owned |= owned.contains(NM_SERVICE);
             if probe.bluez_bus_owned && !probe.bluetooth_adapter {
                 probe.bluetooth_adapter = bluez_has_adapter(bus).await;
             }
@@ -141,6 +178,15 @@ impl Availability {
             }
         }
         Self::from_probe(&probe)
+    }
+
+    /// Full asynchronous probe combining off-thread filesystem checks with
+    /// system D-Bus `ListActivatableNames` and `ListNames`.
+    pub async fn detect(system_bus: Option<&Connection>) -> Self {
+        let probe = meridian_loop::off_thread(Probe::local)
+            .await
+            .unwrap_or_default();
+        Self::detect_with(probe, system_bus).await
     }
 
     /// Whether a page with requirement `needs` should be listed.
@@ -173,22 +219,6 @@ pub fn streaming_installed() -> bool {
         || unit_exists(&user_unit_dirs(), STREAM_UNIT)
 }
 
-fn local_probe() -> Probe {
-    let system_dirs: Vec<PathBuf> = SYSTEM_UNIT_DIRS.iter().map(PathBuf::from).collect();
-    Probe {
-        stream_binary: meridian_desktop::entry::find_program(STREAM_PROGRAM).is_some(),
-        stream_unit: unit_exists(&user_unit_dirs(), STREAM_UNIT),
-        bluez_bus_activatable: false,
-        bluez_bus_owned: false,
-        bluez_unit: unit_exists(&system_dirs, BLUEZ_UNIT),
-        bluetooth_adapter: has_bluetooth_adapter_in(Path::new(SYS_BLUETOOTH)),
-        nm_bus_activatable: false,
-        nm_bus_owned: false,
-        nm_unit: unit_exists(&system_dirs, NM_UNIT),
-        wireless_interface: has_wireless_interface_in(Path::new(SYS_NET)),
-    }
-}
-
 fn user_unit_dirs() -> Vec<PathBuf> {
     let mut dirs = vec![meridian_dirs::config_home().join("systemd/user")];
     if let Some(runtime) = meridian_dirs::runtime_dir() {
@@ -206,8 +236,8 @@ fn user_unit_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-fn unit_exists(dirs: &[PathBuf], unit: &str) -> bool {
-    dirs.iter().any(|dir| dir.join(unit).is_file())
+fn unit_exists<P: AsRef<Path>>(dirs: &[P], unit: &str) -> bool {
+    dirs.iter().any(|dir| dir.as_ref().join(unit).is_file())
 }
 
 fn has_bluetooth_adapter_in(sys_bluetooth: &Path) -> bool {
@@ -508,5 +538,102 @@ mod tests {
         let net_phy = dir.path().join("net-phy");
         fs::create_dir_all(net_phy.join("wlp2s0/phy80211")).expect("phy80211");
         assert!(has_wireless_interface_in(&net_phy));
+
+        let dbus = dir.path().join("dbus-system-services");
+        fs::create_dir_all(&dbus).expect("dbus dir");
+        assert!(!unit_exists(
+            std::slice::from_ref(&dbus),
+            BLUEZ_DBUS_SERVICE_FILE
+        ));
+        fs::write(dbus.join(BLUEZ_DBUS_SERVICE_FILE), "[D-BUS Service]\n")
+            .expect("bluez dbus service");
+        assert!(unit_exists(
+            std::slice::from_ref(&dbus),
+            BLUEZ_DBUS_SERVICE_FILE
+        ));
+        assert!(!unit_exists(
+            std::slice::from_ref(&dbus),
+            NM_DBUS_SERVICE_FILE
+        ));
+        fs::write(dbus.join(NM_DBUS_SERVICE_FILE), "[D-BUS Service]\n").expect("nm dbus service");
+        assert!(unit_exists(&[dbus], NM_DBUS_SERVICE_FILE));
+    }
+
+    #[test]
+    fn needs_bus_probe_only_when_bluetooth_or_wifi_unconfirmed() {
+        assert!(Availability::none().needs_bus_probe());
+        assert!(
+            Availability {
+                streaming: true,
+                bluetooth: false,
+                wifi: false,
+            }
+            .needs_bus_probe()
+        );
+        assert!(
+            Availability {
+                streaming: false,
+                bluetooth: true,
+                wifi: false,
+            }
+            .needs_bus_probe()
+        );
+        assert!(
+            Availability {
+                streaming: false,
+                bluetooth: false,
+                wifi: true,
+            }
+            .needs_bus_probe()
+        );
+        assert!(
+            !Availability {
+                streaming: false,
+                bluetooth: true,
+                wifi: true,
+            }
+            .needs_bus_probe()
+        );
+        assert!(!Availability::all().needs_bus_probe());
+    }
+
+    #[test]
+    fn detect_with_preserves_local_probe_immediately_without_bus() {
+        use std::{
+            future::Future,
+            pin::pin,
+            task::{Context, Poll, Waker},
+        };
+
+        let probe = Probe {
+            stream_binary: true,
+            bluez_bus_activatable: true,
+            bluetooth_adapter: true,
+            nm_unit: true,
+            wireless_interface: true,
+            ..Probe::default()
+        };
+        let mut future = pin!(Availability::detect_with(probe, None));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert_eq!(
+            future.as_mut().poll(&mut cx),
+            Poll::Ready(Availability::all())
+        );
+
+        let partial = Probe {
+            stream_unit: true,
+            bluez_unit: true,
+            bluetooth_adapter: true,
+            ..Probe::default()
+        };
+        let mut future = pin!(Availability::detect_with(partial, None));
+        assert_eq!(
+            future.as_mut().poll(&mut cx),
+            Poll::Ready(Availability {
+                streaming: true,
+                bluetooth: true,
+                wifi: false,
+            })
+        );
     }
 }
