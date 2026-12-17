@@ -110,6 +110,9 @@ impl Screen {
         }
         let overlays_changed = self.overlays.iter().any(Overlay::changed);
         if same && !signal_changed && !cursor_changed && !overlays_changed {
+            if !tearing {
+                self.torn = false;
+            }
             return Some(false);
         }
         let primary = if same {

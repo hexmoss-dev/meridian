@@ -302,11 +302,14 @@ impl Tty {
         ahead: Option<Lead>,
     ) -> PaintedFrame {
         let screen = &mut self.screens[index];
+        if !screen.queued && !shell.tearing(&screen.output) {
+            screen.torn = false;
+        }
         let started = Instant::now();
         let clear = screen.target.color(shell.desktop.look.wallpaper.primary);
         let pre_activity =
             prepare_screen_refresh_policy(screen, &self.device, self.power_saver, shell, ctx);
-        let mut period = screen.period();
+        let mut period = screen.paint_period();
         let cursor_only = ctx.pointing.leads && !ctx.animating;
         let (mut lead, mut at) = target_show_time(
             screen,
@@ -331,7 +334,7 @@ impl Tty {
             && pre_activity == super::refresh::FrameActivity::Passive
             && promote_visual_refresh_policy(screen, &self.device, self.power_saver, shell, ctx)
         {
-            period = screen.period();
+            period = screen.paint_period();
             (lead, at) = target_show_time(
                 screen,
                 ahead,
@@ -365,15 +368,19 @@ impl Tty {
     ) -> ScreenOutcome {
         let mut outcome = ScreenOutcome::default();
         let screen = &mut self.screens[index];
+        if !screen.queued && !shell.tearing(&screen.output) {
+            screen.torn = false;
+        }
         let following = screen.following();
         let covering = shell.covering_in_front(&screen.output);
         let game = covering.map(|window| (window.id, window.frames));
         let committed = covering.map(|window| window.committed);
-        // Meridian's own animations are never held.
-        let waits = following && game.is_some() && game == screen.game && !ctx.animating;
-        // A frame showing what the last did would still flip, and under
-        // VRR any flip pushes the game's next frame back by up to a
-        // refresh.
+        // Meridian's own animations and pending signal changes (such as VRR
+        // idle fallback) are never held or dropped.
+        let waits = vrr_signal_waits(following, screen.wanted.vrr, screen.signal_changed())
+            && game.is_some()
+            && game == screen.game
+            && !ctx.animating;
         let unchanged = waits && !frame.scene_changed;
         if frame.scene_changed {
             screen.next_picture.fill_from(&frame.painted);
@@ -534,6 +541,10 @@ fn screen_target_inputs(
         app_cap_hz: shell.refresh_cap_on(&screen.output),
         now: ctx.now,
     }
+}
+
+pub(super) fn vrr_signal_waits(following: bool, wanted_vrr: bool, signal_changed: bool) -> bool {
+    following && wanted_vrr && !signal_changed
 }
 
 pub(super) fn pre_paint_activity(
@@ -765,7 +776,7 @@ fn build_screen_flip(screen: &mut Screen, inputs: FlipInputs<'_>) -> Flip {
         ticket: screen.ticket,
         fenced: None,
         ended: Instant::now(),
-        aimed: (!inputs.following).then_some(inputs.at),
+        aimed: (!(inputs.following || (inputs.queued.direct && screen.torn))).then_some(inputs.at),
         asked: screen.asked,
         due: inputs.ctx.asked.due,
         lead: Some(inputs.lead),

@@ -313,6 +313,8 @@ pub(super) struct Screen {
     primary_queued: Queued,
     direct_shown: Option<Scanned>,
     async_refused: bool,
+    /// Whether the display driver requires `ALLOW_MODESET` when toggling `VRR_ENABLED`.
+    vrr_needs_modeset: bool,
     /// The frame queued is shown at once, torn, not at the next refresh.
     pub torn: bool,
     /// The overlay planes it has, and how long each window fit for one has
@@ -438,6 +440,7 @@ impl Screen {
             primary_queued: Queued::Kept,
             direct_shown: None,
             async_refused: false,
+            vrr_needs_modeset: false,
             torn: false,
             wanted_cursor: CursorShown::Off,
             committed_cursor: CursorShown::Unknown,
@@ -494,6 +497,11 @@ impl Screen {
         self.hdr.as_ref().is_some_and(|hdr| hdr.on)
     }
 
+    /// Whether any display signal property differs from the last committed state.
+    pub fn signal_changed(&self) -> bool {
+        self.committed.as_ref() != Some(&self.wanted)
+    }
+
     /// Whether it shows frames as they are drawn: its refresh rate follows
     /// them, as last committed, or the last was flipped to at once.
     pub fn following(&self) -> bool {
@@ -503,19 +511,29 @@ impl Screen {
     /// Active refresh period of the display, reflecting any seamless refresh
     /// cap or step-down without perturbing client `wl_output` mode events.
     pub fn nominal_period(&self) -> Duration {
-        if let Some(mode) = self.wanted.mode {
-            let mhz = refresh::mode_millihertz(mode);
-            if mhz > 0 {
-                return Duration::from_nanos(1_000_000_000_000 / u64::from(mhz.cast_unsigned()));
-            }
-        }
-        refresh_period(&self.output).unwrap_or(FRAME)
+        nominal_period_for(
+            self.committed.as_ref().and_then(|signal| signal.mode),
+            self.wanted.mode,
+            refresh_period(&self.output).unwrap_or(FRAME),
+        )
     }
 
     /// Calibrated panel refresh period, falling back to `nominal_period`
     /// until enough flips have been observed.
     pub fn period(&self) -> Duration {
         self.grid.period(self.nominal_period())
+    }
+
+    /// Target refresh period for painting the next frame: uses the pending
+    /// `wanted.mode` nominal period when a refresh switch is about to commit.
+    pub fn paint_period(&self) -> Duration {
+        let committed = self.committed.as_ref().and_then(|signal| signal.mode);
+        if committed != self.wanted.mode
+            && let Some(period) = mode_period(self.wanted.mode)
+        {
+            return period;
+        }
+        self.period()
     }
 
     pub fn note_pointer_move(&mut self, at: Instant) {
@@ -570,7 +588,6 @@ impl Screen {
             return false;
         }
         self.wanted.mode = Some(target);
-        self.grid.forget();
         true
     }
 
@@ -629,6 +646,7 @@ impl Screen {
     pub fn forget_queued(&mut self) {
         self.queued = false;
         self.pending = None;
+        self.torn = false;
         self.layout_proven = false;
         self.primary_queued = Queued::Kept;
         for overlay in &mut self.overlays {
@@ -881,6 +899,19 @@ pub(super) fn can_probe_seamless(
     !dark
         && !policy.probed()
         && committed.and_then(|signal| signal.mode) == Some(policy.configured())
+}
+
+fn mode_period(mode: Option<Mode>) -> Option<Duration> {
+    let mhz = refresh::mode_millihertz(mode?);
+    (mhz > 0).then(|| Duration::from_nanos(1_000_000_000_000 / u64::from(mhz.cast_unsigned())))
+}
+
+pub(super) fn nominal_period_for(
+    committed: Option<Mode>,
+    wanted: Option<Mode>,
+    fallback: Duration,
+) -> Duration {
+    mode_period(committed.or(wanted)).unwrap_or(fallback)
 }
 
 pub(super) fn finish_mode_change(

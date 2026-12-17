@@ -5,7 +5,8 @@ use super::{
     flips::{cadence_for, flip_shown_timestamp, should_arm_idle_refresh, should_rearm_idle_timer},
     pacing::{Lead, drawn_for, hitch},
     refresh::{self, FrameActivity, IDLE_DWELL, Policy, TargetInputs},
-    render::{pre_paint_activity, select_frame_elements},
+    render::{pre_paint_activity, select_frame_elements, vrr_signal_waits},
+    schedule::deferred_screen_owed,
 };
 
 #[test]
@@ -264,4 +265,58 @@ fn shorter_idle_deadline_preempts_longer_armed_timer() {
     let combined_due = a_due.min(b_due);
     assert_eq!(b_due - now, Duration::from_millis(300));
     assert!(should_rearm_idle_timer(Some(a_due), combined_due));
+}
+
+#[test]
+fn vrr_idle_fallback_and_signal_changes_are_not_held_or_dropped() {
+    assert!(vrr_signal_waits(true, true, false));
+    // Turning VRR off after STILL (committed=true, wanted=false) must commit immediately.
+    assert!(!vrr_signal_waits(true, false, true));
+    // Fixed-rate tearing (following=true, wanted_vrr=false) must not activate VRR waits.
+    assert!(!vrr_signal_waits(true, false, false));
+    // Signal-only updates (night light, LUT, refresh step) must commit while VRR is still.
+    assert!(!vrr_signal_waits(true, true, true));
+}
+
+#[test]
+fn deferred_display_stays_owed_when_signal_change_is_pending() {
+    assert!(!deferred_screen_owed(false, false));
+    assert!(deferred_screen_owed(true, false));
+    assert!(deferred_screen_owed(false, true));
+    assert!(deferred_screen_owed(true, true));
+}
+
+#[test]
+fn future_pageflip_timestamp_preserves_signed_lead_and_rejects_bogus_future() {
+    let clock_now = Duration::from_secs(100);
+    let received = Instant::now();
+    let committed = received
+        .checked_sub(Duration::from_millis(2))
+        .expect("commit before receipt");
+
+    let ahead = Duration::from_micros(750);
+    assert_eq!(
+        flip_shown_timestamp(
+            clock_now + ahead,
+            clock_now,
+            received,
+            committed,
+            true,
+            false
+        ),
+        (received + ahead, true)
+    );
+
+    let bogus = Duration::from_secs(2);
+    assert_eq!(
+        flip_shown_timestamp(
+            clock_now + bogus,
+            clock_now,
+            received,
+            committed,
+            true,
+            false
+        ),
+        (received, false)
+    );
 }
