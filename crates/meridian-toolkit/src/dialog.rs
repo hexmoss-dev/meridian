@@ -35,10 +35,24 @@ pub(crate) const BOTTOM_INSET: f32 = crate::app_window::INSET;
 #[cfg(all(feature = "testing", feature = "own-drawing"))]
 pub(crate) const BOTTOM_RADIUS: f32 =
     meridian_style::WINDOW_RADIUS - BOTTOM_INSET / meridian_style::CONTINUOUS;
+#[cfg(any(test, all(feature = "testing", feature = "own-drawing")))]
 pub(crate) const BOTTOM_ANSWER: f32 = 50.0;
 pub(crate) const BOTTOM_ANSWER_SPACING: f32 = 10.0;
 pub(crate) const DIALOG_HEADER: f32 = 47.0;
+#[cfg(all(feature = "testing", feature = "own-drawing"))]
 pub(crate) const TOAST: f32 = 40.0;
+
+fn bottom_answer_height() -> f32 {
+    crate::density::density_metrics().large_button + 6.0
+}
+
+fn toast_height() -> f32 {
+    crate::density::density_metrics().small_button + 12.0
+}
+
+fn banner_height() -> f32 {
+    crate::density::density_metrics().regular_button + 14.0
+}
 pub(crate) const TOAST_BOTTOM: f32 = 24.0;
 pub(crate) const TOAST_SIDES: f32 = 12.0;
 const PALETTE: [[u32; 5]; 9] = [
@@ -302,6 +316,7 @@ impl<M: Clone> Widget for Lightbox<M> {
     }
 }
 
+#[cfg(all(feature = "testing", feature = "own-drawing"))]
 pub(crate) const BANNER_HEIGHT: f32 = 48.0;
 
 /// A modal dialog, from [`dialog`]: titled header with a close button,
@@ -593,9 +608,10 @@ fn style_form_button<M>(
     along_bottom: bool,
 ) -> crate::button::Button<M> {
     if along_bottom {
+        let height = bottom_answer_height();
         btn.large()
-            .min_size(0.0, BOTTOM_ANSWER)
-            .radius(meridian_style::control_radius(BOTTOM_ANSWER))
+            .min_size(0.0, height)
+            .radius(meridian_style::control_radius(height))
             .expand_width()
     } else {
         btn
@@ -948,9 +964,10 @@ fn alert_answer_button<M: Clone>(
         Answer::Destructive => button.destructive(),
     };
     let button = if along_bottom {
+        let height = bottom_answer_height();
         button
-            .min_size(0.0, BOTTOM_ANSWER)
-            .radius(meridian_style::control_radius(BOTTOM_ANSWER))
+            .min_size(0.0, height)
+            .radius(meridian_style::control_radius(height))
     } else {
         button
     }
@@ -1101,10 +1118,11 @@ pub(crate) fn toast_sink_at<M>(
     dismissed: Sink<M>,
     bottom: f32,
 ) -> Toast<M> {
+    let height = toast_height();
     Toast {
         bar: overlay(Vec::<View<M>>::new())
-            .min_size(0.0, TOAST)
-            .radius(meridian_style::control_radius(TOAST))
+            .min_size(0.0, height)
+            .radius(meridian_style::control_radius(height))
             .part(Tier::Menu)
             .align(Align::Center, Align::End)
             .margin(Insets {
@@ -1160,6 +1178,7 @@ impl<M: Clone> From<Toast<M>> for View<M> {
         }
         let close = crate::window_buttons::close_button_sink(dismissed).key("close");
         let action = action.map(|(text, pressed)| {
+            let metrics = crate::density::density_metrics();
             pressed.attach_press(
                 crate::overlay![
                     label(text)
@@ -1171,8 +1190,8 @@ impl<M: Clone> From<Toast<M>> for View<M> {
                             ..Insets::default()
                         })
                 ]
-                .min_size(0.0, 28.0)
-                .radius(crate::button::SMALL_RADIUS)
+                .min_size(0.0, metrics.small_button)
+                .radius(metrics.small_button_radius)
                 .hover_background(Paint::Foreground(0.15))
                 .pressed_background(Paint::Foreground(0.3))
                 .color_transition(Spring::QUICK)
@@ -1278,6 +1297,7 @@ pub fn color_chooser<M: Clone + 'static>(
                 .key(color)
         })
     });
+    let metrics = crate::density::density_metrics();
     let typed = parse_hex(text);
     let field = crate::overlay![
         entry(text)
@@ -1286,16 +1306,16 @@ pub fn color_chooser<M: Clone + 'static>(
             .align(Align::Fill, Align::Center)
             .margin(Insets::x(crate::rows::SPIN_BUTTON_TEXT))
     ]
-    .min_size(0.0, 34.0)
-    .radius(crate::button::REGULAR_RADIUS)
+    .min_size(0.0, metrics.regular_button)
+    .radius(metrics.regular_button_radius)
     .clip()
     .background(Paint::Foreground(0.1))
     .focus_within()
     .expand_width()
     .key("field");
     let preview = empty()
-        .min_size(34.0, 34.0)
-        .radius(crate::button::REGULAR_RADIUS)
+        .min_size(metrics.regular_button, metrics.regular_button)
+        .radius(metrics.regular_button_radius)
         .background(typed.map_or([0.0; 4], color_of))
         .border(1.0, Paint::Foreground(0.15))
         .color_transition(Spring::QUICK)
@@ -1353,10 +1373,11 @@ pub struct Banner<M> {
 #[doc(alias = "notice")]
 #[track_caller]
 pub fn banner<M>(text: impl Into<String>) -> Banner<M> {
+    let height = banner_height();
     Banner {
         bar: overlay(Vec::<View<M>>::new())
-            .min_size(0.0, BANNER_HEIGHT)
-            .radius(meridian_style::control_radius(BANNER_HEIGHT))
+            .min_size(0.0, height)
+            .radius(meridian_style::control_radius(height))
             .clip()
             .animate(Spring::SWIFT)
             .collapse_transition()
@@ -2238,5 +2259,62 @@ mod tests {
             (wy1 - wy2).abs() < 1.0 && wx2 > wx1,
             "wide FormDialog buttons must sit side by side: cancel=({wx1},{wy1}) confirm=({wx2},{wy2})"
         );
+    }
+
+    #[test]
+    fn toast_color_chooser_banner_and_bottom_answers_follow_density() {
+        use crate::WidgetLayout;
+        use meridian_style::Density;
+
+        for tier in Density::ALL {
+            let expected = tier.metrics();
+            let style = Style::new(Choices {
+                density: tier,
+                ..Choices::default()
+            });
+            crate::density::with_density(tier, || {
+                let toast_view = View::from(super::toast("Saved", ()).action("Undo", ()))
+                    .align(crate::Align::Center, crate::Align::End)
+                    .styled_in(&style);
+                let toast_node = crate::draw::drawn(toast_view, 500.0, 200.0);
+                assert!((toast_node.place.height - (expected.small_button + 12.0)).abs() < 0.5);
+                let action = keyed(&toast_node, crate::view::Key::of("action")).expect("action");
+                assert!((action.place.height - expected.small_button).abs() < 0.5);
+                assert!((action.look.radii[0] - expected.small_button_radius).abs() < 0.01);
+
+                let chooser_view =
+                    super::color_chooser("Color", Some(0x3584e4), "#3584e4", |_| (), |_| (), ())
+                        .styled_in(&style);
+                let chooser_node = crate::draw::drawn(chooser_view, 600.0, 600.0);
+                let field = keyed(&chooser_node, crate::view::Key::of("field")).expect("field");
+                let preview =
+                    keyed(&chooser_node, crate::view::Key::of("preview")).expect("preview");
+                assert!((field.place.height - expected.regular_button).abs() < 0.5);
+                assert!((preview.place.width - expected.regular_button).abs() < 0.5);
+                assert!((preview.place.height - expected.regular_button).abs() < 0.5);
+                assert!((field.look.radii[0] - expected.regular_button_radius).abs() < 0.01);
+                assert!((preview.look.radii[0] - expected.regular_button_radius).abs() < 0.01);
+
+                let banner_view = View::from(super::banner("Offline").action("Retry", ()))
+                    .align(crate::Align::Fill, crate::Align::Start)
+                    .styled_in(&style);
+                let banner_node = crate::draw::drawn(banner_view, 500.0, 200.0);
+                assert!(
+                    banner_node.place.height >= expected.regular_button + 14.0 - 0.5,
+                    "{tier:?} banner height {}",
+                    banner_node.place.height
+                );
+
+                let alert_view: View<u8> = super::alert("Delete")
+                    .answer("Cancel", super::Answer::Plain, 0)
+                    .into();
+                let narrow_alert = laid_out_root(alert_view, &style, 360.0, 600.0);
+                let (_, _, _, answer_h) = framed_place(
+                    &narrow_alert.children[1],
+                    crate::view::Key::of(("answer", 0_usize)),
+                );
+                assert!((answer_h - (expected.large_button + 6.0)).abs() < 0.5);
+            });
+        }
     }
 }

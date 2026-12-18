@@ -492,7 +492,7 @@ fn header_cell<M: 'static>(
             column: at,
             ascending: by_it.map_or(!column.sort_desc_first, |current| !current.ascending),
         };
-        cell.radius(crate::preferences::SIDEBAR_ITEM_RADIUS)
+        cell.radius(crate::preferences::sidebar_item_radius())
             .hover_background(Paint::Foreground(0.06))
             .pressed_background(Paint::Foreground(0.12))
             .color_transition(Spring::QUICK)
@@ -590,7 +590,7 @@ impl<M: 'static> From<Table<M>> for View<M> {
             );
             let is_chosen = chosen.as_ref().is_some_and(|chosen| chosen(at));
             let mut row = crate::overlay![row_cells]
-                .radius(crate::preferences::SIDEBAR_ITEM_RADIUS)
+                .radius(crate::preferences::sidebar_item_radius())
                 .color_transition(Spring::QUICK)
                 .role(Role::ListItem)
                 .selected(is_chosen);

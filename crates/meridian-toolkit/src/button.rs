@@ -10,8 +10,9 @@ use crate::{
     view::{Align, Insets, Look, View, Widget, icon, label},
 };
 
-#[cfg(any(test, all(feature = "testing", feature = "own-drawing")))]
+#[cfg(all(feature = "testing", feature = "own-drawing"))]
 pub(crate) const REGULAR: f32 = meridian_style::Density::Default.metrics().regular_button;
+#[cfg(any(test, all(feature = "testing", feature = "own-drawing")))]
 pub(crate) const REGULAR_RADIUS: f32 = meridian_style::Density::Default
     .metrics()
     .regular_button_radius;
@@ -22,6 +23,7 @@ pub(crate) const LARGE_RADIUS: f32 = meridian_style::Density::Default
     .metrics()
     .large_button_radius;
 pub(crate) const SMALL: f32 = meridian_style::Density::Default.metrics().small_button;
+#[cfg(any(test, all(feature = "testing", feature = "own-drawing")))]
 pub(crate) const SMALL_RADIUS: f32 = meridian_style::Density::Default
     .metrics()
     .small_button_radius;
