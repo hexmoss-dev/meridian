@@ -17,6 +17,7 @@ use wayland_server::{
 use crate::{
     dispatch::{Binds, Requests},
     geometry::{Logical, Point, Rectangle, Size},
+    outputs::Output,
     protocols::stream_workspace::{
         meridian_stream_workspace_v1::{self, MeridianStreamWorkspaceV1},
         meridian_stream_workspaces_v1::{self, MeridianStreamWorkspacesV1},
@@ -521,9 +522,27 @@ impl State {
         }
     }
 
+    pub(crate) fn stream_on_output(&self, output: &Output) -> Option<&Stream> {
+        if self.overview_active() {
+            return None;
+        }
+        let active = self.shell.workspaces.row(&output.name())?.active();
+        self.shell.streams.of_workspace(active)
+    }
+
+    pub(crate) fn stream_has_input_on(&self, output: &Output) -> bool {
+        self.stream_on_output(output)
+            .is_some_and(|stream| stream.lost.is_none())
+    }
+
     fn stream_in_front(&self) -> Option<&Stream> {
         if self.overview_active() {
             return None;
+        }
+        if let Some(output) = self.current_output()
+            && let Some(stream) = self.stream_on_output(&output)
+        {
+            return Some(stream);
         }
         let surface = self.keyboard_focus()?;
         self.shell.streams.of_surface(&surface).filter(|stream| {
@@ -531,15 +550,6 @@ impl State {
                 .workspace
                 .is_some_and(|workspace| self.shell.workspaces.is_active(workspace))
         })
-    }
-
-    pub(crate) fn stream_has_input(&self) -> bool {
-        self.stream_in_front()
-            .is_some_and(|stream| stream.lost.is_none())
-    }
-
-    pub(crate) fn touch_is_whole(&self) -> bool {
-        self.stream_has_input()
     }
 
     pub(crate) fn leave_or_enter_stream(&mut self) {

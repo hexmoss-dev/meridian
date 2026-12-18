@@ -16,6 +16,7 @@ use crate::{
     seat::events::InputTime,
     shell::output_area,
     state::State,
+    stream_workspaces::STREAM_FINGERS,
 };
 
 /// How far three fingers go before it is known whether they go across or
@@ -172,6 +173,7 @@ pub(crate) struct Swipe {
     progress: Tracker,
     hold: Option<Hold>,
     on_screen: bool,
+    output: Option<Output>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,20 +187,25 @@ enum Along {
 #[derive(Debug, Default)]
 pub(crate) struct Pinch {
     done: bool,
+    output: Option<Output>,
 }
 
 impl State {
     fn swiped(&mut self, gesture: Gesture, time: InputTime) -> bool {
+        let stream = self
+            .current_output()
+            .is_some_and(|output| self.stream_has_input_on(&output));
+        let swipe_fingers = if stream { STREAM_FINGERS as u32 } else { 3 };
         match gesture {
             Gesture::PinchBegin { fingers: 3 }
-                if !self.locked() && !self.desktop_out_of_reach() =>
+                if !stream && !self.locked() && !self.desktop_out_of_reach() =>
             {
                 self.pinch = Some(Pinch::default());
             }
             Gesture::PinchUpdate { scale, .. } if self.pinch.is_some() => self.pinched(scale),
             Gesture::PinchEnd { .. } if self.pinch.is_some() => self.pinch = None,
-            Gesture::SwipeBegin { fingers: 3 }
-                if !self.locked() && !self.desktop_out_of_reach() =>
+            Gesture::SwipeBegin { fingers }
+                if fingers == swipe_fingers && !self.locked() && !self.desktop_out_of_reach() =>
             {
                 self.swipe = Some(Swipe::default());
             }
@@ -221,12 +228,18 @@ impl State {
         } else {
             return;
         };
-        if let Some(pinch) = self.pinch.as_mut().filter(|pinch| !pinch.done) {
+        let output = if let Some(pinch) = self.pinch.as_mut().filter(|pinch| !pinch.done) {
             pinch.done = true;
+            pinch.output.clone()
         } else {
             return;
-        }
-        if let Some(id) = self.focused()
+        };
+        let target = match output.as_ref() {
+            Some(output) => self.front_on(&output.name()),
+            None => self.focused(),
+        };
+        if let Some(id) = target
+            && self.stream_of_window(id).is_none()
             && self
                 .shell
                 .window(id)
@@ -273,12 +286,13 @@ impl State {
                 (along, total.x - decided.x)
             }
         };
-        let Some(decided) = self.swipe.as_ref().map(|swipe| swipe.decided) else {
-            return;
+        let (decided, swipe_output) = match self.swipe.as_ref() {
+            Some(swipe) => (swipe.decided, swipe.output.clone()),
+            None => return,
         };
         let total = total - decided;
         match along {
-            Along::Workspaces if overview => self.overview_row_move(-by),
+            Along::Workspaces if overview => self.overview_row_move(swipe_output, -by),
             Along::Workspaces => self.swipe_desktop_row(-by, seen),
             Along::Opening | Along::Closing => self.swipe_overview(along, total, seen),
             Along::Nothing => {}
@@ -307,7 +321,12 @@ impl State {
     fn swipe_desktop_row(&mut self, by: f64, seen: Instant) {
         let now = Instant::now();
         let reduced = self.shell.desktop.animations.reduced;
-        let Some(output) = self.current_output() else {
+        let output = self
+            .swipe
+            .as_ref()
+            .and_then(|swipe| swipe.output.clone())
+            .or_else(|| self.current_output());
+        let Some(output) = output else {
             return;
         };
         let width = f64::from(output_area(&output).size.w.max(1));
@@ -393,15 +412,64 @@ impl State {
         self.repoint(InputTime::now());
     }
 
-    pub(crate) fn swipe_begin_on_screen(&mut self, time: InputTime) {
-        self.gesture(Gesture::SwipeBegin { fingers: 3 }, time);
-        if let Some(swipe) = self.swipe.as_mut() {
-            swipe.on_screen = true;
+    pub(crate) fn swipe_begin_on_screen(&mut self, output: Option<Output>) {
+        self.seat_used();
+        if self.locked() || self.desktop_out_of_reach() {
+            return;
         }
+        self.swipe = Some(Swipe {
+            on_screen: true,
+            output,
+            ..Swipe::default()
+        });
+    }
+
+    pub(crate) fn swipe_update_on_screen(&mut self, delta: Point<f64, Logical>, time: InputTime) {
+        self.seat_used();
+        if self.swipe.is_some() {
+            self.swipe_moved(delta, time.instant());
+        }
+    }
+
+    pub(crate) fn swipe_end_on_screen(&mut self, cancelled: bool, time: InputTime) {
+        self.seat_used();
+        if self.swipe.is_some() {
+            self.swipe_ended(cancelled, time.instant());
+        }
+    }
+
+    pub(crate) fn pinch_begin_on_screen(&mut self, output: Option<Output>) {
+        self.seat_used();
+        if self.locked() || self.desktop_out_of_reach() {
+            return;
+        }
+        if output
+            .as_ref()
+            .is_some_and(|output| self.stream_has_input_on(output))
+        {
+            return;
+        }
+        self.pinch = Some(Pinch {
+            done: false,
+            output,
+        });
+    }
+
+    pub(crate) fn pinch_update_on_screen(&mut self, scale: f64) {
+        self.seat_used();
+        if self.pinch.is_some() {
+            self.pinched(scale);
+        }
+    }
+
+    pub(crate) fn pinch_end_on_screen(&mut self) {
+        self.seat_used();
+        self.pinch = None;
     }
 
     pub(crate) fn gesture(&mut self, gesture: Gesture, time: InputTime) {
         self.seat_used();
+        self.pointer_device_used();
         if self.swiped(gesture, time) {
             return;
         }
