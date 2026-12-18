@@ -697,6 +697,7 @@ mod tests {
 
     #[test]
     fn submit_failure_does_not_leak_timeline_ticket() {
+        let _lock = crate::device::test_lock();
         let device =
             super::Device::open(None, crate::Priority::Normal, true).expect("a Vulkan device");
         let timeline = Timeline::new(&device).expect("a timeline");

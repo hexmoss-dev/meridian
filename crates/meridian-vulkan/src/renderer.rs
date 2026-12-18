@@ -2232,6 +2232,7 @@ mod tests {
 
     #[test]
     fn renderer_drops_open_and_runs_before_pipelines_and_released() {
+        let _lock = crate::device::test_lock();
         let device = Device::open(None, Priority::Normal, true).expect("a Vulkan device");
         for (label, submit) in [("runs", true), ("open", false)] {
             let (before, device_count, released_count) = drop_counts(&device, submit);
@@ -2248,6 +2249,7 @@ mod tests {
 
     #[test]
     fn ycbcr_conversion_outlives_pipelines_while_held() {
+        let _lock = crate::device::test_lock();
         let device = Device::open(None, Priority::Normal, true).expect("a Vulkan device");
         if !device.ycbcr {
             return;
@@ -2279,6 +2281,7 @@ mod tests {
 
     #[test]
     fn abandon_rolls_back_own_layouts_and_resets_command_buffer() {
+        let _lock = crate::device::test_lock();
         let device = Device::open(None, Priority::Normal, true).expect("a Vulkan device");
         let mut renderer = Renderer::new(&device).expect("a renderer");
         let target = renderer
@@ -2374,6 +2377,7 @@ mod tests {
 
     #[test]
     fn failed_export_retires_signaled_done_semaphore() {
+        let _lock = crate::device::test_lock();
         let device = Device::open(None, Priority::Normal, true).expect("a Vulkan device");
         let mut renderer = Renderer::new(&device).expect("a renderer");
         let recording = renderer.begin().expect("begin");

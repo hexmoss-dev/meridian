@@ -828,6 +828,7 @@ mod tests {
 
     #[test]
     fn image_slot_present_preserves_identity_and_tracks_partial_damage() {
+        let _lock = crate::gpu::testing::lock();
         let device = meridian_vulkan::Device::open(None, meridian_vulkan::Priority::Normal, false)
             .expect("device");
         let mut renderer = meridian_vulkan::Renderer::new(&device).expect("renderer");

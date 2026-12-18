@@ -523,7 +523,7 @@ mod tests {
     fn warm_frosted_blurs_once_reuses_in_backing_and_clears_when_off() {
         use crate::outputs::{Mode, PhysicalProperties, Subpixel};
 
-        let mut renderer = renderer::open(None, false).expect("software Vulkan renderer");
+        let mut renderer = renderer::open_test_software();
         let output = Output::new(
             "TEST-WARM".to_owned(),
             PhysicalProperties {
@@ -605,7 +605,7 @@ mod tests {
     fn wallpaper_geometry_matches_exact_physical_mode_at_fractional_scales() {
         use crate::outputs::{Mode, PhysicalProperties, Subpixel};
 
-        let mut renderer = renderer::open(None, false).expect("software Vulkan renderer");
+        let mut renderer = renderer::open_test_software();
         let output = Output::new(
             "DSI-1".to_owned(),
             PhysicalProperties {

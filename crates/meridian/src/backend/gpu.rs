@@ -52,6 +52,8 @@ pub struct Gpu {
     /// Persistent SDR glass pane caches for HDR screencasts and color picking,
     /// keyed by output name so glass backdrops are not recreated every frame.
     sdr_capture_panes: HashMap<String, (Panes, Instant)>,
+    #[cfg(test)]
+    _test_lock: crate::renderer::TestVulkanGuard,
 }
 
 /// A picture of an output waiting for its next frame.
@@ -230,6 +232,8 @@ impl Gpu {
     /// one or without Vulkan for it, checked by the validation layers when
     /// `MERIDIAN_VULKAN_VALIDATION` is set.
     pub fn vulkan(node: Option<DrmNode>) -> anyhow::Result<Self> {
+        #[cfg(test)]
+        let test_lock = renderer::test_lock();
         let validate = std::env::var_os("MERIDIAN_VULKAN_VALIDATION").is_some();
         let renderer = renderer::open(node.map(|node| node.dev_id()), validate)
             .context("starting the Vulkan renderer")?;
@@ -248,6 +252,8 @@ impl Gpu {
             assets: Assets::default(),
             targets: HashMap::new(),
             sdr_capture_panes: HashMap::new(),
+            #[cfg(test)]
+            _test_lock: test_lock,
         })
     }
 

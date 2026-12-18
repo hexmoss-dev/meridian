@@ -66,7 +66,10 @@ pub fn texture_of(
 /// What tests draw with.
 #[cfg(test)]
 pub mod testing {
-    use std::path::PathBuf;
+    use std::{
+        path::PathBuf,
+        sync::{Mutex, MutexGuard, PoisonError},
+    };
 
     use meridian_vulkan::{Region, Renderer, Texture, VulkanError};
 
@@ -105,9 +108,17 @@ pub mod testing {
         })
     }
 
+    /// Serializes software Vulkan tests in one process because Mesa's lavapipe
+    /// driver is not safe across concurrent multi-device creation and teardown.
+    pub(crate) fn lock() -> MutexGuard<'static, ()> {
+        static LOCK: Mutex<()> = Mutex::new(());
+        LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The GPU tests draw on.
     pub struct Gpu {
         pub renderer: Renderer,
+        _lock: MutexGuard<'static, ()>,
     }
 
     impl Gpu {
@@ -118,10 +129,12 @@ pub mod testing {
         /// # Errors
         /// When neither has Vulkan 1.3, or one refuses a shader.
         pub fn any() -> Result<Self, VulkanError> {
+            let lock = lock();
             let validate = std::env::var_os("MERIDIAN_VULKAN_VALIDATION").is_some();
             let node = first_render_node().map(|(_, device)| device);
             Ok(Self {
                 renderer: super::open(node, validate)?,
+                _lock: lock,
             })
         }
     }

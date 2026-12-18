@@ -1041,7 +1041,7 @@ mod tests {
 
     #[test]
     fn fit_and_spare_never_reuse_backdrop_extending_outside_surface_clip() {
-        let mut renderer = renderer::open(None, false).expect("software Vulkan renderer");
+        let mut renderer = renderer::open_test_software();
         let mut panes = Panes::default();
         let key = Id::new();
         let tall = Rectangle::new((0, 100).into(), (400, 300).into());
@@ -1097,7 +1097,7 @@ mod tests {
     fn hdr_target_allocates_fp16_backdrop_and_recreates_on_target_switch() {
         use crate::{color::Description, scene::Draw};
 
-        let mut renderer = renderer::open(None, false).expect("software Vulkan renderer");
+        let mut renderer = renderer::open_test_software();
         let whole = Rectangle::from_size((256, 256).into());
         let rect = Rectangle::new((32.0, 32.0).into(), (128.0, 128.0).into());
         let placed = Placed {
