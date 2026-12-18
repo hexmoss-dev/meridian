@@ -349,7 +349,7 @@ mod tests {
 
     #[test]
     fn workspace_thumbnail_scales_whole_wallpaper_to_target_size() {
-        let mut renderer = renderer::open(None, false).expect("software Vulkan renderer");
+        let mut renderer = renderer::open_test_software();
         let output = Output::new(
             "TEST-THUMB".to_owned(),
             PhysicalProperties {

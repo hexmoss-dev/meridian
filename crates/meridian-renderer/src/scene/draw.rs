@@ -756,6 +756,7 @@ mod tests {
         device: Arc<Device>,
         renderer: Renderer,
         target: Texture,
+        _lock: std::sync::MutexGuard<'static, ()>,
     }
 
     impl Drop for Gpu {
@@ -767,6 +768,7 @@ mod tests {
     }
 
     fn gpu() -> Gpu {
+        let lock = crate::gpu::testing::lock();
         let node = crate::gpu::testing::test_node().map(|path| {
             let file = File::open(path).expect("the node opens");
             rustix::fs::fstat(&file).expect("the node stats").st_rdev
@@ -784,6 +786,7 @@ mod tests {
             device,
             renderer,
             target,
+            _lock: lock,
         }
     }
 
