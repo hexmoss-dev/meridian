@@ -1353,17 +1353,62 @@ impl State {
     /// anywhere else, and from the one shown it goes back to its place.
     /// Let go near the bottom of the display, or flicked down, it closes.
     /// A press taken back before it was let go of, as fingers becoming a
-    /// gesture are: no click comes of it. A window being dragged is still
-    /// dropped where it is.
+    /// gesture are: no click comes of it. A window being dragged returns to
+    /// its workspace without closing.
     pub(crate) fn overview_press_withdrawn(&mut self) {
-        if let Some(overview) = self.shell.overview.as_mut()
-            && let Some(press) = overview.pressed.filter(|press| press.dragged.is_none())
-        {
-            overview.pressed = None;
-            if press.row.is_some() {
-                self.overview_row_release(true);
-            }
+        let Some(press) = self
+            .shell
+            .overview
+            .as_ref()
+            .and_then(|overview| overview.pressed)
+        else {
+            return;
+        };
+        if let Some(point) = press.dragged {
+            self.withdraw_overview_drag(press, point);
+            return;
         }
+        if let Some(overview) = self.shell.overview.as_mut() {
+            overview.pressed = None;
+        }
+        if press.row.is_some() {
+            self.overview_row_release(true);
+        }
+    }
+
+    fn withdraw_overview_drag(&mut self, press: Press, point: Point<f64, Logical>) {
+        let now = Instant::now();
+        let speed = self.overview_speed();
+        let Some(overview) = self.shell.overview.as_mut() else {
+            return;
+        };
+        overview.waiting = None;
+        overview.riding = None;
+        let carried = press.window.and_then(|id| {
+            let window = self.shell.windows.iter().find(|window| window.id == id)?;
+            overview.pose(id, now, window.pose(now))
+        });
+        overview.pressed = None;
+        overview.mark_closing(false, speed, now);
+        if let Some(workspace) = press.card {
+            let reach = overview.card_reach(workspace, now);
+            let (down, _) = resisted(press.pulled(point), reach);
+            overview.throw(workspace, (down, 0.0), (None, false), speed, now);
+            return;
+        }
+        let Some(id) = press.window else {
+            return;
+        };
+        let from = press.from.map(|(workspace, _)| workspace);
+        let origin = from.or_else(|| {
+            self.shell
+                .windows
+                .iter()
+                .find(|window| window.id == id)
+                .map(|window| window.workspace)
+        });
+        let in_view = origin.is_some_and(|workspace| overview.card_shows(workspace, now));
+        self.drop_on_workspace(id, from, origin, carried, in_view, false);
     }
 
     pub(crate) fn overview_button(&mut self, pressed: bool) {

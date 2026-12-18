@@ -12,6 +12,8 @@ use calloop::{
     timer::{TimeoutAction, Timer},
 };
 
+use wayland_server::{Resource, protocol::wl_surface::WlSurface};
+
 use crate::{
     control::{Response, TouchAction},
     geometry::{Logical, Point},
@@ -254,12 +256,10 @@ impl State {
             return;
         }
         for id in active {
-            if self.touch_gesture_cancelled(id) {
-                self.finger_places.clear();
-                break;
-            }
             self.finger_places.remove(&id);
-            self.withdraw_touch(id);
+            if !self.touch_gesture_cancelled(id) {
+                self.withdraw_touch(id);
+            }
         }
         if !self.pending_touch_frame.is_empty() {
             self.flush_touch_frame();
@@ -271,29 +271,64 @@ impl State {
         match self.touches.get(&id) {
             Some(Finger::Pointer) => {
                 self.touches.remove(&id);
-                self.overview_press_withdrawn();
-                self.pointer_button(BTN_LEFT, ButtonState::Released, InputTime::now());
-                self.put_pointer_away(InputTime::now());
+                let now = InputTime::now();
+                self.withdraw_pointer_press(now);
+                self.put_pointer_away(now);
             }
             Some(Finger::Untouched(_)) => {
                 if let Some(Finger::Untouched(mut untouched)) = self.touches.remove(&id) {
-                    // Taken back, a tap is no click.
-                    if untouched.doing == Doing::Resting {
-                        untouched.doing = Doing::Scrolling;
+                    if let Some(token) = untouched.long_press.take() {
+                        self.loop_handle.remove(token);
                     }
-                    self.untouched_lifted(untouched, InputTime::now());
-                    self.put_pointer_away(InputTime::now());
+                    let now = InputTime::now();
+                    match untouched.doing {
+                        Doing::Resting => {}
+                        Doing::Scrolling => {
+                            self.finger_scrolled(Point::from((0.0, 0.0)), true, now);
+                        }
+                        Doing::Holding => self.withdraw_pointer_press(now),
+                    }
+                    self.put_pointer_away(now);
                 }
             }
-            Some(Finger::Surface(..)) => {
-                self.touches
-                    .retain(|_, finger| !matches!(finger, Finger::Surface(..)));
-                self.touch_cancel_all();
+            Some(Finger::Surface((surface, _), _)) => {
+                let surface = surface.clone();
+                self.withdraw_surface_touch(id, &surface);
             }
             Some(Finger::Nothing) => {
                 self.touches.remove(&id);
             }
             None => {}
+        }
+    }
+
+    fn withdraw_surface_touch(&mut self, id: u32, surface: &WlSurface) {
+        let window_slot = self.seat.touch.window_slot();
+        let mut cancelled_slots = vec![id];
+        let mut cancelled_surfaces = vec![surface.clone()];
+        self.touches.retain(|&slot, finger| {
+            let sibling_surface = (slot != id && window_slot != Some(slot))
+                .then_some(finger)
+                .and_then(|finger| match finger {
+                    Finger::Surface((other, _), _) if other.id().same_client_as(&surface.id()) => {
+                        Some(other)
+                    }
+                    _ => None,
+                });
+            if let Some(other) = sibling_surface {
+                cancelled_slots.push(slot);
+                if !cancelled_surfaces.contains(other) {
+                    cancelled_surfaces.push(other.clone());
+                }
+                return false;
+            }
+            slot != id
+        });
+        self.cancel_touch_client(surface, &cancelled_slots);
+        for cancelled in &cancelled_surfaces {
+            if !self.seat.touch.has_finger_on(cancelled) {
+                self.clear_text_loupe_for(cancelled);
+            }
         }
     }
 
@@ -469,6 +504,7 @@ impl State {
         self.cancel_touch_gesture();
         self.finger_places.clear();
         self.withdraw_touches();
+        self.touch_cancel_all();
     }
 
     pub(crate) fn withdraw_touches(&mut self) {
