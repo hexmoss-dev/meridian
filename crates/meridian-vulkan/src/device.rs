@@ -6,7 +6,7 @@
 use std::{
     ffi::{CStr, c_char, c_void},
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
@@ -252,6 +252,23 @@ fn lacks(
         .map(|missing| VulkanError::Missing(missing.to_str().unwrap_or("an extension")))
 }
 
+fn vulkan_entry() -> Result<ash::Entry, VulkanError> {
+    static ENTRY: OnceLock<Result<ash::Entry, String>> = OnceLock::new();
+    ENTRY
+        .get_or_init(|| {
+            // SAFETY: keeps libvulkan loaded for the process lifetime so
+            // concurrent device opens and drops never race on dlopen/dlclose.
+            unsafe { ash::Entry::load() }.map_err(|error| error.to_string())
+        })
+        .clone()
+        .map_err(VulkanError::NoVulkan)
+}
+
+fn lifecycle_lock() -> MutexGuard<'static, ()> {
+    static LIFECYCLE: Mutex<()> = Mutex::new(());
+    LIFECYCLE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl Device {
     /// The GPU of DRM node `node`, its primary or its render node, as the
     /// kernel numbers them (`st_rdev`); without a node, or without a
@@ -268,10 +285,8 @@ impl Device {
         priority: Priority,
         validate: bool,
     ) -> Result<Arc<Self>, VulkanError> {
-        // SAFETY: the entry is kept in the device, so the loader stays
-        // loaded until everything made through it is destroyed.
-        let entry = unsafe { ash::Entry::load() }
-            .map_err(|error| VulkanError::NoVulkan(error.to_string()))?;
+        let _lifecycle = lifecycle_lock();
+        let entry = vulkan_entry()?;
         let validate = validate && {
             // SAFETY: the entry is loaded.
             let layers = unsafe { entry.enumerate_instance_layer_properties() }.unwrap_or_default();
@@ -882,8 +897,9 @@ impl Device {
 
 impl Drop for Device {
     fn drop(&mut self) {
+        let _lifecycle = lifecycle_lock();
         // SAFETY: everything made on the device holds it alive, so it is all
-        // gone by now; the entry outlives this, as fields drop after.
+        // gone by now; the cached entry keeps libvulkan loaded through teardown.
         unsafe {
             let _ = self.device.device_wait_idle();
             for semaphore in self
@@ -902,5 +918,32 @@ impl Drop for Device {
             }
             self.instance.destroy_instance(None);
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_lock() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multiple_live_software_devices_and_repeated_reopens_succeed() {
+        let _lock = test_lock();
+        let first = Device::open(None, Priority::Normal, true).expect("first software device");
+        let second = Device::open(None, Priority::Normal, true).expect("second software device");
+        assert_ne!(first.device.handle(), second.device.handle());
+        assert_eq!(first.validation_errors(), 0);
+        assert_eq!(second.validation_errors(), 0);
+        drop(first);
+        drop(second);
+
+        let reopened =
+            Device::open(None, Priority::Normal, true).expect("reopened software device");
+        assert_eq!(reopened.validation_errors(), 0);
     }
 }
