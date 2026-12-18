@@ -448,6 +448,7 @@ impl AppWindow {
     pub fn context(&self, cx: &crate::Context) -> crate::Context {
         crate::Context {
             style: cx.style,
+            clock_24h: cx.clock_24h,
             window: Some(self.facts()),
             size_read: Cell::new(false),
         }

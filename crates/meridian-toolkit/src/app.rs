@@ -100,6 +100,7 @@ pub trait Component {
 /// What a component's views are described in.
 pub struct Context {
     pub(crate) style: Style,
+    pub(crate) clock_24h: bool,
     pub(crate) window: Option<WindowFacts>,
     pub(crate) size_read: Cell<bool>,
 }
@@ -107,6 +108,7 @@ pub struct Context {
 impl fmt::Debug for Context {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Context")
+            .field("clock_24h", &self.clock_24h())
             .field("narrow", &self.narrow())
             .field("scale", &self.scale())
             .field("window_state", &self.window_state())
@@ -131,14 +133,26 @@ impl Context {
     pub(crate) const fn of(style: &Style) -> Self {
         Self {
             style: *style,
+            clock_24h: true,
             window: None,
             size_read: Cell::new(false),
         }
     }
 
+    pub(crate) const fn with_clock_24h(mut self, clock_24h: bool) -> Self {
+        self.clock_24h = clock_24h;
+        self
+    }
+
     /// The style its surfaces are drawn in.
     pub fn style(&self) -> &Style {
         &self.style
+    }
+
+    /// Whether the session uses a 24-hour clock format.
+    #[must_use]
+    pub fn clock_24h(&self) -> bool {
+        self.clock_24h
     }
 
     /// Whether an app's window is too narrow for a panel beside its
@@ -615,6 +629,7 @@ struct Runtime<C: Component> {
     session_choices: Cell<meridian_style::Choices>,
     applied_choices: Cell<meridian_style::Choices>,
     style: Cell<Style>,
+    clock_24h: Cell<bool>,
     motion_pace: Cell<f64>,
     /// Whether the session's choices changed since the style was made.
     restyled: Cell<bool>,
@@ -1149,11 +1164,13 @@ impl<C: Component + 'static> Running<C> {
             });
             let session_choices = session.choices();
             let applied_choices = component.choices(session_choices);
+            let clock_24h = session.clock_24h();
             Runtime {
                 display: display.clone(),
                 session_choices: Cell::new(session_choices),
                 applied_choices: Cell::new(applied_choices),
                 style: Cell::new(Style::new(applied_choices)),
+                clock_24h: Cell::new(clock_24h),
                 motion_pace: Cell::new(1.0),
                 // The session's fonts are taken as it first draws.
                 restyled: Cell::new(true),
