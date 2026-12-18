@@ -52,8 +52,8 @@ of something that cannot wait. It is a card
 under it, and its answers side by side under those, large and of equal
 width, {{#include values.txt:answer-spacing}} apart. Its words keep
 {{#include values.txt:alert-sides}} from its sides, and its heading
-{{#include values.txt:alert-top}} from its top. The first answer has the
-focus.
+{{#include values.txt:alert-top}} from its top. The first non-destructive
+answer has the focus, or none when every answer is destructive.
 
 <img src="images/alert-light.png" alt="An alert asking to discard changes, with Cancel and a red Discard, in the light style" width="49%">
 <img src="images/alert-dark.png" alt="An alert asking to discard changes, with Cancel and a red Discard, in the dark style" width="49%">
