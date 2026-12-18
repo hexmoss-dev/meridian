@@ -50,9 +50,10 @@ Faster themselves, or say that the computer's encoder has one quality.
 Each computer streamed from has a workspace of its own after the client's last, ringed in
 the accent in the overview, with the computer's name and how well the stream arrives under
 it, and a ringed dot in the bar's workspace switcher. While it is shown, everything
-goes to the computer, the top edge of a touch screen included, but for five fingers, which
-do what three do elsewhere: swiped up they open the overview, and across they go to
-the workspace before. Meta+Insert or Meta+Escape open the overview too, and
+goes to the computer, including three- and four-finger touchpad gestures and
+the top edge of a touch screen, except five fingers on a touchscreen, which
+swipe up to open the overview and across to go to the workspace before without
+pinch-to-fullscreen. Meta+Insert or Meta+Escape open the overview too, and
 Meta+Ctrl with the wheel goes between workspaces. Picking the stream in the overview
 gives the computer the input back. Several computers can stream at once, and only the one
 shown is decoded: the others rest at their last picture, while their computers' displays

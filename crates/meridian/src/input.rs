@@ -143,6 +143,7 @@ impl State {
     }
 
     fn gesture_input(&mut self, event: GestureEvent) {
+        self.pointer_device_used();
         let time = InputTime::from_micros(event.time_usec());
         let gesture = match event {
             GestureEvent::Swipe(GestureSwipeEvent::Begin(event)) => Gesture::SwipeBegin {

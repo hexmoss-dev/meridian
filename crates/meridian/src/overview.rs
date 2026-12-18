@@ -1099,15 +1099,15 @@ impl State {
             self.scroll_workspaces(frame);
             return;
         }
-        self.overview_row_move(frame.axis.0);
+        self.overview_row_move(None, frame.axis.0);
         if frame.stop.0 || frame.stop.1 {
             self.overview_row_release(false);
         }
     }
 
-    pub(crate) fn overview_row_move(&mut self, by: f64) {
+    pub(crate) fn overview_row_move(&mut self, output: Option<Output>, by: f64) {
         let now = Instant::now();
-        let Some(output) = self.current_output() else {
+        let Some(output) = output.or_else(|| self.current_output()) else {
             return;
         };
         let Some(overview) = self
@@ -1241,7 +1241,7 @@ impl State {
             .as_mut()
             .and_then(|press| press.takes_row(point))
         {
-            self.overview_row_move(last.x - point.x);
+            self.overview_row_move(None, last.x - point.x);
             return;
         }
         if let Some(press) = overview.pressed.as_mut()

@@ -27,7 +27,6 @@ use crate::{
     bar_reveal::bar_height,
     control::Event,
     geometry::{Logical, Point, Rectangle},
-    gestures::Gesture,
     layers::{DOCK, Layer, layer_geometry, map_of, stacked},
     on_screen_keyboard,
     outputs::Output,
@@ -41,9 +40,11 @@ const BAND: f64 = 20.0;
 /// How far a finger on the edge goes before it is known what it does:
 /// past how far a tap may stray.
 pub(crate) const DECIDING: f64 = 12.0;
-/// How far three fingers go together, or spread apart or pinch together,
-/// before it is known whether they swipe or pinch: whichever they did more.
-const FINGERS_DECIDING: f64 = 16.0;
+const SWIPE_DECIDING: f64 = 16.0;
+const PINCH_DECIDING: f64 = 24.0;
+const PINCH_SCALE_DECIDING: f64 = 0.14;
+const PINCH_DOMINANCE: f64 = 1.5;
+const PINCH_MAX_COHERENCE: f64 = 0.80;
 const RESTING: Duration = Duration::from_millis(300);
 /// Grace window for a second finger to land before delivering a first touch.
 const HOLD_FIRST: Duration = Duration::from_millis(35);
@@ -118,6 +119,7 @@ pub(crate) struct PendingTouch {
     edge: Option<PendingEdge>,
     target_fingers: usize,
     whole: bool,
+    output: Option<Output>,
 }
 
 impl PendingTouch {
@@ -184,6 +186,91 @@ fn hold_deadline(first_down: Instant, now: Instant, count: usize, whole: bool) -
 }
 
 #[derive(Debug)]
+pub(crate) struct FingersGesture {
+    middle: Point<f64, Logical>,
+    moved: Point<f64, Logical>,
+    spread: f64,
+    scale: f64,
+    doing: Option<Doing>,
+    min_fingers: usize,
+    allow_pinch: bool,
+    output: Option<Output>,
+    starts: HashMap<u32, Point<f64, Logical>>,
+}
+
+impl FingersGesture {
+    fn new(
+        places: &HashMap<u32, Point<f64, Logical>>,
+        min_fingers: usize,
+        allow_pinch: bool,
+        output: Option<Output>,
+    ) -> Self {
+        Self {
+            middle: middle(places),
+            moved: Point::from((0.0, 0.0)),
+            spread: spread(places),
+            scale: 1.0,
+            doing: None,
+            min_fingers,
+            allow_pinch,
+            output,
+            starts: places.clone(),
+        }
+    }
+
+    fn recount(&mut self, places: &HashMap<u32, Point<f64, Logical>>) {
+        self.middle = middle(places);
+        self.spread = spread(places) / self.scale;
+        if self.doing.is_none() {
+            self.starts.retain(|id, _| places.contains_key(id));
+            for (&id, &at) in places {
+                self.starts.entry(id).or_insert(at);
+            }
+        }
+    }
+
+    fn coherence(&self, places: &HashMap<u32, Point<f64, Logical>>) -> f64 {
+        let mut sum_vec = Point::from((0.0, 0.0));
+        let mut sum_len = 0.0;
+        for (&id, &start) in &self.starts {
+            let Some(&at) = places.get(&id) else {
+                continue;
+            };
+            let delta = at - start;
+            sum_vec += delta;
+            sum_len += delta.x.hypot(delta.y);
+        }
+        if sum_len < 1e-6 {
+            return 1.0;
+        }
+        (sum_vec.x.hypot(sum_vec.y) / sum_len).clamp(0.0, 1.0)
+    }
+}
+
+fn classify_fingers(
+    went: f64,
+    pinched: f64,
+    scale: f64,
+    coherence: f64,
+    allow_pinch: bool,
+) -> Option<Doing> {
+    if !allow_pinch {
+        return (went >= SWIPE_DECIDING).then_some(Doing::Swipe);
+    }
+    let is_pinch = pinched >= PINCH_DECIDING
+        && (scale - 1.0).abs() >= PINCH_SCALE_DECIDING
+        && pinched >= PINCH_DOMINANCE * went
+        && coherence <= PINCH_MAX_COHERENCE;
+    if is_pinch {
+        return Some(Doing::Pinch);
+    }
+    if went >= SWIPE_DECIDING && (went >= pinched || went >= PINCH_DECIDING) {
+        return Some(Doing::Swipe);
+    }
+    None
+}
+
+#[derive(Debug)]
 pub(crate) enum TouchGesture {
     Pending(PendingTouch),
     Keys {
@@ -207,20 +294,23 @@ pub(crate) enum TouchGesture {
         finger: u32,
         at: Point<f64, Logical>,
     },
-    Fingers {
-        middle: Point<f64, Logical>,
-        moved: Point<f64, Logical>,
-        spread: f64,
-        scale: f64,
-        doing: Option<Doing>,
-        min_fingers: usize,
-    },
+    Fingers(FingersGesture),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Doing {
     Swipe,
     Pinch,
+}
+
+struct FingersStep {
+    was: Option<Doing>,
+    doing: Option<Doing>,
+    output: Option<Output>,
+    delta: Point<f64, Logical>,
+    moved: Point<f64, Logical>,
+    scale: f64,
+    time: InputTime,
 }
 
 impl TouchGesture {
@@ -232,7 +322,7 @@ impl TouchGesture {
             | Self::Keys { finger, .. }
             | Self::Standing { finger, .. } => *finger == id,
             Self::Spent => true,
-            Self::Fingers { .. } => places.contains_key(&id),
+            Self::Fingers(_) => places.contains_key(&id),
         }
     }
 }
@@ -255,28 +345,18 @@ fn spread(places: &HashMap<u32, Point<f64, Logical>>) -> f64 {
 }
 
 impl TouchGesture {
-    fn fingers(places: &HashMap<u32, Point<f64, Logical>>, min_fingers: usize) -> Self {
-        Self::Fingers {
-            middle: middle(places),
-            moved: Point::from((0.0, 0.0)),
-            spread: spread(places),
-            scale: 1.0,
-            doing: None,
+    fn fingers(
+        places: &HashMap<u32, Point<f64, Logical>>,
+        min_fingers: usize,
+        allow_pinch: bool,
+        output: Option<Output>,
+    ) -> Self {
+        Self::Fingers(FingersGesture::new(
+            places,
             min_fingers,
-        }
-    }
-
-    fn recount(&mut self, places: &HashMap<u32, Point<f64, Logical>>) {
-        if let Self::Fingers {
-            middle: from,
-            spread: apart,
-            scale,
-            ..
-        } = self
-        {
-            *from = middle(places);
-            *apart = spread(places) / *scale;
-        }
+            allow_pinch,
+            output,
+        ))
     }
 }
 
@@ -355,6 +435,7 @@ impl State {
         edge: Option<PendingEdge>,
         target_fingers: usize,
         whole: bool,
+        output: Option<Output>,
     ) -> bool {
         let now = Instant::now();
         let wait = if edge.is_some() {
@@ -380,6 +461,7 @@ impl State {
             edge,
             target_fingers,
             whole,
+            output,
         }));
         true
     }
@@ -392,9 +474,14 @@ impl State {
         let can_multi = !self.locked() && !self.desktop_out_of_reach() && !over_osk;
         if self.finger_places.len() >= pending.target_fingers && can_multi {
             self.disarm_pending(pending.timer);
+            let output = pending
+                .output
+                .or_else(|| self.output_at(middle(&self.finger_places)));
             self.touch_gesture = Some(TouchGesture::fingers(
                 &self.finger_places,
                 pending.target_fingers,
+                !pending.whole,
+                output,
             ));
             return true;
         }
@@ -436,7 +523,7 @@ impl State {
         downs: &[(u32, Point<f64, Logical>, InputTime)],
     ) -> bool {
         match &mut self.touch_gesture {
-            Some(fingers @ TouchGesture::Fingers { .. }) => {
+            Some(TouchGesture::Fingers(fingers)) => {
                 fingers.recount(&self.finger_places);
                 return true;
             }
@@ -450,15 +537,23 @@ impl State {
             Some(TouchGesture::Pending(_)) => return self.extend_pending(downs),
             None => {}
         }
+        let output = self.output_at(middle(&self.finger_places));
         // Over a stream with every finger, five take the gestures of three
         // back from the other machine.
-        let whole = self.touch_is_whole();
+        let whole = output
+            .as_ref()
+            .is_some_and(|output| self.stream_has_input_on(output));
         let target_fingers = if whole { STREAM_FINGERS } else { 3 };
         let over_osk = self.any_over_on_screen_keyboard(downs);
         let can_multi = !self.locked() && !self.desktop_out_of_reach() && !over_osk;
         if self.finger_places.len() >= target_fingers && can_multi {
             self.withdraw_touches();
-            self.touch_gesture = Some(TouchGesture::fingers(&self.finger_places, target_fingers));
+            self.touch_gesture = Some(TouchGesture::fingers(
+                &self.finger_places,
+                target_fingers,
+                !whole,
+                output,
+            ));
             return true;
         }
         if !self.touches.is_empty() {
@@ -470,7 +565,7 @@ impl State {
         if edge.is_none() && !can_multi {
             return false;
         }
-        self.start_pending(downs, edge, target_fingers, whole)
+        self.start_pending(downs, edge, target_fingers, whole, output)
     }
 
     fn dock_edge_swipes_at(&self, at: Point<f64, Logical>) -> Option<Edge> {
@@ -558,9 +653,10 @@ impl State {
         time: InputTime,
     ) {
         self.release_menus(time);
+        let output = self.output_at(from);
         self.touch_gesture = Some(TouchGesture::Standing { finger, at });
-        self.swipe_begin_on_screen(time);
-        self.gesture(Gesture::SwipeUpdate { delta: at - from }, time);
+        self.swipe_begin_on_screen(output);
+        self.swipe_update_on_screen(at - from, time);
     }
 
     fn top_swipes_at(&self, at: Point<f64, Logical>) -> bool {
@@ -595,7 +691,7 @@ impl State {
                 self.pending_moved(motions);
                 true
             }
-            Some(TouchGesture::Fingers { .. }) => {
+            Some(TouchGesture::Fingers(_)) => {
                 if let Some(&(_, _, time)) = motions.last() {
                     self.fingers_moved_batch(time);
                 }
@@ -693,33 +789,31 @@ impl State {
     }
 
     fn fingers_moved_batch(&mut self, time: InputTime) {
-        let Some(TouchGesture::Fingers {
-            middle: from,
-            moved,
-            spread: apart,
-            scale,
-            doing,
-            ..
-        }) = self.touch_gesture.as_mut()
-        else {
+        let Some(TouchGesture::Fingers(fingers)) = self.touch_gesture.as_mut() else {
             return;
         };
         let now = middle(&self.finger_places);
-        let delta = now - *from;
-        *from = now;
-        *moved += delta;
-        *scale = spread(&self.finger_places) / *apart;
-        let (moved, scale, was) = (*moved, *scale, *doing);
-        let (went, pinched) = (moved.x.hypot(moved.y), (*apart * (scale - 1.0)).abs());
-        if was.is_none() && went.max(pinched) >= FINGERS_DECIDING {
-            *doing = Some(if pinched > went {
-                Doing::Pinch
-            } else {
-                Doing::Swipe
-            });
+        let delta = now - fingers.middle;
+        fingers.middle = now;
+        fingers.moved += delta;
+        fingers.scale = spread(&self.finger_places) / fingers.spread;
+        let (moved, scale, was) = (fingers.moved, fingers.scale, fingers.doing);
+        if was.is_none() {
+            let went = moved.x.hypot(moved.y);
+            let pinched = (fingers.spread * (scale - 1.0)).abs();
+            let coherence = fingers.coherence(&self.finger_places);
+            fingers.doing = classify_fingers(went, pinched, scale, coherence, fingers.allow_pinch);
         }
-        let doing = *doing;
-        self.fingers_moved(was, doing, delta, moved, scale, time);
+        let step = FingersStep {
+            was,
+            doing: fingers.doing,
+            output: fingers.output.clone(),
+            delta,
+            moved,
+            scale,
+            time,
+        };
+        self.fingers_moved(step);
     }
 
     fn single_gesture_moved(&mut self, at: Point<f64, Logical>, time: InputTime) {
@@ -735,7 +829,7 @@ impl State {
             Some(TouchGesture::Standing { at: last, .. }) => {
                 let delta = at - *last;
                 *last = at;
-                self.gesture(Gesture::SwipeUpdate { delta }, time);
+                self.swipe_update_on_screen(delta, time);
             }
             _ => {}
         }
@@ -813,43 +907,29 @@ impl State {
         }
     }
 
-    fn fingers_moved(
-        &mut self,
-        was: Option<Doing>,
-        doing: Option<Doing>,
-        delta: Point<f64, Logical>,
-        moved: Point<f64, Logical>,
-        scale: f64,
-        time: InputTime,
-    ) {
-        match (was, doing) {
+    fn fingers_moved(&mut self, step: FingersStep) {
+        match (step.was, step.doing) {
             (_, None) => {}
             (None, Some(Doing::Swipe)) => {
-                self.swipe_begin_on_screen(time);
-                self.gesture(Gesture::SwipeUpdate { delta: moved }, time);
+                self.swipe_begin_on_screen(step.output);
+                self.swipe_update_on_screen(step.moved, step.time);
             }
-            (Some(_), Some(Doing::Swipe)) => self.gesture(Gesture::SwipeUpdate { delta }, time),
+            (Some(_), Some(Doing::Swipe)) => {
+                self.swipe_update_on_screen(step.delta, step.time);
+            }
             (was, Some(Doing::Pinch)) => {
                 if was.is_none() {
-                    self.gesture(Gesture::PinchBegin { fingers: 3 }, time);
+                    self.pinch_begin_on_screen(step.output);
                 }
-                let rotation = 0.0;
-                self.gesture(
-                    Gesture::PinchUpdate {
-                        delta,
-                        scale,
-                        rotation,
-                    },
-                    time,
-                );
+                self.pinch_update_on_screen(step.scale);
             }
         }
     }
 
     fn fingers_ended(&mut self, doing: Option<Doing>, cancelled: bool, time: InputTime) {
         match doing {
-            Some(Doing::Swipe) => self.gesture(Gesture::SwipeEnd { cancelled }, time),
-            Some(Doing::Pinch) => self.gesture(Gesture::PinchEnd { cancelled }, time),
+            Some(Doing::Swipe) => self.swipe_end_on_screen(cancelled, time),
+            Some(Doing::Pinch) => self.pinch_end_on_screen(),
             None => {}
         }
     }
@@ -859,19 +939,19 @@ impl State {
             return false;
         };
         let held = gesture.holds(id, &self.finger_places)
-            || matches!(gesture, TouchGesture::Fingers { .. } | TouchGesture::Spent);
+            || matches!(gesture, TouchGesture::Fingers(_) | TouchGesture::Spent);
         if !held {
             return false;
         }
         match self.touch_gesture.take() {
-            Some(mut fingers @ TouchGesture::Fingers { min_fingers, .. })
-                if self.finger_places.len() >= min_fingers =>
+            Some(TouchGesture::Fingers(mut fingers))
+                if self.finger_places.len() >= fingers.min_fingers =>
             {
                 fingers.recount(&self.finger_places);
-                self.touch_gesture = Some(fingers);
+                self.touch_gesture = Some(TouchGesture::Fingers(fingers));
             }
-            Some(TouchGesture::Fingers { doing, .. }) => {
-                self.fingers_ended(doing, false, time);
+            Some(TouchGesture::Fingers(fingers)) => {
+                self.fingers_ended(fingers.doing, false, time);
                 if !self.finger_places.is_empty() {
                     self.touch_gesture = Some(TouchGesture::Spent);
                 }
@@ -888,7 +968,7 @@ impl State {
             Some(TouchGesture::Keys { .. }) => self.keys_pull_let_go(false),
             Some(TouchGesture::Standing { .. }) => {
                 if !self.swipe_home(time.instant()) {
-                    self.gesture(Gesture::SwipeEnd { cancelled: false }, time);
+                    self.swipe_end_on_screen(false, time);
                 }
             }
             Some(TouchGesture::Spent) => {
@@ -919,8 +999,8 @@ impl State {
     pub(crate) fn cancel_touch_gesture(&mut self) {
         match self.touch_gesture.take() {
             Some(TouchGesture::Pending(pending)) => self.disarm_pending(pending.timer),
-            Some(TouchGesture::Fingers { doing, .. }) => {
-                self.fingers_ended(doing, true, InputTime::now());
+            Some(TouchGesture::Fingers(fingers)) => {
+                self.fingers_ended(fingers.doing, true, InputTime::now());
             }
             Some(TouchGesture::Rising { dock: false, .. }) => {
                 self.shell_actions.activate("reveal-dock");
@@ -928,7 +1008,7 @@ impl State {
             Some(TouchGesture::Lowering { .. }) => self.let_go_of_bar(),
             Some(TouchGesture::Keys { .. }) => self.keys_pull_let_go(true),
             Some(TouchGesture::Standing { .. }) => {
-                self.gesture(Gesture::SwipeEnd { cancelled: true }, InputTime::now());
+                self.swipe_end_on_screen(true, InputTime::now());
             }
             Some(TouchGesture::Rising { dock: true, .. } | TouchGesture::Spent) | None => {}
         }
@@ -993,6 +1073,28 @@ mod tests {
         assert_eq!(
             away_from(Edge::Left, (105.0, 300.0).into(), (145.0, 290.0).into()),
             (40.0, -10.0)
+        );
+    }
+
+    #[test]
+    fn classify_fingers_blocks_pinch_when_disallowed_and_ignores_settling_spread() {
+        assert_eq!(classify_fingers(4.0, 40.0, 1.30, 0.1, false), None);
+        assert_eq!(
+            classify_fingers(18.0, 40.0, 1.30, 0.1, false),
+            Some(Doing::Swipe)
+        );
+        assert_eq!(classify_fingers(8.0, 18.0, 1.12, 0.9, true), None);
+        assert_eq!(
+            classify_fingers(24.0, 18.0, 1.12, 0.95, true),
+            Some(Doing::Swipe)
+        );
+        assert_eq!(
+            classify_fingers(0.0, 26.0, 1.35, 0.0, true),
+            Some(Doing::Pinch)
+        );
+        assert_eq!(
+            classify_fingers(18.0, 30.0, 0.65, 0.75, true),
+            Some(Doing::Pinch)
         );
     }
 }
