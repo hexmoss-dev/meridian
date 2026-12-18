@@ -781,10 +781,11 @@ impl Appearance {
     fn wallpaper_tile(&self, wallpaper: Wallpaper, height: f32, chosen: bool) -> View<Shown> {
         let mut layers = vec![self.thumb(&wallpaper.light, &wallpaper.dark, None)];
         if wallpaper.added {
+            let metrics = meridian_toolkit::density_metrics();
             layers.push(
                 overlay![icon("user-trash-symbolic", 16.0).align(Align::Center, Align::Center)]
-                    .min_size(34.0, 34.0)
-                    .radius(meridian_toolkit::style::control_radius(34.0))
+                    .min_size(metrics.regular_button, metrics.regular_button)
+                    .radius(metrics.regular_button_radius)
                     .background([0.0, 0.0, 0.0, 0.65])
                     .foreground([1.0, 1.0, 1.0, 1.0])
                     .hover_background([0.0, 0.0, 0.0, 0.75])
