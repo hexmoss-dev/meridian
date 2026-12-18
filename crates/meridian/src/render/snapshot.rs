@@ -301,7 +301,7 @@ pub fn workspace(
     let place = Place {
         origin: area.loc,
         scale,
-        area: None,
+        area: Some(Rectangle::from_size(size)),
     };
     let look = (&shell.desktop.look, &shell.typesetter);
     let mut painter = Painter::new(renderer, assets, look, &Target::SDR, place, Instant::now());
@@ -336,4 +336,78 @@ fn drawn_area(window: &Window) -> Rectangle<i32, Logical> {
         frame
     };
     framed.merge(surfaces)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        outputs::{Mode, PhysicalProperties, Subpixel},
+        settings::{Shading, Wallpaper},
+        workspaces::SCRATCHPAD,
+    };
+
+    #[test]
+    fn workspace_thumbnail_scales_whole_wallpaper_to_target_size() {
+        let mut renderer = renderer::open(None, false).expect("software Vulkan renderer");
+        let output = Output::new(
+            "TEST-THUMB".to_owned(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: String::new(),
+                model: String::new(),
+                serial_number: String::new(),
+            },
+        );
+        let mode = Mode {
+            size: (800, 400).into(),
+            refresh: 60_000,
+        };
+        output.add_mode(mode);
+        output.set_preferred(mode);
+        output.change_current_state(Some(mode), Some(Transform::Normal), Some(1.0), None);
+
+        let mut shell = Shell::default();
+        shell.outputs.push(output.clone());
+        shell.wallpaper.look = Wallpaper {
+            primary: [0.0, 0.0, 0.0, 1.0],
+            secondary: [1.0, 0.0, 0.0, 1.0],
+            shading: Shading::Vertical,
+            ..Wallpaper::default()
+        };
+
+        let thumb_size: Size<i32, Physical> = (80, 40).into();
+        let target = renderer::texture(&mut renderer, "thumbnail", (80, 40)).expect("target");
+        let assets = Assets::default();
+        workspace(
+            &mut renderer,
+            &assets,
+            &mut shell,
+            &output,
+            SCRATCHPAD,
+            &[],
+            thumb_size,
+            &target,
+        )
+        .expect("record workspace thumbnail");
+        renderer.flush().expect("flush thumbnail");
+
+        let image = renderer::read(&mut renderer, &target, Rectangle::from_size(thumb_size))
+            .expect("read thumbnail pixels");
+        let pixel = |x: usize, y: usize| {
+            let at = (y * 80 + x) * 4;
+            &image.pixels[at..at + 4]
+        };
+        let top = pixel(40, 2);
+        let bottom = pixel(40, 38);
+        assert!(
+            top[0] < 40,
+            "top of vertical black->red thumbnail should stay dark, got {top:?}"
+        );
+        assert!(
+            bottom[0] > 200,
+            "bottom of vertical black->red thumbnail should show red bottom of wallpaper, got {bottom:?}"
+        );
+    }
 }

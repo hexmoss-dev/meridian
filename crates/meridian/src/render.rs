@@ -1711,7 +1711,12 @@ impl<'a> Painter<'a> {
             fading,
         ) {
             Ok(elements) => {
-                for element in elements {
+                let target = Rectangle::from_size(self.place.output_size(output));
+                for mut element in elements {
+                    element.geometry = target;
+                    if !element.opaque.is_empty() {
+                        element.opaque = vec![target];
+                    }
                     self.picture(element);
                 }
             }
