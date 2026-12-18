@@ -17,6 +17,8 @@ tells what kind of button it is:
 - A destructive button is filled in the destructive red. It is for an action
   that loses something, such as deleting a contact or ending a call, and is
   never the default answer.
+- A plain or flat button representing a toggled state carries a soft accent
+  tint while active so stateful toolbar and sidebar controls read at a glance.
 
 Buttons come in three heights:
 

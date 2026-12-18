@@ -42,6 +42,7 @@ enum Kind {
 pub struct Button<M> {
     view: View<M>,
     kind: Kind,
+    active: bool,
     on_glass: bool,
     large: bool,
     small: bool,
@@ -104,6 +105,7 @@ impl<M> Button<M> {
             // Its material first, for every look said of it later to win.
             view,
             kind: Kind::Plain,
+            active: false,
             on_glass: false,
             large: false,
             small: false,
@@ -167,6 +169,15 @@ impl<M> Button<M> {
             ..self
         }
         .restyled()
+    }
+
+    /// Toggled-on state for toggle buttons, styled with a soft accent fill and
+    /// accent ink when `active` is true, and reporting its toggled state to
+    /// assistive technologies. Distinct from [`Button::suggested`], which uses
+    /// a solid accent fill for a primary action.
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self.toggled(active).restyled()
     }
 
     /// Set into the glass of the part it is on.
@@ -239,12 +250,18 @@ impl<M> Button<M> {
     }
 
     fn restyled(mut self) -> Self {
-        let (kind, on_glass) = (self.kind, self.on_glass);
-        self.view.styling[0] = Box::new(move |_, look: &mut Look, style: &Style| match kind {
-            Kind::Plain => controls::control(look, style, on_glass),
-            Kind::Flat => controls::flat(look, style),
-            Kind::Suggested => controls::suggested(look, style, on_glass),
-            Kind::Destructive => controls::destructive(look, style, on_glass),
+        let (kind, on_glass, active) = (self.kind, self.on_glass, self.active);
+        self.view.styling[0] = Box::new(move |_, look: &mut Look, style: &Style| {
+            if active && matches!(kind, Kind::Plain | Kind::Flat) {
+                controls::active(look, style, on_glass);
+                return;
+            }
+            match kind {
+                Kind::Plain => controls::control(look, style, on_glass),
+                Kind::Flat => controls::flat(look, style),
+                Kind::Suggested => controls::suggested(look, style, on_glass),
+                Kind::Destructive => controls::destructive(look, style, on_glass),
+            }
         });
         self
     }
@@ -318,6 +335,65 @@ mod tests {
             assert!(hovered.is_some() && hovered != fill, "{hovered:?}");
             assert!(pressed.is_some() && pressed != fill && pressed != hovered);
         }
+    }
+
+    #[test]
+    fn active_button_uses_soft_accent_fill_accent_ink_and_toggled_access_state() {
+        let style = style();
+        let on = View::from(
+            icon_button::<()>("media-playlist-shuffle-symbolic", "Shuffle")
+                .flat()
+                .active(true),
+        )
+        .styled_in(&style);
+        assert_eq!(on.look.fill, Some(style.accent.soft.into()));
+        assert_eq!(on.look.foreground, Some(style.accent.color.into()));
+        assert_ne!(on.look.fill, Some(style.accent.button.into()));
+        assert!(on.look.hovered.is_some() && on.look.hovered != on.look.fill);
+        assert!(
+            on.look.pressed.is_some()
+                && on.look.pressed != on.look.fill
+                && on.look.pressed != on.look.hovered
+        );
+        assert_eq!(
+            on.handlers
+                .get()
+                .and_then(|h| h.access.as_deref())
+                .and_then(|a| a.toggled),
+            Some(accesskit::Toggled::True)
+        );
+
+        let off = View::from(
+            icon_button::<()>("media-playlist-shuffle-symbolic", "Shuffle")
+                .flat()
+                .active(false),
+        )
+        .styled_in(&style);
+        assert_eq!(off.look.fill, None);
+        assert_eq!(
+            off.handlers
+                .get()
+                .and_then(|h| h.access.as_deref())
+                .and_then(|a| a.toggled),
+            Some(accesskit::Toggled::False)
+        );
+
+        let toolbar_on = View::from(
+            icon_button::<()>("edit-find-symbolic", "Filter")
+                .active(true)
+                .on_toolbar(),
+        )
+        .styled_in(&style);
+        assert_eq!(toolbar_on.look.fill, Some(style.accent.soft.into()));
+        assert_eq!(toolbar_on.look.foreground, Some(style.accent.color.into()));
+
+        let toolbar_off = View::from(
+            icon_button::<()>("edit-find-symbolic", "Filter")
+                .active(false)
+                .on_toolbar(),
+        )
+        .styled_in(&style);
+        assert_eq!(toolbar_off.look.fill, None);
     }
 
     #[test]
