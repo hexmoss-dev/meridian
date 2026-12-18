@@ -959,6 +959,20 @@ pub(crate) enum Kind<M> {
 }
 
 impl<M> Kind<M> {
+    pub(crate) fn children(&self) -> Option<&[View<M>]> {
+        match self {
+            Self::Boxed(Boxed { children, .. })
+            | Self::Overlay(children)
+            | Self::Centred(children)
+            | Self::Form(_, children) => Some(children),
+            Self::Grid(grid) => Some(&grid.children),
+            Self::Columns(columns) => Some(&columns.children),
+            Self::Wrap(wrap) => Some(&wrap.children),
+            Self::Stack(stack) => Some(&stack.children),
+            _ => None,
+        }
+    }
+
     pub(crate) fn children_mut(&mut self) -> Option<&mut [View<M>]> {
         match self {
             Self::Boxed(Boxed { children, .. })

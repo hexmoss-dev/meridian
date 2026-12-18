@@ -60,6 +60,7 @@ pub(crate) const TOOLBAR_SPACING: f32 = 8.0;
 pub(crate) const MIDDLE_LEAST: f32 = 240.0;
 const TITLE_SIDES: f32 = 14.0;
 pub(crate) const INSET: f32 = 5.0;
+pub(crate) const BOTTOM_BAR_INSET: f32 = 12.0;
 /// Room before the window's buttons on the panel's top row.
 pub(crate) const PANEL_SIDES: f32 = 13.0;
 pub(crate) const PANEL_TOP: f32 = 10.0;
@@ -186,6 +187,7 @@ pub struct AppWindow {
     sidebar_bounds: Cell<Option<(f32, f32)>>,
     info_bounds: Cell<Option<(f32, f32)>>,
     inset: Cell<f32>,
+    bottom_clearance: Cell<f32>,
     shown: Option<Shown>,
     scale: f32,
     output: Option<crate::surface::Output>,
@@ -402,6 +404,7 @@ impl AppWindow {
             sidebar_bounds: Cell::new(None),
             info_bounds: Cell::new(None),
             inset: Cell::new(INSET),
+            bottom_clearance: Cell::new(0.0),
             shown: None,
             scale: 1.0,
             output: None,
@@ -564,6 +567,7 @@ impl AppWindow {
         corner_scale: f32,
     ) -> Surface<M> {
         self.inset.set(window_inset(corner_scale));
+        self.bottom_clearance.set(0.0);
         self.fixed_size.set(options.is_fixed_size());
         let width = self.width.unwrap_or(options.size.0 as f32);
         let Body {
