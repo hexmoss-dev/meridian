@@ -48,6 +48,30 @@ fn fitted_source(size: (u32, u32), place: Place) -> (Rect, Rect) {
     (source, fitted(source, place))
 }
 
+fn framed_picture(
+    image: ImageId,
+    size: (u32, u32),
+    fit_whole: bool,
+    place: Place,
+    whole: Rect,
+) -> Option<PictureFrame> {
+    if size.0 == 0 || size.1 == 0 {
+        return None;
+    }
+    let (source, rect) = if fit_whole {
+        fitted_source(size, place)
+    } else {
+        (covered(size, place), whole)
+    };
+    Some(PictureFrame {
+        image,
+        source,
+        rect,
+        blocks: 0,
+        transform: Transform::Normal,
+    })
+}
+
 fn held_picture(
     image: &crate::image::Image,
     part: Option<(f32, f32, f32, f32)>,
@@ -185,46 +209,19 @@ impl Drawing<'_> {
         whole: Rect,
         room: (f32, f32),
     ) -> Option<PictureFrame> {
-        let plain = |image, source, rect| PictureFrame {
-            image,
-            source,
-            rect,
-            blocks: 0,
-            transform: Transform::Normal,
-        };
         match pictured {
-            Pictured::File(path) => self
+            Pictured::File { path, fitted, .. } => self
                 .pictures
-                .picture(path, room, true)
-                .map(|(image, size)| plain(image, covered(size, place), whole)),
-            Pictured::Whole(path) => self
-                .pictures
-                .picture(path, room, false)
-                .filter(|&(_, (width, height))| width > 0 && height > 0)
-                .map(|(image, size)| {
-                    let (source, rect) = fitted_source(size, place);
-                    plain(image, source, rect)
-                }),
+                .picture(path, room, !*fitted)
+                .and_then(|(image, size)| framed_picture(image, size, *fitted, place, whole)),
             Pictured::Thumbnail { path, max_side } => self
                 .pictures
                 .thumbnail(path, *max_side)
-                .map(|(image, size)| plain(image, covered(size, place), whole)),
-            Pictured::Bytes {
-                bytes,
-                fitted: fit_whole,
-                ..
-            } => self
+                .and_then(|(image, size)| framed_picture(image, size, false, place, whole)),
+            Pictured::Bytes { bytes, fitted, .. } => self
                 .pictures
-                .picture_bytes(bytes, room, !*fit_whole)
-                .filter(|&(_, (width, height))| width > 0 && height > 0)
-                .map(|(image, size)| {
-                    if *fit_whole {
-                        let (source, rect) = fitted_source(size, place);
-                        plain(image, source, rect)
-                    } else {
-                        plain(image, covered(size, place), whole)
-                    }
-                }),
+                .picture_bytes(bytes, room, !*fitted)
+                .and_then(|(image, size)| framed_picture(image, size, *fitted, place, whole)),
             Pictured::Live {
                 sink,
                 fit,

@@ -232,7 +232,10 @@ impl<M> Node<M> {
             }),
             height_for_width,
             live_aspect: self.layout.aspect_fit.is_some()
-                && matches!(self.shown, Shown::Picture(Pictured::Live { .. })),
+                && matches!(
+                    self.shown,
+                    Shown::Picture(Pictured::Live { .. } | Pictured::File { .. })
+                ),
             solid: self.handlers.solid(),
             folds: self.look.folds
                 || self.shapes.as_ref().is_some_and(|s| s.other.1.folds)
@@ -266,6 +269,47 @@ impl<M> Node<M> {
             changed |= child.sync_live_aspect();
         }
         if changed {
+            self.measured.clear();
+            self.laid_in = None;
+            self.sent.drawn_from = None;
+            self.sent.subtree_clean = false;
+        }
+        changed
+    }
+
+    pub(crate) fn sync_picture_aspect(
+        &mut self,
+        query: &mut impl FnMut(&std::path::Path, bool, (f32, f32)) -> Option<(u32, u32)>,
+    ) -> bool {
+        if !self.holds.live_aspect {
+            return false;
+        }
+        let mut changed = false;
+        if let Some(bounds) = self.layout.aspect_fit
+            && let Shown::Picture(Pictured::File {
+                path,
+                fitted,
+                measured,
+            }) = &mut self.shown
+        {
+            let current = query(path, !*fitted, bounds);
+            if *measured != current {
+                *measured = current;
+                changed = true;
+            }
+        }
+        let Self {
+            shown, children, ..
+        } = self;
+        for child in children.iter_mut() {
+            if shown.shows(child) {
+                changed |= child.sync_picture_aspect(query);
+            }
+        }
+        if changed {
+            if let Shown::LazyList(lazy) = &mut self.shown {
+                lazy.clear_collapsed_heights();
+            }
             self.measured.clear();
             self.laid_in = None;
             self.sent.drawn_from = None;
@@ -443,24 +487,9 @@ impl<M> Node<M> {
                     (true, true)
                 }
             }
-            (
-                Shown::Picture(Pictured::Live {
-                    sink: old_sink,
-                    fit: old_fit,
-                    transform: old_transform,
-                    measured,
-                }),
-                Shown::Picture(Pictured::Live {
-                    sink: new_sink,
-                    fit: new_fit,
-                    transform: new_transform,
-                    ..
-                }),
-            ) => update_live_picture(
-                self.layout.aspect_fit.is_some(),
-                (old_sink, old_fit, old_transform, measured),
-                (new_sink, new_fit, new_transform),
-            ),
+            (Shown::Picture(old), Shown::Picture(new)) => {
+                update_picture(self.layout.aspect_fit.is_some(), old, new)
+            }
             (Shown::Centred(_), Shown::Centred(_)) => (false, false),
             (shown, new) => {
                 let changed = !shown.lays_out_as(&new);
@@ -825,6 +854,63 @@ fn update_stack<M>(
     *crossfade = *new_crossfade;
     *slide = *new_slide;
     Some((changed, dirty))
+}
+
+fn update_picture(has_aspect_fit: bool, old: &mut Pictured, new: Pictured) -> (bool, bool) {
+    match (old, new) {
+        (
+            Pictured::Live {
+                sink: old_sink,
+                fit: old_fit,
+                transform: old_transform,
+                measured,
+            },
+            Pictured::Live {
+                sink: new_sink,
+                fit: new_fit,
+                transform: new_transform,
+                ..
+            },
+        ) => update_live_picture(
+            has_aspect_fit,
+            (old_sink, old_fit, old_transform, measured),
+            (new_sink, new_fit, new_transform),
+        ),
+        (
+            Pictured::File {
+                path: old_path,
+                fitted: old_fitted,
+                measured,
+            },
+            Pictured::File {
+                path: new_path,
+                fitted: new_fitted,
+                ..
+            },
+        ) => update_file_picture((old_path, old_fitted, measured), (new_path, new_fitted)),
+        (old, new) => {
+            let changed = old.intrinsic_size() != new.intrinsic_size();
+            let dirty = *old != new;
+            *old = new;
+            (changed, dirty)
+        }
+    }
+}
+
+fn update_file_picture(
+    (old_path, old_fitted, measured): (&mut std::path::PathBuf, &mut bool, &mut Option<(u32, u32)>),
+    (new_path, new_fitted): (std::path::PathBuf, bool),
+) -> (bool, bool) {
+    let path_changed = *old_path != new_path;
+    let fitted_changed = *old_fitted != new_fitted;
+    let layout_changed = if path_changed {
+        *old_path = new_path;
+        measured.take().is_some()
+    } else {
+        false
+    };
+    *old_fitted = new_fitted;
+    (layout_changed, path_changed || fitted_changed)
 }
 
 fn update_live_picture(

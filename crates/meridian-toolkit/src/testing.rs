@@ -80,6 +80,11 @@ const PATIENCE: Duration = Duration::from_secs(5);
 const ROOM: (f32, f32) = (800.0, 600.0);
 /// How many rounds of updates telling more a settling takes at most.
 const ROUNDS: usize = 1000;
+/// Header read cap used by the headless test driver to resolve file picture
+/// dimensions for `aspect_fit` without full image decoding.
+const PICTURE_HEADER_LIMIT: u64 = 64 * 1024;
+/// Maximum post-allocate aspect-fit file picture sync rounds in tests.
+const MAX_ASPECT_SYNC_PASSES: usize = 4;
 
 /// A component run inside a test.
 pub struct Driver<C: Component> {
@@ -845,7 +850,8 @@ impl<C: Component + 'static> Driver<C> {
     fn relayout(&mut self, at: usize) {
         let laid = &mut self.surfaces[at];
         let (width, height) = laid.size;
-        laid.focus.allocate(
+        allocate_driver_surface(
+            &mut laid.focus,
             &mut laid.root,
             Place {
                 x: 0.0,
@@ -1459,7 +1465,8 @@ impl<C: Component + 'static> Driver<C> {
                 width,
                 height,
             });
-            laid.focus.allocate(
+            allocate_driver_surface(
+                &mut laid.focus,
                 &mut laid.root,
                 Place {
                     x: 0.0,
@@ -1954,27 +1961,67 @@ fn sync_popover_focus<M>(laid: &mut Laid<M>, told: &mut Vec<M>) {
     }
 }
 
+fn allocate_driver_surface<M>(
+    focus: &mut Focus,
+    root: &mut Node<M>,
+    place: Place,
+    typesetter: &mut Typesetter,
+) {
+    let _ = sync_driver_picture_aspect(root);
+    focus.allocate(root, place, typesetter);
+    for _ in 0..MAX_ASPECT_SYNC_PASSES {
+        if !sync_driver_picture_aspect(root) {
+            break;
+        }
+        focus.allocate(root, place, typesetter);
+    }
+}
+
+fn sync_driver_picture_aspect<M>(root: &mut Node<M>) -> bool {
+    if !root.holds.live_aspect {
+        return false;
+    }
+    root.sync_picture_aspect(&mut |path, _, _| read_picture_dimensions(path))
+}
+
+fn read_picture_dimensions(path: &std::path::Path) -> Option<(u32, u32)> {
+    use std::io::Read as _;
+
+    let file = std::fs::File::open(path).ok()?;
+    let mut header = Vec::new();
+    file.take(PICTURE_HEADER_LIMIT)
+        .read_to_end(&mut header)
+        .ok()?;
+    meridian_picture::dimensions(&header)
+}
+
 fn layout_popovers<M>(node: &mut Node<M>, typesetter: &mut Typesetter, ids: &mut Ids) {
     if let Some(popover) = &mut node.popover {
-        let width = popover
-            .root
-            .measure(crate::view::Axis::Across, None, typesetter)
-            .1
-            .max(1.0);
-        let height = popover
-            .root
-            .measure(crate::view::Axis::Down, Some(width), typesetter)
-            .1
-            .max(1.0);
-        popover.root.allocate_root(
-            Place {
-                x: 0.0,
-                y: 0.0,
-                width,
-                height,
-            },
-            typesetter,
-        );
+        let _ = sync_driver_picture_aspect(&mut popover.root);
+        for pass in 0..=MAX_ASPECT_SYNC_PASSES {
+            let width = popover
+                .root
+                .measure(crate::view::Axis::Across, None, typesetter)
+                .1
+                .max(1.0);
+            let height = popover
+                .root
+                .measure(crate::view::Axis::Down, Some(width), typesetter)
+                .1
+                .max(1.0);
+            popover.root.allocate_root(
+                Place {
+                    x: 0.0,
+                    y: 0.0,
+                    width,
+                    height,
+                },
+                typesetter,
+            );
+            if pass == MAX_ASPECT_SYNC_PASSES || !sync_driver_picture_aspect(&mut popover.root) {
+                break;
+            }
+        }
         unseen(&mut popover.root, typesetter, ids);
         layout_popovers(&mut popover.root, typesetter, ids);
     }
@@ -2637,5 +2684,150 @@ mod tests {
         assert_eq!(driver.raised_count(), 1);
         assert!(driver.raised_window("inspector"));
         assert!(!driver.raised_window("other"));
+    }
+
+    #[test]
+    fn driver_resolves_file_picture_aspect_fit_in_wide_and_narrow_panes() {
+        use std::path::PathBuf;
+
+        use crate::{Align, Placed, fitted_picture};
+
+        #[derive(Clone)]
+        enum Msg {
+            Placed(Placed),
+            SetPath(PathBuf),
+        }
+
+        struct PictureApp {
+            path: PathBuf,
+            placed: Option<Placed>,
+        }
+
+        impl App for PictureApp {
+            type Message = Msg;
+
+            fn update(&mut self, message: Msg) {
+                match message {
+                    Msg::Placed(placed) => self.placed = Some(placed),
+                    Msg::SetPath(path) => self.path = path,
+                }
+            }
+
+            fn body(&self, _: &Context) -> Body<Msg> {
+                Body::page(Page::new(
+                    fitted_picture(&self.path)
+                        .aspect_fit(280.0, 320.0)
+                        .align(Align::Start, Align::Start)
+                        .on_placed(Msg::Placed),
+                ))
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let photo = dir.path().join("landscape.png");
+        let file = std::fs::File::create(&photo).expect("create png");
+        let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), 600, 300);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()
+            .and_then(|mut writer| writer.write_image_data(&vec![0xFF; 600 * 300 * 4]))
+            .expect("write png");
+
+        let mut driver = AppDriver::with_size(600.0, 500.0, |_| PictureApp {
+            path: photo,
+            placed: None,
+        });
+        let wide = driver
+            .with(|app| app.placed)
+            .expect("placed in wide window");
+        assert_eq!((wide.width, wide.height), (280.0, 140.0));
+
+        driver.resize(200.0, 500.0);
+        let narrow = driver
+            .with(|app| app.placed)
+            .expect("placed in narrow window");
+        assert_eq!((narrow.width, narrow.height), (200.0, 100.0));
+
+        driver.send(Msg::SetPath(dir.path().join("missing.png")));
+        let missing = driver
+            .with(|app| app.placed)
+            .expect("placed for missing file");
+        assert_eq!((missing.width, missing.height), (0.0, 0.0));
+    }
+
+    #[test]
+    fn driver_resolves_file_picture_aspect_fit_inside_lazy_list_and_narrow_responsive() {
+        use std::path::PathBuf;
+
+        use crate::{
+            Align, Axis, Key, Widget, fitted_picture, lazy_list, responsive, scroll,
+            tree::{Node, Place},
+        };
+
+        fn find_place<M>(node: &Node<M>, key: Key) -> Option<Place> {
+            if node.key == Some(key) {
+                return Some(node.place);
+            }
+            node.children
+                .iter()
+                .filter(|child| node.shown.shows(child))
+                .find_map(|child| find_place(child, key))
+        }
+
+        struct LazyResponsiveApp {
+            photo: PathBuf,
+        }
+
+        impl App for LazyResponsiveApp {
+            type Message = ();
+
+            fn update(&mut self, (): ()) {}
+
+            fn body(&self, _: &Context) -> Body<()> {
+                let row_photo = self.photo.clone();
+                let list = scroll(
+                    Axis::Down,
+                    lazy_list(6, 140.0, move |at| {
+                        fitted_picture(&row_photo)
+                            .aspect_fit(280.0, 320.0)
+                            .align(Align::Start, Align::Start)
+                            .key(("row-pic", at))
+                    }),
+                )
+                .min_size(300.0, 300.0);
+                let switched = responsive(
+                    600.0,
+                    crate::overlay![
+                        fitted_picture(&self.photo)
+                            .aspect_fit(200.0, 200.0)
+                            .align(Align::Start, Align::Start)
+                            .key("narrow-pic")
+                    ],
+                    crate::empty().key("wide-placeholder"),
+                );
+                Body::page(Page::new(crate::column![switched, list]))
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let photo = dir.path().join("sample.png");
+        let file = std::fs::File::create(&photo).expect("create png");
+        let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), 600, 300);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()
+            .and_then(|mut writer| writer.write_image_data(&vec![0xFF; 600 * 300 * 4]))
+            .expect("write png");
+
+        let driver = AppDriver::with_size(400.0, 600.0, |_| LazyResponsiveApp { photo });
+        let root = &driver.0.surfaces[0].root;
+        let narrow = find_place(root, Key::of("narrow-pic")).expect("narrow responsive picture");
+        assert_eq!((narrow.width, narrow.height), (200.0, 100.0));
+        let row0 = find_place(root, Key::of(("row-pic", 0_usize))).expect("lazy row 0 picture");
+        assert_eq!((row0.width, row0.height), (280.0, 140.0));
+        let row1 = find_place(root, Key::of(("row-pic", 1_usize))).expect("lazy row 1 picture");
+        assert_eq!((row1.width, row1.height), (280.0, 140.0));
     }
 }

@@ -1370,13 +1370,13 @@ pub(crate) struct Path {
 
 #[derive(Debug, Clone)]
 pub(crate) enum Pictured {
-    File(PathBuf),
-    Whole(PathBuf),
-    /// Off-thread bounded-concurrency thumbnail scaled within `max_side`.
-    Thumbnail {
+    File {
         path: PathBuf,
-        max_side: u32,
+        fitted: bool,
+        measured: Option<(u32, u32)>,
     },
+    /// Off-thread bounded-concurrency thumbnail scaled within `max_side`.
+    Thumbnail { path: PathBuf, max_side: u32 },
     Bytes {
         bytes: std::sync::Arc<[u8]>,
         fitted: bool,
@@ -1413,7 +1413,8 @@ impl Pictured {
                     (w, h)
                 }
             }),
-            Self::File(_) | Self::Whole(_) | Self::Thumbnail { .. } => None,
+            Self::File { measured, .. } => *measured,
+            Self::Thumbnail { .. } => None,
         }
     }
 }
@@ -1421,7 +1422,18 @@ impl Pictured {
 impl PartialEq for Pictured {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::File(a), Self::File(b)) | (Self::Whole(a), Self::Whole(b)) => a == b,
+            (
+                Self::File {
+                    path: a,
+                    fitted: fa,
+                    ..
+                },
+                Self::File {
+                    path: b,
+                    fitted: fb,
+                    ..
+                },
+            ) => a == b && fa == fb,
             (
                 Self::Thumbnail {
                     path: a,

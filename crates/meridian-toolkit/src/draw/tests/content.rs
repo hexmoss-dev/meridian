@@ -933,3 +933,101 @@ fn picture_fade_on_load_fades_in_async_arrival_and_skips_first_frame_ready() {
         "image already ready on first draw does not fade: {ready_first:?}"
     );
 }
+
+#[test]
+fn file_picture_aspect_fit_syncs_dimensions_scales_and_tracks_updates() {
+    use std::path::Path;
+
+    let make = |path: &str| -> View<()> {
+        crate::fitted_picture(path)
+            .aspect_fit(280.0, 320.0)
+            .align(Align::Start, Align::Start)
+    };
+    let mut node = Node::<()>::new(make("/photo.png"));
+    let mut typesetter = Typesetter::default();
+    let wide = Place {
+        x: 0.0,
+        y: 0.0,
+        width: 500.0,
+        height: 500.0,
+    };
+    let narrow = Place {
+        x: 0.0,
+        y: 0.0,
+        width: 200.0,
+        height: 500.0,
+    };
+
+    assert!(node.holds.live_aspect);
+    node.allocate_root(wide, &mut typesetter);
+    assert_eq!((node.place.width, node.place.height), (0.0, 0.0));
+
+    let mut seen = Vec::new();
+    assert!(node.sync_picture_aspect(&mut |path, covering, bounds| {
+        seen.push((path.to_path_buf(), covering, bounds));
+        Some((1600, 800))
+    }));
+    assert_eq!(
+        seen,
+        vec![(Path::new("/photo.png").to_path_buf(), false, (280.0, 320.0))]
+    );
+    assert!(
+        !node.sync_picture_aspect(&mut |_, _, _| Some((1600, 800))),
+        "unchanged dimensions must not invalidate layout"
+    );
+
+    node.allocate_root(wide, &mut typesetter);
+    assert_eq!((node.place.width, node.place.height), (280.0, 140.0));
+    node.allocate_root(narrow, &mut typesetter);
+    assert_eq!((node.place.width, node.place.height), (200.0, 100.0));
+
+    let mut gone = Vec::new();
+    assert!(
+        !node.update(make("/photo.png"), &mut gone),
+        "rebuilding with the same file path must preserve measured dimensions"
+    );
+    node.allocate_root(narrow, &mut typesetter);
+    assert_eq!((node.place.width, node.place.height), (200.0, 100.0));
+
+    assert!(
+        node.update(make("/portrait.png"), &mut gone),
+        "changing the file path must reset measured dimensions and invalidate layout"
+    );
+    node.allocate_root(wide, &mut typesetter);
+    assert_eq!((node.place.width, node.place.height), (0.0, 0.0));
+
+    assert!(node.sync_picture_aspect(&mut |path, _, _| {
+        assert_eq!(path, Path::new("/portrait.png"));
+        Some((800, 1600))
+    }));
+    node.allocate_root(wide, &mut typesetter);
+    assert_eq!((node.place.width, node.place.height), (160.0, 320.0));
+
+    let mut cover = Node::<()>::new(picture("/cover.png").aspect_fit(280.0, 320.0));
+    assert!(cover.holds.live_aspect);
+    let mut cover_flag = None;
+    assert!(cover.sync_picture_aspect(&mut |_, covering, _| {
+        cover_flag = Some(covering);
+        Some((800, 400))
+    }));
+    assert_eq!(cover_flag, Some(true));
+
+    let stacked = crate::stack(
+        "active",
+        [
+            make("/shown.png").key("active"),
+            make("/hidden.png").key("inactive"),
+        ],
+    );
+    let mut stack_node = Node::<()>::new(View::from(stacked));
+    let mut visited = Vec::new();
+    assert!(stack_node.sync_picture_aspect(&mut |path, _, _| {
+        visited.push(path.to_path_buf());
+        Some((400, 200))
+    }));
+    assert_eq!(
+        visited,
+        vec![Path::new("/shown.png").to_path_buf()],
+        "sync_picture_aspect must skip hidden Stack children"
+    );
+}

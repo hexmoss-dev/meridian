@@ -500,7 +500,11 @@ pub fn desktop_icon<M>(icon: &meridian_desktop::Icon, size: impl Into<Length>) -
 /// `.min_size(...)` or `.expand()` so it does not collapse.
 #[track_caller]
 pub fn picture<M>(path: impl Into<PathBuf>) -> View<M> {
-    view(Kind::Picture(Pictured::File(path.into())))
+    view(Kind::Picture(Pictured::File {
+        path: path.into(),
+        fitted: false,
+        measured: None,
+    }))
 }
 
 /// The picture in the file at `path` whole, in its proportions, as large
@@ -508,7 +512,11 @@ pub fn picture<M>(path: impl Into<PathBuf>) -> View<M> {
 /// the view's are; nothing until it is read.
 #[track_caller]
 pub fn fitted_picture<M>(path: impl Into<PathBuf>) -> View<M> {
-    view(Kind::Picture(Pictured::Whole(path.into())))
+    view(Kind::Picture(Pictured::File {
+        path: path.into(),
+        fitted: true,
+        measured: None,
+    }))
 }
 
 /// An async off-thread thumbnail of the image at `path`, decoded within

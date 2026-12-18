@@ -1331,15 +1331,15 @@ pub(crate) struct Shown {
     asked_paths: HashMap<PathId, u64>,
     asked_thumbnails: HashSet<(PathId, u32)>,
     asked_bytes: HashSet<BytesKey>,
+    paths_changed: bool,
+    thumbnails_changed: bool,
+    bytes_changed: bool,
     shared: Weak<Shared>,
 }
 
 pub(crate) struct Asking<'a> {
     pictures: &'a mut Pictures,
     shown: &'a mut Shown,
-    paths_changed: bool,
-    thumbnails_changed: bool,
-    bytes_changed: bool,
 }
 
 impl draw::Pictures for Asking<'_> {
@@ -1353,7 +1353,7 @@ impl draw::Pictures for Asking<'_> {
         if let std::collections::hash_map::Entry::Vacant(entry) = self.shown.asked_paths.entry(id) {
             entry.insert(generation);
             if self.shown.paths.get(&id) != Some(&generation) {
-                self.paths_changed = true;
+                self.shown.paths_changed = true;
             }
         }
         picture
@@ -1362,7 +1362,7 @@ impl draw::Pictures for Asking<'_> {
     fn thumbnail(&mut self, path: &Path, max_side: u32) -> Option<(ImageId, (u32, u32))> {
         let (key, picture) = self.pictures.request_thumbnail_key(path, max_side)?;
         if self.shown.asked_thumbnails.insert(key) && !self.shown.thumbnails.contains(&key) {
-            self.thumbnails_changed = true;
+            self.shown.thumbnails_changed = true;
         }
         picture
     }
@@ -1375,7 +1375,7 @@ impl draw::Pictures for Asking<'_> {
     ) -> Option<(ImageId, (u32, u32))> {
         let (key, picture) = self.pictures.request_bytes(bytes, room, covering);
         if self.shown.asked_bytes.insert(key) && !self.shown.bytes.contains(&key) {
-            self.bytes_changed = true;
+            self.shown.bytes_changed = true;
         }
         picture
     }
@@ -1390,19 +1390,19 @@ impl Asking<'_> {
     }
 
     fn commit(&mut self) -> bool {
-        if self.paths_changed || self.shown.asked_paths.len() != self.shown.paths.len() {
+        if self.shown.paths_changed || self.shown.asked_paths.len() != self.shown.paths.len() {
             self.pictures
                 .shown(&self.shown.paths, &self.shown.asked_paths);
             std::mem::swap(&mut self.shown.paths, &mut self.shown.asked_paths);
         }
-        if self.thumbnails_changed
+        if self.shown.thumbnails_changed
             || self.shown.asked_thumbnails.len() != self.shown.thumbnails.len()
         {
             self.pictures
                 .shown_thumbnails(&self.shown.thumbnails, &self.shown.asked_thumbnails);
             std::mem::swap(&mut self.shown.thumbnails, &mut self.shown.asked_thumbnails);
         }
-        if self.bytes_changed || self.shown.asked_bytes.len() != self.shown.bytes.len() {
+        if self.shown.bytes_changed || self.shown.asked_bytes.len() != self.shown.bytes.len() {
             self.pictures
                 .shown_bytes(&self.shown.bytes, &self.shown.asked_bytes);
             std::mem::swap(&mut self.shown.bytes, &mut self.shown.asked_bytes);
@@ -1414,17 +1414,61 @@ impl Asking<'_> {
 }
 
 impl Shown {
-    pub(crate) fn begin<'a>(&'a mut self, pictures: &'a mut Pictures) -> Asking<'a> {
+    pub(crate) fn reset_asked(&mut self) {
         self.asked_paths.clear();
         self.asked_thumbnails.clear();
         self.asked_bytes.clear();
+        self.paths_changed = false;
+        self.thumbnails_changed = false;
+        self.bytes_changed = false;
+    }
+
+    pub(crate) fn ask_more<'a>(&'a mut self, pictures: &'a mut Pictures) -> Asking<'a> {
         Asking {
             pictures,
             shown: self,
-            paths_changed: false,
-            thumbnails_changed: false,
-            bytes_changed: false,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn begin<'a>(&'a mut self, pictures: &'a mut Pictures) -> Asking<'a> {
+        self.reset_asked();
+        self.ask_more(pictures)
+    }
+
+    pub(crate) fn preload_picture(
+        &mut self,
+        pictures: &mut Pictures,
+        display: &Display,
+        path: &Path,
+        room: (f32, f32),
+        covering: bool,
+    ) -> Option<(ImageId, (u32, u32))> {
+        let (id, generation, picture) = pictures.request_picture(path, room, covering);
+        if self.paths.get(&id) != Some(&generation) {
+            let previous = self.paths.insert(id, generation);
+            if let Some(prev_gen) = previous {
+                pictures.undrawn(id, prev_gen);
+                if let Some(kept) = pictures.pictures.entries.get_mut(&id)
+                    && kept.extra.generation == generation
+                {
+                    kept.extra.drawn += 1;
+                }
+            } else if let Some(kept) = pictures.pictures.entries.get_mut(&id) {
+                let was_unshown = kept.shown == 0;
+                kept.shown += 1;
+                if kept.extra.generation == generation {
+                    kept.extra.drawn += 1;
+                }
+                if was_unshown {
+                    pictures.pictures.claim_from_lru(&id);
+                }
+            }
+            if self.shared.strong_count() == 0 {
+                self.shared = Rc::downgrade(&display.0);
+            }
+        }
+        picture
     }
 }
 
@@ -1455,6 +1499,38 @@ impl Drop for Shown {
             pictures.shown_thumbnails(&self.thumbnails, &HashSet::new());
             pictures.shown_bytes(&self.bytes, &HashSet::new());
         }
+    }
+}
+
+#[cfg(test)]
+impl Pictures {
+    pub(crate) fn insert_test_read(
+        &mut self,
+        connection: &Connection,
+        path: &Path,
+        size: (u32, u32),
+    ) {
+        let _ = tests::insert_read_picture(
+            self,
+            connection,
+            path,
+            size,
+            (size.0 as usize) * (size.1 as usize) * 4,
+            false,
+        );
+    }
+
+    pub(crate) fn shown_count(&self, path: &Path) -> usize {
+        self.path_to_id
+            .get(path)
+            .and_then(|id| self.pictures.entries.get(id))
+            .map_or(0, |entry| entry.shown)
+    }
+
+    pub(crate) fn has_entry(&self, path: &Path) -> bool {
+        self.path_to_id
+            .get(path)
+            .is_some_and(|id| self.pictures.entries.contains_key(id))
     }
 }
 
@@ -1710,7 +1786,7 @@ mod tests {
         );
     }
 
-    fn insert_read_picture(
+    pub(super) fn insert_read_picture(
         pictures: &mut Pictures,
         connection: &Connection,
         path: &Path,
@@ -1759,7 +1835,7 @@ mod tests {
             let mut asking = shown.begin(&mut pictures);
             assert!(asking.picture(path_a, (64.0, 64.0), false).is_some());
             assert!(asking.picture(path_b, (64.0, 64.0), false).is_some());
-            assert!(asking.paths_changed);
+            assert!(asking.shown.paths_changed);
             asking.commit();
         }
         assert_eq!(pictures.pictures.entries[&id_a].shown, 1);
@@ -1773,7 +1849,7 @@ mod tests {
             let mut asking = shown.begin(&mut pictures);
             assert!(asking.picture(path_a, (64.0, 64.0), false).is_some());
             assert!(asking.picture(path_b, (64.0, 64.0), false).is_some());
-            assert!(!asking.paths_changed);
+            assert!(!asking.shown.paths_changed);
             asking.commit();
             if frame == 0 {
                 steady_capacity = shown.asked_paths.capacity();
@@ -1809,7 +1885,7 @@ mod tests {
             let mut asking = shown.begin(&mut pictures);
             assert!(asking.picture(path_a, (64.0, 64.0), false).is_some());
             assert!(asking.picture(path_b, (64.0, 64.0), false).is_some());
-            assert!(asking.paths_changed);
+            assert!(asking.shown.paths_changed);
             asking.commit();
         }
         assert_eq!(pictures.pictures.entries[&id_a].shown, 1);
@@ -1912,8 +1988,8 @@ mod tests {
             assert!(asking.picture(path, (32.0, 32.0), false).is_some());
             let _ = asking.thumbnail(path, 64);
             let _ = asking.thumbnail(path, 128);
-            assert!(!asking.paths_changed);
-            assert!(!asking.thumbnails_changed);
+            assert!(!asking.shown.paths_changed);
+            assert!(!asking.shown.thumbnails_changed);
             asking.commit();
         }
 

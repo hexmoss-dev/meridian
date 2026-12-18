@@ -21,7 +21,7 @@ use super::{ClosingPopup, Drawn, Heard, KeysHeld, On, Popup, describe::placement
 use crate::{
     controls,
     display::Display,
-    draw::{DrawMode, Drawing, Fade},
+    draw::{DrawMode, Drawing, Fade, Pictures as _},
     focus,
     focus::Clip,
     input,
@@ -945,23 +945,7 @@ impl Drawn {
         if self.keys == KeysHeld::ForDrawing {
             self.keys = KeysHeld::Drawn;
         }
-        self.focus.allocate(root, on.content, typesetter);
-        if let Some(layer) = on.solid {
-            let mut solid = Vec::new();
-            input::solid(root, Frame::SURFACE, &mut solid);
-            layer.reach_solid(solid);
-        }
-        self.fingers.mark(root);
-        self.focus.mark(root);
-        self.focus.set_touch_viewport(meridian_canvas::Rect {
-            x: on.content.x,
-            y: on.content.y,
-            width: on.content.width,
-            height: on.content.height,
-        });
-        if self.text_input.tell(root, &self.focus, typesetter) {
-            display.flush();
-        }
+        self.prepare_frame(&on, root, display, typesetter);
         let mut edits = Vec::new();
         if self.size != Some(on.size) {
             edits.push(Edit::Size { width, height });
@@ -970,7 +954,7 @@ impl Drawn {
         let faded = {
             let mut fonts = display.shared().fonts.borrow_mut();
             let mut pictures = display.shared().pictures.borrow_mut();
-            let mut asking = self.pictures.begin(&mut pictures);
+            let mut asking = self.pictures.ask_more(&mut pictures);
             let scheme_changed = self.style.is_some_and(|was| was.scheme != style.scheme);
             let mut drawing = Drawing {
                 typesetter: &mut *typesetter,
@@ -1033,8 +1017,75 @@ impl Drawn {
             .set_text_loupe(on.shows.then(|| self.focus.text_loupe()).flatten());
         self.ids.sent();
         self.content_origin = (on.content.x, on.content.y);
-        self.popovers(on.parent, on.content, root, display, typesetter, style);
+        self.popovers(
+            on.parent,
+            on.content,
+            on.surface.scale(),
+            root,
+            display,
+            typesetter,
+            style,
+        );
         faded
+    }
+
+    fn prepare_frame<M>(
+        &mut self,
+        on: &On<'_>,
+        root: &mut Node<M>,
+        display: &Display,
+        typesetter: &mut Typesetter,
+    ) {
+        self.allocate_with_file_pictures(on, root, display, typesetter);
+        if let Some(layer) = on.solid {
+            let mut solid = Vec::new();
+            input::solid(root, Frame::SURFACE, &mut solid);
+            layer.reach_solid(solid);
+        }
+        self.fingers.mark(root);
+        self.focus.mark(root);
+        self.focus.set_touch_viewport(meridian_canvas::Rect {
+            x: on.content.x,
+            y: on.content.y,
+            width: on.content.width,
+            height: on.content.height,
+        });
+        if self.text_input.tell(root, &self.focus, typesetter) {
+            display.flush();
+        }
+    }
+
+    fn allocate_with_file_pictures<M>(
+        &mut self,
+        on: &On<'_>,
+        root: &mut Node<M>,
+        display: &Display,
+        typesetter: &mut Typesetter,
+    ) {
+        let content_size = (on.content.width, on.content.height);
+        let scale = on.surface.scale();
+        sync_cached_file_pictures(root, display);
+        self.focus.allocate(root, on.content, typesetter);
+        for pass in 0..=MAX_ASPECT_SYNC_PASSES {
+            self.pictures.reset_asked();
+            if !root.holds.live_aspect {
+                break;
+            }
+            let can_relayout = pass < MAX_ASPECT_SYNC_PASSES;
+            let synced = {
+                let mut pictures = display.shared().pictures.borrow_mut();
+                let mut asking = self.pictures.ask_more(&mut pictures);
+                let synced = sync_file_pictures(root, &mut asking, content_size, scale);
+                if synced && can_relayout {
+                    asking.finish(display);
+                }
+                synced
+            };
+            if !synced || !can_relayout {
+                break;
+            }
+            self.focus.allocate(root, on.content, typesetter);
+        }
     }
 
     fn tooltips<M: 'static>(&mut self, root: &mut Node<M>, style: &Style) {
@@ -1044,10 +1095,15 @@ impl Drawn {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "popover pass takes parent context, layout bounds, scale, and draw state"
+    )]
     fn popovers<M: 'static>(
         &mut self,
         parent: Option<Parent<'_>>,
         content: Place,
+        scale: f32,
         root: &mut Node<M>,
         display: &Display,
         typesetter: &mut Typesetter,
@@ -1085,6 +1141,7 @@ impl Drawn {
             typesetter,
             style,
             parent_size: (content.width.round() as i32, content.height.round() as i32),
+            scale,
         };
         for (anchor, rect) in anchors {
             self.draw_popover(parent, root, anchor, rect, &mut ctx);
@@ -1100,8 +1157,19 @@ impl Drawn {
         popover: &mut Popover<M>,
         ctx: &mut DrawContext<'_>,
     ) -> (&mut Popup, Placement) {
+        let fallback_size = (
+            ctx.parent_size.0.max(1) as f32,
+            ctx.parent_size.1.max(1) as f32,
+        );
         if let Some(at) = self.popups.iter().position(|popup| popup.anchor == anchor) {
             let popup = &mut self.popups[at];
+            sync_popover_pictures(
+                &mut popover.root,
+                &mut popup.drawn.pictures,
+                ctx.display,
+                fallback_size,
+                popup.surface.scale(),
+            );
             let placement = placement(
                 popover,
                 rect,
@@ -1115,6 +1183,14 @@ impl Drawn {
             }
             return (popup, placement);
         }
+        let mut preloaded = crate::picture::Shown::default();
+        sync_popover_pictures(
+            &mut popover.root,
+            &mut preloaded,
+            ctx.display,
+            fallback_size,
+            ctx.scale,
+        );
         let dismissible = popover.options.dismissed.is_some() || popover.options.owned;
         let touch_finger = (dismissible && !popover.options.passive)
             .then(|| {
@@ -1127,7 +1203,7 @@ impl Drawn {
         let deferred_touch = touch_finger
             .filter(|&finger| self.fingers.is_pressed(finger) && !self.fingers.moved_away(finger));
         let placement = placement(popover, rect, ctx.parent_size, ctx.typesetter, touch_placed);
-        let opened = Popup::new(
+        let mut opened = Popup::new(
             anchor,
             placement,
             popover,
@@ -1135,6 +1211,7 @@ impl Drawn {
             deferred_touch,
             touch_placed,
         );
+        opened.drawn.pictures = preloaded;
         self.popups.push(opened);
         (self.popups.last_mut().expect("just pushed"), placement)
     }
@@ -1210,6 +1287,67 @@ struct DrawContext<'a> {
     typesetter: &'a mut Typesetter,
     style: &'a Style,
     parent_size: (i32, i32),
+    scale: f32,
+}
+
+/// Maximum post-allocate aspect-fit file picture sync rounds per frame.
+const MAX_ASPECT_SYNC_PASSES: usize = 4;
+
+fn sync_cached_file_pictures<M>(root: &mut Node<M>, display: &Display) {
+    if !root.holds.live_aspect {
+        return;
+    }
+    let _ = root.sync_picture_aspect(&mut |path, _, _| display.picture_size(path));
+}
+
+fn picture_query_room((max_w, max_h): (f32, f32), fallback: (f32, f32), scale: f32) -> (f32, f32) {
+    let room_w = if max_w.is_finite() { max_w } else { fallback.0 };
+    let room_h = if max_h.is_finite() { max_h } else { fallback.1 };
+    (room_w * scale, room_h * scale)
+}
+
+fn sync_file_pictures<M>(
+    root: &mut Node<M>,
+    asking: &mut crate::picture::Asking<'_>,
+    content_size: (f32, f32),
+    scale: f32,
+) -> bool {
+    if !root.holds.live_aspect {
+        return false;
+    }
+    root.sync_picture_aspect(&mut |path, covering, bounds| {
+        asking
+            .picture(
+                path,
+                picture_query_room(bounds, content_size, scale),
+                covering,
+            )
+            .map(|(_, size)| size)
+    })
+}
+
+fn sync_popover_pictures<M>(
+    root: &mut Node<M>,
+    shown: &mut crate::picture::Shown,
+    display: &Display,
+    fallback_size: (f32, f32),
+    scale: f32,
+) {
+    if !root.holds.live_aspect {
+        return;
+    }
+    let mut pictures = display.shared().pictures.borrow_mut();
+    root.sync_picture_aspect(&mut |path, covering, bounds| {
+        shown
+            .preload_picture(
+                &mut pictures,
+                display,
+                path,
+                picture_query_room(bounds, fallback_size, scale),
+                covering,
+            )
+            .map(|(_, size)| size)
+    });
 }
 
 impl Popup {
@@ -2679,6 +2817,303 @@ mod submenu_tests {
         );
 
         drop(shown);
+        drop(display);
+        server.join().expect("server thread");
+    }
+
+    #[test]
+    fn lazy_list_builder_can_borrow_display_pictures_and_resolves_file_aspect_fit_in_draw() {
+        use std::{cell::Cell, path::PathBuf, rc::Rc};
+
+        use meridian_style::{Choices, Style};
+        use meridian_text::Typesetter;
+
+        use crate::{
+            Align, WidgetLayout,
+            app::{Drawn, On},
+            display::Display,
+            focus::touch_tests::spawn_loupe_stub_server,
+            surface::{WindowOptions, WindowSurface},
+            tree::{Node, Place},
+            view::{Axis, View, fitted_picture, lazy_list, scroll},
+        };
+
+        let _loop = meridian_loop::Loop::new().expect("loop");
+        let (client, _, server) = spawn_loupe_stub_server(13);
+        let display = Display::from_socket(client).expect("display");
+        let photo = PathBuf::from("/cached-lazy-photo.png");
+        let kept_path = PathBuf::from("/transient-kept.png");
+        display.shared().pictures.borrow_mut().insert_test_read(
+            display.connection(),
+            &photo,
+            (1600, 800),
+        );
+        display.shared().pictures.borrow_mut().insert_test_read(
+            display.connection(),
+            &kept_path,
+            (64, 64),
+        );
+
+        let options = WindowOptions::default().size(440, 320);
+        let window = WindowSurface::new(&display, &options, (0, 0), (0, 0), None);
+        let style = Style::new(Choices::default());
+        let mut typesetter = Typesetter::default();
+
+        let builder_display = display.clone();
+        let builder_photo = photo.clone();
+        let builder_kept = kept_path.clone();
+        let queried_size = Rc::new(Cell::new(None));
+        let queried_out = Rc::clone(&queried_size);
+        let list = scroll(
+            Axis::Down,
+            lazy_list(1, 140.0, move |_| {
+                queried_out.set(builder_display.picture_size(&builder_photo));
+                let kept = builder_display.read_picture(&builder_kept, |_| {});
+                drop(kept);
+                fitted_picture(&builder_photo)
+                    .aspect_fit(280.0, 320.0)
+                    .align(Align::Start, Align::Start)
+            }),
+        );
+        let mut root = Node::new(View::<()>::from(list));
+        let area = Place {
+            x: 0.0,
+            y: 0.0,
+            width: 440.0,
+            height: 320.0,
+        };
+        let mut drawn = Drawn::default();
+        let mut gone = Vec::new();
+        let on = On {
+            surface: &window,
+            parent: None,
+            size: (440, 320),
+            content: area,
+            solid: None,
+            shows: true,
+            track_arrivals: false,
+            snap_layout: false,
+        };
+        let _ = drawn.draw(
+            on,
+            &mut root,
+            &mut gone,
+            None,
+            &display,
+            &mut typesetter,
+            &style,
+        );
+
+        assert_eq!(queried_size.get(), Some((1600, 800)));
+        let pic = &root.children[0].children[0];
+        assert_eq!(
+            (pic.place.width, pic.place.height),
+            (280.0, 140.0),
+            "newly materialized lazy_list file picture must sync and allocate on first draw"
+        );
+
+        drop(drawn);
+        drop(root);
+        drop(window);
+        drop(display);
+        server.join().expect("server thread");
+    }
+
+    #[test]
+    fn lazy_list_multi_row_file_aspect_fit_converges_without_evicting_top_rows() {
+        use std::path::PathBuf;
+
+        use meridian_style::{Choices, Style};
+        use meridian_text::Typesetter;
+
+        use crate::{
+            Align, WidgetLayout,
+            app::{Drawn, On},
+            display::Display,
+            focus::touch_tests::spawn_loupe_stub_server,
+            surface::{WindowOptions, WindowSurface},
+            tree::{Node, Place, Shown},
+            view::{Axis, View, fitted_picture, lazy_list, scroll},
+        };
+
+        let _loop = meridian_loop::Loop::new().expect("loop");
+        let (client, _, server) = spawn_loupe_stub_server(13);
+        let display = Display::from_socket(client).expect("display");
+        let photo = PathBuf::from("/cached-multi-row.png");
+        display.shared().pictures.borrow_mut().insert_test_read(
+            display.connection(),
+            &photo,
+            (1600, 800),
+        );
+
+        let options = WindowOptions::default().size(440, 320);
+        let window = WindowSurface::new(&display, &options, (0, 0), (0, 0), None);
+        let style = Style::new(Choices::default());
+        let mut typesetter = Typesetter::default();
+
+        let row_photo = photo.clone();
+        let list = scroll(
+            Axis::Down,
+            lazy_list(10, 140.0, move |_| {
+                fitted_picture(&row_photo)
+                    .aspect_fit(280.0, 320.0)
+                    .align(Align::Start, Align::Start)
+            }),
+        );
+        let mut root = Node::new(View::<()>::from(list));
+        let area = Place {
+            x: 0.0,
+            y: 0.0,
+            width: 440.0,
+            height: 320.0,
+        };
+        let mut drawn = Drawn::default();
+        let mut gone = Vec::new();
+        let on = On {
+            surface: &window,
+            parent: None,
+            size: (440, 320),
+            content: area,
+            solid: None,
+            shows: true,
+            track_arrivals: false,
+            snap_layout: false,
+        };
+        let _ = drawn.draw(
+            on,
+            &mut root,
+            &mut gone,
+            None,
+            &display,
+            &mut typesetter,
+            &style,
+        );
+
+        let lazy_node = &root.children[0];
+        let Shown::LazyList(lazy) = &lazy_node.shown else {
+            panic!("expected LazyList");
+        };
+        assert_eq!(
+            lazy.built.first().copied(),
+            Some(0),
+            "top row must not be evicted before aspect sync: built={:?}",
+            lazy.built
+        );
+        assert!(lazy.built.len() >= 3);
+        for (slot, row_node) in lazy_node.children.iter().enumerate() {
+            assert_eq!(
+                (row_node.place.width, row_node.place.height),
+                (280.0, 140.0),
+                "materialized row {slot} must converge to resolved aspect_fit size"
+            );
+            assert_eq!(row_node.place.y, slot as f32 * 140.0);
+        }
+
+        drop(drawn);
+        drop(root);
+        drop(window);
+        drop(display);
+        server.join().expect("server thread");
+    }
+
+    #[test]
+    fn narrow_responsive_does_not_pin_or_decode_hidden_wide_file_picture() {
+        use std::path::PathBuf;
+
+        use meridian_style::{Choices, Style};
+        use meridian_text::Typesetter;
+
+        use crate::{
+            Align, WidgetLayout,
+            app::{Drawn, On},
+            display::Display,
+            focus::touch_tests::spawn_loupe_stub_server,
+            surface::{WindowOptions, WindowSurface},
+            tree::{Node, Place},
+            view::{View, fitted_picture, responsive},
+        };
+
+        let _loop = meridian_loop::Loop::new().expect("loop");
+        let (client, _, server) = spawn_loupe_stub_server(13);
+        let display = Display::from_socket(client).expect("display");
+        let narrow_photo = PathBuf::from("/narrow-photo.png");
+        let cached_wide = PathBuf::from("/cached-wide-photo.png");
+        let uncached_wide = PathBuf::from("/uncached-wide-photo.png");
+        display.shared().pictures.borrow_mut().insert_test_read(
+            display.connection(),
+            &narrow_photo,
+            (800, 400),
+        );
+        display.shared().pictures.borrow_mut().insert_test_read(
+            display.connection(),
+            &cached_wide,
+            (1600, 800),
+        );
+
+        let options = WindowOptions::default().size(400, 300);
+        let window = WindowSurface::new(&display, &options, (0, 0), (0, 0), None);
+        let style = Style::new(Choices::default());
+        let mut typesetter = Typesetter::default();
+
+        let view: View<()> = responsive(
+            600.0,
+            fitted_picture(&narrow_photo)
+                .aspect_fit(200.0, 200.0)
+                .align(Align::Start, Align::Start),
+            crate::column![
+                fitted_picture(&cached_wide).aspect_fit(400.0, 300.0),
+                fitted_picture(&uncached_wide).aspect_fit(400.0, 300.0),
+            ],
+        );
+        let mut root = Node::new(view);
+        let mut drawn = Drawn::default();
+        let mut gone = Vec::new();
+        let on = On {
+            surface: &window,
+            parent: None,
+            size: (400, 300),
+            content: Place {
+                x: 0.0,
+                y: 0.0,
+                width: 400.0,
+                height: 300.0,
+            },
+            solid: None,
+            shows: true,
+            track_arrivals: false,
+            snap_layout: false,
+        };
+        let _ = drawn.draw(
+            on,
+            &mut root,
+            &mut gone,
+            None,
+            &display,
+            &mut typesetter,
+            &style,
+        );
+
+        let narrow_child = &root.children[0];
+        assert_eq!(
+            (narrow_child.place.width, narrow_child.place.height),
+            (200.0, 100.0)
+        );
+        let pictures = display.shared().pictures.borrow();
+        assert_eq!(pictures.shown_count(&narrow_photo), 1);
+        assert_eq!(
+            pictures.shown_count(&cached_wide),
+            0,
+            "hidden wide responsive branch picture must not be pinned"
+        );
+        assert!(
+            !pictures.has_entry(&uncached_wide),
+            "hidden wide responsive branch picture must not start decoding"
+        );
+        drop(pictures);
+
+        drop(drawn);
+        drop(root);
+        drop(window);
         drop(display);
         server.join().expect("server thread");
     }
