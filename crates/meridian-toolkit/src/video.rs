@@ -197,6 +197,7 @@ struct VideoPlayerInner {
     media_name: String,
     inhibitor: Arc<inhibit::SleepInhibitor>,
     metadata: Arc<Mutex<(VideoMetadata, u64)>>,
+    mpris_raise: Arc<Mutex<Option<mpris::RaiseCallback>>>,
     mpris: RefCell<Option<mpris::MprisHandle>>,
     controls: RefCell<controls::ControlsAutoHide>,
     #[cfg(feature = "streaming")]
@@ -238,6 +239,7 @@ impl VideoPlayerInner {
             media_name,
             inhibitor,
             metadata: Arc::new(Mutex::new((VideoMetadata::default(), 0))),
+            mpris_raise: Arc::new(Mutex::new(None)),
             mpris: RefCell::new(None),
             controls: RefCell::new(controls::ControlsAutoHide::new()),
             #[cfg(feature = "streaming")]
@@ -375,6 +377,7 @@ impl VideoPlayerInner {
             commands: Arc::clone(&self.commands),
             inhibitor: Arc::clone(&self.inhibitor),
             metadata: Arc::clone(&self.metadata),
+            on_raise: Arc::clone(&self.mpris_raise),
             media_name: self.media_name.clone(),
         }
     }
@@ -903,6 +906,19 @@ impl VideoPlayer {
         *self.0.mpris.borrow_mut() = None;
         let (handle, _) = mpris::MprisHandle::start(self.0.mpris_context(), identity, None);
         *self.0.mpris.borrow_mut() = Some(handle);
+    }
+
+    /// Registers a callback invoked when a session controller calls
+    /// `org.mpris.MediaPlayer2.Raise`, flipping `CanRaise` to `true`.
+    /// Typically forwards a message via [`crate::RemoteSender`] so the app can
+    /// call [`crate::Sender::raise`] on the main loop.
+    pub fn set_mpris_raise(&self, on_raise: impl Fn() + Send + Sync + 'static) {
+        *self
+            .0
+            .mpris_raise
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(on_raise));
+        self.0.shared.signal();
     }
 
     /// Sets track metadata advertised over MPRIS (`xesam:title`, `xesam:artist`,

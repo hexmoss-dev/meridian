@@ -102,11 +102,14 @@ impl VideoMetadata {
     }
 }
 
+pub(super) type RaiseCallback = Arc<dyn Fn() + Send + Sync>;
+
 pub(super) struct MprisContext {
     pub shared: Arc<SharedState>,
     pub commands: Arc<Mutex<Sender<Command>>>,
     pub inhibitor: Arc<SleepInhibitor>,
     pub metadata: Arc<Mutex<(VideoMetadata, u64)>>,
+    pub on_raise: Arc<Mutex<Option<RaiseCallback>>>,
     pub media_name: String,
 }
 
@@ -222,11 +225,18 @@ impl MprisState {
             .unwrap_or_else(PoisonError::into_inner)
             .1;
         let duration_ms = self.context.shared.duration_ms.load(Ordering::Acquire);
+        let can_raise = self
+            .context
+            .on_raise
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some();
         MprisSnapshot {
             status: self.playback_status(),
             rate_bits: self.context.shared.rate_bits.load(Ordering::Acquire),
             volume_bits: self.context.shared.volume_bits.load(Ordering::Acquire),
             can_seek: duration_ms > 0,
+            can_raise,
             duration_ms,
             metadata_gen,
         }
@@ -239,18 +249,28 @@ struct MprisSnapshot {
     rate_bits: u32,
     volume_bits: u32,
     can_seek: bool,
+    can_raise: bool,
     duration_ms: u64,
     metadata_gen: u64,
 }
 
 struct RootIface {
     identity: MprisIdentity,
+    on_raise: Arc<Mutex<Option<RaiseCallback>>>,
 }
 
 #[zbus::interface(name = "org.mpris.MediaPlayer2")]
 impl RootIface {
-    #[expect(clippy::unused_self, reason = "zbus::interface requires &self")]
-    fn raise(&self) {}
+    fn raise(&self) {
+        let callback = self
+            .on_raise
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(callback) = callback {
+            callback();
+        }
+    }
 
     #[expect(clippy::unused_self, reason = "zbus::interface requires &self")]
     fn quit(&self) {}
@@ -262,9 +282,11 @@ impl RootIface {
     }
 
     #[zbus(property)]
-    #[expect(clippy::unused_self, reason = "zbus::interface requires &self")]
     fn can_raise(&self) -> bool {
-        false
+        self.on_raise
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
     }
 
     #[zbus(property)]
@@ -576,6 +598,7 @@ async fn register_interfaces(
 ) -> bool {
     let root = RootIface {
         identity: state.identity.clone(),
+        on_raise: Arc::clone(&state.context.on_raise),
     };
     let player = PlayerIface {
         state: Arc::clone(state),
@@ -608,6 +631,15 @@ async fn unregister_interfaces(bus: &zbus::Connection, bus_name: &str) {
 async fn emit_property_changes(bus: &zbus::Connection, prev: MprisSnapshot, next: MprisSnapshot) {
     if prev == next {
         return;
+    }
+    if prev.can_raise != next.can_raise
+        && let Ok(root) = bus
+            .object_server()
+            .interface::<_, RootIface>(MPRIS_PATH)
+            .await
+    {
+        let guard = root.get().await;
+        let _ = guard.can_raise_changed(root.signal_emitter()).await;
     }
     let Ok(iface) = bus
         .object_server()
@@ -699,11 +731,13 @@ mod tests {
             Arc::clone(&shared),
             "TestApp".to_owned(),
         ));
+        let on_raise = Arc::new(Mutex::new(None));
         let context = MprisContext {
-            shared,
+            shared: Arc::clone(&shared),
             commands: Arc::new(Mutex::new(cmd_tx)),
             inhibitor,
             metadata: Arc::new(Mutex::new((VideoMetadata::new(), 0))),
+            on_raise: Arc::clone(&on_raise),
             media_name: "Test".to_owned(),
         };
         let (handle, bus_name) = MprisHandle::start(
@@ -727,6 +761,21 @@ mod tests {
                 conn.executor().tick().await;
             }
         });
+
+        let root_iface = zbus::block_on(conn.object_server().interface::<_, RootIface>(MPRIS_PATH))
+            .expect("root iface registered");
+        assert!(!zbus::block_on(async {
+            root_iface.get().await.can_raise()
+        }));
+
+        let raised = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&raised);
+        *on_raise.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(Arc::new(move || flag.store(true, Ordering::Release)));
+        shared.signal();
+        assert!(zbus::block_on(async { root_iface.get().await.can_raise() }));
+        zbus::block_on(async { root_iface.get().await.raise() });
+        assert!(raised.load(Ordering::Acquire), "Raise must invoke callback");
 
         drop(handle);
         let release_deadline = std::time::Instant::now() + Duration::from_secs(5);
