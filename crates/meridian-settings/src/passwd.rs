@@ -46,7 +46,7 @@ pub fn change(current: &str, new: &str) -> Changed {
 
 fn run(current: &str, new: &str) -> io::Result<Changed> {
     let program = std::env::var_os(PROGRAM_VARIABLE).unwrap_or_else(|| OsString::from("passwd"));
-    run_with(&program, current, new, PATIENCE)
+    run_with_killer(&program, &[], current, new, PATIENCE, true)
 }
 
 fn has_line_break_or_nul(value: &str) -> bool {
@@ -55,13 +55,10 @@ fn has_line_break_or_nul(value: &str) -> bool {
         .any(|byte| matches!(byte, b'\n' | b'\r' | b'\0'))
 }
 
-fn run_with(program: &OsStr, current: &str, new: &str, patience: Duration) -> io::Result<Changed> {
-    run_with_killer(program, current, new, patience, true)
-}
-
-fn spawn_passwd(program: &OsStr) -> io::Result<ChildGuard> {
+fn spawn_passwd(program: &OsStr, args: &[&OsStr]) -> io::Result<ChildGuard> {
     let (main, terminal) = terminal()?;
     let child = Command::new(program)
+        .args(args)
         .env_clear()
         .env("LC_ALL", "C")
         .env("PATH", "/usr/bin:/bin")
@@ -78,6 +75,7 @@ fn spawn_passwd(program: &OsStr) -> io::Result<ChildGuard> {
 
 fn run_with_killer(
     program: &OsStr,
+    args: &[&OsStr],
     current: &str,
     new: &str,
     patience: Duration,
@@ -89,7 +87,7 @@ fn run_with_killer(
             "password cannot contain line breaks or NUL",
         ));
     }
-    let mut child = spawn_passwd(program)?;
+    let mut child = spawn_passwd(program, args)?;
     let mut said = Said::default();
     let answered = loop {
         let Some(prompt) = said.prompt(child.main(), patience)? else {
@@ -249,26 +247,34 @@ impl Said {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+    use std::{fs, path::Path};
 
     use super::*;
+
+    fn run_shell(
+        script: &str,
+        current: &str,
+        new: &str,
+        patience: Duration,
+        kill_on_abort: bool,
+    ) -> io::Result<Changed> {
+        run_with_killer(
+            OsStr::new("sh"),
+            &[OsStr::new("-c"), OsStr::new(script)],
+            current,
+            new,
+            patience,
+            kill_on_abort,
+        )
+    }
 
     #[test]
     fn timed_out_passwd_child_is_killed_and_reaped() {
         let folder = tempfile::tempdir().expect("temp folder");
         let pid_file = folder.path().join("pid");
-        let script = folder.path().join("fake-passwd");
-        fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\necho $$ > \"{}\"\nexec sleep 60\n",
-                pid_file.display()
-            ),
-        )
-        .expect("script written");
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("script executable");
+        let script = format!("echo $$ > \"{}\"\nexec sleep 60\n", pid_file.display());
 
-        let outcome = run_with(script.as_os_str(), "old", "new", Duration::from_millis(300));
+        let outcome = run_shell(&script, "old", "new", Duration::from_millis(300), true);
         assert_eq!(
             outcome.expect_err("stalled child times out").kind(),
             io::ErrorKind::TimedOut
@@ -293,17 +299,14 @@ mod tests {
     fn passwords_with_line_breaks_or_nul_are_rejected_before_spawning() {
         let folder = tempfile::tempdir().expect("temp folder");
         let ran = folder.path().join("ran");
-        let script = folder.path().join("fake-passwd");
-        fs::write(&script, format!("#!/bin/sh\ntouch \"{}\"\n", ran.display()))
-            .expect("script written");
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("script executable");
+        let script = format!("touch \"{}\"\n", ran.display());
 
         for (current, new) in [
             ("old\ninjected", "new"),
             ("old", "new\rinjected"),
             ("old", "new\0injected"),
         ] {
-            let error = run_with(script.as_os_str(), current, new, Duration::from_secs(2))
+            let error = run_shell(&script, current, new, Duration::from_secs(2), true)
                 .expect_err("control characters must be rejected");
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         }
@@ -317,36 +320,22 @@ mod tests {
     fn refused_passwd_exits_on_pty_eof_without_needing_kill() {
         let folder = tempfile::tempdir().expect("temp folder");
         let pid_file = folder.path().join("pid");
-        let script = folder.path().join("fake-passwd");
-        fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\n\
-                 trap '' HUP\n\
-                 echo $$ > \"{}\"\n\
-                 printf 'Current password: '\n\
-                 IFS= read -r _ || exit 1\n\
-                 printf '\\nNew password: '\n\
-                 IFS= read -r _ || exit 1\n\
-                 printf '\\nBAD PASSWORD: too short\\nNew password: '\n\
-                 IFS= read -r _ || exit 1\n\
-                 exit 1\n",
-                pid_file.display()
-            ),
-        )
-        .expect("script written");
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("script executable");
+        let script = format!(
+            "trap '' HUP\n\
+             echo $$ > \"{}\"\n\
+             printf 'Current password: '\n\
+             IFS= read -r _ || exit 1\n\
+             printf '\\nNew password: '\n\
+             IFS= read -r _ || exit 1\n\
+             printf '\\nBAD PASSWORD: too short\\nNew password: '\n\
+             IFS= read -r _ || exit 1\n\
+             exit 1\n",
+            pid_file.display()
+        );
 
         let (done_tx, done_rx) = std::sync::mpsc::channel();
-        let script_path = script.clone();
         let worker = std::thread::spawn(move || {
-            let outcome = run_with_killer(
-                script_path.as_os_str(),
-                "old",
-                "short",
-                Duration::from_secs(2),
-                false,
-            );
+            let outcome = run_shell(&script, "old", "short", Duration::from_secs(2), false);
             let _ = done_tx.send(outcome);
         });
 
