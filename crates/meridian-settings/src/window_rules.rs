@@ -744,48 +744,53 @@ fn picks(windows: Option<&[OpenWindow]>) -> View<Shown> {
                 ..Insets::default()
             })
             .into(),
-        Some(windows) => column(windows.iter().map(|window| {
-            let title = if window.title.is_empty() {
-                window.app_id.clone()
-            } else {
-                window.title.clone()
-            };
-            let subtitle = if window.tag.is_empty() {
-                window.app_id.clone()
-            } else {
-                tr!("app-tagged-tag", app = &window.app_id, tag = &window.tag)
-            };
-            overlay![
-                column![
-                    label(title.clone())
-                        .ellipsize()
-                        .align(Align::Start, Align::Center),
-                    label(subtitle.clone())
-                        .font(meridian_toolkit::Font::SMALL)
-                        .opacity(DIM)
-                        .ellipsize()
-                        .align(Align::Start, Align::Center),
+        Some(windows) => {
+            let metrics = meridian_toolkit::density_metrics();
+            let row_height = metrics.row_height + 6.0;
+            let row_radius = metrics.small_button_radius;
+            column(windows.iter().map(|window| {
+                let title = if window.title.is_empty() {
+                    window.app_id.clone()
+                } else {
+                    window.title.clone()
+                };
+                let subtitle = if window.tag.is_empty() {
+                    window.app_id.clone()
+                } else {
+                    tr!("app-tagged-tag", app = &window.app_id, tag = &window.tag)
+                };
+                overlay![
+                    column![
+                        label(title.clone())
+                            .ellipsize()
+                            .align(Align::Start, Align::Center),
+                        label(subtitle.clone())
+                            .font(meridian_toolkit::Font::SMALL)
+                            .opacity(DIM)
+                            .ellipsize()
+                            .align(Align::Start, Align::Center),
+                    ]
+                    .align(Align::Fill, Align::Center)
+                    .margin(Insets {
+                        left: 12.0,
+                        right: 12.0,
+                        ..Insets::default()
+                    })
                 ]
-                .align(Align::Fill, Align::Center)
-                .margin(Insets {
-                    left: 12.0,
-                    right: 12.0,
-                    ..Insets::default()
-                })
-            ]
-            .min_size(0.0, 50.0)
-            .radius(6.0)
-            .accessible_name(title)
-            .accessible_description(subtitle)
-            .hover_background(paint::ROW_HOVER)
-            .pressed_background(paint::LIST_ROW_PRESSED)
-            .on_press(Shown::Both(Rc::from([
-                Shown::Dismiss,
-                Shown::WindowRules(Message::Picked(window.clone())),
-            ])))
-        }))
-        .arrow_navigation()
-        .into(),
+                .min_size(0.0, row_height)
+                .radius(row_radius)
+                .accessible_name(title)
+                .accessible_description(subtitle)
+                .hover_background(paint::ROW_HOVER)
+                .pressed_background(paint::LIST_ROW_PRESSED)
+                .on_press(Shown::Both(Rc::from([
+                    Shown::Dismiss,
+                    Shown::WindowRules(Message::Picked(window.clone())),
+                ])))
+            }))
+            .arrow_navigation()
+            .into()
+        }
     };
     popover_card(
         meridian_toolkit::scroll(meridian_toolkit::Axis::Down, list)
