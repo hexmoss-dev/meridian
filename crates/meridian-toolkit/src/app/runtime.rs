@@ -120,6 +120,10 @@ impl<C: Component + 'static> Runtime<C> {
 
     fn restyle(&self, state: &mut State<C>) {
         self.follow_choices(state, true);
+        let clock_24h = self.session.clock_24h();
+        if self.clock_24h.replace(clock_24h) != clock_24h {
+            state.described = false;
+        }
         let (interface, scale) = self.session.text();
         let monospace = self.session.monospace_font();
         if state
@@ -356,7 +360,7 @@ impl<C: Component + 'static> Runtime<C> {
     ) -> (Vec<Subscription<C::Message>>, bool) {
         state.described = true;
         crate::density::describing(style);
-        let cx = Context::of(style);
+        let cx = Context::of(style).with_clock_24h(self.clock_24h.get());
         let mut surfaces = state.component.view(&cx);
         for surface in &mut surfaces {
             surface.in_style(style);

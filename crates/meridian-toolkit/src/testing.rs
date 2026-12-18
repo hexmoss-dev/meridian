@@ -89,6 +89,7 @@ pub struct Driver<C: Component> {
     sender: Sender<C::Message>,
     _woken: Rc<Unwoken>,
     style: Style,
+    clock_24h: bool,
     typesetter: Typesetter,
     default_size: (f32, f32),
     surfaces: Vec<Laid<C::Message>>,
@@ -165,6 +166,7 @@ impl<C: Component + 'static> Driver<C> {
             sender,
             _woken: woken,
             style,
+            clock_24h: true,
             typesetter: Typesetter::default(),
             default_size: (width.max(1.0), height.max(1.0)),
             surfaces: Vec::new(),
@@ -860,6 +862,14 @@ impl<C: Component + 'static> Driver<C> {
         self.settle();
     }
 
+    /// Sets whether the simulated session uses a 24-hour clock format, and
+    /// settles.
+    pub fn set_clock_24h(&mut self, clock_24h: bool) {
+        self.clock_24h = clock_24h;
+        self.described = false;
+        self.settle();
+    }
+
     /// Moves the pointer to `(x, y)` on the primary surface and settles.
     pub fn pointer_move(&mut self, x: f32, y: f32) {
         self.dispatch_pointer(&Input::Moved {
@@ -1391,7 +1401,7 @@ impl<C: Component + 'static> Driver<C> {
     fn describe(&mut self) {
         self.described = true;
         self.style = Style::new(self.component.choices(Choices::default()));
-        let cx = Context::of(&self.style);
+        let cx = Context::of(&self.style).with_clock_24h(self.clock_24h);
         let surfaces = crate::density::with_style(&self.style, || self.component.view(&cx));
         let mut laid_out = Vec::with_capacity(surfaces.len());
         for surface in surfaces {
@@ -2533,5 +2543,51 @@ mod tests {
         assert!((scaled.rect.width - 40.0).abs() < 0.5);
         assert!((scaled.rect.height - 20.0).abs() < 0.5);
         assert!(scaled.radii[0] > 0.0 && scaled.radii[0] < 10.0);
+    }
+    #[test]
+    fn context_clock_24h_defaults_true_and_propagates_to_main_and_extra_windows() {
+        use crate::ExtraWindow;
+
+        struct ClockApp;
+
+        impl App for ClockApp {
+            type Message = ();
+
+            fn update(&mut self, (): ()) {}
+
+            fn body(&self, cx: &Context) -> Body<()> {
+                let text = if cx.clock_24h() {
+                    "main:24h"
+                } else {
+                    "main:12h"
+                };
+                Body::page(Page::new(label(text)))
+            }
+
+            fn windows(&self) -> Vec<ExtraWindow<()>> {
+                vec![ExtraWindow::new("secondary", "Secondary", |cx| {
+                    let text = if cx.clock_24h() {
+                        "extra:24h"
+                    } else {
+                        "extra:12h"
+                    };
+                    Body::page(Page::new(label(text)))
+                })]
+            }
+        }
+
+        let mut driver = AppDriver::new(|_| ClockApp);
+        assert!(driver.shows("main:24h"));
+        assert!(driver.shows("extra:24h"));
+
+        driver.set_clock_24h(false);
+        assert!(driver.shows("main:12h"));
+        assert!(driver.shows("extra:12h"));
+        assert!(!driver.shows("main:24h"));
+        assert!(!driver.shows("extra:24h"));
+
+        driver.set_clock_24h(true);
+        assert!(driver.shows("main:24h"));
+        assert!(driver.shows("extra:24h"));
     }
 }
