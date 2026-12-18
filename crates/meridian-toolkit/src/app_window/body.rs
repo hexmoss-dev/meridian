@@ -22,15 +22,28 @@ pub(super) enum Panel<M> {
     },
 }
 
-/// Logical dimensions, compositor state, and active output reported by
-/// [`Body::on_window_change`].
-#[derive(Debug, Clone, Default, PartialEq)]
+/// Logical dimensions, display scale factor, compositor state, and active
+/// output reported by [`Body::on_window_change`].
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct WindowGeometry {
     pub width: f32,
     pub height: f32,
+    pub scale: f32,
     pub state: WindowState,
     pub output: Option<crate::surface::Output>,
+}
+
+impl Default for WindowGeometry {
+    fn default() -> Self {
+        Self {
+            width: 0.0,
+            height: 0.0,
+            scale: 1.0,
+            state: WindowState::default(),
+            output: None,
+        }
+    }
 }
 
 impl WindowGeometry {
@@ -52,6 +65,12 @@ impl WindowGeometry {
     #[must_use]
     pub fn height(mut self, height: f32) -> Self {
         self.height = height;
+        self
+    }
+
+    #[must_use]
+    pub fn scale(mut self, scale: f32) -> Self {
+        self.scale = scale;
         self
     }
 

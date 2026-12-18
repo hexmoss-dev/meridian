@@ -2028,6 +2028,14 @@ impl<A: App> AppDriver<A> {
         self.0.settle();
     }
 
+    /// Updates the main window's reported display scale factor and settles pending updates.
+    pub fn set_scale(&mut self, scale: f32) {
+        self.0
+            .component
+            .send_window_message(AppWindowMessage::Scale(scale));
+        self.0.settle();
+    }
+
     /// How many windows the app currently shows.
     pub fn window_count(&self) -> usize {
         self.0.surfaces.len()
