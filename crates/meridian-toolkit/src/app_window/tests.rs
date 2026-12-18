@@ -817,7 +817,11 @@ fn scroll_offset_survives_cramped_switcher_and_split_width_resizes() {
             offset: 0.0,
         });
     assert!(
-        !driver.with(|host| host.window.switcher_dropped.contains_key("Library")),
+        !driver.with(|host| host
+            .window
+            .switcher_dropped
+            .borrow()
+            .contains_key("Library")),
         "switcher must fit in toolbar at 1000 px"
     );
 
@@ -843,7 +847,11 @@ fn scroll_offset_survives_cramped_switcher_and_split_width_resizes() {
         );
         if !expect_narrow {
             assert_eq!(
-                driver.with(|host| host.window.switcher_dropped.contains_key("Library")),
+                driver.with(|host| host
+                    .window
+                    .switcher_dropped
+                    .borrow()
+                    .contains_key("Library")),
                 expect_dropped,
                 "{stage}"
             );
@@ -854,4 +862,70 @@ fn scroll_offset_survives_cramped_switcher_and_split_width_resizes() {
             "scroll offset must survive {stage}, got {offset}"
         );
     }
+}
+
+#[test]
+fn toolbar_maps_key_by_page_key_and_evict_stale_entries() {
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let mut win = AppWindow::on_run(None, About::default(), &noop_run());
+    let build = |win: &AppWindow, page: Page<()>| {
+        let _: crate::surface::Surface<()> = win.managed_window(
+            Key::of("main"),
+            WindowOptions::default(),
+            Body::page(page),
+            noop_run(),
+            Rc::new(|| {}),
+            1.0,
+        );
+    };
+
+    let keyed_id = format!("\0key:{:016x}", Key::of("now-playing").raw());
+    for track in 0..20 {
+        build(
+            &win,
+            Page::new(label("Track"))
+                .key("now-playing")
+                .title(format!("Track {track}")),
+        );
+        if track == 0 {
+            assert!(win.update_changed(AppWindowMessage::ToolbarSized(keyed_id.clone(), 60.0)));
+            assert!(
+                win.update_changed(AppWindowMessage::ActionsLeftOut(keyed_id.clone(), vec![0],))
+            );
+            assert!(win.update_changed(AppWindowMessage::ToolbarMiddleFit(
+                keyed_id.clone(),
+                100.0,
+                160.0,
+            )));
+        }
+        assert_eq!(win.toolbar_height_for(&keyed_id), 60.0);
+        assert_eq!(win.toolbar_heights.borrow().len(), 1);
+        assert_eq!(win.left_out.borrow().len(), 1);
+        assert_eq!(win.switcher_dropped.borrow().len(), 1);
+    }
+
+    // Switching to unkeyed dynamic titles evicts previous entries immediately on build.
+    for track in 0..20 {
+        let title = format!("Dynamic {track}");
+        build(&win, Page::new(label("Track")).title(title.clone()));
+        assert!(win.update_changed(AppWindowMessage::ToolbarSized(title.clone(), 58.0)));
+        assert!(win.update_changed(AppWindowMessage::ActionsLeftOut(title.clone(), vec![1])));
+        assert!(win.update_changed(AppWindowMessage::ToolbarMiddleFit(
+            title.clone(),
+            100.0,
+            180.0,
+        )));
+        assert_eq!(win.toolbar_heights.borrow().len(), 1);
+        assert_eq!(win.left_out.borrow().len(), 1);
+        assert_eq!(win.switcher_dropped.borrow().len(), 1);
+    }
+
+    // Stale message for an evicted title is ignored and empty overflow removes the entry.
+    assert!(!win.update_changed(AppWindowMessage::ToolbarSized("Dynamic 0".to_owned(), 70.0)));
+    assert_eq!(win.toolbar_heights.borrow().len(), 1);
+    assert!(win.update_changed(AppWindowMessage::ActionsLeftOut(
+        "Dynamic 19".to_owned(),
+        Vec::new(),
+    )));
+    assert!(win.left_out.borrow().is_empty());
 }

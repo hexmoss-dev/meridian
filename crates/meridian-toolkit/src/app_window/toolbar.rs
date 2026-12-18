@@ -354,6 +354,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         let leading = (!leading.is_empty()).then(|| navigation::capsule(leading));
         let title = self.panel_title.take();
         let overflow_key = format!("\0list:{}", title.as_deref().unwrap_or_default());
+        self.window.note_toolbar_key(&overflow_key);
         let [actions, menu] =
             self.trailing(overflow_key, self.actions.take(), (Vec::new(), None), true);
         let leading_lane = Self::lane(vec![(start, "start"), (leading, "leading")], Align::Start);
@@ -423,6 +424,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         let left_out = self
             .window
             .left_out
+            .borrow()
             .get(&title)
             .cloned()
             .unwrap_or_default();
@@ -526,8 +528,12 @@ impl<M: Clone + 'static> Chrome<'_, M> {
     fn drop_cramped_switcher(&self, page: &mut Page<M>, toolbar_key: &str) -> (bool, bool) {
         let has_switcher = page.toolbar_hidden != Some(true)
             && page.middle.as_ref().is_some_and(|v| v.layout.is_switcher);
-        let relocate =
-            self.window.narrow() || self.window.switcher_dropped.contains_key(toolbar_key);
+        let relocate = self.window.narrow()
+            || self
+                .window
+                .switcher_dropped
+                .borrow()
+                .contains_key(toolbar_key);
         let mut stacked_bottom = false;
         if has_switcher && relocate {
             let switcher = page.middle.take().expect("checked above");
@@ -570,7 +576,8 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         // in as on the panel's top row.
         let inset = self.window.inset();
         let toolbar = self.window.toolbar_height();
-        let toolbar_key = page.title.clone().unwrap_or_default();
+        let toolbar_key = page_toolbar_key(page);
+        self.window.note_toolbar_key(&toolbar_key);
         let (has_switcher, stacked_bottom) = self.drop_cramped_switcher(page, &toolbar_key);
         let subtitle = page.subtitle.take();
         let bar_clearance = self.window.toolbar_height_for(&toolbar_key);
@@ -586,7 +593,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         let right = Self::edge_margin(end.is_some(), self.end_on_info, inset);
         let leading = Self::leading_buttons(back, std::mem::take(&mut page.leading));
         let [actions, window_menu] = self.trailing(
-            page.title.clone().unwrap_or_default(),
+            toolbar_key.clone(),
             std::mem::take(&mut page.actions),
             (std::mem::take(&mut page.menu), page.submenu.take()),
             menu,
@@ -651,5 +658,12 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         } else {
             inset
         }
+    }
+}
+
+pub(super) fn page_toolbar_key<M>(page: &Page<M>) -> String {
+    match page.key {
+        Some(key) => format!("\0key:{:016x}", key.raw()),
+        None => page.title.clone().unwrap_or_default(),
     }
 }

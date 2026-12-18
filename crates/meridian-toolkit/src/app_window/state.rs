@@ -125,9 +125,17 @@ impl AppWindow {
                 changed
             }
             AppWindowMessage::ActionsLeftOut(title, actions) => {
-                let changed = self.left_out.get(&title) != Some(&actions);
-                self.left_out.insert(title, actions);
-                changed
+                if !self.toolbar_key_active(&title) {
+                    return false;
+                }
+                let mut left_out = self.left_out.borrow_mut();
+                if actions.is_empty() {
+                    left_out.remove(&title).is_some()
+                } else {
+                    let changed = left_out.get(&title) != Some(&actions);
+                    left_out.insert(title, actions);
+                    changed
+                }
             }
             AppWindowMessage::ToolbarSized(title, height) => self.apply_toolbar_size(title, height),
             AppWindowMessage::ToolbarMiddleFit(title, available, natural) => {
@@ -218,38 +226,62 @@ impl AppWindow {
     }
 
     fn apply_toolbar_size(&mut self, title: String, height: f32) -> bool {
-        if !height.is_finite() || height <= 0.0 {
+        if !height.is_finite() || height <= 0.0 || !self.toolbar_key_active(&title) {
             return false;
         }
         let base = self.toolbar_height();
         let effective = height.ceil().max(base);
-        let previous = self.toolbar_heights.get(&title).copied().unwrap_or(base);
+        let mut heights = self.toolbar_heights.borrow_mut();
+        let previous = heights.get(&title).copied().unwrap_or(base);
         if (effective - previous).abs() < 0.5 {
             return false;
         }
         if (effective - base).abs() < 0.5 {
-            self.toolbar_heights.remove(&title);
+            heights.remove(&title);
         } else {
-            self.toolbar_heights.insert(title, effective);
+            heights.insert(title, effective);
         }
         true
     }
 
     fn apply_middle_fit(&mut self, title: String, available: f32, natural: f32) -> bool {
-        if !available.is_finite() || !natural.is_finite() {
+        if !available.is_finite() || !natural.is_finite() || !self.toolbar_key_active(&title) {
             return false;
         }
-        match self.switcher_dropped.get(&title).copied() {
+        let mut dropped = self.switcher_dropped.borrow_mut();
+        match dropped.get(&title).copied() {
             None if natural > available + 0.5 => {
-                self.switcher_dropped.insert(title, natural);
+                dropped.insert(title, natural);
                 true
             }
             Some(needed) if available >= needed + 1.0 => {
-                self.switcher_dropped.remove(&title);
+                dropped.remove(&title);
                 true
             }
             _ => false,
         }
+    }
+
+    pub(super) fn note_toolbar_key(&self, key: &str) {
+        self.active_toolbar_keys.borrow_mut().insert(key.to_owned());
+    }
+
+    pub(super) fn prune_toolbar_maps(&self) {
+        let active = self.active_toolbar_keys.borrow();
+        self.left_out
+            .borrow_mut()
+            .retain(|key, _| active.contains(key));
+        self.toolbar_heights
+            .borrow_mut()
+            .retain(|key, _| active.contains(key));
+        self.switcher_dropped
+            .borrow_mut()
+            .retain(|key, _| active.contains(key));
+    }
+
+    fn toolbar_key_active(&self, key: &str) -> bool {
+        let active = self.active_toolbar_keys.borrow();
+        active.is_empty() || active.contains(key)
     }
 
     fn show(&mut self, shown: Shown) {
@@ -344,6 +376,7 @@ impl AppWindow {
     pub(super) fn toolbar_height_for(&self, title: &str) -> f32 {
         let base = self.toolbar_height();
         self.toolbar_heights
+            .borrow()
             .get(title)
             .copied()
             .map_or(base, |measured| measured.max(base))

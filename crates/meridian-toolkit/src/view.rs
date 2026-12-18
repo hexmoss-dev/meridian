@@ -67,6 +67,10 @@ impl Key {
         // each time it is described.
         Self(std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default().hash_one(value))
     }
+
+    pub(crate) const fn raw(self) -> u64 {
+        self.0
+    }
 }
 
 /// What a press asks of the window a view is in.

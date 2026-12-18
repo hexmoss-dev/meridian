@@ -22,7 +22,7 @@ pub use self::{
 use std::hash::Hash;
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     rc::Rc,
     time::Duration,
 };
@@ -191,9 +191,10 @@ pub struct AppWindow {
     shown: Option<Shown>,
     scale: f32,
     output: Option<crate::surface::Output>,
-    left_out: HashMap<String, Vec<usize>>,
-    toolbar_heights: HashMap<String, f32>,
-    switcher_dropped: HashMap<String, f32>,
+    left_out: RefCell<HashMap<String, Vec<usize>>>,
+    toolbar_heights: RefCell<HashMap<String, f32>>,
+    switcher_dropped: RefCell<HashMap<String, f32>>,
+    active_toolbar_keys: RefCell<HashSet<String>>,
     toast: Option<ActiveToast>,
     toast_gen: u64,
     tell_not_opened: NotOpened,
@@ -408,9 +409,10 @@ impl AppWindow {
             shown: None,
             scale: 1.0,
             output: None,
-            left_out: HashMap::new(),
-            toolbar_heights: HashMap::new(),
-            switcher_dropped: HashMap::new(),
+            left_out: RefCell::new(HashMap::new()),
+            toolbar_heights: RefCell::new(HashMap::new()),
+            switcher_dropped: RefCell::new(HashMap::new()),
+            active_toolbar_keys: RefCell::new(HashSet::new()),
             toast: None,
             toast_gen: 0,
             tell_not_opened,
@@ -719,6 +721,7 @@ impl AppWindow {
     ) -> View<M> {
         let narrow = self.narrow();
         let sidebar_out = rooms.sidebar_out;
+        self.active_toolbar_keys.borrow_mut().clear();
         let main = match panel {
             None => {
                 let page = page.unwrap_or_else(|| Page::new(empty()));
@@ -760,7 +763,7 @@ impl AppWindow {
         });
         // The sidebars slide and fade as they are put away and come back,
         // the page widening and narrowing with them.
-        View::from(crate::overlay![main, ..info.into_iter().flatten()]).transition(
+        let view = View::from(crate::overlay![main, ..info.into_iter().flatten()]).transition(
             SLIDE,
             (
                 rooms.left > 0.0,
@@ -768,7 +771,9 @@ impl AppWindow {
                 rooms.right > 0.0,
                 rooms.info_out,
             ),
-        )
+        );
+        self.prune_toolbar_maps();
+        view
     }
 
     fn attach_window_shortcuts<M: Clone + 'static>(
