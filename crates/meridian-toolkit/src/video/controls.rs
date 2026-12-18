@@ -27,6 +27,7 @@ pub(super) struct ControlsAutoHide {
     pub(super) hovered: bool,
     pub(super) focused: bool,
     pub(super) scrubbing: bool,
+    pub(super) external_hold: bool,
     pub(super) timer: Option<meridian_loop::Source>,
     pub(super) delay: Duration,
 }
@@ -38,6 +39,7 @@ impl ControlsAutoHide {
             hovered: false,
             focused: false,
             scrubbing: false,
+            external_hold: false,
             timer: None,
             delay: CONTROLS_HIDE_DELAY,
         }
@@ -48,7 +50,7 @@ impl ControlsAutoHide {
     }
 
     pub(super) fn is_held(&self) -> bool {
-        self.hovered || self.focused || self.scrubbing
+        self.hovered || self.focused || self.scrubbing || self.external_hold
     }
 
     pub(super) fn cancel(&mut self) {

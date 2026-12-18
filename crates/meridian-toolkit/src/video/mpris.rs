@@ -174,7 +174,12 @@ impl MprisState {
     }
 
     fn seek_to(&self, position_us: i64) -> i64 {
-        let clamped_us = position_us.clamp(0, self.duration_us());
+        let duration_us = self.duration_us();
+        let clamped_us = if duration_us > 0 {
+            position_us.clamp(0, duration_us)
+        } else {
+            position_us.max(0)
+        };
         let position = Duration::from_micros(clamped_us as u64);
         self.context.shared.stopped.store(false, Ordering::Release);
         let generation = self.context.shared.set_scrub(position);
@@ -788,5 +793,54 @@ mod tests {
                 conn.executor().tick().await;
             }
         });
+    }
+
+    #[test]
+    fn mpris_seek_to_allows_unknown_duration_and_clamps_known_duration() {
+        use std::sync::mpsc;
+
+        let shared = Arc::new(SharedState::new(
+            (640, 360),
+            Duration::ZERO,
+            Vec::new(),
+            Vec::new(),
+            None,
+        ));
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let inhibitor = Arc::new(SleepInhibitor::new(
+            Arc::clone(&shared),
+            "TestApp".to_owned(),
+        ));
+        let state = MprisState {
+            context: MprisContext {
+                shared: Arc::clone(&shared),
+                commands: Arc::new(Mutex::new(cmd_tx)),
+                inhibitor,
+                metadata: Arc::new(Mutex::new((VideoMetadata::new(), 0))),
+                on_raise: Arc::new(Mutex::new(None)),
+                media_name: "Live".to_owned(),
+            },
+            identity: MprisIdentity::new("Test", "io.github.meridian_de.test"),
+            track_id: OwnedObjectPath::try_from("/io/github/meridian_de/video/track/1")
+                .expect("track path"),
+        };
+
+        assert_eq!(state.seek_to(15_000_000), 15_000_000);
+        assert!(matches!(
+            cmd_rx.try_recv(),
+            Ok(Command::Seek(pos, _)) if pos == Duration::from_secs(15)
+        ));
+        assert_eq!(state.seek_to(-5_000_000), 0);
+        assert!(matches!(
+            cmd_rx.try_recv(),
+            Ok(Command::Seek(pos, _)) if pos == Duration::ZERO
+        ));
+
+        shared.duration_ms.store(10_000, Ordering::Release);
+        assert_eq!(state.seek_to(15_000_000), 10_000_000);
+        assert!(matches!(
+            cmd_rx.try_recv(),
+            Ok(Command::Seek(pos, _)) if pos == Duration::from_secs(10)
+        ));
     }
 }

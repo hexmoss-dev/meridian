@@ -686,6 +686,20 @@ impl VideoPlayer {
         !self.0.controls.borrow().hidden
     }
 
+    /// Reveals the overlaid transport controls and resets their idle auto-hide
+    /// timer.
+    pub fn note_controls_activity(&self) {
+        self.0.note_controls_activity();
+    }
+
+    /// Holds the overlaid transport controls visible while `held` is true, or
+    /// releases the hold so idle auto-hide resumes.
+    pub fn hold_controls(&self, held: bool) {
+        self.0.update_controls_hold(|controls| {
+            controls.external_hold = held;
+        });
+    }
+
     /// Starts or resumes playback.
     pub fn play(&self) {
         self.0.shared.stopped.store(false, Ordering::Release);
@@ -729,7 +743,7 @@ impl VideoPlayer {
         let _ = self.0.shared.set_scrub(position);
     }
 
-    /// Seeks to `position` (clamped to the video's duration).
+    /// Seeks to `position` (clamped to the video's duration when known).
     pub fn seek(&self, position: Duration) {
         self.0.update_controls_hold(|controls| {
             controls.scrubbing = false;
@@ -1644,7 +1658,14 @@ pub fn video_player<M: Clone + 'static>(
     let visible = player.0.sync_controls_visibility(&state);
     let map: Rc<dyn Fn(VideoEvent) -> M> = Rc::new(map);
     let back = state.position.saturating_sub(KEYBOARD_SEEK_STEP);
-    let forward = (state.position + KEYBOARD_SEEK_STEP).min(state.duration);
+    let forward = if state.duration.is_zero() {
+        state.position.saturating_add(KEYBOARD_SEEK_STEP)
+    } else {
+        state
+            .position
+            .saturating_add(KEYBOARD_SEEK_STEP)
+            .min(state.duration)
+    };
     let louder = (state.volume + KEYBOARD_VOLUME_STEP).clamp(0.0, 1.0);
     let quieter = (state.volume - KEYBOARD_VOLUME_STEP).clamp(0.0, 1.0);
     let mount_guard = crate::view::memo(
@@ -2245,5 +2266,117 @@ mod tests {
         assert!((final_state.rate - 1.5).abs() < 1e-6);
         assert!((final_state.volume - 0.5).abs() < 1e-6);
         assert!(final_state.muted);
+    }
+
+    #[test]
+    fn right_arrow_seek_advances_unknown_duration_stream_and_clamps_known_duration() {
+        struct SeekApp {
+            player: VideoPlayer,
+            events: Vec<VideoEvent>,
+        }
+
+        impl App for SeekApp {
+            type Message = AutoHideMsg;
+
+            fn update(&mut self, message: AutoHideMsg) {
+                if let AutoHideMsg::Video(event) = message {
+                    self.events.push(event);
+                    self.player.apply(event);
+                }
+            }
+
+            fn subscriptions(&self, _cx: &Context) -> Vec<Subscription<AutoHideMsg>> {
+                vec![self.player.updates().map(|_| AutoHideMsg::State)]
+            }
+
+            fn body(&self, _cx: &Context) -> Body<AutoHideMsg> {
+                Body::page(
+                    Page::new(video_player(&self.player, AutoHideMsg::Video).expand())
+                        .title("Seek"),
+                )
+            }
+        }
+
+        let player = test_player();
+        player.0.shared.duration_ms.store(0, Ordering::Release);
+        player.0.shared.set_position(Duration::from_secs(12));
+        player.0.shared.signal();
+
+        let tracked = player.clone();
+        let mut driver = AppDriver::new(move |_| SeekApp {
+            player: tracked,
+            events: Vec::new(),
+        });
+
+        driver.shortcut("Right");
+        let expected_live = Duration::from_secs(12) + KEYBOARD_SEEK_STEP;
+        assert_eq!(
+            driver.with(|app| app.events.last().copied()),
+            Some(VideoEvent::Seek(expected_live)),
+            "Right arrow on unknown-duration stream must advance by KEYBOARD_SEEK_STEP"
+        );
+        assert_eq!(player.state().position, expected_live);
+
+        player.0.shared.duration_ms.store(20_000, Ordering::Release);
+        player.0.shared.signal();
+        driver.settle();
+
+        driver.shortcut("Right");
+        assert_eq!(
+            driver.with(|app| app.events.last().copied()),
+            Some(VideoEvent::Seek(Duration::from_secs(20))),
+            "Right arrow on known-duration stream must clamp to duration"
+        );
+        assert_eq!(player.state().position, Duration::from_secs(20));
+    }
+
+    #[test]
+    fn external_controls_hold_and_note_activity_control_auto_hide() {
+        let player = test_player();
+        let tracked = player.clone();
+        let mut driver = AppDriver::new(move |_| AutoHideApp {
+            player: tracked,
+            mounted: true,
+        });
+
+        set_playback(&player, true, false, false, None);
+        driver.settle();
+
+        player.hold_controls(true);
+        spin_driver(&mut driver, SHORT_HIDE_DELAY * 3);
+        assert!(
+            driver.shows("Pause") && player.controls_visible(),
+            "hold_controls(true) must keep controls visible past auto-hide delay"
+        );
+        assert!(player.0.controls.borrow().timer.is_none());
+
+        driver.send(AutoHideMsg::SetMounted(false));
+        driver.send(AutoHideMsg::SetMounted(true));
+        spin_driver(&mut driver, SHORT_HIDE_DELAY * 3);
+        assert!(
+            driver.shows("Pause") && player.controls_visible(),
+            "unmounting video_player must not clear an external controls hold"
+        );
+
+        player.hold_controls(false);
+        driver.run_until("controls auto-hide after releasing hold", |app| {
+            !app.shows("Pause")
+        });
+        assert!(!player.controls_visible());
+
+        player.note_controls_activity();
+        driver.settle();
+        assert!(
+            driver.shows("Pause") && player.controls_visible(),
+            "note_controls_activity must reveal hidden controls"
+        );
+        assert!(
+            player.0.controls.borrow().timer.is_some(),
+            "note_controls_activity must re-arm the hide timer while playing"
+        );
+        driver.run_until("controls auto-hide after activity timer expires", |app| {
+            !app.shows("Pause")
+        });
+        assert!(!player.controls_visible());
     }
 }

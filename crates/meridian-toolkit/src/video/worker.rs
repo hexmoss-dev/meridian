@@ -239,9 +239,12 @@ impl SharedState {
 
     pub(super) fn set_scrub(&self, position: Duration) -> u64 {
         let duration_ms = self.duration_ms.load(Ordering::Acquire);
-        let ms = u64::try_from(position.as_millis())
-            .unwrap_or(duration_ms)
-            .min(duration_ms);
+        let raw_ms = u64::try_from(position.as_millis()).unwrap_or(u64::MAX);
+        let ms = if duration_ms == 0 {
+            raw_ms
+        } else {
+            raw_ms.min(duration_ms)
+        };
         let mut scrub = self.scrub.lock().unwrap_or_else(PoisonError::into_inner);
         scrub.generation = scrub.generation.wrapping_add(1);
         scrub.position_ms = Some(ms);
@@ -960,7 +963,12 @@ impl<B: PlaybackBackend> PlaybackRunner<B> {
         if !self.core.is_active() {
             return;
         }
-        let clamped = target.min(self.backend.duration());
+        let duration = self.backend.duration();
+        let clamped = if duration.is_zero() {
+            target
+        } else {
+            target.min(duration)
+        };
         self.core.shared.ended.store(false, Ordering::Release);
         self.core.clear_error();
         if let Some((slot, _)) = self.core.pending_frame.take()
