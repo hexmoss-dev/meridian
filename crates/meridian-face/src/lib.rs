@@ -223,8 +223,12 @@ pub struct Face {
     pub line: Line,
     pub hint: String,
     caps_lock: bool,
-    /// The password takes nothing for now.
+    /// The password is being checked; typing stays enabled so the next
+    /// attempt can start without losing keystrokes.
     pub waiting: bool,
+    /// Input is disabled outright (for example once login succeeds or while
+    /// hidden behind another terminal).
+    pub disabled: bool,
     /// How many digits the PIN has, while it is asked for in place of the
     /// password.
     pub pin: Option<usize>,
@@ -282,6 +286,7 @@ impl Face {
             hint: String::new(),
             caps_lock: display.caps_lock(),
             waiting: false,
+            disabled: false,
             pin: None,
             pin_offered: false,
             touchscreen: display.touchscreen(),
@@ -318,12 +323,23 @@ impl Face {
             Said::Tick => {
                 self.time = time_and_date();
             }
-            Said::Typed(text) => self.password = text,
+            Said::Typed(text) => {
+                if self.disabled {
+                    return None;
+                }
+                if !text.is_empty() && matches!(self.line, Line::Status(_)) {
+                    self.line = Line::Hint;
+                }
+                self.password = text;
+            }
             Said::Digit(digit) => {
                 let length = self.pin?;
                 let typed = self.password.as_str();
-                if self.waiting || typed.len() >= length {
+                if self.disabled || typed.len() >= length {
                     return None;
+                }
+                if matches!(self.line, Line::Status(_)) {
+                    self.line = Line::Hint;
                 }
                 // As long as the PIN from the start, so that no copy of it
                 // is left behind growing.
@@ -334,6 +350,9 @@ impl Face {
                 return (self.password.as_str().len() == length).then_some(Said::Submitted);
             }
             Said::Erase => {
+                if self.disabled {
+                    return None;
+                }
                 let typed = self.password.as_str();
                 let kept = typed.char_indices().last().map_or(0, |(at, _)| at);
                 self.password = Secret::from(&typed[..kept]);
@@ -684,7 +703,7 @@ impl Face {
                 .accessible_name(name)
                 .on_press(wrap(pressed))
                 .focusable(false)
-                .enabled(!self.waiting)
+                .enabled(!self.disabled)
         };
         let mut keys: Vec<View<M>> = ('1'..='9')
             .chain(['0'])
@@ -772,7 +791,7 @@ impl Face {
                 .align(Align::Fill, Align::Center)
                 .into(),
         ];
-        if self.secret && self.caps_lock && !self.waiting && self.pin.is_none() {
+        if self.secret && self.caps_lock && !self.disabled && self.pin.is_none() {
             inside.push(
                 icon("caps-lock-symbolic", ICON)
                     .opacity(CAPS_LOCK)
@@ -819,7 +838,7 @@ impl Face {
             .focus_within()
             .box_shadow(look::shadow(4.0, 16.0, 0.18))
             .refused(self.refusals)
-            .enabled(!self.waiting)
+            .enabled(!self.disabled)
             .into()
     }
 

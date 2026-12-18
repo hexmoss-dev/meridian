@@ -15,7 +15,9 @@ since it belongs to no one.
 
 The keyboard layout, when there are several, is a small pill with its short
 name beside the password field, where the eyes are while typing. The
-feedback line says that Caps Lock is on without hiding an error.
+feedback line says that Caps Lock is on without hiding an error. The password
+and PIN inputs stay ready for immediate re-entry during an authentication
+check or refusal shake so a second try does not wait for the motion to end.
 
 A PIN shows dots in place of the field, and a round number pad under it on a
 touchscreen. It is checked as soon as it is long enough, and a link under it

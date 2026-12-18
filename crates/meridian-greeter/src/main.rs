@@ -255,6 +255,9 @@ struct Greeter {
     user: usize,
     sessions: Vec<Session>,
     asked: bool,
+    expecting_prompt: bool,
+    active_prompt: Option<(String, bool)>,
+    pending_submit: bool,
     status: String,
     showing_people: bool,
     started: bool,
@@ -295,6 +298,9 @@ impl Greeter {
             user: 0,
             sessions: Vec::new(),
             asked: false,
+            expecting_prompt: false,
+            active_prompt: None,
+            pending_submit: false,
             status: String::new(),
             showing_people: false,
             started: false,
@@ -309,8 +315,13 @@ impl Greeter {
         }
         greeter.send(&Request::Users);
         greeter.send(&Request::Sessions);
+        greeter.sync_input_disabled();
         greeter.set_waiting(true);
         greeter
+    }
+
+    fn sync_input_disabled(&mut self) {
+        self.face.disabled = !self.shown || self.curtained || self.started || self.users.is_empty();
     }
 
     fn set_shown(&mut self, shown: bool) {
@@ -319,6 +330,10 @@ impl Greeter {
         }
         if shown {
             self.curtained = false;
+            self.expecting_prompt = false;
+            self.active_prompt = None;
+            self.pending_submit = false;
+            self.sync_input_disabled();
             self.set_waiting(true);
             self.status.clear();
             // Who can log in, and into what, may have changed meanwhile.
@@ -328,8 +343,18 @@ impl Greeter {
             if std::mem::take(&mut self.talking) {
                 self.send(&Request::Cancel);
             }
+            self.users.clear();
+            self.pictures.clear();
+            self.user = 0;
+            self.users_generation = self.users_generation.wrapping_add(1);
+            self.showing_people = false;
+            self.face.pickable = false;
             self.asked = false;
+            self.expecting_prompt = false;
+            self.active_prompt = None;
+            self.pending_submit = false;
             self.face.password = Secret::default();
+            self.sync_input_disabled();
             self.set_waiting(true);
         }
     }
@@ -360,55 +385,85 @@ impl Greeter {
         }
     }
 
+    fn set_users(&mut self, users: Vec<User>) {
+        let previous = self.users.get(self.user).map(|user| user.name.clone());
+        let next = users.first().map(|user| user.name.as_str());
+        if users.is_empty() || previous.as_deref() != next {
+            self.pending_submit = false;
+            self.face.password = Secret::default();
+            self.active_prompt = None;
+        }
+        self.users = users;
+        self.user = 0;
+        self.pictures = vec![None; self.users.len()];
+        self.users_generation = self.users_generation.wrapping_add(1);
+        self.status.clear();
+        self.load_pictures();
+        self.face.desktop = self.their_session();
+        self.show_user();
+        self.sync_input_disabled();
+        self.log_in();
+    }
+
+    fn set_sessions(&mut self, sessions: Vec<Session>) {
+        self.face.desktops = sessions
+            .iter()
+            .map(|session| session.name.clone())
+            .collect();
+        self.sessions = sessions;
+        self.face.desktop = self.their_session();
+    }
+
+    fn show_message(&mut self, text: String, error: bool) {
+        if error {
+            self.show_status(text);
+            return;
+        }
+        self.face.hint = text;
+        if self.asked {
+            self.face.line = Line::Hint;
+        }
+    }
+
+    fn authenticated(&mut self) {
+        self.expecting_prompt = false;
+        self.active_prompt = None;
+        self.pending_submit = false;
+        self.face.password = Secret::default();
+        self.face.disabled = true;
+        let session = self
+            .sessions
+            .get(self.face.desktop)
+            .map_or_else(|| DEFAULT_SESSION.to_owned(), |session| session.id.clone());
+        self.send(&Request::Start { session });
+    }
+
+    fn session_started(&mut self) {
+        self.started = true;
+        self.talking = false;
+        self.curtained = true;
+        self.expecting_prompt = false;
+        self.active_prompt = None;
+        self.pending_submit = false;
+        self.face.password = Secret::default();
+        self.sync_input_disabled();
+        self.set_waiting(true);
+    }
+
     fn hear(&mut self, reply: Reply) {
         match reply {
-            Reply::Users { users } => {
-                self.users = users;
-                self.user = 0;
-                self.pictures = vec![None; self.users.len()];
-                self.users_generation = self.users_generation.wrapping_add(1);
-                self.load_pictures();
-                self.face.desktop = self.their_session();
-                self.show_user();
-                self.log_in();
-            }
-            Reply::Sessions { sessions } => {
-                self.face.desktops = sessions
-                    .iter()
-                    .map(|session| session.name.clone())
-                    .collect();
-                self.sessions = sessions;
-                self.face.desktop = self.their_session();
-            }
+            Reply::Users { users } => self.set_users(users),
+            Reply::Sessions { sessions } => self.set_sessions(sessions),
+            Reply::Started => self.session_started(),
+            _ if !self.talking => {}
             Reply::Prompt { text, secret } => self.ask(&text, secret),
-            Reply::Message { text, error } => {
-                if error {
-                    self.show_status(text);
-                } else {
-                    self.face.hint = text;
-                    if self.asked {
-                        self.face.line = Line::Hint;
-                    }
-                }
-            }
-            Reply::Authenticated => {
-                let session = self
-                    .sessions
-                    .get(self.face.desktop)
-                    .map_or_else(|| DEFAULT_SESSION.to_owned(), |session| session.id.clone());
-                self.send(&Request::Start { session });
-            }
+            Reply::Message { text, error } => self.show_message(text, error),
+            Reply::Authenticated => self.authenticated(),
             Reply::Refused { text } => {
                 self.turned_down(text);
                 self.face.refuse();
             }
             Reply::Failed { text } => self.turned_down(text),
-            Reply::Started => {
-                self.started = true;
-                self.talking = false;
-                self.curtained = true;
-                self.set_waiting(true);
-            }
         }
     }
 
@@ -421,25 +476,50 @@ impl Greeter {
             return;
         };
         self.asked = false;
+        self.expecting_prompt = true;
         self.talking = true;
-        self.set_waiting(true);
+        if self.status.is_empty() {
+            self.set_waiting(true);
+        } else {
+            self.face.waiting = true;
+        }
         self.send(&Request::LogIn { user });
     }
 
     fn ask(&mut self, text: &str, secret: bool) {
+        let placeholder = text.trim().trim_end_matches(':');
+        if should_discard_queued_prompt(
+            self.active_prompt.as_ref(),
+            self.expecting_prompt,
+            placeholder,
+            secret,
+        ) {
+            self.face.password = Secret::default();
+            self.pending_submit = false;
+        }
         self.asked = true;
-        text.trim()
-            .trim_end_matches(':')
-            .clone_into(&mut self.face.placeholder);
+        self.expecting_prompt = false;
+        self.active_prompt = Some((placeholder.to_owned(), secret));
+        placeholder.clone_into(&mut self.face.placeholder);
         self.face.secret = secret;
+        self.sync_input_disabled();
         self.set_waiting(false);
+        if std::mem::take(&mut self.pending_submit) && !self.face.password.is_empty() {
+            self.answer();
+        }
     }
 
     fn answer(&mut self) {
+        if self.face.disabled {
+            return;
+        }
         if !self.asked {
+            self.pending_submit = !self.face.password.is_empty();
             return;
         }
         self.asked = false;
+        self.expecting_prompt = false;
+        self.pending_submit = false;
         self.face.hide_keys();
         let mut request = Request::Answer {
             text: std::mem::take(&mut self.face.password).as_str().to_owned(),
@@ -458,6 +538,8 @@ impl Greeter {
             return;
         }
         self.user = index;
+        self.active_prompt = None;
+        self.pending_submit = false;
         self.face.desktop = self.their_session();
         self.face.password = Secret::default();
         self.status.clear();
@@ -484,7 +566,10 @@ impl Greeter {
     }
 
     fn show_user(&mut self) {
+        self.showing_people = false;
+        self.face.pickable = self.users.len() > 1;
         let Some(user) = self.users.get(self.user) else {
+            self.face.picture = None;
             return;
         };
         user.real_name
@@ -492,8 +577,6 @@ impl Greeter {
             .unwrap_or(&user.name)
             .clone_into(&mut self.face.name);
         self.face.picture = self.pictures.get(self.user).cloned().flatten();
-        self.face.pickable = self.users.len() > 1;
-        self.showing_people = false;
     }
 
     fn their_session(&self) -> usize {
@@ -526,6 +609,7 @@ impl Greeter {
 
     fn turned_down(&mut self, text: String) {
         self.curtained = false;
+        self.sync_input_disabled();
         let text = refusal_text(text);
         self.show_status(text);
         self.log_in();
@@ -537,6 +621,9 @@ impl Greeter {
     }
 
     fn said(&mut self, said: Said) {
+        if matches!(said, Said::Typed(_) | Said::Erase) {
+            self.pending_submit = false;
+        }
         match self.face.update(said) {
             Some(Said::Submitted) => self.answer(),
             Some(Said::Person) => {
@@ -549,6 +636,7 @@ impl Greeter {
                 if self.showing_people {
                     self.showing_people = false;
                 } else {
+                    self.pending_submit = false;
                     self.face.password = Secret::default();
                 }
             }
@@ -665,6 +753,19 @@ fn refusal_text(text: String) -> String {
     }
 }
 
+fn should_discard_queued_prompt(
+    active_prompt: Option<&(String, bool)>,
+    expecting_prompt: bool,
+    placeholder: &str,
+    secret: bool,
+) -> bool {
+    if !secret || !expecting_prompt {
+        return true;
+    }
+    active_prompt
+        .is_some_and(|(prev_text, prev_secret)| prev_text != placeholder || *prev_secret != secret)
+}
+
 #[cfg(test)]
 mod tests {
     use std::{
@@ -681,7 +782,38 @@ mod tests {
     use meridian_dm::protocol::{self, Request};
     use zeroize::Zeroizing;
 
-    use super::{SocketWriter, refusal_text, resolve_pictures};
+    use super::{SocketWriter, refusal_text, resolve_pictures, should_discard_queued_prompt};
+
+    #[test]
+    fn queued_prompt_check_only_keeps_matching_secret_reprompts() {
+        let password = ("Password".to_owned(), true);
+        assert!(!should_discard_queued_prompt(None, true, "Password", true));
+        assert!(should_discard_queued_prompt(None, true, "Username", false));
+        assert!(!should_discard_queued_prompt(
+            Some(&password),
+            true,
+            "Password",
+            true
+        ));
+        assert!(should_discard_queued_prompt(
+            Some(&password),
+            false,
+            "Password",
+            true
+        ));
+        assert!(should_discard_queued_prompt(
+            Some(&password),
+            true,
+            "New password",
+            true
+        ));
+        assert!(should_discard_queued_prompt(
+            Some(&password),
+            true,
+            "Verification code",
+            false
+        ));
+    }
 
     #[test]
     fn empty_refusal_uses_localized_fallback() {

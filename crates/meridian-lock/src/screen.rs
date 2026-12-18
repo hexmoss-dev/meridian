@@ -107,6 +107,7 @@ pub struct Screen {
     locked: bool,
     face: Option<Face>,
     checking: bool,
+    pending_submit: bool,
     pin: Option<(u8, u8)>,
     generation: u32,
     reader: Option<Rc<Reader>>,
@@ -146,6 +147,7 @@ impl Screen {
             locked: false,
             face: None,
             checking: false,
+            pending_submit: false,
             pin: None,
             generation: 0,
             reader: None,
@@ -359,6 +361,7 @@ impl Screen {
         self.active = false;
         self.locked = false;
         self.checking = false;
+        self.pending_submit = false;
         self.lock = None;
         self.face = None;
         self.finger_tries.reset();
@@ -390,10 +393,14 @@ impl Screen {
         let Some(face) = &mut self.face else {
             return;
         };
+        if matches!(said, Said::Typed(_) | Said::Erase | Said::Digit(_)) {
+            self.pending_submit = false;
+        }
         match face.update(said) {
             Some(Said::Submitted) if face.pin.is_some() => self.submit_pin(),
             Some(Said::Submitted) => self.submit(),
             Some(Said::SwitchEntry) if !self.checking => {
+                self.pending_submit = false;
                 match switch_pin_target(face.pin, self.pin) {
                     EntrySwitch::Stay => {}
                     EntrySwitch::Password => {
@@ -406,8 +413,9 @@ impl Screen {
                     }
                 }
             }
-            Some(Said::Escape { pressed: true, .. }) if !self.checking => {
-                self.blank_on_release = face.password.is_empty();
+            Some(Said::Escape { pressed: true, .. }) => {
+                self.pending_submit = false;
+                self.blank_on_release = !self.checking && face.password.is_empty();
                 face.password = Secret::default();
             }
             Some(Said::Escape { pressed: false, .. })
@@ -423,9 +431,14 @@ impl Screen {
         let Some(face) = &mut self.face else {
             return;
         };
-        if self.checking || face.password.is_empty() {
+        if face.password.is_empty() {
             return;
         }
+        if self.checking {
+            self.pending_submit = true;
+            return;
+        }
+        self.pending_submit = false;
         let password = Zeroizing::new(std::mem::take(&mut face.password).as_str().to_owned());
         face.hide_keys();
         self.checking = true;
@@ -460,9 +473,14 @@ impl Screen {
         let Some(face) = &mut self.face else {
             return;
         };
-        if self.checking || face.password.is_empty() {
+        if face.password.is_empty() {
             return;
         }
+        if self.checking {
+            self.pending_submit = true;
+            return;
+        }
+        self.pending_submit = false;
         let typed = Zeroizing::new(std::mem::take(&mut face.password).as_str().to_owned());
         self.checking = true;
         face.waiting = true;
@@ -519,16 +537,25 @@ impl Screen {
                     *known = left;
                 }
                 face.line = Line::Status(tr!("wrong-pin-left-try-left", left = u32::from(left)));
+                let ready = std::mem::take(&mut self.pending_submit)
+                    || face
+                        .pin
+                        .is_some_and(|len| face.password.as_str().len() == len);
+                if ready {
+                    self.submit_pin();
+                }
             }
             Some(pin::Reply::Spent) => {
                 if let Some((_, known)) = &mut self.pin {
                     *known = 0;
                 }
+                self.pending_submit = false;
                 face.pin_offered = false;
                 face.ask_pin(None);
                 face.line = Line::Status(tr!("too-many-wrong-pins-enter-the"));
             }
             _ => {
+                self.pending_submit = false;
                 face.pin_offered = false;
                 face.ask_pin(None);
                 face.line = Line::Status(tr!("the-pin-cannot-be-checked-enter"));
@@ -545,7 +572,7 @@ impl Screen {
             return;
         }
         self.checking = false;
-        if let Some(face) = &mut self.face {
+        let submit_queued = if let Some(face) = &mut self.face {
             face.waiting = false;
             face.line = Line::Status(
                 verdict
@@ -554,6 +581,17 @@ impl Screen {
                     .unwrap_or_else(|| tr!("wrong-password")),
             );
             face.refuse();
+            std::mem::take(&mut self.pending_submit) && !face.password.is_empty()
+        } else {
+            self.pending_submit = false;
+            false
+        };
+        if submit_queued {
+            if self.face.as_ref().is_some_and(|face| face.pin.is_some()) {
+                self.submit_pin();
+            } else {
+                self.submit();
+            }
         }
     }
 
