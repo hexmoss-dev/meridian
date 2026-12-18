@@ -1386,7 +1386,7 @@ fn switcher_driver(
 }
 
 #[test]
-fn cramped_view_switcher_moves_to_pinned_below_toolbar_and_returns_when_wider() {
+fn cramped_or_narrow_view_switcher_moves_to_bottom_bar_and_returns_when_wide() {
     let mut driver = switcher_driver(&["Settings", "Mascot", "Pages"], false, false);
     let wide = driver
         .with(|app| app.switcher)
@@ -1399,12 +1399,12 @@ fn cramped_view_switcher_moves_to_pinned_below_toolbar_and_returns_when_wider() 
         .with(|app| app.switcher)
         .expect("narrow switcher placed");
     assert!(
-        narrow.y >= crate::app_window::TOOLBAR - 1.0,
-        "cramped 3-tab switcher at 300 px must drop below the toolbar: {narrow:?}"
+        narrow.y > 500.0,
+        "narrow 3-tab switcher at 300x600 must float near the bottom: {narrow:?}"
     );
     assert!(
         (narrow.width - wide.width).abs() < 1.0,
-        "dropped switcher must keep its full natural width ({} vs wide {})",
+        "bottom switcher must keep its full natural width ({} vs wide {})",
         narrow.width,
         wide.width
     );
@@ -1412,27 +1412,351 @@ fn cramped_view_switcher_moves_to_pinned_below_toolbar_and_returns_when_wider() 
     driver.press("Mascot");
     assert_eq!(driver.with(|app| app.active), 1);
 
-    driver.resize(560.0, 600.0);
+    // Restoring to wide desktop width (>= SPLIT_WIDTH) puts the switcher back in the top toolbar.
+    driver.resize(700.0, 600.0);
     let restored = driver
         .with(|app| app.switcher)
         .expect("restored switcher placed");
     assert!(restored.y < crate::app_window::TOOLBAR);
     assert!(!driver.shows("Overview"));
 
+    // Even a short 2-tab switcher moves to the bottom floating bar at narrow width (< SPLIT_WIDTH).
     let mut short = switcher_driver(&["Day", "Week"], false, false);
     short.resize(360.0, 600.0);
     let short_narrow = short
         .with(|app| app.switcher)
         .expect("short switcher placed");
-    assert!(short_narrow.y < crate::app_window::TOOLBAR);
+    assert!(
+        short_narrow.y > 500.0,
+        "short switcher at narrow width must float at the bottom: {short_narrow:?}"
+    );
+    assert!(short.shows("Overview"));
 
+    // Existing Page::pinned stays right under the top toolbar while the switcher floats at the bottom.
     let mut with_pinned = switcher_driver(&["Settings", "Mascot", "Pages"], true, true);
     with_pinned.resize(300.0, 600.0);
     let sw = with_pinned.with(|app| app.switcher).expect("switcher");
     let pn = with_pinned.with(|app| app.pinned).expect("existing pinned");
     assert!(
-        sw.y >= crate::app_window::TOOLBAR - 1.0 && pn.y >= sw.y + sw.height,
-        "dropped switcher ({sw:?}) must sit above existing pinned header ({pn:?})"
+        pn.y < 120.0 && sw.y > 500.0,
+        "existing pinned ({pn:?}) stays at top while switcher ({sw:?}) floats at bottom"
+    );
+}
+
+#[test]
+fn bottom_bar_adds_scroll_fade_lifts_toasts_and_yields_to_action_pill() {
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let mut win = AppWindow::on_run(None, About::default(), &noop_run());
+    win.update(AppWindowMessage::Sized(480.0, 600.0));
+    win.show_toast(crate::sender::ToastAsk {
+        target: None,
+        text: "Saved".to_owned(),
+        action: None,
+    });
+
+    let bottom_nav = crate::navigation::capsule([
+        crate::icon_button("go-home-symbolic", "Home"),
+        crate::icon_button("system-search-symbolic", "Search"),
+    ])
+    .key("custom-bottom");
+    let surface = win.managed_window(
+        Key::of("bottom"),
+        WindowOptions::default(),
+        Body::page(
+            Page::scrolled(empty::<()>().min_size(0.0, 900.0).key("tall"))
+                .title("Feed")
+                .bottom_bar(bottom_nav),
+        ),
+        noop_run(),
+        Rc::new(|| {}),
+        1.0,
+    );
+    let root = drawn(surface.into_root(), 480.0, 600.0);
+    let (bar_node, _, bar_y) = find_key(&root, Key::of("custom-bottom")).expect("bottom bar");
+    assert!(
+        bar_y > 500.0,
+        "bottom_bar must float near the bottom, got y={bar_y}"
+    );
+    let scroll = crate::draw::find_scroll(&root).expect("page scroll");
+    let expected_clearance =
+        navigation::capsule_height() + 2.0 * crate::app_window::BOTTOM_BAR_INSET;
+    assert!(
+        (scroll.covered_bottom - expected_clearance).abs() < 0.5,
+        "scroll must fade behind bottom_bar ({expected_clearance}), got {}",
+        scroll.covered_bottom
+    );
+    let (toast_node, _, toast_y) =
+        find_key(&root, Key::of(("app-toast", 1_u64))).expect("active toast");
+    assert!(
+        toast_y + toast_node.place.height <= bar_y + 0.5,
+        "toast ({toast_y}..{}) must lift above bottom_bar (y={bar_y}, h={})",
+        toast_y + toast_node.place.height,
+        bar_node.place.height
+    );
+
+    // Selection mode action_pill temporarily replaces bottom_bar.
+    let pill_surface = win.managed_window(
+        Key::of("bottom-pill"),
+        WindowOptions::default(),
+        Body::page(
+            Page::scrolled(empty::<()>().min_size(0.0, 900.0).key("tall"))
+                .title("Feed")
+                .bottom_bar(
+                    crate::navigation::capsule([crate::icon_button("go-home-symbolic", "Home")])
+                        .key("custom-bottom"),
+                )
+                .action_pill([crate::navigation::PillAction::new(
+                    "user-trash-symbolic",
+                    "Delete",
+                    Some(()),
+                )]),
+        ),
+        noop_run(),
+        Rc::new(|| {}),
+        1.0,
+    );
+    let pill_root = drawn(pill_surface.into_root(), 480.0, 600.0);
+    let (_, _, pill_y) = find_key(&pill_root, Key::of("pill")).expect("action pill");
+    assert!(find_key(&pill_root, Key::of("custom-bottom")).is_none());
+    let (pill_toast, _, pill_toast_y) =
+        find_key(&pill_root, Key::of(("app-toast", 1_u64))).expect("toast over action pill");
+    assert!(
+        pill_toast_y + pill_toast.place.height
+            <= pill_y - crate::app_window::BOTTOM_BAR_INSET + 0.5,
+        "toast ({pill_toast_y}..{}) must keep a gap above action_pill (y={pill_y})",
+        pill_toast_y + pill_toast.place.height
+    );
+}
+
+#[test]
+fn multi_pill_bottom_bar_and_stacked_switcher_fill_width_and_clear_both_rows() {
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let mut win = AppWindow::on_run(None, About::default(), &noop_run());
+    win.update(AppWindowMessage::Sized(480.0, 600.0));
+    win.show_toast(crate::sender::ToastAsk {
+        target: None,
+        text: "Updated".to_owned(),
+        action: None,
+    });
+
+    let multi_pill = crate::row![
+        crate::navigation::capsule([crate::icon_button("go-home-symbolic", "Home")])
+            .key("left-pill"),
+        empty::<()>().expand_width(),
+        crate::navigation::capsule([crate::icon_button("system-search-symbolic", "Search")])
+            .key("right-pill"),
+    ];
+    let surface = win.managed_window(
+        Key::of("multi"),
+        WindowOptions::default(),
+        Body::page(
+            Page::scrolled(empty::<()>().min_size(0.0, 900.0))
+                .title("Explore")
+                .bottom_bar(multi_pill),
+        ),
+        noop_run(),
+        Rc::new(|| {}),
+        1.0,
+    );
+    let root = drawn(surface.into_root(), 480.0, 600.0);
+    let (_, left_x, _) = find_key(&root, Key::of("left-pill")).expect("left pill");
+    let (right_node, right_x, _) = find_key(&root, Key::of("right-pill")).expect("right pill");
+    assert!(
+        left_x < 24.0 && right_x + right_node.place.width > 456.0,
+        "multi-pill row with inner spacer must span bottom bar width: left={left_x}, right={}",
+        right_x + right_node.place.width
+    );
+
+    let stacked_surface = win.managed_window(
+        Key::of("stacked"),
+        WindowOptions::default(),
+        Body::page(
+            Page::scrolled(empty::<()>().min_size(0.0, 900.0))
+                .title("Explore")
+                .middle(crate::navigation::view_switcher(
+                    ["All", "Saved"],
+                    0,
+                    |_| (),
+                ))
+                .bottom_bar(crate::row![
+                    crate::navigation::capsule([crate::icon_button("go-home-symbolic", "Home")])
+                        .key("left-pill"),
+                    empty::<()>().expand_width(),
+                    crate::navigation::capsule([crate::icon_button(
+                        "system-search-symbolic",
+                        "Search",
+                    )])
+                    .key("right-pill"),
+                ]),
+        ),
+        noop_run(),
+        Rc::new(|| {}),
+        1.0,
+    );
+    let stacked_root = drawn(stacked_surface.into_root(), 480.0, 600.0);
+    let (_, stacked_left_x, _) = find_key(&stacked_root, Key::of("left-pill")).expect("left pill");
+    let (stacked_right_node, stacked_right_x, _) =
+        find_key(&stacked_root, Key::of("right-pill")).expect("right pill");
+    assert!(
+        stacked_left_x < 24.0 && stacked_right_x + stacked_right_node.place.width > 456.0,
+        "stacked switcher must preserve existing multi-pill full width"
+    );
+    let expected_stacked =
+        2.0 * navigation::capsule_height() + 6.0 + 2.0 * crate::app_window::BOTTOM_BAR_INSET;
+    let scroll = crate::draw::find_scroll(&stacked_root).expect("stacked scroll");
+    assert!(
+        (scroll.covered_bottom - expected_stacked).abs() < 0.5,
+        "stacked switcher + bottom_bar must clear both rows ({expected_stacked}), got {}",
+        scroll.covered_bottom
+    );
+    let (stack_bar, _, stack_bar_y) =
+        find_key(&stacked_root, Key::of("bottom-switcher")).expect("stacked bottom bar");
+    let (toast_node, _, toast_y) =
+        find_key(&stacked_root, Key::of(("app-toast", 1_u64))).expect("toast over stacked");
+    assert!(
+        toast_y + toast_node.place.height <= stack_bar_y + 0.5,
+        "toast ({toast_y}..{}) must clear stacked bottom bar (y={stack_bar_y}, h={})",
+        toast_y + toast_node.place.height,
+        stack_bar.place.height
+    );
+}
+
+#[test]
+fn buried_pages_bottom_bar_does_not_lift_top_page_toast() {
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let mut win = AppWindow::on_run(None, About::default(), &noop_run());
+    win.update(AppWindowMessage::Sized(480.0, 600.0));
+    win.show_toast(crate::sender::ToastAsk {
+        target: None,
+        text: "Copied".to_owned(),
+        action: None,
+    });
+
+    let root_page = Page::new(empty::<()>())
+        .title("Home")
+        .bottom_bar(crate::navigation::capsule([crate::icon_button(
+            "go-home-symbolic",
+            "Home",
+        )]));
+    let detail_page = Page::new(empty::<()>()).title("Detail");
+    let surface = win.managed_window(
+        Key::of("pages"),
+        WindowOptions::default(),
+        Body::pages([root_page, detail_page], |_| ()),
+        noop_run(),
+        Rc::new(|| {}),
+        1.0,
+    );
+    let root = drawn(surface.into_root(), 480.0, 600.0);
+    let (toast_node, _, toast_y) =
+        find_key(&root, Key::of(("app-toast", 1_u64))).expect("toast on detail page");
+    let bottom_gap = 600.0 - (toast_y + toast_node.place.height);
+    assert!(
+        (bottom_gap - crate::dialog::TOAST_BOTTOM).abs() < 1.0,
+        "buried page bottom_bar must not lift top page toast: gap={bottom_gap}"
+    );
+}
+
+#[test]
+fn width_bounded_bottom_search_and_stacked_narrow_capsule_stay_centered() {
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let mut win = AppWindow::on_run(None, About::default(), &noop_run());
+    win.update(AppWindowMessage::Sized(480.0, 600.0));
+
+    let bounded_surface = win.managed_window(
+        Key::of("bounded"),
+        WindowOptions::default(),
+        Body::page(
+            Page::new(empty::<()>()).title("Search").bottom_bar(
+                crate::search_entry("", "Filter", |_| ())
+                    .fixed_width(200.0)
+                    .key("bounded-search"),
+            ),
+        ),
+        noop_run(),
+        Rc::new(|| {}),
+        1.0,
+    );
+    let bounded_root = drawn(bounded_surface.into_root(), 480.0, 600.0);
+    let (search_node, search_x, _) =
+        find_key(&bounded_root, Key::of("bounded-search")).expect("bounded search");
+    assert!((search_node.place.width - 200.0).abs() < 0.5);
+    let search_center = search_x + search_node.place.width / 2.0;
+    assert!(
+        (search_center - 240.0).abs() <= 2.0,
+        "width-bounded bottom search_entry must stay centered: x={search_x}, w={}",
+        search_node.place.width
+    );
+
+    let hybrid_surface = win.managed_window(
+        Key::of("hybrid"),
+        WindowOptions::default(),
+        Body::page(
+            Page::new(empty::<()>()).title("Hybrid").bottom_bar(
+                crate::row![
+                    crate::navigation::capsule([crate::icon_button("go-home-symbolic", "Home")]),
+                    crate::search_entry("", "Filter", |_| ()).fixed_width(180.0),
+                ]
+                .spacing(8.0)
+                .key("hybrid-bar"),
+            ),
+        ),
+        noop_run(),
+        Rc::new(|| {}),
+        1.0,
+    );
+    let hybrid_root = drawn(hybrid_surface.into_root(), 480.0, 600.0);
+    let (hybrid_node, hybrid_x, _) =
+        find_key(&hybrid_root, Key::of("hybrid-bar")).expect("hybrid bar");
+    assert!(
+        hybrid_node.place.width < 300.0,
+        "spacer-less hybrid bar with fixed_width search must not stretch full width: w={}",
+        hybrid_node.place.width
+    );
+    let hybrid_center = hybrid_x + hybrid_node.place.width / 2.0;
+    assert!(
+        (hybrid_center - 240.0).abs() <= 2.0,
+        "spacer-less hybrid bar must stay centered: x={hybrid_x}, w={}",
+        hybrid_node.place.width
+    );
+
+    let stacked_surface = win.managed_window(
+        Key::of("stacked-narrow-capsule"),
+        WindowOptions::default(),
+        Body::page(
+            Page::new(empty::<()>())
+                .title("Library")
+                .middle(crate::navigation::view_switcher(
+                    ["Library", "Explore", "Queue"],
+                    0,
+                    |_| (),
+                ))
+                .bottom_bar(
+                    crate::navigation::capsule([crate::icon_button(
+                        "media-playback-start-symbolic",
+                        "Play",
+                    )])
+                    .key("compact-capsule"),
+                ),
+        ),
+        noop_run(),
+        Rc::new(|| {}),
+        1.0,
+    );
+    let stacked_root = drawn(stacked_surface.into_root(), 480.0, 600.0);
+    let (capsule_node, capsule_x, _) =
+        find_key(&stacked_root, Key::of("compact-capsule")).expect("compact capsule");
+    let expected_side = crate::navigation::capsule_height();
+    assert!(
+        (capsule_node.place.width - expected_side).abs() < 0.5,
+        "narrow capsule under wider relocated switcher must keep natural width ({expected_side}), got {}",
+        capsule_node.place.width
+    );
+    let capsule_center = capsule_x + capsule_node.place.width / 2.0;
+    assert!(
+        (capsule_center - 240.0).abs() <= 2.0,
+        "narrow capsule under wider relocated switcher must stay centered: x={capsule_x}, w={}",
+        capsule_node.place.width
     );
 }
 

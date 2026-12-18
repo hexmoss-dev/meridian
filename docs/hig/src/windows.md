@@ -44,11 +44,15 @@ less, while anything can still leave the toolbar, and stays
 page's actions leave first, the last of them first, and each is then an
 item of the window menu named as its button is. The window menu's button
 and the window's own buttons never leave. Once nothing more can, the middle narrows past that width: a
-title is cut short, a view switcher drops onto a centered row under the
-toolbar so its tab labels stay whole (showing the page's title in the
-toolbar when one is set), and a path gives way as described under
-[Views and tabs](#views-and-tabs). No pill is ever narrower than it is
-tall, as a pill holding one button is.
+title is cut short, a view switcher moves to a floating bottom bar
+{{#include values.txt:bottom-bar-inset}} above the window's bottom so its tab
+labels stay whole (showing the page's title in the top toolbar when one is
+set), and a path gives way as described under
+[Views and tabs](#views-and-tabs). A view switcher in the toolbar's middle
+also moves to that floating bottom bar whenever the window is narrower than
+{{#include values.txt:split-width}}, returning to the top toolbar once the
+window is wide and has room. No pill is ever narrower than it is tall, as a
+pill holding one button is.
 
 A page that scrolls starts its content clear of the toolbar. Scrolled up,
 the content fades out over the last {{#include values.txt:scroll-fade}} before
@@ -158,9 +162,20 @@ finger or the pointer dragging the page to the right takes it back too.
 
 A page with a few views of the same content, such as a dialog of settings
 with several pages, chooses among them with a view switcher: the views as
-tabs on a capsule over the page, the one shown marked. A window or dialog
+small tabs on a capsule {{#include values.txt:capsule}} tall, matching the
+other toolbar pills, with the active view marked. A window or dialog
 switching views this way keeps its size: it is as large as its largest
 view, and a smaller one sits at the top of that room.
+
+In narrow windows (below {{#include values.txt:split-width}}) or whenever a
+toolbar view switcher runs out of room, primary navigation moves to the bottom
+of the page as floating pills {{#include values.txt:bottom-bar-inset}} above
+the bottom edge. Apps may use a single centered floating capsule, separate
+floating pills for distinct roles, or a hybrid pairing a navigation capsule
+with a detached search or action pill. Scrolled content clears the bar and
+fades out over {{#include values.txt:scroll-fade}} before reaching it, active
+toasts lift above it, and a selection action pill temporarily takes its place
+while items are selected.
 
 Documents open side by side are tabs along the top, each on a capsule of
 its own as tall as the path's, {{#include values.txt:tabs-spacing}} apart.

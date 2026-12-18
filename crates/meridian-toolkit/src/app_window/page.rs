@@ -33,6 +33,7 @@ pub struct Page<M> {
     pub(super) pinned: Option<View<M>>,
     pub(super) sticky_overlay: Option<View<M>>,
     pub(super) placed: Option<Rc<dyn Fn(Placed) -> M>>,
+    pub(super) bottom_bar: Option<View<M>>,
     pub(super) pill: Option<View<M>>,
     pub(super) over: Vec<View<M>>,
     pub(super) background: Option<Color>,
@@ -66,6 +67,7 @@ impl<M> Page<M> {
             pinned: None,
             sticky_overlay: None,
             placed: None,
+            bottom_bar: None,
             pill: None,
             over: Vec::new(),
             background: None,
@@ -155,8 +157,9 @@ impl<M> Page<M> {
 
     /// `view` in the middle of the toolbar in the title's place, as a view
     /// switcher. When a [`crate::view_switcher`] does not fit beside the
-    /// toolbar's other controls, it moves onto a centered pinned row below
-    /// the toolbar and reveals the page's title if one was set.
+    /// toolbar's other controls or the window is narrow, it moves to a
+    /// floating bottom bar over the page and reveals the page's title if one
+    /// was set.
     pub fn middle(mut self, view: impl IntoView<M>) -> Self {
         self.middle = Some(view.into());
         self
@@ -221,6 +224,16 @@ impl<M> Page<M> {
                 .map(|section| section.into_iter().collect())
                 .collect(),
         });
+        self
+    }
+
+    /// `view` floating at the bottom of the page, such as a navigation bar,
+    /// separate floating pills, or a hybrid bar with detached controls.
+    /// Scrolled pages clear and fade behind it, and active toasts lift above
+    /// it. Temporarily yields to [`Page::action_pill`] while selection mode is
+    /// active.
+    pub fn bottom_bar(mut self, view: impl IntoView<M>) -> Self {
+        self.bottom_bar = Some(view.into());
         self
     }
 
@@ -307,6 +320,7 @@ impl<M: 'static> Page<M> {
             }),
             pinned: self.pinned.map(|view| view.mapped_meta(told, meta)),
             sticky_overlay: self.sticky_overlay.map(|view| view.mapped_meta(told, meta)),
+            bottom_bar: self.bottom_bar.map(|view| view.mapped_meta(told, meta)),
             placed: self.placed.map(|placed| {
                 let told = Rc::clone(told);
                 Rc::new(move |at| told(placed(at))) as Rc<dyn Fn(Placed) -> N>

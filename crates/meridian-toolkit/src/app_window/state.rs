@@ -333,6 +333,10 @@ impl AppWindow {
         self.inset.get()
     }
 
+    pub(super) fn bottom_bar_inset(&self) -> f32 {
+        self.inset().max(super::BOTTOM_BAR_INSET)
+    }
+
     pub(super) fn toolbar_height(&self) -> f32 {
         navigation::capsule_height() + 2.0 * self.inset()
     }
@@ -411,7 +415,8 @@ impl AppWindow {
     ) -> Option<View<M>> {
         let active = self.toast.as_ref()?;
         let dismiss = told.sink(AppWindowMessage::ToastAway);
-        let bottom = toast_bottom.unwrap_or(crate::dialog::TOAST_BOTTOM);
+        let bottom = toast_bottom
+            .unwrap_or_else(|| crate::dialog::TOAST_BOTTOM.max(self.bottom_clearance.get()));
         let mut toast = crate::dialog::toast_sink_at(active.text.clone(), dismiss.clone(), bottom);
         if let Some((label, action)) = &active.action {
             let act = Rc::clone(action);

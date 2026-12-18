@@ -141,6 +141,11 @@ fn layout(cited: &mut Cited) {
         px(crate::app_window::MIDDLE_LEAST),
     );
     cited.value(
+        "bottom-bar-inset",
+        "How far a floating bottom navigation bar sits above a window's bottom",
+        px(window::BOTTOM_BAR_INSET),
+    );
+    cited.value(
         "split-width",
         "From how wide a window shows its panel beside its page",
         px(window::SPLIT_WIDTH),

@@ -145,6 +145,9 @@ ANCHOR_END: toolbar-spacing
 ANCHOR: toolbar-middle-least
 240 px
 ANCHOR_END: toolbar-middle-least
+ANCHOR: bottom-bar-inset
+12 px
+ANCHOR_END: bottom-bar-inset
 ANCHOR: split-width
 600 px
 ANCHOR_END: split-width

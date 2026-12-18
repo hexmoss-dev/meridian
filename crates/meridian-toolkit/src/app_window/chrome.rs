@@ -48,9 +48,20 @@ pub(super) fn crossfade_keyed_page<M>(
 }
 
 #[derive(Clone, Copy)]
-enum BackShortcuts {
-    Bind,
-    Skip,
+enum PageMode {
+    Primary,
+    StackedTop,
+    StackedBuried,
+}
+
+impl PageMode {
+    fn binds_back_shortcuts(self) -> bool {
+        matches!(self, Self::Primary)
+    }
+
+    fn is_active(self) -> bool {
+        !matches!(self, Self::StackedBuried)
+    }
 }
 
 impl<M: Clone + 'static> Chrome<'_, M> {
@@ -63,37 +74,80 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         menu: bool,
         shows_sidebar: bool,
     ) -> View<M> {
-        self.page_with_shortcuts(page, start, back, BackShortcuts::Bind, menu, shows_sidebar)
+        self.page_in_mode(page, start, back, PageMode::Primary, menu, shows_sidebar)
     }
 
     #[track_caller]
-    fn page_with_shortcuts(
+    fn resolve_bottom_overlay(
+        &self,
+        page: &mut Page<M>,
+        stacked_bottom: bool,
+        active: bool,
+    ) -> (Option<View<M>>, f32, bool) {
+        let bottom_inset = self.window.bottom_bar_inset();
+        if let Some(pill) = page.pill.take() {
+            let below = navigation::PILL + navigation::PILL_BOTTOM;
+            if active {
+                let toast_clearance = below + bottom_inset;
+                self.window
+                    .bottom_clearance
+                    .set(self.window.bottom_clearance.get().max(toast_clearance));
+            }
+            return (Some(pill), below, false);
+        }
+        let Some(bottom_bar) = page.bottom_bar.take() else {
+            return (None, 0.0, false);
+        };
+        let bar_height = if stacked_bottom {
+            2.0 * navigation::capsule_height() + super::toolbar::STACKED_BOTTOM_SPACING
+        } else {
+            navigation::capsule_height()
+        };
+        let clearance = bar_height + 2.0 * bottom_inset;
+        if active {
+            self.window
+                .bottom_clearance
+                .set(self.window.bottom_clearance.get().max(clearance));
+        }
+        (
+            Some(floating_bottom_bar(bottom_bar, bottom_inset)),
+            clearance,
+            true,
+        )
+    }
+
+    #[track_caller]
+    fn page_in_mode(
         &self,
         mut page: Page<M>,
         start: bool,
         back: Option<M>,
-        back_shortcuts: BackShortcuts,
+        mode: PageMode,
         menu: bool,
         shows_sidebar: bool,
     ) -> View<M> {
         let back = page.back.take().or(back);
-        let (bar, bar_clearance) =
-            self.page_toolbar(&mut page, start, back.clone(), menu, shows_sidebar);
-        let below = if page.pill.is_some() {
-            navigation::PILL + navigation::PILL_BOTTOM
-        } else {
-            0.0
-        };
+        let toolbar = self.page_toolbar(&mut page, start, back.clone(), menu, shows_sidebar);
+        let (bottom_overlay, below, bottom_fade) =
+            self.resolve_bottom_overlay(&mut page, toolbar.stacked_bottom, mode.is_active());
         let background = page
             .background
             .map_or(paint::WINDOW, crate::view::Paint::Color);
         let shown = if !page.scrolled && !page.under_toolbar && page.toolbar_hidden.is_none() {
-            let bar = bar.expect("static visible toolbar");
-            Self::static_page_body(page, bar, below, background)
+            let bar = toolbar.bar.expect("static visible toolbar");
+            Self::static_page_body(page, bar, bottom_overlay, below, background)
         } else {
-            self.overlay_page_body(page, bar, bar_clearance, below, background)
+            self.overlay_page_body(
+                page,
+                toolbar.bar,
+                toolbar.clearance,
+                bottom_overlay,
+                below,
+                bottom_fade,
+                background,
+            )
         };
-        match back.filter(|_| matches!(back_shortcuts, BackShortcuts::Bind)) {
+        match back.filter(|_| mode.binds_back_shortcuts()) {
             Some(back) => shown
                 .shortcut("Escape", back.clone())
                 .shortcut("<Alt>Left", back),
@@ -105,6 +159,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
     fn static_page_body(
         page: Page<M>,
         bar: View<M>,
+        bottom_overlay: Option<View<M>>,
         below: f32,
         background: crate::view::Paint,
     ) -> View<M> {
@@ -122,7 +177,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         };
         crate::overlay![
             crate::column![bar, below_bar.expand()].expand(),
-            ..page.pill
+            ..bottom_overlay
         ]
         .expand()
         .clip()
@@ -131,12 +186,18 @@ impl<M: Clone + 'static> Chrome<'_, M> {
     }
 
     #[track_caller]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal page composition helper passing resolved chrome parts"
+    )]
     fn overlay_page_body(
         &self,
         page: Page<M>,
         bar: Option<View<M>>,
         bar_clearance: f32,
+        bottom_overlay: Option<View<M>>,
         below: f32,
+        bottom_fade: bool,
         background: crate::view::Paint,
     ) -> View<M> {
         let bottom_corner = if self.end_on_info {
@@ -157,6 +218,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
                 page.title,
                 bar_clearance,
                 below,
+                bottom_fade,
                 bottom_corner,
                 page.pinned,
             ));
@@ -179,7 +241,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             };
             (add_vertical_margin(stacked, top, below), sticky_over)
         };
-        crate::overlay![body.expand(), ..pinned_over, ..bar, ..page.pill]
+        crate::overlay![body.expand(), ..pinned_over, ..bar, ..bottom_overlay]
             .expand()
             .clip()
             .background(background)
@@ -375,15 +437,13 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             .enumerate()
             .rev()
             .map(|(at, page)| {
+                let mode = if at == top {
+                    PageMode::StackedTop
+                } else {
+                    PageMode::StackedBuried
+                };
                 let view = self
-                    .page_with_shortcuts(
-                        page,
-                        true,
-                        (at > 0).then(|| back(at)),
-                        BackShortcuts::Skip,
-                        true,
-                        false,
-                    )
+                    .page_in_mode(page, true, (at > 0).then(|| back(at)), mode, true, false)
                     .key(("page", at));
                 if at < top {
                     view.enabled(false).hidden_from_access()
@@ -468,6 +528,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         title: Option<String>,
         toolbar: f32,
         below: f32,
+        bottom_fade: bool,
         bottom_corner: crate::view::CornerClearance,
         pinned: Option<View<M>>,
     ) -> View<M> {
@@ -478,19 +539,61 @@ impl<M: Clone + 'static> Chrome<'_, M> {
                 ..Insets::default()
             })
             .key("scroll-content");
+        let end_clearance = if bottom_fade {
+            (below, crate::view::CornerClearance::None)
+        } else {
+            (0.0, bottom_corner)
+        };
         // Its bar, and what is sticky in it, keep clear of the toolbar; its
         // bar keeps clear of the window's corner too.
-        let view = View::from(scroll(Axis::Down, column).key(("page", title)))
-            .bar_ends_with_corners(
-                (toolbar, crate::view::CornerClearance::None),
-                (0.0, bottom_corner),
-            )
+        let mut view = View::from(scroll(Axis::Down, column).key(("page", title)))
+            .bar_ends_with_corners((toolbar, crate::view::CornerClearance::None), end_clearance)
             .covered(toolbar);
+        if bottom_fade {
+            view = view.covered_bottom(below);
+        }
         match pinned {
             Some(header) => view.pinned_header(align_pinned(header)),
             None => view,
         }
     }
+}
+
+pub(super) fn expands_across<M>(view: &View<M>) -> bool {
+    if view.layout.fixed_width || view.layout.most[0].is_some() || view.layout.clamp.is_some() {
+        return false;
+    }
+    match view.layout.expand[0] {
+        Some(expands) => expands,
+        None => match &view.kind {
+            crate::view::Kind::Scroll(scroll) => expands_across(&scroll.content),
+            kind => kind
+                .children()
+                .is_some_and(|children| children.iter().any(expands_across)),
+        },
+    }
+}
+
+fn floating_bottom_bar<M>(mut view: View<M>, bottom_inset: f32) -> View<M> {
+    if view.key.is_none() {
+        view = view.key("bottom-bar");
+    }
+    let horizontal = if expands_across(&view) {
+        Align::Fill
+    } else {
+        Align::Center
+    };
+    view.layout.align = [horizontal, Align::End];
+    if let Some(alt) = &mut view.alternate {
+        alt.layout.align = [horizontal, Align::End];
+    }
+    view.margin(Insets {
+        top: 0.0,
+        right: super::TOOLBAR_SPACING,
+        bottom: bottom_inset,
+        left: super::TOOLBAR_SPACING,
+    })
+    .slide_fade_transition(meridian_motion::Spring::SWIFT, 0.0, 16.0)
 }
 
 fn align_pinned<M>(mut view: View<M>) -> View<M> {
