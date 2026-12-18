@@ -1290,6 +1290,18 @@ pub(crate) fn suggested(look: &mut Look, style: &Style, on_glass: bool) {
 
 pub(crate) const WASH_HOVER: f32 = 0.5;
 pub(crate) const WASH_CHOSEN_HOVER: f32 = 1.4;
+pub(crate) const ACTIVE_PRESSED: f32 = 1.8;
+
+pub(crate) fn active(look: &mut Look, style: &Style, on_glass: bool) {
+    let soft = style.accent.soft;
+    look.fill = Some(soft.into());
+    look.hovered = Some(meridian_style::alpha(soft, WASH_CHOSEN_HOVER).into());
+    look.pressed = Some(meridian_style::alpha(soft, ACTIVE_PRESSED).into());
+    look.foreground = Some(style.accent.color.into());
+    if on_glass {
+        inset(look, style);
+    }
+}
 
 pub(crate) fn washed(look: &mut Look, style: &Style, chosen: bool) {
     let soft = style.accent.soft;
