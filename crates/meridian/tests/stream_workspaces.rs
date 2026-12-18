@@ -2,13 +2,16 @@
 //! the session's: shown as it opens, with the input while it is, and ended
 //! or connected again only by asking the client showing it.
 
+use std::time::Duration;
+
 use crate::support;
-use meridian::control::{
-    Fake, KeyAction, PointerAction, Request, Response, TouchAction, WindowInfo,
+use meridian::{
+    config::BackendKind,
+    control::{Fake, KeyAction, PointerAction, Request, Response, TouchAction, WindowInfo},
 };
 use support::{
     RED, SIZE, Session, Solid, assert_color, close_to,
-    heard::{Heard, Pointing},
+    heard::{Gesturing, Heard, Pointing, Touching},
     solid::Running,
     stream_workspace::MeridianStreamWorkspaceV1,
     toplevels::{Listed, list},
@@ -554,4 +557,312 @@ fn a_stream_ended_in_its_card_s_place_tells_its_client() {
     client
         .heard()
         .wait_since(mark, "the stream ended", |heard| *heard == Heard::Ended);
+}
+
+#[test]
+fn staggered_five_finger_swipe_leaks_no_touch_to_stream() {
+    let session = Session::start();
+    session.request(Request::Fake(Fake::Touchscreen(true)));
+    let (client, _window, _workspace) = stream(&session);
+    let mark = client.heard().mark();
+    let (count, shown) = workspaces(&session);
+    for finger in 0..5 {
+        session.request(Request::Touch(TouchAction::Down {
+            finger,
+            x: 200.0 + 60.0 * f64::from(finger),
+            y: 500.0,
+        }));
+        if finger < 4 {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+    for step in 1..=10 {
+        for finger in 0..5 {
+            session.request(Request::Touch(TouchAction::Move {
+                finger,
+                x: 200.0 + 60.0 * f64::from(finger) + 50.0 * f64::from(step),
+                y: 500.0,
+            }));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for finger in 0..5 {
+        session.request(Request::Touch(TouchAction::Up { finger }));
+    }
+    wait_until(
+        || workspaces(&session) == (count, shown - 1),
+        "the workspace before shown",
+    );
+    session.settle();
+    let leaked: Vec<_> = client
+        .heard()
+        .heard()
+        .into_iter()
+        .skip(mark)
+        .filter(|heard| matches!(heard, Heard::Touch(_)))
+        .collect();
+    assert!(
+        leaked.is_empty(),
+        "staggered five-finger swipe leaked: {leaked:?}"
+    );
+}
+
+#[test]
+fn slow_staggered_five_finger_swipe_cancels_delivered_stream_touches() {
+    let session = Session::start();
+    session.request(Request::Fake(Fake::Touchscreen(true)));
+    let (client, _window, _workspace) = stream(&session);
+    let (count, shown) = workspaces(&session);
+    session.request(Request::Touch(TouchAction::Down {
+        finger: 0,
+        x: 200.0,
+        y: 500.0,
+    }));
+    std::thread::sleep(Duration::from_millis(180));
+    for finger in 1..5 {
+        session.request(Request::Touch(TouchAction::Down {
+            finger,
+            x: 200.0 + 60.0 * f64::from(finger),
+            y: 500.0,
+        }));
+    }
+    for step in 1..=10 {
+        for finger in 0..5 {
+            session.request(Request::Touch(TouchAction::Move {
+                finger,
+                x: 200.0 + 60.0 * f64::from(finger) + 50.0 * f64::from(step),
+                y: 500.0,
+            }));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for finger in 0..5 {
+        session.request(Request::Touch(TouchAction::Up { finger }));
+    }
+    wait_until(
+        || workspaces(&session) == (count, shown - 1),
+        "the workspace before shown",
+    );
+    client.heard().wait_for("the touches cancelled", |heard| {
+        *heard == Heard::Touch(Touching::Cancel)
+    });
+}
+
+#[test]
+fn five_finger_settling_spread_over_stream_does_not_exit_fullscreen() {
+    let session = Session::start();
+    session.request(Request::Fake(Fake::Touchscreen(true)));
+    let (_client, window, _workspace) = stream(&session);
+    session.fullscreen(window.id, meridian::control::Switch::On);
+    session.settle();
+    assert!(session.window(window.id).fullscreen);
+
+    let center = (480.0, 320.0);
+    let offsets = [
+        (-80.0, 20.0),
+        (-40.0, -40.0),
+        (0.0, -50.0),
+        (40.0, -40.0),
+        (80.0, 10.0),
+    ];
+    for (finger, &(dx, dy)) in offsets.iter().enumerate() {
+        session.request(Request::Touch(TouchAction::Down {
+            finger: finger as u32,
+            x: center.0 + dx,
+            y: center.1 + dy,
+        }));
+    }
+    // Hand settling pulls thumb and pinky inward before lifting or swiping.
+    for step in 1..=6 {
+        let scale = 1.0 - 0.08 * f64::from(step);
+        for (finger, &(dx, dy)) in offsets.iter().enumerate() {
+            session.request(Request::Touch(TouchAction::Move {
+                finger: finger as u32,
+                x: center.0 + dx * scale,
+                y: center.1 + dy * scale,
+            }));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for finger in 0..5 {
+        session.request(Request::Touch(TouchAction::Up { finger }));
+    }
+    session.settle();
+    assert!(
+        session.window(window.id).fullscreen,
+        "five-finger settling over stream exited fullscreen"
+    );
+}
+
+fn stream_gestures_since(client: &Running, mark: usize) -> Vec<Gesturing> {
+    client
+        .heard()
+        .heard()
+        .split_off(mark)
+        .into_iter()
+        .filter_map(|heard| match heard {
+            Heard::Gesture(gesture) => Some(gesture),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn touchpad_three_and_four_finger_gestures_reach_active_stream() {
+    let session = Session::start();
+    let (client, window) = session.open_window(
+        Solid::new("stream", 0xFF0000)
+            .streaming("Desk")
+            .hearing_gestures(),
+    );
+    client.heard().wait_for("its workspace shown", |heard| {
+        *heard == Heard::StreamShown(true)
+    });
+    session.fullscreen(window.id, meridian::control::Switch::On);
+    session.request(Request::Pointer(PointerAction::MoveTo {
+        x: f64::from(SIZE.0 / 2),
+        y: f64::from(SIZE.1 / 2),
+    }));
+    session.settle();
+    let (shown, mark) = (workspaces(&session), client.heard().mark());
+
+    for action in [
+        PointerAction::Swipe {
+            fingers: 3,
+            dx: 200.0,
+            dy: 0.0,
+        },
+        PointerAction::Swipe {
+            fingers: 4,
+            dx: 120.0,
+            dy: 0.0,
+        },
+        PointerAction::Pinch {
+            fingers: 3,
+            scale: 0.5,
+            rotation: 0.0,
+        },
+    ] {
+        session.request(Request::Pointer(action));
+    }
+    client
+        .heard()
+        .wait_since(mark, "three-finger pinch end", |heard| {
+            *heard == Heard::Gesture(Gesturing::PinchEnd { cancelled: false })
+        });
+    session.settle();
+
+    let gestures = stream_gestures_since(&client, mark);
+    assert!(gestures.contains(&Gesturing::SwipeBegin { fingers: 3 }));
+    assert!(gestures.contains(&Gesturing::SwipeBegin { fingers: 4 }));
+    assert!(gestures.contains(&Gesturing::PinchBegin { fingers: 3 }));
+    assert_eq!(workspaces(&session), shown);
+    assert!(session.window(window.id).fullscreen && !overview_active(&session));
+
+    session.request(Request::Pointer(PointerAction::Swipe {
+        fingers: 5,
+        dx: 0.0,
+        dy: -240.0,
+    }));
+    wait_until(
+        || overview_active(&session),
+        "five-finger swipe opens overview",
+    );
+}
+
+#[test]
+fn three_fingers_reach_active_stream_even_when_other_output_has_focus() {
+    let session = Session::configured(|config| {
+        config.backend = BackendKind::Headless { outputs: 2 };
+    });
+    session.request(Request::Fake(Fake::Touchscreen(true)));
+    let (stream_client, _stream_win, _workspace) = stream(&session);
+
+    // Focus a regular window on the second output while the first still shows the stream.
+    session.request(Request::Pointer(PointerAction::MoveTo {
+        x: f64::from(SIZE.0 + SIZE.0 / 2),
+        y: f64::from(SIZE.1 / 2),
+    }));
+    let (_other, other_win) = session.open_window(Solid::new("other", 0x0000FF).size(300, 200));
+    session.focus(other_win.id);
+    session.settle();
+
+    let mark = stream_client.heard().mark();
+    for finger in 0..3 {
+        session.request(Request::Touch(TouchAction::Down {
+            finger,
+            x: 200.0 + 60.0 * f64::from(finger),
+            y: 300.0,
+        }));
+    }
+    for step in 1..=6 {
+        for finger in 0..3 {
+            session.request(Request::Touch(TouchAction::Move {
+                finger,
+                x: 200.0 + 60.0 * f64::from(finger),
+                y: 300.0 - 30.0 * f64::from(step),
+            }));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for finger in 0..3 {
+        session.request(Request::Touch(TouchAction::Up { finger }));
+    }
+    session.settle();
+
+    assert!(
+        !overview_active(&session),
+        "three fingers on stream output opened overview when other output had keyboard focus"
+    );
+    stream_client
+        .heard()
+        .wait_since(mark, "three-finger touch on stream", |heard| {
+            matches!(heard, Heard::Touch(Touching::Down { .. }))
+        });
+}
+
+#[test]
+fn touchpad_three_finger_swipe_reaches_stream_after_touch_hides_pointer() {
+    let session = Session::start();
+    session.request(Request::Fake(Fake::Touchscreen(true)));
+    let (client, window) = session.open_window(
+        Solid::new("stream", 0xFF0000)
+            .streaming("Desk")
+            .hearing_gestures(),
+    );
+    client.heard().wait_for("its workspace shown", |heard| {
+        *heard == Heard::StreamShown(true)
+    });
+    session.fullscreen(window.id, meridian::control::Switch::On);
+    session.request(Request::Pointer(PointerAction::MoveTo {
+        x: f64::from(SIZE.0 / 2),
+        y: f64::from(SIZE.1 / 2),
+    }));
+    session.settle();
+
+    // A touch tap puts the pointer away and clears pointer focus.
+    session.request(Request::Touch(TouchAction::Down {
+        finger: 1,
+        x: f64::from(SIZE.0 / 2),
+        y: f64::from(SIZE.1 / 2),
+    }));
+    session.request(Request::Touch(TouchAction::Up { finger: 1 }));
+    session.settle();
+
+    let mark = client.heard().mark();
+    session.request(Request::Pointer(PointerAction::Swipe {
+        fingers: 3,
+        dx: 200.0,
+        dy: 0.0,
+    }));
+    client
+        .heard()
+        .wait_since(mark, "three-finger swipe end after touch", |heard| {
+            *heard == Heard::Gesture(Gesturing::SwipeEnd { cancelled: false })
+        });
+    let gestures = stream_gestures_since(&client, mark);
+    assert!(
+        gestures.contains(&Gesturing::SwipeBegin { fingers: 3 }),
+        "touchpad gesture dropped after touch hid pointer: {gestures:?}"
+    );
 }

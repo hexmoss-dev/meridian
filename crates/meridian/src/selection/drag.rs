@@ -1352,8 +1352,17 @@ mod tests {
         );
     }
 
-    #[test]
-    fn touch_drag_uses_live_coordinates_keeps_home_and_blocks_second_finger_pointer() {
+    struct TwoFingerTouchDrag {
+        event_loop: EventLoop<'static, State>,
+        state: State,
+        down1: Point<f64, crate::geometry::Logical>,
+        live1: Point<f64, crate::geometry::Logical>,
+        origin: Point<i32, crate::geometry::Logical>,
+        done_tx: std::sync::mpsc::Sender<()>,
+        handle: std::thread::JoinHandle<()>,
+    }
+
+    fn setup_two_finger_touch_drag() -> (TwoFingerTouchDrag, bool, Option<(f64, f64)>) {
         let mut event_loop = EventLoop::try_new().expect("event loop");
         let config = Config {
             backend: BackendKind::Headless { outputs: 1 },
@@ -1388,29 +1397,85 @@ mod tests {
         start_tx.send(()).expect("trigger");
 
         let (cancelled, entered_at) = turn_until(&mut state, &mut event_loop, &started_rx);
+        (
+            TwoFingerTouchDrag {
+                event_loop,
+                state,
+                down1,
+                live1,
+                origin,
+                done_tx,
+                handle,
+            },
+            cancelled,
+            entered_at,
+        )
+    }
+
+    #[test]
+    fn touch_drag_uses_live_coordinates_keeps_home_and_blocks_second_finger_pointer() {
+        let (mut drag, cancelled, entered_at) = setup_two_finger_touch_drag();
+        let _keep_loop = &mut drag.event_loop;
         assert!(
             !cancelled,
             "second finger touch drag should not be cancelled"
         );
         assert_eq!(entered_at, Some((210.0, 150.0)));
-        assert_eq!(state.shell.drag_finger, Some((1, live1)));
+        assert_eq!(drag.state.shell.drag_finger, Some((1, drag.live1)));
         assert_eq!(
-            state.shell.drag_icon.as_ref().and_then(|icon| icon.home),
-            Some(down1)
+            drag.state
+                .shell
+                .drag_icon
+                .as_ref()
+                .and_then(|icon| icon.home),
+            Some(drag.down1)
         );
         assert_eq!(
-            state.selections.drags.holding.as_ref().map(|h| h.location),
-            Some(live1)
+            drag.state
+                .selections
+                .drags
+                .holding
+                .as_ref()
+                .map(|h| h.location),
+            Some(drag.live1)
         );
 
-        let on_titlebar = Point::from((f64::from(origin.x + 100), f64::from(origin.y - 10)));
-        assert!(matches!(state.finger_at(on_titlebar), Finger::Nothing));
+        let on_titlebar = Point::from((
+            f64::from(drag.origin.x + 100),
+            f64::from(drag.origin.y - 10),
+        ));
+        assert!(matches!(drag.state.finger_at(on_titlebar), Finger::Nothing));
 
-        state.cancel_drag();
-        assert!(state.seat.touch.grab().is_none());
-        assert!(state.seat.touch.press().is_none());
+        drag.state.cancel_drag();
+        assert!(drag.state.seat.touch.grab().is_none());
+        assert!(drag.state.seat.touch.press().is_none());
 
-        let _ = done_tx.send(());
-        handle.join().expect("client thread");
+        let _ = drag.done_tx.send(());
+        drag.handle.join().expect("client thread");
+    }
+
+    #[test]
+    fn cancelling_sibling_or_drag_slot_clears_touch_drag_and_client_fingers() {
+        for cancel_slot in [0_u32, 1_u32] {
+            let (mut drag, cancelled, _) = setup_two_finger_touch_drag();
+            let _keep_loop = &mut drag.event_loop;
+            assert!(!cancelled, "drag setup failed for slot {cancel_slot}");
+            assert!(drag.state.seat.touch.grab().is_some());
+            assert!(drag.state.touches.contains_key(&0) && drag.state.touches.contains_key(&1));
+
+            drag.state.touch_cancelled(cancel_slot);
+            assert!(
+                drag.state.seat.touch.grab().is_none(),
+                "touch drag grab stuck after cancelling slot {cancel_slot}"
+            );
+            assert!(
+                !drag.state.seat.touch.has_fingers(),
+                "client fingers leaked after cancelling slot {cancel_slot}"
+            );
+            assert!(drag.state.touches.is_empty());
+
+            let _ = drag.done_tx.send(());
+            drag.handle.join().expect("client thread");
+        }
     }
 }
