@@ -6,17 +6,20 @@ use zbus::zvariant::OwnedValue;
 
 use meridian::{
     Config,
+    config::BackendKind,
     control::{Fake, KeyAction, PenAction, PointerAction, Request, Response, Switch, TouchAction},
     settings::WorkspaceCount,
 };
 
 use support::{
-    Heard, Session, Solid, close_to,
+    Heard, SIZE, Session, Solid, close_to,
     heard::{Pointing, Touching},
     solid::{Layered, Running},
     wait_until,
 };
-use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::Anchor,
+};
 
 const WIDTH: i32 = 400;
 const HEIGHT: i32 = 300;
@@ -1220,5 +1223,410 @@ fn three_fingers_up_in_the_overview_do_not_open_apps() {
             .any(|action| action == "apps-pull" || action == "show-apps"),
         "swiping up in the overview asked to open apps: {:?}",
         with.told()
+    );
+}
+
+#[test]
+fn staggered_three_finger_swipe_leaks_no_touch_to_client() {
+    let probe = Probe::start();
+    let mark = probe.client.heard().mark();
+    let fingers = HashMap::from([
+        (1, probe.at(100, 250)),
+        (2, probe.at(180, 250)),
+        (3, probe.at(260, 250)),
+    ]);
+    probe.down(1, fingers[&1]);
+    std::thread::sleep(Duration::from_millis(20));
+    probe.down(2, fingers[&2]);
+    std::thread::sleep(Duration::from_millis(25));
+    probe.down(3, fingers[&3]);
+    probe.slide(&fingers, (0.0, -240.0));
+    std::thread::sleep(Duration::from_millis(150));
+    for finger in 1..=3 {
+        probe.up(finger);
+    }
+    wait_until(|| overview_active(&probe.session), "the overview open");
+    assert!(
+        probe.touches_since(mark).is_empty(),
+        "staggered three-finger swipe leaked touches"
+    );
+}
+
+#[test]
+fn slow_staggered_three_finger_swipe_cancels_delivered_client_touches() {
+    let probe = Probe::start();
+    let mark = probe.client.heard().mark();
+    let fingers = HashMap::from([
+        (1, probe.at(100, 250)),
+        (2, probe.at(180, 250)),
+        (3, probe.at(260, 250)),
+    ]);
+    probe.down(1, fingers[&1]);
+    std::thread::sleep(Duration::from_millis(100));
+    probe.down(2, fingers[&2]);
+    probe.down(3, fingers[&3]);
+    probe.slide(&fingers, (0.0, -240.0));
+    std::thread::sleep(Duration::from_millis(150));
+    for finger in 1..=3 {
+        probe.up(finger);
+    }
+    wait_until(|| overview_active(&probe.session), "the overview open");
+    let touches = probe.touches_since(mark);
+    assert!(
+        touches.contains(&Touching::Cancel),
+        "slow stagger did not cancel delivered touch: {touches:?}"
+    );
+}
+
+#[test]
+fn three_finger_flick_commits_on_first_lift_without_trapping_remaining_finger() {
+    let probe = Probe::configured(|config| config.desktop.workspaces = WorkspaceCount::Fixed(2));
+    let fingers = HashMap::from([
+        (1, probe.at(260, 100)),
+        (2, probe.at(260, 150)),
+        (3, probe.at(260, 200)),
+    ]);
+    for (&finger, &at) in &fingers {
+        probe.down(finger, at);
+    }
+    probe.slide(&fingers, (-220.0, 0.0));
+    probe.up(3);
+    std::thread::sleep(Duration::from_millis(150));
+    let base = (fingers[&1].0 - 220.0, fingers[&1].1);
+    for step in 1..=4 {
+        probe.to(1, (base.0 + 60.0 * f64::from(step), base.1));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    probe.up(2);
+    probe.up(1);
+    wait_until(
+        || workspaces(&probe.session) == (2, 2),
+        "flick did not commit on first finger lift",
+    );
+
+    probe.session.request(Request::Workspaces(Some(1)));
+    probe.session.settle();
+    let mark = probe.client.heard().mark();
+    probe.down(1, probe.at(100, 100));
+    probe.up(1);
+    let touches = probe.touches_since(mark);
+    assert!(
+        matches!(
+            touches.as_slice(),
+            [Touching::Down { .. }, Touching::Up { .. }]
+        ),
+        "finger remained trapped after lift: {touches:?}"
+    );
+}
+
+#[test]
+fn three_finger_touch_swipe_switches_touched_output_while_pointer_rests_elsewhere() {
+    let session = Session::configured(|config| {
+        config.backend = BackendKind::Headless { outputs: 2 };
+        config.desktop.workspaces = WorkspaceCount::Fixed(2);
+    });
+    session.request(Request::Fake(Fake::Touchscreen(true)));
+    session.request(Request::Pointer(PointerAction::MoveTo {
+        x: 1200.0,
+        y: 300.0,
+    }));
+    session.settle();
+
+    let fingers = HashMap::from([
+        (1, (580.0, 200.0)),
+        (2, (640.0, 200.0)),
+        (3, (700.0, 200.0)),
+    ]);
+    for (&finger, &(x, y)) in &fingers {
+        session.request(Request::Touch(TouchAction::Down { finger, x, y }));
+    }
+    for step in 1..=8 {
+        let shift = -560.0 * f64::from(step) / 8.0;
+        for (&finger, &(x, y)) in &fingers {
+            session.request(Request::Touch(TouchAction::Move {
+                finger,
+                x: x + shift,
+                y,
+            }));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_millis(150));
+    for finger in 1..=3 {
+        session.request(Request::Touch(TouchAction::Up { finger }));
+    }
+
+    wait_until(
+        || match session.request(Request::WorkspaceList) {
+            Response::WorkspaceList(rows) => {
+                rows.len() == 2 && rows[0].active == 2 && rows[1].active == 1
+            }
+            _ => false,
+        },
+        "touched output did not switch while pointer output stayed put",
+    );
+}
+
+#[test]
+fn withdrawing_a_finger_on_a_titlebar_close_button_does_not_close_the_window() {
+    let probe = Probe::start();
+    let window = probe.session.windows().remove(0);
+    let close = (
+        f64::from(window.x + window.width - 25),
+        f64::from(window.y + 20),
+    );
+    probe.down(1, close);
+    probe.session.settle();
+    probe.touch(TouchAction::Cancel { finger: 1 });
+    probe.session.settle();
+    assert_eq!(
+        probe.session.windows().len(),
+        1,
+        "withdrawing a titlebar finger closed the window"
+    );
+}
+
+#[test]
+fn withdrawing_a_resting_finger_on_a_touchless_app_emits_no_scroll_or_click() {
+    let probe = touchless();
+    let mark = probe.client.heard().mark();
+    probe.down(1, probe.at(60, 60));
+    probe.session.settle();
+    probe.touch(TouchAction::Cancel { finger: 1 });
+    let heard = pointing(probe.heard_since(mark));
+    assert!(
+        buttons(&heard).is_empty(),
+        "withdrawn touchless finger emitted button event: {heard:?}"
+    );
+    assert!(
+        !heard
+            .iter()
+            .any(|event| matches!(event, Pointing::Axis { .. } | Pointing::AxisStop { .. })),
+        "withdrawn resting finger emitted scroll axis: {heard:?}"
+    );
+}
+
+fn client_touches_since(client: &Running, mark: usize) -> Vec<Touching> {
+    client
+        .heard()
+        .heard()
+        .split_off(mark)
+        .into_iter()
+        .filter_map(|heard| match heard {
+            Heard::Touch(touch) => Some(touch),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn single_slot_cancel_preserves_other_client_touches() {
+    let session = Session::start();
+    session.request(Request::Fake(Fake::Touchscreen(true)));
+    let (left, left_win) =
+        session.open_window(Solid::new("left", COLOR).size(260, 260).hearing_pointer());
+    let (right, right_win) = session.open_window(
+        Solid::new("right", 0x2EC27E)
+            .size(260, 260)
+            .hearing_pointer(),
+    );
+    session.move_window(left_win.id, 60, 120);
+    session.move_window(right_win.id, 460, 120);
+    session.settle();
+    let (lx, ly) = session.window(left_win.id).center();
+    let (rx, ry) = session.window(right_win.id).center();
+    let (left_mark, right_mark) = (left.heard().mark(), right.heard().mark());
+
+    session.request(Request::Touch(TouchAction::Down {
+        finger: 1,
+        x: f64::from(lx),
+        y: f64::from(ly),
+    }));
+    session.request(Request::Touch(TouchAction::Down {
+        finger: 2,
+        x: f64::from(rx),
+        y: f64::from(ry),
+    }));
+    session.settle();
+
+    session.request(Request::Touch(TouchAction::Cancel { finger: 1 }));
+    session.request(Request::Touch(TouchAction::Move {
+        finger: 2,
+        x: f64::from(rx) + 25.0,
+        y: f64::from(ry),
+    }));
+    session.request(Request::Touch(TouchAction::Up { finger: 2 }));
+    session.settle();
+
+    left.heard()
+        .wait_since(left_mark, "cancelled client cancel", |heard| {
+            *heard == Heard::Touch(Touching::Cancel)
+        });
+    right
+        .heard()
+        .wait_since(right_mark, "unrelated client touch up", |heard| {
+            matches!(heard, Heard::Touch(Touching::Up { .. }))
+        });
+    let right_touches = client_touches_since(&right, right_mark);
+    assert!(
+        !right_touches.contains(&Touching::Cancel),
+        "{right_touches:?}"
+    );
+}
+
+#[test]
+fn withdrawing_a_dragged_overview_finger_clears_overview_drag() {
+    let probe = Probe::start();
+    let session = &probe.session;
+    session.request(Request::Overview(Some(Switch::On)));
+    wait_until(|| overview_active(session), "the overview open");
+    session.settle();
+
+    // Touch and drag the centered window card, then cancel the finger.
+    let start = (400.0, 340.0);
+    probe.down(1, start);
+    session.settle();
+    for step in 1..=6 {
+        probe.to(1, (start.0 + 15.0 * f64::from(step), start.1));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    probe.touch(TouchAction::Cancel { finger: 1 });
+    session.settle();
+
+    // Tapping empty overview space closes overview only when no drag remains stuck.
+    probe.down(2, (20.0, 20.0));
+    probe.up(2);
+    wait_until(
+        || !overview_active(session),
+        "overview stayed stuck dragging after finger cancel",
+    );
+}
+
+#[test]
+fn three_finger_touch_pinch_on_empty_output_does_not_unfullscreen_other_output() {
+    let session = Session::configured(|config| {
+        config.backend = BackendKind::Headless { outputs: 2 };
+    });
+    session.request(Request::Fake(Fake::Touchscreen(true)));
+    let (_client, window) = session.open_window(Solid::new("left", COLOR).size(300, 200));
+    session.fullscreen(window.id, Switch::On);
+    session.settle();
+    assert!(session.window(window.id).fullscreen);
+
+    // Pinch inward on the empty second output (x >= 800).
+    let middle = (1200.0, 300.0);
+    let offsets = [(-120.0, -60.0), (120.0, -60.0), (0.0, 120.0)];
+    for (finger, &(dx, dy)) in (1..).zip(&offsets) {
+        session.request(Request::Touch(TouchAction::Down {
+            finger,
+            x: middle.0 + dx,
+            y: middle.1 + dy,
+        }));
+    }
+    for step in 1..=8 {
+        let scale = 1.0 - 0.5 * f64::from(step) / 8.0;
+        for (finger, &(dx, dy)) in (1..).zip(&offsets) {
+            session.request(Request::Touch(TouchAction::Move {
+                finger,
+                x: middle.0 + dx * scale,
+                y: middle.1 + dy * scale,
+            }));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for finger in 1..=3 {
+        session.request(Request::Touch(TouchAction::Up { finger }));
+    }
+    session.settle();
+    assert!(
+        session.window(window.id).fullscreen,
+        "pinch on empty second output exited fullscreen on first output"
+    );
+}
+
+#[test]
+fn withdrawing_a_downward_overview_drag_does_not_close_the_window() {
+    let probe = Probe::start();
+    let session = &probe.session;
+    session.request(Request::Overview(Some(Switch::On)));
+    wait_until(|| overview_active(session), "the overview open");
+    session.settle();
+
+    // Drag the centered window card past the bottom close line, then cancel the finger.
+    let start = (400.0, 340.0);
+    probe.down(1, start);
+    session.settle();
+    for step in 1..=8 {
+        probe.to(1, (start.0, start.1 + 31.0 * f64::from(step)));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    probe.touch(TouchAction::Cancel { finger: 1 });
+    session.settle();
+
+    assert_eq!(
+        session.windows().len(),
+        1,
+        "withdrawing a downward overview drag closed the window"
+    );
+    probe.down(2, (20.0, 20.0));
+    probe.up(2);
+    wait_until(
+        || !overview_active(session),
+        "overview stayed stuck dragging after downward cancel",
+    );
+}
+
+#[test]
+fn pending_finger_drifting_onto_on_screen_keyboard_blocks_three_finger_gesture() {
+    let probe = Probe::start();
+    let session = &probe.session;
+    let keys = session.open(
+        Solid::new("keyboard", 0x30_A040)
+            .size(0, 200)
+            .hearing_pointer()
+            .layered(Layered {
+                layer: Layer::Overlay,
+                anchor: Anchor::Left | Anchor::Right | Anchor::Bottom,
+                ..Layered::default()
+            }),
+    );
+    keys.heard()
+        .wait_for("the keys drawn", |heard| *heard == Heard::Drawn);
+    session.request(Request::OnScreenKeyboard(Some(Switch::On)));
+    wait_until(
+        || {
+            matches!(
+                session.request(Request::OnScreenKeyboard(None)),
+                Response::OnScreenKeyboard { shown: true }
+            )
+        },
+        "the on-screen keyboard shown",
+    );
+    session.settle();
+
+    let keyboard_top = f64::from(SIZE.1 - 200);
+    let mut positions = HashMap::from([
+        (1, (400.0, keyboard_top - 4.0)),
+        (2, (250.0, 220.0)),
+        (3, (550.0, 220.0)),
+    ]);
+    probe.down(1, positions[&1]);
+    positions.insert(1, (400.0, keyboard_top + 4.0));
+    probe.to(1, positions[&1]);
+    probe.down(2, positions[&2]);
+    probe.down(3, positions[&3]);
+    for step in 1..=8 {
+        for (&finger, &(x, y)) in &positions {
+            probe.to(finger, (x, y - 25.0 * f64::from(step)));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for finger in 1..=3 {
+        probe.up(finger);
+    }
+    session.settle();
+    assert!(
+        !overview_active(session),
+        "three-finger gesture activated after pending finger 1 drifted onto the on-screen keyboard"
     );
 }

@@ -450,13 +450,12 @@ mod tests {
         })
     }
 
-    #[test]
-    fn set_text_loupe_rejects_unfocused_toplevel_and_clamps_to_surface() {
-        use crate::{
-            config::{BackendKind, Config, SettingsSource},
-            layers::map_of,
-            seat::events::InputTime,
-        };
+    fn state_with_two_windows_and_layer() -> (
+        State,
+        std::sync::mpsc::Sender<()>,
+        std::thread::JoinHandle<()>,
+    ) {
+        use crate::config::{BackendKind, Config, SettingsSource};
         use calloop::EventLoop;
         use std::{
             os::unix::net::UnixStream,
@@ -471,7 +470,6 @@ mod tests {
             ..Config::default()
         };
         let mut state = State::new(&config, &mut event_loop, false).expect("headless state");
-        let output = state.shell.outputs[0].clone();
         let (server_end, client_end) = UnixStream::pair().expect("socket pair");
         state.add_client(server_end);
 
@@ -485,6 +483,15 @@ mod tests {
                 .turn(&mut event_loop, Some(Duration::from_millis(5)))
                 .expect("turn");
         }
+        (state, done_tx, handle)
+    }
+
+    #[test]
+    fn set_text_loupe_rejects_unfocused_toplevel_and_clamps_to_surface() {
+        use crate::{layers::map_of, seat::events::InputTime};
+
+        let (mut state, done_tx, handle) = state_with_two_windows_and_layer();
+        let output = state.shell.outputs[0].clone();
 
         assert_eq!(state.shell.windows.len(), 2);
         let first_id = state.shell.windows[0].id;
@@ -562,6 +569,43 @@ mod tests {
             state.shell.text_loupe.line.loc,
             Point::from((layer_origin.x + 200.0, layer_origin.y + 80.0))
         );
+
+        let _ = done_tx.send(());
+        handle.join().expect("client thread");
+    }
+
+    #[test]
+    fn cancelling_sibling_surface_touch_clears_loupe_on_other_window() {
+        use crate::{seat::events::InputTime, touch::Finger};
+
+        let (mut state, done_tx, handle) = state_with_two_windows_and_layer();
+        state.add_touchscreen();
+        let first = state.shell.windows[0].wl_surface().clone();
+        let second = state.shell.windows[1].wl_surface().clone();
+        let now = InputTime::from_millis(10);
+
+        for (slot, surface) in [(0, &first), (1, &second)] {
+            let origin = state
+                .shell
+                .surface_origin(surface)
+                .expect("origin")
+                .to_f64();
+            let at = origin + Point::from((40.0, 40.0));
+            let hit = (surface.clone(), origin);
+            state.finger_places.insert(slot, at);
+            state.touches.insert(slot, Finger::Surface(hit.clone(), at));
+            state.touch_down_on(slot, hit, at, now);
+        }
+        state.finger_places.insert(2, Point::from((10.0, 10.0)));
+        state.touches.insert(2, Finger::Nothing);
+
+        state.set_text_loupe(&first, 40.0, 40.0, 20.0);
+        assert_eq!(state.shell.text_loupe.owner.as_ref(), Some(&first));
+
+        state.touch_cancelled(1);
+        assert!(state.shell.text_loupe.owner.is_none());
+        assert_eq!(state.shell.text_loupe.shown.target(), 0.0);
+        assert!(state.touches.contains_key(&2));
 
         let _ = done_tx.send(());
         handle.join().expect("client thread");
