@@ -109,6 +109,14 @@ enum BufferedEvent {
     },
 }
 
+impl BufferedEvent {
+    fn id(self) -> u32 {
+        match self {
+            Self::Down { id, .. } | Self::Motion { id, .. } => id,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct PendingTouch {
     events: Vec<BufferedEvent>,
@@ -985,15 +993,57 @@ impl State {
     }
 
     pub(crate) fn touch_gesture_cancelled(&mut self, id: u32) -> bool {
-        let held = self
-            .touch_gesture
-            .as_ref()
-            .is_some_and(|gesture| gesture.holds(id, &self.finger_places));
-        if !held {
-            return false;
+        match self.touch_gesture.take() {
+            None => false,
+            Some(TouchGesture::Pending(mut pending)) => {
+                if pending.starts.remove(&id).is_none() {
+                    self.touch_gesture = Some(TouchGesture::Pending(pending));
+                    return false;
+                }
+                pending.events.retain(|event| event.id() != id);
+                if pending.starts.is_empty() {
+                    self.disarm_pending(pending.timer);
+                } else {
+                    pending.edge = None;
+                    self.touch_gesture = Some(TouchGesture::Pending(pending));
+                }
+                true
+            }
+            Some(TouchGesture::Fingers(mut fingers)) => {
+                if self.finger_places.len() >= fingers.min_fingers {
+                    fingers.recount(&self.finger_places);
+                    self.touch_gesture = Some(TouchGesture::Fingers(fingers));
+                } else {
+                    self.fingers_ended(fingers.doing, true, InputTime::now());
+                    if !self.finger_places.is_empty() {
+                        self.touch_gesture = Some(TouchGesture::Spent);
+                    }
+                }
+                true
+            }
+            Some(TouchGesture::Spent) => {
+                if !self.finger_places.is_empty() {
+                    self.touch_gesture = Some(TouchGesture::Spent);
+                }
+                true
+            }
+            Some(
+                gesture @ (TouchGesture::Rising { finger, .. }
+                | TouchGesture::Lowering { finger, .. }
+                | TouchGesture::Keys { finger, .. }
+                | TouchGesture::Standing { finger, .. }),
+            ) => {
+                self.touch_gesture = Some(gesture);
+                if finger != id {
+                    return false;
+                }
+                self.cancel_touch_gesture();
+                if !self.finger_places.is_empty() {
+                    self.touch_gesture = Some(TouchGesture::Spent);
+                }
+                true
+            }
         }
-        self.cancel_touch_gesture();
-        true
     }
 
     pub(crate) fn cancel_touch_gesture(&mut self) {

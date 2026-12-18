@@ -383,6 +383,44 @@ impl State {
         self.point_at(self.pointer_under(), self.seat.pointer.location, time);
     }
 
+    pub(crate) fn withdraw_pointer_press(&mut self, time: InputTime) {
+        self.pressed_button = None;
+        self.closing_press = None;
+        self.overview_press_withdrawn();
+        self.seat
+            .pointer
+            .pressed
+            .retain(|&button| button != BTN_LEFT);
+        if let Some((serial, grab)) = self.seat.pointer.grab.take() {
+            self.withdraw_pointer_grab(serial, grab, time);
+        } else if self.seat.pointer.current_focus().is_some() {
+            self.point_at(None, self.seat.pointer.location, time);
+        }
+        self.queue_frame();
+    }
+
+    fn withdraw_pointer_grab(&mut self, serial: Serial, grab: PointerGrab, time: InputTime) {
+        match grab {
+            PointerGrab::Click(_) => {
+                self.point_at(None, self.seat.pointer.location, time);
+            }
+            PointerGrab::Menus => {
+                self.point_at(None, self.seat.pointer.location, time);
+                if let Some(menus) = self.seat.menus.as_mut() {
+                    menus.held = None;
+                }
+                if !self.menus_ended() {
+                    self.seat.pointer.grab = Some((serial, PointerGrab::Menus));
+                }
+            }
+            PointerGrab::Drag(mut drag) => {
+                drag.dropping = false;
+                self.end_grab(PointerGrab::Drag(drag), time);
+            }
+            other => self.end_grab(other, time),
+        }
+    }
+
     fn point_at(
         &mut self,
         focus: Option<SurfaceHit>,

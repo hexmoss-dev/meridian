@@ -76,6 +76,11 @@ impl Touch {
         self.window.is_some()
     }
 
+    /// The slot moving or resizing a window, if one is.
+    pub fn window_slot(&self) -> Option<u32> {
+        self.window.as_ref().map(|&(slot, _)| slot)
+    }
+
     /// The window a finger moves, if one does.
     pub fn moved_window(&self) -> Option<WindowId> {
         match &self.window {
@@ -356,6 +361,59 @@ impl State {
             touch
                 .unframed
                 .retain(|other| !other.id().same_client_as(&surface.id()));
+        }
+    }
+
+    pub(crate) fn cancel_touch_client(&mut self, surface: &WlSurface, slots: &[u32]) {
+        if self
+            .seat
+            .touch
+            .window
+            .as_ref()
+            .is_some_and(|&(held, _)| slots.contains(&held))
+            && let Some((_, grab)) = self.seat.touch.window.take()
+        {
+            self.let_go_of_window(grab);
+        }
+        let mut sent_cancel = false;
+        let owns_grab = self.seat.touch.grab.as_ref().is_some_and(|grab| {
+            grab.finger.is_some_and(|finger| slots.contains(&finger))
+                || grab.origin().id().same_client_as(&surface.id())
+                || grab
+                    .keep
+                    .as_ref()
+                    .is_some_and(|(kept, _)| kept.id().same_client_as(&surface.id()))
+        });
+        if owns_grab && let Some(grab) = self.seat.touch.grab.take() {
+            if let Some((kept, _)) = &grab.keep {
+                for wl_touch in self.seat.touch.touches_of(kept) {
+                    wl_touch.cancel();
+                }
+                sent_cancel = true;
+            }
+            self.drag_let_go(grab.session, false);
+        }
+        let touch = &mut self.seat.touch;
+        let had_fingers = touch
+            .fingers
+            .iter()
+            .any(|(_, (other, _))| other.id().same_client_as(&surface.id()));
+        if had_fingers && !sent_cancel {
+            for wl_touch in touch.touches_of(surface) {
+                wl_touch.cancel();
+            }
+        }
+        touch
+            .fingers
+            .retain(|(_, (other, _))| !other.id().same_client_as(&surface.id()));
+        touch
+            .presses
+            .retain(|press| !press.focus.0.id().same_client_as(&surface.id()));
+        touch
+            .unframed
+            .retain(|other| !other.id().same_client_as(&surface.id()));
+        if touch.fingers.is_empty() && touch.window.is_none() {
+            self.hide_text_loupe();
         }
     }
 
