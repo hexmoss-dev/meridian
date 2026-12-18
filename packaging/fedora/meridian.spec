@@ -10,7 +10,7 @@
 %global rustflags_debuginfo 1
 
 Name:           meridian
-Version:        0.6.0
+Version:        0.6.1
 Release:        1%{?dist}
 Summary:        Wayland desktop environment and compositor
 
@@ -690,6 +690,15 @@ test -s %{buildroot}%{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 %{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 
 %changelog
+* Fri Dec 18 2026 sachesi <xsachesi@pm.me> - 0.6.1-1
+- Add Page::bottom_bar and move the narrow toolbar view switcher into a floating bottom bar in meridian-toolkit
+- Keep login and lock screen password and PIN fields interactive during verification and refusal motion, queueing fast re-submissions
+- Expose Button::active, mark_modified on CodeBuffer and CodeEditorHandle, WindowGeometry::scale, session 24-hour clock format on Session and Context, Sender::raise and VideoPlayer::set_mpris_raise, VideoPlayer::hold_controls, and measured file picture dimensions for aspect_fit across meridian-style and meridian-toolkit
+- Add internal_volumes_in and PARTITION_IFACE to meridian-drives so unmounted internal partitions stay discoverable regardless of HintSystem while filtering firmware, boot, recovery, and non-root system mounts, and short-circuit remove() to Unmounted on non-ejectable drives
+- Batch compositor touch frames, buffer multi-finger landings before forwarding to surfaces, tighten three-finger pinch detection, route three- and four-finger touchpad gestures to active display streams while reserving five-finger swipes, and abort withdrawn pointer presses and single canceled touch slots without synthetic clicks
+- Align view switcher, toolbar, dialog, and Settings wallpaper and window-picker controls to active density metrics, skip auto-focus on destructive alert answers, key toolbar maps by page key, and allow forward seeks on unknown-duration videos
+- Scale wallpapers into overview workspace thumbnails, keep the accent palette on paused dock Transfers tiles while switching only the center icon to pause, back off dark-screen suspend retries after failed sleep in meridian-lock, and cache the Vulkan loader while serializing device open and teardown in meridian-vulkan
+
 * Thu Dec 17 2026 sachesi <xsachesi@pm.me> - 0.6.0-1
 - Add runtime libavformat fallback, native MP4 AV1/VP9/VP8 and MKV header-removal support, multichannel audio downmixing, V4L2 8-bit 4:2:0 profile checks with CPU fallback, and synchronized dual-stream HTTP playback to meridian-media and meridian-toolkit
 - Expose Button::on_toolbar and style buttons placed inside capsule() through ToolbarItem in meridian-toolkit, scoping active style density around deferred view builders
