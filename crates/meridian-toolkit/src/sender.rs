@@ -304,6 +304,21 @@ impl<M> Sender<M> {
         self.ask(Command::ActivateWindow(Key::of(key), token.into()));
     }
 
+    /// Requests that the compositor raise and focus the component's first
+    /// visible window without an external `xdg_activation_v1` token (for
+    /// example in response to an MPRIS2 `Raise` call). Compositors grant focus
+    /// when a recent shell interaction authorizes it and otherwise mark the
+    /// window as needing attention.
+    pub fn raise(&self) {
+        self.ask(Command::Activate(String::new()));
+    }
+
+    /// Requests that the compositor raise and focus the window keyed `key`
+    /// without an external `xdg_activation_v1` token.
+    pub fn raise_window(&self, key: impl Hash) {
+        self.ask(Command::ActivateWindow(Key::of(key), String::new()));
+    }
+
     /// Copies `text` to the session clipboard.
     pub fn copy_text(&self, text: impl Into<String>) {
         self.ask(Command::CopyText(text.into()));

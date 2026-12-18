@@ -99,6 +99,7 @@ pub struct Driver<C: Component> {
     opened_in: Vec<(String, String)>,
     opens_nothing: bool,
     fullscreen: Option<bool>,
+    activations: Vec<(Option<Key>, Option<String>)>,
     quit_requested: Rc<Cell<bool>>,
     clipboard_text: Option<String>,
     primary_text: Option<String>,
@@ -175,6 +176,7 @@ impl<C: Component + 'static> Driver<C> {
             opened: Vec::new(),
             opened_in: Vec::new(),
             fullscreen: None,
+            activations: Vec::new(),
             opens_nothing: false,
             quit_requested,
             clipboard_text: None,
@@ -703,6 +705,22 @@ impl<C: Component + 'static> Driver<C> {
     /// chose, each with that app's id, in order.
     pub fn opened_in(&self) -> &[(String, String)] {
         &self.opened_in
+    }
+
+    /// How many times the component asked to raise or activate its main window.
+    pub fn raised_count(&self) -> usize {
+        self.activations
+            .iter()
+            .filter(|(target, _)| target.is_none())
+            .count()
+    }
+
+    /// Whether the component asked to raise or activate the window keyed `key`.
+    pub fn raised_window(&self, key: impl std::hash::Hash) -> bool {
+        let wanted = Key::of(key);
+        self.activations
+            .iter()
+            .any(|(target, _)| *target == Some(wanted))
     }
 
     /// Whether the component last asked for its window to cover the
@@ -1515,10 +1533,13 @@ impl<C: Component + 'static> Driver<C> {
                     self.opened_in.push((app_id, uri));
                 }
                 // Nothing is dragged off a driven app's views.
-                Command::CarryWindow(_)
-                | Command::Bell
-                | Command::Activate(_)
-                | Command::ActivateWindow(_, _) => {}
+                Command::CarryWindow(_) | Command::Bell => {}
+                Command::Activate(token) => self
+                    .activations
+                    .push((None, (!token.is_empty()).then_some(token))),
+                Command::ActivateWindow(key, token) => self
+                    .activations
+                    .push((Some(key), (!token.is_empty()).then_some(token))),
                 Command::Fullscreen(fullscreen) => self.fullscreen = Some(fullscreen),
                 Command::CopyText(text) => self.clipboard_text = Some(text),
                 Command::ReadClipboardText(done) => done(self.clipboard_text.clone()),
@@ -2589,5 +2610,32 @@ mod tests {
         driver.set_clock_24h(true);
         assert!(driver.shows("main:24h"));
         assert!(driver.shows("extra:24h"));
+    }
+
+    #[test]
+    fn sender_raise_and_raise_window_record_tokenless_activations() {
+        struct RaiseApp;
+
+        impl App for RaiseApp {
+            type Message = ();
+
+            fn update(&mut self, (): ()) {}
+
+            fn body(&self, _: &Context) -> crate::Body<()> {
+                crate::Body::page(crate::Page::new(crate::label("Player")))
+            }
+        }
+
+        let mut driver = AppDriver::new(|_| RaiseApp);
+        assert_eq!(driver.raised_count(), 0);
+        assert!(!driver.raised_window("inspector"));
+
+        driver.sender().raise();
+        driver.sender().raise_window("inspector");
+        driver.settle();
+
+        assert_eq!(driver.raised_count(), 1);
+        assert!(driver.raised_window("inspector"));
+        assert!(!driver.raised_window("other"));
     }
 }
