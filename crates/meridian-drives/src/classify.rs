@@ -8,7 +8,10 @@ use std::{
 use meridian_loop::bus::{self, Objects, Properties};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 
-use crate::{BLOCK_IFACE, DRIVE_IFACE, ENCRYPTED_IFACE, FILESYSTEM_IFACE, Volume, VolumeState};
+use crate::{
+    BLOCK_IFACE, DRIVE_IFACE, ENCRYPTED_IFACE, FILESYSTEM_IFACE, PARTITION_IFACE, Volume,
+    VolumeState,
+};
 
 const EXTERNAL_BUSES: &[&str] = &["usb", "ieee1394", "sdio"];
 const EXTERNAL_MEDIA_PREFIXES: &[&str] = &["flash", "optical", "thumb"];
@@ -16,6 +19,26 @@ const SYSTEM_MOUNT_PREFIXES: &[&str] = &[
     "/boot", "/var", "/usr", "/nix", "/etc", "/opt", "/srv", "/sys", "/proc", "/dev", "/root",
     "/snap",
 ];
+// Firmware, boot, recovery, and RAID/LVM partition types hidden as a fallback
+// when udev rules do not set HintIgnore on unmounted internal partitions.
+const SYSTEM_PARTITION_TYPES: &[&str] = &[
+    "c12a7328-f81f-11d2-ba4b-00a0c93ec93b",
+    "21686148-6449-6e6f-744e-656564454649",
+    "bc13c2ff-59e6-4262-a352-b275fd6f7172",
+    "e3c9e316-0b5c-4db8-817d-f92df00215ae",
+    "de94bba4-06d1-4d40-a16a-bfd50179d6ac",
+    "a19d880f-05fc-4d3b-a006-743f0f84911e",
+    "e6d6d379-f507-44c2-a23c-238f2a3df928",
+    "426f6f74-0000-11aa-aa11-00306543ecac",
+    "0xef",
+    "0x27",
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VolumeScope {
+    External,
+    Internal,
+}
 
 /// Reports whether a `UDisks2.Drive` property map represents external or
 /// removable hardware.
@@ -65,8 +88,10 @@ fn mount_point_rank(path: &Path) -> u8 {
         2
     } else if !is_system_mount(path) {
         3
-    } else {
+    } else if path == Path::new("/") {
         4
+    } else {
+        5
     }
 }
 
@@ -83,9 +108,25 @@ pub fn removable_drives_in(objects: &Objects) -> Vec<OwnedObjectPath> {
 /// snapshot, including mounted filesystems, unmounted filesystems, and locked
 /// encrypted containers.
 pub fn external_volumes_in(objects: &Objects) -> Vec<Volume> {
+    volumes_with_scope(objects, VolumeScope::External)
+}
+
+/// Internal (non-external) volumes discovered from a `UDisks2` managed-object
+/// snapshot, including the root filesystem, non-system mounted filesystems,
+/// unmounted data partitions, and locked encrypted containers.
+///
+/// Unmounted internal partitions are included regardless of `HintSystem` (which
+/// `UDisks2` sets on every non-removable drive), while `HintIgnore`,
+/// `x-gvfs-hide`, firmware/boot/recovery partition types, and system-mounted
+/// partitions other than `/` remain filtered out unless marked `x-gvfs-show`.
+pub fn internal_volumes_in(objects: &Objects) -> Vec<Volume> {
+    volumes_with_scope(objects, VolumeScope::Internal)
+}
+
+fn volumes_with_scope(objects: &Objects, scope: VolumeScope) -> Vec<Volume> {
     let mut volumes: Vec<Volume> = objects
         .iter()
-        .filter_map(|(path, interfaces)| volume_from_object(objects, path, interfaces))
+        .filter_map(|(path, interfaces)| volume_from_object(objects, path, interfaces, scope))
         .collect();
     volumes.sort_by(|left, right| {
         left.name
@@ -127,34 +168,42 @@ pub fn has_active_siblings(
     })
 }
 
+struct BlockContext<'a> {
+    objects: &'a Objects,
+    interfaces: &'a HashMap<String, Properties>,
+    block: &'a Properties,
+    backing_block: Option<&'a Properties>,
+    crypto_backing: Option<&'a str>,
+}
+
 fn volume_from_object(
     objects: &Objects,
     path: &OwnedObjectPath,
     interfaces: &HashMap<String, Properties>,
+    scope: VolumeScope,
 ) -> Option<Volume> {
     let block = interfaces.get(BLOCK_IFACE)?;
     let state = classify_state(interfaces)?;
-
     let crypto_backing = object_path_prop(block, "CryptoBackingDevice");
     let backing_block = crypto_backing
         .as_deref()
         .and_then(|backing| interface(objects, backing, BLOCK_IFACE));
-
     if is_hidden_block(block) || backing_block.is_some_and(is_hidden_block) {
         return None;
     }
 
-    let drive = resolve_drive_path(objects, block)?;
-    let drive_props = interface(objects, &drive, DRIVE_IFACE)?;
-    if !is_external_drive(drive_props) {
-        return None;
-    }
-
-    if let VolumeState::Mounted { mount_points, .. } = &state
-        && mount_points.iter().any(|point| is_system_mount(point))
-    {
-        return None;
-    }
+    let drive = resolve_drive_path(objects, block);
+    let drive_props = drive
+        .as_deref()
+        .and_then(|drive_path| interface(objects, drive_path, DRIVE_IFACE));
+    let ctx = BlockContext {
+        objects,
+        interfaces,
+        block,
+        backing_block,
+        crypto_backing: crypto_backing.as_ref().map(|backing| backing.as_str()),
+    };
+    let state = filter_scope_state(&ctx, drive_props, state, scope)?;
 
     let encrypted = match state {
         VolumeState::Locked => Some(path.clone()),
@@ -165,31 +214,107 @@ fn volume_from_object(
         VolumeState::Mounted { mount_point, .. } => Some(mount_point.as_path()),
         VolumeState::Unmounted | VolumeState::Locked => None,
     };
-    let label = text(block, "IdLabel");
-    let name = name_of(block, Some(drive_props), mount_ref, &device);
-    let icon = icon_of(
-        block,
-        Some(drive_props),
-        matches!(state, VolumeState::Locked),
-    );
-
+    let external = scope == VolumeScope::External;
     Some(Volume {
         object_path: path.clone(),
+        name: name_of(block, drive_props, mount_ref, &device),
+        icon: icon_of(
+            block,
+            drive_props,
+            matches!(state, VolumeState::Locked),
+            external,
+        ),
         device,
         uuid: text(block, "IdUUID"),
-        label,
+        label: text(block, "IdLabel"),
         fs_type: text(block, "IdType"),
         size: bus::get::<u64>(block, "Size").unwrap_or(0),
-        name,
-        icon,
         state,
-        drive: Some(drive),
+        drive,
         encrypted,
-        removable: true,
-        ejectable: flag(drive_props, "Ejectable"),
-        can_power_off: flag(drive_props, "CanPowerOff"),
+        removable: external,
+        ejectable: drive_props.is_some_and(|props| flag(props, "Ejectable")),
+        can_power_off: drive_props.is_some_and(|props| flag(props, "CanPowerOff")),
         read_only: flag(block, "ReadOnly"),
     })
+}
+
+fn filter_scope_state(
+    ctx: &BlockContext<'_>,
+    drive_props: Option<&Properties>,
+    state: VolumeState,
+    scope: VolumeScope,
+) -> Option<VolumeState> {
+    match scope {
+        VolumeScope::External => {
+            if !drive_props.is_some_and(is_external_drive) {
+                return None;
+            }
+            if let VolumeState::Mounted { mount_points, .. } = &state
+                && mount_points.iter().any(|point| is_system_mount(point))
+            {
+                return None;
+            }
+            Some(state)
+        }
+        VolumeScope::Internal => {
+            if drive_props.is_some_and(is_external_drive) {
+                return None;
+            }
+            normalize_internal_state(ctx, state)
+        }
+    }
+}
+
+fn normalize_internal_state(ctx: &BlockContext<'_>, state: VolumeState) -> Option<VolumeState> {
+    let explicit_show = has_fstab_option(ctx.block, b"x-gvfs-show")
+        || ctx
+            .backing_block
+            .is_some_and(|backing| has_fstab_option(backing, b"x-gvfs-show"));
+    match state {
+        VolumeState::Mounted {
+            mount_point,
+            mount_points,
+        } => {
+            if mount_points.iter().any(|point| point == Path::new("/")) {
+                return Some(VolumeState::Mounted {
+                    mount_point: PathBuf::from("/"),
+                    mount_points,
+                });
+            }
+            if !explicit_show && is_system_mount(&mount_point) {
+                return None;
+            }
+            Some(VolumeState::Mounted {
+                mount_point,
+                mount_points,
+            })
+        }
+        VolumeState::Unmounted | VolumeState::Locked => {
+            if !explicit_show
+                && (is_system_partition(ctx)
+                    || has_system_fstab_dir(ctx.block)
+                    || ctx.backing_block.is_some_and(has_system_fstab_dir))
+            {
+                return None;
+            }
+            Some(state)
+        }
+    }
+}
+
+fn is_system_partition(ctx: &BlockContext<'_>) -> bool {
+    let partition = ctx.interfaces.get(PARTITION_IFACE).or_else(|| {
+        ctx.crypto_backing
+            .and_then(|backing| interface(ctx.objects, backing, PARTITION_IFACE))
+    });
+    let Some(partition) = partition else {
+        return false;
+    };
+    let kind = text(partition, "Type");
+    SYSTEM_PARTITION_TYPES
+        .iter()
+        .any(|system| kind.eq_ignore_ascii_case(system))
 }
 
 fn classify_state(interfaces: &HashMap<String, Properties>) -> Option<VolumeState> {
@@ -217,17 +342,23 @@ fn is_hidden_block(block: &Properties) -> bool {
     flag(block, "HintIgnore") || has_fstab_option(block, b"x-gvfs-hide")
 }
 
-fn has_fstab_option(block: &Properties, target: &[u8]) -> bool {
+fn any_fstab_entry(
+    block: &Properties,
+    predicate: impl Fn(&HashMap<String, OwnedValue>) -> bool,
+) -> bool {
     let Some(raw) = block.get("Configuration") else {
         return false;
     };
     let Ok(entries) = Vec::<(String, HashMap<String, OwnedValue>)>::try_from(raw.clone()) else {
         return false;
     };
-    entries.iter().any(|(kind, details)| {
-        if kind != "fstab" {
-            return false;
-        }
+    entries
+        .iter()
+        .any(|(kind, details)| kind == "fstab" && predicate(details))
+}
+
+fn has_fstab_option(block: &Properties, target: &[u8]) -> bool {
+    any_fstab_entry(block, |details| {
         let Some(opts_value) = details.get("opts") else {
             return false;
         };
@@ -238,6 +369,19 @@ fn has_fstab_option(block: &Properties, target: &[u8]) -> bool {
             opts.pop();
         }
         opts.split(|&byte| byte == b',').any(|opt| opt == target)
+    })
+}
+
+fn has_system_fstab_dir(block: &Properties) -> bool {
+    any_fstab_entry(block, |details| {
+        let Some(dir_value) = details.get("dir") else {
+            return false;
+        };
+        let Ok(raw_dir) = Vec::<u8>::try_from(dir_value.clone()) else {
+            return false;
+        };
+        let dir = decode_nul_path(raw_dir);
+        !dir.as_os_str().is_empty() && is_system_mount(&dir)
     })
 }
 
@@ -318,7 +462,7 @@ fn name_of(
         .unwrap_or_default()
 }
 
-fn icon_of(block: &Properties, drive: Option<&Properties>, locked: bool) -> String {
+fn icon_of(block: &Properties, drive: Option<&Properties>, locked: bool, external: bool) -> String {
     let given = text(block, "HintIconName");
     if !given.is_empty() {
         return given;
@@ -327,7 +471,11 @@ fn icon_of(block: &Properties, drive: Option<&Properties>, locked: bool) -> Stri
         return "drive-harddisk-encrypted".to_owned();
     }
     let Some(drive) = drive else {
-        return "drive-removable-media".to_owned();
+        return if external {
+            "drive-removable-media".to_owned()
+        } else {
+            "drive-harddisk".to_owned()
+        };
     };
     let media = text(drive, "Media");
     if media.starts_with("optical") {
@@ -865,5 +1013,303 @@ mod tests {
         assert!(!is_system_mount(Path::new("/home/alice/usb")));
         assert!(!is_system_mount(Path::new("/run/media/alice/USB")));
         assert!(!is_system_mount(Path::new("/media/usb")));
+    }
+
+    fn fstab_config(dir: Option<&[u8]>, opts: Option<&[u8]>) -> OwnedValue {
+        let mut details = HashMap::<String, OwnedValue>::new();
+        if let Some(dir) = dir {
+            details.insert(
+                "dir".to_owned(),
+                OwnedValue::try_from(Value::from(nul_bytes(dir))).unwrap(),
+            );
+        }
+        if let Some(opts) = opts {
+            details.insert(
+                "opts".to_owned(),
+                OwnedValue::try_from(Value::from(nul_bytes(opts))).unwrap(),
+            );
+        }
+        OwnedValue::try_from(Value::from(vec![("fstab".to_owned(), details)])).unwrap()
+    }
+
+    fn insert_internal_fs(
+        objects: &mut Objects,
+        path: &str,
+        drive: &OwnedObjectPath,
+        label: &str,
+        mounts: &[&[u8]],
+        part_type: Option<&str>,
+    ) {
+        let mut ifaces = vec![
+            (
+                BLOCK_IFACE,
+                props(&[
+                    ("Drive", Value::from(drive.clone())),
+                    ("HintSystem", true.into()),
+                    ("IdLabel", label.into()),
+                ]),
+            ),
+            (
+                FILESYSTEM_IFACE,
+                props(&[("MountPoints", mount_list(mounts))]),
+            ),
+        ];
+        if let Some(kind) = part_type {
+            ifaces.push((PARTITION_IFACE, props(&[("Type", kind.into())])));
+        }
+        insert_obj(objects, path, ifaces);
+    }
+
+    #[test]
+    fn internal_volumes_include_unmounted_hint_system_and_skip_external_and_firmware() {
+        let mut objects = Objects::new();
+        let nvme = path_val("/org/freedesktop/UDisks2/drives/nvme0");
+        let usb = path_val("/org/freedesktop/UDisks2/drives/usb0");
+        insert_obj(
+            &mut objects,
+            nvme.as_str(),
+            vec![(DRIVE_IFACE, props(&[("ConnectionBus", "pci".into())]))],
+        );
+        insert_obj(
+            &mut objects,
+            usb.as_str(),
+            vec![(
+                DRIVE_IFACE,
+                props(&[
+                    ("ConnectionBus", "usb".into()),
+                    ("CanPowerOff", true.into()),
+                ]),
+            )],
+        );
+        insert_internal_fs(
+            &mut objects,
+            "/org/freedesktop/UDisks2/block_devices/nvme0n1p4",
+            &nvme,
+            "Windows",
+            &[],
+            Some("ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"),
+        );
+        insert_internal_fs(
+            &mut objects,
+            "/org/freedesktop/UDisks2/block_devices/nvme0n1p1",
+            &nvme,
+            "EFI",
+            &[],
+            Some("C12A7328-F81F-11D2-BA4B-00A0C93EC93B"),
+        );
+        let mut boot_props = props(&[
+            ("Drive", Value::from(nvme)),
+            ("HintSystem", true.into()),
+            ("IdLabel", "Boot".into()),
+        ]);
+        boot_props.insert(
+            "Configuration".to_owned(),
+            fstab_config(Some(b"/boot"), Some(b"noauto")),
+        );
+        insert_obj(
+            &mut objects,
+            "/org/freedesktop/UDisks2/block_devices/nvme0n1p2",
+            vec![
+                (BLOCK_IFACE, boot_props),
+                (FILESYSTEM_IFACE, props(&[("MountPoints", mount_list(&[]))])),
+            ],
+        );
+        insert_internal_fs(
+            &mut objects,
+            "/org/freedesktop/UDisks2/block_devices/sdb1",
+            &usb,
+            "Portable",
+            &[],
+            None,
+        );
+
+        let internal = internal_volumes_in(&objects);
+        assert_eq!(internal.len(), 1, "{internal:?}");
+        assert_eq!(internal[0].name, "Windows");
+        assert!(!internal[0].removable);
+        assert_eq!(internal[0].state, VolumeState::Unmounted);
+        assert_eq!(internal[0].icon, "drive-harddisk");
+
+        let external = external_volumes_in(&objects);
+        assert_eq!(external.len(), 1);
+        assert_eq!(external[0].name, "Portable");
+    }
+
+    #[test]
+    fn internal_volumes_prefer_root_and_filter_non_root_system_mounts() {
+        let mut objects = Objects::new();
+        let nvme = path_val("/org/freedesktop/UDisks2/drives/nvme0");
+        insert_obj(
+            &mut objects,
+            nvme.as_str(),
+            vec![(DRIVE_IFACE, props(&[("ConnectionBus", "pci".into())]))],
+        );
+        insert_internal_fs(
+            &mut objects,
+            "/org/freedesktop/UDisks2/block_devices/nvme0n1p3",
+            &nvme,
+            "Home",
+            &[b"/home"],
+            None,
+        );
+        insert_internal_fs(
+            &mut objects,
+            "/org/freedesktop/UDisks2/block_devices/nvme0n1p5",
+            &nvme,
+            "Fedora",
+            &[b"/home", b"/", b"/mnt/top"],
+            None,
+        );
+        insert_internal_fs(
+            &mut objects,
+            "/org/freedesktop/UDisks2/block_devices/nvme0n1p6",
+            &nvme,
+            "Games",
+            &[b"/run/media/alice/Games"],
+            None,
+        );
+
+        let internal = internal_volumes_in(&objects);
+        let names: Vec<&str> = internal.iter().map(|vol| vol.name.as_str()).collect();
+        assert_eq!(names, vec!["Fedora", "Games"], "{internal:?}");
+        assert_eq!(internal[0].mount_point(), Some(Path::new("/")));
+        assert_eq!(
+            internal[1].mount_point(),
+            Some(Path::new("/run/media/alice/Games"))
+        );
+    }
+
+    #[test]
+    fn internal_volumes_handle_luks_and_lvm() {
+        let mut objects = Objects::new();
+        let nvme = path_val("/org/freedesktop/UDisks2/drives/nvme0");
+        let root_ref = path_val("/");
+        insert_obj(
+            &mut objects,
+            nvme.as_str(),
+            vec![(DRIVE_IFACE, props(&[("ConnectionBus", "pci".into())]))],
+        );
+        let locked_path = path_val("/org/freedesktop/UDisks2/block_devices/nvme0n1p7");
+        insert_obj(
+            &mut objects,
+            locked_path.as_str(),
+            vec![
+                (
+                    BLOCK_IFACE,
+                    props(&[
+                        ("Drive", Value::from(nvme.clone())),
+                        ("HintSystem", true.into()),
+                        ("IdLabel", "Internal Vault".into()),
+                    ]),
+                ),
+                (
+                    ENCRYPTED_IFACE,
+                    props(&[("CleartextDevice", Value::from(root_ref.clone()))]),
+                ),
+            ],
+        );
+        let enc_outer = path_val("/org/freedesktop/UDisks2/block_devices/nvme0n1p8");
+        let enc_inner = path_val("/org/freedesktop/UDisks2/block_devices/dm_0");
+        insert_obj(
+            &mut objects,
+            enc_outer.as_str(),
+            vec![
+                (
+                    BLOCK_IFACE,
+                    props(&[
+                        ("Drive", Value::from(nvme.clone())),
+                        ("HintSystem", true.into()),
+                    ]),
+                ),
+                (
+                    ENCRYPTED_IFACE,
+                    props(&[("CleartextDevice", Value::from(enc_inner.clone()))]),
+                ),
+            ],
+        );
+        insert_obj(
+            &mut objects,
+            enc_inner.as_str(),
+            vec![
+                (
+                    BLOCK_IFACE,
+                    props(&[
+                        ("Drive", Value::from(root_ref.clone())),
+                        ("CryptoBackingDevice", Value::from(enc_outer.clone())),
+                        ("IdLabel", "Open Archive".into()),
+                    ]),
+                ),
+                (FILESYSTEM_IFACE, props(&[("MountPoints", mount_list(&[]))])),
+            ],
+        );
+        insert_internal_fs(
+            &mut objects,
+            "/org/freedesktop/UDisks2/block_devices/dm_1",
+            &root_ref,
+            "LVM Data",
+            &[],
+            None,
+        );
+
+        let internal = internal_volumes_in(&objects);
+        let names: Vec<&str> = internal.iter().map(|vol| vol.name.as_str()).collect();
+        assert_eq!(names, vec!["Internal Vault", "LVM Data", "Open Archive"]);
+        assert_eq!(internal[0].state, VolumeState::Locked);
+        assert_eq!(internal[0].icon, "drive-harddisk-encrypted");
+        assert_eq!(internal[0].encrypted, Some(locked_path));
+        assert_eq!(internal[1].drive, None);
+        assert_eq!(internal[1].icon, "drive-harddisk");
+        assert_eq!(internal[2].drive, Some(nvme));
+        assert_eq!(internal[2].encrypted, Some(enc_outer));
+    }
+
+    #[test]
+    fn internal_volumes_honor_gvfs_show_and_hide() {
+        let mut objects = Objects::new();
+        let nvme = path_val("/org/freedesktop/UDisks2/drives/nvme0");
+        insert_obj(
+            &mut objects,
+            nvme.as_str(),
+            vec![(DRIVE_IFACE, props(&[("ConnectionBus", "pci".into())]))],
+        );
+        let mut shown_boot = props(&[
+            ("Drive", Value::from(nvme.clone())),
+            ("HintSystem", true.into()),
+            ("IdLabel", "Shown Boot".into()),
+        ]);
+        shown_boot.insert(
+            "Configuration".to_owned(),
+            fstab_config(Some(b"/boot"), Some(b"noauto,x-gvfs-show")),
+        );
+        insert_obj(
+            &mut objects,
+            "/org/freedesktop/UDisks2/block_devices/nvme0n1p9",
+            vec![
+                (BLOCK_IFACE, shown_boot),
+                (FILESYSTEM_IFACE, props(&[("MountPoints", mount_list(&[]))])),
+            ],
+        );
+        let mut hidden_data = props(&[
+            ("Drive", Value::from(nvme)),
+            ("HintSystem", true.into()),
+            ("IdLabel", "Hidden Data".into()),
+        ]);
+        hidden_data.insert(
+            "Configuration".to_owned(),
+            fstab_config(Some(b"/mnt/secret"), Some(b"noauto,x-gvfs-hide")),
+        );
+        insert_obj(
+            &mut objects,
+            "/org/freedesktop/UDisks2/block_devices/nvme0n1p10",
+            vec![
+                (BLOCK_IFACE, hidden_data),
+                (FILESYSTEM_IFACE, props(&[("MountPoints", mount_list(&[]))])),
+            ],
+        );
+
+        let internal = internal_volumes_in(&objects);
+        assert_eq!(internal.len(), 1, "{internal:?}");
+        assert_eq!(internal[0].name, "Shown Boot");
+        assert_eq!(internal[0].state, VolumeState::Unmounted);
     }
 }

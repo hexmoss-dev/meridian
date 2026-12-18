@@ -1,4 +1,4 @@
-//! Shared `UDisks2` external and removable volume discovery, classification,
+//! Shared `UDisks2` external and internal volume discovery, classification,
 //! mounting, safe removal, and `/proc` busy-holder inspection.
 
 mod classify;
@@ -10,8 +10,8 @@ use zbus::zvariant::OwnedObjectPath;
 
 pub use self::{
     classify::{
-        external_volumes_in, has_active_siblings, is_external_drive, is_system_mount,
-        pick_mount_point, removable_drives_in,
+        external_volumes_in, has_active_siblings, internal_volumes_in, is_external_drive,
+        is_system_mount, pick_mount_point, removable_drives_in,
     },
     ops::{
         holders, holders_of, lock, lock_with, mount, remove, remove_with, sync, unlock,
@@ -25,6 +25,7 @@ pub const BLOCK_IFACE: &str = "org.freedesktop.UDisks2.Block";
 pub const FILESYSTEM_IFACE: &str = "org.freedesktop.UDisks2.Filesystem";
 pub const DRIVE_IFACE: &str = "org.freedesktop.UDisks2.Drive";
 pub const ENCRYPTED_IFACE: &str = "org.freedesktop.UDisks2.Encrypted";
+pub const PARTITION_IFACE: &str = "org.freedesktop.UDisks2.Partition";
 pub const DEVICE_BUSY_ERROR: &str = "org.freedesktop.UDisks2.Error.DeviceBusy";
 pub const CANCELLED_ERROR: &str = "org.freedesktop.UDisks2.Error.Cancelled";
 pub const NOT_AUTHORIZED_ERROR: &str = "org.freedesktop.UDisks2.Error.NotAuthorized";
@@ -35,7 +36,7 @@ pub const NOT_AUTHORIZED_DISMISSED_ERROR: &str =
 pub const ALREADY_MOUNTED_ERROR: &str = "org.freedesktop.UDisks2.Error.AlreadyMounted";
 pub const FAILED_ERROR: &str = "org.freedesktop.UDisks2.Error.Failed";
 
-/// Mount and unlock state of a discovered external volume.
+/// Mount and unlock state of a discovered volume.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VolumeState {
     Mounted {
@@ -46,7 +47,7 @@ pub enum VolumeState {
     Locked,
 }
 
-/// An external or removable `UDisks2` volume (filesystem or locked encrypted container).
+/// A discovered `UDisks2` volume (filesystem or locked encrypted container).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Volume {
     /// `UDisks2` object path of this block device (filesystem or locked encrypted block).

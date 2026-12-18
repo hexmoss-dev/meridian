@@ -506,6 +506,9 @@ async fn eject_if_last_active(
     fallback_objects: &Objects,
     on_phase: &mut impl FnMut(OpPhase),
 ) -> Result<RemoveOutcome, DriveError> {
+    if !volume.can_safely_remove() {
+        return Ok(RemoveOutcome::Unmounted);
+    }
     let Some(drive) = &volume.drive else {
         return Ok(RemoveOutcome::Unmounted);
     };
@@ -1712,5 +1715,49 @@ mod tests {
             mount_points: vec![root.clone(), root],
         });
         assert_eq!(zbus::block_on(sync(&mounted)), Ok(()));
+    }
+
+    #[test]
+    fn remove_internal_volume_with_siblings_returns_unmounted_without_eject() {
+        let (_bus, _server, client, log) = fake_udisks_bus(false, true);
+        let drive =
+            OwnedObjectPath::try_from("/org/freedesktop/UDisks2/drives/usb".to_owned()).unwrap();
+        let mut volume = sample_volume(VolumeState::Mounted {
+            mount_point: PathBuf::from("/run/media/alice/Data"),
+            mount_points: vec![PathBuf::from("/run/media/alice/Data")],
+        });
+        volume.object_path =
+            OwnedObjectPath::try_from("/org/freedesktop/UDisks2/block_devices/dm_0".to_owned())
+                .unwrap();
+        volume.drive = Some(drive.clone());
+        volume.removable = false;
+        volume.ejectable = false;
+        volume.can_power_off = false;
+
+        let mut objects = Objects::new();
+        objects.insert(
+            OwnedObjectPath::try_from("/org/freedesktop/UDisks2/block_devices/sdb2".to_owned())
+                .unwrap(),
+            HashMap::from([
+                (
+                    crate::BLOCK_IFACE.to_owned(),
+                    HashMap::from([(
+                        "Drive".to_owned(),
+                        OwnedValue::try_from(Value::from(drive)).unwrap(),
+                    )]),
+                ),
+                (
+                    FILESYSTEM_IFACE.to_owned(),
+                    HashMap::from([(
+                        "MountPoints".to_owned(),
+                        OwnedValue::try_from(Value::from(vec![b"/\0".to_vec()])).unwrap(),
+                    )]),
+                ),
+            ]),
+        );
+
+        let outcome = zbus::block_on(remove_on(&client, &volume, &objects, false));
+        assert_eq!(outcome, Ok(RemoveOutcome::Unmounted));
+        assert_eq!(*log.lock().unwrap(), vec!["Unmount"]);
     }
 }
