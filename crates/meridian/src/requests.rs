@@ -343,12 +343,18 @@ impl State {
             .any(|window| self.shell.shows(window) && !window.caught_up());
         let decoding =
             self.backend.gpu().assets.theme_icons.coming() || self.shell.decoding_wallpaper();
+        let touch_pending = self.touch_gesture_pending();
         for (asked, deadline, reply) in idle {
             if reply.abandoned() {
                 continue;
             }
             let since = self.waits.last_commit.map_or(asked, |last| last.max(asked));
-            if now.duration_since(since) >= QUIET && !settling && !catching_up && !decoding {
+            if now.duration_since(since) >= QUIET
+                && !settling
+                && !catching_up
+                && !decoding
+                && !touch_pending
+            {
                 reply.send(Response::Done);
             } else if now >= deadline {
                 reply.send(Response::error("timed out"));

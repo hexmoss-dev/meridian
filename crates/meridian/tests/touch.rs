@@ -432,7 +432,7 @@ fn three_fingers_up_open_the_overview_taking_the_touch_back_from_the_window() {
     }
     wait_until(|| overview_active(&probe.session), "the overview open");
     let touches = probe.touches_since(mark);
-    assert!(touches.contains(&Touching::Cancel), "{touches:?}");
+    assert!(touches.is_empty(), "three-finger swipe leaked: {touches:?}");
 }
 
 #[test]
@@ -498,7 +498,7 @@ fn three_fingers_spread_make_the_window_in_use_fullscreen_and_a_pinch_takes_it_b
         "pinched: still fullscreen"
     );
     let touches = probe.touches_since(mark);
-    assert!(touches.contains(&Touching::Cancel), "{touches:?}");
+    assert!(touches.is_empty(), "three-finger pinch leaked: {touches:?}");
 }
 
 #[test]

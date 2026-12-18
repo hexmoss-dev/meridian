@@ -550,6 +550,12 @@ fn a_cancelled_finger_and_one_left_down_are_cancelled() {
     let mut fingers = probe.fingers(&[]);
     let mark = probe.client.heard().mark();
     assert!(fingers.touch_down(1, x, y, None));
+    probe
+        .client
+        .heard()
+        .wait_since(mark, "the finger down", |heard| {
+            matches!(heard, Heard::Touch(Touching::Down { .. }))
+        });
     assert!(fingers.touch_cancel(1));
     probe
         .client
@@ -563,6 +569,12 @@ fn a_cancelled_finger_and_one_left_down_are_cancelled() {
     let mut fingers = probe.fingers(&[]);
     let mark = probe.client.heard().mark();
     assert!(fingers.touch_down(1, x, y, None));
+    probe
+        .client
+        .heard()
+        .wait_since(mark, "the finger down", |heard| {
+            matches!(heard, Heard::Touch(Touching::Down { .. }))
+        });
     drop(fingers);
     probe
         .client

@@ -628,8 +628,8 @@ impl State {
             // A cancel ends the seat's frame itself.
             EisRequest::TouchCancel(cancel) => {
                 if let Some(finger) = device.fingers.remove(&cancel.touch_id) {
-                    device.touched = false;
                     self.touch_cancelled(finger);
+                    device.touched = !self.pending_touch_frame.is_empty();
                 }
             }
             EisRequest::Frame(_) if std::mem::take(&mut device.touched) => self.touch_frame(),
@@ -652,9 +652,8 @@ impl State {
         }
         // Lifted fingers would tap; these never finished what they began.
         device.touched = false;
-        for finger in std::mem::take(&mut device.fingers).into_values() {
-            self.touch_cancelled(finger);
-        }
+        let fingers: Vec<u32> = std::mem::take(&mut device.fingers).into_values().collect();
+        self.touch_cancelled_many(&fingers);
     }
 
     fn eis_release_devices(&mut self, connected: &mut Connected) {

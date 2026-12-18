@@ -8,7 +8,7 @@ use meridian::control::{
 };
 use support::{
     RED, SIZE, Session, Solid, assert_color, close_to,
-    heard::{Heard, Pointing, Touching},
+    heard::{Heard, Pointing},
     solid::Running,
     stream_workspace::MeridianStreamWorkspaceV1,
     toplevels::{Listed, list},
@@ -303,16 +303,22 @@ fn five_fingers_across_a_stream_go_to_the_workspace_before_it() {
     let session = Session::start();
     session.request(Request::Fake(Fake::Touchscreen(true)));
     let (client, _window, _workspace) = stream(&session);
+    let mark = client.heard().mark();
     let (count, shown) = workspaces(&session);
     swipe_five(&session, (50.0, 0.0));
     wait_until(
         || workspaces(&session) == (count, shown - 1),
         "the workspace before shown",
     );
-    // Taken back from the other machine, which was touched first.
-    client.heard().wait_for("the touches cancelled", |heard| {
-        *heard == Heard::Touch(Touching::Cancel)
-    });
+    session.settle();
+    let leaked: Vec<_> = client
+        .heard()
+        .heard()
+        .into_iter()
+        .skip(mark)
+        .filter(|heard| matches!(heard, Heard::Touch(_)))
+        .collect();
+    assert!(leaked.is_empty(), "five-finger swipe leaked: {leaked:?}");
     assert!(!overview_active(&session));
 }
 
