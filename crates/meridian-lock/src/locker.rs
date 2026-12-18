@@ -14,6 +14,7 @@
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
+    time::Duration,
 };
 
 use futures_util::StreamExt as _;
@@ -23,6 +24,7 @@ use meridian_config::{
 };
 use meridian_mpris::Players;
 use meridian_toolkit::{Display, surface::Running};
+use rustix::time::{ClockId, Timespec, clock_gettime};
 
 use crate::{
     idle::{Idle, Notice, Watch},
@@ -35,10 +37,14 @@ use crate::{
 const REFUSED: &str = "the compositor refused to lock the session";
 /// How long a tablet's screen is dark, and the session
 /// unused, before it sleeps: long enough to light it again at once.
-const SLEEP_AFTER_DARK: std::time::Duration = std::time::Duration::from_secs(5);
+const SLEEP_AFTER_DARK: Duration = Duration::from_secs(5);
+/// Minimum boottime-minus-monotonic growth that counts as an actual suspend.
+const MIN_REAL_SLEEP: Duration = Duration::from_secs(1);
+const SLEEP_RETRY_BASE: Duration = Duration::from_secs(30);
+const SLEEP_RETRY_MAX: Duration = Duration::from_mins(15);
 /// Bounds the wait for displays to report dark before releasing logind's
 /// sleep delay lock, staying well under logind's 5 s `InhibitDelayMaxSec`.
-const SLEEP_BLANK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+const SLEEP_BLANK_WAIT: Duration = Duration::from_secs(2);
 
 const DAEMON_SERVICE: &str = "io.github.meridian_de.Daemon";
 const AUDIO_PATH: &str = "/io/github/meridian_de/Audio";
@@ -85,6 +91,64 @@ impl SleepPrep {
     }
 }
 
+#[derive(Default)]
+struct SleepBackoff {
+    asleep_before: Option<Duration>,
+    failures: u32,
+}
+
+impl SleepBackoff {
+    fn begin(&mut self, asleep: Duration) {
+        self.asleep_before = Some(asleep);
+    }
+
+    fn woke(&mut self, asleep: Duration) -> (Duration, bool) {
+        let Some(before) = self.asleep_before.take() else {
+            return (self.next_delay(), false);
+        };
+        if asleep.saturating_sub(before) >= MIN_REAL_SLEEP {
+            self.failures = 0;
+            return (SLEEP_AFTER_DARK, false);
+        }
+        self.failures = self.failures.saturating_add(1);
+        (self.next_delay(), true)
+    }
+
+    fn reset(&mut self) {
+        self.asleep_before = None;
+        self.failures = 0;
+    }
+
+    fn failures(&self) -> u32 {
+        self.failures
+    }
+
+    fn next_delay(&self) -> Duration {
+        if self.failures == 0 {
+            SLEEP_AFTER_DARK
+        } else {
+            let shift = (self.failures - 1).min(10);
+            SLEEP_RETRY_BASE
+                .saturating_mul(1_u32 << shift)
+                .min(SLEEP_RETRY_MAX)
+        }
+    }
+}
+
+fn timespec_duration(time: Timespec) -> Duration {
+    Duration::new(
+        time.tv_sec.unsigned_abs(),
+        time.tv_nsec.unsigned_abs() as u32,
+    )
+}
+
+fn asleep_now() -> Duration {
+    // Read boottime first so a pause between reads never invents sleep time.
+    let boot = timespec_duration(clock_gettime(ClockId::Boottime));
+    let mono = timespec_duration(clock_gettime(ClockId::Monotonic));
+    boot.saturating_sub(mono)
+}
+
 pub struct Locker {
     bus: Option<zbus::Connection>,
     screen: RefCell<Option<Running<Screen>>>,
@@ -113,6 +177,7 @@ struct Daemon {
     dark_long: Cell<bool>,
     dark_wait: RefCell<Option<meridian_loop::Source>>,
     dark_lock_wait: RefCell<Option<meridian_loop::Source>>,
+    sleep_backoff: RefCell<SleepBackoff>,
     unused: Cell<bool>,
     players: Rc<Players>,
     logind: RefCell<Option<Rc<Logind>>>,
@@ -231,6 +296,7 @@ impl Locker {
             dark_long: Cell::new(false),
             dark_wait: RefCell::default(),
             dark_lock_wait: RefCell::default(),
+            sleep_backoff: RefCell::default(),
             unused: Cell::new(false),
             players,
             logind: RefCell::default(),
@@ -356,6 +422,7 @@ impl Locker {
                 }
             }
             Notice::Resumed(Watch::Blank) => {
+                self.reset_sleep_backoff();
                 if let Some(idle) = idle {
                     idle.turn_on();
                 }
@@ -364,17 +431,25 @@ impl Locker {
                 self.set_suspend_due(true);
                 self.suspend_when_quiet();
             }
-            Notice::Resumed(Watch::Suspend) => self.set_suspend_due(false),
+            Notice::Resumed(Watch::Suspend) => {
+                self.reset_sleep_backoff();
+                self.set_suspend_due(false);
+            }
             Notice::Resumed(Watch::Lock) => {}
             Notice::Idle(Watch::Sleep) => {
                 self.with_daemon(|daemon| daemon.unused.set(true));
                 self.sleep_when_dark();
             }
-            Notice::Resumed(Watch::Sleep) => self.with_daemon(|daemon| daemon.unused.set(false)),
+            Notice::Resumed(Watch::Sleep) => {
+                self.reset_sleep_backoff();
+                self.with_daemon(|daemon| daemon.unused.set(false));
+            }
             Notice::Dark(dark) => {
                 self.with_daemon(|daemon| daemon.dark.set(dark));
                 if dark {
                     self.on_sleep_blank_done();
+                } else {
+                    self.reset_sleep_backoff();
                 }
                 self.wait_in_the_dark();
             }
@@ -387,7 +462,22 @@ impl Locker {
         }
     }
 
+    fn reset_sleep_backoff(&self) {
+        self.with_daemon(|daemon| daemon.sleep_backoff.borrow_mut().reset());
+    }
+
     fn wait_in_the_dark(self: &Rc<Self>) {
+        let delay = self
+            .daemon
+            .borrow()
+            .as_ref()
+            .map_or(SLEEP_AFTER_DARK, |daemon| {
+                daemon.sleep_backoff.borrow().next_delay()
+            });
+        self.wait_in_the_dark_after(delay);
+    }
+
+    fn wait_in_the_dark_after(self: &Rc<Self>, delay: Duration) {
         let privacy = self.privacy();
         let locked = self.locked.get();
         let weak = Rc::downgrade(self);
@@ -398,7 +488,7 @@ impl Locker {
             if !daemon.dark.get() {
                 return;
             }
-            let wait = meridian_loop::after(SLEEP_AFTER_DARK, move || {
+            let wait = meridian_loop::after(delay, move || {
                 with_rc(&weak, |locker| {
                     locker.with_daemon(|daemon| {
                         daemon.dark_wait.take();
@@ -409,8 +499,8 @@ impl Locker {
             });
             daemon.dark_wait.replace(Some(wait));
             if daemon.device.get().handheld() && privacy.automatic_screen_lock && !locked {
-                let delay = std::time::Duration::from_secs(u64::from(privacy.lock_delay));
-                self.arm_dark_lock_wait(daemon, delay);
+                let lock_delay = Duration::from_secs(u64::from(privacy.lock_delay));
+                self.arm_dark_lock_wait(daemon, lock_delay);
             }
         });
     }
@@ -505,7 +595,29 @@ impl Locker {
         self.sleep_prep.borrow_mut().woke();
         self.sleep_blank_wait.take();
         self.set_sleeping(false);
-        self.wait_in_the_dark();
+        let asleep = asleep_now();
+        let (delay, failures, backed_off, handheld) =
+            self.daemon
+                .borrow()
+                .as_ref()
+                .map_or((SLEEP_AFTER_DARK, 0, false, false), |daemon| {
+                    let mut backoff = daemon.sleep_backoff.borrow_mut();
+                    let (delay, backed_off) = backoff.woke(asleep);
+                    (
+                        delay,
+                        backoff.failures(),
+                        backed_off,
+                        daemon.device.get().handheld(),
+                    )
+                });
+        if backed_off && handheld {
+            tracing::warn!(
+                failures,
+                delay_secs = delay.as_secs(),
+                "suspend returned without sleeping; backing off dark-screen retry"
+            );
+        }
+        self.wait_in_the_dark_after(delay);
     }
 
     fn set_suspend_due(&self, due: bool) {
@@ -599,6 +711,8 @@ impl Locker {
 
     fn on_sleeping(self: &Rc<Self>) {
         self.set_sleeping(true);
+        let asleep = asleep_now();
+        self.with_daemon(|daemon| daemon.sleep_backoff.borrow_mut().begin(asleep));
         if self.logind().is_none() {
             return;
         }
@@ -799,7 +913,74 @@ fn with_rc(locker: &Weak<Locker>, act: impl FnOnce(&Rc<Locker>)) {
 
 #[cfg(test)]
 mod tests {
-    use super::SleepPrep;
+    use std::time::Duration;
+
+    use super::{
+        MIN_REAL_SLEEP, SLEEP_AFTER_DARK, SLEEP_RETRY_BASE, SLEEP_RETRY_MAX, SleepBackoff,
+        SleepPrep,
+    };
+
+    #[test]
+    fn sleep_backoff_doubles_and_caps_after_failed_suspends() {
+        let mut backoff = SleepBackoff::default();
+        let mut asleep = Duration::from_secs(10);
+
+        assert_eq!(backoff.woke(asleep), (SLEEP_AFTER_DARK, false));
+
+        let expected = [
+            SLEEP_RETRY_BASE,
+            SLEEP_RETRY_BASE * 2,
+            SLEEP_RETRY_BASE * 4,
+            SLEEP_RETRY_BASE * 8,
+            SLEEP_RETRY_BASE * 16,
+            SLEEP_RETRY_MAX,
+            SLEEP_RETRY_MAX,
+        ];
+        for (attempt, want) in expected.into_iter().enumerate() {
+            backoff.begin(asleep);
+            asleep += Duration::from_millis(50);
+            let (delay, backed_off) = backoff.woke(asleep);
+            assert_eq!(delay, want, "attempt {}", attempt + 1);
+            assert!(backed_off, "attempt {}", attempt + 1);
+            assert_eq!(backoff.failures(), (attempt + 1) as u32);
+            assert_eq!(backoff.next_delay(), want);
+        }
+
+        backoff.begin(asleep);
+        asleep += MIN_REAL_SLEEP;
+        assert_eq!(backoff.woke(asleep), (SLEEP_AFTER_DARK, false));
+        assert_eq!(backoff.failures(), 0);
+        assert_eq!(backoff.next_delay(), SLEEP_AFTER_DARK);
+    }
+
+    #[test]
+    fn sleep_backoff_resets_on_display_wake_or_activity() {
+        let mut backoff = SleepBackoff::default();
+        let asleep = Duration::from_secs(20);
+        backoff.begin(asleep);
+        assert_eq!(backoff.woke(asleep), (SLEEP_RETRY_BASE, true));
+        assert_eq!(backoff.next_delay(), SLEEP_RETRY_BASE);
+
+        backoff.reset();
+        assert_eq!(backoff.next_delay(), SLEEP_AFTER_DARK);
+
+        backoff.begin(asleep);
+        assert_eq!(backoff.woke(asleep), (SLEEP_RETRY_BASE, true));
+    }
+
+    #[test]
+    fn sleep_backoff_preserves_delay_on_unpaired_wake() {
+        let mut backoff = SleepBackoff::default();
+        let asleep = Duration::from_secs(30);
+        backoff.begin(asleep);
+        assert_eq!(backoff.woke(asleep), (SLEEP_RETRY_BASE, true));
+        backoff.begin(asleep);
+        assert_eq!(backoff.woke(asleep), (SLEEP_RETRY_BASE * 2, true));
+
+        assert_eq!(backoff.woke(asleep), (SLEEP_RETRY_BASE * 2, false));
+        assert_eq!(backoff.failures(), 2);
+        assert_eq!(backoff.next_delay(), SLEEP_RETRY_BASE * 2);
+    }
 
     #[test]
     fn sleep_prep_waits_for_both_lock_and_blank_in_either_order() {

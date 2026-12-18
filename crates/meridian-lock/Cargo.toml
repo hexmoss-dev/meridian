@@ -29,6 +29,7 @@ meridian-protocols = { workspace = true, features = ["client"] }
 meridian-services.workspace = true
 meridian-toolkit.workspace = true
 meridian-watchdog.workspace = true
+rustix = { workspace = true, features = ["time"] }
 serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
