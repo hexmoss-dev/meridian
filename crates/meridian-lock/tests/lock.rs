@@ -444,6 +444,49 @@ fn a_wrong_password_shakes_the_field() {
 }
 
 #[test]
+fn typing_during_refusal_shake_unlocks_without_waiting() {
+    let Some(locking) = Setup::start(Session::builder().animated(1.0)) else {
+        return;
+    };
+    let mut lock = locking.lock(&[]);
+    locking.wait_screen(Screen::Locked);
+    locking.session.compositor().settle();
+    let (_, height) = size(&locking.session);
+    let mut row = None;
+    wait_until("the password field", || {
+        row = (height / 2..height).rev().find(|&y| {
+            lit(&locking, y).is_some_and(|(left, right)| (300..=316).contains(&(right - left)))
+        });
+        row.is_some()
+    });
+    let row = row.expect("a row") - 8;
+    let left = || lit(&locking, row).map(|(left, _)| left);
+    let at_rest = left().expect("the field");
+
+    locking.enter("wrong");
+    wait_until("the field shaken", || {
+        left().is_some_and(|left| (left - at_rest).abs() >= 4)
+    });
+    locking.enter(PASSWORD);
+    exits_with(&mut lock, 0);
+}
+
+#[test]
+fn typing_right_pin_while_wrong_pin_is_checking_unlocks() {
+    let Some(mut locking) = Setup::start(Session::builder()) else {
+        return;
+    };
+    let _pins = locking.with_pin("4711");
+    let mut lock = locking.lock(&[]);
+    locking.wait_screen(Screen::Locked);
+    locking.session.compositor().settle();
+    thread::sleep(Duration::from_millis(500));
+    locking.session.compositor().type_text("00004711");
+    exits_with(&mut lock, 0);
+    locking.wait_screen(Screen::Desktop);
+}
+
+#[test]
 fn another_locker_holding_the_session_is_left_alone() {
     let Some(locking) = Setup::start(Session::builder()) else {
         return;

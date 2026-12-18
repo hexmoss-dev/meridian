@@ -52,6 +52,54 @@ impl Dm {
     }
 
     fn start_with(session: &Session, users: Vec<User>) -> (Self, std::path::PathBuf) {
+        Self::start_with_delay(session, users, Duration::ZERO)
+    }
+
+    fn start_with_delay(
+        session: &Session,
+        users: Vec<User>,
+        delay_after_wrong: Duration,
+    ) -> (Self, std::path::PathBuf) {
+        let mut refused_once = false;
+        Self::start_with_handler(session, users, move |request| match request {
+            Request::LogIn { .. } => {
+                if refused_once && !delay_after_wrong.is_zero() {
+                    thread::sleep(delay_after_wrong);
+                }
+                Some(Reply::Prompt {
+                    text: "Password: ".to_owned(),
+                    secret: true,
+                })
+            }
+            Request::Answer { text } if text == PASSWORD => Some(Reply::Authenticated),
+            Request::Answer { .. } => {
+                refused_once = true;
+                if !delay_after_wrong.is_zero() {
+                    thread::sleep(delay_after_wrong);
+                }
+                Some(Reply::Refused {
+                    text: "That is not the password".to_owned(),
+                })
+            }
+            _ => None,
+        })
+    }
+
+    fn start_with_handler(
+        session: &Session,
+        users: Vec<User>,
+        mut handler: impl FnMut(&Request) -> Option<Reply> + Send + 'static,
+    ) -> (Self, std::path::PathBuf) {
+        Self::start_with_replies(session, users, move |request| {
+            handler(request).map(|reply| vec![reply])
+        })
+    }
+
+    fn start_with_replies(
+        session: &Session,
+        users: Vec<User>,
+        mut handler: impl FnMut(&Request) -> Option<Vec<Reply>> + Send + 'static,
+    ) -> (Self, std::path::PathBuf) {
         let path = session.directory().join("mdm");
         let listener = UnixListener::bind(&path).unwrap();
         let heard = Arc::new(Mutex::new(Vec::new()));
@@ -66,35 +114,43 @@ impl Dm {
             while let Ok(Some(request)) = protocol::receive::<Request>(&mut input) {
                 hearing.lock().unwrap().push(request.clone());
                 let starting = matches!(request, Request::Start { .. });
-                let reply = match request {
-                    Request::Users => Reply::Users {
-                        users: users.clone(),
-                    },
-                    Request::Sessions => Reply::Sessions {
-                        sessions: vec![
-                            Desktop {
-                                id: "another".to_owned(),
-                                name: "Another".to_owned(),
-                            },
-                            Desktop {
-                                id: "meridian".to_owned(),
-                                name: "Meridian".to_owned(),
-                            },
-                        ],
-                    },
-                    Request::LogIn { .. } => Reply::Prompt {
-                        text: "Password: ".to_owned(),
-                        secret: true,
-                    },
-                    Request::Answer { text } if text == PASSWORD => Reply::Authenticated,
-                    Request::Answer { .. } => Reply::Refused {
-                        text: "That is not the password".to_owned(),
-                    },
-                    Request::Start { .. } => Reply::Started,
-                    Request::Cancel => continue,
+                let replies = if let Some(replies) = handler(&request) {
+                    replies
+                } else {
+                    match request {
+                        Request::Users => vec![Reply::Users {
+                            users: users.clone(),
+                        }],
+                        Request::Sessions => vec![Reply::Sessions {
+                            sessions: vec![
+                                Desktop {
+                                    id: "another".to_owned(),
+                                    name: "Another".to_owned(),
+                                },
+                                Desktop {
+                                    id: "meridian".to_owned(),
+                                    name: "Meridian".to_owned(),
+                                },
+                            ],
+                        }],
+                        Request::LogIn { .. } => vec![Reply::Prompt {
+                            text: "Password: ".to_owned(),
+                            secret: true,
+                        }],
+                        Request::Answer { text } if text == PASSWORD => {
+                            vec![Reply::Authenticated]
+                        }
+                        Request::Answer { .. } => vec![Reply::Refused {
+                            text: "That is not the password".to_owned(),
+                        }],
+                        Request::Start { .. } => vec![Reply::Started],
+                        Request::Cancel => continue,
+                    }
                 };
-                if protocol::send(&mut output, &reply).is_err() {
-                    return;
+                for reply in replies {
+                    if protocol::send(&mut output, &reply).is_err() {
+                        return;
+                    }
                 }
                 if starting {
                     let _ = released.recv();
@@ -480,4 +536,268 @@ fn submitting_login_hides_on_screen_keyboard_immediately() {
     wait_until("the on-screen keyboard hidden on submit", || {
         !compositor.on_screen_keyboard(None)
     });
+}
+
+#[test]
+fn typing_during_refusal_and_reprompt_logs_in_without_dropping_keys() {
+    let session = Session::builder().animated(1.0).start();
+    session.compositor().settle();
+    let desktop = middle(&session);
+    let (dm, socket) = Dm::start_with_delay(&session, people(None), Duration::from_millis(300));
+    let mut login = greeter(&session, &socket);
+    dm.wait_for(&log_in_as_ada());
+    wait_until("the login screen", || middle(&session) != desktop);
+    session.compositor().settle();
+
+    let compositor = session.compositor();
+    compositor.type_text("wrong");
+    compositor.tap("Return");
+    dm.wait_for(&Request::Answer {
+        text: "wrong".to_owned(),
+    });
+    // Type the next attempt immediately while the refusal and re-prompt are still in flight.
+    compositor.type_text(PASSWORD);
+    compositor.tap("Return");
+    dm.wait_for(&Request::Answer {
+        text: PASSWORD.to_owned(),
+    });
+    dm.wait_for(&Request::Start {
+        session: "meridian".to_owned(),
+    });
+    dm.let_go();
+    wait_until("the login screen exited", || !login.running());
+}
+
+#[test]
+fn queued_submit_is_discarded_when_first_attempt_authenticates() {
+    let session = Session::builder().start();
+    session.compositor().settle();
+    let desktop = middle(&session);
+    let (dm, socket) = Dm::start_with_handler(&session, people(None), |request| match request {
+        Request::Answer { text } if text == PASSWORD => {
+            thread::sleep(Duration::from_millis(300));
+            Some(Reply::Authenticated)
+        }
+        _ => None,
+    });
+    let mut login = greeter(&session, &socket);
+    dm.wait_for(&log_in_as_ada());
+    wait_until("the login screen", || middle(&session) != desktop);
+    session.compositor().settle();
+
+    let compositor = session.compositor();
+    compositor.type_text(PASSWORD);
+    compositor.tap("Return");
+    dm.wait_for(&Request::Answer {
+        text: PASSWORD.to_owned(),
+    });
+    compositor.type_text("extra");
+    compositor.tap("Return");
+    dm.wait_for(&Request::Start {
+        session: "meridian".to_owned(),
+    });
+    assert!(
+        !dm.heard().contains(&Request::Answer {
+            text: "extra".to_owned(),
+        }),
+        "queued input submitted after authentication succeeded"
+    );
+    dm.let_go();
+    wait_until("the login screen exited", || !login.running());
+}
+
+#[test]
+fn prompt_switch_to_different_secret_or_visible_prompt_discards_queued_input() {
+    for (second_prompt, second_secret) in [("New password: ", true), ("Verification code: ", false)]
+    {
+        let session = Session::builder().start();
+        session.compositor().settle();
+        let desktop = middle(&session);
+        let prompt_text = second_prompt.to_owned();
+        let (dm, socket) =
+            Dm::start_with_handler(&session, people(None), move |request| match request {
+                Request::Answer { text } if text == PASSWORD => {
+                    thread::sleep(Duration::from_millis(300));
+                    Some(Reply::Prompt {
+                        text: prompt_text.clone(),
+                        secret: second_secret,
+                    })
+                }
+                Request::Answer { text } if text == "second-step" => Some(Reply::Authenticated),
+                _ => None,
+            });
+        let mut login = greeter(&session, &socket);
+        dm.wait_for(&log_in_as_ada());
+        wait_until("the login screen", || middle(&session) != desktop);
+        session.compositor().settle();
+
+        let compositor = session.compositor();
+        compositor.type_text(PASSWORD);
+        compositor.tap("Return");
+        dm.wait_for(&Request::Answer {
+            text: PASSWORD.to_owned(),
+        });
+        compositor.type_text("queued");
+        compositor.tap("Return");
+        thread::sleep(Duration::from_millis(500));
+        assert!(
+            !dm.heard().contains(&Request::Answer {
+                text: "queued".to_owned(),
+            }),
+            "queued password leaked into {second_prompt:?} (secret={second_secret})"
+        );
+        compositor.type_text("second-step");
+        compositor.tap("Return");
+        dm.wait_for(&Request::Start {
+            session: "meridian".to_owned(),
+        });
+        dm.let_go();
+        wait_until("the login screen exited", || !login.running());
+    }
+}
+
+fn start_logind(session: &Session) -> Service {
+    Service::builder(LOGIND)
+        .object(LOGIND_PATH, MANAGER_XML, |call| {
+            Ok(if call.method == "GetSession" {
+                BusReply::with((OwnedObjectPath::try_from(SESSION_PATH).expect("session path"),))
+            } else {
+                BusReply::empty()
+            })
+        })
+        .object(SESSION_PATH, SESSION_XML, |_| Ok(BusReply::empty()))
+        .start(session.system_bus().address())
+}
+
+fn wait_for_logind_greeter(session: &Session, dm: &Dm, logind: &Service, desktop: [u8; 3]) {
+    dm.wait_for(&log_in_as_ada());
+    wait_until("the login screen asking for its session", || {
+        !logind.calls_to("GetSession").is_empty()
+    });
+    wait_until("the login screen", || middle(session) != desktop);
+    session.compositor().settle();
+}
+
+#[test]
+fn vt_switch_back_keeps_input_disabled_until_users_arrive() {
+    let session = Session::builder().system_bus().start();
+    session.compositor().settle();
+    let desktop = middle(&session);
+    let logind = start_logind(&session);
+    let users = people(None);
+    let mut users_requests = 0u32;
+    let (dm, socket) =
+        Dm::start_with_handler(&session, users.clone(), move |request| match request {
+            Request::Users => {
+                users_requests += 1;
+                if users_requests >= 2 {
+                    thread::sleep(Duration::from_millis(400));
+                }
+                Some(Reply::Users {
+                    users: users.clone(),
+                })
+            }
+            _ => None,
+        });
+    let mut login = greeter(&session, &socket);
+    wait_for_logind_greeter(&session, &dm, &logind, desktop);
+    let compositor = session.compositor();
+
+    set_active(&logind, false);
+    dm.wait_for(&Request::Cancel);
+    set_active(&logind, true);
+    wait_until("second users request in flight", || {
+        dm.heard()
+            .iter()
+            .filter(|request| **request == Request::Users)
+            .count()
+            == 2
+    });
+    compositor.type_text("stale");
+    compositor.tap("Return");
+    wait_until("a login begun afresh", || {
+        dm.heard()
+            .iter()
+            .filter(|request| **request == log_in_as_ada())
+            .count()
+            == 2
+    });
+    compositor.settle();
+    assert!(
+        !dm.heard().contains(&Request::Answer {
+            text: "stale".to_owned(),
+        }),
+        "typing before Reply::Users submitted stale input"
+    );
+    compositor.type_text(PASSWORD);
+    compositor.tap("Return");
+    dm.wait_for(&Request::Start {
+        session: "meridian".to_owned(),
+    });
+    dm.let_go();
+    wait_until("the login screen exited", || !login.running());
+}
+
+#[test]
+fn stale_replies_after_vt_switch_cancel_are_ignored() {
+    let session = Session::builder().system_bus().start();
+    session.compositor().settle();
+    let desktop = middle(&session);
+    let logind = start_logind(&session);
+    let users = people(None);
+    let mut users_requests = 0u32;
+    let (dm, socket) =
+        Dm::start_with_replies(&session, users.clone(), move |request| match request {
+            Request::Cancel => Some(vec![Reply::Authenticated]),
+            Request::Users => {
+                users_requests += 1;
+                (users_requests == 2).then(|| {
+                    vec![
+                        Reply::Refused {
+                            text: "Stale refusal".to_owned(),
+                        },
+                        Reply::Users { users: Vec::new() },
+                        Reply::Users {
+                            users: users.clone(),
+                        },
+                    ]
+                })
+            }
+            _ => None,
+        });
+    let mut login = greeter(&session, &socket);
+    wait_for_logind_greeter(&session, &dm, &logind, desktop);
+    let compositor = session.compositor();
+
+    set_active(&logind, false);
+    dm.wait_for(&Request::Cancel);
+    thread::sleep(Duration::from_millis(200));
+    assert!(
+        !dm.heard()
+            .iter()
+            .any(|request| matches!(request, Request::Start { .. })),
+        "stale Authenticated after Cancel started a session"
+    );
+
+    set_active(&logind, true);
+    wait_until("a login begun afresh", || {
+        dm.heard()
+            .iter()
+            .filter(|request| **request == log_in_as_ada())
+            .count()
+            == 2
+    });
+    compositor.settle();
+    assert!(
+        !says_what_went_wrong(&session),
+        "stale Refused or empty Users left an error status stuck on screen"
+    );
+
+    compositor.type_text(PASSWORD);
+    compositor.tap("Return");
+    dm.wait_for(&Request::Start {
+        session: "meridian".to_owned(),
+    });
+    dm.let_go();
+    wait_until("the login screen exited", || !login.running());
 }
