@@ -934,11 +934,20 @@ fn alert_escape_message<M: Clone>(escape: Option<M>, answers: &[(String, Answer,
         })
 }
 
+fn alert_focus_index<M>(answers: &[(String, Answer, M)], disabled: &[usize]) -> Option<usize> {
+    answers
+        .iter()
+        .enumerate()
+        .find(|(at, (_, look, _))| !disabled.contains(at) && !matches!(look, Answer::Destructive))
+        .map(|(at, _)| at)
+}
+
 fn alert_answer_button<M: Clone>(
     at: usize,
     (text, look, pressed): (String, Answer, M),
     along_bottom: bool,
     enabled: bool,
+    auto_focus: bool,
 ) -> crate::button::Button<M> {
     let button = button(text).large();
     let button = match look {
@@ -958,7 +967,7 @@ fn alert_answer_button<M: Clone>(
     .enabled(enabled)
     .expand_width()
     .key(("answer", at));
-    if at == 0 && enabled {
+    if auto_focus && enabled {
         button.focus_on_show()
     } else {
         button
@@ -1022,19 +1031,27 @@ impl<M: Clone> From<Alert<M>> for View<M> {
         )
         .max_content_size(f32::INFINITY)
         .expand();
-        let beside = row(answers
-            .iter()
-            .cloned()
-            .enumerate()
-            .map(|(at, said)| alert_answer_button(at, said, false, !disabled.contains(&at))))
+        let focus_at = alert_focus_index(&answers, &disabled);
+        let beside = row(answers.iter().cloned().enumerate().map(|(at, said)| {
+            alert_answer_button(
+                at,
+                said,
+                false,
+                !disabled.contains(&at),
+                focus_at == Some(at),
+            )
+        }))
         .homogeneous()
         .spacing(ANSWER_SPACING);
-        let stacked = column(
-            answers
-                .into_iter()
-                .enumerate()
-                .map(|(at, said)| alert_answer_button(at, said, true, !disabled.contains(&at))),
-        )
+        let stacked = column(answers.into_iter().enumerate().map(|(at, said)| {
+            alert_answer_button(
+                at,
+                said,
+                true,
+                !disabled.contains(&at),
+                focus_at == Some(at),
+            )
+        }))
         .spacing(BOTTOM_ANSWER_SPACING);
         let answers = responsive(ALERT_WIDTH + 2.0 * DIALOG_ROOM, stacked, beside).margin(Insets {
             top: 12.0,
@@ -1634,38 +1651,31 @@ mod tests {
         assert_eq!(busy_node.children.len(), 2, "busy bundles scrim + sheet");
     }
 
+    fn send_alert_key(view: View<u8>, keysym: crate::Keysym, keycode: u32) -> Vec<u8> {
+        use crate::{Keystroke, Modifiers, focus::Focus};
+        let mut root = crate::draw::drawn(view, 600.0, 400.0);
+        let mut typesetter = meridian_text::Typesetter::default();
+        let mut focus = Focus::default();
+        focus.keyboard(true);
+        focus.mark(&mut root);
+        let keystroke = Keystroke {
+            keysym,
+            plain: keysym,
+            latin_keysym: Some(keysym),
+            keycode,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::default(),
+            text: String::new(),
+        };
+        let mut told = Vec::new();
+        focus.key(&mut root, &keystroke, &mut typesetter, &mut told);
+        told
+    }
+
     #[test]
     fn alert_escape_triggers_plain_cancel_answer() {
-        use crate::{Keystroke, Keysym, Modifiers, focus::Focus};
-        let send_escape = |view: View<u8>| {
-            let mut root = crate::tree::Node::new(view);
-            let mut typesetter = meridian_text::Typesetter::default();
-            root.allocate_root(
-                crate::tree::Place {
-                    x: 0.0,
-                    y: 0.0,
-                    width: 600.0,
-                    height: 400.0,
-                },
-                &mut typesetter,
-            );
-            let mut focus = Focus::default();
-            focus.keyboard(true);
-            focus.mark(&mut root);
-            let escape = Keystroke {
-                keysym: Keysym::Escape,
-                plain: Keysym::Escape,
-                latin_keysym: Some(Keysym::Escape),
-                keycode: 9,
-                pressed: true,
-                repeat: false,
-                modifiers: Modifiers::default(),
-                text: String::new(),
-            };
-            let mut told = Vec::new();
-            focus.key(&mut root, &escape, &mut typesetter, &mut told);
-            told
-        };
+        let send_escape = |view: View<u8>| send_alert_key(view, crate::Keysym::Escape, 9);
 
         let default_cancel = super::alert("Delete?")
             .answer("Cancel", super::Answer::Plain, 1)
@@ -1685,6 +1695,35 @@ mod tests {
         assert!(
             send_escape(destructive_only).is_empty(),
             "Escape must not fire a destructive answer"
+        );
+    }
+
+    #[test]
+    fn alert_skips_auto_focus_on_destructive_answers() {
+        let send_return = |view: View<u8>| send_alert_key(view, crate::Keysym::Return, 36);
+
+        let destructive_first = super::alert("Discard changes?")
+            .answer("Discard", super::Answer::Destructive, 1)
+            .answer("Keep Editing", super::Answer::Plain, 2)
+            .into();
+        assert_eq!(
+            send_return(destructive_first),
+            [2],
+            "auto-focus must skip destructive index 0 and focus the non-destructive answer"
+        );
+
+        let plain_first = super::alert("Delete?")
+            .answer("Cancel", super::Answer::Plain, 1)
+            .answer("Delete", super::Answer::Destructive, 2)
+            .into();
+        assert_eq!(send_return(plain_first), [1]);
+
+        let destructive_only = super::alert("Erase?")
+            .answer("Erase", super::Answer::Destructive, 1)
+            .into();
+        assert!(
+            send_return(destructive_only).is_empty(),
+            "auto-focus must not arm a sole destructive answer"
         );
     }
 
@@ -2038,6 +2077,7 @@ mod tests {
             ("Save".to_owned(), super::Answer::Suggested, 1),
             false,
             false,
+            true,
         )
         .into();
         assert!(disabled_view.handlers_mut().insensitive);
@@ -2047,6 +2087,7 @@ mod tests {
             0,
             ("Save".to_owned(), super::Answer::Suggested, 1),
             false,
+            true,
             true,
         )
         .into();
