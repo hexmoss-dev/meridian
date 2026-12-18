@@ -1052,6 +1052,43 @@ fn a_tablet_sleeps_soon_after_its_screen_goes_dark() {
 }
 
 #[test]
+fn a_tablet_backs_off_after_failed_suspend_and_resets_on_display_wake() {
+    let Some(daemon) = Daemon::start_on(DeviceType::Tablet) else {
+        return;
+    };
+    let suspends = || daemon.logind.calls_to("Suspend").len();
+    daemon.session.compositor().request(Request::OutputPower {
+        output: None,
+        on: false,
+    });
+    wait_until("the tablet asleep", || suspends() == 1);
+    daemon
+        .logind
+        .emit(MANAGER_PATH, MANAGER, "PrepareForSleep", &(true,));
+    daemon
+        .logind
+        .emit(MANAGER_PATH, MANAGER, "PrepareForSleep", &(false,));
+    thread::sleep(Duration::from_secs(7));
+    assert_eq!(
+        suspends(),
+        1,
+        "an immediate wake without sleeping must back off past SLEEP_AFTER_DARK"
+    );
+    daemon.session.compositor().request(Request::OutputPower {
+        output: None,
+        on: true,
+    });
+    wait_until("the displays on", || !daemon.powered().contains(&false));
+    daemon.session.compositor().request(Request::OutputPower {
+        output: None,
+        on: false,
+    });
+    wait_until("display wake resets backoff to SLEEP_AFTER_DARK", || {
+        suspends() == 2
+    });
+}
+
+#[test]
 fn a_tablet_lit_by_input_after_a_wake_stays_awake() {
     let Some(daemon) = Daemon::start_on(DeviceType::Tablet) else {
         return;
