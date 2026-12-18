@@ -73,9 +73,11 @@ pub(super) fn controls_view<M: Clone + 'static>(
     let wide = build_bar(state, &map, false);
     let narrow = build_bar(state, &map, true);
     let bar = first_fitting([wide, narrow]);
+    let metrics = crate::density::density_metrics();
+    let bar_height = metrics.small_button.max(metrics.slider_height) + 12.0;
     crate::overlay![bar]
         .part(Tier::Menu)
-        .radius(14.0)
+        .radius(meridian_style::control_radius(bar_height))
         .input_region()
         .into()
 }
@@ -139,6 +141,7 @@ fn play_button<M: Clone + 'static>(
     };
     icon_button(icon, name)
         .flat()
+        .small()
         .on_glass()
         .on_press(map(VideoEvent::TogglePlay))
         .key("play")
@@ -207,6 +210,7 @@ fn mute_button<M: Clone + 'static>(
     };
     icon_button(icon_name, label_text)
         .flat()
+        .small()
         .on_glass()
         .on_press(map(VideoEvent::ToggleMute))
         .key("mute")
@@ -268,6 +272,7 @@ fn audio_track_popover<M: Clone + 'static>(
     let track_map = Rc::clone(map);
     icon_button("audio-x-generic-symbolic", tr!("audio-track"))
         .flat()
+        .small()
         .on_glass()
         .popover_on_press_lazy(
             Side::Top,
@@ -300,6 +305,7 @@ fn subtitle_popover<M: Clone + 'static>(
     let sub_map = Rc::clone(map);
     icon_button("insert-text-symbolic", tr!("subtitles"))
         .flat()
+        .small()
         .on_glass()
         .popover_on_press_lazy(
             Side::Top,
@@ -339,6 +345,7 @@ fn quality_popover<M: Clone + 'static>(
     let quality_map = Rc::clone(map);
     icon_button("emblem-system-symbolic", tr!("quality"))
         .flat()
+        .small()
         .on_glass()
         .popover_on_press_lazy(
             Side::Top,

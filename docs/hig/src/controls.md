@@ -31,8 +31,10 @@ size. Words keep {{#include values.txt:button-sides}} clear at each side,
 and a symbol is {{#include values.txt:button-symbol}} across.
 
 On a toolbar, buttons are small, and a plain one is flat; a suggested or
-destructive one keeps its fill. A button set into a part of the shell's
-glass, such as the Control Center, takes its fill from that glass.
+destructive one keeps its fill. Dropdowns, search fields, and spin controls
+placed on a toolbar take the same small toolbar height and concentric radius
+so neighboring pills stay flush at every density. A button set into a part of
+the shell's glass, such as the Control Center, takes its fill from that glass.
 
 A button showing only a symbol has a name. The name is read out by assistive
 technologies and shown as the button's tooltip, so a symbol nobody

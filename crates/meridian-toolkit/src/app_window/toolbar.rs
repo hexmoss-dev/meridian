@@ -54,13 +54,13 @@ impl<M> ToolbarItem<M> for crate::widgets::Column<M> {
 
 impl<M: 'static> ToolbarItem<M> for crate::rows::SearchEntry<M> {
     fn into_toolbar_item(self) -> View<M> {
-        self.into()
+        self.on_toolbar().into()
     }
 }
 
 impl<M: 'static> ToolbarItem<M> for crate::rows::Dropdown<M> {
     fn into_toolbar_item(self) -> View<M> {
-        self.flat().into()
+        self.on_toolbar().into()
     }
 }
 
@@ -108,7 +108,7 @@ impl<M> ToolbarItem<M> for crate::widgets::Path<M> {
 
 impl<M: 'static> ToolbarItem<M> for crate::rows::SpinButton<M> {
     fn into_toolbar_item(self) -> View<M> {
-        self.into()
+        self.on_toolbar().into()
     }
 }
 

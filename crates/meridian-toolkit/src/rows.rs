@@ -38,7 +38,9 @@ const INLINE_SPACING: f32 = 2.0;
 const ENTRY_ROW_SPACING: f32 = 6.0;
 /// A toggle group: how wide and tall a toggle is at least, how round the
 /// group, and how far its toggles are inside it.
+#[cfg(any(test, all(feature = "testing", feature = "own-drawing")))]
 pub(crate) const TOGGLE: f32 = 34.0;
+#[cfg(all(feature = "testing", feature = "own-drawing"))]
 pub(crate) const TOGGLE_RADIUS: f32 = crate::button::REGULAR_RADIUS;
 pub(crate) const TOGGLE_PADDING: f32 = 3.0;
 /// Either side of what a toggle shows: a 16 px icon fills the least
@@ -370,8 +372,8 @@ impl<M> EntryRow<M> {
 fn compact_inline<M>(mut view: View<M>) -> View<M> {
     let metrics = crate::density::density_metrics();
     let [w, h] = view.layout.least;
-    if (metrics.small_button..=44.0).contains(&w)
-        && (metrics.small_button..=44.0).contains(&h)
+    if (metrics.small_button..=metrics.large_button).contains(&w)
+        && (metrics.small_button..=metrics.large_button).contains(&h)
         && (w - h).abs() <= 4.0
     {
         view.layout.least = [metrics.small_button, metrics.small_button];
@@ -633,6 +635,8 @@ pub struct Dropdown<M> {
     menu: View<M>,
     closed: Option<M>,
     flat: bool,
+    small: bool,
+    on_toolbar: bool,
     leading: Option<View<M>>,
 }
 
@@ -649,11 +653,13 @@ pub fn dropdown<M: 'static>(
 ) -> Dropdown<M> {
     let choices: Vec<String> = choices.into_iter().map(|s| s.as_ref().to_owned()).collect();
     Dropdown {
-        button: opening_line(),
+        button: control_pill_unset(opening_line()),
         shown: choices.get(chosen).cloned().unwrap_or_default(),
         menu: choice_menu(&choices, chosen, picked),
         closed: None,
         flat: false,
+        small: false,
+        on_toolbar: false,
         leading: None,
     }
 }
@@ -662,6 +668,21 @@ impl<M> Dropdown<M> {
     /// Filled only under the pointer and while pressed, as toolbar buttons are.
     pub fn flat(mut self) -> Self {
         self.flat = true;
+        self
+    }
+
+    /// Uses small-button height and radius for compact bars and inline groups.
+    pub fn small(mut self) -> Self {
+        self.small = true;
+        self
+    }
+
+    /// Styles the dropdown for a toolbar capsule: flat, small-button height,
+    /// and corners concentric with the enclosing capsule.
+    pub fn on_toolbar(mut self) -> Self {
+        self.flat = true;
+        self.small = true;
+        self.on_toolbar = true;
         self
     }
 
@@ -684,6 +705,44 @@ impl<M> Dropdown<M> {
     }
 }
 
+const UNSET_RADIUS: f32 = -1.0;
+
+fn control_pill_unset<M>(mut view: View<M>) -> View<M> {
+    view.look_mut().radii = [UNSET_RADIUS; 4];
+    view
+}
+
+fn size_control_pill<M>(mut view: View<M>, small: bool, on_toolbar: bool) -> View<M> {
+    let metrics = crate::density::density_metrics();
+    let height = if small {
+        metrics.small_button
+    } else {
+        metrics.regular_button
+    };
+    view.layout.least[1] = view.layout.least[1].max(height);
+    if view.look.radii.iter().any(|&r| r >= 0.0) {
+        return view;
+    }
+    view.look_mut().radii = [0.0; 4];
+    if on_toolbar {
+        let mut themed = crate::empty::<M>().radius_within(
+            crate::navigation::capsule_radius(),
+            crate::navigation::CAPSULE_ROOM,
+        );
+        if let Some(styling) = themed.styling.pop() {
+            view.styling.insert(0, styling);
+        }
+        view
+    } else {
+        let radius = if small {
+            metrics.small_button_radius
+        } else {
+            metrics.regular_button_radius
+        };
+        view.radius(radius)
+    }
+}
+
 impl<M: 'static> From<Dropdown<M>> for View<M> {
     fn from(dropdown: Dropdown<M>) -> Self {
         let Dropdown {
@@ -692,11 +751,10 @@ impl<M: 'static> From<Dropdown<M>> for View<M> {
             menu,
             closed,
             flat,
+            small,
+            on_toolbar,
             leading,
         } = dropdown;
-        let metrics = crate::density::density_metrics();
-        let height = metrics.regular_button;
-        let radius = metrics.regular_button_radius;
         let mut parts: Vec<View<M>> = Vec::with_capacity(3);
         if let Some(lead) = leading {
             parts.push(lead.align(Align::Center, Align::Center));
@@ -730,9 +788,7 @@ impl<M: 'static> From<Dropdown<M>> for View<M> {
         access.role.get_or_insert(Role::ComboBox);
         access.name.get_or_insert(shown.clone());
         access.shows.get_or_insert(shown);
-        let mut view = button
-            .min_size(0.0, height)
-            .radius(radius)
+        let mut view = size_control_pill(button, small, on_toolbar)
             .hover_background(paint::ROW_HOVER)
             .pressed_background(paint::LIST_ROW_PRESSED)
             .color_transition(Spring::QUICK)
@@ -1366,7 +1422,6 @@ fn step_name(icon: &str) -> String {
 
 #[cfg(all(feature = "testing", feature = "own-drawing"))]
 pub(crate) const SPIN_BUTTON_RADIUS: f32 = crate::button::REGULAR_RADIUS;
-pub(crate) const SPIN_BUTTON_STEP: f32 = 32.0;
 pub(crate) const SPIN_BUTTON_TEXT: f32 = 14.0;
 
 /// A number in a field with a button down and a button up a step after
@@ -1377,6 +1432,8 @@ pub(crate) const SPIN_BUTTON_TEXT: f32 = 14.0;
 pub struct SpinButton<M> {
     pill: View<M>,
     number: Number<M>,
+    small: bool,
+    on_toolbar: bool,
 }
 
 /// A spin button with `value` kept within `steps`, telling `set` with each
@@ -1387,16 +1444,17 @@ pub fn spin_button<M: 'static>(
     steps: Steps,
     set: impl Fn(f64) -> M + 'static,
 ) -> SpinButton<M> {
-    let metrics = crate::density::density_metrics();
     SpinButton {
-        pill: crate::row(Vec::<View<M>>::new())
-            .min_size(0.0, metrics.regular_button)
-            .radius(metrics.regular_button_radius)
-            .clip()
-            .background(Paint::Foreground(0.1))
-            .focus_within()
-            .into(),
+        pill: control_pill_unset(
+            crate::row(Vec::<View<M>>::new())
+                .clip()
+                .background(Paint::Foreground(0.1))
+                .focus_within()
+                .into(),
+        ),
         number: Number::new(value, steps, set),
+        small: false,
+        on_toolbar: false,
     }
 }
 
@@ -1406,11 +1464,36 @@ impl<M> SpinButton<M> {
         self.number.text = text.into();
         self
     }
+
+    /// Uses small-button height and radius for compact bars.
+    pub fn small(mut self) -> Self {
+        self.small = true;
+        self
+    }
+
+    /// Sizes the spin button for a toolbar capsule with concentric corners.
+    pub fn on_toolbar(mut self) -> Self {
+        self.small = true;
+        self.on_toolbar = true;
+        self
+    }
 }
 
 impl<M: 'static> From<SpinButton<M>> for View<M> {
     fn from(spin_button: SpinButton<M>) -> Self {
-        let SpinButton { mut pill, number } = spin_button;
+        let SpinButton {
+            pill,
+            number,
+            small,
+            on_toolbar,
+        } = spin_button;
+        let metrics = crate::density::density_metrics();
+        let step_width = if small {
+            metrics.small_button
+        } else {
+            metrics.regular_button
+        };
+        let mut pill = size_control_pill(pill, small, on_toolbar);
         // Named, it holds its field and buttons as one, the field called
         // as it is.
         let mut field = entry(&number.text).max_width(FIELD_WIDTH.0);
@@ -1424,7 +1507,7 @@ impl<M: 'static> From<SpinButton<M>> for View<M> {
             .field(field)
             .align(Align::Start, Align::Center)
             .margin(Insets {
-                left: SPIN_BUTTON_TEXT,
+                left: if small { 10.0 } else { SPIN_BUTTON_TEXT },
                 ..Insets::default()
             })
             .key("field");
@@ -1437,7 +1520,7 @@ impl<M: 'static> From<SpinButton<M>> for View<M> {
         let step = |name: &str, by: f64| {
             number
                 .step(name, by)
-                .min_size(SPIN_BUTTON_STEP, 0.0)
+                .min_size(step_width, 0.0)
                 .hover_background(Paint::Foreground(0.05))
                 .pressed_background(Paint::Foreground(0.15))
                 .color_transition(Spring::QUICK)
@@ -1884,6 +1967,8 @@ pub struct SearchEntry<M> {
     autofocus: bool,
     focus_on_show: bool,
     enabled: bool,
+    small: bool,
+    on_toolbar: bool,
     on_focus: Option<Rc<dyn Fn(bool) -> M>>,
     on_submit: Option<M>,
     suffixes: Vec<View<M>>,
@@ -1907,21 +1992,22 @@ pub fn search_entry<M: 'static>(
     } else {
         placeholder
     };
-    let metrics = crate::density::density_metrics();
     SearchEntry {
-        pill: crate::overlay(Vec::<View<M>>::new())
-            .min_size(0.0, metrics.regular_button)
-            .radius(metrics.regular_button_radius)
-            .clip()
-            .background(Paint::Foreground(0.1))
-            .focus_within()
-            .into(),
+        pill: control_pill_unset(
+            crate::overlay(Vec::<View<M>>::new())
+                .clip()
+                .background(Paint::Foreground(0.1))
+                .focus_within()
+                .into(),
+        ),
         text: text.to_owned(),
         placeholder,
         edited: Rc::new(edited),
         autofocus: false,
         focus_on_show: false,
         enabled: true,
+        small: false,
+        on_toolbar: false,
         on_focus: None,
         on_submit: None,
         suffixes: Vec::new(),
@@ -1929,6 +2015,18 @@ pub fn search_entry<M: 'static>(
 }
 
 impl<M: 'static> SearchEntry<M> {
+    /// Uses small-button height and radius for compact bars.
+    pub fn small(mut self) -> Self {
+        self.small = true;
+        self
+    }
+
+    /// Sizes the search entry for a toolbar capsule with concentric corners.
+    pub fn on_toolbar(mut self) -> Self {
+        self.small = true;
+        self.on_toolbar = true;
+        self
+    }
     /// Gives the inner search field keyboard focus when it first shows.
     pub fn autofocus(mut self) -> Self {
         self.autofocus = true;
@@ -1976,22 +2074,32 @@ impl<M: 'static> SearchEntry<M> {
 impl<M: 'static> From<SearchEntry<M>> for View<M> {
     fn from(search: SearchEntry<M>) -> Self {
         let SearchEntry {
-            mut pill,
+            pill,
             text,
             placeholder,
             edited,
             autofocus,
             focus_on_show,
             enabled,
+            small,
+            on_toolbar,
             on_focus,
             on_submit,
             suffixes,
         } = search;
+        let metrics = crate::density::density_metrics();
+        let mut pill = size_control_pill(pill, small, on_toolbar);
+        let inline_cap = (metrics.small_button - 4.0).max(16.0);
         let clear = (!text.is_empty()).then(|| {
-            crate::widgets::inline_icon_button("edit-clear-symbolic", tr!("clear"))
-                .on_press(edited(String::new()))
-                .fade_transition(Spring::QUICK)
-                .key("clear")
+            let mut button =
+                crate::widgets::inline_icon_button("edit-clear-symbolic", tr!("clear"))
+                    .on_press(edited(String::new()))
+                    .fade_transition(Spring::QUICK)
+                    .key("clear");
+            if small {
+                button.layout.least = [inline_cap, inline_cap];
+            }
+            button
         });
         let has_trailing = clear.is_some() || !suffixes.is_empty();
         let on_input = Rc::clone(&edited);
@@ -2018,7 +2126,18 @@ impl<M: 'static> From<SearchEntry<M>> for View<M> {
         if let Some(submitted) = on_submit {
             field = field.on_submit(submitted);
         }
-        let trailing: Vec<View<M>> = suffixes.into_iter().map(compact_inline).collect();
+        let trailing: Vec<View<M>> = suffixes
+            .into_iter()
+            .map(|view| compact_search_suffix(view, small, inline_cap))
+            .collect();
+        let side_margin = if small { 10.0 } else { SPIN_BUTTON_TEXT };
+        let trailing_margin = if !has_trailing {
+            side_margin
+        } else if small {
+            2.0
+        } else {
+            3.0
+        };
         let inner = crate::row![
             icon("system-search-symbolic", 16.0)
                 .opacity(DIM)
@@ -2030,13 +2149,27 @@ impl<M: 'static> From<SearchEntry<M>> for View<M> {
         .spacing(6.0)
         .margin(Insets {
             top: 0.0,
-            right: if has_trailing { 3.0 } else { SPIN_BUTTON_TEXT },
+            right: trailing_margin,
             bottom: 0.0,
-            left: SPIN_BUTTON_TEXT,
+            left: side_margin,
         });
         pill.kind = Kind::Overlay(vec![inner.into()]);
         pill
     }
+}
+
+fn compact_search_suffix<M>(view: View<M>, small: bool, inline_cap: f32) -> View<M> {
+    let mut view = compact_inline(view);
+    if small {
+        let [w, h] = view.layout.least;
+        if (w - h).abs() <= 1.0 {
+            let side = w.min(h).min(inline_cap);
+            view.layout.least = [side, side];
+        } else {
+            view.layout.least[1] = h.min(inline_cap);
+        }
+    }
+    view
 }
 
 impl<M: 'static> IntoView<M> for SearchEntry<M> {}
@@ -2295,11 +2428,11 @@ impl<M> Toggle<M> {
     }
 }
 
-fn toggle_track<M>(count: usize, chosen: Option<usize>, raised: Paint) -> View<M> {
+fn toggle_track<M>(count: usize, chosen: Option<usize>, raised: Paint, radius: f32) -> View<M> {
     let slots = (0..count).map(|slot| {
         if chosen == Some(slot) {
             empty()
-                .radius_within(TOGGLE_RADIUS, TOGGLE_PADDING)
+                .radius_within(radius, TOGGLE_PADDING)
                 .background(raised)
                 .animate(Spring::QUICK)
                 .fade_transition(Spring::QUICK)
@@ -2334,6 +2467,9 @@ pub fn toggle_group<M>(
     toggles: impl IntoIterator<Item = Toggle<M>>,
     chosen: Option<usize>,
 ) -> View<M> {
+    let metrics = crate::density::density_metrics();
+    let height = metrics.regular_button;
+    let radius = metrics.regular_button_radius;
     let items: Vec<Toggle<M>> = toggles.into_iter().collect();
     let count = items.len();
     let raised = Paint::styled(|style| {
@@ -2342,7 +2478,7 @@ pub fn toggle_group<M>(
             Scheme::Dark => [1.0, 1.0, 1.0, 0.2],
         })
     });
-    let track = toggle_track(count, chosen, raised);
+    let track = toggle_track(count, chosen, raised, radius);
     let buttons = row(items.into_iter().enumerate().map(
         |(
             at,
@@ -2359,8 +2495,8 @@ pub fn toggle_group<M>(
                 ..Insets::default()
             });
             let toggle = crate::overlay![content.align(Align::Center, Align::Center)]
-                .min_size(TOGGLE, TOGGLE - 2.0 * TOGGLE_PADDING)
-                .radius_within(TOGGLE_RADIUS, TOGGLE_PADDING)
+                .min_size(height, height - 2.0 * TOGGLE_PADDING)
+                .radius_within(radius, TOGGLE_PADDING)
                 .clip()
                 .color_transition(Spring::QUICK)
                 .on_press(pressed)
@@ -2393,7 +2529,7 @@ pub fn toggle_group<M>(
     .key("buttons");
     crate::overlay![track, buttons]
         .padding(Insets::all(TOGGLE_PADDING))
-        .radius(TOGGLE_RADIUS)
+        .radius(radius)
         .background(Paint::Foreground(0.1))
         .align(Align::Center, Align::Center)
         .role(Role::RadioGroup)
@@ -3246,5 +3382,201 @@ mod tests {
         for tier in [Density::Compact, Density::Default, Density::Comfortable] {
             crate::density::with_density(tier, || assert_density_controls(tier));
         }
+    }
+
+    #[test]
+    fn toggle_group_and_toolbar_controls_follow_density_metrics() {
+        use crate::{Widget, WidgetLayout, view::Align};
+        use meridian_style::Density;
+
+        for tier in Density::ALL {
+            let expected = tier.metrics();
+            crate::density::with_density(tier, || {
+                let toggle_root = drawn(
+                    crate::column![
+                        super::toggle_group(
+                            [
+                                super::Toggle::text("All", ()),
+                                super::Toggle::text("Active", ())
+                            ],
+                            Some(0),
+                        )
+                        .align(Align::Start, Align::Start)
+                        .key("toggles")
+                    ],
+                    300.0,
+                    100.0,
+                );
+                let toggle_node = keyed(&toggle_root, Key::of("toggles")).expect("toggle_group");
+                assert_eq!(toggle_node.place.height, expected.regular_button);
+                assert_eq!(toggle_node.look.radii, [expected.regular_button_radius; 4]);
+
+                let bar_root = drawn(
+                    crate::navigation::capsule([
+                        crate::ToolbarItem::into_toolbar_item(
+                            crate::icon_button("system-search-symbolic", "Search").key("btn"),
+                        ),
+                        crate::ToolbarItem::into_toolbar_item(
+                            super::dropdown(["All", "Active"], 0, |_| ()).key("drop"),
+                        ),
+                        crate::ToolbarItem::into_toolbar_item(
+                            super::search_entry("q", "Search", |_| ()).key("tb-search"),
+                        ),
+                        crate::ToolbarItem::into_toolbar_item(
+                            super::spin_button(1.0, Steps::new(0.0, 10.0, 1.0), |_| ())
+                                .key("tb-spin"),
+                        ),
+                    ])
+                    .align(Align::Start, Align::Start),
+                    500.0,
+                    80.0,
+                );
+                assert_eq!(bar_root.place.height, expected.capsule_height);
+                for key in ["btn", "drop", "tb-search", "tb-spin"] {
+                    let item = keyed(&bar_root, Key::of(key)).expect(key);
+                    assert_eq!(
+                        item.place.height, expected.small_button,
+                        "{tier:?} toolbar item {key} must fit capsule interior"
+                    );
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn control_pills_preserve_custom_radius_and_keep_small_search_suffixes_square() {
+        use crate::{Widget, WidgetLayout, WidgetLook, view::Align};
+        use meridian_style::Density;
+
+        let custom = 13.0;
+        let custom_root = drawn(
+            crate::column![
+                super::dropdown(["One", "Two"], 0, |_| ())
+                    .radius(custom)
+                    .key("drop"),
+                super::spin_button(1.0, Steps::new(0.0, 10.0, 1.0), |_| ())
+                    .radius(custom)
+                    .key("spin"),
+                super::search_entry("", "Search", |_| ())
+                    .radius(custom)
+                    .key("search"),
+            ],
+            400.0,
+            200.0,
+        );
+        for key in ["drop", "spin", "search"] {
+            let node = keyed(&custom_root, Key::of(key)).expect(key);
+            assert_eq!(
+                node.look.radii, [custom; 4],
+                "{key} must keep caller custom radius"
+            );
+        }
+
+        for tier in Density::ALL {
+            let expected_side = (tier.metrics().small_button - 4.0).max(16.0);
+            crate::density::with_density(tier, || {
+                let root = drawn(
+                    super::search_entry("", "Search", |_| ())
+                        .on_toolbar()
+                        .suffix(
+                            crate::icon_button("view-more-symbolic", "Filter")
+                                .flat()
+                                .key("suffix-icon"),
+                        )
+                        .align(Align::Start, Align::Start),
+                    300.0,
+                    60.0,
+                );
+                let suffix = keyed(&root, Key::of("suffix-icon")).expect("suffix icon");
+                assert_eq!(
+                    (suffix.place.width, suffix.place.height),
+                    (expected_side, expected_side),
+                    "{tier:?} small search square suffix must stay square"
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn control_pills_preserve_zero_and_exact_zero_radius_in_all_call_orders() {
+        use crate::{View, Widget, WidgetLook, view::CornerScaling};
+        use meridian_style::{Choices, Style};
+
+        let style = Style::new(Choices::default());
+        let check = |name: &str, view: View<()>, expect_exact: bool| {
+            let root = drawn(view.key(name).styled_in(&style), 300.0, 80.0);
+            let node = keyed(&root, Key::of(name)).expect(name);
+            assert_eq!(node.look.radii, [0.0; 4], "{name} must keep zero radius");
+            if expect_exact {
+                assert_eq!(
+                    node.look.corner_scale,
+                    Some(CornerScaling::Exact),
+                    "{name} must keep CornerScaling::Exact"
+                );
+            }
+        };
+
+        let drop = || super::dropdown(["A", "B"], 0, |_| ());
+        let spin = || super::spin_button(1.0, Steps::new(0.0, 10.0, 1.0), |_| ());
+        let search = || super::search_entry("", "Search", |_| ());
+
+        check("drop-zero", drop().radius(0.0).into(), false);
+        check("drop-small-zero", drop().small().radius(0.0).into(), false);
+        check("drop-zero-small", drop().radius(0.0).small().into(), false);
+        check(
+            "drop-tb-zero",
+            drop().on_toolbar().radius(0.0).into(),
+            false,
+        );
+        check(
+            "drop-zero-tb",
+            drop().radius(0.0).on_toolbar().into(),
+            false,
+        );
+        check(
+            "drop-exact-tb",
+            drop().exact_radius(0.0).on_toolbar().into(),
+            true,
+        );
+
+        check("spin-small-zero", spin().small().radius(0.0).into(), false);
+        check("spin-zero-small", spin().radius(0.0).small().into(), false);
+        check(
+            "spin-tb-zero",
+            spin().on_toolbar().radius(0.0).into(),
+            false,
+        );
+        check(
+            "spin-zero-tb",
+            spin().radius(0.0).on_toolbar().into(),
+            false,
+        );
+        check("spin-exact", spin().exact_radius(0.0).into(), true);
+
+        check(
+            "search-small-zero",
+            search().small().radius(0.0).into(),
+            false,
+        );
+        check(
+            "search-zero-small",
+            search().radius(0.0).small().into(),
+            false,
+        );
+        check(
+            "search-tb-zero",
+            search().on_toolbar().radius(0.0).into(),
+            false,
+        );
+        check(
+            "search-zero-tb",
+            search().radius(0.0).on_toolbar().into(),
+            false,
+        );
+        check(
+            "search-tb-exact",
+            search().on_toolbar().exact_radius(0.0).into(),
+            true,
+        );
     }
 }

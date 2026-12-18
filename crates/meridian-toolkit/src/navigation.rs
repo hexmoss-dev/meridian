@@ -429,7 +429,10 @@ pub fn view_switcher<M: 'static>(
         .enumerate()
         .map(|(at, name)| {
             let name: String = name.into();
-            let tab = button(name.clone()).on_press(choose(at));
+            let tab = button(name.clone())
+                .small()
+                .radius_within(capsule_radius(), CAPSULE_ROOM)
+                .on_press(choose(at));
             let tab = if at == chosen { tab } else { tab.flat() };
             tab.role(Role::Tab)
                 .accessible_name(name)
@@ -438,36 +441,14 @@ pub fn view_switcher<M: 'static>(
                 .into()
         })
         .collect();
-    // Its tabs are buttons at the regular size.
     switcher_capsule(tabs)
 }
 
 pub(crate) fn switcher_capsule<M: 'static>(tabs: Vec<View<M>>) -> View<M> {
-    let metrics = crate::density::density_metrics();
-    let inner_radius = metrics.regular_button_radius;
-    let size = metrics.regular_button + 2.0 * CAPSULE_ROOM;
-    let mut view = over_page(crate::overlay![
-        crate::row(tabs)
-            .spacing(CAPSULE_ROOM)
-            .margin(Insets::all(CAPSULE_ROOM))
-    ])
-    .min_size(size, size)
-    .styled(move |look, style| {
-        let radius = if style.corner_scale <= 0.0 {
-            0.0
-        } else {
-            let gap = if style.simple_corners {
-                CAPSULE_ROOM
-            } else {
-                CAPSULE_ROOM / meridian_style::CONTINUOUS
-            };
-            inner_radius * style.corner_scale + gap
-        };
-        look.radii = [radius; 4];
-        look.corner_scale = Some(crate::view::CornerScaling::Concentric {
-            simple: style.simple_corners,
-        });
-    })
+    let mut view = pill(
+        crate::row(tabs).spacing(CAPSULE_ROOM),
+        Insets::all(CAPSULE_ROOM),
+    )
     .role(Role::TabList);
     view.layout.is_switcher = true;
     view
@@ -887,28 +868,24 @@ mod tests {
                 .align(Align::Center, Align::Center)
                 .styled_in(&style);
             let node = crate::draw::drawn(view, 300.0, 60.0);
-            node.look.drawn_radii(node.place.width, node.place.height)[0]
+            let outer = node.look.drawn_radii(node.place.width, node.place.height)[0];
+            let tab = &node.children[0].children[0];
+            let inner = tab.look.drawn_radii(tab.place.width, tab.place.height)[0];
+            (outer, inner)
         };
 
-        let outer_half = crate::button::REGULAR / 2.0 + super::CAPSULE_ROOM;
-        assert!(radii(0.0, false).abs() < 1e-6);
-        assert!(
-            (radii(0.5, false)
-                - (crate::button::REGULAR_RADIUS * 0.5 + super::CAPSULE_ROOM / CONTINUOUS))
-                .abs()
-                < 1e-4
-        );
-        assert!(
-            (radii(1.0, false)
-                - (crate::button::REGULAR_RADIUS + super::CAPSULE_ROOM / CONTINUOUS))
-                .abs()
-                < 1e-4
-        );
-        assert!(
-            (radii(1.0, true) - (crate::button::REGULAR_RADIUS + super::CAPSULE_ROOM)).abs() < 1e-4
-        );
-        assert!((radii(2.0, false) - outer_half / CONTINUOUS).abs() < 1e-4);
-        assert!((radii(2.0, true) - outer_half).abs() < 1e-4);
+        let outer_half = super::CAPSULE / 2.0;
+        let expected_gap = super::CAPSULE_ROOM / CONTINUOUS;
+        assert!(radii(0.0, false).0.abs() < 1e-6);
+        assert!((radii(0.5, false).0 - crate::button::REGULAR_RADIUS * 0.5).abs() < 1e-4);
+        let (outer, inner) = radii(1.0, false);
+        assert!((outer - crate::button::REGULAR_RADIUS).abs() < 1e-4);
+        assert!(((outer - inner) - expected_gap).abs() < 1e-4);
+        let (simple_outer, simple_inner) = radii(1.0, true);
+        assert!((simple_outer - crate::button::REGULAR_RADIUS).abs() < 1e-4);
+        assert!(((simple_outer - simple_inner) - super::CAPSULE_ROOM).abs() < 1e-4);
+        assert!((radii(2.0, false).0 - outer_half / CONTINUOUS).abs() < 1e-4);
+        assert!((radii(2.0, true).0 - outer_half).abs() < 1e-4);
     }
 
     #[test]
@@ -1129,11 +1106,11 @@ mod tests {
                     300.0,
                     60.0,
                 );
-                let expected_switcher = expected.regular_button + 2.0 * super::CAPSULE_ROOM;
                 assert!(
-                    (switcher.place.height - expected_switcher).abs() < 0.01,
-                    "{tier:?} view_switcher height {} must equal {expected_switcher}",
-                    switcher.place.height
+                    (switcher.place.height - expected.capsule_height).abs() < 0.01,
+                    "{tier:?} view_switcher height {} must equal capsule_height ({})",
+                    switcher.place.height,
+                    expected.capsule_height
                 );
                 let switcher_outer = switcher
                     .look

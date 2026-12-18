@@ -32,8 +32,13 @@ const PORTAL_SETTINGS: &str = "org.freedesktop.portal.Settings";
 /// the sidebar's sides; its icon this far in and its title after it.
 #[cfg(all(feature = "testing", feature = "own-drawing"))]
 pub(crate) const SIDEBAR_ITEM: f32 = meridian_style::Density::Default.metrics().sidebar_row;
+#[cfg(all(feature = "testing", feature = "own-drawing"))]
 pub(crate) const SIDEBAR_ITEM_RADIUS: f32 = 8.0;
 pub(crate) const SIDEBAR_SPACING: f32 = 4.0;
+
+pub(crate) fn sidebar_item_radius() -> f32 {
+    crate::density::density_metrics().small_button_radius + 1.0
+}
 pub(crate) const SIDEBAR_SIDES: f32 = 6.0;
 pub(crate) const SIDEBAR_ITEM_SIDES: f32 = 14.0;
 pub(crate) const SIDEBAR_ICON: f32 = 16.0;
@@ -267,7 +272,7 @@ pub fn sidebar_item<M>(
     };
     let item = crate::overlay![shown]
         .min_size(0.0, crate::density::density_metrics().sidebar_row)
-        .radius(SIDEBAR_ITEM_RADIUS)
+        .radius(sidebar_item_radius())
         .hover_background(paint::LIST_ROW_HOVER)
         .pressed_background(paint::LIST_ROW_PRESSED)
         .color_transition(Spring::QUICK)
@@ -600,7 +605,10 @@ fn owned_tab_switcher<M: 'static>(names: &[String], active: usize) -> View<M> {
         .iter()
         .enumerate()
         .map(|(at, name)| {
-            let tab = crate::button::button(name.clone());
+            let tab = crate::button::button(name.clone()).small().radius_within(
+                crate::navigation::capsule_radius(),
+                crate::navigation::CAPSULE_ROOM,
+            );
             let tab = if at == active { tab } else { tab.flat() };
             let mut view: View<M> = tab
                 .role(Role::Tab)
