@@ -54,7 +54,6 @@ const RING_STROKE_RATIO: f32 = 0.08;
 const ICON_RATIO: f32 = 0.40;
 /// Intrinsic layout size of `meridian_toolkit::spinner()`.
 const SPINNER_INTRINSIC: f32 = 16.0;
-const PAUSED_BORDER: f32 = 1.0;
 const BADGE_MIN: f32 = 16.0;
 const BADGE_BORDER: f32 = 1.5;
 const BADGE_PADDING: Insets = Insets {
@@ -746,8 +745,6 @@ pub fn tooltip(summary: &Summary) -> String {
 struct TilePalette {
     background: Paint,
     foreground: Paint,
-    progress_alpha: f32,
-    border: Option<(f32, Paint)>,
 }
 
 fn tile_palette(summary: &Summary) -> TilePalette {
@@ -755,29 +752,16 @@ fn tile_palette(summary: &Summary) -> TilePalette {
         TilePalette {
             background: paint::WARNING,
             foreground: paint::ON_WARNING,
-            progress_alpha: 1.0,
-            border: None,
         }
     } else if summary.failed && summary.active == 0 {
         TilePalette {
             background: paint::ERROR,
             foreground: paint::ON_ERROR,
-            progress_alpha: 1.0,
-            border: None,
-        }
-    } else if summary.paused {
-        TilePalette {
-            background: paint::CARD,
-            foreground: paint::ON_CARD,
-            progress_alpha: DIM,
-            border: Some((PAUSED_BORDER, paint::CARD_RIM)),
         }
     } else {
         TilePalette {
             background: TILE_ACCENT,
             foreground: TILE_ON_ACCENT,
-            progress_alpha: 1.0,
-            border: None,
         }
     }
 }
@@ -840,7 +824,7 @@ pub fn tile<M: 'static>(summary: &Summary, size: f32) -> View<M> {
     {
         let arc = path(
             arc_segments(fraction),
-            Trace::Line(stroke, Paint::Foreground(palette.progress_alpha)),
+            Trace::Line(stroke, Paint::Foreground(1.0)),
         )
         .min_size(inner, inner);
         tile_layers.push(arc.into());
@@ -851,7 +835,6 @@ pub fn tile<M: 'static>(summary: &Summary, size: f32) -> View<M> {
         .radius(meridian_toolkit::style::control_radius(inner))
         .background(palette.background)
         .foreground(palette.foreground)
-        .when_some(palette.border, |view, (width, rim)| view.border(width, rim))
         .align(Align::Center, Align::Center);
     let mut layers: Vec<View<M>> = vec![body.into()];
     if summary.active > 1 {
@@ -1675,18 +1658,15 @@ mod tests {
             TilePalette {
                 background: TILE_ACCENT,
                 foreground: TILE_ON_ACCENT,
-                progress_alpha: 1.0,
-                border: None,
             }
         );
         assert_eq!(tile_palette(&failed_with_active), tile_palette(&active));
+        assert_eq!(tile_palette(&paused), tile_palette(&active));
         assert_eq!(
             tile_palette(&waiting),
             TilePalette {
                 background: paint::WARNING,
                 foreground: paint::ON_WARNING,
-                progress_alpha: 1.0,
-                border: None,
             }
         );
         assert_eq!(
@@ -1694,24 +1674,13 @@ mod tests {
             TilePalette {
                 background: paint::ERROR,
                 foreground: paint::ON_ERROR,
-                progress_alpha: 1.0,
-                border: None,
-            }
-        );
-        assert_eq!(
-            tile_palette(&paused),
-            TilePalette {
-                background: paint::CARD,
-                foreground: paint::ON_CARD,
-                progress_alpha: DIM,
-                border: Some((PAUSED_BORDER, paint::CARD_RIM)),
             }
         );
     }
 
     #[test]
     fn tile_palette_meets_wcag_contrast_in_light_and_dark() {
-        use meridian_toolkit::style::{Choices, Scheme, Style, alpha, contrast_ratio};
+        use meridian_toolkit::style::{Choices, Scheme, Style, contrast_ratio};
 
         let states = [
             ("active", sample_summary(1, Some(0.5), false, false, false)),
@@ -1734,13 +1703,6 @@ mod tests {
                     assert!(
                         ratio >= 4.5,
                         "{name} contrast {ratio:.2} < 4.5 in {scheme:?} ({})",
-                        preset.name
-                    );
-                    let arc_ratio =
-                        contrast_ratio(bg, composite_over(alpha(fg, palette.progress_alpha), bg));
-                    assert!(
-                        arc_ratio >= 4.5,
-                        "{name} arc contrast {arc_ratio:.2} < 4.5 in {scheme:?} ({})",
                         preset.name
                     );
                 }
