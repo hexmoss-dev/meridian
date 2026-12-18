@@ -56,6 +56,32 @@ enum Doing {
     Holding,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum PendingTouchEvent {
+    Down {
+        id: u32,
+        at: Point<f64, Logical>,
+        time: InputTime,
+    },
+    Motion {
+        id: u32,
+        at: Point<f64, Logical>,
+        time: InputTime,
+    },
+    Up {
+        id: u32,
+        time: InputTime,
+    },
+}
+
+impl PendingTouchEvent {
+    fn id(self) -> u32 {
+        match self {
+            Self::Down { id, .. } | Self::Motion { id, .. } | Self::Up { id, .. } => id,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Pressing {
     Finger,
@@ -82,20 +108,8 @@ impl State {
         if self.lid.is_closed() || self.dark_touch_down(id, at, time) {
             return;
         }
-        self.seat_used();
-        self.rest_pointer();
-        self.backend.log_event(
-            "input",
-            format_args!("touch down id={id} x={:.1} y={:.1}", at.x, at.y),
-        );
-        if self.touches.contains_key(&id) || self.finger_places.contains_key(&id) {
-            return;
-        }
-        self.put_pointer_away(time);
-        self.finger_places.insert(id, at);
-        if !self.touch_gesture_down(id, at, time) {
-            self.deliver_down(id, at, time);
-        }
+        self.pending_touch_frame
+            .push(PendingTouchEvent::Down { id, at, time });
     }
 
     pub(crate) fn deliver_down(&mut self, id: u32, at: Point<f64, Logical>, time: InputTime) {
@@ -137,13 +151,8 @@ impl State {
         if self.lid.is_closed() || self.dark_touch_moved(id, at) {
             return;
         }
-        self.seat_used();
-        if let Some(place) = self.finger_places.get_mut(&id) {
-            *place = at;
-        }
-        if !self.touch_gesture_moved(id, at, time) {
-            self.deliver_moved(id, at, time);
-        }
+        self.pending_touch_frame
+            .push(PendingTouchEvent::Motion { id, at, time });
     }
 
     pub(crate) fn deliver_moved(&mut self, id: u32, at: Point<f64, Logical>, time: InputTime) {
@@ -191,13 +200,8 @@ impl State {
         if self.lid.is_closed() || self.dark_touch_up(id, time) {
             return;
         }
-        self.seat_used();
-        self.backend
-            .log_event("input", format_args!("touch up id={id}"));
-        self.finger_places.remove(&id);
-        if !self.touch_gesture_up(id, time) {
-            self.deliver_up(id, time);
-        }
+        self.pending_touch_frame
+            .push(PendingTouchEvent::Up { id, time });
     }
 
     pub(crate) fn deliver_up(&mut self, id: u32, time: InputTime) {
@@ -224,15 +228,43 @@ impl State {
     /// that all their touches were canceled, so every finger on a surface
     /// goes.
     pub(crate) fn touch_cancelled(&mut self, id: u32) {
-        if self.lid.is_closed() || self.dark_touch_cancelled(id) {
+        self.touch_cancelled_many(&[id]);
+    }
+
+    pub(crate) fn touch_cancelled_many(&mut self, ids: &[u32]) {
+        if self.lid.is_closed() || ids.is_empty() {
             return;
         }
-        if self.touch_gesture_cancelled(id) {
-            self.finger_places.clear();
+        let mut active = Vec::new();
+        for &id in ids {
+            if self.dark_touch_cancelled(id) {
+                continue;
+            }
+            let only_unframed = !self.finger_places.contains_key(&id)
+                && self
+                    .pending_touch_frame
+                    .iter()
+                    .any(|event| event.id() == id);
+            self.pending_touch_frame.retain(|event| event.id() != id);
+            if !only_unframed {
+                active.push(id);
+            }
+        }
+        if active.is_empty() {
             return;
         }
-        self.finger_places.remove(&id);
-        self.withdraw_touch(id);
+        for id in active {
+            if self.touch_gesture_cancelled(id) {
+                self.finger_places.clear();
+                break;
+            }
+            self.finger_places.remove(&id);
+            self.withdraw_touch(id);
+        }
+        if !self.pending_touch_frame.is_empty() {
+            self.flush_touch_frame();
+            self.touch_frame_end();
+        }
     }
 
     fn withdraw_touch(&mut self, id: u32) {
@@ -266,7 +298,115 @@ impl State {
     }
 
     pub(crate) fn touch_frame(&mut self) {
+        self.flush_touch_frame();
         self.touch_frame_end();
+    }
+
+    fn flush_touch_frame(&mut self) {
+        if self.pending_touch_frame.is_empty() {
+            return;
+        }
+        let batch = std::mem::take(&mut self.pending_touch_frame);
+        self.seat_used();
+        let mut downs: Vec<(u32, Point<f64, Logical>, InputTime)> = Vec::new();
+        let mut motions: Vec<(u32, Point<f64, Logical>, InputTime)> = Vec::new();
+        let mut ups: Vec<(u32, InputTime)> = Vec::new();
+        for event in batch {
+            match event {
+                PendingTouchEvent::Down { id, at, time } => {
+                    let reusing = !ups.is_empty()
+                        || downs.iter().any(|&(seen, ..)| seen == id)
+                        || motions.iter().any(|&(seen, ..)| seen == id);
+                    if reusing {
+                        self.flush_touch_segment(&mut downs, &mut motions, &mut ups);
+                    }
+                    downs.push((id, at, time));
+                }
+                PendingTouchEvent::Motion { id, at, time } => {
+                    if ups.iter().any(|&(seen, _)| seen == id) {
+                        self.flush_touch_segment(&mut downs, &mut motions, &mut ups);
+                    }
+                    motions.push((id, at, time));
+                }
+                PendingTouchEvent::Up { id, time } => {
+                    if ups.iter().any(|&(seen, _)| seen == id) {
+                        self.flush_touch_segment(&mut downs, &mut motions, &mut ups);
+                    }
+                    ups.push((id, time));
+                }
+            }
+        }
+        self.flush_touch_segment(&mut downs, &mut motions, &mut ups);
+    }
+
+    fn flush_touch_segment(
+        &mut self,
+        downs: &mut Vec<(u32, Point<f64, Logical>, InputTime)>,
+        motions: &mut Vec<(u32, Point<f64, Logical>, InputTime)>,
+        ups: &mut Vec<(u32, InputTime)>,
+    ) {
+        if !downs.is_empty() {
+            let batch = std::mem::take(downs);
+            self.apply_touch_downs(&batch);
+        }
+        if !motions.is_empty() {
+            let batch = std::mem::take(motions);
+            self.apply_touch_motions(&batch);
+        }
+        for (id, time) in ups.drain(..) {
+            self.apply_touch_up(id, time);
+        }
+        self.touch_frame_end();
+    }
+
+    fn apply_touch_downs(&mut self, downs: &[(u32, Point<f64, Logical>, InputTime)]) {
+        let mut fresh = Vec::new();
+        for &(id, at, time) in downs {
+            self.backend.log_event(
+                "input",
+                format_args!("touch down id={id} x={:.1} y={:.1}", at.x, at.y),
+            );
+            if self.touches.contains_key(&id) || self.finger_places.contains_key(&id) {
+                continue;
+            }
+            self.finger_places.insert(id, at);
+            fresh.push((id, at, time));
+        }
+        let Some(&(_, _, first_time)) = fresh.first() else {
+            return;
+        };
+        self.rest_pointer();
+        self.put_pointer_away(first_time);
+        if !self.touch_gesture_downs(&fresh) {
+            for (id, at, time) in fresh {
+                self.deliver_down(id, at, time);
+            }
+        }
+    }
+
+    fn apply_touch_motions(&mut self, motions: &[(u32, Point<f64, Logical>, InputTime)]) {
+        if motions.is_empty() {
+            return;
+        }
+        for &(id, at, _) in motions {
+            if let Some(place) = self.finger_places.get_mut(&id) {
+                *place = at;
+            }
+        }
+        if !self.touch_gesture_moved_batch(motions) {
+            for &(id, at, time) in motions {
+                self.deliver_moved(id, at, time);
+            }
+        }
+    }
+
+    fn apply_touch_up(&mut self, id: u32, time: InputTime) {
+        self.backend
+            .log_event("input", format_args!("touch up id={id}"));
+        self.finger_places.remove(&id);
+        if !self.touch_gesture_up(id, time) {
+            self.deliver_up(id, time);
+        }
     }
 
     pub(crate) fn inject_touch(&mut self, action: TouchAction, ago: Duration) -> Response {
@@ -325,10 +465,8 @@ impl State {
     }
 
     pub(crate) fn cancel_touches(&mut self) {
-        let held = self.finger_places.keys().copied().collect::<Vec<_>>();
-        if let Some(&id) = held.first() {
-            self.touch_gesture_cancelled(id);
-        }
+        self.pending_touch_frame.clear();
+        self.cancel_touch_gesture();
         self.finger_places.clear();
         self.withdraw_touches();
     }

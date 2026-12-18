@@ -798,11 +798,7 @@ impl State {
                 }
             }
             Said::TouchUp { finger, time } => self.touch_up(finger, time),
-            Said::TouchCancel(fingers) => {
-                for finger in fingers {
-                    self.touch_cancelled(finger);
-                }
-            }
+            Said::TouchCancel(fingers) => self.touch_cancelled_many(&fingers),
             Said::TouchFrame => self.touch_frame(),
         }
     }

@@ -325,6 +325,8 @@ mod tests {
 
         let now = InputTime::now();
         state.touch_down(1, (100.0, 100.0).into(), now);
+        state.touch_frame();
+        pump(&mut event_loop, &mut state, Duration::from_millis(50));
         assert!(state.touches.contains_key(&1));
     }
 
@@ -344,9 +346,13 @@ mod tests {
 
         let now = InputTime::now();
         state.touch_down(1, (100.0, 100.0).into(), now);
+        state.touch_frame();
         state.touch_up(1, now);
+        state.touch_frame();
         state.touch_down(2, (100.0, 100.0).into(), now);
+        state.touch_frame();
         state.touch_up(2, now);
+        state.touch_frame();
         assert!(state.touches.is_empty());
         assert!(
             state.displays_dark(),
