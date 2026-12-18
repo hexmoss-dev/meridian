@@ -408,6 +408,12 @@ impl CodeEditorHandle {
         self.0.borrow_mut().buffer.mark_saved();
     }
 
+    /// Marks the buffer as modified without altering its text, line endings, or
+    /// undo history.
+    pub fn mark_modified(&self) {
+        self.0.borrow_mut().buffer.mark_modified();
+    }
+
     /// Reports whether the document has unsaved edits.
     #[must_use]
     pub fn is_modified(&self) -> bool {

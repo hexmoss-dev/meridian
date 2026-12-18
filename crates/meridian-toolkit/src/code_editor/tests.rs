@@ -224,6 +224,33 @@ fn buffer_undo_redo_coalescing_and_modified_state() {
 }
 
 #[test]
+fn handle_mark_modified_preserves_crlf_and_clean_undo_history() {
+    let handle = CodeEditorHandle::from_str("first\r\nsecond");
+    assert!(!handle.is_modified());
+    assert!(!handle.can_undo());
+    assert_eq!(handle.line_ending(), LineEnding::CrLf);
+
+    handle.mark_modified();
+    assert!(handle.is_modified());
+    assert!(!handle.can_undo());
+    assert_eq!(handle.line_ending(), LineEnding::CrLf);
+
+    handle.insert("!");
+    assert!(handle.undo());
+    assert!(
+        handle.is_modified(),
+        "undoing back to recovered text stays modified until mark_saved"
+    );
+
+    handle.mark_saved();
+    assert!(!handle.is_modified());
+    handle.insert("?");
+    assert!(handle.is_modified());
+    assert!(handle.undo());
+    assert!(!handle.is_modified());
+}
+
+#[test]
 fn buffer_auto_indent_tab_indent_and_dedent() {
     let mut buf = CodeBuffer::from_str("    fn demo() {");
     buf.set_cursor(0, buf.line(0).expect("line 0").len());

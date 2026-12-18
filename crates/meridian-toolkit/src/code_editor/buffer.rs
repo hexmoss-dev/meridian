@@ -520,6 +520,12 @@ impl CodeBuffer {
         self.saved_state = Some(self.current_state);
     }
 
+    /// Marks the buffer as modified without altering its text, line endings, or
+    /// undo history.
+    pub const fn mark_modified(&mut self) {
+        self.saved_state = None;
+    }
+
     /// Reports whether the buffer differs from its last saved state.
     #[must_use]
     pub fn is_modified(&self) -> bool {
