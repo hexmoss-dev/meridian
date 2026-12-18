@@ -455,6 +455,26 @@ impl<M> LazyRows<M> {
         }
     }
 
+    pub(crate) fn clear_collapsed_heights(&mut self) {
+        let mut cleared = false;
+        let mut effective_changed = false;
+        for slot in &mut self.heights {
+            if let Some(prev) = *slot
+                && prev <= 0.0
+            {
+                *slot = None;
+                cleared = true;
+                effective_changed |= prev.to_bits() != self.estimated.to_bits();
+            }
+        }
+        if cleared {
+            self.recompute_known();
+            if effective_changed {
+                self.heights_changed = true;
+            }
+        }
+    }
+
     pub(crate) fn recompute_known(&mut self) {
         #[cfg(test)]
         {
@@ -494,7 +514,7 @@ impl<M> LazyRows<M> {
         let mut last = self.count;
         for index in 0..self.count {
             let h = self.row_height(index);
-            if first == self.count && y + h > start {
+            if first == self.count && (y + h > start || (h == 0.0 && y >= start)) {
                 first = index;
             }
             if y >= end {
