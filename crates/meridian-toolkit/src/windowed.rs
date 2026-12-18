@@ -217,7 +217,7 @@ pub(crate) struct Made {
 }
 
 type OnWindowChange<M> = Rc<dyn Fn(WindowGeometry) -> M>;
-type GeometryKey = (u32, u32, WindowState, Option<crate::surface::Output>);
+type GeometryKey = (u32, u32, u32, WindowState, Option<crate::surface::Output>);
 
 /// An app in its main window (and any secondary windows), run as a
 /// component: what [`Program::show_on`](crate::Program::show_on) shows and
@@ -351,6 +351,7 @@ impl<A: App> Windowed<A> {
         let key = (
             geometry.width.to_bits(),
             geometry.height.to_bits(),
+            geometry.scale.to_bits(),
             geometry.state,
             geometry.output.clone(),
         );
@@ -367,6 +368,7 @@ impl<A: App> Windowed<A> {
         let geo_key = (
             geometry.width.to_bits(),
             geometry.height.to_bits(),
+            geometry.scale.to_bits(),
             geometry.state,
             geometry.output.clone(),
         );
@@ -946,9 +948,20 @@ mod tests {
         driver.resize(1024.0, 720.0);
         assert_eq!(driver.with(|app| app.changes.len()), 3);
         assert_eq!(
-            driver.with(|app| (app.changes[2].width, app.changes[2].height)),
-            (1024.0, 720.0)
+            driver.with(|app| (
+                app.changes[2].width,
+                app.changes[2].height,
+                app.changes[2].scale
+            )),
+            (1024.0, 720.0, 1.0)
         );
+
+        // Same scale does not emit a duplicate; scale change emits updated geometry.
+        driver.set_scale(1.0);
+        assert_eq!(driver.with(|app| app.changes.len()), 3);
+        driver.set_scale(2.0);
+        assert_eq!(driver.with(|app| app.changes.len()), 4);
+        assert_eq!(driver.with(|app| app.changes[3].scale), 2.0);
     }
 
     #[test]

@@ -481,6 +481,7 @@ impl AppWindow {
         Some(WindowGeometry {
             width,
             height,
+            scale: self.scale,
             state: self.effective_state(),
             output: self.output.clone(),
         })
