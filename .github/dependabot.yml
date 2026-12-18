@@ -34,6 +34,10 @@ updates:
       # image 0.25 depends on moxcms 0.8.
       - dependency-name: moxcms
         versions: [">= 0.9.0"]
+      # usvg 0.51 pulls harfrust 0.16, read-fonts 0.47, and skrifa 0.50 while
+      # parley_engine 0.13 depends on 0.15, 0.46, and 0.49 (parley 0.14 requires Rust 1.96).
+      - dependency-name: resvg
+        versions: [">= 0.51.0"]
       # parley_engine 0.13 depends on skrifa 0.49.
       - dependency-name: skrifa
         versions: [">= 0.50.0"]
