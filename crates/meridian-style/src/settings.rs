@@ -8,8 +8,8 @@ use futures_util::{Stream, StreamExt};
 use meridian_config::{
     Group, Store,
     groups::{
-        Appearance, Corners, Density as ConfigDensity, Fonts, Glass, Motion, StandaloneAppearance,
-        Style, Submenus, Surfaces, Themes, WallpaperAccent,
+        Appearance, Corners, Density as ConfigDensity, Fonts, Glass, HourFormat, Motion, Panel,
+        StandaloneAppearance, Style, Submenus, Surfaces, Themes, WallpaperAccent,
     },
 };
 
@@ -90,6 +90,7 @@ struct Cached {
     text: Option<(String, f64)>,
     monospace: Option<String>,
     rendering: Option<Rendering>,
+    clock_24h: Option<bool>,
 }
 
 impl Cached {
@@ -98,6 +99,7 @@ impl Cached {
         self.text = None;
         self.monospace = None;
         self.rendering = None;
+        self.clock_24h = None;
     }
 }
 
@@ -127,8 +129,9 @@ const APPEARANCE: &str = "org.freedesktop.appearance";
 const MERIDIAN_APPEARANCE: &str = "io.github.meridian_de.appearance";
 const MERIDIAN_GLASS: &str = "io.github.meridian_de.glass";
 const MERIDIAN_MOTION: &str = "io.github.meridian_de.motion";
+const MERIDIAN_PANEL: &str = "io.github.meridian_de.panel";
 const MERIDIAN_SURFACES: &str = "io.github.meridian_de.surfaces";
-const LOOK_KEYS: [&str; 22] = [
+const LOOK_KEYS: [&str; 23] = [
     "color-scheme",
     "accent-color",
     "font-name",
@@ -151,6 +154,7 @@ const LOOK_KEYS: [&str; 22] = [
     "tint",
     "tint-strength",
     "shadows",
+    "clock-format",
 ];
 
 const FOLLOWED_GROUPS: &[&str] = &[
@@ -158,6 +162,7 @@ const FOLLOWED_GROUPS: &[&str] = &[
     Fonts::NAME,
     Glass::NAME,
     Motion::NAME,
+    Panel::NAME,
     Surfaces::NAME,
     Themes::NAME,
     WallpaperAccent::NAME,
@@ -229,12 +234,25 @@ fn cached_monospace(config: &Store, watched: bool, cache: &RefCell<Cached>) -> S
     )
 }
 
+fn config_clock_24h(config: &Store) -> bool {
+    config.get::<Panel>().clock_format == HourFormat::TwentyFourHour
+}
+
 fn cached_rendering(config: &Store, watched: bool, cache: &RefCell<Cached>) -> Rendering {
     read_cached(
         cache,
         watched,
         |cached| &mut cached.rendering,
         || config_rendering(config),
+    )
+}
+
+fn cached_clock_24h(config: &Store, watched: bool, cache: &RefCell<Cached>) -> bool {
+    read_cached(
+        cache,
+        watched,
+        |cached| &mut cached.clock_24h,
+        || config_clock_24h(config),
     )
 }
 
@@ -363,6 +381,24 @@ impl Session {
         }
     }
 
+    /// Whether the session's clocks format hours on a 24-hour cycle (`true`) or
+    /// a 12-hour AM/PM cycle (`false`).
+    pub fn clock_24h(&self) -> bool {
+        match &self.0 {
+            Source::Settings {
+                config,
+                following,
+                cached,
+            } => cached_clock_24h(config, !following.borrow().is_empty(), cached),
+            Source::Portal(portal) if !portal.ready.get() => cached_clock_24h(
+                &portal.fallback,
+                !portal.following.borrow().is_empty(),
+                &portal.cached,
+            ),
+            Source::Portal(portal) => portal.clock_24h(),
+        }
+    }
+
     fn value(&self, schema: &str, key: &str) -> Option<OwnedValue> {
         match &self.0 {
             Source::Settings { .. } => None,
@@ -419,6 +455,7 @@ const PORTAL_NAMESPACES: &[&str] = &[
     MERIDIAN_APPEARANCE,
     MERIDIAN_GLASS,
     MERIDIAN_MOTION,
+    MERIDIAN_PANEL,
     MERIDIAN_SURFACES,
 ];
 
@@ -504,6 +541,14 @@ impl Portal {
             .get(&(namespace.to_owned(), key.to_owned()))?
             .try_clone()
             .ok()
+    }
+
+    fn clock_24h(&self) -> bool {
+        let raw = self
+            .value(MERIDIAN_PANEL, "clock-format")
+            .or_else(|| self.value(INTERFACE, "clock-format"))
+            .and_then(|value| String::try_from(value).ok());
+        raw.as_deref() != Some("12h")
     }
 
     fn choices(&self) -> Choices {
@@ -837,6 +882,56 @@ mod tests {
                 reduced_motion: true,
             }
         );
+        assert!(session.clock_24h());
+    }
+
+    #[test]
+    fn clock_format_reads_panel_portal_interface_fallback_and_local_store() {
+        use std::{cell::RefCell, collections::HashMap, rc::Rc};
+
+        use meridian_config::{
+            Store,
+            groups::{HourFormat, Panel},
+        };
+        use zbus::zvariant::{OwnedValue, Value};
+
+        use super::{Cached, Portal, Session, Source};
+
+        let make_portal = |pairs: Vec<(&str, &str)>| {
+            let mut reply: HashMap<String, HashMap<String, OwnedValue>> = HashMap::new();
+            for (namespace, format) in pairs {
+                reply.entry(namespace.to_owned()).or_default().insert(
+                    "clock-format".to_owned(),
+                    OwnedValue::try_from(Value::from(format)).unwrap(),
+                );
+            }
+            Session(Source::Portal(Rc::new(Portal::of(reply))))
+        };
+
+        assert!(make_portal(vec![]).clock_24h());
+        assert!(!make_portal(vec![("io.github.meridian_de.panel", "12h")]).clock_24h());
+        assert!(make_portal(vec![("io.github.meridian_de.panel", "24h")]).clock_24h());
+        assert!(!make_portal(vec![("org.gnome.desktop.interface", "12h")]).clock_24h());
+        assert!(
+            make_portal(vec![
+                ("io.github.meridian_de.panel", "24h"),
+                ("org.gnome.desktop.interface", "12h"),
+            ])
+            .clock_24h()
+        );
+
+        let dir = tempfile::tempdir().expect("temp config dir");
+        let store = Store::desktop_in(dir.path(), dir.path());
+        let session = Session(Source::Settings {
+            config: store.clone(),
+            following: RefCell::default(),
+            cached: Rc::new(RefCell::new(Cached::default())),
+        });
+        assert!(session.clock_24h());
+        store
+            .update(|panel: &mut Panel| panel.clock_format = HourFormat::TwelveHour)
+            .expect("write 12h");
+        assert!(!session.clock_24h());
     }
 
     #[test]
