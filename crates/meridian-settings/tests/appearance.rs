@@ -700,11 +700,11 @@ fn surfaces_tinted_apart_from_glass() {
 fn surfaces_shadows_can_be_turned_off() {
     let settings = settings();
     let surfaces = || settings.session.config().get::<groups::Surfaces>();
-    assert!(!surfaces().shadows);
-    settings.click_on(Role::ToggleButton, "Shadows");
-    wait_until("shadows on", || surfaces().shadows);
+    assert!(surfaces().shadows);
     settings.click_on(Role::ToggleButton, "Shadows");
     wait_until("shadows off", || !surfaces().shadows);
+    settings.click_on(Role::ToggleButton, "Shadows");
+    wait_until("shadows on", || surfaces().shadows);
 }
 
 #[test]

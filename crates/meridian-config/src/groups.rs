@@ -2190,7 +2190,7 @@ impl Default for Surfaces {
         Self {
             tint: true,
             tint_strength: 0.5,
-            shadows: false,
+            shadows: true,
         }
     }
 }

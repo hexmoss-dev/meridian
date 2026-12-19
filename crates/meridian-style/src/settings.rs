@@ -968,7 +968,7 @@ mod tests {
         assert!(chosen.glass);
         assert!((chosen.glass_tint - meridian_accent::glass_tint(0.5)).abs() < 1e-6);
         assert!((chosen.surface_tint - meridian_accent::surface_tint(0.5)).abs() < 1e-6);
-        assert!(!chosen.shadows);
+        assert!(chosen.shadows);
         assert_eq!(
             choices(&Appearance::default(), &wallpaper, &glass, &surfaces),
             crate::Choices::default()

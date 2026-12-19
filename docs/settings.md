@@ -147,7 +147,7 @@ loud the desktop's sounds are, vibration), `standalone-appearance` (corner
 size and simple corners for toolkit apps running under another compositor),
 `stream` (asking
 before each stream, live previews, the computer streamed from last), `surfaces`
-(accent tint on opaque surfaces, tint strength, and soft shadows), `themes`
+(accent tint on opaque surfaces, tint strength, and soft surface shadows, on by default), `themes`
 (the theme of GTK 3 apps, the icons, the cursor of each style and its
 size), `wallpaper` (each style's picture, how it is laid, and the colors around
 it), `window-borders` (whether windows get a border, how wide, and its

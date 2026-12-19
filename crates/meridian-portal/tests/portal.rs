@@ -326,6 +326,10 @@ mod settings {
             Some("large")
         );
         assert_eq!(get::<bool>(&appearance["simple-corners"]), Some(false));
+        assert_eq!(
+            get::<bool>(&namespaces["io.github.meridian_de.surfaces"]["shadows"]),
+            Some(true)
+        );
         assert!(get::<f64>(&namespaces["io.github.meridian_de.motion"]["speed"]).is_some());
         let mut panel: Vec<&str> = namespaces["io.github.meridian_de.panel"]
             .keys()

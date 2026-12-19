@@ -652,14 +652,22 @@ fn unclipped_rounded_children_inside_scroll_keep_square_window_clip() {
     let unclipped = &column.children[0];
     let clipped = &column.children[1];
 
+    let Some((_, NodeData::Group(content_group))) = &column.sent.group else {
+        panic!("expected group for scroll content");
+    };
+    let content_clip = content_group
+        .clip
+        .as_ref()
+        .expect("scroll content reports square bounds for fade tracking");
+    assert_eq!(content_clip.radii, [0.0; 4]);
+
     let Some((_, NodeData::Group(unclipped_group))) = &unclipped.sent.group else {
         panic!("expected group for unclipped row");
     };
-    let unclipped_clip = unclipped_group
-        .clip
-        .as_ref()
-        .expect("scroll window reports bounds for fade tracking");
-    assert_eq!(unclipped_clip.radii, [0.0; 4]);
+    assert!(
+        unclipped_group.clip.is_none(),
+        "unclipped scroll descendants emit no clip box"
+    );
 
     let Some((_, NodeData::Group(clipped_group))) = &clipped.sent.group else {
         panic!("expected group for clipped row");
@@ -671,4 +679,216 @@ fn unclipped_rounded_children_inside_scroll_keep_square_window_clip() {
     let expected = (18.0 * meridian_style::Choices::default().corner_scale)
         .min(60.0 / (2.0 * meridian_style::CONTINUOUS));
     assert_eq!(clipped_clip.radii, [expected; 4]);
+}
+
+fn find_shadowed_with_clips<M>(
+    node: &crate::tree::Node<M>,
+    offset: (f32, f32),
+    ancestor_clip: Option<meridian_canvas::Rect>,
+    out: &mut Vec<(meridian_canvas::Rect, Option<meridian_canvas::Rect>, bool)>,
+) {
+    let here = (offset.0 + node.place.x, offset.1 + node.place.y);
+    let own_clip = match &node.sent.group {
+        Some((_, NodeData::Group(group))) => group.clip.map(|clip| meridian_canvas::Rect {
+            x: here.0 + clip.rect.x,
+            y: here.1 + clip.rect.y,
+            width: clip.rect.width,
+            height: clip.rect.height,
+        }),
+        _ => None,
+    };
+    let effective = match (ancestor_clip, own_clip) {
+        (Some(a), Some(b)) => {
+            let left = a.x.max(b.x);
+            let top = a.y.max(b.y);
+            let right = (a.x + a.width).min(b.x + b.width);
+            let bottom = (a.y + a.height).min(b.y + b.height);
+            Some(meridian_canvas::Rect {
+                x: left,
+                y: top,
+                width: (right - left).max(0.0),
+                height: (bottom - top).max(0.0),
+            })
+        }
+        (a, b) => a.or(b),
+    };
+    if node.sent.shadow.is_some() {
+        let card = meridian_canvas::Rect {
+            x: here.0,
+            y: here.1,
+            width: node.place.width,
+            height: node.place.height,
+        };
+        let cut_clips_rows = node.sent.cut.is_some();
+        out.push((card, effective, cut_clips_rows));
+    }
+    let child_clip = match &node.sent.cut {
+        Some((_, NodeData::Group(group))) => group.clip.map(|clip| meridian_canvas::Rect {
+            x: here.0 + clip.rect.x,
+            y: here.1 + clip.rect.y,
+            width: clip.rect.width,
+            height: clip.rect.height,
+        }),
+        _ => None,
+    };
+    let child_effective = match (effective, child_clip) {
+        (Some(a), Some(b)) => {
+            let left = a.x.max(b.x);
+            let top = a.y.max(b.y);
+            let right = (a.x + a.width).min(b.x + b.width);
+            let bottom = (a.y + a.height).min(b.y + b.height);
+            Some(meridian_canvas::Rect {
+                x: left,
+                y: top,
+                width: (right - left).max(0.0),
+                height: (bottom - top).max(0.0),
+            })
+        }
+        (a, b) => a.or(b),
+    };
+    for child in &node.children {
+        find_shadowed_with_clips(child, here, child_effective, out);
+    }
+}
+
+fn draw_styled(view: View<()>, style: &Style, width: f32, height: f32) -> crate::tree::Node<()> {
+    let mut node = crate::tree::Node::new(view.styled_in(style));
+    let mut typesetter = meridian_text::Typesetter::default();
+    node.allocate_root(
+        Place {
+            x: 0.0,
+            y: 0.0,
+            width,
+            height,
+        },
+        &mut typesetter,
+    );
+    super::super::drawn_with(
+        &mut node,
+        &mut typesetter,
+        &mut Ids::default(),
+        &mut Vec::new(),
+    );
+    node
+}
+
+#[test]
+fn scrolled_sections_card_shadows_keep_all_four_sides_unclipped() {
+    let style = meridian_style::Style::new(meridian_style::Choices {
+        app: true,
+        shadows: true,
+        ..meridian_style::Choices::default()
+    });
+    let page: View<()> = View::from(crate::scroll(
+        crate::Axis::Down,
+        crate::column![crate::sections([
+            crate::section("Display").rows([
+                crate::list_row("Resolution"),
+                crate::list_row("Refresh Rate"),
+            ]),
+            crate::section("Brightness").rows([crate::list_row("Wired Displays")]),
+        ])]
+        .margin(crate::Insets {
+            top: 44.0,
+            ..crate::Insets::default()
+        }),
+    ))
+    .covered(44.0);
+    let root = draw_styled(page, &style, 800.0, 600.0);
+
+    let mut cards = Vec::new();
+    find_shadowed_with_clips(&root, (0.0, 0.0), None, &mut cards);
+    assert_eq!(cards.len(), 2, "both section cards emit a shadow");
+    for (index, (card, clip, cut_clips_rows)) in cards.iter().enumerate() {
+        assert!(cut_clips_rows, "card {index} must keep rounded inner clip");
+        let clip = clip.expect("scroll viewport clip");
+        let left_room = card.x - clip.x;
+        let right_room = (clip.x + clip.width) - (card.x + card.width);
+        let bottom_room = (clip.y + clip.height) - (card.y + card.height);
+        assert!(
+            left_room >= 16.0 && right_room >= 16.0,
+            "card {index} shadow clipped horizontally: left={left_room}, right={right_room}, card={card:?}, clip={clip:?}"
+        );
+        assert!(
+            bottom_room >= 16.0,
+            "card {index} bottom shadow clipped: bottom={bottom_room}, card={card:?}, clip={clip:?}"
+        );
+    }
+}
+
+#[test]
+fn scrolled_card_list_without_form_casts_shadow_outside_its_clip() {
+    let style = meridian_style::Style::new(meridian_style::Choices {
+        app: true,
+        shadows: true,
+        ..meridian_style::Choices::default()
+    });
+    let nested: View<()> = crate::scroll(
+        crate::Axis::Down,
+        crate::column![crate::section("Direct").rows([crate::list_row("Item")])]
+            .padding(crate::Insets::all(24.0)),
+    )
+    .into();
+    let direct: View<()> = crate::scroll(
+        crate::Axis::Down,
+        crate::card_list([crate::list_row("Only")]).margin(crate::Insets::all(24.0)),
+    )
+    .into();
+
+    for (name, view) in [("nested", nested), ("direct", direct)] {
+        let root = draw_styled(view, &style, 500.0, 400.0);
+
+        let mut cards = Vec::new();
+        find_shadowed_with_clips(&root, (0.0, 0.0), None, &mut cards);
+        assert_eq!(cards.len(), 1, "{name}: card emits a shadow");
+        let (card, clip, cut_clips_rows) = cards[0];
+        assert!(cut_clips_rows, "{name}: card splits rounded inner clip");
+        let clip = clip.expect("scroll viewport clip");
+        assert!(
+            card.x - clip.x >= 16.0
+                && (clip.x + clip.width) - (card.x + card.width) >= 16.0
+                && card.y - clip.y >= 16.0
+                && (clip.y + clip.height) - (card.y + card.height) >= 16.0,
+            "{name}: card shadow clipped: card={card:?}, clip={clip:?}"
+        );
+    }
+}
+
+#[test]
+fn scroll_cross_bleed_and_sections_scrolled_top_margin_do_not_clip_shadows() {
+    let style = meridian_style::Style::new(meridian_style::Choices {
+        app: true,
+        shadows: true,
+        ..meridian_style::Choices::default()
+    });
+    let across: View<()> = crate::scroll(
+        crate::Axis::Across,
+        crate::overlay![empty().min_size(120.0, 32.0)],
+    )
+    .cross_bleed(12.0, 16.0)
+    .into();
+    let across_root = draw_styled(across, &style, 200.0, 32.0);
+    let Some((_, NodeData::Group(content_group))) = &across_root.children[0].sent.group else {
+        panic!("scroll content group");
+    };
+    let clip = content_group.clip.expect("scroll content tracking clip");
+    assert!(
+        clip.rect.y <= -12.0 && clip.rect.y + clip.rect.height >= 48.0,
+        "across scroll content clip must preserve vertical cross_bleed: {:?}",
+        clip.rect
+    );
+
+    let headerless: View<()> = crate::sections([crate::card_list([crate::list_row("Only")])])
+        .scrolled()
+        .into();
+    let headerless_root = draw_styled(headerless, &style, 600.0, 400.0);
+    let mut cards = Vec::new();
+    find_shadowed_with_clips(&headerless_root, (0.0, 0.0), None, &mut cards);
+    assert_eq!(cards.len(), 1);
+    let (card, clip, _) = cards[0];
+    let clip = clip.expect("scroll viewport clip");
+    assert!(
+        card.y - clip.y >= 16.0,
+        "headerless card top shadow clipped in Sections::scrolled: card={card:?}, clip={clip:?}"
+    );
 }

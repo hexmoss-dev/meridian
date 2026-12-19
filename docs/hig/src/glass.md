@@ -72,7 +72,7 @@ any backdrop.
 ## Shadows
 
 Meridian casts only shadows that fall straight down, blurred, in black. Surface
-shadows are off by default and can be enabled in Settings. When enabled in an
+shadows are on by default and can be turned off in Settings. When enabled in an
 app, overlays and what floats over a page cast them: a dialog the dialogs'
 shadow; a menu, a popover, a tooltip, a toast, a pill or bar over a page and a
 sidebar docked beside it the bars'; and a sidebar floating over a narrow window
