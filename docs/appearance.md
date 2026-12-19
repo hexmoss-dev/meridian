@@ -104,13 +104,14 @@ its theme, shown as tiles of each theme's pointer, hand and text cursor, and its
 size. "Different in Dark Style" gives each style a cursor theme of its own.
 
 Meridian has an icon theme of its own, called Meridian, which a Meridian
-session uses until another is picked. For an icon it has none of, apps take
-the one the other installed themes have. Its folders and places are in the
-accent color and change with it, the wallpaper's when the accent comes from
-the wallpaper, in other apps too: the session keeps copies of them in the
-accent under its runtime directory, which comes first in the data
-directories apps are started with. An app already open shows the new color
-the next time it looks its icons up, some only once started again.
+session uses until another is picked. It covers symbolic UI icons, folders and
+places, file types, devices, and common desktop applications; for any icon it
+does not include, apps fall back to other installed themes. Folders, places,
+and lit device screens follow the session accent color and update with it,
+including when the accent comes from the wallpaper. The session keeps
+accent-colored copies under its runtime directory, ahead of installed themes
+in the data directories apps receive, so external apps pick up the same color
+when they next look icons up (some only after restart).
 
 ## Fonts
 

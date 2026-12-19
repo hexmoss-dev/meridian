@@ -199,6 +199,32 @@ that has not told its views yet gets 5 seconds. Both commands turn accessibility
 for the session bus they run on, so running them outside a private session turns
 it on for your own apps too.
 
+## Icon theme
+
+`crates/meridian-icon-theme` generates Meridian's icon theme into
+`data/icons/Meridian` and the `hicolor` icons for Meridian's mark and Settings
+into `data/icons/apps`. Both the Rust sources and the generated SVGs stay
+committed in the repository.
+
+    just icons                                          # regenerate data/icons
+    cargo test -p meridian-icon-theme                   # validate SVG syntax and aliases
+    cargo test -p meridian-icons --test hig             # check HIG guides, margins, and values
+    cargo test -p meridian-renderer --lib icon::tests   # verify GPU SVG painting
+
+Full-color icons use the sculpted satin helpers in `draw.rs` (continuous
+superellipse corners via `rr`, `inner_top_rim`, `subtle_contour_stroke`, and
+`ground_shadow`) and OKLCH tones from `meridian_accent::icon_tones`. Folders,
+places, and lit device screens attach `.accent*-stop` classes to gradient stops
+so both the compositor and external apps recolor them live when the session
+accent changes.
+
+`crates/meridian-icons/tests/hig.rs` verifies every full-color icon against the
+shape guides, every symbolic icon against the margin rules, and the value tables
+in `docs/hig/src/icon-values.md` and `docs/hig/src/icon-values.txt`. When a
+tracked icon metric changes intentionally, run
+`MERIDIAN_HIG_WRITE=1 cargo test -p meridian-icons --test hig` to rewrite both
+files from code.
+
 ## Logging
 
 Every program uses `tracing` and reads `RUST_LOG`:
