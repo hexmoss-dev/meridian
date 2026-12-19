@@ -33,7 +33,7 @@ pub const ICONS: &[(&str, &str, &str)] = &[
     (
         "places",
         "folder-templates",
-        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.25 14.25V5.75H7.25L10.25 8.75V14.25Z" /><path d="M5.75 3.5V1.75H7.5M10 1.75H11.5M13.75 1.75H14.25V3.5M14.25 6V7.5M14.25 10V11.25H12.75" /></g>"##,
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.25 14.25V5.75H7.25L10.25 8.75V14.25Z" /><path d="M5.75 3.25V1.75H7M9.5 1.75H10.5M13 1.75H14.25V3M14.25 5.5V7.25M14.25 9.75V11.25H13" /></g>"##,
     ),
     (
         "places",

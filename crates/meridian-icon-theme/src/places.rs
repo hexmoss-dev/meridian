@@ -85,6 +85,24 @@ const LINKS: [(&str, &[&str]); 12] = [
 const KEYHOLE: &str = "M32 37.9A1.75 1.75 0 0 1 32.85 41.18L32.85 43.0\
                        A0.85 0.85 0 0 1 31.15 43.0L31.15 41.18A1.75 1.75 0 0 1 32 37.9Z";
 
+fn corner_dash(corner: (f64, f64), span: (f64, f64), width: f64) -> String {
+    let (cx, cy) = corner;
+    let (dx, dy) = span;
+    let sx = width.copysign(dx);
+    let sy = width.copysign(dy);
+    rounded_poly(
+        &[
+            (cx, cy + dy),
+            (cx, cy),
+            (cx + dx, cy),
+            (cx + dx, cy + sy),
+            (cx + sx, cy + sy),
+            (cx + sx, cy + dy),
+        ],
+        width * 0.46,
+    )
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one table of drawings reads best whole"
@@ -150,12 +168,13 @@ pub fn emblems(ink: &Ink) -> Vec<(&'static str, String)> {
         (
             "folder-templates",
             ink.emblem(
-                &(folded(23.0, 31.0, 12.5, 15.5, 2.4, 4.0)
-                    + &rr(28.5, 27.5, 4.2, 2.2, 1.1)
-                    + &rr(34.3, 27.5, 4.2, 2.2, 1.1)
-                    + &rr(38.8, 28.9, 2.2, 4.2, 1.1)
-                    + &rr(38.8, 34.7, 2.2, 4.2, 1.1)
-                    + &rr(38.8, 40.5, 2.2, 2.8, 1.1)),
+                &(folded(23.0, 32.2, 13.3, 14.3, 2.2, 4.0)
+                    + &folded(25.6, 34.8, 8.1, 9.1, 0.85, 2.3)
+                    + &corner_dash((27.0, 27.5), (3.6, 2.7), 2.6)
+                    + &rr(32.6, 27.5, 2.8, 2.6, 1.3)
+                    + &corner_dash((41.0, 27.5), (-3.6, 3.7), 2.6)
+                    + &rr(38.4, 33.2, 2.6, 3.2, 1.3)
+                    + &corner_dash((41.0, 42.1), (-2.7, -3.7), 2.6)),
             ),
         ),
         (
