@@ -552,6 +552,15 @@ impl State {
         })
     }
 
+    pub(crate) fn has_stream_for_restore(&self) -> bool {
+        self.stream_in_front().is_some()
+            || (self.overview_active()
+                && self
+                    .current_row()
+                    .map(crate::workspaces::Row::active)
+                    .is_some_and(|workspace| self.shell.streams.of_workspace(workspace).is_some()))
+    }
+
     pub(crate) fn leave_or_enter_stream(&mut self) {
         if self.stream_in_front().is_some() {
             self.open_overview();

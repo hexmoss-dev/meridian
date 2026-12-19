@@ -18,6 +18,8 @@ pub struct Modifiers {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Close,
+    /// Enters click-to-kill mode for terminating the next clicked window.
+    KillWindow,
     /// Opens the switcher on the window used before, or moves along it; a
     /// minimized window chosen comes back.
     SwitchWindows,
@@ -94,6 +96,7 @@ impl Action {
                 Self::Scratchpad
                     | Self::MoveToScratchpad
                     | Self::Close
+                    | Self::KillWindow
                     | Self::Minimize
                     | Self::Maximize
                     | Self::Unmaximize
@@ -108,8 +111,9 @@ impl Action {
 }
 
 /// What `meridian action` runs, each with the word it takes, if any.
-pub const ACTION_NAMES: [&str; 40] = [
+pub const ACTION_NAMES: [&str; 41] = [
     "close",
+    "kill-window",
     "minimize",
     "maximize",
     "unmaximize",
@@ -157,6 +161,7 @@ impl Action {
     pub fn from_words(words: &[&str]) -> Option<Self> {
         Some(match words {
             ["close"] => Self::Close,
+            ["kill-window"] => Self::KillWindow,
             ["minimize"] => Self::Minimize,
             ["maximize"] => Self::Maximize,
             ["unmaximize"] => Self::Unmaximize,
@@ -195,6 +200,7 @@ impl Action {
     pub fn name(&self) -> String {
         let named = match self {
             Self::Close => "close",
+            Self::KillWindow => "kill-window",
             Self::SwitchWindows => "switch-windows",
             Self::SwitchWindowsBackward => "switch-windows-backward",
             Self::SwitchGroup => "switch-group",

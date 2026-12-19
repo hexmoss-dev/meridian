@@ -1629,7 +1629,7 @@ mod tests {
         desktop.look.wallpaper.primary = [1.0, 0.0, 0.0, 1.0];
         let mut shell = Shell::new(desktop);
         shell.pointer = (100.0, 100.0).into();
-        shell.pick = Some((Pick::Color, Reply::new(|_| {})));
+        shell.pick = Some((Pick::Color, Some(Reply::new(|_| {}))));
 
         let hdr = Target::of(Description::hdr(0.013, 1000.0, 203.0));
         let mut panes = Panes::default();

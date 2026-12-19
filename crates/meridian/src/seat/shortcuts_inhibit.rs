@@ -322,6 +322,12 @@ impl State {
             .is_some_and(|inhibitor| inhibitor_of(inhibitor).active.load(Ordering::Relaxed))
     }
 
+    pub(crate) fn has_shortcuts_inhibitor(&self) -> bool {
+        self.keyboard_focus()
+            .and_then(|surface| self.shortcuts_inhibitor_of(&surface))
+            .is_some()
+    }
+
     pub(crate) fn restore_shortcuts(&self) {
         if let Some(inhibitor) = self
             .keyboard_focus()

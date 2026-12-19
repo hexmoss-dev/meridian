@@ -679,6 +679,11 @@ impl Wm {
         Ok(())
     }
 
+    pub(super) fn kill(&mut self, window: XWindow) -> Handled {
+        self.conn.kill_client(window)?;
+        Ok(())
+    }
+
     pub(super) fn set_cursor(
         &mut self,
         pixels: &[u8],

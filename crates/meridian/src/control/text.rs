@@ -190,14 +190,18 @@ fn window_match(word: &str) -> Option<Result<WindowMatch, ParseError>> {
             .parse()
             .map(WindowMatch::Pid)
             .map_err(|_| format!("{value} is no pid").into()),
+        "identifier" => (!value.is_empty())
+            .then(|| WindowMatch::Identifier(value.to_owned()))
+            .ok_or_else(|| "identifier cannot be empty".into()),
         _ => return None,
     })
 }
 
-const WINDOW_VERBS: [&str; 12] = [
+const WINDOW_VERBS: [&str; 13] = [
     "focused",
     "focus",
     "close",
+    "kill",
     "maximize",
     "minimize",
     "fullscreen",
@@ -245,6 +249,7 @@ fn window(
         ("pick", []) => single(Request::PickWindow),
         ("focus", [] | [_]) => single(Request::Focus(one(rest.first())?)),
         ("close", [] | [_]) => single(Request::Close(one(rest.first())?)),
+        ("kill", [] | [_]) => single(Request::Kill(one(rest.first())?)),
         ("maximize" | "minimize" | "fullscreen" | "above" | "sticky", [] | [_] | [_, _]) => {
             let (target, state) = match rest {
                 [word] if switch(word).is_ok() => (None, Some(word)),
@@ -841,6 +846,7 @@ mod tests {
             WindowMatch::Focused => vec![WindowId(7)],
             WindowMatch::Id(id) => vec![*id],
             WindowMatch::App(app) if app.as_str() == "foot" => vec![WindowId(9)],
+            WindowMatch::Identifier(id) if id == "toplevel-9" => vec![WindowId(9)],
             _ => Vec::new(),
         }
     }
@@ -1111,6 +1117,26 @@ mod tests {
     fn a_window_is_the_focused_one_unless_named() {
         assert_eq!(requests("window close"), [Request::Close(WindowId(7))]);
         assert_eq!(requests("window close 4"), [Request::Close(WindowId(4))]);
+        assert_eq!(requests("window kill"), [Request::Kill(WindowId(7))]);
+        assert_eq!(requests("window kill 4"), [Request::Kill(WindowId(4))]);
+        assert_eq!(
+            requests("window kill identifier:toplevel-9"),
+            [Request::Kill(WindowId(9))]
+        );
+        assert_eq!(
+            requests("window identifier:toplevel-9"),
+            [Request::Windows(Some(WindowMatch::Identifier(
+                "toplevel-9".to_owned()
+            )))]
+        );
+        assert_eq!(
+            mistake("window kill identifier:"),
+            "identifier cannot be empty"
+        );
+        assert_eq!(
+            requests("action kill-window"),
+            [Request::Action(Action::KillWindow)]
+        );
         assert_eq!(
             requests("window focus app:foot"),
             [Request::Focus(WindowId(9))]

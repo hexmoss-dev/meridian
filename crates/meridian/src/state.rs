@@ -98,6 +98,7 @@ const UNTIL_DRAWN: Duration = Duration::from_secs(1);
 /// Everything Meridian knows, handed to every callback of its event loop.
 pub struct State {
     pub display: DisplayHandle,
+    pub(crate) killed_clients: channel::Sender<ClientId>,
     stopped: Cell<bool>,
     startup_status: Cell<u8>,
     pub loop_handle: LoopHandle<'static, State>,
@@ -343,7 +344,7 @@ pub struct Shell {
     /// the layout.
     pub pointer_hint: Option<(WlSurface, Point<f64, Logical>)>,
     /// What is being picked, and who asked for it.
-    pub pick: Option<(crate::picking::Pick, Reply)>,
+    pub pick: Option<(crate::picking::Pick, Option<Reply>)>,
     next_window: u32,
 }
 
@@ -877,7 +878,7 @@ impl State {
         let dh = display.handle();
         let handle = event_loop.handle();
 
-        let socket_name = serve(display, &handle, listen)?;
+        let (socket_name, killed_clients) = serve(display, &handle, listen)?;
         let seat = new_seat(&config.desktop.input)?;
         let pictures = attach_wallpaper_channel(&handle)?;
 
@@ -934,6 +935,7 @@ impl State {
             refresh_policy_checks: 0,
             seat,
             display: dh,
+            killed_clients,
             stopped: Cell::new(false),
             startup_status: Cell::new(0),
             loop_handle: handle,
@@ -1381,7 +1383,7 @@ fn serve(
     mut display: Display<State>,
     handle: &LoopHandle<'static, State>,
     listen: bool,
-) -> anyhow::Result<Option<OsString>> {
+) -> anyhow::Result<(Option<OsString>, channel::Sender<ClientId>)> {
     let socket_name = if listen {
         let socket =
             ListeningSocket::bind_auto("wayland", 1..33).context("opening a Wayland socket")?;
@@ -1417,18 +1419,32 @@ fn serve(
         .poll_fd()
         .try_clone_to_owned()
         .context("watching the Wayland display")?;
+    let display = std::rc::Rc::new(std::cell::RefCell::new(display));
+    let dispatch = std::rc::Rc::clone(&display);
     handle
         .insert_source(
             Generic::new(clients, Interest::READ, Mode::Level),
             move |_, _, state| {
-                display
+                dispatch
+                    .borrow_mut()
                     .dispatch_clients(state)
                     .map_err(std::io::Error::other)?;
                 Ok(PostAction::Continue)
             },
         )
         .map_err(|error| anyhow::anyhow!("watching the Wayland display: {error}"))?;
-    Ok(socket_name)
+    let (killed_tx, killed_rx) = channel::channel::<ClientId>();
+    handle
+        .insert_source(killed_rx, move |event, (), state| {
+            if let channel::Event::Msg(client_id) = event {
+                let _ = display
+                    .borrow_mut()
+                    .backend()
+                    .dispatch_single_client(state, client_id);
+            }
+        })
+        .map_err(|error| anyhow::anyhow!("watching killed Wayland clients: {error}"))?;
+    Ok((socket_name, killed_tx))
 }
 
 fn drop_surface_and_popups(root: &WlSurface) {
@@ -2497,5 +2513,29 @@ mod tests {
             "go_under_curtain must not stall on a lost GPU device"
         );
         assert!(state.shell.curtain.is_none());
+    }
+
+    #[test]
+    fn kill_window_mode_holds_crosshair_cursor_and_restores_on_cancel() {
+        use crate::cursor::{CursorIcon, CursorImage};
+
+        let (_event_loop, mut state, _output) = headless_state();
+        state.shell.cursor.set(CursorImage::Named(CursorIcon::Text));
+        state.shell.cursor.rest();
+        assert_eq!(state.shell.cursor.shown(), CursorImage::Hidden);
+
+        state.start_kill_window();
+        assert!(state.picking());
+        assert_eq!(
+            state.shell.cursor.shown(),
+            CursorImage::Named(CursorIcon::Crosshair)
+        );
+
+        state.give_up_pick(crate::seat::events::InputTime::now());
+        assert!(!state.picking());
+        assert_eq!(
+            state.shell.cursor.shown(),
+            CursorImage::Named(CursorIcon::Text)
+        );
     }
 }

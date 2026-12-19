@@ -179,6 +179,8 @@ enum WindowVerb {
     Focus(Targeted),
     /// Asks it to close.
     Close(Targeted),
+    /// Forcefully kills its client.
+    Kill(Targeted),
     /// Maximizes it, or puts it back.
     Maximize(Switched),
     /// Minimizes it, or brings it back.
@@ -545,7 +547,7 @@ struct EventKindError;
 
 fn window_match(word: &str) -> Result<String, WindowMatchError> {
     let named = word.parse::<u32>().is_ok()
-        || ["app:", "title:", "pid:"]
+        || ["app:", "title:", "pid:", "identifier:"]
             .iter()
             .any(|kind| word.starts_with(kind));
     if named {

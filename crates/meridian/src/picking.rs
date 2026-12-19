@@ -3,6 +3,8 @@
 //! until a button goes down, and the left button picks the color of the
 //! pixel under it, or the window. Any other button, or Escape, gives up.
 
+use std::time::Instant;
+
 use crate::{
     backend::{Capture, CaptureInto},
     control::{Reply, Response},
@@ -33,6 +35,7 @@ pub(crate) fn pixel_under(output: &Output, at: Point<f64, Logical>) -> Point<i32
 pub enum Pick {
     Color,
     Window,
+    Kill,
 }
 
 impl State {
@@ -40,9 +43,30 @@ impl State {
         if self.shell.pick.is_some() {
             return reply.send(Response::error("something is being picked already"));
         }
+        self.begin_pick(pick, Some(reply));
+    }
+
+    pub(crate) fn start_kill_window(&mut self) {
+        if self.shell.pick.is_some()
+            || self.locked()
+            || self.desktop_held()
+            || self.overview_active()
+            || self.switcher_open()
+        {
+            return;
+        }
+        self.release_menus(InputTime::now());
+        self.begin_pick(Pick::Kill, None);
+    }
+
+    fn begin_pick(&mut self, pick: Pick, reply: Option<Reply>) {
         self.shell.pick = Some((pick, reply));
+        self.pointer_away = false;
+        self.shell.cursor.set_away(false);
+        self.shell.cursor.used(Instant::now());
         self.shell.cursor.hold(Some(CursorIcon::Crosshair));
         self.set_pointer_grab(PointerGrab::Pick(Picking), Serial::next(), true);
+        self.queue_frame();
     }
 
     pub(crate) fn picking(&self) -> bool {
@@ -58,6 +82,15 @@ impl State {
             return;
         };
         let at = self.shell.pointer;
+        if pick == Pick::Kill {
+            if let Some((id, _)) = self.window_under(at) {
+                self.kill(id);
+            }
+            return;
+        }
+        let Some(reply) = reply else {
+            return;
+        };
         if pick == Pick::Window {
             let window = self
                 .window_under(at)
@@ -95,13 +128,14 @@ impl State {
     }
 
     pub(crate) fn end_pick(&mut self) {
-        if let Some((pick, reply)) = self.shell.pick.take() {
+        if let Some((pick, Some(reply))) = self.shell.pick.take() {
             reply.send(Response::error(match pick {
                 Pick::Color => "no colour was picked",
-                Pick::Window => "no window was picked",
+                Pick::Window | Pick::Kill => "no window was picked",
             }));
         }
         self.shell.cursor.hold(None);
+        self.queue_frame();
     }
 }
 

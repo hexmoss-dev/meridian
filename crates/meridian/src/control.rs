@@ -36,6 +36,7 @@ pub enum Request {
     Outputs,
     Focus(WindowId),
     Close(WindowId),
+    Kill(WindowId),
     Maximize(WindowId, Switch),
     Minimize(WindowId, Switch),
     Fullscreen(WindowId, Switch),
@@ -302,6 +303,7 @@ pub enum WindowMatch {
     App(Pattern),
     Title(Pattern),
     Pid(i32),
+    Identifier(String),
 }
 
 /// Which keyboard layout to switch to.

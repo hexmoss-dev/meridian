@@ -277,7 +277,7 @@ impl State {
                         .iter()
                         .find(|shortcut| shortcut.modifiers == held && shortcut.keysym == sym)
                 })
-                .map(|shortcut| shortcut.action.clone())
+                .map(|shortcut| self.resolve_shortcut_action(shortcut))
                 .find(|action| {
                     (!locked || matches!(action, Action::Shell(shell) if shell.works_locked()))
                         && (!inhibited || *action == Action::RestoreShortcuts)
@@ -321,6 +321,18 @@ impl State {
         taken
     }
 
+    fn resolve_shortcut_action(&self, shortcut: &crate::settings::Shortcut) -> Action {
+        if shortcut.action == Action::RestoreShortcuts
+            && shortcut.keysym == Keysym::Escape
+            && !self.has_stream_for_restore()
+            && !self.has_shortcuts_inhibitor()
+        {
+            Action::KillWindow
+        } else {
+            shortcut.action.clone()
+        }
+    }
+
     pub(crate) fn run_action(&mut self, action: Action, held: Modifiers) {
         self.clear_search_handoff();
         let focused = self.focused();
@@ -330,6 +342,7 @@ impl State {
                     self.close(id);
                 }
             }
+            Action::KillWindow => self.start_kill_window(),
             Action::SwitchWindows => self.switch_windows(false, false, held),
             Action::SwitchWindowsBackward => self.switch_windows(true, false, held),
             Action::SwitchGroup => self.switch_windows(false, true, held),
