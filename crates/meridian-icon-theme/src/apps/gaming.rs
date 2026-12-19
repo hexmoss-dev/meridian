@@ -677,17 +677,54 @@ fn prism_launcher() -> String {
 }
 
 fn modrinth() -> String {
+    const AXIS_DEG: f64 = 46.0;
+    const GAP_HALF_DEG: f64 = 27.0;
     let green = Tones::of("green");
-    let base = disc_base("mr", &green.light, &green.deep, &green.ink);
-    let top_arc = arc_band(32.0, 32.0, 16.6, 3.8, -145.0, 15.0);
-    let bottom_arc = arc_band(32.0, 32.0, 16.6, 3.8, 70.0, 195.0);
-    let inner_arc = arc_band(32.0, 32.0, 10.0, 3.4, -225.0, 35.0);
-    let wrench_jaw = capsule(34.6, 34.6, 44.0, 44.0, 4.0);
-    let hub = circ(32.0, 32.0, 3.6);
+    let base = disc_base("mr", &green.base, &green.deep, &green.ink);
+    let ring = arc_band(
+        32.0,
+        32.0,
+        16.0,
+        3.8,
+        AXIS_DEG + GAP_HALF_DEG,
+        AXIS_DEG + 360.0 - GAP_HALF_DEG,
+    );
+    let (sin, cos) = AXIS_DEG.to_radians().sin_cos();
+    let rotate =
+        |dx: f64, dy: f64, ox: f64, oy: f64| (ox + dx * cos - dy * sin, oy + dx * sin + dy * cos);
+    let handle_start = on_circle(32.0, 32.0, 3.2, AXIS_DEG);
+    let handle_end = on_circle(32.0, 32.0, 17.6, AXIS_DEG);
+    let (nx, ny) = (-sin * 2.4, cos * 2.4);
+    let handle = rounded_poly(
+        &[
+            (handle_start.0 + nx, handle_start.1 + ny),
+            (handle_end.0 + nx, handle_end.1 + ny),
+            (handle_end.0 - nx, handle_end.1 - ny),
+            (handle_start.0 - nx, handle_start.1 - ny),
+        ],
+        1.6,
+    );
+    let jaw_origin = on_circle(32.0, 32.0, -1.5, AXIS_DEG);
+    let jaw_pts = [
+        (-8.2, -6.8),
+        (-1.8, -8.8),
+        (5.8, -5.8),
+        (7.2, 0.0),
+        (5.8, 5.8),
+        (-1.8, 8.8),
+        (-8.2, 6.8),
+        (-8.6, 3.4),
+        (-2.2, 4.3),
+        (1.8, 2.1),
+        (1.8, -2.1),
+        (-2.2, -4.3),
+        (-8.6, -3.4),
+    ]
+    .map(|(dx, dy)| rotate(dx, dy, jaw_origin.0, jaw_origin.1));
+    let jaw = rounded_poly(&jaw_pts, 1.1);
     format!(
-        r#"{base}<g fill="{ink}" opacity="0.18" transform="translate(0 1.1)"><path d="{top_arc}"/><path d="{bottom_arc}"/><path d="{inner_arc}"/><path d="{wrench_jaw}"/><path d="{hub}"/></g><g fill="{pale}"><path d="{top_arc}"/><path d="{bottom_arc}"/><path d="{inner_arc}"/><path d="{wrench_jaw}"/><path d="{hub}"/></g>"#,
+        r##"{base}<g fill="{ink}" opacity="0.22" transform="translate(0 1.1)"><path d="{ring}"/><path d="{handle}"/><path d="{jaw}"/></g><g fill="#ffffff"><path d="{ring}"/><path d="{handle}"/><path d="{jaw}"/></g>"##,
         ink = green.ink,
-        pale = green.pale,
     )
 }
 
