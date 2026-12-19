@@ -153,3 +153,49 @@ fn named_on_the_command_line_the_page_opens() {
     settings.click_within(&[CHAT], Role::Button, "Remove");
     wait_rules(&settings, "the rule removed", <[_]>::is_empty);
 }
+
+#[test]
+fn refresh_cap_hides_on_unsupported_display_and_preserves_saved_rule_value() {
+    let settings = Settings::start(
+        Session::builder()
+            .size(1600, 1200)
+            .config::<groups::WindowRules>(|kept| {
+                kept.rules = vec![groups::WindowRule {
+                    app_id: "org.example.Chat".to_owned(),
+                    workspace: Some(2),
+                    refresh_cap: Some(75),
+                    ..groups::WindowRule::default()
+                }];
+            }),
+    );
+    settings.open(Page::WindowRules);
+    let settings = settings.tall(1300);
+
+    add(&settings);
+    assert!(
+        !settings
+            .access()
+            .views(APPLICATION)
+            .iter()
+            .any(|view| view.role == Role::ComboBox as u32 && view.name == "Refresh Rate Cap")
+    );
+    answer(&settings, "Cancel");
+
+    edit_chat(&settings);
+    assert_eq!(
+        settings
+            .views(&[], Role::ComboBox, "Refresh Rate Cap")
+            .len(),
+        1
+    );
+    settings.choose("Refresh Rate Cap", &["Up"]);
+    answer(&settings, "Save");
+    wait_rules(&settings, "saved refresh cap cleared", |rules| {
+        rules
+            == [groups::WindowRule {
+                workspace: Some(2),
+                refresh_cap: None,
+                ..rule("org.example.Chat")
+            }]
+    });
+}
