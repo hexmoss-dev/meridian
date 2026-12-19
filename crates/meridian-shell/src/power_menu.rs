@@ -1,16 +1,14 @@
-//! The power menu of a phone or a tablet: four large round buttons with
-//! their names, Power Off, Restart, Suspend and Log Out, over the screen
-//! dimmed. The power button held opens it. A tap acts at once, opening the
-//! menu being the deliberate step; Escape or a tap beside the buttons
-//! closes it.
+//! Tablet long-press power popup: a compact floating glass card with Power
+//! Off, Restart, Sleep, and Log Out touch targets. A tap acts at once;
+//! Escape or a tap outside the card closes it.
 
 use meridian_locale::tr;
 use std::rc::Rc;
 
 use meridian_toolkit::{
-    Align, Context, Font, Keysym, Sender, Spring, View, WidgetInput, WidgetLayout, WidgetLook,
-    column, label, overlay, row,
-    style::Choices,
+    Align, Context, Font, Insets, Keysym, Sender, Spring, View, Weight, WidgetAccess, WidgetInput,
+    WidgetLayout, WidgetLook, WidgetMotion, column, label, overlay, paint, row,
+    style::{Choices, Tier},
     surface::{
         Anchor, Component, KeyboardInteractivity, Layer, LayerOptions, Running, Surface,
         WidgetMaterial, layer,
@@ -22,15 +20,18 @@ use crate::{Shell, session};
 
 /// The app action meridian runs as the power button is held.
 pub const ACTION: &str = "power-menu";
-/// A button, its symbol, and the room between buttons and under each
-/// before its name.
-const BUTTON: f32 = 80.0;
-const SYMBOL: f32 = 28.0;
-const SPACING: f32 = 32.0;
-const NAME_GAP: f32 = 10.0;
-const NAME_FONT: Font = Font::BODY;
-const DIMMED: f32 = 0.6;
-const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+
+const CARD_RADIUS: f32 = 18.5;
+const CARD_PADDING: f32 = 12.0;
+const CARD_MARGIN: f32 = 16.0;
+const TILE_RADIUS: f32 = CARD_RADIUS - CARD_PADDING / meridian_toolkit::style::CONTINUOUS;
+const TILE_WIDTH: f32 = 132.0;
+const TILE_HEIGHT: f32 = 96.0;
+const TILE_GAP: f32 = 10.0;
+const SYMBOL: f32 = 26.0;
+const NAME_GAP: f32 = 8.0;
+const NAME_FONT: Font = Font::BODY.weight(Weight::SEMI_BOLD);
+const OPEN_SCALE: f32 = 0.94;
 
 /// Opens the menu while kept.
 pub struct PowerMenu {
@@ -51,7 +52,7 @@ impl PowerMenu {
     }
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Message {
     Open,
     Chosen(Choice),
@@ -111,23 +112,56 @@ impl Menu {
             self.shell.overlays.closed(ACTION);
         }
     }
+}
 
-    fn button(choice: Choice) -> View<Message> {
-        let round = overlay![symbol(choice.icon(), SYMBOL).align(Align::Center, Align::Center)]
-            .min_size(BUTTON, BUTTON)
-            .radius(meridian_toolkit::style::control_radius(BUTTON))
-            .control(true)
-            .on_press(Message::Chosen(choice));
-        column![
-            round.align(Align::Center, Align::Start),
-            label(choice.name())
-                .font(NAME_FONT)
-                .foreground(WHITE)
-                .align(Align::Center, Align::Start),
-        ]
+fn tile_view<M: Clone + 'static>(choice: Choice, on_choose: &impl Fn(Choice) -> M) -> View<M> {
+    let name = choice.name();
+    let icon = symbol(choice.icon(), SYMBOL).align(Align::Center, Align::Center);
+    let icon = if choice == Choice::PowerOff {
+        icon.foreground(paint::DESTRUCTIVE_TEXT)
+    } else {
+        icon
+    };
+    let text = label(name.clone())
+        .font(NAME_FONT)
+        .align(Align::Center, Align::Center);
+    let content = column![icon, text]
         .spacing(NAME_GAP)
+        .align(Align::Center, Align::Center);
+    overlay![content]
+        .min_size(TILE_WIDTH, TILE_HEIGHT)
+        .radius(TILE_RADIUS)
+        .control(true)
+        .accessible_name(name)
+        .on_press(on_choose(choice))
         .into()
-    }
+}
+
+fn popup_card<M: Clone + 'static>(on_choose: impl Fn(Choice) -> M) -> View<M> {
+    let [first, second, third, fourth] = Choice::ALL.map(|choice| tile_view(choice, &on_choose));
+    let tiles = column![
+        row![first, second].spacing(TILE_GAP).homogeneous(),
+        row![third, fourth].spacing(TILE_GAP).homogeneous(),
+    ]
+    .spacing(TILE_GAP);
+    overlay![tiles.margin(Insets::all(CARD_PADDING))]
+        .radius(CARD_RADIUS)
+        .part(Tier::Card)
+        .absorbs_presses()
+        .fade_scaled(Spring::SWIFT, OPEN_SCALE)
+        .margin(Insets::all(CARD_MARGIN))
+        .align(Align::Center, Align::Center)
+        .into()
+}
+
+fn popup_backdrop<M: Clone + 'static>(card: View<M>, close: M) -> View<M> {
+    let escape = close.clone();
+    overlay![card]
+        .on_press(close)
+        .on_key(move |keystroke| {
+            (keystroke.pressed && keystroke.keysym == Keysym::Escape).then(|| escape.clone())
+        })
+        .into()
 }
 
 impl Component for Menu {
@@ -160,19 +194,7 @@ impl Component for Menu {
         if !self.open {
             return Vec::new();
         }
-        let [first, second, third, fourth] = Choice::ALL.map(Self::button);
-        let buttons = column![
-            row![first, second].spacing(SPACING).homogeneous(),
-            row![third, fourth].spacing(SPACING).homogeneous(),
-        ]
-        .spacing(SPACING)
-        .align(Align::Center, Align::Center);
-        let dimmed = overlay![buttons]
-            .background([0.0, 0.0, 0.0, DIMMED])
-            .on_press(Message::Close)
-            .on_key(|keystroke| {
-                (keystroke.pressed && keystroke.keysym == Keysym::Escape).then_some(Message::Close)
-            });
+        let backdrop = popup_backdrop(popup_card(Message::Chosen), Message::Close);
         vec![
             layer(
                 ("power-menu", self.opened),
@@ -182,9 +204,117 @@ impl Component for Menu {
                     .exclusive_zone(-1)
                     .keyboard(KeyboardInteractivity::Exclusive)
                     .namespace(ACTION),
-                dimmed,
+                backdrop,
             )
             .fading_out(Spring::SWIFT),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use meridian_toolkit::{
+        Placed,
+        surface::{WindowOptions, window},
+        testing::Driver,
+    };
+
+    use super::*;
+
+    #[derive(Debug, Clone, PartialEq)]
+    enum ProbeMsg {
+        Chosen(Choice),
+        Close,
+        CardPlaced(Placed),
+    }
+
+    struct Probe {
+        chosen: Option<Choice>,
+        closed: bool,
+        card: Option<Placed>,
+    }
+
+    impl Component for Probe {
+        type Message = ProbeMsg;
+
+        fn choices(&self, session: Choices) -> Choices {
+            session.for_shell()
+        }
+
+        fn update(&mut self, message: ProbeMsg) {
+            match message {
+                ProbeMsg::Chosen(choice) => self.chosen = Some(choice),
+                ProbeMsg::Close => self.closed = true,
+                ProbeMsg::CardPlaced(placed) => self.card = Some(placed),
+            }
+        }
+
+        fn view(&self, _: &Context) -> Vec<Surface<ProbeMsg>> {
+            let card = popup_card(ProbeMsg::Chosen).on_placed(ProbeMsg::CardPlaced);
+            let backdrop = popup_backdrop(card, ProbeMsg::Close);
+            vec![window(
+                "power-menu-probe",
+                WindowOptions::default(),
+                backdrop,
+            )]
+        }
+    }
+
+    fn start_probe() -> Driver<Probe> {
+        Driver::with_size(1280.0, 800.0, |_| Probe {
+            chosen: None,
+            closed: false,
+            card: None,
+        })
+    }
+
+    #[test]
+    fn power_popup_is_compact_centered_card_with_comfortable_touch_targets() {
+        let driver = start_probe();
+        let card = driver.with(|probe| probe.card).expect("card placed");
+        assert!(
+            card.width < 420.0 && card.height < 320.0,
+            "power popup must be a compact floating card, got {card:?}"
+        );
+        assert!(
+            card.x > 300.0 && card.y > 200.0,
+            "power popup card must be centered in viewport, got {card:?}"
+        );
+        assert!(
+            card.width >= 2.0 * 96.0 && card.height >= 2.0 * 72.0,
+            "touch targets inside card must remain comfortable for tablet taps, got {card:?}"
+        );
+        for label_text in ["Power Off", "Restart", "Sleep", "Log Out"] {
+            assert!(
+                driver.shows(label_text),
+                "power popup missing action {label_text}"
+            );
+        }
+    }
+
+    #[test]
+    fn power_popup_dispatches_choice_and_dismisses_on_escape_or_outside_tap() {
+        let mut driver = start_probe();
+        driver.press("Restart");
+        assert_eq!(driver.with(|probe| probe.chosen), Some(Choice::Restart));
+
+        let mut driver = start_probe();
+        driver.shortcut("Escape");
+        assert!(driver.with(|probe| probe.closed));
+
+        let mut driver = start_probe();
+        let card = driver.with(|probe| probe.card).expect("card placed");
+        // Tap inside the card's inner padding: absorbed, must not dismiss.
+        driver.click_at(card.x + 2.0, card.y + 2.0);
+        assert!(
+            !driver.with(|probe| probe.closed),
+            "tap inside card padding must be absorbed"
+        );
+        // Tap outside the floating card: dismisses the popup.
+        driver.click_at(16.0, 16.0);
+        assert!(
+            driver.with(|probe| probe.closed),
+            "tap outside floating card must dismiss popup"
+        );
     }
 }
