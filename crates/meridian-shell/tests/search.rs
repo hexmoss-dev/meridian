@@ -195,25 +195,16 @@ fn apps_found_alike_come_in_the_order_of_how_often_they_were_started() {
 }
 
 #[test]
-fn escape_ends_the_search_and_a_second_one_closes_the_overview() {
+fn typing_in_overview_exits_and_escape_closes_the_card() {
     let searching = Searching::start();
     let compositor = searching.session.compositor();
     searching.open_overview();
     compositor.type_text("bet");
+    wait_until("the overview closed", || !compositor.overview_shown());
+    wait_until("the card shown", || searching.field_shown());
     compositor.key("Escape", KeyAction::Tap);
-    compositor.settle();
-    assert!(
-        compositor.overview_shown(),
-        "the first Escape ends the search"
-    );
-    // Typing starts a search again, and Return finds nothing to start.
-    compositor.type_text("zzzz");
-    compositor.key("Return", KeyAction::Tap);
-    compositor.settle();
-    assert!(compositor.overview_shown(), "nothing found to start");
-    compositor.key("Escape", KeyAction::Tap);
-    compositor.key("Escape", KeyAction::Tap);
-    wait_until("the overview to close", || !compositor.overview_shown());
+    wait_until("the card gone", || !searching.field_shown());
+    assert!(!compositor.overview_shown());
     assert_eq!(searching.launches(BETA), 0);
 }
 
@@ -229,22 +220,24 @@ fn a_sum_typed_is_copied_with_enter() {
 }
 
 #[test]
-fn emptying_the_field_takes_it_away_and_typing_brings_it_back() {
+fn emptying_the_field_after_overview_typing_keeps_the_floating_field() {
     let searching = Searching::start();
     let compositor = searching.session.compositor();
     searching.open_overview();
     compositor.type_text("bet");
+    wait_until("the overview closed", || !compositor.overview_shown());
     wait_until("the field shown", || searching.field_shown());
     for _ in 0..3 {
         compositor.key("BackSpace", KeyAction::Tap);
     }
-    wait_until("the field gone", || !searching.field_shown());
-    assert!(compositor.overview_shown());
+    wait_until("only the field left", || {
+        searching.field().is_some_and(|card| card.height < 70)
+    });
+    assert!(!compositor.overview_shown());
     compositor.type_text("beta");
-    wait_until("the field shown again", || searching.field_shown());
     compositor.key("Return", KeyAction::Tap);
     wait_until("Beta to start", || searching.launches(BETA) == 1);
-    wait_until("the overview to close", || !compositor.overview_shown());
+    wait_until("the card gone", || !searching.field_shown());
 }
 
 #[test]
@@ -261,16 +254,20 @@ fn keys_typed_as_the_field_empties_are_not_lost() {
 }
 
 #[test]
-fn one_escape_closes_the_overview_once_the_field_is_emptied() {
+fn one_escape_closes_the_card_once_the_field_is_emptied() {
     let searching = Searching::start();
     let compositor = searching.session.compositor();
     searching.open_overview();
     compositor.type_text("b");
+    wait_until("the overview closed", || !compositor.overview_shown());
     wait_until("the field shown", || searching.field_shown());
     compositor.key("BackSpace", KeyAction::Tap);
-    wait_until("the field gone", || !searching.field_shown());
+    wait_until("only the field left", || {
+        searching.field().is_some_and(|card| card.height < 70)
+    });
     compositor.key("Escape", KeyAction::Tap);
-    wait_until("the overview to close", || !compositor.overview_shown());
+    wait_until("the card gone", || !searching.field_shown());
+    assert!(!compositor.overview_shown());
 }
 
 #[test]
@@ -281,22 +278,89 @@ fn the_card_is_as_wide_for_a_short_query_as_for_many_results() {
     let compositor = searching.session.compositor();
     compositor.key("Escape", KeyAction::Tap);
     wait_until("the field gone", || !searching.field_shown());
+    searching.open_overview();
     let long = searching.typed("e");
     assert!(long.height > short.height, "{long:?} after {short:?}");
     assert_eq!((short.x, short.width), (long.x, long.width));
 }
 
 #[test]
-fn a_click_beside_the_card_is_the_overviews() {
+fn a_click_beside_the_card_closes_it_over_the_desktop() {
     let searching = Searching::start();
     searching.open_overview();
     let card = searching.typed("e");
+    wait_until("the overview closed", || {
+        !searching.session.compositor().overview_shown()
+    });
     searching
         .session
         .compositor()
         .click(card.x - 30, card.y + card.height / 2);
-    wait_until("the click ending the search", || !searching.field_shown());
-    assert!(searching.session.compositor().overview_shown());
+    wait_until("the click closing the card", || !searching.field_shown());
+    assert!(!searching.session.compositor().overview_shown());
+}
+
+#[test]
+fn super_x_panel_magnifier_and_typing_exit_overview_without_curtain() {
+    let searching = Searching::start();
+    let compositor = searching.session.compositor();
+    let green = Window::open(compositor, "Green");
+    let id = compositor.wait_window("Green").id;
+    compositor.resize_window(id, 220, 400);
+    green.paint(0x20_d0_40);
+    compositor.move_window(id, 40, 200);
+    compositor.settle();
+    let shows_green_desktop = || {
+        let [r, g, b] = compositor.screenshot().pixel(120, 350);
+        g > r.saturating_add(80) && g > b.saturating_add(60)
+    };
+    assert!(shows_green_desktop(), "baseline green window visible");
+
+    // Super+X from Overview exits Overview and opens floating Search over desktop.
+    searching.open_overview();
+    compositor.chord(&["Super_L", "x"]);
+    wait_until("Super+X closes overview", || !compositor.overview_shown());
+    wait_until("Super+X shows search card", || searching.field_shown());
+    compositor.settle();
+    assert!(
+        shows_green_desktop(),
+        "desktop visible beside card after Super+X (no full-screen glass curtain)"
+    );
+    compositor.key("Escape", KeyAction::Tap);
+    wait_until("card gone after Super+X", || !searching.field_shown());
+
+    // Panel magnifier from Overview exits Overview and opens floating Search over desktop.
+    searching.open_overview();
+    compositor.click(24, 16);
+    wait_until("panel magnifier closes overview", || {
+        !compositor.overview_shown()
+    });
+    wait_until("panel magnifier shows search card", || {
+        searching.field_shown()
+    });
+    compositor.settle();
+    assert!(
+        shows_green_desktop(),
+        "desktop visible beside card after panel magnifier"
+    );
+    compositor.key("Escape", KeyAction::Tap);
+    wait_until("card gone after magnifier", || !searching.field_shown());
+
+    // Printable typing from Overview exits Overview and passes the character into Search.
+    searching.open_overview();
+    compositor.type_text("b");
+    wait_until("typing closes overview", || !compositor.overview_shown());
+    wait_until("typing shows search card", || searching.field_shown());
+    compositor.settle();
+    assert!(
+        shows_green_desktop(),
+        "desktop visible beside card after Overview typing"
+    );
+    compositor.type_text("eta");
+    compositor.key("Return", KeyAction::Tap);
+    wait_until("Beta started from handed-off search", || {
+        searching.launches(BETA) == 1
+    });
 }
 
 #[test]

@@ -1,45 +1,13 @@
-//! Typing in the overview: the shell shows the field and the results, so the
-//! keys go to it, and what the overview draws fades out while the results
-//! are there.
+//! Typing or pressing Super+X in the overview closes it and opens the
+//! floating Search card over the desktop, forwarding any keys pressed
+//! during the brief handoff before the card's exclusive layer surface maps.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use super::Overview;
-use crate::{
-    animation::{Animated, Spring},
-    control::{Response, SearchSignal},
-    seat::keyboard::Keysym,
-    state::State,
-};
+use crate::{seat::keyboard::Keysym, state::State};
 
-#[derive(Debug, Default)]
-pub(super) struct Search {
-    /// The shell has been given the keys since the first typed, and has not
-    /// said it is done with them.
-    pub active: bool,
-    /// It has text, so the results are shown in place of the windows.
-    pub filled: bool,
-    /// How far the results have taken the place of the windows, from 0 to 1.
-    pub found: Animated,
-}
-
-impl Overview {
-    /// How much of what it draws over the wallpaper is left, from 1 to 0
-    /// as the results come.
-    pub fn cover(&self, now: Instant) -> f64 {
-        1.0 - self.search.found.value(now)
-    }
-
-    /// How far what it draws over the wallpaper is shown: open, and not
-    /// given way to the results.
-    pub fn content(&self, now: Instant) -> f64 {
-        self.progress(now) * self.cover(now)
-    }
-
-    pub(super) fn filled(&self) -> bool {
-        self.search.filled
-    }
-}
+// Bounds key forwarding while waiting for the Search layer surface to commit.
+const SEARCH_HANDOFF_TIMEOUT: Duration = Duration::from_millis(500);
 
 fn named(keysym: Keysym) -> Option<&'static str> {
     Some(match keysym {
@@ -57,121 +25,64 @@ fn named(keysym: Keysym) -> Option<&'static str> {
     })
 }
 
+fn handoff_key(keysym: Keysym, typed: Option<char>) -> Option<String> {
+    named(keysym)
+        .map(str::to_owned)
+        .or_else(|| typed.filter(|c| !c.is_control()).map(String::from))
+}
+
 impl State {
-    pub(super) fn overview_search_key(&mut self, keysym: Keysym, typed: Option<char>) -> bool {
-        let output = self.current_output().map(|output| output.name());
-        let Some(overview) = self
-            .shell
-            .overview
-            .as_mut()
-            .filter(|overview| overview.active)
-        else {
+    pub(crate) fn open_search_from_overview(&mut self, initial: Option<char>) {
+        let output = self
+            .current_output()
+            .map(|output| output.name())
+            .unwrap_or_default();
+        self.close_overview(None);
+        self.shell_actions.search_handoff = Some(Instant::now());
+        let text = initial.map(String::from).unwrap_or_default();
+        self.shell_actions.activate_with(
+            "search-open",
+            Some(meridian_loop::bus::owned((output, text))),
+        );
+    }
+
+    pub(crate) fn search_handoff_active(&mut self) -> bool {
+        let Some(since) = self.shell_actions.search_handoff else {
             return false;
         };
-        let text = typed.filter(|character| !character.is_control());
-        let key = if overview.search.active {
-            named(keysym).map(str::to_owned).or(text.map(String::from))
+        if since.elapsed() < SEARCH_HANDOFF_TIMEOUT {
+            true
         } else {
-            text.filter(|character| !character.is_whitespace())
-                .map(String::from)
-        };
-        let Some(key) = key else {
+            self.shell_actions.search_handoff = None;
+            false
+        }
+    }
+
+    pub(crate) fn search_handoff_takes(keysym: Keysym, typed: Option<char>) -> bool {
+        handoff_key(keysym, typed).is_some()
+    }
+
+    pub(crate) fn search_handoff_key(&mut self, keysym: Keysym, typed: Option<char>) -> bool {
+        if !self.search_handoff_active() {
+            return false;
+        }
+        let Some(key) = handoff_key(keysym, typed) else {
             return false;
         };
-        if !overview.search.active {
-            let Some(output) = output else {
-                return false;
-            };
-            overview.search.active = true;
-            self.shell_actions.activate_with(
-                "overview-search-begin",
-                Some(meridian_loop::bus::owned(output)),
-            );
-        }
         let key_variant = meridian_loop::bus::owned(key.as_str());
         self.shell_actions
-            .activate_with("overview-search-key", Some(key_variant.clone()));
+            .activate_with("search-key", Some(key_variant.clone()));
         match key.as_str() {
-            // The shell ends it on Escape, and the next key must not go to it.
-            "Escape" => self.follow_search(SearchSignal::Ended),
-            "Return" => {}
-            _ => self.repeat_action("overview-search-key", Some(key_variant)),
+            "Escape" | "Return" => self.clear_search_handoff(),
+            _ => self.repeat_action("search-key", Some(key_variant)),
         }
         true
     }
 
-    pub(crate) fn begin_overview_search(&mut self) {
-        let Some(output) = self.current_output().map(|output| output.name()) else {
-            return;
-        };
-        let Some(overview) = self
-            .shell
-            .overview
-            .as_mut()
-            .filter(|overview| overview.active && !overview.search.active)
-        else {
-            return;
-        };
-        overview.search.active = true;
-        self.shell_actions.activate_with(
-            "overview-search-begin",
-            Some(meridian_loop::bus::owned(output)),
-        );
-        self.follow_search(SearchSignal::Filled);
-    }
-
-    pub(crate) fn overview_search_signal(&mut self, signal: SearchSignal) -> Response {
-        self.follow_search(signal);
-        Response::Done
-    }
-
-    fn follow_search(&mut self, signal: SearchSignal) {
-        let now = Instant::now();
-        let speed = self.overview_speed();
-        let Some(overview) = self
-            .shell
-            .overview
-            .as_mut()
-            .filter(|overview| overview.active)
-        else {
-            return;
-        };
-        let search = &mut overview.search;
-        match signal {
-            SearchSignal::Filled => {
-                search.active = true;
-                search.filled = true;
-            }
-            SearchSignal::Emptied | SearchSignal::Ended => {
-                search.active = false;
-                search.filled = false;
-            }
+    pub(crate) fn clear_search_handoff(&mut self) {
+        self.shell_actions.search_handoff = None;
+        if let Some(repeat) = self.shell_actions.repeat.take() {
+            self.loop_handle.remove(repeat);
         }
-        let shown = if search.filled { 1.0 } else { 0.0 };
-        search.found = search
-            .found
-            .toward(shown, Spring::SWIFT.at_speed(speed), now);
-    }
-
-    pub(super) fn end_overview_search(&mut self) {
-        self.shell_actions.activate_with(
-            "overview-search-key",
-            Some(meridian_loop::bus::owned("Escape")),
-        );
-        self.follow_search(SearchSignal::Ended);
-    }
-}
-
-impl Search {
-    pub(super) fn moving(&self, now: Instant) -> bool {
-        !self.found.done(now)
-    }
-
-    /// Fades the results out as the overview closes, so that the windows do
-    /// not appear all at once.
-    pub(super) fn withdraw(&mut self, now: Instant, speed: f64) {
-        self.active = false;
-        self.filled = false;
-        self.found = self.found.toward(0.0, Spring::SWIFT.at_speed(speed), now);
     }
 }

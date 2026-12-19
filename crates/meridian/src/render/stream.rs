@@ -360,7 +360,7 @@ impl Painter<'_> {
         };
         let accent = self.accent();
         self.stream_lost(stream, (pose.frame, radius, scale), accent, alpha);
-        let content = overview.content(self.now) as f32;
+        let content = overview.progress(self.now) as f32;
         let color = ring_color(accent, overview.close_rim(window.id, self.now));
         self.stream_ring(
             stream.ids.ring,

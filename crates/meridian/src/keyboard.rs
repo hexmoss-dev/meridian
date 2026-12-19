@@ -51,6 +51,7 @@ enum Taken {
     Shortcut(Action, Modifiers),
     Global(MeridianShortcutV1),
     Overview(Keysym, Option<char>),
+    SearchHandoff(Keysym, Option<char>),
     Switcher(Keysym),
     GiveUpPick,
     CloseMenus,
@@ -191,6 +192,9 @@ impl State {
             Taken::GiveUpPick => self.give_up_pick(time),
             Taken::CloseMenus => self.release_menus(time),
             Taken::Overview(keysym, typed) => self.overview_key(keysym, typed),
+            Taken::SearchHandoff(keysym, typed) => {
+                self.search_handoff_key(keysym, typed);
+            }
             Taken::Switcher(keysym) => self.switcher_key(keysym),
             Taken::Captured => self.capture_key(code.raw() - 8, true, time),
             Taken::GiveInputBack => self.give_input_back(None),
@@ -310,8 +314,15 @@ impl State {
                         let typed = (!held.ctrl && !held.alt && !held.logo)
                             .then(|| keysym.key_char())
                             .flatten();
-                        self.overview_active()
-                            .then_some(Taken::Overview(keysym, typed))
+                        if self.overview_active() {
+                            Some(Taken::Overview(keysym, typed))
+                        } else if self.search_handoff_active()
+                            && Self::search_handoff_takes(keysym, typed)
+                        {
+                            Some(Taken::SearchHandoff(keysym, typed))
+                        } else {
+                            None
+                        }
                     }
                 })
         };
@@ -322,6 +333,7 @@ impl State {
     }
 
     pub(crate) fn run_action(&mut self, action: Action, held: Modifiers) {
+        self.clear_search_handoff();
         let focused = self.focused();
         match action {
             Action::Close => {
@@ -404,10 +416,12 @@ impl State {
             Action::SwitchWorkspace(target) => self.workspace_shortcut(target, false),
             Action::MoveToWorkspace(target) => self.workspace_shortcut(target, true),
             Action::Command(command) => self.spawn_app(&command, program_name(&command)),
-            // Over the overview, Search is the overview's own, and the
-            // pickers, which type into a window, wait for it to close.
             Action::Shell(ShellAction::Search) if self.overview_active() => {
-                self.begin_overview_search();
+                self.open_search_from_overview(None);
+            }
+            Action::Shell(ShellAction::ShowApps) if self.overview_active() => {
+                self.close_overview(None);
+                self.shell_actions.activate(ShellAction::ShowApps.name());
             }
             Action::Shell(ShellAction::ClipboardHistory | ShellAction::EmojiPicker)
                 if self.overview_active() => {}
@@ -568,9 +582,14 @@ impl State {
         if self.switcher_open() {
             return Err(io::Error::other("the window switcher has the keyboard"));
         }
-        if self.overview_active() {
+        if self.overview_active() || self.search_handoff_active() {
             for character in text.chars() {
-                self.overview_key(typed_keysym(character), Some(character));
+                let keysym = typed_keysym(character);
+                if self.overview_active() {
+                    self.overview_key(keysym, Some(character));
+                } else if self.search_handoff_active() {
+                    self.search_handoff_key(keysym, Some(character));
+                }
             }
             return Ok(());
         }

@@ -27,8 +27,12 @@ immediately on the same click.
 
 ## Search
 
-Super+X, or the magnifier at the left of the panel, opens Search: a field,
-one row tall until something is typed, growing downward as results come.
+Super+X, the magnifier at the left of the panel, or typing a printable character
+in the overview opens Search directly over the desktop: a field, one row tall
+until something is typed, growing downward as results come. Triggering Search
+or Show Apps from the overview exits the overview cleanly, passing any typed
+character straight into the search field; arrow keys, Escape, and Enter keep
+working inside the overview.
 
 It finds apps, open windows by their titles, pages of Settings, the answer to
 an arithmetic expression typed in, and the session's actions: Lock, Log Out, Restart, Power Off
@@ -36,10 +40,6 @@ and Sleep. The first result is highlighted; Enter opens it, Up and Down move.
 Right-click an app for its menu: Open, New Window, the app's own actions, and
 Pin to Dock or Unpin. Which kinds of results show is set on the Search page of
 Settings.
-
-Typing in the overview opens Search over it. Enter opens the result and leaves
-the overview; Escape, emptying the field or a click beside the card brings
-the overview's windows back, and a second Escape leaves it.
 
 ## The apps
 

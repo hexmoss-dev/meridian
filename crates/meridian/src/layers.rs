@@ -456,10 +456,11 @@ impl State {
         layer.restack(|| NEXT_STACKED.fetch_add(1, Ordering::Relaxed));
         map_of(&output).arrange(&output);
         layer.configure(true);
-        // The apps opened over the overview take its place: the overview
-        // closes under them.
-        if layer.namespace() == "apps" && has_buffer(surface) && self.overview_active() {
-            self.close_overview(None);
+        if matches!(layer.namespace(), "apps" | "search") && has_buffer(surface) {
+            self.clear_search_handoff();
+            if self.overview_active() {
+                self.close_overview(None);
+            }
         }
         if layer.namespace() == on_screen_keyboard::NAMESPACE {
             self.keyboard_committed();

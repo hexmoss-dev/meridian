@@ -36,7 +36,6 @@ use crate::{
 use self::layout::{CARD_RADIUS, card, inside, lay_out, lift, placed_pose, strip};
 pub use self::row::CardShown;
 use self::row::View;
-use self::search::Search;
 pub(crate) use self::title::{DARK_INK, WHITE_INK, set_title};
 pub use self::title::{TITLE_BELOW, TITLE_PAD_X, TITLE_PAD_Y, TITLE_PILL, Title};
 use meridian_vulkan::Texture;
@@ -136,7 +135,6 @@ pub struct Overview {
     riding: Option<Riding>,
     reduced: bool,
     laid: bool,
-    search: Search,
 }
 
 #[derive(Debug)]
@@ -283,7 +281,7 @@ impl Overview {
         };
         let pose = Pose {
             frame,
-            alpha: pose.alpha * left * self.cover(now) as f32,
+            alpha: pose.alpha * left,
             ..pose
         };
         Some(match self.pressed {
@@ -662,7 +660,6 @@ impl Overview {
 
     pub fn animating(&self, now: Instant) -> bool {
         !self.shown.done(now)
-            || self.search.moving(now)
             || self.held.is_some()
             || self.waiting.is_some()
             || self.views.iter().any(|view| view.moving(now))
@@ -964,7 +961,6 @@ impl State {
             riding: None,
             reduced: self.shell.desktop.animations.reduced,
             laid: false,
-            search: Search::default(),
         });
         self.lay_out_overview();
         self.select(self.focused());
@@ -1006,8 +1002,6 @@ impl State {
         overview.closing = None;
         overview.thrown = None;
         overview.rim = Animated::at(0.0);
-        let searching = overview.search.active;
-        overview.search.withdraw(now, speed);
         let spring = Spring::SMOOTH.at_speed(speed);
         overview.shown = match release {
             Some((at, velocity)) => Animated::landing(at, velocity, 0.0, spring, now),
@@ -1020,9 +1014,6 @@ impl State {
         self.shortcuts_follow_focus(self.keyboard_focus().as_ref());
         self.shell_actions
             .activate_with("overview", Some(meridian_loop::bus::owned(false)));
-        if searching {
-            self.shell_actions.activate("overview-search-end");
-        }
         self.tty_refresh_policy();
     }
 
@@ -1088,9 +1079,6 @@ impl State {
     }
 
     pub(crate) fn overview_scroll(&mut self, frame: &AxisFrame) {
-        if self.shell.overview.as_ref().is_some_and(Overview::filled) {
-            return;
-        }
         let touchpad = matches!(
             frame.source,
             Some(AxisSource::Finger | AxisSource::Continuous)
@@ -1232,10 +1220,6 @@ impl State {
         let Some(overview) = self.shell.overview.as_mut() else {
             return;
         };
-        if overview.filled() {
-            overview.closer = None;
-            return;
-        }
         if let Some(last) = overview
             .pressed
             .as_mut()
@@ -1419,13 +1403,6 @@ impl State {
         let Some(overview) = self.shell.overview.as_mut() else {
             return;
         };
-        if overview.filled() {
-            overview.pressed = None;
-            if !pressed {
-                self.end_overview_search();
-            }
-            return;
-        }
         if pressed {
             self.overview_press_down(point, now, line);
             return;
@@ -1956,7 +1933,8 @@ impl State {
     }
 
     pub(crate) fn overview_key(&mut self, keysym: Keysym, typed: Option<char>) {
-        if self.overview_search_key(keysym, typed) {
+        if let Some(character) = typed.filter(|c| !c.is_control() && !c.is_whitespace()) {
+            self.open_search_from_overview(Some(character));
             return;
         }
         let Some(overview) = self.shell.overview.as_ref() else {
