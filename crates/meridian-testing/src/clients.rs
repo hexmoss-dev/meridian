@@ -275,6 +275,7 @@ pub struct Window {
     input: Arc<Mutex<Vec<Input>>>,
     typed: Arc<Mutex<Typed>>,
     canvas: Arc<Mutex<Canvas>>,
+    ignore_close: Arc<AtomicBool>,
     shm: WlShm,
     surface: WlSurface,
     inhibit: ZwpIdleInhibitManagerV1,
@@ -385,10 +386,12 @@ impl Window {
             size: WINDOW_SIZE,
             color: 0x3070B0,
         }));
+        let ignore_close = Arc::new(AtomicBool::new(false));
         let client = WindowClient {
             surface: surface.clone(),
             shm: shm.clone(),
             canvas: Arc::clone(&canvas),
+            ignore_close: Arc::clone(&ignore_close),
             input: Arc::clone(&input),
             typed: Arc::clone(&typed),
             keymap: None,
@@ -418,6 +421,7 @@ impl Window {
             input,
             typed,
             canvas,
+            ignore_close,
             shm,
             surface,
             inhibit,
@@ -599,6 +603,20 @@ impl Window {
         self.running.flush();
     }
 
+    /// Leaves `xdg_toplevel.close` requests unacknowledged, like an
+    /// unresponsive app that can only be removed by killing its client.
+    pub fn ignore_close(&self) {
+        self.ignore_close.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the compositor has severed this window's Wayland connection.
+    pub fn disconnected(&self) -> bool {
+        self.running
+            .thread
+            .as_ref()
+            .is_none_or(JoinHandle::is_finished)
+    }
+
     /// Whether it keeps the session from going idle while it is shown.
     pub fn inhibit_idle(&self, inhibit: bool) {
         let mut inhibitor = self.inhibitor.lock().expect("the inhibitor");
@@ -624,6 +642,7 @@ struct WindowClient {
     surface: WlSurface,
     shm: WlShm,
     canvas: Arc<Mutex<Canvas>>,
+    ignore_close: Arc<AtomicBool>,
     input: Arc<Mutex<Vec<Input>>>,
     typed: Arc<Mutex<Typed>>,
     keymap: Option<String>,
@@ -749,6 +768,9 @@ impl Dispatch<XdgToplevel, ()> for WindowClient {
             }
             // Asked to close, it does, as an app with nothing to save would.
             xdg_toplevel::Event::Close => {
+                if client.ignore_close.load(Ordering::Relaxed) {
+                    return;
+                }
                 client.toplevel.destroy();
                 client.xdg_surface.destroy();
                 client.surface.attach(None, 0, 0);
