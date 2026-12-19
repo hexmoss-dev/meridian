@@ -143,11 +143,13 @@ pub(super) fn lay_out(pieces: &[Piece], sizing: &Sizing, span: Span) -> Laid {
         widths[0] = laid.rest_width;
         vec![f32::midpoint(span.start, span.end) - laid.rest_width / 2.0]
     };
+    let reach_margin = REACH * laid.widest * rest;
     for ((run, left), width) in runs.iter().zip(lefts).zip(widths) {
         let (slots, pieces) = (&mut laid.slots[run.clone()], &pieces[run.clone()]);
         if let Some(pointer) = sizing.pointer
             && rest < sizing.grown
-            && (!span.whole || (left - sizing.icon..=left + width + sizing.icon).contains(&pointer))
+            && (!span.whole
+                || (left - reach_margin..=left + width + reach_margin).contains(&pointer))
         {
             magnify(slots, pieces, sizing, pointer - left, width);
         }
@@ -214,30 +216,56 @@ fn keep_within(slots: &mut [Slot], pieces: &[Piece], span: Span) {
 
 fn magnify(slots: &mut [Slot], pieces: &[Piece], sizing: &Sizing, pointer: f32, width: f32) {
     let rest = sizing.rest();
-    let pointer = pointer.clamp(0.0, width);
+    let anchor_pointer = pointer.clamp(0.0, width);
     let mut x = 0.0;
     let mut offset = None;
-    for (slot, piece) in slots.iter_mut().zip(pieces) {
-        x += slot.gap;
+    let mut prev_rest_right = 0.0;
+    let mut prev_shown_right = 0.0;
+    for (at, (slot, piece)) in slots.iter_mut().zip(pieces).enumerate() {
+        let rest_x = slot.x;
         let rest_width = piece.width * slot.scale;
+        if at > 0 {
+            x += SPACING * piece.room;
+        }
+        x += slot.gap;
         if !piece.fixed {
             let reach = REACH * rest_width;
-            let distance = (pointer - (slot.x + rest_width / 2.0)).abs();
+            let distance = (pointer - (rest_x + rest_width / 2.0)).abs();
             if distance < reach {
                 slot.scale += (sizing.grown - rest)
+                    * piece.room
                     * ((std::f32::consts::PI * distance / reach).cos() + 1.0)
                     / 2.0;
             }
         }
         let shown = piece.width * slot.scale;
-        if offset.is_none() && pointer <= slot.x + rest_width {
-            let along = ((pointer - slot.x) / rest_width.max(f32::EPSILON)).clamp(0.0, 1.0);
-            offset = Some(pointer - (x + along * shown));
+        if offset.is_none() {
+            if anchor_pointer < rest_x {
+                let span = (rest_x - prev_rest_right).max(f32::EPSILON);
+                let along = ((anchor_pointer - prev_rest_right) / span).clamp(0.0, 1.0);
+                let anchor = prev_shown_right + along * (x - prev_shown_right);
+                offset = Some(anchor_pointer - anchor);
+            } else if anchor_pointer <= rest_x + rest_width {
+                let along =
+                    ((anchor_pointer - rest_x) / rest_width.max(f32::EPSILON)).clamp(0.0, 1.0);
+                offset = Some(anchor_pointer - (x + along * shown));
+            }
         }
         slot.x = x;
-        x += shown + SPACING;
+        prev_rest_right = rest_x + rest_width;
+        x += shown;
+        prev_shown_right = x;
     }
-    let offset = offset.unwrap_or(pointer - (x - SPACING));
+    let offset = offset.unwrap_or_else(|| {
+        let rest_tail = (width - prev_rest_right).max(0.0);
+        let anchor = if rest_tail > f32::EPSILON {
+            let along = ((anchor_pointer - prev_rest_right) / rest_tail).clamp(0.0, 1.0);
+            prev_shown_right + along * rest_tail
+        } else {
+            prev_shown_right
+        };
+        anchor_pointer - anchor
+    });
     for slot in slots {
         slot.x += offset;
     }
@@ -480,5 +508,123 @@ mod tests {
         assert!(grown > at_rest(fit) && grown < fit, "{grown} for {fit}");
         assert!(fits(fit, grown));
         assert!(!fits(fit, grown + 0.01), "it grows as far as there is room");
+    }
+
+    #[test]
+    fn magnification_is_continuous_across_icon_boundaries_and_subpixel_steps() {
+        let big = Piece {
+            width: 112.0,
+            height: 120.0,
+            ..icon()
+        };
+        let pieces = [big, big, big, big];
+        let base = Sizing {
+            image: 96.0,
+            ..sizing()
+        };
+        let span = across(600.0);
+        let at_rest = lay_out(&pieces, &base, span);
+        let start = at_rest.slots[0].x;
+        let end = at_rest.slots[3].x + big.width * base.rest();
+
+        let mut prev = lay_out(
+            &pieces,
+            &Sizing {
+                pointer: Some(start),
+                ..base
+            },
+            span,
+        );
+        let mut subpixel_changes = 0usize;
+        let step = 0.25_f32;
+        let mut x = start + step;
+        while x <= end {
+            let next = lay_out(
+                &pieces,
+                &Sizing {
+                    pointer: Some(x),
+                    ..base
+                },
+                span,
+            );
+            let mut moved_any = false;
+            for (index, (was, now)) in prev.slots.iter().zip(&next.slots).enumerate() {
+                let dx = (now.x - was.x).abs();
+                let dscale = (now.scale - was.scale).abs();
+                if dx > 1e-4 || dscale > 1e-5 {
+                    moved_any = true;
+                }
+                assert!(
+                    dx < 0.75,
+                    "slot {index} jumped by {dx:.3} px at pointer={x:.2} (from {:.3} to {:.3})",
+                    was.x,
+                    now.x
+                );
+                assert!(
+                    dscale < 0.02,
+                    "slot {index} scale jumped by {dscale:.4} at pointer={x:.2}"
+                );
+            }
+            if moved_any {
+                subpixel_changes += 1;
+            }
+            prev = next;
+            x += step;
+        }
+        assert!(
+            subpixel_changes > 500,
+            "expected continuous sub-pixel updates, got {subpixel_changes}"
+        );
+    }
+
+    #[test]
+    fn magnification_ramps_smoothly_across_whole_edge_lane_boundaries() {
+        let big = Piece {
+            width: 112.0,
+            height: 120.0,
+            lane: Lane::Center,
+            ..icon()
+        };
+        let pieces = [big, big, big];
+        let base = Sizing {
+            image: 96.0,
+            ..sizing()
+        };
+        let span = Span {
+            start: 0.0,
+            end: 800.0,
+            whole: true,
+        };
+        let at_rest = lay_out(&pieces, &base, span);
+        let lane_left = at_rest.slots[0].x;
+
+        let mut prev = lay_out(
+            &pieces,
+            &Sizing {
+                pointer: Some(lane_left - 200.0),
+                ..base
+            },
+            span,
+        );
+        let mut x = lane_left - 199.0;
+        while x <= lane_left + 10.0 {
+            let next = lay_out(
+                &pieces,
+                &Sizing {
+                    pointer: Some(x),
+                    ..base
+                },
+                span,
+            );
+            for (index, (was, now)) in prev.slots.iter().zip(&next.slots).enumerate() {
+                let dscale = (now.scale - was.scale).abs();
+                assert!(
+                    dscale < 0.03,
+                    "slot {index} scale popped by {dscale:.4} entering lane at pointer={x:.1}"
+                );
+            }
+            prev = next;
+            x += 1.0;
+        }
     }
 }

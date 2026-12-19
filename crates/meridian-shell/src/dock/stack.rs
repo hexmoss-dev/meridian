@@ -150,12 +150,12 @@ fn icons_of(path: &Path, folder: bool) -> Vec<String> {
 }
 
 impl Row {
-    pub(super) fn folder_uris() -> Vec<String> {
-        let settings = Self::settings();
+    pub(super) fn folder_uris(&self) -> Vec<String> {
+        let settings = self.settings();
         let mut uris: Vec<String> = Vec::new();
-        for uri in settings.folders {
-            if !uris.contains(&uri) {
-                uris.push(uri);
+        for uri in &settings.folders {
+            if !uris.contains(uri) {
+                uris.push(uri.clone());
             }
         }
         if settings.show_downloads

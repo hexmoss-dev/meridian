@@ -71,14 +71,14 @@ impl Row {
         let (x, y) = self.in_dock_terms(x, y);
         let laid = self.laid();
         let rest = self.sizing().rest();
-        let half = (Self::image_size() * rest).round() / 2.0;
+        let half = (self.image_size() * rest).round() / 2.0;
         let grab = self
             .row
             .iter()
             .zip(&laid.slots)
             .find(|(item, _)| item.key == key)
             .map_or((0.0, 0.0), |(item, slot)| {
-                let (middle_x, middle_y) = Self::icon_middle_of(item, slot, &laid);
+                let (middle_x, middle_y) = self.icon_middle_of(item, slot, &laid);
                 let at_rest = rest / slot.scale.max(f32::EPSILON);
                 (
                     ((x - middle_x) * at_rest).clamp(-half, half),
@@ -134,7 +134,7 @@ impl Row {
         else {
             return;
         };
-        let (middle_x, middle_y) = Self::icon_middle_of(item, slot, &laid);
+        let (middle_x, middle_y) = self.icon_middle_of(item, slot, &laid);
         let count = self.landing.as_ref().map_or(0, |landing| landing.count + 1);
         self.landing = Some(Landing {
             key: key.to_owned(),
@@ -143,10 +143,10 @@ impl Row {
         });
     }
 
-    fn icon_middle_of(item: &Item, slot: &Slot, laid: &Laid) -> (f32, f32) {
-        let (image, factor) = (Self::image_size(), Self::factor());
+    fn icon_middle_of(&self, item: &Item, slot: &Slot, laid: &Laid) -> (f32, f32) {
+        let (image, factor) = (self.image_size(), self.factor());
         let (width, height) = item.size(image, factor);
-        let bottom = Self::height(laid) - Self::row_below() - layout::PLATE_PADDING;
+        let bottom = self.height(laid) - self.row_below() - layout::PLATE_PADDING;
         let top = bottom - height * slot.scale;
         (
             slot.x + width * slot.scale / 2.0,
@@ -208,7 +208,7 @@ impl Row {
         let on_trash = self.over_item(x, Kind::Trash);
         match dropped {
             DropData::Text(key) => {
-                if crate::apps::find(&key).is_none() || !Self::has_applet("apps") {
+                if crate::apps::find(&key).is_none() || !self.has_applet("apps") {
                     self.gap = None;
                     return;
                 }
@@ -280,7 +280,7 @@ impl Row {
     /// row, falls on; one running and not pinned, let go past them, stays
     /// so.
     fn drop_app(&self, id: &str, x: f32) {
-        if !Self::has_applet("apps") {
+        if !self.has_applet("apps") {
             return;
         }
         let mut ids = apps::pinned();
@@ -318,7 +318,7 @@ impl Row {
 
     fn over_item(&self, x: f32, kind: Kind) -> bool {
         let laid = self.laid();
-        let (image, factor) = (Self::image_size(), Self::factor());
+        let (image, factor) = (self.image_size(), self.factor());
         self.row.iter().zip(&laid.slots).any(|(item, slot)| {
             let (width, _) = item.size(image, factor);
             item.kind == kind && (slot.x..slot.x + width * slot.scale).contains(&x)
@@ -327,7 +327,7 @@ impl Row {
 
     fn over_trash(&self, x: f32) -> bool {
         let laid = self.laid();
-        let (image, factor) = (Self::image_size(), Self::factor());
+        let (image, factor) = (self.image_size(), self.factor());
         self.row
             .iter()
             .zip(&laid.slots)
@@ -340,7 +340,7 @@ impl Row {
 
     fn app_at(&self, x: f32) -> Option<String> {
         let laid = self.laid();
-        let (image, factor) = (Self::image_size(), Self::factor());
+        let (image, factor) = (self.image_size(), self.factor());
         self.row
             .iter()
             .zip(&laid.slots)
@@ -354,7 +354,7 @@ impl Row {
     }
 
     fn after_apps(&self) -> Gap {
-        let placed = Self::applets();
+        let placed = self.applets();
         let last_app = self
             .row
             .iter()
@@ -391,12 +391,12 @@ impl Row {
     /// would be without the gaps, so that a gap opening does not move where
     /// it is. Nowhere without the apps on the dock.
     pub(super) fn drop_place(&self, x: f32, id: &str) -> Option<(usize, Gap)> {
-        if !Self::has_applet("apps") {
+        if !self.has_applet("apps") {
             return None;
         }
         let laid = self.laid();
         let after_apps = self.after_apps();
-        let (image, factor) = (Self::image_size(), Self::factor());
+        let (image, factor) = (self.image_size(), self.factor());
         let (mut apart, mut before, mut next) = (0.0, 0, None);
         for (item, slot) in self.row.iter().zip(&laid.slots) {
             apart += slot.gap;
@@ -453,7 +453,7 @@ impl Row {
         item: &Item,
         grown: f32,
     ) -> impl Fn(&DragPreview) -> View<Message> + 'static {
-        let (image, factor) = (Self::image_size(), Self::factor());
+        let (image, factor) = (self.image_size(), self.factor());
         let rest = self.sizing().rest();
         let size = (image * rest).round();
         let room = (size * (grown - 1.0)).ceil().max(0.0);
