@@ -1,7 +1,30 @@
 # Installing
 
-Meridian is built from source with Cargo and installed with `just`. There are no
-releases or packages yet.
+Fedora packages are built from tagged releases in the
+[`sachesi/meridian`](https://copr.fedorainfracloud.org/coprs/sachesi/meridian/)
+Copr repository:
+
+    sudo dnf copr enable sachesi/meridian
+    sudo dnf install meridian
+
+On other distributions, Meridian is built from source with Cargo and installed
+with `just`.
+
+## Requirements
+
+- A GPU with a Vulkan 1.3 driver supporting dmabuf format modifiers: AMD GCN
+  1.0+ on `amdgpu` (RADV), Intel Gen 9+ Skylake onward (ANV), NVIDIA Maxwell+
+  on recent drivers or Turing+ on NVK, or mobile GPUs with Vulkan 1.3 Mesa
+  drivers (Adreno 6xx+ Turnip, Mali CSF PanVK). Older GPUs without Vulkan 1.3
+  (Intel Ivy Bridge to Broadwell, pre-GCN AMD, legacy NVIDIA Kepler, Raspberry
+  Pi 4) fall back to CPU rendering via Mesa lavapipe over shared memory, which
+  works for headless testing and quick VM trials, not for daily desktop use.
+- Linux with systemd, logind, DRM/KMS, and PipeWire: session parts run as
+  systemd user units, apps run in per-app scopes, and PipeWire handles audio,
+  cameras, and screen sharing.
+- Optional newer stack: Linux 6.15+ for `dmem` VRAM priority, Flatpak 1.16+
+  for `wp_security_context_v1` sandbox tagging, and Vulkan Video or V4L2 for
+  hardware video encoding and decoding (CPU `openh264` fallback).
 
 ## What the build needs
 

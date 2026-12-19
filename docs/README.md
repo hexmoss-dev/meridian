@@ -58,6 +58,6 @@ and install it, how to use it, how its parts fit together, and how to extend it.
   they are drawn with. They are an mdBook site; `mdbook build docs/hig` writes
   it to `target/hig`.
 - [The toolkit book](toolkit-book/src/introduction.md): writing an app on
-  Meridian's toolkit, from a counter to an address book. It is an mdBook site
-  beside the guidelines; `mdbook build docs/toolkit-book` writes it to
-  `target/toolkit-book`.
+  Meridian's toolkit, from a countdown timer to a two-pane notes app. It is an
+  mdBook site beside the guidelines; `mdbook build docs/toolkit-book` writes it
+  to `target/toolkit-book`.

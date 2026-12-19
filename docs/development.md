@@ -1,6 +1,6 @@
 # Development
 
-[CONTRIBUTING.md](../CONTRIBUTING.md) lists where each program lives in the
+[CONTRIBUTING.md](https://github.com/meridian-de/meridian/blob/main/CONTRIBUTING.md) lists where each program lives in the
 source tree and what a change needs before it goes in. This page adds how the
 pieces are tested and how to work on them.
 
@@ -274,7 +274,7 @@ holds for them.
   `security::unsandboxed`, so sandboxed clients never see them. A new global
   of that kind that skips it is a sandbox escape.
 - Problems that could let a password or a session reach someone else go to
-  [SECURITY.md](../SECURITY.md), not the issue tracker.
+  [SECURITY.md](https://github.com/meridian-de/meridian/blob/main/SECURITY.md), not the issue tracker.
 
 ## Meridian's protocols
 
