@@ -77,6 +77,7 @@ Requires:       vulkan-loader%{?_isa}
 
 Recommends:     %{name}-stream%{?_isa} = %{version}-%{release}
 Recommends:     NetworkManager
+Recommends:     agora
 Recommends:     blink
 Recommends:     bluez
 Recommends:     caret
