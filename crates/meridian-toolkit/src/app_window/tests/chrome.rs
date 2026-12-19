@@ -2465,3 +2465,164 @@ fn window_buttons_hide_maximize_when_non_maximizable_but_keep_restore_when_maxim
     );
     assert!(find_key(&maximized_non_max, Key::of("window-restore-symbolic")).is_some());
 }
+
+#[test]
+fn flush_docked_sidebar_fills_edge_has_divider_no_shadow_and_aligns_buttons() {
+    use meridian_style::{Choices, Style};
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let scale = 1.5;
+    let style = Style::new(Choices {
+        corner_scale: scale,
+        shadows: true,
+        floating_sidebar: false,
+        ..Choices::default()
+    });
+    let mut win = AppWindow::on_run(None, About::default(), &noop_run());
+    win.set_floating_sidebar(false);
+    win.update(AppWindowMessage::Sized(1100.0, 600.0));
+    win.update(AppWindowMessage::Layout(ButtonLayout::parse(
+        "close,minimize,maximize:",
+    )));
+    let body = Body::sidebar(
+        scroll(Axis::Down, empty().min_size(0.0, 1200.0))
+            .expand()
+            .key("side-scroll"),
+        Page::new(empty::<()>().expand()).title("Appearance"),
+    )
+    .info(
+        scroll(Axis::Down, empty().min_size(0.0, 1200.0))
+            .expand()
+            .key("info-scroll"),
+    );
+    let surface = win.managed_window(
+        Key::of("flush"),
+        WindowOptions::default(),
+        body,
+        noop_run(),
+        Rc::new(|| {}),
+        scale,
+    );
+    let root = drawn(surface.into_root().styled_in(&style), 1100.0, 600.0);
+
+    let (sidebar, sx, sy) = find_key(&root, Key::of("sidebar")).expect("sidebar");
+    assert!(sx.abs() < 0.5 && sy.abs() < 0.5, "sidebar at ({sx}, {sy})");
+    assert!((sidebar.place.height - 600.0).abs() < 0.5);
+    assert_eq!(sidebar.look.radii, [0.0; 4]);
+    assert!(sidebar.look.border.is_none());
+    assert!(sidebar.look.box_shadow.is_none());
+
+    let (_, page_x, _) = find_key(&root, Key::of("page")).expect("page");
+    assert!(
+        (page_x - sidebar.place.width).abs() < 0.5,
+        "page_x={page_x} must touch sidebar width {}",
+        sidebar.place.width
+    );
+
+    let (divider, div_x, div_y) =
+        find_key(sidebar, Key::of("sidebar-divider")).expect("left divider");
+    assert!((div_x - (sidebar.place.width - 1.0)).abs() < 0.5 && div_y.abs() < 0.5);
+    assert!((divider.place.width - 1.0).abs() < 0.5 && (divider.place.height - 600.0).abs() < 0.5);
+    assert_eq!(divider.look.fill, Some(style.sidebar.rim.into()));
+
+    let (panel_top, _, top_y) = find_key(&root, Key::of("panel-top")).expect("panel-top");
+    let (toolbar, _, _) = find_key(&root, Key::of("toolbar")).expect("toolbar");
+    let panel_center = top_y + panel_top.place.height / 2.0;
+    let toolbar_center = toolbar.place.height / 2.0;
+    assert!(
+        (panel_center - toolbar_center).abs() < 0.5,
+        "panel_center={panel_center} must match toolbar_center={toolbar_center}"
+    );
+
+    let (info, ix, iy) = find_key(&root, Key::of("info")).expect("info sidebar");
+    assert!((ix + info.place.width - 1100.0).abs() < 0.5 && iy.abs() < 0.5);
+    assert!((info.place.height - 600.0).abs() < 0.5);
+    assert!(info.look.box_shadow.is_none());
+    let (_, info_div_x, _) = find_key(info, Key::of("sidebar-divider")).expect("info divider");
+    assert!(
+        (info_div_x - ix).abs() < 0.5,
+        "info divider must sit at inner left edge: div={info_div_x}, info_x={ix}"
+    );
+}
+
+#[test]
+fn flush_narrow_overlay_sidebar_and_list_panel_follow_mode() {
+    use meridian_style::{Choices, Style};
+
+    // In narrow mode the toolbar's toggle button also carries key("sidebar"),
+    // so locate the modal sidebar panel directly.
+    fn find_modal_sidebar<M>(
+        node: &crate::tree::Node<M>,
+    ) -> Option<(&crate::tree::Node<M>, f32, f32)> {
+        if node.key == Some(Key::of("sidebar")) && node.handlers.modal() {
+            return Some((node, node.place.x, node.place.y));
+        }
+        for child in &node.children {
+            if let Some((found, x, y)) = find_modal_sidebar(child) {
+                return Some((found, node.place.x + x, node.place.y + y));
+            }
+        }
+        None
+    }
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let style = Style::new(Choices {
+        shadows: true,
+        floating_sidebar: false,
+        ..Choices::default()
+    });
+    let mut win = AppWindow::on_run(None, About::default(), &noop_run());
+    win.set_floating_sidebar(false);
+    win.update(AppWindowMessage::Sized(420.0, 600.0));
+    win.update(AppWindowMessage::Sidebar);
+    let overlay_surface = win.managed_window(
+        Key::of("narrow-flush"),
+        WindowOptions::default(),
+        Body::sidebar(
+            empty().expand(),
+            Page::new(empty::<()>().expand()).title("Narrow"),
+        ),
+        noop_run(),
+        Rc::new(|| {}),
+        style.corner_scale,
+    );
+    let overlay_root = drawn(overlay_surface.into_root().styled_in(&style), 420.0, 600.0);
+    let (sidebar, sx, sy) = find_modal_sidebar(&overlay_root).expect("modal overlay sidebar");
+    assert!(
+        sx.abs() < 0.5 && sy.abs() < 0.5,
+        "overlay sidebar at ({sx}, {sy})"
+    );
+    assert!((sidebar.place.height - 600.0).abs() < 0.5);
+    assert_eq!(sidebar.look.radii, [0.0; 4]);
+    assert!(sidebar.handlers.modal());
+    assert!(
+        sidebar.look.box_shadow.is_some(),
+        "narrow overlay sidebar must cast card shadow when shadows are enabled"
+    );
+    assert!(
+        sidebar.place.width <= 420.0 - 48.0,
+        "narrow flush sidebar must leave scrim room: width={}",
+        sidebar.place.width
+    );
+
+    win.update(AppWindowMessage::Sized(960.0, 600.0));
+    let list_surface = win.managed_window(
+        Key::of("list-flush"),
+        WindowOptions::default(),
+        Body::list(
+            label("Threads"),
+            Some(Page::new(label("Open")).title("Detail")),
+            "back",
+        ),
+        noop_run(),
+        Rc::new(|| {}),
+        style.corner_scale,
+    );
+    let list_root = drawn(list_surface.into_root().styled_in(&style), 960.0, 600.0);
+    let (list_panel, lx, ly) = find_key(&list_root, Key::of("list-panel")).expect("list panel");
+    assert!(lx.abs() < 0.5 && ly.abs() < 0.5);
+    assert!((list_panel.place.height - 600.0).abs() < 0.5);
+    assert_eq!(list_panel.look.radii, [0.0; 4]);
+    assert!(list_panel.look.box_shadow.is_none());
+    assert!(find_key(list_panel, Key::of("sidebar-divider")).is_some());
+}

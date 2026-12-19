@@ -583,6 +583,12 @@ impl Appearance {
                 tr!("surface-shadows"),
                 tr!("cards-sidebars-bars-and-menus-cast-a-soft-shadow"),
             ),
+            config::switch::<groups::Appearance>(
+                |appearance| &mut appearance.floating_sidebar,
+                "floating-sidebar",
+                tr!("floating-sidebar"),
+                tr!("sidebars-float-inset-from-window-edges"),
+            ),
         ];
         section("").rows(rows).key("schedule").into()
     }
@@ -1588,6 +1594,8 @@ mod tests {
     fn layout_section_renders_density_and_submenus_rows() {
         let mut app = AppDriver::new(|sender| Settings::new(sender, None));
         app.send(Shown::Show("appearance".to_owned()));
+        assert!(app.shows("Shadows"));
+        assert!(app.shows("Floating Sidebar"));
         assert!(app.shows("Layout"));
         assert!(app.shows("Density"));
         assert!(app.shows("Submenus"));

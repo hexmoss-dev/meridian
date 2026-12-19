@@ -88,7 +88,10 @@ tinted, with a thin rim. Under Shell on the Appearance page:
 
 Under Surfaces on the Appearance page, opaque surfaces (windows, sidebars,
 cards and menus) are tinted slightly with the accent by default at 50%
-strength, and soft surface shadows are on by default.
+strength, soft surface shadows are on by default, and **Floating Sidebar**
+(on by default) floats sidebars inset from the window edges with rounded
+corners. Turning Floating Sidebar off docks sidebars flush full-height
+against the window edge with a 1 px inner divider.
 
 ## Windows
 

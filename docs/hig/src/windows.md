@@ -92,9 +92,12 @@ again.
 An app with a few areas, as Settings has its pages, shows them in a
 **sidebar**. An app whose content is a list of things, as conversations or
 contacts, shows the list in a **list panel**, and what is open from it beside
-it. Either stands at the window's side as a panel
+it. By default, either stands at the window's side as a panel
 {{#include values.txt:panel-radius}} round, floating
-{{#include values.txt:panel-inset}} in from the window's edges:
+{{#include values.txt:panel-inset}} in from the window's edges. When
+Floating Sidebar is turned off in Settings, panels dock flush full-height
+against the window edge with square inner corners and a 1 px hairline divider
+along the inner edge:
 
 {{#include values.txt:panel-widths}}
 

@@ -2227,6 +2227,9 @@ pub struct Appearance {
     pub density: Density,
     /// How submenus open: cascading popups beside the parent or slide-in pages.
     pub submenus: Submenus,
+    /// Sidebars float inset from window edges with rounded corners; off docks
+    /// them flush full-height against the window edge.
+    pub floating_sidebar: bool,
 }
 
 impl Default for Appearance {
@@ -2243,6 +2246,7 @@ impl Default for Appearance {
             simple_corners: false,
             density: Density::Default,
             submenus: Submenus::Cascading,
+            floating_sidebar: true,
         }
     }
 }

@@ -708,6 +708,18 @@ fn surfaces_shadows_can_be_turned_off() {
 }
 
 #[test]
+fn floating_sidebar_can_be_turned_off() {
+    let settings = settings();
+    assert!(appearance(&settings).floating_sidebar);
+    settings.click_on(Role::ToggleButton, "Floating Sidebar");
+    wait_until("flush sidebar", || !appearance(&settings).floating_sidebar);
+    settings.click_on(Role::ToggleButton, "Floating Sidebar");
+    wait_until("floating sidebar", || {
+        appearance(&settings).floating_sidebar
+    });
+}
+
+#[test]
 fn corners_by_steps_and_simple() {
     let settings = settings();
     let corners = || appearance(&settings).corners;

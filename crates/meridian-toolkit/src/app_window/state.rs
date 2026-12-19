@@ -23,7 +23,7 @@ impl AppWindow {
             panel
         } else {
             panel
-                .min((width - 2.0 * self.inset() - MIN_SCRIM_GAP).max(0.0))
+                .min((width - 2.0 * self.panel_inset() - MIN_SCRIM_GAP).max(0.0))
                 .round()
         }
     }
@@ -62,7 +62,7 @@ impl AppWindow {
         if self.narrow() || self.docked_sidebar_hidden() {
             return 0.0;
         }
-        let inset = self.inset();
+        let inset = self.panel_inset();
         if self.has_sidebar.get() {
             self.sidebar_width_for(width) + inset
         } else if self.has_list.get() {
@@ -298,7 +298,7 @@ impl AppWindow {
         info_hidden_default: bool,
         controlled_info: Option<bool>,
     ) -> Rooms {
-        let inset = self.inset();
+        let inset = self.panel_inset();
         let narrow = self.narrow();
         let sidebar = self.floating_panel_width(self.sidebar_width_for(width), width, !narrow);
         let list = self.list_width_for(width);
@@ -356,13 +356,25 @@ impl AppWindow {
                 width,
                 self.left_room_for(width),
                 self.info_width_for(width),
-                self.inset(),
+                self.panel_inset(),
             )
         })
     }
 
     pub(super) fn inset(&self) -> f32 {
         self.inset.get()
+    }
+
+    pub(super) fn floating_sidebar(&self) -> bool {
+        self.floating_sidebar.get()
+    }
+
+    pub(super) fn panel_inset(&self) -> f32 {
+        if self.floating_sidebar.get() {
+            self.inset()
+        } else {
+            0.0
+        }
     }
 
     pub(super) fn bottom_bar_inset(&self) -> f32 {

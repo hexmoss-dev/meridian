@@ -326,6 +326,7 @@ mod settings {
             Some("large")
         );
         assert_eq!(get::<bool>(&appearance["simple-corners"]), Some(false));
+        assert_eq!(get::<bool>(&appearance["floating-sidebar"]), Some(true));
         assert_eq!(
             get::<bool>(&namespaces["io.github.meridian_de.surfaces"]["shadows"]),
             Some(true)

@@ -187,6 +187,7 @@ pub struct AppWindow {
     sidebar_bounds: Cell<Option<(f32, f32)>>,
     info_bounds: Cell<Option<(f32, f32)>>,
     inset: Cell<f32>,
+    floating_sidebar: Cell<bool>,
     bottom_clearance: Cell<f32>,
     shown: Option<Shown>,
     scale: f32,
@@ -405,6 +406,7 @@ impl AppWindow {
             sidebar_bounds: Cell::new(None),
             info_bounds: Cell::new(None),
             inset: Cell::new(INSET),
+            floating_sidebar: Cell::new(true),
             bottom_clearance: Cell::new(0.0),
             shown: None,
             scale: 1.0,
@@ -477,6 +479,10 @@ impl AppWindow {
 
     pub(crate) fn set_fixed_size(&self, fixed: bool) {
         self.fixed_size.set(fixed);
+    }
+
+    pub(crate) fn set_floating_sidebar(&self, floating: bool) {
+        self.floating_sidebar.set(floating);
     }
 
     pub(crate) fn geometry(&self) -> Option<WindowGeometry> {

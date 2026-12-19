@@ -250,44 +250,39 @@ impl<M: Clone + 'static> Chrome<'_, M> {
 
     #[track_caller]
     fn panel_of(
+        &self,
         top: Option<View<M>>,
         mut content: View<M>,
         width: f32,
         floating: bool,
         start: bool,
-        inset: f32,
     ) -> View<M> {
-        clear_panel_scroll_corners(&mut content, top.is_none(), true);
+        let window_inset = self.window.inset();
+        let floating_sidebar = self.window.floating_sidebar();
+        let scroll_corner = if floating_sidebar {
+            crate::view::CornerClearance::Panel
+        } else if start {
+            crate::view::CornerClearance::None
+        } else {
+            crate::view::CornerClearance::Scaled(meridian_style::WINDOW_RADIUS)
+        };
+        clear_panel_scroll_corners(&mut content, top.is_none(), true, scroll_corner);
         let content = if top.is_some() {
             content
         } else {
-            add_vertical_margin(content, PANEL_TOP, 0.0)
+            let top_pad = if floating_sidebar {
+                PANEL_TOP
+            } else {
+                PANEL_TOP + window_inset
+            };
+            add_vertical_margin(content, top_pad, 0.0)
         };
-        let panel: View<M> = crate::column![..top, content.expand()]
-            .fixed_width(width)
-            .expand_height()
-            .radius_within(meridian_style::WINDOW_RADIUS, inset)
-            .clip()
-            .into();
+        let panel = build_panel_box(top, content, width, start, window_inset, floating_sidebar);
+        let margin = panel_margin(start, window_inset, floating_sidebar);
         panel
-            .styled(move |look, style| {
-                controls::part(look, style, Tier::Card, style.sidebar);
-                // Docked, it floats beside the page as the toolbar's pills
-                // do and casts their shadow; over the page, the cards'.
-                if !floating {
-                    look.box_shadow = style
-                        .shadows_enabled
-                        .then(|| controls::cast(style.shadows.bar));
-                    look.glass = None;
-                }
-            })
+            .styled(move |look, style| style_panel(look, style, floating, floating_sidebar))
             .input_region()
-            .margin(Insets {
-                top: inset,
-                right: if start { 0.0 } else { inset },
-                bottom: inset,
-                left: if start { inset } else { 0.0 },
-            })
+            .margin(margin)
             .align(if start { Align::Start } else { Align::End }, Align::Fill)
     }
 
@@ -309,9 +304,9 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         } else {
             sidebar
         };
-        let inset = self.window.inset();
-        let panel = Self::panel_of(top, rows, width, narrow, true, inset);
-        let panel = slid(panel, docked || out, -(width + inset));
+        let panel_inset = self.window.panel_inset();
+        let panel = self.panel_of(top, rows, width, narrow, true);
+        let panel = slid(panel, docked || out, -(width + panel_inset));
         let panel = if out {
             let panel = away.clone().attach_shortcut(panel, "Escape");
             let panel = away.clone().attach_shortcut(panel, SIDEBAR_KEY);
@@ -364,7 +359,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         left_room: f32,
     ) -> View<M> {
         let docked = !narrow && left_room > 0.0;
-        let inset = self.window.inset();
+        let panel_inset = self.window.panel_inset();
         let (base, panel_content, top) = if narrow {
             let has_detail = page.is_some();
             // Build the visible detail page before the off-screen list header
@@ -411,8 +406,8 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             let detail = crossfade_keyed_page(detail, page_key, "detail-stack");
             (detail, list, top)
         };
-        let panel = Self::panel_of(top, panel_content, width, false, true, inset);
-        let panel = slid(panel, docked, -(width + inset));
+        let panel = self.panel_of(top, panel_content, width, false, true);
+        let panel = slid(panel, docked, -(width + panel_inset));
         crate::overlay![
             crate::overlay![base]
                 .margin(Insets {
@@ -476,18 +471,11 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         out: bool,
         away: Sink<M>,
     ) -> [View<M>; 2] {
-        let inset = self.window.inset();
-        let panel = Self::panel_of(
-            self.info_top(!docked, &away),
-            info,
-            width,
-            !docked,
-            false,
-            inset,
-        );
-        let panel = slid(panel, shown, width + inset);
+        let panel_inset = self.window.panel_inset();
+        let panel = self.panel_of(self.info_top(!docked, &away), info, width, !docked, false);
+        let panel = slid(panel, shown, width + panel_inset);
         let panel = if shown {
-            panel.slide_fade_transition(SLIDE, width + inset, 0.0)
+            panel.slide_fade_transition(SLIDE, width + panel_inset, 0.0)
         } else {
             panel
         };
@@ -631,7 +619,12 @@ fn add_vertical_margin<M>(mut view: View<M>, top: f32, bottom: f32) -> View<M> {
     view
 }
 
-fn clear_panel_scroll_corners<M>(view: &mut View<M>, at_top: bool, at_bottom: bool) {
+fn clear_panel_scroll_corners<M>(
+    view: &mut View<M>,
+    at_top: bool,
+    at_bottom: bool,
+    corner: crate::view::CornerClearance,
+) {
     let is_default = |corner| {
         matches!(
             corner,
@@ -643,33 +636,103 @@ fn clear_panel_scroll_corners<M>(view: &mut View<M>, at_top: bool, at_bottom: bo
         crate::view::Kind::Scroll(scroll) if scroll.axis == Axis::Down => {
             if is_default(scroll.bar_ends.start_corner) {
                 scroll.bar_ends.start_corner = if at_top {
-                    crate::view::CornerClearance::Panel
+                    corner
                 } else {
                     crate::view::CornerClearance::None
                 };
             }
             if at_bottom && is_default(scroll.bar_ends.end_corner) {
-                scroll.bar_ends.end_corner = crate::view::CornerClearance::Panel;
+                scroll.bar_ends.end_corner = corner;
             }
         }
         crate::view::Kind::Overlay(children) => {
             for child in children {
-                clear_panel_scroll_corners(child, at_top, at_bottom);
+                clear_panel_scroll_corners(child, at_top, at_bottom, corner);
             }
         }
         crate::view::Kind::Boxed(boxed) if boxed.axis == Axis::Down => {
             let len = boxed.children.len();
             if let Some(first) = boxed.children.first_mut() {
-                clear_panel_scroll_corners(first, at_top, at_bottom && len == 1);
+                clear_panel_scroll_corners(first, at_top, at_bottom && len == 1, corner);
             }
             if len > 1
                 && let Some(last) = boxed.children.last_mut()
             {
-                clear_panel_scroll_corners(last, false, at_bottom);
+                clear_panel_scroll_corners(last, false, at_bottom, corner);
             }
         }
         _ => {}
     }
+}
+
+#[track_caller]
+fn build_panel_box<M>(
+    top: Option<View<M>>,
+    content: View<M>,
+    width: f32,
+    start: bool,
+    window_inset: f32,
+    floating_sidebar: bool,
+) -> View<M> {
+    if floating_sidebar {
+        return crate::column![..top, content.expand()]
+            .fixed_width(width)
+            .expand_height()
+            .radius_within(meridian_style::WINDOW_RADIUS, window_inset)
+            .clip()
+            .into();
+    }
+    let divider = empty()
+        .min_size(1.0, 0.0)
+        .styled(|look, style| {
+            look.fill = Some(style.sidebar.rim.into());
+        })
+        .align(if start { Align::End } else { Align::Start }, Align::Fill)
+        .hidden_from_access()
+        .key("sidebar-divider");
+    crate::overlay![crate::column![..top, content.expand()].expand(), divider]
+        .fixed_width(width)
+        .expand_height()
+        .clip()
+        .into()
+}
+
+fn panel_margin(start: bool, window_inset: f32, floating_sidebar: bool) -> Insets {
+    if !floating_sidebar {
+        return Insets::default();
+    }
+    Insets {
+        top: window_inset,
+        right: if start { 0.0 } else { window_inset },
+        bottom: window_inset,
+        left: if start { window_inset } else { 0.0 },
+    }
+}
+
+fn style_panel(
+    look: &mut crate::view::Look,
+    style: &meridian_style::Style,
+    floating: bool,
+    floating_sidebar: bool,
+) {
+    if floating_sidebar {
+        controls::part(look, style, Tier::Card, style.sidebar);
+        // Docked, it floats beside the page as the toolbar's pills
+        // do and casts their shadow; over the page, the cards'.
+        if !floating {
+            look.box_shadow = style
+                .shadows_enabled
+                .then(|| controls::cast(style.shadows.bar));
+            look.glass = None;
+        }
+        return;
+    }
+    look.fill = Some(style.sidebar.background.into());
+    look.foreground = Some(style.sidebar.foreground.into());
+    look.border = None;
+    look.glass = None;
+    look.box_shadow =
+        (floating && style.shadows_enabled).then(|| controls::cast(style.shadows.card));
 }
 
 #[track_caller]

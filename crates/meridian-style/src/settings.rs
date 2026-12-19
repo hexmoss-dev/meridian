@@ -52,6 +52,7 @@ pub fn choices(
         shadows: surfaces.shadows,
         density: density_of(appearance.density),
         inline_submenus: appearance.submenus == Submenus::Inline,
+        floating_sidebar: appearance.floating_sidebar,
     }
 }
 
@@ -131,7 +132,7 @@ const MERIDIAN_GLASS: &str = "io.github.meridian_de.glass";
 const MERIDIAN_MOTION: &str = "io.github.meridian_de.motion";
 const MERIDIAN_PANEL: &str = "io.github.meridian_de.panel";
 const MERIDIAN_SURFACES: &str = "io.github.meridian_de.surfaces";
-const LOOK_KEYS: [&str; 23] = [
+const LOOK_KEYS: [&str; 24] = [
     "color-scheme",
     "accent-color",
     "font-name",
@@ -147,6 +148,7 @@ const LOOK_KEYS: [&str; 23] = [
     "simple-corners",
     "density",
     "submenus",
+    "floating-sidebar",
     "enabled",
     "clarity",
     "refraction",
@@ -584,7 +586,7 @@ impl Portal {
                 byte(red) << 16 | byte(green) << 8 | byte(blue)
             });
         let (corner_scale, simple_corners) = self.corners(fallback);
-        let (density, inline_submenus) = self.layout();
+        let (density, inline_submenus, floating_sidebar) = self.layout();
         let (surface_tint, shadows) = self.surfaces(fallback);
         let glass = self.glass(fallback);
         Choices {
@@ -601,13 +603,14 @@ impl Portal {
             shadows,
             density,
             inline_submenus,
+            floating_sidebar,
             ..defaults
         }
     }
 
-    fn layout(&self) -> (Density, bool) {
+    fn layout(&self) -> (Density, bool, bool) {
         if !self.has_meridian_appearance() {
-            return (Density::Default, false);
+            return (Density::Default, false, true);
         }
         let defaults = Appearance::default();
         let density = self
@@ -628,7 +631,15 @@ impl Portal {
                     .find(|submenus| submenus.name() == told)
             })
             .unwrap_or(defaults.submenus);
-        (density_of(density), submenus == Submenus::Inline)
+        let floating_sidebar = self
+            .value(MERIDIAN_APPEARANCE, "floating-sidebar")
+            .and_then(|value| bool::try_from(value).ok())
+            .unwrap_or(defaults.floating_sidebar);
+        (
+            density_of(density),
+            submenus == Submenus::Inline,
+            floating_sidebar,
+        )
     }
 
     fn corners(&self, fallback: &Store) -> (f32, bool) {
@@ -957,6 +968,7 @@ mod tests {
             simple_corners: true,
             density: ConfigDensity::Compact,
             submenus: Submenus::Inline,
+            floating_sidebar: false,
             ..Appearance::default()
         };
         let chosen = choices(&appearance, &wallpaper, &glass, &surfaces);
@@ -965,6 +977,7 @@ mod tests {
         assert!(chosen.corner_scale.abs() < f32::EPSILON && chosen.simple_corners);
         assert_eq!(chosen.density, crate::Density::Compact);
         assert!(chosen.inline_submenus);
+        assert!(!chosen.floating_sidebar);
         assert!(chosen.glass);
         assert!((chosen.glass_tint - meridian_accent::glass_tint(0.5)).abs() < 1e-6);
         assert!((chosen.surface_tint - meridian_accent::surface_tint(0.5)).abs() < 1e-6);
@@ -1448,6 +1461,15 @@ mod tests {
             .choices_with(&store);
         assert!((chosen.corner_scale - 1.5).abs() < f32::EPSILON);
         assert!(!chosen.simple_corners);
+        assert!(chosen.floating_sidebar);
+
+        let flush: HashMap<String, OwnedValue> = HashMap::from([(
+            "floating-sidebar".to_owned(),
+            OwnedValue::try_from(Value::from(false)).expect("zvariant"),
+        )]);
+        let chosen_flush = Portal::of(HashMap::from([(MERIDIAN_APPEARANCE.to_owned(), flush)]))
+            .choices_with(&store);
+        assert!(!chosen_flush.floating_sidebar);
     }
 
     #[test]
