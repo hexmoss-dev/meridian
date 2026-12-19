@@ -23,6 +23,7 @@ pub(super) enum Choice {
     Close(u32),
     App(AppChoice),
     Quit,
+    ForceQuit,
     Open,
     OpenFile(String),
     EmptyTrash,
@@ -79,6 +80,13 @@ impl Row {
                 if let Some(item) = self.item(key) {
                     for window in self.windows_of(item) {
                         self.shell.wayland.close(window.id);
+                    }
+                }
+            }
+            Choice::ForceQuit => {
+                if let Some(item) = self.item(key) {
+                    for window in self.windows_of(item) {
+                        self.shell.wayland.force_close(window.id);
                     }
                 }
             }
@@ -195,15 +203,7 @@ impl Row {
                 MenuItem::new(title.clone(), chose(Choice::Focus(window.id)))
             })
             .collect();
-        let quit = if windows.len() > 1 {
-            tr!("quit-all-windows")
-        } else {
-            tr!("quit")
-        };
-        let quitting: Vec<MenuItem<Message>> = (!windows.is_empty())
-            .then(|| MenuItem::new(quit, chose(Choice::Quit)))
-            .into_iter()
-            .collect();
+        let quitting = app_quit_items(windows.len(), chose(Choice::Quit), chose(Choice::ForceQuit));
         let Some(app) = &item.app else {
             return vec![focusing, quitting];
         };
@@ -212,6 +212,21 @@ impl Row {
             chose(Choice::App(choice))
         })
     }
+}
+
+fn app_quit_items<M>(window_count: usize, quit: M, force_quit: M) -> Vec<MenuItem<M>> {
+    if window_count == 0 {
+        return Vec::new();
+    }
+    let quit_label = if window_count > 1 {
+        tr!("quit-all-windows")
+    } else {
+        tr!("quit")
+    };
+    vec![
+        MenuItem::new(quit_label, quit),
+        MenuItem::new(tr!("force-quit"), force_quit).destructive(),
+    ]
 }
 
 fn dock_menu<M: Clone + 'static>(sections: Vec<Vec<MenuItem<M>>>) -> View<M> {
@@ -318,5 +333,18 @@ mod tests {
             "program popup menu must cap long labels at {MENU_MAX_WIDTH} px, got {}",
             placed.width
         );
+    }
+
+    #[test]
+    fn app_quit_items_include_force_quit_only_when_windows_are_open() {
+        assert!(app_quit_items(0, Choice::Quit, Choice::ForceQuit).is_empty());
+
+        let single = app_quit_items(1, Choice::Quit, Choice::ForceQuit);
+        let single_labels: Vec<&str> = single.iter().map(MenuItem::label).collect();
+        assert_eq!(single_labels, ["Quit", "Force Quit"]);
+
+        let multiple = app_quit_items(3, Choice::Quit, Choice::ForceQuit);
+        let multiple_labels: Vec<&str> = multiple.iter().map(MenuItem::label).collect();
+        assert_eq!(multiple_labels, ["Quit All Windows", "Force Quit"]);
     }
 }
