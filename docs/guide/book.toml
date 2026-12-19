@@ -1,0 +1,14 @@
+[book]
+title = "Meridian Documentation"
+language = "en"
+
+[build]
+build-dir = "../../target/docs-book"
+
+[output.html]
+default-theme = "light"
+preferred-dark-theme = "coal"
+theme = "../book-theme"
+git-repository-url = "https://github.com/meridian-de/meridian"
+edit-url-template = "https://github.com/meridian-de/meridian/edit/main/docs/guide/{path}"
+site-url = "/docs/"
