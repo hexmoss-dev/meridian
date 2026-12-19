@@ -25,7 +25,6 @@ const DIALOG_WIDTH: f32 = 460.0;
 const PICKS_WIDTH: f32 = 320.0;
 const PICKS_HEIGHT: f32 = 360.0;
 const PICKS: &str = "rule-picks";
-const REFRESH_CAPS: [Option<u32>; 6] = [None, Some(30), Some(48), Some(50), Some(60), Some(90)];
 
 #[derive(Debug, Clone, PartialEq)]
 struct Rule {
@@ -210,6 +209,7 @@ pub enum Message {
     Titlebar(Option<bool>),
     Shadow(Option<bool>),
     RefreshCap(Option<u32>),
+    SeamlessRates(Rc<[u32]>),
     Pick,
     Windows(Rc<[OpenWindow]>),
     Picked(OpenWindow),
@@ -221,6 +221,7 @@ pub enum Message {
 struct Form {
     editing: Option<usize>,
     rule: Rule,
+    saved_refresh_cap: Option<u32>,
     size: (i32, i32),
     position: (i32, i32),
     windows: Option<Rc<[OpenWindow]>>,
@@ -228,14 +229,18 @@ struct Form {
 
 struct Rules {
     sender: Sender<Shown>,
+    seamless_rates: Rc<[u32]>,
     form: Option<Form>,
 }
 
 pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
-    Box::new(Rules {
+    let rules = Rules {
         sender: sender.clone(),
+        seamless_rates: Rc::from([]),
         form: None,
-    })
+    };
+    rules.query_seamless_rates();
+    Box::new(rules)
 }
 
 fn rules() -> Vec<Rule> {
@@ -257,7 +262,22 @@ fn can_save(rule: &Rule) -> bool {
 }
 
 impl Rules {
+    fn query_seamless_rates(&self) {
+        let sender = self.sender.clone();
+        meridian_loop::spawn(async move {
+            let rates = match seamless_rates().await {
+                Ok(rates) => rates,
+                Err(error) => {
+                    tracing::debug!("cannot read seamless refresh modes: {error}");
+                    Vec::new()
+                }
+            };
+            sender.send(Shown::WindowRules(Message::SeamlessRates(rates.into())));
+        });
+    }
+
     fn start_editing(&mut self, index: Option<usize>) {
+        self.query_seamless_rates();
         let all = rules();
         let editing = index.filter(|&index| index < all.len());
         let rule = editing
@@ -265,6 +285,7 @@ impl Rules {
             .unwrap_or_default();
         self.form = Some(Form {
             editing,
+            saved_refresh_cap: rule.refresh_cap,
             size: rule.size.unwrap_or((800, 600)),
             position: rule.position.unwrap_or((0, 0)),
             rule,
@@ -348,6 +369,12 @@ impl Rules {
 }
 
 impl Page for Rules {
+    fn showing(&mut self, shown: bool) {
+        if shown {
+            self.query_seamless_rates();
+        }
+    }
+
     fn update(&mut self, _: &Ui, message: &Shown) {
         let message = match message {
             Shown::WindowRules(message) => message,
@@ -361,6 +388,10 @@ impl Page for Rules {
             }
             &Message::Remove(index) => {
                 Self::remove_rule(index);
+                return;
+            }
+            Message::SeamlessRates(rates) => {
+                self.seamless_rates = Rc::clone(rates);
                 return;
             }
             Message::Pick => {
@@ -403,6 +434,7 @@ impl Page for Rules {
             }
             Message::Edit(_)
             | Message::Remove(_)
+            | Message::SeamlessRates(_)
             | Message::Pick
             | Message::Save
             | Message::Cancel => {}
@@ -447,7 +479,7 @@ impl Page for Rules {
         let groups = vec![
             rule_match_section(ui, form),
             rule_opens_section(ui, form),
-            rule_kept_section(rule),
+            rule_kept_section(rule, &self.seamless_rates, form.saved_refresh_cap),
             rule_privacy_section(rule),
         ];
         let (title, confirm) = if form.editing.is_some() {
@@ -633,49 +665,53 @@ fn rule_opens_section(ui: &Ui, form: &Form) -> View<Shown> {
         .into()
 }
 
-fn rule_kept_section(rule: &Rule) -> View<Shown> {
-    section(tr!("kept"))
-        .rows([
-            rule_flag(
-                Flag::Maximized,
-                tr!("maximized"),
-                String::new(),
-                rule.maximized,
-            ),
-            rule_flag(Flag::Above, tr!("always-on-top"), String::new(), rule.above),
-            rule_flag(
-                Flag::Sticky,
-                tr!("on-every-workspace"),
-                String::new(),
-                rule.sticky,
-            ),
-            rule_number(
-                Number::Opacity,
-                tr!("opacity"),
-                tr!("percent-2"),
-                i32::try_from(rule.opacity).unwrap_or(100),
-                Steps::new(10.0, 100.0, 5.0),
-            ),
-            either(
-                "rule:titlebar",
-                tr!("titlebar"),
-                tr!("always-or-never-the-desktop-draws"),
-                tr!("as-the-app-asks"),
-                rule.titlebar,
-                Message::Titlebar,
-            ),
-            either(
-                "rule:shadow",
-                tr!("shadow-and-corners"),
-                tr!("always-or-never-the-desktop-rounds"),
-                tr!("as-the-window-looks"),
-                rule.shadow,
-                Message::Shadow,
-            ),
-            refresh_cap_row(rule.refresh_cap),
-        ])
-        .key("kept")
-        .into()
+fn rule_kept_section(
+    rule: &Rule,
+    seamless_rates: &[u32],
+    saved_refresh_cap: Option<u32>,
+) -> View<Shown> {
+    let mut rows = vec![
+        rule_flag(
+            Flag::Maximized,
+            tr!("maximized"),
+            String::new(),
+            rule.maximized,
+        ),
+        rule_flag(Flag::Above, tr!("always-on-top"), String::new(), rule.above),
+        rule_flag(
+            Flag::Sticky,
+            tr!("on-every-workspace"),
+            String::new(),
+            rule.sticky,
+        ),
+        rule_number(
+            Number::Opacity,
+            tr!("opacity"),
+            tr!("percent-2"),
+            i32::try_from(rule.opacity).unwrap_or(100),
+            Steps::new(10.0, 100.0, 5.0),
+        ),
+        either(
+            "rule:titlebar",
+            tr!("titlebar"),
+            tr!("always-or-never-the-desktop-draws"),
+            tr!("as-the-app-asks"),
+            rule.titlebar,
+            Message::Titlebar,
+        ),
+        either(
+            "rule:shadow",
+            tr!("shadow-and-corners"),
+            tr!("always-or-never-the-desktop-rounds"),
+            tr!("as-the-window-looks"),
+            rule.shadow,
+            Message::Shadow,
+        ),
+    ];
+    if let Some(row) = refresh_cap_row(rule.refresh_cap, seamless_rates, saved_refresh_cap) {
+        rows.push(row);
+    }
+    section(tr!("kept")).rows(rows).key("kept").into()
 }
 
 fn rule_privacy_section(rule: &Rule) -> View<Shown> {
@@ -690,12 +726,35 @@ fn rule_privacy_section(rule: &Rule) -> View<Shown> {
         .into()
 }
 
-fn refresh_cap_row(value: Option<u32>) -> View<Shown> {
-    let mut values = REFRESH_CAPS.to_vec();
-    if let Some(hz) = value.filter(|&hz| hz > 0 && !values.contains(&Some(hz))) {
-        let at = values[1..].partition_point(|cap| cap.is_some_and(|v| v < hz)) + 1;
-        values.insert(at, Some(hz));
+fn refresh_cap_choices(
+    seamless_rates: &[u32],
+    current: Option<u32>,
+    saved: Option<u32>,
+) -> Option<Vec<Option<u32>>> {
+    let mut rates: Vec<u32> = seamless_rates
+        .iter()
+        .copied()
+        .chain(current)
+        .chain(saved)
+        .filter(|&hz| hz > 0)
+        .collect();
+    rates.sort_unstable();
+    rates.dedup();
+    if rates.is_empty() {
+        return None;
     }
+    let mut values = Vec::with_capacity(1 + rates.len());
+    values.push(None);
+    values.extend(rates.into_iter().map(Some));
+    Some(values)
+}
+
+fn refresh_cap_row(
+    value: Option<u32>,
+    seamless_rates: &[u32],
+    saved: Option<u32>,
+) -> Option<View<Shown>> {
+    let values = refresh_cap_choices(seamless_rates, value, saved)?;
     let labels: Vec<String> = values
         .iter()
         .map(|cap| match cap {
@@ -704,12 +763,14 @@ fn refresh_cap_row(value: Option<u32>) -> View<Shown> {
         })
         .collect();
     let at = values.iter().position(|kept| *kept == value).unwrap_or(0);
-    combo_row(tr!("refresh-rate-cap"), &labels, at, move |at| {
-        Shown::WindowRules(Message::RefreshCap(values[at]))
-    })
-    .subtitle(tr!("caps-display-refresh-seamlessly-while-active"))
-    .key("rule:refresh-cap")
-    .into()
+    Some(
+        combo_row(tr!("refresh-rate-cap"), &labels, at, move |at| {
+            Shown::WindowRules(Message::RefreshCap(values[at]))
+        })
+        .subtitle(tr!("caps-display-refresh-seamlessly-while-active"))
+        .key("rule:refresh-cap")
+        .into(),
+    )
 }
 
 fn either(
@@ -820,9 +881,84 @@ async fn open_windows() -> Result<Vec<OpenWindow>, meridian_control::AskError> {
         .map(|listed| listed.windows)
 }
 
+#[derive(Debug, Deserialize)]
+struct ListedOutputs {
+    #[serde(default)]
+    outputs: Vec<ListedOutput>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ListedOutput {
+    #[serde(default)]
+    seamless_modes: Vec<i32>,
+}
+
+fn millihertz_to_hz(millihertz: i32) -> Option<u32> {
+    if millihertz <= 0 {
+        return None;
+    }
+    let rounded = (u64::from(millihertz.cast_unsigned()) + 500) / 1000;
+    u32::try_from(rounded).ok().filter(|&hz| hz > 0)
+}
+
+fn seamless_rates_of(outputs: &[ListedOutput]) -> Vec<u32> {
+    let mut rates: Vec<u32> = outputs
+        .iter()
+        .flat_map(|output| output.seamless_modes.iter().copied())
+        .filter_map(millihertz_to_hz)
+        .collect();
+    rates.sort_unstable();
+    rates.dedup();
+    rates
+}
+
+async fn seamless_rates() -> Result<Vec<u32>, meridian_control::AskError> {
+    meridian_control::ask_json::<ListedOutputs>(&["output"])
+        .await
+        .map(|listed| seamless_rates_of(&listed.outputs))
+}
+
 #[cfg(test)]
 mod tests {
+    use meridian_toolkit::{App, Body, Context, Page as ToolkitPage, testing::AppDriver};
+
     use super::*;
+
+    struct RulesHarness {
+        page: Rules,
+        ui: Ui,
+    }
+
+    impl App for RulesHarness {
+        type Message = Shown;
+
+        fn update(&mut self, message: Self::Message) {
+            self.page.update(&self.ui, &message);
+        }
+
+        fn body(&self, _cx: &Context) -> Body<Self::Message> {
+            Body::page(ToolkitPage::new(meridian_toolkit::empty())).over(self.page.dialog(&self.ui))
+        }
+    }
+
+    fn harness_with_rule(rule: Rule, seamless_rates: &[u32]) -> AppDriver<RulesHarness> {
+        let rates: Rc<[u32]> = seamless_rates.into();
+        AppDriver::with_size(800.0, 1200.0, move |sender| RulesHarness {
+            page: Rules {
+                sender,
+                seamless_rates: rates,
+                form: Some(Form {
+                    editing: Some(0),
+                    saved_refresh_cap: rule.refresh_cap,
+                    size: rule.size.unwrap_or((800, 600)),
+                    position: rule.position.unwrap_or((0, 0)),
+                    rule,
+                    windows: None,
+                }),
+            },
+            ui: Ui::default(),
+        })
+    }
 
     #[test]
     fn a_rule_is_kept_as_it_is_written() {
@@ -842,5 +978,105 @@ mod tests {
             "Workspace 2 · 800 × 600 · Always on Top · 80% Opaque · Without a Titlebar · Max 60 Hz"
         );
         assert_eq!(Rule::default().title(), "Any App");
+    }
+
+    #[test]
+    fn seamless_rates_round_and_merge_across_connected_outputs() {
+        let outputs = [
+            ListedOutput {
+                seamless_modes: vec![59_940, 47_952, 0, -1, 200],
+            },
+            ListedOutput {
+                seamless_modes: vec![119_880, 60_000, 29_970],
+            },
+            ListedOutput {
+                seamless_modes: Vec::new(),
+            },
+        ];
+        assert_eq!(seamless_rates_of(&outputs), [30, 48, 60, 120]);
+        assert_eq!(seamless_rates_of(&[]), [] as [u32; 0]);
+    }
+
+    #[test]
+    fn refresh_cap_row_hides_without_seamless_displays_unless_rule_has_saved_cap() {
+        let unsupported = harness_with_rule(
+            Rule {
+                app_id: "org.example.Chat".to_owned(),
+                ..Rule::default()
+            },
+            &[],
+        );
+        assert!(!unsupported.shows("Refresh Rate Cap"));
+
+        let mut preserved = harness_with_rule(
+            Rule {
+                app_id: "org.example.Chat".to_owned(),
+                refresh_cap: Some(75),
+                ..Rule::default()
+            },
+            &[],
+        );
+        assert!(preserved.shows("Refresh Rate Cap"));
+        assert_eq!(
+            preserved.value_of("Refresh Rate Cap").as_deref(),
+            Some("75 Hz")
+        );
+
+        preserved.send(Shown::WindowRules(Message::RefreshCap(None)));
+        assert!(preserved.shows("Refresh Rate Cap"));
+        assert_eq!(
+            preserved.value_of("Refresh Rate Cap").as_deref(),
+            Some("Default")
+        );
+    }
+
+    #[test]
+    fn refresh_cap_row_lists_only_supported_seamless_rates_and_preserves_saved_value() {
+        let mut supported = harness_with_rule(
+            Rule {
+                app_id: "org.example.Game".to_owned(),
+                ..Rule::default()
+            },
+            &[],
+        );
+        assert!(!supported.shows("Refresh Rate Cap"));
+
+        supported.send(Shown::WindowRules(Message::SeamlessRates(Rc::from([
+            48, 60,
+        ]))));
+        assert!(supported.shows("Refresh Rate Cap"));
+        assert_eq!(
+            supported.value_of("Refresh Rate Cap").as_deref(),
+            Some("Default")
+        );
+
+        supported.press("Refresh Rate Cap");
+        assert!(supported.shows("48 Hz"));
+        assert!(supported.shows("60 Hz"));
+        assert!(!supported.shows("30 Hz"));
+        assert!(!supported.shows("50 Hz"));
+        assert!(!supported.shows("90 Hz"));
+        supported.press("60 Hz");
+        assert_eq!(
+            supported.with(|h| h.page.form.as_ref().expect("form").rule.refresh_cap),
+            Some(60)
+        );
+
+        let mut with_saved = harness_with_rule(
+            Rule {
+                app_id: "org.example.Game".to_owned(),
+                refresh_cap: Some(40),
+                ..Rule::default()
+            },
+            &[60],
+        );
+        assert_eq!(
+            with_saved.value_of("Refresh Rate Cap").as_deref(),
+            Some("40 Hz")
+        );
+        with_saved.press("Refresh Rate Cap");
+        assert!(with_saved.shows("40 Hz"));
+        assert!(with_saved.shows("60 Hz"));
+        assert!(!with_saved.shows("30 Hz"));
     }
 }
