@@ -1479,6 +1479,7 @@ more-icons = More Icons
 workspace-number-streamed = Workspace { $number }, streamed
 quit-all-windows = Quit All Windows
 quit = Quit
+force-quit = Force Quit
 apps-still-have-files-open-on = Apps still have files open on it. What they have not written yet can be lost.
 drive-is-in-use = { $drive } is in use
 take-out-anyway = _Eject Anyway

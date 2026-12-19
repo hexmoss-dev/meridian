@@ -399,6 +399,14 @@ impl Wayland {
         self.with_handle(id, ZwlrForeignToplevelHandleV1::close);
     }
 
+    pub fn force_close(&self, id: u32) {
+        let Some(identifier) = self.window(id).and_then(|window| window.identifier) else {
+            tracing::warn!("window {id} has no compositor identifier to force-close");
+            return;
+        };
+        meridian_control::tell(&force_close_command(&identifier));
+    }
+
     /// Where the window is shown on one of the shell's surfaces, which is
     /// where it minimizes to.
     pub fn set_rectangle(&self, id: u32, surface: &WlSurface, rect: Rect) {
@@ -1217,11 +1225,23 @@ impl Drop for Wayland {
     }
 }
 
+fn force_close_command(identifier: &str) -> String {
+    format!("window\u{1f}kill\u{1f}identifier:{identifier}")
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::net::UnixStream;
 
     use super::*;
+
+    #[test]
+    fn force_close_command_targets_window_identifier() {
+        assert_eq!(
+            force_close_command("42-ab-cd"),
+            "window\u{1f}kill\u{1f}identifier:42-ab-cd"
+        );
+    }
 
     #[test]
     fn awake_drops_late_sleep_inhibitor_after_toggled_off() {

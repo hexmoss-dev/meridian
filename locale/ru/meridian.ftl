@@ -1523,6 +1523,7 @@ more-icons = Другие значки
 workspace-number-streamed = Рабочее пространство { $number }, трансляция
 quit-all-windows = Закрыть все окна
 quit = Выйти
+force-quit = Принудительно завершить
 apps-still-have-files-open-on = Приложения всё ещё держат файлы открытыми на этом диске. Несохранённые данные могут быть потеряны.
 drive-is-in-use = Диск { $drive } используется
 take-out-anyway = _Извлечь всё равно
