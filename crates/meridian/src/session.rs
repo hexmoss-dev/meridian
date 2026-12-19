@@ -8,6 +8,7 @@ use std::{
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError, mpsc},
+    time::Instant,
 };
 
 use calloop::RegistrationToken;
@@ -178,6 +179,8 @@ pub struct ShellActions {
     sender: Option<mpsc::Sender<(&'static str, Option<OwnedValue>)>>,
     /// Tells an action again and again while its key is held.
     pub repeat: Option<RegistrationToken>,
+    /// Active between exiting Overview for Search and the Search layer taking focus.
+    pub search_handoff: Option<Instant>,
 }
 
 impl ShellActions {
@@ -188,6 +191,7 @@ impl ShellActions {
             address: bus_address(environment, BusType::Session),
             sender: None,
             repeat: None,
+            search_handoff: None,
         }
     }
 

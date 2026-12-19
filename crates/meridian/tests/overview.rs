@@ -7,8 +7,8 @@ use crate::support;
 use meridian::{
     WindowId,
     control::{
-        Fake, Image, KeyAction, Place, PointerAction, Request, Response, SearchSignal, Switch,
-        TouchAction, WindowInfo, WorkspaceTarget,
+        Fake, Image, KeyAction, Place, PointerAction, Request, Response, Switch, TouchAction,
+        WindowInfo, WorkspaceTarget,
     },
     settings::{Animations, KeyRepeat, WindowRule, WorkspaceCount},
 };
@@ -2284,12 +2284,27 @@ impl Searching {
                 ) = call.args();
                 let text = parameters
                     .first()
-                    .and_then(|param| param.downcast_ref::<&str>().ok())
-                    .map(str::to_owned)
+                    .map(|param| {
+                        if let Ok((output, typed)) =
+                            <(String, String)>::try_from(param.try_clone().unwrap())
+                        {
+                            format!("{output}:{typed}")
+                        } else {
+                            param
+                                .downcast_ref::<&str>()
+                                .map(str::to_owned)
+                                .unwrap_or_default()
+                        }
+                    })
                     .unwrap_or_default();
                 (action, text)
             })
-            .filter(|(action, _)| action.starts_with("overview-search"))
+            .filter(|(action, _)| {
+                matches!(
+                    action.as_str(),
+                    "search" | "search-open" | "search-key" | "show-apps"
+                )
+            })
             .collect()
     }
 
@@ -2304,57 +2319,38 @@ impl Searching {
             .collect();
         assert_eq!(self.told(), wanted);
     }
-
-    fn signal(&self, signal: SearchSignal) {
-        self.overview
-            .session
-            .request(Request::OverviewSearch(signal));
-        self.overview.session.settle();
-    }
-
-    fn shown_at_red(&self) -> bool {
-        let (x, y) = self.overview.place(self.overview.window("red").id).center();
-        close_to(
-            self.overview.session.screenshot().pixel(x, y),
-            rgb(WINDOWS[0].1),
-        )
-    }
 }
 
 #[test]
-fn typing_in_the_overview_goes_to_the_shell_in_order() {
+fn typing_in_the_overview_exits_and_hands_keys_to_search() {
     let searching = Searching::start();
     searching.overview.open();
     searching.overview.session.type_text("fi ");
     searching.overview.key("BackSpace");
     searching.overview.key("Return");
+    wait_until(|| !searching.overview.active(), "typing exits the overview");
+    let opened = format!("{}:f", searching.output());
     searching.told_are(&[
-        ("overview-search-begin", &searching.output()),
-        ("overview-search-key", "f"),
-        ("overview-search-key", "i"),
-        ("overview-search-key", " "),
-        ("overview-search-key", "BackSpace"),
-        ("overview-search-key", "Return"),
+        ("search-open", &opened),
+        ("search-key", "i"),
+        ("search-key", " "),
+        ("search-key", "BackSpace"),
+        ("search-key", "Return"),
     ]);
-    assert!(
-        searching.overview.active(),
-        "the shell decides what Return does"
-    );
 }
 
 #[test]
-fn text_no_key_gives_is_searched_for_in_the_overview_too() {
+fn text_no_key_gives_exits_overview_and_opens_search() {
     let searching = Searching::start();
     searching.overview.open();
     searching.overview.session.type_text("ö");
-    searching.told_are(&[
-        ("overview-search-begin", &searching.output()),
-        ("overview-search-key", "ö"),
-    ]);
+    wait_until(|| !searching.overview.active(), "typing exits the overview");
+    let opened = format!("{}:ö", searching.output());
+    searching.told_are(&[("search-open", &opened)]);
 }
 
 #[test]
-fn space_and_keys_without_text_do_not_begin_a_search() {
+fn space_and_keys_without_text_stay_in_the_overview() {
     let searching = Searching::start();
     searching.overview.open();
     searching.overview.key("Left");
@@ -2370,20 +2366,26 @@ fn shortcut_keys_are_not_typed() {
     searching.overview.open();
     searching.overview.session.chord(&["Control_L", "f"]);
     searching.overview.session.settle();
+    assert!(searching.overview.active());
     assert!(searching.told().is_empty(), "{:?}", searching.told());
 }
 
 #[test]
-fn super_x_in_the_overview_opens_its_search_over_glass_and_the_pickers_wait() {
+fn super_x_in_the_overview_exits_and_opens_search_while_pickers_wait() {
     let searching = Searching::start();
     searching.overview.open();
     for chord in [["Super_L", "period"], ["Super_L", "v"]] {
         searching.overview.session.chord(&chord);
     }
-    searching.overview.session.chord(&["Super_L", "x"]);
     searching.overview.session.settle();
-    searching.told_are(&[("overview-search-begin", &searching.output())]);
-    assert!(!searching.shown_at_red(), "the windows still shown");
+    assert!(searching.overview.active());
+    searching.overview.session.chord(&["Super_L", "x"]);
+    wait_until(
+        || !searching.overview.active(),
+        "Super+X exits the overview",
+    );
+    let opened = format!("{}:", searching.output());
+    searching.told_are(&[("search-open", &opened)]);
     let others: Vec<String> = searching
         .shell
         .calls_to("Activate")
@@ -2397,93 +2399,27 @@ fn super_x_in_the_overview_opens_its_search_over_glass_and_the_pickers_wait() {
             .ok()
             .map(|(action, _, _)| action)
         })
-        .filter(|action| ["search", "clipboard-history", "emoji-picker"].contains(&action.as_str()))
+        .filter(|action| ["clipboard-history", "emoji-picker"].contains(&action.as_str()))
         .collect();
     assert!(others.is_empty(), "told the shell {others:?}");
     searching.overview.session.type_text("f");
-    searching.told_are(&[
-        ("overview-search-begin", &searching.output()),
-        ("overview-search-key", "f"),
-    ]);
+    searching.told_are(&[("search-open", &opened), ("search-key", "f")]);
 }
 
 #[test]
-fn the_windows_fade_out_for_results_and_back() {
+fn super_a_in_the_overview_exits_and_opens_apps() {
     let searching = Searching::start();
     searching.overview.open();
-    assert!(searching.shown_at_red());
-    searching.overview.session.type_text("r");
-    searching.signal(SearchSignal::Filled);
-    assert!(!searching.shown_at_red(), "the results take their place");
-    assert!(searching.overview.active());
-    searching.signal(SearchSignal::Emptied);
-    assert!(searching.shown_at_red());
-}
-
-#[test]
-fn escape_ends_the_search_before_it_closes_the_overview() {
-    let searching = Searching::start();
-    searching.overview.open();
-    searching.overview.session.type_text("r");
-    searching.signal(SearchSignal::Filled);
-    searching.overview.key("Escape");
-    searching.told_are(&[
-        ("overview-search-begin", &searching.output()),
-        ("overview-search-key", "r"),
-        ("overview-search-key", "Escape"),
-    ]);
-    assert!(searching.overview.active());
-    searching.overview.session.settle();
-    assert!(searching.shown_at_red(), "the windows are back at once");
-    searching.overview.key("Escape");
+    searching.overview.session.chord(&["Super_L", "a"]);
     wait_until(
         || !searching.overview.active(),
-        "the second Escape closing it",
+        "Super+A exits the overview",
     );
+    searching.told_are(&[("show-apps", "")]);
 }
 
 #[test]
-fn a_click_beside_the_results_ends_the_search() {
-    let searching = Searching::start();
-    searching.overview.open();
-    searching.overview.session.type_text("r");
-    searching.signal(SearchSignal::Filled);
-    searching
-        .overview
-        .session
-        .click(2, searching.overview.session.size.1 / 2);
-    searching.told_are(&[
-        ("overview-search-begin", &searching.output()),
-        ("overview-search-key", "r"),
-        ("overview-search-key", "Escape"),
-    ]);
-    assert!(searching.overview.active());
-}
-
-#[test]
-fn closing_the_overview_ends_the_search_and_brings_the_windows_back() {
-    let searching = Searching::start();
-    searching.overview.open();
-    searching.overview.session.type_text("r");
-    searching.signal(SearchSignal::Filled);
-    searching.overview.key("Super_L");
-    wait_until(|| !searching.overview.active(), "Super closing it");
-    searching.told_are(&[
-        ("overview-search-begin", &searching.output()),
-        ("overview-search-key", "r"),
-        ("overview-search-end", ""),
-    ]);
-    searching.overview.session.settle();
-    let blue = searching.overview.window("blue");
-    let shot = searching.overview.session.screenshot();
-    assert!(close_to(
-        shot.pixel(blue.x + 20, blue.y + blue.height - 20),
-        rgb(WINDOWS[2].1)
-    ));
-}
-
-#[test]
-fn a_key_held_goes_on_being_told_to_the_shell_until_it_is_let_go() {
+fn a_key_held_during_search_handoff_repeats_until_released() {
     let searching = Searching::start();
     searching
         .overview
@@ -2514,39 +2450,18 @@ fn a_key_held_goes_on_being_told_to_the_shell_until_it_is_let_go() {
 }
 
 #[test]
-fn once_the_search_is_emptied_the_keys_are_the_overviews_again() {
+fn typing_in_the_overview_returns_windows_to_the_desktop() {
     let searching = Searching::start();
     searching.overview.open();
     searching.overview.session.type_text("r");
-    searching.signal(SearchSignal::Filled);
-    searching.signal(SearchSignal::Emptied);
-    assert!(searching.shown_at_red(), "the windows are fully back");
-    let blue = searching.overview.window("blue").id;
-    assert_eq!(searching.overview.shown(None).selected, Some(blue));
-    searching.overview.key("Left");
-    let chosen = searching.overview.shown(None).selected;
-    assert!(
-        chosen.is_some() && chosen != Some(blue),
-        "an arrow selects a window"
-    );
-
-    // Typing begins a search as the first key did.
-    searching.overview.session.type_text("g");
-    searching.told_are(&[
-        ("overview-search-begin", &searching.output()),
-        ("overview-search-key", "r"),
-        ("overview-search-begin", &searching.output()),
-        ("overview-search-key", "g"),
-    ]);
-    searching.signal(SearchSignal::Filled);
-    assert!(!searching.shown_at_red());
-    searching.signal(SearchSignal::Emptied);
-    searching.overview.key("Escape");
-    wait_until(
-        || !searching.overview.active(),
-        "one Escape closing the overview",
-    );
-    assert_eq!(searching.told().len(), 4, "Left and Escape were not told");
+    wait_until(|| !searching.overview.active(), "typing exits the overview");
+    searching.overview.session.settle();
+    let blue = searching.overview.window("blue");
+    let shot = searching.overview.session.screenshot();
+    assert!(close_to(
+        shot.pixel(blue.x + 20, blue.y + blue.height - 20),
+        rgb(WINDOWS[2].1)
+    ));
 }
 
 const STRIP: u32 = 0xE0_C020;

@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 
 use super::{
     Action, Fake, KeyAction, LayoutSwitch, Pattern, PlugMode, PointerAction, Request, Response,
-    SearchSignal, Shot, StyleAsk, StyleKind, StyleSide, Switch, TouchAction, TrayItemUpdate,
-    WindowMatch, WorkspaceTarget, notation,
+    Shot, StyleAsk, StyleKind, StyleSide, Switch, TouchAction, TrayItemUpdate, WindowMatch,
+    WorkspaceTarget, notation,
 };
 use crate::{autostart::MAX_FIELD_BYTES, window::WindowId};
 
@@ -146,10 +146,6 @@ pub fn parse(
         ("overview", []) => single(Request::Overview(None)),
         ("overview", [word]) => single(Request::Overview(Some(switch(word)?))),
         ("overview", _) => Err("overview takes on, off or toggle".into()),
-        ("overview-search", ["filled"]) => single(Request::OverviewSearch(SearchSignal::Filled)),
-        ("overview-search", ["emptied"]) => single(Request::OverviewSearch(SearchSignal::Emptied)),
-        ("overview-search", ["ended"]) => single(Request::OverviewSearch(SearchSignal::Ended)),
-        ("overview-search", _) => Err("overview-search takes filled, emptied or ended".into()),
         ("dim", ["on"]) => single(Request::Dim(true)),
         ("dim", ["off"]) => single(Request::Dim(false)),
         ("dim", _) => Err("dim takes on or off".into()),

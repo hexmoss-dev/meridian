@@ -5,21 +5,15 @@
 //! Enter or a click opens the row chosen. Opened to browse the apps it is
 //! as tall as three quarters of its width from the start, the apps in
 //! sections under the field (`browse`), and typing shows the rows in their
-//! place. Search comes by itself on Meridian's shortcut and from the bar,
-//! holding the keyboard, and over the overview, which draws no text and so
-//! hands it every key typed there, in order; what the compositor needs to
-//! know of that, that there is text and that it has ended, it is told over
-//! the control socket. The apps come on their own shortcut and from the dock.
+//! place. Search opens over the desktop on its shortcut, from the panel
+//! magnifier, or when typing in the overview; the apps open on their own
+//! shortcut and from the dock.
 
 pub(crate) mod browse;
 mod sections;
 
 use meridian_locale::{tr, tr_noop};
-use std::{
-    cell::{Cell, RefCell},
-    collections::VecDeque,
-    rc::Rc,
-};
+use std::{cell::RefCell, rc::Rc};
 
 use meridian_config::groups;
 use meridian_desktop::DesktopEntry;
@@ -119,51 +113,6 @@ impl Hit {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Way {
-    Closed,
-    Alone,
-    Overview,
-}
-
-#[derive(Default)]
-struct Reports {
-    queue: RefCell<VecDeque<&'static str>>,
-    last: Cell<Option<&'static str>>,
-    running: Cell<bool>,
-}
-
-impl Reports {
-    fn tell(self: &Rc<Self>, word: &'static str) {
-        if self.last.replace(Some(word)) == Some(word) {
-            return;
-        }
-        self.queue.borrow_mut().push_back(word);
-        if self.running.replace(true) {
-            return;
-        }
-        // One after the other, so that they reach it in the order they were
-        // made.
-        let reports = Rc::clone(self);
-        meridian_loop::spawn(async move {
-            loop {
-                let next = reports.queue.borrow_mut().pop_front();
-                let Some(word) = next else {
-                    break;
-                };
-                if let Err(error) = meridian_control::ask(&["overview-search", word]).await {
-                    tracing::warn!("could not tell meridian {word}: {error}");
-                }
-            }
-            reports.running.set(false);
-        });
-    }
-
-    fn forget(&self) {
-        self.last.set(None);
-    }
-}
-
 type ShownListener = Box<dyn Fn(bool)>;
 
 pub struct SearchCard {
@@ -172,9 +121,7 @@ pub struct SearchCard {
 }
 
 impl SearchCard {
-    /// Takes the app action `search`, and the compositor's for the
-    /// overview: `overview-search-begin` with the name of the display,
-    /// `overview-search-key` with each key, and `overview-search-end`.
+    /// Registers the shell actions for Search, Show Apps, and Overview-to-Search handoff.
     pub fn install(shell: &Rc<Shell>, application: &crate::actions::Actions) -> Rc<Self> {
         let outputs = shell.display.outputs();
         let shown_listener: Rc<RefCell<Option<ShownListener>>> = Rc::default();
@@ -189,8 +136,6 @@ impl SearchCard {
                 usage: Usage::default(),
                 stale: true,
                 outputs,
-                reports: Rc::default(),
-                way: Way::Closed,
                 output: None,
                 shown: false,
                 opened: 0,
@@ -236,7 +181,7 @@ impl SearchCard {
     /// Opens it to browse the apps on the display named `output`, or the
     /// one the pointer is on; or closes it.
     pub fn browse(&self, output: Option<String>) {
-        if self.app.with(|card| card.way == Way::Alone) {
+        if self.app.with(|card| card.shown) {
             self.app.sender().send(Message::Close);
             return;
         }
@@ -252,7 +197,7 @@ impl SearchCard {
 
     /// Closes it, opened by itself.
     pub fn close(&self) {
-        if self.app.with(|card| card.way == Way::Alone) {
+        if self.app.with(|card| card.shown) {
             self.app.sender().send(Message::Close);
         }
     }
@@ -277,46 +222,47 @@ impl SearchCard {
             }
         });
         let sender = self.app.sender();
-        application.add("overview-search-begin", Some("s"), move |output| {
-            if let Some(output) = output.and_then(|output| String::try_from(output).ok()) {
-                sender.send(Message::Begin(output));
+        application.add("search-open", Some("(ss)"), move |value| {
+            if let Some((output, text)) =
+                value.and_then(|value| <(String, String)>::try_from(value).ok())
+            {
+                sender.send(Message::OpenWith {
+                    output: (!output.is_empty()).then_some(output),
+                    text,
+                });
             }
         });
         let sender = self.app.sender();
-        application.add("overview-search-key", Some("s"), move |key| {
+        application.add("search-key", Some("s"), move |key| {
             if let Some(key) = key.and_then(|key| String::try_from(key).ok()) {
-                sender.send(Message::Key(key));
+                sender.send(Message::HandoffKey(key));
             }
-        });
-        let sender = self.app.sender();
-        application.add("overview-search-end", None, move |_| {
-            sender.send(Message::End);
         });
     }
 
     fn toggle(&self) {
-        match self.app.with(|card| (card.way, card.shown)) {
-            (Way::Alone, _) => self.app.sender().send(Message::Close),
-            (Way::Overview, true) => {}
-            _ => {
-                let sender = self.app.sender();
-                meridian_loop::spawn(async move {
-                    let connector = session::pointer_output().await.ok();
-                    sender.send(Message::Open(connector));
-                });
-            }
+        if self.app.with(|card| card.shown) {
+            self.app.sender().send(Message::Close);
+            return;
         }
+        let sender = self.app.sender();
+        meridian_loop::spawn(async move {
+            let connector = session::pointer_output().await.ok();
+            sender.send(Message::Open(connector));
+        });
     }
 }
 
 #[derive(Debug, Clone)]
 enum Message {
     Open(Option<String>),
+    OpenWith {
+        output: Option<String>,
+        text: String,
+    },
     Browse(Option<String>),
     Close,
-    Begin(String),
-    Key(String),
-    End,
+    HandoffKey(String),
     Typed(String),
     Move(isize),
     Choose,
@@ -346,8 +292,6 @@ struct Card {
     usage: Usage,
     stale: bool,
     outputs: Vec<Output>,
-    reports: Rc<Reports>,
-    way: Way,
     output: Option<String>,
     shown: bool,
     opened: u64,
@@ -388,56 +332,47 @@ impl Card {
         self.shell
             .overlays
             .opening(ACTION, move || sender.send(Message::Close));
-        self.way = Way::Alone;
         self.output = output;
         self.start_over();
         self.show();
         self.tell_dock();
     }
 
-    fn browse(&mut self, output: Option<String>) {
-        if self.way == Way::Overview {
-            self.dismiss();
+    fn open_with(&mut self, output: Option<String>, text: String) {
+        self.browsing = false;
+        if self.shown {
+            self.output = output;
+            self.start_over();
+            self.tell_dock();
+        } else {
+            self.open(output);
         }
+        if !text.is_empty() {
+            self.typed(text);
+        }
+    }
+
+    fn browse(&mut self, output: Option<String>) {
         self.browsing = true;
         self.open(output);
     }
 
     fn closed(&mut self) {
-        if self.way != Way::Alone {
+        if !self.shown {
             return;
         }
         self.shell.overlays.closed(ACTION);
-        self.way = Way::Closed;
         self.vanish();
         self.tell_dock();
     }
 
     fn tell_dock(&mut self) {
-        let over = self.way == Way::Alone && self.browsing;
+        let over = self.shown && self.browsing;
         if std::mem::replace(&mut self.over_dock, over) == over {
             return;
         }
         if let Some(listener) = &*self.shown_listener.borrow() {
             listener(over);
-        }
-    }
-
-    fn begin(&mut self, output: String) {
-        if self.way == Way::Alone {
-            self.shell.overlays.closed(ACTION);
-        }
-        self.way = Way::Overview;
-        self.output = Some(output);
-        self.reports.forget();
-        self.start_over();
-        self.show();
-    }
-
-    fn dismiss(&mut self) {
-        if self.way == Way::Overview {
-            self.way = Way::Closed;
-            self.vanish();
         }
     }
 
@@ -504,48 +439,25 @@ impl Card {
         self.browsing = false;
     }
 
-    fn key(&mut self, key: &str) {
-        if self.way != Way::Overview {
+    fn handoff_key(&mut self, key: &str) {
+        if !self.shown {
             return;
         }
-        let emptied = !self.shown;
         match key {
-            "Escape" if emptied => {
-                // What the overview would do with it, had it not come here
-                // as the text went.
-                self.dismiss();
-                meridian_control::tell("overview off");
-            }
-            "Escape" => {
-                self.dismiss();
-                self.reports.tell("ended");
-            }
-            _ if emptied && named(key) => {}
+            "Escape" => self.closed(),
             "Return" => self.choose(self.selected),
             "Down" | "Tab" => self.move_by(1),
             "Up" | "ISO_Left_Tab" => self.move_by(-1),
             "BackSpace" => {
                 let mut text = self.text.clone();
                 text.pop();
-                self.edit(text);
+                self.typed(text);
             }
             typed if typed.chars().count() == 1 => {
                 let text = format!("{}{typed}", self.text);
-                self.edit(text);
+                self.typed(text);
             }
             _ => {}
-        }
-    }
-
-    fn edit(&mut self, text: String) {
-        if text.is_empty() {
-            self.typed(text);
-            self.vanish();
-            self.reports.tell("emptied");
-        } else {
-            self.show();
-            self.typed(text);
-            self.reports.tell("filled");
         }
     }
 
@@ -752,14 +664,7 @@ impl Card {
     }
 
     fn done(&mut self) {
-        match self.way {
-            Way::Alone => self.closed(),
-            Way::Overview => {
-                self.dismiss();
-                meridian_control::tell("overview off");
-            }
-            Way::Closed => {}
-        }
+        self.closed();
     }
 
     fn lists(&self, page: &Page) -> bool {
@@ -912,20 +817,17 @@ impl Card {
         }
     }
 
-    fn placed_card(&self, overview: bool) -> View<Message> {
+    fn placed_card(&self) -> View<Message> {
         let frame = self.frame();
-        let card = self.card(&frame);
-        let card = if overview {
-            card.input_region()
-        } else {
-            card.absorbs_presses()
-        };
-        card.align(Align::Center, Align::Start).margin(Insets {
-            top: frame.top,
-            left: frame.left,
-            right: frame.right,
-            ..Insets::default()
-        })
+        self.card(&frame)
+            .absorbs_presses()
+            .align(Align::Center, Align::Start)
+            .margin(Insets {
+                top: frame.top,
+                left: frame.left,
+                right: frame.right,
+                ..Insets::default()
+            })
     }
 
     fn results(&self, width: f32, grows_to: Option<f32>) -> View<Message> {
@@ -984,11 +886,10 @@ impl Component for Card {
                 self.browsing = false;
                 self.open(output);
             }
+            Message::OpenWith { output, text } => self.open_with(output, text),
             Message::Browse(output) => self.browse(output),
             Message::Close => self.closed(),
-            Message::Begin(output) => self.begin(output),
-            Message::Key(key) => self.key(&key),
-            Message::End => self.dismiss(),
+            Message::HandoffKey(key) => self.handoff_key(&key),
             Message::Typed(text) => self.typed(text),
             Message::Move(by) => self.move_by(by),
             Message::Choose => self.choose(self.selected),
@@ -1001,11 +902,11 @@ impl Component for Card {
             Message::MenuClosed => self.menu = None,
             Message::Drawn(opened) => self.drawn |= opened == self.opened,
             Message::Stale => {
-                if self.way == Way::Closed {
-                    self.stale = true;
-                } else {
+                if self.shown {
                     self.list_apps();
                     self.find();
+                } else {
+                    self.stale = true;
                 }
             }
             Message::Outputs(outputs) => self.outputs = outputs,
@@ -1030,36 +931,21 @@ impl Component for Card {
         if !self.shown {
             return Vec::new();
         }
-        let overview = self.way == Way::Overview;
-        let mut layers = vec![self.placed_card(overview)];
+        let mut layers = vec![self.placed_card()];
         layers.extend(self.menu());
-        let root = overlay(layers);
-        let root = if overview {
-            root
-        } else {
-            root.on_press(Message::Close)
-        };
+        let root = overlay(layers).on_press(Message::Close);
         let mut options = LayerOptions::new()
             .layer(Layer::Overlay)
             .anchor(Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right)
             .exclusive_zone(-1)
-            .keyboard(if overview {
-                KeyboardInteractivity::None
-            } else {
-                KeyboardInteractivity::Exclusive
-            })
-            .namespace(if self.browsing { APPS } else { ACTION })
-            .passive(overview);
+            .keyboard(KeyboardInteractivity::Exclusive)
+            .namespace(if self.browsing { APPS } else { ACTION });
         options.output.clone_from(&self.output);
         let surface = layer(ACTION, options, root).on_shown(Message::Drawn(self.opened));
         // Opened again as it fades out, a card is there at once in place of
         // the going one.
         vec![surface.fading_out(Spring::SWIFT)]
     }
-}
-
-fn named(key: &str) -> bool {
-    key.chars().count() > 1
 }
 
 fn themed(name: &str) -> Face {

@@ -445,7 +445,7 @@ impl Painter<'_> {
             && let Some(stream) = shell.streams.of_workspace(workspace)
             && let Some(question) = &stream.question
         {
-            let alpha = shown * overview.content(self.now) as f32;
+            let alpha = shown * overview.progress(self.now) as f32;
             self.stream_question(stream, (question, question.places(card)), alpha);
         }
         let ringed = [
@@ -1392,7 +1392,7 @@ impl<'a> Painter<'a> {
             frame.loc.x + (frame.size.w - f64::from(title.size.w)) / 2.0,
             frame.loc.y + frame.size.h + overview::TITLE_BELOW,
         ));
-        let alpha = overview.content(self.now) as f32;
+        let alpha = overview.progress(self.now) as f32;
         let text = at + Point::from((overview::TITLE_PAD_X, overview::TITLE_PAD_Y));
         self.text(&title.text, text, (1.0, 1.0), title.ink, alpha);
         let size = title.size.to_f64();
@@ -1425,7 +1425,7 @@ impl<'a> Painter<'a> {
     }
 
     fn overview_close_button(&mut self, overview: &Overview, pose: Pose) {
-        let alpha = overview.content(self.now) as f32;
+        let alpha = overview.progress(self.now) as f32;
         let area = overview::close_button(pose.frame);
         let origin = self.place.origin.to_f64();
         let pixels = (ICON_SIZE * self.place.scale.x).ceil() as u32;
@@ -1484,7 +1484,7 @@ impl<'a> Painter<'a> {
         let Some((_, pose, width)) = selected else {
             return;
         };
-        let shown = overview.content(self.now) as f32;
+        let shown = overview.progress(self.now) as f32;
         let scale = if width > 0.0 {
             pose.frame.size.w / width
         } else {
@@ -1515,13 +1515,7 @@ impl<'a> Painter<'a> {
         ringed: &[Option<WorkspaceId>],
     ) {
         let shown = overview.progress(self.now) as f32;
-        self.overview_strip(
-            output,
-            overview,
-            shell,
-            ringed,
-            overview.content(self.now) as f32,
-        );
+        self.overview_strip(output, overview, shell, ringed, shown);
         let glass = shell.desktop.glass;
         let cards = overview.cards(output, self.now);
         let backing = wallpaper::backing(
@@ -1541,14 +1535,14 @@ impl<'a> Painter<'a> {
             None
         });
         for card in cards {
-            self.card_layers(output, shell, &card, overview.cover(self.now) as f32);
+            self.card_layers(output, shell, &card, 1.0);
             if let Some(backing) = &backing {
                 self.rounded_texture(
                     backing.cards[card.index],
                     card.frame,
                     &backing.texture,
                     (card.radius, true),
-                    card.alpha * overview.cover(self.now) as f32,
+                    card.alpha,
                 );
             }
         }
