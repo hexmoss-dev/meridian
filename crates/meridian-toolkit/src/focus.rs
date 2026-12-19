@@ -129,6 +129,10 @@ impl Focus {
     ) -> bool {
         if selects {
             self.touch.dismiss_on_non_touch();
+            if crate::input::code_editor_bar_at(root, at) {
+                self.selecting = None;
+                return false;
+            }
         }
         let focusable = deepest(root, Frame::SURFACE, at, &|node| node.focusable());
         let id = match (framed_field(root, at, focusable), focusable) {
@@ -209,6 +213,9 @@ impl Focus {
         typesetter: &mut Typesetter,
     ) -> Option<NodeId> {
         self.touch.dismiss_on_non_touch();
+        if crate::input::code_editor_bar_at(root, at) {
+            return None;
+        }
         let id = text::middle_press_editable(root, at, typesetter)?;
         text::clear_read_only_selections(root, Some(id));
         self.node = Some(id);

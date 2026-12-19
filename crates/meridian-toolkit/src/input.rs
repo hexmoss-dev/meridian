@@ -24,9 +24,9 @@ pub(crate) use self::{
     fingers::Taken,
     gestures::picked_within,
     hit::{
-        Secondary, deepest, drawn_as, drawn_at, find, find_mut, has_custom_touch_long_press,
-        holding_indexed, id_of, middle, other_menu, pressed_within, secondary, solid,
-        submenu_anchor, unlaid,
+        Secondary, code_editor_bar_at, deepest, drawn_as, drawn_at, find, find_mut,
+        has_custom_touch_long_press, holding_indexed, id_of, middle, other_menu, pressed_within,
+        secondary, solid, submenu_anchor, unlaid,
     },
 };
 use crate::{
@@ -94,6 +94,12 @@ enum Held {
         offset: f32,
         recent: Vec<(Instant, f32)>,
         pulled: bool,
+    },
+    CodeScroll {
+        editor: NodeId,
+        took: (f32, f32),
+        offset: (f32, f32),
+        recent: Vec<(Instant, (f32, f32))>,
     },
     Band {
         grid: NodeId,

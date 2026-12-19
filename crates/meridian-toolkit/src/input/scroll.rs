@@ -1,13 +1,13 @@
 //! Scrolling by wheel, finger and bar, and how a fling glides to rest.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use meridian_canvas::{Curve, NodeId};
 use meridian_motion::Spring;
 
 use super::{
     DECELERATION, Frame, Held, Press, RECENT, TURNING, along,
-    hit::{find, id_of, node_of, scrollable_on, scrolled, scroller},
+    hit::{find, find_mut, id_of, node_of, scrollable_on, scrolled, scroller},
     latest_span,
 };
 use crate::{
@@ -15,22 +15,37 @@ use crate::{
     view::{Axis, Finger},
 };
 
-pub(super) fn stop_glides<M>(node: &mut Node<M>, parent: Frame, at: (f32, f32), now: Instant) {
+const FLING_TICK: Duration = Duration::from_millis(16);
+
+pub(super) fn stop_glides<M>(
+    node: &mut Node<M>,
+    parent: Frame,
+    at: (f32, f32),
+    now: Instant,
+    told: &mut Vec<M>,
+) {
     let frame = parent.of(node);
     if !frame.may_hold(node, at) {
         return;
     }
     // Pages turning go on to their page, but for what moves them.
-    if let Shown::Scroll(scrolled) = &mut node.shown
-        && scrolled.paged.is_none()
-        && let Some(glide) = scrolled.glide
-    {
-        let at = glide.at(now);
-        if (0.0..=scrolled.most).contains(&at) {
-            scrolled.glide = None;
-            scrolled.offset = at;
-            scrolled.overscroll = 0.0;
+    match &mut node.shown {
+        Shown::Scroll(scrolled) if scrolled.paged.is_none() => {
+            if let Some(glide) = scrolled.glide {
+                let at = glide.at(now);
+                if (0.0..=scrolled.most).contains(&at) {
+                    scrolled.glide = None;
+                    scrolled.offset = at;
+                    scrolled.overscroll = 0.0;
+                }
+            }
         }
+        Shown::CodeEditor(editor) => {
+            if editor.stop_glide(node.place, now, told) {
+                node.sent.subtree_clean = false;
+            }
+        }
+        _ => {}
     }
     let is_scroll = matches!(node.shown, Shown::Scroll(_));
     let scrolled = frame.within(node);
@@ -40,7 +55,7 @@ pub(super) fn stop_glides<M>(node: &mut Node<M>, parent: Frame, at: (f32, f32), 
         } else {
             scrolled
         };
-        stop_glides(child, child_frame, at, now);
+        stop_glides(child, child_frame, at, now, told);
     }
 }
 
@@ -187,23 +202,75 @@ pub(super) fn scrolls<M: Clone>(
             }
             true
         }
+        Held::CodeScroll {
+            editor,
+            took,
+            offset,
+            recent,
+        } => {
+            recent.retain(|(when, _)| at.saturating_duration_since(*when) <= RECENT);
+            recent.push((at, press.at));
+            if let Some((view, frame)) = find_mut(root, *editor, Frame::SURFACE) {
+                let place = view.place;
+                let scale = frame.scale.max(1e-3);
+                let wanted = (
+                    offset.0 - (press.at.0 - took.0) / scale,
+                    offset.1 - (press.at.1 - took.1) / scale,
+                );
+                if let Shown::CodeEditor(code) = &mut view.shown
+                    && code.set_scroll_xy(wanted, place, told)
+                {
+                    view.sent.subtree_clean = false;
+                }
+            }
+            true
+        }
         &mut Held::Thumb {
             scroll,
             axis,
             took,
             offset,
         } => {
-            let shown = shown_of(root, scroll);
-            if let Some(scrolled) = scrolled(root, scroll) {
-                let ratio = scrolled.thumb_ratio(shown);
-                if ratio > 0.0 {
-                    let by = (along(axis, press.at) - took) / ratio;
-                    scrolled.offset = (offset + by).clamp(0.0, scrolled.most);
-                }
-            }
+            drag_thumb(root, scroll, axis, press.at, (took, offset), told);
             true
         }
         _ => false,
+    }
+}
+
+fn drag_thumb<M>(
+    root: &mut Node<M>,
+    scroll: NodeId,
+    axis: Axis,
+    at: (f32, f32),
+    (took, offset): (f32, f32),
+    told: &mut Vec<M>,
+) {
+    let shown = shown_of(root, scroll);
+    let Some((view, frame)) = find_mut(root, scroll, Frame::SURFACE) else {
+        return;
+    };
+    let place = view.place;
+    match &mut view.shown {
+        Shown::Scroll(scrolled) => {
+            let ratio = scrolled.thumb_ratio(shown);
+            if ratio > 0.0 {
+                let by = (along(axis, at) - took) / ratio;
+                scrolled.offset = (offset + by).clamp(0.0, scrolled.most);
+            }
+        }
+        Shown::CodeEditor(editor) => {
+            if let Some(track) = editor.scrollbar_track(place, axis) {
+                let ratio = track.thumb_ratio() * frame.scale.max(1e-3);
+                if ratio > 0.0 {
+                    let target = offset + (along(axis, at) - took) / ratio;
+                    if editor.set_scroll_along(axis, target, place, told) {
+                        view.sent.subtree_clean = false;
+                    }
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -213,6 +280,23 @@ pub(super) fn scroll_with<M>(
     at: Instant,
     now: Instant,
 ) -> bool {
+    if matches!(press.by, Finger::Touch(_))
+        && let Some(view) = node_of(root, press.target)
+        && let place = view.place
+        && let Shown::CodeEditor(editor) = &mut view.shown
+        && editor.can_touch_scroll(place)
+    {
+        editor.clear_glides();
+        let offset = editor.scroll_offset();
+        let took = press.at;
+        press.held = Held::CodeScroll {
+            editor: press.target,
+            took,
+            offset,
+            recent: vec![(at, took)],
+        };
+        return true;
+    }
     let Some((scroll, axis)) = scroller(root, press.target) else {
         return false;
     };
@@ -259,6 +343,50 @@ fn rubber_band(over: f32) -> f32 {
     let abs = over.abs();
     let damped = (abs * OVERSCROLL_LIMIT) / (abs + OVERSCROLL_LIMIT * 2.0);
     damped.copysign(over)
+}
+
+pub(super) fn fling_code<M>(
+    root: &mut Node<M>,
+    editor: NodeId,
+    velocity: (f32, f32),
+    now: Instant,
+    pace: f64,
+) {
+    let Some(view) = node_of(root, editor) else {
+        return;
+    };
+    let bounds = view.place;
+    if let Shown::CodeEditor(code) = &mut view.shown {
+        code.start_fling(velocity, DECELERATION, bounds, now, pace);
+    }
+}
+
+pub(super) fn step_code_glides<M>(
+    node: &mut Node<M>,
+    now: Instant,
+    told: &mut Vec<M>,
+) -> Option<Instant> {
+    if !node.holds.entry {
+        return None;
+    }
+    let mut due = None;
+    if let Shown::CodeEditor(editor) = &mut node.shown
+        && editor.has_active_glide()
+    {
+        let (moved, active) = editor.step_glide(node.place, now, told);
+        if moved {
+            node.sent.subtree_clean = false;
+        }
+        if active {
+            due = Some(now + FLING_TICK);
+        }
+    }
+    node.children
+        .iter_mut()
+        .filter(|child| child.holds.entry)
+        .filter_map(|child| step_code_glides(child, now, told))
+        .chain(due)
+        .min()
 }
 
 pub(super) fn fling<M>(root: &mut Node<M>, scroll: NodeId, speed: f32, now: Instant, pace: f64) {
@@ -330,31 +458,41 @@ pub(super) fn rest<M>(root: &mut Node<M>, id: NodeId, speed: f32, now: Instant, 
 /// accord, so only views laid out holding such a view are looked in.
 pub(super) fn rest_bars<M>(
     node: &mut Node<M>,
-    over: Option<NodeId>,
+    over: Option<(NodeId, Axis)>,
     now: Instant,
 ) -> Option<Instant> {
     let id = id_of(node);
     let mut due = None;
-    if let Shown::Scroll(scrolled) = &mut node.shown {
-        let bar = &mut scrolled.bar;
-        let hovered = over.is_some() && over == id;
-        if bar.hovered && !hovered {
-            bar.until = Some(now + BAR_REST);
-        }
-        bar.hovered = hovered;
-        // Shown, it stays until its content has glided where the wheel sent
-        // it, and a while after; the glide's end wakes it.
-        if scrolled.glide.is_some() && bar.until.is_some() {
-            bar.gliding = true;
-        } else if std::mem::take(&mut bar.gliding) {
-            bar.until = Some(now + BAR_REST);
-        }
-        if !bar.gliding {
-            if bar.until.is_some_and(|until| until <= now) {
-                bar.until = None;
+    match &mut node.shown {
+        Shown::Scroll(scrolled) => {
+            let bar = &mut scrolled.bar;
+            let hovered = over.is_some_and(|(oid, _)| Some(oid) == id);
+            if bar.hovered && !hovered {
+                bar.until = Some(now + BAR_REST);
             }
-            due = bar.until;
+            bar.hovered = hovered;
+            // Shown, it stays until its content has glided where the wheel sent
+            // it, and a while after; the glide's end wakes it.
+            if scrolled.glide.is_some() && bar.until.is_some() {
+                bar.gliding = true;
+            } else if std::mem::take(&mut bar.gliding) {
+                bar.until = Some(now + BAR_REST);
+            }
+            if !bar.gliding {
+                if bar.until.is_some_and(|until| until <= now) {
+                    bar.until = None;
+                }
+                due = bar.until;
+            }
         }
+        Shown::CodeEditor(editor) => {
+            let v_hovered = id.is_some_and(|own| over == Some((own, Axis::Down)));
+            let h_hovered = id.is_some_and(|own| over == Some((own, Axis::Across)));
+            if editor.set_bar_hover(v_hovered, h_hovered) {
+                node.sent.subtree_clean = false;
+            }
+        }
+        _ => {}
     }
     node.children
         .iter_mut()

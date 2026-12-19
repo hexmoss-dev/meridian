@@ -1204,3 +1204,578 @@ fn whole_word_search_does_not_skip_overlapping_valid_match() {
         assert_eq!(hits[0].start.col..hits[0].end.col, expected);
     }
 }
+
+#[test]
+fn wrapped_lines_do_not_overlap_after_newline_paste_or_undo() {
+    let long_words =
+        "alpha supercalifragilisticexpialidocious beta supercalifragilisticexpialidocious gamma";
+    let handle = CodeEditorHandle::from_str(&format!("{long_words}\nsecond line"));
+    let style = Style::new(Choices::default());
+    let mut view: View<()> = code_editor(&handle)
+        .word_wrap(true)
+        .show_line_numbers(true)
+        .into();
+    view.in_style(&style);
+    let mut root = Node::new(view);
+    let mut typesetter = Typesetter::default();
+    let width = 260.0;
+    let height = 240.0;
+
+    let _ = render_editor_nodes(&mut root, &style, width, height, &mut typesetter, true);
+    let (shaped_h_0, top_0_before, top_1_before) = match &mut root.shown {
+        crate::tree::Shown::CodeEditor(editor) => {
+            let metrics = editor.current_metrics(width, height, &mut typesetter);
+            let h0 = editor
+                .layout
+                .shaped_line(0)
+                .expect("line 0 shaped")
+                .editable
+                .height();
+            let state = handle.borrow();
+            let t0 = editor
+                .layout
+                .line_top(&state.buffer, 0, true, metrics.text_width);
+            let t1 = editor
+                .layout
+                .line_top(&state.buffer, 1, true, metrics.text_width);
+            (h0, t0, t1)
+        }
+        _ => panic!("expected CodeEditor"),
+    };
+    assert!(
+        top_1_before >= top_0_before + shaped_h_0 - 0.5,
+        "initial layout overlapped: top0={top_0_before}, h0={shaped_h_0}, top1={top_1_before}"
+    );
+
+    // Insert a newline on line 1 so WrappedHeights runs a full resync while line 0 stays cached.
+    handle.set_cursor(1, "second line".len());
+    handle.insert("\nthird line");
+    let _ = render_editor_nodes(&mut root, &style, width, height, &mut typesetter, true);
+    let (top_0_after, top_1_after, total_after) = match &mut root.shown {
+        crate::tree::Shown::CodeEditor(editor) => {
+            let metrics = editor.current_metrics(width, height, &mut typesetter);
+            let state = handle.borrow();
+            let t0 = editor
+                .layout
+                .line_top(&state.buffer, 0, true, metrics.text_width);
+            let t1 = editor
+                .layout
+                .line_top(&state.buffer, 1, true, metrics.text_width);
+            (t0, t1, metrics.total_height)
+        }
+        _ => panic!("expected CodeEditor"),
+    };
+    assert!(
+        top_1_after >= top_0_after + shaped_h_0 - 0.5,
+        "line 1 overlapped line 0 after newline: top0={top_0_after}, h0={shaped_h_0}, top1={top_1_after}"
+    );
+    assert!(
+        total_after >= shaped_h_0 + 2.0 * 10.0,
+        "total_height did not reflect exact wrapped height of line 0: {total_after}"
+    );
+
+    // Undo also triggers a full sync while line 0 stays cached.
+    assert!(handle.undo());
+    let _ = render_editor_nodes(&mut root, &style, width, height, &mut typesetter, true);
+    let (top_0_undo, top_1_undo) = match &mut root.shown {
+        crate::tree::Shown::CodeEditor(editor) => {
+            let metrics = editor.current_metrics(width, height, &mut typesetter);
+            let state = handle.borrow();
+            let t0 = editor
+                .layout
+                .line_top(&state.buffer, 0, true, metrics.text_width);
+            let t1 = editor
+                .layout
+                .line_top(&state.buffer, 1, true, metrics.text_width);
+            (t0, t1)
+        }
+        _ => panic!("expected CodeEditor"),
+    };
+    assert!(
+        top_1_undo >= top_0_undo + shaped_h_0 - 0.5,
+        "line 1 overlapped line 0 after undo: top0={top_0_undo}, h0={shaped_h_0}, top1={top_1_undo}"
+    );
+}
+
+fn nav_keystroke(keysym: crate::view::Keysym, shift: bool) -> crate::view::Keystroke {
+    crate::view::Keystroke {
+        keysym,
+        plain: keysym,
+        text: String::new(),
+        modifiers: Modifiers {
+            shift,
+            ..Modifiers::default()
+        },
+        pressed: true,
+        repeat: false,
+        keycode: 0,
+        latin_keysym: None,
+    }
+}
+
+fn send_editor_key(
+    root: &mut Node<()>,
+    typesetter: &mut Typesetter,
+    keysym: crate::view::Keysym,
+    shift: bool,
+) {
+    if let crate::tree::Shown::CodeEditor(editor) = &mut root.shown {
+        let mut told = Vec::new();
+        assert_eq!(
+            editor.handle_key(&nav_keystroke(keysym, shift), typesetter, &mut told),
+            CodeAction::Handled
+        );
+    }
+}
+
+fn editor_caret_y(
+    root: &mut Node<()>,
+    pos: CodePos,
+    size: (f32, f32),
+    typesetter: &mut Typesetter,
+) -> f32 {
+    match &mut root.shown {
+        crate::tree::Shown::CodeEditor(editor) => {
+            editor
+                .pos_local_geometry(pos, size.0, size.1, typesetter)
+                .0
+                .1
+        }
+        _ => panic!("expected CodeEditor"),
+    }
+}
+
+#[test]
+fn wrapped_visual_row_up_down_home_end_navigation() {
+    let wrapped_line = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi";
+    let handle = CodeEditorHandle::from_str(&format!("{wrapped_line}\nsecond logical line"));
+    let style = Style::new(Choices::default());
+    let mut view: View<()> = code_editor(&handle)
+        .word_wrap(true)
+        .show_line_numbers(true)
+        .into();
+    view.in_style(&style);
+    let mut root = Node::new(view);
+    let mut typesetter = Typesetter::default();
+    let size = (220.0, 220.0);
+    let _ = render_editor_nodes(&mut root, &style, size.0, size.1, &mut typesetter, true);
+
+    handle.set_cursor(0, 3);
+    let y_row0 = editor_caret_y(&mut root, handle.cursor(), size, &mut typesetter);
+
+    // Down from visual row 0 stays on logical line 0, advancing to visual row 1.
+    send_editor_key(&mut root, &mut typesetter, crate::view::Keysym::Down, false);
+    let pos_row1 = handle.cursor();
+    assert_eq!(pos_row1.line, 0, "Down must stay on wrapped logical line 0");
+    assert!(pos_row1.col > 3, "Down must advance column into row 1");
+    let y_row1 = editor_caret_y(&mut root, pos_row1, size, &mut typesetter);
+    assert!(
+        y_row1 > y_row0 + 4.0,
+        "Down must move caret down to visual row 1: {y_row0} -> {y_row1}"
+    );
+
+    // Home and End on visual row 1 stay within visual row 1.
+    send_editor_key(&mut root, &mut typesetter, crate::view::Keysym::Home, false);
+    let pos_row1_home = handle.cursor();
+    assert_eq!(pos_row1_home.line, 0);
+    assert!(
+        pos_row1_home.col > 0 && pos_row1_home.col <= pos_row1.col,
+        "Home on wrapped row 1 must stay on row 1, got {pos_row1_home:?}"
+    );
+    send_editor_key(&mut root, &mut typesetter, crate::view::Keysym::End, false);
+    let pos_row1_end = handle.cursor();
+    assert_eq!(pos_row1_end.line, 0);
+    assert!(
+        pos_row1_end.col > pos_row1_home.col && pos_row1_end.col < wrapped_line.len(),
+        "End on wrapped row 1 must stop before end of logical line, got {pos_row1_end:?}"
+    );
+
+    // Up from visual row 1 returns to visual row 0.
+    handle.set_cursor(0, pos_row1.col);
+    send_editor_key(&mut root, &mut typesetter, crate::view::Keysym::Up, false);
+    assert_eq!(handle.cursor().line, 0);
+    assert!(
+        (editor_caret_y(&mut root, handle.cursor(), size, &mut typesetter) - y_row0).abs() < 1.0
+    );
+
+    // Shift+Down extends selection across visual rows without jumping to logical line 1.
+    handle.set_cursor(0, 3);
+    send_editor_key(&mut root, &mut typesetter, crate::view::Keysym::Down, true);
+    assert_eq!(handle.cursor().line, 0);
+    assert_eq!(
+        handle.selection(),
+        Some((CodePos::new(0, 3), handle.cursor()))
+    );
+
+    // Crossing from last visual row of line 0 into line 1, then back up to last visual row.
+    handle.set_cursor(0, wrapped_line.len());
+    let y_last_row = editor_caret_y(&mut root, handle.cursor(), size, &mut typesetter);
+    assert!(y_last_row > y_row1 + 4.0);
+    send_editor_key(&mut root, &mut typesetter, crate::view::Keysym::Down, false);
+    assert_eq!(handle.cursor().line, 1);
+    send_editor_key(&mut root, &mut typesetter, crate::view::Keysym::Up, false);
+    assert_eq!(handle.cursor().line, 0);
+    assert!(
+        (editor_caret_y(&mut root, handle.cursor(), size, &mut typesetter) - y_last_row).abs()
+            < 1.0
+    );
+}
+
+#[test]
+fn unwrapped_max_content_width_tracks_offscreen_and_evicted_wide_lines() {
+    let mut lines: Vec<String> = (0..400).map(|i| format!("line {i:03}")).collect();
+    let wide_line = "W".repeat(200);
+    lines[350] = wide_line;
+    let doc = lines.join("\n");
+    let handle = CodeEditorHandle::from_str(&doc);
+    let style = Style::new(Choices::default());
+    let mut view: View<()> = code_editor(&handle)
+        .word_wrap(false)
+        .show_line_numbers(true)
+        .into();
+    view.in_style(&style);
+    let mut root = Node::new(view);
+    let mut typesetter = Typesetter::default();
+    let width = 300.0;
+    let height = 160.0;
+
+    // Initial render at top: line 350 is off-screen, yet max_scroll_x must reflect it.
+    let _ = render_editor_nodes(&mut root, &style, width, height, &mut typesetter, true);
+    let initial_max_x = match &mut root.shown {
+        crate::tree::Shown::CodeEditor(editor) => {
+            editor
+                .current_metrics(width, height, &mut typesetter)
+                .max_scroll_x
+        }
+        _ => panic!("expected CodeEditor"),
+    };
+    assert!(
+        initial_max_x > 800.0,
+        "off-screen 200-char line must produce large max_scroll_x on initial paint, got {initial_max_x}"
+    );
+
+    // Scroll to line 350 to shape it, then scroll back through 300+ lines so it is evicted from cache.
+    handle.scroll_to_line(350);
+    let _ = render_editor_nodes(&mut root, &style, width, height, &mut typesetter, true);
+    let shaped_max_x = match &mut root.shown {
+        crate::tree::Shown::CodeEditor(editor) => {
+            editor
+                .current_metrics(width, height, &mut typesetter)
+                .max_scroll_x
+        }
+        _ => panic!("expected CodeEditor"),
+    };
+    for line in (0..300).step_by(10) {
+        handle.scroll_to_line(line);
+        let _ = render_editor_nodes(&mut root, &style, width, height, &mut typesetter, true);
+    }
+    // Edit line 0 to bump buffer version after line 350 was evicted past MAX_SHAPED_LINES.
+    handle.set_cursor(0, 0);
+    handle.insert("a");
+    let _ = render_editor_nodes(&mut root, &style, width, height, &mut typesetter, true);
+    let after_evict_max_x = match &mut root.shown {
+        crate::tree::Shown::CodeEditor(editor) => {
+            editor
+                .current_metrics(width, height, &mut typesetter)
+                .max_scroll_x
+        }
+        _ => panic!("expected CodeEditor"),
+    };
+    assert!(
+        (after_evict_max_x - shaped_max_x).abs() < 50.0 && after_evict_max_x > 800.0,
+        "evicted wide line lost max_scroll_x after edit: shaped={shaped_max_x}, after={after_evict_max_x}"
+    );
+}
+
+#[derive(Clone, Debug)]
+enum ScrollHarnessMsg {
+    Scrolled(f32, f32),
+    Cursor(CodePos),
+    ToggleWrap,
+}
+
+struct ScrollHarnessApp {
+    handle: CodeEditorHandle,
+    word_wrap: bool,
+    scrolls: Vec<(f32, f32)>,
+    cursors: Vec<CodePos>,
+}
+
+impl ScrollHarnessApp {
+    fn new(handle: CodeEditorHandle, word_wrap: bool) -> Self {
+        Self {
+            handle,
+            word_wrap,
+            scrolls: Vec::new(),
+            cursors: Vec::new(),
+        }
+    }
+}
+
+impl crate::surface::Component for ScrollHarnessApp {
+    type Message = ScrollHarnessMsg;
+
+    fn update(&mut self, msg: ScrollHarnessMsg) {
+        match msg {
+            ScrollHarnessMsg::Scrolled(x, y) => self.scrolls.push((x, y)),
+            ScrollHarnessMsg::Cursor(pos) => self.cursors.push(pos),
+            ScrollHarnessMsg::ToggleWrap => self.word_wrap = !self.word_wrap,
+        }
+    }
+
+    fn view(&self, _: &crate::Context) -> Vec<crate::surface::Surface<ScrollHarnessMsg>> {
+        vec![crate::surface::window(
+            "editor",
+            crate::surface::WindowOptions::default(),
+            View::from(
+                code_editor(&self.handle)
+                    .word_wrap(self.word_wrap)
+                    .show_line_numbers(true)
+                    .on_scroll(ScrollHarnessMsg::Scrolled)
+                    .on_cursor(ScrollHarnessMsg::Cursor),
+            ),
+        )]
+    }
+}
+
+fn editor_bars(driver: &crate::testing::Driver<ScrollHarnessApp>) -> CodeEditorBars {
+    match &driver.primary_root().shown {
+        crate::tree::Shown::CodeEditor(editor) => editor.bars,
+        _ => panic!("expected CodeEditor root"),
+    }
+}
+
+fn assert_painted_scrollbar_widening(handle: &CodeEditorHandle, width: f32, height: f32) {
+    let style = Style::new(Choices::default());
+    let mut view: View<()> = code_editor(handle)
+        .word_wrap(false)
+        .show_line_numbers(true)
+        .into();
+    view.in_style(&style);
+    let mut root = Node::new(view);
+    let mut typesetter = Typesetter::default();
+    let slim_nodes = render_editor_nodes(&mut root, &style, width, height, &mut typesetter, true);
+    assert!(slim_nodes.iter().any(|n| matches!(
+        n,
+        NodeData::Rectangle(Rectangle { rect, .. })
+            if (rect.width - crate::tree::BAR_SLIM).abs() < 0.5
+                && rect.height >= crate::tree::BAR_SHORTEST
+    )));
+    if let crate::tree::Shown::CodeEditor(editor) = &mut root.shown {
+        editor.set_bar_hover(true, true);
+    }
+    let wide_nodes = render_editor_nodes(&mut root, &style, width, height, &mut typesetter, true);
+    assert!(wide_nodes.iter().any(|n| matches!(
+        n,
+        NodeData::Rectangle(Rectangle { rect, .. })
+            if (rect.width - crate::tree::BAR_WIDE).abs() < 0.5
+                && rect.height >= crate::tree::BAR_SHORTEST
+    )));
+    assert!(wide_nodes.iter().any(|n| matches!(
+        n,
+        NodeData::Rectangle(Rectangle { rect, .. })
+            if (rect.height - crate::tree::BAR_WIDE).abs() < 0.5
+                && rect.width >= crate::tree::BAR_SHORTEST
+    )));
+}
+
+#[test]
+fn code_editor_touch_pan_fling_and_touch_down_glide_cancellation() {
+    use crate::testing::Driver;
+
+    let doc = (0..120)
+        .map(|i| format!("line {i:03} {}", "wide_content_".repeat(12)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let handle = CodeEditorHandle::from_str(&doc);
+    let app_handle = handle.clone();
+    let mut driver = Driver::with_size(360.0, 220.0, move |_| {
+        ScrollHarnessApp::new(app_handle, false)
+    });
+    let mut t = Instant::now();
+
+    // Drag upward from y=180 to y=90 over 30ms to pan and impart upward fling velocity.
+    driver.touch_down(1, 160.0, 180.0, t);
+    for step in 1..=3 {
+        t += Duration::from_millis(10);
+        driver.touch_move(1, 160.0, 180.0 - step as f32 * 30.0, t);
+    }
+    let after_pan = handle.scroll_offset().1;
+    assert!(
+        after_pan > 40.0,
+        "touch drag must pan CodeEditor vertically, got scroll_y={after_pan}"
+    );
+    assert!(driver.with(|app| !app.scrolls.is_empty()));
+
+    // Release finger: DECELERATION fling continues scrolling across ticks.
+    t += Duration::from_millis(5);
+    driver.touch_up(1, t);
+    t += Duration::from_millis(50);
+    let _ = driver.tick_at(t);
+    let mid_fling = handle.scroll_offset().1;
+    assert!(
+        mid_fling > after_pan + 10.0,
+        "touch release must fling with momentum: pan={after_pan}, mid_fling={mid_fling}"
+    );
+
+    // Touch down mid-glide cancels the fling so further ticks do not advance scroll_y.
+    driver.touch_down(2, 160.0, 120.0, t);
+    let stopped_y = handle.scroll_offset().1;
+    t += Duration::from_millis(100);
+    let _ = driver.tick_at(t);
+    assert!((handle.scroll_offset().1 - stopped_y).abs() < 0.01);
+    driver.touch_up(2, t);
+
+    // Horizontal touch pan and fling on unwrapped editor.
+    t += Duration::from_millis(20);
+    driver.touch_down(3, 260.0, 120.0, t);
+    for step in 1..=3 {
+        t += Duration::from_millis(10);
+        driver.touch_move(3, 260.0 - step as f32 * 40.0, 120.0, t);
+    }
+    let after_h_pan = handle.scroll_offset().0;
+    assert!(
+        after_h_pan > 60.0,
+        "horizontal touch drag must pan CodeEditor across, got scroll_x={after_h_pan}"
+    );
+    t += Duration::from_millis(5);
+    driver.touch_up(3, t);
+    t += Duration::from_millis(50);
+    let _ = driver.tick_at(t);
+    assert!(handle.scroll_offset().0 > after_h_pan + 10.0);
+}
+
+#[test]
+fn code_editor_scrollbar_drag_track_click_widening_cursor_and_no_caret_corrupt() {
+    use crate::testing::Driver;
+
+    let doc = (0..120)
+        .map(|i| format!("line {i:03} {}", "long_token_".repeat(16)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let handle = CodeEditorHandle::from_str(&doc);
+    let app_handle = handle.clone();
+    let width = 360.0;
+    let height = 220.0;
+    let mut driver = Driver::with_size(width, height, move |_| {
+        ScrollHarnessApp::new(app_handle, false)
+    });
+
+    let anchor = CodePos::new(1, 2);
+    let focus_pos = CodePos::new(1, 9);
+    handle.set_selection(anchor, focus_pos);
+    driver.settle();
+
+    // Cursor over line-number gutter is Default; over text area is Text.
+    driver.pointer_move(10.0, 40.0);
+    assert_eq!(driver.cursor(), Some(crate::Cursor::Default));
+    driver.pointer_move(140.0, 40.0);
+    assert_eq!(driver.cursor(), Some(crate::Cursor::Text));
+
+    // Vertical scrollbar hover, thumb drag, and track click preserve caret & selection.
+    let vbar_x = width - crate::tree::BAR_ROOM - 2.0;
+    driver.pointer_move(vbar_x, 20.0);
+    assert_eq!(driver.cursor(), Some(crate::Cursor::Default));
+    assert!(editor_bars(&driver).v_wide() && !editor_bars(&driver).h_wide());
+
+    driver.drag_pointer((vbar_x, 16.0), (vbar_x, 110.0));
+    let dragged_y = handle.scroll_offset().1;
+    assert!(dragged_y > 100.0);
+    assert_eq!(handle.selection(), Some((anchor, focus_pos)));
+    assert_eq!(handle.cursor(), focus_pos);
+
+    driver.click_at(vbar_x, height - 16.0);
+    assert!(handle.scroll_offset().1 > dragged_y + 100.0);
+    assert_eq!(handle.selection(), Some((anchor, focus_pos)));
+
+    // Horizontal scrollbar hover, thumb drag, and track click preserve caret & selection.
+    let hbar_y = height - crate::tree::BAR_ROOM - 2.0;
+    driver.pointer_move(90.0, hbar_y);
+    assert_eq!(driver.cursor(), Some(crate::Cursor::Default));
+    assert!(editor_bars(&driver).h_wide() && !editor_bars(&driver).v_wide());
+
+    driver.drag_pointer((70.0, hbar_y), (180.0, hbar_y));
+    let dragged_x = handle.scroll_offset().0;
+    assert!(dragged_x > 80.0);
+    assert_eq!(handle.selection(), Some((anchor, focus_pos)));
+
+    driver.click_at(width - 40.0, hbar_y);
+    assert!(handle.scroll_offset().0 > dragged_x + 50.0);
+    assert_eq!(handle.selection(), Some((anchor, focus_pos)));
+    assert!(driver.with(|app| !app.scrolls.is_empty()));
+
+    // Leaving scrollbar restores slim thumbs.
+    driver.pointer_move(140.0, 40.0);
+    let rested = editor_bars(&driver);
+    assert!(!rested.v_wide() && !rested.h_wide());
+    assert_painted_scrollbar_widening(&handle, width, height);
+}
+
+#[test]
+fn sync_viewport_clamp_emits_on_scroll_on_resize_and_wrap_toggle() {
+    use crate::testing::Driver;
+
+    let doc = (0..40)
+        .map(|i| format!("line {i:02} {}", "abcdefghij".repeat(12)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let handle = CodeEditorHandle::from_str(&doc);
+    let app_handle = handle.clone();
+    let mut driver = Driver::with_size(300.0, 200.0, move |_| {
+        ScrollHarnessApp::new(app_handle, false)
+    });
+
+    // Scroll right and down inside unwrapped viewport.
+    handle.set_scroll_offset(180.0, 400.0);
+    driver.settle();
+    let before_wrap = handle.scroll_offset();
+    assert!(before_wrap.0 > 100.0 && before_wrap.1 > 100.0);
+
+    // Toggle word_wrap on -> scroll_x clamps to 0.0 and on_scroll must report it.
+    let count_before_wrap = driver.with(|app| app.scrolls.len());
+    driver.send(ScrollHarnessMsg::ToggleWrap);
+    assert!(handle.scroll_offset().0.abs() < f32::EPSILON);
+    assert!(
+        driver.with(|app| {
+            app.scrolls.len() > count_before_wrap
+                && app.scrolls.last().is_some_and(|&(x, _)| x.abs() < 0.01)
+        }),
+        "toggling word_wrap must emit on_scroll with clamped scroll_x=0"
+    );
+
+    // Resize tall enough to fit the entire document -> scroll_y clamps to 0.0 and on_scroll fires.
+    let count_before_resize = driver.with(|app| app.scrolls.len());
+    driver.resize(800.0, 3000.0);
+    assert!(
+        handle.scroll_offset().1.abs() < f32::EPSILON,
+        "expected scroll_y clamped to 0.0 after tall resize, got {:?}",
+        handle.scroll_offset()
+    );
+    assert!(
+        driver.with(|app| {
+            app.scrolls.len() > count_before_resize
+                && app.scrolls.last().is_some_and(|&(_, y)| y.abs() < 0.01)
+        }),
+        "resizing taller must emit on_scroll with clamped scroll_y=0"
+    );
+
+    // Resize back narrow/short, scroll down, then shrink document -> on_scroll emits clamped offset.
+    driver.resize(300.0, 200.0);
+    handle.set_scroll_offset(0.0, 300.0);
+    driver.settle();
+    assert!(handle.scroll_offset().1 > 100.0);
+    let count_before_shrink = driver.with(|app| app.scrolls.len());
+    handle.mutate_buffer(|buf| {
+        buf.select_all();
+        buf.insert("one short line");
+    });
+    driver.settle();
+    assert!(handle.scroll_offset().1.abs() < f32::EPSILON);
+    assert!(
+        driver.with(|app| {
+            app.scrolls.len() > count_before_shrink
+                && app.scrolls.last().is_some_and(|&(_, y)| y.abs() < 0.01)
+        }),
+        "shrinking document below scroll_y must emit on_scroll with clamped scroll_y=0"
+    );
+}

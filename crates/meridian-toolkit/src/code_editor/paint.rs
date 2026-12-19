@@ -8,13 +8,13 @@ use meridian_style::alpha;
 use meridian_text::{Run, Set, Spot};
 
 use super::{
-    CodeEditorNode,
+    CodeEditorBars, CodeEditorNode,
     buffer::{CodeBuffer, CodeMatch, CodePos},
-    layout::{GUTTER_PAD_RIGHT, ShapedLine, ViewportMetrics, has_vertical_scrollbar},
+    layout::{GUTTER_PAD_RIGHT, ScrollbarTrack, ShapedLine, ViewportMetrics},
 };
 use crate::{
     draw::Drawing,
-    tree::{BAR_ROOM, BAR_SHORTEST, BAR_SLIM, Place},
+    tree::{BAR_ROOM, BAR_SLIM, BAR_WIDE, Place},
 };
 
 const ALT_LINE_ALPHA: f32 = 0.025;
@@ -147,6 +147,7 @@ fn paint_chrome<M>(
         scroll,
         metrics,
         editor.spec.word_wrap,
+        editor.bars,
         drawing.foreground,
         nodes,
     );
@@ -636,45 +637,34 @@ fn paint_scrollbars(
     (scroll_x, scroll_y): (f32, f32),
     metrics: ViewportMetrics,
     word_wrap: bool,
+    bars: CodeEditorBars,
     foreground: Color,
     nodes: &mut Vec<NodeData>,
 ) {
     let thumb_color = alpha(foreground, SCROLLBAR_ALPHA);
-    let radius = BAR_SLIM * 0.5;
-    if has_vertical_scrollbar(metrics.total_height, metrics.height) {
-        let track = (metrics.height - BAR_ROOM * 2.0).max(1.0);
-        let ratio = (metrics.height / metrics.total_height.max(1.0)).clamp(0.0, 1.0);
-        let len = (track * ratio).clamp(BAR_SHORTEST.min(track), track);
-        let travel = (track - len).max(0.0);
-        let pos = BAR_ROOM + travel * (scroll_y / metrics.max_scroll_y).clamp(0.0, 1.0);
+    if let Some(track) = ScrollbarTrack::vertical(metrics, scroll_y) {
+        let thick = if bars.v_wide() { BAR_WIDE } else { BAR_SLIM };
         nodes.push(solid_rect(
             Rect {
-                x: (metrics.width - BAR_ROOM - BAR_SLIM).max(0.0),
-                y: pos,
-                width: BAR_SLIM,
-                height: len,
+                x: (metrics.width - BAR_ROOM - thick).max(0.0),
+                y: track.thumb_start,
+                width: thick,
+                height: track.thumb_len,
             },
-            radius,
+            thick * 0.5,
             thumb_color,
         ));
     }
-    if !word_wrap && metrics.max_scroll_x > 0.5 && metrics.text_width > BAR_SHORTEST {
-        let track = (metrics.text_width - BAR_ROOM * 2.0).max(1.0);
-        let total_w = metrics.text_width + metrics.max_scroll_x;
-        let ratio = (metrics.text_width / total_w.max(1.0)).clamp(0.0, 1.0);
-        let len = (track * ratio).clamp(BAR_SHORTEST.min(track), track);
-        let travel = (track - len).max(0.0);
-        let pos = metrics.gutter_width
-            + BAR_ROOM
-            + travel * (scroll_x / metrics.max_scroll_x).clamp(0.0, 1.0);
+    if let Some(track) = ScrollbarTrack::horizontal(metrics, scroll_x, word_wrap) {
+        let thick = if bars.h_wide() { BAR_WIDE } else { BAR_SLIM };
         nodes.push(solid_rect(
             Rect {
-                x: pos,
-                y: (metrics.height - BAR_ROOM - BAR_SLIM).max(0.0),
-                width: len,
-                height: BAR_SLIM,
+                x: track.thumb_start,
+                y: (metrics.height - BAR_ROOM - thick).max(0.0),
+                width: track.thumb_len,
+                height: thick,
             },
-            radius,
+            thick * 0.5,
             thumb_color,
         ));
     }
