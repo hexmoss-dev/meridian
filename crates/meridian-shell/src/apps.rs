@@ -42,6 +42,7 @@ type Listener = (u64, Rc<dyn Fn()>);
 
 thread_local! {
     static INSTALLED: RefCell<Option<Rc<[DesktopEntry]>>> = RefCell::default();
+    static CATALOG_SETTLING: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Every app installed, read again once one is installed or removed.
@@ -157,9 +158,14 @@ impl Apps {
         self.settling.borrow().is_some() || self.reading.get() || self.again.get()
     }
 
+    fn sync_settling(&self) {
+        CATALOG_SETTLING.set(self.settling());
+    }
+
     fn schedule_reload(self: &Rc<Self>) {
         if self.reading.get() {
             self.again.set(true);
+            self.sync_settling();
             return;
         }
         let now = Instant::now();
@@ -182,11 +188,13 @@ impl Apps {
             }
         });
         self.settling.replace(Some(timer));
+        self.sync_settling();
     }
 
     fn reload(self: &Rc<Self>) {
         self.burst_started.set(None);
         self.reading.set(true);
+        self.sync_settling();
         let weak = Rc::downgrade(self);
         let loader = Arc::clone(&self.loader);
         meridian_loop::spawn(async move {
@@ -194,6 +202,7 @@ impl Apps {
                 if let Some(apps) = weak.upgrade() {
                     apps.reading.set(false);
                     apps.again.set(false);
+                    apps.sync_settling();
                 }
                 return;
             };
@@ -208,12 +217,13 @@ impl Apps {
                 apps.schedule_reload();
             }
             let settling = apps.settling();
-            if unchanged && (!apps.notified_while_settling.get() || settling) {
-                return;
-            }
             if !unchanged {
                 INSTALLED.set(Some(entries.into()));
                 apps.found.borrow_mut().clear();
+            }
+            apps.sync_settling();
+            if unchanged && (!apps.notified_while_settling.get() || settling) {
+                return;
             }
             apps.notified_while_settling.set(settling);
             let listeners: Vec<_> = apps
@@ -283,6 +293,7 @@ impl Drop for Apps {
         self.settling.take();
         self.readable.take();
         INSTALLED.take();
+        CATALOG_SETTLING.set(false);
     }
 }
 
@@ -743,21 +754,37 @@ pub fn open_with(app: &DesktopEntry, targets: Vec<Target>) {
     start(app.clone(), Start::Open(targets));
 }
 
+fn resolve_uri_handler(uri: &str, kind: &mut String, all: &[DesktopEntry]) -> Option<DesktopEntry> {
+    // The trash is a folder, as what shows folders shows it.
+    if default_for(kind, all).is_none() && uri.starts_with("trash:") {
+        "inode/directory".clone_into(kind);
+    }
+    default_for(kind, all).cloned()
+}
+
 /// Opens `uri` with what opens it: what opens its scheme, or for a file
 /// what opens its type.
 pub fn open_uri(uri: &str) {
     let target = Target::of_uri(uri);
     let mut kind = launch::kind_of(&target, &types());
-    let all = installed();
-    // The trash is a folder, as what shows folders shows it.
-    if default_for(&kind, &all).is_none() && uri.starts_with("trash:") {
-        "inode/directory".clone_into(&mut kind);
+    if !CATALOG_SETTLING.get() {
+        let all = installed();
+        if let Some(app) = resolve_uri_handler(uri, &mut kind, &all) {
+            open_with(&app, vec![target]);
+            return;
+        }
     }
-    if let Some(app) = default_for(&kind, &all) {
-        open_with(app, vec![target]);
-    } else {
-        tracing::warn!("nothing opens {uri}, a {kind}");
-    }
+    let uri = uri.to_owned();
+    meridian_loop::spawn(async move {
+        let Ok(fresh) = meridian_loop::off_thread(meridian_desktop::apps::all).await else {
+            return;
+        };
+        if let Some(app) = resolve_uri_handler(&uri, &mut kind, &fresh) {
+            open_with(&app, vec![target]);
+        } else {
+            tracing::warn!("nothing opens {uri}, a {kind}");
+        }
+    });
 }
 
 /// Runs the action of `app`'s desktop entry named `action`.
@@ -882,6 +909,38 @@ mod tests {
             "rapid burst of desktop file writes must coalesce into one notification"
         );
         assert_eq!(installed().len(), 10);
+        assert!(!CATALOG_SETTLING.get());
+    }
+
+    #[test]
+    fn catalog_settling_flag_tracks_pending_reload_window() {
+        let mut loop_ = meridian_loop::Loop::new().expect("loop");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let folder = dir.path().to_path_buf();
+        let watcher = Watcher::of(vec![folder.clone()]).expect("watcher");
+        let load_dir = folder.clone();
+        let _apps = Apps::with_loader(
+            Some(watcher),
+            Duration::from_millis(120),
+            Duration::from_millis(500),
+            Arc::new(move || meridian_desktop::apps::all_in(std::slice::from_ref(&load_dir))),
+        );
+        INSTALLED.set(Some(Vec::new().into()));
+        assert!(!CATALOG_SETTLING.get());
+
+        fs::write(folder.join("org.example.New.desktop"), DEMO_APP).expect("write desktop entry");
+        drive_for(&mut loop_, Duration::from_millis(30));
+        assert!(
+            CATALOG_SETTLING.get(),
+            "catalog must report settling during debounce window"
+        );
+
+        drive_for(&mut loop_, Duration::from_millis(200));
+        assert!(
+            !CATALOG_SETTLING.get(),
+            "catalog must clear settling once reload completes"
+        );
+        assert_eq!(installed().len(), 1);
     }
 
     #[test]
