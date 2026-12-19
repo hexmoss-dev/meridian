@@ -125,6 +125,7 @@ impl State {
             Request::Window(id)
             | Request::Focus(id)
             | Request::Close(id)
+            | Request::Kill(id)
             | Request::Maximize(id, _)
             | Request::Minimize(id, _)
             | Request::Fullscreen(id, _)
@@ -149,6 +150,10 @@ impl State {
             }
             Request::Close(id) => {
                 self.close(id);
+                Response::Done
+            }
+            Request::Kill(id) => {
+                self.kill(id);
                 Response::Done
             }
             Request::Maximize(id, switch) => {
@@ -516,6 +521,11 @@ impl State {
             WindowMatch::App(app) => in_focus_order(&|window| app.is_match(&window.app_id())),
             WindowMatch::Title(title) => in_focus_order(&|window| title.is_match(&window.title())),
             WindowMatch::Pid(pid) => in_focus_order(&|window| self.pid_of(window) == *pid),
+            WindowMatch::Identifier(identifier) => self
+                .toplevels
+                .window_by_identifier(identifier)
+                .into_iter()
+                .collect(),
         }
     }
 

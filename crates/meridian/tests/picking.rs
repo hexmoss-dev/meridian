@@ -4,9 +4,9 @@
 use crate::support;
 use std::time::Duration;
 
-use meridian::control::{KeyAction, PointerAction, Request, Response};
+use meridian::control::{KeyAction, PointerAction, Request, Response, WindowMatch};
 
-use support::{Heard, Session, Solid};
+use support::{Heard, Session, Solid, toplevels, wait_until};
 
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -143,5 +143,162 @@ fn the_window_clicked_is_the_window_picked() {
             .iter()
             .any(|heard| matches!(heard, Heard::Pressed { .. })),
         "the window heard the click"
+    );
+}
+
+#[test]
+fn super_escape_kills_the_clicked_window_without_delivering_the_click() {
+    let session = Session::start();
+    let (target_client, target) =
+        session.open_window(Solid::new("target", 0xFF0000).size(300, 200).with_input());
+    session.move_window(target.id, 100, 120);
+    let (survivor_client, survivor) =
+        session.open_window(Solid::new("survivor", 0x00FF00).size(300, 200).with_input());
+    session.move_window(survivor.id, 520, 120);
+    session.settle();
+
+    session.chord(&["Super_L", "Escape"]);
+    session.click(250, 240);
+    wait_until(
+        || {
+            session
+                .windows()
+                .iter()
+                .all(|window| window.id != target.id)
+        },
+        "killed window closes",
+    );
+    assert!(
+        !target_client
+            .heard()
+            .heard()
+            .iter()
+            .any(|heard| matches!(heard, Heard::Pressed { .. })),
+        "the killed window received the kill click"
+    );
+    assert!(
+        session
+            .windows()
+            .iter()
+            .any(|window| window.id == survivor.id),
+        "unrelated window should stay open"
+    );
+
+    let mark = survivor_client.heard().mark();
+    session.click(650, 240);
+    survivor_client
+        .heard()
+        .wait_since(mark, "click after kill mode", |heard| {
+            matches!(heard, Heard::Pressed { .. })
+        });
+}
+
+#[test]
+fn super_escape_cancel_with_escape_or_right_click_restores_input() {
+    const BTN_RIGHT: u32 = 0x111;
+    let session = Session::start();
+    let (client, window) =
+        session.open_window(Solid::new("keep", 0xFF0000).size(300, 200).with_input());
+    session.move_window(window.id, 200, 150);
+    session.settle();
+
+    // Cancel with Escape.
+    session.chord(&["Super_L", "Escape"]);
+    session.key("Escape", KeyAction::Tap);
+    let mark = client.heard().mark();
+    session.click(350, 300);
+    client
+        .heard()
+        .wait_since(mark, "click after Escape cancel", |heard| {
+            matches!(heard, Heard::Pressed { .. })
+        });
+    assert!(session.windows().iter().any(|item| item.id == window.id));
+
+    // Cancel with right-click over the window.
+    session.chord(&["Super_L", "Escape"]);
+    let before_right = client.heard().mark();
+    session.request(Request::Pointer(PointerAction::MoveTo {
+        x: 350.0,
+        y: 300.0,
+    }));
+    session.request(Request::Pointer(PointerAction::Press(BTN_RIGHT)));
+    session.request(Request::Pointer(PointerAction::Release(BTN_RIGHT)));
+    session.settle();
+    assert!(
+        !client.heard().heard()[before_right..]
+            .iter()
+            .any(|heard| matches!(heard, Heard::Pressed { .. })),
+        "right-click cancel leaked to the window"
+    );
+    assert!(session.windows().iter().any(|item| item.id == window.id));
+
+    let after_right = client.heard().mark();
+    session.click(350, 300);
+    client
+        .heard()
+        .wait_since(after_right, "click after right-click cancel", |heard| {
+            matches!(heard, Heard::Pressed { .. })
+        });
+
+    // Clicking empty desktop exits kill mode without killing any window.
+    session.chord(&["Super_L", "Escape"]);
+    session.click(20, 20);
+    session.settle();
+    assert!(session.windows().iter().any(|item| item.id == window.id));
+    let after_empty = client.heard().mark();
+    session.click(350, 300);
+    client
+        .heard()
+        .wait_since(after_empty, "click after empty desktop click", |heard| {
+            matches!(heard, Heard::Pressed { .. })
+        });
+}
+
+#[test]
+fn window_kill_matches_by_foreign_toplevel_identifier() {
+    let session = Session::start();
+    let list = toplevels::list(session.connect());
+    let (_target_client, target) = session.open_window(Solid::new("kill-me", 0xFF0000));
+    let (_survivor_client, survivor) = session.open_window(Solid::new("keep-me", 0x00FF00));
+    session.settle();
+
+    let identifier = match list.heard().wait_for("target listed", |item| {
+        matches!(
+            item,
+            toplevels::Listed::Toplevel { app_id, .. } if app_id == "kill-me"
+        )
+    }) {
+        toplevels::Listed::Toplevel { identifier, .. } => identifier,
+        other => panic!("unexpected toplevel event: {other:?}"),
+    };
+
+    let matched = match session.request(Request::Windows(Some(WindowMatch::Identifier(
+        identifier.clone(),
+    )))) {
+        Response::Windows(windows) => windows,
+        other => panic!("unexpected response: {other:?}"),
+    };
+    assert_eq!(matched.len(), 1);
+    assert_eq!(matched[0].id, target.id);
+
+    assert_eq!(
+        session.request(Request::Kill(matched[0].id)),
+        Response::Done
+    );
+    wait_until(
+        || {
+            session
+                .windows()
+                .iter()
+                .all(|window| window.id != target.id)
+        },
+        "target window removed after kill",
+    );
+    assert!(
+        session
+            .windows()
+            .iter()
+            .any(|window| window.id == survivor.id),
+        "survivor window should remain mapped"
     );
 }

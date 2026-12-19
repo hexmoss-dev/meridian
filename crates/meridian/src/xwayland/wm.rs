@@ -219,6 +219,7 @@ pub enum Asked {
     /// Gives the keyboard to `window` and raises it, or to none.
     Focus(Option<XWindow>),
     Close(XWindow),
+    Kill(XWindow),
     /// The root window's cursor, in premultiplied ARGB.
     Cursor {
         pixels: Vec<u8>,
@@ -649,6 +650,7 @@ impl Wm {
             } => self.set_states(window, states, mask),
             Asked::Focus(window) => self.focus(window),
             Asked::Close(window) => self.close(window),
+            Asked::Kill(window) => self.kill(window),
             Asked::Cursor {
                 pixels,
                 width,

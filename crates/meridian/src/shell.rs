@@ -27,6 +27,20 @@ use crate::{
 
 const CASCADE: i32 = crate::titlebar::HEIGHT;
 
+fn signal_kill(pid: i32, avoid_pid: Option<i32>) {
+    if pid <= 0 || pid.cast_unsigned() == std::process::id() || Some(pid) == avoid_pid {
+        return;
+    }
+    let Some(target) = rustix::process::Pid::from_raw(pid) else {
+        return;
+    };
+    if let Err(error) = rustix::process::kill_process(target, rustix::process::Signal::KILL)
+        && error != rustix::io::Errno::SRCH
+    {
+        tracing::warn!(pid, "cannot force-kill client process: {error}");
+    }
+}
+
 fn centered_on(size: Size<i32, Logical>, area: Rectangle<i32, Logical>) -> Point<i32, Logical> {
     Point::from((
         area.loc.x + ((area.size.w - size.w) / 2).max(0),
@@ -877,6 +891,33 @@ impl State {
         }
     }
 
+    /// Forcefully terminates the client owning `id`.
+    pub fn kill(&mut self, id: WindowId) {
+        let Some(window) = self.shell.window(id) else {
+            return;
+        };
+        if let Some(x11) = window.x11().cloned() {
+            let xwayland_pid = self.xwayland_pid();
+            if let Some(pid) = x11.pid() {
+                signal_kill(pid, xwayland_pid);
+            }
+            // Terminate only the X11 client connection, never Xwayland itself.
+            x11.kill();
+            return;
+        }
+        let Some(client) = window.wl_surface().client() else {
+            return;
+        };
+        if let Ok(credentials) = client.get_credentials(&self.display) {
+            signal_kill(credentials.pid, None);
+        }
+        self.display.backend_handle().kill_client(
+            client.id(),
+            wayland_server::backend::DisconnectReason::ConnectionClosed,
+        );
+        let _ = self.killed_clients.send(client.id());
+    }
+
     pub fn move_to(&mut self, id: WindowId, location: Point<i32, Logical>) {
         if let Some(window) = self.shell.window_mut(id) {
             window.location = location;
@@ -1525,7 +1566,10 @@ fn should_frame_early_on_commit(in_front: bool, tearing: bool, following: bool) 
 
 #[cfg(test)]
 mod tests {
-    use super::should_frame_early_on_commit;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{Command, Stdio};
+
+    use super::{should_frame_early_on_commit, signal_kill};
 
     #[test]
     fn fixed_refresh_fullscreen_commit_waits_for_frame_clock() {
@@ -1535,5 +1579,29 @@ mod tests {
         assert!(should_frame_early_on_commit(true, true, false));
         assert!(should_frame_early_on_commit(false, false, true));
         assert!(should_frame_early_on_commit(true, false, true));
+    }
+
+    #[test]
+    fn signal_kill_terminates_child_and_skips_protected_pids() {
+        let mut child = Command::new("sleep")
+            .arg("60")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn sleep");
+        let pid = child.id().cast_signed();
+
+        signal_kill(0, None);
+        signal_kill(-1, None);
+        signal_kill(std::process::id().cast_signed(), None);
+        signal_kill(pid, Some(pid));
+        assert!(
+            child.try_wait().expect("try_wait").is_none(),
+            "protected pid must stay alive"
+        );
+
+        signal_kill(pid, None);
+        let status = child.wait().expect("wait");
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
     }
 }

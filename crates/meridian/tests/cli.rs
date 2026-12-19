@@ -1031,3 +1031,62 @@ fn dim_command_and_event_help_match_compositor() {
     said(&control, &["dim", "on"]);
     said(&control, &["dim", "off"]);
 }
+
+#[test]
+fn window_kill_over_control_socket_terminates_by_identifier() {
+    let directory = tempfile::tempdir().unwrap();
+    let control = directory.path().join("control.sock");
+    let control_path = control.clone();
+    let session = support::Session::configured(move |config| {
+        config.control_socket = Some(control_path);
+    });
+    wait_for(&control);
+
+    let list = support::toplevels::list(session.connect());
+    let (_target_client, target) = session.open_window(Solid::new("force-kill-target", 0xFF0000));
+    let (_survivor_client, survivor) =
+        session.open_window(Solid::new("force-kill-survivor", 0x00FF00));
+    session.settle();
+
+    let identifier = match list.heard().wait_for("target toplevel listed", |item| {
+        matches!(
+            item,
+            support::toplevels::Listed::Toplevel { app_id, .. } if app_id == "force-kill-target"
+        )
+    }) {
+        support::toplevels::Listed::Toplevel { identifier, .. } => identifier,
+        other => panic!("unexpected toplevel event: {other:?}"),
+    };
+    list.heard().wait_for("survivor toplevel listed", |item| {
+        matches!(
+            item,
+            support::toplevels::Listed::Toplevel { app_id, .. } if app_id == "force-kill-survivor"
+        )
+    });
+
+    let answer = ask(
+        &control,
+        &["window", "kill", &format!("identifier:{identifier}")],
+    );
+    assert_eq!(answer["ok"], true, "{answer}");
+
+    support::wait_until(
+        || {
+            session
+                .windows()
+                .iter()
+                .all(|window| window.id != target.id)
+        },
+        "killed window removed",
+    );
+    assert!(
+        session
+            .windows()
+            .iter()
+            .any(|window| window.id == survivor.id),
+        "survivor window should remain mapped"
+    );
+
+    let cli = run(&control, &["window", "kill", "identifier:missing"]);
+    assert!(!cli.status.success());
+}

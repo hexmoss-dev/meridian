@@ -184,6 +184,10 @@ impl X11Window {
         self.ask(Asked::Close(self.0.id));
     }
 
+    pub fn kill(&self) {
+        self.ask(Asked::Kill(self.0.id));
+    }
+
     pub fn title(&self) -> String {
         self.0.mirror.borrow().properties.title.clone()
     }

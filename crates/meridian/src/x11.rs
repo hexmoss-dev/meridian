@@ -470,6 +470,11 @@ impl State {
         Some(client.get_credentials(&self.display).ok()?.pid)
     }
 
+    pub(crate) fn xwayland_pid(&self) -> Option<i32> {
+        let x11 = self.x11.as_ref()?;
+        Some(x11.client.get_credentials(&self.display).ok()?.pid)
+    }
+
     pub(crate) fn tell_x11_menus_drawn(&mut self, taking: &[Output]) {
         if self.x11.is_none() {
             return;
