@@ -16,9 +16,9 @@ differ.
 | `small-size` | 16 px | The smaller size full-color icons are drawn again for |
 | `middle-size` | 24 px | The larger size full-color icons are drawn again for |
 | `guide-square` | 52 × 52 units | The box a square drawing fills |
-| `guide-circle` | 56 × 56 units | The box a round drawing fills |
-| `guide-portrait` | 44 × 56 units | The box an upright drawing fills |
-| `guide-landscape` | 56 × 44 units | The box a wide drawing fills |
+| `guide-circle` | 52 × 52 units | The box a round drawing fills |
+| `guide-portrait` | 40 × 52 units | The box an upright drawing fills |
+| `guide-landscape` | 54 × 44 units | The box a wide drawing fills |
 | `emblem-square` | 18 × 18 units | The box a square emblem fills on a folder's front |
 | `emblem-circle` | 20 × 20 units | The box a round emblem fills |
 | `emblem-portrait` | 15 × 20 units | The box an upright emblem fills |

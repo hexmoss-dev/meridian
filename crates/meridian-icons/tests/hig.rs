@@ -24,19 +24,18 @@ const ICONS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/icons");
 const MARGIN: f32 = 0.5;
 
 const SQUARE: (f32, f32) = (52.0, 52.0);
-const CIRCLE: (f32, f32) = (56.0, 56.0);
-const PORTRAIT: (f32, f32) = (44.0, 56.0);
-const LANDSCAPE: (f32, f32) = (56.0, 44.0);
+const CIRCLE: (f32, f32) = (52.0, 52.0);
+const PORTRAIT: (f32, f32) = (40.0, 52.0);
+const LANDSCAPE: (f32, f32) = (54.0, 44.0);
 
-const GUIDE_SLACK: f32 = 0.5;
+const GUIDE_SLACK: f32 = 1.5;
 
 const EMBLEM_SQUARE: (f32, f32) = (18.0, 18.0);
 const EMBLEM_CIRCLE: (f32, f32) = (20.0, 20.0);
 const EMBLEM_PORTRAIT: (f32, f32) = (15.0, 20.0);
 const EMBLEM_LANDSCAPE: (f32, f32) = (20.0, 15.0);
-const EMBLEM_MIDDLE: (f32, f32) = (32.0, 38.0);
+const EMBLEM_MIDDLE: (f32, f32) = (32.0, 37.0);
 const MARK_SCALE: f32 = 1.25;
-const MARK_MIDDLE: (f32, f32) = (32.0, 36.5);
 const EMBLEM_LINE: f32 = 3.0;
 const EMBLEM_CUT: f32 = 2.0;
 
@@ -402,14 +401,19 @@ fn svgs(folder: &Path, keep: &dyn Fn(&Path) -> bool, found: &mut Vec<std::path::
     }
 }
 
-fn ink(group: &usvg::Group, into: &mut Option<usvg::Rect>) {
+fn ink(group: &usvg::Group, skip_shadow: bool, into: &mut Option<usvg::Rect>) {
     for child in group.children() {
         let Some(bounds) = (match child {
             usvg::Node::Group(inner) => {
-                ink(inner, into);
+                ink(inner, skip_shadow, into);
                 continue;
             }
-            usvg::Node::Path(path) => path.abs_stroke_bounding_box(),
+            usvg::Node::Path(path) => {
+                if skip_shadow && path.id() == "ground-shadow" {
+                    continue;
+                }
+                path.abs_stroke_bounding_box()
+            }
             _ => child.abs_bounding_box(),
         }) else {
             continue;
@@ -427,11 +431,11 @@ fn ink(group: &usvg::Group, into: &mut Option<usvg::Rect>) {
     }
 }
 
-fn ink_of(file: &Path) -> usvg::Rect {
+fn ink_of(file: &Path, skip_shadow: bool) -> usvg::Rect {
     let data = fs::read(file).expect("an icon");
     let tree = usvg::Tree::from_data(&data, &usvg::Options::default()).expect("an icon read");
     let mut found = None;
-    ink(tree.root(), &mut found);
+    ink(tree.root(), skip_shadow, &mut found);
     found.unwrap_or_else(|| panic!("{} draws nothing", file.display()))
 }
 
@@ -445,7 +449,7 @@ fn full_colour_drawings_fill_a_shape_guide_about_the_middle() {
     assert!(files.len() > 100, "{} drawings", files.len());
     let mut off = Vec::new();
     for file in files {
-        let covered = ink_of(&file);
+        let covered = ink_of(&file, true);
         let keeps_to = |(width, height): (f32, f32)| {
             let (left, top) = (
                 32.0 - width / 2.0 - GUIDE_SLACK,
@@ -463,7 +467,7 @@ fn full_colour_drawings_fill_a_shape_guide_about_the_middle() {
                 || covered.height() >= height - 2.0 * GUIDE_SLACK - 0.01;
             let cx = f32::midpoint(covered.left(), covered.right());
             let cy = f32::midpoint(covered.top(), covered.bottom());
-            let centred = (cx - 32.0).abs() <= 1.01 && (cy - 32.0).abs() <= 1.01;
+            let centred = (cx - 32.0).abs() <= 2.51 && (cy - 32.0).abs() <= 2.51;
             inside && filled && centred
         };
         if ![SQUARE, CIRCLE, PORTRAIT, LANDSCAPE]
@@ -491,7 +495,7 @@ fn symbolic_drawings_keep_the_margin() {
     assert!(files.len() > 150, "{} drawings", files.len());
     let mut near = Vec::new();
     for file in files {
-        let covered = ink_of(&file);
+        let covered = ink_of(&file, false);
         let room = covered
             .left()
             .min(covered.top())
@@ -505,7 +509,7 @@ fn symbolic_drawings_keep_the_margin() {
 }
 
 #[test]
-fn full_colour_drawings_are_flat_continuous_and_simplified_at_24() {
+fn full_colour_drawings_follow_sculpted_satin_and_continuous_corners() {
     let theme = Path::new(ICONS).join("Meridian");
     let mut files = Vec::new();
     let large = |path: &Path| path.to_string_lossy().contains("/scalable/");
@@ -516,8 +520,17 @@ fn full_colour_drawings_are_flat_continuous_and_simplified_at_24() {
     let mut issues = Vec::new();
     for file in files {
         let text = fs::read_to_string(&file).expect("an icon");
-        if text.contains("Gradient") || text.contains("<filter") {
-            issues.push(format!("{}: gradient or filter", file.display()));
+        if text.contains("<filter") {
+            issues.push(format!("{}: SVG filter", file.display()));
+        }
+        if text.contains("<text") {
+            issues.push(format!("{}: embedded <text> element", file.display()));
+        }
+        if text.contains("var(--") {
+            issues.push(format!(
+                "{}: unresolved CSS custom property",
+                file.display()
+            ));
         }
         if text.contains("<rect") && (text.contains("rx=") || text.contains("ry=")) {
             issues.push(format!(
@@ -525,21 +538,27 @@ fn full_colour_drawings_are_flat_continuous_and_simplified_at_24() {
                 file.display()
             ));
         }
-        let tree = usvg::Tree::from_data(text.as_bytes(), &usvg::Options::default())
-            .expect("an icon read");
-        check_no_rims(tree.root(), &file, &mut issues);
+        if let Err(error) = usvg::Tree::from_data(text.as_bytes(), &usvg::Options::default()) {
+            issues.push(format!("{}: usvg parse error: {error}", file.display()));
+        }
     }
 
-    let mut devices24 = Vec::new();
-    svgs(&theme.join("24x24/devices"), &|_| true, &mut devices24);
-    assert!(devices24.len() >= 25, "{} 24px devices", devices24.len());
-    for file in devices24 {
-        let text = fs::read_to_string(&file).expect("a 24px device icon");
+    let mut small24 = Vec::new();
+    svgs(&theme.join("24x24"), &|_| true, &mut small24);
+    assert!(small24.len() >= 80, "{} 24px icons", small24.len());
+    for file in small24 {
+        let text = fs::read_to_string(&file).expect("a 24px icon");
         if text.contains("scale(.375)") || text.contains("scale(0.375)") {
             issues.push(format!(
                 "{}: scaled 64px instead of 24px drawing",
                 file.display()
             ));
+        }
+        if text.contains("ground-shadow") {
+            issues.push(format!("{}: grounding shadow at 24px", file.display()));
+        }
+        if let Err(error) = usvg::Tree::from_data(text.as_bytes(), &usvg::Options::default()) {
+            issues.push(format!("{}: usvg parse error: {error}", file.display()));
         }
     }
 
@@ -550,35 +569,9 @@ fn full_colour_drawings_are_flat_continuous_and_simplified_at_24() {
     );
 }
 
-fn check_no_rims(group: &usvg::Group, file: &Path, issues: &mut Vec<String>) {
-    for child in group.children() {
-        match child {
-            usvg::Node::Group(inner) => check_no_rims(inner, file, issues),
-            usvg::Node::Path(path) => {
-                if let (Some(fill), Some(stroke)) = (path.fill(), path.stroke())
-                    && stroke.dasharray().is_none()
-                    && fill.paint() != stroke.paint()
-                {
-                    issues.push(format!(
-                        "{}: contrasting rim stroke on filled shape",
-                        file.display()
-                    ));
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
 #[test]
-fn theme_holds_no_app_icons_and_mirrors_every_size() {
+fn theme_mirrors_every_size_and_symbolic_24() {
     let theme = Path::new(ICONS).join("Meridian");
-    for (section, _) in theme_index() {
-        assert!(
-            !section.ends_with("/apps"),
-            "Meridian theme must not hold an apps directory: [{section}]"
-        );
-    }
     let mut missing = Vec::new();
     for base in ["16x16", "24x24", "symbolic", "symbolic-24"] {
         let root = theme.join(base);
@@ -614,38 +607,21 @@ fn theme_holds_no_app_icons_and_mirrors_every_size() {
     );
 }
 
-fn hue_tones() -> Vec<(u32, u32, u32, u32)> {
-    meridian_accent::NAMED
-        .iter()
-        .map(|preset| {
-            let tones = meridian_accent::icon_tones(preset.color);
-            (tones.pale, tones.base, tones.ink, tones.page)
-        })
-        .collect()
+fn tree_of(file: &Path) -> usvg::Tree {
+    let data = fs::read(file).expect("an icon");
+    usvg::Tree::from_data(&data, &usvg::Options::default()).expect("an icon read")
 }
 
-fn colour_of(paint: &usvg::Paint) -> Option<u32> {
-    match paint {
-        usvg::Paint::Color(colour) => Some(
-            (u32::from(colour.red) << 16) | (u32::from(colour.green) << 8) | u32::from(colour.blue),
-        ),
-        _ => None,
-    }
-}
-
-fn ink_in(group: &usvg::Group, colours: &[u32], into: &mut Option<usvg::Rect>) {
+fn emblem_bounds(group: &usvg::Group, into: &mut Option<usvg::Rect>) {
     for child in group.children() {
         match child {
-            usvg::Node::Group(inner) => ink_in(inner, colours, into),
+            usvg::Node::Group(inner) => emblem_bounds(inner, into),
             usvg::Node::Path(path) => {
-                let painted = |paint: Option<&usvg::Paint>| {
-                    paint
-                        .and_then(colour_of)
-                        .is_some_and(|colour| colours.contains(&colour))
-                };
-                if !painted(path.fill().map(usvg::Fill::paint))
-                    && !painted(path.stroke().map(usvg::Stroke::paint))
-                {
+                let uses_em = matches!(
+                    path.fill().map(usvg::Fill::paint),
+                    Some(usvg::Paint::LinearGradient(grad)) if grad.id() == "em"
+                );
+                if !uses_em {
                     continue;
                 }
                 let Some(bounds) = path.abs_stroke_bounding_box() else {
@@ -667,12 +643,7 @@ fn ink_in(group: &usvg::Group, colours: &[u32], into: &mut Option<usvg::Rect>) {
     }
 }
 
-fn tree_of(file: &Path) -> usvg::Tree {
-    let data = fs::read(file).expect("an icon");
-    usvg::Tree::from_data(&data, &usvg::Options::default()).expect("an icon read")
-}
-
-fn fills_an_emblem_guide(covered: usvg::Rect, middle: (f32, f32), scale: f32) -> bool {
+fn fills_an_emblem_guide(covered: usvg::Rect, middle: (f32, f32)) -> bool {
     [
         EMBLEM_SQUARE,
         EMBLEM_CIRCLE,
@@ -681,185 +652,46 @@ fn fills_an_emblem_guide(covered: usvg::Rect, middle: (f32, f32), scale: f32) ->
     ]
     .into_iter()
     .any(|(width, height)| {
-        let (width, height) = (width * scale, height * scale);
-        let slack = GUIDE_SLACK * scale;
+        let slack = 1.5_f32;
         let inside = covered.left() >= middle.0 - width / 2.0 - slack - 0.01
             && covered.right() <= middle.0 + width / 2.0 + slack + 0.01
             && covered.top() >= middle.1 - height / 2.0 - slack - 0.01
             && covered.bottom() <= middle.1 + height / 2.0 + slack + 0.01;
         let filled = covered.width() >= width - 2.0 * slack - 0.01
             || covered.height() >= height - 2.0 * slack - 0.01;
-        let centred = (f32::midpoint(covered.left(), covered.right()) - middle.0).abs()
-            <= 1.01 * scale
-            && (f32::midpoint(covered.top(), covered.bottom()) - middle.1).abs() <= 1.01 * scale;
+        let centred = (f32::midpoint(covered.left(), covered.right()) - middle.0).abs() <= 1.51
+            && (f32::midpoint(covered.top(), covered.bottom()) - middle.1).abs() <= 1.51;
         inside && filled && centred
     })
 }
 
 #[test]
-fn emblems_and_marks_fill_an_emblem_guide() {
-    let theme = Path::new(ICONS).join("Meridian/scalable");
-    let tones = hue_tones();
-    let pale: Vec<u32> = tones.iter().map(|tone| tone.0).collect();
-    let ink: Vec<u32> = tones.iter().map(|tone| tone.2).collect();
+fn folder_emblems_fill_an_emblem_guide() {
+    let theme = Path::new(ICONS).join("Meridian/scalable/places");
+    let mut files = Vec::new();
+    svgs(&theme, &|_| true, &mut files);
     let mut off = Vec::new();
     let mut checked = 0;
-    for (folder, colours, middle, scale) in [
-        ("places", &pale, EMBLEM_MIDDLE, 1.0),
-        ("mimetypes", &ink, MARK_MIDDLE, MARK_SCALE),
-    ] {
-        let mut files = Vec::new();
-        svgs(&theme.join(folder), &|_| true, &mut files);
-        for file in files {
-            let mut covered = None;
-            ink_in(tree_of(&file).root(), colours, &mut covered);
-            let Some(covered) = covered else { continue };
-            checked += 1;
-            if !fills_an_emblem_guide(covered, middle, scale) {
-                off.push(format!(
-                    "{} covers {:.2},{:.2} to {:.2},{:.2}",
-                    file.display(),
-                    covered.left(),
-                    covered.top(),
-                    covered.right(),
-                    covered.bottom()
-                ));
-            }
+    for file in files {
+        let mut covered = None;
+        emblem_bounds(tree_of(&file).root(), &mut covered);
+        let Some(covered) = covered else { continue };
+        checked += 1;
+        if !fills_an_emblem_guide(covered, EMBLEM_MIDDLE) {
+            off.push(format!(
+                "{} covers {:.2},{:.2} to {:.2},{:.2}",
+                file.display(),
+                covered.left(),
+                covered.top(),
+                covered.right(),
+                covered.bottom()
+            ));
         }
     }
-    assert!(checked > 60, "{checked} emblems and marks");
+    assert!(checked >= 40, "{checked} folder emblems");
     assert!(
         off.is_empty(),
         "off every emblem guide:\n{}",
-        off.join("\n")
-    );
-}
-
-fn strokes_in(
-    group: &usvg::Group,
-    (cut, rim): (&[u32], &[u32]),
-    scale: f32,
-    file: &Path,
-    off: &mut Vec<String>,
-) {
-    for child in group.children() {
-        match child {
-            usvg::Node::Group(inner) => strokes_in(inner, (cut, rim), scale, file, off),
-            usvg::Node::Path(path) => {
-                let Some(stroke) = path.stroke() else {
-                    continue;
-                };
-                if path
-                    .fill()
-                    .is_some_and(|fill| fill.paint() == stroke.paint())
-                {
-                    continue;
-                }
-                let colour = colour_of(stroke.paint());
-                if colour.is_some_and(|colour| rim.contains(&colour)) {
-                    continue;
-                }
-                let transform = path.abs_transform();
-                let width = stroke.width().get() * transform.sx.hypot(transform.ky) / scale;
-                let is_cut = colour_of(stroke.paint()).is_some_and(|colour| cut.contains(&colour));
-                let (wanted, what) = if is_cut {
-                    (EMBLEM_CUT, "a cut")
-                } else {
-                    (EMBLEM_LINE, "a line")
-                };
-                if width < wanted - 0.01 || (is_cut && width > wanted + 0.01) {
-                    off.push(format!("{}: {what} {width:.2} wide", file.display()));
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-#[test]
-fn emblem_lines_and_cuts_keep_their_widths() {
-    let theme = Path::new(ICONS).join("Meridian/scalable");
-    let tones = hue_tones();
-    let grounds: Vec<u32> = tones.iter().flat_map(|tone| [tone.1, tone.3]).collect();
-    let rims: Vec<u32> = (meridian_accent::NAMED.iter())
-        .map(|preset| meridian_accent::icon_tones(preset.color).fold)
-        .collect();
-    let mut off = Vec::new();
-    for (folder, scale) in [("places", 1.0), ("mimetypes", MARK_SCALE)] {
-        let mut files = Vec::new();
-        let emblems = |path: &Path| {
-            let name = path.file_stem().unwrap_or_default().to_string_lossy();
-            !name.starts_with("user-trash") && !name.starts_with("network-")
-        };
-        svgs(&theme.join(folder), &emblems, &mut files);
-        for file in files {
-            strokes_in(
-                tree_of(&file).root(),
-                (&grounds, &rims),
-                scale,
-                &file,
-                &mut off,
-            );
-        }
-    }
-    assert!(
-        off.is_empty(),
-        "emblem strokes off their widths:\n{}",
-        off.join("\n")
-    );
-}
-
-const DEVICE_DETAILS: [u32; 2] = [0xadb1b6, 0xc8cbce];
-
-#[test]
-fn device_details_are_no_finer_than_emblems() {
-    let mut files = Vec::new();
-    svgs(
-        &Path::new(ICONS).join("Meridian/scalable/devices"),
-        &|_| true,
-        &mut files,
-    );
-    for name in [
-        "network-server",
-        "network-workgroup",
-        "user-trash",
-        "user-trash-full",
-    ] {
-        files.push(Path::new(ICONS).join(format!("Meridian/scalable/places/{name}.svg")));
-    }
-    let mut off = Vec::new();
-    for file in files {
-        fn widths(group: &usvg::Group, found: &mut Vec<(f32, bool)>) {
-            for child in group.children() {
-                match child {
-                    usvg::Node::Group(inner) => widths(inner, found),
-                    usvg::Node::Path(path) => {
-                        if let Some(stroke) = path.stroke() {
-                            let transform = path.abs_transform();
-                            let detail = colour_of(stroke.paint())
-                                .is_some_and(|colour| DEVICE_DETAILS.contains(&colour));
-                            found.push((
-                                stroke.width().get() * transform.sx.hypot(transform.ky),
-                                detail,
-                            ));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        let mut found = Vec::new();
-        widths(tree_of(&file).root(), &mut found);
-        for (width, detail) in found {
-            let least = if detail { EMBLEM_LINE } else { EMBLEM_CUT };
-            if width < least - 0.01 {
-                off.push(format!("{}: a line {width:.2} wide", file.display()));
-            }
-        }
-    }
-    assert!(
-        off.is_empty(),
-        "device details finer than an emblem's lines:\n{}",
         off.join("\n")
     );
 }

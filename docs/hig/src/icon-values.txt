@@ -26,13 +26,13 @@ ANCHOR: guide-square
 52 × 52 units
 ANCHOR_END: guide-square
 ANCHOR: guide-circle
-56 × 56 units
+52 × 52 units
 ANCHOR_END: guide-circle
 ANCHOR: guide-portrait
-44 × 56 units
+40 × 52 units
 ANCHOR_END: guide-portrait
 ANCHOR: guide-landscape
-56 × 44 units
+54 × 44 units
 ANCHOR_END: guide-landscape
 ANCHOR: emblem-square
 18 × 18 units

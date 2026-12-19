@@ -1,131 +1,116 @@
-//! The grammar every emblem on a folder and every mark on a file type is
-//! drawn in: masses solid, their details cut out `CUT` wide so the ground
-//! shows through, and parts that are lines `LINE` wide with round ends.
+//! Recessed closed-path folder emblems rendered in two passes (pale bottom
+//! ridge catch-light and ink-to-deep vertical gradient) and shared contour
+//! geometry helpers.
+
+use std::fmt::Write as _;
 
 use crate::{
-    draw::f2,
+    draw::{circ, f2, involute_gear, stop_color},
     tones::{Tones, class},
 };
 
-/// How wide the parts of an emblem that are lines are, on the 64 grid.
-pub const LINE: f64 = 3.0;
-/// How wide a cut through an emblem is.
-pub const CUT: f64 = 2.0;
-/// The stroke of its own color that rounds a pointed solid's corners.
-pub const ROUND: f64 = 1.5;
-
-/// How much larger a file type's mark is drawn than a folder's emblem.
-pub const MARK_SCALE: f64 = 1.25;
-
-/// The colors an emblem is drawn in.
+/// The colors a recessed folder emblem is drawn in.
 pub struct Ink {
     ink: String,
-    ink_class: Option<&'static str>,
-    ground: String,
-    ground_class: Option<&'static str>,
-}
-
-fn classed(class: Option<&str>, stroke: bool) -> String {
-    match (class, stroke) {
-        (Some(class), false) => format!(r#" class="{class}""#),
-        (Some(class), true) => format!(r#" class="{class}-stroke""#),
-        (None, _) => String::new(),
-    }
+    deep: String,
+    pale: String,
 }
 
 impl Ink {
-    /// Pale on a folder's front, both following the accent.
+    /// Recessed ink on a folder's front, following the accent.
     pub fn accent(tones: &Tones) -> Self {
         Self {
-            ink: tones.pale.clone(),
-            ink_class: Some(class::PALE),
-            ground: tones.base.clone(),
-            ground_class: Some(class::BASE),
-        }
-    }
-
-    /// The deep ink of a file type's hue on its page.
-    pub fn page(tones: &Tones) -> Self {
-        Self {
             ink: tones.ink.clone(),
-            ink_class: None,
-            ground: tones.page.clone(),
-            ground_class: None,
+            deep: tones.deep.clone(),
+            pale: tones.pale.clone(),
         }
     }
 
-    /// A solid shape; a shape inside it is a hole.
-    pub fn solid(&self, d: &str) -> String {
-        format!(
-            r#"<path{} d="{d}" fill="{}" fill-rule="evenodd"/>"#,
-            classed(self.ink_class, false),
-            self.ink
-        )
+    /// A recessed closed-path emblem using even-odd fill for non-overlapping
+    /// outer contours and interior cutouts.
+    pub fn emblem(&self, d: &str) -> String {
+        self.emblem_with(d, "evenodd")
     }
 
-    /// A solid shape with its corners rounded by a stroke of its own
-    /// color `width` wide.
-    pub fn rounded(&self, d: &str, width: f64) -> String {
-        let class = self
-            .ink_class
-            .map(|class| format!(r#" class="{class} {class}-stroke""#))
-            .unwrap_or_default();
-        format!(
-            r#"<path{class} d="{d}" fill="{colour}" stroke="{colour}" stroke-width="{width}" stroke-linejoin="round" fill-rule="evenodd"/>"#,
-            colour = self.ink,
-            width = f2(width)
-        )
+    /// A recessed closed-path emblem using non-zero fill so clockwise unioned
+    /// subpaths merge cleanly without punching holes.
+    pub fn emblem_nonzero(&self, d: &str) -> String {
+        self.emblem_with(d, "nonzero")
     }
 
-    /// A part that is a line, `LINE` wide with round ends.
-    pub fn line(&self, d: &str) -> String {
-        self.stroke(d, LINE, "round")
-    }
-
-    pub fn stroke(&self, d: &str, width: f64, cap: &str) -> String {
+    fn emblem_with(&self, d: &str, rule: &str) -> String {
+        let top = stop_color(&self.ink, Some(class::INK));
+        let bottom = stop_color(&self.deep, Some(class::DEEP));
         format!(
-            r#"<path{} d="{d}" fill="none" stroke="{}" stroke-width="{}" stroke-linecap="{cap}" stroke-linejoin="round"/>"#,
-            classed(self.ink_class, true),
-            self.ink,
-            f2(width)
-        )
-    }
-
-    pub fn dashed(&self, d: &str, width: f64, dashes: &str) -> String {
-        format!(
-            r#"<path{} d="{d}" fill="none" stroke="{}" stroke-width="{}" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="{dashes}"/>"#,
-            classed(self.ink_class, true),
-            self.ink,
-            f2(width)
-        )
-    }
-
-    /// A cut through a solid shape, as a shape.
-    pub fn cut(&self, d: &str) -> String {
-        format!(
-            r#"<path{} d="{d}" fill="{}"/>"#,
-            classed(self.ground_class, false),
-            self.ground
-        )
-    }
-
-    /// A cut through a solid shape along a line `width` wide.
-    pub fn cut_line(&self, d: &str, width: f64) -> String {
-        format!(
-            r#"<path{} d="{d}" fill="none" stroke="{}" stroke-width="{}" stroke-linecap="round" stroke-linejoin="round"/>"#,
-            classed(self.ground_class, true),
-            self.ground,
-            f2(width)
+            r#"<defs><linearGradient id="em" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" {top}/><stop offset="100%" {bottom}/></linearGradient></defs><path class="{pale_class}" d="{d}" fill="{pale}" fill-opacity="0.28" fill-rule="{rule}" transform="translate(0 0.8)"/><path d="{d}" fill="url(#em)" fill-rule="{rule}"/>"#,
+            pale_class = class::PALE,
+            pale = self.pale,
         )
     }
 }
 
-pub fn poly(points: &[(f64, f64)]) -> String {
-    let joined: Vec<String> = points
-        .iter()
-        .map(|(x, y)| format!("{} {}", f2(*x), f2(*y)))
-        .collect();
-    format!("M{}Z", joined.join("L"))
+/// A closed polygon with quadratic-filleted corners preserving vertex winding.
+pub fn rounded_poly(points: &[(f64, f64)], corner_r: f64) -> String {
+    let count = points.len();
+    let mut d = String::new();
+    for index in 0..count {
+        let prev = points[(index + count - 1) % count];
+        let curr = points[index];
+        let next = points[(index + 1) % count];
+        let (ax, ay) = (prev.0 - curr.0, prev.1 - curr.1);
+        let (bx, by) = (next.0 - curr.0, next.1 - curr.1);
+        let (la, lb) = (ax.hypot(ay), bx.hypot(by));
+        let radius = corner_r.min(la * 0.45).min(lb * 0.45);
+        let (sx, sy) = (curr.0 + (ax / la) * radius, curr.1 + (ay / la) * radius);
+        let (ex, ey) = (curr.0 + (bx / lb) * radius, curr.1 + (by / lb) * radius);
+        let cmd = if index == 0 { "M" } else { "L" };
+        let _ = write!(
+            d,
+            "{cmd}{} {}Q{} {} {} {}",
+            f2(sx),
+            f2(sy),
+            f2(curr.0),
+            f2(curr.1),
+            f2(ex),
+            f2(ey),
+        );
+    }
+    d.push('Z');
+    d
+}
+
+/// A clockwise circle as two arcs, matching `draw::rr` winding for `nonzero` unions.
+pub fn circ_cw(cx: f64, cy: f64, r: f64) -> String {
+    format!(
+        "M{} {}a{r} {r} 0 1 1 {} 0a{r} {r} 0 1 1 {} 0Z",
+        f2(cx - r),
+        f2(cy),
+        f2(2.0 * r),
+        f2(-2.0 * r),
+        r = f2(r)
+    )
+}
+
+/// A clockwise round-capped capsule segment from `(x0, y0)` to `(x1, y1)`.
+pub fn capsule(x0: f64, y0: f64, x1: f64, y1: f64, width: f64) -> String {
+    let (dx, dy) = (x1 - x0, y1 - y0);
+    let len = dx.hypot(dy);
+    let r = width / 2.0;
+    let (nx, ny) = (dy / len * r, -dx / len * r);
+    let rad = f2(r);
+    format!(
+        "M{} {}L{} {}A{rad} {rad} 0 0 1 {} {}L{} {}A{rad} {rad} 0 0 1 {} {}Z",
+        f2(x0 + nx),
+        f2(y0 + ny),
+        f2(x1 + nx),
+        f2(y1 + ny),
+        f2(x1 - nx),
+        f2(y1 - ny),
+        f2(x0 - nx),
+        f2(y0 - ny),
+        f2(x0 + nx),
+        f2(y0 + ny),
+    )
 }
 
 pub fn on_circle(cx: f64, cy: f64, r: f64, degrees: f64) -> (f64, f64) {
@@ -133,44 +118,33 @@ pub fn on_circle(cx: f64, cy: f64, r: f64, degrees: f64) -> (f64, f64) {
     (cx + r * cos, cy + r * sin)
 }
 
-pub fn star(cx: f64, cy: f64, outer: f64, inner: f64) -> String {
-    let points: Vec<(f64, f64)> = (0..10)
-        .map(|point| {
-            let r = if point % 2 == 0 { outer } else { inner };
-            on_circle(cx, cy, r, -90.0 + f64::from(point) * 36.0)
-        })
-        .collect();
-    poly(&points)
-}
-
-/// A gear of eight flat-topped teeth with a hole in its middle.
-pub fn gear(cx: f64, cy: f64, outer: f64, inner: f64, hole: f64) -> String {
-    const TEETH: u32 = 8;
-    let quarter = 360.0 / f64::from(TEETH * 4);
-    let points: Vec<(f64, f64)> = (0..TEETH * 4)
-        .map(|step| {
-            let r = if matches!(step % 4, 1 | 2) {
-                outer
-            } else {
-                inner
-            };
-            on_circle(cx, cy, r, f64::from(step) * quarter - 90.0 + quarter / 2.0)
-        })
-        .collect();
-    poly(&points) + &crate::draw::circ(cx, cy, hole)
-}
-
-/// An arc about (`cx`, `cy`) from `from` to `to` degrees, clockwise.
-pub fn arc(cx: f64, cy: f64, r: f64, from: f64, to: f64) -> String {
-    let (x0, y0) = on_circle(cx, cy, r, from);
-    let (x1, y1) = on_circle(cx, cy, r, to);
+/// A clockwise round-capped circular arc band about `(cx, cy)` from `from`
+/// to `to` degrees.
+pub fn arc_band(cx: f64, cy: f64, r: f64, width: f64, from: f64, to: f64) -> String {
+    let half = width / 2.0;
+    let (outer, inner) = (r + half, r - half);
+    let o0 = on_circle(cx, cy, outer, from);
+    let o1 = on_circle(cx, cy, outer, to);
+    let i1 = on_circle(cx, cy, inner, to);
+    let i0 = on_circle(cx, cy, inner, from);
     let large = u8::from(to - from > 180.0);
+    let (ro, ri, rc) = (f2(outer), f2(inner), f2(half));
     format!(
-        "M{} {}A{r} {r} 0 {large} 1 {} {}",
-        f2(x0),
-        f2(y0),
-        f2(x1),
-        f2(y1),
-        r = f2(r)
+        "M{} {}A{ro} {ro} 0 {large} 1 {} {}A{rc} {rc} 0 0 1 {} {}A{ri} {ri} 0 {large} 0 {} {}A{rc} {rc} 0 0 1 {} {}Z",
+        f2(o0.0),
+        f2(o0.1),
+        f2(o1.0),
+        f2(o1.1),
+        f2(i1.0),
+        f2(i1.1),
+        f2(i0.0),
+        f2(i0.1),
+        f2(o0.0),
+        f2(o0.1),
     )
+}
+
+/// An eight-tooth filleted gear with a hole in its middle.
+pub fn gear(cx: f64, cy: f64, outer: f64, inner: f64, hole: f64) -> String {
+    involute_gear(cx, cy, inner, outer, 8) + &circ(cx, cy, hole)
 }
