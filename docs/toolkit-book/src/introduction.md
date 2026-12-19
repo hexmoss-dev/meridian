@@ -1,60 +1,44 @@
 # Introduction
 
-The Meridian toolkit is the library Meridian's own parts are written with:
-the panel, the dock, Settings, the on-screen keyboard. Apps can be written
-with it too. On Meridian, the compositor draws an app's windows along with
-the rest of the desktop. A sandboxed app, and an app on any other Wayland
-compositor, draws them itself with the same renderer, so it looks and
-behaves the same everywhere.
+`meridian-toolkit` is the Rust GUI library behind Meridian's panel, dock,
+Settings, on-screen keyboard, and desktop apps (Spiral, Caret, Chord, Blink).
+Inside Meridian, the compositor draws app windows on its own canvas. Outside
+Meridian or inside a sandbox, the toolkit draws them with the same Vulkan
+renderer.
 
-This book is for Rust programmers who are new to the toolkit. It assumes you
-know Rust; it does not assume you have written a desktop app before.
+This book assumes Rust familiarity.
 
-## How an app is written
+## Model
 
-An app is a value holding its state, with two main methods:
+An app stores its state in a struct and implements `App`:
 
-- `update` takes a **message**, something that happened, such as a button
-  pressed, and changes the state.
-- `body` describes what the app's window shows for the state it is in: its
-  pages, and on them the rows, buttons and text. Apps that open secondary
-  windows can also implement `windows` on `App` while keeping the same
-  window chrome, shortcuts, and file-opening behavior.
+- `update` handles a **message** (a button press, typed text, timer tick, or
+  completed async task) and mutates state.
+- `body` returns the window view tree for the current state: sidebar, page,
+  toolbar items, shortcuts, and overlays. Multi-window apps also implement
+  `windows`.
 
-`body` is called again after every message, and the toolkit works out what
-changed and draws only that. Nothing in the app keeps a button or a label to
-change later; the state changes, and the next body shows it. The window
-around the body, with its buttons, sidebars, main menu and the keys that
-close it, is the toolkit's.
+After each `update`, the toolkit calls `body`, diffs the tree, and redraws the
+changed regions. Apps keep state, never widget handles. Window frames,
+floating sidebars, toolbar pills, and window menus come from the toolkit.
 
-The parts of the desktop are written the same way, as **components**: a
-component's `view` describes surfaces of its own, such as a panel along the
-screen's edge or a dock, where an app's `body` describes one window.
+Shell surfaces such as panels and docks use the same model via `Component`,
+whose `view` returns layer surfaces.
 
-## What the book builds
+## Contents
 
-The first chapter is a counter, small enough to show the whole model on one
-page. The rest of the book grows one app, an address book: a list of
-contacts, each with a page of its own, then sections by letter, adding and
-editing, searching, removing and saving to a file. After that, its form
-becomes a part with messages of its own, it follows its file as other
-programs change it, keeps a preference, and gets tests. Each chapter brings
-the parts of the toolkit the address book needs next, so by its end you have
-used most of them in an app that fits a phone and a desktop alike. The second
-part of the book covers focused topics beyond the address book: dialogs and
-menus, desktop services, secondary windows, tables and trees, custom drawing
-and media, and desktop surfaces built with `surface::Component`.
+Part one walks through two apps that follow the
+[Human Interface Guidelines](../hig/introduction.html): a countdown timer and a
+two-pane notes app with search, Undo, file storage, preferences, and tests.
 
-How those parts should look and behave is the subject of a book of its own,
-the [Human Interface Guidelines](../hig/introduction.html).
+Part two covers dialogs and menus, desktop portals and services, multiple
+windows, tables and trees, custom drawing and media, and `surface::Component`.
 
-## The listings
+## Compiled listings
 
-Every listing in the book is a whole program, kept in Meridian's source tree
-in the `meridian-toolkit-book` crate and built with the rest of it, so none of
-them can fall behind the toolkit. Each chapter names its program, and you can
-run it from the tree:
+Every code block is included from `crates/meridian-toolkit-book` and built with
+the workspace. Run any chapter's binary directly:
 
 ```sh
-cargo run -p meridian-toolkit-book --bin counter
+cargo run -p meridian-toolkit-book --bin timer
 ```
