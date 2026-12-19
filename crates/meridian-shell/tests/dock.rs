@@ -24,7 +24,7 @@ use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 const SHELL: &str = env!("CARGO_BIN_EXE_meridian-shell");
 const ALPHA: &str = "org.example.Alpha";
 const BETA: &str = "org.example.Beta";
-const CARD: u32 = 0x29_31_31;
+const CARD: u32 = 0x28_35_36;
 
 fn centre(rect: Rect) -> (i32, i32) {
     (rect.x + rect.width / 2, rect.y + rect.height / 2)
@@ -399,7 +399,10 @@ fn a_dock_moved_to_a_side_keeps_its_size() {
 fn a_space_widens_the_plate_by_its_width() {
     let dock = Dock::start_with(
         Dock::builder()
-            .config::<groups::Dock>(|dock| dock.applets = applets(&["space"]))
+            .config::<groups::Dock>(|dock| {
+                dock.style = groups::EdgeStyle::FloatingBar;
+                dock.applets = applets(&["space"]);
+            })
             .config::<groups::Panel>(|panel| {
                 panel.applet_settings = BTreeMap::from([(
                     "space".to_owned(),
@@ -503,10 +506,10 @@ fn a_dock_along_its_whole_edge_puts_its_start_and_end_at_its_ends() {
 
 #[test]
 fn a_dock_in_floating_islands_parts_its_groups_where_lines_are() {
-    let dock = Dock::start_with(
-        Dock::builder()
-            .config::<groups::Dock>(|dock| dock.applets = list(&["apps", "separator", "trash"])),
-    );
+    let dock = Dock::start_with(Dock::builder().config::<groups::Dock>(|dock| {
+        dock.style = groups::EdgeStyle::FloatingBar;
+        dock.applets = list(&["apps", "separator", "trash"]);
+    }));
     let islands = || {
         let image = dock.screenshot();
         let y = dock.usable_bottom() + 2;
@@ -1099,6 +1102,64 @@ fn an_icon_s_menu_has_what_its_app_s_entry_offers() {
     wait_until("the app's own action run", || {
         greeted(&dock.session).exists()
     });
+}
+
+#[test]
+fn force_quit_in_an_app_s_menu_kills_a_window_that_ignores_close() {
+    let dock = Dock::start();
+    let (alpha_window, alpha) = dock.open(ALPHA);
+    alpha_window.ignore_close();
+    let (_beta_window, beta) = dock.open(BETA);
+    let compositor = dock.session.compositor();
+    let (x, y) = centre(dock.resting_icon(alpha.id));
+
+    let open_menu = || {
+        compositor.right_click(x, y);
+        wait_until("the app's menu to open", || dock.card_width() > 0);
+        dock.settle();
+        let middle = dock.card_middle().expect("the app's menu");
+        let image = dock.screenshot();
+        let card_bottom = (dock.usable().y..dock.usable_bottom() - 10)
+            .rev()
+            .find(|&row| close_to(image.pixel(middle, row), CARD, 8))
+            .expect("the menu's bottom edge");
+        (middle, card_bottom)
+    };
+
+    // Polite Quit (above Force Quit) does not remove an unresponsive window.
+    let (middle, card_bottom) = open_menu();
+    compositor.click(middle, card_bottom - 52);
+    wait_until("the menu to close after Quit", || dock.card_width() == 0);
+    pause(300);
+    dock.settle();
+    assert!(
+        compositor
+            .windows()
+            .iter()
+            .any(|window| window.id == alpha.id),
+        "unresponsive window should ignore polite Quit"
+    );
+    assert!(!alpha_window.disconnected());
+
+    // Force Quit (bottom item) kills the client through meridian_control.
+    let (middle, card_bottom) = open_menu();
+    compositor.click(middle, card_bottom - 20);
+    wait_until("the unresponsive window to be force-killed", || {
+        compositor
+            .windows()
+            .iter()
+            .all(|window| window.id != alpha.id)
+    });
+    wait_until("the killed client connection to close", || {
+        alpha_window.disconnected()
+    });
+    assert!(
+        compositor
+            .windows()
+            .iter()
+            .any(|window| window.id == beta.id),
+        "unrelated window must stay open after Force Quit"
+    );
 }
 
 #[test]
