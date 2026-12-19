@@ -122,6 +122,9 @@ impl State {
     }
 
     fn in_use(&self, surface: &WlSurface) -> bool {
+        if self.locked() {
+            return false;
+        }
         let mut root = surface.clone();
         while let Some(parent) = get_parent(&root) {
             root = parent;

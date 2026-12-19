@@ -134,6 +134,14 @@ struct Region {
     mapping: String,
 }
 
+impl Region {
+    fn same_as(&self, other: &Self) -> bool {
+        self.area == other.area
+            && self.scale.to_bits() == other.scale.to_bits()
+            && self.mapping == other.mapping
+    }
+}
+
 #[derive(Debug)]
 struct Device {
     device: EisDevice,
@@ -141,6 +149,7 @@ struct Device {
     window: Option<String>,
     size: (i32, i32),
     origin: Point<i32, Logical>,
+    regions: Vec<Region>,
     keys: HashSet<u32>,
     keysyms: HashSet<u32>,
     buttons: HashSet<u32>,
@@ -814,6 +823,7 @@ impl State {
             window: window.map(|(identifier, _)| identifier),
             size,
             origin,
+            regions,
             keys: HashSet::new(),
             keysyms: HashSet::new(),
             buttons: HashSet::new(),
@@ -902,13 +912,31 @@ impl State {
             .sessions
             .iter()
             .flat_map(|(&session, held)| {
+                let wanted = self.eis_output_regions(held);
                 held.connections
                     .iter()
-                    .filter(|connected| {
-                        connected
+                    .filter(move |connected| {
+                        let current = connected
                             .devices
                             .iter()
-                            .any(|device| device.kind == Kind::Outputs)
+                            .find(|device| device.kind == Kind::Outputs);
+                        match (current, &wanted) {
+                            (Some(device), Some((origin, regions))) => {
+                                device.origin != *origin
+                                    || device.regions.len() != regions.len()
+                                    || !device
+                                        .regions
+                                        .iter()
+                                        .zip(regions)
+                                        .all(|(left, right)| left.same_as(right))
+                            }
+                            (Some(_), None) => true,
+                            (None, Some(_)) => {
+                                connected.bound.contains(DeviceCapability::PointerAbsolute)
+                                    || connected.bound.contains(DeviceCapability::Touch)
+                            }
+                            (None, None) => false,
+                        }
                     })
                     .map(move |connected| (session, connected.id))
             })

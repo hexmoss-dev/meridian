@@ -185,6 +185,7 @@ impl State {
             return;
         }
         self.pressed_button = None;
+        self.closing_press = None;
         self.give_input_back(None);
         self.close_overview(None);
         self.close_switcher(false);
@@ -194,11 +195,22 @@ impl State {
         if self.seat.pointer.is_grabbed() {
             self.unset_pointer_grab(time);
         }
+        self.seat.pointer.clear_pressed();
+        self.deactivate_all_constraints();
         self.unset_keyboard_grab();
+        self.pointer_away = false;
+        self.pointer_home = None;
+        self.shell.cursor.set_away(false);
+        self.shell.cursor.used(now);
+        self.shell.cursor.hold(None);
+        self.set_cursor_image(crate::cursor::CursorImage::Named(
+            crate::cursor::CursorIcon::Default,
+        ));
         self.repoint(time);
         self.update_keyboard_focus();
         self.prioritize(None);
         self.tty_refresh_policy();
+        self.queue_frame();
     }
 
     fn unlock(&mut self) {
@@ -253,6 +265,8 @@ impl State {
             locked.holder.locked();
         }
         self.update_keyboard_focus();
+        self.repick();
+        self.sync_pc_pointer();
     }
 
     pub(crate) fn fit_lock(&self) {
@@ -286,6 +300,18 @@ impl State {
         scene::under(surface, point, output_area(&output).loc).map(|(hit, at)| (hit, at.to_f64()))
     }
 
+    pub(crate) fn monitor_lock_surface_under(
+        &self,
+        point: Point<f64, Logical>,
+    ) -> Option<SurfaceHit> {
+        let locked = self.shell.locked.as_ref()?;
+        let output = self
+            .output_at(point)
+            .filter(|output| self.shell.stream_display.as_ref() != Some(output))?;
+        let surface = locked.surface_on(&output)?;
+        scene::under(surface, point, output_area(&output).loc).map(|(hit, at)| (hit, at.to_f64()))
+    }
+
     pub(crate) fn press_lock(&mut self, point: Point<f64, Logical>) {
         if self.lock_surface_under(point).is_none() {
             return;
@@ -305,7 +331,7 @@ impl State {
         self.set_keyboard_focus(Some(surface));
     }
 
-    pub(crate) fn lock_surface_committed(surface: &WlSurface) {
+    pub(crate) fn lock_surface_committed(&mut self, surface: &WlSurface) {
         let Some(object) = lock_surface_of(surface) else {
             return;
         };
@@ -323,7 +349,12 @@ impl State {
                     view.dst.w, view.dst.h
                 ),
             );
+            return;
         }
+        self.update_keyboard_focus();
+        self.repick();
+        self.sync_pc_pointer();
+        self.queue_frame();
     }
 }
 

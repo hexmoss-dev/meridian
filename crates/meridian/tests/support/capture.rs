@@ -38,7 +38,7 @@ use wayland_protocols::ext::{
         ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1,
     },
     image_copy_capture::v1::client::{
-        ext_image_copy_capture_cursor_session_v1::ExtImageCopyCaptureCursorSessionV1,
+        ext_image_copy_capture_cursor_session_v1::{self, ExtImageCopyCaptureCursorSessionV1},
         ext_image_copy_capture_frame_v1::{self, ExtImageCopyCaptureFrameV1},
         ext_image_copy_capture_manager_v1::{ExtImageCopyCaptureManagerV1, Options},
         ext_image_copy_capture_session_v1::{self, ExtImageCopyCaptureSessionV1},
@@ -527,4 +527,125 @@ ignore_events!(
     ExtImageCaptureSourceV1,
     ExtOutputImageCaptureSourceManagerV1,
     ExtForeignToplevelImageCaptureSourceManagerV1,
+);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorEvent {
+    Enter,
+    Leave,
+    Position(i32, i32),
+}
+
+/// Watches an output's pointer cursor session via `ext-image-copy-capture`.
+pub fn watch_cursor(stream: UnixStream, output_name: &str) -> Running<CursorEvent> {
+    let connection =
+        Connection::from_socket(stream.try_clone().expect("cursor stream")).expect("a connection");
+    let (globals, mut queue) = registry_queue_init::<CursorWatcher>(&connection).expect("globals");
+    let handle = queue.handle();
+    let seat: WlSeat = globals.bind(&handle, 1..=9, ()).expect("wl_seat");
+    let pointer = seat.get_pointer(&handle, ());
+    let mut watcher = CursorWatcher {
+        outputs: Vec::new(),
+        heard: None,
+    };
+    for global in globals.contents().clone_list() {
+        if global.interface == "wl_output" {
+            let _: WlOutput = globals.registry().bind(global.name, 4, &handle, ());
+        }
+    }
+    queue.roundtrip(&mut watcher).expect("outputs named");
+    let (output, _) = watcher
+        .outputs
+        .iter()
+        .find(|(_, name)| name == output_name)
+        .unwrap_or_else(|| panic!("no output named {output_name}"));
+    let sources: ExtOutputImageCaptureSourceManagerV1 = globals
+        .bind(&handle, 1..=1, ())
+        .expect("ext_output_image_capture_source_manager_v1");
+    let source = sources.create_source(output, &handle, ());
+    let manager: ExtImageCopyCaptureManagerV1 = globals
+        .bind(&handle, 1..=1, ())
+        .expect("ext_image_copy_capture_manager_v1");
+    let cursor = manager.create_pointer_cursor_session(&source, &pointer, &handle, ());
+    connection.flush().expect("cursor session asked");
+    Running::spawn(stream, move |_, heard| {
+        let _keep = (connection, seat, pointer, sources, source, manager, cursor);
+        watcher.heard = Some(heard);
+        while queue.blocking_dispatch(&mut watcher).is_ok() {}
+    })
+}
+
+struct CursorWatcher {
+    outputs: Vec<(WlOutput, String)>,
+    heard: Option<std::sync::mpsc::Sender<CursorEvent>>,
+}
+
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for CursorWatcher {
+    fn event(
+        _: &mut Self,
+        _: &wl_registry::WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<WlOutput, ()> for CursorWatcher {
+    fn event(
+        watcher: &mut Self,
+        output: &WlOutput,
+        event: wl_output::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_output::Event::Name { name } = event {
+            watcher.outputs.push((output.clone(), name));
+        }
+    }
+}
+
+impl Dispatch<ExtImageCopyCaptureCursorSessionV1, ()> for CursorWatcher {
+    fn event(
+        watcher: &mut Self,
+        _: &ExtImageCopyCaptureCursorSessionV1,
+        event: ext_image_copy_capture_cursor_session_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let Some(heard) = &watcher.heard else {
+            return;
+        };
+        match event {
+            ext_image_copy_capture_cursor_session_v1::Event::Enter => {
+                let _ = heard.send(CursorEvent::Enter);
+            }
+            ext_image_copy_capture_cursor_session_v1::Event::Leave => {
+                let _ = heard.send(CursorEvent::Leave);
+            }
+            ext_image_copy_capture_cursor_session_v1::Event::Position { x, y } => {
+                let _ = heard.send(CursorEvent::Position(x, y));
+            }
+            _ => {}
+        }
+    }
+}
+
+macro_rules! ignore_cursor_events {
+    ($($interface:ty),* $(,)?) => {$(
+        impl Dispatch<$interface, ()> for CursorWatcher {
+            fn event(_: &mut Self, _: &$interface, _: <$interface as Proxy>::Event, (): &(), _: &Connection, _: &QueueHandle<Self>) {}
+        }
+    )*};
+}
+
+ignore_cursor_events!(
+    WlSeat,
+    WlPointer,
+    ExtImageCopyCaptureManagerV1,
+    ExtImageCaptureSourceV1,
+    ExtOutputImageCaptureSourceManagerV1,
 );

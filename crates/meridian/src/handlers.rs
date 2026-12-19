@@ -59,7 +59,7 @@ impl State {
         if let Some(brought) = brought {
             self.log_brought(surface, brought);
         }
-        Self::lock_surface_committed(surface);
+        self.lock_surface_committed(surface);
         if let Some(icon) = self
             .shell
             .drag_icon

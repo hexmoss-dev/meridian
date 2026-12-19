@@ -34,6 +34,7 @@ pub enum Told {
         fenced: bool,
         shown: Duration,
     },
+    PointerHeld(bool),
     Stopped,
 }
 
@@ -198,6 +199,9 @@ impl Dispatch<MeridianOutputFramesV1, ()> for Client {
                         tv_nsec,
                     ),
                 });
+            }
+            meridian_output_frames_v1::Event::PointerHeld { held } => {
+                let _ = client.told.send(Told::PointerHeld(held != 0));
             }
             meridian_output_frames_v1::Event::Stopped => {
                 let _ = client.told.send(Told::Stopped);

@@ -36,15 +36,24 @@ use crate::{
 
 impl State {
     pub(crate) fn process_input(&mut self, event: Event) {
-        // A stream has the session: what is touched here only wakes the lock.
-        if self.stream_session.is_some()
-            && matches!(
-                event,
-                Event::Pointer(_) | Event::Touch(_) | Event::Gesture(_) | Event::Tablet(_)
-            )
-        {
-            self.input_at_pc();
-            return;
+        // A stream has the session: local input wakes the monitors and reaches
+        // only the lock screen shown on them, never the streamed desktop.
+        if self.stream_session.is_some() {
+            match event {
+                Event::Pointer(event) => {
+                    self.pc_pointer_input(event);
+                    return;
+                }
+                Event::Touch(event) => {
+                    self.pc_touch_input(event);
+                    return;
+                }
+                Event::Gesture(_) | Event::Tablet(_) => {
+                    self.input_at_pc();
+                    return;
+                }
+                _ => {}
+            }
         }
         match event {
             Event::Device(DeviceEvent::Added(added)) => self.device_added(&added.device()),
@@ -97,6 +106,80 @@ impl State {
     fn switch_input(&mut self, switch: Option<Switch>, state: SwitchState) {
         if switch == Some(Switch::Lid) {
             self.lid_switch(state == SwitchState::On);
+        }
+    }
+
+    fn pc_pointer_input(&mut self, event: PointerEvent) {
+        match event {
+            PointerEvent::Motion(event) => {
+                self.pc_pointer_moved_by(
+                    (event.dx(), event.dy()).into(),
+                    InputTime::from_micros(event.time_usec()),
+                );
+            }
+            PointerEvent::MotionAbsolute(event) => {
+                self.pc_pointer_moved_absolute(
+                    (
+                        event.absolute_x_transformed(1),
+                        event.absolute_y_transformed(1),
+                    ),
+                    InputTime::from_micros(event.time_usec()),
+                );
+            }
+            PointerEvent::Button(event) => {
+                let state = match event.button_state() {
+                    LibinputButton::Pressed => ButtonState::Pressed,
+                    LibinputButton::Released => ButtonState::Released,
+                };
+                self.pc_pointer_button(
+                    event.button(),
+                    state,
+                    InputTime::from_micros(event.time_usec()),
+                );
+            }
+            PointerEvent::ScrollWheel(event) => {
+                let steps = |axis| Some(event.scroll_value_v120(axis));
+                self.pc_pointer_scrolled(axis_frame(&event, AxisSource::Wheel, steps));
+            }
+            PointerEvent::ScrollFinger(event) => {
+                self.pc_pointer_scrolled(axis_frame(&event, AxisSource::Finger, |_| None));
+            }
+            PointerEvent::ScrollContinuous(event) => {
+                self.pc_pointer_scrolled(axis_frame(&event, AxisSource::Continuous, |_| None));
+            }
+            _ => self.input_at_pc(),
+        }
+    }
+
+    fn pc_touch_input(&mut self, event: TouchEvent) {
+        match event {
+            TouchEvent::Down(event) => {
+                self.pc_touch_down(
+                    event.slot().unwrap_or(0),
+                    (event.x_transformed(1), event.y_transformed(1)),
+                    InputTime::from_micros(event.time_usec()),
+                );
+            }
+            TouchEvent::Motion(event) => {
+                self.pc_touch_moved(
+                    event.slot().unwrap_or(0),
+                    (event.x_transformed(1), event.y_transformed(1)),
+                    InputTime::from_micros(event.time_usec()),
+                );
+            }
+            TouchEvent::Up(event) => {
+                self.pc_touch_up(
+                    event.slot().unwrap_or(0),
+                    InputTime::from_micros(event.time_usec()),
+                );
+            }
+            TouchEvent::Cancel(event) => {
+                self.pc_touch_cancelled(
+                    event.slot().unwrap_or(0),
+                    InputTime::from_micros(event.time_usec()),
+                );
+            }
+            _ => self.input_at_pc(),
         }
     }
 
