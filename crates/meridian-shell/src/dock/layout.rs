@@ -22,6 +22,9 @@ pub(super) struct Piece {
     pub room: f32,
     /// How much of an icon's room is open before it, for one dragged in.
     pub gap: f32,
+    /// How much of an icon's room is open after it, keeping trailing app
+    /// drops inside the same lane and island.
+    pub after: f32,
     pub lane: Lane,
 }
 
@@ -30,6 +33,7 @@ pub(super) struct Slot {
     pub x: f32,
     pub scale: f32,
     pub gap: f32,
+    pub after: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -114,13 +118,15 @@ pub(super) fn lay_out(pieces: &[Piece], sizing: &Sizing, span: Span) -> Laid {
                 width += SPACING * piece.room;
             }
             let gap = gap_width * piece.gap;
+            let after = gap_width * piece.after;
             width += gap;
             laid.slots.push(Slot {
                 x: width,
                 scale,
                 gap,
+                after,
             });
-            width += piece.width * scale;
+            width += piece.width * scale + after;
         }
         widths.push(width);
     }
@@ -201,7 +207,10 @@ fn keep_within(slots: &mut [Slot], pieces: &[Piece], span: Span) {
     else {
         return;
     };
-    let (left, right) = (first.x - first.gap, last.x + piece.width * last.scale);
+    let (left, right) = (
+        first.x - first.gap,
+        last.x + piece.width * last.scale + last.after,
+    );
     let by = if left < span.start {
         span.start - left
     } else if right > span.end {
@@ -255,6 +264,7 @@ fn magnify(slots: &mut [Slot], pieces: &[Piece], sizing: &Sizing, pointer: f32, 
         prev_rest_right = rest_x + rest_width;
         x += shown;
         prev_shown_right = x;
+        x += slot.after;
     }
     let offset = offset.unwrap_or_else(|| {
         let rest_tail = (width - prev_rest_right).max(0.0);
@@ -340,6 +350,7 @@ mod tests {
             fixed: false,
             room: 1.0,
             gap: 0.0,
+            after: 0.0,
             lane: Lane::Center,
         }
     }
@@ -626,5 +637,34 @@ mod tests {
             prev = next;
             x += 1.0;
         }
+    }
+
+    #[test]
+    fn trailing_piece_after_gap_expands_only_its_own_lane() {
+        let mut center = icon();
+        center.lane = Lane::Center;
+        let mut end_trash = icon();
+        end_trash.lane = Lane::End;
+        let span = Span {
+            start: 0.0,
+            end: 800.0,
+            whole: true,
+        };
+        let without = lay_out(&[center, center, end_trash], &sizing(), span);
+        let mut with_after = center;
+        with_after.after = 1.0;
+        let with = lay_out(&[center, with_after, end_trash], &sizing(), span);
+        assert!(
+            (with.slots[2].x - without.slots[2].x).abs() < 1e-3,
+            "trailing gap after apps must not move Lane::End trash"
+        );
+        assert!(
+            with.slots[0].x < without.slots[0].x,
+            "trailing gap after apps must recenter Lane::Center around expanded width"
+        );
+        assert!(
+            (with.slots[1].after - 58.0).abs() < 1e-3,
+            "slot.after must carry full gap width"
+        );
     }
 }

@@ -59,7 +59,7 @@ fn plate_bounds(pieces: &[layout::Piece], laid: &Laid, length: f32, subpixel: bo
         pieces.last().copied(),
     ) {
         let raw_left = first.x - first.gap;
-        let raw_right = last.x + piece.width * last.scale + laid.trailing_gap;
+        let raw_right = last.x + piece.width * last.scale + last.after + laid.trailing_gap;
         if subpixel {
             (raw_left - PLATE_PADDING, raw_right + PLATE_PADDING)
         } else {
@@ -277,7 +277,7 @@ impl Row {
                 continue;
             }
             let raw_left = slot.x - slot.gap;
-            let raw_right = slot.x + piece.width * slot.scale;
+            let raw_right = slot.x + piece.width * slot.scale + slot.after;
             let (left, right) = if subpixel {
                 (raw_left - PLATE_PADDING, raw_right + PLATE_PADDING)
             } else {
@@ -681,6 +681,7 @@ mod tests {
             fixed: false,
             room: 1.0,
             gap: 0.0,
+            after: 0.0,
             lane: Lane::Center,
         };
         let pieces = [piece, piece, piece, piece];
