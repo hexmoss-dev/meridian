@@ -38,6 +38,7 @@ pub(super) struct Taken {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Gap {
     Before(String),
+    After(String),
     End,
 }
 
@@ -49,10 +50,10 @@ pub(super) struct Landing {
 
 impl Row {
     pub(super) fn dragging(&self) -> bool {
-        self.gap.is_some() || self.taken.is_some()
+        self.drag_inside || self.gap.is_some() || self.taken.is_some()
     }
 
-    pub(super) fn room_of(&self, item: &Item) -> (f32, f32) {
+    pub(super) fn room_of(&self, item: &Item) -> (f32, f32, f32) {
         let room = match &self.taken {
             Some(taken) if taken.key == item.key && !taken.keeps_place => 0.0,
             _ => 1.0,
@@ -61,7 +62,11 @@ impl Row {
             Some(Gap::Before(key)) if *key == item.key => 1.0,
             _ => 0.0,
         };
-        (room, gap)
+        let after = match &self.gap {
+            Some(Gap::After(key)) if *key == item.key => 1.0,
+            _ => 0.0,
+        };
+        (room, gap, after)
     }
 
     pub(super) fn lift(&mut self, key: &str, x: f32, y: f32) {
@@ -86,9 +91,10 @@ impl Row {
                 )
             });
         // A finger held on the icon opened its menu before it moved on.
-        self.menu_closed();
+        self.dismiss_menu_without_zoom();
         self.zoom_to(false);
         self.hovered = None;
+        self.drop_target = None;
         self.lifts += 1;
         self.taken = Some(Taken {
             key: key.to_owned(),
@@ -104,6 +110,7 @@ impl Row {
         let Some(taken) = self.taken.take() else {
             return;
         };
+        self.drag_inside = false;
         self.gap = None;
         self.drop_target = None;
         match taken.let_go {
@@ -119,8 +126,12 @@ impl Row {
 
     pub(super) fn put_back(&mut self) {
         self.taken = None;
+        self.drag_inside = false;
         self.gap = None;
         self.drop_target = None;
+        if self.pointer_inside && self.menu.is_none() && self.magnifies() {
+            self.zoom_to(true);
+        }
         self.hide_soon();
     }
 
@@ -162,8 +173,14 @@ impl Row {
                 self.reveal(true);
             }
         }
+        self.hovered = None;
+        self.dismiss_menu_without_zoom();
+        // Icons growing under a pointer the drag has left behind would bend
+        // the row and shift file or app drop targets out of place.
+        self.zoom_to(false);
         if !app {
-            self.drop_target = self.app_at(x);
+            self.gap = None;
+            self.drop_target = self.file_drop_target(x);
             return;
         }
         let carried = self
@@ -171,9 +188,17 @@ impl Row {
             .as_ref()
             .map(|taken| taken.key.clone())
             .unwrap_or_default();
-        let gap = if self.over_trash(x) {
+        let trash = self.trash_at(x);
+        let gap = if trash.is_some() {
+            let unpinning = self
+                .taken
+                .as_ref()
+                .and_then(|taken| self.item(&taken.key))
+                .is_some_and(|item| item.pinned);
+            self.drop_target = if unpinning { trash } else { None };
             None
         } else {
+            self.drop_target = None;
             self.drop_place(x, &carried).map(|(_, next)| next)
         };
         // Over its own slot, a dragged icon holds its place instead of opening
@@ -182,13 +207,7 @@ impl Row {
         if let Some(taken) = &mut self.taken {
             taken.keeps_place = home;
         }
-        let gap = gap.filter(|_| !home);
-        if gap.is_some() {
-            // Icons growing under a pointer the drag has left behind would
-            // bend the row out of shape.
-            self.zoom_to(false);
-        }
-        self.gap = gap;
+        self.gap = gap.filter(|_| !home);
     }
 
     pub(super) fn carried_off(&mut self) {
@@ -205,45 +224,50 @@ impl Row {
         let (x, y) = self.in_dock_terms(x, y);
         self.drag_inside = false;
         self.drop_target = None;
-        let on_trash = self.over_item(x, Kind::Trash);
+        let on_trash = self.trash_at(x).is_some();
         match dropped {
             DropData::Text(key) => {
                 if crate::apps::find(&key).is_none() || !self.has_applet("apps") {
                     self.gap = None;
+                    self.hide_soon();
                     return;
                 }
-                if let Some(taken) = &mut self.taken {
-                    taken.let_go = Some((x - taken.grab.0, y - taken.grab.1));
-                }
-                if on_trash && self.over_trash(x) {
+                if on_trash {
                     Self::unpin(&key);
+                    self.gap = None;
                 } else {
+                    if let Some(taken) = &mut self.taken {
+                        taken.let_go = Some((x - taken.grab.0, y - taken.grab.1));
+                    }
                     self.drop_app(&key, x);
                     self.move_into_gap(&key);
                 }
                 if self.taken.is_none() {
                     self.gap = None;
+                    self.hide_soon();
                 }
             }
             DropData::Files(uris) => {
+                self.gap = None;
                 if on_trash {
                     super::trash::throw_away(&uris);
-                    return;
-                }
-                // On an app's icon, the app opens them.
-                if let Some(key) = self.app_at(x) {
+                } else if let Some(key) = self.app_at(x) {
                     self.open_with(&key, &uris);
-                    return;
+                } else {
+                    for path in uris
+                        .iter()
+                        .filter_map(|uri| meridian_desktop::exec::path_of_uri(uri))
+                    {
+                        self.file_dropped(&path, x);
+                    }
                 }
-                for path in uris
-                    .iter()
-                    .filter_map(|uri| meridian_desktop::exec::path_of_uri(uri))
-                {
-                    self.file_dropped(&path, x);
-                }
+                self.hide_soon();
             }
             // Never taken over it.
-            _ => self.gap = None,
+            _ => {
+                self.gap = None;
+                self.hide_soon();
+            }
         }
     }
 
@@ -298,131 +322,56 @@ impl Row {
         if self.taken.as_ref().is_none_or(|taken| taken.key != key) {
             return;
         }
-        let (Some(gap), Some(from)) = (
-            self.gap.clone(),
-            self.row.iter().position(|item| item.key == key),
-        ) else {
+        let Some(gap) = self.gap.clone() else {
             return;
         };
-        let item = self.row.remove(from);
-        let to = match gap {
-            Gap::Before(next) => self
-                .row
-                .iter()
-                .position(|item| item.key == next)
-                .unwrap_or(self.row.len()),
-            Gap::End => self.row.len(),
-        };
-        self.row.insert(to, item);
+        move_item_into_gap(&mut self.row, key, &gap);
     }
 
-    fn over_item(&self, x: f32, kind: Kind) -> bool {
+    fn trash_at(&self, x: f32) -> Option<String> {
         let laid = self.laid();
-        let (image, factor) = (self.image_size(), self.factor());
-        self.row.iter().zip(&laid.slots).any(|(item, slot)| {
-            let (width, _) = item.size(image, factor);
-            item.kind == kind && (slot.x..slot.x + width * slot.scale).contains(&x)
-        })
-    }
-
-    fn over_trash(&self, x: f32) -> bool {
-        let laid = self.laid();
-        let (image, factor) = (self.image_size(), self.factor());
-        self.row
-            .iter()
-            .zip(&laid.slots)
-            .find(|(item, _)| item.kind == Kind::Trash)
-            .is_some_and(|(item, slot)| {
-                let (width, _) = item.size(image, factor);
-                x > slot.x + width * slot.scale / 2.0
-            })
+        trash_target(
+            &self.row,
+            &laid.slots,
+            (self.image_size(), self.factor()),
+            x,
+        )
     }
 
     fn app_at(&self, x: f32) -> Option<String> {
         let laid = self.laid();
-        let (image, factor) = (self.image_size(), self.factor());
-        self.row
-            .iter()
-            .zip(&laid.slots)
-            .find(|(item, slot)| {
-                let (width, _) = item.size(image, factor);
-                item.kind == Kind::App
-                    && item.app.is_some()
-                    && (slot.x..slot.x + width * slot.scale).contains(&x)
-            })
-            .map(|(item, _)| item.key.clone())
+        app_drop_target(
+            &self.row,
+            &laid.slots,
+            (self.image_size(), self.factor()),
+            x,
+        )
     }
 
-    fn after_apps(&self) -> Gap {
-        let placed = self.applets();
-        let last_app = self
-            .row
-            .iter()
-            .rposition(|item| item.kind == Kind::App && !item.leaving);
-        // Without apps, what follows where they are placed.
-        let start = last_app.map_or_else(
-            || {
-                let before_apps: Vec<&str> = placed
-                    .iter()
-                    .take_while(|instance| *instance != "apps")
-                    .map(String::as_str)
-                    .collect();
-                self.row
-                    .iter()
-                    .position(|item| {
-                        !before_apps
-                            .iter()
-                            .any(|instance| placed_as(item) == *instance)
-                    })
-                    .unwrap_or(self.row.len())
-            },
-            |last| last + 1,
-        );
-        self.row[start.min(self.row.len())..]
-            .iter()
-            .find(|item| !item.leaving)
-            .map_or(Gap::End, |item| Gap::Before(item.key.clone()))
+    fn file_drop_target(&self, x: f32) -> Option<String> {
+        let laid = self.laid();
+        file_target(
+            &self.row,
+            &laid.slots,
+            (self.image_size(), self.factor()),
+            x,
+        )
     }
 
     /// Where app `id` dropped at `x` goes: after how many of the pinned
-    /// apps, and before which icon. Past the apps, anywhere on the dock, it
-    /// goes after the pinned ones, but for a running app not pinned, which
-    /// keeps its place there and gets none. Icons are taken where they
-    /// would be without the gaps, so that a gap opening does not move where
-    /// it is. Nowhere without the apps on the dock.
+    /// apps, and which drop gap opens. Computed on the resting layout so
+    /// opening a gap never shifts icon centers and causes oscillation.
     pub(super) fn drop_place(&self, x: f32, id: &str) -> Option<(usize, Gap)> {
-        if !self.has_applet("apps") {
-            return None;
-        }
-        let laid = self.laid();
-        let after_apps = self.after_apps();
-        let (image, factor) = (self.image_size(), self.factor());
-        let (mut apart, mut before, mut next) = (0.0, 0, None);
-        for (item, slot) in self.row.iter().zip(&laid.slots) {
-            apart += slot.gap;
-            let (width, _) = item.size(image, factor);
-            let centre = slot.x - apart + width * slot.scale / 2.0;
-            if after_apps == Gap::Before(item.key.clone()) {
-                next.get_or_insert_with(|| after_apps.clone());
-                if x > centre {
-                    let unpinned = self
-                        .row
-                        .iter()
-                        .any(|item| item.key == id && item.kind == Kind::App && !item.pinned);
-                    return (!unpinned).then_some((before, next.unwrap_or(Gap::End)));
-                }
-                continue;
-            }
-            if item.kind != Kind::App || item.key == id || item.leaving {
-                continue;
-            }
-            if item.pinned && x > centre {
-                before += 1;
-            } else {
-                next.get_or_insert_with(|| Gap::Before(item.key.clone()));
-            }
-        }
-        Some((before, next.unwrap_or(after_apps)))
+        let placed = self.applets();
+        let laid = self.resting_laid();
+        resolve_drop_place(
+            &self.row,
+            &laid.slots,
+            (self.image_size(), self.factor()),
+            &placed,
+            x,
+            id,
+        )
     }
 
     /// Whether a gap at `gap` is where the icon taken up was: before the
@@ -431,21 +380,8 @@ impl Row {
         let Some(taken) = &self.taken else {
             return false;
         };
-        let Some(at) = self.row.iter().position(|item| item.key == taken.key) else {
-            return false;
-        };
-        if !self.row[at].pinned {
-            return gap.is_none();
-        }
-        let after_apps = self.after_apps();
-        let after = self.row[at + 1..]
-            .iter()
-            .filter(|item| !item.leaving)
-            .find_map(|item| {
-                let here = Gap::Before(item.key.clone());
-                (here == after_apps || item.kind == Kind::App).then_some(here)
-            });
-        gap == Some(&after.unwrap_or(after_apps))
+        let placed = self.applets();
+        is_at_home(&self.row, &taken.key, &placed, gap)
     }
 
     pub(super) fn drag_icon(
@@ -534,6 +470,167 @@ impl Row {
     }
 }
 
+fn move_item_into_gap(row: &mut Vec<Item>, key: &str, gap: &Gap) {
+    let Some(from) = row.iter().position(|item| item.key == key) else {
+        return;
+    };
+    let item = row.remove(from);
+    let to = match gap {
+        Gap::Before(next) => row
+            .iter()
+            .position(|item| item.key == *next)
+            .unwrap_or(row.len()),
+        Gap::After(prev) => row
+            .iter()
+            .position(|item| item.key == *prev)
+            .map_or(row.len(), |at| at + 1),
+        Gap::End => row.len(),
+    };
+    row.insert(to, item);
+}
+
+fn trash_target(
+    row: &[Item],
+    slots: &[Slot],
+    (image, factor): (f32, f32),
+    x: f32,
+) -> Option<String> {
+    row.iter()
+        .zip(slots)
+        .find(|(item, slot)| {
+            let (width, _) = item.size(image, factor);
+            item.kind == Kind::Trash
+                && !item.leaving
+                && (slot.x..slot.x + width * slot.scale).contains(&x)
+        })
+        .map(|(item, _)| item.key.clone())
+}
+
+fn app_drop_target(
+    row: &[Item],
+    slots: &[Slot],
+    (image, factor): (f32, f32),
+    x: f32,
+) -> Option<String> {
+    row.iter()
+        .zip(slots)
+        .find(|(item, slot)| {
+            let (width, _) = item.size(image, factor);
+            matches!(item.kind, Kind::App | Kind::Minimized)
+                && !item.leaving
+                && item.app.is_some()
+                && (slot.x..slot.x + width * slot.scale).contains(&x)
+        })
+        .map(|(item, _)| item.key.clone())
+}
+
+fn file_target(row: &[Item], slots: &[Slot], size: (f32, f32), x: f32) -> Option<String> {
+    app_drop_target(row, slots, size, x).or_else(|| trash_target(row, slots, size, x))
+}
+
+fn after_apps_gap(row: &[Item], placed: &[String], exclude: &str) -> Gap {
+    if let Some(last_app) = row
+        .iter()
+        .rfind(|item| item.kind == Kind::App && !item.leaving && item.key != exclude)
+    {
+        return Gap::After(last_app.key.clone());
+    }
+    let before_apps: Vec<&str> = placed
+        .iter()
+        .take_while(|instance| *instance != "apps")
+        .map(String::as_str)
+        .collect();
+    let start = row
+        .iter()
+        .position(|item| {
+            item.key != exclude
+                && !before_apps
+                    .iter()
+                    .any(|instance| placed_as(item) == *instance)
+        })
+        .unwrap_or(row.len());
+    row[start.min(row.len())..]
+        .iter()
+        .find(|item| !item.leaving && item.key != exclude)
+        .map_or(Gap::End, |item| Gap::Before(item.key.clone()))
+}
+
+fn resolve_drop_place(
+    row: &[Item],
+    slots: &[Slot],
+    (image, factor): (f32, f32),
+    placed: &[String],
+    x: f32,
+    id: &str,
+) -> Option<(usize, Gap)> {
+    if !placed.iter().any(|instance| instance == "apps") {
+        return None;
+    }
+    let mut before = 0;
+    let mut next = None;
+    let mut last_pinned_right: Option<f32> = None;
+    let mut own_unpinned_left: Option<f32> = None;
+    for (item, slot) in row.iter().zip(slots) {
+        if item.kind != Kind::App || item.leaving {
+            continue;
+        }
+        let (width, _) = item.size(image, factor);
+        let shown = width * slot.scale;
+        if item.key == id {
+            if !item.pinned {
+                own_unpinned_left = Some(slot.x);
+            }
+            continue;
+        }
+        let center = slot.x + shown / 2.0;
+        if item.pinned {
+            last_pinned_right = Some(slot.x + shown);
+            if x > center {
+                before += 1;
+            } else {
+                next.get_or_insert_with(|| Gap::Before(item.key.clone()));
+            }
+        } else {
+            next.get_or_insert_with(|| Gap::Before(item.key.clone()));
+        }
+    }
+    if let Some(own_left) = own_unpinned_left {
+        let past_pinned = match last_pinned_right {
+            Some(right) => x > right,
+            None => x >= own_left,
+        };
+        if past_pinned {
+            return None;
+        }
+    }
+    Some((
+        before,
+        next.unwrap_or_else(|| after_apps_gap(row, placed, id)),
+    ))
+}
+
+fn is_at_home(row: &[Item], taken_key: &str, placed: &[String], gap: Option<&Gap>) -> bool {
+    let Some(at) = row.iter().position(|item| item.key == taken_key) else {
+        return false;
+    };
+    if !row[at].pinned {
+        return gap.is_none();
+    }
+    if let Some(next_app) = row[at + 1..]
+        .iter()
+        .find(|item| item.kind == Kind::App && !item.leaving)
+    {
+        return gap == Some(&Gap::Before(next_app.key.clone()));
+    }
+    if let Some(prev_app) = row[..at]
+        .iter()
+        .rfind(|item| item.kind == Kind::App && !item.leaving)
+    {
+        return gap == Some(&Gap::After(prev_app.key.clone()));
+    }
+    gap == Some(&after_apps_gap(row, placed, taken_key))
+}
+
 fn placed_as(item: &Item) -> &str {
     match item.kind {
         Kind::Launcher => "show-apps",
@@ -570,4 +667,282 @@ pub(super) fn carried(apps: bool, carry: &DropEvent) -> Option<Message> {
         DropPhase::Left => Message::CarriedOff,
         DropPhase::Dropped(dropped) => Message::Dropped(dropped.clone(), carry.x, carry.y),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use meridian_applets::Lane;
+
+    use super::*;
+    use crate::dock::layout::{Piece, Sizing, Span, lay_out};
+
+    fn test_entry(id: &str) -> meridian_desktop::DesktopEntry {
+        let keyfile = meridian_desktop::KeyFile::parse(&format!(
+            "[Desktop Entry]\nType=Application\nName={id}\nExec=true\n"
+        ));
+        meridian_desktop::DesktopEntry::of(id, std::path::Path::new(id), keyfile)
+            .expect("desktop entry")
+    }
+
+    fn app_item(key: &str, pinned: bool, lane: Lane) -> Item {
+        let mut item = Item::new(Kind::App, key.to_owned());
+        item.pinned = pinned;
+        item.lane = lane;
+        item.coming = false;
+        item.app = Some(test_entry(key));
+        item
+    }
+
+    fn trash_item(lane: Lane) -> Item {
+        let mut item = Item::new(Kind::Trash, super::super::TRASH_KEY.to_owned());
+        item.lane = lane;
+        item.coming = false;
+        item
+    }
+
+    fn separator_item(lane: Lane) -> Item {
+        let mut item = Item::new(Kind::Line, format!("{}sep-1", super::super::LINE_KEY));
+        item.lane = lane;
+        item.coming = false;
+        item
+    }
+
+    fn layout_row(row: &[Item], gap: Option<&Gap>, whole: bool) -> Laid {
+        let pieces: Vec<Piece> = row
+            .iter()
+            .map(|item| {
+                let (width, height) = item.size(48.0, 1.0);
+                Piece {
+                    width,
+                    height,
+                    fixed: matches!(item.kind, Kind::Line | Kind::Space),
+                    room: 1.0,
+                    gap: if matches!(gap, Some(Gap::Before(k)) if *k == item.key) {
+                        1.0
+                    } else {
+                        0.0
+                    },
+                    after: if matches!(gap, Some(Gap::After(k)) if *k == item.key) {
+                        1.0
+                    } else {
+                        0.0
+                    },
+                    lane: item.lane,
+                }
+            })
+            .collect();
+        let sizing = Sizing {
+            icon: 48.0,
+            image: 48.0,
+            fit: 1.0,
+            grown: 1.0,
+            pointer: None,
+            bounce: 20.0,
+            trailing: if matches!(gap, Some(Gap::End)) {
+                1.0
+            } else {
+                0.0
+            },
+        };
+        lay_out(
+            &pieces,
+            &sizing,
+            Span {
+                start: 0.0,
+                end: 1000.0,
+                whole,
+            },
+        )
+    }
+
+    #[test]
+    fn drop_place_stays_stable_without_oscillation_when_gap_opens() {
+        let row = vec![
+            app_item("a.desktop", true, Lane::Center),
+            app_item("b.desktop", true, Lane::Center),
+            app_item("c.desktop", true, Lane::Center),
+        ];
+        let placed = vec!["apps".to_owned()];
+        let resting = layout_row(&row, None, false);
+        let b_left_half = resting.slots[1].x + 12.0;
+
+        let first = resolve_drop_place(
+            &row,
+            &resting.slots,
+            (48.0, 1.0),
+            &placed,
+            b_left_half,
+            "new.desktop",
+        );
+        assert_eq!(first, Some((1, Gap::Before("b.desktop".to_owned()))));
+
+        // Re-evaluating against resting slots after the gap opens keeps the
+        // exact same target instead of shifting midpoints left by gap_width/2.
+        let again = resolve_drop_place(
+            &row,
+            &resting.slots,
+            (48.0, 1.0),
+            &placed,
+            b_left_half,
+            "new.desktop",
+        );
+        assert_eq!(again, first);
+    }
+
+    #[test]
+    fn unpinned_running_app_keeps_place_over_own_slot_and_pins_when_dragged_into_pinned() {
+        let row = vec![
+            app_item("a.desktop", true, Lane::Center),
+            app_item("b.desktop", true, Lane::Center),
+            app_item("u.desktop", false, Lane::Center),
+            separator_item(Lane::Center),
+            trash_item(Lane::Center),
+        ];
+        let placed = vec!["apps".to_owned(), "sep-1".to_owned(), "trash".to_owned()];
+        let resting = layout_row(&row, None, false);
+
+        // Hovering unpinned app U over its own slot keeps place and does not pin.
+        let own_center = resting.slots[2].x + 28.0;
+        let over_self = resolve_drop_place(
+            &row,
+            &resting.slots,
+            (48.0, 1.0),
+            &placed,
+            own_center,
+            "u.desktop",
+        );
+        assert_eq!(over_self, None);
+        assert!(is_at_home(&row, "u.desktop", &placed, None));
+
+        // Same holds when Apps is the last applet on the dock (no trailing separator).
+        let bare_row = vec![
+            app_item("a.desktop", true, Lane::Center),
+            app_item("b.desktop", true, Lane::Center),
+            app_item("u.desktop", false, Lane::Center),
+        ];
+        let bare_placed = vec!["apps".to_owned()];
+        let bare_resting = layout_row(&bare_row, None, false);
+        assert_eq!(
+            resolve_drop_place(
+                &bare_row,
+                &bare_resting.slots,
+                (48.0, 1.0),
+                &bare_placed,
+                bare_resting.slots[2].x + 28.0,
+                "u.desktop",
+            ),
+            None
+        );
+
+        // Dragging U left over A's left half pins it at index 0 before A.
+        let before_a = resolve_drop_place(
+            &row,
+            &resting.slots,
+            (48.0, 1.0),
+            &placed,
+            resting.slots[0].x + 4.0,
+            "u.desktop",
+        );
+        assert_eq!(before_a, Some((0, Gap::Before("a.desktop".to_owned()))));
+        assert!(!is_at_home(
+            &row,
+            "u.desktop",
+            &placed,
+            before_a.as_ref().map(|(_, gap)| gap)
+        ));
+    }
+
+    #[test]
+    fn trailing_app_drop_opens_after_last_app_inside_its_lane_and_island() {
+        let mut row = vec![
+            app_item("a.desktop", true, Lane::Center),
+            app_item("b.desktop", true, Lane::Center),
+            separator_item(Lane::Center),
+            trash_item(Lane::End),
+        ];
+        let placed = vec!["apps".to_owned(), "sep-1".to_owned(), "trash".to_owned()];
+        let resting = layout_row(&row, None, true);
+
+        let b_right_half = resting.slots[1].x + 48.0;
+        let place = resolve_drop_place(
+            &row,
+            &resting.slots,
+            (48.0, 1.0),
+            &placed,
+            b_right_half,
+            "a.desktop",
+        );
+        assert_eq!(place, Some((1, Gap::After("b.desktop".to_owned()))));
+        assert!(!is_at_home(
+            &row,
+            "a.desktop",
+            &placed,
+            place.as_ref().map(|(_, gap)| gap)
+        ));
+        // Hovering B over its own slot recognizes Gap::After(A) as home.
+        let b_home = resolve_drop_place(
+            &row,
+            &resting.slots,
+            (48.0, 1.0),
+            &placed,
+            resting.slots[1].x + 28.0,
+            "b.desktop",
+        );
+        assert_eq!(b_home, Some((1, Gap::After("a.desktop".to_owned()))));
+        assert!(is_at_home(
+            &row,
+            "b.desktop",
+            &placed,
+            b_home.as_ref().map(|(_, gap)| gap)
+        ));
+
+        // Moving A into Gap::After(B) places A right after B (before separator/trash).
+        move_item_into_gap(&mut row, "a.desktop", &Gap::After("b.desktop".to_owned()));
+        let keys: Vec<&str> = row.iter().map(|item| item.key.as_str()).collect();
+        assert_eq!(keys, ["b.desktop", "a.desktop", "line:sep-1", "trash:"]);
+    }
+
+    #[test]
+    fn trash_and_file_drop_targets_cover_full_icon_bounds_including_minimized() {
+        let mut minimized = Item::new(Kind::Minimized, "minimized:7".to_owned());
+        minimized.app = Some(test_entry("min.desktop"));
+        minimized.coming = false;
+        let row = vec![
+            app_item("a.desktop", true, Lane::Center),
+            minimized,
+            trash_item(Lane::Center),
+        ];
+        let resting = layout_row(&row, None, false);
+
+        // Both halves of Trash match within its icon bounds.
+        let trash_left_half = resting.slots[2].x + 4.0;
+        assert_eq!(
+            trash_target(&row, &resting.slots, (48.0, 1.0), trash_left_half),
+            Some("trash:".to_owned())
+        );
+        assert_eq!(
+            file_target(&row, &resting.slots, (48.0, 1.0), trash_left_half),
+            Some("trash:".to_owned())
+        );
+        // Past the right edge of Trash must NOT match Trash.
+        let past_trash = resting.slots[2].x + 80.0;
+        assert_eq!(
+            trash_target(&row, &resting.slots, (48.0, 1.0), past_trash),
+            None
+        );
+
+        // Files dragged over a minimized window target its app icon.
+        let min_center = resting.slots[1].x + 28.0;
+        assert_eq!(
+            file_target(&row, &resting.slots, (48.0, 1.0), min_center),
+            Some("minimized:7".to_owned())
+        );
+
+        // Files dragged over an app target that app.
+        let app_center = resting.slots[0].x + 28.0;
+        assert_eq!(
+            file_target(&row, &resting.slots, (48.0, 1.0), app_center),
+            Some("a.desktop".to_owned())
+        );
+    }
 }

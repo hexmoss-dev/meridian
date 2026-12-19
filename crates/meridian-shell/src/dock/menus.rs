@@ -59,12 +59,16 @@ impl Row {
         self.zoom_to(false);
     }
 
-    pub(super) fn menu_closed(&mut self) {
+    pub(super) fn dismiss_menu_without_zoom(&mut self) {
         if let Some(key) = self.menu.take() {
             self.card_shown(&key, false);
             self.program_closed(&key);
         }
         self.grid_open = false;
+    }
+
+    pub(super) fn menu_closed(&mut self) {
+        self.dismiss_menu_without_zoom();
         let inside = self.pointer_inside;
         self.zoom_to(inside);
         self.hide_soon();

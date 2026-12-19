@@ -447,6 +447,20 @@ impl Row {
     }
 
     fn pieces(&self) -> Vec<Piece> {
+        self.pieces_with(false)
+    }
+
+    fn resting_laid(&self) -> Laid {
+        let pieces = self.pieces_with(true);
+        let sizing = Sizing {
+            pointer: None,
+            trailing: 0.0,
+            ..self.sizing()
+        };
+        layout::lay_out(&pieces, &sizing, self.span())
+    }
+
+    fn pieces_with(&self, resting: bool) -> Vec<Piece> {
         let (image, factor) = (self.image_size(), self.factor());
         let islands = self.look() == Look::Floating;
         self.row
@@ -460,13 +474,18 @@ impl Row {
                 } else if islands && item.kind == Kind::Space {
                     width += 2.0 * layout::PLATE_PADDING;
                 }
-                let (room, gap) = self.room_of(item);
+                let (room, gap, after) = if resting {
+                    (1.0, 0.0, 0.0)
+                } else {
+                    self.room_of(item)
+                };
                 Piece {
                     width,
                     height,
                     fixed: matches!(item.kind, Kind::Line | Kind::Space),
                     room,
                     gap,
+                    after,
                     lane: item.lane,
                 }
             })
