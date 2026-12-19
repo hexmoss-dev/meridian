@@ -224,7 +224,7 @@ impl State {
     }
 }
 
-fn clamp_to_bounds(
+pub(crate) fn clamp_to_bounds(
     bounds: Rectangle<f64, Logical>,
     point: Point<f64, Logical>,
 ) -> Point<f64, Logical> {

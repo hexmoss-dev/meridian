@@ -10,18 +10,20 @@ use std::{
 
 use meridian::{
     WindowId,
-    control::{Image, LayoutSwitch, PenAction, Request, Response, Shot},
+    control::{Image, LayoutSwitch, PenAction, PointerAction, Request, Response, Shot},
     settings::{KeyboardLayout, WindowRule},
 };
 use support::{
-    Heard, Session, Solid,
+    BTN_LEFT, Heard, Session, Solid,
     bus::Bus,
+    capture::{CursorEvent, watch_cursor},
     displays::set_power,
+    eis::{Emulator, Granted, Target},
     frames::{Taker, Told},
     idle::{self, Idleness},
     locker::{Locker, Locking, Manner},
     screencopy::screencopy,
-    solid,
+    solid::{self, Holding, PointerImage},
 };
 use zbus::{
     Message,
@@ -553,5 +555,284 @@ fn a_pen_at_the_pc_brings_the_lock_and_does_not_reach_the_stream() {
     wait_until(
         || outputs(&session).contains(&MONITOR.to_owned()),
         "the monitors back for the lock",
+    );
+}
+
+#[test]
+fn local_pointer_reaches_monitor_lock_screen_without_leaking_to_stream() {
+    let session = Session::start();
+    let (client, window) =
+        session.open_window(Solid::new("stream-app", WINDOW).size(600, 400).with_input());
+    session.request(Request::Move {
+        window: window.id,
+        x: 50,
+        y: 50,
+    });
+    session.settle();
+    let _taker = take(&session);
+
+    // Wake the PC monitors and lock them while the stream continues.
+    tap(&session, "a");
+    let locker = Locker::lock_in(session.connect(), LOCK, Manner::FollowsDisplays);
+    locker.wait_locked();
+    wait_until(
+        || outputs(&session).contains(&MONITOR.to_owned()),
+        "the monitors lit for the lock",
+    );
+    wait_until(
+        || close(shot_of(&session, MONITOR).pixel(10, 10), rgb(LOCK)),
+        "the lock drawn on the monitor",
+    );
+
+    let app_mark = client.heard().mark();
+    let lock_mark = locker.heard().mark();
+    session.request(Request::Pointer(PointerAction::MoveBy {
+        dx: 16.0,
+        dy: 12.0,
+    }));
+    session.request(Request::Pointer(PointerAction::Press(BTN_LEFT)));
+    session.request(Request::Pointer(PointerAction::Release(BTN_LEFT)));
+    session.settle();
+
+    locker
+        .heard()
+        .wait_since(lock_mark, "pointer press on monitor lock", |heard| {
+            *heard == Locking::Button
+        });
+    assert!(
+        locker
+            .heard()
+            .heard()
+            .iter()
+            .any(|heard| matches!(heard, Locking::PointerEnter { .. })),
+        "monitor lock never received wl_pointer.enter: {:?}",
+        locker.heard().heard()
+    );
+    let leaked = client.heard().heard().split_off(app_mark);
+    assert!(
+        !leaked
+            .iter()
+            .any(|heard| matches!(heard, Heard::Pressed { .. })),
+        "local PC pointer click leaked into the stream window: {leaked:?}"
+    );
+}
+
+#[test]
+fn host_lock_releases_game_pointer_lock_and_delivers_remote_lock_input() {
+    let session = Session::start();
+    let (client, window) = session.open_window(
+        Solid::new("fps-game", WINDOW)
+            .size(600, 400)
+            .holding_pointer(Holding::Locked)
+            .cursor(PointerImage::Hidden),
+    );
+    session.request(Request::Move {
+        window: window.id,
+        x: 50,
+        y: 50,
+    });
+    session.focus(window.id);
+    session.settle();
+
+    let taker = take(&session);
+    let mut eis = Emulator::connect(
+        session.connect(),
+        Granted::Pointer | Granted::Keyboard,
+        &[Target::Output(DISPLAY, "stream")],
+    );
+
+    let info = session.window(window.id);
+    let mid_x = (info.x + info.width / 2) as f32;
+    let mid_y = (info.y + info.height / 2) as f32;
+    assert!(eis.move_to(mid_x, mid_y, Some("stream")));
+    session.settle();
+    client.heard().wait_for("game locked pointer", |heard| {
+        matches!(heard, Heard::Held(true))
+    });
+    taker
+        .client
+        .heard()
+        .wait_for("stream told pointer held", |told| {
+            *told == Told::PointerHeld(true)
+        });
+
+    let unlock_mark = client.heard().mark();
+    let held_mark = taker.client.heard().mark();
+    let locker = Locker::lock_in(session.connect(), LOCK, Manner::FollowsDisplays);
+    locker.wait_locked();
+    wait_until(
+        || close(shot_of(&session, DISPLAY).pixel(10, 10), rgb(LOCK)),
+        "lock shown on stream display",
+    );
+
+    client
+        .heard()
+        .wait_since(unlock_mark, "game pointer lock released", |heard| {
+            matches!(heard, Heard::Held(false))
+        });
+    taker
+        .client
+        .heard()
+        .wait_since(held_mark, "stream told pointer released", |told| {
+            *told == Told::PointerHeld(false)
+        });
+
+    let lock_mark = locker.heard().mark();
+    assert!(eis.move_by(24.0, 18.0));
+    assert!(eis.button(BTN_LEFT, true));
+    assert!(eis.button(BTN_LEFT, false));
+    assert!(eis.key(30, true));
+    assert!(eis.key(30, false));
+    session.settle();
+
+    locker
+        .heard()
+        .wait_since(lock_mark, "remote click on stream lock", |heard| {
+            *heard == Locking::Button
+        });
+    locker
+        .heard()
+        .wait_since(lock_mark, "remote key on stream lock", |heard| {
+            *heard == Locking::Key(30)
+        });
+}
+
+#[test]
+fn cursor_capture_shows_cursor_on_stream_lock_screen_after_game_hid_it() {
+    let session = Session::start();
+    let (client, window) = session.open_window(
+        Solid::new("hidden-cursor-game", WINDOW)
+            .size(300, 200)
+            .holding_pointer(Holding::Locked)
+            .cursor(PointerImage::Hidden),
+    );
+    session.request(Request::Move {
+        window: window.id,
+        x: 20,
+        y: 20,
+    });
+    session.focus(window.id);
+    session.settle();
+
+    let _taker = take(&session);
+    let cursor = watch_cursor(session.connect(), DISPLAY);
+    cursor
+        .heard()
+        .wait_for("initial cursor shown", |event| *event == CursorEvent::Enter);
+    let mut eis = Emulator::connect(
+        session.connect(),
+        Granted::Pointer | Granted::Keyboard,
+        &[Target::Output(DISPLAY, "stream")],
+    );
+
+    let hide_mark = cursor.heard().mark();
+    let info = session.window(window.id);
+    assert!(eis.move_to(
+        (info.x + info.width / 2) as f32,
+        (info.y + info.height / 2) as f32,
+        Some("stream"),
+    ));
+    session.settle();
+    client.heard().wait_for("game locked pointer", |heard| {
+        matches!(heard, Heard::Held(true))
+    });
+    cursor
+        .heard()
+        .wait_since(hide_mark, "cursor hidden by game", |event| {
+            *event == CursorEvent::Leave
+        });
+
+    let cursor_mark = cursor.heard().mark();
+    let locker = Locker::lock(session.connect(), LOCK);
+    locker.wait_locked();
+    wait_until(
+        || close(shot_of(&session, DISPLAY).pixel(10, 10), rgb(LOCK)),
+        "lock shown on stream display",
+    );
+
+    cursor.heard().wait_since(
+        cursor_mark,
+        "cursor visible on stream lock screen",
+        |event| *event == CursorEvent::Enter,
+    );
+}
+
+#[test]
+fn waking_host_monitor_keeps_stream_eis_devices_intact() {
+    let session = Session::start();
+    let _taker = take(&session);
+    let mut eis = Emulator::connect(
+        session.connect(),
+        Granted::Pointer | Granted::Keyboard,
+        &[Target::Output(DISPLAY, "stream")],
+    );
+    let removed_before = eis.removed_devices();
+
+    tap(&session, "a");
+    let locker = Locker::lock_in(session.connect(), LOCK, Manner::FollowsDisplays);
+    locker.wait_locked();
+    wait_until(
+        || outputs(&session).contains(&MONITOR.to_owned()),
+        "host monitor lit",
+    );
+    eis.settle();
+    assert_eq!(
+        eis.removed_devices(),
+        removed_before,
+        "lighting host monitors must not tear down stream EIS devices"
+    );
+}
+
+#[test]
+fn lock_after_touch_restores_pointer_and_cursor_on_stream_display() {
+    use meridian::control::{Fake, TouchAction};
+
+    let session = Session::start();
+    session.request(Request::Fake(Fake::Touchscreen(true)));
+    let _taker = take(&session);
+    let cursor = watch_cursor(session.connect(), DISPLAY);
+    let mut eis = Emulator::connect(
+        session.connect(),
+        Granted::Pointer | Granted::Keyboard | Granted::Touchscreen,
+        &[Target::Output(DISPLAY, "stream")],
+    );
+    assert!(eis.move_to(200.0, 200.0, Some("stream")));
+    session.settle();
+    cursor
+        .heard()
+        .wait_for("initial cursor shown", |event| *event == CursorEvent::Enter);
+
+    // A touch hides the pointer (`pointer_away = true`).
+    let hide_mark = cursor.heard().mark();
+    assert!(eis.touch_down(1, 200.0, 200.0, Some("stream")));
+    assert!(eis.touch_up(1));
+    let _ = TouchAction::Up { finger: 1 };
+    session.settle();
+    cursor
+        .heard()
+        .wait_since(hide_mark, "cursor hidden after touch", |event| {
+            *event == CursorEvent::Leave
+        });
+
+    let cursor_mark = cursor.heard().mark();
+    let locker = Locker::lock(session.connect(), LOCK);
+    locker.wait_locked();
+    wait_until(
+        || close(shot_of(&session, DISPLAY).pixel(10, 10), rgb(LOCK)),
+        "lock shown on stream display",
+    );
+
+    cursor
+        .heard()
+        .wait_since(cursor_mark, "cursor visible after lock", |event| {
+            *event == CursorEvent::Enter
+        });
+    let lock_mark = locker.heard().mark();
+    assert!(eis.button(BTN_LEFT, true));
+    assert!(eis.button(BTN_LEFT, false));
+    locker.heard().wait_since(
+        lock_mark,
+        "click reaches lock screen after touch",
+        |heard| *heard == Locking::Button,
     );
 }

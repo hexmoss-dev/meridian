@@ -11,18 +11,25 @@
 use std::time::{Duration, Instant};
 
 use calloop::timer::{TimeoutAction, Timer};
+use wayland_server::{
+    Resource,
+    protocol::{wl_pointer::WlPointer, wl_surface::WlSurface},
+};
 use zbus::message::{Flags, Message};
 
 use crate::{
+    cursor::{CursorIcon, CursorImage},
     geometry::{Logical, Physical, Point, Rectangle, Size},
     outputs::{Change, Mode, Output, Setting, carried},
     seat::{
-        events::{InputTime, KeyState},
+        events::{AxisFrame, ButtonState, InputTime, KeyState},
         keyboard::{Keycode, KeysAside},
+        pointer::PointerAside,
     },
+    serial::Serial,
     session::{self, BusType},
     shell::output_area,
-    state::State,
+    state::{PcPointer, State},
     window::WindowId,
 };
 
@@ -47,12 +54,21 @@ struct Home {
     workspace: Option<usize>,
 }
 
+pub(crate) struct PcPointerEnter {
+    pub surface: WlSurface,
+    pub origin: Point<f64, Logical>,
+    pub serial: Serial,
+    pub location: Point<f64, Logical>,
+}
+
 pub struct StreamSession {
     display: Output,
     monitors: Vec<(Output, Change)>,
     homes: Vec<Home>,
     awake_until: Option<Instant>,
     keys: Option<KeysAside>,
+    pointer: PointerAside,
+    touch_finger: Option<u32>,
     last_key_at_pc: bool,
 }
 
@@ -96,6 +112,8 @@ impl State {
             homes,
             awake_until: None,
             keys: None,
+            pointer: PointerAside::default(),
+            touch_finger: None,
             last_key_at_pc: false,
         });
         let mut settings: Vec<(Output, Setting)> = monitors
@@ -258,7 +276,10 @@ impl State {
         if let Err(error) = self.configure_outputs(settings, false) {
             tracing::warn!("the monitors stay dark: {error}");
         }
+        self.init_pc_pointer();
+        self.sync_pc_pointer();
         self.publish_outputs();
+        self.queue_frame();
     }
 
     fn wait_for_pc_to_rest(&self, after: Duration) {
@@ -284,11 +305,11 @@ impl State {
     }
 
     fn pc_rests(&mut self) {
+        self.clear_pc_input();
         let Some(session) = &mut self.stream_session else {
             return;
         };
         session.awake_until = None;
-        session.keys = None;
         let settings = session
             .monitors
             .iter()
@@ -306,7 +327,10 @@ impl State {
         {
             locked.give_up();
         }
+        self.update_keyboard_focus();
+        self.repick();
         self.publish_outputs();
+        self.queue_frame();
     }
 
     pub(crate) fn key_at_pc(&mut self, code: Keycode, state: KeyState, time: InputTime) -> bool {
@@ -351,10 +375,274 @@ impl State {
             self.hand_session_back();
         } else if session.awake() {
             self.pc_rests();
+        } else {
+            self.clear_pc_input();
         }
     }
 
+    fn clear_pc_input(&mut self) {
+        self.shell.pc_pointer = None;
+        if let Some(session) = &mut self.stream_session {
+            session.touch_finger = None;
+            if let Some(mut keys) = session.keys.take() {
+                self.seat.keyboard.leave_aside(&mut keys);
+            }
+            self.seat.pointer.leave_aside(&mut session.pointer);
+        }
+    }
+
+    fn monitor_bounds(&self) -> Option<Rectangle<i32, Logical>> {
+        self.shell
+            .outputs
+            .iter()
+            .filter(|output| self.shell.stream_display.as_ref() != Some(*output))
+            .map(output_area)
+            .reduce(Rectangle::merge)
+    }
+
+    fn init_pc_pointer(&mut self) {
+        let Some(bounds) = self.monitor_bounds() else {
+            return;
+        };
+        if self
+            .shell
+            .pc_pointer
+            .as_ref()
+            .is_some_and(|pc| bounds.to_f64().contains(pc.location))
+        {
+            return;
+        }
+        let first = self
+            .shell
+            .outputs
+            .iter()
+            .find(|output| self.shell.stream_display.as_ref() != Some(*output))
+            .map_or(bounds, output_area);
+        let center = Point::from((
+            f64::from(first.loc.x) + f64::from(first.size.w) / 2.0,
+            f64::from(first.loc.y) + f64::from(first.size.h) / 2.0,
+        ));
+        let image = CursorImage::Named(CursorIcon::Default);
+        self.shell.cursor.ensure_loaded(&image);
+        self.shell.pc_pointer = Some(PcPointer {
+            location: center,
+            image,
+        });
+    }
+
+    pub(crate) fn sync_pc_pointer(&mut self) {
+        if self.stream_session.is_none() || self.lock_on_monitors().is_none() {
+            return;
+        }
+        self.init_pc_pointer();
+        let Some(location) = self.shell.pc_pointer.as_ref().map(|pc| pc.location) else {
+            return;
+        };
+        let under = self.monitor_lock_surface_under(location);
+        if let Some((surface, _)) = &under {
+            self.leave_pointer_if_client(surface);
+        }
+        if let Some(session) = &mut self.stream_session {
+            self.seat
+                .pointer
+                .motion_aside(&mut session.pointer, under, location, InputTime::now());
+        }
+    }
+
+    pub(crate) fn leave_pc_pointer_if_client(&mut self, surface: &WlSurface) {
+        let Some(session) = &mut self.stream_session else {
+            return;
+        };
+        if session
+            .pointer
+            .current_focus()
+            .is_some_and(|focused| focused.id().same_client_as(&surface.id()))
+        {
+            self.seat.pointer.leave_aside(&mut session.pointer);
+        }
+    }
+
+    pub(crate) fn pc_pointer_cursor_allowed(&self, object: &impl Resource, serial: Serial) -> bool {
+        self.stream_session
+            .as_ref()
+            .is_some_and(|session| session.pointer.cursor_allowed(object, serial))
+    }
+
+    pub(crate) fn pc_pointer_enter_for(&self, wl_pointer: &WlPointer) -> Option<PcPointerEnter> {
+        let session = self.stream_session.as_ref()?;
+        let pc = self.shell.pc_pointer.as_ref()?;
+        let serial = session.pointer.last_enter()?;
+        let (surface, origin) = self.monitor_lock_surface_under(pc.location)?;
+        if session.pointer.current_focus() == Some(&surface)
+            && wl_pointer.id().same_client_as(&surface.id())
+        {
+            Some(PcPointerEnter {
+                surface,
+                origin,
+                serial,
+                location: pc.location,
+            })
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn set_pc_cursor_image(&mut self, image: CursorImage) {
+        self.shell.cursor.ensure_loaded(&image);
+        if let Some(pc) = &mut self.shell.pc_pointer {
+            pc.image = image;
+            self.queue_frame();
+        }
+    }
+
+    pub(crate) fn pc_pointer_moved_by(&mut self, delta: Point<f64, Logical>, time: InputTime) {
+        self.input_at_pc();
+        if self.lock_on_monitors().is_none() {
+            return;
+        }
+        self.init_pc_pointer();
+        let Some(bounds) = self.monitor_bounds() else {
+            return;
+        };
+        let Some(current) = self.shell.pc_pointer.as_ref().map(|pc| pc.location) else {
+            return;
+        };
+        let target = crate::virtual_pointer::clamp_to_bounds(bounds.to_f64(), current + delta);
+        self.move_pc_pointer_to(target, time);
+    }
+
+    pub(crate) fn pc_pointer_moved_absolute(&mut self, normalized: (f64, f64), time: InputTime) {
+        self.input_at_pc();
+        if self.lock_on_monitors().is_none() {
+            return;
+        }
+        let Some(bounds) = self.monitor_bounds() else {
+            return;
+        };
+        let target = Point::from((
+            f64::from(bounds.loc.x) + normalized.0.clamp(0.0, 1.0) * f64::from(bounds.size.w),
+            f64::from(bounds.loc.y) + normalized.1.clamp(0.0, 1.0) * f64::from(bounds.size.h),
+        ));
+        self.move_pc_pointer_to(
+            crate::virtual_pointer::clamp_to_bounds(bounds.to_f64(), target),
+            time,
+        );
+    }
+
+    pub(crate) fn pc_pointer_moved(&mut self, location: Point<f64, Logical>, time: InputTime) {
+        self.input_at_pc();
+        if self.lock_on_monitors().is_none() {
+            return;
+        }
+        let Some(bounds) = self.monitor_bounds() else {
+            return;
+        };
+        self.move_pc_pointer_to(
+            crate::virtual_pointer::clamp_to_bounds(bounds.to_f64(), location),
+            time,
+        );
+    }
+
+    fn move_pc_pointer_to(&mut self, location: Point<f64, Logical>, time: InputTime) {
+        self.init_pc_pointer();
+        if let Some(pc) = &mut self.shell.pc_pointer {
+            pc.location = location;
+        }
+        let under = self.monitor_lock_surface_under(location);
+        if let Some((surface, _)) = &under {
+            self.leave_pointer_if_client(surface);
+        }
+        if let Some(session) = &mut self.stream_session {
+            self.seat
+                .pointer
+                .motion_aside(&mut session.pointer, under, location, time);
+        }
+        self.queue_frame();
+    }
+
+    pub(crate) fn pc_pointer_button(&mut self, button: u32, state: ButtonState, time: InputTime) {
+        self.input_at_pc();
+        if self.lock_on_monitors().is_none() {
+            return;
+        }
+        self.sync_pc_pointer();
+        if let Some(session) = &mut self.stream_session {
+            session.last_key_at_pc = true;
+        }
+        if state == ButtonState::Pressed
+            && self.locked()
+            && let Some(location) = self.shell.pc_pointer.as_ref().map(|pc| pc.location)
+        {
+            self.press_lock(location);
+        }
+        if let Some(session) = &mut self.stream_session {
+            self.seat.pointer.button_aside(
+                &mut session.pointer,
+                button,
+                state,
+                Serial::next(),
+                time,
+            );
+        }
+        self.queue_frame();
+    }
+
+    pub(crate) fn pc_pointer_scrolled(&mut self, frame: AxisFrame) {
+        self.input_at_pc();
+        if self.lock_on_monitors().is_none() {
+            return;
+        }
+        self.sync_pc_pointer();
+        if let Some(session) = &self.stream_session {
+            self.seat.pointer.axis_aside(&session.pointer, frame);
+        }
+    }
+
+    pub(crate) fn pc_touch_down(&mut self, finger: u32, normalized: (f64, f64), time: InputTime) {
+        self.input_at_pc();
+        if self.lock_on_monitors().is_none() {
+            return;
+        }
+        let Some(session) = &mut self.stream_session else {
+            return;
+        };
+        if session.touch_finger.is_some() {
+            return;
+        }
+        session.touch_finger = Some(finger);
+        self.pc_pointer_moved_absolute(normalized, time);
+        self.pc_pointer_button(crate::pointer::BTN_LEFT, ButtonState::Pressed, time);
+    }
+
+    pub(crate) fn pc_touch_moved(&mut self, finger: u32, normalized: (f64, f64), time: InputTime) {
+        self.input_at_pc();
+        if self
+            .stream_session
+            .as_ref()
+            .is_some_and(|session| session.touch_finger == Some(finger))
+        {
+            self.pc_pointer_moved_absolute(normalized, time);
+        }
+    }
+
+    pub(crate) fn pc_touch_up(&mut self, finger: u32, time: InputTime) {
+        self.input_at_pc();
+        let active = self
+            .stream_session
+            .as_mut()
+            .and_then(|session| session.touch_finger.take_if(|id| *id == finger))
+            .is_some();
+        if active {
+            self.pc_pointer_button(crate::pointer::BTN_LEFT, ButtonState::Released, time);
+        }
+    }
+
+    pub(crate) fn pc_touch_cancelled(&mut self, finger: u32, time: InputTime) {
+        self.pc_touch_up(finger, time);
+    }
+
     pub(crate) fn hand_session_back(&mut self) {
+        self.clear_pc_input();
         let Some(session) = self.stream_session.take() else {
             return;
         };
@@ -486,6 +774,47 @@ mod tests {
                 .heads
                 .iter()
                 .all(|head| head.output.name() != DISPLAY_NAME)
+        );
+    }
+
+    #[test]
+    fn cursor_is_painted_on_lit_host_monitor_during_active_stream() {
+        let mut event_loop = EventLoop::try_new().expect("event loop");
+        let config = Config {
+            backend: BackendKind::Headless { outputs: 1 },
+            output_size: Some(Size::from((320, 240))),
+            settings: SettingsSource::Fixed,
+            ..Config::default()
+        };
+        let mut state = State::new(&config, &mut event_loop, false).expect("headless state");
+        let monitor = state.shell.outputs[0].clone();
+
+        state
+            .take_session(Wanted {
+                size: (640, 480).into(),
+                millihertz: 60_000,
+                scale: 1.0,
+            })
+            .expect("take session");
+        state.light_monitors();
+
+        let now = Instant::now();
+        let mut panes = crate::render::glass::Panes::default();
+        let painted = state.backend.gpu_mut().output_elements(
+            &monitor,
+            &crate::render::target::Target::SDR,
+            &mut state.shell,
+            now,
+            true,
+            &mut panes,
+        );
+        let monitor_rect = Rectangle::from_size((320, 240).into());
+        let cursor_on_monitor = painted.elements[painted.cursor.clone()]
+            .iter()
+            .any(|element| element.geometry.overlaps(monitor_rect));
+        assert!(
+            cursor_on_monitor,
+            "host monitor must paint a pointer cursor inside its bounds while lit during a stream"
         );
     }
 }

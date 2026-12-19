@@ -494,6 +494,14 @@ impl Keyboard {
         }
     }
 
+    /// Leaves the surface last entered by `keys` and drops held key tracking.
+    pub fn leave_aside(&self, keys: &mut KeysAside) {
+        keys.held.clear();
+        if let Some(surface) = keys.surface.take() {
+            self.leave(&surface, Serial::next());
+        }
+    }
+
     /// Tells `surface` of a key, the keyboard coming to it first if it has
     /// not. The keyboard's own focus knows nothing of it.
     pub fn send_aside(
@@ -518,9 +526,23 @@ impl Keyboard {
                 xkb::KeyDirection::Up
             }
         };
+        let seat_mods = self.modifiers.serialized;
+        let current_mods = SerializedModifiers::of(&keys.state);
+        if current_mods.layout != seat_mods.layout {
+            keys.state.update_mask(
+                current_mods.depressed,
+                current_mods.latched,
+                current_mods.locked,
+                0,
+                0,
+                seat_mods.layout,
+            );
+        }
         let serial = Serial::next();
         if keys.surface.as_ref() != Some(surface) {
-            keys.surface = Some(surface.clone());
+            if let Some(old) = keys.surface.replace(surface.clone()) {
+                self.leave(&old, Serial::next());
+            }
             let modifiers = SerializedModifiers::of(&keys.state);
             for keyboard in self.ready_keyboards_of(surface) {
                 keyboard.enter(serial.into(), surface, Vec::new());

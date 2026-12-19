@@ -116,6 +116,7 @@ pub struct State {
     pointer_drawn: Point<f64, Logical>,
     pub(crate) trail: crate::trail::Trail,
     pointer_told: Point<f64, Logical>,
+    pc_pointer_told: Option<Point<f64, Logical>>,
     early_frame: bool,
     pub backend: Backend,
     gpu_recovery: Recovery,
@@ -273,6 +274,8 @@ pub struct Shell {
     pub streams: crate::stream_workspaces::Streams,
     /// Where the pointer is, in the layout.
     pub pointer: Point<f64, Logical>,
+    /// Pointer shown on lit physical monitors while a stream holds the session.
+    pub pc_pointer: Option<PcPointer>,
     /// What a client drags, drawn at the pointer, or at the finger carrying
     /// the drag while one does.
     pub drag_icon: Option<DragIcon>,
@@ -346,6 +349,12 @@ pub struct Shell {
     /// What is being picked, and who asked for it.
     pub pick: Option<(crate::picking::Pick, Option<Reply>)>,
     next_window: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct PcPointer {
+    pub location: Point<f64, Logical>,
+    pub image: crate::cursor::CursorImage,
 }
 
 #[derive(Debug)]
@@ -951,6 +960,7 @@ impl State {
             pointer_drawn: Point::default(),
             trail: crate::trail::Trail::default(),
             pointer_told: Point::default(),
+            pc_pointer_told: None,
             fifo_surfaces: 0,
             early_frame: false,
             shell,
@@ -1320,8 +1330,10 @@ impl State {
         {
             self.queue_frame();
         }
-        if self.shell.pointer != self.pointer_told {
+        let pc_pointer = self.shell.pc_pointer.as_ref().map(|pc| pc.location);
+        if self.shell.pointer != self.pointer_told || pc_pointer != self.pc_pointer_told {
             self.pointer_told = self.shell.pointer;
+            self.pc_pointer_told = pc_pointer;
             let leads = self.cursor_leads();
             self.backend.pointer_moved(&self.shell, leads);
         }

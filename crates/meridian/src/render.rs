@@ -218,7 +218,8 @@ pub fn output_elements(
     painter.idle_dim(output, shell.idle_dim.as_ref());
     let cursor_start = painter.elements.len();
     if cursor {
-        painter.cursor(&shell.cursor, shell.pointer);
+        let (image, at) = cursor_for_output(shell, output);
+        painter.cursor_with(&shell.cursor, &image, at);
     }
     let cursor = cursor_start..painter.elements.len();
     painter.performance(
@@ -523,7 +524,8 @@ pub fn cursor_elements(
         Place::of(output),
         now,
     );
-    painter.cursor(&shell.cursor, shell.pointer);
+    let (image, at) = cursor_for_output(shell, output);
+    painter.cursor_with(&shell.cursor, &image, at);
     let elements = painter.finished();
     Painted {
         cursor: 0..elements.len(),
@@ -572,6 +574,16 @@ pub fn cursor_image(
         .map(|element| element.moved(Point::default() - area.loc))
         .collect();
     Some(CursorImage { elements, area })
+}
+
+/// The cursor image and logical position drawn on `output`.
+fn cursor_for_output(shell: &Shell, output: &Output) -> (cursor::CursorImage, Point<f64, Logical>) {
+    if shell.stream_display.as_ref() != Some(output)
+        && let Some(pc) = &shell.pc_pointer
+    {
+        return (pc.image.clone(), pc.location);
+    }
+    (shell.cursor.shown(), shell.pointer)
 }
 
 struct Painter<'a> {
@@ -1890,7 +1902,16 @@ impl<'a> Painter<'a> {
     }
 
     fn cursor(&mut self, cursor: &Cursor, pointer: Point<f64, Logical>) {
-        match &cursor.shown() {
+        self.cursor_with(cursor, &cursor.shown(), pointer);
+    }
+
+    fn cursor_with(
+        &mut self,
+        cursor: &Cursor,
+        image: &cursor::CursorImage,
+        pointer: Point<f64, Logical>,
+    ) {
+        match image {
             cursor::CursorImage::Hidden => {}
             cursor::CursorImage::Surface(surface) => {
                 if !surface.is_alive() {

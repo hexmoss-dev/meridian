@@ -102,10 +102,15 @@ impl Default for Cursor {
 impl Cursor {
     /// Shows what a client asked for, loading a shape it names.
     pub fn set(&mut self, status: CursorImage) {
-        if let CursorImage::Named(icon) = status {
+        self.ensure_loaded(&status);
+        self.status = status;
+    }
+
+    /// Loads any named cursor theme shape referenced by `status`.
+    pub fn ensure_loaded(&mut self, status: &CursorImage) {
+        if let CursorImage::Named(icon) = *status {
             self.load(icon);
         }
-        self.status = status;
     }
 
     /// Shows a shape of Meridian's own over the client's, or the client's

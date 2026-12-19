@@ -55,6 +55,7 @@ pub struct Emulator {
     context: ei::Context,
     converter: EiEventConverter,
     devices: Vec<reis::event::Device>,
+    removed_devices: usize,
     bound: bool,
     sequence: u32,
     touching: Option<reis::event::Device>,
@@ -100,6 +101,7 @@ impl Emulator {
             context,
             converter,
             devices: Vec::new(),
+            removed_devices: 0,
             bound: false,
             sequence: 0,
             touching: None,
@@ -153,12 +155,17 @@ impl Emulator {
                 }
                 EiEvent::DeviceAdded(added) => self.devices.push(added.device),
                 EiEvent::DeviceRemoved(removed) => {
+                    self.removed_devices += 1;
                     self.devices.retain(|device| *device != removed.device);
                 }
                 _ => {}
             }
         }
         let _ = self.context.flush();
+    }
+
+    pub fn removed_devices(&self) -> usize {
+        self.removed_devices
     }
 
     pub fn devices(&self) -> Vec<Described> {

@@ -125,6 +125,26 @@ impl State {
         self.tell_pointer_held();
     }
 
+    pub(crate) fn deactivate_all_constraints(&mut self) {
+        let mut changed = false;
+        for constraint in &mut self.seat.constraints {
+            if !constraint.active {
+                continue;
+            }
+            constraint.active = false;
+            constraint.spent = constraint.oneshot;
+            match &constraint.object {
+                Object::Locked(locked) => locked.unlocked(),
+                Object::Confined(confined) => confined.unconfined(),
+            }
+            changed = true;
+        }
+        if changed {
+            self.shell.pointer_hint = None;
+            self.tell_pointer_held();
+        }
+    }
+
     pub(crate) fn constraints_committed(&mut self, surface: &WlSurface) {
         let mut hinted = None;
         for constraint in self

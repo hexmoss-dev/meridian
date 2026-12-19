@@ -104,7 +104,9 @@ impl Requests<WpCursorShapeDeviceV1> for Device {
         let image = CursorImage::Named(icon);
         match self {
             Self::Pointer => {
-                if state.pointer_cursor_allowed(resource, serial) {
+                if state.pc_pointer_cursor_allowed(resource, serial) {
+                    state.set_pc_cursor_image(image);
+                } else if state.pointer_cursor_allowed(resource, serial) {
                     state.set_cursor_image(image);
                 }
             }

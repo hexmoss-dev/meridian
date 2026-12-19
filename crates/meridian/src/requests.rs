@@ -778,6 +778,10 @@ impl State {
 
     fn inject_pointer(&mut self, action: PointerAction) {
         let time = InputTime::now();
+        if self.stream_session.is_some() {
+            self.inject_pc_pointer(action, time);
+            return;
+        }
         self.pointer_device_used();
         match action {
             PointerAction::MoveTo { x, y } => self.pointer_moved((x, y).into(), time),
@@ -788,21 +792,7 @@ impl State {
             PointerAction::Release(button) => {
                 self.pointer_button(button, ButtonState::Released, time);
             }
-            PointerAction::Scroll { dx, dy } => {
-                // A step of 1 is a wheel's detent, which clients hear as 120.
-                let frame = [(Axis::Horizontal, dx), (Axis::Vertical, dy)]
-                    .into_iter()
-                    .filter(|&(_, delta)| delta != 0.0)
-                    .fold(
-                        AxisFrame::new(time).source(AxisSource::Wheel),
-                        |frame, (axis, delta)| {
-                            frame
-                                .value(axis, delta)
-                                .v120(axis, (delta * 120.0).round() as i32)
-                        },
-                    );
-                self.pointer_scrolled(frame);
-            }
+            PointerAction::Scroll { dx, dy } => self.pointer_scrolled(wheel_frame(time, dx, dy)),
             PointerAction::Swipe { fingers, dx, dy } => {
                 for gesture in [
                     Gesture::SwipeBegin { fingers },
@@ -864,6 +854,38 @@ impl State {
             }
         }
     }
+
+    fn inject_pc_pointer(&mut self, action: PointerAction, time: InputTime) {
+        match action {
+            PointerAction::MoveTo { x, y } => self.pc_pointer_moved((x, y).into(), time),
+            PointerAction::MoveBy { dx, dy } => self.pc_pointer_moved_by((dx, dy).into(), time),
+            PointerAction::Press(button) => {
+                self.pc_pointer_button(button, ButtonState::Pressed, time);
+            }
+            PointerAction::Release(button) => {
+                self.pc_pointer_button(button, ButtonState::Released, time);
+            }
+            PointerAction::Scroll { dx, dy } => {
+                self.pc_pointer_scrolled(wheel_frame(time, dx, dy));
+            }
+            _ => self.input_at_pc(),
+        }
+    }
+}
+
+fn wheel_frame(time: InputTime, dx: f64, dy: f64) -> AxisFrame {
+    // A step of 1 is a wheel's detent, which clients hear as 120.
+    [(Axis::Horizontal, dx), (Axis::Vertical, dy)]
+        .into_iter()
+        .filter(|&(_, delta)| delta != 0.0)
+        .fold(
+            AxisFrame::new(time).source(AxisSource::Wheel),
+            |frame, (axis, delta)| {
+                frame
+                    .value(axis, delta)
+                    .v120(axis, (delta * 120.0).round() as i32)
+            },
+        )
 }
 
 fn picture_alone(

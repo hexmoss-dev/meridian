@@ -62,6 +62,30 @@ enum After {
 }
 
 #[derive(Default)]
+pub struct PointerAside {
+    focus: Option<SurfaceHit>,
+    last_enter: Option<Serial>,
+    pressed: Vec<u32>,
+}
+
+impl PointerAside {
+    pub fn current_focus(&self) -> Option<&WlSurface> {
+        self.focus.as_ref().map(|(surface, _)| surface)
+    }
+
+    pub fn last_enter(&self) -> Option<Serial> {
+        self.last_enter
+    }
+
+    pub fn cursor_allowed(&self, object: &impl Resource, serial: Serial) -> bool {
+        self.last_enter == Some(serial)
+            && self
+                .current_focus()
+                .is_some_and(|surface| surface.id().same_client_as(&object.id()))
+    }
+}
+
+#[derive(Default)]
 pub struct Pointer {
     resources: Vec<WlPointer>,
     focus: Option<SurfaceHit>,
@@ -100,6 +124,103 @@ impl Pointer {
 
     pub fn pressed(&self) -> &[u32] {
         &self.pressed
+    }
+
+    pub(crate) fn clear_pressed(&mut self) {
+        self.pressed.clear();
+    }
+
+    pub(crate) fn leave_aside(&self, aside: &mut PointerAside) {
+        aside.pressed.clear();
+        aside.last_enter = None;
+        if let Some((surface, _)) = aside.focus.take() {
+            leave(self, &surface, Serial::next());
+        }
+    }
+
+    pub(crate) fn motion_aside(
+        &self,
+        aside: &mut PointerAside,
+        under: Option<SurfaceHit>,
+        location: Point<f64, Logical>,
+        time: InputTime,
+    ) {
+        let scale = under.as_ref().map_or(1.0, |(surface, _)| {
+            crate::compositor::client_scale_of(surface)
+        });
+        match (under, aside.focus.take()) {
+            (Some((surface, origin)), Some((old, _))) if surface == old => {
+                let at = (location - origin).upscale(scale);
+                for wl_pointer in self.pointers_of(&surface) {
+                    stamp(wl_pointer, time);
+                    wl_pointer.motion(time.millis(), at.x, at.y);
+                    if wl_pointer.version() >= 5 {
+                        wl_pointer.frame();
+                    }
+                }
+                aside.focus = Some((surface, origin));
+            }
+            (Some((surface, origin)), old) => {
+                if let Some((old, _)) = old {
+                    leave(self, &old, Serial::next());
+                }
+                let serial = Serial::next();
+                let at = (location - origin).upscale(scale);
+                for wl_pointer in self.pointers_of(&surface) {
+                    wl_pointer.enter(serial.into(), &surface, at.x, at.y);
+                    if wl_pointer.version() >= 5 {
+                        wl_pointer.frame();
+                    }
+                }
+                serials::note(&surface, serial);
+                aside.last_enter = Some(serial);
+                aside.focus = Some((surface, origin));
+            }
+            (None, Some((old, _))) => {
+                leave(self, &old, Serial::next());
+                aside.last_enter = None;
+            }
+            (None, None) => {}
+        }
+    }
+
+    pub(crate) fn button_aside(
+        &self,
+        aside: &mut PointerAside,
+        button: u32,
+        state: ButtonState,
+        serial: Serial,
+        time: InputTime,
+    ) {
+        match state {
+            ButtonState::Pressed if !aside.pressed.contains(&button) => aside.pressed.push(button),
+            ButtonState::Pressed => {}
+            ButtonState::Released => aside.pressed.retain(|&held| held != button),
+        }
+        let Some((surface, _)) = &aside.focus else {
+            return;
+        };
+        for wl_pointer in self.pointers_of(surface) {
+            stamp(wl_pointer, time);
+            wl_pointer.button(serial.into(), time.millis(), button, state.into());
+            if wl_pointer.version() >= 5 {
+                wl_pointer.frame();
+            }
+        }
+        serials::note(surface, serial);
+    }
+
+    pub(crate) fn axis_aside(&self, aside: &PointerAside, frame: AxisFrame) {
+        let Some((surface, _)) = &aside.focus else {
+            return;
+        };
+        let scale = crate::compositor::client_scale_of(surface);
+        for wl_pointer in self.pointers_of(surface) {
+            send_axis(wl_pointer, &frame, scale);
+            if wl_pointer.version() >= 5 {
+                wl_pointer.frame();
+            }
+        }
     }
 
     /// The last button press, held or not.
@@ -421,18 +542,33 @@ impl State {
         }
     }
 
+    pub(crate) fn leave_pointer_if_client(&mut self, surface: &WlSurface) {
+        if self
+            .seat
+            .pointer
+            .current_focus()
+            .is_some_and(|focused| focused.id().same_client_as(&surface.id()))
+        {
+            self.point_at(None, self.seat.pointer.location, InputTime::now());
+        }
+    }
+
     fn point_at(
         &mut self,
         focus: Option<SurfaceHit>,
         location: Point<f64, Logical>,
         time: InputTime,
     ) {
+        if let Some((surface, _)) = &focus {
+            self.leave_pc_pointer_if_client(surface);
+        }
         let scale = focus.as_ref().map_or(1.0, |(surface, _)| {
             crate::compositor::client_scale_of(surface)
         });
         let pointer = &mut self.seat.pointer;
         pointer.location = location;
         let mut left = None;
+        let mut reset_cursor = false;
         match (focus, pointer.focus.take()) {
             (Some((surface, origin)), Some((old, _))) if surface == old => {
                 let at = (location - origin).upscale(scale);
@@ -444,6 +580,7 @@ impl State {
             }
             (Some((surface, origin)), old) => {
                 if let Some((old, _)) = old {
+                    reset_cursor = !old.id().same_client_as(&surface.id());
                     leave(pointer, &old, Serial::next());
                     left = Some(old);
                 }
@@ -460,9 +597,12 @@ impl State {
                 leave(pointer, &old, Serial::next());
                 pointer.last_enter = None;
                 left = Some(old);
-                self.set_cursor_image(CursorImage::Named(CursorIcon::Default));
+                reset_cursor = true;
             }
             (None, None) => {}
+        }
+        if reset_cursor {
+            self.set_cursor_image(CursorImage::Named(CursorIcon::Default));
         }
         if let Some(left) = left {
             self.constraint_left(&left);
@@ -514,6 +654,7 @@ impl State {
         self.backend
             .log_event("input", format_args!("cursor {kind}"));
         self.shell.cursor.set(image);
+        self.queue_frame();
     }
 
     pub(crate) fn pointer_cursor_allowed(&self, object: &impl Resource, serial: Serial) -> bool {
@@ -536,6 +677,13 @@ impl State {
             let scale = crate::compositor::client_scale_of(surface);
             let at = (pointer.location - *origin).upscale(scale);
             wl_pointer.enter(serial.into(), surface, at.x, at.y);
+            if wl_pointer.version() >= 5 {
+                wl_pointer.frame();
+            }
+        } else if let Some(enter) = self.pc_pointer_enter_for(&wl_pointer) {
+            let scale = crate::compositor::client_scale_of(&enter.surface);
+            let at = (enter.location - enter.origin).upscale(scale);
+            wl_pointer.enter(enter.serial.into(), &enter.surface, at.x, at.y);
             if wl_pointer.version() >= 5 {
                 wl_pointer.frame();
             }
@@ -650,23 +798,34 @@ impl Requests<WlPointer> for PointerData {
         else {
             return;
         };
-        if !state.pointer_cursor_allowed(resource, Serial::from(serial)) {
+        let serial = Serial::from(serial);
+        let for_pc = state.pc_pointer_cursor_allowed(resource, serial);
+        if !for_pc && !state.pointer_cursor_allowed(resource, serial) {
             return;
         }
-        let Some(surface) = surface else {
-            state.set_cursor_image(CursorImage::Hidden);
-            return;
+        let image = match surface {
+            None => CursorImage::Hidden,
+            Some(surface) => {
+                if give_role(&surface, Role::Cursor).is_err()
+                    && get_role(&surface) != Some(Role::Cursor)
+                {
+                    resource.post_error(wl_pointer::Error::Role, "the surface has another role");
+                    return;
+                }
+                let scale = crate::compositor::client_scale_of(&surface);
+                let hotspot =
+                    Point::<f64, Logical>::from((f64::from(hotspot_x), f64::from(hotspot_y)))
+                        .downscale(scale)
+                        .to_i32_round();
+                cursor::set_hotspot(&surface, hotspot);
+                CursorImage::Surface(surface)
+            }
         };
-        if give_role(&surface, Role::Cursor).is_err() && get_role(&surface) != Some(Role::Cursor) {
-            resource.post_error(wl_pointer::Error::Role, "the surface has another role");
-            return;
+        if for_pc {
+            state.set_pc_cursor_image(image);
+        } else {
+            state.set_cursor_image(image);
         }
-        let scale = crate::compositor::client_scale_of(&surface);
-        let hotspot = Point::<f64, Logical>::from((f64::from(hotspot_x), f64::from(hotspot_y)))
-            .downscale(scale)
-            .to_i32_round();
-        cursor::set_hotspot(&surface, hotspot);
-        state.set_cursor_image(CursorImage::Surface(surface));
     }
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &WlPointer) {
