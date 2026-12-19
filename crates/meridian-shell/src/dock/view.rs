@@ -31,57 +31,88 @@ pub(crate) fn plate_radius(icon_height: f32) -> f32 {
     (((icon_height + 2.0 * PLATE_PADDING) * 0.30).clamp(12.0, 28.0) * 2.0).round() * 0.5
 }
 const POPOVER_GAP: f32 = 8.0;
+/// Short critically damped spring used while actively gliding the pointer over
+/// magnified icons so slow and fast cursor motion stays fluid at 60-120 Hz
+/// without snapping when enter-zoom settles.
+const MAGNIFY_TRACK: Spring = Spring::new(0.06);
 const PRESSED: Filter = Filter {
     blur: 0.0,
     brightness: 0.7,
     saturation: 1.0,
 };
 
+fn moving_spring(zooming: bool, tracking_magnify: bool) -> Spring {
+    if zooming {
+        Spring::QUICK
+    } else if tracking_magnify {
+        MAGNIFY_TRACK
+    } else {
+        Spring::SWIFT
+    }
+}
+
+fn plate_bounds(pieces: &[layout::Piece], laid: &Laid, length: f32, subpixel: bool) -> (f32, f32) {
+    let least = laid.rest_width.ceil() + 2.0 * PLATE_PADDING;
+    let (left, right) = if let (Some(first), Some(last), Some(piece)) = (
+        laid.slots.first(),
+        laid.slots.last(),
+        pieces.last().copied(),
+    ) {
+        let raw_left = first.x - first.gap;
+        let raw_right = last.x + piece.width * last.scale + laid.trailing_gap;
+        if subpixel {
+            (raw_left - PLATE_PADDING, raw_right + PLATE_PADDING)
+        } else {
+            (
+                raw_left.floor() - PLATE_PADDING,
+                raw_right.ceil() + PLATE_PADDING,
+            )
+        }
+    } else {
+        let left = ((length - laid.rest_width) / 2.0).floor() - PLATE_PADDING;
+        (left, left + laid.rest_width.floor() + 2.0 * PLATE_PADDING)
+    };
+    if right - left < least {
+        let left = if subpixel {
+            (length - least) / 2.0
+        } else {
+            ((length - least) / 2.0).floor()
+        };
+        (left, left + least)
+    } else {
+        (left, right)
+    }
+}
+
 impl Row {
-    pub(super) fn magnifies() -> bool {
-        Self::image_size() > Self::icon_size()
+    pub(super) fn magnifies(&self) -> bool {
+        self.image_size() > self.icon_size()
     }
 
-    fn moving(&self) -> Option<Spring> {
-        if self.zooming.is_some() {
-            Some(Spring::QUICK)
-        } else if self.zoom && Self::magnifies() && self.menu.is_none() {
-            None
-        } else {
-            Some(Spring::SWIFT)
-        }
+    fn tracking_magnify(&self) -> bool {
+        self.zoom && self.magnifies() && self.menu.is_none()
+    }
+
+    fn moving(&self) -> Spring {
+        moving_spring(self.zooming.is_some(), self.tracking_magnify())
     }
 
     pub(super) fn plate_ends(&self, laid: &Laid) -> (f32, f32) {
-        let width = self.length();
-        if Self::whole_edge() {
+        let pieces = self.pieces();
+        self.plate_ends_of(&pieces, laid)
+    }
+
+    fn plate_ends_of(&self, pieces: &[layout::Piece], laid: &Laid) -> (f32, f32) {
+        if self.whole_edge() {
             return self.whole_ends();
         }
-        let least = laid.rest_width.ceil() + 2.0 * PLATE_PADDING;
-        let (left, right) = if let (Some(first), Some(last), Some(piece)) = (
-            laid.slots.first(),
-            laid.slots.last(),
-            self.pieces().last().copied(),
-        ) {
-            (
-                (first.x - first.gap).floor() - PLATE_PADDING,
-                (last.x + piece.width * last.scale + laid.trailing_gap).ceil() + PLATE_PADDING,
-            )
-        } else {
-            let left = ((width - laid.rest_width) / 2.0).floor() - PLATE_PADDING;
-            (left, left + laid.rest_width.floor() + 2.0 * PLATE_PADDING)
-        };
-        if right - left < least {
-            let left = ((width - least) / 2.0).floor();
-            (left, left + least)
-        } else {
-            (left, right)
-        }
+        plate_bounds(pieces, laid, self.length(), self.tracking_magnify())
     }
 
     pub(super) fn surface_view(&self, style: &Style) -> Surface<Message> {
-        let laid = self.laid();
-        let height = Self::height(&laid);
+        let pieces = self.pieces();
+        let laid = self.laid_with(&pieces);
+        let height = self.height(&laid);
         let size = height.ceil() as u32;
         let exclusive_zone = if self.visibility == Visibility::Always {
             (height - laid.headroom) as i32 - room::given_to_tiles(ROW_ABOVE as i32)
@@ -111,12 +142,12 @@ impl Row {
             .keyboard(KeyboardInteractivity::None)
             .namespace("dock")
             .passive(true);
-        let dock = layer("dock", options, self.root(style, &laid, height))
+        let dock = layer("dock", options, self.root(style, &pieces, &laid, height))
             .on_made(Message::Made)
             .on_output(Message::OnOutput)
             .on_shown(Message::Shown)
             .on_covered(Message::Covered);
-        if Self::look().plateless() {
+        if self.look().plateless() {
             dock.on_behind(Message::Behind)
         } else {
             dock
@@ -130,16 +161,22 @@ impl Row {
         }
     }
 
-    fn root(&self, style: &Style, laid: &Laid, height: f32) -> View<Message> {
-        let look = Self::look();
+    fn root(
+        &self,
+        style: &Style,
+        pieces: &[layout::Piece],
+        laid: &Laid,
+        height: f32,
+    ) -> View<Message> {
+        let look = self.look();
         let on = self.on_surface(height);
-        let bottom = height - Self::row_below() - PLATE_PADDING;
+        let bottom = height - self.row_below() - PLATE_PADDING;
         let top = bottom - laid.rest_height;
         let moving = self.moving();
         let mut layers: Vec<View<Message>> = self
-            .plates(style, look, laid, (top - PLATE_PADDING, on))
+            .plates(style, look, pieces, laid, (top - PLATE_PADDING, on))
             .into_iter()
-            .map(|plate| animated(plate, moving))
+            .map(|plate| plate.animate(moving))
             .collect();
         for (item, slot) in self.row.iter().zip(&laid.slots) {
             // Islands are parted where lines would be.
@@ -160,14 +197,14 @@ impl Row {
         } else {
             content.animate(Spring::SWIFT)
         };
-        let (x, y, width, area_height) = self.input_area(laid, height);
+        let (x, y, width, area_height) = self.input_area_of(pieces, laid, height);
         let area = on
             .place(empty(), (x, y), (width, area_height))
             .input_region();
         let length = self.length();
-        let apps = Self::has_applet("apps");
+        let apps = self.has_applet("apps");
         let surface = overlay![area, content].expand().on_sized(Message::Sized);
-        let surface = if Self::magnifies() {
+        let surface = if self.magnifies() {
             surface.on_pointer(move |at| Message::Pointer(at.map(|at| on.along(at).min(length))))
         } else {
             surface.on_hover(|inside| Message::Pointer(inside.then_some(0.0)))
@@ -182,17 +219,18 @@ impl Row {
         &self,
         style: &Style,
         look: Look,
+        pieces: &[layout::Piece],
         laid: &Laid,
         (top, on): (f32, OnSurface),
     ) -> Vec<View<Message>> {
         // A bar reaches the edge, under the room kept below what is on it.
         let bar = matches!(look, Look::Scheme | Look::Solid(_));
         let deep =
-            laid.rest_height + 2.0 * PLATE_PADDING + if bar { Self::row_below() } else { 0.0 };
+            laid.rest_height + 2.0 * PLATE_PADDING + if bar { self.row_below() } else { 0.0 };
         let placed = |plate: View<Message>, left: f32, right: f32| {
             on.place(plate, (left, top), (right - left, deep))
         };
-        let (left, right) = self.plate_ends(laid);
+        let (left, right) = self.plate_ends_of(pieces, laid);
         let radius = plate_radius(laid.rest_height);
         let plate = match look {
             Look::Transparent | Look::AppColor => return Vec::new(),
@@ -202,7 +240,7 @@ impl Row {
             Look::Attached => {
                 // Along the whole edge, it flares only as far as the room
                 // left beside it.
-                let flare = if Self::whole_edge() {
+                let flare = if self.whole_edge() {
                     left.min(ATTACHED_RADIUS)
                 } else {
                     ATTACHED_RADIUS
@@ -212,7 +250,7 @@ impl Row {
             }
             Look::Floating => {
                 return self
-                    .island_ends(laid)
+                    .island_ends_of(pieces, laid)
                     .into_iter()
                     .enumerate()
                     .map(|(at, (left, right))| {
@@ -225,11 +263,12 @@ impl Row {
         vec![placed(plate, left, right).key("plate")]
     }
 
-    fn island_ends(&self, laid: &Laid) -> Vec<(f32, f32)> {
+    fn island_ends_of(&self, pieces: &[layout::Piece], laid: &Laid) -> Vec<(f32, f32)> {
+        let subpixel = self.tracking_magnify();
         let mut ends = Vec::new();
         let mut run: Option<(f32, f32)> = None;
         let mut lane = None;
-        for ((item, slot), piece) in self.row.iter().zip(&laid.slots).zip(self.pieces()) {
+        for ((item, slot), piece) in self.row.iter().zip(&laid.slots).zip(pieces) {
             if lane.replace(item.lane) != Some(item.lane) {
                 ends.extend(run.take());
             }
@@ -237,15 +276,28 @@ impl Row {
                 ends.extend(run.take());
                 continue;
             }
-            let left = (slot.x - slot.gap).floor() - PLATE_PADDING;
-            let right = (slot.x + piece.width * slot.scale).ceil() + PLATE_PADDING;
+            let raw_left = slot.x - slot.gap;
+            let raw_right = slot.x + piece.width * slot.scale;
+            let (left, right) = if subpixel {
+                (raw_left - PLATE_PADDING, raw_right + PLATE_PADDING)
+            } else {
+                (
+                    raw_left.floor() - PLATE_PADDING,
+                    raw_right.ceil() + PLATE_PADDING,
+                )
+            };
             run = Some(run.map_or((left, right), |(left, _)| (left, right)));
         }
         if let Some((left, right)) = run {
-            ends.push((left, right + laid.trailing_gap.ceil()));
+            let trailing = if subpixel {
+                laid.trailing_gap
+            } else {
+                laid.trailing_gap.ceil()
+            };
+            ends.push((left, right + trailing));
         }
         if ends.is_empty() {
-            ends.push(self.plate_ends(laid));
+            ends.push(self.plate_ends_of(pieces, laid));
         }
         ends
     }
@@ -254,18 +306,23 @@ impl Row {
     /// icons grow under it, otherwise the plate down to the bottom edge, of
     /// which a hidden dock leaves the bottom row of the display for the
     /// pointer to find.
-    fn input_area(&self, laid: &Laid, height: f32) -> (f32, f32, f32, f32) {
+    fn input_area_of(
+        &self,
+        pieces: &[layout::Piece],
+        laid: &Laid,
+        height: f32,
+    ) -> (f32, f32, f32, f32) {
         let width = self.length();
         if self.pointer_inside || self.dragging() {
-            if Self::whole_edge() {
-                let (left, right) = self.plate_ends(laid);
+            if self.whole_edge() {
+                let (left, right) = self.plate_ends_of(pieces, laid);
                 return (left, 0.0, right - left, height);
             }
-            let span = layout::wanted_width(&self.pieces(), &self.sizing()).min(width);
+            let span = layout::wanted_width(pieces, &self.sizing()).min(width);
             return ((width - span) / 2.0, 0.0, span, height);
         }
-        let (left, right) = self.plate_ends(laid);
-        let plate_top = height - Self::row_below() - laid.rest_height - 2.0 * PLATE_PADDING;
+        let (left, right) = self.plate_ends_of(pieces, laid);
+        let plate_top = height - self.row_below() - laid.rest_height - 2.0 * PLATE_PADDING;
         let top = (plate_top + self.sunk)
             .floor()
             .clamp(0.0, (height - 1.0).max(0.0));
@@ -278,7 +335,7 @@ impl Row {
         item: &Item,
         slot: &Slot,
         (top, bottom, on): (f32, f32, OnSurface),
-        moving: Option<Spring>,
+        moving: Spring,
     ) -> View<Message> {
         // Taken up by a drag, its place is left empty.
         let carried = self
@@ -294,12 +351,9 @@ impl Row {
             return empty().key(&item.key);
         }
         if item.kind == Kind::Line {
-            let along = item.size(0.0, 1.0).0;
-            let line = items::line(bottom - top, on.edge).opacity(opacity);
-            let line = on.place(line, (slot.x.round(), top), (along, bottom - top));
-            return animated(line, moving).key(&item.key);
+            return self.line_view(item, slot, (top, bottom, on), opacity, moving);
         }
-        let (image, factor) = (Self::image_size(), Self::factor());
+        let (image, factor) = (self.image_size(), self.factor());
         let (width, height) = item.size(image, factor);
         let scale = slot.scale;
         let y = bottom - height * scale;
@@ -363,7 +417,7 @@ impl Row {
         {
             inner = inner.enter_scaled(1.0, landing.count);
         }
-        inner = self.carrying(item, scale, animated(inner, moving));
+        inner = self.carrying(item, scale, inner.animate(moving));
         if let Some(menu) = self.menu_of(style, item) {
             inner = inner
                 .popover(side, menu)
@@ -372,7 +426,7 @@ impl Row {
         }
         let leaping = match item.launched {
             Some(launched) => overlay![inner].bounce_toward(
-                on.shift((0.0, -Self::bounce_height())),
+                on.shift((0.0, -self.bounce_height())),
                 BOUNCE.as_secs_f32(),
                 launched.leaps.unwrap_or(0),
             ),
@@ -384,8 +438,29 @@ impl Row {
             (width, height),
             scale,
         );
-        let outer = self.arriving(item, on, outer);
-        animated(outer, moving).key(&item.key)
+        self.arriving(item, on, outer)
+            .animate(moving)
+            .key(&item.key)
+    }
+
+    fn line_view(
+        &self,
+        item: &Item,
+        slot: &Slot,
+        (top, bottom, on): (f32, f32, OnSurface),
+        opacity: f32,
+        moving: Spring,
+    ) -> View<Message> {
+        let along = item.size(0.0, 1.0).0;
+        let line = items::line(bottom - top, on.edge).opacity(opacity);
+        let line_x = if self.tracking_magnify() {
+            slot.x
+        } else {
+            slot.x.round()
+        };
+        on.place(line, (line_x, top), (along, bottom - top))
+            .animate(moving)
+            .key(&item.key)
     }
 
     fn arriving(&self, item: &Item, on: OnSurface, outer: View<Message>) -> View<Message> {
@@ -398,12 +473,12 @@ impl Row {
         }
     }
 
-    pub(super) fn send_rectangles(&mut self, laid: &Laid, bottom: f32) {
+    pub(super) fn send_rectangles(&mut self, pieces: &[layout::Piece], laid: &Laid, bottom: f32) {
         let Some(surface) = self.surface.clone() else {
             return;
         };
-        let (image, factor) = (Self::image_size(), Self::factor());
-        let on = self.on_surface(Self::height(laid));
+        let (image, factor) = (self.image_size(), self.factor());
+        let on = self.on_surface(self.height(laid));
         let rect = |at: (f32, f32), size: (f32, f32)| {
             let ((x, y), (width, height)) = on.box_of(at, size);
             rect(x, y, width, height)
@@ -440,7 +515,7 @@ impl Row {
         }
         // Without the apps, the others go where a picture of them would, or
         // toward the middle of the dock.
-        if !Self::has_applet("apps") {
+        if !self.has_applet("apps") {
             let last_picture = self
                 .row
                 .iter()
@@ -448,7 +523,7 @@ impl Row {
                 .rfind(|(item, _)| item.kind == Kind::Minimized && !item.leaving)
                 .map(|(item, slot)| place(item, slot));
             let rect = last_picture.unwrap_or_else(|| {
-                let (left, right) = self.plate_ends(laid);
+                let (left, right) = self.plate_ends_of(pieces, laid);
                 let middle = bottom - laid.rest_height / 2.0 + self.sunk;
                 rect(
                     (
@@ -572,18 +647,105 @@ impl OnSurface {
     }
 }
 
-fn animated<M>(view: View<M>, spring: Option<Spring>) -> View<M> {
-    match spring {
-        Some(spring) => view.animate(spring),
-        None => view,
-    }
-}
-
 fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
     Rect {
         x: x.round() as i32,
         y: y.round() as i32,
         width: width.round() as i32,
         height: height.round() as i32,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use meridian_applets::Lane;
+
+    use super::*;
+    use crate::dock::layout::{Piece, Sizing, Span, lay_out};
+
+    #[test]
+    fn moving_spring_tracks_magnification_smoothly_without_snapping() {
+        let entering = moving_spring(true, true);
+        let tracking = moving_spring(false, true);
+        assert_eq!(entering, Spring::QUICK);
+        assert_eq!(tracking, MAGNIFY_TRACK);
+        assert!(tracking.response < entering.response);
+        assert_eq!(moving_spring(false, false), Spring::SWIFT);
+    }
+
+    #[test]
+    fn subpixel_plate_bounds_progress_smoothly_without_integer_stepping() {
+        let piece = Piece {
+            width: 112.0,
+            height: 120.0,
+            fixed: false,
+            room: 1.0,
+            gap: 0.0,
+            lane: Lane::Center,
+        };
+        let pieces = [piece, piece, piece, piece];
+        let base = Sizing {
+            icon: 48.0,
+            image: 96.0,
+            fit: 1.0,
+            grown: 1.0,
+            pointer: None,
+            bounce: 20.0,
+            trailing: 0.0,
+        };
+        let span = Span {
+            start: 0.0,
+            end: 800.0,
+            whole: false,
+        };
+        let at_rest = lay_out(&pieces, &base, span);
+        let start = at_rest.slots[0].x;
+        let end = at_rest.slots[3].x + piece.width * base.rest();
+
+        let mut prev = plate_bounds(
+            &pieces,
+            &lay_out(
+                &pieces,
+                &Sizing {
+                    pointer: Some(start),
+                    ..base
+                },
+                span,
+            ),
+            800.0,
+            true,
+        );
+        let mut x = start + 0.25;
+        let mut fractional_steps = 0usize;
+        while x <= end {
+            let laid = lay_out(
+                &pieces,
+                &Sizing {
+                    pointer: Some(x),
+                    ..base
+                },
+                span,
+            );
+            let next = plate_bounds(&pieces, &laid, 800.0, true);
+            let dleft = (next.0 - prev.0).abs();
+            let dright = (next.1 - prev.1).abs();
+            assert!(
+                dleft < 0.75 && dright < 0.75,
+                "plate bounds jumped at pointer={x:.2}: ({:.3}, {:.3}) -> ({:.3}, {:.3})",
+                prev.0,
+                prev.1,
+                next.0,
+                next.1
+            );
+            if dleft > 1e-4 && dleft < 0.99 || dright > 1e-4 && dright < 0.99 {
+                fractional_steps += 1;
+            }
+            prev = next;
+            x += 0.25;
+        }
+        assert!(
+            fractional_steps > 200,
+            "expected smooth sub-pixel plate movement, got {fractional_steps} fractional steps"
+        );
     }
 }

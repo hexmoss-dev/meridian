@@ -46,7 +46,7 @@ impl Row {
     /// when their pictures are on the dock to stand for it.
     fn wanted(&mut self, windows: &[Window]) -> (Vec<Wanted>, Vec<u32>) {
         let shown_here = here(windows);
-        let windows: Vec<&Window> = if Self::settings().current_workspace_only {
+        let windows: Vec<&Window> = if self.settings().current_workspace_only {
             windows
                 .iter()
                 .filter(|window| shown_here.contains(&window.id))
@@ -116,10 +116,10 @@ impl Row {
                 minimized.push(window.id);
             }
         }
-        if !Self::settings().show_running_apps {
+        if !self.settings().show_running_apps {
             wanted.retain(|entry| entry.pinned);
         }
-        if Self::has_applet("minimized") && Self::settings().hide_minimized_apps {
+        if self.has_applet("minimized") && self.settings().hide_minimized_apps {
             wanted.retain(|entry| {
                 entry.windows.is_empty()
                     || !entry.windows.iter().all(|id| minimized.contains(id))
@@ -136,7 +136,7 @@ impl Row {
         let windows = self.shell.wayland.windows();
         let (mut wanted, mut minimized) = self.wanted(&windows);
         self.minimized_order.clone_from(&minimized);
-        let placements = Self::placements();
+        let placements = self.placements();
         let placed: Vec<String> = placements
             .iter()
             .map(|placement| placement.instance.clone())
@@ -187,7 +187,8 @@ impl Row {
                         item
                     })
                     .collect(),
-                "folders" => Self::folder_uris()
+                "folders" => self
+                    .folder_uris()
                     .into_iter()
                     .map(|uri| take(format!("{}{uri}", super::STACK_KEY), Kind::Stack))
                     .collect(),
@@ -282,7 +283,7 @@ impl Row {
         };
         let item = &self.row[index];
         let windows = self.windows_of(item);
-        let launcher_icon = Self::launcher_icon();
+        let launcher_icon = self.launcher_icon();
         let trash_full = self.trash_full;
         let folder = self.folders.get(key).map(super::stack::Folder::shown);
         let device = (item.kind == Kind::Device)
@@ -365,8 +366,8 @@ impl Row {
         }
     }
 
-    fn launcher_icon() -> Face {
-        let icon = Self::settings().launcher_icon;
+    fn launcher_icon(&self) -> Face {
+        let icon = self.settings().launcher_icon.clone();
         meridian_desktop::exec::path_of_uri(&icon).map_or(Face::Named(icon), Face::Picture)
     }
 }

@@ -257,6 +257,7 @@ struct Row {
     sender: Sender<Message>,
     shell: Rc<Shell>,
     search: Rc<SearchCard>,
+    settings: groups::Dock,
     enabled: Option<Rc<Enabled>>,
     row: Vec<Item>,
     folders: HashMap<String, Folder>,
@@ -321,6 +322,7 @@ impl Row {
             sender,
             shell: Rc::clone(shell),
             search,
+            settings: config::get(),
             enabled: None,
             row: Vec::new(),
             folders: HashMap::new(),
@@ -378,23 +380,27 @@ impl Row {
         row
     }
 
-    fn settings() -> groups::Dock {
-        config::get()
+    fn settings(&self) -> &groups::Dock {
+        &self.settings
     }
 
-    fn placements() -> Vec<Placement> {
-        meridian_applets::dock_layout(&Self::settings())
+    fn reload_settings(&mut self) {
+        self.settings = config::get();
     }
 
-    fn applets() -> Vec<String> {
-        Self::placements()
+    fn placements(&self) -> Vec<Placement> {
+        meridian_applets::dock_layout(self.settings())
+    }
+
+    fn applets(&self) -> Vec<String> {
+        self.placements()
             .into_iter()
             .map(|placement| placement.instance)
             .collect()
     }
 
-    fn has_applet(kind: &str) -> bool {
-        Self::applets().iter().any(|placed| placed == kind)
+    fn has_applet(&self, kind: &str) -> bool {
+        self.applets().iter().any(|placed| placed == kind)
     }
 
     fn unpin(key: &str) {
@@ -403,19 +409,19 @@ impl Row {
         apps::set_pinned(&ids);
     }
 
-    fn icon_size() -> f32 {
-        Self::settings().icon_size as f32
+    fn icon_size(&self) -> f32 {
+        self.settings().icon_size as f32
     }
 
-    fn bounce_height() -> f32 {
-        (Self::icon_size() * BOUNCE_HEIGHT).ceil()
+    fn bounce_height(&self) -> f32 {
+        (self.icon_size() * BOUNCE_HEIGHT).ceil()
     }
 
     /// Icons are drawn this large and scaled down at rest, so that
     /// magnified ones stay sharp.
-    fn image_size() -> f32 {
-        let icon = Self::icon_size();
-        let settings = Self::settings();
+    fn image_size(&self) -> f32 {
+        let icon = self.icon_size();
+        let settings = self.settings();
         if settings.magnification {
             let scale = settings.magnification_scale as f32;
             icon.max(128.0_f32.min((icon * scale).round()))
@@ -424,25 +430,25 @@ impl Row {
         }
     }
 
-    fn factor() -> f32 {
-        Self::image_size() / Self::icon_size()
+    fn factor(&self) -> f32 {
+        self.image_size() / self.icon_size()
     }
 
     fn sizing(&self) -> Sizing {
         Sizing {
-            icon: Self::icon_size(),
-            image: Self::image_size(),
+            icon: self.icon_size(),
+            image: self.image_size(),
             fit: self.fit,
             grown: self.grown,
             pointer: self.pointer.filter(|_| self.zoom),
-            bounce: Self::bounce_height(),
+            bounce: self.bounce_height(),
             trailing: if self.gap == Some(Gap::End) { 1.0 } else { 0.0 },
         }
     }
 
     fn pieces(&self) -> Vec<Piece> {
-        let (image, factor) = (Self::image_size(), Self::factor());
-        let islands = Self::look() == Look::Floating;
+        let (image, factor) = (self.image_size(), self.factor());
+        let islands = self.look() == Look::Floating;
         self.row
             .iter()
             .map(|item| {
@@ -478,7 +484,7 @@ impl Row {
         let portrait = self
             .display()
             .is_some_and(|output| output.height > output.width);
-        let settings = Self::settings();
+        let settings = self.settings();
         let edge = if portrait {
             settings.edge_portrait
         } else {
@@ -507,7 +513,7 @@ impl Row {
     }
 
     fn in_dock_terms(&self, x: f32, y: f32) -> (f32, f32) {
-        let thickness = Self::height(&self.laid());
+        let thickness = self.height(&self.laid());
         match self.edge() {
             Edge::Left => (y, thickness - x),
             Edge::Right => (y, x),
@@ -516,20 +522,25 @@ impl Row {
     }
 
     fn laid(&self) -> Laid {
-        layout::lay_out(&self.pieces(), &self.sizing(), self.span())
+        let pieces = self.pieces();
+        self.laid_with(&pieces)
+    }
+
+    fn laid_with(&self, pieces: &[Piece]) -> Laid {
+        layout::lay_out(pieces, &self.sizing(), self.span())
     }
 
     /// Whether the dock spans its whole edge: always as a bar along it, as
     /// set otherwise.
-    fn whole_edge() -> bool {
-        matches!(Self::look(), Look::Scheme | Look::Solid(_)) || Self::settings().whole_edge
+    fn whole_edge(&self) -> bool {
+        matches!(self.look(), Look::Scheme | Look::Solid(_)) || self.settings().whole_edge
     }
 
     /// Where the plate's ends are on a dock along its whole edge: at the
     /// display's ends for a bar, otherwise in line with tiled windows.
     fn whole_ends(&self) -> (f32, f32) {
         let width = self.length();
-        if matches!(Self::look(), Look::Scheme | Look::Solid(_)) {
+        if matches!(self.look(), Look::Scheme | Look::Solid(_)) {
             (0.0, width)
         } else {
             let beside = room::beside(ROW_BELOW);
@@ -538,7 +549,7 @@ impl Row {
     }
 
     fn span(&self) -> Span {
-        if Self::whole_edge() {
+        if self.whole_edge() {
             let (start, end) = self.whole_ends();
             Span {
                 start: start + layout::PLATE_PADDING,
@@ -554,31 +565,27 @@ impl Row {
         }
     }
 
-    fn height(laid: &Laid) -> f32 {
+    fn height(&self, laid: &Laid) -> f32 {
         ROW_ABOVE
             + laid.headroom
             + laid.rest_height
             + 2.0 * layout::PLATE_PADDING
-            + Self::row_below()
+            + self.row_below()
     }
 
-    fn look() -> Look {
-        let settings = Self::settings();
+    fn look(&self) -> Look {
+        let settings = self.settings();
         Look::named(settings.style.name(), &settings.solid_color)
     }
 
     /// How far the plate is from the bottom edge: clear of it while it
     /// floats, at it otherwise.
-    fn row_below() -> f32 {
-        if Self::look().floats() {
-            ROW_BELOW
-        } else {
-            0.0
-        }
+    fn row_below(&self) -> f32 {
+        if self.look().floats() { ROW_BELOW } else { 0.0 }
     }
 
     fn fit(&mut self) {
-        let width = if Self::whole_edge() {
+        let width = if self.whole_edge() {
             let (start, end) = self.whole_ends();
             end - start
         } else {
@@ -784,17 +791,17 @@ impl Row {
         ));
     }
 
-    fn pointed(&mut self, at: Option<f32>) -> bool {
+    fn pointed(&mut self, at: Option<f32>) -> (bool, bool) {
         let Some(x) = at else {
             if !std::mem::take(&mut self.pointer_inside) {
-                return false;
+                return (false, false);
             }
-            if self.menu.is_none() && Self::magnifies() {
+            if self.menu.is_none() && self.magnifies() {
                 self.zoom_to(false);
             }
             self.hovered = None;
             self.hide_soon();
-            return true;
+            return (true, true);
         };
         let entered = !self.pointer_inside;
         if entered {
@@ -805,13 +812,15 @@ impl Row {
         }
         // An open menu holds the icons at rest, so that it stays by its
         // own, and none grows while one is dragged.
-        if self.menu.is_none() && !self.dragging() && Self::magnifies() {
-            let moved = self.pointer != Some(x) || !self.zoom;
-            self.pointer = Some(x);
-            self.zoom_to(true);
-            return entered || moved;
+        if self.menu.is_none() && !self.dragging() && self.magnifies() {
+            let moved = !self.zoom || self.pointer.is_none_or(|was| (was - x).abs() > 1e-3);
+            if moved {
+                self.pointer = Some(x);
+                self.zoom_to(true);
+            }
+            return (entered || moved, entered);
         }
-        entered
+        (entered, entered)
     }
 
     fn step(&self, dx: f32, dy: f32) {
@@ -819,10 +828,19 @@ impl Row {
         dots::step_on(&self.shell.wayland, self.output.as_deref(), by);
     }
 
+    fn settle_pointer(&mut self) {
+        let pieces = self.pieces();
+        let laid = self.laid_with(&pieces);
+        let height = self.height(&laid);
+        let bottom = height - self.row_below() - layout::PLATE_PADDING;
+        self.send_rectangles(&pieces, &laid, bottom);
+    }
+
     fn settle(&mut self) {
-        let laid = self.laid();
-        let height = Self::height(&laid);
-        let bottom = height - Self::row_below() - layout::PLATE_PADDING;
+        let pieces = self.pieces();
+        let laid = self.laid_with(&pieces);
+        let height = self.height(&laid);
+        let bottom = height - self.row_below() - layout::PLATE_PADDING;
         let resting = bottom - laid.rest_height - layout::PLATE_PADDING;
         // How far in from its edge the plate reaches: the apps' card keeps
         // clear of it on any edge, the compositor only along the bottom.
@@ -843,12 +861,13 @@ impl Row {
             .filter(|_| self.surface.is_some() && shown > 0 && along_bottom)
             .map(|output| (output, shown));
         self.shell.screenshots.dock_shows(plate);
-        self.send_rectangles(&laid, bottom);
+        self.send_rectangles(&pieces, &laid, bottom);
     }
 
     fn applet_settings_changed(&mut self) {
+        self.reload_settings();
         self.programs_take_settings(&config::get());
-        self.follow_built_ins(&Self::applets());
+        self.follow_built_ins(&self.applets());
         self.readings_came();
         self.refresh();
     }
@@ -893,7 +912,7 @@ impl Row {
         }
         // Windows go to other workspaces, and workspaces are switched, as
         // their boxes empty and fill.
-        if Self::settings().current_workspace_only
+        if self.settings().current_workspace_only
             && refresh::here(&self.shell.wayland.windows()) != self.shown_here
         {
             self.refresh();
@@ -954,10 +973,10 @@ impl Component for Row {
     }
 
     fn update_changed(&mut self, message: Message) -> bool {
-        let changed = match message {
-            Message::Moved => self.window_moved(),
+        let (changed, full_settle) = match message {
+            Message::Moved => (self.window_moved(), true),
             Message::Pointer(at) => self.pointed(at),
-            Message::Hovered(key, over) => self.hovered(key, over),
+            Message::Hovered(key, over) => (self.hovered(key, over), false),
             Message::FileDragged(phase) if phase != meridian_toolkit::DragPhase::Began => {
                 return false;
             }
@@ -967,7 +986,11 @@ impl Component for Row {
             }
         };
         if changed {
-            self.settle();
+            if full_settle {
+                self.settle();
+            } else {
+                self.settle_pointer();
+            }
         }
         changed
     }
@@ -984,8 +1007,12 @@ impl Component for Row {
                 }
             }
             Message::Pictures => self.show_pictures(),
-            Message::Refresh => self.refresh(),
+            Message::Refresh => {
+                self.reload_settings();
+                self.refresh();
+            }
             Message::Settings => {
+                self.reload_settings();
                 self.refresh();
                 self.apply_visibility();
             }

@@ -22,7 +22,7 @@ pub(super) enum Visibility {
 
 impl Row {
     pub(super) fn apply_visibility(&mut self) {
-        let wanted = Self::visibility_set();
+        let wanted = self.visibility_set();
         if std::mem::replace(&mut self.visibility, wanted) == wanted {
             return;
         }
@@ -33,8 +33,8 @@ impl Row {
         }
     }
 
-    fn visibility_set() -> Visibility {
-        match Self::settings().visibility {
+    fn visibility_set(&self) -> Visibility {
+        match self.settings().visibility {
             groups::DockVisibility::Autohide => Visibility::Autohide,
             groups::DockVisibility::Dodge => Visibility::Dodge,
             groups::DockVisibility::Always => Visibility::Always,
@@ -54,8 +54,8 @@ impl Row {
         }
         self.hide_timer = None;
         let laid = self.laid();
-        let height = Self::height(&laid);
-        let reach = Self::row_below() + laid.rest_height + 2.0 * PLATE_PADDING;
+        let height = self.height(&laid);
+        let reach = self.row_below() + laid.rest_height + 2.0 * PLATE_PADDING;
         self.sunk = (reach - rise).clamp(0.0, height);
         self.following = true;
     }
@@ -125,10 +125,10 @@ impl Row {
 
     fn plate_on_display(&self, display: &Output) -> Rect {
         let laid = self.laid();
-        let height = Self::height(&laid);
+        let height = self.height(&laid);
         let (left, right) = self.plate_ends(&laid);
         let plate_height = laid.rest_height + 2.0 * PLATE_PADDING;
-        let top = height - Self::row_below() - plate_height;
+        let top = height - self.row_below() - plate_height;
         let on = self.on_surface(height);
         let ((x, y), (width, tall)) = on.box_of((left, top), (right - left, plate_height));
         // The surface's corner on the display: at its foot, or on a side
@@ -207,7 +207,7 @@ impl Row {
             0.0
         } else {
             let laid = self.laid();
-            Self::height(&laid)
+            self.height(&laid)
         };
     }
 }
