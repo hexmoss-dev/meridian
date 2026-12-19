@@ -40,27 +40,40 @@ pub fn of_this_machine() -> Device {
 }
 
 fn chassis() -> Option<String> {
-    if let Ok(content) = fs::read_to_string("/etc/machine-info")
-        && let Some(chassis) = parse_machine_info_chassis(&content)
-    {
+    resolve_chassis(
+        fs::read_to_string("/etc/machine-info").ok().as_deref(),
+        fs::read_to_string("/sys/class/dmi/id/chassis_type")
+            .ok()
+            .as_deref(),
+        fs::read_to_string("/sys/firmware/devicetree/base/chassis-type")
+            .ok()
+            .as_deref(),
+        fs::read_to_string("/sys/firmware/acpi/pm_profile")
+            .ok()
+            .as_deref(),
+    )
+}
+
+fn resolve_chassis(
+    machine_info: Option<&str>,
+    smbios: Option<&str>,
+    devicetree: Option<&str>,
+    acpi_pm_profile: Option<&str>,
+) -> Option<String> {
+    if let Some(chassis) = machine_info.and_then(parse_machine_info_chassis) {
         return Some(chassis);
     }
-    if let Ok(content) = fs::read_to_string("/sys/class/dmi/id/chassis_type")
-        && let Some(chassis) = parse_smbios_chassis(&content)
-    {
+    let acpi = acpi_pm_profile.and_then(parse_acpi_pm_profile);
+    if let Some(chassis) = smbios.and_then(parse_smbios_chassis) {
+        if smbios.is_some_and(smbios_is_generic_desktop) && acpi == Some("tablet") {
+            return Some("tablet".to_owned());
+        }
         return Some(chassis.to_owned());
     }
-    if let Ok(content) = fs::read_to_string("/sys/firmware/devicetree/base/chassis-type")
-        && let Some(chassis) = parse_devicetree_chassis(&content)
-    {
+    if let Some(chassis) = devicetree.and_then(parse_devicetree_chassis) {
         return Some(chassis.to_owned());
     }
-    if let Ok(content) = fs::read_to_string("/sys/firmware/acpi/pm_profile")
-        && let Some(chassis) = parse_acpi_pm_profile(&content)
-    {
-        return Some(chassis.to_owned());
-    }
-    None
+    acpi.map(str::to_owned)
 }
 
 fn parse_machine_info_chassis(content: &str) -> Option<String> {
@@ -75,6 +88,10 @@ fn parse_machine_info_chassis(content: &str) -> Option<String> {
     })
 }
 
+fn smbios_is_generic_desktop(content: &str) -> bool {
+    content.trim().parse::<u32>() == Ok(0x03)
+}
+
 fn parse_smbios_chassis(content: &str) -> Option<&'static str> {
     let code: u32 = content.trim().parse().ok()?;
     match code {
@@ -84,8 +101,8 @@ fn parse_smbios_chassis(content: &str) -> Option<&'static str> {
         0x08 | 0x09 | 0x0a | 0x0e => Some("laptop"),
         0x0b => Some("handset"),
         0x11 | 0x17 | 0x1c | 0x1d => Some("server"),
-        0x1e => Some("tablet"),
-        0x1f | 0x20 => Some("convertible"),
+        0x1e | 0x20 => Some("tablet"),
+        0x1f => Some("convertible"),
         0x21 | 0x22 => Some("embedded"),
         _ => None,
     }
@@ -93,7 +110,10 @@ fn parse_smbios_chassis(content: &str) -> Option<&'static str> {
 
 fn parse_devicetree_chassis(content: &str) -> Option<&str> {
     let trimmed = content.trim_end_matches('\0').trim();
-    (!trimmed.is_empty()).then_some(trimmed)
+    (!trimmed.is_empty()
+        && !trimmed.eq_ignore_ascii_case("unknown")
+        && !trimmed.eq_ignore_ascii_case("other"))
+    .then_some(trimmed)
 }
 
 fn parse_acpi_pm_profile(content: &str) -> Option<&'static str> {
@@ -147,6 +167,8 @@ mod tests {
         assert_eq!(parse_smbios_chassis("11\n"), Some("handset"));
         assert_eq!(parse_smbios_chassis("30\n"), Some("tablet"));
         assert_eq!(parse_smbios_chassis("31\n"), Some("convertible"));
+        assert_eq!(parse_smbios_chassis("32\n"), Some("tablet"));
+        assert_eq!(parse_smbios_chassis("1\n"), None);
         assert_eq!(parse_smbios_chassis("2\n"), None);
         assert_eq!(parse_smbios_chassis("not-a-number"), None);
 
@@ -161,11 +183,53 @@ mod tests {
         assert_eq!(parse_machine_info_chassis("CHASSIS=\n"), None);
 
         assert_eq!(parse_devicetree_chassis("tablet\0"), Some("tablet"));
+        assert_eq!(parse_devicetree_chassis("unknown\0"), None);
+        assert_eq!(parse_devicetree_chassis("other\0"), None);
         assert_eq!(parse_devicetree_chassis("\0"), None);
 
         assert_eq!(parse_acpi_pm_profile("2\n"), Some("laptop"));
         assert_eq!(parse_acpi_pm_profile("8\n"), Some("tablet"));
         assert_eq!(parse_acpi_pm_profile("0\n"), None);
+    }
+
+    #[test]
+    fn chassis_fallback_honors_detachable_and_acpi_slate_profile() {
+        assert_eq!(
+            resolve_chassis(None, Some("32\n"), None, Some("2\n")).as_deref(),
+            Some("tablet")
+        );
+        assert_eq!(
+            resolve_chassis(None, Some("31\n"), None, Some("8\n")).as_deref(),
+            Some("convertible")
+        );
+        assert_eq!(
+            resolve_chassis(None, Some("1\n"), None, Some("8\n")).as_deref(),
+            Some("tablet")
+        );
+        assert_eq!(
+            resolve_chassis(None, Some("2\n"), None, Some("8\n")).as_deref(),
+            Some("tablet")
+        );
+        assert_eq!(
+            resolve_chassis(None, Some("3\n"), None, Some("8\n")).as_deref(),
+            Some("tablet")
+        );
+        assert_eq!(
+            resolve_chassis(None, Some("3\n"), None, Some("2\n")).as_deref(),
+            Some("desktop")
+        );
+        assert_eq!(
+            resolve_chassis(None, Some("35\n"), None, Some("8\n")).as_deref(),
+            Some("desktop")
+        );
+        assert_eq!(
+            resolve_chassis(None, None, Some("unknown\0"), Some("8\n")).as_deref(),
+            Some("tablet")
+        );
+        assert_eq!(
+            resolve_chassis(Some("CHASSIS=desktop\n"), Some("32\n"), None, Some("8\n")).as_deref(),
+            Some("desktop")
+        );
     }
 
     #[test]
