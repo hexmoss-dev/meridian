@@ -34,7 +34,7 @@ fn main() -> ExitCode {
         .and_then(|()| places::write(&theme))
         .and_then(|()| mimetypes::write(&theme))
         .and_then(|()| devices::write(&theme))
-        .and_then(|()| apps::write(&icons.join("apps")));
+        .and_then(|()| apps::write(&theme, &icons.join("apps")));
     if let Err(error) = written {
         eprintln!("cannot write the theme in {}: {error}", icons.display());
         return ExitCode::FAILURE;

@@ -40,20 +40,25 @@ impl Tones {
 }
 
 /// The tone classes the session recolors to follow the accent; a stroke
-/// takes the class with `-stroke` after it.
+/// takes `-stroke` and a gradient stop takes `-stop`.
 pub mod class {
     pub const BASE: &str = "accent";
     pub const DEEP: &str = "accent-deep";
     pub const LIGHT: &str = "accent-light";
+    pub const PAGE: &str = "accent-page";
+    pub const FOLD: &str = "accent-fold";
     pub const PALE: &str = "accent-pale";
+    pub const INK: &str = "accent-ink";
 }
 
 /// Devices' graphite, a hue leaning blue at 250 degrees with hardly any
 /// chroma, from dark to light.
 pub mod graphite {
     pub const INK: &str = "#292e34";
+    pub const MID_DARK: &str = "#474d54";
     pub const DEEP: &str = "#5e646a";
     pub const BASE: &str = "#81878d";
     pub const LIGHT: &str = "#adb1b6";
     pub const PAGE: &str = "#c8cbce";
+    pub const HI: &str = "#d7dade";
 }
