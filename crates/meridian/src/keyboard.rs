@@ -261,68 +261,77 @@ impl State {
         } else if self.is_loupe_reset(held, &modified) {
             Some(Taken::ResetLoupe)
         } else {
-            // Shift turns Tab into ISO_Left_Tab and top-row digits into symbols,
-            // so shortcuts also match against the unshifted level and Latin fallback.
-            let candidates = shortcut_candidates(code, syms);
-            let inhibited = self.shortcuts_inhibited();
-            let locked = self.locked();
-            let holding = self.desktop_held();
-            let scratchpad = self.shell.workspaces.scratchpad().is_some();
-            let holder = self
-                .holding_layer()
-                .map(|layer| layer.namespace().to_owned());
-            candidates
-                .iter()
-                .filter_map(|&sym| {
-                    self.shell
-                        .desktop
-                        .input
-                        .shortcuts
-                        .iter()
-                        .find(|shortcut| shortcut.modifiers == held && shortcut.keysym == sym)
-                })
-                .map(|shortcut| self.resolve_shortcut_action(shortcut))
-                .find(|action| {
-                    (!locked || matches!(action, Action::Shell(shell) if shell.works_locked()))
-                        && (!inhibited || *action == Action::RestoreShortcuts)
-                        && (!holding || action.works_held(holder.as_deref()))
-                        && (!scratchpad || action.works_over_scratchpad())
-                })
-                .map(|action| Taken::Shortcut(action, held))
-                .or_else(|| {
-                    candidates
-                        .iter()
-                        .filter(|_| !locked && !inhibited && !holding)
-                        .find_map(|&sym| self.global_shortcuts.bound_to(held, sym))
-                        .cloned()
-                        .map(Taken::Global)
-                })
-                .or_else(|| {
-                    let keysym = syms.modified_sym();
-                    if locked || holding || is_modifier(keysym) {
-                        None
-                    } else if self.switcher_open() {
-                        Some(Taken::Switcher(keysym))
-                    } else {
-                        let typed = (!held.ctrl && !held.alt && !held.logo)
-                            .then(|| keysym.key_char())
-                            .flatten();
-                        if self.overview_active() {
-                            Some(Taken::Overview(keysym, typed))
-                        } else if self.search_handoff_active()
-                            && Self::search_handoff_takes(keysym, typed)
-                        {
-                            Some(Taken::SearchHandoff(keysym, typed))
-                        } else {
-                            None
-                        }
-                    }
-                })
+            self.take_shortcut_or_modal(code, held, syms)
         };
         if taken.is_some() {
             self.taken_keys.insert(code);
         }
         taken
+    }
+
+    fn take_shortcut_or_modal(
+        &mut self,
+        code: Keycode,
+        held: Modifiers,
+        syms: &KeySyms,
+    ) -> Option<Taken> {
+        // Shift turns Tab into ISO_Left_Tab and top-row digits into symbols,
+        // so shortcuts also match against the unshifted level and Latin fallback.
+        let candidates = shortcut_candidates(code, syms);
+        let inhibited = self.shortcuts_inhibited();
+        let locked = self.locked();
+        let holding = self.desktop_held();
+        let scratchpad = self.shell.workspaces.scratchpad().is_some();
+        let holder = self
+            .holding_layer()
+            .map(|layer| layer.namespace().to_owned());
+        candidates
+            .iter()
+            .filter_map(|&sym| {
+                self.shell
+                    .desktop
+                    .input
+                    .shortcuts
+                    .iter()
+                    .find(|shortcut| shortcut.modifiers == held && shortcut.keysym == sym)
+            })
+            .map(|shortcut| self.resolve_shortcut_action(shortcut))
+            .find(|action| {
+                (!locked || matches!(action, Action::Shell(shell) if shell.works_locked()))
+                    && (!inhibited || *action == Action::RestoreShortcuts)
+                    && (!holding || action.works_held(holder.as_deref()))
+                    && (!scratchpad || action.works_over_scratchpad())
+            })
+            .map(|action| Taken::Shortcut(action, held))
+            .or_else(|| {
+                candidates
+                    .iter()
+                    .filter(|_| !locked && !inhibited && !holding)
+                    .find_map(|&sym| self.global_shortcuts.bound_to(held, sym))
+                    .cloned()
+                    .map(Taken::Global)
+            })
+            .or_else(|| {
+                let keysym = syms.modified_sym();
+                if locked || holding || is_modifier(keysym) {
+                    None
+                } else if self.switcher_open() {
+                    Some(Taken::Switcher(keysym))
+                } else {
+                    let typed = (!held.ctrl && !held.alt && !held.logo)
+                        .then(|| keysym.key_char())
+                        .flatten();
+                    if self.overview_active() {
+                        Some(Taken::Overview(keysym, typed))
+                    } else if self.search_handoff_active()
+                        && Self::search_handoff_takes(keysym, typed)
+                    {
+                        Some(Taken::SearchHandoff(keysym, typed))
+                    } else {
+                        None
+                    }
+                }
+            })
     }
 
     fn is_loupe_reset(&self, held: Modifiers, modified: &[Keysym]) -> bool {
