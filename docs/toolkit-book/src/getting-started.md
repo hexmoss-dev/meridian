@@ -16,24 +16,23 @@
 
 ## A new app
 
-The toolkit is not published on crates.io yet. Until it is, an app takes it
-from Meridian's repository:
+Add `meridian-toolkit` from crates.io in `Cargo.toml`:
 
 ```toml
 [package]
-name = "counter"
+name = "timer"
 version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-meridian-toolkit = { git = "https://github.com/meridian-de/meridian" }
+meridian-toolkit = "0.6"
 ```
 
 The toolkit brings the main loop it runs on. `use meridian_toolkit::prelude::*;`
 brings in the everyday widgets, traits, `column()`, and the `col![]` macro
 (omitting `column!` so glob imports do not collide with Rust's built-in
 `std::column!`). An app that keeps preferences or files of its own adds `serde`
-for its preferences' types, as the address book does later in the book.
+for its preferences' types, as the Notes app does later in the book.
 
 Five Cargo features control optional dependency boundaries:
 
@@ -58,7 +57,7 @@ Five Cargo features control optional dependency boundaries:
 
 ## An app id
 
-Every app has an id, a reversed domain name such as `com.example.Counter`.
+Every app has an id, a reversed domain name such as `com.example.Timer`.
 The session knows the app by it: it names the app's desktop entry and its
 icon, and a second start of the app hands what it was started
 with to the one already running, instead of opening another copy. The

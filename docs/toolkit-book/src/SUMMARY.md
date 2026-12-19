@@ -3,19 +3,13 @@
 [Introduction](introduction.md)
 
 - [Getting started](getting-started.md)
-- [A counter](counter.md)
 
-# The address book
+# First apps
 
-- [A list of contacts](contacts-list.md)
-- [Sections and the letter index](contacts-sections.md)
-- [Adding and editing a contact](contacts-editing.md)
-- [Searching](contacts-search.md)
-- [Removing, with a way back](contacts-remove.md)
-- [Keeping the contacts in a file](contacts-file.md)
-- [The form as a part](contacts-parts.md)
-- [Following the file](contacts-following.md)
-- [Preferences](contacts-preferences.md)
+- [A countdown timer](timer.md)
+- [Notes: sidebar and layout](notes-layout.md)
+- [Notes: editing and search](notes-editing.md)
+- [Notes: files and preferences](notes-files.md)
 - [Testing](testing.md)
 
 # Going further
