@@ -121,6 +121,20 @@ impl Usage {
         state::read(LAUNCHES).await
     }
 
+    pub(crate) fn clear_stored() {
+        state::remove(LAUNCHES);
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.starts.clear();
+        self.recent.clear();
+        Self::clear_stored();
+    }
+
+    pub(crate) fn starts(&self, id: &str) -> u32 {
+        self.starts.get(id).copied().unwrap_or_default()
+    }
+
     pub(crate) fn merge_loaded(&mut self, loaded: Self) {
         for (id, count) in loaded.starts {
             *self.starts.entry(id).or_default() += count;
@@ -245,6 +259,13 @@ mod tests {
         ];
         let usage = Usage::of(&[("often", 50)], &["often"]);
         assert_eq!(found(&apps, "edit", &usage), ["starts", "often"]);
+    }
+
+    #[test]
+    fn starts_returns_zero_for_unknown_and_count_for_recorded() {
+        let usage = Usage::of(&[("often", 4)], &["often"]);
+        assert_eq!(usage.starts("often"), 4);
+        assert_eq!(usage.starts("never"), 0);
     }
 
     fn actions(text: &str) -> Vec<&'static str> {

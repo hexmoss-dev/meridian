@@ -173,13 +173,17 @@ fn an_app_typed_for_is_started_with_enter_and_the_overview_closes() {
     searching.start_first("beta");
     wait_until("Beta to start", || searching.launches(BETA) == 1);
     assert_eq!(searching.launches(ALPHA), 0);
-    let kept = searching.launches_kept();
-    assert_eq!(kept["starts"][format!("{BETA}.desktop")], 1, "{kept}");
+    assert!(
+        !launches_path(&searching.session).exists(),
+        "launch counts stay unrecorded while sort-by-most-used is off"
+    );
 }
 
 #[test]
 fn apps_found_alike_come_in_the_order_of_how_often_they_were_started() {
-    let searching = Searching::start();
+    let searching = Searching::start_in(
+        Session::builder().config::<groups::Search>(|search| search.sort_by_most_used = true),
+    );
     searching.start_first("beta");
     wait_until("Beta to start", || searching.launches(BETA) == 1);
     searching.start_first("beta");
@@ -408,7 +412,9 @@ fn the_card_grows_down_over_what_is_found_and_closes_over_it_again() {
 
 #[test]
 fn an_app_found_is_started_with_enter_and_the_card_goes() {
-    let searching = Searching::start();
+    let searching = Searching::start_in(
+        Session::builder().config::<groups::Search>(|search| search.sort_by_most_used = true),
+    );
     searching.open();
     searching.typed("beta");
     searching.session.compositor().key("Return", KeyAction::Tap);
@@ -672,7 +678,7 @@ fn escape_and_a_click_beside_the_card_close_it() {
 }
 
 const CHIPS_DOWN: i32 = 54 + 2 + 15;
-const TILES_DOWN: i32 = 54 + 44 + 1 + 34 + 50;
+const TILES_DOWN: i32 = 54 + 44 + 1 + 12 + 50;
 const TILE_IN: i32 = 18 + 46;
 
 #[test]
@@ -701,24 +707,25 @@ fn the_field_is_where_search_has_it() {
 }
 
 #[test]
-fn the_arrows_move_across_the_sections_and_enter_starts_the_app() {
+fn the_arrows_move_across_the_flat_grid_and_enter_starts_the_app() {
     let searching = Searching::own_apps(Session::builder());
     searching.browse();
     let compositor = searching.session.compositor();
+    // Alphabetical flat grid: Alpha (0), Beta (1), Gamma (2).
     for key in ["Down", "Right", "Right", "Return"] {
         compositor.key(key, KeyAction::Tap);
     }
-    wait_until("Beta started", || searching.launches(BETA) == 1);
+    wait_until("Gamma started", || searching.launches(GAMMA) == 1);
     wait_until("the card gone", || !searching.field_shown());
-    assert_eq!(searching.launches(ALPHA) + searching.launches(GAMMA), 0);
+    assert_eq!(searching.launches(ALPHA) + searching.launches(BETA), 0);
 }
 
 #[test]
-fn a_chip_shows_its_section_alone() {
+fn a_chip_filters_the_flat_grid_and_clicking_again_shows_all() {
     let searching = Searching::own_apps(Session::builder());
     let card = searching.browse();
     let compositor = searching.session.compositor();
-    // Past the chip of all the sections.
+    // Click the Games chip (past All) to filter to Gamma alone.
     compositor.click(card.x + 90, card.y + CHIPS_DOWN);
     compositor.settle();
     for key in ["Down", "Right", "Return"] {
@@ -726,6 +733,19 @@ fn a_chip_shows_its_section_alone() {
     }
     wait_until("Gamma started", || searching.launches(GAMMA) == 1);
     assert_eq!(searching.launches(ALPHA), 0);
+
+    // Re-open, select Games, then toggle it off to return to all apps (Alpha first).
+    let card = searching.browse();
+    compositor.click(card.x + 90, card.y + CHIPS_DOWN);
+    compositor.settle();
+    compositor.click(card.x + 90, card.y + CHIPS_DOWN);
+    compositor.settle();
+    for key in ["Down", "Return"] {
+        compositor.key(key, KeyAction::Tap);
+    }
+    wait_until("Alpha started after returning to All", || {
+        searching.launches(ALPHA) == 1
+    });
 }
 
 #[test]
@@ -736,7 +756,7 @@ fn a_click_on_a_tile_starts_its_app() {
         .session
         .compositor()
         .click(card.x + TILE_IN, card.y + TILES_DOWN);
-    wait_until("Gamma started", || searching.launches(GAMMA) == 1);
+    wait_until("Alpha started", || searching.launches(ALPHA) == 1);
     wait_until("the card gone", || !searching.field_shown());
 }
 
@@ -761,8 +781,83 @@ fn a_tile_s_menu_pins_its_app_to_the_dock() {
     compositor.right_click(tile.0, tile.1);
     compositor.settle();
     compositor.click(tile.0, tile.1 + TILE_MENU_THIRD);
-    wait_until("Gamma pinned", || searching.pinned(GAMMA));
+    wait_until("Alpha pinned", || searching.pinned(ALPHA));
     assert!(searching.field_shown(), "the card went");
+}
+
+#[test]
+fn sort_by_most_used_orders_grid_by_frequency_and_clears_when_turned_off() {
+    let searching = Searching::own_apps(Session::builder());
+    let compositor = searching.session.compositor();
+    // Default is off: launches are not recorded and grid stays A-to-Z.
+    searching.open();
+    searching.typed("gamma");
+    compositor.key("Return", KeyAction::Tap);
+    wait_until("Gamma started while off", || searching.launches(GAMMA) == 1);
+    wait_until("card gone", || !searching.field_shown());
+    assert!(!launches_path(&searching.session).exists());
+
+    searching.browse();
+    compositor.key("Down", KeyAction::Tap);
+    compositor.key("Return", KeyAction::Tap);
+    wait_until("Alpha first while off", || searching.launches(ALPHA) == 1);
+    wait_until("card gone", || !searching.field_shown());
+    assert!(!launches_path(&searching.session).exists());
+
+    // Turn on Sort Apps by Most Used and record launches for Gamma (2x) and Beta (1x).
+    searching
+        .session
+        .config()
+        .update::<groups::Search>(|search| search.sort_by_most_used = true)
+        .expect("enable sort_by_most_used");
+    compositor.settle();
+    for query in ["gamma", "gamma", "beta"] {
+        searching.open();
+        searching.typed(query);
+        compositor.key("Return", KeyAction::Tap);
+        wait_until("card gone", || !searching.field_shown());
+    }
+    wait_until("counts written", || {
+        let kept = searching.launches_kept();
+        kept["starts"][format!("{GAMMA}.desktop")] == 2
+            && kept["starts"][format!("{BETA}.desktop")] == 1
+    });
+
+    // Grid order is now Gamma (2), Beta (1), Alpha (0).
+    searching.browse();
+    compositor.key("Down", KeyAction::Tap);
+    compositor.key("Return", KeyAction::Tap);
+    wait_until("Gamma first when most used", || {
+        searching.launches(GAMMA) == 4
+    });
+    wait_until("card gone", || !searching.field_shown());
+
+    searching.browse();
+    compositor.key("Down", KeyAction::Tap);
+    compositor.key("Right", KeyAction::Tap);
+    compositor.key("Return", KeyAction::Tap);
+    wait_until("Beta second when most used", || {
+        searching.launches(BETA) == 2
+    });
+    wait_until("card gone", || !searching.field_shown());
+
+    // Turning the toggle off deletes stored counts and restores A-to-Z order.
+    searching
+        .session
+        .config()
+        .update::<groups::Search>(|search| search.sort_by_most_used = false)
+        .expect("disable sort_by_most_used");
+    wait_until("stored counts removed", || {
+        !launches_path(&searching.session).exists()
+    });
+    searching.browse();
+    compositor.key("Down", KeyAction::Tap);
+    compositor.key("Return", KeyAction::Tap);
+    wait_until("Alpha first again after turning off", || {
+        searching.launches(ALPHA) == 2
+    });
+    wait_until("card gone", || !searching.field_shown());
+    assert!(!launches_path(&searching.session).exists());
 }
 
 const FIELD_ROW: i32 = 150;
@@ -1042,6 +1137,17 @@ fn category_chips_scroll_without_a_horizontal_scrollbar() {
         chip_band(&after),
         chips_before,
         "scrolling horizontally over overflowing category chips should move them"
+    );
+
+    // Vertical mouse wheel over the chip strip also scrolls it horizontally.
+    compositor.move_pointer(card.x + 120, card.y + CHIPS_DOWN);
+    compositor.scroll(0.0, -5.0);
+    compositor.settle();
+    let after_wheel = compositor.screenshot();
+    assert_ne!(
+        chip_band(&after_wheel),
+        chip_band(&after),
+        "vertical wheel over category chips should scroll horizontally"
     );
 
     // Check the bottom padding rows above the 1 px divider at card.y + 54 + 44

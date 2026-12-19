@@ -43,25 +43,24 @@ Settings.
 
 ## The apps
 
-Super+A, or Show Apps on the dock, opens Search's card with every installed
-app on it, seven to a row, in sections: Web & Social, Media, Creativity,
-Productivity, Games, Development, Utilities and Other. Each app goes under
-the first section that takes one of the categories its desktop entry gives,
-and Other takes the rest; a section with no app is left out. Opened this
-way the card is three quarters as tall as it is wide, in the middle of the
-display, its field where Search has it.
+Super+A, or Show Apps on the dock, opens the floating launcher card with every
+installed app in one dense flat grid, seven to a row, centered in the room
+between the panel and the dock and three quarters as tall as it is wide. By
+default apps are listed alphabetically from A to Z; enabling Sort Apps by Most
+Used in Settings > Search orders them by launch frequency with alphabetical
+tie-breaking.
 
-- The chips under the field show one section alone; the same chip again,
-  or All, shows every section.
-- The arrow keys move a highlight across the sections, Up and Down keeping
-  the column; Enter starts the app highlighted. Typing searches, the results
-  taking the sections' place.
+- A single horizontally scrollable row of category chips sits under the search
+  field: All, Web & Social, Media, Creativity, Productivity, Games,
+  Development, Utilities, and Other (categories with no installed app are
+  omitted). Clicking a chip filters the grid to that category; clicking it
+  again or All returns to every app.
+- The arrow keys move a highlight across the grid; Enter starts the highlighted
+  app. Typing searches, showing the result rows in place of the grid.
 - Right-click a tile, or press it long, for Open, New Window, the app's
   actions, Pin to Dock or Unpin, and App Details.
 - The dock shows beside the card; an app dragged onto it is pinned.
 - Sandboxed (Flatpak) apps carry a small mark on their icon.
-- The power button at the right of the field holds Lock, Sleep, Log Out,
-  Restart and Power Off.
 
 ## The overview
 

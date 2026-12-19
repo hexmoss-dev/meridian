@@ -1,23 +1,19 @@
-//! Browsing the apps on the card: chips under the field for the sections
-//! that have apps, then the sections themselves, each a heading over the
-//! apps' icons with their names under them, the card scrolling. A chip
-//! shows its section alone, and pressed again every section. The arrows
-//! move a highlight from icon to icon across the sections, Enter starts the
-//! app it is on; a secondary press or a finger held on an icon opens its
-//! menu, and an icon dragged onto the dock pins its app there.
+//! Browsing the apps on the card: a single-row horizontally scrollable strip
+//! of category filter chips under the field, then one dense flat app grid.
+//! Clicking a chip filters the grid to that category; clicking it again or
+//! All shows every installed app. Arrow keys move a highlight across the
+//! grid, Enter starts the app, secondary press or long touch opens its menu,
+//! and dragging a tile onto the dock pins it there.
 
 use meridian_desktop::DesktopEntry;
 use meridian_locale::tr;
 use meridian_toolkit::{
     Align, Axis, Font, Insets, Keysym, MenuItem, Side, View, Widget, WidgetAccess, WidgetInput,
-    WidgetLayout, WidgetLook, column, label, lazy_grid, menu, overlay, scroll,
-    surface::WidgetMaterial, wrap_box,
+    WidgetLayout, WidgetLook, column, label, lazy_grid, menu, overlay, row, scroll,
+    surface::WidgetMaterial,
 };
 
-use super::{
-    Card, Message,
-    sections::{Section, Shelf},
-};
+use super::{Card, Message, sections::Section};
 use crate::apps;
 
 pub(super) const TILE_WIDTH: f32 = 92.0;
@@ -31,10 +27,8 @@ const NAME_FONT: Font = Font::SMALL;
 const SANDBOX_MARK_SIZE: f32 = 14.0;
 pub(super) const COLUMNS: usize = 7;
 pub(super) const SIDES: f32 = 18.0;
+const TOP: f32 = 12.0;
 const BOTTOM: f32 = 12.0;
-const HEADING: f32 = 34.0;
-const HEADING_FONT: Font = Font::HEADING;
-const HEADING_OPACITY: f32 = 0.7;
 const CHIP: f32 = 30.0;
 const CHIP_SIDES: f32 = 12.0;
 const CHIP_FONT: Font = Font::SMALL;
@@ -47,13 +41,14 @@ const CHIPS_PADDING: Insets = Insets {
 };
 const MENU_GAP: f32 = 4.0;
 
-pub(super) type Chosen = (Section, usize);
+pub(super) type Chosen = usize;
 
 impl Card {
-    pub(super) fn shown_shelves(&self) -> Vec<&Shelf> {
-        self.shelves
+    pub(super) fn shown_apps(&self) -> Vec<&DesktopEntry> {
+        self.browse_apps
             .iter()
-            .filter(|shelf| self.chip.is_none_or(|chip| chip == shelf.section))
+            .filter(|(section, _)| self.chip.is_none_or(|chip| chip == *section))
+            .map(|(_, app)| app)
             .collect()
     }
 
@@ -64,36 +59,16 @@ impl Card {
     }
 
     pub(super) fn step(&mut self, key: Keysym) {
-        let lengths: Vec<usize> = self
-            .shown_shelves()
-            .iter()
-            .map(|shelf| shelf.apps.len())
-            .collect();
-        let sections: Vec<Section> = self
-            .shown_shelves()
-            .iter()
-            .map(|shelf| shelf.section)
-            .collect();
-        let at = self.tile.and_then(|(section, index)| {
-            sections
-                .iter()
-                .position(|shown| *shown == section)
-                .map(|shelf| (shelf, index))
-        });
-        if let Some((shelf, index)) = stepped(&lengths, self.columns(), at, key) {
-            self.tile = Some((sections[shelf], index));
+        let count = self.shown_apps().len();
+        if let Some(index) = stepped(count, self.columns(), self.tile, key) {
+            self.tile = Some(index);
             self.sight += 1;
         }
     }
 
     pub(super) fn chosen_app(&self) -> Option<DesktopEntry> {
-        let (section, index) = self.tile?;
-        self.shelves
-            .iter()
-            .find(|shelf| shelf.section == section)?
-            .apps
-            .get(index)
-            .cloned()
+        let index = self.tile?;
+        self.shown_apps().get(index).copied().cloned()
     }
 
     pub(super) fn columns(&self) -> usize {
@@ -122,76 +97,64 @@ impl Card {
             }
         };
         let chips = std::iter::once(chip(tr!("all"), self.chip.is_none(), None)).chain(
-            self.shelves.iter().map(|shelf| {
+            self.sections.iter().map(|&section| {
                 chip(
-                    tr!(shelf.section.title()),
-                    self.chip == Some(shelf.section),
-                    Some(shelf.section),
+                    tr!(section.title()),
+                    self.chip == Some(section),
+                    Some(section),
                 )
             }),
         );
-        wrap_box(chips)
-            .spacing(CHIP_SPACING)
-            .margin(CHIPS_PADDING)
-            .into()
+        scroll(
+            Axis::Across,
+            row(chips).spacing(CHIP_SPACING).margin(CHIPS_PADDING),
+        )
+        .hide_scrollbar()
+        .max_content_size(f32::INFINITY)
+        .into()
     }
 
-    pub(super) fn shelves_view(&self, columns: usize, width: f32) -> View<Message> {
-        let sections = self.shown_shelves().into_iter().map(|shelf| {
-            let apps = std::rc::Rc::new(shelf.apps.clone());
-            let section = shelf.section;
-            let chosen = self
-                .tile
-                .filter(|(on, _)| *on == section)
-                .map(|(_, index)| index);
-            let menu = self.tile_menu.clone();
-            let pinned = crate::apps::pinned();
-            let built = std::rc::Rc::clone(&apps);
-            let mut grid = lazy_grid(columns, apps.len(), (width, TILE_HEIGHT), move |at| {
-                let app = &built[at];
-                let open = menu.as_deref() == Some(app.id());
-                let pinned = pinned.iter().any(|pinned| pinned == app.id());
-                tile(
-                    app,
-                    chosen == Some(at),
-                    width,
-                    open.then(|| tile_menu(app, pinned)),
-                )
-            });
-            if let Some(index) = chosen {
-                grid = grid.scroll_into_view(index, index, self.sight);
-            }
-            column![
-                label(tr!(section.title()))
-                    .font(HEADING_FONT)
-                    .opacity(HEADING_OPACITY)
-                    .align(Align::Start, Align::Center)
-                    .min_size(0.0, HEADING)
-                    .margin(Insets {
-                        left: TILE_INSET,
-                        ..Insets::default()
-                    }),
-                grid.align(Align::Start, Align::Start),
-            ]
-            .key(section)
+    pub(super) fn grid_view(&self, columns: usize, width: f32) -> View<Message> {
+        let apps: std::rc::Rc<[DesktopEntry]> = self
+            .shown_apps()
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .into();
+        let chosen = self.tile;
+        let menu = self.tile_menu.clone();
+        let pinned = crate::apps::pinned();
+        let built = std::rc::Rc::clone(&apps);
+        let mut grid = lazy_grid(columns, apps.len(), (width, TILE_HEIGHT), move |at| {
+            let app = &built[at];
+            let open = menu.as_deref() == Some(app.id());
+            let pinned = pinned.iter().any(|pinned| pinned == app.id());
+            tile(
+                app,
+                chosen == Some(at),
+                width,
+                open.then(|| tile_menu(app, pinned)),
+            )
         });
+        if let Some(index) = chosen {
+            grid = grid.scroll_into_view(index, index, self.sight);
+        }
         let across = columns as f32 * width;
-        // Anew for each chip, so that it shows from its top.
+        // Keyed by active chip so switching categories resets scroll to the top.
         scroll(
             Axis::Down,
-            column(sections)
-                .min_size(across, 0.0)
+            grid.min_size(across, 0.0)
                 .max_width(across)
                 .align(Align::Center, Align::Start)
                 .margin(Insets {
+                    top: TOP,
                     left: SIDES,
                     right: SIDES,
                     bottom: BOTTOM,
-                    ..Insets::default()
                 }),
         )
         .max_content_size(f32::INFINITY)
-        .key(("shelves", self.chip))
+        .key(("grid", self.chip))
         .into()
     }
 }
@@ -259,43 +222,22 @@ fn tile(
         .into()
 }
 
-fn stepped(
-    lengths: &[usize],
-    columns: usize,
-    at: Option<(usize, usize)>,
-    key: Keysym,
-) -> Option<(usize, usize)> {
+fn stepped(count: usize, columns: usize, at: Option<usize>, key: Keysym) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
     let columns = columns.max(1);
-    let filled = |shelf: usize| lengths.get(shelf).is_some_and(|length| *length > 0);
-    let Some((shelf, index)) = at.filter(|(shelf, index)| lengths.get(*shelf) > Some(index)) else {
-        return (0..lengths.len())
-            .find(|shelf| filled(*shelf))
-            .map(|shelf| (shelf, 0));
+    let Some(index) = at.filter(|&index| index < count) else {
+        return Some(0);
     };
-    let last = lengths[shelf] - 1;
-    let column = index % columns;
-    let next = (shelf + 1..lengths.len()).find(|shelf| filled(*shelf));
-    let before = (0..shelf).rev().find(|shelf| filled(*shelf));
-    let moved = match key {
-        Keysym::Left if index > 0 => (shelf, index - 1),
-        Keysym::Left => before.map(|shelf| (shelf, lengths[shelf] - 1))?,
-        Keysym::Right if index < last => (shelf, index + 1),
-        Keysym::Right => (next?, 0),
-        Keysym::Up if index >= columns => (shelf, index - columns),
-        Keysym::Up => {
-            let shelf = before?;
-            let length = lengths[shelf];
-            let row = (length - 1) / columns;
-            (shelf, (row * columns + column).min(length - 1))
-        }
-        Keysym::Down if index / columns < last / columns => (shelf, (index + columns).min(last)),
-        Keysym::Down => {
-            let shelf = next?;
-            (shelf, column.min(lengths[shelf] - 1))
-        }
-        _ => return None,
-    };
-    Some(moved)
+    let last = count - 1;
+    match key {
+        Keysym::Left => index.checked_sub(1),
+        Keysym::Right => (index < last).then_some(index + 1),
+        Keysym::Up => (index >= columns).then(|| index - columns),
+        Keysym::Down => (index / columns < last / columns).then(|| (index + columns).min(last)),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -304,34 +246,30 @@ mod tests {
 
     use super::stepped;
 
-    const LENGTHS: [usize; 2] = [9, 3];
-
-    fn step(at: (usize, usize), key: Keysym) -> Option<(usize, usize)> {
-        stepped(&LENGTHS, 7, Some(at), key)
+    fn step(at: usize, key: Keysym) -> Option<usize> {
+        stepped(10, 7, Some(at), key)
     }
 
     #[test]
     fn the_first_arrow_goes_onto_the_first_app() {
-        assert_eq!(stepped(&LENGTHS, 7, None, Keysym::Down), Some((0, 0)));
-        assert_eq!(stepped(&[0, 2], 7, None, Keysym::Right), Some((1, 0)));
+        assert_eq!(stepped(10, 7, None, Keysym::Down), Some(0));
+        assert_eq!(stepped(0, 7, None, Keysym::Right), None);
     }
 
     #[test]
-    fn left_and_right_go_on_into_the_next_section() {
-        assert_eq!(step((0, 8), Keysym::Right), Some((1, 0)));
-        assert_eq!(step((1, 0), Keysym::Left), Some((0, 8)));
-        assert_eq!(step((1, 2), Keysym::Right), None);
-        assert_eq!(step((0, 0), Keysym::Left), None);
+    fn left_and_right_step_across_the_flat_grid() {
+        assert_eq!(step(0, Keysym::Left), None);
+        assert_eq!(step(6, Keysym::Right), Some(7));
+        assert_eq!(step(7, Keysym::Left), Some(6));
+        assert_eq!(step(9, Keysym::Right), None);
     }
 
     #[test]
-    fn up_and_down_keep_the_column_across_sections() {
-        assert_eq!(step((0, 3), Keysym::Down), Some((0, 8)));
-        assert_eq!(step((0, 1), Keysym::Down), Some((0, 8)));
-        assert_eq!(step((0, 8), Keysym::Down), Some((1, 1)));
-        assert_eq!(step((0, 7), Keysym::Up), Some((0, 0)));
-        assert_eq!(step((1, 2), Keysym::Up), Some((0, 8)));
-        assert_eq!(step((1, 0), Keysym::Up), Some((0, 7)));
-        assert_eq!(step((0, 6), Keysym::Down), Some((0, 8)));
+    fn up_and_down_step_by_row_and_clamp_the_last_row() {
+        assert_eq!(step(1, Keysym::Down), Some(8));
+        assert_eq!(step(5, Keysym::Down), Some(9));
+        assert_eq!(step(8, Keysym::Down), None);
+        assert_eq!(step(8, Keysym::Up), Some(1));
+        assert_eq!(step(2, Keysym::Up), None);
     }
 }

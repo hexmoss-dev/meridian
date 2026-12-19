@@ -350,10 +350,11 @@ pub const PAGES: &[Page] = &[
         name: "search",
         title: tr_noop!("search"),
         icon: "system-search-symbolic",
-        keywords: "find sums calculator windows settings pages",
+        keywords: "find sums calculator windows settings pages sort most used frequent apps order",
         rows: &[
             row(tr_noop!("sums"), "sums"),
             row(tr_noop!("open-windows"), "open-windows"),
+            row(tr_noop!("sort-apps-by-most-used"), "sort-by-most-used"),
         ],
     },
     Page {
