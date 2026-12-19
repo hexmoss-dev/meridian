@@ -882,6 +882,7 @@ pub(crate) struct Node<M> {
     pub(crate) rest: Option<Rest>,
     pub(crate) expiry: Option<Expiry>,
     pub(crate) window: Option<(Axis, f32, f32)>,
+    pub(crate) scroll_bounds: Option<crate::view::Insets>,
     pub(crate) cut_spring: Option<Spring>,
     pub(crate) stuck: Option<meridian_canvas::Sticky>,
     pub(crate) glide: Option<(Curve, Option<[f32; 4]>, u32)>,

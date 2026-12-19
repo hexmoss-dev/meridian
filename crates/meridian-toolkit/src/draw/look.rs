@@ -5,7 +5,7 @@ use meridian_text::Spot;
 use super::{INSENSITIVE, MARQUEE_FADE, PULSE_DIMS, SUNK};
 use crate::{
     tree::{self, BAR_ROOM, BAR_SLIM, BAR_WIDE, Node, Place, Shown, Touched},
-    view::{Axis, Look, Paint, Slide},
+    view::{Axis, Insets, Look, Paint, Slide},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -20,7 +20,7 @@ pub(crate) struct DrawnFrom {
     cut_spring: Option<Spring>,
     stuck: Option<meridian_canvas::Sticky>,
     slide: Option<Slide>,
-    windowed: bool,
+    scroll_bounds: Option<Insets>,
     owned_open: Option<bool>,
 }
 
@@ -48,7 +48,7 @@ impl DrawnFrom {
             cut_spring: node.cut_spring,
             stuck: node.stuck,
             slide: node.slide,
-            windowed: node.window.is_some(),
+            scroll_bounds: node.scroll_bounds,
             owned_open: node.owned_open,
         }
     }
@@ -132,25 +132,36 @@ pub(super) fn group_of<M>(
         },
         filter: filter(look, node.touched),
         opacity,
-        // A scroll view's content is cut in a group of its own, under its
-        // bar; pages come and go whole. Scroll-window descendants only report
-        // rectangular bounds for edge fades unless they clip themselves, and
-        // skip that clip while a popped carousel page slides out past `whole`.
-        clip: (own_clip || (node.window.is_some() && !has_slide_out)).then_some(Clip {
-            rect: whole,
-            radii: if own_clip {
-                look.drawn_radii(whole.width, whole.height)
-            } else {
-                [0.0; 4]
-            },
-            fade: match &node.shown {
-                Shown::Marquee(_) => Point {
-                    x: MARQUEE_FADE,
-                    y: 0.0,
+        // A scroll view's direct content reports rectangular bounds (expanded
+        // only by scroll bleed and margin) for edge fades; deeper descendants
+        // emit a clip only when they clip themselves, so outer shadows bleed
+        // freely. Popped carousel pages skip the tracking clip while sliding out.
+        clip: if own_clip {
+            Some(Clip {
+                rect: whole,
+                radii: look.drawn_radii(whole.width, whole.height),
+                fade: match &node.shown {
+                    Shown::Marquee(_) => Point {
+                        x: MARQUEE_FADE,
+                        y: 0.0,
+                    },
+                    _ => Point::default(),
                 },
-                _ => Point::default(),
-            },
-        }),
+            })
+        } else {
+            node.scroll_bounds
+                .filter(|_| !has_slide_out)
+                .map(|bleed| Clip {
+                    rect: Rect {
+                        x: whole.x - bleed.left,
+                        y: whole.y - bleed.top,
+                        width: whole.width + bleed.left + bleed.right,
+                        height: whole.height + bleed.top + bleed.bottom,
+                    },
+                    radii: [0.0; 4],
+                    fade: Point::default(),
+                })
+        },
         shadows: look.drop_shadows.clone(),
         sticky: node.stuck,
     })
@@ -210,7 +221,6 @@ pub(super) fn cuts<M>(node: &Node<M>) -> bool {
 pub(super) fn casts_out<M>(node: &Node<M>) -> bool {
     node.look.clip
         && node.look.box_shadow.is_some_and(|shadow| !shadow.inset)
-        && node.window.is_none()
         && !matches!(
             node.shown,
             Shown::Scroll(_) | Shown::Entry(_) | Shown::CodeEditor(_) | Shown::Marquee(_)
@@ -261,7 +271,7 @@ fn width_free_label<M>(node: &Node<M>) -> bool {
         && look.wave.is_none()
         && look.arrival.is_none()
         && !t.focused
-        && node.window.is_none()
+        && node.scroll_bounds.is_none()
         && node.sent.ring_group.is_none()
 }
 

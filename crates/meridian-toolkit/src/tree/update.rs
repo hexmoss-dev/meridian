@@ -121,6 +121,7 @@ impl<M> Node<M> {
             rest: None,
             expiry: None,
             window: None,
+            scroll_bounds: None,
             cut_spring: None,
             stuck: None,
             glide: None,

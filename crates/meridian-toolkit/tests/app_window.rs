@@ -1474,3 +1474,110 @@ fn first_frame_settles_overflow_menu_before_commit() {
     })
     .expect("on_loop");
 }
+
+#[test]
+fn scrolled_section_cards_cast_unclipped_side_and_bottom_shadows() {
+    use meridian_toolkit::{Placed, list_row, section, sections};
+
+    struct CardPage {
+        card: Cell<Option<Placed>>,
+    }
+
+    impl App for CardPage {
+        type Message = Placed;
+
+        fn update(&mut self, placed: Placed) {
+            self.card.set(Some(placed));
+        }
+
+        fn body(&self, _: &Context) -> Body<Placed> {
+            let group = section("Display").content(
+                meridian_toolkit::card_list([
+                    list_row("Resolution"),
+                    list_row("Refresh Rate"),
+                    list_row("Scale"),
+                ])
+                .on_placed(|at| at),
+            );
+            Body::page(Page::scrolled(sections([group])).title("Displays"))
+        }
+    }
+
+    let session = Session::builder().size(1000, 700).start();
+    let compositor = session.compositor();
+    crate::looping::on_loop(|| {
+        let display = Display::from_socket(compositor.connect()).expect("connect");
+        let app = Program::new("org.example.CardShadows")
+            .size(800, 500)
+            .show_on(&display, |_, _| CardPage {
+                card: Cell::new(None),
+            });
+        let mut id = None;
+        run_until("card window mapped and placed", || {
+            id = compositor
+                .windows()
+                .into_iter()
+                .find(|window| window.app_id == "org.example.CardShadows")
+                .map(|window| window.id);
+            id.is_some() && app.with(|windowed| windowed.app().card.get().is_some())
+        });
+        let id = id.expect("window id");
+        compositor.move_window(id, 50, 50);
+        compositor.settle();
+        let at = compositor.window(id);
+        let card = app
+            .with(|windowed| windowed.app().card.get())
+            .expect("placed card");
+        let left = at.x + card.x.round() as i32;
+        let right = at.x + (card.x + card.width).round() as i32;
+        let top = at.y + card.y.round() as i32;
+        let bottom = at.y + (card.y + card.height).round() as i32;
+        let mid_y = i32::midpoint(top, bottom);
+        let mid_x = i32::midpoint(left, right);
+
+        let image = compositor.screenshot();
+        let light = |x: i32, y: i32| image.pixel(x, y).iter().map(|&c| u32::from(c)).sum::<u32>();
+        let ground_left = light(left - 36, mid_y);
+        let ground_right = light(right + 36, mid_y);
+        let ground_bottom = light(mid_x, bottom + 36);
+
+        assert!(
+            light(left - 3, mid_y) + 3 <= ground_left,
+            "left card shadow clipped: near={}, ground={ground_left}, card={card:?}",
+            light(left - 3, mid_y)
+        );
+        assert!(
+            light(right + 2, mid_y) + 3 <= ground_right,
+            "right card shadow clipped: near={}, ground={ground_right}, card={card:?}",
+            light(right + 2, mid_y)
+        );
+        assert!(
+            light(mid_x, bottom + 3) + 3 <= ground_bottom,
+            "bottom card shadow clipped: near={}, ground={ground_bottom}, card={card:?}",
+            light(mid_x, bottom + 3)
+        );
+        assert!(
+            light(left - 2, bottom - 12) + 3 <= ground_left,
+            "bottom-left corner side shadow clipped: corner={}, ground={ground_left}",
+            light(left - 2, bottom - 12)
+        );
+        assert!(
+            light(right + 2, bottom - 12) + 3 <= ground_right,
+            "bottom-right corner side shadow clipped: corner={}, ground={ground_right}",
+            light(right + 2, bottom - 12)
+        );
+        assert!(
+            light(left - 2, top + 12) + 3 <= ground_left,
+            "top-left corner side shadow clipped: corner={}, ground={ground_left}",
+            light(left - 2, top + 12)
+        );
+        let step_at_left_corner = light(left - 1, bottom - 4).abs_diff(light(left, bottom - 4));
+        assert!(
+            step_at_left_corner <= 6,
+            "sharp horizontal clip notch at bottom-left corner: left-1={}, left={}",
+            light(left - 1, bottom - 4),
+            light(left, bottom - 4)
+        );
+    })
+    .expect("on_loop");
+}

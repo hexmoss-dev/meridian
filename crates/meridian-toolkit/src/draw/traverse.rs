@@ -9,9 +9,33 @@ use super::{
     },
 };
 use crate::{
-    tree::{Departing, Node, Place, Shown},
-    view::{Axis, Look},
+    tree::{Departing, Node, Place, Scrolled, Shown},
+    view::{Axis, Insets, Look},
 };
+
+fn scroll_content_bounds<M>(scrolled: &Scrolled, scroll_place: Place, child: &Node<M>) -> Insets {
+    if scrolled.paged.is_some() {
+        return Insets::default();
+    }
+    match scrolled.axis {
+        Axis::Down => Insets {
+            top: (child.layout.margin.top - scrolled.base_covered).max(0.0),
+            bottom: (child.layout.margin.bottom - scrolled.covered_bottom).max(0.0),
+            left: (child.place.x + scrolled.cross_bleed.0).max(0.0),
+            right: (scroll_place.width + scrolled.cross_bleed.1
+                - (child.place.x + child.place.width))
+                .max(0.0),
+        },
+        Axis::Across => Insets {
+            left: child.layout.margin.left.max(0.0),
+            right: child.layout.margin.right.max(0.0),
+            top: (child.place.y + scrolled.cross_bleed.0).max(0.0),
+            bottom: (scroll_place.height + scrolled.cross_bleed.1
+                - (child.place.y + child.place.height))
+                .max(0.0),
+        },
+    }
+}
 
 const STACK_SLIDE: f32 = 24.0;
 
@@ -678,12 +702,19 @@ impl Drawing<'_> {
         };
         let Node {
             shown,
+            place,
             children,
             sent,
             ..
         } = node;
-        for child in children {
-            child.cut_spring = pass.cut_spring;
+        for (index, child) in children.iter_mut().enumerate() {
+            child.cut_spring = if index == 0 { pass.cut_spring } else { None };
+            child.scroll_bounds = match shown {
+                Shown::Scroll(scrolled) if index == 0 => {
+                    Some(scroll_content_bounds(scrolled, *place, child))
+                }
+                _ => None,
+            };
             // A sticky view goes down no further than the bottom of what
             // it is in.
             child.stuck = child.look.sticky.then_some(meridian_canvas::Sticky {

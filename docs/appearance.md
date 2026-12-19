@@ -88,7 +88,7 @@ tinted, with a thin rim. Under Shell on the Appearance page:
 
 Under Surfaces on the Appearance page, opaque surfaces (windows, sidebars,
 cards and menus) are tinted slightly with the accent by default at 50%
-strength, and soft surface shadows are off by default.
+strength, and soft surface shadows are on by default.
 
 ## Windows
 
