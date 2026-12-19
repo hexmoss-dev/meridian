@@ -964,6 +964,7 @@ impl Fingers {
         Some(now + EDGE_TICK)
     }
 
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn sync_bars<M>(&self, root: &mut Node<M>, now: Instant) -> Option<Instant> {
         self.bars(root, now)
     }
