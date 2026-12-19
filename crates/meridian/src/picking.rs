@@ -104,7 +104,13 @@ impl State {
         let Some(output) = self.output_at(at).filter(|output| self.lit(output)) else {
             return reply.send(Response::error("there is no display under the pointer"));
         };
-        let pixel = pixel_under(&output, at);
+        let mut pixel = pixel_under(&output, at);
+        if let Some(view) = self.shell.loupe_view(&output, Instant::now())
+            && let Some(mode) = output.current_mode()
+        {
+            let size = output.current_transform().transform_size(mode.size);
+            pixel = view.to_screen_pixel(pixel, size);
+        }
         let done = Box::new(move |image: Result<crate::control::Image, &str>| {
             reply.send(match image {
                 Ok(image) if image.width > 0 && image.height > 0 => {

@@ -86,6 +86,12 @@ impl Screen {
         matches!(self.wanted_cursor, CursorShown::At(..))
     }
 
+    /// Requests the hardware cursor plane off for this frame so the cursor
+    /// composites through the main scene pass instead.
+    pub fn hide_cursor_plane(&mut self) {
+        self.wanted_cursor = CursorShown::Off;
+    }
+
     /// Whether the pointer moved within the cursor-hold activity window.
     pub fn cursor_recently_moved(&self, now: Instant) -> bool {
         cursor_hold_active(self.last_pointer_move, now)

@@ -135,6 +135,7 @@ pub struct Frames {
     newest: Option<u64>,
     drawn: Option<DrawnFrame>,
     changes: VecDeque<(u64, Changed)>,
+    view: Option<[u64; 3]>,
 }
 
 type Changed = Option<Vec<Rectangle<i32, Physical>>>;
@@ -192,6 +193,14 @@ impl Frames {
     /// The number of the frame it shows.
     pub fn newest(&self) -> Option<u64> {
         self.newest
+    }
+
+    pub fn set_view(&mut self, view: Option<scene::View>) {
+        self.view = view.map(scene::View::bits);
+    }
+
+    pub fn matches_view(&self, view: Option<scene::View>) -> bool {
+        self.view == view.map(scene::View::bits)
     }
 
     /// Forgets every frame, as for an image that failed to draw.
@@ -677,15 +686,26 @@ impl Gpu {
         elements: Vec<OutputElement>,
         clear: [f32; 4],
     ) -> Result<Option<Drawn>, &'static str> {
+        self.copy_view(buffer, seen, elements, clear, None)
+    }
+
+    pub fn copy_view(
+        &mut self,
+        buffer: &WlBuffer,
+        seen: &Seen,
+        elements: Vec<OutputElement>,
+        clear: [f32; 4],
+        view: Option<scene::View>,
+    ) -> Result<Option<Drawn>, &'static str> {
         let damage = seen
             .tracker
             .borrow_mut()
-            .frame(elements.clone(), seen.size, 1, clear)
+            .frame_view(elements.clone(), seen.size, 1, clear, view)
             .damage;
         if damage.is_empty() {
             return Ok(None);
         }
-        let end = self.draw_whole(buffer, seen, elements, clear)?;
+        let end = self.draw_whole(buffer, seen, elements, clear, view)?;
         Ok(Some(Drawn {
             damage,
             end,
@@ -699,18 +719,20 @@ impl Gpu {
         seen: &Seen,
         elements: Vec<OutputElement>,
         clear: [f32; 4],
+        view: Option<scene::View>,
     ) -> Result<Option<Ended>, &'static str> {
         if let Some(dmabuf) = dmabuf_of(buffer) {
             let target = self
                 .target(&dmabuf.clone())
                 .map_err(|_| "the buffer cannot be drawn into")?;
-            let end = scene::draw_into(
+            let end = scene::draw_into_view(
                 &mut self.renderer,
                 &target,
                 elements,
                 seen.size,
                 seen.transform,
                 clear,
+                view,
             )
             .map_err(|_| "the frame could not be drawn")?;
             return Ok(Some(end));
@@ -722,13 +744,14 @@ impl Gpu {
             (buffer_size.w, buffer_size.h),
         )
         .map_err(|_| "no memory to draw the frame in")?;
-        scene::draw_into(
+        scene::draw_into_view(
             &mut self.renderer,
             &texture,
             elements,
             seen.size,
             seen.transform,
             clear,
+            view,
         )
         .map_err(|_| "the frame could not be drawn")?;
         let image = renderer::read(
@@ -814,7 +837,7 @@ impl Gpu {
             // compared with the next it is drawn from.
             *copy.seen.tracker.borrow_mut() = Tracker::default();
             copy.seen.frame.set(Some(drawn.number));
-            let end = self.draw_whole(&copy.buffer, &copy.seen, vec![element], [0.0; 4]);
+            let end = self.draw_whole(&copy.buffer, &copy.seen, vec![element], [0.0; 4], None);
             (copy.done)(end.map(|end| {
                 Some(Drawn {
                     damage,
@@ -1094,8 +1117,9 @@ impl Gpu {
         elements: Vec<OutputElement>,
         region: Rectangle<i32, Physical>,
         upright: bool,
+        view: Option<scene::View>,
     ) -> Option<Image> {
-        let texture = self.output_picture(output, clear, elements, upright)?;
+        let texture = self.output_picture(output, clear, elements, upright, view)?;
         renderer::read(&mut self.renderer, &texture, region).ok()
     }
 
@@ -1105,6 +1129,7 @@ impl Gpu {
         clear: [f32; 4],
         elements: Vec<OutputElement>,
         upright: bool,
+        view: Option<scene::View>,
     ) -> Option<Texture> {
         let transform = output.current_transform();
         let shown = transform.transform_size(output.current_mode()?.size);
@@ -1115,13 +1140,14 @@ impl Gpu {
         };
         let texture =
             renderer::texture(&mut self.renderer, "output picture", (size.w, size.h)).ok()?;
-        scene::draw_into(
+        scene::draw_into_view(
             &mut self.renderer,
             &texture,
             elements,
             shown,
             transform,
             clear,
+            view,
         )
         .ok()?;
         Some(texture)
@@ -1180,20 +1206,21 @@ impl Gpu {
             } else {
                 shown.without_cursor()
             };
+            let view = shell.loupe_view(output, now);
             match capture.into {
                 CaptureInto::Memory { region, done } => done(
-                    self.output_image(output, clear, elements, region, capture.as_shown)
+                    self.output_image(output, clear, elements, region, capture.as_shown, view)
                         .ok_or("the frame could not be read back"),
                 ),
                 CaptureInto::Texture(done) => done(
-                    self.output_picture(output, clear, elements, true)
+                    self.output_picture(output, clear, elements, true, view)
                         .ok_or("the output could not be pictured"),
                 ),
                 CaptureInto::Buffer(copy) => {
                     copy.seen.frame.set(frame);
                     // Drawn as the output shows it at `now`.
                     let drawn = self
-                        .copy(&copy.buffer, &copy.seen, elements, clear)
+                        .copy_view(&copy.buffer, &copy.seen, elements, clear, view)
                         .map(|drawn| {
                             drawn.map(|drawn| Drawn {
                                 shown: now,

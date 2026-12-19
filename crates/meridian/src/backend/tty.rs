@@ -563,8 +563,13 @@ impl Tty {
             return false;
         };
         let mut captures = vec![capture];
-        self.gpu
-            .hand_out_drawn(&mut captures, &screen.frames, &screen.target, blacked);
+        if screen
+            .frames
+            .matches_view(shell.loupe_view(output, Instant::now()))
+        {
+            self.gpu
+                .hand_out_drawn(&mut captures, &screen.frames, &screen.target, blacked);
+        }
         let left = !captures.is_empty();
         screen.captures.append(&mut captures);
         left

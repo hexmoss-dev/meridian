@@ -43,6 +43,7 @@ enum Taken {
     SearchHandoff(Keysym, Option<char>),
     Switcher(Keysym),
     GiveUpPick,
+    ResetLoupe,
     CloseMenus,
     Release,
     Captured,
@@ -179,6 +180,7 @@ impl State {
                 self.global_shortcuts.press(code, shortcut, time.millis());
             }
             Taken::GiveUpPick => self.give_up_pick(time),
+            Taken::ResetLoupe => self.reset_loupe(),
             Taken::CloseMenus => self.release_menus(time),
             Taken::Overview(keysym, typed) => self.overview_key(keysym, typed),
             Taken::SearchHandoff(keysym, typed) => {
@@ -256,6 +258,8 @@ impl State {
             })
         } else if self.picking() && modified.contains(&Keysym::Escape) {
             Some(Taken::GiveUpPick)
+        } else if self.is_loupe_reset(held, &modified) {
+            Some(Taken::ResetLoupe)
         } else {
             // Shift turns Tab into ISO_Left_Tab and top-row digits into symbols,
             // so shortcuts also match against the unshifted level and Latin fallback.
@@ -319,6 +323,20 @@ impl State {
             self.taken_keys.insert(code);
         }
         taken
+    }
+
+    fn is_loupe_reset(&self, held: Modifiers, modified: &[Keysym]) -> bool {
+        self.shell.screen_loupe.active()
+            && !self.locked()
+            && held
+                == (Modifiers {
+                    ctrl: true,
+                    logo: true,
+                    ..Modifiers::default()
+                })
+            && modified
+                .iter()
+                .any(|&sym| sym == Keysym::_0 || sym == Keysym::KP_0)
     }
 
     fn resolve_shortcut_action(&self, shortcut: &crate::settings::Shortcut) -> Action {

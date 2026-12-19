@@ -387,6 +387,7 @@ impl Nested {
                 &mut screen.panes,
             );
             let clear = shell.desktop.look.wallpaper.primary;
+            let view = shell.loupe_view(&screen.output, now);
             if screen.configured
                 && !screen.queued
                 && screen.draw(
@@ -395,6 +396,7 @@ impl Nested {
                     &self.allocation,
                     painted.elements.clone(),
                     clear,
+                    view,
                 )
             {
                 changed.push(screen.output.clone());
@@ -449,6 +451,7 @@ impl Screen {
         allocation: &Allocation,
         elements: Vec<OutputElement>,
         clear: [f32; 4],
+        view: Option<scene::View>,
     ) -> bool {
         let (index, age) = match self
             .buffers
@@ -479,7 +482,7 @@ impl Screen {
         let (width, height) = target.size();
         let raw_size = Size::from((width.cast_signed(), height.cast_signed()));
         let size = transform.transform_size(raw_size);
-        let drawn = self.damage.frame(elements, size, age, clear);
+        let drawn = self.damage.frame_view(elements, size, age, clear, view);
         if drawn.is_empty() {
             return false;
         }
@@ -489,7 +492,7 @@ impl Screen {
             .renderer
             .frame(&target, (width, height))
             .and_then(|mut frame| {
-                scene::draw(&mut frame, &drawn, size, transform, clear)?;
+                scene::draw_view(&mut frame, &drawn, size, transform, clear, view)?;
                 frame.finish()
             });
         let copied = match (&rendered, &mut self.buffers.slot_mut(index).picture) {

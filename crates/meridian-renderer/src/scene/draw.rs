@@ -29,6 +29,128 @@ impl Image for Texture {
     }
 }
 
+/// Magnified viewport over an output in upright physical pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct View {
+    /// Top-left corner of the visible region in upright output pixels.
+    pub origin: Point<f64, Physical>,
+    /// Magnification factor strictly greater than `1.0`.
+    pub zoom: f64,
+}
+
+impl View {
+    /// Clamps `origin` into `size` for `zoom`, returning `None` at identity (`<= 1.0`).
+    #[must_use]
+    pub fn normalized(
+        origin: Point<f64, Physical>,
+        zoom: f64,
+        size: Size<i32, Physical>,
+    ) -> Option<Self> {
+        if !zoom.is_finite() || zoom <= 1.0 || size.w <= 0 || size.h <= 0 {
+            return None;
+        }
+        let width = f64::from(size.w);
+        let height = f64::from(size.h);
+        let view_w = width / zoom;
+        let view_h = height / zoom;
+        let clamped = Point::from((
+            origin.x.clamp(0.0, (width - view_w).max(0.0)),
+            origin.y.clamp(0.0, (height - view_h).max(0.0)),
+        ));
+        Some(Self {
+            origin: clamped,
+            zoom,
+        })
+    }
+
+    #[must_use]
+    pub fn bits(self) -> [u64; 3] {
+        [
+            self.origin.x.to_bits(),
+            self.origin.y.to_bits(),
+            self.zoom.to_bits(),
+        ]
+    }
+
+    /// Projects a 1x source rect into zoomed screen pixels rounded outward.
+    #[must_use]
+    pub fn to_screen_rect(
+        self,
+        rect: Rectangle<i32, Physical>,
+        size: Size<i32, Physical>,
+    ) -> Option<Rectangle<i32, Physical>> {
+        if rect.is_empty() || size.w <= 0 || size.h <= 0 {
+            return None;
+        }
+        let x0 = ((f64::from(rect.loc.x) - self.origin.x) * self.zoom)
+            .floor()
+            .clamp(0.0, f64::from(size.w)) as i32;
+        let y0 = ((f64::from(rect.loc.y) - self.origin.y) * self.zoom)
+            .floor()
+            .clamp(0.0, f64::from(size.h)) as i32;
+        let x1 = ((f64::from(rect.loc.x + rect.size.w) - self.origin.x) * self.zoom)
+            .ceil()
+            .clamp(0.0, f64::from(size.w)) as i32;
+        let y1 = ((f64::from(rect.loc.y + rect.size.h) - self.origin.y) * self.zoom)
+            .ceil()
+            .clamp(0.0, f64::from(size.h)) as i32;
+        (x1 > x0 && y1 > y0).then(|| Rectangle::new((x0, y0).into(), (x1 - x0, y1 - y0).into()))
+    }
+
+    /// Maps a zoomed screen rect back into 1x source pixels rounded outward.
+    #[must_use]
+    pub fn to_source_rect(
+        self,
+        screen: Rectangle<i32, Physical>,
+        size: Size<i32, Physical>,
+    ) -> Option<Rectangle<i32, Physical>> {
+        if screen.is_empty() || size.w <= 0 || size.h <= 0 {
+            return None;
+        }
+        let x0 = (self.origin.x + f64::from(screen.loc.x) / self.zoom)
+            .floor()
+            .clamp(0.0, f64::from(size.w)) as i32;
+        let y0 = (self.origin.y + f64::from(screen.loc.y) / self.zoom)
+            .floor()
+            .clamp(0.0, f64::from(size.h)) as i32;
+        let x1 = (self.origin.x + f64::from(screen.loc.x + screen.size.w) / self.zoom)
+            .ceil()
+            .clamp(0.0, f64::from(size.w)) as i32;
+        let y1 = (self.origin.y + f64::from(screen.loc.y + screen.size.h) / self.zoom)
+            .ceil()
+            .clamp(0.0, f64::from(size.h)) as i32;
+        (x1 > x0 && y1 > y0).then(|| Rectangle::new((x0, y0).into(), (x1 - x0, y1 - y0).into()))
+    }
+
+    /// Maps a 1x pixel coordinate to its zoomed screen pixel coordinate.
+    #[must_use]
+    pub fn to_screen_pixel(
+        self,
+        pixel: Point<i32, Physical>,
+        size: Size<i32, Physical>,
+    ) -> Point<i32, Physical> {
+        let sx = (((f64::from(pixel.x) + 0.5) - self.origin.x) * self.zoom).floor() as i32;
+        let sy = (((f64::from(pixel.y) + 0.5) - self.origin.y) * self.zoom).floor() as i32;
+        Point::from((
+            sx.clamp(0, (size.w - 1).max(0)),
+            sy.clamp(0, (size.h - 1).max(0)),
+        ))
+    }
+
+    #[must_use]
+    pub fn camera_matrix(self) -> Mat3 {
+        let zoom = self.zoom as f32;
+        Mat3::from(Affine2::from_cols_array(&[
+            zoom,
+            0.0,
+            0.0,
+            zoom,
+            -(self.origin.x as f32) * zoom,
+            -(self.origin.y as f32) * zoom,
+        ]))
+    }
+}
+
 /// Draws `drawn` into `frame`, an output `size` large turned by
 /// `transform`, cleared to `clear` where no element covers it opaque.
 ///
@@ -41,10 +163,29 @@ pub fn draw(
     transform: Transform,
     clear: [f32; 4],
 ) -> Result<(), VulkanError> {
+    draw_view(frame, drawn, size, transform, clear, None)
+}
+
+/// Draws `drawn` into `frame` through optional magnified `view`.
+///
+/// # Errors
+/// When the GPU fails to take a draw.
+pub fn draw_view(
+    frame: &mut vulkan::Frame<'_>,
+    drawn: &Drawn<'_, Texture>,
+    size: Size<i32, Physical>,
+    transform: Transform,
+    clear: [f32; 4],
+    view: Option<View>,
+) -> Result<(), VulkanError> {
     // Each damaged pixel is cleared or drawn opaque before anything is
     // blended over it.
     within_drawn(frame, &drawn.damage, size, transform);
-    let projection = projection(size, transform);
+    let base_projection = projection(size, transform);
+    let projection = match view {
+        Some(view) => base_projection * view.camera_matrix(),
+        None => base_projection,
+    };
     let cleared = instances(&drawn.clear, size, (0, 0));
     if !cleared.is_empty() {
         frame.solid(affine(projection), &cleared, clear, false);
@@ -65,11 +206,12 @@ fn draw_frame<'r>(
     size: Size<i32, Physical>,
     transform: Transform,
     clear: [f32; 4],
+    view: Option<View>,
 ) -> Result<vulkan::Frame<'r>, VulkanError> {
     let mut tracker = Tracker::default();
-    let drawn = tracker.frame(elements, size, 0, clear);
+    let drawn = tracker.frame_view(elements, size, 0, clear, view);
     let mut frame = renderer.frame(target, target.size())?;
-    draw(&mut frame, &drawn, size, transform, clear)?;
+    draw_view(&mut frame, &drawn, size, transform, clear, view)?;
     Ok(frame)
 }
 
@@ -88,7 +230,23 @@ pub fn draw_into(
     transform: Transform,
     clear: [f32; 4],
 ) -> Result<Ended, VulkanError> {
-    draw_frame(renderer, target, elements, size, transform, clear)?.finish()
+    draw_frame(renderer, target, elements, size, transform, clear, None)?.finish()
+}
+
+/// Draws `elements` into `target` through optional magnified `view`.
+///
+/// # Errors
+/// When the GPU fails to take a draw.
+pub fn draw_into_view(
+    renderer: &mut Renderer,
+    target: &Texture,
+    elements: Vec<Element<Texture>>,
+    size: Size<i32, Physical>,
+    transform: Transform,
+    clear: [f32; 4],
+    view: Option<View>,
+) -> Result<Ended, VulkanError> {
+    draw_frame(renderer, target, elements, size, transform, clear, view)?.finish()
 }
 
 /// Records `elements`, topmost first, into all of `target` from nothing, as
@@ -106,7 +264,7 @@ pub fn record_into(
     transform: Transform,
     clear: [f32; 4],
 ) -> Result<(), VulkanError> {
-    draw_frame(renderer, target, elements, size, transform, clear)?.record()
+    draw_frame(renderer, target, elements, size, transform, clear, None)?.record()
 }
 
 /// Draws all of `target` with `shader`, from all of `from` when it samples
@@ -1431,5 +1589,31 @@ mod tests {
             scale_rect(rect(10, 20, 30, 40), to, to),
             Some((rect(10, 20, 30, 40), true))
         );
+    }
+
+    #[test]
+    fn view_camera_maps_viewport_corners_for_every_transform() {
+        let shown = Size::<i32, Physical>::new(200, 100);
+        let view = View::normalized((50.0, 25.0).into(), 2.0, shown).expect("2x view");
+        assert_eq!(View::normalized((0.0, 0.0).into(), 1.0, shown), None);
+
+        for transform in Transform::ALL {
+            let zoomed = projection(shown, transform) * view.camera_matrix();
+            let plain = projection(shown, transform);
+            // Viewport corners in source space map to full output corners in clip space.
+            for ((src_x, src_y), (dst_x, dst_y)) in [
+                ((50.0, 25.0), (0.0, 0.0)),
+                ((150.0, 25.0), (200.0, 0.0)),
+                ((50.0, 75.0), (0.0, 100.0)),
+                ((150.0, 75.0), (200.0, 100.0)),
+            ] {
+                let got = zoomed * Vec3::new(src_x, src_y, 1.0);
+                let expected = plain * Vec3::new(dst_x, dst_y, 1.0);
+                assert!(
+                    (got - expected).length() < 1e-4,
+                    "transform {transform:?}: got {got:?} expected {expected:?}"
+                );
+            }
+        }
     }
 }

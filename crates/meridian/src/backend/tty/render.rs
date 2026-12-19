@@ -380,22 +380,13 @@ impl Tty {
         let waits = vrr_signal_waits(following, screen.wanted.vrr, screen.signal_changed())
             && game.is_some()
             && game == screen.game
-            && !ctx.animating;
+            && !ctx.animating
+            && shell.loupe_view(&screen.output, frame.at).is_none();
         let unchanged = waits && !frame.scene_changed;
-        if frame.scene_changed {
-            screen.next_picture.fill_from(&frame.painted);
-        }
-        let held = (waits && !unchanged).then(|| {
-            screen.held(
-                ctx.now,
-                frame.period,
-                &screen.next_picture,
-                shell.desktop.full_rate_pointer,
-            )
-        });
+        let held = plan_vrr_hold(screen, shell, ctx.now, &frame, waits, unchanged);
         let free = !screen.queued;
         let drew = ctx.logging.then(|| drew(&frame.painted.elements));
-        let action = if let Some((due, reason)) = held.flatten() {
+        let action = if let Some((due, reason)) = held {
             self.held = Some(self.held.map_or(due, |held| held.min(due)));
             screen.hold = Some(reason);
             log_screen_hold(
@@ -695,6 +686,65 @@ pub(super) fn select_frame_elements(
     }
 }
 
+fn plan_vrr_hold(
+    screen: &mut Screen,
+    shell: &Shell,
+    now: Instant,
+    frame: &PaintedFrame,
+    waits: bool,
+    unchanged: bool,
+) -> Option<(Instant, &'static str)> {
+    if frame.scene_changed {
+        screen.next_picture.fill_from(&frame.painted);
+    }
+    if waits && !unchanged {
+        screen.held(
+            now,
+            frame.period,
+            &screen.next_picture,
+            shell.desktop.full_rate_pointer,
+        )
+    } else {
+        None
+    }
+}
+
+fn try_queue_ahead(
+    screen: &mut Screen,
+    device: &kms::Device,
+    gpu: &mut Gpu,
+    painted: &mut crate::render::Painted,
+    plan: QueuePlan,
+) -> Option<QueuedFrame> {
+    let ahead_cursor = screen.plan_ahead_cursor(painted)?;
+    let on_plane = matches!(ahead_cursor, super::screen::CursorShown::At(..));
+    let cursor = (!painted.cursor.is_empty()).then_some(!on_plane);
+    let keep_painted = !screen.captures.is_empty() || plan.free;
+    let elements = select_frame_elements(painted, on_plane, keep_painted);
+    if screen.covering(device, &elements).is_some() {
+        return None;
+    }
+    let placed = Some(Instant::now());
+    let drawing = Drawing {
+        at: plan.at,
+        cursor,
+    };
+    screen
+        .queue_ahead(
+            gpu,
+            elements,
+            plan.clear,
+            plan.logging,
+            drawing,
+            ahead_cursor,
+            None,
+        )
+        .then_some(QueuedFrame {
+            direct: false,
+            placed,
+        })
+}
+
 fn queue_screen_frame(
     screen: &mut Screen,
     device: &kms::Device,
@@ -706,44 +756,32 @@ fn queue_screen_frame(
     if plan.unchanged {
         return None;
     }
-    let mut placed = None;
+    let view = shell.loupe_view(&screen.output, plan.at);
     if plan.has_ahead
-        && let Some(ahead_cursor) = screen.plan_ahead_cursor(painted)
+        && view.is_none()
+        && let Some(queued) = try_queue_ahead(screen, device, gpu, painted, plan)
     {
-        let on_plane = matches!(ahead_cursor, super::screen::CursorShown::At(..));
-        let cursor = (!painted.cursor.is_empty()).then_some(!on_plane);
-        let keep_painted = !screen.captures.is_empty() || plan.free;
-        let elements = select_frame_elements(painted, on_plane, keep_painted);
-        if screen.covering(device, &elements).is_none() {
-            placed = Some(Instant::now());
-            let drawing = Drawing {
-                at: plan.at,
-                cursor,
-            };
-            if screen.queue_ahead(
-                gpu,
-                elements,
-                plan.clear,
-                plan.logging,
-                drawing,
-                ahead_cursor,
-            ) {
-                return Some(QueuedFrame {
-                    direct: false,
-                    placed,
-                });
-            }
-        }
+        return Some(queued);
     }
     if !plan.free {
         return None;
     }
-    let on_plane = screen.place_cursor(device, gpu, painted);
+    let mut placed = None;
+    let on_plane = if view.is_some() {
+        screen.hide_cursor_plane();
+        false
+    } else {
+        screen.place_cursor(device, gpu, painted)
+    };
     let cursor = (!painted.cursor.is_empty()).then_some(!on_plane);
     let elements = select_frame_elements(painted, on_plane, !screen.captures.is_empty());
     // A window covering the display is shown as it is where the
     // card takes its buffer, and drawn where it does not.
-    let shown = match screen.covering(device, &elements) {
+    let shown = match view
+        .is_none()
+        .then(|| screen.covering(device, &elements))
+        .flatten()
+    {
         Some(element) => {
             let tearing = shell.tearing(&screen.output);
             screen.submitted = None;
@@ -763,14 +801,22 @@ fn queue_screen_frame(
         screen.assign_overlays(
             device,
             &mut elements,
-            !shell.desktop.overlay_planes_off && screen.captured.is_none(),
+            view.is_none() && !shell.desktop.overlay_planes_off && screen.captured.is_none(),
         );
         placed = Some(Instant::now());
         let drawing = Drawing {
             at: plan.at,
             cursor,
         };
-        let ok = screen.queue(gpu, device, elements, plan.clear, plan.logging, drawing);
+        let ok = screen.queue(
+            gpu,
+            device,
+            elements,
+            plan.clear,
+            plan.logging,
+            drawing,
+            view,
+        );
         if !ok && on_plane && screen.is_failing() && screen.cursor_shown() {
             // Cursor-plane placement was rejected by the card; fall back to compositing it.
             screen.disable_cursor_plane();
@@ -785,6 +831,7 @@ fn queue_screen_frame(
                 plan.clear,
                 plan.logging,
                 fallback,
+                view,
             );
         }
         ok
@@ -857,12 +904,17 @@ fn hand_out_screen_captures(
     at: Instant,
     painted: &crate::render::Painted,
 ) {
-    gpu.hand_out_drawn(
-        &mut screen.captures,
-        &screen.frames,
-        &screen.target,
-        shell.blacks_out(&screen.output),
-    );
+    if screen
+        .frames
+        .matches_view(shell.loupe_view(&screen.output, at))
+    {
+        gpu.hand_out_drawn(
+            &mut screen.captures,
+            &screen.frames,
+            &screen.target,
+            shell.blacks_out(&screen.output),
+        );
+    }
     gpu.hand_out(
         &mut screen.captures,
         &screen.output,

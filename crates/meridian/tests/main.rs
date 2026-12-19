@@ -49,6 +49,7 @@ mod protocols;
 mod requests;
 mod rotation;
 mod scratchpad;
+mod screen_loupe;
 mod screen_time;
 mod session;
 mod settings;

@@ -75,6 +75,10 @@ impl Screen {
     /// Draws what changed into a free buffer and queues it, with what
     /// changed of the signal and of the cursor on its plane; whether what
     /// the display shows changes.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "frame queue inputs carry display, scene, clear color, and viewport"
+    )]
     pub fn queue(
         &mut self,
         gpu: &mut Gpu,
@@ -83,6 +87,7 @@ impl Screen {
         clear: [f32; 4],
         logging: bool,
         drawing: Drawing,
+        view: Option<scene::View>,
     ) -> bool {
         let signal_changed = self.committed.as_ref() != Some(&self.wanted);
         let cursor_moves = self.moves_cursor(drawing.at);
@@ -101,10 +106,10 @@ impl Screen {
             transform.transform_size(Size::from((width.cast_signed(), height.cast_signed())));
         let drawn = if from_client || self.modeset() {
             self.damage
-                .slot_frame(elements, size, slot, age == 0, clear)
+                .slot_frame_view(elements, size, slot, age == 0, clear, view)
         } else {
             self.damage
-                .changed_slot_frame(elements, size, slot, age == 0, clear)
+                .changed_slot_frame_view(elements, size, slot, age == 0, clear, view)
         };
         let changed = !drawn.is_empty();
         (self.submitted, self.ticket) = (None, None);
@@ -114,9 +119,16 @@ impl Screen {
             return false;
         }
         let ended = if changed {
-            let Some(ended) =
-                render_drawn(gpu, &self.output, &target, &drawn, size, transform, clear)
-            else {
+            let Some(ended) = render_drawn(
+                gpu,
+                &self.output,
+                &target,
+                &drawn,
+                size,
+                transform,
+                clear,
+                view,
+            ) else {
                 self.damage.reset();
                 return false;
             };
@@ -163,6 +175,7 @@ impl Screen {
                 }
                 if changed || from_client {
                     self.keep_frame(&target, drawing, from_client, transform);
+                    self.frames.set_view(view);
                 }
                 self.torn = false;
                 self.proven = true;
@@ -220,6 +233,10 @@ impl Screen {
     /// Draws what changed into a free buffer for the refresh after the one
     /// a frame is queued for, to be committed once that one is shown:
     /// whether there was anything to draw.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "ahead-draw inputs mirror queue inputs with cursor state"
+    )]
     pub(crate) fn queue_ahead(
         &mut self,
         gpu: &mut Gpu,
@@ -228,6 +245,7 @@ impl Screen {
         logging: bool,
         drawing: Drawing,
         cursor: CursorShown,
+        view: Option<scene::View>,
     ) -> bool {
         let Some((slot, age)) = self.swapchain.as_ref().and_then(Swapchain::acquire) else {
             return false;
@@ -239,15 +257,23 @@ impl Screen {
         let (width, height) = target.size();
         let size =
             transform.transform_size(Size::from((width.cast_signed(), height.cast_signed())));
-        let drawn = self
-            .damage
-            .changed_slot_frame(elements, size, slot, age == 0, clear);
+        let drawn =
+            self.damage
+                .changed_slot_frame_view(elements, size, slot, age == 0, clear, view);
         if drawn.is_empty() {
             return false;
         }
         (self.areas, self.largest) = logging.then(|| picture::logged(&drawn)).unzip();
-        let Some(ended) = render_drawn(gpu, &self.output, &target, &drawn, size, transform, clear)
-        else {
+        let Some(ended) = render_drawn(
+            gpu,
+            &self.output,
+            &target,
+            &drawn,
+            size,
+            transform,
+            clear,
+            view,
+        ) else {
             self.damage.reset();
             return false;
         };
@@ -307,6 +333,7 @@ impl Screen {
             Ok(()) => {
                 swapchain.queue_ahead();
                 self.keep_frame(&ahead.target, ahead.drawing, false, ahead.transform);
+                self.frames.set_view(None);
                 self.flip = ahead.flip;
                 self.feedback = ahead.feedback;
                 self.note_game(ahead.game, Instant::now());
@@ -328,6 +355,10 @@ impl Screen {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "passes target, planned frame, geometry, clear color, and viewport to draw"
+)]
 fn render_drawn(
     gpu: &mut Gpu,
     output: &Output,
@@ -336,13 +367,14 @@ fn render_drawn(
     size: Size<i32, Physical>,
     transform: Transform,
     clear: [f32; 4],
+    view: Option<scene::View>,
 ) -> Option<vulkan::Ended> {
     let (width, height) = target.size();
     let rendered = gpu
         .renderer
         .frame(target, (width, height))
         .and_then(|mut frame| {
-            scene::draw(&mut frame, drawn, size, transform, clear)?;
+            scene::draw_view(&mut frame, drawn, size, transform, clear, view)?;
             frame.finish()
         });
     match rendered {
