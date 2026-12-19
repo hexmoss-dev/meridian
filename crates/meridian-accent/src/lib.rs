@@ -183,18 +183,20 @@ pub struct IconTones {
 }
 
 /// The icon tones of `color`'s hue, each at its lightness in Oklab with a
-/// share of `color`'s chroma.
+/// calm satin chroma scaled from `color`'s chroma.
 pub fn icon_tones(color: u32) -> IconTones {
     let (_, chroma, hue) = Oklab::of(color).lch();
-    let tone = |lightness: f32, share: f32| Oklab::in_gamut(lightness, chroma * share, hue);
+    let strength = (chroma / 0.11).min(0.94);
+    let tone =
+        |lightness: f32, max_chroma: f32| Oklab::in_gamut(lightness, max_chroma * strength, hue);
     IconTones {
-        deep: tone(0.50, 0.9),
-        base: tone(0.63, 1.0),
-        light: tone(0.79, 0.55),
-        page: tone(0.86, 0.38),
-        fold: tone(0.74, 0.55),
-        pale: tone(0.95, 0.18),
-        ink: tone(0.44, 1.0),
+        deep: tone(0.49, 0.068),
+        base: tone(0.60, 0.078),
+        light: tone(0.71, 0.064),
+        page: tone(0.90, 0.017),
+        fold: tone(0.80, 0.034),
+        pale: tone(0.91, 0.022),
+        ink: tone(0.36, 0.054),
     }
 }
 
@@ -646,8 +648,8 @@ mod tests {
             tones.ink,
             tones.deep,
             tones.base,
-            tones.fold,
             tones.light,
+            tones.fold,
             tones.page,
             tones.pale,
         ];

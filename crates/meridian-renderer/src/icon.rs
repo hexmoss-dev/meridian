@@ -83,7 +83,7 @@ rect[width], circle[r], ellipse[rx], path[d], polygon[points], polyline[points] 
 /// How the parts of a full-color icon marked as the accent's are drawn,
 /// over the color the file gives them: `accent` for the front of a body,
 /// `accent-deep` and the other tones of the accent's hue for the rest, each
-/// with a `-stroke` class for lines.
+/// with `-stroke` for lines and `-stop` for gradient stops.
 pub fn accent_sheet(accent: u32) -> String {
     let tones = meridian_accent::icon_tones(accent);
     [
@@ -99,7 +99,9 @@ pub fn accent_sheet(accent: u32) -> String {
     .fold(String::new(), |mut sheet, (class, tone)| {
         let _ = writeln!(
             sheet,
-            ".{class} {{ fill: #{tone:06x} !important; }}\n.{class}-stroke {{ stroke: #{tone:06x} !important; }}"
+            ".{class} {{ fill: #{tone:06x} !important; }}\n\
+             .{class}-stroke {{ stroke: #{tone:06x} !important; }}\n\
+             .{class}-stop {{ stop-color: #{tone:06x} !important; }}"
         );
         sheet
     })
@@ -1360,6 +1362,23 @@ mod tests {
         );
         std::fs::remove_file(&file).expect("the icon removed");
         std::fs::remove_file(&plain).expect("the other removed");
+    }
+
+    #[test]
+    fn a_full_colour_icons_accent_gradient_stops_recolour() {
+        let file = svg(concat!(
+            r##"<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1">"##,
+            r##"<stop offset="0%" class="accent-deep-stop" stop-color="#3584e4"/>"##,
+            r##"<stop offset="100%" class="accent-deep-stop" stop-color="#3584e4"/>"##,
+            r##"</linearGradient></defs><rect width="16" height="16" fill="url(#g)"/>"##,
+        ));
+        let (picture, accented) = drawn(&file, (16, 16), false, 0x00ff00).expect("drawn");
+        let colours = pixels(picture);
+        std::fs::remove_file(&file).expect("the icon removed");
+        assert!(accented);
+        let deep = meridian_accent::icon_tones(0x00ff00).deep;
+        let expected = [(deep >> 16) as u8, (deep >> 8) as u8, deep as u8, 255];
+        assert_eq!(&colours[..4], expected, "gradient stop follows accent-deep");
     }
 
     #[test]
