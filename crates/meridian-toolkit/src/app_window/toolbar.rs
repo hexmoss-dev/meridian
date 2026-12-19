@@ -179,6 +179,16 @@ impl<M: Clone + 'static> Chrome<'_, M> {
 
     #[track_caller]
     pub(super) fn info_top(&self, floating: bool, away: &Sink<M>) -> Option<View<M>> {
+        let flush_inset = if self.window.floating_sidebar() {
+            0.0
+        } else {
+            self.window.inset()
+        };
+        let margins = Insets {
+            top: flush_inset,
+            right: PANEL_SIDES + flush_inset,
+            ..Insets::default()
+        };
         if let Some(end) = self
             .end_on_info
             .then(|| self.circles(&self.window.layout.end, Backdrop::Flat(None)))
@@ -187,10 +197,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             return Some(
                 self.as_window_handle(
                     crate::row![empty().expand_width(), end]
-                        .margin(Insets {
-                            right: PANEL_SIDES,
-                            ..Insets::default()
-                        })
+                        .margin(margins)
                         .min_size(0.0, navigation::capsule_height()),
                 ),
             );
@@ -201,10 +208,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
                 .key("info-close");
             self.as_window_handle(
                 crate::row![empty().expand_width(), close]
-                    .margin(Insets {
-                        right: PANEL_SIDES,
-                        ..Insets::default()
-                    })
+                    .margin(margins)
                     .min_size(0.0, navigation::capsule_height()),
             )
         })
@@ -326,10 +330,20 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             .spacing(TOOLBAR_SPACING)
             .into(),
         };
+        let flush_inset = if self.window.floating_sidebar() {
+            0.0
+        } else {
+            self.window.inset()
+        };
         Some(
             self.as_window_handle(
-                top.margin(Insets::x(PANEL_SIDES))
-                    .min_size(0.0, navigation::capsule_height()),
+                top.margin(Insets {
+                    top: flush_inset,
+                    right: PANEL_SIDES,
+                    bottom: 0.0,
+                    left: PANEL_SIDES + flush_inset,
+                })
+                .min_size(0.0, navigation::capsule_height()),
             )
             .key("panel-top"),
         )

@@ -359,6 +359,8 @@ struct Sided {
     info: bool,
     corner_scale: f32,
     shadows: bool,
+    floating_sidebar: bool,
+    scheme: meridian_toolkit::style::Scheme,
     open: bool,
     new: u32,
     side_pressed: u32,
@@ -378,8 +380,10 @@ impl App for Sided {
 
     fn choices(&self, session: Choices) -> Choices {
         Choices {
+            scheme: self.scheme,
             corner_scale: self.corner_scale,
             shadows: self.shadows,
+            floating_sidebar: self.floating_sidebar,
             ..session
         }
     }
@@ -411,6 +415,8 @@ struct SidedConfig {
     info: bool,
     corner_scale: f32,
     shadows: bool,
+    floating_sidebar: bool,
+    scheme: meridian_toolkit::style::Scheme,
     touchscreen: bool,
 }
 
@@ -429,6 +435,8 @@ fn sided_touched(check: impl FnOnce(&meridian_testing::Compositor, &Running<Wind
             info: false,
             corner_scale: 1.0,
             shadows: false,
+            floating_sidebar: true,
+            scheme: meridian_toolkit::style::Scheme::Light,
             touchscreen: true,
         },
         check,
@@ -447,6 +455,8 @@ fn sided_rounded(
             info,
             corner_scale,
             shadows: false,
+            floating_sidebar: true,
+            scheme: meridian_toolkit::style::Scheme::Light,
             touchscreen: false,
         },
         check,
@@ -460,6 +470,8 @@ fn sided_shadowed(check: impl FnOnce(&meridian_testing::Compositor, &Running<Win
             info: false,
             corner_scale: 1.0,
             shadows: true,
+            floating_sidebar: true,
+            scheme: meridian_toolkit::style::Scheme::Light,
             touchscreen: false,
         },
         check,
@@ -483,6 +495,8 @@ fn sided_in(
                 info: config.info,
                 corner_scale: config.corner_scale,
                 shadows: config.shadows,
+                floating_sidebar: config.floating_sidebar,
+                scheme: config.scheme,
                 open: true,
                 new: 0,
                 side_pressed: 0,
@@ -1580,4 +1594,90 @@ fn scrolled_section_cards_cast_unclipped_side_and_bottom_shadows() {
         );
     })
     .expect("on_loop");
+}
+
+#[test]
+fn flush_sidebar_docks_edge_to_edge_without_shadow_and_floats_over_narrow_window() {
+    use meridian_toolkit::style::Scheme;
+
+    for scheme in [Scheme::Light, Scheme::Dark] {
+        sided_in(
+            SidedConfig {
+                list: false,
+                info: false,
+                corner_scale: 1.5,
+                shadows: true,
+                floating_sidebar: false,
+                scheme,
+                touchscreen: false,
+            },
+            |compositor, app| {
+                let id = compositor.windows()[0].id;
+                let at = compositor.window(id);
+                let y = at.y + 300;
+                run_until("flush sidebar fills left edge", || {
+                    blue(compositor.screenshot().pixel(at.x + 1, y))
+                });
+                compositor.settle();
+                let image = compositor.screenshot();
+                assert!(
+                    blue(image.pixel(at.x + 1, at.y + 60)),
+                    "{scheme:?}: flush sidebar must reach top edge without inset"
+                );
+                let edge = (at.x + 100..at.x + at.width)
+                    .find(|&x| !blue(image.pixel(x, y)))
+                    .expect("flush sidebar inner edge");
+                let light = |x: i32| image.pixel(x, y).iter().map(|&c| u32::from(c)).sum::<u32>();
+                assert!(
+                    light(edge + 3).abs_diff(light(edge + 60)) <= 2,
+                    "{scheme:?}: flush docked sidebar must not cast shadow onto page (near={}, far={})",
+                    light(edge + 3),
+                    light(edge + 60)
+                );
+
+                compositor.tap("F9");
+                run_until("flush sidebar hidden", || {
+                    green(compositor.screenshot().pixel(at.x + 1, y))
+                });
+                compositor.tap("F9");
+                run_until("flush sidebar shown again", || {
+                    blue(compositor.screenshot().pixel(at.x + 1, y))
+                });
+
+                compositor.resize_window(id, 560, 600);
+                run_until("narrow", || app.with(|shown| shown.app().narrow.get()));
+                let at = compositor.window(id);
+                let y = at.y + 300;
+                run_until("narrow hides flush sidebar", || {
+                    green(compositor.screenshot().pixel(at.x + 100, y))
+                });
+                compositor.tap("F9");
+                run_until("narrow flush drawer opens at left edge", || {
+                    blue(compositor.screenshot().pixel(at.x + 1, y))
+                });
+                compositor.settle();
+                let narrow_img = compositor.screenshot();
+                let narrow_edge = (at.x + 100..at.x + at.width)
+                    .find(|&x| !blue(narrow_img.pixel(x, y)))
+                    .expect("narrow drawer edge");
+                let narrow_light = |x: i32| {
+                    narrow_img
+                        .pixel(x, y)
+                        .iter()
+                        .map(|&c| u32::from(c))
+                        .sum::<u32>()
+                };
+                assert!(
+                    narrow_light(narrow_edge + 3) + 3 <= narrow_light(narrow_edge + 40),
+                    "{scheme:?}: narrow flush drawer must cast card shadow onto scrim (near={}, far={})",
+                    narrow_light(narrow_edge + 3),
+                    narrow_light(narrow_edge + 40)
+                );
+                compositor.click(at.x + at.width - 20, y);
+                run_until("clicking scrim dismisses narrow flush drawer", || {
+                    green(compositor.screenshot().pixel(at.x + 100, y))
+                });
+            },
+        );
+    }
 }

@@ -264,6 +264,9 @@ pub struct Choices {
     pub density: Density,
     /// Whether submenus slide in inside the same menu card instead of cascading.
     pub inline_submenus: bool,
+    /// Whether sidebars float inset from window edges (`true`) or dock flush
+    /// full-height against the window edge (`false`).
+    pub floating_sidebar: bool,
 }
 
 impl Choices {
@@ -292,6 +295,7 @@ impl Choices {
             simple_corners: false,
             density: Density::Default,
             inline_submenus: false,
+            floating_sidebar: true,
             ..self
         }
     }
@@ -315,6 +319,7 @@ impl Default for Choices {
             shadows: true,
             density: Density::Default,
             inline_submenus: false,
+            floating_sidebar: true,
         }
     }
 }
@@ -645,6 +650,9 @@ pub struct Style {
     pub density: Density,
     /// Whether submenus slide in inside the same menu card instead of cascading.
     pub inline_submenus: bool,
+    /// Whether sidebars float inset from window edges (`true`) or dock flush
+    /// full-height against the window edge (`false`).
+    pub floating_sidebar: bool,
     glass_clarity: f32,
     glass_tint: f32,
 }
@@ -756,6 +764,7 @@ impl Style {
             shadows_enabled: choices.shadows,
             density: choices.density,
             inline_submenus: choices.inline_submenus,
+            floating_sidebar: choices.floating_sidebar,
         }
     }
 
