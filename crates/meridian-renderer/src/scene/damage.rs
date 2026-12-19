@@ -14,7 +14,7 @@ use std::{
 
 use crate::geometry::{Physical, Rectangle, Size};
 
-use super::{Element, Held, Id, Image};
+use super::{Element, Held, Id, Image, View};
 
 /// The most frames back a buffer's age is followed; an older buffer is
 /// drawn whole.
@@ -81,6 +81,7 @@ pub struct Tracker<T> {
     slots: Vec<Option<Vec<Rect>>>,
     size: Option<Size<i32, Physical>>,
     clear: Option<[u32; 4]>,
+    view: Option<[u64; 3]>,
     instances: Map<Id, u32>,
     next_shown: Vec<Shown>,
     opaque_scratch: Vec<Rect>,
@@ -103,6 +104,7 @@ impl<T> Default for Tracker<T> {
             slots: Vec::new(),
             size: None,
             clear: None,
+            view: None,
             instances: Map::default(),
             next_shown: Vec::new(),
             opaque_scratch: Vec::new(),
@@ -163,7 +165,19 @@ impl<T: Image> Tracker<T> {
         age: usize,
         clear: [f32; 4],
     ) -> Drawn<'_, T> {
-        self.plan(elements, size, age, clear, true)
+        self.plan(elements, size, age, clear, None, true)
+    }
+
+    /// Like [`Self::frame`], planning for optional magnified `view`.
+    pub fn frame_view(
+        &mut self,
+        elements: Vec<Element<T>>,
+        size: Size<i32, Physical>,
+        age: usize,
+        clear: [f32; 4],
+        view: Option<View>,
+    ) -> Drawn<'_, T> {
+        self.plan(elements, size, age, clear, view, true)
     }
 
     /// The same, but nothing to draw when nothing changed since the last
@@ -176,7 +190,19 @@ impl<T: Image> Tracker<T> {
         age: usize,
         clear: [f32; 4],
     ) -> Drawn<'_, T> {
-        self.plan(elements, size, age, clear, false)
+        self.plan(elements, size, age, clear, None, false)
+    }
+
+    /// Like [`Self::changed_frame`], planning for optional magnified `view`.
+    pub fn changed_frame_view(
+        &mut self,
+        elements: Vec<Element<T>>,
+        size: Size<i32, Physical>,
+        age: usize,
+        clear: [f32; 4],
+        view: Option<View>,
+    ) -> Drawn<'_, T> {
+        self.plan(elements, size, age, clear, view, false)
     }
 
     /// Plans a frame into swapchain `slot` (with `fresh` true when the slot
@@ -190,7 +216,20 @@ impl<T: Image> Tracker<T> {
         fresh: bool,
         clear: [f32; 4],
     ) -> Drawn<'_, T> {
-        self.plan_slot(elements, size, slot, fresh, clear, true)
+        self.plan_slot(elements, size, slot, fresh, clear, None, true)
+    }
+
+    /// Like [`Self::slot_frame`], planning for optional magnified `view`.
+    pub fn slot_frame_view(
+        &mut self,
+        elements: Vec<Element<T>>,
+        size: Size<i32, Physical>,
+        slot: usize,
+        fresh: bool,
+        clear: [f32; 4],
+        view: Option<View>,
+    ) -> Drawn<'_, T> {
+        self.plan_slot(elements, size, slot, fresh, clear, view, true)
     }
 
     /// Like [`Self::slot_frame`], returning nothing when nothing changed
@@ -203,9 +242,26 @@ impl<T: Image> Tracker<T> {
         fresh: bool,
         clear: [f32; 4],
     ) -> Drawn<'_, T> {
-        self.plan_slot(elements, size, slot, fresh, clear, false)
+        self.plan_slot(elements, size, slot, fresh, clear, None, false)
     }
 
+    /// Like [`Self::changed_slot_frame`], planning for optional magnified `view`.
+    pub fn changed_slot_frame_view(
+        &mut self,
+        elements: Vec<Element<T>>,
+        size: Size<i32, Physical>,
+        slot: usize,
+        fresh: bool,
+        clear: [f32; 4],
+        view: Option<View>,
+    ) -> Drawn<'_, T> {
+        self.plan_slot(elements, size, slot, fresh, clear, view, false)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "slot frame planning parameters mirror plan_slot"
+    )]
     fn plan_slot(
         &mut self,
         elements: Vec<Element<T>>,
@@ -213,16 +269,21 @@ impl<T: Image> Tracker<T> {
         slot: usize,
         fresh: bool,
         clear: [f32; 4],
+        view: Option<View>,
         catch_up: bool,
     ) -> Drawn<'_, T> {
         let output = Rect::from_size(size);
         let mut damage = self.compared(&elements, output);
         let clear_bits = clear.map(f32::to_bits);
-        if self.size != Some(size) || self.clear != Some(clear_bits) {
+        let view_bits = view.map(View::bits);
+        if self.size != Some(size) || self.clear != Some(clear_bits) || self.view != view_bits {
             damage = vec![output];
             self.slots.clear();
         }
         damage.retain_mut(|rect| rect.intersection(output).map(|on| *rect = on).is_some());
+        if let Some(view) = view {
+            damage = map_to_screen(&damage, view, size);
+        }
         if self.slots.len() <= slot {
             self.slots.resize_with(slot + 1, || None);
         }
@@ -243,7 +304,7 @@ impl<T: Image> Tracker<T> {
             vec![output]
         };
 
-        let held = self.commit_frame(elements, size, clear_bits);
+        let held = self.commit_frame(elements, size, clear_bits, view_bits);
         if total.is_empty() {
             return Drawn {
                 damage: total,
@@ -262,7 +323,7 @@ impl<T: Image> Tracker<T> {
         }
         self.frames.push_front(damage);
         self.frames.truncate(KEPT_FRAMES);
-        self.finish_drawn(total, held)
+        self.finish_drawn_view(total, held, size, view)
     }
 
     fn plan(
@@ -271,15 +332,23 @@ impl<T: Image> Tracker<T> {
         size: Size<i32, Physical>,
         age: usize,
         clear: [f32; 4],
+        view: Option<View>,
         catch_up: bool,
     ) -> Drawn<'_, T> {
         let output = Rect::from_size(size);
         let mut damage = self.compared(&elements, output);
         let clear_bits = clear.map(f32::to_bits);
-        if self.size != Some(size) || self.clear != Some(clear_bits) {
+        let view_bits = view.map(View::bits);
+        let reset =
+            self.size != Some(size) || self.clear != Some(clear_bits) || self.view != view_bits;
+        if reset {
             damage = vec![output];
+            self.frames.clear();
         }
         damage.retain_mut(|rect| rect.intersection(output).map(|on| *rect = on).is_some());
+        if let Some(view) = view {
+            damage = map_to_screen(&damage, view, size);
+        }
         let total = if damage.is_empty() && !catch_up {
             Vec::new()
         } else if age == 0 || self.frames.len() + 1 < age {
@@ -289,7 +358,7 @@ impl<T: Image> Tracker<T> {
             shaped(damage.iter().copied().chain(older).collect(), output)
         };
 
-        let held = self.commit_frame(elements, size, clear_bits);
+        let held = self.commit_frame(elements, size, clear_bits, view_bits);
         if total.is_empty() {
             return Drawn {
                 damage: total,
@@ -300,7 +369,7 @@ impl<T: Image> Tracker<T> {
         }
         self.frames.push_front(damage);
         self.frames.truncate(KEPT_FRAMES);
-        self.finish_drawn(total, held)
+        self.finish_drawn_view(total, held, size, view)
     }
 
     fn commit_frame(
@@ -308,9 +377,11 @@ impl<T: Image> Tracker<T> {
         elements: Vec<Element<T>>,
         size: Size<i32, Physical>,
         clear_bits: [u32; 4],
+        view_bits: Option<[u64; 3]>,
     ) -> Vec<Option<Held>> {
         self.size = Some(size);
         self.clear = Some(clear_bits);
+        self.view = view_bits;
         std::mem::swap(&mut self.last_opaque, &mut self.opaque_scratch);
         self.last = elements;
         let held = self
@@ -329,17 +400,51 @@ impl<T: Image> Tracker<T> {
         held
     }
 
-    fn finish_drawn(&mut self, total: Vec<Rect>, mut held: Vec<Option<Held>>) -> Drawn<'_, T> {
+    fn finish_drawn_view(
+        &mut self,
+        total: Vec<Rect>,
+        held: Vec<Option<Held>>,
+        size: Size<i32, Physical>,
+        view: Option<View>,
+    ) -> Drawn<'_, T> {
+        let Some(view) = view else {
+            return self.finish_drawn(total.clone(), &total, held);
+        };
+        let Some(screen_bounds) = total.into_iter().reduce(Rect::merge) else {
+            return Drawn {
+                damage: Vec::new(),
+                draws: Vec::new(),
+                clear: Vec::new(),
+                held: Vec::new(),
+            };
+        };
+        let Some(source_bounds) = view.to_source_rect(screen_bounds, size) else {
+            return Drawn {
+                damage: Vec::new(),
+                draws: Vec::new(),
+                clear: Vec::new(),
+                held: Vec::new(),
+            };
+        };
+        self.finish_drawn(vec![screen_bounds], &[source_bounds], held)
+    }
+
+    fn finish_drawn(
+        &mut self,
+        damage: Vec<Rect>,
+        plan_over: &[Rect],
+        mut held: Vec<Option<Held>>,
+    ) -> Drawn<'_, T> {
         let draws: Vec<_> = self
             .shown
             .iter()
             .rev()
             .filter_map(|shown| {
-                let over = intersected(&total, &self.visible_pool[shown.visible.clone()]);
+                let over = intersected(plan_over, &self.visible_pool[shown.visible.clone()]);
                 (!over.is_empty()).then_some((shown.at, over))
             })
             .collect();
-        let mut clear = total.clone();
+        let mut clear = plan_over.to_vec();
         Rect::subtract_rects_into(
             &mut clear,
             &mut self.subtract_scratch,
@@ -347,7 +452,7 @@ impl<T: Image> Tracker<T> {
         );
         let last = &self.last;
         Drawn {
-            damage: total,
+            damage,
             held: draws
                 .iter()
                 .filter_map(|(at, _)| held[*at].take())
@@ -483,6 +588,13 @@ impl<T: Image> Tracker<T> {
         damage.extend_from_slice(&self.visible_scratch);
         damage
     }
+}
+
+fn map_to_screen(damage: &[Rect], view: View, size: Size<i32, Physical>) -> Vec<Rect> {
+    damage
+        .iter()
+        .filter_map(|&rect| view.to_screen_rect(rect, size))
+        .collect()
 }
 
 fn reordered<T>(was: &[Option<usize>], elements: &[Element<T>], shown: &[Shown]) -> Vec<Rect> {
@@ -1259,5 +1371,61 @@ mod tests {
         assert_eq!(removed.draws.len(), 1);
         assert_eq!(tracker.visible_pool.len(), 1);
         assert_eq!(tracker.visible_pool.capacity(), pool_cap);
+    }
+
+    #[test]
+    fn tracker_view_tracks_tight_damage_skips_offscreen_and_resets_cleanly() {
+        let mut tracker = Tracker::default();
+        let size = Size::from(SIZE);
+        let inside_id = Id::new();
+        let outside_id = Id::new();
+        let view = View::normalized((25.0, 25.0).into(), 2.0, size).expect("2x centered view");
+
+        let inside = opaque(solid(inside_id, rect(40, 40, 10, 10), 1.0));
+        let outside = opaque(solid(outside_id, rect(0, 0, 10, 10), 0.5));
+        let first = tracker.changed_frame_view(
+            vec![inside.clone(), outside.clone()],
+            size,
+            0,
+            CLEAR,
+            Some(view),
+        );
+        assert_eq!(first.damage, whole());
+        assert_eq!(
+            first.draws.len(),
+            1,
+            "off-viewport element should be culled"
+        );
+
+        // Changing only an element outside the magnified viewport causes zero GPU work.
+        let outside_changed = opaque(solid(outside_id, rect(0, 0, 12, 12), 0.7));
+        let idle = tracker.changed_frame_view(
+            vec![inside.clone(), outside_changed.clone()],
+            size,
+            1,
+            CLEAR,
+            Some(view),
+        );
+        assert!(
+            idle.is_empty(),
+            "off-viewport change should produce empty damage: {:?}",
+            idle.damage
+        );
+
+        // Changing a small element inside the viewport produces tight magnified damage.
+        let inside_moved = opaque(solid(inside_id, rect(42, 40, 10, 10), 1.0));
+        let partial = tracker.changed_frame_view(
+            vec![inside_moved.clone(), outside_changed.clone()],
+            size,
+            1,
+            CLEAR,
+            Some(view),
+        );
+        assert_eq!(partial.damage, [rect(30, 30, 24, 20)]);
+
+        // Resetting back to 1.0x invalidates and redraws full screen cleanly.
+        let reset =
+            tracker.changed_frame_view(vec![inside_moved, outside_changed], size, 1, CLEAR, None);
+        assert_eq!(reset.damage, whole());
     }
 }

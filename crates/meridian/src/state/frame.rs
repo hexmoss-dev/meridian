@@ -170,15 +170,20 @@ impl State {
             && matches!(self.seat.pointer.grab(), None | Some(PointerGrab::Menus))
             && self.shell.drag_icon.is_none()
             && !self.seat.touch.holds_window()
+            && !self.shell.screen_loupe.active()
     }
 
     pub(super) fn pointer_drawn_in_scene(&self) -> bool {
-        if self.shell.pointer == self.pointer_drawn
-            || matches!(
-                self.shell.cursor.shown(),
-                crate::cursor::CursorImage::Hidden
-            )
-        {
+        if self.shell.pointer == self.pointer_drawn {
+            return false;
+        }
+        if self.shell.screen_loupe.active() {
+            return true;
+        }
+        if matches!(
+            self.shell.cursor.shown(),
+            crate::cursor::CursorImage::Hidden
+        ) {
             return false;
         }
         let on_plane = |point| {

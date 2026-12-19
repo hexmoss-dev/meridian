@@ -272,12 +272,17 @@ impl MemoryScreen {
     /// keeps it for the next frame: whether that has to be drawn for it.
     pub fn capture(&mut self, gpu: &mut Gpu, capture: Capture, shell: &Shell) -> bool {
         let mut captures = vec![capture];
-        gpu.hand_out_drawn(
-            &mut captures,
-            &self.frames,
-            &Target::SDR,
-            shell.blacks_out(&self.output),
-        );
+        if self
+            .frames
+            .matches_view(shell.loupe_view(&self.output, Instant::now()))
+        {
+            gpu.hand_out_drawn(
+                &mut captures,
+                &self.frames,
+                &Target::SDR,
+                shell.blacks_out(&self.output),
+            );
+        }
         let left = !captures.is_empty();
         self.captures.append(&mut captures);
         left
@@ -341,49 +346,34 @@ impl MemoryScreen {
         let size =
             transform.transform_size(Size::from((width.cast_signed(), height.cast_signed())));
         let clear = shell.desktop.look.wallpaper.primary;
-        let drawn = self.damage.changed_frame(elements, size, age, clear);
+        let view = shell.loupe_view(&self.output, at);
+        let drawn = self
+            .damage
+            .changed_frame_view(elements, size, age, clear, view);
         let mut ended = None;
         if !drawn.is_empty() {
             let rendered = gpu
                 .renderer
                 .frame(&target, (width, height))
                 .and_then(|mut frame| {
-                    scene::draw(&mut frame, &drawn, size, transform, clear)?;
+                    scene::draw_view(&mut frame, &drawn, size, transform, clear, view)?;
                     frame.finish()
                 });
             match rendered {
                 Ok(finished) => {
-                    let taken_immediately =
-                        self.taker.is_some() && !shell.holds_frames_back(&self.output);
-                    // No commit to a card tells the GPU when a frame for a
-                    // tick is wanted; when an encoder takes it immediately,
-                    // ask the GPU to finish at once instead of waiting for `at`.
-                    if let Some(by) = memory_fence_deadline(now, at, taken_immediately)
-                        && let Some(fence) = finished.sync_file()
-                    {
-                        want_signalled_by(fence, by);
-                    }
-                    ended = Some(finished);
-                    self.images.drawn(index);
                     let cursor = match (cursor, painted.cursor.is_empty()) {
                         (true, true) => None,
                         (cursor, _) => Some(cursor),
                     };
-                    self.frames
-                        .drawn(&target, now, self.damage.last_damage(), cursor, transform);
-                    if !shell.holds_frames_back(&self.output)
-                        && let (Some(taker), Some(ended)) = (&mut self.taker, &ended)
-                    {
-                        taker.next_serial = taker.next_serial.wrapping_add(1);
-                        taker.held[index] = Some(taker.next_serial);
-                        tell_frame(
-                            &taker.resource,
-                            ended.sync_file(),
-                            taker.next_serial,
-                            u32::try_from(index).unwrap_or(0),
-                            clock::of(at),
-                        );
-                    }
+                    self.record_drawn_frame(
+                        &finished,
+                        &target,
+                        index,
+                        (now, at),
+                        (cursor, transform, view),
+                        shell.holds_frames_back(&self.output),
+                    );
+                    ended = Some(finished);
                 }
                 Err(error) => {
                     if !error.is_device_lost() {
@@ -397,7 +387,9 @@ impl MemoryScreen {
             }
         }
         let blacked = shell.blacks_out(&self.output);
-        gpu.hand_out_drawn(&mut self.captures, &self.frames, &Target::SDR, blacked);
+        if self.frames.matches_view(view) {
+            gpu.hand_out_drawn(&mut self.captures, &self.frames, &Target::SDR, blacked);
+        }
         gpu.hand_out(
             &mut self.captures,
             &self.output,
@@ -408,6 +400,45 @@ impl MemoryScreen {
             self.frames.newest(),
         );
         ended
+    }
+
+    fn record_drawn_frame(
+        &mut self,
+        finished: &Ended,
+        target: &Texture,
+        index: usize,
+        (now, at): (Instant, Instant),
+        (cursor, transform, view): (
+            Option<bool>,
+            crate::geometry::Transform,
+            Option<scene::View>,
+        ),
+        holds_frames_back: bool,
+    ) {
+        let taken_immediately = self.taker.is_some() && !holds_frames_back;
+        // No commit to a card tells the GPU when a frame for a
+        // tick is wanted; when an encoder takes it immediately,
+        // ask the GPU to finish at once instead of waiting for `at`.
+        if let Some(by) = memory_fence_deadline(now, at, taken_immediately)
+            && let Some(fence) = finished.sync_file()
+        {
+            want_signalled_by(fence, by);
+        }
+        self.images.drawn(index);
+        self.frames
+            .drawn(target, now, self.damage.last_damage(), cursor, transform);
+        self.frames.set_view(view);
+        if !holds_frames_back && let Some(taker) = &mut self.taker {
+            taker.next_serial = taker.next_serial.wrapping_add(1);
+            taker.held[index] = Some(taker.next_serial);
+            tell_frame(
+                &taker.resource,
+                finished.sync_file(),
+                taker.next_serial,
+                u32::try_from(index).unwrap_or(0),
+                clock::of(at),
+            );
+        }
     }
 }
 

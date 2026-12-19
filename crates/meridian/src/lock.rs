@@ -186,6 +186,7 @@ impl State {
         }
         self.pressed_button = None;
         self.closing_press = None;
+        self.shell.screen_loupe.reset_immediate();
         self.give_input_back(None);
         self.close_overview(None);
         self.close_switcher(false);

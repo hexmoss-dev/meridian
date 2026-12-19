@@ -326,6 +326,7 @@ pub struct Shell {
     /// The bar brought in over a fullscreen window, while it shows.
     pub bar_reveal: Option<crate::bar_reveal::BarReveal>,
     pub text_loupe: crate::text_loupe::TextLoupe,
+    pub screen_loupe: crate::screen_loupe::ScreenLoupe,
     /// The arrow a finger going back from a side draws.
     /// The outputs as they were before the look changed, fading away.
     pub theme_fade: Option<ThemeFade>,
@@ -493,6 +494,7 @@ impl Shell {
             || self.on_screen_keyboard.animating(Instant::now())
             || self.bar_moving(Instant::now())
             || self.text_loupe.animating(Instant::now())
+            || self.screen_loupe.animating(Instant::now())
             || canvases(self)
             || self.theme_fade.is_some()
             || self.curtain.is_some()

@@ -422,8 +422,17 @@ impl State {
         // Over a client holding the shortcuts, Super and the wheel are its,
         // and Super and Control with it go between workspaces.
         let modifiers = self.seat.keyboard.modifier_state();
+        if modifiers.logo && modifiers.ctrl && !self.locked() && !self.desktop_out_of_reach() {
+            self.super_tap = SuperTap::Up;
+            if self.shortcuts_inhibited() && !self.shell.screen_loupe.active() {
+                self.scroll_workspaces(&frame);
+            } else {
+                self.loupe_scroll(&frame);
+            }
+            return;
+        }
         if modifiers.logo
-            && (modifiers.ctrl || !self.shortcuts_inhibited())
+            && !self.shortcuts_inhibited()
             && !self.locked()
             && !self.desktop_out_of_reach()
         {
