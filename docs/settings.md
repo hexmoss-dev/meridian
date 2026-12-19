@@ -50,7 +50,7 @@ system reports the wrong kind, `meridian settings set device device-type tablet`
 
 | Page | Argument | Summary |
 | --- | --- | --- |
-| Search | `search` | Toggles Calculator, open windows, and Settings pages in Search results. |
+| Search | `search` | Toggles Calculator, open windows, and Settings pages in Search results, plus opt-in Sort Apps by Most Used (off by default; clears recorded launch counts when turned off). |
 | Default Apps | `default-apps` | Default apps for links, mail, events, music, videos, pictures, folders, text, and the terminal. |
 | Autostart | `autostart` | Entries started at login. Add installed apps, choose whether each starts normally, minimized, or hidden to its tray icon, set optional launch arguments, and disable system entries for your account. |
 
@@ -139,8 +139,7 @@ screen lock and its delay, locking when switching away, screen time and the
 clipboard history), `screenshots` (where screenshots and
 recordings are saved, how they are compressed and how good recordings
 look, and whether they take in the pointer, the computer's sound and the
-microphone), `search` (calculator, open windows and Settings pages
-found besides the apps), `shortcuts` (each action's shortcuts where they
+microphone), `search` (calculator, open windows, Settings pages, and opt-in sorting of apps by launch frequency), `shortcuts` (each action's shortcuts where they
 differ from those in [shortcuts](shortcuts.md), commands of one's own on
 shortcuts, and the shortcuts apps were allowed), `sound` (the volume keys' step and slider, louder
 than 100%, the sound theme, whether alerts and apps' bells are heard, how

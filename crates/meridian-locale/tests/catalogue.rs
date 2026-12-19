@@ -67,7 +67,7 @@ const DYNAMIC_TR_SITES: &[(&str, usize)] = &[
     ("meridian-shell/src/screenshot/bars.rs", 1),
     ("meridian-shell/src/search.rs", 1),
     ("meridian-shell/src/search_card.rs", 3),
-    ("meridian-shell/src/search_card/browse.rs", 2),
+    ("meridian-shell/src/search_card/browse.rs", 1),
 ];
 
 #[test]

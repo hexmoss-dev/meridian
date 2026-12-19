@@ -435,7 +435,7 @@ pub enum BatteryPercentagePlace {
     Inside,
 }
 
-/// What Search finds besides the apps.
+/// What Search finds besides the apps, and how launcher apps are ordered.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Keys)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Search {
@@ -445,6 +445,9 @@ pub struct Search {
     pub open_windows: bool,
     /// The Settings app's pages, opened where they are found.
     pub settings_pages: bool,
+    /// Orders launcher apps by launch frequency with alphabetical tie-breaking;
+    /// turning off stops recording and clears stored counts.
+    pub sort_by_most_used: bool,
 }
 
 impl Default for Search {
@@ -453,6 +456,7 @@ impl Default for Search {
             sums: true,
             open_windows: true,
             settings_pages: true,
+            sort_by_most_used: false,
         }
     }
 }

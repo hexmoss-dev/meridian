@@ -29,10 +29,7 @@ use meridian_toolkit::{
     },
 };
 
-use self::{
-    browse::Chosen,
-    sections::{Section, Shelf},
-};
+use self::{browse::Chosen, sections::Section};
 use crate::{
     Shell,
     apps::{self, AppChoice, Face},
@@ -118,47 +115,61 @@ type ShownListener = Box<dyn Fn(bool)>;
 pub struct SearchCard {
     app: Running<Card>,
     shown_listener: Rc<RefCell<Option<ShownListener>>>,
+    _following: config::Following,
 }
 
 impl SearchCard {
     /// Registers the shell actions for Search, Show Apps, and Overview-to-Search handoff.
     pub fn install(shell: &Rc<Shell>, application: &crate::actions::Actions) -> Rc<Self> {
         let outputs = shell.display.outputs();
+        let sort_by_most_used = config::get::<groups::Search>().sort_by_most_used;
         let shown_listener: Rc<RefCell<Option<ShownListener>>> = Rc::default();
         let told = Rc::clone(&shown_listener);
+        let app = Running::new(&shell.display, |sender| Card {
+            sender,
+            shell: Rc::clone(shell),
+            application: application.clone(),
+            apps: Vec::new(),
+            usage: Usage::default(),
+            sort_by_most_used,
+            stale: true,
+            outputs,
+            output: None,
+            shown: false,
+            opened: 0,
+            drawn: false,
+            text: String::new(),
+            hits: Rc::default(),
+            listed: false,
+            selected: 0,
+            sight: 0,
+            menu: None,
+            browsing: false,
+            sections: Vec::new(),
+            browse_apps: Vec::new(),
+            chip: None,
+            tile: None,
+            tile_menu: None,
+            dock: None,
+            over_dock: false,
+            shown_listener: told,
+        });
+        let sender = app.sender();
+        if sort_by_most_used {
+            meridian_loop::spawn(async move {
+                sender.send(Message::UsageLoaded(Usage::read().await));
+            });
+        } else {
+            Usage::clear_stored();
+        }
+        let sender = app.sender();
+        let following = config::follow::<groups::Search>(move |search| {
+            sender.send(Message::SortByMostUsed(search.sort_by_most_used));
+        });
         let search = Rc::new(Self {
             shown_listener,
-            app: Running::new(&shell.display, |sender| Card {
-                sender,
-                shell: Rc::clone(shell),
-                application: application.clone(),
-                apps: Vec::new(),
-                usage: Usage::default(),
-                stale: true,
-                outputs,
-                output: None,
-                shown: false,
-                opened: 0,
-                drawn: false,
-                text: String::new(),
-                hits: Rc::default(),
-                listed: false,
-                selected: 0,
-                sight: 0,
-                menu: None,
-                browsing: false,
-                shelves: Vec::new(),
-                chip: None,
-                tile: None,
-                tile_menu: None,
-                dock: None,
-                over_dock: false,
-                shown_listener: told,
-            }),
-        });
-        let sender = search.app.sender();
-        meridian_loop::spawn(async move {
-            sender.send(Message::UsageLoaded(Usage::read().await));
+            app,
+            _following: following,
         });
         let sender = search.app.sender();
         shell
@@ -282,6 +293,7 @@ enum Message {
     TileChose(String, AppChoice),
     Details(String),
     UsageLoaded(Usage),
+    SortByMostUsed(bool),
 }
 
 struct Card {
@@ -290,6 +302,7 @@ struct Card {
     application: crate::actions::Actions,
     apps: Vec<(String, DesktopEntry, Searchable)>,
     usage: Usage,
+    sort_by_most_used: bool,
     stale: bool,
     outputs: Vec<Output>,
     output: Option<String>,
@@ -304,7 +317,8 @@ struct Card {
     sight: u64,
     menu: Option<(usize, f32, f32)>,
     browsing: bool,
-    shelves: Vec<Shelf>,
+    sections: Vec<Section>,
+    browse_apps: Vec<(Section, DesktopEntry)>,
     chip: Option<Section>,
     tile: Option<Chosen>,
     tile_menu: Option<String>,
@@ -417,9 +431,23 @@ impl Card {
         }
     }
 
+    fn record_launch(&mut self, app: &DesktopEntry) {
+        if self.sort_by_most_used {
+            self.usage.remember_started(app);
+            self.sort_browse_apps();
+        }
+    }
+
+    fn sort_browse_apps(&mut self) {
+        sections::sort_apps(
+            &mut self.browse_apps,
+            self.sort_by_most_used.then_some(&self.usage),
+        );
+    }
+
     fn start(&mut self, app: &DesktopEntry) {
         apps::launch(app, false);
-        self.usage.remember_started(app);
+        self.record_launch(app);
     }
 
     fn show(&mut self) {
@@ -471,7 +499,17 @@ impl Card {
 
     fn list_apps(&mut self) {
         let shown = apps::shown();
-        self.shelves = sections::shelved(&shown);
+        self.browse_apps = shown
+            .iter()
+            .map(|app| (Section::of(&app.categories()), app.clone()))
+            .collect();
+        self.sections = sections::present(&self.browse_apps);
+        if let Some(chip) = self.chip
+            && !self.sections.contains(&chip)
+        {
+            self.chip = None;
+        }
+        self.sort_browse_apps();
         self.apps = shown
             .into_iter()
             .map(|app| {
@@ -658,7 +696,7 @@ impl Card {
             }
         };
         if started {
-            self.usage.remember_started(&app);
+            self.record_launch(&app);
             self.done();
         }
     }
@@ -774,7 +812,7 @@ impl Card {
         } else {
             parts.push(self.chips());
             parts.push(line());
-            parts.push(self.shelves_view(frame.columns, frame.tile));
+            parts.push(self.grid_view(frame.columns, frame.tile));
         }
         column(parts)
             .min_size(frame.width, frame.height)
@@ -919,7 +957,23 @@ impl Component for Card {
             Message::TileChose(id, choice) => self.tile_chose(&id, &choice),
             Message::Details(id) => self.show_details(&id),
             Message::UsageLoaded(loaded) => {
-                self.usage.merge_loaded(loaded);
+                if self.sort_by_most_used {
+                    self.usage.merge_loaded(loaded);
+                    self.sort_browse_apps();
+                    if self.finding() {
+                        self.find();
+                    }
+                }
+            }
+            Message::SortByMostUsed(enabled) => {
+                if self.sort_by_most_used == enabled {
+                    return;
+                }
+                self.sort_by_most_used = enabled;
+                if !enabled {
+                    self.usage.clear();
+                }
+                self.sort_browse_apps();
                 if self.finding() {
                     self.find();
                 }
