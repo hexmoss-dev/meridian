@@ -20,17 +20,6 @@ use crate::{
     window::{Window, WindowId, center},
 };
 
-const FIND_TERMINAL: &str = "for terminal in xdg-terminal-exec ptyxis kgx foot alacritty kitty \
-     konsole xterm; do command -v \"$terminal\" >/dev/null && exec \"$terminal\"; done";
-
-fn program_name(command: &str) -> &str {
-    command
-        .split_whitespace()
-        .next()
-        .and_then(|program| program.rsplit('/').next())
-        .unwrap_or("command")
-}
-
 const KEYCODES: std::ops::RangeInclusive<u32> = 8..=767;
 const ABOVE_TAB: u32 = 49;
 const MUTE: u32 = 121;
@@ -394,10 +383,7 @@ impl State {
             Action::SwitchLayout | Action::SwitchLayoutBackward => {
                 self.cycle_layout(action == Action::SwitchLayoutBackward);
             }
-            Action::Terminal => self.spawn_app(
-                &format!("if [ -n \"$TERMINAL\" ]; then exec $TERMINAL; else {FIND_TERMINAL}; fi"),
-                "terminal",
-            ),
+            Action::Terminal => self.spawn_terminal(),
             Action::HomeFolder => self.spawn_app("gio open \"$HOME\"", "home-folder"),
             // A lock daemon already running takes the request over.
             Action::LockScreen => self.spawn("meridian-lock"),
@@ -415,7 +401,7 @@ impl State {
             Action::Home => self.go_home(),
             Action::SwitchWorkspace(target) => self.workspace_shortcut(target, false),
             Action::MoveToWorkspace(target) => self.workspace_shortcut(target, true),
-            Action::Command(command) => self.spawn_app(&command, program_name(&command)),
+            Action::Command(command) => self.spawn_app(&command, Self::program_name(&command)),
             Action::Shell(ShellAction::Search) if self.overview_active() => {
                 self.open_search_from_overview(None);
             }

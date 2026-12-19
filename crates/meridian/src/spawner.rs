@@ -214,6 +214,7 @@ impl Client {
     }
 }
 
+#[derive(Clone)]
 pub struct Spawner {
     jobs: mpsc::Sender<Job>,
 }

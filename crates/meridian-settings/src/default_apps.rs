@@ -1,8 +1,7 @@
 //! Which app opens links, mail, events, music, videos, pictures, folders
 //! and text, as the mimeapps.list files say: a kind's default among the
 //! apps that open it, set for every type of the kind the chosen app
-//! opens. The terminal, while xdg-terminal-exec is what starts one, heads
-//! its list.
+//! opens. The terminal chosen heads xdg-terminals.list.
 
 use meridian_locale::{tr, tr_noop};
 use meridian_toolkit::Widget;
@@ -11,7 +10,6 @@ use std::rc::Rc;
 use meridian_desktop::{
     DesktopEntry, Icon,
     defaults::{self, Associations},
-    entry::find_program,
     mime::Database,
     terminal,
 };
@@ -141,20 +139,30 @@ fn read_all() -> Loaded {
     let installed = meridian_desktop::apps::all();
     let types = Database::load();
     let associations = Associations::load();
+    let lists = terminal::lists();
+    let desktops = meridian_desktop::entry::current_desktops();
+    read_all_in(&installed, &types, &associations, &lists, &desktops)
+}
+
+fn read_all_in(
+    installed: &[DesktopEntry],
+    types: &Database,
+    associations: &Associations,
+    terminal_lists: &[std::path::PathBuf],
+    desktops: &[String],
+) -> Loaded {
     let kinds = KINDS
         .iter()
-        .map(|kind| kind_apps(kind, &installed, &types, &associations))
+        .map(|kind| kind_apps(kind, installed, types, associations))
         .collect();
-    let terminals = find_program("xdg-terminal-exec")
-        .is_some()
-        .then(|| {
-            let terminals: Vec<&DesktopEntry> = installed
-                .iter()
-                .filter(|app| app.shows() && terminal::is_terminal(app))
-                .collect();
-            apps(&terminals, terminal::preferred(&installed, &[]))
-        })
-        .flatten();
+    let candidates: Vec<&DesktopEntry> = installed
+        .iter()
+        .filter(|app| app.shows_on(desktops) && terminal::is_terminal(app))
+        .collect();
+    let terminals = apps(
+        &candidates,
+        terminal::preferred_in(terminal_lists, installed, &[]),
+    );
     Loaded { kinds, terminals }
 }
 
@@ -529,5 +537,81 @@ mod tests {
         let multi = kind_apps(calendar, &multi_apps, &types, &with_user).expect("row present");
         assert_eq!(listed_ids(&multi), [calendar_app.id(), events_app.id()]);
         assert_eq!(multi.chosen, Some(1));
+    }
+
+    fn terminal_entry(id: &str, name: &str) -> DesktopEntry {
+        DesktopEntry::of(
+            id,
+            Path::new("/usr/share/applications").join(id).as_path(),
+            KeyFile::parse(&format!(
+                "[Desktop Entry]\nType=Application\nName={name}\nExec=true\n\
+                 Categories=System;TerminalEmulator;\n"
+            )),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn terminal_picker_shows_without_xdg_terminal_exec() {
+        use meridian_toolkit::{App, Body, Context, Page as ToolkitPage, testing::AppDriver};
+
+        struct DefaultAppsHarness {
+            page: DefaultApps,
+            ui: Ui,
+        }
+
+        impl App for DefaultAppsHarness {
+            type Message = Shown;
+
+            fn update(&mut self, message: Self::Message) {
+                self.page.update(&self.ui, &message);
+            }
+
+            fn body(&self, _cx: &Context) -> Body<Self::Message> {
+                Body::page(ToolkitPage::new(self.page.view(&self.ui)))
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let types = mime_database(root.path());
+        let associations = Associations::load_from(&[]);
+        let list = root.path().join("xdg-terminals.list");
+        fs::write(&list, "second-term.desktop\n").unwrap();
+
+        let first = terminal_entry("first-term.desktop", "Alpha Terminal");
+        let second = terminal_entry("second-term.desktop", "Beta Terminal");
+        let loaded = read_all_in(
+            &[first.clone(), second.clone()],
+            &types,
+            &associations,
+            &[list],
+            &["Meridian".to_owned()],
+        );
+        let terminals = loaded
+            .terminals
+            .as_ref()
+            .expect("terminal picker populated without xdg-terminal-exec");
+        assert_eq!(listed_ids(terminals), [first.id(), second.id()]);
+        assert_eq!(terminals.chosen, Some(1));
+
+        let mut driver = AppDriver::new(|sender| DefaultAppsHarness {
+            page: DefaultApps {
+                sender,
+                generation: 1,
+                loaded: false,
+                kinds: Vec::new(),
+                terminals: None,
+            },
+            ui: Ui::default(),
+        });
+        driver.send(Shown::DefaultApps(Message::Read(1, Rc::new(loaded))));
+        assert!(driver.shows("Terminal"));
+        assert_eq!(
+            driver.value_of("Terminal").as_deref(),
+            Some("Beta Terminal")
+        );
+
+        let without_terminals = read_all_in(&[], &types, &associations, &[], &[]);
+        assert!(without_terminals.terminals.is_none());
     }
 }
