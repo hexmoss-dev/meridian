@@ -55,13 +55,6 @@ fn with_terminals(session: &Session) {
         )
         .unwrap();
     }
-    let program = session.directory().join("bin").join("xdg-terminal-exec");
-    std::fs::write(&program, "#!/bin/sh\n").unwrap();
-    std::fs::set_permissions(
-        &program,
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .unwrap();
     std::fs::write(
         session
             .directory()

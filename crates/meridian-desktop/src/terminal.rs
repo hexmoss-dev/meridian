@@ -77,10 +77,16 @@ pub fn preferred_in<'a>(
             }
         }
     }
+    let allowed = |id: &str| !excluded.iter().any(|excluded| excluded == id);
     fallbacks
         .iter()
-        .find_map(|id| installed(id))
-        .or_else(|| apps.iter().find(|app| is_terminal(app) && app.shows()))
+        .copied()
+        .filter(|id| allowed(id))
+        .find_map(installed)
+        .or_else(|| {
+            apps.iter()
+                .find(|app| is_terminal(app) && allowed(app.id()) && app.shows())
+        })
 }
 
 /// The argument a terminal takes before the command it is to run:
@@ -186,6 +192,15 @@ mod tests {
         );
         assert_eq!(
             preferred_in(&[], &apps, &["missing.desktop", "two.desktop"]).map(DesktopEntry::id),
+            Some("two.desktop")
+        );
+        assert_eq!(
+            preferred_in(
+                std::slice::from_ref(&desktop),
+                &apps,
+                &["one.desktop", "two.desktop"],
+            )
+            .map(DesktopEntry::id),
             Some("two.desktop")
         );
         let command = ["top".to_owned()];
