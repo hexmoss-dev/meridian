@@ -12,7 +12,7 @@ use super::{
         rich_link_under, scrolled, takes_text_pointer, zoomed,
     },
     latest_span,
-    scroll::{fling, rest, scroll_with, scrolls, speed},
+    scroll::{fling, fling_code, rest, scroll_with, scrolls, speed},
 };
 use crate::{
     haptics::Haptic,
@@ -173,7 +173,10 @@ pub(super) fn moved<M: Clone>(
     // A finger lifts what a view carries once held long, moving what
     // scrolls before that, as the pointer does at once.
     let handlers = node.handlers.get();
-    let moves_window = handlers.is_some_and(|h| h.moves_window || h.backdrop);
+    let moves_window = handlers.is_some_and(|h| {
+        h.moves_window
+            || (h.backdrop && !takes_text_pointer(node) && !matches!(node.shown, Shown::Scroll(_)))
+    });
     let carries = handlers.and_then(|h| h.carries.as_ref());
     let draggable = if carries.is_some() {
         press.by == Finger::Pointer || *held_long
@@ -315,10 +318,20 @@ pub(super) fn ended<M: Clone>(
     felt: &mut Vec<Haptic>,
 ) -> Pressed {
     let mut pressed = Pressed::default();
-    if let Held::Thumb { scroll, .. } = press.held {
-        if let Some(scrolled) = scrolled(root, scroll) {
-            scrolled.bar.held = false;
-            scrolled.bar.until = Some(now + BAR_REST);
+    if let Held::Thumb { scroll, axis, .. } = press.held {
+        if let Some(view) = hit::node_of(root, scroll) {
+            match &mut view.shown {
+                Shown::Scroll(scrolled) => {
+                    scrolled.bar.held = false;
+                    scrolled.bar.until = Some(now + BAR_REST);
+                }
+                Shown::CodeEditor(editor) => {
+                    if editor.set_bar_held(axis, false) {
+                        view.sent.subtree_clean = false;
+                    }
+                }
+                _ => {}
+            }
         }
         return pressed;
     }
@@ -329,6 +342,16 @@ pub(super) fn ended<M: Clone>(
         let cells = band(root, *grid, *from, press.at, false);
         let cells = if *drawn { cells } else { Vec::new() };
         banded(root, *grid, cells, press.keys, true, told);
+        return pressed;
+    }
+    if let Held::CodeScroll { editor, recent, .. } = &press.held {
+        let velocity = if cancelled {
+            (0.0, 0.0)
+        } else {
+            let (vx, vy) = drag_velocity(recent, at);
+            (-vx, -vy)
+        };
+        fling_code(root, *editor, velocity, now, pace);
         return pressed;
     }
     if let Held::Scroll { scroll, recent, .. } = &press.held {
@@ -377,6 +400,7 @@ pub(super) fn ended<M: Clone>(
         Held::Gesture { .. }
         | Held::Lifted(_)
         | Held::Scroll { .. }
+        | Held::CodeScroll { .. }
         | Held::Band { .. }
         | Held::Thumb { .. } => {}
     }

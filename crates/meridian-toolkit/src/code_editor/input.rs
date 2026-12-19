@@ -25,6 +25,32 @@ pub(crate) enum CodeAction {
     Copy(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WrappedMove {
+    Up { shift: bool },
+    Down { shift: bool },
+    Home { shift: bool },
+    End { shift: bool },
+}
+
+pub(crate) fn wrapped_nav_for_key(keystroke: &Keystroke) -> Option<WrappedMove> {
+    if !keystroke.pressed {
+        return None;
+    }
+    let held = keystroke.modifiers;
+    if held.control || held.alt || held.logo {
+        return None;
+    }
+    let shift = held.shift;
+    match keystroke.keysym {
+        Keysym::Up | Keysym::KP_Up => Some(WrappedMove::Up { shift }),
+        Keysym::Down | Keysym::KP_Down => Some(WrappedMove::Down { shift }),
+        Keysym::Home | Keysym::KP_Home => Some(WrappedMove::Home { shift }),
+        Keysym::End | Keysym::KP_End => Some(WrappedMove::End { shift }),
+        _ => None,
+    }
+}
+
 pub(crate) fn handle_key(
     buffer: &mut CodeBuffer,
     keystroke: &Keystroke,

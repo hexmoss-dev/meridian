@@ -1116,3 +1116,81 @@ fn driver_shortcut_escape_closes_window_menu_popover_cleanly() {
     assert!(!app.shows("Action"));
     assert_eq!(app.with(|a| a.picked), 1);
 }
+
+#[test]
+fn app_driver_touch_helpers_pan_fling_and_cancel_code_editor() {
+    use std::time::{Duration, Instant};
+
+    use meridian_toolkit::{CodeEditorHandle, code_editor};
+
+    #[derive(Clone, Debug)]
+    enum Msg {
+        Scrolled(f32, f32),
+    }
+
+    struct EditorApp {
+        handle: CodeEditorHandle,
+        scrolls: Vec<(f32, f32)>,
+    }
+
+    impl App for EditorApp {
+        type Message = Msg;
+
+        fn update(&mut self, msg: Msg) {
+            let Msg::Scrolled(x, y) = msg;
+            self.scrolls.push((x, y));
+        }
+
+        fn body(&self, _: &Context) -> Body<Msg> {
+            Body::page(
+                Page::new(
+                    code_editor(&self.handle)
+                        .word_wrap(true)
+                        .on_scroll(Msg::Scrolled),
+                )
+                .title("Editor"),
+            )
+        }
+    }
+
+    let doc = (0..120)
+        .map(|i| format!("line {i:03} alpha beta gamma delta epsilon zeta eta theta"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let handle = CodeEditorHandle::from_str(&doc);
+    let app_handle = handle.clone();
+    let mut app = AppDriver::with_size(400.0, 280.0, move |_| EditorApp {
+        handle: app_handle,
+        scrolls: Vec::new(),
+    });
+
+    let mut t = Instant::now();
+    app.touch_down(1, 200.0, 220.0, t);
+    for step in 1..=3 {
+        t += Duration::from_millis(10);
+        app.touch_move(1, 200.0, 220.0 - step as f32 * 30.0, t);
+    }
+    let panned_y = handle.scroll_offset().1;
+    assert!(panned_y > 40.0, "expected touch pan, got {panned_y}");
+    assert!(handle.scroll_offset().0.abs() < f32::EPSILON);
+
+    t += Duration::from_millis(5);
+    app.touch_up(1, t);
+    t += Duration::from_millis(50);
+    let next_wake = app.tick_at(t);
+    assert!(next_wake.is_some(), "expected active fling wake");
+    let flung_y = handle.scroll_offset().1;
+    assert!(
+        flung_y > panned_y + 10.0,
+        "expected fling advance: pan={panned_y}, flung={flung_y}"
+    );
+
+    // Touch down cancels active glide.
+    app.touch_down(2, 200.0, 160.0, t);
+    let stopped_y = handle.scroll_offset().1;
+    t += Duration::from_millis(100);
+    let _ = app.tick_at(t);
+    assert!((handle.scroll_offset().1 - stopped_y).abs() < 0.01);
+    app.touch_cancel(t);
+    assert!(app.with(|a| !a.scrolls.is_empty()));
+}

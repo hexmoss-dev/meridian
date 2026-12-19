@@ -121,7 +121,6 @@ struct Laid<M> {
     ids: Ids,
     focus: Focus,
     fingers: Fingers,
-    #[cfg(test)]
     felt: Vec<crate::haptics::Haptic>,
     popover_focus: Option<(meridian_canvas::NodeId, Focus)>,
     text_actions: Rc<RefCell<Vec<(meridian_canvas::NodeId, crate::focus::TextAction)>>>,
@@ -872,6 +871,7 @@ impl<C: Component + 'static> Driver<C> {
             laid.focus
                 .sync_touch_layout(&mut laid.root, &mut self.typesetter, Some(&self.style));
         sync_popover_focus(laid, &mut focus_told);
+        laid.root.tell_laid_out(&mut focus_told);
         self.inbox.borrow_mut().extend(focus_told);
     }
 
@@ -982,7 +982,46 @@ impl<C: Component + 'static> Driver<C> {
         out
     }
 
-    #[cfg(test)]
+    /// Presses touch contact `id` at `(x, y)` on the primary surface at `at` and settles.
+    pub fn touch_down(&mut self, id: i32, x: f32, y: f32, at: Instant) {
+        self.touch_event(
+            &Input::Down {
+                by: crate::Finger::Touch(id),
+                x,
+                y,
+                keys: Modifiers::default(),
+            },
+            at,
+        );
+    }
+
+    /// Moves touch contact `id` to `(x, y)` on the primary surface at `at` and settles.
+    pub fn touch_move(&mut self, id: i32, x: f32, y: f32, at: Instant) {
+        self.touch_event(
+            &Input::Moved {
+                by: crate::Finger::Touch(id),
+                x,
+                y,
+            },
+            at,
+        );
+    }
+
+    /// Releases touch contact `id` on the primary surface at `at` and settles.
+    pub fn touch_up(&mut self, id: i32, at: Instant) {
+        self.touch_event(
+            &Input::Up {
+                by: crate::Finger::Touch(id),
+            },
+            at,
+        );
+    }
+
+    /// Cancels all active touch contacts on the primary surface at `at` and settles.
+    pub fn touch_cancel(&mut self, at: Instant) {
+        self.touch_event(&Input::Cancelled, at);
+    }
+
     pub(crate) fn touch_event(&mut self, input: &Input, at: Instant) {
         assert!(!self.surfaces.is_empty(), "touch: no open surface");
         let mut told = Vec::new();
@@ -1015,6 +1054,7 @@ impl<C: Component + 'static> Driver<C> {
             laid.focus.tell(&mut laid.root, &mut told);
             laid.focus.mark(&mut laid.root);
             unseen(&mut laid.root, &mut self.typesetter, &mut laid.ids);
+            laid.root.tell_laid_out(&mut told);
             let _ = laid
                 .focus
                 .sync_touch_layout(&mut laid.root, &mut self.typesetter, style);
@@ -1032,8 +1072,13 @@ impl<C: Component + 'static> Driver<C> {
         self.settle();
     }
 
-    #[cfg(test)]
-    pub(crate) fn tick_at(&mut self, now: Instant) -> Option<Instant> {
+    /// Advances active input timers, fling glides, and touch-selection ticks to `now`,
+    /// returning the next scheduled wake time if any timer or glide remains active.
+    ///
+    /// # Panics
+    ///
+    /// Panics when no surface is open.
+    pub fn tick_at(&mut self, now: Instant) -> Option<Instant> {
         assert!(!self.surfaces.is_empty(), "tick: no open surface");
         let mut told = Vec::new();
         let wake = {
@@ -1047,6 +1092,7 @@ impl<C: Component + 'static> Driver<C> {
             }
             laid.felt.append(&mut laid.fingers.felt);
             laid.felt.extend(laid.focus.take_touch_felt());
+            laid.root.tell_laid_out(&mut told);
             let _ = laid.focus.sync_touch_layout(
                 &mut laid.root,
                 &mut self.typesetter,
@@ -1145,10 +1191,12 @@ impl<C: Component + 'static> Driver<C> {
             let _ = laid
                 .fingers
                 .take(&mut laid.root, input, now, now, &mut told, &mut lifts);
+            let _ = laid.fingers.sync_bars(&mut laid.root, now);
             laid.fingers.mark(&mut laid.root);
             laid.focus.tell(&mut laid.root, &mut told);
             laid.focus.mark(&mut laid.root);
             unseen(&mut laid.root, &mut self.typesetter, &mut laid.ids);
+            laid.root.tell_laid_out(&mut told);
             let _ = laid.focus.sync_touch_layout(
                 &mut laid.root,
                 &mut self.typesetter,
@@ -1452,7 +1500,6 @@ impl<C: Component + 'static> Driver<C> {
                     ids: Ids::default(),
                     focus,
                     fingers: Fingers::default(),
-                    #[cfg(test)]
                     felt: Vec::new(),
                     popover_focus: None,
                     text_actions: Rc::default(),
@@ -1483,6 +1530,7 @@ impl<C: Component + 'static> Driver<C> {
             laid.focus.tell(&mut laid.root, &mut told);
             laid.focus.mark(&mut laid.root);
             unseen(&mut laid.root, &mut self.typesetter, &mut laid.ids);
+            laid.root.tell_laid_out(&mut told);
             let _ = laid.focus.sync_touch_layout(
                 &mut laid.root,
                 &mut self.typesetter,
@@ -1558,7 +1606,6 @@ impl<C: Component + 'static> Driver<C> {
     }
 }
 
-#[cfg(test)]
 fn dispatch_driver_touch<M>(
     laid: &mut Laid<M>,
     input: &Input,

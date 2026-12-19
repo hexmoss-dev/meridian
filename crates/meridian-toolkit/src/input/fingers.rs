@@ -12,12 +12,12 @@ use super::{
     band::{EDGE_TICK, band_at_edge, drag_at_edge, scroll_on},
     gestures::{ended, felt_touch, moved, set_share, touched},
     hit::{
-        band_under, bar_at, carries_target, cursor, deepest, drawn_over, edge_in, find,
+        band_under, bar_at_axis, carries_target, cursor, deepest, drawn_over, edge_in, find,
         finger_menu, gesture, holder, reading_fingers, scroll_at_edge, scroll_taker, scrolled,
         take_thumb, takes_text_pointer, turned, zoomed,
     },
     hover::{Resting, left_tooltips, mark, pointed, pointed_with, rested, rested_long, resting_in},
-    scroll::{rest, rest_bars, speed, stop_glides, wheel},
+    scroll::{rest, rest_bars, speed, step_code_glides, stop_glides, wheel},
 };
 use crate::{
     haptics::Haptic,
@@ -174,7 +174,10 @@ impl Fingers {
             press.by == finger
                 && matches!(
                     press.held,
-                    Held::Lifted(_) | Held::Scroll { .. } | Held::Gesture { dragging: true, .. }
+                    Held::Lifted(_)
+                        | Held::Scroll { .. }
+                        | Held::CodeScroll { .. }
+                        | Held::Gesture { dragging: true, .. }
                 )
         })
     }
@@ -386,10 +389,10 @@ impl Fingers {
         if by != Finger::Pointer && self.pinch_with(root, by, (x, y), (at, now), told) {
             return None;
         }
-        stop_glides(root, Frame::SURFACE, (x, y), now);
+        stop_glides(root, Frame::SURFACE, (x, y), now, told);
         let touch = matches!(by, Finger::Touch(_));
         let (target, held) = (by == Finger::Pointer)
-            .then(|| take_thumb(root, (x, y)).or_else(|| band_under(root, (x, y))))
+            .then(|| take_thumb(root, (x, y), told).or_else(|| band_under(root, (x, y))))
             .flatten()
             .or_else(|| reading_fingers(root, (x, y), touch).map(|target| (target, Held::Touch)))
             .or_else(|| gesture(root, by, (x, y), (at, now)))?;
@@ -928,6 +931,7 @@ impl Fingers {
                     .and_then(|springing| springing.opens),
             )
             .chain(self.bars(root, now))
+            .chain(step_code_glides(root, now, told))
             .chain(banding)
             .chain(edging)
             .min()
@@ -960,10 +964,14 @@ impl Fingers {
         Some(now + EDGE_TICK)
     }
 
+    pub(crate) fn sync_bars<M>(&self, root: &mut Node<M>, now: Instant) -> Option<Instant> {
+        self.bars(root, now)
+    }
+
     fn bars<M>(&self, root: &mut Node<M>, now: Instant) -> Option<Instant> {
         let over = self
             .pointer
-            .and_then(|pointer| bar_at(root, pointer, false));
+            .and_then(|pointer| bar_at_axis(root, pointer, false));
         rest_bars(root, over, now)
     }
 

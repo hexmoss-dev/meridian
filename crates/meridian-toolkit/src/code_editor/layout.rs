@@ -11,8 +11,8 @@ use super::{
 };
 use crate::{
     entry::Preedit,
-    tree::{BAR_ROOM, BAR_SHORTEST, BAR_SLIM},
-    view::{Paint, TextSpan},
+    tree::{BAR_REACH, BAR_ROOM, BAR_SHORTEST, BAR_SLIM},
+    view::{Axis, Paint, TextSpan},
 };
 
 pub(crate) const PAD_Y: f32 = 8.0;
@@ -25,6 +25,126 @@ pub(crate) const GUTTER_PAD_RIGHT: f32 = 10.0;
 
 pub(crate) fn has_vertical_scrollbar(total_height: f32, viewport_height: f32) -> bool {
     (total_height - viewport_height).max(0.0) > 0.5 && viewport_height > BAR_SHORTEST
+}
+
+pub(crate) fn has_horizontal_scrollbar(
+    max_scroll_x: f32,
+    text_width: f32,
+    word_wrap: bool,
+) -> bool {
+    !word_wrap && max_scroll_x > 0.5 && text_width > BAR_SHORTEST
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ScrollbarTrack {
+    pub(crate) axis: Axis,
+    pub(crate) track_start: f32,
+    pub(crate) track_len: f32,
+    pub(crate) thumb_start: f32,
+    pub(crate) thumb_len: f32,
+    pub(crate) max_scroll: f32,
+}
+
+impl ScrollbarTrack {
+    pub(crate) fn vertical(metrics: ViewportMetrics, scroll_y: f32) -> Option<Self> {
+        if !has_vertical_scrollbar(metrics.total_height, metrics.height) {
+            return None;
+        }
+        let track_len = (metrics.height - BAR_ROOM * 2.0).max(1.0);
+        let ratio = (metrics.height / metrics.total_height.max(1.0)).clamp(0.0, 1.0);
+        let thumb_len = (track_len * ratio).clamp(BAR_SHORTEST.min(track_len), track_len);
+        let travel = (track_len - thumb_len).max(0.0);
+        let thumb_start = BAR_ROOM + travel * (scroll_y / metrics.max_scroll_y).clamp(0.0, 1.0);
+        Some(Self {
+            axis: Axis::Down,
+            track_start: BAR_ROOM,
+            track_len,
+            thumb_start,
+            thumb_len,
+            max_scroll: metrics.max_scroll_y,
+        })
+    }
+
+    pub(crate) fn horizontal(
+        metrics: ViewportMetrics,
+        scroll_x: f32,
+        word_wrap: bool,
+    ) -> Option<Self> {
+        if !has_horizontal_scrollbar(metrics.max_scroll_x, metrics.text_width, word_wrap) {
+            return None;
+        }
+        let track_start = metrics.gutter_width + BAR_ROOM;
+        let track_len = (metrics.text_width - BAR_ROOM * 2.0).max(1.0);
+        let total_w = metrics.text_width + metrics.max_scroll_x;
+        let ratio = (metrics.text_width / total_w.max(1.0)).clamp(0.0, 1.0);
+        let thumb_len = (track_len * ratio).clamp(BAR_SHORTEST.min(track_len), track_len);
+        let travel = (track_len - thumb_len).max(0.0);
+        let thumb_start = track_start + travel * (scroll_x / metrics.max_scroll_x).clamp(0.0, 1.0);
+        Some(Self {
+            axis: Axis::Across,
+            track_start,
+            track_len,
+            thumb_start,
+            thumb_len,
+            max_scroll: metrics.max_scroll_x,
+        })
+    }
+
+    pub(crate) fn travel(self) -> f32 {
+        (self.track_len - self.thumb_len).max(0.0)
+    }
+
+    pub(crate) fn thumb_ratio(self) -> f32 {
+        if self.max_scroll > 0.0 {
+            self.travel() / self.max_scroll
+        } else {
+            0.0
+        }
+    }
+
+    pub(crate) fn on_thumb(self, along: f32) -> bool {
+        along >= self.thumb_start - BAR_ROOM && along < self.thumb_start + self.thumb_len + BAR_ROOM
+    }
+
+    pub(crate) fn offset_for_track_click(self, along: f32) -> f32 {
+        let travel = self.travel();
+        if travel <= 0.0 || self.max_scroll <= 0.0 {
+            return 0.0;
+        }
+        let frac = ((along - self.track_start - self.thumb_len * 0.5) / travel).clamp(0.0, 1.0);
+        frac * self.max_scroll
+    }
+}
+
+pub(crate) fn scrollbar_at(
+    metrics: ViewportMetrics,
+    scroll: (f32, f32),
+    word_wrap: bool,
+    local: (f32, f32),
+) -> Option<ScrollbarTrack> {
+    let vbar = ScrollbarTrack::vertical(metrics, scroll.1);
+    if let Some(track) = vbar
+        && local.0 >= (metrics.width - BAR_REACH).max(0.0)
+        && local.0 < metrics.width
+        && local.1 >= 0.0
+        && local.1 < metrics.height
+    {
+        return Some(track);
+    }
+    let hbar = ScrollbarTrack::horizontal(metrics, scroll.0, word_wrap)?;
+    let h_right = if vbar.is_some() {
+        (metrics.width - BAR_REACH).max(metrics.gutter_width)
+    } else {
+        metrics.width
+    };
+    if local.1 >= (metrics.height - BAR_REACH).max(0.0)
+        && local.1 < metrics.height
+        && local.0 >= metrics.gutter_width
+        && local.0 < h_right
+    {
+        return Some(hbar);
+    }
+    None
 }
 
 fn text_width_for(width: f32, text_x: f32, word_wrap: bool, vbar_reserved: bool) -> f32 {
@@ -115,7 +235,14 @@ struct WrappedHeights {
 }
 
 impl WrappedHeights {
-    fn sync(&mut self, buffer: &CodeBuffer, wrap_width: f32, line_height: f32, char_advance: f32) {
+    fn sync(
+        &mut self,
+        buffer: &CodeBuffer,
+        wrap_width: f32,
+        line_height: f32,
+        char_advance: f32,
+        shaped_lines: Option<&HashMap<usize, ShapedLine>>,
+    ) {
         let key = (
             buffer.version(),
             wrap_width.to_bits(),
@@ -158,10 +285,20 @@ impl WrappedHeights {
         self.heights.clear();
         self.heights.reserve(count);
         for idx in 0..count {
-            let text = buffer.line(idx).unwrap_or("");
-            let est_cols = estimate_display_cols(text, buffer.tab_width());
-            let rows = est_cols.saturating_sub(1) / chars_per_row + 1;
-            self.heights.push(rows as f32 * line_height);
+            let exact = shaped_lines.and_then(|lines| {
+                let line = lines.get(&idx)?;
+                (line.line_version == buffer.line_version(idx).unwrap_or(0)
+                    && line.tab_width == key.4
+                    && line.preedit_hash == 0)
+                    .then(|| line.editable.height())
+            });
+            let height = exact.unwrap_or_else(|| {
+                let text = buffer.line(idx).unwrap_or("");
+                let est_cols = estimate_display_cols(text, key.4);
+                let rows = est_cols.saturating_sub(1) / chars_per_row + 1;
+                rows as f32 * line_height
+            });
+            self.heights.push(height);
         }
         self.tops.resize(count + 1, PAD_Y);
         self.dirty_from = Some(0);
@@ -231,6 +368,89 @@ impl WrappedHeights {
     }
 }
 
+#[derive(Default)]
+struct UnwrappedWidths {
+    buffer_version: u64,
+    char_advance_bits: u32,
+    tab_width: usize,
+    widths: Vec<f32>,
+    max_width: f32,
+}
+
+impl UnwrappedWidths {
+    fn sync(
+        &mut self,
+        buffer: &CodeBuffer,
+        char_advance: f32,
+        shaped_lines: &HashMap<usize, ShapedLine>,
+    ) {
+        let tab_width = buffer.tab_width();
+        let key = (buffer.version(), char_advance.to_bits(), tab_width);
+        let same_geometry = self.char_advance_bits == key.1
+            && self.tab_width == key.2
+            && self.widths.len() == buffer.line_count();
+        if same_geometry && self.buffer_version == key.0 {
+            return;
+        }
+        if same_geometry
+            && let Some(edited_line) = buffer.single_line_edit_from(self.buffer_version)
+            && edited_line < self.widths.len()
+        {
+            self.buffer_version = key.0;
+            let text = buffer.line(edited_line).unwrap_or("");
+            let est = estimate_display_cols(text, tab_width) as f32 * char_advance;
+            self.set_exact(edited_line, est);
+            return;
+        }
+        self.buffer_version = key.0;
+        self.char_advance_bits = key.1;
+        self.tab_width = key.2;
+        let count = buffer.line_count();
+        self.widths.clear();
+        self.widths.reserve(count);
+        let mut max_w = 0.0_f32;
+        for idx in 0..count {
+            let exact = shaped_lines.get(&idx).and_then(|line| {
+                (line.line_version == buffer.line_version(idx).unwrap_or(0)
+                    && line.tab_width == tab_width
+                    && line.preedit_hash == 0)
+                    .then(|| line.editable.width())
+            });
+            let width = exact.unwrap_or_else(|| {
+                let text = buffer.line(idx).unwrap_or("");
+                estimate_display_cols(text, tab_width) as f32 * char_advance
+            });
+            max_w = max_w.max(width);
+            self.widths.push(width);
+        }
+        self.max_width = max_w;
+    }
+
+    fn set_exact(&mut self, line_idx: usize, width: f32) {
+        let Some(slot) = self.widths.get_mut(line_idx) else {
+            return;
+        };
+        if slot.to_bits() == width.to_bits() {
+            return;
+        }
+        let was_max = *slot >= self.max_width;
+        *slot = width;
+        if width >= self.max_width {
+            self.max_width = width;
+        } else if was_max {
+            self.max_width = self.widths.iter().copied().fold(0.0, f32::max);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.buffer_version = 0;
+        self.char_advance_bits = 0;
+        self.tab_width = 0;
+        self.widths.clear();
+        self.max_width = 0.0;
+    }
+}
+
 pub(crate) struct LineLayoutCache {
     font: Font,
     line_height: f32,
@@ -241,9 +461,9 @@ pub(crate) struct LineLayoutCache {
     lines: HashMap<usize, ShapedLine>,
     wrapped: WrappedHeights,
     wrapped_unreserved: WrappedHeights,
-    max_line_width: f32,
-    max_width_version: u64,
+    unwrapped: UnwrappedWidths,
     last_gutter_width: f32,
+    last_metrics: Option<ViewportMetrics>,
     metrics_ready: bool,
 }
 
@@ -259,9 +479,9 @@ impl Default for LineLayoutCache {
             lines: HashMap::new(),
             wrapped: WrappedHeights::default(),
             wrapped_unreserved: WrappedHeights::default(),
-            max_line_width: 0.0,
-            max_width_version: u64::MAX,
+            unwrapped: UnwrappedWidths::default(),
             last_gutter_width: 0.0,
+            last_metrics: None,
             metrics_ready: false,
         }
     }
@@ -271,11 +491,15 @@ impl LineLayoutCache {
     pub(crate) fn clear(&mut self) {
         self.lines.clear();
         self.metrics_ready = false;
-        self.max_line_width = 0.0;
-        self.max_width_version = u64::MAX;
+        self.unwrapped.clear();
         self.vbar_reserved = false;
         self.vbar_scope = (u64::MAX, 0, 0, 0, false);
         self.wrapped_unreserved = WrappedHeights::default();
+        self.last_metrics = None;
+    }
+
+    pub(crate) fn last_metrics(&self) -> Option<ViewportMetrics> {
+        self.last_metrics
     }
 
     pub(crate) fn vbar_reserved(&self) -> bool {
@@ -305,11 +529,11 @@ impl LineLayoutCache {
         self.char_advance = sample_digit.width.max(1.0);
         self.metrics_ready = true;
         self.lines.clear();
-        self.max_line_width = 0.0;
-        self.max_width_version = u64::MAX;
+        self.unwrapped.clear();
         self.vbar_reserved = false;
         self.vbar_scope = (u64::MAX, 0, 0, 0, false);
         self.wrapped_unreserved = WrappedHeights::default();
+        self.last_metrics = None;
     }
 
     fn sync_wrap_width(&mut self, wrap_width: Option<f32>) {
@@ -349,6 +573,7 @@ impl LineLayoutCache {
                         base_width,
                         self.line_height,
                         self.char_advance,
+                        None,
                     );
                     self.wrapped_unreserved.total_height()
                 } else {
@@ -420,8 +645,7 @@ impl LineLayoutCache {
             return 0..0;
         }
         if word_wrap {
-            self.wrapped
-                .sync(buffer, text_width, self.line_height, self.char_advance);
+            self.sync_wrapped(buffer, text_width);
             return self.wrapped.visible_range(scroll_y, viewport_h);
         }
         let first = ((scroll_y - PAD_Y) / self.line_height).floor().max(0.0) as usize;
@@ -440,8 +664,7 @@ impl LineLayoutCache {
         text_width: f32,
     ) -> f32 {
         if word_wrap {
-            self.wrapped
-                .sync(buffer, text_width, self.line_height, self.char_advance);
+            self.sync_wrapped(buffer, text_width);
             return self.wrapped.line_top(line_idx);
         }
         PAD_Y + line_idx as f32 * self.line_height
@@ -454,8 +677,7 @@ impl LineLayoutCache {
         text_width: f32,
     ) -> f32 {
         if word_wrap {
-            self.wrapped
-                .sync(buffer, text_width, self.line_height, self.char_advance);
+            self.sync_wrapped(buffer, text_width);
             return self.wrapped.total_height();
         }
         PAD_Y * 2.0 + buffer.line_count() as f32 * self.line_height
@@ -473,27 +695,33 @@ impl LineLayoutCache {
             return 0;
         }
         if word_wrap {
-            self.wrapped
-                .sync(buffer, text_width, self.line_height, self.char_advance);
+            self.sync_wrapped(buffer, text_width);
             return self.wrapped.line_at_y(doc_y);
         }
         let idx = ((doc_y - PAD_Y) / self.line_height).floor().max(0.0) as usize;
         idx.min(count - 1)
     }
 
+    fn sync_wrapped(&mut self, buffer: &CodeBuffer, text_width: f32) {
+        let cached = self
+            .wrap_width
+            .filter(|w| w.to_bits() == text_width.to_bits())
+            .map(|_| &self.lines);
+        self.wrapped.sync(
+            buffer,
+            text_width,
+            self.line_height,
+            self.char_advance,
+            cached,
+        );
+    }
+
     pub(crate) fn max_content_width(&mut self, buffer: &CodeBuffer, word_wrap: bool) -> f32 {
         if word_wrap {
             return 0.0;
         }
-        if self.max_width_version != buffer.version() {
-            self.max_width_version = buffer.version();
-            self.max_line_width = self
-                .lines
-                .values()
-                .map(|line| line.editable.width())
-                .fold(0.0, f32::max);
-        }
-        self.max_line_width
+        self.unwrapped.sync(buffer, self.char_advance, &self.lines);
+        self.unwrapped.max_width
     }
 
     #[expect(
@@ -538,23 +766,16 @@ impl LineLayoutCache {
                 (line_version, scope, preedit_hash),
                 typesetter,
             );
-            if self.wrap_width.is_some() {
-                self.wrapped.set_exact(line_idx, shaped.editable.height());
-            } else {
-                let shrank = self
-                    .lines
-                    .get(&line_idx)
-                    .is_some_and(|old| shaped.editable.width() < old.editable.width());
-                if shrank {
-                    self.max_width_version = u64::MAX;
-                } else {
-                    self.max_line_width = self.max_line_width.max(shaped.editable.width());
-                }
-            }
             self.evict_if_full(visible_center);
             self.lines.insert(line_idx, shaped);
         }
-        self.lines.get(&line_idx).expect("line just shaped")
+        let shaped = self.lines.get(&line_idx).expect("line just shaped");
+        if self.wrap_width.is_some() {
+            self.wrapped.set_exact(line_idx, shaped.editable.height());
+        } else {
+            self.unwrapped.set_exact(line_idx, shaped.editable.width());
+        }
+        shaped
     }
 
     pub(crate) fn metrics(
@@ -603,7 +824,7 @@ impl LineLayoutCache {
         } else {
             (content_w - text_width).max(0.0)
         };
-        ViewportMetrics {
+        let metrics = ViewportMetrics {
             width,
             height,
             gutter_width,
@@ -613,7 +834,9 @@ impl LineLayoutCache {
             total_height,
             max_scroll_x,
             max_scroll_y,
-        }
+        };
+        self.last_metrics = Some(metrics);
+        metrics
     }
 
     #[expect(
