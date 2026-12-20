@@ -454,12 +454,12 @@ impl<C: Component + 'static> Runtime<C> {
             match command {
                 Command::Focus(key, typing) => {
                     if !shown.any(|shown| shown.root.ask_focus_keyed(key, typing)) {
-                        tracing::warn!("no view keyed {key:?} to focus");
+                        tracing::debug!("no view keyed {key:?} to focus");
                     }
                 }
                 Command::Reveal(key, centered) => {
                     if !shown.any(|shown| shown.root.reveal_keyed(key, centered)) {
-                        tracing::warn!("no view keyed {key:?} to bring into sight");
+                        tracing::debug!("no view keyed {key:?} to bring into sight");
                     }
                 }
                 Command::Open(uri) => {
