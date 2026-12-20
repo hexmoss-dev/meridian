@@ -1460,7 +1460,9 @@ mod tests {
         collect_tab_glass(&root, &mut active_glass);
         assert_eq!(active_glass.len(), usize::from(app_glass));
         if app_glass {
-            assert_eq!(active_glass[0].frost, 0);
+            let expected_frost = styled.glass(meridian_style::Tier::Bar).frost;
+            assert_eq!(active_glass[0].frost, expected_frost);
+            assert!(active_glass[0].frost > 0);
         }
 
         assert_tab_tear_off_is_solid(&mut fingers, &mut root, &styled, start, t0);
@@ -1490,7 +1492,7 @@ mod tests {
     }
 
     #[test]
-    fn in_bar_tab_drag_translates_actual_tab_with_clear_lens_and_solid_tear_off() {
+    fn in_bar_tab_drag_translates_actual_tab_with_frosted_glass_and_solid_tear_off() {
         assert_in_bar_tab_drag(true);
         assert_in_bar_tab_drag(false);
     }
