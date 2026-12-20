@@ -791,3 +791,58 @@ fn drop_target_hover_visuals_clear_on_leave_drop_switch_and_cancel() {
         Some((1.0, IDLE_BORDER))
     );
 }
+
+#[test]
+fn glass_builders_forward_clear_lens_at_edge_and_behind_window_to_canvas_edits() {
+    use meridian_style::Tier;
+
+    let light = Style::new(meridian_style::Choices::default());
+    let dark = Style::new(meridian_style::Choices {
+        scheme: meridian_style::Scheme::Dark,
+        ..meridian_style::Choices::default()
+    });
+    let glass_node = |view: View<()>| -> meridian_canvas::Glass {
+        let mut canvas = Canvas::new(view);
+        canvas
+            .draw(None)
+            .into_iter()
+            .find_map(|edit| match edit {
+                Edit::Node {
+                    node: NodeData::Glass(glass),
+                    ..
+                } => Some(glass),
+                _ => None,
+            })
+            .expect("glass node emitted")
+    };
+
+    let light_lens = glass_node(empty().glass(Glass::for_lens(&light)));
+    assert_eq!(light_lens.frost, 0);
+    assert_eq!(light_lens.contrast, Contrast::Light);
+    assert_eq!(light_lens.at_edge, [false; 4]);
+    assert!(!light_lens.behind_window);
+
+    let dark_lens = glass_node(empty().glass(Glass::for_lens(&dark)));
+    assert_eq!(dark_lens.frost, 0);
+    assert_eq!(dark_lens.contrast, Contrast::Dark);
+
+    let docked = glass_node(empty().glass(Glass::for_sidebar(&dark, Tier::Card, [true; 4])));
+    assert_eq!(docked.frost, dark.glass(Tier::Card).frost);
+    assert_eq!(docked.contrast, Contrast::Dark);
+    assert_eq!(docked.at_edge, [true; 4]);
+    assert!(docked.behind_window);
+
+    let floating = glass_node(
+        empty().glass(
+            Glass::for_sidebar(&light, Tier::Card, [false; 4])
+                .opacity(0.85)
+                .fade(6.0),
+        ),
+    );
+    assert_eq!(floating.frost, light.glass(Tier::Card).frost);
+    assert_eq!(floating.contrast, Contrast::Light);
+    assert_eq!(floating.at_edge, [false; 4]);
+    assert!(floating.behind_window);
+    assert!((floating.opacity - 0.85).abs() < 1e-6);
+    assert!((floating.fade - 6.0).abs() < 1e-6);
+}

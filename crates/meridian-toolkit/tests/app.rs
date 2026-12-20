@@ -6419,12 +6419,7 @@ impl Component for GlassPane {
             .title("Glass")
             .app_id("org.example.Glass")
             .size(240, 160);
-        let content = empty().glass(Glass {
-            frost: 4,
-            contrast: meridian_toolkit::canvas::Contrast::Light,
-            opacity: 1.0,
-            fade: 0.0,
-        });
+        let content = empty().glass(Glass::frosted(4, meridian_toolkit::canvas::Contrast::Light));
         vec![window("main", options, content)]
     }
 }
@@ -6548,12 +6543,7 @@ impl Component for GlassOverHalves {
             .max_width(120.0)
             .max_height(60.0)
             .align(Align::Center, Align::Center)
-            .glass(Glass {
-                frost: 3,
-                contrast: meridian_toolkit::canvas::Contrast::None,
-                opacity: 1.0,
-                fade: 0.0,
-            });
+            .glass(Glass::frosted(3, meridian_toolkit::canvas::Contrast::None));
         let content = overlay![
             row![
                 empty().background(RED).expand(),
@@ -6700,12 +6690,7 @@ impl Component for Reaching {
             .app_id("org.example.Reaching")
             .size(240, 160);
         let pane = empty()
-            .glass(Glass {
-                frost: 4,
-                contrast: meridian_toolkit::canvas::Contrast::Dark,
-                opacity: 1.0,
-                fade: 0.0,
-            })
+            .glass(Glass::frosted(4, meridian_toolkit::canvas::Contrast::Dark))
             .min_size(100.0, 80.0)
             .align(Align::Start, Align::Start)
             .offset(-40.0, -20.0);

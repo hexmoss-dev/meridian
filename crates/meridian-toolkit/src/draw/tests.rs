@@ -176,12 +176,7 @@ fn root_children(canvas: &Canvas, edits: &[Edit]) -> Vec<&'static str> {
 
 fn looked(inset: bool) -> View<()> {
     empty()
-        .glass(Glass {
-            frost: 3,
-            contrast: Contrast::None,
-            opacity: 1.0,
-            fade: 0.0,
-        })
+        .glass(Glass::frosted(3, Contrast::None))
         .box_shadow(BoxShadow {
             offset: Point { x: 0.0, y: 2.0 },
             blur: 8.0,

@@ -414,7 +414,10 @@ pub fn frost(
         )
         .collect();
     for shape in found.iter_mut().flat_map(|found| &mut found.placed) {
-        shape.at_edge = at_edge(shape.rect, whole);
+        let screen = at_edge(shape.rect, whole);
+        for (attached, at_screen) in shape.at_edge.iter_mut().zip(screen) {
+            *attached |= at_screen;
+        }
     }
     glaze_all(
         renderer,
@@ -805,8 +808,8 @@ fn pane_elements(
                 refraction,
                 bend: optics.bend,
                 white: target.white(),
-                rimmed: glass.bends && glass.contrast != Contrast::None,
-                lens: false,
+                rimmed: glass.bends && (glass.contrast != Contrast::None || glass.frost == 0),
+                lens: glass.frost == 0,
                 behind: sharp_behind,
             }
             .elements_for(target)
@@ -843,9 +846,14 @@ fn find_in_canvas(surface: &WlSurface, elements: &[OutputElement]) -> Vec<Found>
                         (Some(window), Some(cut)) => window.intersection(cut),
                         (window, cut) => window.or(cut),
                     };
+                    let behind = if pane.behind_window {
+                        at(canvas.model.floor).map_or(index + 1, |floor| floor + 1)
+                    } else {
+                        index + 1
+                    };
                     Some(Found {
                         index,
-                        behind: index + 1,
+                        behind,
                         glass: Glass {
                             shapes: Vec::new(),
                             contrast: pane.contrast,

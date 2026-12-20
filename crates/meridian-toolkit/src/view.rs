@@ -44,7 +44,7 @@ use std::{
 
 use meridian_canvas::{Color, Contrast, DropShadow, Filter, Point, Sine};
 use meridian_motion::Spring;
-use meridian_style::Style;
+use meridian_style::{Style, Tier};
 use meridian_text::Font;
 pub use xkbcommon::xkb::Keysym;
 
@@ -537,16 +537,117 @@ impl Fill {
     }
 }
 
-/// What is behind a surface, seen blurred through a view.
+/// What is behind a surface, seen blurred or refracted through a view.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Glass {
-    /// From 1, a little blurred, to the most the canvas takes.
+    /// `0` for a clear refractive optical lens with no downsampled blur, or
+    /// `1`..=[`meridian_canvas::limits::FROST`] for frosted glass.
     pub frost: u8,
     pub contrast: Contrast,
     pub opacity: f32,
     /// How far up from its bottom edge it fades out, so that what is under
     /// it shows sharp again below; 0 for a sharp edge.
     pub fade: f32,
+    /// Top, right, bottom, left: sides attached to a window or bar edge
+    /// where bevel refraction and the optical rim stop.
+    pub at_edge: [bool; 4],
+    /// Whether the glass samples what lies behind the whole window instead
+    /// of earlier sibling views in the same canvas.
+    pub behind_window: bool,
+}
+
+impl Glass {
+    /// Frosted glass with `frost` blur level and `contrast` polarity.
+    #[must_use]
+    pub const fn frosted(frost: u8, contrast: Contrast) -> Self {
+        Self {
+            frost,
+            contrast,
+            opacity: 1.0,
+            fade: 0.0,
+            at_edge: [false; 4],
+            behind_window: false,
+        }
+    }
+
+    /// Clear refractive optical lens (`frost == 0`) with no downsampled blur
+    /// and no frosted contrast veiling.
+    #[must_use]
+    pub const fn lens(contrast: Contrast) -> Self {
+        Self {
+            frost: 0,
+            contrast,
+            opacity: 1.0,
+            fade: 0.0,
+            at_edge: [false; 4],
+            behind_window: false,
+        }
+    }
+
+    /// Frosted glass for `tier` using the session's shared `style` tokens.
+    #[must_use]
+    pub fn for_tier(style: &Style, tier: Tier) -> Self {
+        let token = style.glass(tier);
+        let contrast = if token.dark_content {
+            Contrast::Light
+        } else {
+            Contrast::Dark
+        };
+        Self::frosted(token.frost, contrast)
+    }
+
+    /// Clear refractive optical drag lens using the session's shared `style`
+    /// lens tokens.
+    #[must_use]
+    pub fn for_lens(style: &Style) -> Self {
+        let token = style.lens();
+        let contrast = if token.dark_content {
+            Contrast::Light
+        } else {
+            Contrast::Dark
+        };
+        Self::lens(contrast)
+    }
+
+    /// Wide translucent sidebar glass sampling what lies behind the window,
+    /// with `at_edge` (`[top, right, bottom, left]`) marking flush docked
+    /// edges (`[true; 4]` docked, `[false; 4]` floating inset).
+    #[must_use]
+    pub fn for_sidebar(style: &Style, tier: Tier, at_edge: [bool; 4]) -> Self {
+        Self::for_tier(style, tier)
+            .at_edge(at_edge)
+            .behind_window(true)
+    }
+
+    /// Sets the glass opacity (`0.0`..=`1.0`).
+    #[must_use]
+    pub const fn opacity(mut self, opacity: f32) -> Self {
+        self.opacity = opacity;
+        self
+    }
+
+    /// Sets how far up from the bottom edge the glass fades out.
+    #[must_use]
+    pub const fn fade(mut self, fade: f32) -> Self {
+        self.fade = fade;
+        self
+    }
+
+    /// Marks sides (`[top, right, bottom, left]`) attached to a window or
+    /// bar edge where bevel refraction and the optical rim stop.
+    #[must_use]
+    pub const fn at_edge(mut self, at_edge: [bool; 4]) -> Self {
+        self.at_edge = at_edge;
+        self
+    }
+
+    /// Samples what lies behind the window surface instead of earlier
+    /// sibling views in the same canvas.
+    #[must_use]
+    pub const fn behind_window(mut self, behind_window: bool) -> Self {
+        self.behind_window = behind_window;
+        self
+    }
 }
 
 /// A shadow of a view's rounded rectangle, as CSS's box-shadow has it.
