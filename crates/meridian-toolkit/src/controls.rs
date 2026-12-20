@@ -2928,4 +2928,232 @@ mod tests {
             assert_eq!(live_glass_of(&root).len(), 0, "released toggle_group solid");
         }
     }
+
+    fn scrolled_lens_page() -> (
+        crate::tree::Node<u8>,
+        crate::tree::Place,
+        meridian_text::Typesetter,
+        crate::draw::Ids,
+    ) {
+        use crate::{
+            draw::{Ids, drawn_with},
+            rows::{Toggle, switch_row, toggle_group},
+            tree::{Node, Place},
+            view::{Axis, scroll},
+        };
+
+        let styled = app_style(true, Scheme::Light);
+        let page = crate::column![
+            empty().min_size(320.0, 48.0),
+            switch_row("Notifications", true, 1_u8).min_size(320.0, 44.0),
+            super::slider(0.5, |_, _| 2_u8).min_size(320.0, 40.0),
+            toggle_group(
+                [
+                    Toggle::text("Day", 3_u8),
+                    Toggle::text("Week", 4_u8),
+                    Toggle::text("Month", 5_u8),
+                ],
+                Some(0),
+            )
+            .min_size(320.0, 40.0),
+            empty().min_size(320.0, 600.0),
+        ]
+        .spacing(8.0);
+        let area = Place {
+            x: 0.0,
+            y: 0.0,
+            width: 360.0,
+            height: 260.0,
+        };
+        let mut root = Node::new(View::from(scroll(Axis::Down, page)).styled_in(&styled));
+        let mut typesetter = meridian_text::Typesetter::default();
+        let mut ids = Ids::default();
+        let mut edits = Vec::new();
+        root.allocate(area, &mut typesetter);
+        drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+        assert_eq!(live_glass_of(&root).len(), 0, "page at rest must be solid");
+        (root, area, typesetter, ids)
+    }
+
+    #[test]
+    fn touch_scroll_in_scrolled_page_never_flashes_lenses() {
+        use std::time::{Duration, Instant};
+
+        use crate::{
+            draw::drawn_with,
+            input::Fingers,
+            seat::Input,
+            tree::Shown,
+            view::{Finger, Modifiers},
+        };
+
+        let (mut root, area, mut typesetter, mut ids) = scrolled_lens_page();
+        let mut edits = Vec::new();
+        let mut fingers = Fingers::default();
+        let mut now = Instant::now();
+        let cases = [
+            ("empty space", 1_i32, (160.0_f32, 220.0_f32)),
+            ("switch row", 2, (160.0, 74.0)),
+            ("slider", 3, (160.0, 124.0)),
+            ("toggle_group", 4, (60.0, 172.0)),
+        ];
+
+        for (name, finger_id, (x, y)) in cases {
+            if let Shown::Scroll(scrolled) = &mut root.shown {
+                scrolled.offset = 0.0;
+                scrolled.glide = None;
+            }
+            root.allocate(area, &mut typesetter);
+            let mut told = Vec::new();
+            feed_input(
+                &mut fingers,
+                &mut root,
+                &Input::Down {
+                    by: Finger::Touch(finger_id),
+                    x,
+                    y,
+                    keys: Modifiers::default(),
+                },
+                now,
+                &mut told,
+            );
+            fingers.mark(&mut root);
+            edits.clear();
+            drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+            assert_eq!(
+                live_glass_of(&root).len(),
+                0,
+                "touch down on {name} inside Scroll must not flash any optical lens"
+            );
+
+            for dy in [16.0_f32, 60.0] {
+                now += Duration::from_millis(16);
+                feed_input(
+                    &mut fingers,
+                    &mut root,
+                    &Input::Moved {
+                        by: Finger::Touch(finger_id),
+                        x,
+                        y: y - dy,
+                    },
+                    now,
+                    &mut told,
+                );
+                fingers.mark(&mut root);
+                edits.clear();
+                drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+                assert_eq!(
+                    live_glass_of(&root).len(),
+                    0,
+                    "vertical touch scroll starting on {name} must emit zero optical lenses"
+                );
+            }
+            let offset = match &root.shown {
+                Shown::Scroll(scrolled) => scrolled.offset,
+                _ => panic!("expected Scroll root"),
+            };
+            assert!(
+                offset > 10.0,
+                "vertical touch drag starting on {name} must scroll the page (offset={offset})"
+            );
+
+            now += Duration::from_millis(16);
+            feed_input(
+                &mut fingers,
+                &mut root,
+                &Input::Up {
+                    by: Finger::Touch(finger_id),
+                },
+                now,
+                &mut told,
+            );
+            fingers.mark(&mut root);
+            edits.clear();
+            drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+            assert_eq!(live_glass_of(&root).len(), 0);
+        }
+    }
+
+    #[test]
+    fn scrolled_page_controls_activate_lenses_on_horizontal_touch_and_pointer_press() {
+        use std::time::{Duration, Instant};
+
+        use crate::{
+            draw::drawn_with,
+            input::Fingers,
+            seat::Input,
+            view::{Finger, Modifiers},
+        };
+
+        let (mut root, _, mut typesetter, mut ids) = scrolled_lens_page();
+        let mut edits = Vec::new();
+        let mut fingers = Fingers::default();
+        let mut now = Instant::now();
+        let mut told = Vec::new();
+
+        for (label, finger, start, moved_to) in [
+            (
+                "slider touch",
+                Finger::Touch(5),
+                (120.0, 124.0),
+                Some((180.0, 124.0)),
+            ),
+            (
+                "toggle_group touch",
+                Finger::Touch(6),
+                (50.0, 172.0),
+                Some((170.0, 172.0)),
+            ),
+            ("switch pointer", Finger::Pointer, (160.0, 74.0), None),
+        ] {
+            now += Duration::from_millis(32);
+            feed_input(
+                &mut fingers,
+                &mut root,
+                &Input::Down {
+                    by: finger,
+                    x: start.0,
+                    y: start.1,
+                    keys: Modifiers::default(),
+                },
+                now,
+                &mut told,
+            );
+            if let Some((mx, my)) = moved_to {
+                now += Duration::from_millis(16);
+                feed_input(
+                    &mut fingers,
+                    &mut root,
+                    &Input::Moved {
+                        by: finger,
+                        x: mx,
+                        y: my,
+                    },
+                    now,
+                    &mut told,
+                );
+            }
+            fingers.mark(&mut root);
+            edits.clear();
+            drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+            assert_eq!(
+                live_glass_of(&root).len(),
+                1,
+                "{label} inside Scroll must activate its optical lens"
+            );
+
+            now += Duration::from_millis(16);
+            feed_input(
+                &mut fingers,
+                &mut root,
+                &Input::Up { by: finger },
+                now,
+                &mut told,
+            );
+            fingers.mark(&mut root);
+            edits.clear();
+            drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+            assert_eq!(live_glass_of(&root).len(), 0);
+        }
+    }
 }

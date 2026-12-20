@@ -8,7 +8,7 @@ use super::{
     Frame, Held, Press, TOOLTIP_WAIT,
     hit::{self, id_of},
 };
-use crate::tree::{Node, Rest};
+use crate::tree::{Node, Rest, Shown};
 
 pub(super) fn pointed<M>(
     node: &mut Node<M>,
@@ -263,6 +263,14 @@ pub(super) fn rested_long<M>(node: &mut Node<M>, now: Instant) -> Option<Instant
         .min()
 }
 
+#[derive(Clone, Copy)]
+struct LensCarry {
+    held: bool,
+    in_scroll: bool,
+    stretch: u16,
+    scrub_drag_x: Option<f32>,
+}
+
 pub(super) fn mark<M>(
     node: &mut Node<M>,
     parent: Frame,
@@ -278,7 +286,12 @@ pub(super) fn mark<M>(
         pointer,
         path.as_deref(),
         presses,
-        (held, 0, None),
+        LensCarry {
+            held,
+            in_scroll: false,
+            stretch: 0,
+            scrub_drag_x: None,
+        },
         taking,
     )
     .0
@@ -290,12 +303,13 @@ fn mark_in<M>(
     pointer: Option<(f32, f32)>,
     path: Option<&[usize]>,
     presses: &[Press],
-    (held, inherited_stretch, scrub_drag_x): (bool, u16, Option<f32>),
+    carry: LensCarry,
     taking: Option<(NodeId, (f32, f32))>,
 ) -> (bool, bool) {
     let frame = parent.of(node);
     let was = node.touched;
     let own_id = id_of(node);
+    let is_scroll = matches!(node.shown, Shown::Scroll(_));
     node.touched.hovered = pointer.is_some_and(|at| frame.covers(node, at));
     node.touched.taking = taking.is_some_and(|(id, _)| own_id == Some(id));
     node.touched.pressed = own_id.is_some_and(|id| {
@@ -315,12 +329,7 @@ fn mark_in<M>(
                 )
         })
     });
-    let (active_stretch, child_scrub_x) = apply_lens_touch(
-        node,
-        own_id,
-        presses,
-        (held, inherited_stretch, scrub_drag_x),
-    );
+    let (active_stretch, child_scrub_x) = apply_lens_touch(node, own_id, is_scroll, presses, carry);
     let has_active_lens_press = presses.iter().any(|press| {
         matches!(
             press.held,
@@ -347,7 +356,12 @@ fn mark_in<M>(
         // a dialog's shade does from the window.
         let taken = pointer.and_then(|_| path.and_then(|p| p.first().copied()));
         let rest = path.and_then(|p| p.get(1..));
-        let held = node.touched.held;
+        let child_carry = LensCarry {
+            held: !is_scroll && node.touched.held,
+            in_scroll: carry.in_scroll || is_scroll,
+            stretch: active_stretch,
+            scrub_drag_x: child_scrub_x,
+        };
         for at in 0..node.children.len() {
             let child_frame = frame.within_child(node, at);
             let child_pointer =
@@ -359,7 +373,7 @@ fn mark_in<M>(
                 child_pointer,
                 child_path,
                 presses,
-                (held, active_stretch, child_scrub_x),
+                child_carry,
                 taking,
             );
             within |= child_within;
@@ -382,34 +396,61 @@ fn mark_in<M>(
     )
 }
 
+fn node_holds_lens_press<M>(node: &Node<M>) -> bool {
+    node.look.held_lens.is_some()
+        || node.look.held_scale.is_some()
+        || node.handlers.get().is_some_and(|h| {
+            h.touch.is_some() || h.press.is_some() || h.segmented_scrub || h.carries.is_some()
+        })
+}
+
+fn press_holds_lens(press: &Press, in_scroll: bool) -> bool {
+    let touch = matches!(press.by, crate::view::Finger::Touch(_));
+    match press.held {
+        Held::InBarDrag { .. } => true,
+        Held::Scrub { dragging, .. } => dragging || !touch,
+        Held::Touch { dragging } | Held::Gesture { dragging, .. } => {
+            dragging || !touch || !in_scroll
+        }
+        Held::Scroll { .. }
+        | Held::CodeScroll { .. }
+        | Held::Lifted(_, _)
+        | Held::Band { .. }
+        | Held::Thumb { .. } => false,
+    }
+}
+
 fn apply_lens_touch<M>(
     node: &mut Node<M>,
     own_id: Option<NodeId>,
+    is_scroll: bool,
     presses: &[Press],
-    (held, inherited_stretch, scrub_drag_x): (bool, u16, Option<f32>),
+    carry: LensCarry,
 ) -> (u16, Option<f32>) {
-    let own_held_press = own_id.and_then(|id| {
+    let own_held_press = (!is_scroll).then_some(own_id).flatten().and_then(|id| {
         presses.iter().find(|press| {
-            (press.target == id
-                && matches!(
-                    press.held,
-                    Held::Touch | Held::Gesture { .. } | Held::Scrub { .. }
-                ))
-                || matches!(press.held, Held::InBarDrag { tab_slot, .. } if tab_slot == id)
+            matches!(press.held, Held::InBarDrag { tab_slot, .. } if tab_slot == id)
+                || (press.target == id
+                    && node_holds_lens_press(node)
+                    && press_holds_lens(press, carry.in_scroll))
         })
     });
     let active_press = own_held_press.or_else(|| {
+        if is_scroll {
+            return None;
+        }
         node.look.held_lens?;
         presses.iter().find(|press| {
-            matches!(press.held, Held::Touch | Held::Gesture { .. })
+            press_holds_lens(press, carry.in_scroll)
+                && matches!(press.held, Held::Touch { .. } | Held::Gesture { .. })
                 && node
                     .children
                     .iter()
                     .any(|child| id_of(child) == Some(press.target))
         })
     });
-    node.touched.held = held || active_press.is_some();
-    let active_stretch = active_press.map_or(inherited_stretch, |press| press.motion.quantized());
+    node.touched.held = !is_scroll && (carry.held || active_press.is_some());
+    let active_stretch = active_press.map_or(carry.stretch, |press| press.motion.quantized());
     node.touched.lens_stretch = if node.look.held_lens.is_some() && node.touched.held {
         active_stretch
     } else {
@@ -423,7 +464,9 @@ fn apply_lens_touch<M>(
             _ => None,
         })
     });
-    let thumb_scrub_x = scrub_drag_x.filter(|_| node.key == Some(crate::view::Key::of("thumb")));
+    let thumb_scrub_x = carry
+        .scrub_drag_x
+        .filter(|_| node.key == Some(crate::view::Key::of("thumb")));
     node.touched.lens_drag_x = in_bar_x.or(thumb_scrub_x).map(f32::to_bits);
     node.touched.torn_off = own_id.is_some_and(|id| {
         presses
@@ -437,7 +480,7 @@ fn apply_lens_touch<M>(
                 _ => None,
             })
         })
-        .or(scrub_drag_x);
+        .or(carry.scrub_drag_x);
     (active_stretch, child_scrub_x)
 }
 
