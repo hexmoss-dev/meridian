@@ -213,6 +213,8 @@ pub(crate) struct ShapedLine {
     highlight_scope: (usize, u64, u64, bool),
     tab_width: usize,
     preedit_hash: u64,
+    wrap_width_bits: Option<u32>,
+    color_spans: Vec<TextSpan>,
     pub(crate) editable: Editable,
     raw_to_disp: Option<Vec<usize>>,
     disp_to_raw: Option<Vec<usize>>,
@@ -222,6 +224,21 @@ pub(crate) struct ShapedLine {
 }
 
 impl ShapedLine {
+    fn rewrap(&mut self, wrap_width: Option<f32>) {
+        let bits = wrap_width.map(f32::to_bits);
+        if self.wrap_width_bits == bits {
+            return;
+        }
+        if self.editable.rewrap(wrap_width) {
+            let (painted_runs, painted_underlines) = self.editable.single_set().map_or_else(
+                || (Vec::new(), Vec::new()),
+                |set| prepare_painted_spans(set, &self.color_spans),
+            );
+            self.painted_runs = painted_runs;
+            self.painted_underlines = painted_underlines;
+        }
+        self.wrap_width_bits = bits;
+    }
     pub(crate) fn raw_to_display(&self, raw_col: usize) -> usize {
         match &self.raw_to_disp {
             Some(map) => map[raw_col.min(map.len() - 1)],
@@ -342,8 +359,9 @@ impl WrappedHeights {
                 let line = lines.get(&idx)?;
                 (line.line_version == buffer.line_version(idx).unwrap_or(0)
                     && line.tab_width == tab_width
-                    && line.preedit_hash == 0)
-                    .then(|| line.editable.height())
+                    && line.preedit_hash == 0
+                    && line.wrap_width_bits == Some(self.wrap_width_bits))
+                .then(|| line.editable.height())
             });
             let height = exact.unwrap_or_else(|| {
                 let text = buffer.line(idx).unwrap_or("");
@@ -545,8 +563,9 @@ impl UnwrappedWidths {
                 let line = lines.get(&idx)?;
                 (line.line_version == buffer.line_version(idx).unwrap_or(0)
                     && line.tab_width == tab_width
-                    && line.preedit_hash == 0)
-                    .then(|| line.editable.width())
+                    && line.preedit_hash == 0
+                    && line.wrap_width_bits.is_none())
+                .then(|| line.editable.width())
             });
             let width = exact.unwrap_or_else(|| {
                 let text = buffer.line(idx).unwrap_or("");
@@ -655,7 +674,10 @@ impl LineLayoutCache {
     }
 
     pub(crate) fn shaped_line(&self, line_idx: usize) -> Option<&ShapedLine> {
-        self.lines.get(&line_idx)
+        let bits = self.wrap_width.map(f32::to_bits);
+        self.lines
+            .get(&line_idx)
+            .filter(|line| line.wrap_width_bits == bits)
     }
 
     fn sync_font(&mut self, font: &Font, typesetter: &mut Typesetter) {
@@ -681,7 +703,6 @@ impl LineLayoutCache {
     fn sync_wrap_width(&mut self, wrap_width: Option<f32>) {
         if self.wrap_width.map(f32::to_bits) != wrap_width.map(f32::to_bits) {
             self.wrap_width = wrap_width;
-            self.lines.clear();
         }
     }
 
@@ -815,8 +836,7 @@ impl LineLayoutCache {
             let mut top = self.wrapped.line_top_f64(visible.start);
             for line_idx in visible {
                 let line_h = self
-                    .lines
-                    .get(&line_idx)
+                    .shaped_line(line_idx)
                     .map_or(self.line_height, |line| line.editable.height());
                 let step_h = self
                     .wrapped
@@ -831,8 +851,7 @@ impl LineLayoutCache {
             for line_idx in visible {
                 let top = PAD_Y + line_idx as f32 * self.line_height;
                 let line_h = self
-                    .lines
-                    .get(&line_idx)
+                    .shaped_line(line_idx)
                     .map_or(self.line_height, |line| line.editable.height());
                 tops.push((line_idx, top, line_h));
             }
@@ -954,21 +973,28 @@ impl LineLayoutCache {
             hash_preedit(composition, buffer.cursor().col)
         });
 
-        let needs_shape = self.lines.get(&line_idx).is_none_or(|cached| {
-            cached.line_version != line_version
-                || cached.highlight_scope != scope
-                || cached.tab_width != tab_width
-                || cached.preedit_hash != preedit_hash
+        let wrap_width = self.wrap_width;
+        let can_rewrap = self.lines.get_mut(&line_idx).is_some_and(|cached| {
+            if cached.line_version == line_version
+                && cached.highlight_scope == scope
+                && cached.tab_width == tab_width
+                && cached.preedit_hash == preedit_hash
+            {
+                cached.rewrap(wrap_width);
+                true
+            } else {
+                false
+            }
         });
 
-        if needs_shape {
+        if !can_rewrap {
             let raw = buffer.line(line_idx).unwrap_or("");
             let code_spans = highlights.spans_for(highlighter, buffer, line_idx, visible_center);
             let shaped = shape_single_line(
                 raw,
                 code_spans,
                 &self.font,
-                self.wrap_width,
+                wrap_width,
                 tab_width,
                 active_preedit.map(|composition| (buffer.cursor().col, composition)),
                 (line_version, scope, preedit_hash),
@@ -1328,6 +1354,8 @@ fn shape_single_line(
         highlight_scope: meta.1,
         tab_width,
         preedit_hash: meta.2,
+        wrap_width_bits: wrap_width.map(f32::to_bits),
+        color_spans,
         editable,
         raw_to_disp: display.raw_to_disp,
         disp_to_raw: display.disp_to_raw,

@@ -271,7 +271,15 @@ impl<M: 'static> Shown<M> {
                 }
                 *options = layer;
             }
-            (Shell::Window { options, .. }, Role::Window(described)) => *options = described,
+            (
+                Shell::Window {
+                    options, limits, ..
+                },
+                Role::Window(described),
+            ) => {
+                *options = described;
+                *limits = None;
+            }
             _ => {}
         }
     }
@@ -339,9 +347,20 @@ impl<M: 'static> Shown<M> {
                 options,
                 sent,
                 chosen: kept,
+                limits: cached_limits,
                 surface,
             } => {
-                let (least, most) = limits(options, &mut self.root, typesetter);
+                let limits_stale = cached_limits.is_none()
+                    || self.root.restless
+                    || self.root.holds.live_aspect
+                    || self.root.measured.is_empty();
+                let (least, most) = if limits_stale {
+                    let computed = limits(options, &mut self.root, typesetter);
+                    *cached_limits = Some(computed);
+                    computed
+                } else {
+                    cached_limits.unwrap_or_else(|| limits(options, &mut self.root, typesetter))
+                };
                 if options != sent || self.drawn.size.is_none() {
                     surface.reconfigure(sent, options, least, most);
                     *sent = options.clone();

@@ -36,50 +36,18 @@ impl<M> Node<M> {
     }
 
     pub(super) fn allocate_centred(&mut self, whole: Place, typesetter: &mut Typesetter) {
-        for child in &mut self.children {
-            // Rows deep in it may leave out other views than they did.
-            child.unlay();
-            let mut rows = Vec::new();
-            child.giving_rows(&mut rows);
-            let mut changed = false;
-            for row in rows {
-                changed |= row.leave_out(&[], false);
-            }
-            changed |= child.collapse_emptied();
-            if changed {
-                child.forget_measures();
-            }
-        }
-        let mut measures: Vec<(f32, f32)> = self
+        let prior_left_out: Vec<Vec<bool>> = self
             .children
             .iter_mut()
-            .map(|child| child.measure(Axis::Across, Some(whole.height), typesetter))
+            .map(Self::snapshot_and_reset_giving)
             .collect();
+        let mut measures = self.measure_lanes(whole.height, typesetter);
         let limits: Vec<Option<f32>> = (self.children.iter())
             .map(|child| child.layout.shrink_limit)
             .collect();
         if wanted(&measures, &limits) > whole.width {
-            let mut lanes: Vec<Vec<&mut Self>> = self
-                .children
-                .iter_mut()
-                .map(|child| {
-                    let mut rows = Vec::new();
-                    child.giving_rows(&mut rows);
-                    rows
-                })
-                .collect();
-            leave_out_to_fit(&mut lanes, (&measures, &limits), whole.width, typesetter);
-            for child in &mut self.children {
-                child.collapse_emptied();
-                // What holds a view left out takes less room than it was
-                // measured to.
-                child.forget_measures();
-            }
-            measures = self
-                .children
-                .iter_mut()
-                .map(|child| child.measure(Axis::Across, Some(whole.height), typesetter))
-                .collect();
+            self.apply_lane_overflow(&measures, &limits, whole.width, typesetter);
+            measures = self.measure_lanes(whole.height, typesetter);
         }
         let [start, middle, end] =
             [0, 1, 2].map(|at| measures.get(at).copied().unwrap_or_default());
@@ -87,17 +55,85 @@ impl<M> Node<M> {
             fit.middle_available = (whole.width - start.0 - end.0).max(0.0);
             fit.middle_natural = middle.1.ceil();
         }
-        for (child, (start, end)) in self
+        for ((child, prior), (start, end)) in self
             .children
             .iter_mut()
+            .zip(&prior_left_out)
             .zip(centred(whole.width, &measures))
         {
+            let mut after = Vec::with_capacity(prior.len());
+            child.collect_left_out(&mut after);
+            if *prior != after {
+                child.unlay();
+            }
             let place = Place {
                 x: start,
                 width: end - start,
                 ..whole
             };
             child.allocate(place, typesetter);
+        }
+    }
+
+    fn snapshot_and_reset_giving(&mut self) -> Vec<bool> {
+        let mut snapshot = Vec::new();
+        self.collect_left_out(&mut snapshot);
+        let mut rows = Vec::new();
+        self.giving_rows(&mut rows);
+        let mut changed = false;
+        for row in rows {
+            changed |= row.leave_out(&[], false);
+        }
+        changed |= self.collapse_emptied();
+        if changed {
+            self.forget_measures();
+        }
+        snapshot
+    }
+
+    fn measure_lanes(&mut self, height: f32, typesetter: &mut Typesetter) -> Vec<(f32, f32)> {
+        self.children
+            .iter_mut()
+            .map(|child| child.measure(Axis::Across, Some(height), typesetter))
+            .collect()
+    }
+
+    fn apply_lane_overflow(
+        &mut self,
+        measures: &[(f32, f32)],
+        limits: &[Option<f32>],
+        width: f32,
+        typesetter: &mut Typesetter,
+    ) {
+        let mut lanes: Vec<Vec<&mut Self>> = self
+            .children
+            .iter_mut()
+            .map(|child| {
+                let mut rows = Vec::new();
+                child.giving_rows(&mut rows);
+                rows
+            })
+            .collect();
+        leave_out_to_fit(&mut lanes, (measures, limits), width, typesetter);
+        for child in &mut self.children {
+            child.collapse_emptied();
+            // What holds a view left out takes less room than it was measured to.
+            child.forget_measures();
+        }
+    }
+
+    fn collect_left_out(&self, out: &mut Vec<bool>) {
+        if self.layout.collapses {
+            out.push(self.left_out);
+        }
+        if self.holds_giving() {
+            for child in &self.children {
+                out.push(child.left_out);
+            }
+            return;
+        }
+        for child in &self.children {
+            child.collect_left_out(out);
         }
     }
 

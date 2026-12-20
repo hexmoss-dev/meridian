@@ -1929,3 +1929,56 @@ fn paint_match_highlights_handles_sorted_unsorted_reversed_and_multiline_matches
     );
     assert_eq!(sorted_rects, unsorted_rects);
 }
+
+#[test]
+fn wrapped_width_resize_rewraps_cached_lines_matching_fresh_render() {
+    let doc = (0..40)
+        .map(|i| {
+            format!(
+                "fn handler_{i:02}(width: f32, height: f32) -> f32 {{ (width + height) * 0.5 }}"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let handle = CodeEditorHandle::from_str(&doc);
+    let style = Style::new(Choices::default());
+    let mut view: View<()> = code_editor(&handle)
+        .word_wrap(true)
+        .show_line_numbers(true)
+        .into();
+    view.in_style(&style);
+    let mut resized_root = Node::new(view);
+    let mut typesetter = Typesetter::default();
+
+    let _ = render_editor_nodes(
+        &mut resized_root,
+        &style,
+        560.0,
+        220.0,
+        &mut typesetter,
+        true,
+    );
+    for width in [420.0, 310.0, 220.0, 360.0, 520.0] {
+        let resized_nodes = render_editor_nodes(
+            &mut resized_root,
+            &style,
+            width,
+            220.0,
+            &mut typesetter,
+            true,
+        );
+        let fresh_handle = CodeEditorHandle::from_str(&doc);
+        let mut fresh_view: View<()> = code_editor(&fresh_handle)
+            .word_wrap(true)
+            .show_line_numbers(true)
+            .into();
+        fresh_view.in_style(&style);
+        let mut fresh_root = Node::new(fresh_view);
+        let fresh_nodes =
+            render_editor_nodes(&mut fresh_root, &style, width, 220.0, &mut typesetter, true);
+        assert_eq!(
+            resized_nodes, fresh_nodes,
+            "rewrapped cached lines at width {width} must match fresh render"
+        );
+    }
+}
