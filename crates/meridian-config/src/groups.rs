@@ -2162,7 +2162,7 @@ impl Default for Glass {
     fn default() -> Self {
         Self {
             enabled: true,
-            apps: true,
+            apps: false,
             sidebar_glass: false,
             clarity: 0.5,
             refraction: 0.5,

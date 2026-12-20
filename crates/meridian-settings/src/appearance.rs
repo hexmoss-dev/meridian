@@ -1652,15 +1652,15 @@ mod tests {
         });
         assert!(app.shows("Glass"));
         assert!(app.shows("App Glass"));
-        assert!(app.shows("Translucent Sidebars"));
+        assert!(!app.shows("Translucent Sidebars"));
 
         app.send(groups::Glass {
             enabled: true,
-            apps: false,
+            apps: true,
             ..groups::Glass::default()
         });
         assert!(app.shows("App Glass"));
-        assert!(!app.shows("Translucent Sidebars"));
+        assert!(app.shows("Translucent Sidebars"));
 
         app.send(groups::Glass {
             enabled: false,

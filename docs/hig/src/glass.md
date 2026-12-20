@@ -8,7 +8,7 @@ over that and draws an optical rim along every free edge.
 Inside apps, glass is controlled by two settings under Appearance (both gated
 by the master Glass switch):
 
-- **App Glass** (on by default) puts frosted glass behind floating controls and
+- **App Glass** (off by default) puts frosted glass behind floating controls and
   overlays: menus, dropdown popovers, tooltips, floating top and bottom toolbar
   capsules, selection action pills, touch text-selection action bars, search
   bars, toasts, floating banners, narrow overlay drawers, and the docked top

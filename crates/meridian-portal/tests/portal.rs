@@ -328,7 +328,7 @@ mod settings {
         assert_eq!(get::<bool>(&appearance["simple-corners"]), Some(false));
         assert_eq!(get::<bool>(&appearance["floating-sidebar"]), Some(true));
         let glass = &namespaces["io.github.meridian_de.glass"];
-        assert_eq!(get::<bool>(&glass["apps"]), Some(true));
+        assert_eq!(get::<bool>(&glass["apps"]), Some(false));
         assert_eq!(get::<bool>(&glass["sidebar-glass"]), Some(false));
         assert_eq!(
             get::<bool>(&namespaces["io.github.meridian_de.surfaces"]["shadows"]),
@@ -381,7 +381,7 @@ mod settings {
         });
         (portal.session.config())
             .update::<meridian_config::groups::Glass>(|glass| {
-                glass.apps = false;
+                glass.apps = true;
                 glass.sidebar_glass = true;
             })
             .expect("the glass written");
@@ -399,7 +399,7 @@ mod settings {
                         })
                 })
             };
-            has("apps", false) && has("sidebar-glass", true)
+            has("apps", true) && has("sidebar-glass", true)
         });
     }
 

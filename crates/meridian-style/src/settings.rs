@@ -1308,7 +1308,7 @@ mod tests {
         };
         let glass = values(vec![
             ("enabled", false.into()),
-            ("apps", false.into()),
+            ("apps", true.into()),
             ("sidebar-glass", true.into()),
             ("clarity", 0.25_f64.into()),
             ("refraction", 0.75_f64.into()),
@@ -1322,7 +1322,7 @@ mod tests {
             !chosen.glass,
             "portal io.github.meridian_de.glass enabled must apply"
         );
-        assert!(!chosen.glass_apps);
+        assert!(chosen.glass_apps);
         assert!(chosen.glass_sidebar);
         assert!((chosen.glass_clarity - 0.25).abs() < 1e-6);
         assert!((chosen.glass_refraction - 0.75).abs() < 1e-6);
@@ -1353,7 +1353,7 @@ mod tests {
         store
             .update::<Glass>(|glass| {
                 glass.enabled = false;
-                glass.apps = false;
+                glass.apps = true;
                 glass.sidebar_glass = true;
                 glass.clarity = 0.2;
                 glass.refraction = 0.8;
@@ -1367,7 +1367,7 @@ mod tests {
         assert!((chosen.surface_tint - 0.08).abs() < 1e-6);
         assert!(!chosen.shadows);
         assert!(!chosen.glass);
-        assert!(!chosen.glass_apps);
+        assert!(chosen.glass_apps);
         assert!(chosen.glass_sidebar);
         assert!((chosen.glass_clarity - 0.2).abs() < 1e-6);
         assert!((chosen.glass_refraction - 0.8).abs() < 1e-6);
