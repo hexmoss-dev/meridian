@@ -229,6 +229,78 @@ pub(crate) fn uncut_region(
     Rectangle::subtract_rects_many([inner], corners)
 }
 
+pub(crate) fn rect_uncut_by_rounded(
+    rect: Rectangle<i32, Physical>,
+    shape: Rectangle<f64, Physical>,
+    radii: Radii,
+    simple_corners: bool,
+) -> bool {
+    if rect.is_empty() {
+        return true;
+    }
+    if shape.size.w <= 0.0 || shape.size.h <= 0.0 {
+        return false;
+    }
+    let whole = is_whole(shape);
+    let x0 = f64::from(rect.loc.x) + 0.5;
+    let x1 = f64::from(rect.loc.x + rect.size.w) - 0.5;
+    let y0 = f64::from(rect.loc.y) + 0.5;
+    let y1 = f64::from(rect.loc.y + rect.size.h) - 0.5;
+    [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        .into_iter()
+        .all(|(px, py)| point_uncut_by_rounded(px, py, shape, radii, simple_corners, whole))
+}
+
+fn point_uncut_by_rounded(
+    px: f64,
+    py: f64,
+    shape: Rectangle<f64, Physical>,
+    radii: Radii,
+    simple_corners: bool,
+    whole: bool,
+) -> bool {
+    let half_w = shape.size.w * 0.5;
+    let half_h = shape.size.h * 0.5;
+    let shorter = half_w.min(half_h);
+    let qx = (px - shape.loc.x) - half_w;
+    let qy = (py - shape.loc.y) - half_h;
+    if whole && (qx.abs() > half_w - 0.5 + 1e-6 || qy.abs() > half_h - 0.5 + 1e-6) {
+        return false;
+    }
+    let radius = match (qx < 0.0, qy < 0.0) {
+        (true, true) => radii.top_left,
+        (false, true) => radii.top_right,
+        (false, false) => radii.bottom_right,
+        (true, false) => radii.bottom_left,
+    }
+    .min(shorter);
+    let dist = if simple_corners || radius >= shorter - 0.01 {
+        let dx = qx.abs() - half_w + radius;
+        let dy = qy.abs() - half_h + radius;
+        if whole && !(dx > 0.0 && dy > 0.0) {
+            return true;
+        }
+        dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - radius
+    } else {
+        let span = radii.span(shorter, radius, false);
+        let dx = qx.abs() - half_w + span;
+        let dy = qy.abs() - half_h + span;
+        if whole && !(dx > 0.0 && dy > 0.0) {
+            return true;
+        }
+        let bx = dx.max(0.0);
+        let by = dy.max(0.0);
+        let norm = (bx * bx * bx + by * by * by).cbrt();
+        let slope = if norm > 1e-6 {
+            (bx * bx).hypot(by * by) / (norm * norm)
+        } else {
+            1.0
+        };
+        (norm - span) / slope + dx.max(dy).min(0.0)
+    };
+    dist <= -0.55
+}
+
 /// The same, what reaches past the left, right, top and bottom of `shape`
 /// faded out over as many output pixels inside each as `fade` says.
 pub fn faded(

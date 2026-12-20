@@ -892,3 +892,30 @@ fn scroll_cross_bleed_and_sections_scrolled_top_margin_do_not_clip_shadows() {
         "headerless card top shadow clipped in Sections::scrolled: card={card:?}, clip={clip:?}"
     );
 }
+
+#[test]
+fn empty_shadowed_clipped_view_skips_empty_cut_group() {
+    let style = meridian_style::Style::new(meridian_style::Choices {
+        app: true,
+        shadows: true,
+        ..meridian_style::Choices::default()
+    });
+    let view: View<()> = empty()
+        .min_size(120.0, 48.0)
+        .radius(12.0)
+        .clip()
+        .background([0.95, 0.95, 0.97, 1.0])
+        .box_shadow(crate::BoxShadow {
+            offset: meridian_canvas::Point { x: 0.0, y: 2.0 },
+            blur: 8.0,
+            spread: 0.0,
+            color: [0.0, 0.0, 0.0, 0.16],
+            inset: false,
+        });
+    let root = draw_styled(view, &style, 200.0, 120.0);
+    assert!(root.sent.shadow.is_some());
+    assert!(
+        root.sent.cut.is_none(),
+        "empty shadowed clipped view should not emit an empty cut group"
+    );
+}

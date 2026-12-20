@@ -222,11 +222,19 @@ pub enum Draw<T> {
 impl<T> Draw<T> {
     /// `shader` drawn from `input` with `params`.
     pub fn effect<P: Params>(shader: &'static Shader, params: &P, input: Input<T>) -> Self {
-        let mut block = vec![0; P::SIZE];
-        params.write(&mut block);
+        const STACK_PARAMS: usize = 256;
+        let params: Rc<[u8]> = if P::SIZE <= STACK_PARAMS {
+            let mut buf = [0u8; STACK_PARAMS];
+            params.write(&mut buf[..P::SIZE]);
+            Rc::from(&buf[..P::SIZE])
+        } else {
+            let mut block = vec![0; P::SIZE];
+            params.write(&mut block);
+            block.into()
+        };
         Self::Effect {
             shader,
-            params: block.into(),
+            params,
             input,
         }
     }

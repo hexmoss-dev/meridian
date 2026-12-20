@@ -605,8 +605,13 @@ impl Building<'_, '_> {
                 resize.pane(pane);
             }
         }
-        let (look, pictured) =
-            self.group_look_and_cut((group, placed), cut, (kept, whole), (first, cuts), drawn);
+        let (look, pictured) = self.group_look_and_cut(
+            (group, placed),
+            cut,
+            (kept, whole, within),
+            (first, cuts, panes_before),
+            drawn,
+        );
         let direct = !whole
             && look.plain()
             && self.fades_directly(
@@ -643,8 +648,8 @@ impl Building<'_, '_> {
         &mut self,
         (group, placed): (&Group, Placing),
         cut: Option<(meridian_canvas::Clip, Rectangle<i32, Physical>)>,
-        (kept, whole): (Option<[f32; 4]>, bool),
-        (first, cuts): (usize, usize),
+        (kept, whole, within): (Option<[f32; 4]>, bool, Option<Rectangle<i32, Physical>>),
+        (first, cuts, panes_before): (usize, usize, usize),
         drawn: &mut [OutputElement],
     ) -> (Look, bool) {
         let fade = kept.unwrap_or_else(|| match cut {
@@ -657,7 +662,24 @@ impl Building<'_, '_> {
             }
             None => [0.0; 4],
         });
-        let look = look(group, placed, self.spot, self.painting, fade);
+        let mut look = look(group, placed, self.spot, self.painting, fade);
+        if kept.is_none()
+            && !whole
+            && look.cut_only()
+            && fade.iter().all(|&width| width <= 0.0)
+            && let Some((clip_rect, clip_radii)) = look.clip
+            && let Some((_, cut_rect)) = cut
+            && within.is_some_and(|within| within.contains_rect(cut_rect))
+            && !self.touches_rounded_corners(
+                &drawn[first..],
+                panes_before,
+                cut_rect,
+                clip_rect,
+                clip_radii,
+            )
+        {
+            look.clip = None;
+        }
         let pictured = !whole && look.cut_only();
         if let Some((_, cut)) = cut {
             // Tiles are cut as they are shown, and hold what is in them
@@ -671,6 +693,36 @@ impl Building<'_, '_> {
         self.cuts.truncate(cuts);
         self.cuts.extend(cut.map(|(_, cut)| cut));
         (look, pictured)
+    }
+
+    fn touches_rounded_corners(
+        &self,
+        elements: &[OutputElement],
+        panes_before: usize,
+        cut: Rectangle<i32, Physical>,
+        clip_rect: Rectangle<f64, Physical>,
+        clip_radii: crate::rounded::Radii,
+    ) -> bool {
+        let simple = self.renderer.simple_corners;
+        if self.glass[panes_before..].iter().any(|pane| {
+            pane.placed
+                .rect
+                .to_i32_up()
+                .intersection(cut)
+                .is_some_and(|rect| {
+                    !crate::rounded::rect_uncut_by_rounded(rect, clip_rect, clip_radii, simple)
+                })
+        }) {
+            return true;
+        }
+        elements.iter().any(|element| {
+            element
+                .area()
+                .and_then(|area| area.intersection(cut))
+                .is_some_and(|rect| {
+                    !crate::rounded::rect_uncut_by_rounded(rect, clip_rect, clip_radii, simple)
+                })
+        })
     }
 
     fn composite_group(
