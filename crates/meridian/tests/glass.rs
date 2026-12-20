@@ -15,7 +15,7 @@ use wayland_client::protocol::wl_surface::WlSurface;
 use support::{
     Heard, Session, Solid, blur,
     canvas::Painted,
-    close_to,
+    close_to, displays,
     solid::{Decorations, Running},
     wait_until,
 };
@@ -958,5 +958,142 @@ fn cross_polarity_glass_remains_readable_at_full_clarity() {
             cr >= 4.5,
             "{name} under {contrast:?} at clarity=1.0 failed WCAG AA: {px:02x?} ({cr:.2}:1)"
         );
+    }
+}
+
+fn render_docked_header_pair(
+    name: &str,
+    radius: u32,
+    scale: f64,
+) -> (meridian::control::Image, meridian::control::Image) {
+    let session = Session::configured(|config| config.output_size = Some(Size::from((1400, 900))));
+    if (scale - 1.0).abs() > f64::EPSILON {
+        let output = displays::list(session.connect())[0].name.clone();
+        let outcome = displays::configure(
+            session.connect(),
+            &output,
+            &displays::Ask {
+                scale: Some(scale),
+                ..displays::Ask::default()
+            },
+            false,
+        );
+        assert_eq!(outcome, displays::Outcome::Succeeded);
+        session.settle();
+    }
+    let (_bg_client, bg) = session.open_window(
+        Solid::new("teal-bg", 0x0D_5661)
+            .decorations(Decorations::Client)
+            .size(1400, 900),
+    );
+    session.move_window(bg.id, 0, 0);
+
+    let mut window = Painted::window(session.connect(), name, radius);
+    window.edit(&[
+        Edit::Size {
+            width: 500,
+            height: 300,
+        },
+        Edit::Node {
+            id: node_id(1),
+            node: NodeData::Group(meridian_canvas::Group::default()),
+        },
+        Edit::Node {
+            id: node_id(2),
+            node: rect_node(0.0, 0.0, 500.0, 300.0, [0.96, 0.97, 0.97, 1.0]),
+        },
+        Edit::Children {
+            group: node_id(1),
+            children: vec![node_id(2)],
+        },
+        Edit::Root(Some(node_id(1))),
+    ]);
+    let info = session
+        .windows()
+        .into_iter()
+        .find(|w| w.app_id == name)
+        .unwrap();
+    session.move_window(info.id, 150, 100);
+    session.settle();
+    let solid_shot = session.screenshot();
+
+    window.edit(&[
+        Edit::Node {
+            id: node_id(3),
+            node: NodeData::Glass(Glass {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 500.0,
+                    height: 56.0,
+                },
+                radii: [0.0; 4],
+                opacity: 1.0,
+                contrast: Contrast::Light,
+                frost: 3,
+                fade: 0.0,
+                at_edge: [true, true, false, true],
+                behind_window: false,
+            }),
+        },
+        Edit::Children {
+            group: node_id(1),
+            children: vec![node_id(2), node_id(3)],
+        },
+    ]);
+    session.settle();
+    (solid_shot, session.screenshot())
+}
+
+fn assert_docked_header_corners(name: &str, radius: u32, scale: f64) {
+    let (solid_shot, glass_shot) = render_docked_header_pair(name, radius, scale);
+    let to_px = |logical: i32| (f64::from(logical) * scale).round() as i32;
+    let (wx, wy) = (to_px(150), to_px(100));
+    let flat_header = glass_shot.pixel(wx + to_px(250), wy + to_px(24));
+    for (dx, dy) in [(480, 20), (476, 16), (484, 28), (470, 12)] {
+        let corner_px = glass_shot.pixel(wx + to_px(dx), wy + to_px(dy));
+        let solid_px = solid_shot.pixel(wx + to_px(dx), wy + to_px(dy));
+        if solid_px[0] > 0xD0 {
+            assert!(
+                corner_px[0].abs_diff(flat_header[0]) <= 12
+                    && corner_px[1].abs_diff(flat_header[1]) <= 12
+                    && corner_px[2].abs_diff(flat_header[2]) <= 12,
+                "{name} header corner bruised at ({dx},{dy}): got {corner_px:?}, flat={flat_header:?}"
+            );
+        }
+    }
+
+    let mut mismatched = 0usize;
+    let mut worst = 0u8;
+    for py in wy..wy + to_px(50) {
+        for px in wx + to_px(450)..wx + to_px(500) {
+            let s = solid_shot.pixel(px, py);
+            let g = glass_shot.pixel(px, py);
+            if s[0] <= 18 {
+                let diff = s[0]
+                    .abs_diff(g[0])
+                    .max(s[1].abs_diff(g[1]))
+                    .max(s[2].abs_diff(g[2]));
+                if diff > 6 {
+                    mismatched += 1;
+                    worst = worst.max(diff);
+                }
+            }
+        }
+    }
+    assert_eq!(
+        mismatched, 0,
+        "{name} docked header protruded past window superellipse corner ({mismatched} pixels, max diff {worst})"
+    );
+}
+
+#[test]
+fn docked_scrolled_header_matches_window_corners_without_wallpaper_corner_bruise() {
+    for (name, radius, scale) in [
+        ("large-1x", 24u32, 1.0f64),
+        ("largest-1x", 32u32, 1.0f64),
+        ("largest-175x", 32u32, 1.75f64),
+    ] {
+        assert_docked_header_corners(name, radius, scale);
     }
 }

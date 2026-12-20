@@ -244,6 +244,12 @@ struct BakedPane {
     opaque: Vec<Rectangle<i32, Physical>>,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct WindowClip {
+    clip: Option<(Rectangle<f64, Physical>, [f64; 4])>,
+    normalize_alpha: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct BakeKey {
     area: Rectangle<i32, Physical>,
@@ -263,6 +269,8 @@ struct BakeKey {
     white: u32,
     rimmed: bool,
     lens: bool,
+    clip: Option<([u64; 4], [u64; 4])>,
+    normalize_alpha: bool,
     bt2020: bool,
     simple_corners: bool,
 }
@@ -280,6 +288,7 @@ impl BakeKey {
         shape: &Placed,
         glass: &Glass,
         (optics, refraction, rimmed): (Optics, f32, bool),
+        window_clip: WindowClip,
         target: &Target,
         simple_corners: bool,
     ) -> Self {
@@ -308,6 +317,18 @@ impl BakeKey {
             white: target.white().to_bits(),
             rimmed,
             lens: glass.frost == 0,
+            clip: window_clip.clip.map(|(rect, radii)| {
+                (
+                    [
+                        rect.loc.x.to_bits(),
+                        rect.loc.y.to_bits(),
+                        rect.size.w.to_bits(),
+                        rect.size.h.to_bits(),
+                    ],
+                    radii.map(f64::to_bits),
+                )
+            }),
+            normalize_alpha: window_clip.normalize_alpha,
             bt2020,
             simple_corners,
         }
@@ -452,10 +473,12 @@ pub struct Pictured<'a> {
 struct Found {
     index: usize,
     behind: usize,
+    behind_end: Option<usize>,
     glass: Glass,
     placed: Vec<Placed>,
     room: Option<Rectangle<i32, Physical>>,
     within: Option<Rectangle<i32, Physical>>,
+    clip: Option<(Rectangle<f64, Physical>, [f64; 4])>,
 }
 
 /// Puts the blur of what is behind each glass surface, each picture of one
@@ -602,6 +625,11 @@ fn glaze_all(
         for above in &mut found {
             if above.behind > index {
                 above.behind += added;
+            }
+            if let Some(end) = &mut above.behind_end
+                && *end > index
+            {
+                *end += added;
             }
         }
     }
@@ -766,10 +794,12 @@ fn glaze(
     Found {
         index,
         behind,
+        behind_end,
         glass,
         placed,
         room,
         within,
+        clip: window_clip,
     }: Found,
 ) -> usize {
     // A window's glass blurs only what is within the window, and glass in
@@ -824,59 +854,93 @@ fn glaze(
     let Some(glazed) = panes.surfaces.get_mut(&key) else {
         return 0;
     };
+    let below = behind_end.map_or(&elements[behind..], |end| &elements[behind..end]);
+    let backdrop_clear = if behind_end.is_some() {
+        [0.0; 4]
+    } else {
+        clear
+    };
+    let window_clip = WindowClip {
+        clip: window_clip,
+        normalize_alpha: behind_end.is_some(),
+    };
     if let Err(error) = glazed
         .backdrop
-        .update(renderer, &elements[behind..], needed, clear)
+        .update(renderer, below, needed, backdrop_clear)
     {
         if !error.is_device_lost() {
             tracing::warn!("cannot blur what is behind glass: {error}");
         }
         return 0;
     }
-    glazed
-        .ids
-        .resize_with(placed.len().max(glazed.ids.len()), Id::new);
+    let slots = placed.len();
+    glazed.ids.resize_with(slots.max(glazed.ids.len()), Id::new);
     glazed
         .insides
-        .resize_with(placed.len().max(glazed.insides.len()), Id::new);
+        .resize_with(slots.max(glazed.insides.len()), Id::new);
     glazed
         .behinds
-        .resize_with(placed.len().max(glazed.behinds.len()), Id::new);
+        .resize_with(slots.max(glazed.behinds.len()), Id::new);
     // Topmost first, and a shape added later is over those before it.
-    let can_cull_behind =
-        placed.len() == 1 && behind == index + 1 && clear[3] >= 1.0 && *target == Target::SDR;
-    let built = if visible_source.is_some() {
-        baked_pane_elements(
-            renderer,
-            glazed,
-            &placed,
-            &glass,
-            (optics, refraction, rimmed),
-            (target, whole),
-        )
-        .unwrap_or_else(|| {
-            pane_elements(
-                glazed,
-                &placed,
-                &glass,
-                (optics, refraction),
-                (target, can_cull_behind),
-            )
-        })
-    } else {
-        glazed.baked.clear();
-        pane_elements(
-            glazed,
-            &placed,
-            &glass,
-            (optics, refraction),
-            (target, can_cull_behind),
-        )
-    };
+    let can_cull_behind = slots == 1
+        && behind == index + 1
+        && behind_end.is_none()
+        && clear[3] >= 1.0
+        && *target == Target::SDR;
+    let built = build_glazed_elements(
+        renderer,
+        glazed,
+        &placed,
+        &glass,
+        (optics, refraction, rimmed),
+        window_clip,
+        (target, whole, visible_source.is_some()),
+        can_cull_behind,
+    );
     let panes: Vec<OutputElement> = built.into_iter().map(bound).collect();
     let added = panes.len();
     elements.splice(index + 1..=index, panes);
     added
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "selects baked or live shader glass elements for one surface"
+)]
+fn build_glazed_elements(
+    renderer: &mut Renderer,
+    glazed: &mut Glazed,
+    placed: &[Placed],
+    glass: &Glass,
+    (optics, refraction, rimmed): (Optics, f32, bool),
+    window_clip: WindowClip,
+    (target, whole, magnified): (&Target, Rectangle<i32, Physical>, bool),
+    can_cull_behind: bool,
+) -> Vec<OutputElement> {
+    if magnified
+        && let Some(baked) = baked_pane_elements(
+            renderer,
+            glazed,
+            placed,
+            glass,
+            (optics, refraction, rimmed),
+            window_clip,
+            (target, whole),
+        )
+    {
+        return baked;
+    }
+    if !magnified {
+        glazed.baked.clear();
+    }
+    pane_elements(
+        glazed,
+        placed,
+        glass,
+        (optics, refraction),
+        window_clip,
+        (target, can_cull_behind),
+    )
 }
 
 fn backdrop_fourcc(target: &Target) -> DrmFourcc {
@@ -934,12 +998,17 @@ fn needed_area(
     merged?.intersection(whole)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "constructs one Pane with backdrop, optics, and optional window clip"
+)]
 fn build_pane(
     backdrop: &Backdrop,
     (id, inside_id): (Id, Id),
     shape: Placed,
     glass: &Glass,
     (optics, refraction, rimmed): (Optics, f32, bool),
+    window_clip: WindowClip,
     white: f32,
     behind: Option<(Id, Texture, Rc<History>)>,
 ) -> Pane {
@@ -957,6 +1026,8 @@ fn build_pane(
         white,
         rimmed,
         lens: glass.frost == 0,
+        clip: window_clip.clip,
+        normalize_alpha: window_clip.normalize_alpha,
         behind,
     }
 }
@@ -966,6 +1037,7 @@ fn pane_elements(
     placed: &[Placed],
     glass: &Glass,
     (optics, refraction): (Optics, f32),
+    window_clip: WindowClip,
     (target, can_cull_behind): (&Target, bool),
 ) -> Vec<OutputElement> {
     let backdrop = &glazed.backdrop;
@@ -986,6 +1058,7 @@ fn pane_elements(
                 *shape,
                 glass,
                 (optics, refraction, rimmed),
+                window_clip,
                 target.white(),
                 sharp_behind,
             )
@@ -1003,6 +1076,7 @@ fn baked_pane_elements(
     placed: &[Placed],
     glass: &Glass,
     (optics, refraction, rimmed): (Optics, f32, bool),
+    window_clip: WindowClip,
     (target, whole): (&Target, Rectangle<i32, Physical>),
 ) -> Option<Vec<OutputElement>> {
     let fourcc = backdrop_fourcc(target);
@@ -1027,6 +1101,7 @@ fn baked_pane_elements(
             shape,
             glass,
             (optics, refraction, rimmed),
+            window_clip,
             target,
             simple_corners,
         );
@@ -1041,6 +1116,7 @@ fn baked_pane_elements(
                 shape,
                 glass,
                 (optics, refraction, rimmed),
+                window_clip,
                 (target, fourcc),
             )
         {
@@ -1069,6 +1145,7 @@ fn bake_pane_slot(
     shape: &Placed,
     glass: &Glass,
     (optics, refraction, rimmed): (Optics, f32, bool),
+    window_clip: WindowClip,
     (target, fourcc): (&Target, DrmFourcc),
 ) -> Result<(), VulkanError> {
     let area = key.area;
@@ -1078,6 +1155,7 @@ fn bake_pane_slot(
         *shape,
         glass,
         (optics, refraction, rimmed),
+        window_clip,
         target.white(),
         None,
     )
@@ -1171,14 +1249,21 @@ fn find_in_canvas(surface: &WlSurface, elements: &[OutputElement]) -> Vec<Found>
                         (Some(window), Some(cut)) => window.intersection(cut),
                         (window, cut) => window.or(cut),
                     };
+                    let floor = at(canvas.model.floor);
+                    let content_floor = at(canvas.model.content_floor).or(floor);
                     let behind = if pane.behind_window {
-                        at(canvas.model.floor).map_or(index + 1, |floor| floor + 1)
+                        floor.map_or(index + 1, |floor| floor + 1)
                     } else {
                         index + 1
                     };
+                    let behind_end = (!pane.behind_window && canvas.model.window.is_some())
+                        .then_some(content_floor)
+                        .flatten()
+                        .filter(|&end| end > behind);
                     Some(Found {
                         index,
                         behind,
+                        behind_end,
                         glass: Glass {
                             shapes: Vec::new(),
                             contrast: pane.contrast,
@@ -1191,6 +1276,7 @@ fn find_in_canvas(surface: &WlSurface, elements: &[OutputElement]) -> Vec<Found>
                         }],
                         room: None,
                         within,
+                        clip: pane.clip,
                     })
                 })
                 .collect()
@@ -1260,10 +1346,12 @@ fn place(
     Some(Found {
         index,
         behind: index + 1,
+        behind_end: None,
         glass,
         placed,
         room: None,
         within: None,
+        clip: None,
     })
 }
 
@@ -1449,6 +1537,7 @@ mod tests {
                 vec![Found {
                     index: 0,
                     behind: 1,
+                    behind_end: None,
                     glass: Glass {
                         shapes: Vec::new(),
                         contrast: Contrast::Dark,
@@ -1458,6 +1547,7 @@ mod tests {
                     placed: vec![placed],
                     room: None,
                     within: None,
+                    clip: None,
                 }],
                 vec![
                     OutputElement::new(key, rect.to_i32_up(), Draw::Solid([0.0; 4])),
@@ -1545,6 +1635,7 @@ mod tests {
             vec![Found {
                 index: 0,
                 behind: 1,
+                behind_end: None,
                 glass: Glass {
                     shapes: Vec::new(),
                     contrast: Contrast::Dark,
@@ -1561,6 +1652,7 @@ mod tests {
                 }],
                 room: None,
                 within: Some(win_rect),
+                clip: None,
             }],
             ([0.0, 0.0, 0.0, 1.0], optics),
             None,
@@ -1590,6 +1682,7 @@ mod tests {
             vec![Found {
                 index: 0,
                 behind: 1,
+                behind_end: None,
                 glass: Glass {
                     shapes: Vec::new(),
                     contrast: Contrast::Dark,
@@ -1606,6 +1699,7 @@ mod tests {
                 }],
                 room: None,
                 within: Some(page_rect),
+                clip: None,
             }],
             ([0.0, 0.0, 0.0, 1.0], optics),
             None,
@@ -1654,6 +1748,7 @@ mod tests {
                 Found {
                     index: 0,
                     behind: 4, // behind_window -> starts below floor (wallpaper only)
+                    behind_end: None,
                     glass: Glass {
                         shapes: Vec::new(),
                         contrast: Contrast::Dark,
@@ -1670,10 +1765,12 @@ mod tests {
                     }],
                     room: None,
                     within: Some(win_rect),
+                    clip: None,
                 },
                 Found {
                     index: 1,
                     behind: 2, // inside window -> over scrolling card
+                    behind_end: Some(3),
                     glass: Glass {
                         shapes: Vec::new(),
                         contrast: Contrast::Dark,
@@ -1690,6 +1787,7 @@ mod tests {
                     }],
                     room: None,
                     within: Some(win_rect),
+                    clip: None,
                 },
             ];
             glaze_all(
@@ -1757,6 +1855,7 @@ mod tests {
             Found {
                 index: 0,
                 behind: 2,
+                behind_end: None,
                 glass: pane_glass(),
                 placed: vec![Placed {
                     rect: top_rect.to_f64(),
@@ -1768,10 +1867,12 @@ mod tests {
                 }],
                 room: None,
                 within: None,
+                clip: None,
             },
             Found {
                 index: 1,
                 behind: 2,
+                behind_end: None,
                 glass: pane_glass(),
                 placed: vec![Placed {
                     rect: dock_rect.to_f64(),
@@ -1783,6 +1884,7 @@ mod tests {
                 }],
                 room: None,
                 within: None,
+                clip: None,
             },
         ];
         let elements = vec![

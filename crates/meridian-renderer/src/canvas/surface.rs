@@ -192,17 +192,23 @@ pub(super) fn cut_to(
         radii.bottom_right,
         radii.bottom_left,
     ];
+    let loc = shape.0.loc.to_i32_round();
+    let end = (shape.0.loc + shape.0.size.to_point()).to_i32_round();
+    let whole = Rectangle::new(loc, (end - loc).to_size());
+    let whole_f = whole.to_f64();
+    let window_clip = (!radii.is_square()).then_some((whole_f, round));
     let logical = (
         spot.surface(window),
         round.map(|radius| radius / spot.scale.x),
     );
     canvas.glass.retain_mut(|pane| {
-        let placed = within_window((pane.placed.rect, pane.placed.radii), (window, round));
+        let placed = clip_pane_to_window((pane.placed.rect, pane.placed.radii), window, whole_f);
         let own = (pane.shape.rect.to_f64(), pane.shape.radii.map(f64::from));
         let (Some(placed), Some(own)) = (placed, within_window(own, logical)) else {
             return false;
         };
         (pane.placed.rect, pane.placed.radii) = placed;
+        pane.clip = window_clip;
         pane.shape.rect = own.0.to_i32_round();
         pane.shape.radii = own.1.map(|radius| radius.round() as i32);
         true
@@ -211,9 +217,6 @@ pub(super) fn cut_to(
     let runs = runs(drawn, |element| {
         element.id == floor || canvas.glass.iter().any(|pane| pane.id == element.id)
     });
-    let loc = shape.0.loc.to_i32_round();
-    let end = (shape.0.loc + shape.0.size.to_point()).to_i32_round();
-    let whole = Rectangle::new(loc, (end - loc).to_size());
     // When unstretched, the canvas surface itself is snapped to whole output
     // pixels (`Spot::physical`). Aligning the window clip to those same whole
     // pixel edges avoids a full-window offscreen pass at fractional scales and
@@ -286,6 +289,55 @@ pub(super) fn cut_to(
         kept.extend(mark);
     }
     kept
+}
+
+fn clip_pane_to_window(
+    (rect, radii): (Rectangle<f64, Physical>, [f64; 4]),
+    window: Rectangle<f64, Physical>,
+    whole: Rectangle<f64, Physical>,
+) -> Option<(Rectangle<f64, Physical>, [f64; 4])> {
+    let cut = rect.intersection(window)?;
+    let snap = |edge: f64, target: f64, window_edge: f64| {
+        if (edge - window_edge).abs() <= 0.55 {
+            target
+        } else {
+            edge
+        }
+    };
+    let left = snap(cut.loc.x, whole.loc.x, window.loc.x);
+    let top = snap(cut.loc.y, whole.loc.y, window.loc.y);
+    let right = snap(
+        cut.loc.x + cut.size.w,
+        whole.loc.x + whole.size.w,
+        window.loc.x + window.size.w,
+    );
+    let bottom = snap(
+        cut.loc.y + cut.size.h,
+        whole.loc.y + whole.size.h,
+        window.loc.y + window.size.h,
+    );
+    if right <= left || bottom <= top {
+        return None;
+    }
+    let snapped = Rectangle::new((left, top).into(), (right - left, bottom - top).into());
+    let past_left = rect.loc.x < window.loc.x;
+    let past_top = rect.loc.y < window.loc.y;
+    let past_right = rect.loc.x + rect.size.w > window.loc.x + window.size.w;
+    let past_bottom = rect.loc.y + rect.size.h > window.loc.y + window.size.h;
+    let past = [
+        past_left || past_top,
+        past_right || past_top,
+        past_right || past_bottom,
+        past_left || past_bottom,
+    ];
+    let radii = std::array::from_fn(|corner| {
+        if past[corner] && radii[corner] > 0.0 {
+            0.0
+        } else {
+            radii[corner]
+        }
+    });
+    Some((snapped, radii))
 }
 
 fn within_window<Kind>(

@@ -63,6 +63,7 @@ pub(super) fn pane(id: Id, glass: &Glass, placing: Placing, spot: Spot) -> Optio
         },
         frost: u32::from(glass.frost),
         behind_window: glass.behind_window,
+        clip: None,
     })
 }
 
