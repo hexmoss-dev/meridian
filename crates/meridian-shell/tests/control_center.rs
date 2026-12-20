@@ -6012,7 +6012,10 @@ fn the_notifications_move_down_for_add_controls_rather_than_jump() {
 fn a_banner_casts_its_shadow_all_round() {
     for glass in [false, true] {
         let center = Center::start_configured(|builder| {
-            (builder.light()).config(move |set: &mut groups::Glass| set.enabled = glass)
+            builder
+                .light()
+                .config(move |set: &mut groups::Glass| set.enabled = glass)
+                .config(|set: &mut groups::Surfaces| set.shadows = true)
         });
         let _notifier = Notifier::send(&center.session, true);
         let compositor = center.session.compositor();

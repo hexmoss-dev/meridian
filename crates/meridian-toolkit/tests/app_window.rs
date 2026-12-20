@@ -1489,34 +1489,39 @@ fn first_frame_settles_overflow_menu_before_commit() {
     .expect("on_loop");
 }
 
+struct CardPage {
+    card: Cell<Option<Placed>>,
+}
+
+impl App for CardPage {
+    type Message = Placed;
+
+    fn choices(&self, session: Choices) -> Choices {
+        Choices {
+            shadows: true,
+            ..session
+        }
+    }
+
+    fn update(&mut self, placed: Placed) {
+        self.card.set(Some(placed));
+    }
+
+    fn body(&self, _: &Context) -> Body<Placed> {
+        let group = meridian_toolkit::section("Display").content(
+            meridian_toolkit::card_list([
+                meridian_toolkit::list_row("Resolution"),
+                meridian_toolkit::list_row("Refresh Rate"),
+                meridian_toolkit::list_row("Scale"),
+            ])
+            .on_placed(|at| at),
+        );
+        Body::page(Page::scrolled(meridian_toolkit::sections([group])).title("Displays"))
+    }
+}
+
 #[test]
 fn scrolled_section_cards_cast_unclipped_side_and_bottom_shadows() {
-    use meridian_toolkit::{Placed, list_row, section, sections};
-
-    struct CardPage {
-        card: Cell<Option<Placed>>,
-    }
-
-    impl App for CardPage {
-        type Message = Placed;
-
-        fn update(&mut self, placed: Placed) {
-            self.card.set(Some(placed));
-        }
-
-        fn body(&self, _: &Context) -> Body<Placed> {
-            let group = section("Display").content(
-                meridian_toolkit::card_list([
-                    list_row("Resolution"),
-                    list_row("Refresh Rate"),
-                    list_row("Scale"),
-                ])
-                .on_placed(|at| at),
-            );
-            Body::page(Page::scrolled(sections([group])).title("Displays"))
-        }
-    }
-
     let session = Session::builder().size(1000, 700).start();
     let compositor = session.compositor();
     crate::looping::on_loop(|| {
