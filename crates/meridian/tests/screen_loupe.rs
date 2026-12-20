@@ -272,3 +272,97 @@ fn screen_loupe_keeps_tight_damage_while_static() {
         "static zoomed update should stay tightly damaged: {damage:?} (area {total_area} vs {full_area})"
     );
 }
+
+#[test]
+fn screen_loupe_magnifies_glass_pane_cleanly_across_pan_and_reset() {
+    use meridian_canvas::{Contrast, Edit, Glass, Group, NodeData, NodeId, Rect};
+    use support::canvas::Painted;
+    use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+
+    let session = Session::start();
+    // Bright blue backdrop window under a dark-contrast glass layer pane.
+    let (_blue_client, blue) = session.open_window(
+        Solid::new("blue", 0x2080FF)
+            .size(300, 140)
+            .decorations(Decorations::Client),
+    );
+    session.move_window(blue.id, 300, 420);
+
+    let mut dock = Painted::on(session.connect(), (260, 80), Layer::Top);
+    let root = NodeId(std::num::NonZeroU32::new(1).expect("node id"));
+    let pane = NodeId(std::num::NonZeroU32::new(2).expect("node id"));
+    dock.edit(&[
+        Edit::Size {
+            width: 260,
+            height: 80,
+        },
+        Edit::Node {
+            id: root,
+            node: NodeData::Group(Group::default()),
+        },
+        Edit::Node {
+            id: pane,
+            node: NodeData::Glass(Glass {
+                rect: Rect {
+                    x: 20.0,
+                    y: 16.0,
+                    width: 220.0,
+                    height: 48.0,
+                },
+                radii: [18.0; 4],
+                opacity: 1.0,
+                contrast: Contrast::Dark,
+                frost: 3,
+                fade: 0.0,
+                at_edge: [false; 4],
+                behind_window: false,
+            }),
+        },
+        Edit::Children {
+            group: root,
+            children: vec![pane],
+        },
+        Edit::Root(Some(root)),
+    ]);
+    session.settle();
+
+    // Sample the glass pane at 1x (layer sits at top-left: glass center at 130, 40).
+    let at_one = session.screenshot();
+    let glass_1x = at_one.pixel(130, 40);
+    assert!(
+        !close_to(glass_1x, BACKGROUND),
+        "dark glass over light background should darken it at 1x: got {glass_1x:?}"
+    );
+
+    // Zoom ~3x over the glass pane center and pan slightly across it.
+    session.request(Request::Pointer(PointerAction::MoveTo {
+        x: 130.0,
+        y: 40.0,
+    }));
+    loupe_scroll(&session, -5.0);
+    let zoomed = session.screenshot();
+    assert!(
+        close_to(zoomed.pixel(130, 40), glass_1x),
+        "magnified cached glass pixel should match 1x glass: 1x={glass_1x:?} zoomed={:?}",
+        zoomed.pixel(130, 40)
+    );
+
+    session.request(Request::Pointer(PointerAction::MoveTo {
+        x: 150.0,
+        y: 40.0,
+    }));
+    session.settle();
+    let panned = session.screenshot();
+    assert!(
+        close_to(panned.pixel(150, 40), glass_1x),
+        "panned magnified glass pixel should match 1x glass: 1x={glass_1x:?} panned={:?}",
+        panned.pixel(150, 40)
+    );
+
+    // Reset to 1.0x and verify clean unmagnified glass and background.
+    session.chord(&["Super_L", "Control_L", "0"]);
+    session.settle();
+    let reset = session.screenshot();
+    assert!(close_to(reset.pixel(130, 40), glass_1x));
+    assert!(close_to(reset.pixel(300, 40), BACKGROUND));
+}
