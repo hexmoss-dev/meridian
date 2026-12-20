@@ -292,6 +292,7 @@ fn handlers<M: 'static, N: 'static>(
         drag_edge: handlers.drag_edge,
         dragged_by_handle: handlers.dragged_by_handle,
         drag_handle: handlers.drag_handle,
+        segmented_scrub: handlers.segmented_scrub,
         carries: handlers.carries.map(|carries| {
             let detach = carries.detach.map(|detach| told(detach));
             let (icon, told) = (carries.icon, Rc::clone(told));
@@ -300,6 +301,7 @@ fn handlers<M: 'static, N: 'static>(
                 icon: Rc::new(move |lifting| icon(lifting).mapped_meta(&told, meta)),
                 thrown_away: carries.thrown_away,
                 detach,
+                tear_off_y: carries.tear_off_y,
             }
         }),
         carried: handlers.carried.map(|carried| owned_maybe(carried, told)),

@@ -366,6 +366,7 @@ pub trait WidgetInput: Widget {
                 icon: Rc::new(icon),
                 thrown_away: false,
                 detach: None,
+                tear_off_y: None,
             });
             view
         })
@@ -386,6 +387,7 @@ pub trait WidgetInput: Widget {
                 icon: Rc::new(icon),
                 thrown_away: false,
                 detach: None,
+                tear_off_y: None,
             });
             view
         })
@@ -405,6 +407,7 @@ pub trait WidgetInput: Widget {
                 icon: Rc::new(icon),
                 thrown_away: false,
                 detach: None,
+                tear_off_y: None,
             });
             view
         })
@@ -425,6 +428,7 @@ pub trait WidgetInput: Widget {
                 icon: Rc::new(icon),
                 thrown_away: false,
                 detach: None,
+                tear_off_y: None,
             });
             view
         })

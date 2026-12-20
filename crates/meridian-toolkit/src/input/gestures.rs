@@ -125,6 +125,13 @@ pub(super) fn moved<M: Clone>(
         felt_touch(root, press, Phase::Moved, felt);
         return None;
     }
+    if matches!(press.held, Held::Scrub { .. }) {
+        super::lens::scrub_moved(root, press, told);
+        return None;
+    }
+    if matches!(press.held, Held::InBarDrag { .. }) {
+        return super::lens::move_in_bar_drag(root, press, told);
+    }
     let far = f32::hypot(press.at.0 - press.from.0, press.at.1 - press.from.1) > NEAR;
     if matches!(press.held, Held::Band { .. }) {
         band_moved(root, press, far, told);
@@ -195,23 +202,38 @@ pub(super) fn moved<M: Clone>(
             && moves_window
         {
             // The compositor has the press from here on.
-            press.held = Held::Lifted(Rc::new(Cell::new(false)));
+            press.held = Held::Lifted(Rc::new(Cell::new(false)), None);
             return Some(Away::Window);
         }
         if draggable {
             *dragging = true;
-            dragged(node, press, DragPhase::Began, (0.0, 0.0), told);
-            if let Some(carries) = carries {
-                let (lift, turned_down) = build_lift(root, node, frame, press, carries);
-                press.held = Held::Lifted(turned_down);
-                return Some(Away::Lift(lift));
-            }
+            return begin_drag_or_lift(root, press, told);
         } else if !done && !scroll_with(root, press, at, now) && list_moves_window {
-            press.held = Held::Lifted(Rc::new(Cell::new(false)));
+            press.held = Held::Lifted(Rc::new(Cell::new(false)), None);
             return Some(Away::Window);
         }
     }
     None
+}
+
+fn begin_drag_or_lift<M: Clone>(
+    root: &mut Node<M>,
+    press: &mut Press,
+    told: &mut Vec<M>,
+) -> Option<Away<M>> {
+    let tear_off_y = find(root, press.target, Frame::SURFACE)
+        .and_then(|(node, _)| node.handlers.get()?.carries.as_ref()?.tear_off_y);
+    if let Some(tear_off_y) = tear_off_y
+        && super::lens::begin_in_bar_drag(root, press, tear_off_y, told)
+    {
+        return None;
+    }
+    let (node, frame) = find(root, press.target, Frame::SURFACE)?;
+    dragged(node, press, DragPhase::Began, (0.0, 0.0), told);
+    let carries = node.handlers.get()?.carries.as_ref()?;
+    let (lift, turned_down) = build_lift(root, node, frame, press, carries);
+    press.held = Held::Lifted(turned_down, None);
+    Some(Away::Lift(lift))
 }
 
 fn build_lift<M: Clone>(
@@ -363,6 +385,14 @@ pub(super) fn ended<M: Clone>(
         }
         return pressed;
     }
+    if matches!(press.held, Held::Scrub { .. }) {
+        super::lens::scrub_ended(root, press, cancelled, told);
+        return pressed;
+    }
+    if matches!(press.held, Held::InBarDrag { .. }) {
+        super::lens::end_in_bar_drag(root, press, cancelled, told);
+        return pressed;
+    }
     let Some((node, frame)) = find(root, press.target, Frame::SURFACE) else {
         return pressed;
     };
@@ -398,7 +428,9 @@ pub(super) fn ended<M: Clone>(
             activate_gesture_release(root, node, frame, press, told, felt, &mut pressed);
         }
         Held::Gesture { .. }
-        | Held::Lifted(_)
+        | Held::Lifted(_, _)
+        | Held::Scrub { .. }
+        | Held::InBarDrag { .. }
         | Held::Scroll { .. }
         | Held::CodeScroll { .. }
         | Held::Band { .. }

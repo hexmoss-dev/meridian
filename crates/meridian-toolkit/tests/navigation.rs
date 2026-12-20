@@ -399,6 +399,105 @@ fn a_keyed_recessed_tab_reorders_live_and_delivers_drag_end() {
     .unwrap();
 }
 
+#[test]
+fn tab_drag_stays_in_bar_within_threshold_and_detaches_past_perpendicular_threshold() {
+    let session = Session::start();
+    let compositor = session.compositor();
+    crate::looping::on_loop(|| {
+        let bare = compositor.screenshot().pixel(30, 20);
+        let display = Display::from_socket(compositor.connect()).unwrap();
+        let app = Running::new(&display, |_| KeyedReordered {
+            tabs: vec![("One", 1), ("Two", 2), ("Three", 3)],
+            dragged: None,
+            told: Vec::new(),
+        });
+        let told = || app.with(|reordered| reordered.told.clone());
+        run_until("the tabs", || compositor.screenshot().pixel(30, 20) != bare);
+        compositor.press(30, 20);
+        compositor.move_pointer(60, 20);
+        run_until("in-bar drag started", || {
+            told().contains(&Tabbed::Dragged(0, DragPhase::Began))
+        });
+        // Small vertical drift inside the bar stays in-bar without detaching.
+        compositor.move_pointer(240, 42);
+        run_until("in-bar reorder past second tab", || {
+            app.with(|r| r.tabs[0].0 == "Two")
+        });
+        assert!(
+            !told().iter().any(|msg| matches!(msg, Tabbed::Detach(_))),
+            "in-bar drag within perpendicular threshold must not detach: {:?}",
+            told()
+        );
+        // Pulling perpendicularly past the threshold and off the surface detaches cleanly.
+        compositor.move_pointer(240, 140);
+        compositor.move_pointer(240, 340);
+        run_until("detached past threshold", || {
+            told().contains(&Tabbed::Detach(0))
+        });
+        compositor.release();
+        run_until("drag ended after detach", || {
+            told().last() == Some(&Tabbed::Dragged(0, DragPhase::Ended))
+        });
+    })
+    .unwrap();
+}
+
+struct Segmented {
+    chosen: usize,
+}
+
+impl Component for Segmented {
+    type Message = usize;
+
+    fn update(&mut self, chosen: usize) {
+        self.chosen = chosen;
+    }
+
+    fn view(&self, _: &Context) -> Vec<Surface<usize>> {
+        let group = meridian_toolkit::toggle_group(
+            [
+                meridian_toolkit::Toggle::text("Day", 0),
+                meridian_toolkit::Toggle::text("Week", 1),
+                meridian_toolkit::Toggle::text("Month", 2),
+            ],
+            Some(self.chosen),
+        )
+        .align(
+            meridian_toolkit::Align::Start,
+            meridian_toolkit::Align::Start,
+        );
+        vec![layer("segmented", options(), group)]
+    }
+}
+
+#[test]
+fn toggle_group_scrubs_smoothly_across_segments_by_pointer() {
+    let session = Session::start();
+    let compositor = session.compositor();
+    crate::looping::on_loop(|| {
+        let bare = compositor.screenshot().pixel(30, 17);
+        let display = Display::from_socket(compositor.connect()).unwrap();
+        let app = Running::new(&display, |_| Segmented { chosen: 0 });
+        run_until("segmented control", || {
+            compositor.screenshot().pixel(30, 17) != bare
+        });
+        compositor.press(30, 17);
+        for x in (40..=220).step_by(20) {
+            compositor.move_pointer(x, 17);
+        }
+        run_until("scrubbed to third segment", || app.with(|s| s.chosen) == 2);
+        for x in (20..=200).rev().step_by(20) {
+            compositor.move_pointer(x, 17);
+        }
+        run_until("scrubbed back to first segment", || {
+            app.with(|s| s.chosen) == 0
+        });
+        compositor.release();
+        assert_eq!(app.with(|s| s.chosen), 0);
+    })
+    .unwrap();
+}
+
 #[derive(Default)]
 struct Located {
     opened: Vec<usize>,

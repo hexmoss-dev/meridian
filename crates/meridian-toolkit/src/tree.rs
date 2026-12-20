@@ -561,6 +561,7 @@ pub(crate) struct Sent {
     pub(crate) attention: u32,
     pub(crate) attention_node: Option<(NodeId, NodeData)>,
     pub(crate) attention_cookie: Option<u32>,
+    pub(crate) lens_flight: crate::lens::LensFlight,
     pub(crate) leap: Option<Leap>,
     pub(crate) wave: Option<Wave>,
     pub(crate) slide: Option<Slide>,
@@ -734,6 +735,15 @@ pub(crate) struct Touched {
     pub(crate) taking: bool,
     pub(crate) typing: bool,
     pub(crate) holds_focus: bool,
+    pub(crate) lens_stretch: u16,
+    pub(crate) lens_drag_x: Option<u32>,
+    pub(crate) torn_off: bool,
+}
+
+pub(crate) struct InBarDragSnapshot<M> {
+    pub(crate) ended: Option<M>,
+    pub(crate) refused: Option<M>,
+    pub(crate) detach: Option<M>,
 }
 
 const TOOLTIP_GAP: f32 = 4.0;
@@ -904,6 +914,7 @@ pub(crate) struct Node<M> {
     pub(crate) slide: Option<Slide>,
     pub(crate) kept: Option<Box<dyn Any>>,
     pub(crate) owned_open: Option<bool>,
+    pub(crate) tab_drag_snapshot: Option<Box<InBarDragSnapshot<M>>>,
 }
 
 impl<M> Node<M> {
@@ -1858,6 +1869,11 @@ impl<M> Node<M> {
         }
         if self.sent.attention_cookie == Some(cookie) {
             self.sent.attention_cookie = None;
+            self.sent.drawn_from = None;
+            changed = true;
+        }
+        if self.sent.lens_flight == crate::lens::LensFlight::Active(cookie) {
+            self.sent.lens_flight = crate::lens::LensFlight::Idle;
             self.sent.drawn_from = None;
             changed = true;
         }

@@ -716,7 +716,18 @@ fn level_fill<M: 'static>(share: f32, louder: bool, height: f32) -> View<M> {
         .align(Align::Start, Align::Fill)
         .background(soft)
         .animate(Spring::QUICK);
-    crate::overlay![fill]
+    let lens_h = (height - 10.0).clamp(14.0, 28.0);
+    let mut lens = empty()
+        .min_size(22.0, lens_h)
+        .radius(meridian_style::control_radius(lens_h))
+        .styled(|look, style| {
+            look.lens_only = true;
+            look.held_lens = crate::lens::HeldLens::level_pill(style);
+        })
+        .animate(Spring::QUICK)
+        .align(Align::Fraction(share), Align::Center);
+    lens.look_mut().held_instant = true;
+    crate::overlay![fill, lens]
         .min_size(0.0, height)
         .radius(LEVEL_RADIUS.min(meridian_style::control_radius(height)))
         .clip()
@@ -843,6 +854,7 @@ fn track_and_knob<M: 'static>(
                 Scheme::Dark => (KNOB_RING.1, 0.3),
             };
             look.border = Some((1.0, [0.0, 0.0, 0.024, ring].into()));
+            look.held_lens = crate::lens::HeldLens::slider_thumb(style);
             if style.shadows_enabled {
                 look.box_shadow = Some(BoxShadow {
                     offset: Point { x: 0.0, y: 1.0 },
@@ -970,6 +982,9 @@ pub fn switch<M>(on: bool) -> View<M> {
         })
         .margin(Insets::all(inset))
         .align(if on { Align::End } else { Align::Start }, Align::Center)
+        .styled(move |look, style| {
+            look.held_lens = crate::lens::HeldLens::switch_thumb(style, on);
+        })
         .animate(Spring::SWIFT);
     let track: View<M> = crate::overlay![knob]
         .radius(track_radius)
@@ -2371,5 +2386,446 @@ mod tests {
             !touch_told.is_empty(),
             "touch press inside slider touch slop must engage the slider"
         );
+    }
+
+    fn app_style(app_glass: bool, scheme: Scheme) -> Style {
+        Style::new(Choices {
+            scheme,
+            app: true,
+            glass: true,
+            glass_apps: app_glass,
+            ..Choices::default()
+        })
+    }
+
+    fn glass_nodes(edits: &[Edit]) -> Vec<meridian_canvas::Glass> {
+        nodes(edits)
+            .into_iter()
+            .filter_map(|node| match node {
+                NodeData::Glass(glass) => Some(*glass),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn collect_live_glass<M>(node: &crate::tree::Node<M>, out: &mut Vec<meridian_canvas::Glass>) {
+        if let Some((_, NodeData::Glass(glass))) = &node.sent.glass {
+            out.push(*glass);
+        }
+        for child in &node.children {
+            collect_live_glass(child, out);
+        }
+    }
+
+    fn collect_scales<M>(node: &crate::tree::Node<M>, out: &mut Vec<(f32, f32)>) {
+        if let Some((_, NodeData::Group(group))) = &node.sent.group {
+            out.push((group.scale.x, group.scale.y));
+        }
+        for child in &node.children {
+            collect_scales(child, out);
+        }
+    }
+
+    fn live_glass_of<M>(node: &crate::tree::Node<M>) -> Vec<meridian_canvas::Glass> {
+        let mut live = Vec::new();
+        collect_live_glass(node, &mut live);
+        live
+    }
+
+    fn feed_input<M: Clone>(
+        fingers: &mut crate::input::Fingers,
+        root: &mut crate::tree::Node<M>,
+        input: &crate::seat::Input,
+        when: std::time::Instant,
+        told: &mut Vec<M>,
+    ) {
+        fingers.take(root, input, when, when, told, &mut Vec::new());
+    }
+
+    fn assert_lens_count<M>(root: &crate::tree::Node<M>, app_glass: bool, context: &str) {
+        let live = live_glass_of(root);
+        assert_eq!(live.len(), usize::from(app_glass), "{context}");
+        if app_glass {
+            assert_eq!(live[0].frost, 0, "{context}: frost must be 0");
+        }
+    }
+
+    #[test]
+    fn slider_emits_clear_optical_lens_only_while_held_with_app_glass() {
+        use std::time::{Duration, Instant};
+
+        use crate::{
+            draw::{Ids, drawn_with},
+            input::Fingers,
+            seat::Input,
+            tree::{Node, Place},
+            view::{Finger, Modifiers},
+        };
+
+        let area = Place {
+            x: 0.0,
+            y: 0.0,
+            width: 240.0,
+            height: 44.0,
+        };
+        for app_glass in [true, false] {
+            let styled = app_style(app_glass, Scheme::Light);
+            let mut root = Node::new(super::slider(0.4, |v, held| (v, held)).styled_in(&styled));
+            let mut typesetter = meridian_text::Typesetter::default();
+            let mut ids = Ids::default();
+            let mut edits = Vec::new();
+            root.allocate(area, &mut typesetter);
+            drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+            assert!(
+                glass_nodes(&edits).is_empty(),
+                "slider at rest must emit zero glass nodes (app_glass={app_glass})"
+            );
+
+            let mut fingers = Fingers::default();
+            let t0 = Instant::now();
+            let mut told = Vec::new();
+            feed_input(
+                &mut fingers,
+                &mut root,
+                &Input::Down {
+                    by: Finger::Pointer,
+                    x: 80.0,
+                    y: 22.0,
+                    keys: Modifiers::default(),
+                },
+                t0,
+                &mut told,
+            );
+            feed_input(
+                &mut fingers,
+                &mut root,
+                &Input::Moved {
+                    by: Finger::Pointer,
+                    x: 180.0,
+                    y: 22.0,
+                },
+                t0 + Duration::from_millis(16),
+                &mut told,
+            );
+            fingers.mark(&mut root);
+            edits.clear();
+            drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+
+            let live = live_glass_of(&root);
+            if app_glass {
+                assert_eq!(live.len(), 1, "active slider drag must emit one clear lens");
+                assert_eq!(live[0].frost, 0, "slider optical lens must have frost == 0");
+                assert!(!live[0].behind_window);
+                let mut scales = Vec::new();
+                collect_scales(&root, &mut scales);
+                assert!(
+                    scales.iter().any(|&(sx, sy)| sx > sy + 0.02),
+                    "fast horizontal slider drag must stretch lens horizontally: {scales:?}"
+                );
+            } else {
+                assert_eq!(
+                    live.len(),
+                    0,
+                    "slider with app_glass off must emit zero glass"
+                );
+            }
+
+            feed_input(
+                &mut fingers,
+                &mut root,
+                &Input::Up {
+                    by: Finger::Pointer,
+                },
+                t0 + Duration::from_millis(32),
+                &mut told,
+            );
+            fingers.mark(&mut root);
+            edits.clear();
+            drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+            assert_eq!(
+                live_glass_of(&root).len(),
+                0,
+                "releasing slider must drop all glass nodes (app_glass={app_glass})"
+            );
+        }
+    }
+
+    #[test]
+    fn level_slider_emits_clear_optical_lens_only_while_held_with_app_glass() {
+        use std::time::{Duration, Instant};
+
+        use crate::{
+            draw::{Ids, drawn_with},
+            input::Fingers,
+            seat::Input,
+            tree::{Node, Place},
+            view::{Finger, Modifiers},
+        };
+
+        let area = Place {
+            x: 0.0,
+            y: 0.0,
+            width: 240.0,
+            height: 44.0,
+        };
+        for app_glass in [true, false] {
+            let styled = app_style(app_glass, Scheme::Light);
+            let mut root = Node::new(
+                super::level_slider(
+                    (empty(), "Volume".to_owned()),
+                    None,
+                    (0.5, 1.0),
+                    44.0,
+                    |v, held| (v, held),
+                )
+                .styled_in(&styled),
+            );
+            let mut typesetter = meridian_text::Typesetter::default();
+            let mut ids = Ids::default();
+            let mut edits = Vec::new();
+            root.allocate(area, &mut typesetter);
+            drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+            assert!(
+                glass_nodes(&edits).is_empty(),
+                "level_slider at rest must emit zero glass nodes"
+            );
+
+            let mut fingers = Fingers::default();
+            let t0 = Instant::now();
+            let mut told = Vec::new();
+            feed_input(
+                &mut fingers,
+                &mut root,
+                &Input::Down {
+                    by: Finger::Touch(1),
+                    x: 100.0,
+                    y: 22.0,
+                    keys: Modifiers::default(),
+                },
+                t0,
+                &mut told,
+            );
+            feed_input(
+                &mut fingers,
+                &mut root,
+                &Input::Moved {
+                    by: Finger::Touch(1),
+                    x: 165.0,
+                    y: 22.0,
+                },
+                t0 + Duration::from_millis(16),
+                &mut told,
+            );
+            fingers.mark(&mut root);
+            edits.clear();
+            drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+            let live = live_glass_of(&root);
+            if app_glass {
+                assert_eq!(
+                    live.len(),
+                    1,
+                    "active level_slider touch drag must emit one lens"
+                );
+                assert_eq!(live[0].frost, 0);
+            } else {
+                assert_eq!(
+                    live.len(),
+                    0,
+                    "level_slider with app_glass off must emit zero glass"
+                );
+            }
+
+            feed_input(
+                &mut fingers,
+                &mut root,
+                &Input::Up {
+                    by: Finger::Touch(1),
+                },
+                t0 + Duration::from_millis(32),
+                &mut told,
+            );
+            fingers.mark(&mut root);
+            edits.clear();
+            drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+            assert_eq!(
+                live_glass_of(&root).len(),
+                0,
+                "releasing level_slider must drop all glass nodes"
+            );
+        }
+    }
+
+    #[test]
+    fn switch_emits_clear_optical_lens_while_pressed_and_toggling_and_zero_at_rest() {
+        use std::time::Instant;
+
+        use crate::{
+            WidgetInput,
+            draw::{Ids, drawn_with},
+            input::Fingers,
+            seat::Input,
+            tree::{Node, Place},
+            view::{Finger, Modifiers},
+        };
+
+        let area = Place {
+            x: 0.0,
+            y: 0.0,
+            width: 40.0,
+            height: 24.0,
+        };
+        for app_glass in [true, false] {
+            let styled = app_style(app_glass, Scheme::Dark);
+            let make = |on: bool| super::switch(on).on_press(()).styled_in(&styled);
+            let mut root = Node::new(make(false));
+            let mut typesetter = meridian_text::Typesetter::default();
+            let mut ids = Ids::default();
+            let mut edits = Vec::new();
+            root.allocate(area, &mut typesetter);
+            drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+            assert!(glass_nodes(&edits).is_empty(), "switch rest must be solid");
+
+            let mut fingers = Fingers::default();
+            let now = Instant::now();
+            let (mut told, mut gone) = (Vec::new(), Vec::new());
+            let down = Input::Down {
+                by: Finger::Pointer,
+                x: 20.0,
+                y: 12.0,
+                keys: Modifiers::default(),
+            };
+            feed_input(&mut fingers, &mut root, &down, now, &mut told);
+            fingers.mark(&mut root);
+            edits.clear();
+            drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+            assert_lens_count(&root, app_glass, "pressed switch");
+
+            let up = Input::Up {
+                by: Finger::Pointer,
+            };
+            feed_input(&mut fingers, &mut root, &up, now, &mut told);
+            root.update(make(true), &mut gone);
+            root.allocate(area, &mut typesetter);
+            fingers.mark(&mut root);
+            edits.clear();
+            drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+            assert_lens_count(&root, app_glass, "toggling switch");
+
+            if app_glass {
+                let cookie = edits
+                    .iter()
+                    .find_map(|edit| match edit {
+                        Edit::Animate(a)
+                            if a.channel == meridian_canvas::Channel::Opacity && a.cookie != 0 =>
+                        {
+                            Some(a.cookie)
+                        }
+                        _ => None,
+                    })
+                    .expect("toggle lens flight must emit a settle cookie");
+                root.settle(cookie, &mut gone, &mut told);
+                edits.clear();
+                drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+                assert_eq!(
+                    live_glass_of(&root).len(),
+                    0,
+                    "settled switch must be solid"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn toggle_group_drags_across_segments_with_clear_optical_lens_and_zero_glass_at_rest() {
+        use std::time::{Duration, Instant};
+
+        use crate::{
+            draw::{Ids, drawn_with},
+            input::Fingers,
+            rows::{Toggle, toggle_group},
+            seat::Input,
+            tree::{Node, Place},
+            view::{Finger, Modifiers},
+        };
+
+        let area = Place {
+            x: 0.0,
+            y: 0.0,
+            width: 300.0,
+            height: 44.0,
+        };
+        for app_glass in [true, false] {
+            let styled = app_style(app_glass, Scheme::Light);
+            let make = |chosen: usize| {
+                toggle_group(
+                    [
+                        Toggle::text("Day", 0_usize),
+                        Toggle::text("Week", 1_usize),
+                        Toggle::text("Month", 2_usize),
+                    ],
+                    Some(chosen),
+                )
+                .styled_in(&styled)
+            };
+            let mut chosen = 0_usize;
+            let mut root = Node::new(make(chosen));
+            let mut typesetter = meridian_text::Typesetter::default();
+            let mut ids = Ids::default();
+            let mut edits = Vec::new();
+            root.allocate(area, &mut typesetter);
+            drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+            assert!(glass_nodes(&edits).is_empty(), "toggle_group rest solid");
+
+            let mut fingers = Fingers::default();
+            let t0 = Instant::now();
+            let (mut told, mut gone) = (Vec::new(), Vec::new());
+            let (origin_x, seg_w) = (root.place.x, root.place.width / 3.0);
+            let y = root.place.y + root.place.height / 2.0;
+
+            let down = Input::Down {
+                by: Finger::Pointer,
+                x: origin_x + seg_w * 0.5,
+                y,
+                keys: Modifiers::default(),
+            };
+            let moved = Input::Moved {
+                by: Finger::Pointer,
+                x: origin_x + seg_w * 2.5,
+                y,
+            };
+            feed_input(&mut fingers, &mut root, &down, t0, &mut told);
+            feed_input(
+                &mut fingers,
+                &mut root,
+                &moved,
+                t0 + Duration::from_millis(16),
+                &mut told,
+            );
+            if let Some(&next) = told.last() {
+                chosen = next;
+                root.update(make(chosen), &mut gone);
+                root.allocate(area, &mut typesetter);
+            }
+            fingers.mark(&mut root);
+            edits.clear();
+            drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+            assert_eq!(chosen, 2, "dragging across segments must select target");
+            assert_lens_count(&root, app_glass, "toggle_group drag");
+
+            let up = Input::Up {
+                by: Finger::Pointer,
+            };
+            feed_input(
+                &mut fingers,
+                &mut root,
+                &up,
+                t0 + Duration::from_millis(32),
+                &mut told,
+            );
+            fingers.mark(&mut root);
+            edits.clear();
+            drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+            assert_eq!(live_glass_of(&root).len(), 0, "released toggle_group solid");
+        }
     }
 }

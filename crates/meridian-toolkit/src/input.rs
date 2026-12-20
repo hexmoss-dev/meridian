@@ -8,6 +8,7 @@ mod fingers;
 mod gestures;
 mod hit;
 mod hover;
+mod lens;
 mod scroll;
 #[cfg(test)]
 mod tests;
@@ -86,7 +87,25 @@ enum Held {
         edged: Option<Instant>,
         recent: Vec<(Instant, (f32, f32))>,
     },
-    Lifted(Rc<Cell<bool>>),
+    Lifted(Rc<Cell<bool>>, Option<NodeId>),
+    Scrub {
+        group: NodeId,
+        dragging: bool,
+        grab_offset: f32,
+        committed: Option<usize>,
+        drag_x: Option<f32>,
+    },
+    InBarDrag {
+        tab_slot: NodeId,
+        tab_row: NodeId,
+        scroll: NodeId,
+        grab_offset: f32,
+        bar_y: (f32, f32),
+        drag_x: f32,
+        tear_off_y: f32,
+        can_detach: bool,
+        last_over: Option<usize>,
+    },
     Scroll {
         scroll: NodeId,
         axis: Axis,
@@ -126,6 +145,7 @@ struct Press {
     set_from: Option<f32>,
     held: Held,
     since: Instant,
+    motion: crate::lens::LensMotion,
     felt: Option<Haptic>,
     keys: Modifiers,
 }

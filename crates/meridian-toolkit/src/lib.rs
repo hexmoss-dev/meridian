@@ -158,6 +158,7 @@ mod image;
 mod input;
 mod launch;
 mod layout;
+mod lens;
 mod levels;
 mod lock;
 mod menu;
