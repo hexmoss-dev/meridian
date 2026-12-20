@@ -4,7 +4,7 @@ use meridian_style::Tier;
 
 use crate::{
     controls,
-    view::{Paint, Widget},
+    view::{Glass, Paint, Widget},
 };
 
 /// Shell surface materials: desktop tiers, control surfaces, and glass.
@@ -50,7 +50,7 @@ pub trait WidgetMaterial: Widget {
     fn tier_glass(self, tier: Tier) -> Self {
         self.with_view(move |view| {
             view.styled(move |look, style| {
-                look.glass = style.glass.then(|| controls::tier_glass(style, tier));
+                look.glass = style.glass.then(|| Glass::for_tier(style, tier));
             })
         })
     }

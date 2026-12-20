@@ -365,6 +365,12 @@ pub fn with_canvas<T>(states: &SurfaceData, f: impl FnOnce(&mut Canvas) -> T) ->
     canvas.as_mut().map(f)
 }
 
+pub fn floor_id(surface: &WlSurface) -> Option<crate::scene::Id> {
+    with_states(surface, |states| {
+        with_canvas(states, |canvas| canvas.model.floor)
+    })
+}
+
 /// Whether a surface's pending commit gives its canvas content, edits, or
 /// takes it away, the canvas destroyed; none when it does neither. A canvas
 /// counts as content from the first commit of edits on, as a buffer does,

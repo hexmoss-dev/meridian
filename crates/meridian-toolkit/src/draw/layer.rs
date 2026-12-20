@@ -150,8 +150,8 @@ impl Drawing<'_> {
                 contrast: glass.contrast,
                 frost: glass.frost,
                 fade: glass.fade,
-                at_edge: [false; 4],
-                behind_window: false,
+                at_edge: glass.at_edge,
+                behind_window: glass.behind_window,
             })
         });
         let background =

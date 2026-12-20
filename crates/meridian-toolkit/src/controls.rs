@@ -4,7 +4,7 @@
 use meridian_text::Font;
 use std::rc::Rc;
 
-use meridian_canvas::{Color, Contrast, Point};
+use meridian_canvas::{Color, Point};
 use meridian_motion::Spring;
 use meridian_style::{Card, Scheme, Shadow, Style, Tier};
 
@@ -1176,27 +1176,10 @@ pub(crate) fn cast(shadow: Shadow) -> BoxShadow {
     }
 }
 
-fn contrast(style: &Style) -> Contrast {
-    if style.glass(Tier::Card).dark_content {
-        Contrast::Light
-    } else {
-        Contrast::Dark
-    }
-}
-
-pub(crate) fn tier_glass(style: &Style, tier: Tier) -> Glass {
-    Glass {
-        frost: style.glass(tier).frost,
-        contrast: contrast(style),
-        opacity: 1.0,
-        fade: 0.0,
-    }
-}
-
 pub(crate) fn part(look: &mut Look, style: &Style, tier: Tier, plain: Card) {
     if style.glass {
         let glass = style.glass(tier);
-        look.glass = Some(tier_glass(style, tier));
+        look.glass = Some(Glass::for_tier(style, tier));
         look.fill = Some(glass.fill.into());
         look.foreground = Some(glass.foreground.into());
     } else if tier == Tier::Backdrop {

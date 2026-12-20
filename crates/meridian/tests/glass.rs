@@ -564,3 +564,324 @@ fn black_meeting_white_blurs_to_the_light_between_them() {
         "{middle:?}"
     );
 }
+
+fn node_id(raw: u32) -> NodeId {
+    NodeId(NonZeroU32::new(raw).unwrap())
+}
+
+fn rect_node(x: f32, y: f32, width: f32, height: f32, color: [f32; 4]) -> NodeData {
+    NodeData::Rectangle(meridian_canvas::Rectangle {
+        rect: Rect {
+            x,
+            y,
+            width,
+            height,
+        },
+        radii: [0.0; 4],
+        color,
+        bottom: None,
+        border: None,
+    })
+}
+
+fn sidebar_window(behind: &Behind, app_id: &str, nodes: Vec<(u32, NodeData)>) -> Painted {
+    let mut window = Painted::window(behind.session.connect(), app_id, 0);
+    let children: Vec<NodeId> = nodes.iter().map(|(raw, _)| node_id(*raw)).collect();
+    let mut edits = vec![
+        Edit::Size {
+            width: 500,
+            height: 300,
+        },
+        Edit::Node {
+            id: node_id(1),
+            node: NodeData::Group(meridian_canvas::Group::default()),
+        },
+    ];
+    for (raw, node) in nodes {
+        edits.push(Edit::Node {
+            id: node_id(raw),
+            node,
+        });
+    }
+    edits.push(Edit::Children {
+        group: node_id(1),
+        children,
+    });
+    edits.push(Edit::Root(Some(node_id(1))));
+    window.edit(&edits);
+    let info = behind
+        .session
+        .windows()
+        .into_iter()
+        .find(|w| w.app_id == app_id)
+        .unwrap();
+    behind.session.move_window(info.id, 200, 100);
+    behind.session.settle();
+    window
+}
+
+#[test]
+fn behind_window_docked_sidebar_blurs_desktop_without_bleeding_opaque_page() {
+    let behind = Behind::start();
+    let mut window = sidebar_window(
+        &behind,
+        "sidebar-docked",
+        vec![
+            (
+                2,
+                rect_node(220.0, 0.0, 280.0, 300.0, [0.1, 0.95, 0.1, 1.0]),
+            ),
+            (
+                3,
+                NodeData::Glass(Glass {
+                    rect: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 220.0,
+                        height: 300.0,
+                    },
+                    radii: [0.0; 4],
+                    opacity: 1.0,
+                    contrast: Contrast::None,
+                    frost: 4,
+                    fade: 0.0,
+                    at_edge: [true; 4],
+                    behind_window: true,
+                }),
+            ),
+        ],
+    );
+    let shot = behind.session.screenshot();
+    assert!(
+        mixed(shot.pixel(400, 250)),
+        "docked sidebar did not blur red/blue behind window: {:02x?}",
+        shot.pixel(400, 250)
+    );
+    let near_page = shot.pixel(415, 250);
+    assert!(
+        near_page[1] < 0x60 && near_page[2] > 0x90,
+        "opaque green page bled into behind_window sidebar: {near_page:02x?}"
+    );
+    let on_page = shot.pixel(550, 250);
+    assert!(
+        on_page[1] > 0xD0 && on_page[0] < 0x40,
+        "opaque right page did not stay opaque green: {on_page:02x?}"
+    );
+
+    // With light contrast, the interior lifts while the pixel outside the
+    // rounded top-left window corner stays unlifted red under the shadow.
+    window.edit(&[Edit::Node {
+        id: node_id(3),
+        node: NodeData::Glass(Glass {
+            rect: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 220.0,
+                height: 300.0,
+            },
+            radii: [0.0; 4],
+            opacity: 1.0,
+            contrast: Contrast::Light,
+            frost: 4,
+            fade: 0.0,
+            at_edge: [true; 4],
+            behind_window: true,
+        }),
+    }]);
+    behind.session.settle();
+    let light_shot = behind.session.screenshot();
+    let inside = light_shot.pixel(224, 124);
+    let outside_corner = light_shot.pixel(201, 101);
+    assert!(
+        inside[1] > 0x80 && outside_corner[0] > 0xC0 && outside_corner[1] < 0x30,
+        "flush sidebar should respect rounded top-left window corner: inside={inside:02x?}, corner={outside_corner:02x?}"
+    );
+}
+
+#[test]
+fn behind_window_floating_sidebar_blurs_desktop_inside_opaque_margin() {
+    let behind = Behind::start();
+    let _window = sidebar_window(
+        &behind,
+        "sidebar-floating",
+        vec![
+            (
+                2,
+                rect_node(0.0, 0.0, 500.0, 300.0, [0.95, 0.95, 0.95, 1.0]),
+            ),
+            (
+                3,
+                rect_node(220.0, 0.0, 280.0, 300.0, [0.1, 0.95, 0.1, 1.0]),
+            ),
+            (
+                4,
+                NodeData::Glass(Glass {
+                    rect: Rect {
+                        x: 12.0,
+                        y: 12.0,
+                        width: 200.0,
+                        height: 276.0,
+                    },
+                    radii: [12.0; 4],
+                    opacity: 1.0,
+                    contrast: Contrast::None,
+                    frost: 4,
+                    fade: 0.0,
+                    at_edge: [false; 4],
+                    behind_window: true,
+                }),
+            ),
+        ],
+    );
+    let shot = behind.session.screenshot();
+    assert!(
+        shot.pixel(205, 250).iter().all(|&c| c > 0xD0),
+        "floating sidebar inset margin should stay opaque white: {:02x?}",
+        shot.pixel(205, 250)
+    );
+    assert!(
+        mixed(shot.pixel(400, 250)),
+        "floating sidebar should blur desktop behind window: {:02x?}",
+        shot.pixel(400, 250)
+    );
+    let near_page = shot.pixel(408, 250);
+    assert!(
+        near_page[1] < 0x50 && mixed(near_page),
+        "opaque green page bled into floating sidebar: {near_page:02x?}"
+    );
+    let on_page = shot.pixel(550, 250);
+    assert!(
+        on_page[1] > 0xD0 && on_page[0] < 0x40,
+        "opaque right page did not stay opaque green: {on_page:02x?}"
+    );
+}
+
+#[test]
+fn attached_glass_edge_suppresses_refraction_while_free_edge_bends() {
+    let behind = Behind::start();
+    behind.bending_outward();
+    let mut painted = Painted::at_top_left(behind.session.connect(), (800, 500));
+    let mut commit_pane = |at_edge: [bool; 4]| {
+        painted.edit(&[
+            Edit::Size {
+                width: 800,
+                height: 500,
+            },
+            Edit::Node {
+                id: node_id(1),
+                node: NodeData::Glass(Glass {
+                    rect: Rect {
+                        x: 402.0,
+                        y: 150.0,
+                        width: 300.0,
+                        height: 200.0,
+                    },
+                    radii: [0.0; 4],
+                    opacity: 1.0,
+                    contrast: Contrast::None,
+                    frost: 4,
+                    fade: 0.0,
+                    at_edge,
+                    behind_window: false,
+                }),
+            },
+            Edit::Root(Some(node_id(1))),
+        ]);
+        behind.session.settle();
+    };
+
+    commit_pane([false; 4]);
+    let free_edge = behind.session.screenshot().pixel(403, 250);
+    assert!(
+        free_edge[0] > free_edge[2],
+        "free edge should refract red from outside left edge: {free_edge:02x?}"
+    );
+
+    commit_pane([false, false, false, true]);
+    let attached_edge = behind.session.screenshot().pixel(403, 250);
+    assert!(
+        attached_edge[2] > attached_edge[0],
+        "attached left edge should suppress outward refraction: {attached_edge:02x?}"
+    );
+}
+
+#[test]
+fn clear_optical_lens_keeps_canvas_sharp_with_optical_rim() {
+    let session = Session::configured(|config| config.output_size = Some(Size::from((800, 500))));
+    let mut painted = Painted::at_top_left(session.connect(), (800, 500));
+    let stripe_rgb = [0x14u8, 0x7A, 0xD8];
+    let stripe = [
+        f32::from(stripe_rgb[0]) / 255.0,
+        f32::from(stripe_rgb[1]) / 255.0,
+        f32::from(stripe_rgb[2]) / 255.0,
+        1.0,
+    ];
+    let cases = [
+        (Contrast::Light, [0.95, 0.95, 0.97, 1.0]),
+        (Contrast::Dark, [0.11, 0.12, 0.14, 1.0]),
+    ];
+    for (contrast, ground) in cases {
+        painted.edit(&[
+            Edit::Size {
+                width: 800,
+                height: 500,
+            },
+            Edit::Node {
+                id: node_id(1),
+                node: NodeData::Group(meridian_canvas::Group::default()),
+            },
+            Edit::Node {
+                id: node_id(2),
+                node: rect_node(0.0, 0.0, 800.0, 500.0, ground),
+            },
+            Edit::Node {
+                id: node_id(3),
+                node: rect_node(100.0, 246.0, 600.0, 8.0, stripe),
+            },
+            Edit::Node {
+                id: node_id(4),
+                node: NodeData::Glass(Glass {
+                    rect: Rect {
+                        x: 340.0,
+                        y: 226.0,
+                        width: 120.0,
+                        height: 48.0,
+                    },
+                    radii: [24.0; 4],
+                    opacity: 1.0,
+                    contrast,
+                    frost: 0,
+                    fade: 0.0,
+                    at_edge: [false; 4],
+                    behind_window: false,
+                }),
+            },
+            Edit::Children {
+                group: node_id(1),
+                children: vec![node_id(2), node_id(3), node_id(4)],
+            },
+            Edit::Root(Some(node_id(1))),
+        ]);
+        session.settle();
+        let shot = session.screenshot();
+        let center = shot.pixel(400, 250);
+        assert!(
+            close_to(center, stripe_rgb),
+            "{contrast:?} clear lens clouded sharp track stripe: {center:02x?}, expected {stripe_rgb:02x?}"
+        );
+        let rim = shot.pixel(400, 226);
+        let rim_inner = shot.pixel(400, 227);
+        let ground_px = shot.pixel(400, 238);
+        match contrast {
+            Contrast::Light => assert!(
+                rim[1] < ground_px[1],
+                "light clear lens outer edge should separate against bright ground: rim={rim:?}, ground={ground_px:?}"
+            ),
+            Contrast::Dark => assert!(
+                rim[1].max(rim_inner[1]) > ground_px[1] + 12,
+                "dark clear lens top rim should catch specular light: rim={rim:?}, inner={rim_inner:?}, ground={ground_px:?}"
+            ),
+            Contrast::None => unreachable!(),
+        }
+    }
+}

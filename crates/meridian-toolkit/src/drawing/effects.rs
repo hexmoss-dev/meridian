@@ -36,6 +36,10 @@ impl OwnCanvas {
         let mut frosted = self.frosted.borrow_mut();
         frosted.retain(|pane, _| panes.iter().any(|shown| shown.id == *pane));
         for pane in panes {
+            if pane.behind_window {
+                frosted.remove(&pane.id);
+                continue;
+            }
             let Some(index) = elements.iter().position(|element| element.id == pane.id) else {
                 continue;
             };
@@ -104,8 +108,9 @@ impl OwnCanvas {
                 refraction,
                 bend,
                 white: 1.0,
-                rimmed: pane.contrast != meridian_renderer::glass::Contrast::None,
-                lens: false,
+                rimmed: pane.contrast != meridian_renderer::glass::Contrast::None
+                    || pane.frost == 0,
+                lens: pane.frost == 0,
                 behind: None,
             }
             .elements();
@@ -129,8 +134,15 @@ impl OwnCanvas {
             .effects
             .as_ref()
             .filter(|(_, blurs)| blurs.load(Ordering::Relaxed));
+        let frosted = self.frosted.borrow();
+        let behind: Vec<&canvas::GlassPane> = panes
+            .iter()
+            .filter(|pane| {
+                pane.behind_window || (pane.frost > 0 && !frosted.contains_key(&pane.id))
+            })
+            .collect();
         let mut bases = self.bases.borrow_mut();
-        bases.retain(|pane, _| panes.iter().any(|shown| shown.id == *pane));
+        bases.retain(|pane, _| behind.iter().any(|shown| shown.id == *pane));
         let mut under = |pane: &canvas::GlassPane, color: [f32; 4]| {
             let id = *bases.entry(pane.id).or_default();
             let rect = pane.shape.rect.to_f64();
@@ -151,7 +163,7 @@ impl OwnCanvas {
             .element(scale)
         };
         if let Some((manager, _)) = blurs {
-            let region: Vec<Bounds> = panes.iter().flat_map(|pane| strips(&pane.shape)).collect();
+            let region: Vec<Bounds> = behind.iter().flat_map(|pane| strips(&pane.shape)).collect();
             if *self.blurred.borrow() != region {
                 let mut effect = self.effect.borrow_mut();
                 let effect = effect.get_or_insert_with(|| {
@@ -169,7 +181,7 @@ impl OwnCanvas {
                 }
                 self.blurred.replace(region);
             }
-            return panes
+            return behind
                 .iter()
                 .filter_map(|pane| Some(under(pane, pane.contrast.veil()?)))
                 .collect();
@@ -179,7 +191,7 @@ impl OwnCanvas {
             self.blurred.borrow_mut().clear();
         }
         let look = drawing.look.borrow();
-        panes.iter().map(|pane| under(pane, look.glass)).collect()
+        behind.iter().map(|pane| under(pane, look.glass)).collect()
     }
 
     pub(super) fn shadow(
