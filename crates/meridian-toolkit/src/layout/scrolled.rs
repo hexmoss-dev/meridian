@@ -422,12 +422,13 @@ fn converge_lazy<M>(
     target: Option<(ScrollOffsetTarget, bool)>,
     typesetter: &mut Typesetter,
 ) -> f32 {
-    for _ in 0..2 {
+    for _ in 0..8 {
         if !content.take_lazy_resized() {
             break;
         }
         length = (content.measure(scrolled.axis, Some(across), typesetter).1 + pinned_h).max(shown);
-        scrolled.most = length - shown;
+        let overflow = length - shown;
+        scrolled.most = if overflow < 0.5 { 0.0 } else { overflow };
         let next = target
             .map_or(scrolled.offset, |(target, _)| {
                 sanitize_offset(target.offset)
@@ -721,50 +722,26 @@ pub(super) fn lay_out_rows<M>(
             lazy.count
         );
     }
-    let wanted = match window {
+    let range_for = |lazy: &LazyRows<M>| match window {
         Some((Axis::Down, start, end)) => lazy.visible_range(start, end),
         _ => 0..lazy.count,
     };
+    let mut wanted = range_for(lazy);
     if lazy.laid_width != Some(width.to_bits()) {
         // Keep visible slots so set_height only flags convergence when a measured height changes.
         lazy.clear_heights_outside(&wanted);
         lazy.laid_width = Some(width.to_bits());
+        wanted = range_for(lazy);
     }
-    let same_rows = !lazy.rebuild
-        && lazy.built.len() == wanted.len()
-        && lazy.built.iter().all(|at| wanted.contains(at));
-    if same_rows {
-        for (slot, child) in children.iter_mut().enumerate() {
-            if let Some(&at) = lazy.built.get(slot) {
-                let h = child.measure(Axis::Down, Some(width), typesetter).1;
-                lazy.set_height(at, h);
-            }
+    let mut children_changed = false;
+    for _ in 0..16 {
+        children_changed |=
+            realize_lazy_rows(lazy, children, dropped, wanted.clone(), width, typesetter);
+        let next = range_for(lazy);
+        if next == wanted {
+            break;
         }
-    } else {
-        let (mut kept, left): (Vec<_>, Vec<_>) = lazy
-            .built
-            .drain(..)
-            .zip(children.drain(..))
-            .partition(|(at, _)| wanted.contains(at));
-        kept.sort_by_key(|(at, _)| *at);
-        dropped.extend(left.into_iter().map(|(_, node)| node));
-        let rebuild = std::mem::take(&mut lazy.rebuild);
-        let mut kept = kept.into_iter().peekable();
-        for at in wanted {
-            let mut node = match kept.next_if(|(index, _)| *index == at) {
-                Some((_, mut node)) => {
-                    if rebuild {
-                        node.update((lazy.build)(at), dropped);
-                    }
-                    node
-                }
-                None => Node::new((lazy.build)(at)),
-            };
-            let h = node.measure(Axis::Down, Some(width), typesetter).1;
-            lazy.set_height(at, h);
-            lazy.built.push(at);
-            children.push(node);
-        }
+        wanted = next;
     }
     if let Some(&first) = lazy.built.first() {
         let mut y = lazy.offset_of(first);
@@ -783,7 +760,54 @@ pub(super) fn lay_out_rows<M>(
         }
     }
     lazy.laid_window = window.map(|(axis, start, end)| (axis, start.to_bits(), end.to_bits()));
-    !same_rows
+    children_changed
+}
+
+fn realize_lazy_rows<M>(
+    lazy: &mut LazyRows<M>,
+    children: &mut Vec<Node<M>>,
+    dropped: &mut Vec<Node<M>>,
+    wanted: std::ops::Range<usize>,
+    width: f32,
+    typesetter: &mut Typesetter,
+) -> bool {
+    let same_rows = !lazy.rebuild
+        && lazy.built.len() == wanted.len()
+        && lazy.built.iter().all(|at| wanted.contains(at));
+    if same_rows {
+        for (slot, child) in children.iter_mut().enumerate() {
+            if let Some(&at) = lazy.built.get(slot) {
+                let h = child.measure(Axis::Down, Some(width), typesetter).1;
+                lazy.set_height(at, h);
+            }
+        }
+        return false;
+    }
+    let (mut kept, left): (Vec<_>, Vec<_>) = lazy
+        .built
+        .drain(..)
+        .zip(children.drain(..))
+        .partition(|(at, _)| wanted.contains(at));
+    kept.sort_by_key(|(at, _)| *at);
+    dropped.extend(left.into_iter().map(|(_, node)| node));
+    let rebuild = std::mem::take(&mut lazy.rebuild);
+    let mut kept = kept.into_iter().peekable();
+    for at in wanted {
+        let mut node = match kept.next_if(|(index, _)| *index == at) {
+            Some((_, mut node)) => {
+                if rebuild {
+                    node.update((lazy.build)(at), dropped);
+                }
+                node
+            }
+            None => Node::new((lazy.build)(at)),
+        };
+        let h = node.measure(Axis::Down, Some(width), typesetter).1;
+        lazy.set_height(at, h);
+        lazy.built.push(at);
+        children.push(node);
+    }
+    true
 }
 
 impl<M> Node<M> {
@@ -1137,6 +1161,136 @@ mod tests {
         assert!(
             narrow_most > wide_most + 5.0,
             "scroll extent must re-converge when wrapped rows grow: wide={wide_most} narrow={narrow_most}"
+        );
+    }
+
+    #[test]
+    fn lazy_rows_converge_completely_when_estimated_height_exceeds_actual_rows() {
+        let mut typesetter = Typesetter::default();
+        let view: crate::view::View<()> = crate::view::scroll(
+            Axis::Down,
+            lazy_list(40, 120.0, |at| empty::<()>().min_size(200.0, 20.0).key(at)),
+        )
+        .into();
+        let mut root = Node::new(view);
+        root.allocate_root(
+            Place {
+                x: 0.0,
+                y: 0.0,
+                width: 400.0,
+                height: 240.0,
+            },
+            &mut typesetter,
+        );
+        let Shown::LazyList(lazy) = &root.children[0].shown else {
+            unreachable!("lazy list");
+        };
+        assert!(
+            !lazy.heights_changed,
+            "lazy list must finish converging within a single allocate_root"
+        );
+        let covered_bottom = lazy
+            .built
+            .last()
+            .map_or(0.0, |&last| lazy.offset_of(last) + lazy.row_height(last));
+        assert!(
+            covered_bottom >= 240.0,
+            "visible rows must fill viewport height: covered_bottom={covered_bottom}, built={:?}",
+            lazy.built
+        );
+        assert!(
+            (root.children[0].place.height - lazy.total_height()).abs() < 0.5,
+            "scroll content height must match converged total_height: place={} total={}",
+            root.children[0].place.height,
+            lazy.total_height()
+        );
+    }
+
+    #[test]
+    fn lazy_rows_scrolled_width_resize_keeps_viewport_populated_without_phantom_overflow() {
+        let mut typesetter = Typesetter::default();
+        let text = "Long wrapping row label that spans multiple lines once the viewport narrows";
+        let view: crate::view::View<()> = crate::view::scroll(
+            Axis::Down,
+            lazy_list(30, 40.0, move |at| crate::view::label(text).wrap().key(at)),
+        )
+        .into();
+        let mut root = Node::new(view);
+        root.allocate_root(
+            Place {
+                x: 0.0,
+                y: 0.0,
+                width: 500.0,
+                height: 200.0,
+            },
+            &mut typesetter,
+        );
+        if let Shown::Scroll(scrolled) = &mut root.shown {
+            scrolled.offset = 300.0;
+        }
+        root.allocate_root(
+            Place {
+                x: 0.0,
+                y: 0.0,
+                width: 500.0,
+                height: 200.0,
+            },
+            &mut typesetter,
+        );
+        // Resize width while scrolled down into the list.
+        root.allocate_root(
+            Place {
+                x: 0.0,
+                y: 0.0,
+                width: 140.0,
+                height: 200.0,
+            },
+            &mut typesetter,
+        );
+        let offset = match &root.shown {
+            Shown::Scroll(scrolled) => scrolled.offset,
+            _ => unreachable!("scroll root"),
+        };
+        let Shown::LazyList(lazy) = &root.children[0].shown else {
+            unreachable!("lazy list");
+        };
+        assert!(!lazy.heights_changed);
+        let first_top = lazy
+            .built
+            .first()
+            .map_or(f32::INFINITY, |&i| lazy.offset_of(i));
+        let last_bottom = lazy
+            .built
+            .last()
+            .map_or(0.0, |&i| lazy.offset_of(i) + lazy.row_height(i));
+        assert!(
+            first_top <= offset + 0.5 && last_bottom >= offset + 200.0 - 0.5,
+            "materialized rows must cover scrolled viewport [{offset}..{}], got [{first_top}..{last_bottom}]",
+            offset + 200.0
+        );
+
+        // Subpixel overflow (< 0.5 px) after lazy convergence must not create a scrollbar.
+        let subpixel_view: crate::view::View<()> = crate::view::scroll(
+            Axis::Down,
+            lazy_list(4, 40.0, |at| empty::<()>().min_size(100.0, 50.05).key(at)),
+        )
+        .into();
+        let mut subpixel_root = Node::new(subpixel_view);
+        subpixel_root.allocate_root(
+            Place {
+                x: 0.0,
+                y: 0.0,
+                width: 200.0,
+                height: 200.0,
+            },
+            &mut typesetter,
+        );
+        let Shown::Scroll(scrolled) = &subpixel_root.shown else {
+            unreachable!("scroll root");
+        };
+        assert_eq!(
+            scrolled.most, 0.0,
+            "subpixel overflow < 0.5 must snap to 0.0 without spawning a scrollbar"
         );
     }
 }
