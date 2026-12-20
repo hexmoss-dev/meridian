@@ -52,23 +52,30 @@ omit the rim.
 
 ## Clarity, refraction and tint
 
-Settings sets three more things about all glass. Clarity, from frosted to
-clear, blurs what is behind less and lets more of its brightness through.
-Even at full clarity over pure white or pure black, both primary text and
-dimmed secondary text read at 4.5:1 or better on dark and light glass alike.
+Settings sets three more things about all glass. Clarity, from frosted (0%)
+through balanced default (50%) to crystal clear (100%), thins the blur and
+lets more of what lies behind through. From frosted through the 50% default,
+primary text stays at 4.5:1 or better even over pure white or pure black on
+dark and light glass alike (and dimmed secondary text stays at 4.5:1 or better
+when frosted). Pushing clarity past 50% opens the upper half smoothly into a
+light full-resolution Gaussian blur with minimal tint fill and wider optical
+transmission so shapes, widgets, and bright colors shine clearly through the
+glass.
 
 Refraction bends what is behind along the edges of glass, each color bent
-a little apart from the others. By default the edge shows what lies further
-in, drawn out across a band a quarter of the glass's shorter side deep,
-from 4 to 20 pixels; at full refraction its outermost pixel shows what lies
-nearly half the band's depth in, and what the band shows stays in order
-from the edge inward. With Bend Outward the edge shows what lies just
-outside the glass instead, compressed into a band a fifth of the shorter
-side deep, from 4 to 14 pixels, reaching about one and a half times the
-band's depth past the edge at full refraction. At no refraction, glass is
-seen straight through. An edge that meets the edge of the display, a flare
-or a fade runs on into it and bends nothing, and neither does a region an
-app asks to have blurred.
+a little apart from the others, and intensifies the directional top-left and
+bottom-right specular crystal catchlights along curved edges. By default the
+edge shows what lies further in across a band a quarter of the glass's shorter
+side deep (from 4 to 20 logical pixels through 50% refraction), widening
+smoothly past 50% up to 32% of the shorter side (28 logical pixels max) with
+deeper optical magnification and sharper prism dispersion at full refraction.
+With Bend Outward the edge compresses what lies just outside into a band a
+quarter of the shorter side deep (4 to 18 logical pixels through 50%, widening
+to 30% / 24 logical pixels max at full refraction), reaching 1.8x to 2.25x the
+band's depth past the edge. At no refraction, glass is seen straight through
+with a quiet hairline edge. An edge that meets the edge of the display, a
+flare or a fade runs on into it and bends nothing, and neither does a region
+an app asks to have blurred.
 
 Tint with Accent (on by default at 50% strength) lays a little of the accent
 over the glass's tint, slight even at full strength. Over dark glass the accent

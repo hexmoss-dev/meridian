@@ -13,9 +13,10 @@ use crate::geometry::{Physical, Rectangle};
 /// that glass growing a little, as a dock does while its icons grow, keeps
 /// what it has.
 pub const SLACK: i32 = 32;
-const CLEAREST: f64 = 1.80;
-const GAUSSIAN_AT_ONE: f64 = 3.6;
-const MIN_SIGMA: f64 = 3.0;
+const CLEAREST: f64 = 3.25;
+const GAUSSIAN_AT_ONE: f64 = 2.20;
+const MIN_SIGMA: f64 = 1.25;
+const MAX_GAUSSIAN_SIGMA: f64 = 8.0;
 
 /// How far around it what is behind glass is blurred into it, in output
 /// pixels.
@@ -39,28 +40,29 @@ pub fn reach(halvings: u32, spread: f32) -> i32 {
 /// each pass spreads, as clear as `clarity`, from 0 to 1, has it, scaled for
 /// an output of `scale` physical pixels per logical pixel: the blur loses up
 /// to `CLEAREST` halvings, and a part of one by spreading less, so that it
-/// thins out smoothly. At or below one halving it switches to a
-/// full-resolution separable Gaussian (`halvings == 0`) with `spread` as its
-/// standard deviation in output pixels.
+/// thins out smoothly. At or below one logical halving (while within the
+/// Gaussian tap cap) it switches to a full-resolution separable Gaussian
+/// (`halvings == 0`) with `spread` as its standard deviation in output pixels.
 pub fn thinned(frost: u32, clarity: f64, scale: f64) -> (u32, f32) {
     if frost == 0 {
         return (0, 0.0);
     }
     let clarity = clarity.clamp(0.0, 1.0);
     let scale = scale.max(1.0);
-    // Keep logical blur smoothness consistent across HiDPI scales while
-    // opening smoothly from frosted diffusion at 0% through balanced glass at
-    // 50% to crisp crystal frost at 100% that still dissolves underlying text.
-    let clarity_blur = clarity * (0.35 + 0.65 * clarity);
-    let halvings = f64::from(frost) + scale.log2() - CLEAREST * clarity_blur;
-    if halvings > 1.0 {
+    // Keep 0% frosted and 50% balanced while opening 50% -> 100% smoothly
+    // into a light full-resolution Gaussian blur across 1x and HiDPI scales.
+    let clarity_blur = clarity * (0.165 + 0.835 * clarity * clarity);
+    let logical_halvings = f64::from(frost) - CLEAREST * clarity_blur;
+    let halvings = logical_halvings + scale.log2();
+    let gaussian_sigma = GAUSSIAN_AT_ONE * 2f64.powf(halvings - 1.0);
+    if (logical_halvings <= 1.0 && gaussian_sigma <= MAX_GAUSSIAN_SIGMA) || halvings <= 1.0 {
+        let sigma = gaussian_sigma
+            .max(MIN_SIGMA * scale)
+            .min(MAX_GAUSSIAN_SIGMA);
+        (0, sigma as f32)
+    } else {
         let whole = halvings.ceil();
         (whole as u32, 2f64.powf(halvings - whole) as f32)
-    } else {
-        let sigma = (GAUSSIAN_AT_ONE * 2f64.powf(halvings - 1.0))
-            .max(MIN_SIGMA * scale)
-            .min(8.0);
-        (0, sigma as f32)
     }
 }
 
@@ -106,22 +108,34 @@ mod tests {
     #[test]
     fn clearer_glass_is_halved_fewer_times_and_spreads_less() {
         let near = |(halvings, spread): (u32, f32), wanted: (u32, f32)| {
-            halvings == wanted.0 && (spread - wanted.1).abs() < 1e-6
+            halvings == wanted.0 && (spread - wanted.1).abs() < 1e-5
         };
         assert!(near(thinned(4, 0.0, 1.0), (4, 1.0)));
-        let mid_spread = 2f64.powf(-CLEAREST * f64::midpoint(0.35, 0.65 * 0.5)) as f32;
+        let mid_drop = CLEAREST * 0.5 * (0.165 + 0.835 * 0.25);
+        let mid_spread = 2f64.powf(-mid_drop) as f32;
         assert!(near(thinned(4, 0.5, 1.0), (4, mid_spread)));
         assert!(near(thinned(3, 0.5, 1.0), (3, mid_spread)));
-        let clear_card_spread = 2f64.powf(4.0 - CLEAREST - 3.0) as f32;
-        let clear_bar_spread = 2f64.powf(3.0 - CLEAREST - 2.0) as f32;
-        assert!(near(thinned(4, 1.0, 1.0), (3, clear_card_spread)));
-        assert!(near(thinned(3, 1.0, 1.0), (2, clear_bar_spread)));
+        // At clarity = 1.0, both frost = 3 and frost = 4 hand off cleanly to
+        // light silky full-resolution Gaussian blur across 1x and HiDPI scales.
+        let clear_card_logical = GAUSSIAN_AT_ONE * 2f64.powf(4.0 - CLEAREST - 1.0);
+        assert!((1.5..=2.2).contains(&clear_card_logical));
+        for scale in [1.0, 1.75, 2.0] {
+            let card = thinned(4, 1.0, scale);
+            let bar = thinned(3, 1.0, scale);
+            assert!(
+                near(card, (0, (clear_card_logical * scale) as f32)),
+                "frost=4 scale={scale}: got {card:?}"
+            );
+            assert!(
+                near(bar, (0, (MIN_SIGMA * scale) as f32)),
+                "frost=3 scale={scale}: got {bar:?}"
+            );
+        }
         // Never drops below the minimum full-res Gaussian deviation.
         assert!(near(thinned(1, 1.0, 1.0), (0, MIN_SIGMA as f32)));
-        assert!(near(thinned(4, 3.0, 1.0), (3, clear_card_spread)));
+        assert!(near(thinned(4, 3.0, 1.0), (0, clear_card_logical as f32)));
         // HiDPI scales add log2(scale) halvings so logical blur stays matched.
         assert!(near(thinned(3, 0.0, 2.0), (4, 1.0)));
-        assert!(near(thinned(3, 1.0, 2.0), (3, clear_bar_spread)));
         assert!(reach(0, 2.5) >= 8);
         assert!(reach(3, 1.0) >= 32);
         assert!(reach(4, 1.0) >= 68);
@@ -131,6 +145,48 @@ mod tests {
         assert!(near(thinned(0, 0.5, 2.0), (0, 0.0)));
         assert!(near(thinned(0, 1.0, 2.0), (0, 0.0)));
         assert_eq!(reach(0, 0.0), 0);
+    }
+
+    #[test]
+    fn kawase_to_gaussian_handoff_stays_monotonic_across_scales() {
+        // Approximate physical sigma: Kawase doubles per halving around
+        // ~2.14 px at (2, 0.5); verify reach and logical blur never jump up.
+        let approx_logical_sigma = |(halvings, spread): (u32, f32), scale: f64| -> f64 {
+            if halvings == 0 {
+                f64::from(spread) / scale
+            } else {
+                // Continuous log-linear proxy anchored at (2, 0.5) ~= 2.15 px.
+                let eff_h = f64::from(halvings) + f64::from(spread).log2();
+                (2.15 * 2f64.powf(eff_h - 1.0)) / scale
+            }
+        };
+        for frost in [3, 4] {
+            for scale in [1.0, 1.75, 2.0] {
+                let mut prev_sigma = f64::INFINITY;
+                let mut prev_reach = i32::MAX;
+                let mut saw_kawase = false;
+                let mut saw_gaussian = false;
+                for step in 0..=100 {
+                    let clarity = f64::from(step) / 100.0;
+                    let (halvings, spread) = thinned(frost, clarity, scale);
+                    saw_kawase |= halvings > 0;
+                    saw_gaussian |= halvings == 0;
+                    let sigma = approx_logical_sigma((halvings, spread), scale);
+                    let r = reach(halvings, spread);
+                    assert!(
+                        sigma <= prev_sigma + 0.06,
+                        "frost={frost} scale={scale} c={clarity:.2}: sigma jumped {prev_sigma:.3} -> {sigma:.3} ({halvings}, {spread})"
+                    );
+                    assert!(
+                        r <= prev_reach,
+                        "frost={frost} scale={scale} c={clarity:.2}: reach jumped {prev_reach} -> {r} ({halvings}, {spread})"
+                    );
+                    prev_sigma = sigma;
+                    prev_reach = r;
+                }
+                assert!(saw_kawase && saw_gaussian);
+            }
+        }
     }
 
     #[test]

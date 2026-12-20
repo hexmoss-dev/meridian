@@ -86,7 +86,8 @@ Under Desktop Surfaces on the Appearance page:
 - App Glass, off by default while Glass is enabled. Enables glass for floating
   controls, scrolled headers, drawers, popovers, and interactive drag lenses
   inside toolkit apps. Wide sidebars stay solid tinted surfaces.
-- Clarity, from frosted to as clear as keeps text readable.
+- Clarity, from frosted (0%) through a WCAG AA balanced default (50%) to
+  crystal clear (100%).
 - Tint with Accent, on by default at 50% strength. The tint stays slight
   even at full strength, and rims and text stay neutral.
 

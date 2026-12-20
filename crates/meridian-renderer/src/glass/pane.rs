@@ -164,25 +164,31 @@ impl Placed {
     /// output's pixels, as far as the refraction has it of the most.
     ///
     /// Bent inward, a quarter of its shorter side from 4 to 20 logical
-    /// pixels deep, and up to `min(0.8 * shorter, 80)` logical pixels in at
-    /// full refraction (Snell fold along the squircle bevel). Bent outward,
-    /// a quarter of its shorter side from 4 to 18 logical pixels deep, and
-    /// at most 1.8 times that past the edge, compressing what crosses the
-    /// edge monotonically into the band.
+    /// pixels deep through 50% refraction (opening smoothly past 50% up to
+    /// 32% / 28 logical px at full refraction), and up to
+    /// `min(0.8 * shorter, 80)` logical pixels in at balanced scale (opening
+    /// to `min(1.1 * shorter, 116)` at full refraction). Bent outward, a
+    /// quarter of its shorter side from 4 to 18 logical pixels deep (up to
+    /// 30% / 24 logical px at full refraction), reaching 1.8x to 2.25x that
+    /// past the edge.
     pub fn bevel(&self, refraction: f32, bend: Bend) -> (f64, f64) {
         let shorter = self.rect.size.w.min(self.rect.size.h);
         let scale = self.scale.max(f64::EPSILON);
         let logical = shorter / scale;
         let amount = f64::from(refraction.clamp(0.0, 1.0));
+        let u = ((amount - 0.5) * 2.0).clamp(0.0, 1.0);
+        let hi = u * u * (3.0 - 2.0 * u);
         let (bezel, reach) = match bend {
             Bend::Inward => {
-                let bezel = ((logical * 0.25).clamp(4.0, 20.0) * scale).min(shorter * 0.5);
-                let reach = (logical * 0.8).min(80.0) * scale * amount;
+                let bezel = ((logical * (0.25 + 0.07 * hi)).clamp(4.0, 20.0 + 8.0 * hi) * scale)
+                    .min(shorter * 0.5);
+                let reach = (logical * (0.8 + 0.30 * hi)).min(80.0 + 36.0 * hi) * scale * amount;
                 (bezel, reach)
             }
             Bend::Outward => {
-                let bezel = ((logical * 0.25).clamp(4.0, 18.0) * scale).min(shorter * 0.5);
-                let reach = bezel * 1.8 * amount;
+                let bezel = ((logical * (0.25 + 0.05 * hi)).clamp(4.0, 18.0 + 6.0 * hi) * scale)
+                    .min(shorter * 0.5);
+                let reach = bezel * (1.8 + 0.45 * hi) * amount;
                 (bezel, reach)
             }
         };
@@ -194,7 +200,7 @@ impl Placed {
     pub fn bend_reach(&self, refraction: f32, bend: Bend) -> i32 {
         let (_, bend) = self.bevel(refraction, bend);
         if bend > 0.0 {
-            (bend * 1.05).ceil() as i32 + 1
+            (bend * 1.07).ceil() as i32 + 1
         } else {
             0
         }
@@ -754,10 +760,10 @@ mod tests {
             scale: 1.0,
             at_edge: [false; 4],
         };
-        assert_bevel(&pill, 1.0, Bend::Inward, (9.0, 36.0 * 0.8));
+        assert_bevel(&pill, 1.0, Bend::Inward, (36.0 * 0.32, 36.0 * 1.10));
         assert_bevel(&pill, 0.5, Bend::Inward, (9.0, 36.0 * 0.4));
         let card = placed(400.0, 16.0, 1.0);
-        assert_bevel(&card, 1.0, Bend::Inward, (20.0, 80.0));
+        assert_bevel(&card, 1.0, Bend::Inward, (28.0, 116.0));
         assert_bevel(&card, 0.5, Bend::Inward, (20.0, 40.0));
         assert_bevel(&card, 0.0, Bend::Inward, (20.0, 0.0));
     }
@@ -772,7 +778,7 @@ mod tests {
             scale: 1.0,
             at_edge: [false; 4],
         };
-        assert_bevel(&pill, 1.0, Bend::Outward, (9.0, 9.0 * 1.8));
+        assert_bevel(&pill, 1.0, Bend::Outward, (36.0 * 0.30, 36.0 * 0.30 * 2.25));
         assert_bevel(&pill, 0.5, Bend::Outward, (9.0, 9.0 * 0.9));
         assert_bevel(&pill, 0.25, Bend::Outward, (9.0, 9.0 * 0.45));
         let doubled = Placed {
@@ -782,7 +788,7 @@ mod tests {
         };
         assert_bevel(&doubled, 0.5, Bend::Outward, (18.0, 18.0 * 0.9));
         let card = placed(400.0, 16.0, 1.0);
-        assert_bevel(&card, 1.0, Bend::Outward, (18.0, 18.0 * 1.8));
+        assert_bevel(&card, 1.0, Bend::Outward, (24.0, 24.0 * 2.25));
         assert_bevel(&card, 0.5, Bend::Outward, (18.0, 18.0 * 0.9));
         assert_bevel(&card, 0.0, Bend::Outward, (18.0, 0.0));
         assert!((placed(6.0, 0.0, 1.0).bevel(0.5, Bend::Outward).0 - 3.0).abs() < 1e-9);
@@ -1074,21 +1080,24 @@ mod tests {
     #[test]
     fn opposite_polarity_backdrops_stay_clean_smoked_and_pearly_frosted() {
         let mut renderer = renderer();
-        // Pure white under dark glass stays clean smoked crystal across the
-        // full clarity range so white text remains >= 4.5:1 even at 100%.
+        // Pure white under dark glass stays smoked & WCAG AA at 0%-50% clarity
+        // and opens smoothly toward clear crystal at 75%-100%.
         let white_dark_frosted =
             sample_glass(&mut renderer, [255, 255, 255, 255], Contrast::Dark, 0.0);
         let white_dark_default =
             sample_glass(&mut renderer, [255, 255, 255, 255], Contrast::Dark, 0.5);
+        let white_dark_three_quarter =
+            sample_glass(&mut renderer, [255, 255, 255, 255], Contrast::Dark, 0.75);
         let white_dark_clear =
             sample_glass(&mut renderer, [255, 255, 255, 255], Contrast::Dark, 1.0);
         assert!(
             white_dark_frosted[0] <= 86
                 && white_dark_default[0] <= 104
-                && (108..=120).contains(&white_dark_clear[0])
+                && (164..=184).contains(&white_dark_clear[0])
                 && white_dark_frosted[0] < white_dark_default[0]
-                && white_dark_default[0] < white_dark_clear[0],
-            "white under dark glass should scale from frosted to readable smoked crystal: {white_dark_frosted:?} {white_dark_default:?} {white_dark_clear:?}"
+                && white_dark_default[0] < white_dark_three_quarter[0]
+                && white_dark_three_quarter[0] < white_dark_clear[0],
+            "white under dark glass should scale smoothly from frosted to crystal: {white_dark_frosted:?} {white_dark_default:?} {white_dark_three_quarter:?} {white_dark_clear:?}"
         );
         // Warm cream under frosted dark glass stays clean without muddying or
         // exceeding readable contrast.
@@ -1098,9 +1107,11 @@ mod tests {
             "warm cream under dark glass should stay clean smoked: {warm_dark:?}"
         );
         // Black under light glass lifts into luminous pearl frost at 0%-50%
-        // clarity and stays above WCAG AA at 100% clarity.
+        // clarity and opens cleanly toward translucent crystal at 75%-100%.
         let black_light_frosted = sample_glass(&mut renderer, [0, 0, 0, 255], Contrast::Light, 0.0);
         let black_light_default = sample_glass(&mut renderer, [0, 0, 0, 255], Contrast::Light, 0.5);
+        let black_light_three_quarter =
+            sample_glass(&mut renderer, [0, 0, 0, 255], Contrast::Light, 0.75);
         let black_light_clear = sample_glass(&mut renderer, [0, 0, 0, 255], Contrast::Light, 1.0);
         assert!(
             (196..=214).contains(&black_light_frosted[0]),
@@ -1112,13 +1123,14 @@ mod tests {
             "balanced light glass over black should read airy translucent: {black_light_default:?} vs {black_light_frosted:?}"
         );
         assert!(
-            (128..=146).contains(&black_light_clear[0])
-                && black_light_clear[0] < black_light_default[0],
-            "clear light glass over black should stay readable pearl crystal: {black_light_clear:?} vs {black_light_default:?}"
+            (80..=98).contains(&black_light_clear[0])
+                && black_light_clear[0] < black_light_three_quarter[0]
+                && black_light_three_quarter[0] < black_light_default[0],
+            "clear light glass over black should open monotonically into crystal: {black_light_clear:?} < {black_light_three_quarter:?} < {black_light_default:?}"
         );
         // Vivid purple (sRGB #6c28c8 -> linear [38, 4, 150]) and sky blue
         // (sRGB #4fa3f7 -> linear [19, 95, 238]) preserve rich chroma through
-        // dark glass instead of washing into smoky gray.
+        // dark glass and glow brightly through crystal dark glass at 100%.
         let purple_dark = sample_glass(&mut renderer, [38, 4, 150, 255], Contrast::Dark, 0.5);
         assert!(
             purple_dark[2] > purple_dark[1].saturating_add(130)
@@ -1127,8 +1139,8 @@ mod tests {
         );
         let sky_dark = sample_glass(&mut renderer, [19, 95, 238, 255], Contrast::Dark, 1.0);
         assert!(
-            sky_dark[2] > 175 && sky_dark[2] > sky_dark[0].saturating_add(115),
-            "clear dark glass over blue sky must stay luminous azure: {sky_dark:?}"
+            sky_dark[2] > 220 && sky_dark[1] > 140 && sky_dark[2] > sky_dark[0].saturating_add(140),
+            "clear dark glass over blue sky must glow luminous azure: {sky_dark:?}"
         );
     }
 
@@ -1136,7 +1148,7 @@ mod tests {
     fn light_glass_stays_monotonic_across_backdrop_luminances() {
         let mut renderer = renderer();
         let levels = [0.0f32, 0.15, 0.30, 0.42, 0.50, 0.65, 0.80, 1.0];
-        let cases = [(0.0f32, 196u8, 232u8), (0.5, 162, 224), (1.0, 128, 214)];
+        let cases = [(0.0f32, 196u8, 232u8), (0.5, 162, 224), (1.0, 76, 210)];
         for (clarity, min_floor, max_bright) in cases {
             let samples: Vec<(f32, [u8; 4])> = levels
                 .iter()
@@ -1516,9 +1528,12 @@ mod tests {
     ) -> [u8; 3] {
         let enc = linear.map(|c| (c / white).clamp(0.0, 1.0).powf(1.0 / 2.2));
         let el = luma[0] * enc[0] + luma[1] * enc[1] + luma[2] * enc[2];
-        let bright_curve_t = clarity * (0.28 + 0.72 * clarity);
-        let floor_l = 0.80 + (0.53 - 0.80) * clarity;
-        let bright_veil = 0.10 + (0.01 - 0.10) * bright_curve_t;
+        let c = clarity.clamp(0.0, 1.0);
+        let u = ((c - 0.5) * 2.0).clamp(0.0, 1.0);
+        let hi_c = u * u * (3.0 - 2.0 * u);
+        let bright_curve_t = c * (0.28 + 0.72 * c);
+        let floor_l = 0.80 + (0.53 - 0.80) * c + (0.35 - 0.53) * hi_c;
+        let bright_veil = 0.10 + (0.01 - 0.10) * bright_curve_t + (0.005 - 0.01) * hi_c;
         let floor_curve = floor_l + 0.10 * el;
         let bright_curve = el + (1.0 - el) * bright_veil;
         let h = (0.10 - (floor_curve - bright_curve).abs()).max(0.0) / 0.10;
@@ -1531,10 +1546,10 @@ mod tests {
         let lift = ((veil - bright_veil) / (floor_l - bright_veil).max(1e-4)).clamp(0.0, 1.0);
         let pearl_raw = [0.992_f32, 0.996, 1.0];
         let pearl_luma = luma[0] * pearl_raw[0] + luma[1] * pearl_raw[1] + luma[2] * pearl_raw[2];
-        let pearl_tint = pearl_raw.map(|c| c / pearl_luma);
+        let pearl_tint = pearl_raw.map(|ch| ch / pearl_luma);
         let base = pearl_tint.map(|t| target_l + ((target_l * t).min(1.0) - target_l) * veil);
-        let bright_sat = (1.16 + (1.08 - 1.16) * clarity) * (1.0 - bright_veil);
-        let dark_chroma = 1.14 + (1.24 - 1.14) * clarity;
+        let bright_sat = (1.16 + (1.08 - 1.16) * c) * (1.0 - bright_veil);
+        let dark_chroma = 1.14 + (1.24 - 1.14) * c;
         let mut chroma_gain = bright_sat + (dark_chroma - bright_sat) * lift;
         let least = enc[0].min(enc[1]).min(enc[2]);
         if least < el {
@@ -1542,7 +1557,7 @@ mod tests {
         }
         let raw = [0, 1, 2].map(|ch| base[ch] + chroma_gain * (enc[ch] - el));
         let excess = (raw[0].max(raw[1]).max(raw[2]) - 1.0).max(0.0);
-        let pull_cap = 0.08 * (1.0 - clarity);
+        let pull_cap = 0.08 * (1.0 - c);
         let pullback = (0.30 * excess).min(pull_cap);
         let white_enc = white.max(1e-6).powf(1.0 / 2.2);
         [0, 1, 2].map(|ch| {
@@ -1826,36 +1841,55 @@ mod tests {
     }
 
     #[test]
-    fn cross_polarity_clarity_100_keeps_wcag_aa_contrast() {
+    fn cross_polarity_frosted_and_default_keep_wcag_aa_while_crystal_opens() {
         let mut renderer = renderer();
         let dark_ink = [0x10u8, 0x12, 0x16];
         let light_ink = [0xffu8, 0xff, 0xff];
 
-        // Default dark teal (#0d5661 -> linear [1, 24, 30]) under light glass at 100% clarity.
-        let teal_light = sample_glass(&mut renderer, [1, 24, 30, 255], Contrast::Light, 1.0);
-        let teal_cr = wcag_contrast(dark_ink, [teal_light[0], teal_light[1], teal_light[2]]);
-        assert!(
-            teal_cr >= 4.5,
-            "light glass over #0d5661 at 100% clarity unreadable: {teal_light:?} ({teal_cr:.2}:1)"
-        );
-        // Must still transmit teal chroma cleanly instead of flattening to neutral gray.
-        assert!(
-            teal_light[2] > teal_light[0].saturating_add(40),
-            "light glass over #0d5661 at 100% clarity lost teal chroma: {teal_light:?}"
-        );
+        // Strictly >= 4.5:1 WCAG AA at 0% (frosted) and 50% (default).
+        for clarity in [0.0_f32, 0.5] {
+            let teal_light =
+                sample_glass(&mut renderer, [1, 24, 30, 255], Contrast::Light, clarity);
+            let teal_cr = wcag_contrast(dark_ink, [teal_light[0], teal_light[1], teal_light[2]]);
+            assert!(
+                teal_cr >= 4.5,
+                "light glass over #0d5661 at clarity={clarity} unreadable: {teal_light:?} ({teal_cr:.2}:1)"
+            );
+            assert!(
+                teal_light[2] > teal_light[0].saturating_add(40),
+                "light glass over #0d5661 at clarity={clarity} lost teal chroma: {teal_light:?}"
+            );
 
-        let black_light = sample_glass(&mut renderer, [0, 0, 0, 255], Contrast::Light, 1.0);
-        let black_cr = wcag_contrast(dark_ink, [black_light[0], black_light[1], black_light[2]]);
-        assert!(
-            black_cr >= 4.5,
-            "light glass over #000000 at 100% clarity unreadable: {black_light:?} ({black_cr:.2}:1)"
-        );
+            let black_light = sample_glass(&mut renderer, [0, 0, 0, 255], Contrast::Light, clarity);
+            let black_cr =
+                wcag_contrast(dark_ink, [black_light[0], black_light[1], black_light[2]]);
+            assert!(
+                black_cr >= 4.5,
+                "light glass over #000000 at clarity={clarity} unreadable: {black_light:?} ({black_cr:.2}:1)"
+            );
 
-        let white_dark = sample_glass(&mut renderer, [255, 255, 255, 255], Contrast::Dark, 1.0);
-        let white_cr = wcag_contrast(light_ink, [white_dark[0], white_dark[1], white_dark[2]]);
+            let white_dark =
+                sample_glass(&mut renderer, [255, 255, 255, 255], Contrast::Dark, clarity);
+            let white_cr = wcag_contrast(light_ink, [white_dark[0], white_dark[1], white_dark[2]]);
+            assert!(
+                white_cr >= 4.5,
+                "dark glass over #ffffff at clarity={clarity} unreadable: {white_dark:?} ({white_cr:.2}:1)"
+            );
+        }
+
+        // Above 50%, clarity opens monotonically toward crystal transmission.
+        let teal_50 = sample_glass(&mut renderer, [1, 24, 30, 255], Contrast::Light, 0.5);
+        let teal_100 = sample_glass(&mut renderer, [1, 24, 30, 255], Contrast::Light, 1.0);
         assert!(
-            white_cr >= 4.5,
-            "dark glass over #ffffff at 100% clarity unreadable: {white_dark:?} ({white_cr:.2}:1)"
+            teal_100[2] < teal_50[2].saturating_sub(45)
+                && teal_100[2] > teal_100[0].saturating_add(45),
+            "light glass at 100% clarity should transmit rich crystal teal: c50={teal_50:?}, c100={teal_100:?}"
+        );
+        let white_50 = sample_glass(&mut renderer, [255, 255, 255, 255], Contrast::Dark, 0.5);
+        let white_100 = sample_glass(&mut renderer, [255, 255, 255, 255], Contrast::Dark, 1.0);
+        assert!(
+            white_100[1] > white_50[1].saturating_add(65),
+            "dark glass at 100% clarity should open cleanly above 50%: c50={white_50:?}, c100={white_100:?}"
         );
     }
 
@@ -1992,8 +2026,8 @@ mod tests {
         let (clear_flat, clear_flat_shoulder) = sample(&mut renderer, 1.0, 0.0);
 
         assert!(
-            clear_curved > balanced + 15 && balanced > frosted_flat + 10,
-            "rim specular should ramp smoothly with clarity and refraction: c0r0={frosted_flat}, c50r50={balanced}, c100r100={clear_curved}"
+            clear_curved > balanced + 45 && balanced > frosted_flat + 10,
+            "rim specular should ramp from calm frosted/balanced to luminous crystal: c0r0={frosted_flat}, c50r50={balanced}, c100r100={clear_curved}"
         );
         assert!(
             clear_flat > frosted_flat + 8,
@@ -2096,6 +2130,12 @@ mod tests {
             (size.cast_signed(), size.cast_signed()),
         )
         .expect("target sharp");
+        let shown_blur = crate::gpu::texture(
+            renderer,
+            "bevel_parity_blur",
+            (size.cast_signed(), size.cast_signed()),
+        )
+        .expect("target blur");
         let shown_inside = crate::gpu::texture(
             renderer,
             "bevel_parity_inside",
@@ -2131,35 +2171,54 @@ mod tests {
                 .expect("glass_sharp pass");
                 crate::scene::pass(
                     renderer,
+                    &glass::SHADER,
+                    &params,
+                    Some(blur_tex),
+                    &shown_blur,
+                )
+                .expect("glass pass");
+                crate::scene::pass(
+                    renderer,
                     &glass_inside::SHADER,
                     &params,
                     Some(blur_tex),
                     &shown_inside,
                 )
                 .expect("glass_inside pass");
+                let split = bezel.ceil() as usize;
                 let region = Region {
                     x: 0,
                     y: size / 2,
-                    width: 32,
+                    width: (split + 8).min(size as usize) as u32,
                     height: 1,
                 };
                 let row_s = renderer
                     .read(&shown_sharp, region)
                     .and_then(|r| r.rgba())
                     .expect("read sharp");
+                let row_b = renderer
+                    .read(&shown_blur, region)
+                    .and_then(|r| r.rgba())
+                    .expect("read blur");
                 let row_i = renderer
                     .read(&shown_inside, region)
                     .and_then(|r| r.rgba())
                     .expect("read inside");
-                for x in [1usize, 5, 10, 18, 20, 21, 24] {
-                    let a = &row_s[x * 4..x * 4 + 3];
-                    let b = &row_i[x * 4..x * 4 + 3];
-                    let tol = if x >= 20 { 1 } else { 14 };
+                for x in [1usize, 5, 10, split - 2, split, split + 1, split + 4] {
+                    let s = &row_s[x * 4..x * 4 + 3];
+                    let b = &row_b[x * 4..x * 4 + 3];
+                    let i = &row_i[x * 4..x * 4 + 3];
                     for ch in 0..3 {
                         assert!(
-                            a[ch].abs_diff(b[ch]) <= tol,
-                            "{label} {contrast:?} c={clarity} x={x} ch={ch}: sharp={a:?} inside={b:?}"
+                            s[ch].abs_diff(b[ch]) <= 2,
+                            "{label} {contrast:?} c={clarity} x={x} ch={ch}: sharp={s:?} blur={b:?}"
                         );
+                        if x >= split {
+                            assert!(
+                                s[ch].abs_diff(i[ch]) <= 1,
+                                "{label} {contrast:?} c={clarity} x={x} ch={ch}: sharp={s:?} inside={i:?}"
+                            );
+                        }
                     }
                 }
             }
@@ -2333,7 +2392,7 @@ mod tests {
 
         let seam_region = Region {
             x: 30,
-            y: 20,
+            y: bezel.ceil() as u32,
             width: 100,
             height: 2,
         };
