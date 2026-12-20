@@ -1277,7 +1277,8 @@ mod tests {
         }
         let raw = [0, 1, 2].map(|ch| base[ch] + chroma_gain * (enc[ch] - el));
         let excess = (raw[0].max(raw[1]).max(raw[2]) - 1.0).max(0.0);
-        let pullback = (0.30 * excess).min(0.09);
+        let pull_cap = 0.09 * (1.0 - clarity);
+        let pullback = (0.30 * excess).min(pull_cap);
         let white_enc = white.max(1e-6).powf(1.0 / 2.2);
         [0, 1, 2].map(|ch| {
             let mixed = (raw[ch] - pullback).clamp(0.0, 1.0);

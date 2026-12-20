@@ -120,8 +120,9 @@ vec3 through_light_glass(vec3 color, float bevel_edge, vec3 luma) {
     vec3 raw = base + chroma_gain * (enc - el);
     float excess = max(max(max(raw.r, raw.g), raw.b) - 1.0, 0.0);
     // Cap highlight excess pullback so saturated dark blues keep hue separation
-    // without dragging light-glass luminance below WCAG AA.
-    return clamp(raw - vec3(min(0.30 * excess, 0.09)), 0.0, 1.0);
+    // without dragging light-glass luminance below WCAG AA at high clarity.
+    float pull_cap = mix(0.09, 0.0, clarity);
+    return clamp(raw - vec3(min(0.30 * excess, pull_cap)), 0.0, 1.0);
 }
 
 // Smoked optical attenuation for dark glass in linear SDR light.
