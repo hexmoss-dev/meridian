@@ -3,9 +3,9 @@
 
 use crate::i18n::tr;
 use meridian_motion::Spring;
-use meridian_style::Color;
 use meridian_style::window_buttons::{AT_REST, FILL, REACH_ACROSS, RIM, ROW, SYMBOL, UNFOCUSED};
 pub(crate) use meridian_style::window_buttons::{CIRCLE, SPACING};
+use meridian_style::{Color, Tier};
 
 const MIN_INK_CONTRAST: f32 = 4.5;
 const LIGHT_INK: Color = [1.0; 4];
@@ -16,13 +16,14 @@ use crate::paint;
 use crate::preferences::WindowButton;
 use crate::surface::WindowState;
 use crate::view::{
-    Align, Insets, Paint, Sink, View, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook,
-    WidgetMotion, WindowControl, icon, row,
+    Align, Glass, Insets, Look, Paint, Sink, View, WidgetAccess, WidgetInput, WidgetLayout,
+    WidgetLook, WidgetMotion, WindowControl, icon, row,
 };
 
 #[derive(Clone, Copy)]
 pub(crate) enum Backdrop {
     Flat(Option<Color>),
+    Page(Option<Color>),
     Floating,
 }
 
@@ -50,7 +51,6 @@ pub(crate) fn window_buttons_sink<M: Clone>(
     close: &Sink<M>,
     backdrop: Backdrop,
 ) -> View<M> {
-    let floating = matches!(backdrop, Backdrop::Floating);
     let shown = buttons.iter().filter(|&&button| {
         button != WindowButton::Maximize || !state.no_maximize || state.maximized
     });
@@ -64,7 +64,7 @@ pub(crate) fn window_buttons_sink<M: Clone>(
             WindowButton::Maximize => ("window-maximize-symbolic", tr!("maximize")),
             WindowButton::Close => ("window-close-symbolic", tr!("close")),
         };
-        let circle = circle(name, called, at_rest, floating);
+        let circle = circle(name, called, at_rest, backdrop);
         match button {
             WindowButton::Minimize => circle.on_press_window(WindowControl::Minimize),
             WindowButton::Maximize => circle.on_press_window(WindowControl::Maximize),
@@ -78,7 +78,20 @@ pub(crate) fn window_buttons_sink<M: Clone>(
         .into();
     match backdrop {
         Backdrop::Floating => buttons.styled(|look, style| {
-            look.foreground = Some(Paint::Color(style.floating.foreground));
+            let fg = if style.app_glass() {
+                style.glass(Tier::Bar).foreground
+            } else {
+                style.floating.foreground
+            };
+            look.foreground = Some(Paint::Color(fg));
+        }),
+        Backdrop::Page(bg) => buttons.styled(move |look, style| {
+            look.foreground = if style.app_glass() {
+                Some(Paint::Color(style.glass(Tier::Bar).foreground))
+            } else {
+                bg.and_then(|color| contrast_ink_on(color, style))
+                    .map(Paint::Color)
+            };
         }),
         Backdrop::Flat(Some(bg)) => buttons.styled(move |look, style| {
             look.foreground = contrast_ink_on(bg, style).map(Paint::Color);
@@ -116,13 +129,40 @@ fn contrast_ink_on(backdrop: Color, style: &meridian_style::Style) -> Option<Col
 #[track_caller]
 pub(crate) fn close_button_sink<M: Clone>(close: Sink<M>) -> View<M> {
     closing(
-        circle("window-close-symbolic", tr!("close"), AT_REST, false),
+        circle(
+            "window-close-symbolic",
+            tr!("close"),
+            AT_REST,
+            Backdrop::Flat(None),
+        ),
         close,
     )
 }
 
+fn style_circle(look: &mut Look, style: &meridian_style::Style, backdrop: Backdrop) {
+    if !matches!(backdrop, Backdrop::Flat(_)) && style.app_glass() {
+        let glass = style.glass(Tier::Bar);
+        look.glass = Some(Glass::for_tier(style, Tier::Bar));
+        look.fill = Some(glass.fill.into());
+        look.border = None;
+        look.box_shadow = glass.depth.map(crate::controls::cast);
+    } else if matches!(backdrop, Backdrop::Floating) {
+        look.glass = None;
+        look.fill = Some(style.floating.background.into());
+        look.border = Some((1.0, style.floating.rim.into()));
+        look.box_shadow = style
+            .shadows_enabled
+            .then(|| crate::controls::cast(style.shadows.bar));
+    } else {
+        look.glass = None;
+        look.fill = Some(Paint::Foreground(FILL).into());
+        look.border = Some((1.0, Paint::Foreground(RIM)));
+        look.box_shadow = None;
+    }
+}
+
 #[track_caller]
-fn circle<M>(name: &'static str, called: String, at_rest: f32, floating: bool) -> View<M> {
+fn circle<M>(name: &'static str, called: String, at_rest: f32, backdrop: Backdrop) -> View<M> {
     let base: View<M> = crate::overlay![icon(name, SYMBOL).align(Align::Center, Align::Center)]
         .min_size(CIRCLE, CIRCLE)
         .radius(CIRCLE / 2.0)
@@ -140,17 +180,13 @@ fn circle<M>(name: &'static str, called: String, at_rest: f32, floating: bool) -
         .align(Align::Center, Align::Center)
         .key(name)
         .into();
-    if floating {
-        base.styled(|look, style| {
-            look.fill = Some(style.floating.background.into());
-            look.border = Some((1.0, style.floating.rim.into()));
-            look.box_shadow = style
-                .shadows_enabled
-                .then(|| crate::controls::cast(style.shadows.bar));
-        })
-    } else {
-        base.background(Paint::Foreground(FILL))
-            .border(1.0, Paint::Foreground(RIM))
+    match backdrop {
+        Backdrop::Flat(_) => base
+            .background(Paint::Foreground(FILL))
+            .border(1.0, Paint::Foreground(RIM)),
+        Backdrop::Page(_) | Backdrop::Floating => {
+            base.styled(move |look, style| style_circle(look, style, backdrop))
+        }
     }
 }
 
