@@ -1187,6 +1187,7 @@ fn window_buttons_over_under_toolbar_use_floating_circles() {
             scheme,
             app: true,
             shadows: true,
+            colored_window_buttons: false,
             ..Default::default()
         });
         let plain = draw_window_buttons_root(Page::new(empty().expand()), &style, active, false);
@@ -1229,6 +1230,7 @@ fn window_buttons_over_under_toolbar_use_floating_circles() {
             scheme,
             app: true,
             shadows: false,
+            colored_window_buttons: false,
             ..Default::default()
         });
         let no_shadow_root = draw_window_buttons_root(
@@ -1270,6 +1272,7 @@ fn window_buttons_over_under_toolbar_preserve_hover_and_close_destructive() {
             scheme,
             app: true,
             shadows: true,
+            colored_window_buttons: false,
             ..Default::default()
         });
         let mut root = draw_window_buttons_root(
@@ -1342,6 +1345,7 @@ fn window_buttons_respect_app_glass_at_same_size_and_flatten_in_scrolled_header(
             glass: true,
             glass_apps: false,
             shadows: true,
+            colored_window_buttons: false,
             ..Default::default()
         });
         let glass_style = Style::new(Choices {
@@ -1350,6 +1354,7 @@ fn window_buttons_respect_app_glass_at_same_size_and_flatten_in_scrolled_header(
             glass: true,
             glass_apps: true,
             shadows: true,
+            colored_window_buttons: false,
             ..Default::default()
         });
 
@@ -1422,6 +1427,153 @@ fn window_buttons_respect_app_glass_at_same_size_and_flatten_in_scrolled_header(
         let (info_close, _, _) =
             find_key(&docked_info, Key::of("window-close-symbolic")).expect("info close");
         assert!(info_close.sent.glass.is_none());
+    }
+}
+
+#[test]
+fn colored_window_buttons_render_active_hover_and_press_at_same_size() {
+    use meridian_style::window_buttons::{CIRCLE, CLOSE, MAXIMIZE, MINIMIZE};
+    use meridian_style::{Choices, Scheme, Style};
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let active = crate::surface::WindowState::default().active(true);
+    let buttons = [
+        ("window-minimize-symbolic", MINIMIZE),
+        ("window-maximize-symbolic", MAXIMIZE),
+        ("window-close-symbolic", CLOSE),
+    ];
+
+    for scheme in [Scheme::Light, Scheme::Dark] {
+        let colored_glass = Style::new(Choices {
+            scheme,
+            app: true,
+            glass: true,
+            glass_apps: true,
+            shadows: true,
+            ..Default::default()
+        });
+        assert!(colored_glass.colored_window_buttons);
+
+        let mut active_root = draw_window_buttons_root(
+            Page::new(empty().expand()).under_toolbar(),
+            &colored_glass,
+            active,
+            false,
+        );
+        let mut typesetter = meridian_text::Typesetter::default();
+        let mut ids = crate::draw::Ids::default();
+
+        for (name, tokens) in buttons {
+            let (node, _, _) = find_key(&active_root, Key::of(name)).expect("active button");
+            assert!((node.place.width - CIRCLE).abs() < 1e-3);
+            assert!((node.place.height - CIRCLE).abs() < 1e-3);
+            assert!(
+                node.sent.glass.is_none(),
+                "{scheme:?} {name}: colored button must not layer glass over semantic fill"
+            );
+            assert!(node.sent.shadow.is_some());
+            let rect = button_rect(node);
+            assert_eq!(rect.radii, [CIRCLE / 2.0; 4]);
+            assert!(color_close(rect.color, tokens.fill));
+            assert!(color_close(
+                rect.border.expect("colored rim").color,
+                tokens.rim
+            ));
+            assert!(color_close(button_icon_color(node), tokens.ink_rest));
+
+            mark_button_touched(&mut active_root, Key::of(name), true, false);
+            crate::draw::redraw_in_style(
+                &mut active_root,
+                &colored_glass,
+                &mut typesetter,
+                &mut ids,
+            );
+            let (hovered, _, _) = find_key(&active_root, Key::of(name)).expect("hovered button");
+            assert!(color_close(button_rect(hovered).color, tokens.fill));
+            assert!(color_close(button_icon_color(hovered), tokens.ink_hover));
+
+            mark_button_touched(&mut active_root, Key::of(name), false, true);
+            crate::draw::redraw_in_style(
+                &mut active_root,
+                &colored_glass,
+                &mut typesetter,
+                &mut ids,
+            );
+            let (pressed, _, _) = find_key(&active_root, Key::of(name)).expect("pressed button");
+            assert!(color_close(button_rect(pressed).color, tokens.pressed));
+            assert!(color_close(button_icon_color(pressed), tokens.ink_hover));
+            mark_button_touched(&mut active_root, Key::of(name), false, false);
+        }
+    }
+}
+
+#[test]
+fn colored_window_buttons_mute_when_unfocused_and_keep_close_sink_neutral() {
+    use meridian_style::window_buttons::{CLOSE, MAXIMIZE, MINIMIZE};
+    use meridian_style::{Choices, Scheme, Style};
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let unfocused = crate::surface::WindowState::default().active(false);
+    let buttons = [
+        ("window-minimize-symbolic", MINIMIZE),
+        ("window-maximize-symbolic", MAXIMIZE),
+        ("window-close-symbolic", CLOSE),
+    ];
+
+    for scheme in [Scheme::Light, Scheme::Dark] {
+        let colored_glass = Style::new(Choices {
+            scheme,
+            app: true,
+            glass: true,
+            glass_apps: true,
+            shadows: true,
+            ..Default::default()
+        });
+        let mut typesetter = meridian_text::Typesetter::default();
+        let mut ids = crate::draw::Ids::default();
+        let mut unfocused_root = draw_window_buttons_root(
+            Page::new(empty().expand()),
+            &colored_glass,
+            unfocused,
+            false,
+        );
+        for (name, tokens) in buttons {
+            let (node, _, _) = find_key(&unfocused_root, Key::of(name)).expect("unfocused button");
+            assert!(node.sent.glass.is_none());
+            assert!(node.sent.shadow.is_none());
+            let rest_fill = button_rect(node).color;
+            assert!(
+                !color_close(rest_fill, tokens.fill) && rest_fill[3] < 0.5,
+                "{scheme:?} {name}: unfocused button must mute to neutral gray, got {rest_fill:?}"
+            );
+
+            mark_button_touched(&mut unfocused_root, Key::of(name), true, false);
+            crate::draw::redraw_in_style(
+                &mut unfocused_root,
+                &colored_glass,
+                &mut typesetter,
+                &mut ids,
+            );
+            let (hovered, _, _) =
+                find_key(&unfocused_root, Key::of(name)).expect("hovered unfocused button");
+            let hovered_rect = button_rect(hovered);
+            assert!(color_close(hovered_rect.color, tokens.fill));
+            assert!(color_close(
+                hovered_rect.border.expect("hovered colored rim").color,
+                tokens.rim
+            ));
+            assert!(color_close(button_icon_color(hovered), tokens.ink_hover));
+            mark_button_touched(&mut unfocused_root, Key::of(name), false, false);
+        }
+
+        // Non-titlebar close_button_sink stays neutral even when colored_window_buttons is true.
+        let close_btn = crate::window_buttons::close_button_sink(crate::view::Sink::Tell(()));
+        let close_drawn = crate::draw::drawn_in_style(close_btn, &colored_glass, 40.0, 28.0);
+        let close_fill = button_rect(&close_drawn).color;
+        assert!(
+            !color_close(close_fill, CLOSE.fill) && close_fill[3] < 0.5,
+            "{scheme:?}: close_button_sink must stay neutral, got {close_fill:?}"
+        );
     }
 }
 

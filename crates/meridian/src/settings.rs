@@ -260,6 +260,9 @@ pub struct Look {
     /// Whether shell surfaces stay in the dark style while apps follow `dark`.
     pub shell_dark: bool,
     pub buttons: ButtonLayout,
+    /// Titlebar buttons use red, yellow, and green fills for close, minimize,
+    /// and maximize; off keeps neutral circles.
+    pub colored_window_buttons: bool,
     pub title_font: Font,
     /// Configured monospace font description for compositor overlays.
     pub monospace_font: String,
@@ -314,6 +317,7 @@ impl Default for Look {
             dark: false,
             shell_dark: false,
             buttons: ButtonLayout::default(),
+            colored_window_buttons: true,
             title_font: Font::HEADING,
             monospace_font: String::new(),
             icon_theme: "Adwaita".to_owned(),

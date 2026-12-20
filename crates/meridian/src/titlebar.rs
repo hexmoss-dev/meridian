@@ -4,7 +4,10 @@
 
 use meridian_style::{
     Choices, Scheme, Style, alpha,
-    window_buttons::{AT_REST, CIRCLE, FILL, REACH_ACROSS, RIM, ROW, SPACING, UNFOCUSED},
+    window_buttons::{
+        AT_REST, CIRCLE, CLOSE, FILL, MAXIMIZE, MINIMIZE, REACH_ACROSS, RIM, ROW, SPACING,
+        UNFOCUSED,
+    },
 };
 use meridian_text::Font;
 
@@ -130,17 +133,17 @@ impl Titlebar {
             symbols: [[0.0; 4]; 3],
         };
         for (index, &answers) in content.buttons.iter().enumerate() {
-            // Pressed, a button looks as it does under the pointer.
-            let hovered = answers.clamp(0.0, 1.0);
-            let symbol = alpha(window.foreground, at_rest + (1.0 - at_rest) * hovered);
-            let mut drawn = [symbol, alpha(symbol, FILL), alpha(symbol, RIM)].map(premultiplied);
-            if index == 0 {
-                let red = style.destructive;
-                let on_red = [red.foreground, red.background, alpha(red.foreground, RIM)];
-                for (drawn, on_red) in drawn.iter_mut().zip(on_red) {
-                    *drawn = mix(*drawn, premultiplied(on_red), hovered);
-                }
-            }
+            let drawn = if look.colored_window_buttons {
+                colored_button_paint(index, answers, content.active, window.foreground)
+            } else {
+                neutral_button_paint(
+                    index,
+                    answers,
+                    at_rest,
+                    window.foreground,
+                    style.destructive,
+                )
+            };
             [paint.symbols[index], paint.fills[index], paint.rims[index]] = drawn;
         }
         let width = f64::from(content.width);
@@ -200,6 +203,63 @@ impl Titlebar {
             .into_iter()
             .find_map(|(shown, center)| (shown == button).then(|| slot(center)))
     }
+}
+
+fn colored_button_paint(
+    index: usize,
+    answers: f32,
+    active: f32,
+    window_foreground: [f32; 4],
+) -> [[f32; 4]; 3] {
+    let colors = [CLOSE, MAXIMIZE, MINIMIZE][index];
+    let hovered = answers.clamp(0.0, 1.0);
+    let pressed = (answers - 1.0).clamp(0.0, 1.0);
+    let unfocused_symbol = alpha(window_foreground, UNFOCUSED);
+    let unfocused = [
+        unfocused_symbol,
+        alpha(unfocused_symbol, FILL),
+        alpha(unfocused_symbol, RIM),
+    ]
+    .map(premultiplied);
+    let colored_rest = [colors.ink_rest, colors.fill, colors.rim].map(premultiplied);
+    let fill = mix(
+        premultiplied(colors.fill),
+        premultiplied(colors.pressed),
+        pressed,
+    );
+    let colored_hover = [
+        premultiplied(colors.ink_hover),
+        fill,
+        premultiplied(colors.rim),
+    ];
+    let focus = active.clamp(0.0, 1.0);
+    std::array::from_fn(|channel| {
+        let rest = mix(unfocused[channel], colored_rest[channel], focus);
+        mix(rest, colored_hover[channel], hovered)
+    })
+}
+
+fn neutral_button_paint(
+    index: usize,
+    answers: f32,
+    at_rest: f32,
+    window_foreground: [f32; 4],
+    destructive: meridian_style::Signal,
+) -> [[f32; 4]; 3] {
+    let hovered = answers.clamp(0.0, 1.0);
+    let symbol = alpha(window_foreground, at_rest + (1.0 - at_rest) * hovered);
+    let mut drawn = [symbol, alpha(symbol, FILL), alpha(symbol, RIM)].map(premultiplied);
+    if index == 0 {
+        let on_red = [
+            destructive.foreground,
+            destructive.background,
+            alpha(destructive.foreground, RIM),
+        ];
+        for (drawn, on_red) in drawn.iter_mut().zip(on_red) {
+            *drawn = mix(*drawn, premultiplied(on_red), hovered);
+        }
+    }
+    drawn
 }
 
 fn mix(from: [f32; 4], to: [f32; 4], share: f32) -> [f32; 4] {
@@ -331,6 +391,7 @@ mod tests {
     fn close_turns_red_under_the_pointer_and_pressed() {
         let look = Look {
             buttons: ButtonLayout::parse(":maximize,close"),
+            colored_window_buttons: false,
             ..Look::default()
         };
         let typesetter = Typesetter::default();
@@ -355,6 +416,57 @@ mod tests {
             "maximize brightens"
         );
         assert!(grey(under.fills[1]), "maximize stays grey");
+    }
+
+    #[test]
+    fn colored_buttons_paint_active_hover_press_and_mute_when_unfocused() {
+        let look = Look {
+            buttons: ButtonLayout::parse(":minimize,maximize,close"),
+            ..Look::default()
+        };
+        assert!(look.colored_window_buttons);
+        let typesetter = Typesetter::default();
+        let mut titlebar = Titlebar::default();
+        let mut painted = |active: f32, buttons: [f32; 3]| {
+            titlebar
+                .draw(&look, &content(400, "", active, buttons), &typesetter)
+                .0
+        };
+        let rest = painted(1.0, [0.0; 3]);
+        let hovered = painted(1.0, [1.0; 3]);
+        let pressed = painted(1.0, [2.0; 3]);
+        let unfocused = painted(0.0, [0.0; 3]);
+        let unfocused_hovered = painted(0.0, [1.0; 3]);
+
+        for (index, tokens) in [CLOSE, MAXIMIZE, MINIMIZE].into_iter().enumerate() {
+            assert!(same(rest.fills[index], premultiplied(tokens.fill)));
+            assert!(same(rest.rims[index], premultiplied(tokens.rim)));
+            assert!(same(rest.symbols[index], premultiplied(tokens.ink_rest)));
+
+            assert!(same(hovered.fills[index], premultiplied(tokens.fill)));
+            assert!(same(hovered.rims[index], premultiplied(tokens.rim)));
+            assert!(same(
+                hovered.symbols[index],
+                premultiplied(tokens.ink_hover)
+            ));
+
+            assert!(same(pressed.fills[index], premultiplied(tokens.pressed)));
+            assert!(same(pressed.rims[index], premultiplied(tokens.rim)));
+            assert!(same(
+                pressed.symbols[index],
+                premultiplied(tokens.ink_hover)
+            ));
+
+            assert!(grey(unfocused.fills[index]), "{:?}", unfocused.fills[index]);
+            assert!(same(
+                unfocused_hovered.fills[index],
+                premultiplied(tokens.fill)
+            ));
+            assert!(same(
+                unfocused_hovered.symbols[index],
+                premultiplied(tokens.ink_hover)
+            ));
+        }
     }
 
     #[test]

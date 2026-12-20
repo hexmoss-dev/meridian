@@ -993,18 +993,26 @@ fn panel_and_appearance_defaults_match_across_devices() {
         assert_eq!(appearance.density, Density::Default);
         assert_eq!(appearance.submenus, Submenus::Cascading);
         assert!(appearance.floating_sidebar);
+        assert!(appearance.colored_window_buttons);
     }
     store
         .update::<Appearance>(|appearance| {
             appearance.density = Density::Comfortable;
             appearance.submenus = Submenus::Inline;
             appearance.floating_sidebar = false;
+            appearance.colored_window_buttons = false;
         })
         .expect("written");
     let updated = store.get::<Appearance>();
     assert_eq!(updated.density, Density::Comfortable);
     assert_eq!(updated.submenus, Submenus::Inline);
     assert!(!updated.floating_sidebar);
+    assert!(!updated.colored_window_buttons);
+    assert!(
+        fs::read_to_string(store.file("appearance"))
+            .expect("appearance file")
+            .contains("colored-window-buttons = false")
+    );
 }
 
 #[test]

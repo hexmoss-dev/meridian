@@ -136,13 +136,15 @@ fn an_app_window_closes_by_its_button_and_keys_and_shows_its_shortcuts_and_about
         // corner scale (8 px inset + 13 px panel sides = 21 px from edge),
         // close last: a circle 14 wide.
         let close = (700 - 21 - 7, 25);
-        compositor.move_pointer(50 + close.0, 50 + close.1);
-        run_until("close turning red under the pointer", || {
+        run_until("close red at rest", || {
             let [red, green, blue] = pixel(close.0 + 4, close.1 - 3);
             red > green.saturating_add(80) && red > blue.saturating_add(80)
         });
-        run_until("its symbol white under the pointer", || {
-            pixel(close.0, close.1).iter().all(|&channel| channel > 200)
+        let rest_center = pixel(close.0, close.1);
+        compositor.move_pointer(50 + close.0, 50 + close.1);
+        run_until("its dark symbol sharpening under the pointer", || {
+            let [red, green, blue] = pixel(close.0, close.1);
+            red + 30 <= rest_center[0] && red < 130 && green < 45 && blue < 45
         });
         // Taken a little below the circle, in the row it stands in.
         compositor.click(50 + close.0, 50 + close.1 + 10);

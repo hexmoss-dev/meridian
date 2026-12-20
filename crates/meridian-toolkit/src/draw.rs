@@ -609,29 +609,18 @@ pub(crate) fn drawn<M: 'static>(
 }
 
 #[cfg(test)]
-pub(crate) fn drawn_in_style<M: 'static>(
-    view: impl Into<crate::View<M>>,
+pub(crate) fn redraw_in_style<M>(
+    node: &mut Node<M>,
     style: &meridian_style::Style,
-    width: f32,
-    height: f32,
-) -> Node<M> {
-    let mut view = view.into();
-    view.in_style(style);
-    let mut node = Node::new(view);
-    let mut typesetter = Typesetter::default();
-    let place = crate::tree::Place {
-        x: 0.0,
-        y: 0.0,
-        width,
-        height,
-    };
-    node.allocate(place, &mut typesetter);
+    typesetter: &mut Typesetter,
+    ids: &mut Ids,
+) {
     let mut edits = Vec::new();
     Drawing {
-        typesetter: &mut typesetter,
+        typesetter,
         fonts: &mut Unnamed,
         pictures: &mut Framed,
-        ids: &mut Ids::default(),
+        ids,
         edits: &mut edits,
         signals: [style.error.color, style.warning.color, style.success.color],
         foreground: style.dialog.foreground,
@@ -652,7 +641,28 @@ pub(crate) fn drawn_in_style<M: 'static>(
         blinks_until: None,
         surface: None,
     }
-    .root(&mut node, None);
+    .root(node, None);
+}
+
+#[cfg(test)]
+pub(crate) fn drawn_in_style<M: 'static>(
+    view: impl Into<crate::View<M>>,
+    style: &meridian_style::Style,
+    width: f32,
+    height: f32,
+) -> Node<M> {
+    let mut view = view.into();
+    view.in_style(style);
+    let mut node = Node::new(view);
+    let mut typesetter = Typesetter::default();
+    let place = crate::tree::Place {
+        x: 0.0,
+        y: 0.0,
+        width,
+        height,
+    };
+    node.allocate(place, &mut typesetter);
+    redraw_in_style(&mut node, style, &mut typesetter, &mut Ids::default());
     node
 }
 

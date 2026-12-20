@@ -2239,6 +2239,9 @@ pub struct Appearance {
     /// Sidebars float inset from window edges with rounded corners; off docks
     /// them flush full-height against the window edge.
     pub floating_sidebar: bool,
+    /// Window titlebar buttons use red, yellow, and green fills for close,
+    /// minimize, and maximize; off keeps neutral circles.
+    pub colored_window_buttons: bool,
 }
 
 impl Default for Appearance {
@@ -2256,6 +2259,7 @@ impl Default for Appearance {
             density: Density::Default,
             submenus: Submenus::Cascading,
             floating_sidebar: true,
+            colored_window_buttons: true,
         }
     }
 }

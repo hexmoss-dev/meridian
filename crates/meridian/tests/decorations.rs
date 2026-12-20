@@ -60,7 +60,9 @@ fn a_server_side_frame_puts_a_titlebar_over_the_content() {
 
 #[test]
 fn the_close_button_turns_red_under_the_pointer_and_pressed() {
-    let session = Session::start();
+    let session = Session::configured(|config| {
+        config.desktop.look.colored_window_buttons = false;
+    });
     let (_client, window) = open(&session, Decorations::Server);
     // On the circle of Close, beside its symbol.
     let (dx, dy) = (-CLOSE - 5, TITLEBAR / 2);
@@ -88,6 +90,59 @@ fn the_close_button_turns_red_under_the_pointer_and_pressed() {
     assert_eq!(pressed, under, "pressed");
     assert_eq!(circle(), rest, "let go off the button");
     assert_eq!(session.windows().len(), 1, "and not closed");
+}
+
+#[test]
+fn colored_titlebar_buttons_deepen_on_press_and_mute_when_unfocused() {
+    let session = Session::start();
+    let (_first_client, first) = open(&session, Decorations::Server);
+    let (dx, dy) = (-CLOSE - 5, TITLEBAR / 2);
+    let circle = |window: &WindowInfo| at(&session.screenshot(), window, dx, dy);
+    let red = |[r, g, b]: [u8; 3]| r > g.saturating_add(80) && r > b.saturating_add(80);
+    let point = |action| {
+        session.request(Request::Pointer(action));
+        session.settle();
+    };
+
+    let active_rest = circle(&first);
+    assert!(red(active_rest), "{active_rest:02x?} active at rest");
+
+    point(PointerAction::MoveTo {
+        x: f64::from(first.x + first.width - CLOSE),
+        y: f64::from(first.y + TITLEBAR / 2),
+    });
+    point(PointerAction::Press(BTN_LEFT));
+    let pressed = circle(&first);
+    assert!(
+        red(pressed) && pressed[0] + 15 <= active_rest[0],
+        "{pressed:02x?} pressed vs {active_rest:02x?} rest"
+    );
+    point(PointerAction::MoveTo {
+        x: f64::from(first.x + first.width / 2),
+        y: f64::from(first.y + 120),
+    });
+    point(PointerAction::Release(BTN_LEFT));
+
+    let (_second_client, second) = session.open_window(
+        Solid::new("second", 0x0000FF)
+            .decorations(Decorations::Server)
+            .size(200, 120),
+    );
+    assert_ne!(second.id, first.id);
+    session.move_window(second.id, 20, 20);
+    session.settle();
+    let unfocused = circle(&first);
+    assert!(!red(unfocused), "{unfocused:02x?} muted while unfocused");
+
+    point(PointerAction::MoveTo {
+        x: f64::from(first.x + first.width - CLOSE),
+        y: f64::from(first.y + TITLEBAR / 2),
+    });
+    let unfocused_hover = circle(&first);
+    assert!(
+        red(unfocused_hover),
+        "{unfocused_hover:02x?} colored under pointer while unfocused"
+    );
 }
 
 #[test]
@@ -282,6 +337,7 @@ fn a_rounded_client_side_window_keeps_its_clear_corners() {
 
 #[test]
 fn the_titlebar_shows_its_buttons_and_title() {
+    type ColorCheck = fn([u8; 3]) -> bool;
     let session = Session::configured(|config| {
         config.desktop.look.buttons = ButtonLayout::parse("minimize:maximize,close");
     });
@@ -290,13 +346,21 @@ fn the_titlebar_shows_its_buttons_and_title() {
     let middle = TITLEBAR / 2;
     let bar = at(&image, &window, window.width / 2, 4);
     let (close, maximize, minimize) = (-CLOSE, -CLOSE - STEP, CLOSE);
-    for center in [close, maximize, minimize] {
+    let checks: [(i32, &str, ColorCheck); 3] = [
+        (close, "red close", |[r, g, b]| {
+            r > g.saturating_add(80) && r > b.saturating_add(80)
+        }),
+        (maximize, "green maximize", |[r, g, b]| {
+            g > r.saturating_add(80) && g > b.saturating_add(80)
+        }),
+        (minimize, "amber minimize", |[r, g, b]| {
+            r > b.saturating_add(120) && g > b.saturating_add(80)
+        }),
+    ];
+    for (center, kind, colored) in checks {
         let circle = at(&image, &window, center + 5, middle);
-        assert!(
-            darker(circle, bar),
-            "{circle:02x?} on {bar:02x?} at {center}"
-        );
-        assert!(!darker(at(&image, &window, center, middle - 10), circle));
+        assert!(colored(circle), "{kind}: {circle:02x?} on {bar:02x?}");
+        assert!(close_to(at(&image, &window, center, middle - 10), bar));
         let symbol = (-4..4)
             .flat_map(|dy| (-4..4).map(move |dx| (dx, dy)))
             .filter(|&(dx, dy)| darker(at(&image, &window, center + dx, middle + dy), circle))
