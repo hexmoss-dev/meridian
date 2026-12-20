@@ -660,8 +660,7 @@ fn glass_clear_and_tinted() {
     assert!(!glass(&settings).sidebar_glass);
     settings.click_on(Role::ToggleButton, "App Glass");
     wait_until("app glass on", || glass(&settings).apps);
-    settings.click_on(Role::ToggleButton, "Translucent Sidebars");
-    wait_until("translucent sidebars on", || glass(&settings).sidebar_glass);
+    assert!(!glass(&settings).sidebar_glass);
     settings.click_on(Role::ToggleButton, "App Glass");
     wait_until("app glass off", || !glass(&settings).apps);
     let (x, y) = slider_end(&settings, "Clarity");

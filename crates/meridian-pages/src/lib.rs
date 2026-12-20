@@ -237,7 +237,6 @@ pub const PAGES: &[Page] = &[
             row(tr_noop!("picture-position"), "picture-options"),
             row(tr_noop!("glass"), "glass"),
             row(tr_noop!("app-glass"), "glass-apps"),
-            row(tr_noop!("translucent-sidebars"), "glass-sidebar"),
             row(tr_noop!("tint-with-accent"), "glass-tint"),
             row(tr_noop!("always-dark"), "shell-dark"),
             row(tr_noop!("animations"), "motion"),
@@ -534,7 +533,7 @@ mod tests {
             .rows_found("translucent")
             .map(|r| r.key)
             .collect();
-        assert_eq!(translucent_rows, ["glass-sidebar"]);
+        assert_eq!(translucent_rows, [] as [&str; 0]);
     }
 
     #[test]
