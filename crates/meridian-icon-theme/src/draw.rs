@@ -215,21 +215,6 @@ pub fn subtle_contour_stroke(
     )
 }
 
-/// A soft radial grounding shadow ellipse beneath an icon's base, marked
-/// with `class="ground-shadow"` so keyline geometry checks measure only the
-/// object silhouette.
-pub fn ground_shadow(id: &str, cx: f64, cy: f64, rx: f64, ry: f64, opacity: f64) -> String {
-    format!(
-        r##"<defs><radialGradient id="sh{id}" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#000000" stop-opacity="{}"/><stop offset="75%" stop-color="#000000" stop-opacity="{}"/><stop offset="100%" stop-color="#000000" stop-opacity="0"/></radialGradient></defs><ellipse id="ground-shadow" class="ground-shadow" cx="{}" cy="{}" rx="{}" ry="{}" fill="url(#sh{id})"/>"##,
-        num(opacity),
-        f2(opacity * 0.25),
-        f2(cx),
-        f2(cy),
-        f2(rx),
-        f2(ry)
-    )
-}
-
 /// An optically centroid-balanced rounded right-pointing play triangle.
 pub fn optical_play_triangle(cx: f64, cy: f64, h: f64, r: f64) -> String {
     let w = h * 0.88;

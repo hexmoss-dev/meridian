@@ -8,8 +8,8 @@ use std::{fmt::Write as _, io};
 
 use crate::{
     draw::{
-        circ, f2, fill, fill_class, fill_with, ground_shadow, inner_top_rim, line, num, rect, rr,
-        stop_color, subtle_contour_stroke, svg,
+        circ, f2, fill, fill_class, fill_with, inner_top_rim, line, num, rect, rr, stop_color,
+        subtle_contour_stroke, svg,
     },
     marks::{arc_band, capsule},
     theme::Theme,
@@ -320,7 +320,6 @@ impl Pen {
         }
         let body = m.defs
             + &Self::tone_grad("gold", &self.amber)
-            + &ground_shadow(prefix, 32.0, 53.0, 24.5, 2.0, 0.18)
             + &fill(&edge_tab, &m.dark)
             + &fingers
             + &fill(&pcb, &m.dark)
@@ -423,7 +422,6 @@ impl Pen {
         let screen_body = fill(&rect(13.0, 17.0, 38.0, 24.5), &m.screen)
             + &fill("M13 17H35L23 41.5H13Z", &m.glint);
         m.defs
-            + &ground_shadow("cmp", 32.0, 51.0, 25.0, 2.0, 0.18)
             + &fill(&lid, &m.dark)
             + &inner_top_rim("1", &lid, gr::HI, 0.34, 1.4, None)
             + &subtle_contour_stroke("1", &lid, gr::INK, 0.10, 0.28, 0.75, None)
@@ -447,7 +445,6 @@ impl Pen {
             fill(&rect(8.0, 13.0, 48.0, 28.5), &m.screen) + &fill("M8 13H35L21 41.5H8Z", &m.glint);
         m.defs
             + &Self::chin_grad("g1", 0.28)
-            + &ground_shadow("dsp", 32.0, 54.8, 15.0, 1.8, 0.18)
             + &fill(&foot, &m.silver)
             + &inner_top_rim("1", &foot, "#ffffff", 0.55, 1.3, None)
             + &subtle_contour_stroke("1", &foot, gr::DEEP, 0.12, 0.30, 0.7, None)
@@ -472,7 +469,6 @@ impl Pen {
             self.accent.pale,
         );
         m.defs
-            + &ground_shadow("phn", 32.0, 59.0, 12.0, 1.6, 0.18)
             + &fill(&body, &m.dark)
             + &inner_top_rim("1", &body, gr::HI, 0.36, 1.5, None)
             + &subtle_contour_stroke("1", &body, gr::INK, 0.10, 0.30, 0.75, None)
@@ -498,7 +494,6 @@ impl Pen {
             self.accent.pale,
         );
         m.defs
-            + &ground_shadow("tab", 32.0, 59.0, 19.0, 1.7, 0.18)
             + &fill(&body, &m.dark)
             + &inner_top_rim("1", &body, gr::HI, 0.36, 1.5, None)
             + &subtle_contour_stroke("1", &body, gr::INK, 0.10, 0.30, 0.75, None)
@@ -520,7 +515,6 @@ impl Pen {
             inside.push_str(&Self::status_led(49.0, 37.0, 1.8, &self.lit));
         }
         m.defs
-            + &ground_shadow(prefix, 32.0, 46.2, 24.0, 2.2, 0.18)
             + &Self::clip("c1", &outer, &inside)
             + &inner_top_rim("1", &outer, gr::HI, 0.36, 1.5, None)
             + &subtle_contour_stroke("1", &outer, gr::INK, 0.12, 0.32, 0.75, None)
@@ -546,7 +540,7 @@ impl Pen {
         let m = self.metal_defs("mds");
         let top = self.multidisk_unit64(&m, "1", 10.0);
         let bottom = self.multidisk_unit64(&m, "2", 34.0);
-        m.defs + &ground_shadow("mds", 32.0, 55.2, 24.0, 2.0, 0.18) + &top + &bottom
+        m.defs + &top + &bottom
     }
 
     fn removable_body64(&self, prefix: &str, led_y: f64) -> String {
@@ -554,7 +548,6 @@ impl Pen {
         let plug = rr(24.0, 6.0, 16.0, 12.5, 2.2);
         let body = rr(19.0, 16.5, 26.0, 41.5, 7.2);
         m.defs
-            + &ground_shadow(prefix, 32.0, 58.8, 12.0, 1.8, 0.18)
             + &fill(&plug, &m.silver)
             + &inner_top_rim("1", &plug, "#ffffff", 0.50, 1.2, None)
             + &subtle_contour_stroke("1", &plug, gr::DEEP, 0.18, 0.34, 0.7, None)
@@ -582,7 +575,6 @@ impl Pen {
             + &fill("M45.8 36.6L49.5 32.4L53.2 36.6Z", gr::MID_DARK)
             + &fill(&rr(45.8, 38.0, 7.4, 1.8, 0.9), gr::MID_DARK);
         m.defs
-            + &ground_shadow("opt", 32.0, 46.2, 24.5, 2.2, 0.18)
             + &Self::clip("c1", &outer, &inside)
             + &inner_top_rim("1", &outer, "#ffffff", 0.55, 1.5, None)
             + &subtle_contour_stroke("1", &outer, gr::DEEP, 0.14, 0.34, 0.75, None)
@@ -602,7 +594,6 @@ impl Pen {
             + &fill_with(wedges, "#ffffff", r#" opacity="0.38""#)
             + &Self::circle_stroke(32.0, 32.0, 18.5, gr::DEEP, 0.16, 0.8);
         m.defs
-            + &ground_shadow("dsc", 32.0, 58.6, 18.0, 1.8, 0.18)
             + &Self::clip("c1", &outer, &disc_body)
             + &fill_with(&hub, &m.dark, r#" fill-rule="evenodd""#)
             + &Self::circle_stroke(32.0, 32.0, 10.5, gr::INK, 0.28, 0.75)
@@ -629,7 +620,6 @@ impl Pen {
             pins.push_str(&fill(&rr(x, 10.2, 3.6, 9.8, 1.0), &m.silver));
         }
         m.defs
-            + &ground_shadow("sd", 32.0, 59.0, 17.5, 1.7, 0.18)
             + &fill(card, &m.dark)
             + &inner_top_rim("1", card, gr::HI, 0.36, 1.5, None)
             + &subtle_contour_stroke("1", card, gr::INK, 0.10, 0.30, 0.75, None)
@@ -675,7 +665,6 @@ impl Pen {
                 r#" opacity="0.45""#,
             );
         m.defs
-            + &ground_shadow("flp", 32.0, 59.0, 22.0, 1.8, 0.18)
             + &Self::clip("c1", shell, &inside)
             + &inner_top_rim("1", shell, gr::HI, 0.36, 1.5, None)
             + &subtle_contour_stroke("1", shell, gr::INK, 0.10, 0.30, 0.75, None)
@@ -704,7 +693,6 @@ impl Pen {
             );
         m.defs
             + &Self::chin_grad("g1", 0.22)
-            + &ground_shadow("prt", 32.0, 58.8, 19.0, 1.8, 0.18)
             + &fill(&top_sheet, gr::HI)
             + &inner_top_rim("1", &top_sheet, "#ffffff", 0.55, 1.2, None)
             + &subtle_contour_stroke("1", &top_sheet, gr::DEEP, 0.14, 0.28, 0.7, None)
@@ -726,7 +714,6 @@ impl Pen {
             self.accent.light,
         );
         m.defs
-            + &ground_shadow("scn", 32.0, 49.2, 24.5, 2.1, 0.18)
             + &fill(&base, &m.silver)
             + &inner_top_rim("1", &base, "#ffffff", 0.50, 1.4, None)
             + &subtle_contour_stroke("1", &base, gr::DEEP, 0.12, 0.32, 0.75, None)
@@ -765,7 +752,6 @@ impl Pen {
             }
         }
         m.defs
-            + &ground_shadow("kbd", 32.0, 48.5, 25.0, 2.0, 0.18)
             + &fill(&chassis, &m.dark)
             + &inner_top_rim("1", &chassis, gr::HI, 0.34, 1.5, None)
             + &subtle_contour_stroke("1", &chassis, gr::INK, 0.10, 0.30, 0.75, None)
@@ -793,7 +779,6 @@ impl Pen {
                 0.7,
             );
         m.defs
-            + &ground_shadow("mse", 32.0, 59.0, 12.5, 1.7, 0.18)
             + &Self::clip("c1", &body, &inside)
             + &inner_top_rim("1", &body, gr::HI, 0.38, 1.5, None)
             + &subtle_contour_stroke("1", &body, gr::INK, 0.10, 0.30, 0.75, None)
@@ -844,7 +829,6 @@ impl Pen {
             buttons.push_str(&Self::circle_op(bx - 0.5, by - 0.5, 0.45, "#ffffff", 0.45));
         }
         m.defs
-            + &ground_shadow("gam", 32.0, 52.8, 22.5, 1.9, 0.18)
             + &fill(left_bumper, &m.silver)
             + &subtle_contour_stroke("3", left_bumper, gr::DEEP, 0.14, 0.32, 0.7, None)
             + &fill(right_bumper, &m.silver)
@@ -884,7 +868,6 @@ impl Pen {
                 + &subtle_contour_stroke("2", pen_shape, gr::INK, 0.14, 0.30, 0.65, None),
         );
         m.defs
-            + &ground_shadow("ptb", 32.0, 52.2, 24.5, 2.0, 0.18)
             + &fill(&body, &m.dark)
             + &inner_top_rim("1", &body, gr::HI, 0.34, 1.5, None)
             + &subtle_contour_stroke("1", &body, gr::INK, 0.10, 0.30, 0.75, None)
@@ -916,7 +899,6 @@ impl Pen {
             ));
         }
         m.defs
-            + &ground_shadow("ebk", 32.0, 59.0, 17.5, 1.7, 0.18)
             + &fill(&body, &m.dark)
             + &inner_top_rim("1", &body, gr::HI, 0.36, 1.5, None)
             + &subtle_contour_stroke("1", &body, gr::INK, 0.10, 0.30, 0.75, None)
@@ -933,7 +915,6 @@ impl Pen {
         let wheel = circ(32.0, 43.2, 9.4);
         let screen_body = fill(&scr, &m.screen) + &fill("M19.6 10.9H34L25 28.3H19.6Z", &m.glint);
         m.defs
-            + &ground_shadow("mmp", 32.0, 59.0, 15.0, 1.7, 0.18)
             + &fill(&body, &m.silver)
             + &inner_top_rim("1", &body, "#ffffff", 0.55, 1.5, None)
             + &subtle_contour_stroke("1", &body, gr::DEEP, 0.14, 0.34, 0.75, None)
@@ -951,7 +932,6 @@ impl Pen {
         let left_cup = rr(6.5, 33.5, 9.5, 22.0, 4.75);
         let right_cup = rr(48.0, 33.5, 9.5, 22.0, 4.75);
         m.defs
-            + &ground_shadow("hp", 32.0, 57.2, 19.0, 2.0, 0.18)
             + &line(
                 "M10.5 37.5V31C10.5 19.2 19.8 10.5 32 10.5C44.2 10.5 53.5 19.2 53.5 31V37.5",
                 &m.dark,
@@ -980,7 +960,6 @@ impl Pen {
         let right_cup = rr(48.0, 30.5, 9.5, 21.5, 4.75);
         let mic = rr(25.5, 52.8, 7.6, 5.2, 2.6);
         m.defs
-            + &ground_shadow("hst", 32.0, 58.8, 19.0, 1.7, 0.18)
             + &line(
                 "M10.5 34.5V28.5C10.5 17.5 19.8 9.2 32 9.2C44.2 9.2 53.5 17.5 53.5 28.5V34.5",
                 &m.dark,
@@ -1016,7 +995,6 @@ impl Pen {
         let m = self.metal_defs("spk");
         let cabinet = rr(14.0, 6.0, 36.0, 52.0, 7.2);
         m.defs
-            + &ground_shadow("spk", 32.0, 59.0, 16.5, 1.8, 0.18)
             + &fill(&cabinet, &m.dark)
             + &inner_top_rim("1", &cabinet, gr::HI, 0.36, 1.5, None)
             + &subtle_contour_stroke("1", &cabinet, gr::INK, 0.10, 0.30, 0.75, None)
@@ -1046,7 +1024,6 @@ impl Pen {
             + &Self::stroke_op("M23.2 24.2H40.8", gr::INK, 0.35, 0.8)
             + &slots;
         m.defs
-            + &ground_shadow("mic", 32.0, 58.8, 13.5, 1.7, 0.18)
             + &line(
                 "M18.5 27.5A13.5 13.5 0 0 0 45.5 27.5M32 41V53.5",
                 &m.dark,
@@ -1093,7 +1070,6 @@ impl Pen {
         m.defs
             + &top_deck_grad
             + &self.lens_grad("cln")
-            + &ground_shadow("cam", 32.0, 54.2, 24.0, 2.1, 0.18)
             + &fill(&rr(11.5, 13.0, 6.5, 3.5, 1.2), "url(#ctd)")
             + &Self::clip("c1", &body, &inside)
             + &inner_top_rim("1", &body, "#ffffff", 0.48, 1.4, None)
@@ -1109,7 +1085,6 @@ impl Pen {
         let body = rr(5.0, 18.0, 39.0, 28.0, 6.5);
         let cone = "M43.5 26.2L56.6 19.8C57.8 19.2 59 20.1 59 21.4V42.6C59 43.9 57.8 44.8 56.6 44.2L43.5 37.8Z";
         m.defs
-            + &ground_shadow("cvd", 32.0, 47.4, 23.0, 2.0, 0.18)
             + &fill(cone, &m.silver)
             + &inner_top_rim("1", cone, "#ffffff", 0.50, 1.3, None)
             + &subtle_contour_stroke("1", cone, gr::DEEP, 0.12, 0.32, 0.75, None)
@@ -1142,7 +1117,6 @@ impl Pen {
         m.defs
             + &Self::chin_grad("g1", 0.26)
             + &self.lens_grad("wln")
-            + &ground_shadow("web", 32.0, 58.8, 17.5, 1.7, 0.18)
             + &fill(&foot, &m.silver)
             + &inner_top_rim("1", &foot, "#ffffff", 0.55, 1.3, None)
             + &subtle_contour_stroke("1", &foot, gr::DEEP, 0.14, 0.34, 0.7, None)
@@ -1168,7 +1142,6 @@ impl Pen {
             + &Self::status_led(28.2, 45.0, 1.5, &self.lit)
             + &fill(&rr(37.5, 43.7, 15.0, 2.6, 1.3), gr::DEEP);
         m.defs
-            + &ground_shadow("mdm", 32.0, 53.0, 24.5, 2.1, 0.18)
             + &line(
                 "M17.5 34.5L13.8 14M46.5 34.5L50.2 14",
                 &m.dark,
@@ -1196,7 +1169,6 @@ impl Pen {
             sleds.push_str(&Self::status_led(41.5, y + 4.0, 1.5, &self.lit));
         }
         m.defs
-            + &ground_shadow("srv", 32.0, 58.8, 17.0, 1.8, 0.18)
             + &fill(&tower, &m.dark)
             + &inner_top_rim("1", &tower, gr::HI, 0.34, 1.5, None)
             + &subtle_contour_stroke("1", &tower, gr::INK, 0.10, 0.30, 0.75, None)
@@ -1253,7 +1225,6 @@ impl Pen {
         let left = Self::mini_display64(&m, "2", 17.0, 39.0);
         let right = Self::mini_display64(&m, "3", 47.0, 39.0);
         m.defs
-            + &ground_shadow("wgp", 32.0, 58.2, 23.0, 1.8, 0.16)
             + &line("M32 24.5V31.5M17 39.5V31.5H47V39.5", gr::DEEP, 2.6, "round")
             + &Self::circle(32.0, 31.5, 2.4, &m.silver)
             + &Self::circle_stroke(32.0, 31.5, 2.4, gr::INK, 0.30, 0.7)
@@ -1270,7 +1241,6 @@ impl Pen {
         let charge_body = fill(&rect(22.5, 24.5, 19.0, 21.5), &m.screen)
             + &fill("M22.5 24.5H34L27.5 46H22.5Z", &m.glint);
         m.defs
-            + &ground_shadow("bat", 32.0, 58.8, 14.0, 1.7, 0.18)
             + &fill(&cap, &m.silver)
             + &inner_top_rim("1", &cap, "#ffffff", 0.55, 1.2, None)
             + &subtle_contour_stroke("1", &cap, gr::DEEP, 0.16, 0.34, 0.7, None)
@@ -1313,7 +1283,6 @@ impl Pen {
             outlets.push_str(&Self::circle(32.0, y + 6.4, 1.4, gr::INK));
         }
         m.defs
-            + &ground_shadow("ups", 32.0, 58.8, 17.0, 1.8, 0.18)
             + &fill(&tower, &m.dark)
             + &inner_top_rim("1", &tower, gr::HI, 0.36, 1.5, None)
             + &subtle_contour_stroke("1", &tower, gr::INK, 0.10, 0.30, 0.75, None)
@@ -1338,7 +1307,6 @@ impl Pen {
         }
         m.defs
             + &Self::tone_grad("gold", &self.amber)
-            + &ground_shadow("cpu", 32.0, 58.6, 22.5, 1.8, 0.18)
             + &pins
             + &fill(&substrate, &m.dark)
             + &inner_top_rim("1", &substrate, gr::HI, 0.36, 1.5, None)
@@ -1387,7 +1355,6 @@ impl Pen {
         }
         m.defs
             + &Self::tone_grad("gold", &self.amber)
-            + &ground_shadow("mem", 32.0, 49.5, 24.5, 2.0, 0.18)
             + &Self::clip("c1", pcb, &inside)
             + &inner_top_rim("1", pcb, gr::HI, 0.36, 1.5, None)
             + &subtle_contour_stroke("1", pcb, gr::INK, 0.10, 0.32, 0.75, None)
@@ -1428,7 +1395,6 @@ impl Pen {
             + &Self::stroke_op("M9.5 44.1H54.5", "#ffffff", 0.14, 0.7)
             + &Self::stroke_op("M32.9 43.8V54.5", "#ffffff", 0.12, 0.7);
         m.defs
-            + &ground_shadow("tpd", 32.0, 59.0, 23.0, 1.8, 0.18)
             + &fill(&frame, &m.silver)
             + &inner_top_rim("1", &frame, "#ffffff", 0.62, 1.5, None)
             + &subtle_contour_stroke("1", &frame, gr::DEEP, 0.14, 0.34, 0.75, None)
@@ -1473,7 +1439,6 @@ impl Pen {
             }
         }
         m.defs
-            + &ground_shadow("dlp", 32.0, 59.0, 17.5, 1.7, 0.18)
             + &fill(&chassis, &m.dark)
             + &inner_top_rim("1", &chassis, gr::HI, 0.36, 1.5, None)
             + &subtle_contour_stroke("1", &chassis, gr::INK, 0.10, 0.30, 0.75, None)
@@ -1495,7 +1460,6 @@ impl Pen {
             + &wave
             + &fill("M7 13H34L19 43.2H7Z", &m.glint);
         m.defs
-            + &ground_shadow("tv", 32.0, 54.4, 23.0, 1.8, 0.18)
             + &fill(&left_foot, &m.silver)
             + &subtle_contour_stroke("1", &left_foot, gr::DEEP, 0.14, 0.34, 0.7, None)
             + &fill(&right_foot, &m.silver)
@@ -1517,7 +1481,6 @@ impl Pen {
         let screen_body = fill(&rect(18.6, 14.0, 24.4, 24.0), &m.screen)
             + &fill("M18.6 14H33L24 38H18.6Z", &m.glint);
         m.defs
-            + &ground_shadow("pda", 32.0, 59.0, 16.0, 1.7, 0.18)
             + &fill(&stylus, &m.silver)
             + &subtle_contour_stroke("1", &stylus, gr::DEEP, 0.14, 0.32, 0.7, None)
             + &fill(&rr(46.8, 16.0, 3.8, 1.6, 0.5), gr::DEEP)
@@ -1554,7 +1517,6 @@ impl Pen {
         }
         m.defs
             + &Self::tone_grad("gold", &self.amber)
-            + &ground_shadow("eth", 32.0, 59.0, 22.5, 1.8, 0.18)
             + &fill(&plate, &m.dark)
             + &inner_top_rim("1", &plate, gr::HI, 0.36, 1.5, None)
             + &subtle_contour_stroke("1", &plate, gr::INK, 0.10, 0.30, 0.75, None)
@@ -1586,7 +1548,6 @@ impl Pen {
             self.accent.light,
         );
         m.defs
-            + &ground_shadow("wfi", 32.0, 58.6, 18.0, 1.8, 0.18)
             + &fill(&disc, &m.dark)
             + &inner_top_rim("1", &disc, gr::HI, 0.38, 1.5, None)
             + &subtle_contour_stroke("1", &disc, gr::INK, 0.10, 0.32, 0.75, None)
@@ -1620,7 +1581,6 @@ impl Pen {
         );
         let lock_body = rr(23.5, 29.8, 17.0, 13.2, 2.8);
         m.defs
-            + &ground_shadow("vpn", 32.0, 58.6, 15.0, 1.7, 0.18)
             + &fill(shield, &m.dark)
             + &inner_top_rim("1", shield, gr::HI, 0.38, 1.5, None)
             + &subtle_contour_stroke("1", shield, gr::INK, 0.10, 0.32, 0.75, None)
@@ -1687,7 +1647,6 @@ impl Pen {
             self.blue.ink,
         );
         Self::tone_grad("blu", &self.blue)
-            + &ground_shadow("bt", 32.0, 58.8, 14.0, 1.7, 0.18)
             + &fill(&pill, "url(#blu)")
             + &inner_top_rim("1", &pill, &self.blue.pale, 0.48, 1.5, None)
             + &subtle_contour_stroke("1", &pill, &self.blue.ink, 0.12, 0.34, 0.75, None)
@@ -1711,7 +1670,6 @@ impl Pen {
             + &Self::circle(36.0, 38.8, 1.1, gr::LIGHT)
             + &fill("M10.5 24.2H32L23 41.8H10.5Z", &m.glint);
         m.defs
-            + &ground_shadow("tap", 32.0, 51.2, 24.5, 2.0, 0.18)
             + &fill(&shell, &m.dark)
             + &inner_top_rim("1", &shell, gr::HI, 0.36, 1.5, None)
             + &subtle_contour_stroke("1", &shell, gr::INK, 0.10, 0.30, 0.75, None)
@@ -1746,7 +1704,6 @@ impl Pen {
             + &fill("M31.2 27.6L34.2 30.6L31.2 33.6L28.2 30.6Z", gr::MID_DARK)
             + &Self::status_led(49.0, 36.5, 1.9, &self.lit);
         m.defs
-            + &ground_shadow("fw", 32.0, 49.4, 24.0, 2.2, 0.18)
             + &Self::clip("c1", &outer, &inside)
             + &inner_top_rim("1", &outer, gr::HI, 0.36, 1.5, None)
             + &subtle_contour_stroke("1", &outer, gr::INK, 0.12, 0.32, 0.75, None)
@@ -2725,12 +2682,10 @@ mod tests {
                     !doc.contains("<rect"),
                     "{name}@{size} must use path primitives instead of <rect>"
                 );
-                if size == 24 {
-                    assert!(
-                        !doc.contains("ground-shadow"),
-                        "{name}@24 must not include a grounding shadow"
-                    );
-                }
+                assert!(
+                    !doc.contains("ground-shadow"),
+                    "{name}@{size} must not include a grounding shadow"
+                );
                 let mut ids = HashSet::new();
                 for part in doc.split(" id=\"").skip(1) {
                     let id = part

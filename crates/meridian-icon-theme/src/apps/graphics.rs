@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use super::{AliasGroup, AppIcon, dgrad, satin_shape, vgrad, vgrad3};
 use crate::{
     draw::{
-        circ, f2, fill, fill_with, ground_shadow, inner_top_rim, involute_gear, line, rect, rr,
+        circ, f2, fill, fill_with, inner_top_rim, involute_gear, line, rect, rr,
         subtle_contour_stroke,
     },
     marks::{on_circle, rounded_poly},
@@ -120,7 +120,7 @@ pub fn icons() -> Vec<AppIcon> {
 
 fn disc_base(id: &str, top: &str, bottom: &str, contour: &str) -> String {
     let disc = circ(32.0, 32.0, 25.4);
-    ground_shadow(id, 32.0, 58.6, 17.5, 1.9, 0.22) + &satin_shape(id, &disc, top, bottom, contour)
+    satin_shape(id, &disc, top, bottom, contour)
 }
 
 fn diag_satin(id: &str, path_d: &str, top_left: &str, bottom_right: &str, contour: &str) -> String {
@@ -297,7 +297,6 @@ fn gimp(pal: &Palette) -> String {
         "M48.4 14.0C45.2 17.6 42.4 20.4 40.4 23.0L47.6 24.8C49.2 21.0 49.4 16.6 48.4 14.0Z";
     const MUZZLE: &str = "M15.4 33.4Q28.0 30.2 43.4 36.2Q39.2 46.8 28.4 47.2Q18.0 45.8 15.4 33.4Z";
     const NOSE: &str = "M7.58 33.75A5.2 4 -22 1 1 17.22 29.85A5.2 4 -22 1 1 7.58 33.75Z";
-    let shadow = ground_shadow("gm", 32.0, 56.6, 20.5, 1.9, 0.22);
     let head = satin3(
         "gmh",
         HEAD,
@@ -358,7 +357,7 @@ fn gimp(pal: &Palette) -> String {
                 "round",
             ),
         );
-    shadow + &head + &accents + &eyes + &nose + &smile + &wilber_brush(pal)
+    head + &accents + &eyes + &nose + &smile + &wilber_brush(pal)
 }
 
 fn inkscape(pal: &Palette) -> String {
@@ -397,19 +396,17 @@ fn inkscape(pal: &Palette) -> String {
         "C25.4 57.0 21.0 56.2 21.0 54.4Z",
     );
     const DROP: &str = "M49.6 47.4C51.6 50.2 52.8 52.2 52.4 54.0C52.0 55.6 50.2 56.4 48.6 55.8C47.0 55.2 46.4 53.2 47.4 51.0Z";
-    let shadow = ground_shadow("ik", 32.0, 58.6, 18.5, 1.9, 0.22);
     let mountain = satin_shape("ikm", PEAK, gr::DEEP, gr::INK, gr::INK);
     let ridge = fill_with(FACET, gr::MID_DARK, r#" opacity="0.45""#);
     let cap = satin3("iks", SNOW, ["#ffffff", gr::HI, gr::PAGE], gr::BASE);
     let pool = satin_shape("ikp", POOL, &pal.slate.deep, &pal.slate.ink, &pal.slate.ink);
     let drop = satin_shape("ikd", DROP, &pal.slate.base, &pal.slate.ink, &pal.slate.ink)
         + &fill_with(&circ(49.2, 52.8, 0.9), "#ffffff", r#" opacity="0.55""#);
-    shadow + &mountain + &ridge + &cap + &pool + &drop
+    mountain + &ridge + &cap + &pool + &drop
 }
 
 fn krita(pal: &Palette) -> String {
     let disc = circ(32.0, 32.0, 25.4);
-    let shadow = ground_shadow("kr", 32.0, 58.6, 17.5, 1.9, 0.22);
     let pink_sec = wedge_sector(32.0, 32.0, 0.0, 25.4, 200.0, 332.0);
     let amber_sec = wedge_sector(32.0, 32.0, 0.0, 25.4, 328.0, 444.0);
     let blue_sec = wedge_sector(32.0, 32.0, 0.0, 25.4, 80.0, 204.0);
@@ -434,7 +431,7 @@ fn krita(pal: &Palette) -> String {
         &pal.slate.ink,
     );
     let glint = fill_with(&circ(42.0, 41.8, 1.5), &pal.blue.pale, r#" opacity="0.65""#);
-    shadow + &wheel + &cast + &brush + &glint
+    wheel + &cast + &brush + &glint
 }
 
 fn aperture_blade(cx: f64, cy: f64, r_outer: f64, r_hole: f64, gap: f64, deg: f64) -> String {
@@ -474,7 +471,6 @@ fn darktable(pal: &Palette) -> String {
         &pal.blue,
         &pal.green,
     ];
-    let shadow = ground_shadow("dt", 32.0, 58.6, 17.5, 1.9, 0.22);
     let mut blades = String::new();
     for (idx, tone) in (0_u8..).zip(hues) {
         let deg = -90.0 + f64::from(idx) * 60.0;
@@ -487,7 +483,7 @@ fn darktable(pal: &Palette) -> String {
         + &format!(r#"<path d="{core_path}" fill="url(#dtc)"/>"#)
         + &subtle_contour_stroke("dtc", &core_path, gr::INK, 0.25, 0.45, 0.75, None)
         + &fill_with(&circ(30.2, 30.0, 1.6), "#ffffff", r#" opacity="0.45""#);
-    shadow + &blades + &core
+    blades + &core
 }
 
 fn rawtherapee(pal: &Palette) -> String {
@@ -500,7 +496,6 @@ fn rawtherapee(pal: &Palette) -> String {
         &pal.violet,
         &pal.pink,
     ];
-    let shadow = ground_shadow("rt", 32.0, 58.6, 17.5, 1.9, 0.22);
     let outer = circ(32.0, 32.0, 25.4);
     let step = 360.0 / 7.0;
     let mut ring = clip_def("rtc", &outer);
@@ -538,7 +533,7 @@ fn rawtherapee(pal: &Palette) -> String {
         + &format!(r#"<path d="{glass_path}" fill="url(#rtg)"/>"#)
         + &fill_with(&circ(28.4, 28.0, 2.5), "#ffffff", r#" opacity="0.48""#)
         + &fill_with(&circ(35.6, 35.4, 1.1), &pal.blue.pale, r#" opacity="0.55""#);
-    shadow + &ring + &ring_finish + &bezel + &glass
+    ring + &ring_finish + &bezel + &glass
 }
 
 fn blender(pal: &Palette) -> String {
@@ -556,7 +551,6 @@ fn blender(pal: &Palette) -> String {
         "A17.8 17.8 0 1 0 49.44 23.16Z",
     );
     let (cx, cy) = (38.0, 36.8);
-    let shadow = ground_shadow("bl", 34.0, 56.4, 17.5, 1.9, 0.22);
     let body = satin3(
         "blb",
         BODY,
@@ -584,7 +578,7 @@ fn blender(pal: &Palette) -> String {
             "#ffffff",
             r#" opacity="0.48""#,
         );
-    shadow + &body + &white_ring + &core
+    body + &white_ring + &core
 }
 
 fn figma(pal: &Palette) -> String {
@@ -593,7 +587,6 @@ fn figma(pal: &Palette) -> String {
     const MID_L: &str = "M23.6 23.6H32.0V40.4H23.6A8.4 8.4 0 0 1 23.6 23.6Z";
     const BOT_L: &str = "M23.6 40.4H32.0V48.8A8.4 8.4 0 1 1 23.6 40.4Z";
     let mid_r = circ(40.4, 32.0, 8.4);
-    let shadow = ground_shadow("fg", 27.5, 58.6, 12.5, 1.9, 0.22);
     let p_orange = satin_shape(
         "fgo",
         TOP_L,
@@ -623,7 +616,7 @@ fn figma(pal: &Palette) -> String {
         &pal.green.deep,
         &pal.green.ink,
     );
-    shadow + &p_orange + &p_pink + &p_violet + &p_blue + &p_green
+    p_orange + &p_pink + &p_violet + &p_blue + &p_green
 }
 
 fn freecad(pal: &Palette) -> String {
@@ -654,7 +647,6 @@ fn freecad(pal: &Palette) -> String {
         ],
         1.4,
     );
-    let shadow = ground_shadow("fc", 32.0, 58.4, 19.5, 1.9, 0.22);
     let blue_gear = satin3(
         "fcg",
         &gear,
@@ -674,8 +666,7 @@ fn freecad(pal: &Palette) -> String {
     );
     let f_grad = vgrad("fcf", "#ffffff", gr::HI);
     let f_rim = subtle_contour_stroke("fcf", &f_mark, &pal.blue.ink, 0.10, 0.24, 0.65, None);
-    shadow
-        + &blue_gear
+    blue_gear
         + &red_body
         + &f_grad
         + &f_cast
@@ -691,7 +682,6 @@ fn kicad(pal: &Palette) -> String {
     );
     const I_MARK: &str = "M41.2 27.6H49.6V44.4L51.8 45.4V47.6H41.2V45.4L43.4 44.4V30.8L41.2 29.8Z";
     let card = rr(6.0, 6.0, 52.0, 52.0, 11.0);
-    let shadow = ground_shadow("kc", 32.0, 58.3, 20.5, 1.9, 0.22);
     let body = satin3(
         "kcb",
         &card,
@@ -712,9 +702,7 @@ fn kicad(pal: &Palette) -> String {
         r#" opacity="0.22" transform="translate(0 1.0)""#,
     );
     let dot_grad = vgrad3("kcd", &pal.amber.pale, &pal.amber.light, &pal.orange.light);
-    shadow
-        + &body
-        + &g_grad
+    body + &g_grad
         + &dot_grad
         + &g_shadow
         + &format!(r#"<path d="{glyph}" fill="url(#kcg)"/>"#)
@@ -725,7 +713,6 @@ fn kicad(pal: &Palette) -> String {
 fn librecad(pal: &Palette) -> String {
     let outer_tri = rounded_poly(&[(8.6, 7.0), (56.8, 56.8), (8.6, 56.8)], 2.6);
     let inner_tri = rounded_poly(&[(16.4, 25.0), (39.0, 48.6), (16.4, 48.6)], 1.6);
-    let shadow = ground_shadow("lc", 32.0, 58.6, 20.0, 1.9, 0.22);
     let set_square = vgrad("lct", &pal.green.light, &pal.green.deep)
         + &format!(r#"<path d="{outer_tri}{inner_tri}" fill="url(#lct)" fill-rule="evenodd"/>"#)
         + &inner_top_rim("lct", &outer_tri, "#ffffff", 0.36, 1.5, None)
@@ -751,11 +738,10 @@ fn librecad(pal: &Palette) -> String {
     let head = satin_shape("lch", &head_path, gr::DEEP, gr::INK, gr::INK)
         + &fill(&circ(11.3, 21.2, 1.4), &pal.amber.light)
         + &fill(&circ(11.3, 35.4, 1.4), &pal.amber.light);
-    shadow + &set_square + &markings + &cast + &blade + &head
+    set_square + &markings + &cast + &blade + &head
 }
 
 fn openscad(pal: &Palette) -> String {
-    let shadow = ground_shadow("os", 32.0, 58.2, 17.5, 1.9, 0.22);
     let sphere_path = circ(32.0, 32.0, 24.5);
     let sphere_grad = format!(
         r##"<defs><radialGradient id="oss" cx="34%" cy="28%" r="70%"><stop offset="0%" stop-color="#ffffff"/><stop offset="28%" stop-color="{hi}"/><stop offset="68%" stop-color="{page}"/><stop offset="100%" stop-color="{base}"/></radialGradient><linearGradient id="osbw" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{warm_hi}"/><stop offset="58%" stop-color="{warm_mid}"/><stop offset="100%" stop-color="{ink}"/></linearGradient></defs>"##,
@@ -792,11 +778,10 @@ fn openscad(pal: &Palette) -> String {
             deep = gr::DEEP,
         );
     }
-    shadow + &sphere + &bores
+    sphere + &bores
 }
 
 fn prusa_slicer(pal: &Palette) -> String {
-    let shadow = ground_shadow("ps", 32.0, 58.6, 19.0, 1.9, 0.22);
     let cube_outer = rounded_poly(
         &[
             (32.0, 22.0),
@@ -859,7 +844,7 @@ fn prusa_slicer(pal: &Palette) -> String {
         &pal.amber.deep,
         &pal.amber.ink,
     );
-    shadow + &cube + &layers + &bead + &fins + &block + &nozzle
+    cube + &layers + &bead + &fins + &block + &nozzle
 }
 
 fn orcaslicer(pal: &Palette) -> String {
@@ -902,7 +887,6 @@ fn orcaslicer(pal: &Palette) -> String {
         "C6.4 51.6 6.6 51.0 7.4 50.6Z",
     );
     const FOAM: &str = "M13.6 50.8C22.0 49.6 30.8 50.6 39.4 49.4C45.8 48.6 50.8 46.8 54.4 45.0";
-    let shadow = ground_shadow("or", 32.0, 57.4, 20.5, 1.8, 0.20);
     let wave = diag_satin("orw", WAVE, &pal.teal.light, &pal.blue.base, &pal.blue.ink)
         + &format!(
             r#"<g opacity="0.75">{}</g>"#,
@@ -914,7 +898,7 @@ fn orcaslicer(pal: &Palette) -> String {
         + &format!(r#"<g clip-path="url(#orc)"><path d="{BELLY}" fill="url(#oru)"/></g>"#)
         + &fill(EYE_PATCH, "#ffffff")
         + &satin_shape("orf", FLIPPER, gr::MID_DARK, gr::INK, gr::INK);
-    shadow + &wave + &body + &markings
+    wave + &body + &markings
 }
 
 fn bambustudio(pal: &Palette) -> String {
@@ -944,7 +928,6 @@ fn bambustudio(pal: &Palette) -> String {
             &pal.green.deep,
         ),
     ];
-    let shadow = ground_shadow("bb", 32.0, 58.6, 15.5, 1.9, 0.22);
     let mut columns = String::new();
     for (id, pts, top, bottom) in segments {
         let shape = rounded_poly(&pts, 2.4);
@@ -956,7 +939,7 @@ fn bambustudio(pal: &Palette) -> String {
         1.4,
         "round",
     );
-    shadow + &columns + &ribs
+    columns + &ribs
 }
 
 fn cura_icon(pal: &Palette) -> String {
@@ -978,7 +961,6 @@ fn cura_icon(pal: &Palette) -> String {
         2.4,
     );
     let fold_facet = "M17.6 6.8H57.2V18.4H23.2L14.2 14.0Z";
-    let shadow = ground_shadow("cu", 32.0, 58.6, 19.0, 1.9, 0.22);
     let bracket = satin_shape(
         "cub",
         &bracket_path,
@@ -1002,7 +984,7 @@ fn cura_icon(pal: &Palette) -> String {
     let cube = satin3("cuc", &cube_outer, [gr::HI, gr::PAGE, gr::LIGHT], gr::DEEP)
         + &fill_with(cube_top, "#ffffff", r#" opacity="0.48""#)
         + &fill_with(cube_right, gr::DEEP, r#" opacity="0.24""#);
-    shadow + &bracket + &cube
+    bracket + &cube
 }
 
 fn fontforge(pal: &Palette) -> String {
@@ -1030,7 +1012,6 @@ fn fontforge(pal: &Palette) -> String {
         "C17.4 27.0 22.0 30.4 30.6 33.2",
         "C38.4 35.8 42.4 38.6 42.4 43.4",
     );
-    let shadow = ground_shadow("ff", 32.0, 58.4, 18.0, 1.9, 0.22);
     let glyph = satin_shape(
         "ffg",
         CALLIGRAPHY,
@@ -1081,14 +1062,13 @@ fn fontforge(pal: &Palette) -> String {
             &pal.slate.ink,
         ));
     }
-    shadow + &glyph + &sheen + &tangents + &handles + &nodes
+    glyph + &sheen + &tangents + &handles + &nodes
 }
 
 fn aseprite(pal: &Palette) -> String {
     const BODY: &str = "M11.0 6.8H53.0V11.0H57.2V53.0H53.0V57.2H11.0V53.0H6.8V11.0H11.0Z";
     const FACE: &str = "M15.2 11.0H48.8V15.2H53.0V48.8H48.8V53.0H15.2V48.8H11.0V15.2H15.2Z";
     const CHIN: &str = "M11.0 44.6H15.2V48.8H48.8V44.6H53.0V48.8H48.8V53.0H15.2V48.8H11.0Z";
-    let shadow = ground_shadow("as", 32.0, 58.6, 19.0, 1.9, 0.22);
     let frame = satin_shape("asf", BODY, &pal.slate.deep, &pal.slate.ink, &pal.slate.ink);
     let face = satin3("ass", FACE, ["#ffffff", gr::HI, gr::PAGE], gr::BASE);
     let chin = vgrad("asch", gr::LIGHT, gr::BASE)
@@ -1104,7 +1084,7 @@ fn aseprite(pal: &Palette) -> String {
         &pal.pink.light,
         r#" opacity="0.82""#,
     );
-    shadow + &frame + &face + &chin + &eyes + &cheeks
+    frame + &face + &chin + &eyes + &cheeks
 }
 
 fn diamond_tile(cx: f64, cy: f64, half_diag: f64, corner_r: f64) -> String {
@@ -1133,7 +1113,6 @@ fn pixelorama(pal: &Palette) -> String {
         (0, 1, &pal.pink),
         (1, 1, &pal.amber),
     ];
-    let shadow = ground_shadow("px", 32.0, 58.6, 15.5, 1.9, 0.22);
     let mut tiles = String::new();
     for (idx, (row, col, tone)) in layout.into_iter().enumerate() {
         let cx = 32.0 + f64::from(col - row) * step;
@@ -1147,7 +1126,7 @@ fn pixelorama(pal: &Palette) -> String {
         };
         tiles.push_str(&satin_shape(&id, &path, top, &tone.deep, &tone.ink));
     }
-    shadow + &tiles
+    tiles
 }
 
 fn scribus(pal: &Palette) -> String {
@@ -1205,7 +1184,6 @@ fn kipi_panorama(pal: &Palette) -> String {
     const BACK_RANGE: &str =
         "M5.6 37.0L16.5 24.0L27.5 34.0L41.0 25.0L54.0 34.5L58.4 31.2V52.0H5.6Z";
     const FRONT_RANGE: &str = "M5.6 45.0L19.0 29.0L31.5 41.5L45.5 31.5L58.4 42.0V52.0H5.6Z";
-    let shadow = ground_shadow("kp", 32.0, 54.6, 22.0, 1.9, 0.22);
     let sky =
         vgrad3("kps", &pal.blue.pale, &pal.blue.light, &pal.teal.light) + &clip_def("kpc", RIBBON);
     let sun = fill(&circ(45.5, 22.8, 3.8), &pal.amber.pale);
@@ -1218,11 +1196,10 @@ fn kipi_panorama(pal: &Palette) -> String {
     );
     let finish = inner_top_rim("kp", RIBBON, "#ffffff", 0.36, 1.5, None)
         + &subtle_contour_stroke("kp", RIBBON, &pal.blue.ink, 0.12, 0.30, 0.75, None);
-    shadow + &sky + &content + &finish
+    sky + &content + &finish
 }
 
 fn upscayl(pal: &Palette) -> String {
-    let shadow = ground_shadow("up", 32.0, 58.6, 19.0, 1.9, 0.22);
     let pixels: [(f64, f64, &str); 9] = [
         (6.8, 49.0, &pal.slate.deep),
         (16.0, 49.0, &pal.blue.deep),
@@ -1267,11 +1244,10 @@ fn upscayl(pal: &Palette) -> String {
         + &line("M41.2 8.2L37.6 56.2", "#ffffff", 1.2, "round");
     let sparkle =
         "M15.6 10.4L17.0 14.0L20.6 15.4L17.0 16.8L15.6 20.4L14.2 16.8L10.6 15.4L14.2 14.0Z";
-    shadow + &grid + &crystal + &fill(sparkle, &pal.violet.pale)
+    grid + &crystal + &fill(sparkle, &pal.violet.pale)
 }
 
 fn curtail(pal: &Palette) -> String {
-    let shadow = ground_shadow("ct", 32.0, 54.6, 18.0, 1.9, 0.22);
     let card_path = rr(20.4, 11.0, 23.2, 42.0, 4.2);
     let card = satin3("ctc", &card_path, [gr::HI, gr::PAGE, gr::LIGHT], gr::DEEP);
     let photo_path = rr(23.4, 14.2, 17.2, 28.4, 2.2);
@@ -1320,7 +1296,7 @@ fn curtail(pal: &Palette) -> String {
         &pal.orange.deep,
         &pal.orange.ink,
     );
-    shadow + &card + &photo + &left_clamp + &right_clamp
+    card + &photo + &left_clamp + &right_clamp
 }
 
 fn drawing(pal: &Palette) -> String {
@@ -1334,7 +1310,6 @@ fn drawing(pal: &Palette) -> String {
         "C5.6 20.6 16.2 12.2 30.0 12.2Z",
     );
     let hole = circ(34.6, 44.4, 4.0);
-    let shadow = ground_shadow("dr", 31.0, 54.6, 21.0, 1.9, 0.22);
     let board = vgrad("drb", &pal.amber.page, &pal.amber.fold)
         + &format!(r#"<path d="{PALETTE_OUTLINE}{hole}" fill="url(#drb)" fill-rule="evenodd"/>"#)
         + &inner_top_rim("drb", PALETTE_OUTLINE, "#ffffff", 0.44, 1.5, None)
@@ -1381,7 +1356,7 @@ fn drawing(pal: &Palette) -> String {
         [&pal.violet.light, &pal.violet.deep],
         &pal.violet.ink,
     );
-    shadow + &board + &paint + &brush
+    board + &paint + &brush
 }
 
 fn quad_path(pts: [(f64, f64); 4]) -> String {
@@ -1421,7 +1396,6 @@ fn sweethome3d(pal: &Palette) -> String {
         f2(hex[2].0),
         f2(hex[2].1),
     );
-    let shadow = ground_shadow("sh", 32.0, 58.3, 18.0, 1.9, 0.22);
     let room = clip_def("shc", &outline)
         + &vgrad("shl", &pal.blue.light, &pal.blue.base)
         + &vgrad("shr", &pal.blue.base, &pal.blue.deep)
@@ -1465,5 +1439,5 @@ fn sweethome3d(pal: &Palette) -> String {
         )
         + &inner_top_rim("shq", &cube_outline, "#ffffff", 0.36, 1.2, None)
         + &subtle_contour_stroke("shq", &cube_outline, &pal.pink.ink, 0.14, 0.36, 0.75, None);
-    shadow + &room + &cube
+    room + &cube
 }

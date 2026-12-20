@@ -6,8 +6,8 @@ use std::fmt::Write as _;
 use super::{AliasGroup, AppIcon, dark_metal, dgrad, satin_shape, silver_metal, vgrad, vgrad3};
 use crate::{
     draw::{
-        circ, f2, fill, fill_with, ground_shadow, inner_top_rim, line, num, optical_play_triangle,
-        rr, subtle_contour_stroke,
+        circ, f2, fill, fill_with, inner_top_rim, line, num, optical_play_triangle, rr,
+        subtle_contour_stroke,
     },
     marks::{arc_band, on_circle, rounded_poly},
     tones::{Tones, graphite as gr},
@@ -172,7 +172,7 @@ pub fn icons() -> Vec<AppIcon> {
 
 fn disc_base(id: &str, top: &str, bottom: &str, contour: &str) -> String {
     let disc = circ(32.0, 32.0, 25.4);
-    ground_shadow(id, 32.0, 58.6, 17.5, 1.9, 0.22) + &satin_shape(id, &disc, top, bottom, contour)
+    satin_shape(id, &disc, top, bottom, contour)
 }
 
 fn diag_satin(id: &str, path_d: &str, top_left: &str, bottom_right: &str, contour: &str) -> String {
@@ -285,13 +285,12 @@ fn vlc() -> String {
     let band1 = "M19.5 22.0Q32 25.0 44.5 22.0L46.8 29.8Q32 32.8 17.2 29.8Z";
     let band2 = "M15.6 35.2Q32 38.6 48.4 35.2L50.8 43.2Q32 46.6 13.2 43.2Z";
     let base_lip = rr(9.8, 52.8, 44.4, 3.6, 1.8);
-    let shadow = ground_shadow("vlc", 32.0, 58.0, 21.0, 2.0, 0.24);
     let base_shape = satin_shape("vlcb", &base, &orange.base, &orange.deep, &orange.ink);
     let cone_g = vgrad("vlcc", &orange.light, &orange.base);
     let rim = inner_top_rim("vlcc", cone, "#ffffff", 0.34, 1.5, None);
     let contour = subtle_contour_stroke("vlcc", cone, &orange.ink, 0.10, 0.30, 0.75, None);
     format!(
-        r#"<defs><clipPath id="cpvlc"><path d="{cone}"/></clipPath></defs>{shadow}{base_shape}<path d="{base_lip}" fill="{ink}" opacity="0.24"/>{cone_g}<path d="{cone}" fill="url(#vlcc)"/><g clip-path="url(#cpvlc)"><path d="{band1}" fill="{pale}"/><path d="{band2}" fill="{pale}"/></g>{rim}{contour}"#,
+        r#"<defs><clipPath id="cpvlc"><path d="{cone}"/></clipPath></defs>{base_shape}<path d="{base_lip}" fill="{ink}" opacity="0.24"/>{cone_g}<path d="{cone}" fill="url(#vlcc)"/><g clip-path="url(#cpvlc)"><path d="{band1}" fill="{pale}"/><path d="{band2}" fill="{pale}"/></g>{rim}{contour}"#,
         ink = orange.ink,
         pale = orange.pale,
     )
@@ -303,14 +302,13 @@ fn mpv() -> String {
     let offset_disc = circ(30.2, 30.2, 19.2);
     let center_disc = circ(32.0, 32.0, 13.0);
     let play = optical_play_triangle(32.0, 32.0, 13.6, 1.3);
-    let shadow = ground_shadow("mpv", 32.0, 58.6, 17.5, 1.9, 0.22);
     let base_grad = vgrad3("mpvb", &violet.light, &violet.base, &violet.deep);
     let inner_grad = dgrad("mpvo", &violet.deep, &violet.ink);
     let play_grad = vgrad("mpvp", &violet.deep, &violet.ink);
     let rim = inner_top_rim("mpvr", &disc, "#ffffff", 0.38, 1.5, None);
     let contour = subtle_contour_stroke("mpvk", &disc, &violet.ink, 0.10, 0.28, 0.75, None);
     format!(
-        r##"<defs><clipPath id="mpvc"><path d="{disc}"/></clipPath></defs>{base_grad}{inner_grad}{play_grad}{shadow}<g clip-path="url(#mpvc)"><path d="{disc}" fill="url(#mpvb)"/><path d="{offset_disc}" fill="url(#mpvo)" opacity="0.78"/></g>{rim}{contour}<path d="{center_disc}" fill="{ink}" opacity="0.28" transform="translate(0 1.2)"/><path d="{center_disc}" fill="#ffffff"/><path d="{play}" fill="url(#mpvp)"/>"##,
+        r##"<defs><clipPath id="mpvc"><path d="{disc}"/></clipPath></defs>{base_grad}{inner_grad}{play_grad}<g clip-path="url(#mpvc)"><path d="{disc}" fill="url(#mpvb)"/><path d="{offset_disc}" fill="url(#mpvo)" opacity="0.78"/></g>{rim}{contour}<path d="{center_disc}" fill="{ink}" opacity="0.28" transform="translate(0 1.2)"/><path d="{center_disc}" fill="#ffffff"/><path d="{play}" fill="url(#mpvp)"/>"##,
         ink = violet.ink,
     )
 }
@@ -319,7 +317,6 @@ fn gnome_mpv() -> String {
     let blue = Tones::app("blue");
     let violet = Tones::app("violet");
     let outer = circ(32.0, 32.0, 25.4);
-    let shadow = ground_shadow("gmpv", 32.0, 58.6, 17.5, 1.9, 0.22);
     let disc = diag_satin("gmpv", &outer, &blue.light, &violet.deep, &violet.ink);
     let mut holes = String::new();
     for deg in [45.0, 135.0, 225.0, 315.0] {
@@ -339,7 +336,7 @@ fn gnome_mpv() -> String {
     let hub = vgrad("gmpvh", &blue.pale, &violet.fold)
         + &format!(r#"<path d="{hub_d}" fill="url(#gmpvh)"/>"#);
     let play = fill(&optical_play_triangle(32.2, 32.0, 10.2, 1.4), &violet.ink);
-    format!("{shadow}{disc}{holes}{hub}{play}")
+    format!("{disc}{holes}{hub}{play}")
 }
 
 fn multimedia_video_player() -> String {
@@ -347,7 +344,6 @@ fn multimedia_video_player() -> String {
     let body = rr(6.5, 22.0, 51.0, 31.0, 5.5);
     let rail = rr(6.5, 21.5, 51.0, 6.2, 2.0);
     let clapper = rounded_poly(&[(6.5, 16.0), (56.2, 11.0), (57.2, 17.2), (7.5, 22.2)], 2.2);
-    let shadow = ground_shadow("mvp", 32.0, 55.0, 22.5, 2.0, 0.22);
     let body_s = satin_shape("mvpb", &body, &violet.light, &violet.deep, &violet.ink);
     let clap_g = dark_metal("mvpc");
     let mut top_stripes = String::new();
@@ -377,7 +373,7 @@ fn multimedia_video_player() -> String {
     let clap_rim = inner_top_rim("mvpr", &clapper, "#ffffff", 0.30, 1.3, None);
     let clap_cnt = subtle_contour_stroke("mvpk", &clapper, gr::INK, 0.14, 0.30, 0.75, None);
     format!(
-        r#"<defs><clipPath id="cpmvpc"><path d="{clapper}"/></clipPath><clipPath id="cpmvpr"><path d="{rail}"/></clipPath></defs>{shadow}{body_s}{clap_g}<path d="{rail}" fill="{mid_dark}"/><g clip-path="url(#cpmvpr)">{bot_stripes}</g><path d="{clapper}" fill="url(#mvpc)"/><g clip-path="url(#cpmvpc)">{top_stripes}</g>{clap_rim}{clap_cnt}<circle cx="10.2" cy="21.2" r="2.2" fill="{hi}"/>{play}"#,
+        r#"<defs><clipPath id="cpmvpc"><path d="{clapper}"/></clipPath><clipPath id="cpmvpr"><path d="{rail}"/></clipPath></defs>{body_s}{clap_g}<path d="{rail}" fill="{mid_dark}"/><g clip-path="url(#cpmvpr)">{bot_stripes}</g><path d="{clapper}" fill="url(#mvpc)"/><g clip-path="url(#cpmvpc)">{top_stripes}</g>{clap_rim}{clap_cnt}<circle cx="10.2" cy="21.2" r="2.2" fill="{hi}"/>{play}"#,
         mid_dark = gr::MID_DARK,
         hi = gr::HI,
     )
@@ -400,7 +396,6 @@ fn kodi() -> String {
         &[(25.6, 35.25), (42.5, 50.15), (32.0, 57.5), (25.6, 52.0)],
         1.4,
     );
-    let shadow = ground_shadow("kodi", 32.0, 58.4, 16.5, 1.9, 0.22);
     let k_grad = vgrad("kodik", "#ffffff", &blue.pale);
     let left_g = vgrad("kodil", &blue.light, &teal.base);
     let top_g = vgrad("kodit", &teal.light, &blue.base);
@@ -409,7 +404,7 @@ fn kodi() -> String {
     let rim = inner_top_rim("kodi", &outer, "#ffffff", 0.36, 1.5, None);
     let contour = subtle_contour_stroke("kodi", &outer, &blue.ink, 0.12, 0.32, 0.8, None);
     format!(
-        r##"<defs><clipPath id="cpkodi"><path d="{outer}"/></clipPath></defs>{shadow}{k_grad}{left_g}{top_g}{right_g}{bot_g}<g clip-path="url(#cpkodi)"><path d="{outer}" fill="url(#kodik)"/><g fill="{ink}" opacity="0.22" transform="translate(0 0.8)"><path d="{left_wing}"/><path d="{top_facet}"/><path d="{right_chevron}"/><path d="{bot_facet}"/></g><path d="{left_wing}" fill="url(#kodil)"/><path d="{top_facet}" fill="url(#kodit)"/><path d="{right_chevron}" fill="url(#kodir)"/><path d="{bot_facet}" fill="url(#kodib)"/><path d="M29.4 31.4L44.2 16.6M26.4 36.05L40.4 50.05" fill="none" stroke="#ffffff" stroke-opacity="0.26" stroke-width="1.1" stroke-linecap="round"/></g>{rim}{contour}"##,
+        r##"<defs><clipPath id="cpkodi"><path d="{outer}"/></clipPath></defs>{k_grad}{left_g}{top_g}{right_g}{bot_g}<g clip-path="url(#cpkodi)"><path d="{outer}" fill="url(#kodik)"/><g fill="{ink}" opacity="0.22" transform="translate(0 0.8)"><path d="{left_wing}"/><path d="{top_facet}"/><path d="{right_chevron}"/><path d="{bot_facet}"/></g><path d="{left_wing}" fill="url(#kodil)"/><path d="{top_facet}" fill="url(#kodit)"/><path d="{right_chevron}" fill="url(#kodir)"/><path d="{bot_facet}" fill="url(#kodib)"/><path d="M29.4 31.4L44.2 16.6M26.4 36.05L40.4 50.05" fill="none" stroke="#ffffff" stroke-opacity="0.26" stroke-width="1.1" stroke-linecap="round"/></g>{rim}{contour}"##,
         ink = blue.ink,
     )
 }
@@ -418,12 +413,11 @@ fn stremio() -> String {
     let violet = Tones::app("violet");
     let blue = Tones::app("blue");
     let d = diamond_path(32.0, 32.0, 25.0, 5.0);
-    let shadow = ground_shadow("strm", 32.0, 58.4, 16.5, 1.9, 0.22);
     let shape = diag_satin("strm", &d, &violet.light, &blue.deep, &violet.ink);
     let facet = "M32 6L58 32L6 32Z";
     let play = play_mark(32.4, 32.0, 19.0, 2.4, &violet.pale, &violet.ink);
     format!(
-        r#"<defs><clipPath id="cpstrm"><path d="{d}"/></clipPath></defs>{shadow}{shape}<path d="{facet}" fill="{pale}" opacity="0.16" clip-path="url(#cpstrm)"/>{play}"#,
+        r#"<defs><clipPath id="cpstrm"><path d="{d}"/></clipPath></defs>{shape}<path d="{facet}" fill="{pale}" opacity="0.16" clip-path="url(#cpstrm)"/>{play}"#,
         pale = violet.pale,
     )
 }
@@ -434,11 +428,10 @@ fn jellyfin() -> String {
     let outer = "M32 8.2C36.8 8.2 52.8 39.2 52.8 47.4C52.8 53.6 44.2 56.5 32 56.5C19.8 56.5 11.2 53.6 11.2 47.4C11.2 39.2 27.2 8.2 32 8.2Z";
     let mid = "M32 21.8C35.2 21.8 44.4 39.4 44.4 44.6C44.4 48.4 39.2 50.2 32 50.2C24.8 50.2 19.6 48.4 19.6 44.6C19.6 39.4 28.8 21.8 32 21.8Z";
     let core = "M32 32.4C33.8 32.4 38.6 41.2 38.6 44.0C38.6 46.1 35.8 47.0 32 47.0C28.2 47.0 25.4 46.1 25.4 44.0C25.4 41.2 30.2 32.4 32 32.4Z";
-    let shadow = ground_shadow("jfin", 32.0, 58.2, 18.5, 1.9, 0.22);
     let body = diag_satin("jfin", outer, &violet.light, &blue.base, &blue.ink);
     let inner_g = dgrad("jfinc", &violet.base, &blue.deep);
     format!(
-        r#"{shadow}{body}{inner_g}<path d="{mid}" fill="{pale}" opacity="0.92"/><path d="{core}" fill="url(#jfinc)"/>"#,
+        r#"{body}{inner_g}<path d="{mid}" fill="{pale}" opacity="0.92"/><path d="{core}" fill="url(#jfinc)"/>"#,
         pale = violet.pale,
     )
 }
@@ -468,11 +461,10 @@ fn plexhometheater() -> String {
         ],
         2.6,
     );
-    let shadow = ground_shadow("plex", 32.0, 57.4, 19.5, 2.0, 0.24);
     let back_s = satin_shape("plexb", &back, gr::DEEP, gr::INK, gr::INK);
     let arrow_s = satin_shape("plexa", &arrow, &amber.light, &orange.base, &orange.ink);
     format!(
-        r#"{shadow}<g transform="translate(32 32) scale(1.06) translate(-32 -32)">{back_s}{arrow_s}</g>"#
+        r#"<g transform="translate(32 32) scale(1.06) translate(-32 -32)">{back_s}{arrow_s}</g>"#
     )
 }
 
@@ -493,14 +485,13 @@ fn freetube() -> String {
         2.6,
     );
     let play = optical_play_triangle(36.6, 35.2, 18.0, 2.2);
-    let shadow = ground_shadow("ftub", 32.0, 58.5, 20.5, 1.9, 0.20);
     let badge_g = vgrad3("ftubb", "#ffffff", gr::HI, gr::PAGE);
     let badge_rim = inner_top_rim("ftubb", &badge, "#ffffff", 0.55, 1.6, None);
     let badge_cnt = subtle_contour_stroke("ftubb", &badge, gr::DEEP, 0.14, 0.30, 0.8, None);
     let f_shape = satin_shape("ftubf", &f_frame, &pink.light, &pink.deep, &pink.ink);
     let play_shape = diag_satin("ftubp", &play, &teal.light, &blue.deep, &blue.ink);
     format!(
-        r#"{shadow}{badge_g}<path d="{badge}" fill="url(#ftubb)"/>{badge_rim}{badge_cnt}<g fill="{ink}" opacity="0.16" transform="translate(0 1.2)"><path d="{f_frame}"/><path d="{play}"/></g>{f_shape}{play_shape}"#,
+        r#"{badge_g}<path d="{badge}" fill="url(#ftubb)"/>{badge_rim}{badge_cnt}<g fill="{ink}" opacity="0.16" transform="translate(0 1.2)"><path d="{f_frame}"/><path d="{play}"/></g>{f_shape}{play_shape}"#,
         ink = gr::INK,
     )
 }
@@ -542,10 +533,9 @@ fn tidal_hifi() -> String {
     let slate = Tones::app("slate");
     let centers = [(13.8, 22.9), (32.0, 22.9), (50.2, 22.9), (32.0, 41.1)];
     let half = 9.0;
-    let shadow = ground_shadow("tdl", 32.0, 52.2, 16.5, 1.9, 0.22);
     let light_grad = vgrad3("tdls", gr::HI, gr::PAGE, gr::LIGHT);
     let dark_grad = vgrad("tdld", &slate.base, &slate.deep);
-    let mut out = format!("{shadow}{light_grad}{dark_grad}");
+    let mut out = format!("{light_grad}{dark_grad}");
     for (idx, (cx, cy)) in centers.into_iter().enumerate() {
         let outer = diamond_path(cx, cy, half, 1.6);
         let right_facet = format!(
@@ -604,14 +594,13 @@ fn multimedia_audio_player() -> String {
     let pink = Tones::app("pink");
     let violet = Tones::app("violet");
     let disc = circ(32.0, 32.0, 25.4);
-    let shadow = ground_shadow("map", 32.0, 58.6, 17.5, 1.9, 0.22);
     let base = diag_satin("map", &disc, &pink.light, &violet.deep, &violet.ink);
     let grooves = vinyl_grooves(32.0, 32.0, &[21.4, 17.6], &violet.ink, 0.20);
     let sheen = arc_band(32.0, 32.0, 19.5, 4.2, 200.0, 258.0);
     let notes_shadow = beamed_notes(32.0, 33.0, 0.96, &violet.ink);
     let notes = beamed_notes(32.0, 32.0, 0.96, &pink.pale);
     format!(
-        r##"{shadow}{base}{grooves}<path d="{sheen}" fill="#ffffff" opacity="0.14"/><g opacity="0.30">{notes_shadow}</g>{notes}"##
+        r##"{base}{grooves}<path d="{sheen}" fill="#ffffff" opacity="0.14"/><g opacity="0.30">{notes_shadow}</g>{notes}"##
     )
 }
 
@@ -623,7 +612,6 @@ fn strawberry() -> String {
     let stem = rr(30.2, 7.5, 3.6, 10.5, 1.8);
     let leaves = "M32 14.0C38.5 11.5 46.5 13.5 48.0 18.8C43.0 21.8 37.5 21.2 32 19.6C26.5 21.2 21.0 21.8 16.0 18.8C17.5 13.5 25.5 11.5 32 14.0Z";
     let mid_leaf = "M32 14.5C36.0 18.2 37.2 22.8 32 25.5C26.8 22.8 28.0 18.2 32 14.5Z";
-    let shadow = ground_shadow("strw", 32.0, 58.2, 14.0, 1.9, 0.22);
     let body = satin_shape("strwb", berry, &pink.light, &pink.deep, &pink.ink);
     let calyx = satin_shape("strwc", leaves, &green.light, &green.deep, &green.ink);
     let mut seeds = String::new();
@@ -644,7 +632,7 @@ fn strawberry() -> String {
         );
     }
     format!(
-        r#"{shadow}{body}{seeds}<path d="{stem}" fill="{deep}"/>{calyx}<path d="{mid_leaf}" fill="{base}"/>"#,
+        r#"{body}{seeds}<path d="{stem}" fill="{deep}"/>{calyx}<path d="{mid_leaf}" fill="{base}"/>"#,
         deep = green.deep,
         base = green.base,
     )
@@ -685,12 +673,11 @@ fn clementine() -> String {
     const SHEEN_G: &str = r##"<defs><radialGradient id="clemg" cx="38%" cy="62%" r="60%"><stop offset="0%" stop-color="#ffffff" stop-opacity="0.34"/><stop offset="100%" stop-color="#ffffff" stop-opacity="0"/></radialGradient></defs>"##;
     let orange = Tones::app("orange");
     let amber = Tones::app("amber");
-    let shadow = ground_shadow("clem", 32.0, 57.6, 19.5, 1.9, 0.22);
     let rind = diag_satin("clemo", OUTER, &amber.light, &orange.deep, &orange.ink);
     let pith_g = vgrad("clemp", "#ffffff", &amber.pale);
     let pulp_g = dgrad("clemj", &amber.light, &orange.base);
     format!(
-        r##"<defs><clipPath id="cpclem"><path d="{PULP}"/></clipPath></defs>{shadow}{rind}{pith_g}{pulp_g}{SHEEN_G}<path d="{PITH}" fill="url(#clemp)"/><path d="{PULP}" fill="url(#clemj)"/><g clip-path="url(#cpclem)"><path d="{PULP}" fill="url(#clemg)"/><path d="{VEINS}" fill="none" stroke="{pale}" stroke-opacity="0.44" stroke-width="1.2" stroke-linecap="round"/><path d="{SHEEN}" fill="none" stroke="#ffffff" stroke-opacity="0.34" stroke-width="2.0" stroke-linecap="round"/></g>"##,
+        r##"<defs><clipPath id="cpclem"><path d="{PULP}"/></clipPath></defs>{rind}{pith_g}{pulp_g}{SHEEN_G}<path d="{PITH}" fill="url(#clemp)"/><path d="{PULP}" fill="url(#clemj)"/><g clip-path="url(#cpclem)"><path d="{PULP}" fill="url(#clemg)"/><path d="{VEINS}" fill="none" stroke="{pale}" stroke-opacity="0.44" stroke-width="1.2" stroke-linecap="round"/><path d="{SHEEN}" fill="none" stroke="#ffffff" stroke-opacity="0.34" stroke-width="2.0" stroke-linecap="round"/></g>"##,
         pale = amber.pale,
     )
 }
@@ -703,7 +690,6 @@ fn shortwave() -> String {
     let grille = rr(10.5, 21.5, 22.5, 26.5, 3.0);
     let dial = rr(36.8, 21.5, 16.8, 9.8, 2.5);
     let knob = circ(45.2, 40.5, 7.2);
-    let shadow = ground_shadow("shw", 32.0, 55.0, 23.0, 2.0, 0.22);
     let body = silver_metal("shwb")
         + &format!(r#"<path d="{chassis}" fill="url(#shwb)"/>"#)
         + &inner_top_rim("shwb", &chassis, "#ffffff", 0.45, 1.5, None)
@@ -725,7 +711,7 @@ fn shortwave() -> String {
         }
     }
     format!(
-        r#"{shadow}{}{body}{dial_g}{knob_g}<circle cx="47.0" cy="10.8" r="1.6" fill="{base}"/><path d="{grille}" fill="{mid_dark}"/>{holes}<path d="{dial}" fill="url(#shwd)"/><path d="M46.2 22.8V30.0" stroke="{needle}" stroke-width="1.8" stroke-linecap="round"/><path d="{knob}" fill="url(#shwk)"/><circle cx="45.2" cy="40.5" r="4.4" fill="{light}" opacity="0.24"/><circle cx="47.8" cy="37.8" r="1.3" fill="{amber_pale}"/>"#,
+        r#"{}{body}{dial_g}{knob_g}<circle cx="47.0" cy="10.8" r="1.6" fill="{base}"/><path d="{grille}" fill="{mid_dark}"/>{holes}<path d="{dial}" fill="url(#shwd)"/><path d="M46.2 22.8V30.0" stroke="{needle}" stroke-width="1.8" stroke-linecap="round"/><path d="{knob}" fill="url(#shwk)"/><circle cx="45.2" cy="40.5" r="4.4" fill="{light}" opacity="0.24"/><circle cx="47.8" cy="37.8" r="1.3" fill="{amber_pale}"/>"#,
         line(antenna, gr::BASE, 2.0, "round"),
         base = gr::BASE,
         mid_dark = gr::MID_DARK,
@@ -746,7 +732,6 @@ fn podcasts() -> String {
         &[(18.5, 43.0), (45.5, 43.0), (49.0, 53.0), (15.0, 53.0)],
         2.0,
     );
-    let shadow = ground_shadow("pod", 32.0, 54.6, 23.0, 2.0, 0.22);
     let shell_g = vgrad3("podc", &pink.light, &pink.base, &pink.deep);
     let shell_rim = inner_top_rim("podc", &shell, "#ffffff", 0.36, 1.5, None);
     let shell_cnt = subtle_contour_stroke("podc", &shell, &pink.ink, 0.10, 0.30, 0.75, None);
@@ -788,7 +773,7 @@ fn podcasts() -> String {
         );
     }
     format!(
-        r#"{shadow}{shell_g}{label_g}{win_g}{bridge_g}<path d="{shell}" fill="url(#podc)"/>{shell_rim}{shell_cnt}{rivets}<path d="{label}" fill="url(#podl)"/>{label_cnt}<path d="{window}" fill="url(#podw)"/><path d="{center_well}" fill="{deep}"/><path d="{tape_strip}" fill="{ink}"/>{reels}<path d="{bridge}" fill="{pink_ink}" opacity="0.22" transform="translate(0 -0.6)"/><path d="{bridge}" fill="url(#podb)"/>{bridge_rim}{bridge_cnt}<circle cx="23.5" cy="48.2" r="2.0" fill="{ink}"/><circle cx="40.5" cy="48.2" r="2.0" fill="{ink}"/><circle cx="29.0" cy="49.6" r="1.1" fill="{mid_dark}"/><circle cx="35.0" cy="49.6" r="1.1" fill="{mid_dark}"/>"#,
+        r#"{shell_g}{label_g}{win_g}{bridge_g}<path d="{shell}" fill="url(#podc)"/>{shell_rim}{shell_cnt}{rivets}<path d="{label}" fill="url(#podl)"/>{label_cnt}<path d="{window}" fill="url(#podw)"/><path d="{center_well}" fill="{deep}"/><path d="{tape_strip}" fill="{ink}"/>{reels}<path d="{bridge}" fill="{pink_ink}" opacity="0.22" transform="translate(0 -0.6)"/><path d="{bridge}" fill="url(#podb)"/>{bridge_rim}{bridge_cnt}<circle cx="23.5" cy="48.2" r="2.0" fill="{ink}"/><circle cx="40.5" cy="48.2" r="2.0" fill="{ink}"/><circle cx="29.0" cy="49.6" r="1.1" fill="{mid_dark}"/><circle cx="35.0" cy="49.6" r="1.1" fill="{mid_dark}"/>"#,
         deep = gr::DEEP,
         ink = gr::INK,
         mid_dark = gr::MID_DARK,
@@ -804,7 +789,6 @@ fn blanket() -> String {
         "M6.0 25.5C16.0 19.5 24.5 29.5 34.5 25.5C44.0 21.8 50.5 26.5 58.0 23.0L58.0 52.0L6.0 52.0Z";
     let wave2 =
         "M6.0 37.5C15.5 32.5 24.0 41.0 34.0 37.0C43.5 33.2 51.0 39.0 58.0 35.5L58.0 52.0L6.0 52.0Z";
-    let shadow = ground_shadow("blnk", 32.0, 54.4, 22.5, 2.0, 0.22);
     let top_g = vgrad("blnkt", &blue.light, &blue.base);
     let mid_g = vgrad("blnkm", &teal.light, &teal.base);
     let bot_g = vgrad("blnkb", &teal.base, &blue.deep);
@@ -823,7 +807,7 @@ fn blanket() -> String {
         );
     }
     format!(
-        r#"<defs><clipPath id="cpblnk"><path d="{outer}"/></clipPath></defs>{shadow}{top_g}{mid_g}{bot_g}<g clip-path="url(#cpblnk)"><path d="{outer}" fill="url(#blnkt)"/><path d="{drop1}" fill="{pale}" opacity="0.65"/><path d="{drop2}" fill="{pale}" opacity="0.55"/><path d="{wave1}" fill="url(#blnkm)"/><path d="{wave2}" fill="url(#blnkb)"/>{stitch}</g>{rim}{contour}"#,
+        r#"<defs><clipPath id="cpblnk"><path d="{outer}"/></clipPath></defs>{top_g}{mid_g}{bot_g}<g clip-path="url(#cpblnk)"><path d="{outer}" fill="url(#blnkt)"/><path d="{drop1}" fill="{pale}" opacity="0.65"/><path d="{drop2}" fill="{pale}" opacity="0.55"/><path d="{wave1}" fill="url(#blnkm)"/><path d="{wave2}" fill="url(#blnkb)"/>{stitch}</g>{rim}{contour}"#,
         pale = blue.pale,
     )
 }
@@ -838,7 +822,6 @@ fn audacity() -> String {
     let right_cup = rr(46.2, 31.0, 11.0, 23.8, 5.5);
     let left_pad = rr(15.4, 33.4, 4.0, 19.0, 2.0);
     let right_pad = rr(44.6, 33.4, 4.0, 19.0, 2.0);
-    let shadow = ground_shadow("auda", 32.0, 57.6, 19.5, 1.9, 0.22);
     let band_s = satin_shape("audab", &band, &blue.light, &blue.deep, &blue.ink);
     let lcup_s = satin_shape("audal", &left_cup, &blue.light, &blue.deep, &blue.ink);
     let rcup_s = satin_shape("audar", &right_cup, &blue.light, &blue.deep, &blue.ink);
@@ -859,7 +842,7 @@ fn audacity() -> String {
         );
     }
     format!(
-        r#"{shadow}{wave_g}{wave_bars}{wave_core}<path d="{cushion}" fill="{blue_ink}" opacity="0.45"/>{band_s}<path d="{left_pad}" fill="{ink}"/><path d="{right_pad}" fill="{ink}"/>{lcup_s}{rcup_s}"#,
+        r#"{wave_g}{wave_bars}{wave_core}<path d="{cushion}" fill="{blue_ink}" opacity="0.45"/>{band_s}<path d="{left_pad}" fill="{ink}"/><path d="{right_pad}" fill="{ink}"/>{lcup_s}{rcup_s}"#,
         blue_ink = blue.ink,
         ink = gr::INK,
     )
@@ -878,7 +861,6 @@ fn obs() -> String {
         (-8.8, -10.0),
     ];
     let disc = circ(32.0, 32.0, 25.5);
-    let shadow = ground_shadow("obs", 32.0, 58.6, 17.5, 1.9, 0.22);
     let base = satin_shape("obsd", &disc, gr::MID_DARK, gr::INK, gr::INK);
     let white_g = vgrad("obsw", "#ffffff", gr::HI);
     let mut blade_paths = String::new();
@@ -907,7 +889,7 @@ fn obs() -> String {
         );
     }
     format!(
-        r#"{shadow}{base}{white_g}<g opacity="0.34" transform="translate(0 1.0)"><circle cx="32" cy="32" r="18.3" fill="none" stroke="{ink}" stroke-width="2.1"/><path d="{blade_paths}" fill="{ink}"/></g><circle cx="32" cy="32" r="18.3" fill="none" stroke="url(#obsw)" stroke-width="2.1"/><path d="{blade_paths}" fill="url(#obsw)"/>"#,
+        r#"{base}{white_g}<g opacity="0.34" transform="translate(0 1.0)"><circle cx="32" cy="32" r="18.3" fill="none" stroke="{ink}" stroke-width="2.1"/><path d="{blade_paths}" fill="{ink}"/></g><circle cx="32" cy="32" r="18.3" fill="none" stroke="url(#obsw)" stroke-width="2.1"/><path d="{blade_paths}" fill="url(#obsw)"/>"#,
         ink = gr::INK,
     )
 }
@@ -921,7 +903,6 @@ fn gpu_screen_recorder() -> String {
         1.6,
     );
     let dot = circ(32.0, 29.2, 6.4);
-    let shadow = ground_shadow("gsr", 32.0, 54.8, 20.5, 2.0, 0.24);
     let stand_s = silver_metal("gsrs") + &format!(r#"<path d="{stand}" fill="url(#gsrs)"/>"#);
     let body_s = satin_shape("gsrb", &body, gr::DEEP, gr::MID_DARK, gr::INK);
     let dot_s = satin_shape("gsrd", &dot, &pink.light, &pink.deep, &pink.ink);
@@ -936,7 +917,7 @@ fn gpu_screen_recorder() -> String {
         frame.push_str(&line(path, gr::PAGE, 2.2, "round"));
     }
     format!(
-        r#"{shadow}{stand_s}{body_s}<path d="{screen}" fill="{ink}"/>{frame}<circle cx="32" cy="29.2" r="10.4" fill="{light}" opacity="0.22"/>{dot_s}"#,
+        r#"{stand_s}{body_s}<path d="{screen}" fill="{ink}"/>{frame}<circle cx="32" cy="29.2" r="10.4" fill="{light}" opacity="0.22"/>{dot_s}"#,
         ink = gr::INK,
         light = pink.light,
     )
@@ -946,7 +927,6 @@ fn kdenlive() -> String {
     let blue = Tones::app("blue");
     let pink = Tones::app("pink");
     let badge = rr(6.0, 6.0, 52.0, 52.0, 11.0);
-    let shadow = ground_shadow("kden", 32.0, 58.8, 19.5, 1.9, 0.22);
     let badge_s = satin_shape("kdenb", &badge, gr::DEEP, gr::INK, gr::INK);
     let clip_g = vgrad("kdenl", &blue.light, &blue.base);
     let mut clip_bars = String::new();
@@ -971,7 +951,7 @@ fn kdenlive() -> String {
     let play = rounded_poly(&[(37.4, 21.0), (52.2, 32.0), (37.4, 43.0)], 2.2);
     let play_s = satin_shape("kdenr", &play, &blue.light, &blue.deep, &blue.ink);
     format!(
-        r#"{shadow}{badge_s}{clip_g}{needle_g}{clip_bars}<path d="{play}" fill="{ink}" opacity="0.34" transform="translate(0 1.2)"/>{play_s}<path d="{needle}" fill="{ink}" opacity="0.38" transform="translate(0.9 0.8)"/><path d="{cap}" fill="{ink}" opacity="0.38" transform="translate(0 1.1)"/><path d="{needle}" fill="url(#kdenp)"/>{cap_s}"#,
+        r#"{badge_s}{clip_g}{needle_g}{clip_bars}<path d="{play}" fill="{ink}" opacity="0.34" transform="translate(0 1.2)"/>{play_s}<path d="{needle}" fill="{ink}" opacity="0.38" transform="translate(0.9 0.8)"/><path d="{cap}" fill="{ink}" opacity="0.38" transform="translate(0 1.1)"/><path d="{needle}" fill="url(#kdenp)"/>{cap_s}"#,
         ink = gr::INK,
     )
 }
@@ -982,7 +962,6 @@ fn resolve() -> String {
     let pink = Tones::app("pink");
     let orange = Tones::app("orange");
     let badge = rr(6.0, 6.0, 52.0, 52.0, 11.0);
-    let shadow = ground_shadow("rslv", 32.0, 58.8, 19.5, 1.9, 0.22);
     let badge_s = satin_shape("rslvb", &badge, &blue.ink, gr::INK, gr::INK);
     let lobes = [
         (
@@ -1013,7 +992,7 @@ fn resolve() -> String {
             pink.ink.as_str(),
         ),
     ];
-    let mut out = format!("{shadow}{badge_s}");
+    let mut out = badge_s;
     for (id, cx, cy, inner, mid, outer, ink) in lobes {
         let disc = circ(cx, cy, 8.4);
         let rim = inner_top_rim(id, &disc, "#ffffff", 0.42, 1.3, None);
@@ -1053,7 +1032,6 @@ fn handbrake() -> String {
     let green = Tones::app("green");
     let teal = Tones::app("teal");
     let pink = Tones::app("pink");
-    let shadow = ground_shadow("hb", 32.4, 58.0, 19.5, 1.9, 0.22);
     let crown_s = satin_shape("hbc", CROWN, &green.light, &green.deep, &green.ink);
     let fruit_g = vgrad3("hbp", &amber.light, &amber.base, &orange.deep);
     let fruit_rim = inner_top_rim("hbp", FRUIT, "#ffffff", 0.36, 1.5, None);
@@ -1096,7 +1074,7 @@ fn handbrake() -> String {
         &pink.ink,
     );
     format!(
-        r#"<defs><clipPath id="cphb"><path d="{FRUIT}"/></clipPath></defs>{shadow}{crown_s}{fruit_g}<path d="{FRUIT}" fill="url(#hbp)"/><g clip-path="url(#cphb)">{hatch}<path d="{bowl}" fill="{oink}" opacity="0.30" transform="translate(-1.8 1.5)"/><path d="{stem}" fill="{oink}" opacity="0.26" transform="translate(-1.6 1.2)"/></g>{fruit_rim}{fruit_cnt}{glass_g}{drink_g}<path d="{stem}" fill="url(#hbg)"/><path d="{foot}" fill="url(#hbg)"/>{foot_cnt}<path d="{bowl}" fill="url(#hbg)"/>{bowl_rim}{bowl_cnt}<path d="{drink}" fill="url(#hbd)"/><path d="M34.8 29.8H50.8" stroke="{tpale}" stroke-opacity="0.65" stroke-width="1.2" stroke-linecap="round"/>{garnish}"#,
+        r#"<defs><clipPath id="cphb"><path d="{FRUIT}"/></clipPath></defs>{crown_s}{fruit_g}<path d="{FRUIT}" fill="url(#hbp)"/><g clip-path="url(#cphb)">{hatch}<path d="{bowl}" fill="{oink}" opacity="0.30" transform="translate(-1.8 1.5)"/><path d="{stem}" fill="{oink}" opacity="0.26" transform="translate(-1.6 1.2)"/></g>{fruit_rim}{fruit_cnt}{glass_g}{drink_g}<path d="{stem}" fill="url(#hbg)"/><path d="{foot}" fill="url(#hbg)"/>{foot_cnt}<path d="{bowl}" fill="url(#hbg)"/>{bowl_rim}{bowl_cnt}<path d="{drink}" fill="url(#hbd)"/><path d="M34.8 29.8H50.8" stroke="{tpale}" stroke-opacity="0.65" stroke-width="1.2" stroke-linecap="round"/>{garnish}"#,
         oink = orange.ink,
         tpale = teal.pale,
     )
@@ -1113,7 +1091,6 @@ fn shotcut() -> String {
         &[(31.5, 10.5), (35.8, 10.5), (32.5, 53.5), (28.2, 53.5)],
         1.6,
     );
-    let shadow = ground_shadow("shot", 32.0, 55.2, 22.5, 2.0, 0.22);
     let left_s = satin_shape("shotl", &left_strip, &teal.base, &teal.ink, &teal.ink);
     let right_s = satin_shape("shotr", &right_strip, &teal.light, &teal.deep, &teal.ink);
     let blade_s = silver_metal("shotb")
@@ -1131,13 +1108,12 @@ fn shotcut() -> String {
             );
         }
     }
-    format!("{shadow}{left_s}{right_s}{holes}{blade_s}")
+    format!("{left_s}{right_s}{holes}{blade_s}")
 }
 
 fn pulseeffects() -> String {
     let blue = Tones::app("blue");
     let disc = circ(32.0, 32.0, 25.5);
-    let shadow = ground_shadow("peq", 32.0, 58.6, 17.5, 1.9, 0.22);
     let disc_g = vgrad3("peqd", &blue.light, &blue.base, &blue.deep);
     let disc_rim = inner_top_rim("peqd", &disc, "#ffffff", 0.36, 1.5, None);
     let disc_cnt = subtle_contour_stroke("peqd", &disc, &blue.ink, 0.10, 0.28, 0.75, None);
@@ -1159,9 +1135,7 @@ fn pulseeffects() -> String {
             pale = blue.pale,
         );
     }
-    format!(
-        r#"{shadow}{disc_g}{knob_g}<path d="{disc}" fill="url(#peqd)"/>{disc_rim}{disc_cnt}{sliders}"#
-    )
+    format!(r#"{disc_g}{knob_g}<path d="{disc}" fill="url(#peqd)"/>{disc_rim}{disc_cnt}{sliders}"#)
 }
 
 fn helvum() -> String {
@@ -1174,7 +1148,6 @@ fn helvum() -> String {
     let right_mod = rr(44.0, 11.2, 14.6, 41.6, 4.2);
     let left_hdr = rr(8.2, 14.4, 9.0, 3.6, 1.8);
     let right_hdr = rr(46.8, 14.4, 9.0, 3.6, 1.8);
-    let shadow = ground_shadow("hlv", 32.0, 54.6, 23.0, 2.0, 0.22);
     let left_s = satin_shape("hlvl", &left_mod, gr::DEEP, gr::INK, gr::INK);
     let right_s = satin_shape("hlvr", &right_mod, gr::DEEP, gr::INK, gr::INK);
     let jack_g = silver_metal("hlvj");
@@ -1204,7 +1177,7 @@ fn helvum() -> String {
         "round",
     );
     format!(
-        r##"{shadow}{left_s}{right_s}{jack_g}{teal_g}{warm_g}<path d="{left_hdr}" fill="{teal_b}"/><path d="{right_hdr}" fill="{orange_b}"/><g opacity="0.42">{labels}</g><path d="{TEAL_CABLE}" fill="none" stroke="#000000" stroke-opacity="0.22" stroke-width="4.4" stroke-linecap="round" transform="translate(0 1.4)"/>{}<path d="{TEAL_CABLE}" fill="none" stroke="url(#hlvt)" stroke-width="3.4" stroke-linecap="round"/><path d="{TEAL_CABLE}" fill="none" stroke="{teal_p}" stroke-opacity="0.45" stroke-width="1.0" stroke-linecap="round" transform="translate(0 -0.6)"/><path d="{AMBER_CABLE}" fill="none" stroke="#000000" stroke-opacity="0.34" stroke-width="5.2" stroke-linecap="round" transform="translate(0 1.8)"/>{}<path d="{AMBER_CABLE}" fill="none" stroke="url(#hlvo)" stroke-width="3.4" stroke-linecap="round"/><path d="{AMBER_CABLE}" fill="none" stroke="{amber_p}" stroke-opacity="0.45" stroke-width="1.0" stroke-linecap="round" transform="translate(0 -0.6)"/>{jacks}"##,
+        r##"{left_s}{right_s}{jack_g}{teal_g}{warm_g}<path d="{left_hdr}" fill="{teal_b}"/><path d="{right_hdr}" fill="{orange_b}"/><g opacity="0.42">{labels}</g><path d="{TEAL_CABLE}" fill="none" stroke="#000000" stroke-opacity="0.22" stroke-width="4.4" stroke-linecap="round" transform="translate(0 1.4)"/>{}<path d="{TEAL_CABLE}" fill="none" stroke="url(#hlvt)" stroke-width="3.4" stroke-linecap="round"/><path d="{TEAL_CABLE}" fill="none" stroke="{teal_p}" stroke-opacity="0.45" stroke-width="1.0" stroke-linecap="round" transform="translate(0 -0.6)"/><path d="{AMBER_CABLE}" fill="none" stroke="#000000" stroke-opacity="0.34" stroke-width="5.2" stroke-linecap="round" transform="translate(0 1.8)"/>{}<path d="{AMBER_CABLE}" fill="none" stroke="url(#hlvo)" stroke-width="3.4" stroke-linecap="round"/><path d="{AMBER_CABLE}" fill="none" stroke="{amber_p}" stroke-opacity="0.45" stroke-width="1.0" stroke-linecap="round" transform="translate(0 -0.6)"/>{jacks}"##,
         line(TEAL_CABLE, gr::INK, 5.0, "round"),
         line(AMBER_CABLE, gr::INK, 5.0, "round"),
         teal_b = teal.base,
@@ -1218,7 +1191,6 @@ fn kmix() -> String {
     let green = Tones::app("green");
     let top_deck = rr(6.0, 11.5, 52.0, 35.0, 5.5);
     let lip = rr(6.0, 42.0, 52.0, 10.5, 4.0);
-    let shadow = ground_shadow("kmix", 32.0, 54.6, 23.0, 2.0, 0.22);
     let lip_s = satin_shape("kmixl", &lip, gr::DEEP, gr::INK, gr::INK);
     let deck_s = silver_metal("kmixd")
         + &format!(r#"<path d="{top_deck}" fill="url(#kmixd)"/>"#)
@@ -1251,14 +1223,13 @@ fn kmix() -> String {
             );
         }
     }
-    format!("{shadow}{lip_s}{deck_s}{knob_g}{channels}")
+    format!("{lip_s}{deck_s}{knob_g}{channels}")
 }
 
 fn ardour() -> String {
     let pink = Tones::app("pink");
     let orange = Tones::app("orange");
     let tri = rounded_poly(&[(32.0, 6.2), (59.0, 54.8), (5.0, 54.8)], 3.8);
-    let shadow = ground_shadow("ard", 32.0, 56.8, 21.5, 2.0, 0.22);
     let tri_g = vgrad3("ardt", &orange.light, &pink.base, &pink.deep);
     let tri_rim = inner_top_rim("ardt", &tri, "#ffffff", 0.36, 1.5, None);
     let tri_cnt = subtle_contour_stroke("ardt", &tri, &pink.ink, 0.10, 0.30, 0.75, None);
@@ -1275,7 +1246,7 @@ fn ardour() -> String {
         );
     }
     format!(
-        r#"<defs><clipPath id="cpard"><path d="{tri}"/></clipPath></defs>{shadow}{tri_g}{wave_g}<path d="{tri}" fill="url(#ardt)"/><g clip-path="url(#cpard)">{bars}</g>{tri_rim}{tri_cnt}"#
+        r#"<defs><clipPath id="cpard"><path d="{tri}"/></clipPath></defs>{tri_g}{wave_g}<path d="{tri}" fill="url(#ardt)"/><g clip-path="url(#cpard)">{bars}</g>{tri_rim}{tri_cnt}"#
     )
 }
 
@@ -1296,14 +1267,13 @@ fn reaper() -> String {
     let amber = Tones::app("amber");
     let orange = Tones::app("orange");
     let blue = Tones::app("blue");
-    let shadow = ground_shadow("reap", 32.0, 58.6, 15.0, 1.9, 0.22);
     let right_g = dgrad("reapr", &amber.light, &orange.deep);
     let left_g = vgrad("reapl", &green.light, &green.deep);
     let top_g = vgrad("reapt", &blue.light, &blue.base);
     let rim = inner_top_rim("reap", PICK, "#ffffff", 0.38, 1.5, None);
     let contour = subtle_contour_stroke("reap", PICK, &orange.ink, 0.10, 0.28, 0.75, None);
     format!(
-        r##"<defs><clipPath id="cpreap"><path d="{PICK}"/></clipPath></defs>{shadow}{right_g}{left_g}{top_g}<g clip-path="url(#cpreap)"><path d="{PICK}" fill="url(#reapr)"/><path d="{LEFT_LOBE}" fill="url(#reapl)"/><path d="{TOP_CREST}" fill="url(#reapt)"/><g opacity="0.22" transform="translate(0 0.8)"><path d="{S_CURVE}" fill="none" stroke="{ink}" stroke-width="3.6" stroke-linecap="round"/><path d="{BROW_ARC}" fill="none" stroke="{ink}" stroke-width="3.4" stroke-linecap="round"/></g><path d="{S_CURVE}" fill="none" stroke="#ffffff" stroke-width="3.4" stroke-linecap="round"/><path d="{BROW_ARC}" fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round"/></g>{rim}{contour}"##,
+        r##"<defs><clipPath id="cpreap"><path d="{PICK}"/></clipPath></defs>{right_g}{left_g}{top_g}<g clip-path="url(#cpreap)"><path d="{PICK}" fill="url(#reapr)"/><path d="{LEFT_LOBE}" fill="url(#reapl)"/><path d="{TOP_CREST}" fill="url(#reapt)"/><g opacity="0.22" transform="translate(0 0.8)"><path d="{S_CURVE}" fill="none" stroke="{ink}" stroke-width="3.6" stroke-linecap="round"/><path d="{BROW_ARC}" fill="none" stroke="{ink}" stroke-width="3.4" stroke-linecap="round"/></g><path d="{S_CURVE}" fill="none" stroke="#ffffff" stroke-width="3.4" stroke-linecap="round"/><path d="{BROW_ARC}" fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round"/></g>{rim}{contour}"##,
         ink = orange.ink,
     )
 }
@@ -1315,11 +1285,10 @@ fn musescore() -> String {
     );
     let blue = Tones::app("blue");
     let disc = circ(32.0, 32.0, 25.5);
-    let shadow = ground_shadow("muse", 32.0, 58.5, 18.0, 1.9, 0.22);
     let base = satin_shape("muse", &disc, &blue.light, &blue.deep, &blue.ink);
     let mark_g = vgrad("musem", "#ffffff", &blue.pale);
     format!(
-        r#"{shadow}{base}{mark_g}<circle cx="32" cy="32" r="21.8" fill="none" stroke="{pale}" stroke-opacity="0.18" stroke-width="1.0"/><g opacity="0.28" transform="translate(0 1.2)"><path d="{WAVE}" fill="none" stroke="{ink}" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="39.4" cy="23.6" r="1.85" fill="{ink}"/><circle cx="44.6" cy="23.6" r="1.85" fill="{ink}"/></g><path d="{WAVE}" fill="none" stroke="url(#musem)" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="39.4" cy="23.6" r="1.85" fill="url(#musem)"/><circle cx="44.6" cy="23.6" r="1.85" fill="url(#musem)"/>"#,
+        r#"{base}{mark_g}<circle cx="32" cy="32" r="21.8" fill="none" stroke="{pale}" stroke-opacity="0.18" stroke-width="1.0"/><g opacity="0.28" transform="translate(0 1.2)"><path d="{WAVE}" fill="none" stroke="{ink}" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="39.4" cy="23.6" r="1.85" fill="{ink}"/><circle cx="44.6" cy="23.6" r="1.85" fill="{ink}"/></g><path d="{WAVE}" fill="none" stroke="url(#musem)" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="39.4" cy="23.6" r="1.85" fill="url(#musem)"/><circle cx="44.6" cy="23.6" r="1.85" fill="url(#musem)"/>"#,
         pale = blue.pale,
         ink = blue.ink,
     )
@@ -1329,7 +1298,6 @@ fn mixxx() -> String {
     let pink = Tones::app("pink");
     let blue = Tones::app("blue");
     let deck = rr(5.2, 12.2, 53.6, 39.6, 5.6);
-    let shadow = ground_shadow("mixx", 32.0, 53.8, 23.5, 2.0, 0.24);
     let deck_s = satin_shape("mixxd", &deck, gr::DEEP, gr::INK, gr::INK);
     let plat_g = silver_metal("mixxp");
     let left_well = circ(16.0, 30.8, 9.6);
@@ -1362,7 +1330,7 @@ fn mixxx() -> String {
         let _ = write!(pad_svg, r#"<path d="{path}" fill="{color}"/>"#);
     }
     format!(
-        r#"{shadow}{deck_s}{plat_g}<path d="{left_meter}" fill="{ink}"/><path d="{left_fill}" fill="{cue_l}"/><path d="{right_meter}" fill="{ink}"/><path d="{right_fill}" fill="{cue_r}"/><path d="{left_well}" fill="{ink}"/><path d="{right_well}" fill="{ink}"/><path d="{left_platter}" fill="url(#mixxp)"/><path d="{right_platter}" fill="url(#mixxp)"/>{left_grooves}{right_grooves}<path d="{left_arc}" fill="{cue_l}"/><path d="{right_arc}" fill="{cue_r}"/><circle cx="16.0" cy="30.8" r="1.6" fill="{base}"/><circle cx="16.0" cy="30.8" r="0.7" fill="{ink}"/><circle cx="48.0" cy="30.8" r="1.6" fill="{base}"/><circle cx="48.0" cy="30.8" r="0.7" fill="{ink}"/><path d="{mixer}" fill="{ink}" opacity="0.58"/><circle cx="29.8" cy="19.0" r="1.4" fill="{light}"/><circle cx="34.2" cy="19.0" r="1.4" fill="{light}"/><path d="{left_slot}" fill="{ink}"/><path d="{right_slot}" fill="{ink}"/><path d="{left_cap}" fill="{hi}"/><path d="{right_cap}" fill="{hi}"/><path d="{cross_slot}" fill="{ink}"/><path d="M26.0 47.6V48.8M32.0 47.6V48.8M38.0 47.6V48.8" stroke="{light}" stroke-opacity="0.42" stroke-width="0.9" stroke-linecap="round"/><path d="{cross_cap}" fill="{hi}"/><path d="M32.0 43.6V47.0" stroke="{mid_dark}" stroke-width="0.9" stroke-linecap="round"/>{pad_svg}"#,
+        r#"{deck_s}{plat_g}<path d="{left_meter}" fill="{ink}"/><path d="{left_fill}" fill="{cue_l}"/><path d="{right_meter}" fill="{ink}"/><path d="{right_fill}" fill="{cue_r}"/><path d="{left_well}" fill="{ink}"/><path d="{right_well}" fill="{ink}"/><path d="{left_platter}" fill="url(#mixxp)"/><path d="{right_platter}" fill="url(#mixxp)"/>{left_grooves}{right_grooves}<path d="{left_arc}" fill="{cue_l}"/><path d="{right_arc}" fill="{cue_r}"/><circle cx="16.0" cy="30.8" r="1.6" fill="{base}"/><circle cx="16.0" cy="30.8" r="0.7" fill="{ink}"/><circle cx="48.0" cy="30.8" r="1.6" fill="{base}"/><circle cx="48.0" cy="30.8" r="0.7" fill="{ink}"/><path d="{mixer}" fill="{ink}" opacity="0.58"/><circle cx="29.8" cy="19.0" r="1.4" fill="{light}"/><circle cx="34.2" cy="19.0" r="1.4" fill="{light}"/><path d="{left_slot}" fill="{ink}"/><path d="{right_slot}" fill="{ink}"/><path d="{left_cap}" fill="{hi}"/><path d="{right_cap}" fill="{hi}"/><path d="{cross_slot}" fill="{ink}"/><path d="M26.0 47.6V48.8M32.0 47.6V48.8M38.0 47.6V48.8" stroke="{light}" stroke-opacity="0.42" stroke-width="0.9" stroke-linecap="round"/><path d="{cross_cap}" fill="{hi}"/><path d="M32.0 43.6V47.0" stroke="{mid_dark}" stroke-width="0.9" stroke-linecap="round"/>{pad_svg}"#,
         ink = gr::INK,
         mid_dark = gr::MID_DARK,
         base = gr::BASE,
@@ -1378,7 +1346,6 @@ fn picard() -> String {
     let orange = Tones::app("orange");
     let violet = Tones::app("violet");
     let disc = circ(32.0, 32.0, 25.4);
-    let shadow = ground_shadow("pic", 32.0, 58.6, 17.5, 1.9, 0.22);
     let left_g = vgrad("picl", &amber.light, &orange.base);
     let right_g = vgrad("picr", &violet.light, &violet.deep);
     let rim = inner_top_rim("pic", &disc, "#ffffff", 0.34, 1.5, None);
@@ -1397,7 +1364,7 @@ fn picard() -> String {
         + &format!(r#"<path d="{tag}" fill="url(#pict)"/>"#)
         + &subtle_contour_stroke("pict", &tag, gr::INK, 0.14, 0.30, 0.75, None);
     format!(
-        r#"<defs><clipPath id="cppic"><path d="{disc}"/></clipPath></defs>{shadow}{left_g}{right_g}<g clip-path="url(#cppic)"><path d="M5 5H32V59H5Z" fill="url(#picl)"/><path d="M32 5H59V59H32Z" fill="url(#picr)"/><path d="M32 6V58" stroke="{ink}" stroke-opacity="0.22" stroke-width="1.2"/></g>{rim}{contour}<path d="{tag}" fill="{ink}" opacity="0.28" transform="translate(0 1.1)"/>{tag_s}<circle cx="37.2" cy="32.0" r="2.4" fill="{vdeep}"/><path d="M26.5 29.2V34.8M30.0 27.5V36.5M33.5 30.2V33.8" stroke="{oink}" stroke-width="1.8" stroke-linecap="round"/>"#,
+        r#"<defs><clipPath id="cppic"><path d="{disc}"/></clipPath></defs>{left_g}{right_g}<g clip-path="url(#cppic)"><path d="M5 5H32V59H5Z" fill="url(#picl)"/><path d="M32 5H59V59H32Z" fill="url(#picr)"/><path d="M32 6V58" stroke="{ink}" stroke-opacity="0.22" stroke-width="1.2"/></g>{rim}{contour}<path d="{tag}" fill="{ink}" opacity="0.28" transform="translate(0 1.1)"/>{tag_s}<circle cx="37.2" cy="32.0" r="2.4" fill="{vdeep}"/><path d="M26.5 29.2V34.8M30.0 27.5V36.5M33.5 30.2V33.8" stroke="{oink}" stroke-width="1.8" stroke-linecap="round"/>"#,
         ink = gr::INK,
         vdeep = violet.deep,
         oink = orange.ink,

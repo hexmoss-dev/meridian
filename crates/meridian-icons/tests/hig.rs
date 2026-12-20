@@ -401,19 +401,14 @@ fn svgs(folder: &Path, keep: &dyn Fn(&Path) -> bool, found: &mut Vec<std::path::
     }
 }
 
-fn ink(group: &usvg::Group, skip_shadow: bool, into: &mut Option<usvg::Rect>) {
+fn ink(group: &usvg::Group, into: &mut Option<usvg::Rect>) {
     for child in group.children() {
         let Some(bounds) = (match child {
             usvg::Node::Group(inner) => {
-                ink(inner, skip_shadow, into);
+                ink(inner, into);
                 continue;
             }
-            usvg::Node::Path(path) => {
-                if skip_shadow && path.id() == "ground-shadow" {
-                    continue;
-                }
-                path.abs_stroke_bounding_box()
-            }
+            usvg::Node::Path(path) => path.abs_stroke_bounding_box(),
             _ => child.abs_bounding_box(),
         }) else {
             continue;
@@ -431,11 +426,11 @@ fn ink(group: &usvg::Group, skip_shadow: bool, into: &mut Option<usvg::Rect>) {
     }
 }
 
-fn ink_of(file: &Path, skip_shadow: bool) -> usvg::Rect {
+fn ink_of(file: &Path) -> usvg::Rect {
     let data = fs::read(file).expect("an icon");
     let tree = usvg::Tree::from_data(&data, &usvg::Options::default()).expect("an icon read");
     let mut found = None;
-    ink(tree.root(), skip_shadow, &mut found);
+    ink(tree.root(), &mut found);
     found.unwrap_or_else(|| panic!("{} draws nothing", file.display()))
 }
 
@@ -449,7 +444,7 @@ fn full_colour_drawings_fill_a_shape_guide_about_the_middle() {
     assert!(files.len() > 100, "{} drawings", files.len());
     let mut off = Vec::new();
     for file in files {
-        let covered = ink_of(&file, true);
+        let covered = ink_of(&file);
         let keeps_to = |(width, height): (f32, f32)| {
             let (left, top) = (
                 32.0 - width / 2.0 - GUIDE_SLACK,
@@ -495,7 +490,7 @@ fn symbolic_drawings_keep_the_margin() {
     assert!(files.len() > 150, "{} drawings", files.len());
     let mut near = Vec::new();
     for file in files {
-        let covered = ink_of(&file, false);
+        let covered = ink_of(&file);
         let room = covered
             .left()
             .min(covered.top())
@@ -538,6 +533,9 @@ fn full_colour_drawings_follow_sculpted_satin_and_continuous_corners() {
                 file.display()
             ));
         }
+        if text.contains("ground-shadow") {
+            issues.push(format!("{}: external grounding shadow", file.display()));
+        }
         if let Err(error) = usvg::Tree::from_data(text.as_bytes(), &usvg::Options::default()) {
             issues.push(format!("{}: usvg parse error: {error}", file.display()));
         }
@@ -555,7 +553,7 @@ fn full_colour_drawings_follow_sculpted_satin_and_continuous_corners() {
             ));
         }
         if text.contains("ground-shadow") {
-            issues.push(format!("{}: grounding shadow at 24px", file.display()));
+            issues.push(format!("{}: external grounding shadow", file.display()));
         }
         if let Err(error) = usvg::Tree::from_data(text.as_bytes(), &usvg::Options::default()) {
             issues.push(format!("{}: usvg parse error: {error}", file.display()));

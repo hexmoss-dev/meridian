@@ -6,8 +6,8 @@ use std::io;
 
 use crate::{
     draw::{
-        circ, fill, fill_with, float, folded, ground_shadow, inner_top_rim, involute_gear, line,
-        num, optical_play_triangle, pdf_trefoil, rect, rounded, rr, subtle_contour_stroke, svg,
+        circ, fill, fill_with, float, folded, inner_top_rim, involute_gear, line, num,
+        optical_play_triangle, pdf_trefoil, rect, rounded, rr, subtle_contour_stroke, svg,
     },
     marks::rounded_poly,
     pixels,
@@ -430,7 +430,6 @@ fn sheet64(palette: &SheetPalette<'_>, content: &str, dashed: bool) -> String {
     let fold_path = "M39 5.5L52.5 19H43.2C39.91 19 39 18.09 39 14.8Z";
     let curl = "M39 14.8H47.8L52 19V23.6H43.4C39.6 23.6 39 20.6 39 16.2Z";
     let crease = "M39 6V14.8C39 18.09 39.91 19 43.2 19H52";
-    let shadow = ground_shadow("m", 32.0, 58.6, 17.5, 1.8, 0.16);
     let rim = inner_top_rim("m", &sheet, "#ffffff", 0.50, 1.5, None);
     let contour = subtle_contour_stroke("m", &sheet, deep, 0.14, 0.28, 0.8, None);
     let dash = if dashed {
@@ -442,7 +441,7 @@ fn sheet64(palette: &SheetPalette<'_>, content: &str, dashed: bool) -> String {
         String::new()
     };
     format!(
-        r#"<defs><linearGradient id="ms" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{pale}"/><stop offset="100%" stop-color="{page}"/></linearGradient><linearGradient id="mf" x1="0" y1="1" x2="1" y2="0"><stop offset="0%" stop-color="{fold}"/><stop offset="85%" stop-color="{page}"/></linearGradient><linearGradient id="mcs" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{ink}" stop-opacity="0.14"/><stop offset="45%" stop-color="{ink}" stop-opacity="0.13"/><stop offset="100%" stop-color="{ink}" stop-opacity="0"/></linearGradient><clipPath id="mcp"><path d="{sheet}"/></clipPath></defs>{shadow}<g clip-path="url(#mcp)"><path d="{sheet}" fill="url(#ms)"/>{content}{rim}{dash}<path d="{curl}" fill="url(#mcs)"/><path d="{fold_path}" fill="url(#mf)"/><path d="{crease}" fill="none" stroke="{deep}" stroke-opacity="0.10" stroke-width="0.65" stroke-linejoin="round"/></g>{contour}"#
+        r#"<defs><linearGradient id="ms" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{pale}"/><stop offset="100%" stop-color="{page}"/></linearGradient><linearGradient id="mf" x1="0" y1="1" x2="1" y2="0"><stop offset="0%" stop-color="{fold}"/><stop offset="85%" stop-color="{page}"/></linearGradient><linearGradient id="mcs" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{ink}" stop-opacity="0.14"/><stop offset="45%" stop-color="{ink}" stop-opacity="0.13"/><stop offset="100%" stop-color="{ink}" stop-opacity="0"/></linearGradient><clipPath id="mcp"><path d="{sheet}"/></clipPath></defs><g clip-path="url(#mcp)"><path d="{sheet}" fill="url(#ms)"/>{content}{rim}{dash}<path d="{curl}" fill="url(#mcs)"/><path d="{fold_path}" fill="url(#mf)"/><path d="{crease}" fill="none" stroke="{deep}" stroke-opacity="0.10" stroke-width="0.65" stroke-linejoin="round"/></g>{contour}"#
     )
 }
 

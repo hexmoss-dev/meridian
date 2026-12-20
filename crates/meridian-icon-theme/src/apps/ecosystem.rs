@@ -4,8 +4,8 @@ use std::fmt::Write as _;
 
 use crate::{
     draw::{
-        circ, f2, fill, fill_class, folded, ground_shadow, inner_top_rim, line, num,
-        optical_play_triangle, rect, rr, stop_color, subtle_contour_stroke,
+        circ, f2, fill, fill_class, folded, inner_top_rim, line, num, optical_play_triangle, rect,
+        rr, stop_color, subtle_contour_stroke,
     },
     marks::{capsule, on_circle, rounded_poly},
     tones::{
@@ -470,19 +470,17 @@ fn annular_wedge(cx: f64, cy: f64, r_inner: f64, r_outer: f64, start: f64, end: 
 fn utilities_terminal(p: &Palette) -> String {
     let tile = rr(6.0, 6.0, 52.0, 52.0, 13.0);
     let cursor = rr(32.25, 37.4, 12.5, 3.6, 1.8);
-    let shadow = ground_shadow("trm", 32.0, 58.6, 21.0, 2.0, 0.24);
     let bg = vgrad("trmb", MID_DARK, INK);
     let rim = inner_top_rim("trm", &tile, HI, 0.34, 1.6, None);
     let contour = subtle_contour_stroke("trm", &tile, "#000000", 0.10, 0.32, 0.75, None);
     let prompt = line("M19.25 24L28.25 32L19.25 40", HI, 3.6, "round");
     let caret_bar = fill_class(&cursor, &p.teal.light, class::LIGHT);
-    format!(r#"{bg}{shadow}<path d="{tile}" fill="url(#trmb)"/>{rim}{contour}{prompt}{caret_bar}"#)
+    format!(r#"{bg}<path d="{tile}" fill="url(#trmb)"/>{rim}{contour}{prompt}{caret_bar}"#)
 }
 
 fn system_monitor(p: &Palette) -> String {
     let tile = rr(6.0, 6.0, 52.0, 52.0, 13.0);
     let inner = rr(10.0, 10.0, 44.0, 44.0, 9.5);
-    let shadow = ground_shadow("sm", 32.0, 58.6, 21.0, 2.0, 0.24);
     let frame_grad = dark_metal("smf");
     let light_stop = stop_color(&p.teal.light, Some(class::LIGHT));
     let base_stop = stop_color(&p.teal.base, Some(class::BASE));
@@ -493,7 +491,7 @@ fn system_monitor(p: &Palette) -> String {
     let contour = subtle_contour_stroke("sm", &tile, "#000000", 0.10, 0.30, 0.75, None);
     let stroke_cls = format!("{}-stroke", class::LIGHT);
     format!(
-        r#"{frame_grad}{area_defs}{shadow}<path d="{tile}" fill="url(#smf)"/>{rim}{contour}<g clip-path="url(#smc)"><path d="{inner}" fill="{GLASS_BEZEL}"/><path d="M10 24.5H54M10 39.5H54M24.5 10V54M39.5 10V54" stroke="{PAGE}" stroke-opacity="0.08" stroke-width="0.8"/><path d="M10 39L20 39L25.5 23L33 43L39.5 30L45 35H54V54H10Z" fill="url(#sma)"/><path class="{stroke_cls}" d="M10 39H20L25.5 23L33 43L39.5 30L45 35H54" fill="none" stroke="{teal_light}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></g>"#,
+        r#"{frame_grad}{area_defs}<path d="{tile}" fill="url(#smf)"/>{rim}{contour}<g clip-path="url(#smc)"><path d="{inner}" fill="{GLASS_BEZEL}"/><path d="M10 24.5H54M10 39.5H54M24.5 10V54M39.5 10V54" stroke="{PAGE}" stroke-opacity="0.08" stroke-width="0.8"/><path d="M10 39L20 39L25.5 23L33 43L39.5 30L45 35H54V54H10Z" fill="url(#sma)"/><path class="{stroke_cls}" d="M10 39H20L25.5 23L33 43L39.5 30L45 35H54" fill="none" stroke="{teal_light}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></g>"#,
         teal_light = p.teal.light,
     )
 }
@@ -502,7 +500,6 @@ fn accessories_calculator(p: &Palette) -> String {
     let box_d = rr(12.0, 6.0, 40.0, 52.0, 8.5);
     let screen = rr(16.5, 11.2, 31.0, 13.2, 3.4);
     let readout = rr(35.0, 16.5, 8.5, 2.6, 1.3);
-    let shadow = ground_shadow("ca", 32.0, 58.6, 17.5, 1.8, 0.22);
     let body = dark_metal("cab");
     let rim = inner_top_rim("ca", &box_d, HI, 0.36, 1.5, None);
     let contour = subtle_contour_stroke("ca", &box_d, "#000000", 0.10, 0.30, 0.75, None);
@@ -531,7 +528,7 @@ fn accessories_calculator(p: &Palette) -> String {
         p.teal.base
     );
     format!(
-        r#"{body}{shadow}<path d="{box_d}" fill="url(#cab)"/>{rim}{contour}{scr}{bar}{buttons}{eq}"#,
+        r#"{body}<path d="{box_d}" fill="url(#cab)"/>{rim}{contour}{scr}{bar}{buttons}{eq}"#,
         scr = fill(&screen, INK),
         bar = fill_class(&readout, &p.teal.light, class::LIGHT),
     )
@@ -541,7 +538,6 @@ fn system_file_manager(p: &Palette) -> String {
     let blue = &p.blue;
     let green = &p.green;
     let amber = &p.amber;
-    let shadow = ground_shadow("fm", 32.0, 57.6, 22.0, 1.9, 0.22);
     let back_tab = rr(16.0, 8.0, 32.0, 15.0, 3.6);
     let mid_tab = rr(13.5, 12.5, 37.0, 14.0, 3.6);
     let front_tab = rr(11.0, 17.0, 42.0, 12.0, 3.6);
@@ -558,7 +554,7 @@ fn system_file_manager(p: &Palette) -> String {
     let handle_grad = vgrad("fmh", "#ffffff", HI);
     let handle_rim = subtle_contour_stroke("fmh", &handle, DEEP, 0.14, 0.34, 0.75, None);
     format!(
-        r#"{clips}{handle_grad}{shadow}{back_shape}<g clip-path="url(#fmcb)"><path d="{mid_tab}" fill="{blue_ink}" opacity="0.22" transform="translate(0 -0.9)"/></g>{mid_shape}<g clip-path="url(#fmcm)"><path d="{front_tab}" fill="{green_ink}" opacity="0.22" transform="translate(0 -0.9)"/></g>{front_shape}<g clip-path="url(#fmcf)"><path d="{drawer}" fill="{amber_ink}" opacity="0.24" transform="translate(0 -1.0)"/></g>{drawer_shape}<path d="{slot}" fill="{INK}" opacity="0.26"/><path d="{handle}" fill="{INK}" opacity="0.24" transform="translate(0 0.9)"/><path d="{handle}" fill="url(#fmh)"/>{handle_rim}"#,
+        r#"{clips}{handle_grad}{back_shape}<g clip-path="url(#fmcb)"><path d="{mid_tab}" fill="{blue_ink}" opacity="0.22" transform="translate(0 -0.9)"/></g>{mid_shape}<g clip-path="url(#fmcm)"><path d="{front_tab}" fill="{green_ink}" opacity="0.22" transform="translate(0 -0.9)"/></g>{front_shape}<g clip-path="url(#fmcf)"><path d="{drawer}" fill="{amber_ink}" opacity="0.24" transform="translate(0 -1.0)"/></g>{drawer_shape}<path d="{slot}" fill="{INK}" opacity="0.26"/><path d="{handle}" fill="{INK}" opacity="0.24" transform="translate(0 0.9)"/><path d="{handle}" fill="url(#fmh)"/>{handle_rim}"#,
         blue_ink = blue.ink,
         green_ink = green.ink,
         amber_ink = amber.ink,
@@ -573,7 +569,6 @@ const SW_HANDLE: &str = "M21.1 21L21.1 17.5A10.9 10.9 0 0 1 42.9 17.5L42.9 21A1.
 const SW_DIAMOND: [(f64, f64); 4] = [(25.1, 39.55), (31.3, 45.75), (25.1, 51.95), (18.9, 45.75)];
 
 fn software_store(p: &Palette) -> String {
-    let shadow = ground_shadow("sw", 32.0, 57.6, 20.5, 1.9, 0.22);
     let defs = vgrad("swmb", LIGHT, BASE)
         + &vgrad("swmi", &p.slate.deep, &p.slate.ink)
         + &vgrad3("swbd", SW_PEARL, HI, PAGE)
@@ -617,14 +612,13 @@ fn software_store(p: &Palette) -> String {
     }
 
     format!(
-        r##"{defs}{shadow}<path d="{SW_MOUTH_BACK}" fill="url(#swmb)"/>{mouth_rim}{mouth_edge}<path d="{SW_MOUTH_INNER}" fill="url(#swmi)"/><path d="{SW_BAG}" fill="url(#swbd)"/><path d="{SW_BAG}" fill="url(#swsh)"/><path d="{SW_BAG}" fill="url(#swsd)"/><path d="{SW_BAG}" fill="url(#swbt)"/>{bag_rim}{bag_edge}<circle cx="22.8" cy="21.45" r="2.6" fill="{INK}" opacity="0.22"/><circle cx="41.2" cy="21.45" r="2.6" fill="{INK}" opacity="0.22"/><circle cx="22.8" cy="21" r="2.35" fill="url(#swgr)" stroke="{DEEP}" stroke-opacity="0.34" stroke-width="0.65"/><circle cx="41.2" cy="21" r="2.35" fill="url(#swgr)" stroke="{DEEP}" stroke-opacity="0.34" stroke-width="0.65"/><path d="{SW_HANDLE}" fill="{INK}" opacity="0.18" transform="translate(0 0.85)"/><path d="{SW_HANDLE}" fill="url(#swhd)"/>{handle_rim}{handle_edge}<circle cx="22.8" cy="21" r="0.9" fill="#ffffff" opacity="0.86"/><circle cx="41.2" cy="21" r="0.9" fill="#ffffff" opacity="0.86"/><g opacity="0.14" transform="translate(0 0.7)"><path d="{tile_paths}" fill="{INK}"/></g><g opacity="0.08" transform="translate(0 1.4)"><path d="{tile_paths}" fill="{INK}"/></g>{tile_layers}"##
+        r##"{defs}<path d="{SW_MOUTH_BACK}" fill="url(#swmb)"/>{mouth_rim}{mouth_edge}<path d="{SW_MOUTH_INNER}" fill="url(#swmi)"/><path d="{SW_BAG}" fill="url(#swbd)"/><path d="{SW_BAG}" fill="url(#swsh)"/><path d="{SW_BAG}" fill="url(#swsd)"/><path d="{SW_BAG}" fill="url(#swbt)"/>{bag_rim}{bag_edge}<circle cx="22.8" cy="21.45" r="2.6" fill="{INK}" opacity="0.22"/><circle cx="41.2" cy="21.45" r="2.6" fill="{INK}" opacity="0.22"/><circle cx="22.8" cy="21" r="2.35" fill="url(#swgr)" stroke="{DEEP}" stroke-opacity="0.34" stroke-width="0.65"/><circle cx="41.2" cy="21" r="2.35" fill="url(#swgr)" stroke="{DEEP}" stroke-opacity="0.34" stroke-width="0.65"/><path d="{SW_HANDLE}" fill="{INK}" opacity="0.18" transform="translate(0 0.85)"/><path d="{SW_HANDLE}" fill="url(#swhd)"/>{handle_rim}{handle_edge}<circle cx="22.8" cy="21" r="0.9" fill="#ffffff" opacity="0.86"/><circle cx="41.2" cy="21" r="0.9" fill="#ffffff" opacity="0.86"/><g opacity="0.14" transform="translate(0 0.7)"><path d="{tile_paths}" fill="{INK}"/></g><g opacity="0.08" transform="translate(0 1.4)"><path d="{tile_paths}" fill="{INK}"/></g>{tile_layers}"##
     )
 }
 
 fn accessories_text_editor(p: &Palette) -> String {
     let b = &p.blue;
     let s = &p.slate;
-    let shadow = ground_shadow("te", 32.0, 58.4, 17.5, 1.8, 0.20);
     let page = rr(12.0, 6.0, 35.0, 50.0, 6.5);
     let header = rect(12.0, 6.0, 35.0, 8.5);
     let body = satin_shape("tep", &page, HI, PAGE, DEEP);
@@ -645,7 +639,7 @@ fn accessories_text_editor(p: &Palette) -> String {
     let pen_band = capsule(46.8, 31.1, 44.6, 34.6, 6.6);
     let nib = "M34.6 44.5L39.8 47.9L33.2 53.0Z";
     format!(
-        r#"{defs}{shadow}{body}<g clip-path="url(#tecl)"><path d="{header}" fill="url(#teh)"/></g><circle cx="20.5" cy="10.2" r="1.5" fill="{HI}"/><circle cx="29.5" cy="10.2" r="1.5" fill="{HI}"/><circle cx="38.5" cy="10.2" r="1.5" fill="{HI}"/>{ruled}<g opacity="0.22" transform="translate(-0.8 1.2)"><path d="{pen_shaft}{nib}" fill="{INK}"/></g><path d="{nib}" fill="{PAGE}" stroke="{DEEP}" stroke-opacity="0.30" stroke-width="0.6"/><path d="M33.2 53.0L35.4 50.4L36.8 51.3Z" fill="{INK}"/><path d="{pen_shaft}" fill="url(#ten)"/><path d="{pen_band}" fill="{blue_base}"/>"#,
+        r#"{defs}{body}<g clip-path="url(#tecl)"><path d="{header}" fill="url(#teh)"/></g><circle cx="20.5" cy="10.2" r="1.5" fill="{HI}"/><circle cx="29.5" cy="10.2" r="1.5" fill="{HI}"/><circle cx="38.5" cy="10.2" r="1.5" fill="{HI}"/>{ruled}<g opacity="0.22" transform="translate(-0.8 1.2)"><path d="{pen_shaft}{nib}" fill="{INK}"/></g><path d="{nib}" fill="{PAGE}" stroke="{DEEP}" stroke-opacity="0.30" stroke-width="0.6"/><path d="M33.2 53.0L35.4 50.4L36.8 51.3Z" fill="{INK}"/><path d="{pen_shaft}" fill="url(#ten)"/><path d="{pen_band}" fill="{blue_base}"/>"#,
         blue_base = b.base,
     )
 }
@@ -653,7 +647,6 @@ fn accessories_text_editor(p: &Palette) -> String {
 fn office_calendar(p: &Palette) -> String {
     let o = &p.orange;
     let pk = &p.pink;
-    let shadow = ground_shadow("cl", 32.0, 58.4, 21.0, 2.0, 0.20);
     let card = rr(6.0, 10.0, 52.0, 48.0, 9.5);
     let header = rect(6.0, 10.0, 52.0, 14.5);
     let ring_l = rr(17.5, 6.0, 5.2, 11.0, 2.6);
@@ -680,14 +673,13 @@ fn office_calendar(p: &Palette) -> String {
         rr_s = subtle_contour_stroke("clrr", &ring_r, DEEP, 0.14, 0.34, 0.7, None),
     );
     format!(
-        r#"{defs}{shadow}{shell}<g clip-path="url(#clcp)"><path d="{header}" fill="url(#clh)"/></g>{grid}{rings}"#
+        r#"{defs}{shell}<g clip-path="url(#clcp)"><path d="{header}" fill="url(#clh)"/></g>{grid}{rings}"#
     )
 }
 
 fn preferences_system_time(p: &Palette) -> String {
     let s = &p.slate;
     let o = &p.orange;
-    let shadow = ground_shadow("tm", 32.0, 58.6, 19.0, 2.0, 0.22);
     let outer = circ(32.0, 32.0, 26.0);
     let dial = circ(32.0, 32.0, 21.6);
     let shell = satin_shape("tmc", &outer, &s.light, &s.deep, &s.ink);
@@ -712,7 +704,7 @@ fn preferences_system_time(p: &Palette) -> String {
     let minute = line("M32 32L42.6 21.8", &s.ink, 2.4, "round");
     let second = line("M29.2 28.4L39.6 42.2", &o.base, 1.6, "round");
     format!(
-        r#"{dial_grad}{shadow}{shell}<path d="{dial}" fill="url(#tmd)"/><circle cx="32" cy="32" r="21.6" fill="none" stroke="{ink}" stroke-opacity="0.22" stroke-width="0.9"/>{ticks}{hour}{minute}{second}<circle cx="32" cy="32" r="2.6" fill="{orange}"/><circle cx="32" cy="32" r="1.1" fill="{HI}"/>"#,
+        r#"{dial_grad}{shell}<path d="{dial}" fill="url(#tmd)"/><circle cx="32" cy="32" r="21.6" fill="none" stroke="{ink}" stroke-opacity="0.22" stroke-width="0.9"/>{ticks}{hour}{minute}{second}<circle cx="32" cy="32" r="2.6" fill="{orange}"/><circle cx="32" cy="32" r="1.1" fill="{HI}"/>"#,
         ink = s.ink,
         orange = o.base,
     )
@@ -722,13 +714,12 @@ fn weather(p: &Palette) -> String {
     let a = &p.amber;
     let o = &p.orange;
     let b = &p.blue;
-    let shadow = ground_shadow("we", 32.0, 54.4, 22.0, 2.0, 0.18);
     let sun = circ(40.5, 23.0, 11.6);
     let cloud = "M15 53A10 10 0 0 1 14 33.5A13.2 13.2 0 1 1 40.4 34.0A10.8 10.8 0 1 1 47.6 53Z";
     let sun_shape = satin_shape("wes", &sun, &a.light, &o.base, &a.ink);
     let cloud_shape = satin_shape("wec", cloud, "#ffffff", &b.pale, &b.deep);
     format!(
-        r#"<defs><clipPath id="wecl"><path d="{cloud}"/></clipPath></defs>{shadow}{sun_shape}{cloud_shape}<g clip-path="url(#wecl)"><circle cx="40.5" cy="23" r="14.5" fill="{amber}" opacity="0.14"/></g>"#,
+        r#"<defs><clipPath id="wecl"><path d="{cloud}"/></clipPath></defs>{sun_shape}{cloud_shape}<g clip-path="url(#wecl)"><circle cx="40.5" cy="23" r="14.5" fill="{amber}" opacity="0.14"/></g>"#,
         amber = a.light,
     )
 }
@@ -738,7 +729,6 @@ fn maps(p: &Palette) -> String {
     let b = &p.blue;
     let a = &p.amber;
     let pk = &p.pink;
-    let shadow = ground_shadow("mp", 32.0, 54.8, 22.5, 2.0, 0.20);
     let outer = "M5 18.5C5 16.5 6.4 15.2 8.2 14.8L23 11.8L41 15.5L55.8 12.2C57.6 11.8 59 13.1 59 15.0V47.5C59 49.4 57.6 50.8 55.8 51.2L41 54.0L23 50.2L8.2 53.6C6.4 54.0 5 52.7 5 50.8Z";
     let p_left = "M5 10H23V54H5Z";
     let p_mid = "M23 10H41V54H23Z";
@@ -752,14 +742,13 @@ fn maps(p: &Palette) -> String {
     let contour = subtle_contour_stroke("mp", outer, &g.ink, 0.10, 0.28, 0.75, None);
     let pin_shape = satin_shape("mpp", pin, &pk.light, &pk.base, &pk.ink);
     format!(
-        r##"{defs}{shadow}<g clip-path="url(#mpcl)"><path d="{p_left}" fill="url(#mpl)"/><path d="{p_mid}" fill="url(#mpm)"/><path d="{p_right}" fill="url(#mpr)"/><path d="M7 36.3L23 30L41 41L57 32.1" fill="none" stroke="{amber_pale}" stroke-width="4.0" stroke-linecap="round" stroke-linejoin="round"/><path d="M23 11.8V50.2M41 15.5V54" stroke="{INK}" stroke-opacity="0.18" stroke-width="1"/></g>{rim}{contour}<ellipse cx="32" cy="39.2" rx="6.2" ry="1.8" fill="{INK}" opacity="0.22"/>{pin_shape}<circle cx="32" cy="20.8" r="4.2" fill="#ffffff"/>"##,
+        r##"{defs}<g clip-path="url(#mpcl)"><path d="{p_left}" fill="url(#mpl)"/><path d="{p_mid}" fill="url(#mpm)"/><path d="{p_right}" fill="url(#mpr)"/><path d="M7 36.3L23 30L41 41L57 32.1" fill="none" stroke="{amber_pale}" stroke-width="4.0" stroke-linecap="round" stroke-linejoin="round"/><path d="M23 11.8V50.2M41 15.5V54" stroke="{INK}" stroke-opacity="0.18" stroke-width="1"/></g>{rim}{contour}<ellipse cx="32" cy="39.2" rx="6.2" ry="1.8" fill="{INK}" opacity="0.22"/>{pin_shape}<circle cx="32" cy="20.8" r="4.2" fill="#ffffff"/>"##,
         amber_pale = a.pale,
     )
 }
 
 fn gnome_contacts(p: &Palette) -> String {
     let a = &p.amber;
-    let shadow = ground_shadow("ct", 32.0, 58.4, 17.5, 1.8, 0.20);
     let tab1 = rr(44.0, 12.0, 8.0, 10.0, 2.8);
     let tab2 = rr(44.0, 26.0, 8.0, 10.0, 2.8);
     let tab3 = rr(44.0, 40.0, 8.0, 10.0, 2.8);
@@ -771,7 +760,7 @@ fn gnome_contacts(p: &Palette) -> String {
         + &format!(r#"<defs><clipPath id="ctcl"><path d="{cover}"/></clipPath></defs>"#);
     let shell = satin_shape("ctb", &cover, &a.light, &a.base, &a.ink);
     format!(
-        r#"{defs}{shadow}{t1}{t2}{t3}{shell}<g clip-path="url(#ctcl)"><path d="{spine}" fill="url(#cts)"/><path d="M19.2 6V58" stroke="{ink}" stroke-opacity="0.24" stroke-width="1"/></g><g opacity="0.20" transform="translate(0 0.8)"><path d="{head}{shoulders}" fill="{ink}"/></g><path d="{head}{shoulders}" fill="{pale}"/>"#,
+        r#"{defs}{t1}{t2}{t3}{shell}<g clip-path="url(#ctcl)"><path d="{spine}" fill="url(#cts)"/><path d="M19.2 6V58" stroke="{ink}" stroke-opacity="0.24" stroke-width="1"/></g><g opacity="0.20" transform="translate(0 0.8)"><path d="{head}{shoulders}" fill="{ink}"/></g><path d="{head}{shoulders}" fill="{pale}"/>"#,
         t1 = fill(&tab1, &p.teal.base),
         t2 = fill(&tab2, &p.blue.base),
         t3 = fill(&tab3, &p.pink.base),
@@ -782,7 +771,6 @@ fn gnome_contacts(p: &Palette) -> String {
 
 fn accessories_camera(p: &Palette) -> String {
     let a = &p.amber;
-    let shadow = ground_shadow("cm", 32.0, 54.8, 22.5, 2.0, 0.20);
     let shutter = rr(11.5, 10.0, 9.0, 5.0, 2.2);
     let body = rr(5.0, 14.0, 54.0, 40.0, 8.0);
     let top_deck = rect(5.0, 14.0, 54.0, 10.5);
@@ -796,7 +784,7 @@ fn accessories_camera(p: &Palette) -> String {
     let contour = subtle_contour_stroke("cm", &body, INK, 0.12, 0.30, 0.75, None);
     let lens = optical_lens("cml", 32.0, 36.5, 13.0, 9.0, 4.2, &p.blue);
     format!(
-        r#"{defs}{shadow}<path d="{shutter}" fill="url(#cms)"/>{sh_c}<g clip-path="url(#cmcl)"><path d="{top_deck}" fill="url(#cmt)"/><path d="{lower_grip}" fill="url(#cmb)"/><path d="M5 24.5H59" stroke="{INK}" stroke-opacity="0.34" stroke-width="1"/></g>{rim}{contour}{vf}{lens}"#,
+        r#"{defs}<path d="{shutter}" fill="url(#cms)"/>{sh_c}<g clip-path="url(#cmcl)"><path d="{top_deck}" fill="url(#cmt)"/><path d="{lower_grip}" fill="url(#cmb)"/><path d="M5 24.5H59" stroke="{INK}" stroke-opacity="0.34" stroke-width="1"/></g>{rim}{contour}{vf}{lens}"#,
         sh_c = subtle_contour_stroke("cmsh", &shutter, &a.ink, 0.12, 0.28, 0.65, None),
         vf = fill(&finder, GLASS_BEZEL),
     )
@@ -804,7 +792,6 @@ fn accessories_camera(p: &Palette) -> String {
 
 fn skanlite(p: &Palette) -> String {
     let t = &p.teal;
-    let shadow = ground_shadow("sk", 32.0, 54.8, 22.5, 2.0, 0.22);
     let body = rr(5.0, 10.0, 54.0, 44.0, 8.0);
     let platen = rr(9.2, 13.8, 45.6, 33.4, 4.4);
     let sheen = "M9.2 13.8H34.0L18.0 47.2H9.2Z";
@@ -835,14 +822,13 @@ fn skanlite(p: &Palette) -> String {
         PAGE,
     );
     format!(
-        r##"{defs}{shadow}<path d="{body}" fill="url(#skb)"/>{rim}{contour}<g clip-path="url(#skcl)"><path d="{platen}" fill="url(#skp)"/><path d="{sheen}" fill="#ffffff" opacity="0.04"/><path d="{doc}" fill="url(#skd)" opacity="0.34"/><path d="{fold_flap}" fill="{PAGE}" opacity="0.48"/><g opacity="0.32">{doc_lines}</g><path d="{wake}" fill="url(#skg)"/><path d="{laser_outer}" fill="{tl}"/><path d="{laser_core}" fill="#ffffff" opacity="0.92"/><path d="{caps}" fill="{BASE}"/></g><path d="{platen}" fill="none" stroke="{DEEP}" stroke-opacity="0.55" stroke-width="1.1"/><path d="{ctrl_bar}" fill="{DEEP}" opacity="0.45"/><circle cx="50.4" cy="50.6" r="1.5" fill="{tl}" stroke="{DEEP}" stroke-opacity="0.35" stroke-width="0.6"/>"##,
+        r##"{defs}<path d="{body}" fill="url(#skb)"/>{rim}{contour}<g clip-path="url(#skcl)"><path d="{platen}" fill="url(#skp)"/><path d="{sheen}" fill="#ffffff" opacity="0.04"/><path d="{doc}" fill="url(#skd)" opacity="0.34"/><path d="{fold_flap}" fill="{PAGE}" opacity="0.48"/><g opacity="0.32">{doc_lines}</g><path d="{wake}" fill="url(#skg)"/><path d="{laser_outer}" fill="{tl}"/><path d="{laser_core}" fill="#ffffff" opacity="0.92"/><path d="{caps}" fill="{BASE}"/></g><path d="{platen}" fill="none" stroke="{DEEP}" stroke-opacity="0.55" stroke-width="1.1"/><path d="{ctrl_bar}" fill="{DEEP}" opacity="0.45"/><circle cx="50.4" cy="50.6" r="1.5" fill="{tl}" stroke="{DEEP}" stroke-opacity="0.35" stroke-width="0.6"/>"##,
         tl = t.light,
     )
 }
 
 fn ark(p: &Palette) -> String {
     let a = &p.amber;
-    let shadow = ground_shadow("ak", 32.0, 58.4, 21.0, 2.0, 0.20);
     let box_d = rr(6.0, 6.0, 52.0, 52.0, 10.0);
     let lid = rect(6.0, 6.0, 52.0, 12.0);
     let track = rect(28.5, 6.0, 7.0, 52.0);
@@ -862,7 +848,7 @@ fn ark(p: &Palette) -> String {
     }
     let clasp_stroke = subtle_contour_stroke("akzs", &clasp, DEEP, 0.14, 0.34, 0.7, None);
     format!(
-        r#"{defs}{shadow}{shell}<g clip-path="url(#akcl)"><path d="{lid}" fill="url(#akl)" opacity="0.45"/><path d="M6 18H58" stroke="{ink}" stroke-opacity="0.22" stroke-width="1"/><path d="{track}" fill="{ink}" opacity="0.34"/>{teeth}</g><path d="{clasp}" fill="{ink}" opacity="0.24" transform="translate(0 1.0)"/><path d="{clasp}" fill="url(#akz)"/>{clasp_stroke}{slot_el}"#,
+        r#"{defs}{shell}<g clip-path="url(#akcl)"><path d="{lid}" fill="url(#akl)" opacity="0.45"/><path d="M6 18H58" stroke="{ink}" stroke-opacity="0.22" stroke-width="1"/><path d="{track}" fill="{ink}" opacity="0.34"/>{teeth}</g><path d="{clasp}" fill="{ink}" opacity="0.24" transform="translate(0 1.0)"/><path d="{clasp}" fill="url(#akz)"/>{clasp_stroke}{slot_el}"#,
         ink = a.ink,
         slot_el = fill(&slot, DEEP),
     )
@@ -870,7 +856,6 @@ fn ark(p: &Palette) -> String {
 
 fn accessories_character_map(p: &Palette) -> String {
     let s = &p.slate;
-    let shadow = ground_shadow("km", 32.0, 58.4, 21.0, 2.0, 0.20);
     let base = rr(6.0, 6.0, 52.0, 52.0, 11.0);
     let top = rr(11.0, 10.0, 42.0, 41.0, 7.5);
     let omega = "M22.2 39.2H27.8V36.8C24.5 35.2 22.8 32.2 22.8 28.6C22.8 23.8 26.8 20.0 32.0 20.0C37.2 20.0 41.2 23.8 41.2 28.6C41.2 32.2 39.5 35.2 36.2 36.8V39.2H41.8";
@@ -879,7 +864,7 @@ fn accessories_character_map(p: &Palette) -> String {
     let top_rim = inner_top_rim("kmt", &top, "#ffffff", 0.55, 1.3, None);
     let top_stroke = subtle_contour_stroke("kmt", &top, DEEP, 0.08, 0.24, 0.7, None);
     format!(
-        r#"{top_grad}{shadow}{skirt}<path d="{top}" fill="url(#kmt)"/>{top_rim}{top_stroke}{glyph}"#,
+        r#"{top_grad}{skirt}<path d="{top}" fill="url(#kmt)"/>{top_rim}{top_stroke}{glyph}"#,
         glyph = line(omega, &s.ink, 3.4, "round"),
     )
 }
@@ -887,7 +872,6 @@ fn accessories_character_map(p: &Palette) -> String {
 fn preferences_desktop_font(p: &Palette) -> String {
     let s = &p.slate;
     let b = &p.blue;
-    let shadow = ground_shadow("fn", 32.0, 58.4, 17.5, 1.8, 0.20);
     let card = rr(12.0, 6.0, 40.0, 52.0, 7.5);
     let left_leg = "M20.4 44.5L29.6 18.5H34.4L25.2 44.5Z";
     let right_leg = "M29.6 18.5H34.4L43.6 44.5H38.8Z";
@@ -896,7 +880,7 @@ fn preferences_desktop_font(p: &Palette) -> String {
     let shell = satin_shape("fnb", &card, "#ffffff", PAGE, BASE);
     let leg_grad = vgrad("fna", &b.light, &b.base);
     format!(
-        r#"{leg_grad}{shadow}{shell}<path d="M16 18.5H48M16 44.5H48" stroke="{blue}" stroke-opacity="0.26" stroke-width="0.9"/><path d="{crossbar}" fill="{blue}"/><path d="{left_leg}" fill="{ink}"/><path d="{right_leg}" fill="url(#fna)"/>{meta}"#,
+        r#"{leg_grad}{shell}<path d="M16 18.5H48M16 44.5H48" stroke="{blue}" stroke-opacity="0.26" stroke-width="0.9"/><path d="{crossbar}" fill="{blue}"/><path d="{left_leg}" fill="{ink}"/><path d="{right_leg}" fill="url(#fna)"/>{meta}"#,
         blue = b.base,
         ink = s.ink,
     )
@@ -904,7 +888,6 @@ fn preferences_desktop_font(p: &Palette) -> String {
 
 fn utilities_log_viewer(p: &Palette) -> String {
     let s = &p.slate;
-    let shadow = ground_shadow("lv", 32.0, 58.4, 17.5, 1.8, 0.20);
     let board = rr(12.0, 9.5, 38.0, 48.5, 7.0);
     let clasp = rr(22.0, 6.0, 18.0, 8.0, 3.2);
     let sheet = rr(16.0, 15.5, 30.0, 38.0, 3.5);
@@ -929,14 +912,13 @@ fn utilities_log_viewer(p: &Palette) -> String {
     let handle = capsule(44.2, 46.2, 49.8, 51.8, 3.8);
     let clasp_stroke = subtle_contour_stroke("lvcs", &clasp, DEEP, 0.14, 0.34, 0.7, None);
     format!(
-        r##"{defs}{shadow}{backing}<path d="{sheet}" fill="url(#lvs)"/>{entries}<path d="{clasp}" fill="url(#lvc)"/>{clasp_stroke}<circle cx="31" cy="10" r="1.4" fill="{DEEP}"/>{h_el}<circle cx="39.5" cy="41.5" r="7.8" fill="url(#lvm)" stroke="{DEEP}" stroke-opacity="0.34" stroke-width="0.75"/><circle cx="39.5" cy="41.5" r="5.4" fill="{blue_pale}"/><path d="M36.4 39.2A3.6 3.6 0 0 1 40.4 37.8" fill="none" stroke="#ffffff" stroke-width="1.3" stroke-linecap="round"/>"##,
+        r##"{defs}{backing}<path d="{sheet}" fill="url(#lvs)"/>{entries}<path d="{clasp}" fill="url(#lvc)"/>{clasp_stroke}<circle cx="31" cy="10" r="1.4" fill="{DEEP}"/>{h_el}<circle cx="39.5" cy="41.5" r="7.8" fill="url(#lvm)" stroke="{DEEP}" stroke-opacity="0.34" stroke-width="0.75"/><circle cx="39.5" cy="41.5" r="5.4" fill="{blue_pale}"/><path d="M36.4 39.2A3.6 3.6 0 0 1 40.4 37.8" fill="none" stroke="#ffffff" stroke-width="1.3" stroke-linecap="round"/>"##,
         h_el = fill(&handle, &s.ink),
         blue_pale = p.blue.pale,
     )
 }
 
 fn utilities_tweak_tool(p: &Palette) -> String {
-    let shadow = ground_shadow("tw", 32.0, 58.4, 21.0, 2.0, 0.22);
     let plate = rr(6.0, 6.0, 52.0, 52.0, 12.0);
     let well = rr(11.0, 11.0, 42.0, 42.0, 8.0);
     let track1 = rr(15.0, 20.5, 34.0, 5.0, 2.5);
@@ -946,7 +928,7 @@ fn utilities_tweak_tool(p: &Palette) -> String {
     let shell = satin_shape("twb", &plate, DEEP, MID_DARK, INK);
     let thumbs = silver_metal("tw1");
     format!(
-        r#"{thumbs}{shadow}{shell}<path d="{well}" fill="{INK}" opacity="0.35"/>{t1}{f1}{t2}{f2}<circle cx="37" cy="23.9" r="5.8" fill="{INK}" opacity="0.30"/><circle cx="37" cy="23" r="5.8" fill="url(#tw1)" stroke="{INK}" stroke-opacity="0.25" stroke-width="0.7"/><circle cx="37" cy="23" r="2.0" fill="{BASE}"/><circle cx="27" cy="41.9" r="5.8" fill="{INK}" opacity="0.30"/><circle cx="27" cy="41" r="5.8" fill="url(#tw1)" stroke="{INK}" stroke-opacity="0.25" stroke-width="0.7"/><circle cx="27" cy="41" r="2.0" fill="{BASE}"/>"#,
+        r#"{thumbs}{shell}<path d="{well}" fill="{INK}" opacity="0.35"/>{t1}{f1}{t2}{f2}<circle cx="37" cy="23.9" r="5.8" fill="{INK}" opacity="0.30"/><circle cx="37" cy="23" r="5.8" fill="url(#tw1)" stroke="{INK}" stroke-opacity="0.25" stroke-width="0.7"/><circle cx="37" cy="23" r="2.0" fill="{BASE}"/><circle cx="27" cy="41.9" r="5.8" fill="{INK}" opacity="0.30"/><circle cx="27" cy="41" r="5.8" fill="url(#tw1)" stroke="{INK}" stroke-opacity="0.25" stroke-width="0.7"/><circle cx="27" cy="41" r="2.0" fill="{BASE}"/>"#,
         t1 = fill(&track1, INK),
         f1 = fill(&fill1, &p.teal.light),
         t2 = fill(&track2, INK),
@@ -956,12 +938,11 @@ fn utilities_tweak_tool(p: &Palette) -> String {
 
 fn preferences_plugin(p: &Palette) -> String {
     let t = &p.teal;
-    let shadow = ground_shadow("pl", 32.0, 58.2, 20.0, 1.9, 0.20);
     let piece = "M13 18H23.5C23.5 16 21.5 15.2 21.5 12.8A5.5 4.8 0 1 1 32.5 12.8C32.5 15.2 30.5 16 30.5 18H41Q46 18 46 23V33.5C48 33.5 48.8 31.5 51.2 31.5A4.8 5.5 0 1 1 51.2 42.5C48.8 42.5 48 40.5 46 40.5V51Q46 56 41 56H30.5C30.5 54 32.5 53.2 32.5 50.8A5.5 4.8 0 1 0 21.5 50.8C21.5 53.2 23.5 54 23.5 56H13Q8 56 8 51V40.5C10 40.5 10.8 42.5 13.2 42.5A4.8 5.5 0 1 0 13.2 31.5C10.8 31.5 10 33.5 8 33.5V23Q8 18 13 18Z";
     let body = satin_shape("plb", piece, &t.light, &t.base, &t.ink);
     let hub = circ(29.0, 35.0, 4.2);
     format!(
-        r#"{shadow}{body}<path d="{hub}" fill="{pale}" opacity="0.22"/>"#,
+        r#"{body}<path d="{hub}" fill="{pale}" opacity="0.22"/>"#,
         pale = t.pale,
     )
 }
@@ -970,7 +951,6 @@ fn accessories_dictionary(p: &Palette) -> String {
     let b = &p.blue;
     let t = &p.teal;
     let a = &p.amber;
-    let shadow = ground_shadow("dc", 32.0, 58.4, 17.5, 1.8, 0.20);
     let book = rr(12.0, 6.0, 40.0, 52.0, 6.5);
     let spine = rect(12.0, 6.0, 7.5, 52.0);
     let pages = rr(18.0, 48.8, 32.0, 6.6, 2.5);
@@ -984,14 +964,13 @@ fn accessories_dictionary(p: &Palette) -> String {
     let shell = satin_shape("dcb", &book, &b.light, &t.base, &b.ink);
     let rules = pill_lines(&[(26.8, 28.0, 18.0, 2.4), (29.8, 33.4, 12.0, 2.4)], &b.pale);
     format!(
-        r#"{defs}{shadow}{shell}<g clip-path="url(#dccl)"><path d="{spine}" fill="url(#dcs)"/><path d="M19.8 6V58" stroke="{ink}" stroke-opacity="0.26" stroke-width="1"/><path d="M20.6 6V58" stroke="{pale}" stroke-opacity="0.22" stroke-width="0.8"/></g><path d="{pages}" fill="url(#dcp)"/><path d="M20 52.1H48" stroke="{LIGHT}" stroke-width="0.9"/><path d="{ribbon}" fill="{ink}" opacity="0.22" transform="translate(0 0.8)"/><path d="{ribbon}" fill="url(#dcr)"/><path d="{title_bar}" fill="{ink}" opacity="0.22" transform="translate(0 0.9)"/><path d="{title_bar}" fill="url(#dct)"/><g opacity="0.76">{rules}</g>"#,
+        r#"{defs}{shell}<g clip-path="url(#dccl)"><path d="{spine}" fill="url(#dcs)"/><path d="M19.8 6V58" stroke="{ink}" stroke-opacity="0.26" stroke-width="1"/><path d="M20.6 6V58" stroke="{pale}" stroke-opacity="0.22" stroke-width="0.8"/></g><path d="{pages}" fill="url(#dcp)"/><path d="M20 52.1H48" stroke="{LIGHT}" stroke-width="0.9"/><path d="{ribbon}" fill="{ink}" opacity="0.22" transform="translate(0 0.8)"/><path d="{ribbon}" fill="url(#dcr)"/><path d="{title_bar}" fill="{ink}" opacity="0.22" transform="translate(0 0.9)"/><path d="{title_bar}" fill="url(#dct)"/><g opacity="0.76">{rules}</g>"#,
         ink = b.ink,
         pale = b.pale,
     )
 }
 
 fn gnome_color_chooser(p: &Palette) -> String {
-    let shadow = ground_shadow("cc", 32.0, 58.6, 19.0, 2.0, 0.20);
     let outer = circ(32.0, 32.0, 26.0);
     let segments = [
         (-90.0, -30.0, &p.pink.base),
@@ -1015,7 +994,7 @@ fn gnome_color_chooser(p: &Palette) -> String {
     let tube = capsule(28.0, 36.0, 33.4, 30.6, 3.0);
     let collar = capsule(32.2, 29.4, 34.6, 31.8, 1.8);
     format!(
-        r#"{hub_grad}{shadow}{wheel}{rim}{contour}<circle cx="32" cy="32" r="13.0" fill="url(#ccm)" stroke="{INK}" stroke-opacity="0.22" stroke-width="0.8"/>{bulb_el}{tube_el}<path d="M26.2 37.8L28.6 34.4L29.6 35.4Z" fill="{teal}"/>{collar_el}"#,
+        r#"{hub_grad}{wheel}{rim}{contour}<circle cx="32" cy="32" r="13.0" fill="url(#ccm)" stroke="{INK}" stroke-opacity="0.22" stroke-width="0.8"/>{bulb_el}{tube_el}<path d="M26.2 37.8L28.6 34.4L29.6 35.4Z" fill="{teal}"/>{collar_el}"#,
         bulb_el = fill(&bulb, MID_DARK),
         tube_el = fill(&tube, "#ffffff"),
         teal = p.teal.light,
@@ -1025,7 +1004,6 @@ fn gnome_color_chooser(p: &Palette) -> String {
 
 fn sound_recorder(p: &Palette) -> String {
     let pk = &p.pink;
-    let shadow = ground_shadow("sr", 32.0, 58.4, 15.5, 1.8, 0.20);
     let capsule_d = rr(20.0, 6.0, 24.0, 32.0, 12.0);
     let lower = rect(20.0, 23.0, 24.0, 15.0);
     let yoke = "M14.8 23V27A17.2 17.2 0 0 0 49.2 27V23";
@@ -1045,7 +1023,7 @@ fn sound_recorder(p: &Palette) -> String {
         DEEP,
     );
     format!(
-        r#"{defs}{shadow}{top_shell}<g clip-path="url(#srcl)"><path d="{lower}" fill="url(#srb)"/><path d="M20 23H44" stroke="{INK}" stroke-opacity="0.30" stroke-width="1"/></g><g opacity="0.55">{slots}</g><circle cx="32" cy="30.5" r="4.6" fill="{pk_base}" opacity="0.26"/><circle cx="32" cy="30.5" r="2.7" fill="{pk_light}"/>{yoke_s}{stem_el}<path d="{foot}" fill="url(#srf)"/>{foot_rim}"#,
+        r#"{defs}{top_shell}<g clip-path="url(#srcl)"><path d="{lower}" fill="url(#srb)"/><path d="M20 23H44" stroke="{INK}" stroke-opacity="0.30" stroke-width="1"/></g><g opacity="0.55">{slots}</g><circle cx="32" cy="30.5" r="4.6" fill="{pk_base}" opacity="0.26"/><circle cx="32" cy="30.5" r="2.7" fill="{pk_light}"/>{yoke_s}{stem_el}<path d="{foot}" fill="url(#srf)"/>{foot_rim}"#,
         pk_base = pk.base,
         pk_light = pk.light,
         yoke_s = line(yoke, MID_DARK, 3.4, "round"),
@@ -1055,7 +1033,6 @@ fn sound_recorder(p: &Palette) -> String {
 
 fn system_help(p: &Palette) -> String {
     let b = &p.blue;
-    let shadow = ground_shadow("hl", 32.0, 58.6, 19.0, 2.0, 0.20);
     let outer = circ(32.0, 32.0, 26.0);
     let donut = outer.clone() + &circ(32.0, 32.0, 11.5);
     let v_band = rect(26.0, 6.0, 12.0, 52.0);
@@ -1068,14 +1045,13 @@ fn system_help(p: &Palette) -> String {
     let rim = inner_top_rim("hl", &outer, "#ffffff", 0.36, 1.6, None);
     let contour = subtle_contour_stroke("hl", &outer, &b.ink, 0.10, 0.28, 0.75, None);
     format!(
-        r#"{defs}{shadow}<path d="{donut}" fill="url(#hlb)" fill-rule="evenodd"/><g clip-path="url(#hlcl)"><path d="{v_band}{h_band}" fill="url(#hls)"/></g>{rim}{contour}<circle cx="32" cy="32" r="11.5" fill="none" stroke="{ink}" stroke-opacity="0.28" stroke-width="0.9"/>"#,
+        r#"{defs}<path d="{donut}" fill="url(#hlb)" fill-rule="evenodd"/><g clip-path="url(#hlcl)"><path d="{v_band}{h_band}" fill="url(#hls)"/></g>{rim}{contour}<circle cx="32" cy="32" r="11.5" fill="none" stroke="{ink}" stroke-opacity="0.28" stroke-width="0.9"/>"#,
         ink = b.ink,
     )
 }
 
 fn applets_screenshooter(p: &Palette) -> String {
     let b = &p.blue;
-    let shadow = ground_shadow("ss", 32.0, 54.8, 22.5, 2.0, 0.20);
     let scr = rr(10.0, 15.0, 44.0, 34.0, 6.0);
     let screen = satin_shape("sss", &scr, &b.light, &b.base, &b.ink);
     let brackets = "M6.8 22.5V14.8C6.8 12.8 8.4 11.8 10.4 11.8H18.5\
@@ -1084,7 +1060,7 @@ fn applets_screenshooter(p: &Palette) -> String {
                     M57.2 41.5V49.2C57.2 51.2 55.6 52.2 53.6 52.2H45.5";
     let ticks = "M32 22.5V25.5M32 38.5V41.5M22.5 32H25.5M38.5 32H41.5";
     format!(
-        r#"{shadow}{screen}<circle cx="32" cy="32" r="6.2" fill="none" stroke="{pale}" stroke-width="1.8"/>{tick_l}<circle cx="32" cy="32" r="1.9" fill="{pale}"/>{br_outer}{br_hi}"#,
+        r#"{screen}<circle cx="32" cy="32" r="6.2" fill="none" stroke="{pale}" stroke-width="1.8"/>{tick_l}<circle cx="32" cy="32" r="1.9" fill="{pale}"/>{br_outer}{br_hi}"#,
         pale = b.pale,
         tick_l = line(ticks, &b.pale, 1.8, "round"),
         br_outer = line(brackets, MID_DARK, 3.6, "round"),
@@ -1094,7 +1070,6 @@ fn applets_screenshooter(p: &Palette) -> String {
 
 fn document_viewer(p: &Palette) -> String {
     let pk = &p.pink;
-    let shadow = ground_shadow("dv", 32.0, 58.4, 17.5, 1.8, 0.20);
     let sheet = folded(12.0, 6.0, 36.0, 50.0, 6.0, 10.0);
     let flap = "M38 6L48 16H40.5C39.1 16 38 14.9 38 13.5Z";
     let accent = rr(17.0, 13.0, 16.0, 4.2, 2.0);
@@ -1112,7 +1087,7 @@ fn document_viewer(p: &Palette) -> String {
     let page_shape = satin_shape("dvb", &sheet, "#ffffff", PAGE, BASE);
     let ring_grad = silver_metal("dvm");
     format!(
-        r##"{ring_grad}{shadow}{page_shape}<path d="{flap}" fill="{INK}" opacity="0.10" transform="translate(0 1.2)"/><path d="{flap}" fill="{pk_pale}"/>{ac_el}{lines}{h_el}<circle cx="38" cy="41.5" r="9.2" fill="url(#dvm)" stroke="{DEEP}" stroke-opacity="0.34" stroke-width="0.75"/><circle cx="38" cy="41.5" r="6.4" fill="{pk_pale}"/><path d="M34.4 38.8A4.2 4.2 0 0 1 39.0 37.2" fill="none" stroke="#ffffff" stroke-width="1.4" stroke-linecap="round"/>"##,
+        r##"{ring_grad}{page_shape}<path d="{flap}" fill="{INK}" opacity="0.10" transform="translate(0 1.2)"/><path d="{flap}" fill="{pk_pale}"/>{ac_el}{lines}{h_el}<circle cx="38" cy="41.5" r="9.2" fill="url(#dvm)" stroke="{DEEP}" stroke-opacity="0.34" stroke-width="0.75"/><circle cx="38" cy="41.5" r="6.4" fill="{pk_pale}"/><path d="M34.4 38.8A4.2 4.2 0 0 1 39.0 37.2" fill="none" stroke="#ffffff" stroke-width="1.4" stroke-linecap="round"/>"##,
         pk_pale = pk.pale,
         ac_el = fill(&accent, &pk.base),
         h_el = fill(&handle, MID_DARK),
@@ -1122,7 +1097,6 @@ fn document_viewer(p: &Palette) -> String {
 fn multimedia_photo_viewer(p: &Palette) -> String {
     let v = &p.violet;
     let a = &p.amber;
-    let shadow = ground_shadow("pv", 32.0, 54.8, 22.5, 2.0, 0.20);
     let border = rr(5.0, 10.0, 54.0, 44.0, 8.0);
     let aperture = rr(9.5, 14.5, 45.0, 35.0, 4.5);
     let back_mtn = "M9.5 49.5V37.5L22 27L34 37.5L42.5 31L54.5 40.5V49.5Z";
@@ -1132,14 +1106,13 @@ fn multimedia_photo_viewer(p: &Palette) -> String {
         + &format!(r#"<defs><clipPath id="pvcl"><path d="{aperture}"/></clipPath></defs>"#);
     let frame_shape = satin_shape("pvf", &border, "#ffffff", PAGE, BASE);
     format!(
-        r#"{defs}{shadow}{frame_shape}<g clip-path="url(#pvcl)"><path d="{aperture}" fill="url(#pvs)"/><circle cx="42.5" cy="23.5" r="4.8" fill="url(#pvu)"/><path d="{back_mtn}" fill="{v_deep}"/><path d="{front_mtn}" fill="{v_ink}"/></g><path d="{aperture}" fill="none" stroke="{v_ink}" stroke-opacity="0.22" stroke-width="0.75"/>"#,
+        r#"{defs}{frame_shape}<g clip-path="url(#pvcl)"><path d="{aperture}" fill="url(#pvs)"/><circle cx="42.5" cy="23.5" r="4.8" fill="url(#pvu)"/><path d="{back_mtn}" fill="{v_deep}"/><path d="{front_mtn}" fill="{v_ink}"/></g><path d="{aperture}" fill="none" stroke="{v_ink}" stroke-opacity="0.22" stroke-width="0.75"/>"#,
         v_deep = v.deep,
         v_ink = v.ink,
     )
 }
 
 fn disk_usage_analyzer(p: &Palette) -> String {
-    let shadow = ground_shadow("du", 32.0, 58.6, 19.0, 2.0, 0.20);
     let outer = circ(32.0, 32.0, 26.0);
     let wedges = [
         (-90.0, 40.0, &p.teal.base, &p.teal.light),
@@ -1162,12 +1135,11 @@ fn disk_usage_analyzer(p: &Palette) -> String {
     let contour = subtle_contour_stroke("du", &outer, INK, 0.10, 0.28, 0.75, None);
     let hub = silver_metal("duh");
     format!(
-        r#"{hub}{shadow}{rings}<circle cx="32" cy="32" r="19.2" fill="none" stroke="{INK}" stroke-opacity="0.16" stroke-width="0.7"/>{rim}{contour}<circle cx="32" cy="32" r="11.2" fill="url(#duh)" stroke="{INK}" stroke-opacity="0.22" stroke-width="0.8"/><circle cx="32" cy="32" r="5.0" fill="none" stroke="{DEEP}" stroke-opacity="0.35" stroke-width="1.2"/>"#
+        r#"{hub}{rings}<circle cx="32" cy="32" r="19.2" fill="none" stroke="{INK}" stroke-opacity="0.16" stroke-width="0.7"/>{rim}{contour}<circle cx="32" cy="32" r="11.2" fill="url(#duh)" stroke="{INK}" stroke-opacity="0.22" stroke-width="0.8"/><circle cx="32" cy="32" r="5.0" fill="none" stroke="{DEEP}" stroke-opacity="0.35" stroke-width="1.2"/>"#
     )
 }
 
 fn disk_utility(p: &Palette) -> String {
-    let shadow = ground_shadow("dk", 32.0, 58.4, 17.5, 1.8, 0.22);
     let body = rr(12.0, 6.0, 40.0, 52.0, 7.5);
     let arm = "M18.0 46.2L29.6 34.4L32.2 36.2L22.2 49.4Z";
     let shell = satin_shape("dkb", &body, DEEP, MID_DARK, INK);
@@ -1182,14 +1154,13 @@ fn disk_utility(p: &Palette) -> String {
         );
     }
     format!(
-        r#"{platter}{shadow}{shell}{screws}<circle cx="32" cy="25" r="14.5" fill="url(#dkp)" stroke="{INK}" stroke-opacity="0.28" stroke-width="0.8"/><circle cx="32" cy="25" r="9.6" fill="none" stroke="{BASE}" stroke-opacity="0.32" stroke-width="0.9"/><circle cx="32" cy="25" r="4.6" fill="{MID_DARK}"/><circle cx="32" cy="25" r="1.8" fill="{HI}"/><path d="{arm}" fill="{INK}" opacity="0.28" transform="translate(0 1.0)"/><path d="{arm}" fill="{PAGE}"/><circle cx="19.5" cy="48" r="4.0" fill="{LIGHT}" stroke="{INK}" stroke-opacity="0.28" stroke-width="0.8"/><circle cx="19.5" cy="48" r="1.7" fill="{MID_DARK}"/><circle cx="43.5" cy="48.5" r="1.8" fill="{teal}"/>"#,
+        r#"{platter}{shell}{screws}<circle cx="32" cy="25" r="14.5" fill="url(#dkp)" stroke="{INK}" stroke-opacity="0.28" stroke-width="0.8"/><circle cx="32" cy="25" r="9.6" fill="none" stroke="{BASE}" stroke-opacity="0.32" stroke-width="0.9"/><circle cx="32" cy="25" r="4.6" fill="{MID_DARK}"/><circle cx="32" cy="25" r="1.8" fill="{HI}"/><path d="{arm}" fill="{INK}" opacity="0.28" transform="translate(0 1.0)"/><path d="{arm}" fill="{PAGE}"/><circle cx="19.5" cy="48" r="4.0" fill="{LIGHT}" stroke="{INK}" stroke-opacity="0.28" stroke-width="0.8"/><circle cx="19.5" cy="48" r="1.7" fill="{MID_DARK}"/><circle cx="43.5" cy="48.5" r="1.8" fill="{teal}"/>"#,
         teal = p.teal.light,
     )
 }
 
 fn usb_creator(p: &Palette) -> String {
     let b = &p.blue;
-    let shadow = ground_shadow("us", 32.0, 58.4, 15.0, 1.8, 0.20);
     let plug = rr(20.0, 6.0, 24.0, 14.0, 3.0);
     let win_l = rr(24.0, 9.8, 5.0, 4.5, 1.0);
     let win_r = rr(35.0, 9.8, 5.0, 4.5, 1.0);
@@ -1202,7 +1173,7 @@ fn usb_creator(p: &Palette) -> String {
     let shell = satin_shape("usb", &body, DEEP, MID_DARK, INK);
     let badge_shape = satin_shape("usm", &badge, &b.light, &b.base, &b.ink);
     format!(
-        r#"{plug_grad}{shadow}<path d="{plug}" fill="url(#usp)"/>{plug_rim}{plug_stroke}{wl}{wr}{shell}{badge_shape}{arr}"#,
+        r#"{plug_grad}<path d="{plug}" fill="url(#usp)"/>{plug_rim}{plug_stroke}{wl}{wr}{shell}{badge_shape}{arr}"#,
         wl = fill(&win_l, INK),
         wr = fill(&win_r, INK),
         arr = line(arrow, "#ffffff", 2.8, "round"),
@@ -1211,7 +1182,6 @@ fn usb_creator(p: &Palette) -> String {
 
 fn cups(p: &Palette) -> String {
     let g = &p.green;
-    let shadow = ground_shadow("cp", 32.0, 54.8, 22.5, 2.0, 0.20);
     let paper_in = rr(16.0, 10.0, 32.0, 14.0, 3.0);
     let body = rr(5.0, 19.0, 54.0, 27.0, 7.5);
     let lower = rect(5.0, 35.0, 54.0, 11.0);
@@ -1225,7 +1195,7 @@ fn cups(p: &Palette) -> String {
     let out_stroke = subtle_contour_stroke("cpos", &paper_out, DEEP, 0.10, 0.26, 0.7, None);
     let print_lines = pill_lines(&[(21.0, 44.0, 22.0, 2.0), (21.0, 48.2, 15.0, 2.0)], BASE);
     format!(
-        r#"{defs}{shadow}<path d="{paper_in}" fill="url(#cpi)"/>{in_stroke}{shell}<g clip-path="url(#cpcl)"><path d="{lower}" fill="url(#cpd)"/></g>{slot_el}<path d="{paper_out}" fill="url(#cpi)"/>{out_stroke}{print_lines}<circle cx="51.5" cy="26" r="2.2" fill="{g_light}" stroke="{g_deep}" stroke-opacity="0.35" stroke-width="0.7"/>"#,
+        r#"{defs}<path d="{paper_in}" fill="url(#cpi)"/>{in_stroke}{shell}<g clip-path="url(#cpcl)"><path d="{lower}" fill="url(#cpd)"/></g>{slot_el}<path d="{paper_out}" fill="url(#cpi)"/>{out_stroke}{print_lines}<circle cx="51.5" cy="26" r="2.2" fill="{g_light}" stroke="{g_deep}" stroke-opacity="0.35" stroke-width="0.7"/>"#,
         slot_el = fill(&slot, INK),
         g_light = g.light,
         g_deep = g.deep,
@@ -1234,12 +1204,11 @@ fn cups(p: &Palette) -> String {
 
 fn preferences_system_bluetooth(p: &Palette) -> String {
     let b = &p.blue;
-    let shadow = ground_shadow("bt", 32.0, 58.4, 15.5, 1.8, 0.20);
     let pill = rr(12.0, 6.0, 40.0, 52.0, 20.0);
     let rune = "M23.5 23.2L40.5 39.2L32 46.8V17.2L40.5 24.8L23.5 40.8";
     let shell = satin_shape("btb", &pill, &b.light, &b.base, &b.ink);
     format!(
-        r#"{shadow}{shell}<g opacity="0.24" transform="translate(0 0.9)">{r_sh}</g>{r_fg}"#,
+        r#"{shell}<g opacity="0.24" transform="translate(0 0.9)">{r_sh}</g>{r_fg}"#,
         r_sh = line(rune, &b.ink, 3.4, "round"),
         r_fg = line(rune, "#ffffff", 3.4, "round"),
     )
@@ -1247,7 +1216,6 @@ fn preferences_system_bluetooth(p: &Palette) -> String {
 
 fn preferences_system_network(p: &Palette) -> String {
     let b = &p.blue;
-    let shadow = ground_shadow("nw", 32.0, 58.6, 19.0, 2.0, 0.20);
     let globe = circ(32.0, 32.0, 22.0);
     let ring_back = "M7.4 32A24.6 8.2 0 0 1 56.6 32";
     let ring_front = "M56.6 32A24.6 8.2 0 0 1 7.4 32";
@@ -1256,7 +1224,7 @@ fn preferences_system_network(p: &Palette) -> String {
     let defs = silver_metal("nwr")
         + &format!(r#"<defs><clipPath id="nwcl"><path d="{globe}"/></clipPath></defs>"#);
     format!(
-        r##"{defs}{shadow}<g transform="rotate(-25 32 32)"><path d="{ring_back}" fill="none" stroke="{LIGHT}" stroke-width="2.2" stroke-linecap="round"/></g>{shell}<g clip-path="url(#nwcl)" opacity="0.46">{grid_l}<ellipse cx="32" cy="32" rx="10.5" ry="22" fill="none" stroke="{pale}" stroke-width="1.4"/></g><g transform="rotate(-25 32 32)"><path d="{ring_front}" fill="none" stroke="url(#nwr)" stroke-width="2.4" stroke-linecap="round"/><circle cx="48.0" cy="38.2" r="2.6" fill="#ffffff" stroke="{ink}" stroke-opacity="0.24" stroke-width="0.7"/></g>"##,
+        r##"{defs}<g transform="rotate(-25 32 32)"><path d="{ring_back}" fill="none" stroke="{LIGHT}" stroke-width="2.2" stroke-linecap="round"/></g>{shell}<g clip-path="url(#nwcl)" opacity="0.46">{grid_l}<ellipse cx="32" cy="32" rx="10.5" ry="22" fill="none" stroke="{pale}" stroke-width="1.4"/></g><g transform="rotate(-25 32 32)"><path d="{ring_front}" fill="none" stroke="url(#nwr)" stroke-width="2.4" stroke-linecap="round"/><circle cx="48.0" cy="38.2" r="2.6" fill="#ffffff" stroke="{ink}" stroke-opacity="0.24" stroke-width="0.7"/></g>"##,
         grid_l = line(grid, &b.pale, 1.4, "round"),
         pale = b.pale,
         ink = b.ink,

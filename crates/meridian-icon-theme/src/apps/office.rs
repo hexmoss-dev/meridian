@@ -6,8 +6,7 @@ use std::fmt::Write as _;
 use super::{AliasGroup, AppIcon, dgrad, satin_shape, silver_metal, vgrad, vgrad3};
 use crate::{
     draw::{
-        circ, f2, fill, fill_with, folded, ground_shadow, inner_top_rim, line, rect, rr,
-        subtle_contour_stroke,
+        circ, f2, fill, fill_with, folded, inner_top_rim, line, rect, rr, subtle_contour_stroke,
     },
     marks::{arc_band, on_circle, rounded_poly},
     tones::{Tones, graphite as gr},
@@ -217,7 +216,6 @@ fn pill_bars(specs: &[(f64, f64, f64, f64)], colour: &str, opacity: &str) -> Str
 }
 
 fn libreoffice_page(tones: &Tones, neutral: bool, emblem: &str) -> String {
-    let shadow = ground_shadow("lo", 32.0, 58.5, 17.0, 1.8, 0.20);
     let body = folded(12.0, 6.0, 40.0, 52.0, 5.5, 17.5);
     let corner = rounded_poly(&[(39.8, 6.0), (52.0, 6.0), (52.0, 18.2)], 2.0);
     let inner = folded(15.4, 9.4, 33.2, 45.2, 3.2, 15.0);
@@ -238,7 +236,7 @@ fn libreoffice_page(tones: &Tones, neutral: bool, emblem: &str) -> String {
     let sheet_grad = vgrad("los", "#ffffff", page_bot);
     let sheet_stroke = subtle_contour_stroke("los", &inner, contour, 0.10, 0.22, 0.65, None);
     format!(
-        r#"{sheet_grad}{shadow}{frame_shape}{corner_shape}<path d="{inner}" fill="url(#los)"/>{sheet_stroke}{emblem}"#
+        r#"{sheet_grad}{frame_shape}{corner_shape}<path d="{inner}" fill="url(#los)"/>{sheet_stroke}{emblem}"#
     )
 }
 
@@ -380,7 +378,6 @@ fn iso_diamond(cy: f64) -> String {
 }
 
 fn onlyoffice(p: &Palette) -> String {
-    let shadow = ground_shadow("oo", 32.0, 58.4, 18.5, 1.9, 0.22);
     let bottom_d = iso_diamond(45.5);
     let mid_d = iso_diamond(32.0);
     let top_d = iso_diamond(18.5);
@@ -394,7 +391,7 @@ fn onlyoffice(p: &Palette) -> String {
         2.0,
     );
     format!(
-        r##"{clip_bot}{clip_mid}{shadow}{bottom_layer}<g clip-path="url(#oobc)"><path d="{mid_d}" fill="{pk_ink}" opacity="0.24" transform="translate(0 2.0)"/></g>{mid_layer}<g clip-path="url(#oomc)"><path d="{top_d}" fill="{gn_ink}" opacity="0.24" transform="translate(0 2.0)"/></g>{top_layer}<path d="{facet}" fill="#ffffff" opacity="0.18"/>"##,
+        r##"{clip_bot}{clip_mid}{bottom_layer}<g clip-path="url(#oobc)"><path d="{mid_d}" fill="{pk_ink}" opacity="0.24" transform="translate(0 2.0)"/></g>{mid_layer}<g clip-path="url(#oomc)"><path d="{top_d}" fill="{gn_ink}" opacity="0.24" transform="translate(0 2.0)"/></g>{top_layer}<path d="{facet}" fill="#ffffff" opacity="0.18"/>"##,
         pk_ink = p.pink.ink,
         gn_ink = p.green.ink,
     )
@@ -405,14 +402,11 @@ fn wps_office(p: &Palette) -> String {
     const OUTER_LEGS: &str = "M15.0 20.4L21.6 43.6M49.0 20.4L42.4 43.6";
     let b = &p.blue;
     let tile = rr(6.0, 6.0, 52.0, 52.0, 12.0);
-    let shadow = ground_shadow("wp", 32.0, 58.5, 20.5, 1.9, 0.22);
     let body = satin_shape("wp", &tile, &b.light, &b.deep, &b.ink);
     let drop_sh = line(RIBBON, &b.ink, 5.2, "round");
     let ribbon = line(RIBBON, &b.pale, 5.2, "round");
     let front = line(OUTER_LEGS, "#ffffff", 5.2, "round");
-    format!(
-        r#"{shadow}{body}<g opacity="0.26" transform="translate(0 1.3)">{drop_sh}</g>{ribbon}{front}"#
-    )
+    format!(r#"{body}<g opacity="0.26" transform="translate(0 1.3)">{drop_sh}</g>{ribbon}{front}"#)
 }
 
 const OBSIDIAN_GEM: &[(f64, f64)] = &[
@@ -427,7 +421,6 @@ const OBSIDIAN_GEM: &[(f64, f64)] = &[
 
 fn obsidian(p: &Palette) -> String {
     let v = &p.violet;
-    let shadow = ground_shadow("ob", 32.0, 58.4, 15.0, 1.8, 0.22);
     let gem = rounded_poly(OBSIDIAN_GEM, 1.8);
     let clip = clip_def("obc", &gem);
     let base_g = vgrad3("obg", &v.light, &v.base, &v.deep);
@@ -441,7 +434,7 @@ fn obsidian(p: &Palette) -> String {
     let facet_hi = dgrad("obhi", &v.pale, &v.light);
     let facet_lo = vgrad("oblo", &v.deep, &v.ink);
     format!(
-        r##"{clip}{base_g}{facet_hi}{facet_lo}{shadow}<g clip-path="url(#obc)"><path d="{gem}" fill="url(#obg)"/><path d="{upper_left}" fill="url(#obhi)"/><path d="{upper_right}" fill="{base}"/><path d="{lower_left}" fill="{deep}" opacity="0.86"/><path d="{lower_right}" fill="url(#oblo)"/><path d="{foot}" fill="{ink}" opacity="0.72"/><path d="M33.5 6.2L31.0 23.0L37.4 41.0L34.8 57.8M12.4 34.4L31.0 23.0L48.8 18.8" fill="none" stroke="#ffffff" stroke-opacity="0.28" stroke-width="0.9"/></g>{rim}{contour}"##,
+        r##"{clip}{base_g}{facet_hi}{facet_lo}<g clip-path="url(#obc)"><path d="{gem}" fill="url(#obg)"/><path d="{upper_left}" fill="url(#obhi)"/><path d="{upper_right}" fill="{base}"/><path d="{lower_left}" fill="{deep}" opacity="0.86"/><path d="{lower_right}" fill="url(#oblo)"/><path d="{foot}" fill="{ink}" opacity="0.72"/><path d="M33.5 6.2L31.0 23.0L37.4 41.0L34.8 57.8M12.4 34.4L31.0 23.0L48.8 18.8" fill="none" stroke="#ffffff" stroke-opacity="0.28" stroke-width="0.9"/></g>{rim}{contour}"##,
         base = v.base,
         deep = v.deep,
         ink = v.ink,
@@ -450,7 +443,6 @@ fn obsidian(p: &Palette) -> String {
 
 fn logseq(p: &Palette) -> String {
     let t = &p.teal;
-    let shadow = ground_shadow("ls", 32.0, 58.2, 18.5, 2.0, 0.22);
     let disc = sculpted_disc("ls", 25.5, [&t.base, &t.deep, &t.ink], &t.ink);
     let links = "M24.2 22.8Q33.0 25.5 38.6 36.2M24.2 22.8Q20.4 31.2 21.6 39.8M21.6 39.8Q30.0 41.2 38.6 36.2";
     let orb_g = radial_grad("lso", ["#ffffff", &t.pale, &t.light]);
@@ -468,7 +460,7 @@ fn logseq(p: &Palette) -> String {
     }
     let edges = line(links, &t.light, 2.2, "round");
     format!(
-        r#"{orb_g}{shadow}{disc}<g opacity="0.72">{edges}</g>{orbs}<circle cx="38.6" cy="36.2" r="3.4" fill="{base}" opacity="0.42"/>"#,
+        r#"{orb_g}{disc}<g opacity="0.72">{edges}</g>{orbs}<circle cx="38.6" cy="36.2" r="3.4" fill="{base}" opacity="0.42"/>"#,
         base = t.base,
     )
 }
@@ -487,11 +479,10 @@ const JOPLIN_J: &str = concat!(
 fn joplin(p: &Palette) -> String {
     let b = &p.blue;
     let tile = rr(6.0, 6.0, 52.0, 52.0, 12.0);
-    let shadow = ground_shadow("jp", 32.0, 58.5, 20.5, 1.9, 0.22);
     let body = satin_shape("jp", &tile, &b.light, &b.deep, &b.ink);
     let mark_g = vgrad("jpg", "#ffffff", &b.pale);
     format!(
-        r#"{mark_g}{shadow}{body}<path d="{JOPLIN_J}" fill="{ink}" opacity="0.26" transform="translate(0 1.3)"/><path d="{JOPLIN_J}" fill="url(#jpg)"/>"#,
+        r#"{mark_g}{body}<path d="{JOPLIN_J}" fill="{ink}" opacity="0.26" transform="translate(0 1.3)"/><path d="{JOPLIN_J}" fill="url(#jpg)"/>"#,
         ink = b.ink,
     )
 }
@@ -506,7 +497,6 @@ const NOTION_N: &str = concat!(
 );
 
 fn notion() -> String {
-    let shadow = ground_shadow("nt", 32.0, 58.5, 20.5, 1.9, 0.20);
     let card = rr(6.0, 6.0, 52.0, 52.0, 11.0);
     let border = rr(7.3, 7.3, 49.4, 49.4, 9.7);
     let card_grad = vgrad("ntc", "#ffffff", gr::PAGE);
@@ -515,7 +505,7 @@ fn notion() -> String {
     let contour = subtle_contour_stroke("nt", &card, gr::INK, 0.10, 0.24, 0.75, None);
     let (mid_dark, ink) = (gr::MID_DARK, gr::INK);
     format!(
-        r#"{card_grad}{mark_grad}{shadow}<path d="{card}" fill="url(#ntc)"/>{rim}<path d="{border}" fill="none" stroke="{mid_dark}" stroke-width="2.6"/>{contour}<path d="{NOTION_N}" fill="{ink}" opacity="0.16" transform="translate(0 1.0)"/><path d="{NOTION_N}" fill="url(#ntn)"/>"#
+        r#"{card_grad}{mark_grad}<path d="{card}" fill="url(#ntc)"/>{rim}<path d="{border}" fill="none" stroke="{mid_dark}" stroke-width="2.6"/>{contour}<path d="{NOTION_N}" fill="{ink}" opacity="0.16" transform="translate(0 1.0)"/><path d="{NOTION_N}" fill="url(#ntn)"/>"#
     )
 }
 
@@ -555,14 +545,13 @@ fn notesnook_bracket(
 }
 
 fn notesnook() -> String {
-    let shadow = ground_shadow("nn", 32.0, 58.5, 20.5, 1.9, 0.22);
     let card = rr(6.0, 6.0, 52.0, 52.0, 11.0);
     let cover = satin_shape("nn", &card, gr::MID_DARK, gr::INK, gr::INK);
     let ring = notesnook_bracket(26.8, 37.2, 44.2, 38.6, -117.0, 28.0)
         + &notesnook_bracket(37.2, 26.8, 19.8, 25.4, 63.0, 208.0);
     let ring_grad = vgrad("nnm", "#ffffff", gr::HI);
     format!(
-        r##"{ring_grad}{shadow}{cover}<path d="{ring}" fill="#000000" opacity="0.34" transform="translate(0 1.4)"/><path d="{ring}" fill="url(#nnm)"/>"##
+        r##"{ring_grad}{cover}<path d="{ring}" fill="#000000" opacity="0.34" transform="translate(0 1.4)"/><path d="{ring}" fill="url(#nnm)"/>"##
     )
 }
 
@@ -605,7 +594,6 @@ fn petal_path(deg: f64, len: f64, bulge: f64) -> String {
 fn trilium(p: &Palette) -> String {
     let g = &p.green;
     let a = &p.amber;
-    let shadow = ground_shadow("tr", 32.0, 58.2, 16.0, 1.9, 0.20);
     let mut sepals = String::new();
     for (idx, deg) in [-30.0_f64, 90.0, 210.0].into_iter().enumerate() {
         let path = petal_path(deg, 25.4, 9.2);
@@ -634,7 +622,7 @@ fn trilium(p: &Palette) -> String {
     let core_g = radial_grad("trc", ["#ffffff", &a.light, &a.deep]);
     let vein_el = line(&veins, &g.deep, 1.2, "round");
     format!(
-        r#"{core_g}{shadow}{sepals}{petals}<g opacity="0.34">{vein_el}</g><circle cx="32" cy="32.8" r="4.8" fill="{ink}" opacity="0.22"/><circle cx="32" cy="32" r="4.8" fill="url(#trc)"/>"#,
+        r#"{core_g}{sepals}{petals}<g opacity="0.34">{vein_el}</g><circle cx="32" cy="32.8" r="4.8" fill="{ink}" opacity="0.22"/><circle cx="32" cy="32" r="4.8" fill="url(#trc)"/>"#,
         ink = g.ink,
     )
 }
@@ -648,7 +636,6 @@ const TYPORA_COLUMN: &str = concat!(
 
 fn typora(p: &Palette) -> String {
     let a = &p.amber;
-    let shadow = ground_shadow("ty", 32.0, 58.4, 16.5, 1.8, 0.18);
     let sheet = rr(12.2, 6.2, 39.6, 51.6, 5.8);
     let clip = clip_def("tyc", &sheet);
     let page = satin_shape("typ", &sheet, "#ffffff", gr::PAGE, gr::DEEP);
@@ -660,7 +647,7 @@ fn typora(p: &Palette) -> String {
         "round",
     );
     format!(
-        r#"{clip}{shadow}{page}<g clip-path="url(#tyc)"><g opacity="0.55">{guides}</g><path d="M18.2 9.2V54.8" stroke="{rule}" stroke-opacity="0.52" stroke-width="1.2"/></g><path d="{TYPORA_COLUMN}" fill="{ink}" opacity="0.16" transform="translate(0 1.1)"/>{column}"#,
+        r#"{clip}{page}<g clip-path="url(#tyc)"><g opacity="0.55">{guides}</g><path d="M18.2 9.2V54.8" stroke="{rule}" stroke-opacity="0.52" stroke-width="1.2"/></g><path d="{TYPORA_COLUMN}" fill="{ink}" opacity="0.16" transform="translate(0 1.1)"/>{column}"#,
         rule = a.base,
         ink = gr::INK,
     )
@@ -669,7 +656,6 @@ fn typora(p: &Palette) -> String {
 fn rnote(p: &Palette) -> String {
     let a = &p.amber;
     let t = &p.teal;
-    let shadow = ground_shadow("rn", 32.0, 54.6, 22.0, 1.9, 0.20);
     let pad = rr(5.2, 13.4, 48.4, 40.2, 6.8);
     let clip = clip_def("rnc", &pad);
     let pad_shape = satin_shape("rnp", &pad, &a.pale, &a.page, &a.deep);
@@ -687,7 +673,7 @@ fn rnote(p: &Palette) -> String {
     let barrel_shape = satin_shape("rnb", &barrel, &t.light, &t.deep, &t.ink);
     let metal = silver_metal("rns");
     format!(
-        r#"{clip}{header_g}{metal}{shadow}{pad_shape}<g clip-path="url(#rnc)"><path d="{header}" fill="url(#rnh)"/>{rings}{wave_el}</g><g transform="rotate(-45 46.3 22.7)"><path d="{barrel}" fill="{ink}" opacity="0.22" transform="translate(0 1.4)"/><path d="{nib}" fill="url(#rns)"/><path d="M29.5 22.7L32.8 21.2V24.2Z" fill="{ink}"/><path d="{collar}" fill="url(#rns)"/>{barrel_shape}</g>"#,
+        r#"{clip}{header_g}{metal}{pad_shape}<g clip-path="url(#rnc)"><path d="{header}" fill="url(#rnh)"/>{rings}{wave_el}</g><g transform="rotate(-45 46.3 22.7)"><path d="{barrel}" fill="{ink}" opacity="0.22" transform="translate(0 1.4)"/><path d="{nib}" fill="url(#rns)"/><path d="M29.5 22.7L32.8 21.2V24.2Z" fill="{ink}"/><path d="{collar}" fill="url(#rns)"/>{barrel_shape}</g>"#,
         ink = gr::INK,
     )
 }
@@ -712,7 +698,6 @@ fn tilted_star(
 
 fn anki(p: &Palette) -> String {
     let b = &p.blue;
-    let shadow = ground_shadow("ak", 32.0, 58.2, 18.0, 2.0, 0.22);
     let outer_star = tilted_star(33.4, 33.1, 28.0, 14.4, -10.0, 3.8);
     let inner_star = tilted_star(33.4, 33.1, 21.4, 11.0, -10.0, 2.8);
     let rim_grad = vgrad3("ako", "#ffffff", gr::HI, gr::LIGHT);
@@ -720,7 +705,7 @@ fn anki(p: &Palette) -> String {
     let rim_contour = subtle_contour_stroke("ako", &outer_star, gr::DEEP, 0.14, 0.34, 0.85, None);
     let star_shape = satin_shape("aks", &inner_star, &b.light, &b.deep, &b.ink);
     format!(
-        r#"{rim_grad}{shadow}<path d="{outer_star}" fill="url(#ako)"/>{rim_hi}{rim_contour}<path d="{inner_star}" fill="{ink}" opacity="0.20" transform="translate(0 1.0)"/>{star_shape}"#,
+        r#"{rim_grad}<path d="{outer_star}" fill="url(#ako)"/>{rim_hi}{rim_contour}<path d="{inner_star}" fill="{ink}" opacity="0.20" transform="translate(0 1.0)"/>{star_shape}"#,
         ink = gr::INK,
     )
 }
@@ -729,7 +714,6 @@ fn ebook_reader(p: &Palette) -> String {
     let g = &p.green;
     let a = &p.amber;
     let pk = &p.pink;
-    let shadow = ground_shadow("eb", 32.0, 58.4, 17.5, 1.8, 0.20);
     let back_book = rr(35.6, 10.4, 16.2, 47.4, 4.0);
     let front_book = rr(12.2, 6.2, 27.6, 51.6, 4.6);
     let back_shape = satin_shape("ebb", &back_book, &a.light, &a.deep, &a.ink);
@@ -744,7 +728,7 @@ fn ebook_reader(p: &Palette) -> String {
         1.2,
     );
     format!(
-        r#"{clip_back}{clip_front}{ribbon_g}{shadow}{back_shape}<g clip-path="url(#ebcb)"><path d="{front_book}" fill="{a_ink}" opacity="0.24" transform="translate(1.8 0)"/></g>{front_shape}<g clip-path="url(#ebcf)"><path d="{spine}" fill="{g_ink}" opacity="0.34"/><path d="M18.6 6.2V57.8" stroke="{g_pale}" stroke-opacity="0.24" stroke-width="0.9"/><path d="{crest}" fill="{a_pale}" opacity="0.82"/><path d="{ribbon}" fill="url(#ebr)"/></g>"#,
+        r#"{clip_back}{clip_front}{ribbon_g}{back_shape}<g clip-path="url(#ebcb)"><path d="{front_book}" fill="{a_ink}" opacity="0.24" transform="translate(1.8 0)"/></g>{front_shape}<g clip-path="url(#ebcf)"><path d="{spine}" fill="{g_ink}" opacity="0.34"/><path d="M18.6 6.2V57.8" stroke="{g_pale}" stroke-opacity="0.24" stroke-width="0.9"/><path d="{crest}" fill="{a_pale}" opacity="0.82"/><path d="{ribbon}" fill="url(#ebr)"/></g>"#,
         a_ink = a.ink,
         g_ink = g.ink,
         g_pale = g.pale,
@@ -759,7 +743,6 @@ const FOLIATE_RIGHT_PAGE: &str =
 
 fn foliate(p: &Palette) -> String {
     let g = &p.green;
-    let shadow = ground_shadow("fo", 32.0, 54.6, 22.5, 1.9, 0.20);
     let cover = rr(5.2, 14.0, 53.6, 39.6, 5.5);
     let cover_shape = satin_shape("foc", &cover, &g.base, &g.deep, &g.ink);
     let left_page = satin_shape("fol", FOLIATE_LEFT_PAGE, "#ffffff", &g.page, &g.deep);
@@ -776,7 +759,7 @@ fn foliate(p: &Palette) -> String {
         "0.34",
     );
     format!(
-        r#"{shadow}{cover_shape}{left_page}{right_page}<path d="M32 15.2V50.0" stroke="{ink}" stroke-opacity="0.26" stroke-width="1.2"/>{lines}<path d="{leaf}" fill="{base}"/><path d="M43.8 24.4V37.2" stroke="{pale}" stroke-opacity="0.65" stroke-width="1.0" stroke-linecap="round"/>"#,
+        r#"{cover_shape}{left_page}{right_page}<path d="M32 15.2V50.0" stroke="{ink}" stroke-opacity="0.26" stroke-width="1.2"/>{lines}<path d="{leaf}" fill="{base}"/><path d="M43.8 24.4V37.2" stroke="{pale}" stroke-opacity="0.65" stroke-width="1.0" stroke-linecap="round"/>"#,
         ink = g.ink,
         base = g.base,
         pale = g.pale,
@@ -870,7 +853,6 @@ fn readest(p: &Palette) -> String {
     let o = &p.orange;
     let a = &p.amber;
     let defs = readest_defs(o, a);
-    let shadow = ground_shadow("rd", 32.0, 57.1, 21.5, 1.9, 0.22);
     let cover_rim = inner_top_rim("rdcov", READEST_COVER, &o.light, 0.36, 1.2, None);
     let cover_edge = subtle_contour_stroke("rdcov", READEST_COVER, &o.ink, 0.18, 0.40, 0.75, None);
     let block_edge = subtle_contour_stroke("rdblk", READEST_BLOCK, &a.deep, 0.16, 0.36, 0.65, None);
@@ -886,7 +868,7 @@ fn readest(p: &Palette) -> String {
     let turn_edge =
         subtle_contour_stroke("rdtp", READEST_TURN_PAGE, &a.deep, 0.20, 0.36, 0.66, None);
     format!(
-        r#"{defs}{shadow}<path d="{READEST_COVER}" fill="url(#rdcov)"/><g clip-path="url(#rdcovc)"><ellipse cx="32" cy="51.2" rx="5.6" ry="2.6" fill="url(#rdboss)"/><path d="M6.8 49.6H27.2M36.8 49.6H57.2" stroke="{coral}" stroke-opacity="0.18" stroke-width="0.7"/><path d="{RIBBON_CAST}" fill="{bark}" opacity="0.38"/></g>{cover_rim}{cover_edge}<path d="{READEST_BLOCK}" fill="url(#rdblk)"/><g clip-path="url(#rdblkc)"><path d="{READEST_BLOCK}" fill="url(#rdblks)"/><path d="{READEST_LEFT_PAGE}" fill="{espresso}" opacity="0.16" transform="translate(0 1.2)"/><path d="{READEST_RIGHT_BASE}" fill="{espresso}" opacity="0.16" transform="translate(0 1.2)"/><path d="{READEST_STACK_LINES}" fill="none" stroke="{umber}" stroke-opacity="0.38" stroke-width="0.92" stroke-linecap="round"/><path d="M32 18V50" stroke="{espresso}" stroke-opacity="0.28" stroke-width="1.2"/><path d="{RIBBON_CAST}" fill="{espresso}" opacity="0.24"/></g>{block_edge}<path d="{READEST_RIBBON}" fill="url(#rdrib)"/><g clip-path="url(#rdribc)"><path d="{READEST_RIBBON}" fill="url(#rdrsh)"/><path d="{RIBBON_TUCK}" fill="url(#rdrtop)"/></g>{ribbon_edge}<path d="{READEST_LEFT_PAGE}" fill="url(#rdlp)"/><g clip-path="url(#rdlpc)"><path d="{READEST_LEFT_PAGE}" fill="url(#rdgl)"/><path d="{READEST_LEFT_LINES}" fill="none" stroke="{ochre}" stroke-opacity="0.9" stroke-width="1.8" stroke-linecap="round"/></g>{left_rim}{left_edge}<path d="{READEST_RIGHT_BASE}" fill="url(#rdrb)"/><g clip-path="url(#rdrbc)"><path d="{READEST_PEEK_LINES}" fill="none" stroke="{ochre}" stroke-opacity="0.44" stroke-width="1.25" stroke-linecap="round"/><path d="{TURN_EDGE}" fill="url(#rdtse)"/><ellipse cx="43.2" cy="39.2" rx="11.2" ry="6.2" fill="url(#rdtsu)" transform="rotate(-14 43.2 39.2)"/></g>{base_rim}{base_edge}<path d="{READEST_TURN_PAGE}" fill="url(#rdtp)"/><g clip-path="url(#rdtpc)"><path d="{READEST_TURN_PAGE}" fill="url(#rdgr)"/><path d="{READEST_TURN_LINES}" fill="none" stroke="{ochre}" stroke-opacity="0.9" stroke-width="1.8" stroke-linecap="round"/></g>{turn_rim}{turn_edge}<path d="M32 17.2V45.6" stroke="{espresso}" stroke-opacity="0.28" stroke-width="0.9" stroke-linecap="round"/>"#,
+        r#"{defs}<path d="{READEST_COVER}" fill="url(#rdcov)"/><g clip-path="url(#rdcovc)"><ellipse cx="32" cy="51.2" rx="5.6" ry="2.6" fill="url(#rdboss)"/><path d="M6.8 49.6H27.2M36.8 49.6H57.2" stroke="{coral}" stroke-opacity="0.18" stroke-width="0.7"/><path d="{RIBBON_CAST}" fill="{bark}" opacity="0.38"/></g>{cover_rim}{cover_edge}<path d="{READEST_BLOCK}" fill="url(#rdblk)"/><g clip-path="url(#rdblkc)"><path d="{READEST_BLOCK}" fill="url(#rdblks)"/><path d="{READEST_LEFT_PAGE}" fill="{espresso}" opacity="0.16" transform="translate(0 1.2)"/><path d="{READEST_RIGHT_BASE}" fill="{espresso}" opacity="0.16" transform="translate(0 1.2)"/><path d="{READEST_STACK_LINES}" fill="none" stroke="{umber}" stroke-opacity="0.38" stroke-width="0.92" stroke-linecap="round"/><path d="M32 18V50" stroke="{espresso}" stroke-opacity="0.28" stroke-width="1.2"/><path d="{RIBBON_CAST}" fill="{espresso}" opacity="0.24"/></g>{block_edge}<path d="{READEST_RIBBON}" fill="url(#rdrib)"/><g clip-path="url(#rdribc)"><path d="{READEST_RIBBON}" fill="url(#rdrsh)"/><path d="{RIBBON_TUCK}" fill="url(#rdrtop)"/></g>{ribbon_edge}<path d="{READEST_LEFT_PAGE}" fill="url(#rdlp)"/><g clip-path="url(#rdlpc)"><path d="{READEST_LEFT_PAGE}" fill="url(#rdgl)"/><path d="{READEST_LEFT_LINES}" fill="none" stroke="{ochre}" stroke-opacity="0.9" stroke-width="1.8" stroke-linecap="round"/></g>{left_rim}{left_edge}<path d="{READEST_RIGHT_BASE}" fill="url(#rdrb)"/><g clip-path="url(#rdrbc)"><path d="{READEST_PEEK_LINES}" fill="none" stroke="{ochre}" stroke-opacity="0.44" stroke-width="1.25" stroke-linecap="round"/><path d="{TURN_EDGE}" fill="url(#rdtse)"/><ellipse cx="43.2" cy="39.2" rx="11.2" ry="6.2" fill="url(#rdtsu)" transform="rotate(-14 43.2 39.2)"/></g>{base_rim}{base_edge}<path d="{READEST_TURN_PAGE}" fill="url(#rdtp)"/><g clip-path="url(#rdtpc)"><path d="{READEST_TURN_PAGE}" fill="url(#rdgr)"/><path d="{READEST_TURN_LINES}" fill="none" stroke="{ochre}" stroke-opacity="0.9" stroke-width="1.8" stroke-linecap="round"/></g>{turn_rim}{turn_edge}<path d="M32 17.2V45.6" stroke="{espresso}" stroke-opacity="0.28" stroke-width="0.9" stroke-linecap="round"/>"#,
         coral = o.light,
         bark = o.ink,
         ochre = a.base,
@@ -920,7 +902,6 @@ fn zotero(p: &Palette) -> String {
         on_circle(32.0, 32.0, 26.0, 210.0),
     ];
     let hex = rounded_poly(&hex_pts, 4.2);
-    let shadow = ground_shadow("zo", 32.0, 58.5, 16.5, 1.9, 0.22);
     let badge_g = vgrad3("zoh", "#ffffff", gr::HI, gr::PAGE);
     let badge_rim = inner_top_rim("zoh", &hex, "#ffffff", 0.55, 1.6, None);
     let badge_cnt = subtle_contour_stroke("zoh", &hex, gr::DEEP, 0.14, 0.34, 0.85, None);
@@ -929,7 +910,7 @@ fn zotero(p: &Palette) -> String {
     let z_body = satin_shape("zoz", &z_mark, &pk.light, &pk.deep, &pk.ink);
     let diag_g = vgrad("zod", &pk.base, &pk.ink);
     format!(
-        r#"{badge_g}{clip}{diag_g}{shadow}<path d="{hex}" fill="url(#zoh)"/>{badge_rim}{badge_cnt}<path d="{z_mark}" fill="{gr_ink}" opacity="0.16" transform="translate(0 1.2)"/>{z_body}<g clip-path="url(#zoc)"><path d="{DIAG}" fill="url(#zod)" opacity="0.34"/><path d="M19.4 23.2H36.6M27.4 40.8H44.6" fill="none" stroke="{pk_ink}" stroke-opacity="0.22" stroke-width="0.9"/></g>"#,
+        r#"{badge_g}{clip}{diag_g}<path d="{hex}" fill="url(#zoh)"/>{badge_rim}{badge_cnt}<path d="{z_mark}" fill="{gr_ink}" opacity="0.16" transform="translate(0 1.2)"/>{z_body}<g clip-path="url(#zoc)"><path d="{DIAG}" fill="url(#zod)" opacity="0.34"/><path d="M19.4 23.2H36.6M27.4 40.8H44.6" fill="none" stroke="{pk_ink}" stroke-opacity="0.22" stroke-width="0.9"/></g>"#,
         gr_ink = gr::INK,
         pk_ink = pk.ink,
     )
@@ -937,7 +918,6 @@ fn zotero(p: &Palette) -> String {
 
 fn pdfarranger(p: &Palette) -> String {
     let pk = &p.pink;
-    let shadow = ground_shadow("pa", 32.0, 58.2, 20.5, 1.9, 0.20);
     let back_page = rr(8.6, 8.2, 30.0, 42.0, 5.0);
     let front_page = rr(25.2, 12.2, 30.0, 42.0, 5.0);
     let back_shape = satin_shape("pab", &back_page, &pk.light, &pk.deep, &pk.ink);
@@ -956,18 +936,17 @@ fn pdfarranger(p: &Palette) -> String {
     let bot_arrow = "M20.8 55.8A13.6 13.6 0 0 1 8.8 48.2M8.8 48.2L13.0 48.6M8.8 48.2L9.2 52.4";
     let arrows = line(top_arrow, &pk.base, 2.8, "round") + &line(bot_arrow, &pk.deep, 2.8, "round");
     format!(
-        r#"{shadow}<g transform="rotate(-9 23.6 29.2)">{back_shape}</g><g transform="rotate(8 40.2 33.2)"><path d="{front_page}" fill="{ink}" opacity="0.18" transform="translate(-1.2 1.2)"/>{front_shape}{header}{bars}</g>{arrows}"#,
+        r#"<g transform="rotate(-9 23.6 29.2)">{back_shape}</g><g transform="rotate(8 40.2 33.2)"><path d="{front_page}" fill="{ink}" opacity="0.18" transform="translate(-1.2 1.2)"/>{front_shape}{header}{bars}</g>{arrows}"#,
         ink = pk.ink,
     )
 }
 
 fn nextcloud(p: &Palette) -> String {
     let b = &p.blue;
-    let shadow = ground_shadow("nc", 32.0, 58.4, 18.5, 2.0, 0.22);
     let disc = sculpted_disc("nc", 25.5, [&b.light, &b.base, &b.deep], &b.ink);
     let ring_g = vgrad("ncr", "#ffffff", &b.pale);
     format!(
-        r#"{ring_g}{shadow}{disc}<g fill="none" stroke="{ink}" opacity="0.26" stroke-width="3.4" transform="translate(0 1.2)"><circle cx="16.5" cy="32" r="5.8"/><circle cx="32" cy="32" r="9.8"/><circle cx="47.5" cy="32" r="5.8"/></g><g fill="none" stroke="url(#ncr)" stroke-width="3.4"><circle cx="16.5" cy="32" r="5.8"/><circle cx="32" cy="32" r="9.8"/><circle cx="47.5" cy="32" r="5.8"/></g>"#,
+        r#"{ring_g}{disc}<g fill="none" stroke="{ink}" opacity="0.26" stroke-width="3.4" transform="translate(0 1.2)"><circle cx="16.5" cy="32" r="5.8"/><circle cx="32" cy="32" r="9.8"/><circle cx="47.5" cy="32" r="5.8"/></g><g fill="none" stroke="url(#ncr)" stroke-width="3.4"><circle cx="16.5" cy="32" r="5.8"/><circle cx="32" cy="32" r="9.8"/><circle cx="47.5" cy="32" r="5.8"/></g>"#,
         ink = b.ink,
     )
 }
@@ -996,7 +975,6 @@ const DROPBOX_FLAP_FR: &str =
 
 fn dropbox(p: &Palette) -> String {
     let blue = &p.blue;
-    let shadow = ground_shadow("db", 32.0, 57.0, 16.5, 1.9, 0.22);
     let base_body = rounded_poly(DROPBOX_BASE, 1.65);
     let base_clip = clip_def("dbbc", &base_body);
     let well_clip = clip_def("dbwc", DROPBOX_WELL);
@@ -1023,7 +1001,7 @@ fn dropbox(p: &Palette) -> String {
     }
     let (light, base, deep, ink) = (&blue.light, &blue.base, &blue.deep, &blue.ink);
     format!(
-        r##"{base_grad}{mid_grad}{front_grad}{base_clip}{well_clip}<defs><linearGradient id="dbwr" x1="0.15" y1="0" x2="0.85" y2="1"><stop offset="0%" stop-color="{deep}"/><stop offset="48%" stop-color="{base}"/><stop offset="100%" stop-color="{deep}"/></linearGradient><linearGradient id="dbwao" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{ink}" stop-opacity="0.56"/><stop offset="58%" stop-color="{ink}" stop-opacity="0"/></linearGradient></defs>{shadow}<path d="{base_body}" fill="url(#dbbl)"/><g clip-path="url(#dbbc)"><path d="{DROPBOX_BASE_RIGHT}" fill="{deep}"/><path d="{DROPBOX_BASE_RIGHT}" fill="{ink}" opacity="0.22"/><path d="{DROPBOX_SHADOW_LEFT}" fill="{ink}" opacity="0.26"/><path d="{DROPBOX_SHADOW_RIGHT}" fill="{ink}" opacity="0.32"/></g>{base_out}<path d="{DROPBOX_WELL}" fill="{ink}"/><g clip-path="url(#dbwc)"><path d="{DROPBOX_WELL_RIGHT}" fill="url(#dbwr)"/><path d="{DROPBOX_WELL}" fill="url(#dbwao)"/><path d="M32 17.4V33" stroke="{ink}" stroke-opacity="0.34" stroke-width="0.75"/></g><path d="{DROPBOX_FLAP_TL}" fill="{light}"/><path d="{DROPBOX_FLAP_TL}" fill="#ffffff" opacity="0.24"/><path d="{DROPBOX_FLAP_TR}" fill="url(#dbfl)"/><path d="{DROPBOX_FLAP_FL}" fill="url(#dbfl)"/><path d="{DROPBOX_FLAP_FL}" fill="#ffffff" opacity="0.13"/><path d="{DROPBOX_FLAP_FR}" fill="url(#dbfr)"/>{rims}{flap_out}"##
+        r##"{base_grad}{mid_grad}{front_grad}{base_clip}{well_clip}<defs><linearGradient id="dbwr" x1="0.15" y1="0" x2="0.85" y2="1"><stop offset="0%" stop-color="{deep}"/><stop offset="48%" stop-color="{base}"/><stop offset="100%" stop-color="{deep}"/></linearGradient><linearGradient id="dbwao" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{ink}" stop-opacity="0.56"/><stop offset="58%" stop-color="{ink}" stop-opacity="0"/></linearGradient></defs><path d="{base_body}" fill="url(#dbbl)"/><g clip-path="url(#dbbc)"><path d="{DROPBOX_BASE_RIGHT}" fill="{deep}"/><path d="{DROPBOX_BASE_RIGHT}" fill="{ink}" opacity="0.22"/><path d="{DROPBOX_SHADOW_LEFT}" fill="{ink}" opacity="0.26"/><path d="{DROPBOX_SHADOW_RIGHT}" fill="{ink}" opacity="0.32"/></g>{base_out}<path d="{DROPBOX_WELL}" fill="{ink}"/><g clip-path="url(#dbwc)"><path d="{DROPBOX_WELL_RIGHT}" fill="url(#dbwr)"/><path d="{DROPBOX_WELL}" fill="url(#dbwao)"/><path d="M32 17.4V33" stroke="{ink}" stroke-opacity="0.34" stroke-width="0.75"/></g><path d="{DROPBOX_FLAP_TL}" fill="{light}"/><path d="{DROPBOX_FLAP_TL}" fill="#ffffff" opacity="0.24"/><path d="{DROPBOX_FLAP_TR}" fill="url(#dbfl)"/><path d="{DROPBOX_FLAP_FL}" fill="url(#dbfl)"/><path d="{DROPBOX_FLAP_FL}" fill="#ffffff" opacity="0.13"/><path d="{DROPBOX_FLAP_FR}" fill="url(#dbfr)"/>{rims}{flap_out}"##
     )
 }
 
@@ -1044,12 +1022,11 @@ const MEGA_PEAKS: &[(f64, f64)] = &[
 
 fn mega(p: &Palette) -> String {
     let pk = &p.pink;
-    let shadow = ground_shadow("mg", 32.0, 58.2, 18.5, 2.0, 0.22);
     let disc = sculpted_disc("mg", 25.5, [&pk.light, &pk.base, &pk.deep], &pk.ink);
     let peaks = rounded_poly(MEGA_PEAKS, 0.7);
     let mark_g = vgrad("mgm", "#ffffff", &pk.pale);
     format!(
-        r#"{mark_g}{shadow}{disc}<circle cx="32" cy="32" r="21.0" fill="{ink}" opacity="0.11"/><path d="{peaks}" fill="{ink}" opacity="0.24" transform="translate(0 1.2)"/><path d="{peaks}" fill="url(#mgm)"/>"#,
+        r#"{mark_g}{disc}<circle cx="32" cy="32" r="21.0" fill="{ink}" opacity="0.11"/><path d="{peaks}" fill="{ink}" opacity="0.24" transform="translate(0 1.2)"/><path d="{peaks}" fill="url(#mgm)"/>"#,
         ink = pk.ink,
     )
 }
@@ -1057,7 +1034,6 @@ fn mega(p: &Palette) -> String {
 fn syncthing(p: &Palette) -> String {
     let t = &p.teal;
     let b = &p.blue;
-    let shadow = ground_shadow("st", 32.0, 58.2, 18.5, 2.0, 0.22);
     let disc = sculpted_disc("st", 25.5, [&t.light, &b.base, &b.deep], &b.ink);
     let hub = (34.4, 34.4);
     let outer_nodes = [
@@ -1081,7 +1057,7 @@ fn syncthing(p: &Palette) -> String {
     let node_g = radial_grad("stn", ["#ffffff", &t.pale, &t.light]);
     let spoke_el = line(&spokes, "#ffffff", 2.6, "round");
     format!(
-        r#"{node_g}{shadow}{disc}<circle cx="32" cy="32" r="16.8" fill="none" stroke="{pale}" stroke-opacity="0.86" stroke-width="2.6"/><g opacity="0.22" transform="translate(0 0.9)">{spoke_sh}</g>{spoke_el}{dots}<circle cx="34.4" cy="35.3" r="4.3" fill="{ink}" opacity="0.26"/><circle cx="34.4" cy="34.4" r="4.3" fill="url(#stn)"/>"#,
+        r#"{node_g}{disc}<circle cx="32" cy="32" r="16.8" fill="none" stroke="{pale}" stroke-opacity="0.86" stroke-width="2.6"/><g opacity="0.22" transform="translate(0 0.9)">{spoke_sh}</g>{spoke_el}{dots}<circle cx="34.4" cy="35.3" r="4.3" fill="{ink}" opacity="0.26"/><circle cx="34.4" cy="34.4" r="4.3" fill="url(#stn)"/>"#,
         pale = t.pale,
         spoke_sh = line(&spokes, &b.ink, 2.6, "round"),
         ink = b.ink,
@@ -1104,7 +1080,6 @@ fn chevron_ribbon(dy: f64) -> String {
 
 fn todoist(p: &Palette) -> String {
     let pk = &p.pink;
-    let shadow = ground_shadow("td", 32.0, 58.2, 18.0, 1.9, 0.22);
     let specs: [(&str, f64, &str, &str); 3] = [
         ("td1", 0.0, &pk.pale, &pk.base),
         ("td2", 12.8, &pk.light, &pk.base),
@@ -1115,13 +1090,12 @@ fn todoist(p: &Palette) -> String {
         let path = chevron_ribbon(dy);
         ribbons.push_str(&satin_shape(id, &path, top, bot, &pk.ink));
     }
-    shadow + &ribbons
+    ribbons
 }
 
 fn planify(p: &Palette) -> String {
     let t = &p.teal;
     let b = &p.blue;
-    let shadow = ground_shadow("pl", 32.0, 58.2, 18.5, 2.0, 0.22);
     let disc = sculpted_disc("pl", 25.5, [&t.light, &b.base, &b.deep], &b.ink);
     let arc = arc_band(32.0, 32.0, 18.4, 3.4, -82.0, 196.0);
     let arc_g = dgrad("pla", "#ffffff", &t.pale);
@@ -1129,7 +1103,7 @@ fn planify(p: &Palette) -> String {
     let check_drop = line(check, &b.ink, 5.2, "round");
     let check_mark = line(check, "#ffffff", 5.2, "round");
     format!(
-        r#"{arc_g}{shadow}{disc}<circle cx="32" cy="32" r="18.4" fill="none" stroke="{pale}" stroke-opacity="0.28" stroke-width="2.4"/><path d="{arc}" fill="url(#pla)" opacity="0.92"/><g opacity="0.26" transform="translate(0 1.2)">{check_drop}</g>{check_mark}"#,
+        r#"{arc_g}{disc}<circle cx="32" cy="32" r="18.4" fill="none" stroke="{pale}" stroke-opacity="0.28" stroke-width="2.4"/><path d="{arc}" fill="url(#pla)" opacity="0.92"/><g opacity="0.26" transform="translate(0 1.2)">{check_drop}</g>{check_mark}"#,
         pale = t.pale,
     )
 }
@@ -1137,7 +1111,6 @@ fn planify(p: &Palette) -> String {
 fn texstudio(p: &Palette) -> String {
     let v = &p.violet;
     let b = &p.blue;
-    let shadow = ground_shadow("tx", 32.0, 58.4, 20.5, 2.0, 0.20);
     let page = rr(6.4, 6.4, 51.2, 51.2, 10.0);
     let clip = clip_def("txc", &page);
     let sheet = satin_shape("txp", &page, "#ffffff", &v.page, &v.deep);
@@ -1159,7 +1132,7 @@ fn texstudio(p: &Palette) -> String {
         + &fill(&rr(41.2, 37.2, 6.4, 2.4, 1.2), &b.light)
         + &fill(&rr(41.2, 47.4, 6.4, 2.4, 1.2), &v.light);
     format!(
-        r#"{clip}{curve_g}{shadow}{sheet}<g clip-path="url(#txc)"><g opacity="0.52">{grid}</g>{bars}<g opacity="0.18" transform="translate(0 1.2)">{curve_sh}</g><path d="{curve}" fill="none" stroke="url(#txk)" stroke-width="5.2" stroke-linecap="round"/><circle cx="43.8" cy="16.4" r="3.0" fill="{b_light}"/><circle cx="20.2" cy="47.6" r="3.0" fill="{v_deep}"/></g>"#,
+        r#"{clip}{curve_g}{sheet}<g clip-path="url(#txc)"><g opacity="0.52">{grid}</g>{bars}<g opacity="0.18" transform="translate(0 1.2)">{curve_sh}</g><path d="{curve}" fill="none" stroke="url(#txk)" stroke-width="5.2" stroke-linecap="round"/><circle cx="43.8" cy="16.4" r="3.0" fill="{b_light}"/><circle cx="20.2" cy="47.6" r="3.0" fill="{v_deep}"/></g>"#,
         curve_sh = line(curve, &v.ink, 5.2, "round"),
         b_light = b.light,
         v_deep = v.deep,
@@ -1170,7 +1143,6 @@ fn skrooge(p: &Palette) -> String {
     const BARS: &str = "M19.2 29.1H36.8M19.2 34.9H35.0";
     let a = &p.amber;
     let o = &p.orange;
-    let shadow = ground_shadow("sk", 32.0, 58.2, 18.5, 2.0, 0.22);
     let coin = sculpted_disc("sk", 25.5, [&a.pale, &a.light, &a.base], &a.deep);
     let face_g = radial_grad("skf", [&a.pale, &a.fold, &a.light]);
     let upper = on_circle(34.4, 32.0, 11.5, -42.0);
@@ -1189,7 +1161,7 @@ fn skrooge(p: &Palette) -> String {
     );
     let (pale, deep, ink) = (&a.pale, &a.deep, &a.ink);
     format!(
-        r#"{face_g}{bronze_g}{shadow}{coin}<circle cx="32" cy="32" r="20.6" fill="url(#skf)"/><circle cx="32" cy="32" r="20.6" fill="none" stroke="{deep}" stroke-opacity="0.34" stroke-width="1.1"/><circle cx="32" cy="32" r="19.8" fill="none" stroke="{pale}" stroke-opacity="0.56" stroke-width="0.9"/><g fill="none" stroke="{ink}" stroke-opacity="0.24" stroke-linecap="round" transform="translate(0 1.0)"><path d="{c_arc}" stroke-width="4"/><path d="{BARS}" stroke-width="3"/></g><g fill="none" stroke="{pale}" stroke-opacity="0.72" stroke-linecap="round" transform="translate(0 -0.8)"><path d="{c_arc}" stroke-width="4"/><path d="{BARS}" stroke-width="3"/></g><g fill="none" stroke="url(#ske)" stroke-linecap="round"><path d="{c_arc}" stroke-width="4"/><path d="{BARS}" stroke-width="3"/></g>"#
+        r#"{face_g}{bronze_g}{coin}<circle cx="32" cy="32" r="20.6" fill="url(#skf)"/><circle cx="32" cy="32" r="20.6" fill="none" stroke="{deep}" stroke-opacity="0.34" stroke-width="1.1"/><circle cx="32" cy="32" r="19.8" fill="none" stroke="{pale}" stroke-opacity="0.56" stroke-width="0.9"/><g fill="none" stroke="{ink}" stroke-opacity="0.24" stroke-linecap="round" transform="translate(0 1.0)"><path d="{c_arc}" stroke-width="4"/><path d="{BARS}" stroke-width="3"/></g><g fill="none" stroke="{pale}" stroke-opacity="0.72" stroke-linecap="round" transform="translate(0 -0.8)"><path d="{c_arc}" stroke-width="4"/><path d="{BARS}" stroke-width="3"/></g><g fill="none" stroke="url(#ske)" stroke-linecap="round"><path d="{c_arc}" stroke-width="4"/><path d="{BARS}" stroke-width="3"/></g>"#
     )
 }
 
@@ -1210,7 +1182,6 @@ const HOMEBANK_HOUSE: &[(f64, f64)] = &[
 fn homebank(p: &Palette) -> String {
     let a = &p.amber;
     let o = &p.orange;
-    let shadow = ground_shadow("hb", 32.0, 58.2, 18.5, 2.0, 0.22);
     let ring = sculpted_disc("hbo", 25.5, [&a.light, &o.light, &o.base], &o.deep);
     let disc = circ(32.0, 32.0, 19.2);
     let disc_clip = clip_def("hbdc", &disc);
@@ -1221,14 +1192,13 @@ fn homebank(p: &Palette) -> String {
     let house_grad = vgrad("hbh", gr::MID_DARK, gr::INK);
     let (ring_accent, dark_ink, door_tint) = (&o.base, gr::INK, gr::LIGHT);
     format!(
-        r#"{disc_clip}{disc_grad}{house_grad}{shadow}{ring}<g clip-path="url(#hbdc)"><path d="{disc}" fill="url(#hbd)"/><circle cx="32" cy="33.0" r="19.2" fill="none" stroke="{dark_ink}" stroke-opacity="0.14" stroke-width="1.6"/></g><circle cx="32" cy="32" r="19.2" fill="none" stroke="{ring_accent}" stroke-opacity="0.30" stroke-width="0.9"/><path d="{house}{plinth}" fill="{dark_ink}" opacity="0.18" transform="translate(0 1.2)"/><path d="{house}{plinth}" fill="url(#hbh)"/><path d="{doorway}" fill="{door_tint}" opacity="0.24"/>"#
+        r#"{disc_clip}{disc_grad}{house_grad}{ring}<g clip-path="url(#hbdc)"><path d="{disc}" fill="url(#hbd)"/><circle cx="32" cy="33.0" r="19.2" fill="none" stroke="{dark_ink}" stroke-opacity="0.14" stroke-width="1.6"/></g><circle cx="32" cy="32" r="19.2" fill="none" stroke="{ring_accent}" stroke-opacity="0.30" stroke-width="0.9"/><path d="{house}{plinth}" fill="{dark_ink}" opacity="0.18" transform="translate(0 1.2)"/><path d="{house}{plinth}" fill="url(#hbh)"/><path d="{doorway}" fill="{door_tint}" opacity="0.24"/>"#
     )
 }
 
 fn draw_io(p: &Palette) -> String {
     let o = &p.orange;
     let a = &p.amber;
-    let shadow = ground_shadow("dr", 32.0, 58.2, 22.0, 1.9, 0.20);
     let pipes = "M32.0 23.0V32.0M17.2 40.5V32.0H46.8V40.5";
     let pipe_drop = line(pipes, gr::INK, 4.4, "round");
     let pipe_body = line(pipes, gr::BASE, 4.4, "round");
@@ -1242,7 +1212,7 @@ fn draw_io(p: &Palette) -> String {
     let hub_g = silver_metal("drh");
     let badge = fill(&rr(25.2, 14.0, 13.6, 3.4, 1.7), &o.pale);
     format!(
-        r#"{hub_g}{shadow}<g opacity="0.22" transform="translate(0 1.0)">{pipe_drop}</g>{pipe_body}<g opacity="0.55" transform="translate(0 -0.7)">{pipe_glint}</g><circle cx="32" cy="32" r="3.4" fill="url(#drh)" stroke="{ink}" stroke-opacity="0.26" stroke-width="0.7"/>{parent_shape}{badge}{left_shape}{right_shape}"#,
+        r#"{hub_g}<g opacity="0.22" transform="translate(0 1.0)">{pipe_drop}</g>{pipe_body}<g opacity="0.55" transform="translate(0 -0.7)">{pipe_glint}</g><circle cx="32" cy="32" r="3.4" fill="url(#drh)" stroke="{ink}" stroke-opacity="0.26" stroke-width="0.7"/>{parent_shape}{badge}{left_shape}{right_shape}"#,
         ink = gr::INK,
     )
 }
