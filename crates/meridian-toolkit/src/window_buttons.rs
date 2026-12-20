@@ -3,7 +3,10 @@
 
 use crate::i18n::tr;
 use meridian_motion::Spring;
-use meridian_style::window_buttons::{AT_REST, FILL, REACH_ACROSS, RIM, ROW, SYMBOL, UNFOCUSED};
+use meridian_style::window_buttons::{
+    AT_REST, ButtonColors, CLOSE, FILL, MAXIMIZE, MINIMIZE, REACH_ACROSS, RIM, ROW, SYMBOL,
+    UNFOCUSED,
+};
 pub(crate) use meridian_style::window_buttons::{CIRCLE, SPACING};
 use meridian_style::{Color, Tier};
 
@@ -54,23 +57,7 @@ pub(crate) fn window_buttons_sink<M: Clone>(
     let shown = buttons.iter().filter(|&&button| {
         button != WindowButton::Maximize || !state.no_maximize || state.maximized
     });
-    let at_rest = if state.active { AT_REST } else { UNFOCUSED };
-    let circles = shown.map(|&button| {
-        let (name, called) = match button {
-            WindowButton::Minimize => ("window-minimize-symbolic", tr!("minimize")),
-            WindowButton::Maximize if state.maximized => {
-                ("window-restore-symbolic", tr!("restore"))
-            }
-            WindowButton::Maximize => ("window-maximize-symbolic", tr!("maximize")),
-            WindowButton::Close => ("window-close-symbolic", tr!("close")),
-        };
-        let circle = circle(name, called, at_rest, backdrop);
-        match button {
-            WindowButton::Minimize => circle.on_press_window(WindowControl::Minimize),
-            WindowButton::Maximize => circle.on_press_window(WindowControl::Maximize),
-            WindowButton::Close => closing(circle, close.clone()),
-        }
-    });
+    let circles = shown.map(|&button| window_button(button, state, close, backdrop));
     let buttons: View<M> = row(circles)
         .spacing(SPACING)
         .input_overflow()
@@ -78,7 +65,7 @@ pub(crate) fn window_buttons_sink<M: Clone>(
         .into();
     match backdrop {
         Backdrop::Floating => buttons.styled(|look, style| {
-            let fg = if style.app_glass() {
+            let fg = if !style.colored_window_buttons && style.app_glass() {
                 crate::view::widget::material::surface_glass(style, Tier::Bar).foreground
             } else {
                 style.floating.foreground
@@ -86,7 +73,7 @@ pub(crate) fn window_buttons_sink<M: Clone>(
             look.foreground = Some(Paint::Color(fg));
         }),
         Backdrop::Page(bg) => buttons.styled(move |look, style| {
-            look.foreground = if style.app_glass() {
+            look.foreground = if !style.colored_window_buttons && style.app_glass() {
                 Some(Paint::Color(
                     crate::view::widget::material::surface_glass(style, Tier::Bar).foreground,
                 ))
@@ -130,18 +117,63 @@ pub(crate) fn contrast_ink_on(backdrop: Color, style: &meridian_style::Style) ->
 
 #[track_caller]
 pub(crate) fn close_button_sink<M: Clone>(close: Sink<M>) -> View<M> {
-    closing(
-        circle(
-            "window-close-symbolic",
-            tr!("close"),
-            AT_REST,
-            Backdrop::Flat(None),
-        ),
-        close,
-    )
+    let circle = base_circle("window-close-symbolic", tr!("close"))
+        .foreground(Paint::Foreground(AT_REST))
+        .background(Paint::Foreground(FILL))
+        .border(1.0, Paint::Foreground(RIM))
+        .hover_background(paint::DESTRUCTIVE)
+        .pressed_background(paint::DESTRUCTIVE)
+        .hover_foreground(paint::ON_DESTRUCTIVE);
+    close.attach_press(circle)
 }
 
-fn style_circle(look: &mut Look, style: &meridian_style::Style, backdrop: Backdrop) {
+fn button_colors(button: WindowButton) -> ButtonColors {
+    match button {
+        WindowButton::Close => CLOSE,
+        WindowButton::Minimize => MINIMIZE,
+        WindowButton::Maximize => MAXIMIZE,
+    }
+}
+
+fn style_colored_button(
+    look: &mut Look,
+    style: &meridian_style::Style,
+    button: WindowButton,
+    active: bool,
+    backdrop: Backdrop,
+) {
+    let colors = button_colors(button);
+    look.glass = None;
+    look.hovered = Some(colors.fill.into());
+    look.pressed = Some(colors.pressed.into());
+    look.hovered_foreground = Some(Paint::Color(colors.ink_hover));
+    look.box_shadow = (matches!(backdrop, Backdrop::Floating) && style.shadows_enabled)
+        .then(|| crate::controls::cast(style.shadows.bar));
+    if active {
+        look.fill = Some(colors.fill.into());
+        look.border = Some((1.0, Paint::Color(colors.rim)));
+        look.hovered_border = None;
+        look.foreground = Some(Paint::Color(colors.ink_rest));
+    } else {
+        if matches!(backdrop, Backdrop::Floating) {
+            look.fill = Some(style.floating.background.into());
+            look.border = Some((1.0, style.floating.rim.into()));
+        } else {
+            look.fill = Some(Paint::Foreground(FILL).into());
+            look.border = Some((1.0, Paint::Foreground(RIM)));
+        }
+        look.hovered_border = Some((1.0, Paint::Color(colors.rim)));
+        look.foreground = Some(Paint::Foreground(UNFOCUSED));
+    }
+}
+
+fn style_neutral_button(
+    look: &mut Look,
+    style: &meridian_style::Style,
+    button: WindowButton,
+    active: bool,
+    backdrop: Backdrop,
+) {
     if !matches!(backdrop, Backdrop::Flat(_)) && style.app_glass() {
         let glass = crate::view::widget::material::surface_glass(style, Tier::Bar);
         look.glass = Some(Glass::for_tier(style, Tier::Bar));
@@ -161,15 +193,24 @@ fn style_circle(look: &mut Look, style: &meridian_style::Style, backdrop: Backdr
         look.border = Some((1.0, Paint::Foreground(RIM)));
         look.box_shadow = None;
     }
+    look.hovered_border = None;
+    look.foreground = Some(Paint::Foreground(if active { AT_REST } else { UNFOCUSED }));
+    if button == WindowButton::Close {
+        look.hovered = Some(style.destructive.background.into());
+        look.pressed = Some(style.destructive.background.into());
+        look.hovered_foreground = Some(Paint::Color(style.destructive.foreground));
+    } else {
+        look.hovered = None;
+        look.pressed = None;
+        look.hovered_foreground = Some(Paint::Foreground(1.0));
+    }
 }
 
 #[track_caller]
-fn circle<M>(name: &'static str, called: String, at_rest: f32, backdrop: Backdrop) -> View<M> {
-    let base: View<M> = crate::overlay![icon(name, SYMBOL).align(Align::Center, Align::Center)]
+fn base_circle<M>(name: &'static str, called: String) -> View<M> {
+    crate::overlay![icon(name, SYMBOL).align(Align::Center, Align::Center)]
         .min_size(CIRCLE, CIRCLE)
         .radius(CIRCLE / 2.0)
-        .foreground(Paint::Foreground(at_rest))
-        .hover_foreground(Paint::Foreground(1.0))
         .color_transition(Spring::QUICK)
         .press_scale()
         .hit_slop(Insets {
@@ -181,22 +222,33 @@ fn circle<M>(name: &'static str, called: String, at_rest: f32, backdrop: Backdro
         .accessible_name(called)
         .align(Align::Center, Align::Center)
         .key(name)
-        .into();
-    match backdrop {
-        Backdrop::Flat(_) => base
-            .background(Paint::Foreground(FILL))
-            .border(1.0, Paint::Foreground(RIM)),
-        Backdrop::Page(_) | Backdrop::Floating => {
-            base.styled(move |look, style| style_circle(look, style, backdrop))
-        }
-    }
+        .into()
 }
 
-fn closing<M: Clone>(circle: View<M>, close: Sink<M>) -> View<M> {
-    close.attach_press(
-        circle
-            .hover_background(paint::DESTRUCTIVE)
-            .pressed_background(paint::DESTRUCTIVE)
-            .hover_foreground(paint::ON_DESTRUCTIVE),
-    )
+#[track_caller]
+fn window_button<M: Clone>(
+    button: WindowButton,
+    state: WindowState,
+    close: &Sink<M>,
+    backdrop: Backdrop,
+) -> View<M> {
+    let (name, called) = match button {
+        WindowButton::Minimize => ("window-minimize-symbolic", tr!("minimize")),
+        WindowButton::Maximize if state.maximized => ("window-restore-symbolic", tr!("restore")),
+        WindowButton::Maximize => ("window-maximize-symbolic", tr!("maximize")),
+        WindowButton::Close => ("window-close-symbolic", tr!("close")),
+    };
+    let active = state.active;
+    let circle = base_circle(name, called).styled(move |look, style| {
+        if style.colored_window_buttons {
+            style_colored_button(look, style, button, active, backdrop);
+        } else {
+            style_neutral_button(look, style, button, active, backdrop);
+        }
+    });
+    match button {
+        WindowButton::Minimize => circle.on_press_window(WindowControl::Minimize),
+        WindowButton::Maximize => circle.on_press_window(WindowControl::Maximize),
+        WindowButton::Close => close.clone().attach_press(circle),
+    }
 }

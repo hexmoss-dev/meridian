@@ -677,6 +677,7 @@ pub(crate) struct Look {
     pub(crate) radii: [f32; 4],
     pub(crate) corner_scale: Option<CornerScaling>,
     pub(crate) border: Option<(f32, Paint)>,
+    pub(crate) hovered_border: Option<(f32, Paint)>,
     pub(crate) drop_border: Option<(f32, Paint)>,
     pub(crate) opacity: f32,
     pub(crate) glass: Option<Glass>,
@@ -746,6 +747,7 @@ impl Look {
         radii: [0.0; 4],
         corner_scale: None,
         border: None,
+        hovered_border: None,
         drop_border: None,
         opacity: 1.0,
         glass: None,
@@ -1257,6 +1259,9 @@ impl Look {
         }
         self.border = self
             .border
+            .map(|(width, paint)| (width, paint.in_style(style)));
+        self.hovered_border = self
+            .hovered_border
             .map(|(width, paint)| (width, paint.in_style(style)));
         self.drop_border = self
             .drop_border

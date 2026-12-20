@@ -72,6 +72,7 @@ fn has_box_paint(look: &Look) -> bool {
         || look.drop_fill.is_some()
         || look.focused.is_some()
         || look.border.is_some()
+        || look.hovered_border.is_some()
         || look.drop_border.is_some()
         || look.glass.is_some()
         || look.held_lens.is_some()
@@ -439,6 +440,10 @@ pub(super) fn background(
     let border = look
         .drop_border
         .filter(|_| touched.taking)
+        .or_else(|| {
+            look.hovered_border
+                .filter(|_| rimmed && (touched.hovered || touched.pressed))
+        })
         .or_else(|| look.border.filter(|_| rimmed));
     let fill = active_fill(look, touched);
     if fill.is_none() && border.is_none() {

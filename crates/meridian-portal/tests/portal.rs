@@ -327,6 +327,10 @@ mod settings {
         );
         assert_eq!(get::<bool>(&appearance["simple-corners"]), Some(false));
         assert_eq!(get::<bool>(&appearance["floating-sidebar"]), Some(true));
+        assert_eq!(
+            get::<bool>(&appearance["colored-window-buttons"]),
+            Some(true)
+        );
         let glass = &namespaces["io.github.meridian_de.glass"];
         assert_eq!(get::<bool>(&glass["apps"]), Some(false));
         assert_eq!(get::<bool>(&glass["sidebar-glass"]), Some(false));
@@ -400,6 +404,19 @@ mod settings {
                 })
             };
             has("apps", true) && has("sidebar-glass", true)
+        });
+        portal.appearance(|appearance| appearance.colored_window_buttons = false);
+        wait_until("colored-window-buttons signalled", || {
+            heard.snapshot().iter().any(|(_, message)| {
+                message
+                    .body()
+                    .deserialize::<(String, String, OwnedValue)>()
+                    .is_ok_and(|(namespace, key, val)| {
+                        namespace == "io.github.meridian_de.appearance"
+                            && key == "colored-window-buttons"
+                            && get::<bool>(&val) == Some(false)
+                    })
+            })
         });
     }
 

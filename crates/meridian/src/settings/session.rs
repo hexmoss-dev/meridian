@@ -226,6 +226,7 @@ impl Store {
             look.accent = meridian_accent::of(&appearance, &config.get());
             look.corner_scale = appearance.corners.scale();
             look.simple_corners = appearance.simple_corners;
+            look.colored_window_buttons = appearance.colored_window_buttons;
         }
         if let Some(config) = &self.config {
             let themes = config.get::<meridian_config::groups::Themes>();
@@ -545,6 +546,19 @@ mod tests {
         assert_eq!(read(Style::Light, false), (false, false, false));
         assert_eq!(read(Style::Light, true), (false, true, true));
         assert_eq!(read(Style::Dark, false), (true, false, true));
+    }
+
+    #[test]
+    fn colored_window_buttons_follows_the_appearance_file() {
+        use meridian_config::groups::Appearance;
+        let default = read_configured(|_| {});
+        assert!(default.look.colored_window_buttons);
+        let opted_out = read_configured(|config| {
+            config
+                .update(|appearance: &mut Appearance| appearance.colored_window_buttons = false)
+                .expect("appearance written");
+        });
+        assert!(!opted_out.look.colored_window_buttons);
     }
 
     #[test]

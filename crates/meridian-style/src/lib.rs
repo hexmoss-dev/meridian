@@ -272,6 +272,9 @@ pub struct Choices {
     /// Whether sidebars float inset from window edges (`true`) or dock flush
     /// full-height against the window edge (`false`).
     pub floating_sidebar: bool,
+    /// Whether window titlebar buttons use red, yellow, and green fills
+    /// (`true`) or neutral circles (`false`).
+    pub colored_window_buttons: bool,
 }
 
 impl Choices {
@@ -301,6 +304,7 @@ impl Choices {
             density: Density::Default,
             inline_submenus: false,
             floating_sidebar: true,
+            colored_window_buttons: true,
             ..self
         }
     }
@@ -327,6 +331,7 @@ impl Default for Choices {
             density: Density::Default,
             inline_submenus: false,
             floating_sidebar: true,
+            colored_window_buttons: true,
         }
     }
 }
@@ -473,6 +478,8 @@ impl WindowShadow {
 /// Meridian draws: small circles in a row, each showing its symbol dimly
 /// until the pointer is over it.
 pub mod window_buttons {
+    use super::{Color, rgb};
+
     /// A button: this wide, its symbol this large, and this far from the
     /// next.
     pub const CIRCLE: f32 = 14.0;
@@ -490,6 +497,42 @@ pub mod window_buttons {
     pub const UNFOCUSED: f32 = 0.3;
     pub const FILL: f32 = 0.2;
     pub const RIM: f32 = 0.15;
+
+    /// Colors for one window control button in colored mode: its fill at rest
+    /// and while pressed, its 1 px darkening edge rim, and its symbol ink at
+    /// rest and under the pointer or pressed.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct ButtonColors {
+        pub fill: Color,
+        pub pressed: Color,
+        pub rim: Color,
+        pub ink_rest: Color,
+        pub ink_hover: Color,
+    }
+
+    pub const CLOSE: ButtonColors = ButtonColors {
+        fill: rgb(0xff5f57, 1.0),
+        pressed: rgb(0xe0443e, 1.0),
+        rim: rgb(0xb8251e, 0.45),
+        ink_rest: rgb(0x4d0000, 0.52),
+        ink_hover: rgb(0x4d0000, 0.90),
+    };
+
+    pub const MINIMIZE: ButtonColors = ButtonColors {
+        fill: rgb(0xfebc2e, 1.0),
+        pressed: rgb(0xe09f18, 1.0),
+        rim: rgb(0xb87b06, 0.45),
+        ink_rest: rgb(0x5a2d00, 0.52),
+        ink_hover: rgb(0x5a2d00, 0.90),
+    };
+
+    pub const MAXIMIZE: ButtonColors = ButtonColors {
+        fill: rgb(0x28c840, 1.0),
+        pressed: rgb(0x1da933, 1.0),
+        rim: rgb(0x128624, 0.45),
+        ink_rest: rgb(0x003d0a, 0.52),
+        ink_hover: rgb(0x003d0a, 0.90),
+    };
 }
 
 /// One of the named colors: a fill, what goes on it, the color as it
@@ -674,6 +717,9 @@ pub struct Style {
     /// Whether sidebars float inset from window edges (`true`) or dock flush
     /// full-height against the window edge (`false`).
     pub floating_sidebar: bool,
+    /// Whether window titlebar buttons use red, yellow, and green fills
+    /// (`true`) or neutral circles (`false`).
+    pub colored_window_buttons: bool,
     glass_apps: bool,
     glass_sidebar: bool,
     glass_clarity: f32,
@@ -791,6 +837,7 @@ impl Style {
             density: choices.density,
             inline_submenus: choices.inline_submenus,
             floating_sidebar: choices.floating_sidebar,
+            colored_window_buttons: choices.colored_window_buttons,
         }
     }
 
@@ -1618,6 +1665,80 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn colored_window_buttons_tokens_keep_legible_contrast_and_darkening_rims() {
+        assert!(Choices::default().colored_window_buttons);
+        assert!(Style::new(Choices::default()).colored_window_buttons);
+        assert!(
+            !Style::new(Choices {
+                colored_window_buttons: false,
+                ..Choices::default()
+            })
+            .colored_window_buttons
+        );
+
+        let luminance = |c: Color| {
+            let linear = |v: f32| {
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(c[0]) + 0.7152 * linear(c[1]) + 0.0722 * linear(c[2])
+        };
+
+        for (name, tokens) in [
+            ("close", window_buttons::CLOSE),
+            ("minimize", window_buttons::MINIMIZE),
+            ("maximize", window_buttons::MAXIMIZE),
+        ] {
+            let rest_ink = composite_over(tokens.ink_rest, tokens.fill);
+            let hover_ink = composite_over(tokens.ink_hover, tokens.fill);
+            let press_ink = composite_over(tokens.ink_hover, tokens.pressed);
+            let rim_over_fill = composite_over(tokens.rim, tokens.fill);
+            let rim_over_pressed = composite_over(tokens.rim, tokens.pressed);
+
+            assert!(
+                tokens.ink_rest[3] >= 0.45 && tokens.ink_rest[3] <= 0.55,
+                "{name}: rest ink alpha {}",
+                tokens.ink_rest[3]
+            );
+            assert!(
+                tokens.ink_hover[3] >= 0.85 && tokens.ink_hover[3] <= 0.92,
+                "{name}: hover ink alpha {}",
+                tokens.ink_hover[3]
+            );
+            assert!(
+                contrast_ratio(rest_ink, tokens.fill) >= 2.0,
+                "{name}: rest glyph contrast {}",
+                contrast_ratio(rest_ink, tokens.fill)
+            );
+            assert!(
+                contrast_ratio(hover_ink, tokens.fill) >= 4.5,
+                "{name}: hover glyph contrast {}",
+                contrast_ratio(hover_ink, tokens.fill)
+            );
+            assert!(
+                contrast_ratio(press_ink, tokens.pressed) >= 3.0,
+                "{name}: pressed glyph contrast {}",
+                contrast_ratio(press_ink, tokens.pressed)
+            );
+            assert!(
+                luminance(tokens.pressed) < luminance(tokens.fill),
+                "{name}: pressed fill must deepen"
+            );
+            assert!(
+                luminance(rim_over_fill) < luminance(tokens.fill),
+                "{name}: rim must darken fill edge"
+            );
+            assert!(
+                luminance(rim_over_pressed) < luminance(tokens.pressed),
+                "{name}: rim must darken pressed edge"
+            );
         }
     }
 }
