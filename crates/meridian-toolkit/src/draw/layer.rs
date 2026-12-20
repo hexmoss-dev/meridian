@@ -36,6 +36,7 @@ impl Drawing<'_> {
         drawn: bool,
         children: &mut Vec<NodeId>,
     ) {
+        raise_dragged_children(node, children);
         if node.touched.focused && !node.look.ringless {
             let ring = self.focus_ring_node(node, whole);
             let was_ring = node.sent.ring.as_ref().map(|(id, _)| *id);
@@ -118,17 +119,67 @@ impl Drawing<'_> {
     }
 
     fn own<M>(&mut self, node: &mut Node<M>, drawn: bool, ids: &mut Vec<NodeId>) -> usize {
-        let (look, place) = (&node.look, node.place);
-        let spring = look
-            .spring
-            .filter(|_| !(look.held_instant && self.held))
-            .or(self.transition);
+        if node.sent.lens_flight == crate::lens::LensFlight::Armed
+            && (self.mode.reduced_motion || node.touched.held || node.touched.lens_drag_x.is_some())
+        {
+            node.sent.lens_flight = crate::lens::LensFlight::Idle;
+        }
         let whole = Rect {
             x: 0.0,
             y: 0.0,
-            width: place.width,
-            height: place.height,
+            width: node.place.width,
+            height: node.place.height,
         };
+        let spring = node
+            .look
+            .spring
+            .filter(|_| !(node.look.held_instant && self.held))
+            .or(self.transition);
+        let (glass, shadow, background, inset) = self.own_visuals(node, whole);
+        // An inset shadow goes over the fill, as CSS draws it. An outer one
+        // only shows outside the view, so it goes over the view's glass,
+        // which blurs what is under it.
+        self.send_some(&mut node.sent.glass, glass, spring, ids);
+        if node.sent.lens_flight == crate::lens::LensFlight::Armed
+            && let Some((glass_id, _)) = node.sent.glass
+        {
+            let cookie = self.ids.cookie();
+            node.sent.lens_flight = crate::lens::LensFlight::Active(cookie);
+            self.push_animate(crate::lens::flight_animation(glass_id, cookie));
+        }
+        if !inset {
+            self.send_some(&mut node.sent.shadow, shadow.clone(), spring, ids);
+        }
+        let was = node
+            .sent
+            .background
+            .as_ref()
+            .and_then(|(_, sent)| sent.channel(Channel::Bounds));
+        self.send_background(node, whole, background, spring, drawn, ids);
+        self.update_wave(node, was);
+        if inset {
+            self.send_some(&mut node.sent.shadow, shadow, spring, ids);
+        }
+        let before = ids.len();
+        self.send_content(node, spring, ids);
+        self.blink(node, ids);
+        before
+    }
+
+    fn own_visuals<M>(
+        &self,
+        node: &Node<M>,
+        whole: Rect,
+    ) -> (Option<NodeData>, Option<NodeData>, Option<NodeData>, bool) {
+        if let Some((lens_glass, lens_fill, lens_shadow)) =
+            crate::lens::lens_layer_visuals(node, whole)
+        {
+            return (Some(lens_glass), Some(lens_shadow), Some(lens_fill), false);
+        }
+        let (look, place) = (&node.look, node.place);
+        if look.lens_only {
+            return (None, None, None, false);
+        }
         let shadow = look.box_shadow.map(|shadow| {
             NodeData::Shadow(Shadow {
                 rect: whole,
@@ -156,28 +207,8 @@ impl Drawing<'_> {
         });
         let background =
             background(look, touched, shown, place, self.foreground).map(NodeData::Rectangle);
-        // An inset shadow goes over the fill, as CSS draws it. An outer one
-        // only shows outside the view, so it goes over the view's glass,
-        // which blurs what is under it.
         let inset = look.box_shadow.is_some_and(|shadow| shadow.inset);
-        self.send_some(&mut node.sent.glass, glass, spring, ids);
-        if !inset {
-            self.send_some(&mut node.sent.shadow, shadow.clone(), spring, ids);
-        }
-        let was = node
-            .sent
-            .background
-            .as_ref()
-            .and_then(|(_, sent)| sent.channel(Channel::Bounds));
-        self.send_background(node, whole, background, spring, drawn, ids);
-        self.update_wave(node, was);
-        if inset {
-            self.send_some(&mut node.sent.shadow, shadow, spring, ids);
-        }
-        let before = ids.len();
-        self.send_content(node, spring, ids);
-        self.blink(node, ids);
-        before
+        (glass, shadow, background, inset)
     }
 
     fn send_background<M>(
@@ -435,6 +466,18 @@ impl Drawing<'_> {
         } else {
             sent.blinking_since = None;
             self.go_along(&mut sent.caret, Channel::Color, color, curve(Spring::QUICK));
+        }
+    }
+}
+
+fn raise_dragged_children<M>(node: &Node<M>, children: &mut Vec<NodeId>) {
+    for child in &node.children {
+        if child.touched.lens_drag_x.is_some()
+            && let Some(group_id) = child.sent.group.as_ref().map(|(id, _)| *id)
+            && let Some(pos) = children.iter().position(|&id| id == group_id)
+        {
+            children.remove(pos);
+            children.push(group_id);
         }
     }
 }

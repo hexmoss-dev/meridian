@@ -694,6 +694,8 @@ pub(crate) struct Look {
     pub(crate) turn: f32,
     pub(crate) owned_turn: Option<(bool, f32)>,
     pub(crate) held_scale: Option<f32>,
+    pub(crate) held_lens: Option<crate::lens::HeldLens>,
+    pub(crate) lens_only: bool,
     pub(crate) spring: Option<Spring>,
     pub(crate) held_instant: bool,
     pub(crate) transition: Option<(Spring, Key)>,
@@ -761,6 +763,8 @@ impl Look {
         turn: 0.0,
         owned_turn: None,
         held_scale: None,
+        held_lens: None,
+        lens_only: false,
         spring: None,
         held_instant: false,
         transition: None,
@@ -1703,6 +1707,7 @@ pub(crate) struct Carries<M> {
     pub(crate) icon: MakesIcon<M>,
     pub(crate) thrown_away: bool,
     pub(crate) detach: Option<M>,
+    pub(crate) tear_off_y: Option<f32>,
 }
 
 /// Which side of a view its popover goes on, as there is room for it.
@@ -1931,6 +1936,7 @@ pub(crate) struct Handlers<M> {
     pub(crate) drag_edge: Option<f32>,
     pub(crate) dragged_by_handle: bool,
     pub(crate) drag_handle: bool,
+    pub(crate) segmented_scrub: bool,
     pub(crate) carries: Option<Carries<M>>,
     pub(crate) carried: Option<Rc<dyn Fn(DropEvent) -> Option<M>>>,
     pub(crate) spring_loaded: Option<Rested<M>>,
@@ -2020,6 +2026,7 @@ impl<M> Default for Handlers<M> {
             drag_edge: None,
             dragged_by_handle: false,
             drag_handle: false,
+            segmented_scrub: false,
             carries: None,
             carried: None,
             spring_loaded: None,
@@ -2519,6 +2526,18 @@ impl<M> View<M> {
 
     pub(crate) fn held_scale(mut self, scale: f32) -> Self {
         self.look_mut().held_scale = Some(scale);
+        self
+    }
+
+    pub(crate) fn segmented_scrub(mut self) -> Self {
+        self.handlers_mut().segmented_scrub = true;
+        self
+    }
+
+    pub(crate) fn tear_off_threshold(mut self, y: f32) -> Self {
+        if let Some(carries) = self.handlers.get_mut().and_then(|h| h.carries.as_mut()) {
+            carries.tear_off_y = Some(y);
+        }
         self
     }
 

@@ -22,6 +22,8 @@ pub(crate) struct DrawnFrom {
     slide: Option<Slide>,
     scroll_bounds: Option<Insets>,
     owned_open: Option<bool>,
+    lens_flight: crate::lens::LensFlight,
+    raised_child: Option<usize>,
 }
 
 impl DrawnFrom {
@@ -50,6 +52,15 @@ impl DrawnFrom {
             slide: node.slide,
             scroll_bounds: node.scroll_bounds,
             owned_open: node.owned_open,
+            lens_flight: node.sent.lens_flight,
+            raised_child: node
+                .touched_within
+                .then(|| {
+                    node.children
+                        .iter()
+                        .position(|child| child.touched.lens_drag_x.is_some())
+                })
+                .flatten(),
         }
     }
 }
@@ -63,6 +74,8 @@ fn has_box_paint(look: &Look) -> bool {
         || look.border.is_some()
         || look.drop_border.is_some()
         || look.glass.is_some()
+        || look.held_lens.is_some()
+        || look.lens_only
         || look.box_shadow.is_some()
 }
 
@@ -91,10 +104,11 @@ pub(super) fn group_of<M>(
     } else {
         1.0
     };
-    let held = look.held_scale.filter(|_| node.touched.held).unwrap_or(1.0);
-    let (translation, scale) = posed(look, node.place, sunk * held);
+    let (scale_x, scale_y) = crate::lens::effective_scale(node, sunk);
+    let (translation, scale) =
+        posed_xy(look, node.place, node.touched.lens_drag_x, scale_x, scale_y);
     let hidden_until_hover = look.reveal_on_hover && !hover_revealed;
-    let base_opacity = if hidden_until_hover {
+    let base_opacity = if hidden_until_hover || node.touched.torn_off {
         0.0
     } else if node.handlers.insensitive() {
         look.opacity * INSENSITIVE
@@ -239,18 +253,32 @@ pub(super) fn shut(bounds: [f32; 4]) -> [f32; 4] {
 }
 
 pub(super) fn posed(look: &Look, place: Place, zoom: f32) -> (Point, Point) {
-    let (offset, scale) = (look.offset, look.scale * zoom);
-    let grown = 1.0 - scale;
+    let scale = look.scale * zoom;
+    posed_xy(look, place, None, scale, scale)
+}
+
+fn posed_xy(
+    look: &Look,
+    place: Place,
+    drag_x: Option<u32>,
+    scale_x: f32,
+    scale_y: f32,
+) -> (Point, Point) {
+    let offset = look.offset;
     let corner = look.drawn_at.unwrap_or(Point {
         x: place.x,
         y: place.y,
     });
+    let base_x = drag_x.map_or(corner.x, f32::from_bits);
     (
         Point {
-            x: corner.x + offset.x + grown * place.width / 2.0,
-            y: corner.y + offset.y + grown * place.height / 2.0,
+            x: base_x + offset.x + (1.0 - scale_x) * place.width / 2.0,
+            y: corner.y + offset.y + (1.0 - scale_y) * place.height / 2.0,
         },
-        Point { x: scale, y: scale },
+        Point {
+            x: scale_x,
+            y: scale_y,
+        },
     )
 }
 
@@ -271,6 +299,7 @@ fn width_free_label<M>(node: &Node<M>) -> bool {
         && look.scale.to_bits() == 1.0_f32.to_bits()
         && !look.sinks
         && look.held_scale.is_none()
+        && look.held_lens.is_none()
         && look.wave.is_none()
         && look.arrival.is_none()
         && !t.focused

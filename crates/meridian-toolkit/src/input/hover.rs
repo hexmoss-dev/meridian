@@ -278,7 +278,7 @@ pub(super) fn mark<M>(
         pointer,
         path.as_deref(),
         presses,
-        held,
+        (held, 0, None),
         taking,
     )
     .0
@@ -290,14 +290,15 @@ fn mark_in<M>(
     pointer: Option<(f32, f32)>,
     path: Option<&[usize]>,
     presses: &[Press],
-    held: bool,
+    (held, inherited_stretch, scrub_drag_x): (bool, u16, Option<f32>),
     taking: Option<(NodeId, (f32, f32))>,
 ) -> (bool, bool) {
     let frame = parent.of(node);
     let was = node.touched;
+    let own_id = id_of(node);
     node.touched.hovered = pointer.is_some_and(|at| frame.covers(node, at));
-    node.touched.taking = taking.is_some_and(|(id, _)| id_of(node) == Some(id));
-    node.touched.pressed = id_of(node).is_some_and(|id| {
+    node.touched.taking = taking.is_some_and(|(id, _)| own_id == Some(id));
+    node.touched.pressed = own_id.is_some_and(|id| {
         presses.iter().any(|press| {
             press.target == id
                 && matches!(
@@ -314,12 +315,18 @@ fn mark_in<M>(
                 )
         })
     });
-    node.touched.held = held
-        || id_of(node).is_some_and(|id| {
-            presses.iter().any(|press| {
-                press.target == id && matches!(press.held, Held::Touch | Held::Gesture { .. })
-            })
-        });
+    let (active_stretch, child_scrub_x) = apply_lens_touch(
+        node,
+        own_id,
+        presses,
+        (held, inherited_stretch, scrub_drag_x),
+    );
+    let has_active_lens_press = presses.iter().any(|press| {
+        matches!(
+            press.held,
+            Held::Scrub { .. } | Held::InBarDrag { .. } | Held::Lifted(_, Some(_))
+        )
+    });
     let reached = pointer.is_some_and(|at| frame.may_hold(node, at))
         || presses.iter().any(|press| {
             frame.may_hold_for(
@@ -331,7 +338,11 @@ fn mark_in<M>(
         || taking.is_some_and(|(_, at)| frame.may_hold(node, at));
     let mut within = false;
     let mut dirty = node.touched != was;
-    if reached || node.touched_within || (node.touched.held && node.holds.held_scaled) {
+    if reached
+        || node.touched_within
+        || has_active_lens_press
+        || (node.touched.held && node.holds.held_scaled)
+    {
         // A view taking the pointer hides it from those drawn under it, as
         // a dialog's shade does from the window.
         let taken = pointer.and_then(|_| path.and_then(|p| p.first().copied()));
@@ -348,7 +359,7 @@ fn mark_in<M>(
                 child_pointer,
                 child_path,
                 presses,
-                held,
+                (held, active_stretch, child_scrub_x),
                 taking,
             );
             within |= child_within;
@@ -364,9 +375,70 @@ fn mark_in<M>(
             || node.touched.pressed
             || node.touched.held
             || node.touched.taking
+            || node.touched.torn_off
+            || node.touched.lens_drag_x.is_some()
             || within,
         dirty,
     )
+}
+
+fn apply_lens_touch<M>(
+    node: &mut Node<M>,
+    own_id: Option<NodeId>,
+    presses: &[Press],
+    (held, inherited_stretch, scrub_drag_x): (bool, u16, Option<f32>),
+) -> (u16, Option<f32>) {
+    let own_held_press = own_id.and_then(|id| {
+        presses.iter().find(|press| {
+            (press.target == id
+                && matches!(
+                    press.held,
+                    Held::Touch | Held::Gesture { .. } | Held::Scrub { .. }
+                ))
+                || matches!(press.held, Held::InBarDrag { tab_slot, .. } if tab_slot == id)
+        })
+    });
+    let active_press = own_held_press.or_else(|| {
+        node.look.held_lens?;
+        presses.iter().find(|press| {
+            matches!(press.held, Held::Touch | Held::Gesture { .. })
+                && node
+                    .children
+                    .iter()
+                    .any(|child| id_of(child) == Some(press.target))
+        })
+    });
+    node.touched.held = held || active_press.is_some();
+    let active_stretch = active_press.map_or(inherited_stretch, |press| press.motion.quantized());
+    node.touched.lens_stretch = if node.look.held_lens.is_some() && node.touched.held {
+        active_stretch
+    } else {
+        0
+    };
+    let in_bar_x = own_id.and_then(|id| {
+        presses.iter().find_map(|press| match press.held {
+            Held::InBarDrag {
+                tab_slot, drag_x, ..
+            } if tab_slot == id => Some(drag_x),
+            _ => None,
+        })
+    });
+    let thumb_scrub_x = scrub_drag_x.filter(|_| node.key == Some(crate::view::Key::of("thumb")));
+    node.touched.lens_drag_x = in_bar_x.or(thumb_scrub_x).map(f32::to_bits);
+    node.touched.torn_off = own_id.is_some_and(|id| {
+        presses
+            .iter()
+            .any(|press| matches!(press.held, Held::Lifted(_, Some(slot)) if slot == id))
+    });
+    let child_scrub_x = own_id
+        .and_then(|id| {
+            presses.iter().find_map(|press| match press.held {
+                Held::Scrub { group, drag_x, .. } if group == id => drag_x,
+                _ => None,
+            })
+        })
+        .or(scrub_drag_x);
+    (active_stretch, child_scrub_x)
 }
 
 #[cfg(test)]

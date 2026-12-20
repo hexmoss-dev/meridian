@@ -2431,13 +2431,14 @@ impl<M> Toggle<M> {
 fn toggle_track<M>(count: usize, chosen: Option<usize>, raised: Paint, radius: f32) -> View<M> {
     let slots = (0..count).map(|slot| {
         if chosen == Some(slot) {
-            empty()
+            let mut thumb = empty()
                 .radius_within(radius, TOGGLE_PADDING)
                 .background(raised)
                 .animate(Spring::QUICK)
                 .fade_transition(Spring::QUICK)
                 .key("thumb")
-                .styled(|look, style| {
+                .styled(move |look, style| {
+                    look.held_lens = crate::lens::HeldLens::toggle_pill(style, slot);
                     if style.shadows_enabled {
                         look.box_shadow = Some(BoxShadow {
                             offset: Point { x: 0.0, y: 1.0 },
@@ -2447,7 +2448,9 @@ fn toggle_track<M>(count: usize, chosen: Option<usize>, raised: Paint, radius: f
                             inset: false,
                         });
                     }
-                })
+                });
+            thumb.look_mut().held_instant = true;
+            thumb
         } else {
             empty().key(("gap", slot))
         }
@@ -2527,13 +2530,15 @@ pub fn toggle_group<M>(
     .homogeneous()
     .spacing(TOGGLE_PADDING)
     .key("buttons");
-    crate::overlay![track, buttons]
-        .padding(Insets::all(TOGGLE_PADDING))
-        .radius(radius)
-        .background(Paint::Foreground(0.1))
-        .align(Align::Center, Align::Center)
-        .role(Role::RadioGroup)
-        .into()
+    View::from(
+        crate::overlay![track, buttons]
+            .padding(Insets::all(TOGGLE_PADDING))
+            .radius(radius)
+            .background(Paint::Foreground(0.1))
+            .align(Align::Center, Align::Center)
+            .role(Role::RadioGroup),
+    )
+    .segmented_scrub()
 }
 
 #[cfg(test)]

@@ -145,7 +145,7 @@ impl Fingers {
     pub(crate) fn has_active_presses(&self) -> bool {
         self.presses
             .iter()
-            .any(|press| !matches!(press.held, Held::Lifted(_)))
+            .any(|press| !matches!(press.held, Held::Lifted(_, _)))
             || self.pinching.is_some()
     }
 
@@ -174,9 +174,11 @@ impl Fingers {
             press.by == finger
                 && matches!(
                     press.held,
-                    Held::Lifted(_)
+                    Held::Lifted(_, _)
                         | Held::Scroll { .. }
                         | Held::CodeScroll { .. }
+                        | Held::InBarDrag { .. }
+                        | Held::Scrub { dragging: true, .. }
                         | Held::Gesture { dragging: true, .. }
                 )
         })
@@ -281,7 +283,12 @@ impl Fingers {
                 self.modifiers = keys;
                 self.scroll(root, (dx, dy), notches, keys, source, (at, now), told);
             }
-            Input::Key(ref keystroke) => self.modifiers = keystroke.modifiers,
+            Input::Key(ref keystroke) => {
+                self.modifiers = keystroke.modifiers;
+                if keystroke.pressed && keystroke.plain == xkbcommon::xkb::Keysym::Escape {
+                    self.cancel_in_bar_drags(root, (at, now), told);
+                }
+            }
             // The focus takes the keyboard, what input methods compose and
             // what is pasted; the views taking it, what is carried.
             Input::DragData(_)
@@ -291,6 +298,22 @@ impl Fingers {
             | Input::Pasted(_) => {}
         }
         None
+    }
+
+    fn cancel_in_bar_drags<M: Clone>(
+        &mut self,
+        root: &mut Node<M>,
+        times: (Instant, Instant),
+        told: &mut Vec<M>,
+    ) {
+        let (cancelled, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.presses)
+            .into_iter()
+            .partition(|press| matches!(press.held, Held::InBarDrag { .. }));
+        self.presses = kept;
+        let pace = self.motion_pace();
+        for press in cancelled {
+            ended(root, &press, true, times, pace, told, &mut self.felt);
+        }
     }
 
     #[expect(
@@ -321,6 +344,7 @@ impl Fingers {
         }
         for press in self.presses.iter_mut().filter(|press| press.by == by) {
             press.at = (x, y);
+            press.motion.moved(x, at);
             match moved(root, press, at, now, told, &mut self.felt) {
                 Some(Away::Lift(lift)) => lifts.push(lift),
                 Some(Away::Window) => self.asks.push(WindowAsk::Move),
@@ -395,6 +419,7 @@ impl Fingers {
             .then(|| take_thumb(root, (x, y), told).or_else(|| band_under(root, (x, y))))
             .flatten()
             .or_else(|| reading_fingers(root, (x, y), touch).map(|target| (target, Held::Touch)))
+            .or_else(|| super::lens::scrub_down(root, (x, y), touch))
             .or_else(|| gesture(root, by, (x, y), (at, now)))?;
         let mut press = Press {
             by,
@@ -404,6 +429,7 @@ impl Fingers {
             set_from: set_share(root, target),
             held,
             since: at,
+            motion: crate::lens::LensMotion::new(x, at),
             felt: None,
             keys,
         };
@@ -440,7 +466,7 @@ impl Fingers {
             return;
         };
         let press = self.presses.remove(index);
-        if let Held::Lifted(turned_down) = &press.held {
+        if let Held::Lifted(turned_down, _) = &press.held {
             turned_down.set(true);
         }
         self.ask_of_window(root, &press, now);

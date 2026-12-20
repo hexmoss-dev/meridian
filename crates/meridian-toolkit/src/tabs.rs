@@ -3,6 +3,7 @@
 //! middle-click close, context menu, new-tab button, horizontal scroll
 //! overflow, and drag-to-reorder.
 
+use std::collections::HashMap;
 use std::hash::Hash;
 use std::rc::Rc;
 
@@ -17,7 +18,7 @@ use crate::{
     controls,
     i18n::tr,
     menu::MenuItem,
-    navigation::{CAPSULE_ROOM, capsule, capsule_height, capsule_radius, pill},
+    navigation::{CAPSULE_ROOM, capsule, capsule_height, capsule_radius},
     paint,
     view::{
         Align, Axis, DragData, DragPhase, DropEvent, DropPhase, Insets, Key, Paint, View, Widget,
@@ -175,7 +176,6 @@ pub fn tab_bar_items<M: Clone + 'static>(
         focusable: true,
         auto_hide: false,
         moving: None,
-        dragged: None,
         detach: None,
     }
 }
@@ -194,7 +194,6 @@ pub struct TabBar<M> {
     focusable: bool,
     auto_hide: bool,
     moving: Option<Moving<M>>,
-    dragged: Option<usize>,
     detach: Option<Rc<dyn Fn(usize) -> M>>,
 }
 
@@ -282,11 +281,10 @@ impl<M: Clone + 'static> TabBar<M> {
         self
     }
 
-    /// Marks the tab at `at` as actively lifted by a drag so its slot in the
-    /// bar stays recessed while neighboring tabs glide around it on
-    /// [`Spring::SWIFT`].
-    pub fn dragged(mut self, at: Option<usize>) -> Self {
-        self.dragged = at;
+    /// Notes which tab index the caller considers dragged. In-bar drags keep
+    /// the actual tab visible and translated under the pointer while siblings
+    /// glide around it on [`Spring::SWIFT`].
+    pub fn dragged(self, _at: Option<usize>) -> Self {
         self
     }
 
@@ -298,25 +296,29 @@ impl<M: Clone + 'static> TabBar<M> {
         self
     }
 
-    fn tab(&self, at: usize, mut entry: TabItem<M>, show: M, close: M) -> View<M> {
+    fn tab(
+        &self,
+        at: usize,
+        mut entry: TabItem<M>,
+        show: M,
+        close: M,
+        fallback_key: Key,
+    ) -> View<M> {
         let chosen = at == self.shown;
-        let lifted = self.dragged == Some(at);
-        let tab_key = entry.key.unwrap_or_else(|| Key::of(at));
+        let tab_key = entry.key.unwrap_or(fallback_key);
         let closable = entry.closable && !entry.pinned;
         let leading = entry.leading.take();
         let tab = self.build_tab_surface(at, &entry, leading, closable, show, close, chosen);
         // Room on either side takes carried drops too so no dead gap sits between tabs.
         let room = Insets::new(0.0, TABS_SPACING / 2.0, 0.0, TABS_SPACING / 2.0);
         let Some(moving) = &self.moving else {
-            let mut view = pill(tab, Insets::all(CAPSULE_ROOM))
+            let mut view = interactive_tab_pill(tab, Insets::all(CAPSULE_ROOM))
                 .margin(room)
                 .animate(Spring::SWIFT);
             view.key = Some(tab_key);
             return view;
         };
-        self.wrap_movable_tab(
-            at, tab, &entry, closable, chosen, lifted, tab_key, room, moving,
-        )
+        self.wrap_movable_tab(at, tab, &entry, closable, chosen, tab_key, room, moving)
     }
 
     #[expect(
@@ -388,7 +390,6 @@ impl<M: Clone + 'static> TabBar<M> {
         entry: &TabItem<M>,
         closable: bool,
         chosen: bool,
-        lifted: bool,
         tab_key: Key,
         room: Insets,
         moving: &Moving<M>,
@@ -401,7 +402,7 @@ impl<M: Clone + 'static> TabBar<M> {
             let dragged = Rc::clone(&moving.dragged);
             tab = tab
                 .draggable_internal(TAB_MIME, move |_| {
-                    pill(
+                    solid_tab_pill(
                         tab_face::<M>(TabFaceSpec {
                             title: &title,
                             subtitle: subtitle.as_deref(),
@@ -416,22 +417,13 @@ impl<M: Clone + 'static> TabBar<M> {
                         Insets::all(CAPSULE_ROOM),
                     )
                 })
+                .tear_off_threshold(crate::lens::TAB_TEAR_OFF_Y)
                 .on_drag(move |drag| dragged(at, drag.phase));
             if let Some(detach) = &self.detach {
                 tab = tab.detaches(detach(at));
             }
         }
-        let capsule = if lifted {
-            let size = capsule_height();
-            crate::overlay![tab.opacity(0.0).margin(Insets::all(CAPSULE_ROOM))]
-                .min_size(size, size)
-                .radius(capsule_radius())
-                .background(Paint::Foreground(0.04))
-                .margin(room)
-                .into()
-        } else {
-            pill(tab, Insets::all(CAPSULE_ROOM)).margin(room)
-        };
+        let capsule = interactive_tab_pill(tab, Insets::all(CAPSULE_ROOM)).margin(room);
         let over = Rc::clone(&moving.over);
         let mut view: View<M> = crate::overlay![capsule]
             .on_drop(move |drop| {
@@ -440,6 +432,7 @@ impl<M: Clone + 'static> TabBar<M> {
             })
             .animate(Spring::SWIFT)
             .into();
+        view.look_mut().held_instant = true;
         view.key = Some(tab_key);
         view
     }
@@ -467,10 +460,16 @@ impl<M: Clone + 'static> From<TabBar<M>> for View<M> {
         }
         let tabs = std::mem::take(&mut bar.tabs);
         let count = tabs.len();
+        let mut title_counts: HashMap<String, usize> = HashMap::new();
         let tabs: Vec<View<M>> = tabs
             .into_iter()
             .enumerate()
-            .map(|(at, (entry, show, close))| bar.tab(at, entry, show, close))
+            .map(|(at, (entry, show, close))| {
+                let seen = title_counts.entry(entry.title.clone()).or_insert(0);
+                let fallback_key = Key::of(("tab", entry.title.as_str(), *seen));
+                *seen += 1;
+                bar.tab(at, entry, show, close, fallback_key)
+            })
             .collect();
         let room = bar_shadow_room();
         let half = TABS_SPACING / 2.0;
@@ -507,6 +506,32 @@ impl<M: Clone + 'static> From<TabBar<M>> for View<M> {
         }
         view
     }
+}
+
+fn solid_tab_pill<M>(content: impl IntoView<M>, room: impl Into<Insets>) -> View<M> {
+    let size = capsule_height();
+    View::from(
+        crate::overlay![content.into().margin(room)]
+            .min_size(size, size)
+            .max_height(size)
+            .visible_height(size)
+            .radius(capsule_radius()),
+    )
+    .styled(|look, style| {
+        look.glass = None;
+        look.fill = Some(style.sidebar.background.into());
+        look.foreground = Some(style.sidebar.foreground.into());
+        look.border = Some((1.0, style.sidebar.rim.into()));
+        if style.shadows_enabled {
+            look.box_shadow = Some(controls::cast(style.shadows.bar));
+        }
+    })
+}
+
+fn interactive_tab_pill<M>(content: impl IntoView<M>, room: impl Into<Insets>) -> View<M> {
+    solid_tab_pill(content, room).styled(|look, style| {
+        look.held_lens = crate::lens::HeldLens::tab_capsule(style);
+    })
 }
 
 fn new_tab_button<M: Clone + 'static>(
@@ -1086,8 +1111,8 @@ mod tests {
         let slot_capsule = &moved_row[1].children[0];
         let slot_face = &slot_capsule.children[0];
         assert!(
-            slot_face.look.opacity.abs() < f32::EPSILON,
-            "dragged tab face should be hidden inside recessed slot"
+            (slot_face.look.opacity - 1.0).abs() < f32::EPSILON,
+            "in-bar dragged tab stays visible inside its slot with no phantom placeholder"
         );
     }
 
@@ -1322,5 +1347,151 @@ mod tests {
         driver.press("Close Others");
         assert_eq!(driver.with(|s| s.docs.len()), 1);
         assert_eq!(driver.with(|s| s.docs[0].0.clone()), "lib.rs");
+    }
+
+    fn collect_tab_glass<M>(node: &Node<M>, out: &mut Vec<meridian_canvas::Glass>) {
+        if let Some((_, meridian_canvas::NodeData::Glass(glass))) = &node.sent.glass {
+            out.push(*glass);
+        }
+        for child in &node.children {
+            collect_tab_glass(child, out);
+        }
+    }
+
+    fn group_x<M>(node: &Node<M>) -> f32 {
+        match node.sent.group.as_ref() {
+            Some((_, meridian_canvas::NodeData::Group(group))) => group.translation.x,
+            _ => panic!("missing sent group"),
+        }
+    }
+
+    fn assert_in_bar_tab_drag(app_glass: bool) {
+        use std::time::{Duration, Instant};
+
+        let area = Place {
+            x: 0.0,
+            y: 0.0,
+            width: 600.0,
+            height: 50.0,
+        };
+        let styled = meridian_style::Style::new(meridian_style::Choices {
+            app: true,
+            glass: true,
+            glass_apps: app_glass,
+            ..meridian_style::Choices::default()
+        });
+        let make = |dragged: Option<usize>| -> View<usize> {
+            let items = [
+                TabItem::new("Alpha").key(10_u64),
+                TabItem::new("Beta").key(20_u64),
+                TabItem::new("Gamma").key(30_u64),
+            ];
+            let bar: View<usize> = tab_bar_items(items, 0, |i| i, |i| 100 + i)
+                .on_move(|i, _| 200 + i, |i| 300 + i)
+                .dragged(dragged)
+                .on_detach(|i| 400 + i)
+                .into();
+            bar.styled_in(&styled)
+        };
+        let mut root = Node::new(make(None));
+        let mut typesetter = Typesetter::default();
+        let mut ids = Ids::default();
+        let mut edits = Vec::new();
+        root.allocate(area, &mut typesetter);
+        drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+
+        let mut rest_glass = Vec::new();
+        collect_tab_glass(&root, &mut rest_glass);
+        assert_eq!(rest_glass.len(), 0, "tab_bar at rest must emit zero glass");
+
+        let mut tabs = Vec::new();
+        find_tabs(&root, Frame::SURFACE, &mut tabs);
+        let start = (tabs[0].0.x + 24.0, tabs[0].0.y + 14.0);
+        let initial_x = group_x(&root.children[0].children[0].children[0].children[0]);
+
+        let mut fingers = Fingers::default();
+        let t0 = Instant::now();
+        let (mut told, mut lifts) = (Vec::new(), Vec::new());
+        fingers.take(
+            &mut root,
+            &Input::Down {
+                by: Finger::Pointer,
+                x: start.0,
+                y: start.1,
+                keys: Modifiers::default(),
+            },
+            t0,
+            t0,
+            &mut told,
+            &mut lifts,
+        );
+        fingers.take(
+            &mut root,
+            &Input::Moved {
+                by: Finger::Pointer,
+                x: start.0 + 70.0,
+                y: start.1,
+            },
+            t0 + Duration::from_millis(16),
+            t0 + Duration::from_millis(16),
+            &mut told,
+            &mut lifts,
+        );
+        assert_eq!(lifts.len(), 0, "in-bar drag must not detach early");
+        edits.clear();
+        drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+
+        root.update(make(Some(0)), &mut Vec::new());
+        root.allocate(area, &mut typesetter);
+        fingers.mark(&mut root);
+        edits.clear();
+        drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+
+        let tab_row = &root.children[0].children[0].children[0];
+        let dragged_slot = &tab_row.children[0];
+        let dragged_face = &dragged_slot.children[0].children[0];
+        let dragged_group = dragged_slot.sent.group.as_ref().map(|(id, _)| *id);
+        assert_eq!(tab_row.sent.children.last().copied(), dragged_group);
+        assert!((sent_opacity(dragged_slot) - 1.0).abs() < f32::EPSILON);
+        assert!((sent_opacity(dragged_face) - 1.0).abs() < f32::EPSILON);
+        assert!(group_x(dragged_slot) > initial_x + 40.0);
+
+        let mut active_glass = Vec::new();
+        collect_tab_glass(&root, &mut active_glass);
+        assert_eq!(active_glass.len(), usize::from(app_glass));
+        if app_glass {
+            assert_eq!(active_glass[0].frost, 0);
+        }
+
+        assert_tab_tear_off_is_solid(&mut fingers, &mut root, &styled, start, t0);
+    }
+
+    fn assert_tab_tear_off_is_solid(
+        fingers: &mut Fingers,
+        root: &mut Node<usize>,
+        styled: &meridian_style::Style,
+        start: (f32, f32),
+        t0: std::time::Instant,
+    ) {
+        let (mut told, mut lifts) = (Vec::new(), Vec::new());
+        let when = t0 + std::time::Duration::from_millis(32);
+        let moved = Input::Moved {
+            by: Finger::Pointer,
+            x: start.0 + 70.0,
+            y: start.1 + 72.0,
+        };
+        fingers.take(root, &moved, when, when, &mut told, &mut lifts);
+        assert_eq!(lifts.len(), 1, "crossing tear-off threshold must lift");
+        let preview = (lifts[0].icon)(&lifts[0].lifting).styled_in(styled);
+        let preview_root = drawn(preview, 220.0, 50.0);
+        let mut preview_glass = Vec::new();
+        collect_tab_glass(&preview_root, &mut preview_glass);
+        assert_eq!(preview_glass.len(), 0, "tear-off preview must stay solid");
+    }
+
+    #[test]
+    fn in_bar_tab_drag_translates_actual_tab_with_clear_lens_and_solid_tear_off() {
+        assert_in_bar_tab_drag(true);
+        assert_in_bar_tab_drag(false);
     }
 }

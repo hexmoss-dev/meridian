@@ -1254,7 +1254,7 @@ pub(crate) fn deepest<M>(
     deepest_for(node, parent, at, wanted, false)
 }
 
-fn deepest_for<M>(
+pub(super) fn deepest_for<M>(
     node: &Node<M>,
     parent: Frame,
     at: (f32, f32),

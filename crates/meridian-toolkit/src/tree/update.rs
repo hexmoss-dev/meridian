@@ -139,6 +139,7 @@ impl<M> Node<M> {
             slide: None,
             kept,
             owned_open,
+            tab_drag_snapshot: None,
         };
         node.repopover(view.popover, view.popover_options);
         node.expiry = node
@@ -199,7 +200,7 @@ impl<M> Node<M> {
                         ..
                     }
                 ),
-            held_scaled: self.look.held_scale.is_some(),
+            held_scaled: self.look.held_scale.is_some() || self.look.held_lens.is_some(),
             expires: self.expiry.is_some(),
             modal: self.handlers.modal(),
             autofocus: self.handlers.autofocus(),
@@ -401,8 +402,24 @@ impl<M> Node<M> {
     fn update_self(&mut self, view: View<M>, gone: &mut Vec<Self>) -> (bool, Option<Vec<View<M>>>) {
         self.site = view.site;
         let (kind, as_it_was) = self.unkept(view.kind);
+        let old_flight = self.look.held_lens.and_then(|lens| lens.flight_key);
         let (mut changed, look_changed) =
             self.reshape(view.layout, view.look.into_look(), view.alternate);
+        let new_flight = self.look.held_lens.and_then(|lens| lens.flight_key);
+        let mut flight_dirty = false;
+        if self.sent.group.is_some()
+            && old_flight.is_some()
+            && new_flight.is_some()
+            && old_flight != new_flight
+        {
+            self.sent.lens_flight = crate::lens::LensFlight::Armed;
+            flight_dirty = true;
+        } else if self.look.held_lens.is_none()
+            && self.sent.lens_flight != crate::lens::LensFlight::Idle
+        {
+            self.sent.lens_flight = crate::lens::LensFlight::Idle;
+            flight_dirty = true;
+        }
         match self.look.owned_turn {
             Some((initial, _)) => {
                 self.owned_open.get_or_insert(initial);
@@ -431,6 +448,7 @@ impl<M> Node<M> {
         self.repopover(view.popover, view.popover_options);
         let mut draw_dirty = changed
             || look_changed
+            || flight_dirty
             || cleared_tooltip
             || was_insensitive != self.handlers.insensitive()
             || was_popover_owned != self.popover.as_ref().is_some_and(|p| p.options.owned);
