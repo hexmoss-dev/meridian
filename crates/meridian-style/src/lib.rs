@@ -1155,7 +1155,7 @@ mod tests {
     }
 
     #[test]
-    fn cross_polarity_glass_keeps_primary_text_readable_at_tinted_and_balanced_clarity() {
+    fn cross_polarity_glass_keeps_primary_text_readable_across_clarity_range() {
         let over = |fg: Color, a: f32, bg: Color| -> Color {
             [
                 fg[0] * a + bg[0] * (1.0 - a),
@@ -1164,12 +1164,13 @@ mod tests {
                 1.0,
             ]
         };
-        // Worst-case shader outputs over #ffffff / #000000 at 0% (tinted) and
-        // 50% (balanced) clarity keep primary text >= 4.5:1 (and muted >= 4.5:1
-        // at 0% tinted); 100% clarity relaxes the veil into crystal glass.
+        // Worst-case shader outputs over #ffffff / #000000 at 0% (frosted),
+        // 50% (balanced), and 100% (clear) keep primary text >= 4.5:1 across
+        // the full clarity range (and muted >= 4.5:1 at 0% frosted).
         for (clarity, dark_sh, light_sh, check_muted) in [
             (0.0_f32, 0.320_f32, 0.800_f32, true),
-            (0.5, 0.435, 0.646, false),
+            (0.5, 0.388, 0.665, false),
+            (1.0, 0.455, 0.530, false),
         ] {
             for glass_tint in [0.0, meridian_accent::glass_tint(0.5)] {
                 let dark = Style::new(Choices {

@@ -208,7 +208,7 @@ impl Placed {
     ) -> Option<Rectangle<i32, Physical>> {
         let (bezel, bend) = self.bevel(refraction, bend);
         let rim = if rimmed {
-            3.0 * self.scale.max(1.0)
+            5.0 * self.scale.max(1.0)
         } else {
             0.0
         };
@@ -563,10 +563,10 @@ mod tests {
             placed(400.0, 0.0, 1.0).inside(0.0, Bend::Inward, false),
             Some(Rectangle::new((1, 1).into(), (398, 398).into()))
         );
-        // Rimmed glass with no refraction keeps only the 3px optical rim band out of the inside.
+        // Rimmed glass with no refraction keeps only the 5px optical rim band out of the inside.
         assert_eq!(
             placed(400.0, 0.0, 1.0).inside(0.0, Bend::Inward, true),
-            Some(Rectangle::new((4, 4).into(), (392, 392).into()))
+            Some(Rectangle::new((6, 6).into(), (388, 388).into()))
         );
         let scaled = Placed {
             scale: 2.0,
@@ -574,7 +574,7 @@ mod tests {
         };
         assert_eq!(
             scaled.inside(0.0, Bend::Inward, true),
-            Some(Rectangle::new((7, 7).into(), (386, 386).into()))
+            Some(Rectangle::new((11, 11).into(), (378, 378).into()))
         );
     }
 
@@ -916,8 +916,8 @@ mod tests {
     #[test]
     fn opposite_polarity_backdrops_stay_clean_smoked_and_pearly_frosted() {
         let mut renderer = renderer();
-        // Pure white under dark glass stays readable smoked frost at 0%-50%
-        // clarity and opens into luminous crystal transmission at 100%.
+        // Pure white under dark glass stays clean smoked crystal across the
+        // full clarity range so white text remains >= 4.5:1 even at 100%.
         let white_dark_frosted =
             sample_glass(&mut renderer, [255, 255, 255, 255], Contrast::Dark, 0.0);
         let white_dark_default =
@@ -925,12 +925,12 @@ mod tests {
         let white_dark_clear =
             sample_glass(&mut renderer, [255, 255, 255, 255], Contrast::Dark, 1.0);
         assert!(
-            white_dark_frosted[0] <= 90
-                && white_dark_default[0] <= 120
-                && white_dark_clear[0] >= 160
+            white_dark_frosted[0] <= 86
+                && white_dark_default[0] <= 104
+                && (108..=120).contains(&white_dark_clear[0])
                 && white_dark_frosted[0] < white_dark_default[0]
                 && white_dark_default[0] < white_dark_clear[0],
-            "white under dark glass should scale from tinted smoked to crystal clear: {white_dark_frosted:?} {white_dark_default:?} {white_dark_clear:?}"
+            "white under dark glass should scale from frosted to readable smoked crystal: {white_dark_frosted:?} {white_dark_default:?} {white_dark_clear:?}"
         );
         // Warm cream under frosted dark glass stays clean without muddying or
         // exceeding readable contrast.
@@ -939,8 +939,8 @@ mod tests {
             warm_dark[0] <= 104 && warm_dark[0].abs_diff(warm_dark[2]) <= 40,
             "warm cream under dark glass should stay clean smoked: {warm_dark:?}"
         );
-        // Black under light glass lifts into luminous translucent frost at 0%
-        // and 50% clarity and relaxes into crystal glass at 100%.
+        // Black under light glass lifts into luminous pearl frost at 0%-50%
+        // clarity and stays above WCAG AA at 100% clarity.
         let black_light_frosted = sample_glass(&mut renderer, [0, 0, 0, 255], Contrast::Light, 0.0);
         let black_light_default = sample_glass(&mut renderer, [0, 0, 0, 255], Contrast::Light, 0.5);
         let black_light_clear = sample_glass(&mut renderer, [0, 0, 0, 255], Contrast::Light, 1.0);
@@ -949,14 +949,14 @@ mod tests {
             "frosted light glass over black should read luminous frost: {black_light_frosted:?}"
         );
         assert!(
-            (156..=180).contains(&black_light_default[0])
+            (162..=182).contains(&black_light_default[0])
                 && black_light_default[0] < black_light_frosted[0],
             "balanced light glass over black should read airy translucent: {black_light_default:?} vs {black_light_frosted:?}"
         );
         assert!(
-            (72..=96).contains(&black_light_clear[0])
+            (128..=146).contains(&black_light_clear[0])
                 && black_light_clear[0] < black_light_default[0],
-            "clear light glass over black should relax into crystal glass: {black_light_clear:?} vs {black_light_default:?}"
+            "clear light glass over black should stay readable pearl crystal: {black_light_clear:?} vs {black_light_default:?}"
         );
         // Vivid purple (sRGB #6c28c8 -> linear [38, 4, 150]) and sky blue
         // (sRGB #4fa3f7 -> linear [19, 95, 238]) preserve rich chroma through
@@ -969,7 +969,7 @@ mod tests {
         );
         let sky_dark = sample_glass(&mut renderer, [19, 95, 238, 255], Contrast::Dark, 1.0);
         assert!(
-            sky_dark[2] > 210 && sky_dark[2] > sky_dark[0].saturating_add(140),
+            sky_dark[2] > 175 && sky_dark[2] > sky_dark[0].saturating_add(115),
             "clear dark glass over blue sky must stay luminous azure: {sky_dark:?}"
         );
     }
@@ -978,7 +978,7 @@ mod tests {
     fn light_glass_stays_monotonic_across_backdrop_luminances() {
         let mut renderer = renderer();
         let levels = [0.0f32, 0.15, 0.30, 0.42, 0.50, 0.65, 0.80, 1.0];
-        let cases = [(0.0f32, 196u8, 232u8), (0.5, 156, 224), (1.0, 74, 214)];
+        let cases = [(0.0f32, 196u8, 232u8), (0.5, 162, 224), (1.0, 128, 214)];
         for (clarity, min_floor, max_bright) in cases {
             let samples: Vec<(f32, [u8; 4])> = levels
                 .iter()
@@ -1354,9 +1354,9 @@ mod tests {
     ) -> [u8; 3] {
         let enc = linear.map(|c| (c / white).clamp(0.0, 1.0).powf(1.0 / 2.2));
         let el = luma[0] * enc[0] + luma[1] * enc[1] + luma[2] * enc[2];
-        let clarity_curve = clarity * (0.28 + 0.72 * clarity);
-        let floor_l = 0.80 + (0.32 - 0.80) * clarity_curve;
-        let bright_veil = 0.10 + (0.01 - 0.10) * clarity_curve;
+        let bright_curve_t = clarity * (0.28 + 0.72 * clarity);
+        let floor_l = 0.80 + (0.53 - 0.80) * clarity;
+        let bright_veil = 0.10 + (0.01 - 0.10) * bright_curve_t;
         let floor_curve = floor_l + 0.10 * el;
         let bright_curve = el + (1.0 - el) * bright_veil;
         let h = (0.10 - (floor_curve - bright_curve).abs()).max(0.0) / 0.10;
@@ -1653,5 +1653,109 @@ mod tests {
         );
         assert_eq!(px(30)[0], px(30)[2]);
         assert!(px(30)[1].abs_diff(60) <= 1, "x30={:?}", px(30));
+    }
+
+    fn wcag_contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
+        meridian_accent::contrast_ratio(
+            a.map(|ch| f32::from(ch) / 255.0),
+            b.map(|ch| f32::from(ch) / 255.0),
+        )
+    }
+
+    #[test]
+    fn cross_polarity_clarity_100_keeps_wcag_aa_contrast() {
+        let mut renderer = renderer();
+        let dark_ink = [0x10u8, 0x12, 0x16];
+        let light_ink = [0xffu8, 0xff, 0xff];
+
+        // Default dark teal (#0d5661 -> linear [1, 24, 30]) under light glass at 100% clarity.
+        let teal_light = sample_glass(&mut renderer, [1, 24, 30, 255], Contrast::Light, 1.0);
+        let teal_cr = wcag_contrast(dark_ink, [teal_light[0], teal_light[1], teal_light[2]]);
+        assert!(
+            teal_cr >= 4.5,
+            "light glass over #0d5661 at 100% clarity unreadable: {teal_light:?} ({teal_cr:.2}:1)"
+        );
+        // Must still transmit teal chroma cleanly instead of flattening to neutral gray.
+        assert!(
+            teal_light[2] > teal_light[0].saturating_add(40),
+            "light glass over #0d5661 at 100% clarity lost teal chroma: {teal_light:?}"
+        );
+
+        let black_light = sample_glass(&mut renderer, [0, 0, 0, 255], Contrast::Light, 1.0);
+        let black_cr = wcag_contrast(dark_ink, [black_light[0], black_light[1], black_light[2]]);
+        assert!(
+            black_cr >= 4.5,
+            "light glass over #000000 at 100% clarity unreadable: {black_light:?} ({black_cr:.2}:1)"
+        );
+
+        let white_dark = sample_glass(&mut renderer, [255, 255, 255, 255], Contrast::Dark, 1.0);
+        let white_cr = wcag_contrast(light_ink, [white_dark[0], white_dark[1], white_dark[2]]);
+        assert!(
+            white_cr >= 4.5,
+            "dark glass over #ffffff at 100% clarity unreadable: {white_dark:?} ({white_cr:.2}:1)"
+        );
+    }
+
+    #[test]
+    fn optical_rim_scales_specular_width_with_object_size() {
+        let mut renderer = renderer();
+        let measure_top_profile = |renderer: &mut Renderer, side: u32, radius: f64| -> Vec<u8> {
+            let bytes = [40u8, 60, 80, 255].repeat((side * side) as usize);
+            let behind = renderer
+                .import_memory(
+                    &bytes,
+                    u32::from_le_bytes(*b"AB24"),
+                    (side, side),
+                    side as usize * 4,
+                    false,
+                )
+                .expect("backdrop uploads");
+            let shown = crate::gpu::texture(
+                renderer,
+                "size_rim",
+                (side.cast_signed(), side.cast_signed()),
+            )
+            .expect("target");
+            let sz = f64::from(side);
+            let params = glass::Params {
+                rimmed: 1.0,
+                scale: 1.0,
+                bezel: 0.0,
+                bend: 0.0,
+                ..pane_params(
+                    (sz, sz).into(),
+                    (0.0, 0.0),
+                    (sz, sz),
+                    ([radius; 4], 0.0),
+                    Contrast::Dark,
+                    0.5,
+                    1.0,
+                )
+            };
+            crate::scene::pass(renderer, &glass::SHADER, &params, Some(&behind), &shown)
+                .expect("draws");
+            let col = renderer
+                .read(
+                    &shown,
+                    Region {
+                        x: side / 2,
+                        y: 0,
+                        width: 1,
+                        height: 6,
+                    },
+                )
+                .and_then(|r| r.rgba())
+                .expect("reads");
+            col.chunks(4).map(|px| px[1]).collect()
+        };
+        let small = measure_top_profile(&mut renderer, 32, 16.0);
+        let large = measure_top_profile(&mut renderer, 240, 24.0);
+        // Large card's specular rim extends cleanly into pixel 1-2 whereas a compact 32px pill stays razor-thin.
+        let small_lift = small[1].saturating_sub(small[5]);
+        let large_lift = large[1].saturating_sub(large[5]);
+        assert!(
+            large_lift > small_lift + 10,
+            "large glass surface should have a richer rim than a small pill: small={small:?} (lift {small_lift}), large={large:?} (lift {large_lift})"
+        );
     }
 }
