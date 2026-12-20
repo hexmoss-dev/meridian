@@ -331,6 +331,9 @@ impl Drawing<'_> {
 
     fn cancel_transitions_inner<M>(&mut self, node: &mut Node<M>, clear_attention: bool) {
         self.leaving = Leaving::Canceled;
+        if !clear_attention && node.sent.subtree_clean {
+            return;
+        }
         node.sent.fold_transition = None;
         if let Some((_, began)) = &mut node.sent.transition {
             *began = None;

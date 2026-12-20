@@ -276,9 +276,10 @@ fn child_parent_fade(fade: Option<Fade>, inherited: Option<ParentFade>) -> Optio
 
 impl Drawing<'_> {
     fn passed_over<M>(&mut self, node: &mut Node<M>, fade: Option<Fade>) -> Option<NodeId> {
-        let from = node.sent.drawn_from.filter(|_| {
-            !self.afresh && self.allows_leaving() && fade.is_none() && self.parent_fade.is_none()
-        })?;
+        let from = node
+            .sent
+            .drawn_from
+            .filter(|_| !self.afresh && fade.is_none() && self.parent_fade.is_none())?;
         let (group, _) = node.sent.group.as_ref()?;
         let current = DrawnFrom::of(
             node,

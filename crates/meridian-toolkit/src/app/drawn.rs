@@ -2660,6 +2660,7 @@ mod submenu_tests {
                 options: options.clone(),
                 sent: options,
                 chosen: None,
+                limits: None,
                 surface: Box::new(window),
             },
             root,

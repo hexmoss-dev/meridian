@@ -904,6 +904,7 @@ enum Shell<M> {
         options: WindowOptions,
         sent: WindowOptions,
         chosen: Option<(u32, u32)>,
+        limits: Option<((u32, u32), (u32, u32))>,
         surface: Box<WindowSurface>,
     },
 }
@@ -959,6 +960,7 @@ impl<M> Shell<M> {
                     sent: options.clone(),
                     options,
                     chosen: None,
+                    limits: Some((least, most)),
                 }
             }
         })
