@@ -308,10 +308,12 @@ impl Row {
             return;
         }
         let mut ids = apps::pinned();
-        ids.retain(|kept| kept != id);
-        if let Some((before, _)) = self.drop_place(x, id) {
-            ids.insert(before.min(ids.len()), id.to_owned());
-        }
+        reorder_pinned_ids(
+            &mut ids,
+            &self.row,
+            id,
+            self.drop_place(x, id).map(|(before, _)| before),
+        );
         apps::set_pinned(&ids);
     }
 
@@ -631,6 +633,39 @@ fn is_at_home(row: &[Item], taken_key: &str, placed: &[String], gap: Option<&Gap
     gap == Some(&after_apps_gap(row, placed, taken_key))
 }
 
+fn pinned_insert_index(ids: &[String], row: &[Item], id: &str, before: usize) -> usize {
+    let mut visible_pinned = row
+        .iter()
+        .filter(|item| item.kind == Kind::App && item.pinned && !item.leaving && item.key != id)
+        .map(|item| item.key.as_str());
+    let mut prev = None;
+    for _ in 0..before {
+        let Some(key) = visible_pinned.next() else {
+            break;
+        };
+        prev = Some(key);
+    }
+    if let Some(after) = visible_pinned.next()
+        && let Some(pos) = ids.iter().position(|kept| kept == after)
+    {
+        return pos;
+    }
+    if let Some(prev) = prev
+        && let Some(pos) = ids.iter().position(|kept| kept == prev)
+    {
+        return pos + 1;
+    }
+    before.min(ids.len())
+}
+
+fn reorder_pinned_ids(ids: &mut Vec<String>, row: &[Item], id: &str, before: Option<usize>) {
+    ids.retain(|kept| kept != id);
+    if let Some(before) = before {
+        let index = pinned_insert_index(ids, row, id, before);
+        ids.insert(index, id.to_owned());
+    }
+}
+
 fn placed_as(item: &Item) -> &str {
     match item.kind {
         Kind::Launcher => "show-apps",
@@ -944,5 +979,100 @@ mod tests {
             file_target(&row, &resting.slots, (48.0, 1.0), app_center),
             Some("a.desktop".to_owned())
         );
+    }
+
+    #[test]
+    fn drop_app_reorders_around_visible_pinned_icons_when_uninstalled_favorites_exist() {
+        let row = vec![
+            app_item("browser.desktop", true, Lane::Center),
+            app_item("terminal.desktop", true, Lane::Center),
+        ];
+        let placed = vec!["apps".to_owned()];
+        let resting = layout_row(&row, None, false);
+
+        // Drag browser right past terminal while an uninstalled entry sits between them.
+        let past_terminal = resting.slots[1].x + 48.0;
+        let place = resolve_drop_place(
+            &row,
+            &resting.slots,
+            (48.0, 1.0),
+            &placed,
+            past_terminal,
+            "browser.desktop",
+        );
+        assert_eq!(place, Some((1, Gap::After("terminal.desktop".to_owned()))));
+
+        let mut ids = vec![
+            "browser.desktop".to_owned(),
+            "missing.desktop".to_owned(),
+            "terminal.desktop".to_owned(),
+        ];
+        reorder_pinned_ids(
+            &mut ids,
+            &row,
+            "browser.desktop",
+            place.map(|(before, _)| before),
+        );
+        assert_eq!(
+            ids,
+            vec!["missing.desktop", "terminal.desktop", "browser.desktop"]
+        );
+
+        // Dragging browser back left of terminal places it before terminal while keeping the uninstalled entry.
+        let row_after = vec![
+            app_item("terminal.desktop", true, Lane::Center),
+            app_item("browser.desktop", true, Lane::Center),
+        ];
+        let resting_after = layout_row(&row_after, None, false);
+        let left_of_terminal = resting_after.slots[0].x + 4.0;
+        let place_back = resolve_drop_place(
+            &row_after,
+            &resting_after.slots,
+            (48.0, 1.0),
+            &placed,
+            left_of_terminal,
+            "browser.desktop",
+        );
+        assert_eq!(
+            place_back,
+            Some((0, Gap::Before("terminal.desktop".to_owned())))
+        );
+        reorder_pinned_ids(
+            &mut ids,
+            &row_after,
+            "browser.desktop",
+            place_back.map(|(before, _)| before),
+        );
+        assert_eq!(
+            ids,
+            vec!["missing.desktop", "browser.desktop", "terminal.desktop"]
+        );
+
+        // Dropping an unpinned app between visible icons with uninstalled entries around them.
+        let row_three = vec![
+            app_item("a.desktop", true, Lane::Center),
+            app_item("b.desktop", true, Lane::Center),
+            app_item("c.desktop", true, Lane::Center),
+        ];
+        let mut with_gaps = vec![
+            "missing-1.desktop".to_owned(),
+            "a.desktop".to_owned(),
+            "missing-2.desktop".to_owned(),
+            "b.desktop".to_owned(),
+            "missing-3.desktop".to_owned(),
+            "c.desktop".to_owned(),
+            "missing-4.desktop".to_owned(),
+        ];
+        reorder_pinned_ids(&mut with_gaps, &row_three, "extra.desktop", Some(2));
+        let visible_order: Vec<&str> = with_gaps
+            .iter()
+            .filter(|id| !id.starts_with("missing-"))
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            visible_order,
+            vec!["a.desktop", "b.desktop", "extra.desktop", "c.desktop"]
+        );
+        assert_eq!(with_gaps.len(), 8);
     }
 }
