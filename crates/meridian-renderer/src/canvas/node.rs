@@ -125,6 +125,31 @@ pub(super) fn look(
     }
 }
 
+fn rectangle_logical(
+    area: Rectangle<f64, crate::geometry::Logical>,
+    spot: Spot,
+) -> Rectangle<f64, crate::geometry::Logical> {
+    let exact = spot.exact(area);
+    let fractional = exact.loc.x.fract() != 0.0 || exact.loc.y.fract() != 0.0;
+    if !fractional || exact.size.w <= 2.0 || exact.size.h <= 2.0 {
+        return spot.logical(area);
+    }
+    // Round left/right and top/bottom edges independently when translating
+    // unsnapped so left-edge quantization does not wobble the opposite edge.
+    let dst = spot.physical(area);
+    Rectangle::new(
+        Point::from((
+            f64::from(dst.loc.x) / spot.scale.x,
+            f64::from(dst.loc.y) / spot.scale.y,
+        )),
+        (
+            f64::from(dst.size.w) / spot.scale.x,
+            f64::from(dst.size.h) / spot.scale.y,
+        )
+            .into(),
+    )
+}
+
 pub(super) fn rectangle(
     drawn: &mut Vec<OutputElement>,
     [fill_id, border_id]: [Id; 2],
@@ -138,7 +163,7 @@ pub(super) fn rectangle(
         return;
     }
     let radii = placing.radii(filled.radii);
-    let logical = spot.logical(area);
+    let logical = rectangle_logical(area, spot);
     let bottom = filled.bottom.unwrap_or(filled.color);
     if filled.color[3] > 0.0 || bottom[3] > 0.0 {
         let color = premultiplied(filled.color, painting);

@@ -226,6 +226,7 @@ impl Building<'_, '_> {
 
     fn placed(
         &self,
+        id: NodeId,
         group: &Group,
         placing: Placing,
         resize: Option<(Placing, Resize)>,
@@ -244,7 +245,17 @@ impl Building<'_, '_> {
             (self.spot.snapped(placing.within(group)), whole())
         } else {
             let within = self.kept_in_sight(placing.within(group), group.sticky, placing);
-            (self.spot.snapped(within), self.bounds)
+            // Direct GPU primitives translating in flight stay unsnapped so
+            // left-edge rounding error is not injected into animated widths.
+            if self
+                .canvas
+                .channel_moving(id, Channel::Translation, self.painting.now)
+                && !self.needs_resize_picture(id, group)
+            {
+                (within, self.bounds)
+            } else {
+                (self.spot.snapped(within), self.bounds)
+            }
         }
     }
 
@@ -578,7 +589,7 @@ impl Building<'_, '_> {
             .resize(id, group, placing)
             .filter(|_| self.needs_resize_picture(id, group));
         let turn = self.turn(group, placing);
-        let (placed, bounds) = self.placed(group, placing, resize, turn.is_some());
+        let (placed, bounds) = self.placed(id, group, placing, resize, turn.is_some());
         // Drawn into one picture whole, to be scaled or turned.
         let whole = resize.is_some() || turn.is_some();
         let cut = group

@@ -496,6 +496,19 @@ impl Model {
         self.motions.keys().map(|&(id, _)| id)
     }
 
+    /// Whether `channel` on `id` is still animating at `now`.
+    pub(super) fn channel_moving(&self, id: NodeId, channel: Channel, now: Instant) -> bool {
+        !self.moving_channels.is_empty()
+            && self
+                .moving_channels
+                .get(&id)
+                .is_some_and(|&mask| mask & channel_bit(channel) != 0)
+            && self
+                .motions
+                .get(&(id, channel))
+                .is_some_and(|motion| !motion.done(now))
+    }
+
     /// Where a node's `channel` on its way somewhere started from.
     pub fn started_from(&self, id: NodeId, channel: Channel) -> Option<[f32; 4]> {
         self.motions.get(&(id, channel)).map(Motion::started_from)
