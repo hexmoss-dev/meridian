@@ -399,13 +399,13 @@ struct SheetPalette<'a> {
 }
 
 impl<'a> SheetPalette<'a> {
-    fn from_tones(tones: &'a Tones) -> Self {
+    fn from_tones(sheet: &'a Tones, mark: &'a Tones) -> Self {
         Self {
-            pale: &tones.pale,
-            page: &tones.page,
-            fold: &tones.fold,
-            deep: &tones.deep,
-            ink: &tones.ink,
+            pale: &sheet.pale,
+            page: &sheet.page,
+            fold: &mark.fold,
+            deep: &mark.deep,
+            ink: &mark.ink,
         }
     }
 
@@ -552,7 +552,7 @@ fn mark_image(tones: &Tones) -> String {
     let base = &tones.base;
     let deep = &tones.deep;
     let ink = &tones.ink;
-    let sun = Tones::of("amber").pale;
+    let sun = Tones::app("amber").pale;
     let frame = rr(19.0, 26.5, 26.0, 22.0, 4.5);
     format!(
         r#"<defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{light}"/><stop offset="100%" stop-color="{base}"/></linearGradient><clipPath id="cimg"><path d="{frame}"/></clipPath></defs><g clip-path="url(#cimg)"><path d="{frame}" fill="url(#sky)"/><circle cx="38.2" cy="32.5" r="2.7" fill="{sun}"/><path d="M17 49L27.5 36.8L36.5 47L40 42.2L47 49Z" fill="{deep}"/><path d="M29.5 49L39 39.5L47.5 49Z" fill="{ink}" opacity="0.65"/></g>"#
@@ -658,7 +658,7 @@ fn mark_drawing(tones: &Tones) -> String {
     )
 }
 
-fn mark_library(tones: &Tones) -> String {
+fn mark_library(tones: &Tones, sheet_page: &str) -> String {
     let left = rr(21.2, 33.4, 13.2, 8.2, 4.1);
     let right = rr(29.6, 33.4, 13.2, 8.2, 4.1);
     let crossing = rect(29.0, 30.5, 6.0, 5.5);
@@ -666,7 +666,7 @@ fn mark_library(tones: &Tones) -> String {
         r#"<defs><clipPath id="clib"><path d="{crossing}"/></clipPath></defs><g transform="rotate(-40 32 37.5)">{}{}<g clip-path="url(#clib)">{}{}</g></g>"#,
         line(&left, &tones.base, 2.8, "round"),
         line(&right, &tones.ink, 2.8, "round"),
-        line(&left, &tones.page, 4.6, "round"),
+        line(&left, sheet_page, 4.6, "round"),
         line(&left, &tones.base, 2.8, "round")
     )
 }
@@ -1189,7 +1189,7 @@ fn mark_desktop(tones: &Tones) -> String {
     )
 }
 
-fn mark64(kind: &str, tones: &Tones) -> String {
+fn mark64(kind: &str, tones: &Tones, sheet_page: &str) -> String {
     match kind {
         "text" => mark_text(tones),
         "document" => mark_document(tones),
@@ -1226,7 +1226,7 @@ fn mark64(kind: &str, tones: &Tones) -> String {
         "calendar" => mark_calendar(tones),
         "contacts" => mark_contacts(tones),
         "drawing" => mark_drawing(tones),
-        "library" => mark_library(tones),
+        "library" => mark_library(tones, sheet_page),
         "firmware" => mark_firmware(tones),
         "certificate" => mark_certificate(tones),
         "symlink" => mark_symlink(tones),
@@ -1997,32 +1997,35 @@ fn mark16(kind: &str, ink: &str, page: &str, on_ink: &str) -> String {
     }
 }
 
-fn icon64(kind: &str, tones: &Tones, dashed: bool) -> String {
-    let palette = SheetPalette::from_tones(tones);
-    svg(&sheet64(&palette, &mark64(kind, tones), dashed), 64)
+fn icon64(kind: &str, sheet: &Tones, mark: &Tones, dashed: bool) -> String {
+    let palette = SheetPalette::from_tones(sheet, mark);
+    svg(
+        &sheet64(&palette, &mark64(kind, mark, &sheet.page), dashed),
+        64,
+    )
 }
 
-fn icon24(kind: &str, tones: &Tones, dashed: bool) -> String {
-    let palette = SheetPalette::from_tones(tones);
+fn icon24(kind: &str, sheet: &Tones, mark: &Tones, dashed: bool) -> String {
+    let palette = SheetPalette::from_tones(sheet, mark);
     let rows = mark24(kind);
-    let mark = if rows.is_empty() {
+    let glyph = if rows.is_empty() {
         String::new()
     } else {
-        pixels::set(rows, (12.0, 14.5), &tones.ink, None)
+        pixels::set(rows, (12.0, 14.5), &mark.ink, None)
     };
-    svg(&sheet24(&palette, &mark, dashed), 24)
+    svg(&sheet24(&palette, &glyph, dashed), 24)
 }
 
-fn icon16(kind: &str, tones: &Tones) -> String {
+fn icon16(kind: &str, sheet: &Tones, mark: &Tones) -> String {
     svg(
-        &(sheet16(&tones.page, &tones.fold) + &mark16(kind, &tones.ink, &tones.page, &tones.pale)),
+        &(sheet16(&sheet.page, &mark.fold) + &mark16(kind, &mark.ink, &sheet.page, &mark.pale)),
         16,
     )
 }
 
 fn image_missing(theme: &Theme) -> io::Result<()> {
     let deep = gr::DEEP;
-    let pink = Tones::of("pink");
+    let pink = Tones::app("pink");
     let frame = |x: f64, y: f64, w: f64, h: f64, r: f64, width: f64| {
         format!(
             r#"<path d="{}" fill="none" stroke="{deep}" stroke-width="{}" stroke-linejoin="round"/>"#,
@@ -2085,19 +2088,35 @@ pub fn write(theme: &Theme) -> io::Result<()> {
         theme.clear(size, "status")?;
     }
     for (kind, name, hue) in TYPES {
-        let tones = Tones::of(hue);
-        theme.write("scalable", "mimetypes", name, &icon64(kind, &tones, false))?;
-        theme.write("24x24", "mimetypes", name, &icon24(kind, &tones, false))?;
-        theme.write("16x16", "mimetypes", name, &icon16(kind, &tones))?;
+        let sheet = Tones::of(hue);
+        let mark = Tones::app(hue);
+        theme.write(
+            "scalable",
+            "mimetypes",
+            name,
+            &icon64(kind, &sheet, &mark, false),
+        )?;
+        theme.write(
+            "24x24",
+            "mimetypes",
+            name,
+            &icon24(kind, &sheet, &mark, false),
+        )?;
+        theme.write("16x16", "mimetypes", name, &icon16(kind, &sheet, &mark))?;
         if TEMPLATES.contains(&kind) {
             let template = format!("{name}-template");
             theme.write(
                 "scalable",
                 "mimetypes",
                 &template,
-                &icon64(kind, &tones, true),
+                &icon64(kind, &sheet, &mark, true),
             )?;
-            theme.write("24x24", "mimetypes", &template, &icon24(kind, &tones, true))?;
+            theme.write(
+                "24x24",
+                "mimetypes",
+                &template,
+                &icon24(kind, &sheet, &mark, true),
+            )?;
             theme.link("16x16", "mimetypes", &template, name)?;
         }
     }
@@ -2192,21 +2211,31 @@ mod tests {
     #[test]
     fn every_canonical_type_renders_valid_svgs_at_all_sizes() {
         for (kind, name, hue) in TYPES {
-            let tones = Tones::of(hue);
+            let sheet = Tones::of(hue);
+            let mark = Tones::app(hue);
             if kind != "blank" {
-                assert!(!mark64(kind, &tones).is_empty(), "{name} missing mark64");
+                assert!(
+                    !mark64(kind, &mark, &sheet.page).is_empty(),
+                    "{name} missing mark64"
+                );
                 assert!(!mark24(kind).is_empty(), "{name} missing mark24");
                 assert!(
-                    !mark16(kind, &tones.ink, &tones.page, &tones.pale).is_empty(),
+                    !mark16(kind, &mark.ink, &sheet.page, &mark.pale).is_empty(),
                     "{name} missing mark16"
                 );
             }
-            assert_valid_svg(&format!("{name} 64"), &icon64(kind, &tones, false));
-            assert_valid_svg(&format!("{name} 24"), &icon24(kind, &tones, false));
-            assert_valid_svg(&format!("{name} 16"), &icon16(kind, &tones));
+            assert_valid_svg(&format!("{name} 64"), &icon64(kind, &sheet, &mark, false));
+            assert_valid_svg(&format!("{name} 24"), &icon24(kind, &sheet, &mark, false));
+            assert_valid_svg(&format!("{name} 16"), &icon16(kind, &sheet, &mark));
             if TEMPLATES.contains(&kind) {
-                assert_valid_svg(&format!("{name}-template 64"), &icon64(kind, &tones, true));
-                assert_valid_svg(&format!("{name}-template 24"), &icon24(kind, &tones, true));
+                assert_valid_svg(
+                    &format!("{name}-template 64"),
+                    &icon64(kind, &sheet, &mark, true),
+                );
+                assert_valid_svg(
+                    &format!("{name}-template 24"),
+                    &icon24(kind, &sheet, &mark, true),
+                );
             }
         }
     }

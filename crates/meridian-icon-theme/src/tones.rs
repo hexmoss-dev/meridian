@@ -28,12 +28,14 @@ impl Tones {
         }
     }
 
-    /// The calm satin tones of the named accent's hue (places and file types).
+    /// The mid-rich satin tones of the named accent's hue (places, lit
+    /// screens, and file-type sheets).
     pub fn of(name: &str) -> Self {
         Self::from_icon_tones(icon_tones(named(name)))
     }
 
-    /// The richer satin tones of the named accent's hue (app icons).
+    /// The full rich satin tones of the named accent's hue (app icons and
+    /// file-type marks).
     pub fn app(name: &str) -> Self {
         Self::from_icon_tones(app_icon_tones(named(name)))
     }
