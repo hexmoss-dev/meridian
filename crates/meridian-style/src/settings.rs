@@ -40,6 +40,8 @@ pub fn choices(
         },
         accent: meridian_accent::of(appearance, wallpaper),
         glass: glass.enabled,
+        glass_apps: glass.apps,
+        glass_sidebar: glass.sidebar_glass,
         app: false,
         glass_tint: glass_tint(glass.tint, glass.tint_strength),
         surface_tint: surface_tint(surfaces.tint, surfaces.tint_strength),
@@ -132,7 +134,7 @@ const MERIDIAN_GLASS: &str = "io.github.meridian_de.glass";
 const MERIDIAN_MOTION: &str = "io.github.meridian_de.motion";
 const MERIDIAN_PANEL: &str = "io.github.meridian_de.panel";
 const MERIDIAN_SURFACES: &str = "io.github.meridian_de.surfaces";
-const LOOK_KEYS: [&str; 24] = [
+const LOOK_KEYS: [&str; 26] = [
     "color-scheme",
     "accent-color",
     "font-name",
@@ -150,6 +152,8 @@ const LOOK_KEYS: [&str; 24] = [
     "submenus",
     "floating-sidebar",
     "enabled",
+    "apps",
+    "sidebar-glass",
     "clarity",
     "refraction",
     "refraction-outward",
@@ -593,6 +597,8 @@ impl Portal {
             scheme,
             accent,
             glass: glass.enabled,
+            glass_apps: glass.apps,
+            glass_sidebar: glass.sidebar_glass,
             glass_tint: glass_tint(glass.tint, glass.tint_strength),
             surface_tint,
             glass_clarity: glass.clarity as f32,
@@ -696,6 +702,12 @@ impl Portal {
         let enabled = self
             .value(MERIDIAN_GLASS, "enabled")
             .and_then(|value| bool::try_from(value).ok());
+        let apps = self
+            .value(MERIDIAN_GLASS, "apps")
+            .and_then(|value| bool::try_from(value).ok());
+        let sidebar_glass = self
+            .value(MERIDIAN_GLASS, "sidebar-glass")
+            .and_then(|value| bool::try_from(value).ok());
         let clarity = self
             .value(MERIDIAN_GLASS, "clarity")
             .and_then(|value| f64::try_from(value).ok())
@@ -717,6 +729,8 @@ impl Portal {
             .and_then(|value| f64::try_from(value).ok())
             .filter(|value| value.is_finite());
         if enabled.is_none()
+            && apps.is_none()
+            && sidebar_glass.is_none()
             && clarity.is_none()
             && refraction.is_none()
             && refraction_outward.is_none()
@@ -728,6 +742,8 @@ impl Portal {
         let defaults = Glass::default();
         Glass {
             enabled: enabled.unwrap_or(defaults.enabled),
+            apps: apps.unwrap_or(defaults.apps),
+            sidebar_glass: sidebar_glass.unwrap_or(defaults.sidebar_glass),
             clarity: clarity.unwrap_or(defaults.clarity),
             refraction: refraction.unwrap_or(defaults.refraction),
             refraction_outward: refraction_outward.unwrap_or(defaults.refraction_outward),
@@ -1292,6 +1308,8 @@ mod tests {
         };
         let glass = values(vec![
             ("enabled", false.into()),
+            ("apps", false.into()),
+            ("sidebar-glass", true.into()),
             ("clarity", 0.25_f64.into()),
             ("refraction", 0.75_f64.into()),
             ("refraction-outward", true.into()),
@@ -1304,6 +1322,8 @@ mod tests {
             !chosen.glass,
             "portal io.github.meridian_de.glass enabled must apply"
         );
+        assert!(!chosen.glass_apps);
+        assert!(chosen.glass_sidebar);
         assert!((chosen.glass_clarity - 0.25).abs() < 1e-6);
         assert!((chosen.glass_refraction - 0.75).abs() < 1e-6);
         assert!(chosen.glass_refraction_outward);
@@ -1333,6 +1353,8 @@ mod tests {
         store
             .update::<Glass>(|glass| {
                 glass.enabled = false;
+                glass.apps = false;
+                glass.sidebar_glass = true;
                 glass.clarity = 0.2;
                 glass.refraction = 0.8;
                 glass.refraction_outward = true;
@@ -1345,6 +1367,8 @@ mod tests {
         assert!((chosen.surface_tint - 0.08).abs() < 1e-6);
         assert!(!chosen.shadows);
         assert!(!chosen.glass);
+        assert!(!chosen.glass_apps);
+        assert!(chosen.glass_sidebar);
         assert!((chosen.glass_clarity - 0.2).abs() < 1e-6);
         assert!((chosen.glass_refraction - 0.8).abs() < 1e-6);
         assert!(chosen.glass_refraction_outward);

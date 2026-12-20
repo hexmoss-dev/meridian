@@ -223,7 +223,7 @@ pub const PAGES: &[Page] = &[
         name: "appearance",
         title: tr_noop!("appearance"),
         icon: "preferences-desktop-appearance-symbolic",
-        keywords: "dark light style accent colour color wallpaper background glass titlebar buttons animations corners rounded radius shadows flat density compact comfortable submenus floating sidebar docked",
+        keywords: "dark light style accent colour color wallpaper background glass translucent titlebar buttons animations corners rounded radius shadows flat density compact comfortable submenus floating sidebar docked",
         rows: &[
             row(tr_noop!("style"), "style"),
             row(tr_noop!("density"), "density"),
@@ -236,6 +236,8 @@ pub const PAGES: &[Page] = &[
             row(tr_noop!("background"), "background"),
             row(tr_noop!("picture-position"), "picture-options"),
             row(tr_noop!("glass"), "glass"),
+            row(tr_noop!("app-glass"), "glass-apps"),
+            row(tr_noop!("translucent-sidebars"), "glass-sidebar"),
             row(tr_noop!("tint-with-accent"), "glass-tint"),
             row(tr_noop!("always-dark"), "shell-dark"),
             row(tr_noop!("animations"), "motion"),
@@ -525,6 +527,14 @@ mod tests {
             .map(|r| r.key)
             .collect();
         assert_eq!(sidebar_rows, ["floating-sidebar"]);
+        assert!(pages("translucent").contains(&"appearance"));
+        let app_glass_rows: Vec<&str> = appearance.rows_found("app glass").map(|r| r.key).collect();
+        assert_eq!(app_glass_rows, ["glass-apps"]);
+        let translucent_rows: Vec<&str> = appearance
+            .rows_found("translucent")
+            .map(|r| r.key)
+            .collect();
+        assert_eq!(translucent_rows, ["glass-sidebar"]);
     }
 
     #[test]

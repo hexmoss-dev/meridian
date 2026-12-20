@@ -984,6 +984,10 @@ impl Appearance {
 
     fn shell_group(ui: &Ui) -> View<Shown> {
         let glass = config::get::<groups::Glass>();
+        Self::shell_group_for(ui, &glass)
+    }
+
+    fn shell_group_for(ui: &Ui, glass: &groups::Glass) -> View<Shown> {
         let dimmed = |row: View<Shown>, on: bool| {
             if on {
                 row
@@ -991,13 +995,29 @@ impl Appearance {
                 row.enabled(false).opacity(DISABLED)
             }
         };
-        let rows = vec![
-            config::switch::<groups::Glass>(
-                |glass| &mut glass.enabled,
-                "glass",
-                tr!("glass"),
-                tr!("what-is-behind-the-dock-the"),
-            ),
+        let mut rows = vec![config::switch::<groups::Glass>(
+            |glass| &mut glass.enabled,
+            "glass",
+            tr!("glass"),
+            tr!("what-is-behind-the-dock-the"),
+        )];
+        if glass.enabled {
+            rows.push(config::switch::<groups::Glass>(
+                |glass| &mut glass.apps,
+                "glass-apps",
+                tr!("app-glass"),
+                tr!("floating-controls-and-overlays-in-apps-use-glass"),
+            ));
+            if glass.apps {
+                rows.push(config::switch::<groups::Glass>(
+                    |glass| &mut glass.sidebar_glass,
+                    "glass-sidebar",
+                    tr!("translucent-sidebars"),
+                    tr!("blur-the-desktop-behind-wide-app-sidebars"),
+                ));
+            }
+        }
+        rows.extend([
             dimmed(
                 config::scale::<groups::Glass, _>(
                     ui,
@@ -1055,7 +1075,7 @@ impl Appearance {
                 tr!("always-dark"),
                 tr!("the-dock-the-top-bar-and"),
             ),
-        ];
+        ]);
         section(tr!("shell")).rows(rows).key("shell").into()
     }
 
@@ -1599,5 +1619,56 @@ mod tests {
         assert!(app.shows("Layout"));
         assert!(app.shows("Density"));
         assert!(app.shows("Submenus"));
+    }
+
+    #[test]
+    fn glass_section_gates_app_glass_and_translucent_sidebars_rows() {
+        use meridian_config::groups;
+        use meridian_toolkit::{App, Body, Context, Page, Widget};
+
+        struct GlassHarness {
+            glass: groups::Glass,
+            ui: crate::window::Ui,
+        }
+
+        impl App for GlassHarness {
+            type Message = groups::Glass;
+
+            fn update(&mut self, glass: groups::Glass) {
+                self.glass = glass;
+            }
+
+            fn body(&self, _: &Context) -> Body<Self::Message> {
+                Body::page(Page::new(
+                    super::Appearance::shell_group_for(&self.ui, &self.glass)
+                        .map(|_| groups::Glass::default()),
+                ))
+            }
+        }
+
+        let mut app = AppDriver::new(|_| GlassHarness {
+            glass: groups::Glass::default(),
+            ui: crate::window::Ui::default(),
+        });
+        assert!(app.shows("Glass"));
+        assert!(app.shows("App Glass"));
+        assert!(app.shows("Translucent Sidebars"));
+
+        app.send(groups::Glass {
+            enabled: true,
+            apps: false,
+            ..groups::Glass::default()
+        });
+        assert!(app.shows("App Glass"));
+        assert!(!app.shows("Translucent Sidebars"));
+
+        app.send(groups::Glass {
+            enabled: false,
+            apps: true,
+            sidebar_glass: true,
+            ..groups::Glass::default()
+        });
+        assert!(!app.shows("App Glass"));
+        assert!(!app.shows("Translucent Sidebars"));
     }
 }

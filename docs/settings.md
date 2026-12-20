@@ -115,7 +115,8 @@ double tap to wake, the bottom edge's gestures, Num Lock at start),
 each set of displays, VRR, HDR peaks, night light and brightness), `dock`
 (the pinned apps, how it hides and looks, its applets, and opt-in Force Quit in app menus), `fonts` (the interface, document, monospace and title
 fonts, hinting, antialiasing and how much larger all text is), `glass`
-(whether the shell is glass, how clear, and its tint with the accent),
+(whether glass is enabled, app glass, opt-in translucent sidebars, how clear
+glass is, its refraction, and its tint with the accent),
 `keyboard`
 (the layouts and their xkb options, key repeat, and the on-screen
 keyboard: how it is set out in landscape and portrait, gliding, suggestions, autocorrect and the words added),

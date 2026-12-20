@@ -2122,14 +2122,21 @@ pub enum MinimizeEffect {
     MagicLamp,
 }
 
-/// The glass of the dock, the top bar's islands, the menus and the
-/// shell's cards.
+/// The glass of the dock, the top bar's islands, the menus, the shell's
+/// cards, and toolkit apps.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Keys)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Glass {
     /// What is behind shows through them blurred; otherwise they are
     /// solid.
     pub enabled: bool,
+    /// Floating controls, scrolled headers, drawers, popovers, and
+    /// interactive drag lenses inside toolkit apps use glass while glass is
+    /// enabled.
+    pub apps: bool,
+    /// Wide app sidebars blur the desktop behind the window while glass and
+    /// app glass are enabled.
+    pub sidebar_glass: bool,
     /// From 0, frosted, to 1, as clear as keeps text over glass readable:
     /// what is behind is blurred less, and dark glass darkens it less.
     #[key(range = 0.0..=1.0)]
@@ -2155,6 +2162,8 @@ impl Default for Glass {
     fn default() -> Self {
         Self {
             enabled: true,
+            apps: true,
+            sidebar_glass: false,
             clarity: 0.5,
             refraction: 0.5,
             refraction_outward: false,

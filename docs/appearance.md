@@ -76,12 +76,19 @@ picture or the displays change.
 
 ## Glass
 
-The panel, the dock, the Control Center, menus, cards and the compositor's own
-surfaces (Alt+Tab, snap layouts, the scratchpad) are made of glass: frosted,
-tinted, with a thin rim. Under Shell on the Appearance page:
+The panel, the dock, the Control Center, menus, cards, the compositor's own
+surfaces (Alt+Tab, snap layouts, the scratchpad), and floating controls and
+overlays inside toolkit apps use glass: frosted, tinted, with an optical rim.
+Under Desktop Surfaces on the Appearance page:
 
 - Glass on or off. Off, every surface takes an opaque look that follows
   the style. Glass is also a control for the Control Center.
+- App Glass, on by default while Glass is enabled. Enables glass for floating
+  controls, scrolled headers, drawers, popovers, and interactive drag lenses
+  inside toolkit apps.
+- Translucent Sidebars, off by default while Glass and App Glass are enabled.
+  Blurs the desktop behind wide app sidebars while keeping the rest of each
+  window opaque.
 - Clarity, from frosted to as clear as keeps text readable.
 - Tint with Accent, on by default at 50% strength. The tint stays slight
   even at full strength, and rims and text stay neutral.

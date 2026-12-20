@@ -327,6 +327,9 @@ mod settings {
         );
         assert_eq!(get::<bool>(&appearance["simple-corners"]), Some(false));
         assert_eq!(get::<bool>(&appearance["floating-sidebar"]), Some(true));
+        let glass = &namespaces["io.github.meridian_de.glass"];
+        assert_eq!(get::<bool>(&glass["apps"]), Some(true));
+        assert_eq!(get::<bool>(&glass["sidebar-glass"]), Some(false));
         assert_eq!(
             get::<bool>(&namespaces["io.github.meridian_de.surfaces"]["shadows"]),
             Some(false)
@@ -375,6 +378,28 @@ mod settings {
                             && get::<f64>(&val) == Some(2.0)
                     })
             })
+        });
+        (portal.session.config())
+            .update::<meridian_config::groups::Glass>(|glass| {
+                glass.apps = false;
+                glass.sidebar_glass = true;
+            })
+            .expect("the glass written");
+        wait_until("the glass keys signalled", || {
+            let snapshot = heard.snapshot();
+            let has = |wanted_key: &str, wanted: bool| {
+                snapshot.iter().any(|(_, message)| {
+                    message
+                        .body()
+                        .deserialize::<(String, String, OwnedValue)>()
+                        .is_ok_and(|(namespace, key, val)| {
+                            namespace == "io.github.meridian_de.glass"
+                                && key == wanted_key
+                                && get::<bool>(&val) == Some(wanted)
+                        })
+                })
+            };
+            has("apps", false) && has("sidebar-glass", true)
         });
     }
 

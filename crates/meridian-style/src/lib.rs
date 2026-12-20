@@ -231,9 +231,14 @@ pub struct Choices {
     pub accent: u32,
     /// Whether parts are glass, where the compositor draws it.
     pub glass: bool,
-    /// Whether it is an app's: flat whatever `glass` says, as glass is the
-    /// shell's alone, with what floats over its pages in its sidebar's
-    /// shade.
+    /// Whether toolkit apps draw glass on floating controls, scrolled headers,
+    /// drawers, popovers, and interactive drag lenses while `glass` is on.
+    pub glass_apps: bool,
+    /// Whether wide app sidebars blur what lies behind the window while both
+    /// `glass` and `glass_apps` are on.
+    pub glass_sidebar: bool,
+    /// Whether it is an app's: shell glass is off, with what floats over its
+    /// pages in its sidebar's shade when glass is disabled.
     pub app: bool,
     /// How far glass' tints are mixed with the accent, 0 for not at all.
     pub glass_tint: f32,
@@ -307,6 +312,8 @@ impl Default for Choices {
             scheme: Scheme::Light,
             accent: meridian_accent::NAMED[0].color,
             glass: true,
+            glass_apps: true,
+            glass_sidebar: false,
             app: false,
             glass_tint: meridian_accent::glass_tint(0.5),
             surface_tint: meridian_accent::surface_tint(0.5),
@@ -591,6 +598,20 @@ pub struct Glass {
     pub destructive: Color,
 }
 
+/// Shared optical tokens for a clear refractive interactive drag lens over
+/// controls such as slider thumbs, switch knobs, and draggable segmented tabs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Lens {
+    /// Always `0`, selecting clear refractive optics with no downsampled blur.
+    pub frost: u8,
+    /// Whether the underlying surface is light, tuning optical rim contrast.
+    pub dark_content: bool,
+    /// Subtle whisper sheen over the clear lens without clouding content under it.
+    pub fill: Color,
+    /// Lifted drop shadow cast by an active drag lens.
+    pub depth: Shadow,
+}
+
 /// A control set into another part's glass, as a tile into a card, which
 /// keeps its own colors, with a rim of its own.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -653,6 +674,8 @@ pub struct Style {
     /// Whether sidebars float inset from window edges (`true`) or dock flush
     /// full-height against the window edge (`false`).
     pub floating_sidebar: bool,
+    glass_apps: bool,
+    glass_sidebar: bool,
     glass_clarity: f32,
     glass_tint: f32,
 }
@@ -716,6 +739,8 @@ impl Style {
         Self {
             scheme,
             glass: choices.glass && !choices.app,
+            glass_apps: choices.glass && choices.glass_apps,
+            glass_sidebar: choices.glass && choices.glass_apps && choices.glass_sidebar,
             floating: surface(if choices.app { sidebar } else { overlay }),
             card: surface(raised),
             dialog: surface(ground),
@@ -906,6 +931,31 @@ impl Style {
             },
             accent: alpha(self.accent.background, 0.75),
             destructive: alpha(self.destructive.background, 0.75),
+        }
+    }
+
+    /// Whether glass is enabled inside toolkit apps (floating controls,
+    /// scrolled headers, drawers, popovers, and interactive drag lenses).
+    #[must_use]
+    pub const fn app_glass(&self) -> bool {
+        self.glass_apps
+    }
+
+    /// Whether wide app sidebars blur what lies behind the window.
+    #[must_use]
+    pub const fn sidebar_glass(&self) -> bool {
+        self.glass_sidebar
+    }
+
+    /// Shared optical tokens for a crystal-clear interactive drag lens.
+    #[must_use]
+    pub fn lens(&self) -> Lens {
+        let light = self.scheme == Scheme::Light;
+        Lens {
+            frost: 0,
+            dark_content: light,
+            fill: if light { white(0.06) } else { white(0.04) },
+            depth: shadow(2.0, 10.0, black(if light { 0.16 } else { 0.28 })),
         }
     }
 
@@ -1327,5 +1377,56 @@ mod tests {
             ),
             (28.0, 32.0, 36.0)
         );
+    }
+
+    #[test]
+    fn app_and_sidebar_glass_gate_on_master_glass_and_expose_lens_tokens() {
+        let app_default = Style::new(Choices {
+            app: true,
+            ..Choices::default()
+        });
+        assert!(!app_default.glass);
+        assert!(app_default.app_glass());
+        assert!(!app_default.sidebar_glass());
+
+        let with_sidebar = Style::new(Choices {
+            app: true,
+            glass_sidebar: true,
+            ..Choices::default()
+        });
+        assert!(with_sidebar.app_glass());
+        assert!(with_sidebar.sidebar_glass());
+
+        let app_glass_off = Style::new(Choices {
+            app: true,
+            glass_apps: false,
+            glass_sidebar: true,
+            ..Choices::default()
+        });
+        assert!(!app_glass_off.app_glass());
+        assert!(!app_glass_off.sidebar_glass());
+
+        let master_off = Style::new(Choices {
+            app: true,
+            glass: false,
+            glass_apps: true,
+            glass_sidebar: true,
+            ..Choices::default()
+        });
+        assert!(!master_off.glass);
+        assert!(!master_off.app_glass());
+        assert!(!master_off.sidebar_glass());
+
+        let light_lens = app_default.lens();
+        assert_eq!(light_lens.frost, 0);
+        assert!(light_lens.dark_content);
+        assert!(light_lens.fill[3] > 0.0 && light_lens.fill[3] <= 0.1);
+        assert!(light_lens.depth.blur > 0.0);
+
+        let dark_lens = dark().lens();
+        assert_eq!(dark_lens.frost, 0);
+        assert!(!dark_lens.dark_content);
+        assert!(dark_lens.fill[3] > 0.0 && dark_lens.fill[3] <= 0.1);
+        assert!(dark_lens.depth.color[3] > light_lens.depth.color[3]);
     }
 }
