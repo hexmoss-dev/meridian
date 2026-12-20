@@ -4576,3 +4576,128 @@ fn transfers_and_system_monitor_tiles_use_guide_square_squircle_geometry() {
     assert!(!is_accent(image.pixel(tr.0, tr.1)));
     assert!(is_accent(image.pixel(tr.0 + 6, tr.1 + 6)));
 }
+
+fn dock_gpu_memory_stats(socket: &std::path::Path) -> (usize, u64, usize, u64) {
+    use std::{
+        io::{BufRead as _, BufReader, Write as _},
+        os::unix::net::UnixStream,
+    };
+
+    let mut stream = UnixStream::connect(socket).expect("connect control socket");
+    stream
+        .write_all(b"gpu-memory\n")
+        .expect("send gpu-memory request");
+    let mut line = String::new();
+    BufReader::new(stream)
+        .read_line(&mut line)
+        .expect("read gpu-memory response");
+    let json: serde_json::Value = serde_json::from_str(&line).expect("parse gpu-memory json");
+    let held = json
+        .get("gpu_memory")
+        .and_then(|mem| mem.get("held"))
+        .and_then(serde_json::Value::as_array)
+        .expect("gpu_memory.held array");
+    let mut icons = (0_usize, 0_u64);
+    let mut group_pics = (0_usize, 0_u64);
+    for entry in held {
+        let what = entry
+            .get("what")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let textures = entry
+            .get("textures")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0) as usize;
+        let bytes = entry
+            .get("bytes")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        if what == "icon" {
+            icons.0 += textures;
+            icons.1 += bytes;
+        } else if what == "group picture" {
+            group_pics.0 += textures;
+            group_pics.1 += bytes;
+        }
+    }
+    (icons.0, icons.1, group_pics.0, group_pics.1)
+}
+
+#[test]
+fn hovering_magnified_dock_avoids_icon_churn_and_offscreen_group_bakes() {
+    const APPS: [(&str, &str); 5] = [
+        ("org.example.One", "folder"),
+        ("org.example.Two", "user-trash"),
+        ("org.example.Three", "text-x-generic"),
+        ("org.example.Four", "audio-x-generic"),
+        ("org.example.Five", "video-x-generic"),
+    ];
+    let favorites: Vec<String> = APPS.iter().map(|(id, _)| format!("{id}.desktop")).collect();
+    let dock = Dock::start_installed(
+        Dock::builder()
+            .animated(1.0)
+            .config::<groups::Dock>(move |dock| {
+                dock.favorite_apps = favorites;
+                dock.magnification = true;
+                dock.magnification_scale = 1.75;
+                dock.icon_size = 64;
+            }),
+        &[],
+        |session| {
+            for (app, icon) in APPS {
+                fs::write(
+                    session
+                        .directory()
+                        .join(format!("data/applications/{app}.desktop")),
+                    format!(
+                        "[Desktop Entry]\nType=Application\nName={app}\nExec=true\nIcon={icon}\n"
+                    ),
+                )
+                .expect("app entry");
+            }
+            session.command(SHELL)
+        },
+    );
+    let (_win, info) = dock.open(APPS[0].0);
+    dock.move_pointer(dock.width - 1, 0);
+    let rest = dock.resting_icon(info.id);
+    let (left, right) = dock.plate_ends();
+    let hover_y = centre(rest).1;
+    dock.settle();
+
+    let socket = dock.session.directory().join("runtime/meridian.sock");
+    let (icons_before, icon_bytes_before, _, _) = dock_gpu_memory_stats(&socket);
+    assert!(
+        icons_before >= APPS.len(),
+        "expected dock icons loaded at rest, got {icons_before}"
+    );
+    let mut peak_group_pics = 0_usize;
+    let mut peak_icon_height = rest.height;
+
+    let steps = 28;
+    for step in 0..=steps {
+        let x = left + ((right - left) * step) / steps;
+        dock.move_pointer(x, hover_y);
+        pause(20);
+        let (_, _, gp_count, _) = dock_gpu_memory_stats(&socket);
+        peak_group_pics = peak_group_pics.max(gp_count);
+        peak_icon_height = peak_icon_height.max(dock.icon_of(info.id).height);
+    }
+    dock.settle();
+    let (icons_after, icon_bytes_after, gp_after, _) = dock_gpu_memory_stats(&socket);
+    peak_group_pics = peak_group_pics.max(gp_after);
+
+    assert!(
+        f64::from(peak_icon_height) > f64::from(rest.height) * 1.4,
+        "expected icon to magnify under pointer, rest={} peak={peak_icon_height}",
+        rest.height
+    );
+    assert_eq!(
+        icons_after, icons_before,
+        "hovering magnified dock churned icon textures: {icons_before} -> {icons_after} ({icon_bytes_before} -> {icon_bytes_after} B)"
+    );
+    assert_eq!(
+        peak_group_pics, 0,
+        "hovering magnified dock allocated {peak_group_pics} offscreen group pictures"
+    );
+}

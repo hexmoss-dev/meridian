@@ -314,7 +314,6 @@ fn shown_minimized<M: 'static>(key: &ContentKey, picture: &Image, size: f32) -> 
         image(picture)
             .min_size(shown_width, shown_height)
             .radius(shown_width.min(shown_height) * PICTURE_ROUNDING)
-            .clip()
             .align(Align::Center, Align::Center),
     ];
     layers.extend(
