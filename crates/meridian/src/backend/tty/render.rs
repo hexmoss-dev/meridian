@@ -715,13 +715,18 @@ fn try_queue_ahead(
     gpu: &mut Gpu,
     painted: &mut crate::render::Painted,
     plan: QueuePlan,
+    view: Option<crate::scene::View>,
 ) -> Option<QueuedFrame> {
-    let ahead_cursor = screen.plan_ahead_cursor(painted)?;
+    let ahead_cursor = if view.is_some() {
+        super::screen::CursorShown::Off
+    } else {
+        screen.plan_ahead_cursor(painted)?
+    };
     let on_plane = matches!(ahead_cursor, super::screen::CursorShown::At(..));
     let cursor = (!painted.cursor.is_empty()).then_some(!on_plane);
     let keep_painted = !screen.captures.is_empty() || plan.free;
     let elements = select_frame_elements(painted, on_plane, keep_painted);
-    if screen.covering(device, &elements).is_some() {
+    if view.is_none() && screen.covering(device, &elements).is_some() {
         return None;
     }
     let placed = Some(Instant::now());
@@ -737,7 +742,7 @@ fn try_queue_ahead(
             plan.logging,
             drawing,
             ahead_cursor,
-            None,
+            view,
         )
         .then_some(QueuedFrame {
             direct: false,
@@ -758,8 +763,7 @@ fn queue_screen_frame(
     }
     let view = shell.loupe_view(&screen.output, plan.at);
     if plan.has_ahead
-        && view.is_none()
-        && let Some(queued) = try_queue_ahead(screen, device, gpu, painted, plan)
+        && let Some(queued) = try_queue_ahead(screen, device, gpu, painted, plan, view)
     {
         return Some(queued);
     }
