@@ -239,6 +239,7 @@ pub const PAGES: &[Page] = &[
             row(tr_noop!("app-glass"), "glass-apps"),
             row(tr_noop!("tint-with-accent"), "glass-tint"),
             row(tr_noop!("always-dark"), "shell-dark"),
+            row(tr_noop!("colored-window-buttons"), "colored-window-buttons"),
             row(tr_noop!("animations"), "motion"),
             row(tr_noop!("minimize-effect"), "minimize-effect"),
         ],
@@ -534,6 +535,12 @@ mod tests {
             .map(|r| r.key)
             .collect();
         assert_eq!(translucent_rows, [] as [&str; 0]);
+        assert!(pages("colored").contains(&"appearance"));
+        let colored_rows: Vec<&str> = appearance
+            .rows_found("colored window buttons")
+            .map(|r| r.key)
+            .collect();
+        assert_eq!(colored_rows, ["colored-window-buttons"]);
     }
 
     #[test]

@@ -23,7 +23,7 @@ below, as in `meridian-settings window-rules`. Search finds the pages too.
 
 | Page | Argument | Summary |
 | --- | --- | --- |
-| Appearance | `appearance` | Light or dark style and schedule, accent color, glass, desktop surfaces, wallpaper, window borders, and motion. See [appearance](appearance.md). |
+| Appearance | `appearance` | Light or dark style and schedule, accent color, glass, desktop surfaces, wallpaper, colored window buttons, window borders, and motion. See [appearance](appearance.md). |
 | Themes | `themes` | GTK 3, icon, and cursor themes and cursor size. See [appearance](appearance.md). |
 | Fonts | `fonts` | Interface, document, monospace, and title fonts, hinting, antialiasing, and text scaling. See [appearance](appearance.md). |
 
@@ -108,7 +108,8 @@ other defaults in `/etc/meridian/GROUP.toml` and fix values for everyone in
 
 The groups in files so far are `appearance` (the light or dark style and
 its schedule, the accent, the shell kept dark, corner size, simple corners,
-density, submenus, and floating or docked panels and toolbars), `control-center` (the tiles and their
+density, submenus, floating or docked panels and toolbars, and colored window
+buttons), `control-center` (the tiles and their
 sizes, rows a page, custom tiles), `device` (the kind of device,
 double tap to wake, the bottom edge's gestures, Num Lock at start),
 `displays` (the setup kept for

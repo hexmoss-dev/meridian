@@ -1118,6 +1118,12 @@ impl Appearance {
             .enabled(!locked)
             .key("button-side")
             .into(),
+            config::switch::<groups::Appearance>(
+                |appearance| &mut appearance.colored_window_buttons,
+                "colored-window-buttons",
+                tr!("colored-window-buttons"),
+                tr!("use-red-yellow-and-green-colors-for-window-buttons"),
+            ),
         ];
         rows.push(Self::borders_row(ui));
         section(tr!("windows")).rows(rows).key("windows").into()
@@ -1611,6 +1617,12 @@ mod tests {
         assert!(app.shows("Layout"));
         assert!(app.shows("Density"));
         assert!(app.shows("Submenus"));
+        assert!(app.shows("Colored Window Buttons"));
+        assert!(
+            app.shows(
+                "Use red, yellow, and green colors for close, minimize, and maximize buttons"
+            )
+        );
     }
 
     #[test]

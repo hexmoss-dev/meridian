@@ -35,9 +35,15 @@ pill so it stays legible over scrolled content; with Floating Panels off, a
 static page title sits centered as plain heading text without a capsule wrapper
 so it blends cleanly into the docked header band. The window's own
 buttons are small circles off any capsule (Close alone by default, with
-minimize and maximize optional in Settings), using frosted App Glass when
-floating over a page with App Glass enabled and staying flat on a panel's top
-row or inside a docked header band.
+minimize and maximize optional in Settings). By default, Colored Window Buttons
+is on: active windows paint red, yellow, and green circles with 1 px darkening
+rims and subtle dark symbols for close, minimize, and maximize/restore,
+sharpening the symbol ink on hover and deepening the fill when pressed, while
+unfocused windows mute the circles to neutral gray and restore their color on
+hover. Turning Colored Window Buttons off in Settings > Appearance > Windows
+uses neutral circles (backed by frosted App Glass when floating over a page
+with App Glass enabled, or flat on a panel's top row or inside a docked header
+band).
 A plain button on a capsule is a flat round icon, small; a suggested or
 destructive one keeps its fill. The toolbar can hold a view switcher in its
 middle, in the title's place.
@@ -224,9 +230,8 @@ has it typed stays on its own pill beside it.
 
 ## Closing
 
-Whatever an app shows closes with the same button as its window: a dialog,
-a second window such as the preferences, a toast. The window's close
-button is drawn the same in all of them, and changes with them when the
-window buttons do.
+Dialogs, info sidebars, toasts, and tabs close with a neutral circular close
+button that turns destructive red under the pointer. Main and secondary windows
+use the session's window button layout and Colored Window Buttons setting.
 
 Ctrl+W and Ctrl+Q close the main window, as its close button does.
