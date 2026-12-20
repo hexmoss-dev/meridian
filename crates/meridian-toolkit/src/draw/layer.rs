@@ -317,7 +317,7 @@ impl Drawing<'_> {
                     let slot = &mut node.sent.background;
                     self.go_along(slot, Channel::Bounds, target, wave.curve());
                 }
-                None if node.sent.wave.is_some() => {
+                None if node.sent.wave.is_some() && !self.mode.snap_layout => {
                     let slot = &mut node.sent.background;
                     self.go_along(slot, Channel::Bounds, target, curve(Spring::QUICK));
                 }

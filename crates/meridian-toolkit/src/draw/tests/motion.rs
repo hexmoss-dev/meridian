@@ -1004,3 +1004,85 @@ fn tell_settled_skips_clean_trees_and_preserves_preorder_and_deferred_delivery()
     assert!(!deferred.root.sent.subtree_settled_now);
     assert_eq!(deferred.tell_settled(), []);
 }
+
+#[test]
+fn snap_layout_suppresses_layout_transitions_entering_fades_arrivals_and_sinking_translation() {
+    let scene = |wide: bool, show_bar: bool, left: f32, show_card: bool| -> View<()> {
+        let panel = empty()
+            .min_size(80.0, 40.0)
+            .margin(Insets {
+                left,
+                ..Insets::default()
+            })
+            .align(Align::Start, Align::Start)
+            .press_scale()
+            .key("panel");
+        let bar = show_bar.then(|| {
+            empty()
+                .min_size(120.0, 32.0)
+                .align(Align::Center, Align::End)
+                .slide_fade_transition(Spring::SWIFT, 0.0, 16.0)
+                .key("bar")
+        });
+        let card = show_card.then(|| {
+            empty()
+                .min_size(60.0, 40.0)
+                .align(Align::End, Align::Start)
+                .enter_from(80.0, 0.0, 1)
+                .key("card")
+        });
+        crate::overlay![panel, ..bar, ..card]
+            .transition(Spring::SMOOTH, wide)
+            .into()
+    };
+
+    let mut canvas = Canvas::new(scene(true, false, 0.0, false));
+    let _ = canvas.draw(None);
+
+    // Resize frame crossing breakpoint while panel is pressed: transition key
+    // changes, slide_fade bar mounts, arrival card mounts, and panel shifts.
+    canvas.root.children[0].touched.pressed = true;
+    canvas.root.sent.subtree_clean = false;
+    canvas.mode.snap_layout = true;
+    let resize_edits = canvas.draw(Some(scene(false, true, 40.0, true)));
+    let layout_anims: Vec<_> = animations(&resize_edits)
+        .into_iter()
+        .filter(|a| matches!(a.channel, Channel::Translation | Channel::Bounds))
+        .collect();
+    assert!(
+        layout_anims.is_empty(),
+        "snap_layout must not emit Translation or Bounds animations: {layout_anims:?}"
+    );
+    assert!(
+        animations(&resize_edits)
+            .iter()
+            .any(|a| a.channel == Channel::Scale),
+        "pressed scale animation remains active while translation snaps"
+    );
+
+    // Next frame at fixed size (same pressed state, layout shifts) must NOT fire
+    // a delayed transition from the resize breakpoint change.
+    canvas.mode.snap_layout = false;
+    let settled_edits = canvas.draw(Some(scene(false, true, 60.0, true)));
+    let delayed_anims: Vec<_> = animations(&settled_edits)
+        .into_iter()
+        .filter(|a| a.channel == Channel::Translation)
+        .collect();
+    assert!(
+        delayed_anims.is_empty(),
+        "breakpoint transition consumed during snap_layout must not fire on the next frame: {delayed_anims:?}"
+    );
+
+    // Releasing press at fixed size still animates, and a non-resize transition
+    // key change afterwards still animates smoothly.
+    canvas.root.children[0].touched.pressed = false;
+    canvas.root.sent.subtree_clean = false;
+    let _ = canvas.draw(Some(scene(false, true, 60.0, true)));
+    let toggled_edits = canvas.draw(Some(scene(true, true, 0.0, true)));
+    assert!(
+        animations(&toggled_edits)
+            .iter()
+            .any(|a| a.channel == Channel::Translation),
+        "non-resize transition must still animate Translation"
+    );
+}

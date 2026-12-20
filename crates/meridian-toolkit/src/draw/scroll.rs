@@ -17,6 +17,9 @@ impl Drawing<'_> {
         let Shown::Scroll(scrolled) = &mut node.shown else {
             return None;
         };
+        if self.mode.snap_layout && scrolled.glide.is_some() {
+            scrolled.cancel_glide();
+        }
         if scrolled.glide.is_none() {
             if std::mem::take(&mut scrolled.snap_glide) {
                 self.snap_cancelled_glide(node);
