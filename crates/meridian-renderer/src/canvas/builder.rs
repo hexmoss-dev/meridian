@@ -269,9 +269,11 @@ impl Building<'_, '_> {
             return None;
         }
         let painting = self.painting;
-        // Drawn as large as it is, wherever it lies across pixels, so as not
-        // to be drawn again a pixel larger as it moves.
-        let drawing = crate::icon::icon_pixels(self.spot.exact(rect).size, self.spot.scale.x);
+        let drawing = crate::icon::scaled_icon_pixels(
+            crate::geometry::Size::from((f64::from(icon.rect.width), f64::from(icon.rect.height))),
+            placing.scale,
+            self.spot.scale,
+        );
         let found = painting.icons.icon(&icon.names, drawing)?;
         let (width, height) = found.texture.size();
         let sampled = Sampled {
@@ -568,10 +570,13 @@ impl Building<'_, '_> {
         let Ok(node) = self.canvas.tree.get(id) else {
             return;
         };
-        // While it is scaled on its way, what is in it is drawn once at the
-        // scale it goes to, and that picture scaled: text and paths drawn
-        // afresh at each scale would be rasterized again every frame.
-        let resize = self.resize(id, group, placing);
+        // While it is scaled on its way, subtrees with text, paths, or layer
+        // effects are drawn once at their target scale and scaled as a picture;
+        // pure GPU primitives (icons, images, rounded rects) scale directly
+        // without allocating offscreen layers.
+        let resize = self
+            .resize(id, group, placing)
+            .filter(|_| self.needs_resize_picture(id, group));
         let turn = self.turn(group, placing);
         let (placed, bounds) = self.placed(group, placing, resize, turn.is_some());
         // Drawn into one picture whole, to be scaled or turned.
@@ -772,6 +777,87 @@ impl Building<'_, '_> {
         drawn.extend(stuck);
     }
 
+    fn needs_resize_picture(&self, id: NodeId, group: &Group) -> bool {
+        if group_needs_layer(group) || (group.opacity < 1.0 && self.visible_leaves(id, 0, 2) > 1) {
+            return true;
+        }
+        let Ok(node) = self.canvas.tree.get(id) else {
+            return false;
+        };
+        node.children()
+            .iter()
+            .any(|&child| self.subtree_needs_resize_picture(child, 1))
+    }
+
+    fn subtree_needs_resize_picture(&self, id: NodeId, depth: usize) -> bool {
+        if depth > limits::DEPTH {
+            return true;
+        }
+        let Ok(node) = self.canvas.tree.get(id) else {
+            return false;
+        };
+        let data = self.canvas.shown(id, &node.data, self.painting.now);
+        match &*data {
+            NodeData::Text(_) | NodeData::Path(_) => true,
+            NodeData::Group(group) => {
+                if group.opacity <= 0.0 {
+                    return false;
+                }
+                if group_needs_layer(group)
+                    || (group.opacity < 1.0 && self.visible_leaves(id, depth, 2) > 1)
+                {
+                    return true;
+                }
+                node.children()
+                    .iter()
+                    .any(|&child| self.subtree_needs_resize_picture(child, depth + 1))
+            }
+            NodeData::Rectangle(_)
+            | NodeData::Image(_)
+            | NodeData::Shadow(_)
+            | NodeData::Glass(_)
+            | NodeData::Icon(_)
+            | NodeData::Spinner(_) => false,
+        }
+    }
+
+    fn visible_leaves(&self, id: NodeId, depth: usize, limit: usize) -> usize {
+        if depth > limits::DEPTH {
+            return limit;
+        }
+        let Ok(node) = self.canvas.tree.get(id) else {
+            return 0;
+        };
+        let data = self.canvas.shown(id, &node.data, self.painting.now);
+        match &*data {
+            NodeData::Group(group) => {
+                if group.opacity <= 0.0 {
+                    return 0;
+                }
+                let mut total = 0;
+                for &child in node.children() {
+                    total += self.visible_leaves(child, depth + 1, limit - total);
+                    if total >= limit {
+                        return limit;
+                    }
+                }
+                total
+            }
+            NodeData::Rectangle(filled) => {
+                let fill =
+                    filled.color[3] > 0.0 || filled.bottom.is_some_and(|bottom| bottom[3] > 0.0);
+                let border = filled
+                    .border
+                    .is_some_and(|border| border.width > 0.0 && border.color[3] > 0.0);
+                (usize::from(fill) + usize::from(border)).min(limit)
+            }
+            NodeData::Glass(_) | NodeData::Text(_) | NodeData::Path(_) => limit,
+            NodeData::Icon(_) | NodeData::Image(_) | NodeData::Shadow(_) | NodeData::Spinner(_) => {
+                1.min(limit)
+            }
+        }
+    }
+
     fn fades_directly(
         &self,
         opacity: f32,
@@ -890,6 +976,19 @@ impl Building<'_, '_> {
             }
         }
     }
+}
+
+fn group_needs_layer(group: &Group) -> bool {
+    group.turn != 0.0
+        || group.filter.is_some_and(|filter| {
+            filter.blur > 0.0
+                || (filter.brightness - 1.0).abs() > f32::EPSILON
+                || (filter.saturation - 1.0).abs() > f32::EPSILON
+        })
+        || group.shadows.iter().any(|shadow| shadow.color[3] > 0.0)
+        || group.clip.is_some_and(|clip| {
+            clip.radii.iter().any(|&radius| radius > 0.0) || clip.fade.x > 0.0 || clip.fade.y > 0.0
+        })
 }
 
 fn elements_overlap(elements: &[OutputElement]) -> bool {
