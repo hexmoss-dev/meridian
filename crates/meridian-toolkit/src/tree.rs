@@ -1017,6 +1017,9 @@ impl<M> Node<M> {
     }
 
     pub(crate) fn tell_scroll_past_top(&mut self, told: &mut Vec<M>) {
+        if !self.holds.laid_out || (!self.holds.scroll && !self.holds.anchors) {
+            return;
+        }
         if let Shown::Scroll(scrolled) = &mut self.shown
             && let Some(handlers) = self.handlers.get()
         {
