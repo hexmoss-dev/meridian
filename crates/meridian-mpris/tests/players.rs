@@ -18,11 +18,20 @@ const APPLICATION_XML: &str = r#"<node><interface name="org.mpris.MediaPlayer2">
   <property name="DesktopEntry" type="s" access="read"/>
 </interface></node>"#;
 const PLAYER_XML: &str = r#"<node><interface name="org.mpris.MediaPlayer2.Player">
+  <method name="PlayPause"/>
+  <method name="Next"/>
+  <method name="Previous"/>
   <method name="SetPosition"><arg type="o" direction="in"/><arg type="x" direction="in"/></method>
   <signal name="Seeked"><arg type="x"/></signal>
   <property name="PlaybackStatus" type="s" access="read"/>
   <property name="Metadata" type="a{sv}" access="read"/>
   <property name="Position" type="x" access="read"/>
+  <property name="Rate" type="d" access="read"/>
+  <property name="CanControl" type="b" access="read"/>
+  <property name="CanPlay" type="b" access="read"/>
+  <property name="CanPause" type="b" access="read"/>
+  <property name="CanGoNext" type="b" access="read"/>
+  <property name="CanGoPrevious" type="b" access="read"/>
   <property name="CanSeek" type="b" access="read"/>
   <property name="Shuffle" type="b" access="readwrite"/>
   <property name="LoopStatus" type="s" access="readwrite"/>
@@ -47,6 +56,39 @@ fn idle(running: &mut Loop) {
     }
 }
 
+fn start_simple_player(
+    bus: &Bus,
+    bus_name: &str,
+    identity: &str,
+    desktop_entry: &str,
+    status: &str,
+    title: &str,
+) -> Service {
+    Service::builder(bus_name)
+        .object_with_properties(
+            PATH,
+            APPLICATION_XML,
+            [
+                ("Identity", value(identity)),
+                ("DesktopEntry", value(desktop_entry)),
+            ],
+            |_, _| Ok(Reply::empty()),
+        )
+        .object_with_properties(
+            PATH,
+            PLAYER_XML,
+            [
+                ("PlaybackStatus", value(status)),
+                (
+                    "Metadata",
+                    value(HashMap::from([("xesam:title", value(title))])),
+                ),
+            ],
+            |_, _| Ok(Reply::empty()),
+        )
+        .start(bus.address())
+}
+
 #[test]
 #[expect(
     unsafe_code,
@@ -68,6 +110,18 @@ fn the_player_shown_is_followed_and_asked() {
         "[Desktop Entry]\nType=Application\nName=Firefox\nExec=firefox %u\nStartupWMClass=firefox\n",
     )
     .expect("desktop entry written");
+
+    let mut running = Loop::new().expect("a loop");
+    let players = Players::watch(|| ());
+
+    follows_and_controls_primary_player(&mut running, &bus, &players);
+    resolves_player_identities(&mut running, &bus, &players);
+    gates_capabilities(&mut running, &bus, &players);
+    resets_vanished_choice(&mut running, &bus, &players);
+    tolerates_hung_player_without_blocking_others(&mut running, &bus, &players);
+}
+
+fn follows_and_controls_primary_player(running: &mut Loop, bus: &Bus, players: &Players) {
     let metadata = HashMap::from([
         ("xesam:title", value("A Song")),
         ("xesam:artist", value(vec!["Someone", "Another"])),
@@ -99,9 +153,7 @@ fn the_player_shown_is_followed_and_asked() {
         )
         .start(bus.address());
 
-    let mut running = Loop::new().expect("a loop");
-    let players = Players::watch(|| ());
-    wait(&mut running, "the player", || players.shown().is_some());
+    wait(running, "the player", || players.shown().is_some());
     let shown = players.shown().expect("a player shown");
     assert_eq!(
         (shown.title.as_str(), shown.artist.as_str(), shown.length),
@@ -115,26 +167,29 @@ fn the_player_shown_is_followed_and_asked() {
     assert_eq!(zbus::block_on(players.position()), Some(42_000_000));
 
     players.seek_to(5_000_000);
-    wait(&mut running, "the seek", || {
+    wait(running, "the seek", || {
         !player.calls_to("SetPosition").is_empty()
     });
     let (track_id, position): (OwnedObjectPath, i64) = player.calls_to("SetPosition")[0].args();
     assert_eq!(track_id.as_str(), "/org/example/track/1");
     assert_eq!(position, 5_000_000);
 
-    // Set, then heard back as changed.
     players.set_shuffle(true);
     players.set_repeat("Track");
-    wait(&mut running, "shuffle and repeat", || {
+    wait(running, "shuffle and repeat", || {
         players.shown().is_some_and(|shown| {
             shown.shuffle == Some(true) && shown.repeat.as_deref() == Some("Track")
         })
     });
 
     player.emit(PATH, PLAYER, "Seeked", &(7i64,));
-    wait(&mut running, "the jump", || players.jumps() == 1);
+    wait(running, "the jump", || players.jumps() == 1);
+    assert_eq!(
+        players.seeked_position().map(|(pos, _)| pos),
+        Some(7),
+        "Seeked signal must record the reported position"
+    );
 
-    // Another client at the same path does not speak for it.
     let pretender = Service::builder("org.example.Pretender")
         .object_with_properties(
             PATH,
@@ -147,18 +202,235 @@ fn the_player_shown_is_followed_and_asked() {
         .properties_of(PATH, PLAYER)
         .set("PlaybackStatus", value("Stopped"));
     pretender.emit(PATH, PLAYER, "Seeked", &(9i64,));
-    idle(&mut running);
+    idle(running);
     assert!(players.shown().is_some_and(|shown| shown.playing));
     assert_eq!(players.jumps(), 1);
 
-    told_too_long(&mut running, &players, &player);
+    told_too_long(running, players, &player);
 
     drop(player);
-    wait(&mut running, "the player gone", || {
+    wait(running, "the player gone", || players.shown().is_none());
+}
+
+fn start_hung_peer(
+    bus: &Bus,
+    bus_name: &str,
+) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+    let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
+    let address = bus.address().to_owned();
+    let name = bus_name.to_owned();
+    let handle = std::thread::spawn(move || {
+        zbus::block_on(async move {
+            let conn = zbus::connection::Builder::address(address.as_str())
+                .expect("valid bus address")
+                .internal_executor(false)
+                .build()
+                .await
+                .expect("hung connection built");
+            let executor = conn.executor();
+            let req = conn.request_name(name.as_str());
+            let tick = async {
+                loop {
+                    executor.tick().await;
+                }
+            };
+            match futures_util::future::select(std::pin::pin!(req), std::pin::pin!(tick)).await {
+                futures_util::future::Either::Left((result, _)) => {
+                    result.expect("hung name requested");
+                }
+                futures_util::future::Either::Right(_) => unreachable!(),
+            }
+            let _ = ready_tx.send(());
+            let _ = stop_rx.recv();
+            drop(conn);
+        });
+    });
+    ready_rx.recv().expect("hung peer registered");
+    (stop_tx, handle)
+}
+
+fn tolerates_hung_player_without_blocking_others(running: &mut Loop, bus: &Bus, players: &Players) {
+    let (stop_hung, hung_thread) = start_hung_peer(bus, "org.mpris.MediaPlayer2.hung");
+    let healthy = Service::builder("org.mpris.MediaPlayer2.healthy")
+        .object_with_properties(
+            PATH,
+            APPLICATION_XML,
+            [("Identity", value("Healthy")), ("DesktopEntry", value(""))],
+            |_, _| Ok(Reply::empty()),
+        )
+        .object_with_properties(
+            PATH,
+            PLAYER_XML,
+            [
+                ("PlaybackStatus", value("Playing")),
+                ("Rate", value(1.5f64)),
+                (
+                    "Metadata",
+                    value(HashMap::from([
+                        ("xesam:title", value("Smooth Track")),
+                        ("mpris:length", value(120_000_000i64)),
+                        (
+                            "mpris:trackid",
+                            value(
+                                OwnedObjectPath::try_from(
+                                    "/org/mpris/MediaPlayer2/TrackList/NoTrack",
+                                )
+                                .expect("notrack"),
+                            ),
+                        ),
+                    ])),
+                ),
+                ("CanSeek", value(true)),
+                ("CanPlay", value(true)),
+                ("CanPause", value(true)),
+            ],
+            |_, _| Ok(Reply::empty()),
+        )
+        .start(bus.address());
+
+    wait(running, "healthy player shown despite hung peer", || {
+        players
+            .shown()
+            .is_some_and(|s| s.player == "org.mpris.MediaPlayer2.healthy")
+    });
+    let shown = players.shown().expect("healthy shown");
+    assert_eq!(shown.rate_millis, 1500);
+    assert!((shown.rate() - 1.5).abs() < 1e-6);
+
+    players.seek_to(30_000_000);
+    idle(running);
+    assert!(
+        healthy.calls_to("SetPosition").is_empty(),
+        "SetPosition must not be called with TrackList/NoTrack"
+    );
+
+    drop(healthy);
+    drop(stop_hung);
+    hung_thread.join().expect("hung thread exits");
+    wait(running, "hung/healthy players gone", || {
         players.shown().is_none()
     });
+}
 
-    resolves_player_identities(&mut running, &bus, &players);
+fn gates_capabilities(running: &mut Loop, bus: &Bus, players: &Players) {
+    let locked = Service::builder("org.mpris.MediaPlayer2.locked")
+        .object_with_properties(
+            PATH,
+            APPLICATION_XML,
+            [("Identity", value("Locked")), ("DesktopEntry", value(""))],
+            |_, _| Ok(Reply::empty()),
+        )
+        .object_with_properties(
+            PATH,
+            PLAYER_XML,
+            [
+                ("PlaybackStatus", value("Playing")),
+                (
+                    "Metadata",
+                    value(HashMap::from([
+                        ("xesam:title", value("Live Stream")),
+                        ("xesam:artist", value(vec!["", "Radio", "  "])),
+                        ("mpris:length", value(-5_000_000i64)),
+                        (
+                            "mpris:trackid",
+                            value(
+                                OwnedObjectPath::try_from("/org/example/track/live")
+                                    .expect("track id"),
+                            ),
+                        ),
+                    ])),
+                ),
+                ("CanControl", value(true)),
+                ("CanPlay", value(true)),
+                ("CanPause", value(false)),
+                ("CanSeek", value(false)),
+                ("CanGoNext", value(false)),
+                ("CanGoPrevious", value(false)),
+            ],
+            |_, _| Ok(Reply::empty()),
+        )
+        .start(bus.address());
+
+    wait(running, "locked player shown", || {
+        players
+            .shown()
+            .is_some_and(|shown| shown.player == "org.mpris.MediaPlayer2.locked")
+    });
+    let shown = players.shown().expect("locked shown");
+    assert_eq!(shown.length, 0, "negative length must clamp to zero");
+    assert_eq!(
+        shown.artist, "Radio",
+        "blank artist entries must be filtered"
+    );
+    assert!(!shown.can_seek);
+    assert!(!shown.can_play_pause);
+
+    players.seek_to(10_000_000);
+    players.call("PlayPause");
+    idle(running);
+    assert!(
+        locked.calls_to("SetPosition").is_empty(),
+        "seek_to must not call SetPosition when CanSeek is false"
+    );
+    assert!(
+        locked.calls_to("PlayPause").is_empty(),
+        "PlayPause must not be sent when CanPause is false while playing"
+    );
+    drop(locked);
+    wait(running, "locked player gone", || players.shown().is_none());
+}
+
+fn resets_vanished_choice(running: &mut Loop, bus: &Bus, players: &Players) {
+    let first = start_simple_player(
+        bus,
+        "org.mpris.MediaPlayer2.first",
+        "First",
+        "",
+        "Playing",
+        "Song One",
+    );
+    let second = start_simple_player(
+        bus,
+        "org.mpris.MediaPlayer2.second",
+        "Second",
+        "",
+        "Playing",
+        "Song Two",
+    );
+    wait(running, "both players present", || {
+        players.list().len() == 2
+    });
+    players.choose("org.mpris.MediaPlayer2.first");
+    assert_eq!(
+        players.shown().map(|s| s.player),
+        Some("org.mpris.MediaPlayer2.first".to_owned())
+    );
+    drop(first);
+    wait(running, "second becomes shown", || {
+        players
+            .shown()
+            .is_some_and(|s| s.player == "org.mpris.MediaPlayer2.second")
+    });
+    let returned = start_simple_player(
+        bus,
+        "org.mpris.MediaPlayer2.first",
+        "First",
+        "",
+        "Paused",
+        "Paused Again",
+    );
+    wait(running, "first returned", || players.list().len() == 2);
+    assert_eq!(
+        players.shown().map(|s| s.player),
+        Some("org.mpris.MediaPlayer2.second".to_owned()),
+        "returning vanished player must not reclaim stale chosen state"
+    );
+    drop(returned);
+    drop(second);
+    wait(running, "choice test players gone", || {
+        players.shown().is_none()
+    });
 }
 
 fn resolves_player_identities(running: &mut Loop, bus: &Bus, players: &Players) {
