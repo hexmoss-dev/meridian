@@ -11,14 +11,22 @@ pub(crate) const fn app_glass_active(style: &meridian_style::Style) -> bool {
     style.glass || style.app_glass()
 }
 
+pub(crate) fn surface_glass(style: &meridian_style::Style, tier: Tier) -> meridian_style::Glass {
+    if style.app_glass() && !style.glass {
+        style.app_glass_surface(tier)
+    } else {
+        style.glass(tier)
+    }
+}
+
 pub(crate) fn app_part(
     look: &mut Look,
     style: &meridian_style::Style,
     tier: Tier,
     plain: meridian_style::Card,
 ) {
+    let glass = surface_glass(style, tier);
     if app_glass_active(style) {
-        let glass = style.glass(tier);
         look.glass = Some(Glass::for_tier(style, tier));
         look.fill = Some(glass.fill.into());
         look.foreground = Some(glass.foreground.into());
@@ -29,7 +37,7 @@ pub(crate) fn app_part(
         look.foreground = Some(plain.foreground.into());
         look.border = Some((1.0, plain.rim.into()));
     }
-    if let Some(depth) = style.glass(tier).depth {
+    if let Some(depth) = glass.depth {
         look.box_shadow = Some(controls::cast(depth));
     }
 }

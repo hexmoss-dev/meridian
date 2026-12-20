@@ -1363,7 +1363,7 @@ fn window_buttons_respect_app_glass_at_same_size_and_flatten_in_scrolled_header(
             active,
             false,
         );
-        let bar_glass = glass_style.glass(Tier::Bar);
+        let bar_glass = glass_style.app_glass_surface(Tier::Bar);
         let expected_ink = meridian_style::alpha(bar_glass.foreground, AT_REST);
 
         for name in keys {
@@ -2875,9 +2875,36 @@ fn draw_scrolled_header_page(
     crate::draw::drawn_in_style(surface.into_root(), style, 700.0, 600.0)
 }
 
+fn assert_floating_top_veil(
+    root: &crate::tree::Node<()>,
+    win: &AppWindow,
+    bg: meridian_style::Color,
+) {
+    let (veil, vx, vy) = find_key(root, Key::of("top-scroll-veil")).expect("floating top veil");
+    assert!(vx.abs() < 0.5 && vy.abs() < 0.5 && (veil.place.width - 700.0).abs() < 0.5);
+    assert!((veil.place.height - (win.toolbar_height() + 20.0)).abs() < 0.5);
+    assert!(veil.look.glass.is_none());
+    assert!(veil.handlers.get().is_none_or(|h| !h.solid));
+    assert_eq!(veil.children.len(), 2);
+    assert_eq!(
+        veil.children[0].look.fill,
+        Some(crate::view::Fill::Gradient {
+            top: meridian_style::alpha(bg, 0.98),
+            bottom: meridian_style::alpha(bg, 0.86),
+        })
+    );
+    assert_eq!(
+        veil.children[1].look.fill,
+        Some(crate::view::Fill::Gradient {
+            top: meridian_style::alpha(bg, 0.86),
+            bottom: meridian_style::alpha(bg, 0.0),
+        })
+    );
+}
+
 #[test]
 fn scrolled_top_header_band_follows_floating_sidebar_and_scroll_state() {
-    use meridian_style::{Choices, Style};
+    use meridian_style::{Choices, Style, Tier};
 
     let _loop = meridian_loop::Loop::new().expect("loop");
     let messages: Rc<RefCell<Vec<AppWindowMessage>>> = Rc::new(RefCell::new(Vec::new()));
@@ -2886,87 +2913,85 @@ fn scrolled_top_header_band_follows_floating_sidebar_and_scroll_state() {
     let mut win = AppWindow::on_run(None, About::default(), &run);
     win.update(AppWindowMessage::Sized(700.0, 600.0));
 
-    let floating_on = Style::new(Choices {
-        app: true,
-        glass: true,
-        glass_apps: true,
-        floating_sidebar: true,
-        ..Choices::default()
-    });
-    let docked_on = Style::new(Choices {
-        app: true,
-        glass: true,
-        glass_apps: true,
-        floating_sidebar: false,
-        ..Choices::default()
-    });
-    let docked_off = Style::new(Choices {
-        app: true,
-        glass: true,
-        glass_apps: false,
-        floating_sidebar: false,
-        ..Choices::default()
-    });
+    let style_for = |glass_apps, floating_sidebar| {
+        Style::new(Choices {
+            app: true,
+            glass: true,
+            glass_apps,
+            floating_sidebar,
+            ..Choices::default()
+        })
+    };
+    let (floating_on, docked_on, docked_off) = (
+        style_for(true, true),
+        style_for(true, false),
+        style_for(false, false),
+    );
 
-    // At scroll_y == 0 (docked or floating): seamless top chrome, zero header band or hairline.
     win.set_floating_sidebar(false);
     let mut at_top = draw_scrolled_header_page(&win, &run, &docked_on);
     assert!(find_key(&at_top, Key::of("scrolled-header-band")).is_none());
     assert!(find_key(&at_top, Key::of("header-hairline")).is_none());
-    let (title_top, _, _) = find_key(&at_top, Key::of("title")).expect("title pill");
-    assert!(title_top.look.glass.is_some());
+    assert!(find_key(&at_top, Key::of("top-scroll-veil")).is_none());
+    let (title_top, _, _) = find_key(&at_top, Key::of("title")).expect("plain title");
+    assert!(
+        title_top.look.glass.is_none()
+            && title_top.look.fill.is_none()
+            && title_top.look.border.is_none(),
+        "static window title must render as plain text without a capsule pill"
+    );
+    let (actions_top, _, _) = find_key(&at_top, Key::of("actions")).expect("actions capsule");
+    assert!(actions_top.look.glass.is_some());
+    assert_eq!(
+        actions_top.look.fill,
+        Some(docked_on.app_glass_surface(Tier::Bar).fill.into())
+    );
 
-    // Scroll past top and deliver PageScrolled into AppWindow.
-    let scrolled = find_scroll_mut(&mut at_top).expect("page scroll");
-    scrolled.offset = 48.0;
+    find_scroll_mut(&mut at_top).expect("page scroll").offset = 48.0;
     at_top.tell_laid_out(&mut Vec::new());
-    let mut changed = false;
-    for msg in messages.borrow_mut().drain(..) {
-        changed |= win.update_changed(msg);
-    }
+    let changed = messages
+        .borrow_mut()
+        .drain(..)
+        .fold(false, |acc, msg| acc | win.update_changed(msg));
     assert!(changed, "scrolling past top must update AppWindow state");
 
-    // Floating Panels ON (default): no header band, no hairline, content runs full-bleed
-    // behind floating frosted pills without flattening capsule glass.
     win.set_floating_sidebar(true);
     let mut floating_scrolled = draw_scrolled_header_page(&win, &run, &floating_on);
     assert!(find_key(&floating_scrolled, Key::of("scrolled-header-band")).is_none());
     assert!(find_key(&floating_scrolled, Key::of("header-hairline")).is_none());
-    let (title_floating, _, _) =
-        find_key(&floating_scrolled, Key::of("title")).expect("floating title pill");
-    assert!(
-        title_floating.look.glass.is_some(),
-        "floating mode keeps frosted glass on toolbar pills while scrolled"
-    );
+    assert_floating_top_veil(&floating_scrolled, &win, floating_on.dialog.background);
+    let (actions_floating, _, _) =
+        find_key(&floating_scrolled, Key::of("actions")).expect("floating actions capsule");
+    assert!(actions_floating.look.glass.is_some());
     assert!(
         !find_scroll_mut(&mut floating_scrolled)
             .expect("scroll")
-            .clip_top,
-        "floating mode lets scrolled content flow full-bleed behind floating pills"
+            .clip_top
     );
 
-    // Floating Panels OFF (docked) + app_glass ON: full-width frosted header band + 1 px hairline,
-    // nested capsule glass flattened so pills do not double-frost.
     win.set_floating_sidebar(false);
     let docked_scrolled_on = draw_scrolled_header_page(&win, &run, &docked_on);
+    assert!(find_key(&docked_scrolled_on, Key::of("top-scroll-veil")).is_none());
     let (band, bx, by) =
         find_key(&docked_scrolled_on, Key::of("scrolled-header-band")).expect("header band");
     assert!(bx.abs() < 0.5 && by.abs() < 0.5 && (band.place.width - 700.0).abs() < 0.5);
     let band_glass = band.look.glass.expect("frosted docked header band");
     assert_eq!(band_glass.at_edge, [true, true, false, true]);
     assert!(!band_glass.behind_window);
+    assert_eq!(
+        band.look.fill,
+        Some(docked_on.app_header_glass().fill.into())
+    );
     let (hairline, _, _) = find_key(band, Key::of("header-hairline")).expect("1 px hairline");
     assert!((hairline.place.height - 1.0).abs() < 0.01);
-    let (title_docked, _, _) =
-        find_key(&docked_scrolled_on, Key::of("title")).expect("docked title pill");
-    assert!(
-        title_docked.look.glass.is_none(),
-        "docked scrolled header band flattens nested capsule glass"
-    );
+    let (actions_docked, _, _) =
+        find_key(&docked_scrolled_on, Key::of("actions")).expect("docked actions capsule");
+    assert!(actions_docked.look.glass.is_none());
+    assert!(actions_docked.look.border.is_none());
+    assert!(actions_docked.look.box_shadow.is_none());
 
-    // Floating Panels OFF (docked) + app_glass OFF: opaque window-surface strip + 1 px hairline,
-    // hard-clipping scrolled content at the hairline.
     let mut docked_scrolled_off = draw_scrolled_header_page(&win, &run, &docked_off);
+    assert!(find_key(&docked_scrolled_off, Key::of("top-scroll-veil")).is_none());
     let (band_off, _, _) =
         find_key(&docked_scrolled_off, Key::of("scrolled-header-band")).expect("solid band");
     assert!(band_off.look.glass.is_none());
@@ -2983,7 +3008,7 @@ fn scrolled_top_header_band_follows_floating_sidebar_and_scroll_state() {
 }
 
 #[test]
-fn page_scrolled_skips_view_rebuild_while_floating_sidebar_is_active() {
+fn page_scrolled_toggles_floating_top_veil_once_on_top_boundary() {
     use meridian_style::{Choices, Style};
 
     let _loop = meridian_loop::Loop::new().expect("loop");
@@ -3010,17 +3035,31 @@ fn page_scrolled_skips_view_rebuild_while_floating_sidebar_is_active() {
     });
 
     let mut at_top = draw_scrolled_header_page(&win, &run, &floating_on);
+    assert!(find_key(&at_top, Key::of("top-scroll-veil")).is_none());
+
     let scrolled = find_scroll_mut(&mut at_top).expect("page scroll");
     scrolled.offset = 48.0;
     at_top.tell_laid_out(&mut Vec::new());
     let drained: Vec<_> = messages.borrow_mut().drain(..).collect();
     assert!(!drained.is_empty(), "scroll past top should report state");
-    let changed = drained
+    let first_changed = drained
         .into_iter()
         .fold(false, |acc, msg| acc | win.update_changed(msg));
     assert!(
-        !changed,
-        "floating mode shows no scrolled header band, so crossing top must not trigger a rebuild"
+        first_changed,
+        "crossing scroll_y == 0 in floating mode must mount the top scroll-edge veil"
+    );
+
+    let floating_after = draw_scrolled_header_page(&win, &run, &floating_on);
+    assert!(find_key(&floating_after, Key::of("top-scroll-veil")).is_some());
+
+    // Continuing to scroll past top triggers zero rebuilds.
+    assert!(
+        !win.update_changed(AppWindowMessage::PageScrolled(
+            "Privacy & Security".to_owned(),
+            true
+        )),
+        "staying scrolled past top must not rebuild"
     );
 
     // State is still recorded if floating mode is turned off later.
@@ -3030,6 +3069,70 @@ fn page_scrolled_skips_view_rebuild_while_floating_sidebar_is_active() {
         find_key(&docked, Key::of("scrolled-header-band")).is_some(),
         "docked header band must appear once floating mode is disabled"
     );
+    assert!(find_key(&docked, Key::of("top-scroll-veil")).is_none());
+}
+
+#[test]
+fn interactive_middle_capsule_stays_glass_while_static_title_is_plain_text() {
+    use crate::navigation::{Crumb, path_bar};
+    use meridian_style::{Choices, Scheme, Style, Tier};
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let mut win = AppWindow::on_run(None, About::default(), &noop_run());
+    win.update(AppWindowMessage::Sized(900.0, 600.0));
+    win.set_floating_sidebar(true);
+
+    for scheme in [Scheme::Light, Scheme::Dark] {
+        let style = Style::new(Choices {
+            scheme,
+            app: true,
+            glass: true,
+            glass_apps: true,
+            floating_sidebar: true,
+            ..Choices::default()
+        });
+        let middle = path_bar([Crumb::new("Home", ()), Crumb::new("Documents", ())]).key("path");
+        let surface = win.managed_window(
+            Key::of("path-middle"),
+            WindowOptions::default(),
+            Body::page(Page::new(empty::<()>().expand()).middle(middle)),
+            noop_run(),
+            Rc::new(|| {}),
+            style.corner_scale,
+        );
+        let root = crate::draw::drawn_in_style(surface.into_root(), &style, 900.0, 600.0);
+        let (path_node, _, _) = find_key(&root, Key::of("path")).expect("path bar capsule");
+        assert!(
+            path_node.look.glass.is_some(),
+            "{scheme:?}: interactive path_bar middle must keep app glass capsule"
+        );
+        assert_eq!(
+            path_node.look.fill,
+            Some(style.app_glass_surface(Tier::Bar).fill.into())
+        );
+
+        let plain_surface = win.managed_window(
+            Key::of("plain-title"),
+            WindowOptions::default(),
+            Body::page(
+                Page::new(empty::<()>().expand())
+                    .title("Appearance")
+                    .subtitle("2 items"),
+            ),
+            noop_run(),
+            Rc::new(|| {}),
+            style.corner_scale,
+        );
+        let plain_root =
+            crate::draw::drawn_in_style(plain_surface.into_root(), &style, 900.0, 600.0);
+        let (title_node, _, _) = find_key(&plain_root, Key::of("title")).expect("static title");
+        assert!(
+            title_node.look.glass.is_none()
+                && title_node.look.fill.is_none()
+                && title_node.look.border.is_none(),
+            "{scheme:?}: static title must render as plain text without capsule"
+        );
+    }
 }
 
 fn find_scroll_by_key_mut<M>(
@@ -3166,4 +3269,164 @@ fn under_toolbar_detects_inner_vertical_scrolls_across_memo_columns_and_split_pa
         .offset = 0.0;
     sync(&mut cols_root, &mut win);
     assert!(!win.page_scrolled("Files"));
+}
+
+fn sample_sidebar_items() -> Vec<View<()>> {
+    (0..20)
+        .map(|i| {
+            crate::preferences::sidebar_item("user-home-symbolic", format!("Page {i}"), i == 0, ())
+                .key(("row", i))
+        })
+        .collect()
+}
+
+#[test]
+fn sidebar_scroll_clips_at_panel_top_edge_while_preserving_resting_row_offset() {
+    use crate::app_window::PANEL_TOP;
+    use crate::preferences::{sidebar, sidebar_title};
+    use crate::tree::Shown;
+    use meridian_style::{Choices, Style};
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    for floating_sidebar in [true, false] {
+        let style = Style::new(Choices {
+            app: true,
+            floating_sidebar,
+            ..Choices::default()
+        });
+        let mut win = AppWindow::on_run(None, About::default(), &noop_run());
+        win.set_floating_sidebar(floating_sidebar);
+        win.update(AppWindowMessage::Sized(1100.0, 600.0));
+        win.update(AppWindowMessage::Layout(ButtonLayout::parse(
+            "appmenu:close",
+        )));
+
+        let sb: View<()> = sidebar([(
+            sidebar_title("Devices").key("sec-devices"),
+            sample_sidebar_items(),
+        )])
+        .key("pages")
+        .into();
+        let surface = win.managed_window(
+            Key::of("sb-top-clip"),
+            WindowOptions::default(),
+            Body::sidebar(sb, Page::new(empty().expand()).title("Displays")),
+            noop_run(),
+            Rc::new(|| {}),
+            style.corner_scale,
+        );
+        let root = crate::draw::drawn_in_style(surface.into_root(), &style, 1100.0, 600.0);
+
+        let (_, _, panel_y) = find_key(&root, Key::of("sidebar")).expect("sidebar panel");
+        let (scroll_node, _, scroll_y) = find_key(&root, Key::of("pages")).expect("pages scroll");
+        let (_, _, first_y) = find_key(&root, Key::of("sec-devices")).expect("first section");
+        let expected_top_pad = if floating_sidebar {
+            PANEL_TOP
+        } else {
+            PANEL_TOP + win.inset()
+        };
+
+        assert!((scroll_y - panel_y).abs() < 0.5);
+        assert!((first_y - (panel_y + expected_top_pad)).abs() < 0.5);
+
+        let Shown::Scroll(scrolled) = &scroll_node.shown else {
+            panic!("expected scroll node");
+        };
+        let expected_corner = if floating_sidebar {
+            panel_radius(&style)
+        } else {
+            0.0
+        };
+        assert!((scrolled.bar_ends.0 - expected_corner).abs() < 0.01);
+        assert!((scrolled.bar_ends.1 - expected_corner).abs() < 0.01);
+    }
+}
+
+#[test]
+fn sidebar_scroll_below_search_or_panel_top_keeps_top_margin_and_clears_corner() {
+    use crate::app_window::PANEL_TOP;
+    use crate::preferences::{sidebar, sidebar_title};
+    use crate::tree::Shown;
+    use meridian_style::{Choices, Style};
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    for floating_sidebar in [true, false] {
+        let style = Style::new(Choices {
+            app: true,
+            floating_sidebar,
+            ..Choices::default()
+        });
+        let mut win = AppWindow::on_run(None, About::default(), &noop_run());
+        win.set_floating_sidebar(floating_sidebar);
+        win.update(AppWindowMessage::Sized(1100.0, 600.0));
+        win.update(AppWindowMessage::Layout(ButtonLayout::parse(
+            "appmenu:close",
+        )));
+
+        let searching_sb: View<()> = crate::column![
+            empty().min_size(0.0, 34.0).key("search"),
+            sidebar([(
+                sidebar_title("Devices").key("sec-devices"),
+                sample_sidebar_items(),
+            )])
+            .expand()
+            .key("pages"),
+        ]
+        .into();
+        let search_surface = win.managed_window(
+            Key::of("sb-search"),
+            WindowOptions::default(),
+            Body::sidebar(searching_sb, Page::new(empty().expand()).title("Displays")),
+            noop_run(),
+            Rc::new(|| {}),
+            style.corner_scale,
+        );
+        let search_root =
+            crate::draw::drawn_in_style(search_surface.into_root(), &style, 1100.0, 600.0);
+        let (_, _, panel_y) = find_key(&search_root, Key::of("sidebar")).expect("search sidebar");
+        let (_, _, search_y) = find_key(&search_root, Key::of("search")).expect("search field");
+        let expected_top_pad = if floating_sidebar {
+            PANEL_TOP
+        } else {
+            PANEL_TOP + win.inset()
+        };
+        assert!((search_y - (panel_y + expected_top_pad)).abs() < 0.5);
+        let (scroll_node, _, _) =
+            find_key(&search_root, Key::of("pages")).expect("search list scroll");
+        let Shown::Scroll(scrolled) = &scroll_node.shown else {
+            panic!("expected search scroll node");
+        };
+        assert!(scrolled.bar_ends.0.abs() < 0.01);
+    }
+
+    let style = Style::new(Choices {
+        app: true,
+        floating_sidebar: true,
+        ..Choices::default()
+    });
+    let mut left_win = AppWindow::on_run(None, About::default(), &noop_run());
+    left_win.update(AppWindowMessage::Sized(1100.0, 600.0));
+    left_win.update(AppWindowMessage::Layout(ButtonLayout::parse(
+        "close:appmenu",
+    )));
+    let sb: View<()> = sidebar([(
+        sidebar_title("Devices").key("sec-devices"),
+        sample_sidebar_items(),
+    )])
+    .key("pages")
+    .into();
+    let surface = left_win.managed_window(
+        Key::of("sb-left-buttons"),
+        WindowOptions::default(),
+        Body::sidebar(sb, Page::new(empty().expand()).title("Displays")),
+        noop_run(),
+        Rc::new(|| {}),
+        style.corner_scale,
+    );
+    let root = crate::draw::drawn_in_style(surface.into_root(), &style, 1100.0, 600.0);
+    let (scroll_node, _, _) = find_key(&root, Key::of("pages")).expect("left-buttons scroll");
+    let Shown::Scroll(scrolled) = &scroll_node.shown else {
+        panic!("expected scroll node");
+    };
+    assert!(scrolled.bar_ends.0.abs() < 0.01);
 }

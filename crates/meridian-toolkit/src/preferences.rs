@@ -318,7 +318,7 @@ pub fn sidebar<M>(sections: impl IntoIterator<Item = (View<M>, Vec<View<M>>)>) -
         }),
     )
     .bar_ends_with_corners(
-        (0.0, crate::view::CornerClearance::None),
+        (0.0, crate::view::CornerClearance::Panel),
         (0.0, crate::view::CornerClearance::Panel),
     )
     .role(Role::TabList)

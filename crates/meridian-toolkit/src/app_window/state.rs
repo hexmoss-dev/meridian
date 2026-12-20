@@ -270,12 +270,11 @@ impl AppWindow {
             return false;
         }
         let mut scrolled = self.scrolled_pages.borrow_mut();
-        let changed = if past_top {
+        if past_top {
             scrolled.insert(title)
         } else {
             scrolled.remove(&title)
-        };
-        changed && !self.floating_sidebar()
+        }
     }
 
     pub(super) fn page_scrolled(&self, key: &str) -> bool {

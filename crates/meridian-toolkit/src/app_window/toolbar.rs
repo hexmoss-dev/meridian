@@ -143,9 +143,11 @@ fn first_label<M>(view: &View<M>) -> Option<String> {
 }
 
 pub(super) const STACKED_BOTTOM_SPACING: f32 = 6.0;
+const TOP_SCROLL_VEIL_TAIL: f32 = 20.0;
 
 pub(super) struct PageToolbar<M> {
     pub(super) bar: Option<View<M>>,
+    pub(super) top_veil: Option<View<M>>,
     pub(super) clearance: f32,
     pub(super) stacked_bottom: bool,
     pub(super) key: String,
@@ -385,7 +387,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             vec![(actions, "actions"), (menu, "trailing"), (end, "end")],
             Align::End,
         );
-        let middle = Self::title(title, None)
+        let middle = Self::title(title, None, None)
             .align(Align::Center, Align::Center)
             .margin(Insets::x(TOOLBAR_SPACING))
             .shrink_limit(MIDDLE_LEAST)
@@ -504,7 +506,11 @@ impl<M: Clone + 'static> Chrome<'_, M> {
     }
 
     #[track_caller]
-    fn title(title: Option<String>, subtitle: Option<String>) -> View<M> {
+    fn title(
+        title: Option<String>,
+        subtitle: Option<String>,
+        page_bg: Option<meridian_style::Color>,
+    ) -> View<M> {
         // Reserve enough room for short badges ("3 tracks", "1 of 3") beside a
         // long title while still ellipsizing long paths before the title.
         const SUBTITLE_PROTECTED: f32 = 56.0;
@@ -539,7 +545,19 @@ impl<M: Clone + 'static> Chrome<'_, M> {
                 .align(Align::Center, Align::Center)
                 .into(),
         };
-        navigation::pill(content, Insets::x(TITLE_SIDES))
+        let size = navigation::capsule_height();
+        let heading: View<M> = crate::overlay![content.margin(Insets::x(TITLE_SIDES))]
+            .min_size(0.0, size)
+            .max_height(size)
+            .visible_height(size)
+            .into();
+        match page_bg {
+            Some(bg) => heading.styled(move |look, style| {
+                look.foreground = crate::window_buttons::contrast_ink_on(bg, style)
+                    .map(crate::view::Paint::Color);
+            }),
+            None => heading,
+        }
     }
 
     #[track_caller]
@@ -547,8 +565,9 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         middle: Option<View<M>>,
         title: Option<String>,
         subtitle: Option<String>,
+        page_bg: Option<meridian_style::Color>,
     ) -> View<M> {
-        let title = Self::title(title, subtitle);
+        let title = Self::title(title, subtitle, page_bg);
         let middle = middle.unwrap_or(title);
         // One the page keyed keeps its key, which it may focus it by.
         let middle = match middle.key {
@@ -665,7 +684,8 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             ],
             Align::End,
         );
-        let middle = Self::page_middle(page.middle.take(), page.title.clone(), subtitle);
+        let title_bg = (!scrolled_header).then_some(page.background).flatten();
+        let middle = Self::page_middle(page.middle.take(), page.title.clone(), subtitle, title_bg);
         let mut content = crate::centered_row(leading_lane, middle, trailing_lane).margin(Insets {
             top: inset,
             right,
@@ -694,8 +714,14 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             Some(false) => Some(bar.animate(SLIDE)),
             Some(true) => None,
         };
+        let floating_veil = (page.scrolled || page.under_toolbar)
+            && page.toolbar_hidden != Some(true)
+            && self.window.floating_sidebar()
+            && self.window.page_scrolled(&toolbar_key);
+        let top_veil = floating_veil.then(|| top_scroll_veil(bar_clearance, page.background));
         PageToolbar {
             bar,
+            top_veil,
             clearance: bar_clearance,
             stacked_bottom,
             key: toolbar_key,
@@ -721,6 +747,30 @@ pub(super) fn page_toolbar_key<M>(page: &Page<M>) -> String {
 }
 
 #[track_caller]
+pub(super) fn top_scroll_veil<M>(height: f32, page_bg: Option<meridian_style::Color>) -> View<M> {
+    let top_h = (height * 0.56).round();
+    let tail_h = (height + TOP_SCROLL_VEIL_TAIL - top_h).max(1.0);
+    let band = |band_h: f32, top_alpha: f32, bottom_alpha: f32| {
+        empty()
+            .min_size(0.0, band_h)
+            .align(Align::Fill, Align::Start)
+            .styled(move |look, style| {
+                let base = page_bg.unwrap_or(style.dialog.background);
+                look.fill = Some(crate::view::Fill::Gradient {
+                    top: meridian_style::alpha(base, top_alpha),
+                    bottom: meridian_style::alpha(base, bottom_alpha),
+                });
+            })
+    };
+    crate::column![band(top_h, 0.98, 0.86), band(tail_h, 0.86, 0.0)]
+        .align(Align::Fill, Align::Start)
+        .fade_transition(Spring::QUICK)
+        .hidden_from_access()
+        .key("top-scroll-veil")
+        .into()
+}
+
+#[track_caller]
 fn scrolled_header_band<M>() -> View<M> {
     let hairline = empty()
         .min_size(0.0, 1.0)
@@ -733,7 +783,11 @@ fn scrolled_header_band<M>() -> View<M> {
     View::from(crate::overlay![hairline].expand())
         .styled(|look, style| {
             if crate::view::widget::material::app_glass_active(style) {
-                let glass = style.glass(Tier::Bar);
+                let glass = if style.app_glass() && !style.glass {
+                    style.app_header_glass()
+                } else {
+                    style.glass(Tier::Bar)
+                };
                 look.glass = Some(
                     crate::view::Glass::for_tier(style, Tier::Bar)
                         .at_edge([true, true, false, true]),
@@ -759,14 +813,20 @@ fn flatten_toolbar_glass<M>(view: &mut View<M>) {
                 let light = style.scheme == meridian_style::Scheme::Light;
                 look.fill = Some(
                     if light {
-                        [1.0, 1.0, 1.0, 0.72]
+                        [0.0, 0.0, 0.0, 0.055]
                     } else {
-                        [1.0, 1.0, 1.0, 0.10]
+                        [1.0, 1.0, 1.0, 0.09]
                     }
                     .into(),
                 );
-                look.foreground = Some(style.glass(Tier::Bar).foreground.into());
-                look.border = Some((1.0, style.inset().rim.into()));
+                let foreground = if style.app_glass() && !style.glass {
+                    style.app_header_glass().foreground
+                } else {
+                    style.glass(Tier::Bar).foreground
+                };
+                look.foreground = Some(foreground.into());
+                look.border = None;
+                look.box_shadow = None;
             }
         }));
     }

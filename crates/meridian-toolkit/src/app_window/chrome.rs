@@ -140,6 +140,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             self.overlay_page_body(
                 page,
                 toolbar.bar,
+                toolbar.top_veil,
                 toolbar.clearance,
                 toolbar.key,
                 bottom_overlay,
@@ -195,6 +196,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         &self,
         page: Page<M>,
         bar: Option<View<M>>,
+        top_veil: Option<View<M>>,
         bar_clearance: f32,
         toolbar_key: String,
         bottom_overlay: Option<View<M>>,
@@ -251,11 +253,17 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             };
             (add_vertical_margin(stacked, top, below), sticky_over)
         };
-        crate::overlay![body.expand(), ..pinned_over, ..bar, ..bottom_overlay]
-            .expand()
-            .clip()
-            .background(background)
-            .into()
+        crate::overlay![
+            body.expand(),
+            ..top_veil,
+            ..pinned_over,
+            ..bar,
+            ..bottom_overlay
+        ]
+        .expand()
+        .clip()
+        .background(background)
+        .into()
     }
 
     #[track_caller]
@@ -285,7 +293,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             } else {
                 PANEL_TOP + window_inset
             };
-            add_vertical_margin(content, top_pad, 0.0)
+            apply_panel_top_pad(content, top_pad)
         };
         let panel = build_panel_box(top, content, width, start, window_inset, floating_sidebar);
         let margin = panel_margin(start, window_inset, floating_sidebar);
@@ -389,9 +397,13 @@ impl<M: Clone + 'static> Chrome<'_, M> {
                 &self.told,
                 overflow_key.clone(),
             );
+            let top_veil = (scrolled
+                && self.window.floating_sidebar()
+                && self.window.page_scrolled(&overflow_key))
+            .then(|| super::toolbar::top_scroll_veil(self.window.toolbar_height(), None));
             let top_bar = self.narrow_list_top(scrolled, overflow_key);
             let first: View<M> = if scrolled {
-                crate::overlay![list.expand(), top_bar]
+                crate::overlay![list.expand(), ..top_veil, top_bar]
                     .background(paint::WINDOW)
                     .key("list")
                     .into()
@@ -644,6 +656,20 @@ fn apply_narrow_list_scroll<M: 'static>(
     true
 }
 
+fn apply_panel_top_pad<M>(mut content: View<M>, top_pad: f32) -> View<M> {
+    if content.layout.margin.top == 0.0
+        && let crate::view::Kind::Scroll(scroll) = &mut content.kind
+        && scroll.axis == Axis::Down
+    {
+        scroll.content.layout.margin.top += top_pad;
+        if let Some(alt) = &mut scroll.content.alternate {
+            alt.layout.margin.top += top_pad;
+        }
+        return content;
+    }
+    add_vertical_margin(content, top_pad, 0.0)
+}
+
 fn add_vertical_margin<M>(mut view: View<M>, top: f32, bottom: f32) -> View<M> {
     view.layout.margin.top += top;
     view.layout.margin.bottom += bottom;
@@ -660,23 +686,24 @@ fn clear_panel_scroll_corners<M>(
     at_bottom: bool,
     corner: crate::view::CornerClearance,
 ) {
-    let is_default = |corner| {
-        matches!(
-            corner,
-            crate::view::CornerClearance::Scaled(base)
-                if (base - crate::tree::BAR_ENDS).abs() < 1e-4
-        )
+    let is_panel_managed = |corner| {
+        matches!(corner, crate::view::CornerClearance::Panel)
+            || matches!(
+                corner,
+                crate::view::CornerClearance::Scaled(base)
+                    if (base - crate::tree::BAR_ENDS).abs() < 1e-4
+            )
     };
     match &mut view.kind {
         crate::view::Kind::Scroll(scroll) if scroll.axis == Axis::Down => {
-            if is_default(scroll.bar_ends.start_corner) {
+            if is_panel_managed(scroll.bar_ends.start_corner) {
                 scroll.bar_ends.start_corner = if at_top {
                     corner
                 } else {
                     crate::view::CornerClearance::None
                 };
             }
-            if at_bottom && is_default(scroll.bar_ends.end_corner) {
+            if at_bottom && is_panel_managed(scroll.bar_ends.end_corner) {
                 scroll.bar_ends.end_corner = corner;
             }
         }
@@ -758,7 +785,7 @@ fn style_panel(
             } else {
                 [true, !start, true, start]
             };
-            let glass = style.glass(Tier::Card);
+            let glass = crate::view::widget::material::surface_glass(style, Tier::Card);
             look.glass = Some(crate::view::Glass::for_tier(style, Tier::Card).at_edge(at_edge));
             look.fill = Some(glass.fill.into());
             look.foreground = Some(glass.foreground.into());

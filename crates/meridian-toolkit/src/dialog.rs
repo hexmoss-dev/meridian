@@ -1454,7 +1454,7 @@ impl<M> From<Banner<M>> for View<M> {
         if bar.look.fill.is_none() {
             bar = bar.styled(move |look, style| {
                 if crate::view::widget::material::app_glass_active(style) {
-                    let glass = style.glass(Tier::Bar);
+                    let glass = crate::view::widget::material::surface_glass(style, Tier::Bar);
                     let signal = match tone {
                         BannerTone::Accent => style.accent.background,
                         BannerTone::Success => style.success.background,
@@ -1720,7 +1720,11 @@ mod tests {
         });
         assert_eq!(
             glass_fill,
-            Some(glass_style.glass(meridian_style::Tier::Menu).fill)
+            Some(
+                glass_style
+                    .app_glass_surface(meridian_style::Tier::Menu)
+                    .fill
+            )
         );
     }
 
