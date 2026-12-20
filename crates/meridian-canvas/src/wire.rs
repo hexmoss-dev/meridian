@@ -18,7 +18,7 @@ use crate::{
 /// rendering on newer compositors. Add new visual features as new opcodes and
 /// bump this constant so newer toolkits fall back to client-side drawing on
 /// older compositors instead of sending unrecognized edits.
-pub const WIRE_PROTOCOL_VERSION: u32 = 11;
+pub const WIRE_PROTOCOL_VERSION: u32 = 14;
 
 const SIZE: u8 = 1;
 const ROOT: u8 = 2;
@@ -35,6 +35,11 @@ const IMAGE: u8 = 22;
 const PATH: u8 = 23;
 const SPINNER: u8 = 24;
 const SYNTHESIZED_TEXT: u8 = 25;
+const GLASS_PANE: u8 = 26;
+
+const GLASS_AT_EDGE_BITS: [u8; 4] = [1 << 0, 1 << 1, 1 << 2, 1 << 3];
+const GLASS_BEHIND_WINDOW_BIT: u8 = 1 << 4;
+const GLASS_KNOWN_FLAGS: u8 = 0x1f;
 
 /// Bytes that are not edits, or edits with values out of their bounds.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -400,7 +405,13 @@ impl Writer<'_> {
                 self.bool(shadow.inset);
             }
             NodeData::Glass(glass) => {
-                self.u8(GLASS);
+                let frost = if self.fit {
+                    glass.frost.min(limits::FROST)
+                } else {
+                    glass.frost
+                };
+                let extended = frost == 0 || glass.at_edge != [false; 4] || glass.behind_window;
+                self.u8(if extended { GLASS_PANE } else { GLASS });
                 self.id(id);
                 self.rect(glass.rect);
                 for radius in glass.radii {
@@ -412,12 +423,20 @@ impl Writer<'_> {
                     Contrast::Dark => 1,
                     Contrast::Light => 2,
                 });
-                self.u8(if self.fit {
-                    glass.frost.clamp(1, limits::FROST)
-                } else {
-                    glass.frost
-                });
+                self.u8(frost);
                 self.length(glass.fade);
+                if extended {
+                    let mut flags = 0u8;
+                    for (attached, bit) in glass.at_edge.into_iter().zip(GLASS_AT_EDGE_BITS) {
+                        if attached {
+                            flags |= bit;
+                        }
+                    }
+                    if glass.behind_window {
+                        flags |= GLASS_BEHIND_WINDOW_BIT;
+                    }
+                    self.u8(flags);
+                }
             }
             NodeData::Text(text) => {
                 let skew = if self.fit {
@@ -797,7 +816,11 @@ impl Reader<'_, '_> {
             },
             GLASS => Edit::Node {
                 id: self.id()?,
-                node: NodeData::Glass(self.glass()?),
+                node: NodeData::Glass(self.glass(false)?),
+            },
+            GLASS_PANE => Edit::Node {
+                id: self.id()?,
+                node: NodeData::Glass(self.glass(true)?),
             },
             TEXT => Edit::Node {
                 id: self.id()?,
@@ -1062,7 +1085,7 @@ impl Reader<'_, '_> {
         })
     }
 
-    fn glass(&mut self) -> Read<Glass> {
+    fn glass(&mut self, extended: bool) -> Read<Glass> {
         let rect = self.rect()?;
         let radii = [
             self.coordinate()?,
@@ -1078,10 +1101,27 @@ impl Reader<'_, '_> {
             _ => return Err("no contrast has this byte"),
         };
         let frost = self.u8()?;
-        if !(1..=limits::FROST).contains(&frost) {
+        let valid_frost = if extended {
+            frost <= limits::FROST
+        } else {
+            (1..=limits::FROST).contains(&frost)
+        };
+        if !valid_frost {
             return Err("a frost is out of bounds");
         }
         let fade = self.length()?;
+        let (at_edge, behind_window) = if extended {
+            let flags = self.u8()?;
+            if flags & !GLASS_KNOWN_FLAGS != 0 {
+                return Err("unknown glass pane flags");
+            }
+            (
+                GLASS_AT_EDGE_BITS.map(|bit| flags & bit != 0),
+                flags & GLASS_BEHIND_WINDOW_BIT != 0,
+            )
+        } else {
+            ([false; 4], false)
+        };
         Ok(Glass {
             rect,
             radii,
@@ -1089,6 +1129,8 @@ impl Reader<'_, '_> {
             contrast,
             frost,
             fade,
+            at_edge,
+            behind_window,
         })
     }
 

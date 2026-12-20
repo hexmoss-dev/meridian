@@ -1474,6 +1474,8 @@ fn pane() -> NodeData {
         contrast: Contrast::None,
         frost: 4,
         fade: 0.0,
+        at_edge: [false; 4],
+        behind_window: false,
     })
 }
 

@@ -65,13 +65,14 @@
 //! | 16 | group | id, translation x y, scale x y, turn, pivot x y, opacity, clip option (rectangle, radii, fade across, fade down), filter option (blur, brightness, saturation), list of shadows (x, y, blur, color), sticky option (top, until) |
 //! | 17 | rectangle | id, rectangle, radii, color, bottom color option, border option (width, color) |
 //! | 18 | shadow | id, rectangle, radii, x, y, blur, spread, color, inset `u8` |
-//! | 19 | glass | id, rectangle, radii, opacity, contrast `u8`, frost `u8` |
+//! | 19 | glass | id, rectangle, radii, opacity, contrast `u8`, frost `u8`, fade `f32` |
 //! | 20 | text | id, x, y, font `u32`, size, color, list of glyphs (id `u32`, x, y) |
 //! | 21 | icon | id, rectangle, a count of names, each a string, four colors |
 //! | 22 | image | id, rectangle, image `u32`, source rectangle option, radii, blocks `u8` |
 //! | 23 | path | id, list of elements, paint |
 //! | 24 | spinner | id, rectangle, color |
 //! | 25 | synthesized text | id, x, y, font `u32`, size, color, skew `f32`, embolden `u8`, list of glyphs (id `u32`, x, y) |
+//! | 26 | glass pane | id, rectangle, radii, opacity, contrast `u8`, frost `u8` (0 for clear optical lens), fade `f32`, flags `u8` |
 //!
 //! A channel is 0 translation (two values), 1 scale (two), 2 opacity (one),
 //! 3 bounds (four) or 4 color (four); its target and velocity hold as many
@@ -303,11 +304,33 @@ pub struct Glass {
     pub radii: Radii,
     pub opacity: f32,
     pub contrast: Contrast,
-    /// From 1, a little blurred, to [`limits::FROST`].
+    /// `0` for a clear refractive optical lens with no downsampled blur, or
+    /// `1`..=[`limits::FROST`] for frosted glass.
     pub frost: u8,
     /// How far up from its bottom edge it fades out, so that what is under
     /// it shows sharp again below; 0 for a sharp edge.
     pub fade: f32,
+    /// Top, right, bottom, left: sides attached to a window or bar edge
+    /// where edge refraction and the optical rim stop.
+    pub at_edge: [bool; 4],
+    /// Whether the glass samples what lies behind the whole surface instead
+    /// of earlier sibling nodes in the same canvas.
+    pub behind_window: bool,
+}
+
+impl Default for Glass {
+    fn default() -> Self {
+        Self {
+            rect: Rect::default(),
+            radii: [0.0; 4],
+            opacity: 1.0,
+            contrast: Contrast::None,
+            frost: 4,
+            fade: 0.0,
+            at_edge: [false; 4],
+            behind_window: false,
+        }
+    }
 }
 
 /// What goes over glass, which what shows through is kept apart from.

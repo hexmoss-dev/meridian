@@ -64,6 +64,8 @@ fn pane(painted: &mut Painted, at: (f32, f32), radii: [f32; 4], contrast: Contra
                 contrast,
                 frost: 4,
                 fade: 0.0,
+                at_edge: [false; 4],
+                behind_window: false,
             }),
         },
         Edit::Root(Some(id)),

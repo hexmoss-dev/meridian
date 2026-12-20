@@ -41,6 +41,9 @@ uniform float scale;
 // 1 to draw the optical glass rim and ambient edge light spill; 0 for plain
 // blur regions.
 uniform float rimmed;
+// 1 for a clear refractive optical lens over an unblurred gamma-encoded
+// backdrop without frosted contrast veiling; 0 for frosted glass.
+uniform float lens;
 
 // Rec. 709 and BT.2020 luma weights; a negative white selects BT.2020 so
 // glass::Params stays unchanged while HDR works even when white == 1.0.
@@ -80,13 +83,19 @@ const float INV_TURN_SCALE = 0.7619393177;
 const float STEEPNESS = 1.8;
 // Subtle red/blue prism split along the curved lip.
 const float DISPERSION = 0.025;
+const float LENS_DISPERSION = 0.05;
 // Overhead light biased top-left so top-left and bottom-right rounded corners
 // catch opposing crystal highlights (surface-local y grows downward).
 const vec2 LIGHT_DIR = vec2(-0.4472, -0.8944);
 
-vec4 at(vec2 pixel) {
+vec4 raw_at(vec2 pixel) {
     vec2 texel = 1.0 / blur_size;
     return texture2D(tex, clamp(pixel * texel, texel * 0.5, 1.0 - texel * 0.5));
+}
+
+vec4 at(vec2 pixel) {
+    vec4 color = raw_at(pixel);
+    return lens > 0.5 ? to_light(color) : color;
 }
 
 // Perceptual adaptive pearl frost for light glass: returns gamma-2.2 encoded
@@ -219,10 +228,12 @@ vec4 refracted_ray(vec2 pixel, float depth, vec2 normal, float dir) {
     float shift_mag = dir * bend * turned(depth / bezel);
     vec2 shift = normal * shift_mag;
     vec4 green = at(pixel + shift);
-    if (DISPERSION * abs(shift_mag) < 0.25)
+    float disp = lens > 0.5 ? LENS_DISPERSION : DISPERSION;
+    float disp_min = lens > 0.5 ? 0.15 : 0.25;
+    if (disp * abs(shift_mag) < disp_min)
         return green;
-    vec4 red = at(pixel + shift * (1.0 + DISPERSION));
-    vec4 blue = at(pixel + shift * (1.0 - DISPERSION));
+    vec4 red = at(pixel + shift * (1.0 + disp));
+    vec4 blue = at(pixel + shift * (1.0 - disp));
     return vec4(red.r, green.g, blue.b, max(max(red.a, green.a), blue.a));
 }
 
@@ -321,15 +332,20 @@ void main() {
     vec3 luma = white < 0.0 ? BT2020_LUMINANCE : REC709_LUMINANCE;
     float sdr_white = abs(white);
 #if defined(INSIDE)
-    vec4 color = at(pixel);
-    if (contrast > 1.5 && color.a > 0.0) {
-        vec3 sdr = through_light_glass(color.rgb / (color.a * sdr_white), 0.0, luma);
-        float white_enc = sdr_white == 1.0 ? 1.0 : pow(max(sdr_white, 1e-6), 1.0 / 2.2);
-        color = vec4(sdr * white_enc * color.a, color.a) * alpha;
+    vec4 color;
+    if (lens > 0.5) {
+        color = raw_at(pixel) * alpha;
     } else {
-        if (contrast > 0.5 && color.a > 0.0)
-            color = vec4(through_dark_glass(color.rgb / (color.a * sdr_white), 0.0, luma) * sdr_white * color.a, color.a);
-        color = to_encoded(color) * alpha;
+        color = at(pixel);
+        if (contrast > 1.5 && color.a > 0.0) {
+            vec3 sdr = through_light_glass(color.rgb / (color.a * sdr_white), 0.0, luma);
+            float white_enc = sdr_white == 1.0 ? 1.0 : pow(max(sdr_white, 1e-6), 1.0 / 2.2);
+            color = vec4(sdr * white_enc * color.a, color.a) * alpha;
+        } else {
+            if (contrast > 0.5 && color.a > 0.0)
+                color = vec4(through_dark_glass(color.rgb / (color.a * sdr_white), 0.0, luma) * sdr_white * color.a, color.a);
+            color = to_encoded(color) * alpha;
+        }
     }
 #else
     vec2 p = pixel - shape_origin;
@@ -361,7 +377,17 @@ void main() {
     }
     bool draw_rim = rimmed > 0.5 && depth >= -1.0 && depth < rim_band && color.a > 0.0;
     float weight = alpha * cov * faded;
-    if (contrast > 0.5 && color.a > 0.0) {
+    if (lens > 0.5 && color.a > 0.0) {
+        if (draw_rim) {
+            float white_enc = sdr_white == 1.0 ? 1.0 : pow(max(sdr_white, 1e-6), 1.0 / 2.2);
+            vec3 sdr = pow(max(color.rgb / (color.a * sdr_white), 0.0), vec3(1.0 / 2.2));
+            bool is_light = contrast > 1.5;
+            sdr = optical_rim(sdr, max(depth, 0.0), normal, is_light, dot(sdr, luma));
+            color = vec4(sdr * white_enc * color.a, color.a) * weight;
+        } else {
+            color = to_encoded(color) * weight;
+        }
+    } else if (contrast > 0.5 && color.a > 0.0) {
         float bevel_edge = (bend > 0.0 && bezel > 0.0 && depth >= -1.0 && depth < bezel)
             ? pow(1.0 - clamp(depth / bezel, 0.0, 1.0), 3.5)
             : 0.0;

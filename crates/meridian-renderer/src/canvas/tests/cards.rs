@@ -318,6 +318,8 @@ fn what_a_card_holds_that_goes_on_by_itself_is_drawn_every_time() {
         contrast: meridian_canvas::Contrast::None,
         frost: 1,
         fade: 0.0,
+        at_edge: [false; 4],
+        behind_window: false,
     });
     let start = Instant::now();
     let mut spinning = card(0.0, vec![(60, spinner)]);

@@ -54,7 +54,7 @@ pub(super) fn pane(id: Id, glass: &Glass, placing: Placing, spot: Spot) -> Optio
             opacity: glass.opacity,
             fade: f64::from(glass.fade) * placing.scale.1 * spot.scale.y,
             scale: placing.scale.0.min(placing.scale.1) * spot.scale.x,
-            at_edge: [false; 4],
+            at_edge: glass.at_edge,
         },
         contrast: match glass.contrast {
             CanvasContrast::None => Contrast::None,
@@ -62,6 +62,7 @@ pub(super) fn pane(id: Id, glass: &Glass, placing: Placing, spot: Spot) -> Optio
             CanvasContrast::Light => Contrast::Light,
         },
         frost: u32::from(glass.frost),
+        behind_window: glass.behind_window,
     })
 }
 

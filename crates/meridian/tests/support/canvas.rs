@@ -195,7 +195,7 @@ impl Painted {
         let handle = queue.handle();
         let compositor: WlCompositor = globals.bind(&handle, 4..=6, ()).expect("wl_compositor");
         let manager: MeridianCanvasManagerV1 = globals
-            .bind(&handle, 1..=13, ())
+            .bind(&handle, 1..=14, ())
             .expect("meridian_canvas_manager_v1");
         let shm: WlShm = globals.bind(&handle, 1..=1, ()).expect("wl_shm");
         let output: WlOutput = globals.bind(&handle, 1..=4, ()).expect("an output");

@@ -948,6 +948,8 @@ fn a_window_coming_back_out_of_its_icon_shows_what_it_draws_under_its_glass_blur
                 contrast: Contrast::None,
                 frost: 4,
                 fade: 0.0,
+                at_edge: [false; 4],
+                behind_window: false,
             }),
         },
         Edit::Node {

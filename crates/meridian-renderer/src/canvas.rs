@@ -79,6 +79,7 @@ pub struct GlassPane {
     pub shape: super::glass::Shape,
     pub contrast: Contrast,
     pub frost: u32,
+    pub behind_window: bool,
 }
 
 /// Where the canvas goes on the output: its origin in the output's pixels,

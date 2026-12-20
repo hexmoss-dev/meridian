@@ -105,6 +105,7 @@ impl OwnCanvas {
                 bend,
                 white: 1.0,
                 rimmed: pane.contrast != meridian_renderer::glass::Contrast::None,
+                lens: false,
                 behind: None,
             }
             .elements();

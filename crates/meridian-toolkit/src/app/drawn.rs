@@ -2350,7 +2350,13 @@ mod submenu_tests {
                     reg_id = Some(reg);
                     write_wl_global(&mut server, reg, 1, "wl_compositor", 4);
                     write_wl_global(&mut server, reg, 2, "xdg_wm_base", 3);
-                    write_wl_global(&mut server, reg, 3, "meridian_canvas_manager_v1", 11);
+                    write_wl_global(
+                        &mut server,
+                        reg,
+                        3,
+                        "meridian_canvas_manager_v1",
+                        meridian_canvas::WIRE_PROTOCOL_VERSION,
+                    );
                     write_wl_global(&mut server, reg, 4, "wl_seat", 5);
                 } else if object == 1 && opcode == 0 && payload.len() >= 4 {
                     let cb = u32::from_ne_bytes(payload[0..4].try_into().expect("cb"));
@@ -2747,7 +2753,8 @@ mod submenu_tests {
         };
 
         let _loop = meridian_loop::Loop::new().expect("loop");
-        let (client, loupes, server) = spawn_loupe_stub_server(13);
+        let (client, loupes, server) =
+            spawn_loupe_stub_server(meridian_canvas::WIRE_PROTOCOL_VERSION);
         let display = Display::from_socket(client).expect("display");
         let options = WindowOptions::default().size(440, 320);
         let window = WindowSurface::new(&display, &options, (0, 0), (0, 0), None);
@@ -2844,7 +2851,7 @@ mod submenu_tests {
         };
 
         let _loop = meridian_loop::Loop::new().expect("loop");
-        let (client, _, server) = spawn_loupe_stub_server(13);
+        let (client, _, server) = spawn_loupe_stub_server(meridian_canvas::WIRE_PROTOCOL_VERSION);
         let display = Display::from_socket(client).expect("display");
         let photo = PathBuf::from("/cached-lazy-photo.png");
         let kept_path = PathBuf::from("/transient-kept.png");
@@ -2942,7 +2949,7 @@ mod submenu_tests {
         };
 
         let _loop = meridian_loop::Loop::new().expect("loop");
-        let (client, _, server) = spawn_loupe_stub_server(13);
+        let (client, _, server) = spawn_loupe_stub_server(meridian_canvas::WIRE_PROTOCOL_VERSION);
         let display = Display::from_socket(client).expect("display");
         let photo = PathBuf::from("/cached-multi-row.png");
         display.shared().pictures.borrow_mut().insert_test_read(
@@ -3039,7 +3046,7 @@ mod submenu_tests {
         };
 
         let _loop = meridian_loop::Loop::new().expect("loop");
-        let (client, _, server) = spawn_loupe_stub_server(13);
+        let (client, _, server) = spawn_loupe_stub_server(meridian_canvas::WIRE_PROTOCOL_VERSION);
         let display = Display::from_socket(client).expect("display");
         let narrow_photo = PathBuf::from("/narrow-photo.png");
         let cached_wide = PathBuf::from("/cached-wide-photo.png");
@@ -3298,7 +3305,7 @@ mod submenu_tests {
         };
 
         let _loop = meridian_loop::Loop::new().expect("loop");
-        let (client, _, server) = spawn_loupe_stub_server(13);
+        let (client, _, server) = spawn_loupe_stub_server(meridian_canvas::WIRE_PROTOCOL_VERSION);
         let display = Display::from_socket(client).expect("display");
         let queue: Rc<RefCell<Vec<AppWindowMessage>>> = Rc::new(RefCell::new(Vec::new()));
         let push: Rc<dyn Fn(AppWindowMessage)> = {

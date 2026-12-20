@@ -259,6 +259,9 @@ pub struct Pane {
     pub white: f32,
     /// Whether the perimeter draws the optical glass rim and edge light spill.
     pub rimmed: bool,
+    /// Whether this pane is a crystal-clear refractive optical lens over an
+    /// unblurred gamma-encoded backdrop (`frost == 0`) with no frosted veiling.
+    pub lens: bool,
     /// The unblurred backdrop over `area`, when the pane is translucent on
     /// an opaque display target: placed opaque directly under `inside` so
     /// elements behind the fading glass are culled instead of redrawn.
@@ -296,6 +299,7 @@ impl Pane {
             bends_outward: if self.bend == Bend::Outward { 1.0 } else { 0.0 },
             scale: self.shape.scale.max(1.0) as f32,
             rimmed: if self.rimmed { 1.0 } else { 0.0 },
+            lens: if self.lens { 1.0 } else { 0.0 },
             ..pane_params_in(
                 self.area.size.to_f64(),
                 (origin.x, origin.y),
@@ -466,6 +470,7 @@ pub fn pane_params_in(
         bends_outward: 0.0,
         scale: 1.0,
         rimmed: 0.0,
+        lens: 0.0,
     }
 }
 
@@ -1100,6 +1105,7 @@ mod tests {
             bend: Bend::Inward,
             white: 1.0,
             rimmed: true,
+            lens: false,
             behind: None,
         }
         .elements();
@@ -1331,5 +1337,224 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn sample_clear_lens(
+        renderer: &mut Renderer,
+        ground: [u8; 4],
+        stripe: [u8; 4],
+        contrast: Contrast,
+        shader: &'static meridian_vulkan::Shader,
+    ) -> ([u8; 4], [u8; 4], [u8; 4], [u8; 4]) {
+        const WIDTH: u32 = 96;
+        const HEIGHT: u32 = 48;
+        let mut bytes = Vec::with_capacity((WIDTH * HEIGHT * 4) as usize);
+        for y in 0..HEIGHT {
+            let color = if (HEIGHT / 2 - 4..HEIGHT / 2 + 4).contains(&y) {
+                stripe
+            } else {
+                ground
+            };
+            for _ in 0..WIDTH {
+                bytes.extend_from_slice(&color);
+            }
+        }
+        let behind = renderer
+            .import_memory(
+                &bytes,
+                u32::from_le_bytes(*b"AB24"),
+                (WIDTH, HEIGHT),
+                WIDTH as usize * 4,
+                false,
+            )
+            .expect("lens backdrop uploads");
+        let shown = crate::gpu::texture(
+            renderer,
+            "clear_lens",
+            (WIDTH.cast_signed(), HEIGHT.cast_signed()),
+        )
+        .expect("target");
+        let size = (f64::from(WIDTH), f64::from(HEIGHT));
+        let shape = Placed {
+            rect: Rectangle::new((0.0, 0.0).into(), size.into()),
+            radii: [f64::from(HEIGHT) * 0.5; 4],
+            opacity: 1.0,
+            fade: 0.0,
+            scale: 1.0,
+            at_edge: [false; 4],
+        };
+        let (bezel, bend) = shape.bevel(0.5, Bend::Inward);
+        let params = glass::Params {
+            bezel: bezel as f32,
+            bend: bend as f32,
+            scale: 1.0,
+            rimmed: 1.0,
+            lens: 1.0,
+            ..pane_params(
+                size.into(),
+                (0.0, 0.0),
+                size,
+                (shape.radii, 0.0),
+                contrast,
+                0.0,
+                1.0,
+            )
+        };
+        crate::scene::pass(renderer, shader, &params, Some(&behind), &shown).expect("lens draws");
+        let mut at = |x: u32, y: u32| -> [u8; 4] {
+            let px = renderer
+                .read(
+                    &shown,
+                    Region {
+                        x,
+                        y,
+                        width: 1,
+                        height: 1,
+                    },
+                )
+                .and_then(|r| r.rgba())
+                .expect("reads");
+            [px[0], px[1], px[2], px[3]]
+        };
+        (
+            at(WIDTH / 2, HEIGHT / 2),
+            at(WIDTH / 2, 0),
+            at(WIDTH / 2, 1),
+            at(WIDTH / 2, 14),
+        )
+    }
+
+    #[test]
+    fn clear_optical_lens_preserves_sharp_content_and_draws_rim_in_light_and_dark() {
+        let mut renderer = renderer();
+        let light_ground = [242u8, 244, 248, 255];
+        let dark_ground = [28u8, 30, 36, 255];
+        let accent_stripe = [20u8, 122, 216, 255];
+
+        let (light_center, light_outer_top, _, light_ground_inside) = sample_clear_lens(
+            &mut renderer,
+            light_ground,
+            accent_stripe,
+            Contrast::Light,
+            &glass::SHADER,
+        );
+        for ch in 0..3 {
+            assert!(
+                light_center[ch].abs_diff(accent_stripe[ch]) <= 2,
+                "light clear lens clouded interior stripe: got {light_center:?}, expected {accent_stripe:?}"
+            );
+        }
+        assert!(
+            light_outer_top[1] < light_ground_inside[1],
+            "light clear lens outer edge should separate against bright ground: outer={light_outer_top:?}, ground={light_ground_inside:?}"
+        );
+        let (light_inside_center, _, _, _) = sample_clear_lens(
+            &mut renderer,
+            light_ground,
+            accent_stripe,
+            Contrast::Light,
+            &glass_inside::SHADER,
+        );
+        assert_eq!(light_inside_center, accent_stripe);
+
+        let (dark_center, dark_top, dark_rim_inner, dark_ground_inside) = sample_clear_lens(
+            &mut renderer,
+            dark_ground,
+            accent_stripe,
+            Contrast::Dark,
+            &glass::SHADER,
+        );
+        for ch in 0..3 {
+            assert!(
+                dark_center[ch].abs_diff(accent_stripe[ch]) <= 2,
+                "dark clear lens darkened interior stripe: got {dark_center:?}, expected {accent_stripe:?}"
+            );
+        }
+        assert!(
+            dark_top[1].max(dark_rim_inner[1]) > dark_ground_inside[1] + 15,
+            "dark clear lens top rim should catch specular light: top={dark_top:?}, inner={dark_rim_inner:?}, ground={dark_ground_inside:?}"
+        );
+        let (dark_inside_center, _, _, _) = sample_clear_lens(
+            &mut renderer,
+            dark_ground,
+            accent_stripe,
+            Contrast::Dark,
+            &glass_inside::SHADER,
+        );
+        assert_eq!(dark_inside_center, accent_stripe);
+    }
+
+    #[test]
+    fn clear_optical_lens_refracts_and_disperses_along_the_curved_bevel() {
+        const RAMP: u32 = 128;
+        let mut renderer = renderer();
+        let ramp_bytes: Vec<u8> = (0..RAMP)
+            .flat_map(|_| {
+                (0..RAMP).flat_map(|x| {
+                    let v = (x * 2).min(255) as u8;
+                    [v, v, v, 255]
+                })
+            })
+            .collect();
+        let ramp = renderer
+            .import_memory(
+                &ramp_bytes,
+                u32::from_le_bytes(*b"AB24"),
+                (RAMP, RAMP),
+                RAMP as usize * 4,
+                false,
+            )
+            .expect("ramp uploads");
+        let shown = crate::gpu::texture(
+            &mut renderer,
+            "lens_ramp",
+            (RAMP.cast_signed(), RAMP.cast_signed()),
+        )
+        .expect("target");
+        let size = f64::from(RAMP);
+        let (bezel, bend) = placed(size, 0.0, 1.0).bevel(0.8, Bend::Inward);
+        let params = glass::Params {
+            bezel: bezel as f32,
+            bend: bend as f32,
+            rimmed: 0.0,
+            lens: 1.0,
+            ..pane_params(
+                (size, size).into(),
+                (0.0, 0.0),
+                (size, size),
+                ([0.0; 4], 0.0),
+                Contrast::Dark,
+                0.0,
+                1.0,
+            )
+        };
+        crate::scene::pass(&mut renderer, &glass::SHADER, &params, Some(&ramp), &shown)
+            .expect("lens ramp draws");
+        let row = renderer
+            .read(
+                &shown,
+                Region {
+                    x: 0,
+                    y: RAMP / 2,
+                    width: 40,
+                    height: 1,
+                },
+            )
+            .and_then(|r| r.rgba())
+            .expect("reads");
+        let px = |x: usize| &row[x * 4..x * 4 + 4];
+        assert!(
+            px(1)[1] > px(15)[1],
+            "clear lens bevel should refract interior brightness to lip: x1={:?}, x15={:?}",
+            px(1),
+            px(15)
+        );
+        assert!(
+            px(1)[0] > px(1)[2],
+            "clear lens bevel should show subtle prismatic dispersion: x1={:?}",
+            px(1)
+        );
+        assert_eq!(px(30)[0], px(30)[2]);
+        assert!(px(30)[1].abs_diff(60) <= 1, "x30={:?}", px(30));
     }
 }

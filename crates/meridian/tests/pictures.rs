@@ -183,6 +183,8 @@ fn glass(session: &Session) -> Panes {
                     contrast,
                     frost: 4,
                     fade: 0.0,
+                    at_edge: [false; 4],
+                    behind_window: false,
                 }),
             },
             Edit::Root(Some(id)),
@@ -470,6 +472,8 @@ fn shapes() -> Vec<(u32, NodeData)> {
                 contrast: GlassContrast::Light,
                 frost: 3,
                 fade: 0.0,
+                at_edge: [false; 4],
+                behind_window: false,
             }),
         ),
     ]

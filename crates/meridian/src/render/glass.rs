@@ -806,6 +806,7 @@ fn pane_elements(
                 bend: optics.bend,
                 white: target.white(),
                 rimmed: glass.bends && glass.contrast != Contrast::None,
+                lens: false,
                 behind: sharp_behind,
             }
             .elements_for(target)
