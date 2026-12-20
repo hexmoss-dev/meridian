@@ -974,6 +974,7 @@ fn a_page_keeps_a_view_pinned_under_its_toolbar_and_tells_where_its_scroll_is() 
 
 struct Choosing {
     floating_sidebar: bool,
+    glass_apps: bool,
 }
 
 impl App for Choosing {
@@ -984,6 +985,7 @@ impl App for Choosing {
     fn choices(&self, session: Choices) -> Choices {
         Choices {
             floating_sidebar: self.floating_sidebar,
+            glass_apps: self.glass_apps,
             ..session
         }
     }
@@ -1011,6 +1013,7 @@ fn the_end_of_a_page_scrolls_out_from_under_its_pill() {
             .size(500, 600)
             .show_on(&display, |_, _| Choosing {
                 floating_sidebar: true,
+                glass_apps: false,
             });
         run_until("the window", || !compositor.windows().is_empty());
         let id = compositor.windows()[0].id;
@@ -1033,7 +1036,7 @@ fn the_end_of_a_page_scrolls_out_from_under_its_pill() {
 
 #[test]
 fn a_page_scrolled_up_runs_full_bleed_in_floating_mode_and_shows_header_band_when_docked() {
-    for floating_sidebar in [true, false] {
+    for (floating_sidebar, glass_apps) in [(true, false), (false, true), (false, false)] {
         let session = Session::builder().size(1000, 800).start();
         let compositor = session.compositor();
         crate::looping::on_loop(|| {
@@ -1041,7 +1044,10 @@ fn a_page_scrolled_up_runs_full_bleed_in_floating_mode_and_shows_header_band_whe
                 Display::from_socket(compositor.connect()).expect("a connection to the session");
             let _app = Program::new("org.example.Choosing")
                 .size(500, 600)
-                .show_on(&display, |_, _| Choosing { floating_sidebar });
+                .show_on(&display, |_, _| Choosing {
+                    floating_sidebar,
+                    glass_apps,
+                });
             run_until("the window", || !compositor.windows().is_empty());
             let id = compositor.windows()[0].id;
             let pixel = |x: i32, y: i32| {
@@ -1057,9 +1063,19 @@ fn a_page_scrolled_up_runs_full_bleed_in_floating_mode_and_shows_header_band_whe
             let at = compositor.window(id);
             compositor.move_pointer(at.x + 250, at.y + 300);
             compositor.scroll(0.0, 3.0);
-            run_until("the page scrolled under the toolbar", || {
-                pixel(100, 30) != at_top_header
-            });
+            if floating_sidebar || glass_apps {
+                run_until("the page scrolled under the toolbar", || {
+                    pixel(100, 30) != at_top_header
+                });
+            } else {
+                // Solid docked header covers scrolled content and adds a 1 px hairline.
+                run_until("the solid header hairline appears", || {
+                    (40..60).any(|y| {
+                        let p = pixel(100, y);
+                        p != at_top_header && !green(p)
+                    })
+                });
+            }
             let near_toolbar = pixel(100, 52 + 4);
             let further_down = pixel(100, 52 + 16 + 4);
             assert!(

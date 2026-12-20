@@ -192,6 +192,7 @@ impl Drawn {
             .into_iter()
             .chain(std::mem::take(&mut self.focus.pressed.context_menus))
             .collect();
+        let style = self.style;
         self.with_active_style(|| {
             for id in opened_fingers {
                 any |= root.open_popover(id, false);
@@ -201,7 +202,7 @@ impl Drawn {
             }
             for menu in context_menus {
                 any |= if menu.builtin_text {
-                    root.open_text_context_menu(menu, &self.text_actions)
+                    root.open_text_context_menu(menu, &self.text_actions, style.as_ref())
                 } else {
                     root.open_context_menu(menu)
                 };

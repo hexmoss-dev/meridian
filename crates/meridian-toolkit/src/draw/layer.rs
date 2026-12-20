@@ -119,11 +119,6 @@ impl Drawing<'_> {
     }
 
     fn own<M>(&mut self, node: &mut Node<M>, drawn: bool, ids: &mut Vec<NodeId>) -> usize {
-        if node.sent.lens_flight == crate::lens::LensFlight::Armed
-            && (self.mode.reduced_motion || node.touched.held || node.touched.lens_drag_x.is_some())
-        {
-            node.sent.lens_flight = crate::lens::LensFlight::Idle;
-        }
         let whole = Rect {
             x: 0.0,
             y: 0.0,

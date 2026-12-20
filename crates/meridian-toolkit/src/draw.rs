@@ -342,6 +342,11 @@ impl Drawing<'_> {
             if let Some((id, _)) = node.sent.attention_node.take() {
                 self.destroy(id);
             }
+            if node.sent.lens_flight != crate::lens::LensFlight::Idle {
+                node.sent.lens_flight = crate::lens::LensFlight::Idle;
+                node.sent.drawn_from = None;
+                node.sent.subtree_clean = false;
+            }
         }
         for departing in node.departing.drain(..) {
             self.forget(departing.node);

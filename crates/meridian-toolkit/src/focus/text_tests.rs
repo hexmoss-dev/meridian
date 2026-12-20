@@ -804,6 +804,9 @@ fn builtin_text_menu_empty_field_disables_select_all_and_action_executes() {
             builtin_text: true,
         },
         &queue,
+        Some(&meridian_style::Style::new(
+            meridian_style::Choices::default(),
+        )),
     ));
     let mut typesetter = Typesetter::default();
     let mut ids = crate::draw::Ids::default();
@@ -835,4 +838,85 @@ fn builtin_text_menu_empty_field_disables_select_all_and_action_executes() {
     let clip = focus.perform_text_action(&mut root, id, TextAction::Paste, &mut told);
     assert_eq!(clip, Some(Clip::Paste(id)));
     let _ = CodePos::default();
+}
+
+#[test]
+fn builtin_text_context_menu_receives_card_glass_and_solid_styling() {
+    use meridian_style::{Choices, Scheme, Style, Tier};
+
+    fn find_popover<M>(node: &Node<M>) -> Option<&Node<M>> {
+        if let Some(popover) = &node.popover {
+            return Some(&popover.root);
+        }
+        node.children.iter().find_map(find_popover)
+    }
+
+    struct StyledTextApp {
+        inner: TextMenuApp,
+        choices: Choices,
+    }
+    impl Component for StyledTextApp {
+        type Message = Msg;
+        fn choices(&self, _: Choices) -> Choices {
+            self.choices
+        }
+        fn update(&mut self, msg: Msg) {
+            self.inner.update(msg);
+        }
+        fn view(&self, context: &AppContext) -> Vec<Surface<Msg>> {
+            self.inner.view(context)
+        }
+    }
+
+    for scheme in [Scheme::Light, Scheme::Dark] {
+        for glass_apps in [false, true] {
+            let choices = Choices {
+                scheme,
+                app: true,
+                glass: true,
+                glass_apps,
+                shadows: true,
+                ..Choices::default()
+            };
+            let style = Style::new(choices);
+            let mut driver = Driver::with_size(400.0, 500.0, |_| StyledTextApp {
+                inner: TextMenuApp::default(),
+                choices,
+            });
+            driver.open_context_menu("Editable");
+            assert!(driver.shows("Select All"));
+
+            let pop = find_popover(driver.primary_root())
+                .expect("open builtin text context menu popover");
+            if glass_apps {
+                assert!(
+                    pop.look.glass.is_some(),
+                    "{scheme:?} app_glass=true builtin text menu must render glass"
+                );
+                assert_eq!(
+                    pop.look.fill,
+                    Some(style.glass(Tier::Menu).fill.into()),
+                    "{scheme:?} app_glass=true builtin text menu must have Menu glass fill"
+                );
+            } else {
+                assert!(
+                    pop.look.glass.is_none(),
+                    "{scheme:?} app_glass=false builtin text menu must stay solid"
+                );
+                assert_eq!(
+                    pop.look.fill,
+                    Some(style.floating.background.into()),
+                    "{scheme:?} app_glass=false builtin text menu must have floating card fill"
+                );
+                assert!(
+                    pop.look.border.is_some(),
+                    "{scheme:?} app_glass=false builtin text menu must have rim border"
+                );
+            }
+            assert!(
+                pop.look.box_shadow.is_some(),
+                "{scheme:?} glass_apps={glass_apps} builtin text menu must cast shadow"
+            );
+        }
+    }
 }

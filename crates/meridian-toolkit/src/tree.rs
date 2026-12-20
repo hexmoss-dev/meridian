@@ -1397,6 +1397,7 @@ impl<M> Node<M> {
         &mut self,
         menu: crate::input::ContextMenuOpen,
         actions: &Rc<std::cell::RefCell<Vec<(NodeId, crate::focus::TextAction)>>>,
+        style: Option<&meridian_style::Style>,
     ) -> bool
     where
         M: Clone + 'static,
@@ -1404,9 +1405,11 @@ impl<M> Node<M> {
         let Some(caps) = crate::focus::text_capabilities(self, menu.id) else {
             return false;
         };
-        let mut view = Some(crate::focus::build_text_context_menu(
-            caps, menu.id, actions,
-        ));
+        let mut built = crate::focus::build_text_context_menu(caps, menu.id, actions);
+        if let Some(style) = style {
+            built.in_style(style);
+        }
+        let mut view = Some(built);
         self.install_text_context_menu(menu, &mut view)
     }
 
