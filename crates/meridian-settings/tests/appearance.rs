@@ -719,9 +719,9 @@ fn surfaces_shadows_can_be_turned_off() {
 fn floating_sidebar_can_be_turned_off() {
     let settings = settings();
     assert!(appearance(&settings).floating_sidebar);
-    settings.click_on(Role::ToggleButton, "Floating Sidebar");
+    settings.click_on(Role::ToggleButton, "Floating Panels");
     wait_until("flush sidebar", || !appearance(&settings).floating_sidebar);
-    settings.click_on(Role::ToggleButton, "Floating Sidebar");
+    settings.click_on(Role::ToggleButton, "Floating Panels");
     wait_until("floating sidebar", || {
         appearance(&settings).floating_sidebar
     });

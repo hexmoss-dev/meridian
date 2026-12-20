@@ -1615,7 +1615,7 @@ mod tests {
         let mut app = AppDriver::new(|sender| Settings::new(sender, None));
         app.send(Shown::Show("appearance".to_owned()));
         assert!(app.shows("Shadows"));
-        assert!(app.shows("Floating Sidebar"));
+        assert!(app.shows("Floating Panels"));
         assert!(app.shows("Layout"));
         assert!(app.shows("Density"));
         assert!(app.shows("Submenus"));

@@ -523,7 +523,7 @@ mod tests {
         let submenu_rows: Vec<&str> = appearance.rows_found("submenus").map(|r| r.key).collect();
         assert_eq!(submenu_rows, ["submenus"]);
         let sidebar_rows: Vec<&str> = appearance
-            .rows_found("floating sidebar")
+            .rows_found("floating panels")
             .map(|r| r.key)
             .collect();
         assert_eq!(sidebar_rows, ["floating-sidebar"]);
