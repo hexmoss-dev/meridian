@@ -16,8 +16,8 @@ use std::{
 
 use meridian_config::groups::{self, AppletValue};
 use meridian_testing::{
-    Client, Fake, Image, KeyAction, OutputInfo, Rect, Reply, Service, Session, SessionBuilder,
-    Song, TouchAction, Window, WindowId, WindowInfo, value, wait_until,
+    Client, Fake, Image, KeyAction, OutputInfo, PLAYER_PATH, Rect, Reply, Service, Session,
+    SessionBuilder, Song, TouchAction, Window, WindowId, WindowInfo, value, wait_until,
 };
 use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 
@@ -2802,6 +2802,381 @@ fn now_playing_in_the_dock_shows_what_plays() {
     });
     dock.click((x, y));
     wait_until("its card", || dock.card_width() > 0);
+}
+
+fn card_bounds(dock: &Dock) -> Option<(i32, i32, i32, i32)> {
+    let image = dock.screenshot();
+    let sx = image.width.cast_signed() / dock.width.max(1);
+    let sy = image.height.cast_signed() / dock.height.max(1);
+    let y_start = dock.usable().y * sy;
+    let y_end = (dock.usable_bottom() - 10) * sy;
+    let mut bounds: Option<(i32, i32, i32, i32)> = None;
+    for y in y_start..y_end {
+        for x in 0..image.width.cast_signed() {
+            if close_to(image.pixel(x, y), CARD, 8) {
+                bounds = Some(match bounds {
+                    None => (x, y, x, y),
+                    Some((min_x, min_y, max_x, max_y)) => {
+                        (min_x.min(x), min_y.min(y), max_x.max(x), max_y.max(y))
+                    }
+                });
+            }
+        }
+    }
+    bounds.map(|(x0, y0, x1, y1)| (x0 / sx, y0 / sy, x1 / sx, y1 / sy))
+}
+
+fn custom_mpris_player(
+    session: &Session,
+    bus_name: &str,
+    identity: &str,
+    desktop_entry: &str,
+    song: &Song,
+    can_seek: bool,
+) -> Service {
+    const APP_XML: &str = r#"<node><interface name="org.mpris.MediaPlayer2">
+      <method name="Raise"/>
+      <property name="Identity" type="s" access="read"/>
+      <property name="DesktopEntry" type="s" access="read"/>
+      <property name="CanRaise" type="b" access="read"/>
+    </interface></node>"#;
+    const PL_XML: &str = r#"<node><interface name="org.mpris.MediaPlayer2.Player">
+      <method name="PlayPause"/>
+      <method name="Next"/>
+      <method name="Previous"/>
+      <method name="SetPosition"><arg type="o" direction="in"/><arg type="x" direction="in"/></method>
+      <property name="PlaybackStatus" type="s" access="read"/>
+      <property name="Metadata" type="a{sv}" access="read"/>
+      <property name="Position" type="x" access="read"/>
+      <property name="CanPlay" type="b" access="read"/>
+      <property name="CanPause" type="b" access="read"/>
+      <property name="CanSeek" type="b" access="read"/>
+      <property name="CanGoNext" type="b" access="read"/>
+      <property name="CanGoPrevious" type="b" access="read"/>
+      <property name="CanControl" type="b" access="read"/>
+    </interface></node>"#;
+    let mut metadata = HashMap::from([
+        ("xesam:title", value(song.title.as_str())),
+        ("xesam:artist", value(vec![song.artist.clone()])),
+        (
+            "mpris:trackid",
+            value(OwnedObjectPath::try_from("/org/example/track/1").expect("track path")),
+        ),
+    ]);
+    if let Some(cover) = &song.cover {
+        metadata.insert(
+            "mpris:artUrl",
+            value(meridian_desktop::exec::uri_of_path(cover)),
+        );
+    }
+    if let Some(length) = song.length {
+        metadata.insert("mpris:length", value(length));
+    }
+    let status = if song.playing { "Playing" } else { "Paused" };
+    Service::builder(bus_name)
+        .object_with_properties(
+            PLAYER_PATH,
+            APP_XML,
+            [
+                ("Identity", value(identity)),
+                ("DesktopEntry", value(desktop_entry)),
+                ("CanRaise", value(true)),
+            ],
+            |_, _| Ok(Reply::empty()),
+        )
+        .object_with_properties(
+            PLAYER_PATH,
+            PL_XML,
+            [
+                ("PlaybackStatus", value(status)),
+                ("Metadata", value(metadata)),
+                ("Position", value(song.position)),
+                ("CanPlay", value(true)),
+                ("CanPause", value(true)),
+                ("CanSeek", value(can_seek)),
+                ("CanGoNext", value(true)),
+                ("CanGoPrevious", value(true)),
+                ("CanControl", value(true)),
+            ],
+            |_, _| Ok(Reply::empty()),
+        )
+        .start(session.session_bus().address())
+}
+
+fn install_colored_app(dir: &std::path::Path, app_id: &str, name: &str, rgba: [u8; 4]) {
+    let icon = dir.join(format!("{app_id}.png"));
+    Image {
+        width: 32,
+        height: 32,
+        pixels: rgba.repeat(32 * 32),
+    }
+    .write_png(&icon)
+    .expect("app icon written");
+    fs::write(
+        dir.join(format!("data/applications/{app_id}.desktop")),
+        format!(
+            "[Desktop Entry]\nType=Application\nName={name}\nExec=true\nIcon={}\n",
+            icon.display()
+        ),
+    )
+    .expect("desktop entry written");
+}
+
+fn find_chip_pixel(
+    dock: &Dock,
+    (x0, _, x1, y1): (i32, i32, i32, i32),
+    pred: impl Fn([u8; 3]) -> bool,
+) -> Option<(i32, i32)> {
+    let image = dock.screenshot();
+    for py in (y1 - 56)..(y1 - 8) {
+        for px in (x0 + 8)..(x1 - 8) {
+            if pred(image.pixel(px, py)) {
+                return Some((px, py));
+            }
+        }
+    }
+    None
+}
+
+fn find_slider_y(dock: &Dock, (x0, y0, x1, y1): (i32, i32, i32, i32)) -> i32 {
+    let image = dock.screenshot();
+    ((y0 + 340)..(y1 - 105))
+        .find(|&py| {
+            let mut accent_run = 0_u32;
+            for px in (x0 + 16)..(x1 - 16) {
+                let [red, green, blue] = image.pixel(px, py);
+                if i32::from(green) > i32::from(red) + 25 && i32::from(blue) > i32::from(red) + 25 {
+                    accent_run += 1;
+                }
+            }
+            accent_run >= 12
+        })
+        .unwrap_or(y1 - 140)
+}
+
+fn open_now_playing_card(dock: &Dock, bare: i32) -> (i32, i32, i32, i32) {
+    let dock_y = dock.dock_centre().1;
+    let red = || {
+        let image = dock.screenshot();
+        (bare - 20..dock.width).find(|&px| {
+            let [red, green, blue] = image.pixel(px, dock_y);
+            i32::from(red) > i32::from(green) + 60 && i32::from(red) > i32::from(blue) + 60
+        })
+    };
+    wait_until("the dock pill", || red().is_some());
+    dock.click((red().expect("the pill") + 10, dock_y));
+    wait_until("its card", || card_bounds(dock).is_some());
+    dock.move_pointer(20, 20);
+    dock.settle();
+    card_bounds(dock).expect("card bounds")
+}
+
+#[test]
+fn now_playing_card_resolves_player_identity_switches_and_gates_seek() {
+    let dock = Dock::start_with(Dock::builder().config::<groups::Dock>(|dock| {
+        dock.applets = list(&["apps", "separator", "now-playing"]);
+    }));
+    let dir = dock.session.directory();
+    install_colored_app(dir, "org.mozilla.firefox", "Firefox", [0, 220, 255, 255]);
+    install_colored_app(dir, "org.example.Jukebox", "Jukebox", [255, 220, 0, 255]);
+    pause(700);
+    dock.settle();
+    let (_, bare) = dock.plate_ends();
+
+    let cover = dir.join("ff-cover.png");
+    Image {
+        width: 16,
+        height: 16,
+        pixels: [255, 0, 0, 255].repeat(256),
+    }
+    .write_png(&cover)
+    .expect("cover written");
+    let firefox = custom_mpris_player(
+        &dock.session,
+        "org.mpris.MediaPlayer2.firefox.instance_1_42",
+        "Mozilla org.mozilla.firefox",
+        "firefox",
+        &Song {
+            title: "Broadcast".to_owned(),
+            artist: "Station".to_owned(),
+            cover: Some(cover),
+            playing: true,
+            length: Some(180_000_000),
+            position: 30_000_000,
+        },
+        false,
+    );
+    let jukebox = custom_mpris_player(
+        &dock.session,
+        "org.mpris.MediaPlayer2.jukebox",
+        "Jukebox",
+        "org.example.Jukebox",
+        &Song {
+            title: "Album Track".to_owned(),
+            artist: "Artist".to_owned(),
+            cover: None,
+            playing: false,
+            length: Some(200_000_000),
+            position: 80_000_000,
+        },
+        true,
+    );
+
+    let bounds = open_now_playing_card(&dock, bare);
+    let is_cyan = |[red, green, blue]: [u8; 3]| red < 80 && green > 150 && blue > 180;
+    let is_yellow = |[red, green, blue]: [u8; 3]| red > 180 && green > 150 && blue < 80;
+    wait_until("resolved player icons in switcher row", || {
+        find_chip_pixel(&dock, bounds, is_cyan).is_some()
+            && find_chip_pixel(&dock, bounds, is_yellow).is_some()
+    });
+
+    let (slider_start, slider_end) = (bounds.0 + 32, bounds.2 - 32);
+    let disabled_y = find_slider_y(&dock, bounds);
+    dock.session
+        .compositor()
+        .drag((slider_start, disabled_y), (slider_end, disabled_y));
+    pause(250);
+    assert!(
+        firefox.calls_to("SetPosition").is_empty(),
+        "SetPosition sent while CanSeek=false"
+    );
+
+    let (jx, jy) = find_chip_pixel(&dock, bounds, is_yellow).expect("second player icon");
+    dock.click((jx + 16, jy + 4));
+    wait_until("second player moved to active chip slot", || {
+        match (
+            find_chip_pixel(&dock, bounds, is_yellow),
+            find_chip_pixel(&dock, bounds, is_cyan),
+        ) {
+            (Some((yellow_x, _)), Some((cyan_x, _))) => yellow_x < cyan_x,
+            _ => false,
+        }
+    });
+    dock.click((bounds.0.midpoint(bounds.2), jy - 42));
+    wait_until("second player told to PlayPause", || {
+        !jukebox.calls_to("PlayPause").is_empty()
+    });
+    assert!(
+        firefox.calls_to("PlayPause").is_empty(),
+        "PlayPause went to inactive first player"
+    );
+
+    let active_y = find_slider_y(&dock, bounds);
+    dock.session
+        .compositor()
+        .drag((slider_start, active_y), (slider_end, active_y));
+    wait_until("second player told to SetPosition", || {
+        !jukebox.calls_to("SetPosition").is_empty()
+    });
+    assert_eq!(
+        jukebox.calls_to("SetPosition").len(),
+        1,
+        "scrubbing should send one SetPosition on release, not flood during drag"
+    );
+
+    drop(jukebox);
+    drop(firefox);
+    wait_until("the card dismissed after all players leave", || {
+        card_bounds(&dock).is_none()
+    });
+}
+
+#[test]
+fn now_playing_card_frames_wide_cover_art_on_hidpi_scale() {
+    let kept = groups::KeptDisplay {
+        identity: groups::DisplayIdentity {
+            connector: "HEADLESS-1".to_owned(),
+            ..groups::DisplayIdentity::default()
+        },
+        enabled: true,
+        width: 0,
+        height: 0,
+        refresh: 0,
+        x: 0,
+        y: 0,
+        transform: 0,
+        scale: 2.0,
+        primary: false,
+        variable_refresh_rate: false,
+        hdr: false,
+    };
+    let dock = Dock::start_with(
+        Dock::builder()
+            .size(2560, 1600)
+            .config::<groups::Displays>(move |displays| displays.layouts = vec![vec![kept]])
+            .config::<groups::Dock>(|dock| {
+                dock.applets = list(&["apps", "separator", "now-playing"]);
+            }),
+    );
+    wait_until("2x logical output dimensions", || {
+        let out = &dock.session.compositor().outputs()[0];
+        (out.width, out.height) == (1280, 800)
+    });
+    pause(500);
+    dock.settle();
+
+    // 16:9 cover with bright red outer 12% edges (cropped off if square-covered) and green center.
+    let (cover_width, cover_height) = (960_u32, 540_u32);
+    let mut pixels = Vec::with_capacity((cover_width * cover_height * 4) as usize);
+    for _y in 0..cover_height {
+        for px in 0..cover_width {
+            if px < 115 || px >= cover_width - 115 {
+                pixels.extend_from_slice(&[240, 32, 32, 255]);
+            } else {
+                pixels.extend_from_slice(&[32, 220, 72, 255]);
+            }
+        }
+    }
+    let cover = dock.session.directory().join("wide-cover.png");
+    Image {
+        width: cover_width,
+        height: cover_height,
+        pixels,
+    }
+    .write_png(&cover)
+    .expect("wide cover written");
+    let song = Song {
+        cover: Some(cover),
+        playing: false,
+        ..Song::new()
+    };
+    let _player = meridian_testing::player(&dock.session, "Cinema", &song);
+
+    let dock_y = dock.dock_centre().1;
+    let green_in_pill = || {
+        let image = dock.screenshot();
+        let py = dock_y * 2;
+        (image.width.cast_signed() / 2..image.width.cast_signed()).find(|&px| {
+            let [red, green, blue] = image.pixel(px, py);
+            i32::from(green) > i32::from(red) + 60 && i32::from(green) > i32::from(blue) + 60
+        })
+    };
+    wait_until("the dock pill cover at 2x", || green_in_pill().is_some());
+    let pill_x = green_in_pill().expect("pill cover") / 2 + 12;
+    dock.click((pill_x, dock_y));
+    wait_until("the HiDPI card", || card_bounds(&dock).is_some());
+    dock.move_pointer(20, 20);
+    dock.settle();
+
+    let (x0, y0, x1, y1) = card_bounds(&dock).expect("card bounds");
+    let image = dock.screenshot();
+    assert_eq!((image.width, image.height), (2560, 1600));
+    let (mut red_px, mut green_px) = (0_u32, 0_u32);
+    // Inspect upper 560x560 physical cover region of the card.
+    for py in (y0 * 2)..((y0 + 300).min(y1) * 2) {
+        for px in (x0 * 2)..(x1 * 2) {
+            let [red, green, blue] = image.pixel(px, py);
+            if i32::from(red) > 180 && i32::from(green) < 90 && i32::from(blue) < 90 {
+                red_px += 1;
+            } else if i32::from(green) > 160 && i32::from(red) < 90 && i32::from(blue) < 120 {
+                green_px += 1;
+            }
+        }
+    }
+    assert!(
+        red_px > 5000 && green_px > 20_000,
+        "expected uncropped 16:9 outer red edges and green center in 2x card, got red={red_px}, green={green_px}"
+    );
 }
 
 #[test]
