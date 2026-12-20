@@ -385,6 +385,12 @@ mod tests {
             glass_apps: true,
             ..Choices::default()
         });
+        let shell_on = Style::new(Choices {
+            app: false,
+            glass: true,
+            glass_apps: true,
+            ..Choices::default()
+        });
 
         let slider_lens = HeldLens::slider_thumb(&on).expect("slider lens when app_glass on");
         assert_eq!(slider_lens.glass.frost, 0);
@@ -402,7 +408,7 @@ mod tests {
         assert_eq!(tab_lens.fill, bar_glass.fill);
         assert!(!tab_lens.glass.behind_window);
 
-        for disabled in [&off, &master_off] {
+        for disabled in [&off, &master_off, &shell_on] {
             assert!(HeldLens::slider_thumb(disabled).is_none());
             assert!(HeldLens::level_pill(disabled).is_none());
             assert!(HeldLens::switch_thumb(disabled, true).is_none());

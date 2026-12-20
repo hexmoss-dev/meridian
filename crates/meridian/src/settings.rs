@@ -28,7 +28,7 @@ use meridian_text::Font;
 use crate::{animation::Spring, render::canvas::model::Pace};
 
 /// Everything Meridian follows of the session's settings.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Desktop {
     pub look: Look,
     pub animations: Animations,
@@ -72,34 +72,6 @@ pub struct Desktop {
     pub night_light: NightLight,
     pub auto_brightness: AutoBrightness,
     pub vibration: Vibration,
-}
-
-impl Default for Desktop {
-    fn default() -> Self {
-        Self {
-            look: Look::default(),
-            animations: Animations::default(),
-            input: Input::default(),
-            workspaces: WorkspaceCount::default(),
-            layouts: Vec::new(),
-            eight_bit: Vec::new(),
-            sdr_brightness: None,
-            hdr_peaks: Vec::new(),
-            variable_refresh_rate_always: false,
-            idle_refresh_step_down: false,
-            full_rate_pointer: false,
-            overlay_planes_off: false,
-            live_previews: false,
-            behaviour: Behaviour::default(),
-            glass: false,
-            glass_apps: true,
-            glass_optics: Optics::default(),
-            window_rules: Vec::new(),
-            night_light: NightLight::default(),
-            auto_brightness: AutoBrightness::default(),
-            vibration: Vibration::default(),
-        }
-    }
 }
 
 impl Desktop {

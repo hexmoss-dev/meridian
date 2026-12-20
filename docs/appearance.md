@@ -83,7 +83,7 @@ Under Desktop Surfaces on the Appearance page:
 
 - Glass on or off. Off, every surface takes an opaque look that follows
   the style. Glass is also a control for the Control Center.
-- App Glass, on by default while Glass is enabled. Enables glass for floating
+- App Glass, off by default while Glass is enabled. Enables glass for floating
   controls, scrolled headers, drawers, popovers, and interactive drag lenses
   inside toolkit apps.
 - Translucent Sidebars, off by default while Glass and App Glass are enabled.

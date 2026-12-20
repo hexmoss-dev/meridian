@@ -312,7 +312,7 @@ impl Default for Choices {
             scheme: Scheme::Light,
             accent: meridian_accent::NAMED[0].color,
             glass: true,
-            glass_apps: true,
+            glass_apps: false,
             glass_sidebar: false,
             app: false,
             glass_tint: meridian_accent::glass_tint(0.5),
@@ -736,11 +736,12 @@ impl Style {
         // read on its own soft tint and on the sidebar.
         let (accent_ink, signal_ink) = ((0.45, 0.85), (0.5, 0.78));
         let destructive = Signal::new(danger, WHITE, scheme, signal_ink);
+        let app_glass = choices.app && choices.glass && choices.glass_apps;
         Self {
             scheme,
             glass: choices.glass && !choices.app,
-            glass_apps: choices.glass && choices.glass_apps,
-            glass_sidebar: choices.glass && choices.glass_apps && choices.glass_sidebar,
+            glass_apps: app_glass,
+            glass_sidebar: app_glass && choices.glass_sidebar,
             floating: surface(if choices.app { sidebar } else { overlay }),
             card: surface(raised),
             dialog: surface(ground),
@@ -1420,11 +1421,21 @@ mod tests {
             ..Choices::default()
         });
         assert!(!app_default.glass);
-        assert!(app_default.app_glass());
+        assert!(!app_default.app_glass());
         assert!(!app_default.sidebar_glass());
+
+        let app_glass_on = Style::new(Choices {
+            app: true,
+            glass_apps: true,
+            ..Choices::default()
+        });
+        assert!(!app_glass_on.glass);
+        assert!(app_glass_on.app_glass());
+        assert!(!app_glass_on.sidebar_glass());
 
         let with_sidebar = Style::new(Choices {
             app: true,
+            glass_apps: true,
             glass_sidebar: true,
             ..Choices::default()
         });
@@ -1462,5 +1473,20 @@ mod tests {
         assert!(!dark_lens.dark_content);
         assert!(dark_lens.fill[3] > 0.0 && dark_lens.fill[3] <= 0.1);
         assert!(dark_lens.depth.color[3] > light_lens.depth.color[3]);
+    }
+
+    #[test]
+    fn shell_style_never_enables_app_or_sidebar_glass_even_when_glass_apps_on() {
+        assert!(!Choices::default().glass_apps);
+        let shell = Style::new(Choices {
+            app: false,
+            glass: true,
+            glass_apps: true,
+            glass_sidebar: true,
+            ..Choices::default()
+        });
+        assert!(shell.glass);
+        assert!(!shell.app_glass());
+        assert!(!shell.sidebar_glass());
     }
 }
