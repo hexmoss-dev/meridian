@@ -19,10 +19,10 @@ use meridian_config::groups;
 use meridian_desktop::DesktopEntry;
 use meridian_pages::Page;
 use meridian_toolkit::{
-    Align, Axis, Context, Font, Insets, Keysym, MenuItem, Paint, Sender, Spring, View, WidgetInput,
-    WidgetLayout, WidgetLook, WidgetMotion, column, empty, entry, icon, label, lazy_grid, menu,
-    menu_at, overlay, row, scroll,
-    style::{Choices, Tier},
+    Align, Axis, Context, Font, Insets, Keysym, MenuItem, Paint, Sender, Spring, View, Widget,
+    WidgetInput, WidgetLayout, WidgetLook, WidgetMotion, column, empty, entry, icon, label,
+    lazy_grid, menu, menu_at, overlay, row, scroll,
+    style::{CONTINUOUS, Choices, Style, Tier},
     surface::{
         Anchor, Component, KeyboardInteractivity, Layer, LayerOptions, Output, Running, Surface,
         WidgetMaterial, layer,
@@ -765,10 +765,10 @@ impl Card {
             .into()
     }
 
-    fn parts(&self, width: f32, grows_to: Option<f32>) -> Vec<View<Message>> {
+    fn parts(&self, width: f32, grows_to: Option<f32>, style: &Style) -> Vec<View<Message>> {
         let mut parts = vec![self.field()];
         if self.listed {
-            let results = self.results(width, grows_to);
+            let results = self.results(width, grows_to, style);
             // Emptied, or before the card is drawn, the rows fold away
             // into the field, as the card closes over them.
             let results = if self.drawn && self.finding() {
@@ -785,23 +785,16 @@ impl Card {
         parts
     }
 
-    fn card(&self, frame: &Frame) -> View<Message> {
+    fn card(&self, frame: &Frame, style: &Style) -> View<Message> {
         let inside = if self.browsing {
-            self.browse_card(frame)
+            self.browse_card(frame, style)
         } else {
-            column(self.parts(frame.width, Some(LIST_HEIGHT))).into()
+            column(self.parts(frame.width, Some(LIST_HEIGHT), style)).into()
         };
-        // Cut to the card inside it, which would cut off its own shadow.
-        let inside = inside.radius(RADIUS).clip().animate(Spring::SWIFT);
-        overlay![inside]
-            .min_size(frame.width, 0.0)
-            .radius(RADIUS)
-            .part(Tier::Card)
-            .animate(Spring::SWIFT)
-            .into()
+        card_frame(frame.width, inside, style)
     }
 
-    fn browse_card(&self, frame: &Frame) -> View<Message> {
+    fn browse_card(&self, frame: &Frame, style: &Style) -> View<Message> {
         let line = || {
             empty()
                 .min_size(0.0, 1.0)
@@ -809,7 +802,7 @@ impl Card {
         };
         let mut parts = vec![self.field()];
         if self.finding() {
-            parts.push(self.results(frame.width, Some(f32::INFINITY)));
+            parts.push(self.results(frame.width, Some(f32::INFINITY), style));
         } else {
             parts.push(self.chips());
             parts.push(line());
@@ -856,9 +849,9 @@ impl Card {
         }
     }
 
-    fn placed_card(&self) -> View<Message> {
+    fn placed_card(&self, style: &Style) -> View<Message> {
         let frame = self.frame();
-        self.card(&frame)
+        self.card(&frame, style)
             .absorbs_presses()
             .align(Align::Center, Align::Start)
             .margin(Insets {
@@ -869,7 +862,7 @@ impl Card {
             })
     }
 
-    fn results(&self, width: f32, grows_to: Option<f32>) -> View<Message> {
+    fn results(&self, width: f32, grows_to: Option<f32>, style: &Style) -> View<Message> {
         let list: View<Message> = if self.hits.is_empty() {
             label(tr!("nothing-found"))
                 .opacity(NONE_OPACITY)
@@ -877,12 +870,13 @@ impl Card {
                 .align(Align::Center, Align::Center)
                 .into()
         } else {
-            let (hits, selected) = (Rc::clone(&self.hits), self.selected);
+            let (hits, selected, radius) =
+                (Rc::clone(&self.hits), self.selected, row_radius(style));
             lazy_grid(
                 1,
                 hits.len(),
                 (width - 2.0 * ROWS_PADDING, ROW),
-                move |at| hit_row(&hits[at], at, at == selected),
+                move |at| hit_row(&hits[at], at, at == selected, radius),
             )
             .scroll_into_view(selected, selected, self.sight)
             .into()
@@ -982,11 +976,11 @@ impl Component for Card {
         }
     }
 
-    fn view(&self, _: &Context) -> Vec<Surface<Message>> {
+    fn view(&self, cx: &Context) -> Vec<Surface<Message>> {
         if !self.shown {
             return Vec::new();
         }
-        let mut layers = vec![self.placed_card()];
+        let mut layers = vec![self.placed_card(cx.style())];
         layers.extend(self.menu());
         let root = overlay(layers).on_press(Message::Close);
         let mut options = LayerOptions::new()
@@ -1003,11 +997,41 @@ impl Component for Card {
     }
 }
 
+fn corner_divisor(style: &Style) -> f32 {
+    if style.simple_corners {
+        1.0
+    } else {
+        CONTINUOUS
+    }
+}
+
+fn card_radius(style: &Style) -> f32 {
+    let max_outer = (FIELD / 2.0) / corner_divisor(style);
+    (RADIUS * style.corner_scale).min(max_outer)
+}
+
+fn row_radius(style: &Style) -> f32 {
+    (card_radius(style) - ROWS_PADDING / corner_divisor(style)).max(0.0)
+}
+
+fn card_frame<M: 'static>(width: f32, inside: View<M>, style: &Style) -> View<M> {
+    let radius = card_radius(style);
+    // Cut to the card inside it, which would cut off its own shadow.
+    let inside = inside.exact_radius(radius).clip().animate(Spring::SWIFT);
+    overlay![inside]
+        .min_size(width, 0.0)
+        .exact_radius(radius)
+        .part(Tier::Card)
+        .animate(Spring::SWIFT)
+        .key("search-card")
+        .into()
+}
+
 fn themed(name: &str) -> Face {
     Face::Named(name.to_owned())
 }
 
-fn hit_row(hit: &Hit, at: usize, chosen: bool) -> View<Message> {
+fn hit_row(hit: &Hit, at: usize, chosen: bool, radius: f32) -> View<Message> {
     let size = if hit.symbolic() { SYMBOL } else { ICON };
     let mut named: Vec<View<_>> = vec![
         label(hit.title.clone())
@@ -1038,7 +1062,7 @@ fn hit_row(hit: &Hit, at: usize, chosen: bool) -> View<Message> {
         ..Insets::default()
     });
     let row = overlay![content]
-        .radius_within(RADIUS, ROWS_PADDING)
+        .exact_radius(radius)
         .list_item(chosen)
         .on_press(Message::Chose(at));
     if hit.app().is_some() {
@@ -1046,5 +1070,109 @@ fn hit_row(hit: &Hit, at: usize, chosen: bool) -> View<Message> {
             .into()
     } else {
         row.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use meridian_toolkit::{
+        Align, Context, Insets, View, Widget, WidgetLayout, column, empty, overlay,
+        style::{CONTINUOUS, Choices},
+        surface::{Component, Surface, WindowOptions, window},
+        testing::Driver,
+    };
+
+    use super::{
+        FIELD, Hit, Message, Opens, ROW, ROWS_PADDING, WIDTH, card_frame, hit_row, row_radius,
+        themed,
+    };
+
+    struct CardProbe {
+        choices: Choices,
+        height: f32,
+        include_row: bool,
+    }
+
+    impl Component for CardProbe {
+        type Message = Message;
+
+        fn choices(&self, _: Choices) -> Choices {
+            self.choices
+        }
+
+        fn update(&mut self, _: Message) {}
+
+        fn view(&self, cx: &Context) -> Vec<Surface<Message>> {
+            let style = cx.style();
+            let inside: View<Message> = if self.include_row {
+                let hit = Hit {
+                    opens: Opens::Sum("4".to_owned()),
+                    title: "= 4".to_owned(),
+                    kind: "enter-copies-it",
+                    icon: themed("accessories-calculator-symbolic"),
+                };
+                column![
+                    empty().min_size(WIDTH, FIELD),
+                    overlay![hit_row(&hit, 0, true, row_radius(style)).key("hit-row")]
+                        .min_size(WIDTH - 2.0 * ROWS_PADDING, ROW)
+                        .margin(Insets::all(ROWS_PADDING)),
+                ]
+                .min_size(WIDTH, self.height)
+                .into()
+            } else {
+                empty().min_size(WIDTH, self.height)
+            };
+            let card = card_frame(WIDTH, inside, style).align(Align::Center, Align::Start);
+            vec![window("search-probe", WindowOptions::default(), card)]
+        }
+    }
+
+    fn measured(choices: Choices, height: f32, include_row: bool) -> (f32, Option<f32>) {
+        let driver = Driver::with_size(1200.0, 900.0, |_| CardProbe {
+            choices,
+            height,
+            include_row,
+        });
+        let card = driver
+            .drawn_background_of_key("search-card")
+            .expect("search card paints background");
+        let row = driver
+            .drawn_background_of_key("hit-row")
+            .map(|rect| rect.radii[0]);
+        (card.radii[0], row)
+    }
+
+    #[test]
+    fn search_card_keeps_consistent_corner_radius_when_empty_or_populated() {
+        for simple_corners in [false, true] {
+            let divisor = if simple_corners { 1.0 } else { CONTINUOUS };
+            for corner_scale in [0.0, 0.5, 1.0, 1.5, 2.0] {
+                let choices = Choices {
+                    corner_scale,
+                    simple_corners,
+                    ..Choices::default()
+                };
+                let (empty_radius, _) = measured(choices, FIELD, false);
+                let (populated_radius, row_radius) =
+                    measured(choices, FIELD + 1.0 + ROW + 2.0 * ROWS_PADDING, true);
+                let (browse_radius, _) = measured(choices, (WIDTH * 0.75).round(), false);
+
+                assert!(
+                    (empty_radius - populated_radius).abs() < 1e-4,
+                    "scale={corner_scale} simple={simple_corners}: empty={empty_radius} populated={populated_radius}"
+                );
+                assert!(
+                    (empty_radius - browse_radius).abs() < 1e-4,
+                    "scale={corner_scale} simple={simple_corners}: empty={empty_radius} browse={browse_radius}"
+                );
+
+                let row_radius = row_radius.expect("selected hit row paints background");
+                let expected_row = (populated_radius - ROWS_PADDING / divisor).max(0.0);
+                assert!(
+                    (row_radius - expected_row).abs() < 1e-4,
+                    "scale={corner_scale} simple={simple_corners}: outer={populated_radius} row={row_radius} expected_row={expected_row}"
+                );
+            }
+        }
     }
 }
