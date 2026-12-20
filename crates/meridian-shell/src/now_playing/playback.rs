@@ -1,48 +1,72 @@
 //! Now Playing drawn by Meridian's toolkit: what plays followed, its cover
-//! fetched and read ahead with the color it has most of, where in the
-//! song the player is, and the pill and the card that show it.
+//! decoded off-thread at display scale with seamless transitions, smooth
+//! scrubbing, responsive controls, and the pill and card that show it.
 
-use meridian_locale::tr;
 use std::{
-    path::PathBuf,
     rc::Rc,
     time::{Duration, Instant},
 };
 
+use meridian_locale::tr;
 use meridian_mpris::{Listed, Players, Playing};
 use meridian_toolkit::{
-    Align, Axis, Display, Font, Insets, KeptPicture, Paint, Sender, Spring, Timer, View, Widget,
-    WidgetAccess, WidgetInput, WidgetLayout, WidgetLook, WidgetMotion, canvas::Sine, column, empty,
-    icon, label, marquee, overlay, paint, picture, row, scroll, slider, stack, style::Color,
-    surface::WidgetMaterial, symbol,
+    Align, Axis, Display, Font, Image, Insets, Paint, Sender, Spring, Timer, View, Widget,
+    WidgetAccess, WidgetInput, WidgetLayout, WidgetLook, WidgetMotion,
+    canvas::{Filter, Sine},
+    column, empty, fitted_image, icon, image, label, marquee, overlay, paint, row, scroll, slider,
+    stack,
+    style::Color,
+    surface::{Output, WidgetMaterial},
+    symbol,
 };
 
-use super::{Look, Size, time};
-use crate::cover;
+use super::{
+    Look, Size,
+    cover_slot::{CoverDecision, CoverSlot},
+    time,
+    timeline::Timeline,
+};
+use crate::{apps, cover};
 
 const CARD_COVER: f32 = 280.0;
 const CARD_COVER_RADIUS: f32 = 14.0;
+/// Logical upper bound for pill and Control Center tile covers that share the
+/// pre-downscaled small bitmap.
+const SMALL_COVER_LOGICAL: f32 = 48.0;
+const SMALL_COVER_THRESHOLD: f32 = 64.0;
 const CARD_SPACING: f32 = 10.0;
 const CARD_TITLE_FONT: Font = Font::HEADING.size(13.2);
 const DIM: f32 = 0.7;
 const TIMES_FONT: Font = Font::SMALL.tabular();
-/// The card's buttons: as wide as they are round, play and pause the
-/// largest, their icons, and between them.
 const BUTTON: f32 = 36.0;
 const PLAY_BUTTON: f32 = 48.0;
 const BUTTON_ICON: f32 = 16.0;
 const BUTTONS_SPACING: f32 = 12.0;
-const PLAYER_HEIGHT: f32 = 28.0;
+const PLAYER_HEIGHT: f32 = 32.0;
+const PLAYER_ICON: f32 = 16.0;
+const PLAYER_ICON_GAP: f32 = 6.0;
 const PLAYER_PADDING: Insets = Insets {
     top: 4.0,
     right: 12.0,
     bottom: 4.0,
     left: 12.0,
 };
+const PLAYER_TOUCH_SLOP: Insets = Insets {
+    top: 4.0,
+    right: 2.0,
+    bottom: 4.0,
+    left: 2.0,
+};
 const PLAYERS_SPACING: f32 = 6.0;
-/// How often the open card asks the player where in the song it is, in
-/// seconds gone by.
+const SINGLE_CHIP_TEXT_MAX: f32 = 216.0;
+const MULTI_CHIP_TEXT_MAX: f32 = 148.0;
+/// How often the open card polls player position while playing, in seconds.
 const ASK_EVERY: u32 = 5;
+/// Grace window holding the previous cover when the same player briefly emits
+/// an empty `mpris:artUrl` while switching tracks.
+const EMPTY_ART_GRACE: Duration = Duration::from_millis(400);
+/// Expiry for optimistic play/pause UI state if the player does not confirm.
+const OPTIMISTIC_PLAY_TTL: Duration = Duration::from_millis(1500);
 const PILL_SPACING: f32 = 8.0;
 const LINE_SPACING: f32 = 6.0;
 const ON_LIGHT: Color = [0.110, 0.110, 0.125, 1.0];
@@ -50,28 +74,31 @@ const ON_DARK: Color = [1.0, 1.0, 1.0, 1.0];
 const RESTING: f32 = 0.18;
 const PLAYING: f32 = 0.65;
 const SWING: f32 = 0.35;
-/// The waves a bar rises and falls on: each its frequency in radians a
-/// second, its weight, and how far along it each bar is from the last.
 const WAVES: [(f32, f32, f32); 3] = [(7.3, 1.0, 1.7), (11.1, 0.6, 0.9), (17.9, 0.3, 2.3)];
-/// How slowly a bar follows its waves, in seconds, which smooths them.
 const LAG: f32 = 0.093;
+const COVER_BACKDROP: Filter = Filter {
+    blur: 24.0,
+    brightness: 0.52,
+    saturation: 1.2,
+};
+const COVER_BACKDROP_SCALE: f32 = 1.15;
 
 /// What Now Playing hears.
 #[derive(Debug, Clone)]
 pub enum Event {
     /// The players changed.
     Changed,
-    /// The cover at an address fetched into a file, and the color it has
-    /// most of when that was asked for; none when it could not be.
-    Fetched(String, Option<(PathBuf, Option<Color>)>),
-    /// The color found again of the cover at an address.
-    Colored(String, Option<Color>),
-    /// The picture of the cover at an address read, or not, to show.
-    Read(String, bool),
-    /// Where in the song the player said it is, in microseconds.
-    Position(Option<i64>),
+    /// Off-thread cover decode finished for `(generation, decoded_card_px)`.
+    CoverLoaded(u64, u32, Option<cover::LoadedCover>),
+    /// Deferred clear timer expired for `generation` while `art_url` stayed empty.
+    ClearCover(u64),
+    /// Where in the song the player said it is, in microseconds, tagged with
+    /// the timeline generation that requested it.
+    Position(u64, Option<i64>),
     /// A second went by while the card is open.
     Tick,
+    /// Reverts unconfirmed optimistic playback toggle.
+    ClearOptimistic(u64),
     Act(Action),
 }
 
@@ -108,11 +135,10 @@ struct Heard {
     playing: bool,
 }
 
-struct Cover {
-    url: String,
-    path: PathBuf,
-    color: Option<Color>,
-    _read: KeptPicture,
+struct CoverImages {
+    card: Image,
+    small: Image,
+    framed: bool,
 }
 
 /// What Now Playing shows wherever it is drawn, followed as it changes,
@@ -126,18 +152,15 @@ pub struct Playback<M> {
     playing: Option<Playing>,
     heard: Option<Heard>,
     listed: Vec<Listed>,
-    /// Whether a look shown has the cover's color, so that it is found.
-    tinted: bool,
-    cover_url: String,
+    scale: f32,
+    covers: CoverSlot<CoverImages>,
     fetching: Option<meridian_loop::Task>,
-    cover: Option<Cover>,
-    coming: Option<Cover>,
-    last_color: Color,
-    position: (i64, Instant),
-    playing_now: bool,
-    length: i64,
-    jumps: u64,
-    seeking: Option<f32>,
+    clear_timer: Option<Timer>,
+    timeline: Timeline,
+    position_task: Option<meridian_loop::Task>,
+    optimistic_play: Option<(String, bool, u64)>,
+    optimistic_gen: u64,
+    optimistic_timer: Option<Timer>,
     open: bool,
     ticking: Option<Timer>,
     ticks: u32,
@@ -154,6 +177,7 @@ impl<M: Clone + 'static> Playback<M> {
             let sender = sender.clone();
             players.follow(move || sender.send(wrap(Event::Changed)))
         };
+        let scale = cover::scale_of(&display.outputs());
         let mut playback = Self {
             players: Rc::clone(players),
             display: display.clone(),
@@ -163,17 +187,15 @@ impl<M: Clone + 'static> Playback<M> {
             playing: None,
             heard: None,
             listed: Vec::new(),
-            tinted: false,
-            cover_url: String::new(),
+            scale,
+            covers: CoverSlot::default(),
             fetching: None,
-            cover: None,
-            coming: None,
-            last_color: [0.0; 4],
-            position: (0, Instant::now()),
-            playing_now: false,
-            length: 0,
-            jumps: 0,
-            seeking: None,
+            clear_timer: None,
+            timeline: Timeline::new(Instant::now()),
+            position_task: None,
+            optimistic_play: None,
+            optimistic_gen: 0,
+            optimistic_timer: None,
             open: false,
             ticking: None,
             ticks: 0,
@@ -187,30 +209,35 @@ impl<M: Clone + 'static> Playback<M> {
         self.playing.as_ref()
     }
 
+    /// Effective playing state, reflecting optimistic Play/Pause feedback
+    /// before D-Bus confirms.
+    pub fn is_playing(&self) -> bool {
+        let Some(playing) = self.playing.as_ref() else {
+            return false;
+        };
+        if let Some((ref player, state, _)) = self.optimistic_play
+            && *player == playing.player
+        {
+            return state;
+        }
+        playing.playing
+    }
+
     /// Whether something plays to show, or `look` shows Now Playing anyway.
     pub fn shows(&self, look: Look) -> bool {
         self.playing.is_some() || look.always_shown
     }
 
-    /// Finds the color of covers from now on while `tinted`, the one
-    /// shown too.
-    pub fn set_tinted(&mut self, tinted: bool) {
-        if self.tinted == tinted {
+    /// Updates the display scale factor used for cover art decoding.
+    pub fn set_outputs(&mut self, outputs: &[Output]) {
+        let next = cover::scale_of(outputs);
+        if (next - self.scale).abs() < 0.01 {
             return;
         }
-        self.tinted = tinted;
-        if let Some(cover) = self
-            .cover
-            .as_ref()
-            .filter(|cover| tinted && cover.color.is_none())
-        {
-            let (sender, wrap) = (self.sender.clone(), self.wrap);
-            let (url, path) = (cover.url.clone(), cover.path.clone());
-            meridian_loop::spawn(async move {
-                let color = cover::color_of_file(&path).await;
-                sender.send(wrap(Event::Colored(url, color)));
-            });
-        }
+        self.scale = next;
+        let (card_px, small_px) = self.cover_targets();
+        let decision = self.covers.on_scale_changed(card_px, small_px);
+        self.apply_cover_decision(decision);
     }
 
     /// Takes what was heard, and tells what became of the song shown once
@@ -218,30 +245,43 @@ impl<M: Clone + 'static> Playback<M> {
     pub fn update(&mut self, event: Event) -> Option<Song> {
         match event {
             Event::Changed => return self.changed(),
-            Event::Fetched(url, fetched) if url == self.cover_url => self.fetched(url, fetched),
-            Event::Colored(url, color) => {
-                if let Some(cover) = self.cover.as_mut().filter(|cover| cover.url == url) {
-                    cover.color = color;
-                    self.last_color = color.unwrap_or(self.last_color);
+            Event::CoverLoaded(generation, decoded_card_px, loaded) => {
+                self.cover_loaded(generation, decoded_card_px, loaded);
+            }
+            Event::ClearCover(generation) => {
+                if self.covers.finish_clear(generation) {
+                    self.clear_timer = None;
                 }
             }
-            Event::Read(url, read) => {
-                if self.coming.as_ref().is_some_and(|coming| coming.url == url) {
-                    self.cover = self.coming.take().filter(|_| read);
-                    if let Some(color) = self.cover.as_ref().and_then(|cover| cover.color) {
-                        self.last_color = color;
-                    }
-                }
+            Event::Position(generation, Some(position)) => {
+                self.position_task = None;
+                self.timeline
+                    .on_position_reply(generation, position, Instant::now());
             }
-            Event::Position(Some(position)) => self.position = (position, Instant::now()),
+            Event::Position(_, None) => {
+                self.position_task = None;
+            }
             Event::Tick => {
                 self.ticks += 1;
-                if self.ticks.is_multiple_of(ASK_EVERY) {
+                if self.ticks.is_multiple_of(ASK_EVERY) && self.timeline.should_poll(Instant::now())
+                {
                     self.ask_position();
                 }
             }
+            Event::ClearOptimistic(generation) => {
+                if self
+                    .optimistic_play
+                    .as_ref()
+                    .is_some_and(|(_, _, rev)| *rev == generation)
+                {
+                    self.optimistic_play = None;
+                    self.optimistic_timer = None;
+                    let actual = self.playing.as_ref().is_some_and(|p| p.playing);
+                    self.timeline.set_optimistic_playing(actual, Instant::now());
+                    self.sync_ticking();
+                }
+            }
             Event::Act(action) => self.act(action),
-            Event::Fetched(..) | Event::Position(None) => {}
         }
         None
     }
@@ -257,11 +297,19 @@ impl<M: Clone + 'static> Playback<M> {
     pub fn closed(&mut self) {
         self.open = false;
         self.ticking = None;
-        self.seeking = None;
+        self.position_task = None;
+        self.timeline.cancel_scrub();
+    }
+
+    fn cover_targets(&self) -> (u32, u32) {
+        (
+            cover::target_pixels(CARD_COVER, self.scale),
+            cover::target_pixels(SMALL_COVER_LOGICAL, self.scale),
+        )
     }
 
     fn sync_ticking(&mut self) {
-        if self.open && self.playing_now {
+        if self.open && self.is_playing() {
             if self.ticking.is_none() {
                 self.ticks = 0;
                 self.ticking = Some(
@@ -275,41 +323,124 @@ impl<M: Clone + 'static> Playback<M> {
     }
 
     fn changed(&mut self) -> Option<Song> {
+        let now = Instant::now();
         let playing = self.players.shown();
         let went_on = playing.as_ref().and_then(|playing| self.went_on(playing));
-        let playing_now = playing.as_ref().is_some_and(|playing| playing.playing);
-        let state_flipped = playing_now != self.playing_now;
-        if state_flipped {
-            // Where it stopped, or from where it goes on.
-            let (said, at) = self.position;
-            let gone = if self.playing_now { elapsed(at) } else { 0 };
-            self.position = (said + gone, Instant::now());
-        }
-        self.playing_now = playing_now;
-        self.sync_ticking();
-        let length = playing.as_ref().map_or(0, |playing| playing.length);
-        let jumps = self.players.jumps();
-        if (length != self.length || jumps != self.jumps || (state_flipped && playing_now))
-            && self.open
-        {
-            self.ask_position();
-        }
-        self.length = length;
-        self.jumps = jumps;
+        self.reconcile_optimistic(playing.as_ref());
+
+        let need_poll = self.timeline.on_player_changed(
+            playing.as_ref(),
+            self.players.jumps(),
+            self.players.seeked_position(),
+            self.open,
+            now,
+        );
         self.listed = self.players.list();
-        let (url, entry, player) = playing
+
+        let (player_name, entry, url, track_key) = playing
             .as_ref()
-            .map(|playing| {
+            .map(|p| {
                 (
-                    playing.art_url.clone(),
-                    playing.desktop_entry.clone(),
-                    playing.player.clone(),
+                    p.player.clone(),
+                    p.desktop_entry.clone(),
+                    p.art_url.clone(),
+                    format!("{}\0{}\0{}", p.track_id, p.title, p.artist),
                 )
             })
             .unwrap_or_default();
         self.playing = playing;
-        self.follow_cover(url, entry, player);
+        if let Some((_, opt_state, _)) = self.optimistic_play {
+            self.timeline.set_optimistic_playing(opt_state, now);
+        }
+        self.sync_ticking();
+        if need_poll {
+            self.ask_position();
+        }
+        let (card_px, small_px) = self.cover_targets();
+        let decision = self
+            .covers
+            .sync(&player_name, &entry, &url, &track_key, card_px, small_px);
+        self.apply_cover_decision(decision);
         went_on
+    }
+
+    fn reconcile_optimistic(&mut self, playing: Option<&Playing>) {
+        let clear = match (&self.optimistic_play, playing) {
+            (Some((opt_player, opt_state, _)), Some(current)) => {
+                let prev_playing = self.playing.as_ref().map(|p| p.playing);
+                current.player != *opt_player
+                    || current.playing == *opt_state
+                    || prev_playing.is_some_and(|prev| prev != current.playing)
+            }
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        if clear {
+            self.optimistic_play = None;
+            self.optimistic_timer = None;
+        }
+    }
+
+    fn apply_cover_decision(&mut self, decision: CoverDecision) {
+        match decision {
+            CoverDecision::Keep => {}
+            CoverDecision::Cleared => {
+                self.fetching = None;
+                self.clear_timer = None;
+            }
+            CoverDecision::ScheduleClear { generation } => {
+                self.fetching = None;
+                self.clear_timer = Some(
+                    self.sender
+                        .after(EMPTY_ART_GRACE, (self.wrap)(Event::ClearCover(generation))),
+                );
+            }
+            CoverDecision::Load {
+                generation,
+                url,
+                entry,
+                player,
+                card_px,
+                small_px,
+            } => {
+                self.clear_timer = None;
+                let (sender, wrap) = (self.sender.clone(), self.wrap);
+                self.fetching = Some(meridian_loop::Task::start(async move {
+                    let loaded =
+                        cover::load_playback(&url, &entry, &player, card_px, small_px).await;
+                    sender.send(wrap(Event::CoverLoaded(generation, card_px, loaded)));
+                }));
+            }
+        }
+    }
+
+    fn cover_loaded(
+        &mut self,
+        generation: u64,
+        decoded_card_px: u32,
+        loaded: Option<cover::LoadedCover>,
+    ) {
+        let uploaded = loaded.and_then(|cover| {
+            let card = cover.card.upload(&self.display)?;
+            let small = cover
+                .small
+                .and_then(|bmp| bmp.upload(&self.display))
+                .unwrap_or_else(|| card.clone());
+            Some((
+                CoverImages {
+                    card,
+                    small,
+                    framed: cover.framed,
+                },
+                cover.color,
+            ))
+        });
+        if self
+            .covers
+            .finish_load(generation, decoded_card_px, uploaded)
+        {
+            self.fetching = None;
+        }
     }
 
     fn went_on(&mut self, playing: &Playing) -> Option<Song> {
@@ -332,101 +463,81 @@ impl<M: Clone + 'static> Playback<M> {
         }
     }
 
-    fn follow_cover(&mut self, url: String, entry: String, player: String) {
-        if url == self.cover_url {
-            return;
-        }
-        self.cover_url.clone_from(&url);
-        self.coming = None;
-        self.fetching.take();
-        if url.is_empty() {
-            self.cover = None;
-            return;
-        }
-        let (sender, wrap, tinted) = (self.sender.clone(), self.wrap, self.tinted);
-        self.fetching = Some(meridian_loop::Task::start(async move {
-            let path = cover::of(&url, &entry, &player).await;
-            let color = match &path {
-                Some(path) if tinted => cover::color_of_file(path).await,
-                _ => None,
-            };
-            sender.send(wrap(Event::Fetched(url, path.map(|path| (path, color)))));
+    fn ask_position(&mut self) {
+        let generation = self.timeline.position_gen();
+        let (players, sender, wrap) = (Rc::clone(&self.players), self.sender.clone(), self.wrap);
+        self.position_task = Some(meridian_loop::Task::start(async move {
+            let position = players.position().await;
+            sender.send(wrap(Event::Position(generation, position)));
         }));
     }
 
-    fn fetched(&mut self, url: String, fetched: Option<(PathBuf, Option<Color>)>) {
-        self.fetching = None;
-        let Some((path, color)) = fetched else {
-            self.cover = None;
-            return;
-        };
-        let (sender, wrap, told) = (self.sender.clone(), self.wrap, url.clone());
-        let read = self.display.read_picture(&path, move |read| {
-            sender.send(wrap(Event::Read(told, read)));
-        });
-        self.coming = Some(Cover {
-            url,
-            path,
-            color,
-            _read: read,
-        });
-    }
-
-    fn ask_position(&self) {
-        let (players, sender, wrap) = (Rc::clone(&self.players), self.sender.clone(), self.wrap);
-        meridian_loop::spawn(async move {
-            let position = players.position().await;
-            sender.send(wrap(Event::Position(position)));
-        });
-    }
-
     fn act(&mut self, action: Action) {
-        let players = &self.players;
+        let now = Instant::now();
         match action {
-            Action::Previous => players.call("Previous"),
-            Action::PlayPause => players.call("PlayPause"),
-            Action::Next => players.call("Next"),
-            Action::Shuffle(shuffle) => players.set_shuffle(shuffle),
+            Action::Previous => {
+                if self.playing.as_ref().is_some_and(|p| p.can_go_previous) {
+                    self.timeline.on_skip(now);
+                    self.position_task = None;
+                    self.players.call("Previous");
+                }
+            }
+            Action::PlayPause => self.toggle_play_pause(now),
+            Action::Next => {
+                if self.playing.as_ref().is_some_and(|p| p.can_go_next) {
+                    self.timeline.on_skip(now);
+                    self.position_task = None;
+                    self.players.call("Next");
+                }
+            }
+            Action::Shuffle(shuffle) => self.players.set_shuffle(shuffle),
             Action::Repeat => {
                 let repeat = self
                     .playing
                     .as_ref()
                     .and_then(|playing| playing.repeat.as_deref());
-                players.set_repeat(match repeat {
+                self.players.set_repeat(match repeat {
                     Some("None") => "Playlist",
                     Some("Playlist") => "Track",
                     _ => "None",
                 });
             }
             Action::Seek(share, held) => {
-                let to = (f64::from(share.clamp(0.0, 1.0)) * self.length as f64) as i64;
-                players.seek_to(to);
-                self.position = (to, Instant::now());
-                self.seeking = held.then_some(share);
+                let can_seek = self.playing.as_ref().is_some_and(|p| p.can_seek);
+                if let Some(target_us) = self.timeline.on_seek(share, held, can_seek, now) {
+                    self.position_task = None;
+                    self.players.seek_to(target_us);
+                }
             }
-            Action::Choose(player) => players.choose(&player),
-            Action::Raise => players.raise(),
+            Action::Choose(player) => self.players.choose(&player),
+            Action::Raise => {
+                if self.playing.as_ref().is_some_and(|p| p.can_raise) {
+                    self.players.raise();
+                }
+            }
         }
     }
 
-    fn now(&self) -> (i64, i64) {
-        let (said, at) = self.position;
-        let now = if self.playing_now {
-            said + elapsed(at)
-        } else {
-            said
+    fn toggle_play_pause(&mut self, now: Instant) {
+        let Some(playing) = self.playing.as_ref().filter(|p| p.can_play_pause) else {
+            return;
         };
-        let now = if self.length > 0 {
-            now.clamp(0, self.length)
-        } else {
-            now.max(0)
-        };
-        (now, self.length)
+        let next = !self.is_playing();
+        self.optimistic_gen = self.optimistic_gen.wrapping_add(1);
+        let generation = self.optimistic_gen;
+        self.optimistic_play = Some((playing.player.clone(), next, generation));
+        self.optimistic_timer = Some(self.sender.after(
+            OPTIMISTIC_PLAY_TTL,
+            (self.wrap)(Event::ClearOptimistic(generation)),
+        ));
+        self.timeline.set_optimistic_playing(next, now);
+        self.sync_ticking();
+        self.players.call("PlayPause");
     }
 
     fn tint(&self, look: Look) -> Option<Color> {
-        self.cover
-            .as_ref()
+        self.covers
+            .active()
             .and_then(|cover| cover.color)
             .filter(|_| look.cover_color)
     }
@@ -438,14 +549,23 @@ impl<M: Clone + 'static> Playback<M> {
     /// The cover `size` across, as round as `radius`, or the icon for none
     /// `blank` across.
     pub fn cover_view(&self, size: f32, radius: f32, blank: f32) -> View<M> {
-        let path = self.cover.as_ref().map(|cover| &cover.path);
-        let shown = match path {
-            Some(path) => picture(path.clone()),
+        let active = self.covers.active();
+        let key = active.map(|cover| cover.generation);
+        let shown: View<M> = match active {
+            Some(cover) if size > SMALL_COVER_THRESHOLD && cover.payload.framed => overlay![
+                image(&cover.payload.small)
+                    .scale(COVER_BACKDROP_SCALE)
+                    .filter(COVER_BACKDROP),
+                fitted_image(&cover.payload.card),
+            ]
+            .into(),
+            Some(cover) if size > SMALL_COVER_THRESHOLD => image(&cover.payload.card),
+            Some(cover) => image(&cover.payload.small),
             None => icon(cover::NO_COVER, blank)
                 .align(Align::Center, Align::Center)
                 .into(),
         };
-        stack(path, [shown.key(path)])
+        stack(key, [shown.key(key)])
             .crossfade(Spring::QUICK)
             .min_size(size, size)
             .radius(radius)
@@ -490,7 +610,7 @@ impl<M: Clone + 'static> Playback<M> {
             words.align(Align::Start, Align::Center),
         ];
         if look.visualizer {
-            parts.push(bars(size, self.playing_now).align(Align::Start, Align::Center));
+            parts.push(bars(size, self.is_playing()).align(Align::Start, Align::Center));
         }
         let tint = self.tint(look);
         let content = row(parts).spacing(PILL_SPACING).margin(Insets {
@@ -503,7 +623,7 @@ impl<M: Clone + 'static> Playback<M> {
             Some(_) => content.foreground(ON_DARK),
             None => content,
         };
-        let [red, green, blue, _] = self.last_color;
+        let [red, green, blue, _] = self.covers.last_color();
         let background = empty()
             .radius(rounding(height))
             .background(tint.unwrap_or([red, green, blue, 0.0]))
@@ -519,10 +639,12 @@ impl<M: Clone + 'static> Playback<M> {
             .playing
             .as_ref()
             .map_or_else(|| tr!("not-playing"), |playing| playing.title.clone());
-        let cover = self
+        let mut cover = self
             .cover_view(CARD_COVER, CARD_COVER_RADIUS, CARD_COVER / 3.0)
-            .align(Align::Center, Align::Start)
-            .on_press(self.act_on(Action::Raise));
+            .align(Align::Center, Align::Start);
+        if shown.can_raise {
+            cover = cover.on_press(self.act_on(Action::Raise));
+        }
         column![
             cover,
             label(title)
@@ -537,22 +659,18 @@ impl<M: Clone + 'static> Playback<M> {
                 .align(Align::Start, Align::Center),
             self.seek_part(&shown),
             self.buttons(&shown),
-            self.choices(),
+            self.choices(&shown),
         ]
         .spacing(CARD_SPACING)
         .min_size(CARD_COVER, 0.0)
+        .max_width(CARD_COVER)
         .into()
     }
 
     fn seek_part(&self, shown: &Playing) -> View<M> {
-        let (now, length) = self.now();
-        let share = if length > 0 {
-            now as f32 / length as f32
-        } else {
-            0.0
-        };
+        let (now, length, share) = self.timeline.displayed(Instant::now());
         let wrap = self.wrap;
-        let seek = slider(self.seeking.unwrap_or(share), move |share, held| {
+        let seek = slider(share, move |share, held| {
             wrap(Event::Act(Action::Seek(share, held)))
         })
         .enabled(length > 0 && shown.can_seek);
@@ -582,7 +700,7 @@ impl<M: Clone + 'static> Playback<M> {
                 .tooltip(said)
                 .on_press(self.act_on(action))
         };
-        let (play, said) = if shown.playing {
+        let (play, said) = if self.is_playing() {
             ("media-playback-pause-symbolic", tr!("pause"))
         } else {
             ("media-playback-start-symbolic", tr!("play"))
@@ -652,32 +770,30 @@ impl<M: Clone + 'static> Playback<M> {
         overlay(layers).into()
     }
 
-    fn choices(&self) -> View<M> {
-        let chip = |name: &str| -> View<M> {
-            overlay![
-                label(name)
-                    .align(Align::Center, Align::Center)
-                    .margin(PLAYER_PADDING)
-            ]
-            .min_size(0.0, PLAYER_HEIGHT)
-            .radius(meridian_toolkit::style::control_radius(PLAYER_HEIGHT))
-            .into()
+    fn choices(&self, shown: &Playing) -> View<M> {
+        let single = self.listed.len() <= 1;
+        let max_text = if single {
+            SINGLE_CHIP_TEXT_MAX
+        } else {
+            MULTI_CHIP_TEXT_MAX
         };
         let chips: Vec<View<M>> = if self.listed.is_empty() {
-            vec![chip(" ").opacity(0.0)]
+            vec![
+                overlay![
+                    label(" ")
+                        .align(Align::Center, Align::Center)
+                        .margin(PLAYER_PADDING)
+                ]
+                .min_size(0.0, PLAYER_HEIGHT)
+                .radius(meridian_toolkit::style::control_radius(PLAYER_HEIGHT))
+                .opacity(0.0)
+                .into(),
+            ]
         } else {
             self.listed
                 .iter()
                 .enumerate()
-                .map(|(at, player)| {
-                    let choice = chip(&player.identity)
-                        .on_press(self.act_on(Action::Choose(player.player.clone())));
-                    if at == 0 {
-                        choice.held_control(true, false)
-                    } else {
-                        choice
-                    }
-                })
+                .map(|(at, player)| self.player_chip(player, at == 0, shown.can_raise, max_text))
                 .collect()
         };
         scroll(
@@ -688,16 +804,55 @@ impl<M: Clone + 'static> Playback<M> {
         )
         .into()
     }
+
+    fn player_chip(
+        &self,
+        player: &Listed,
+        active: bool,
+        can_raise: bool,
+        max_text: f32,
+    ) -> View<M> {
+        let app_icon = (!player.desktop_entry.is_empty())
+            .then(|| apps::find(&player.desktop_entry))
+            .flatten()
+            .and_then(|app| apps::Face::of_app(&app))
+            .map(|face| face.view(PLAYER_ICON).align(Align::Start, Align::Center));
+        let name = label(&player.identity)
+            .ellipsize()
+            .max_text_width(max_text)
+            .align(Align::Center, Align::Center);
+        let content: View<M> = match app_icon {
+            Some(icon_view) => row![icon_view, name]
+                .spacing(PLAYER_ICON_GAP)
+                .align(Align::Center, Align::Center)
+                .margin(PLAYER_PADDING)
+                .into(),
+            None => name.margin(PLAYER_PADDING).into(),
+        };
+        let mut chip = overlay![content]
+            .min_size(0.0, PLAYER_HEIGHT)
+            .radius(meridian_toolkit::style::control_radius(PLAYER_HEIGHT))
+            .touch_hit_slop(PLAYER_TOUCH_SLOP)
+            .accessible_name(&player.identity)
+            .toggled(active);
+        if active {
+            chip = chip.held_control(true, false);
+            if can_raise {
+                chip = chip.on_press(self.act_on(Action::Raise));
+            }
+        } else {
+            chip = chip
+                .item_control(true)
+                .on_press(self.act_on(Action::Choose(player.player.clone())));
+        }
+        chip.key(&player.player).into()
+    }
 }
 
 impl<M> Drop for Playback<M> {
     fn drop(&mut self) {
         self.players.unfollow(self.following);
     }
-}
-
-fn elapsed(at: Instant) -> i64 {
-    i64::try_from(at.elapsed().as_micros()).unwrap_or(i64::MAX)
 }
 
 fn bars<M: 'static>(size: Size, playing: bool) -> View<M> {

@@ -69,13 +69,12 @@ impl Row {
         if self.looks.is_empty() {
             self.playback = None;
         } else {
-            let tinted = self.looks.values().any(|look| look.cover_color);
-            let (shell, sender) = (&self.shell, &self.sender);
+            let (shell, sender, outputs) = (&self.shell, &self.sender, &self.outputs);
             self.playback
                 .get_or_insert_with(|| {
                     Playback::new(&shell.media, &shell.display, sender, Message::NowPlaying)
                 })
-                .set_tinted(tinted);
+                .set_outputs(outputs);
         }
         let has_transfers = of(BuiltIn::Transfers).next().is_some();
         if !has_transfers {
@@ -169,7 +168,17 @@ impl Row {
         };
         let before = shown(playback, &self.looks);
         playback.update(event);
-        if shown(playback, &self.looks) != before {
+        if self.menu.as_deref().is_some_and(|key| {
+            let instance = instance_of(key);
+            self.looks.contains_key(instance) && !self.shows_built_in(instance)
+        }) {
+            self.menu_closed();
+        }
+        if self
+            .playback
+            .as_ref()
+            .is_some_and(|playback| shown(playback, &self.looks) != before)
+        {
             self.refresh();
         }
     }

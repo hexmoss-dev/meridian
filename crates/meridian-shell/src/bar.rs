@@ -525,8 +525,6 @@ impl Bars {
                     .follow(move || sender.send(Message::Readings)),
             );
         }
-        self.playback
-            .set_tinted(self.looks.values().any(|look| look.cover_color));
     }
 
     fn follow_programs(&mut self, placed: &[String]) {
@@ -602,6 +600,7 @@ impl Bars {
 
     fn outputs(&mut self, outputs: Vec<Output>) {
         self.outputs = outputs;
+        self.playback.set_outputs(&self.outputs);
         self.surfaces
             .retain(|name, _| self.outputs.iter().any(|shown| shown.name == *name));
         self.sync_awake_surface();
