@@ -1,7 +1,7 @@
 //! The colors the theme draws in: one hue's tones for folders, screens
 //! and file types, a graphite for devices.
 
-use meridian_accent::{IconTones, icon_tones, named};
+use meridian_accent::{IconTones, app_icon_tones, icon_tones, named};
 
 /// One hue's tones as SVG colors.
 pub struct Tones {
@@ -15,27 +15,27 @@ pub struct Tones {
 }
 
 impl Tones {
-    /// The tones of the named accent's hue.
-    pub fn of(name: &str) -> Self {
-        let IconTones {
-            deep,
-            base,
-            light,
-            page,
-            fold,
-            pale,
-            ink,
-        } = icon_tones(named(name));
+    fn from_icon_tones(tones: IconTones) -> Self {
         let hex = |colour: u32| format!("#{colour:06x}");
         Self {
-            deep: hex(deep),
-            base: hex(base),
-            light: hex(light),
-            page: hex(page),
-            fold: hex(fold),
-            pale: hex(pale),
-            ink: hex(ink),
+            deep: hex(tones.deep),
+            base: hex(tones.base),
+            light: hex(tones.light),
+            page: hex(tones.page),
+            fold: hex(tones.fold),
+            pale: hex(tones.pale),
+            ink: hex(tones.ink),
         }
+    }
+
+    /// The calm satin tones of the named accent's hue (places and file types).
+    pub fn of(name: &str) -> Self {
+        Self::from_icon_tones(icon_tones(named(name)))
+    }
+
+    /// The richer satin tones of the named accent's hue (app icons).
+    pub fn app(name: &str) -> Self {
+        Self::from_icon_tones(app_icon_tones(named(name)))
     }
 }
 

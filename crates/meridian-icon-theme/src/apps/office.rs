@@ -27,14 +27,14 @@ struct Palette {
 impl Palette {
     fn new() -> Self {
         Self {
-            teal: Tones::of("teal"),
-            blue: Tones::of("blue"),
-            violet: Tones::of("violet"),
-            pink: Tones::of("pink"),
-            orange: Tones::of("orange"),
-            amber: Tones::of("amber"),
-            green: Tones::of("green"),
-            slate: Tones::of("slate"),
+            teal: Tones::app("teal"),
+            blue: Tones::app("blue"),
+            violet: Tones::app("violet"),
+            pink: Tones::app("pink"),
+            orange: Tones::app("orange"),
+            amber: Tones::app("amber"),
+            green: Tones::app("green"),
+            slate: Tones::app("slate"),
         }
     }
 }
