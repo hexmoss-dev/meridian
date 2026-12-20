@@ -54,11 +54,10 @@ pub fn settings_name(entry: &str, app: &str) -> String {
 /// window's app id is matched, or else one shown under that name. Without
 /// it the app's notifications would have settings of their own apart from
 /// those of its notifications that name the entry.
-pub fn entry_named(app: &str) -> Option<String> {
+pub fn entry_named_in<'a>(apps: &'a [DesktopEntry], app: &str) -> Option<&'a DesktopEntry> {
     if app.is_empty() {
         return None;
     }
-    let apps = crate::apps::installed();
     let named = |info: &&DesktopEntry| {
         let id = info.app_id();
         id.eq_ignore_ascii_case(app)
@@ -68,10 +67,12 @@ pub fn entry_named(app: &str) -> Option<String> {
                 .is_some_and(|last| last.eq_ignore_ascii_case(app))
     };
     let shown = |info: &&DesktopEntry| info.shows() && info.name().eq_ignore_ascii_case(app);
-    apps.iter()
-        .find(named)
-        .or_else(|| apps.iter().find(shown))
-        .map(|info| info.app_id().to_owned())
+    apps.iter().find(named).or_else(|| apps.iter().find(shown))
+}
+
+pub fn entry_named(app: &str) -> Option<String> {
+    let apps = crate::apps::installed();
+    entry_named_in(&apps, app).map(|info| info.app_id().to_owned())
 }
 
 /// Whether the app whose settings go by `name` lets the lock screen show

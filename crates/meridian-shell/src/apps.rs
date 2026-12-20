@@ -62,11 +62,37 @@ pub fn shown() -> Vec<DesktopEntry> {
         .collect()
 }
 
+/// Resolves `lookup` against the cached catalog when settled, or scans desktop
+/// entries off-thread when settling or missing, passing the outcome to `then`.
+pub fn resolve_fresh<T: 'static>(
+    mut lookup: impl FnMut(&[DesktopEntry]) -> Option<T> + 'static,
+    then: impl FnOnce(Option<T>) + 'static,
+) {
+    if !CATALOG_SETTLING.get()
+        && let Some(found) = lookup(&installed())
+    {
+        then(Some(found));
+        return;
+    }
+    meridian_loop::spawn(async move {
+        let Ok(fresh) = meridian_loop::off_thread(meridian_desktop::apps::all).await else {
+            return;
+        };
+        then(lookup(&fresh));
+    });
+}
+
+/// The app installed as the desktop file `id`, `.desktop` at its end or
+/// not, searched within `all`.
+pub fn find_in(all: &[DesktopEntry], id: &str) -> Option<DesktopEntry> {
+    let id = id.strip_suffix(".desktop").unwrap_or(id);
+    all.iter().find(|app| app.app_id() == id).cloned()
+}
+
 /// The app installed as the desktop file `id`, `.desktop` at its end or
 /// not.
 pub fn find(id: &str) -> Option<DesktopEntry> {
-    let id = id.strip_suffix(".desktop").unwrap_or(id);
-    installed().iter().find(|app| app.app_id() == id).cloned()
+    find_in(&installed(), id)
 }
 
 pub struct Apps {
@@ -77,6 +103,7 @@ pub struct Apps {
     next_listener: Cell<u64>,
     reading: Cell<bool>,
     again: Cell<bool>,
+    eager: Cell<bool>,
     notified_while_settling: Cell<bool>,
     settling: RefCell<Option<meridian_loop::Source>>,
     burst_started: Cell<Option<Instant>>,
@@ -122,6 +149,7 @@ impl Apps {
             next_listener: Cell::new(0),
             reading: Cell::new(false),
             again: Cell::new(false),
+            eager: Cell::new(false),
             notified_while_settling: Cell::new(false),
             settling: RefCell::default(),
             burst_started: Cell::new(None),
@@ -156,6 +184,27 @@ impl Apps {
 
     pub fn settling(&self) -> bool {
         self.settling.borrow().is_some() || self.reading.get() || self.again.get()
+    }
+
+    /// Starts a pending debounced reload off-thread immediately after draining
+    /// queued watcher events so interactive views do not wait out the settle delay.
+    pub fn flush_settling(self: &Rc<Self>) {
+        if self
+            .watcher
+            .as_ref()
+            .is_some_and(|watcher| watcher.borrow_mut().changed())
+        {
+            self.schedule_reload();
+        }
+        if self.reading.get() {
+            if self.again.get() {
+                self.eager.set(true);
+            }
+            return;
+        }
+        if self.settling.take().is_some() {
+            self.reload();
+        }
     }
 
     fn sync_settling(&self) {
@@ -202,6 +251,7 @@ impl Apps {
                 if let Some(apps) = weak.upgrade() {
                     apps.reading.set(false);
                     apps.again.set(false);
+                    apps.eager.set(false);
                     apps.sync_settling();
                 }
                 return;
@@ -212,9 +262,14 @@ impl Apps {
             let unchanged =
                 INSTALLED.with_borrow(|kept| kept.as_deref() == Some(entries.as_slice()));
             let more = apps.again.replace(false);
+            let eager = apps.eager.replace(false);
             apps.reading.set(false);
             if more {
-                apps.schedule_reload();
+                if eager {
+                    apps.reload();
+                } else {
+                    apps.schedule_reload();
+                }
             }
             let settling = apps.settling();
             if !unchanged {
@@ -375,13 +430,22 @@ pub fn opens_more_windows(app: &DesktopEntry) -> bool {
 
 const SETTINGS: &str = "io.github.meridian_de.settings.desktop";
 
+fn with_settings(open: impl FnOnce(DesktopEntry) + 'static) {
+    resolve_fresh(
+        |all| find_in(all, SETTINGS),
+        move |settings| {
+            if let Some(settings) = settings {
+                open(settings);
+            } else {
+                tracing::warn!("meridian-settings is not installed");
+            }
+        },
+    );
+}
+
 /// Opens Settings.
 pub fn open_settings() {
-    if let Some(settings) = find(SETTINGS) {
-        launch(&settings, false);
-    } else {
-        tracing::warn!("meridian-settings is not installed");
-    }
+    with_settings(|settings| launch(&settings, false));
 }
 
 /// Opens Settings at one of its pages, by the name its sidebar keeps it by.
@@ -396,17 +460,21 @@ pub fn open_applet_settings(place: &str, instance: &str) {
 }
 
 fn start_settings(arguments: &[&str]) {
-    let settings = find(SETTINGS);
-    let command = settings
-        .as_ref()
-        .and_then(|settings| settings.commands(&[]))
-        .and_then(|commands| commands.into_iter().next());
-    let (Some(settings), Some(mut command)) = (settings, command) else {
-        tracing::warn!("meridian-settings is not installed");
-        return;
-    };
-    command.extend(arguments.iter().map(|argument| (*argument).to_owned()));
-    start(settings, Start::Command(command));
+    let arguments: Vec<String> = arguments
+        .iter()
+        .map(|argument| (*argument).to_owned())
+        .collect();
+    with_settings(move |settings| {
+        let Some(mut command) = settings
+            .commands(&[])
+            .and_then(|commands| commands.into_iter().next())
+        else {
+            tracing::warn!("meridian-settings is not installed");
+            return;
+        };
+        command.extend(arguments);
+        start(settings, Start::Command(command));
+    });
 }
 
 thread_local! {
@@ -754,37 +822,39 @@ pub fn open_with(app: &DesktopEntry, targets: Vec<Target>) {
     start(app.clone(), Start::Open(targets));
 }
 
-fn resolve_uri_handler(uri: &str, kind: &mut String, all: &[DesktopEntry]) -> Option<DesktopEntry> {
-    // The trash is a folder, as what shows folders shows it.
-    if default_for(kind, all).is_none() && uri.starts_with("trash:") {
-        "inode/directory".clone_into(kind);
+fn resolve_uri_handler(uri: &str, kind: &str, all: &[DesktopEntry]) -> Option<DesktopEntry> {
+    if let Some(app) = default_for(kind, all) {
+        return Some(app.clone());
     }
-    default_for(kind, all).cloned()
+    // The trash is a folder, as what shows folders shows it.
+    if uri.starts_with("trash:") {
+        return default_for("inode/directory", all).cloned();
+    }
+    None
 }
 
 /// Opens `uri` with what opens it: what opens its scheme, or for a file
 /// what opens its type.
 pub fn open_uri(uri: &str) {
     let target = Target::of_uri(uri);
-    let mut kind = launch::kind_of(&target, &types());
-    if !CATALOG_SETTLING.get() {
-        let all = installed();
-        if let Some(app) = resolve_uri_handler(uri, &mut kind, &all) {
-            open_with(&app, vec![target]);
-            return;
-        }
-    }
+    let kind = launch::kind_of(&target, &types());
     let uri = uri.to_owned();
-    meridian_loop::spawn(async move {
-        let Ok(fresh) = meridian_loop::off_thread(meridian_desktop::apps::all).await else {
-            return;
-        };
-        if let Some(app) = resolve_uri_handler(&uri, &mut kind, &fresh) {
-            open_with(&app, vec![target]);
-        } else {
-            tracing::warn!("nothing opens {uri}, a {kind}");
-        }
-    });
+    let failed_uri = uri.clone();
+    let failed_kind = if uri.starts_with("trash:") {
+        "inode/directory".to_owned()
+    } else {
+        kind.clone()
+    };
+    resolve_fresh(
+        move |all| resolve_uri_handler(&uri, &kind, all),
+        move |app| {
+            if let Some(app) = app {
+                open_with(&app, vec![target]);
+            } else {
+                tracing::warn!("nothing opens {failed_uri}, a {failed_kind}");
+            }
+        },
+    );
 }
 
 /// Runs the action of `app`'s desktop entry named `action`.
@@ -941,6 +1011,67 @@ mod tests {
             "catalog must clear settling once reload completes"
         );
         assert_eq!(installed().len(), 1);
+    }
+
+    #[test]
+    fn flush_settling_starts_pending_reload_without_waiting_settle_delay() {
+        let mut loop_ = meridian_loop::Loop::new().expect("loop");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let folder = dir.path().to_path_buf();
+        let watcher = Watcher::of(vec![folder.clone()]).expect("watcher");
+        let load_dir = folder.clone();
+        let apps = Apps::with_loader(
+            Some(watcher),
+            Duration::from_secs(2),
+            Duration::from_secs(5),
+            Arc::new(move || meridian_desktop::apps::all_in(std::slice::from_ref(&load_dir))),
+        );
+        INSTALLED.set(Some(Vec::new().into()));
+
+        fs::write(folder.join("org.example.Immediate.desktop"), DEMO_APP)
+            .expect("write desktop entry");
+        apps.flush_settling();
+        drive_for(&mut loop_, Duration::from_millis(120));
+        assert!(
+            !CATALOG_SETTLING.get(),
+            "flushed reload must complete before the 2s settle delay"
+        );
+        assert!(find("org.example.Immediate.desktop").is_some());
+        assert!(find_in(&installed(), "org.example.Immediate").is_some());
+    }
+
+    #[test]
+    fn flush_settling_runs_followup_reload_without_waiting_when_events_arrive_mid_scan() {
+        let mut loop_ = meridian_loop::Loop::new().expect("loop");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let folder = dir.path().to_path_buf();
+        let watcher = Watcher::of(vec![folder.clone()]).expect("watcher");
+        let load_dir = folder.clone();
+        let loads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let load_count = Arc::clone(&loads);
+        let apps = Apps::with_loader(
+            Some(watcher),
+            Duration::from_secs(2),
+            Duration::from_secs(5),
+            Arc::new(move || {
+                if load_count.fetch_add(1, std::sync::atomic::Ordering::AcqRel) == 0 {
+                    std::thread::sleep(Duration::from_millis(60));
+                }
+                meridian_desktop::apps::all_in(std::slice::from_ref(&load_dir))
+            }),
+        );
+        INSTALLED.set(Some(Vec::new().into()));
+
+        fs::write(folder.join("org.example.First.desktop"), DEMO_APP).expect("write first");
+        apps.flush_settling();
+        drive_for(&mut loop_, Duration::from_millis(20));
+        fs::write(folder.join("org.example.Second.desktop"), DEMO_APP).expect("write second");
+        apps.flush_settling();
+        drive_for(&mut loop_, Duration::from_millis(150));
+
+        assert!(!CATALOG_SETTLING.get());
+        assert!(find("org.example.First").is_some());
+        assert!(find("org.example.Second").is_some());
     }
 
     #[test]

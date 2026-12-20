@@ -8,6 +8,7 @@
 use meridian_locale::tr;
 use std::rc::Rc;
 
+use meridian_desktop::DesktopEntry;
 use meridian_toolkit::{
     Align, Axis, Drag, Font, Insets, View, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook,
     WidgetMotion, column, entry, icon, label, overlay, paint, picture, row,
@@ -17,7 +18,8 @@ use meridian_toolkit::{
 
 use crate::{
     Shell, apps,
-    notifications::{Notice, ago},
+    control_center::alerts,
+    notifications::{Activated, Notice, ago},
 };
 
 /// How round one is in a card or a menu, and as a banner of its own, and
@@ -82,17 +84,30 @@ pub struct Shown<'a> {
     pub sideways: bool,
 }
 
+fn resolve_activated(all: &[DesktopEntry], target: &Activated) -> Option<DesktopEntry> {
+    match target {
+        Activated::Entry(entry) => apps::find_in(all, entry),
+        Activated::App(app) => alerts::entry_named_in(all, app).cloned(),
+    }
+}
+
 /// Does what a press on the notification `id` asks: what it offers as
 /// `action`, "default" for a press on it. One that offers nothing for a
 /// press brings up the app it names, starting it if needed.
-pub fn activate(shell: &Shell, id: u32, action: &str) {
+pub fn activate(shell: &Rc<Shell>, id: u32, action: &str) {
     let token = shell.display.activation_token(None);
-    let Some(entry) = shell.notifications.activate(id, action, token) else {
+    let Some(target) = shell.notifications.activate(id, action, token) else {
         return;
     };
-    if let Some(app) = apps::find(&entry) {
-        apps::bring_up(shell, &app);
-    }
+    let shell = Rc::clone(shell);
+    apps::resolve_fresh(
+        move |all| resolve_activated(all, &target),
+        move |app| {
+            if let Some(app) = app {
+                apps::bring_up(&shell, &app);
+            }
+        },
+    );
 }
 
 /// Whether one `width` wide let go `dx` aside at `vx` px/s is thrown away.

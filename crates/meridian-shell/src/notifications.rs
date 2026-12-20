@@ -233,6 +233,14 @@ impl Notification {
     }
 }
 
+/// App target to bring up when activating a notification that offers no
+/// default action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Activated {
+    Entry(String),
+    App(String),
+}
+
 /// A notification as a list shows it: its body as plain text with where
 /// its links are in it and what each goes to, the first links to places
 /// of their own with the place, what it offers besides a click on it,
@@ -633,20 +641,20 @@ impl Notifications {
     /// Does what the notification `id` offers as `action`, its app handed
     /// `token` first to bring a window forward with. Pressed with nothing
     /// offered for a press, "default", it goes as after an action, and
-    /// the desktop entry of the app it names is given, to bring that up.
+    /// the desktop entry or app name it names is given, to bring that up.
     pub fn activate(
         self: &Rc<Self>,
         id: u32,
         action: &str,
         token: Option<String>,
-    ) -> Option<String> {
+    ) -> Option<Activated> {
         let notification = self.find(id)?;
         if action == "default" && !notification.offers(action) {
             self.acted_on(&notification);
             return if notification.entry.is_empty() {
-                alerts::entry_named(&notification.app)
+                (!notification.app.is_empty()).then_some(Activated::App(notification.app))
             } else {
-                Some(notification.entry)
+                Some(Activated::Entry(notification.entry))
             };
         }
         if let Some(token) = token {
