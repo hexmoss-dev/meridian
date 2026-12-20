@@ -22,18 +22,21 @@ document. Its toolbar holds, from start to end:
 The title stays in the middle of the toolbar while the buttons at its ends
 leave it room, and is cut short where they do not.
 
-The toolbar has no ground of its own while a page sits at its top: its parts
-float over the page as pills, {{#include values.txt:capsule}} tall, backed by
-frosted glass when App Glass is on (or the sidebar's shade with a 1 px rim when
-off) and casting the bars' shadow when surface shadows are enabled, so every
-part reads as the same kind of thing. Back and Forward share one pill, Up has
-its own beside them where the page has a parent (going up is not a step through
-history), the title or a path has its own, the page's actions share one, and
-the window menu has its own. The window's own buttons are
-the one part off a pill: small circles (Close alone by default, with minimize
-and maximize optional in Settings), the same on the toolbar as on a panel's
-top row, where a pill in the panel's own shade would barely show.
-A plain button on a pill is a flat round icon, small; a suggested or
+The toolbar has no ground of its own while a page sits at its top: its
+interactive controls float over the page on capsules,
+{{#include values.txt:capsule}} tall, backed by frosted glass when App Glass is
+on (or the sidebar's shade with a 1 px rim when off) and casting the bars'
+shadow when surface shadows are enabled, so every control group reads as the
+same kind of thing. Back and Forward share one capsule, Up has its own beside
+them where the page has a parent (going up is not a step through history), a
+path bar or view switcher sits on its own capsule, the page's actions share
+one, and the window menu has its own. A static page title sits centered in the
+middle as plain heading text without a capsule wrapper. The window's own
+buttons are small circles off any capsule (Close alone by default, with
+minimize and maximize optional in Settings), using frosted App Glass when
+floating over a page with App Glass enabled and staying flat on a panel's top
+row or inside a docked header band.
+A plain button on a capsule is a flat round icon, small; a suggested or
 destructive one keeps its fill. The toolbar can hold a view switcher in its
 middle, in the title's place.
 
@@ -57,16 +60,19 @@ pill holding one button is.
 
 A page that scrolls starts its content clear of the toolbar, with no header
 strip or divider line while it rests at its top. With Floating Panels on (the
-default), no top header strip or hairline appears as the page scrolls: content
-flows sharp and full-bleed all the way up behind the floating toolbar pills,
-which keep their frosted glass over the scrolled content. When Floating Panels
-is turned off in Settings, scrolling brings up a full-width docked top header
-band with a crisp 1 px bottom hairline: frosted glass blurring scrolled content
-behind it when App Glass is on (with toolbar capsules flattened to raised inset
-pills so they never double-frost), or an opaque window-surface strip when App
-Glass is off. Scrolled content clips crisply with no fade smudge in either
-mode. A section's header can stay pinned under the toolbar while its rows are
-still in sight. Each page keeps where it was scrolled to.
+default), no full-width header strip or hairline appears as the page scrolls:
+content flows full-bleed up behind the floating toolbar while a soft
+non-interactive vertical gradient veil fades in behind the top toolbar edge so
+plain-text titles stay legible and floating frosted capsules keep their own
+glass and refraction over scrolling content. When Floating Panels is turned off
+in Settings, scrolling brings up a full-width docked top header band with a
+crisp 1 px bottom hairline: a calm window-matched frosted veil blurring
+scrolled content behind it when App Glass is on (with interactive toolbar
+capsules flattened to subtle borderless elevated fills so they never
+double-frost), or an opaque window-surface strip when App Glass is off.
+Scrolled content clips crisply with no scroll-edge fade in either mode. A
+section's header can stay pinned under the toolbar while its rows are still in
+sight. Each page keeps where it was scrolled to.
 
 A scrollbar lies over the content along its edge and takes no room from
 it. It shows while the content scrolls and while the pointer is near it,
@@ -104,9 +110,7 @@ it. By default, either stands at the window's side as a solid panel
 Floating Panels is turned off in Settings, panels dock flush full-height
 against the window edge with square inner corners and a 1 px hairline divider
 along the inner edge, and scrolled pages gain a docked top header band with a
-1 px bottom hairline. When Translucent Sidebars is enabled in Settings, wide
-docked and floating panels blur the desktop behind the window while the page
-beside them stays opaque:
+1 px bottom hairline. Wide panels stay solid neutral surfaces:
 
 {{#include values.txt:panel-widths}}
 
