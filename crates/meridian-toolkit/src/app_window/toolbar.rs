@@ -624,7 +624,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         let subtitle = page.subtitle.take();
         let bar_clearance = self.window.toolbar_height_for(&toolbar_key);
         let docked_start = !start;
-        let scrolled_header = page.scrolled
+        let scrolled_header = (page.scrolled || page.under_toolbar)
             && !self.window.floating_sidebar()
             && self.window.page_scrolled(&toolbar_key);
         let backdrop = if scrolled_header {

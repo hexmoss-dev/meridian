@@ -1189,24 +1189,40 @@ impl<D: PartialEq + 'static, M: 'static> Making<M> for Kept<D, M> {
 struct InStyle<M> {
     making: Box<dyn Making<M>>,
     style: Style,
+    under_glass_header: bool,
 }
 
 struct KeptInStyle {
     inner: Box<dyn Any>,
     style: Style,
+    under_glass_header: bool,
 }
 
 impl<M: 'static> Making<M> for InStyle<M> {
     fn same(&self, kept: &dyn Any) -> bool {
-        kept.downcast_ref::<KeptInStyle>()
-            .is_some_and(|kept| kept.style == self.style && self.making.same(&*kept.inner))
+        kept.downcast_ref::<KeptInStyle>().is_some_and(|kept| {
+            kept.style == self.style
+                && kept.under_glass_header == self.under_glass_header
+                && self.making.same(&*kept.inner)
+        })
     }
 
     fn make(self: Box<Self>) -> (View<M>, Box<dyn Any>) {
-        let Self { making, style } = *self;
+        let Self {
+            making,
+            style,
+            under_glass_header,
+        } = *self;
         let (mut made, inner) = crate::density::with_style(&style, || making.make());
-        made.in_style(&style);
-        (made, Box::new(KeptInStyle { inner, style }))
+        made.in_style_with(&style, under_glass_header);
+        (
+            made,
+            Box::new(KeptInStyle {
+                inner,
+                style,
+                under_glass_header,
+            }),
+        )
     }
 }
 
@@ -1296,6 +1312,18 @@ impl<M: 'static> View<M> {
     }
 
     pub(crate) fn in_style(&mut self, style: &Style) {
+        self.in_style_with(style, false);
+    }
+
+    fn in_style_with(&mut self, style: &Style, under_glass_header: bool) {
+        let under_glass_header = under_glass_header
+            || (!matches!(self.kind, Kind::Scroll(_))
+                && self.handlers.get().is_some_and(|h| {
+                    h.scrolled_past_top.is_some()
+                        || h.run
+                            .as_deref()
+                            .is_some_and(|r| r.scrolled_past_top.is_some())
+                }));
         if let Kind::Styled(_) = self.kind
             && let Kind::Styled(make) = std::mem::replace(&mut self.kind, Kind::Empty)
         {
@@ -1313,31 +1341,34 @@ impl<M: 'static> View<M> {
             }
             alternate.look.in_style(style);
         }
-        self.in_style_kind(style);
+        self.in_style_kind(style, under_glass_header);
         self.in_style_handlers(style);
     }
 
-    fn in_style_kind(&mut self, style: &Style) {
+    fn in_style_kind(&mut self, style: &Style, under_glass_header: bool) {
         let style = *style;
         if let Some(children) = self.kind.children_mut() {
             for child in children {
-                child.in_style(&style);
+                child.in_style_with(&style, under_glass_header);
             }
             return;
         }
         let paint = |paint: &mut Option<Paint>| *paint = paint.map(|paint| paint.in_style(&style));
         match &mut self.kind {
             Kind::Scroll(scroll) => {
+                if under_glass_header && scroll.axis == Axis::Down {
+                    scroll.glass_header = true;
+                }
                 scroll.bar_ends.resolve(&style);
                 scroll.clip_top = !(scroll.glass_header
                     && (style.floating_sidebar
                         || crate::view::widget::material::app_glass_active(&style)));
-                scroll.content.in_style(&style);
+                scroll.content.in_style_with(&style, under_glass_header);
                 if let Some(pinned) = &mut scroll.pinned {
                     pinned.in_style(&style);
                 }
             }
-            Kind::Marquee(content, _) => content.in_style(&style),
+            Kind::Marquee(content, _) => content.in_style_with(&style, under_glass_header),
             Kind::LazyGrid(grid) => {
                 let build = Rc::clone(&grid.build);
                 grid.build = Rc::new(move |at| {
@@ -1365,6 +1396,7 @@ impl<M: 'static> View<M> {
                 *making = Box::new(InStyle {
                     making: unstyled,
                     style,
+                    under_glass_header,
                 });
             }
             Kind::Label(label) => {

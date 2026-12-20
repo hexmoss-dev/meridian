@@ -234,7 +234,14 @@ impl<M: Clone + 'static> Chrome<'_, M> {
                 (Some(p), Some(s)) => Some(crate::overlay![p, s].into()),
                 (p, s) => p.or(s),
             };
-            (placed(page.content), pinned)
+            let body = self.told.attach_scrolled_past_top(
+                crate::overlay![placed(page.content)]
+                    .expand()
+                    .key("under-toolbar-body")
+                    .into(),
+                toolbar_key,
+            );
+            (body, pinned)
         } else {
             let stacked = Self::stack_with_pinned(page.pinned, placed(page.content));
             let top = if page.toolbar_hidden == Some(true) {

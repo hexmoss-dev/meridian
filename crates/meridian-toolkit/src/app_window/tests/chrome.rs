@@ -3031,3 +3031,139 @@ fn page_scrolled_skips_view_rebuild_while_floating_sidebar_is_active() {
         "docked header band must appear once floating mode is disabled"
     );
 }
+
+fn find_scroll_by_key_mut<M>(
+    node: &mut crate::tree::Node<M>,
+    key: Key,
+) -> Option<&mut crate::tree::Scrolled> {
+    if node.key == Some(key)
+        && let crate::tree::Shown::Scroll(scrolled) = &mut node.shown
+    {
+        return Some(scrolled);
+    }
+    for child in &mut node.children {
+        if let Some(found) = find_scroll_by_key_mut(child, key) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn draw_under_toolbar_page(
+    win: &AppWindow,
+    run: &Rc<dyn Fn(AppWindowMessage)>,
+    style: &meridian_style::Style,
+    content: View<()>,
+) -> crate::tree::Node<()> {
+    let surface = win.managed_window(
+        Key::of("main"),
+        WindowOptions::default(),
+        Body::page(Page::new(content).title("Files").under_toolbar()),
+        Rc::clone(run),
+        Rc::new(|| {}),
+        style.corner_scale,
+    );
+    crate::draw::drawn_in_style(surface.into_root(), style, 700.0, 600.0)
+}
+
+#[test]
+fn under_toolbar_detects_inner_vertical_scrolls_across_memo_columns_and_split_panes() {
+    use meridian_style::{Choices, Style};
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let messages: Rc<RefCell<Vec<AppWindowMessage>>> = Rc::new(RefCell::new(Vec::new()));
+    let push = Rc::clone(&messages);
+    let run: Rc<dyn Fn(AppWindowMessage)> = Rc::new(move |msg| push.borrow_mut().push(msg));
+    let mut win = AppWindow::on_run(None, About::default(), &run);
+    win.update(AppWindowMessage::Sized(700.0, 600.0));
+    win.set_floating_sidebar(false);
+
+    let docked_glass = Style::new(Choices {
+        app: true,
+        glass: true,
+        glass_apps: true,
+        floating_sidebar: false,
+        ..Choices::default()
+    });
+    let floating_solid = Style::new(Choices {
+        app: true,
+        glass: true,
+        glass_apps: false,
+        floating_sidebar: true,
+        ..Choices::default()
+    });
+    let sync = |root: &mut crate::tree::Node<()>, win: &mut AppWindow| {
+        root.tell_scroll_past_top(&mut Vec::new());
+        for msg in messages.borrow_mut().drain(..) {
+            win.update(msg);
+        }
+    };
+
+    // 1. memo (Kind::Kept) wrapping a vertical scroll.
+    let memo_content = || {
+        crate::memo(1u32, |_| {
+            crate::scroll(Axis::Down, empty::<()>().min_size(0.0, 1400.0))
+                .expand()
+                .key("memo-scroll")
+                .into()
+        })
+    };
+    let mut memo_root = draw_under_toolbar_page(&win, &run, &docked_glass, memo_content());
+    assert!(find_key(&memo_root, Key::of("scrolled-header-band")).is_none());
+    let memo_scroll = find_scroll_by_key_mut(&mut memo_root, Key::of("memo-scroll")).expect("memo");
+    assert!(!memo_scroll.clip_top, "memo scroll must clear clip_top");
+    memo_scroll.offset = 32.0;
+    sync(&mut memo_root, &mut win);
+    let scrolled_memo = draw_under_toolbar_page(&win, &run, &docked_glass, memo_content());
+    assert!(find_key(&scrolled_memo, Key::of("scrolled-header-band")).is_some());
+    win.set_floating_sidebar(true);
+    let floating_memo = draw_under_toolbar_page(&win, &run, &floating_solid, memo_content());
+    assert!(find_key(&floating_memo, Key::of("scrolled-header-band")).is_none());
+    win.set_floating_sidebar(false);
+
+    // 2. Horizontal scroll containing multiple vertical column scrolls + split panes.
+    let columns_content = || {
+        crate::scroll(
+            Axis::Across,
+            crate::row![
+                crate::scroll(Axis::Down, empty::<()>().min_size(240.0, 1400.0))
+                    .expand_height()
+                    .key("col-a"),
+                crate::scroll(Axis::Down, empty::<()>().min_size(240.0, 1400.0))
+                    .expand_height()
+                    .key("col-b"),
+            ]
+            .expand_height(),
+        )
+        .expand()
+        .key("cols-across")
+        .into()
+    };
+    let mut cols_root = draw_under_toolbar_page(&win, &run, &docked_glass, columns_content());
+    sync(&mut cols_root, &mut win);
+    assert!(!win.page_scrolled("Files"));
+    find_scroll_by_key_mut(&mut cols_root, Key::of("cols-across"))
+        .expect("across")
+        .offset = 60.0;
+    sync(&mut cols_root, &mut win);
+    assert!(!win.page_scrolled("Files"));
+    let col_b = find_scroll_by_key_mut(&mut cols_root, Key::of("col-b")).expect("col-b");
+    assert!(!col_b.clip_top);
+    col_b.offset = 40.0;
+    sync(&mut cols_root, &mut win);
+    assert!(win.page_scrolled("Files"));
+
+    find_scroll_by_key_mut(&mut cols_root, Key::of("col-a"))
+        .expect("col-a")
+        .offset = 24.0;
+    find_scroll_by_key_mut(&mut cols_root, Key::of("col-b"))
+        .expect("col-b")
+        .offset = 0.0;
+    sync(&mut cols_root, &mut win);
+    assert!(win.page_scrolled("Files"));
+    find_scroll_by_key_mut(&mut cols_root, Key::of("col-a"))
+        .expect("col-a")
+        .offset = 0.0;
+    sync(&mut cols_root, &mut win);
+    assert!(!win.page_scrolled("Files"));
+}

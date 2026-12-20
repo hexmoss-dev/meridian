@@ -135,6 +135,7 @@ impl<M> Node<M> {
             told_size: None,
             left_out,
             told_left_out: None,
+            told_past_top: None,
             told_place: None,
             slide: None,
             kept,
