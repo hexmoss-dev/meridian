@@ -33,7 +33,7 @@ types in your layout.
 | Super+Return | Open a terminal |
 | Super+E | Open the home folder |
 | Super+Space, Super+Shift+Space | Next or previous keyboard layout |
-| Super+Escape | Take the shortcuts back from an app holding them |
+| Super+Escape | Take the shortcuts back from an app holding them, or click a window to kill it |
 | Super+Shift+F12 | Show how fast frames come |
 | Super+Ctrl+T | Switch between the light and dark styles |
 
@@ -84,6 +84,9 @@ With Super held:
 - Right button drag: resize the window by the nearest corner
 - Middle button: open the window menu
 
+With Super and Ctrl held, scrolling zooms the display around the pointer
+(up to 8x) and pans to follow it; Super+Ctrl+0 resets the zoom.
+
 The Behavior page can swap the right and middle buttons. On a touchpad, three
 fingers swiped sideways go between workspaces, and swiped up or down open and
 close the overview.
@@ -100,3 +103,5 @@ changed or unbound.
 
 When an app holds the shortcuts for itself, as virtual machines and remote
 desktops do while they have the keyboard, Super+Escape takes them back.
+Otherwise Super+Escape shows a crosshair cursor: a left click kills the
+window under the pointer, and Escape or any other button cancels.
