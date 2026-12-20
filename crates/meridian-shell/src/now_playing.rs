@@ -3,7 +3,9 @@
 //! the cover's color; and a card with the cover large, where in the song
 //! it is, the buttons, and the players to choose from.
 
+mod cover_slot;
 mod playback;
+mod timeline;
 
 use meridian_applets::settings::AppletValue;
 

@@ -6,7 +6,6 @@
 
 use std::{
     cell::{Cell, RefCell},
-    path::PathBuf,
     rc::Rc,
     time::Duration,
 };
@@ -15,8 +14,8 @@ use meridian_config::groups;
 use meridian_locale::tr;
 use meridian_mpris::Playing;
 use meridian_toolkit::{
-    Align, Context, Display, Font, Insets, KeptPicture, Sender, Spring, Timer, View, WidgetLayout,
-    WidgetLook, column, empty, icon, label, level, overlay, paint, picture, row,
+    Align, Context, Display, Font, Image, Insets, Sender, Spring, Timer, View, WidgetLayout,
+    WidgetLook, column, empty, icon, image, label, level, overlay, paint, row,
     style::{Choices, Tier},
     surface::{
         Anchor, Component, KeyboardInteractivity, Layer, LayerOptions, Running, Surface,
@@ -70,7 +69,7 @@ pub struct Osd {
     app: Running<Pill>,
     reading: RefCell<Option<Reading>>,
     asked: Cell<u64>,
-    cover: RefCell<Option<(String, PathBuf, KeptPicture)>>,
+    cover: RefCell<Option<(String, Image)>>,
     told: RefCell<Option<(String, String, String)>>,
     _dock: config::Following,
 }
@@ -79,15 +78,7 @@ struct Reading {
     asked: u64,
     url: String,
     song: Option<(String, String)>,
-    picture: Option<KeptPicture>,
-    read: Read,
     fetching: Option<meridian_loop::Task>,
-}
-
-enum Read {
-    Waiting,
-    File(PathBuf),
-    Unreadable,
 }
 
 impl Osd {
@@ -157,11 +148,11 @@ impl Osd {
             .cover
             .borrow()
             .as_ref()
-            .and_then(|(kept, path, _)| (*kept == url).then(|| path.clone()));
-        if let Some(path) = shown {
+            .and_then(|(kept, image)| (*kept == url).then(|| image.clone()));
+        if let Some(image) = shown {
             self.app
                 .sender()
-                .send(Message::Song(title, artist, Cover::Picture(path)));
+                .send(Message::Song(title, artist, Cover::Picture(image)));
             return;
         }
         let asked = self.read(url, playing, Some((title, artist)));
@@ -177,7 +168,7 @@ impl Osd {
     /// Shows the cover of `playing`, come after its song, if that is the
     /// song shown last; the cover before stays until it is read.
     pub fn show_cover_of(self: &Rc<Self>, playing: &Playing) {
-        let shown_url = self.cover.borrow().as_ref().map(|(url, _, _)| url.clone());
+        let shown_url = self.cover.borrow().as_ref().map(|(url, _)| url.clone());
         if self.told.borrow().as_ref() != Some(&told(playing))
             || shown_url.as_deref() == Some(playing.art_url.as_str())
         {
@@ -213,40 +204,21 @@ impl Osd {
             asked,
             url: url.clone(),
             song,
-            picture: None,
-            read: Read::Waiting,
             fetching: None,
         }));
+        let target_px = cover::target_pixels(COVER, cover::scale_of(&self.display.outputs()));
         let (weak, entry, player) = (
             Rc::downgrade(self),
             playing.desktop_entry.clone(),
             playing.player.clone(),
         );
         let fetching = meridian_loop::Task::start(async move {
-            let path = cover::of(&url, &entry, &player).await;
+            let bitmap = cover::load_sized(&url, &entry, &player, target_px).await;
             let Some(osd) = weak.upgrade() else {
                 return;
             };
-            let Some(path) = path else {
-                osd.read_as(asked, None);
-                return;
-            };
-            let read = {
-                let (weak, path) = (Rc::downgrade(&osd), path.clone());
-                move |readable: bool| {
-                    if let Some(osd) = weak.upgrade() {
-                        osd.read_as(asked, readable.then_some(path));
-                    }
-                }
-            };
-            let picture = osd.display.read_picture(&path, read);
-            if let Some(reading) = osd.reading.borrow_mut().as_mut()
-                && reading.asked == asked
-            {
-                reading.fetching.take();
-                reading.picture = Some(picture);
-            }
-            osd.settle(asked);
+            let uploaded = bitmap.and_then(|bmp| bmp.upload(&osd.display));
+            osd.finish_read(asked, uploaded);
         });
         if let Some(reading) = self.reading.borrow_mut().as_mut()
             && reading.asked == asked
@@ -256,35 +228,18 @@ impl Osd {
         asked
     }
 
-    fn read_as(&self, asked: u64, path: Option<PathBuf>) {
-        if let Some(reading) = self.reading.borrow_mut().as_mut()
-            && reading.asked == asked
-        {
-            reading.read = path.map_or(Read::Unreadable, Read::File);
-        }
-        self.settle(asked);
-    }
-
-    fn settle(&self, asked: u64) {
-        let reading = self.reading.borrow_mut().take_if(|reading| {
-            reading.asked == asked
-                && match reading.read {
-                    Read::File(_) => reading.picture.is_some(),
-                    Read::Unreadable => true,
-                    Read::Waiting => false,
-                }
-        });
-        let Some(mut reading) = reading else {
+    fn finish_read(&self, asked: u64, loaded: Option<Image>) {
+        let Some(mut reading) = self
+            .reading
+            .borrow_mut()
+            .take_if(|reading| reading.asked == asked)
+        else {
             return;
         };
-        let read = std::mem::replace(&mut reading.read, Read::Waiting);
-        let cover = if let (Read::File(path), Some(picture)) = (read, reading.picture.take()) {
-            self.cover.replace(Some((
-                std::mem::take(&mut reading.url),
-                path.clone(),
-                picture,
-            )));
-            Cover::Picture(path)
+        let cover = if let Some(img) = loaded {
+            self.cover
+                .replace(Some((std::mem::take(&mut reading.url), img.clone())));
+            Cover::Picture(img)
         } else {
             self.cover.take();
             Cover::None
@@ -323,7 +278,7 @@ fn told(playing: &Playing) -> (String, String, String) {
 
 #[derive(Debug, Clone, PartialEq)]
 enum Cover {
-    Picture(PathBuf),
+    Picture(Image),
     None,
     Waiting,
 }
@@ -480,9 +435,7 @@ impl Component for Pill {
 
 fn song(title: &str, artist: &str, cover: &Cover) -> View<Message> {
     let cover = match cover {
-        Cover::Picture(path) => picture(path.clone())
-            .min_size(COVER, COVER)
-            .radius(COVER_RADIUS),
+        Cover::Picture(img) => image(img).min_size(COVER, COVER).radius(COVER_RADIUS),
         Cover::None => {
             overlay![icon(cover::NO_COVER, NO_COVER).align(Align::Center, Align::Center)]
                 .min_size(COVER, COVER)

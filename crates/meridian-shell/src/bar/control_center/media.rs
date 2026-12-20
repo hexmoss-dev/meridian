@@ -63,7 +63,7 @@ impl Bars {
         if shown.can_raise {
             about = about.on_press(Message::Center(Event::Raise));
         }
-        let play = if shown.playing {
+        let play = if playback.is_playing() {
             ("media-playback-pause-symbolic", tr!("pause"))
         } else {
             ("media-playback-start-symbolic", tr!("play"))

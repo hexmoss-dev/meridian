@@ -1010,7 +1010,12 @@ impl Component for Row {
             Message::FolderRead(key, read) => self.folder_read(&key, read),
             Message::FolderChanged(key) => self.folder_changed(&key),
             Message::Reread(key) => self.read_folder_now(&key),
-            Message::Outputs(outputs) => self.outputs = outputs,
+            Message::Outputs(outputs) => {
+                self.outputs = outputs;
+                if let Some(playback) = self.playback.as_mut() {
+                    playback.set_outputs(&self.outputs);
+                }
+            }
             Message::OnOutput(output) => {
                 self.output = Some(output);
             }

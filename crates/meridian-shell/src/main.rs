@@ -205,6 +205,12 @@ fn main() -> ExitCode {
     let screenshots = Screenshots::new(&display, &wayland, application);
     let questions = Rc::new(Questions::new(&display));
     let local_probe = meridian_pages::Probe::local();
+    let apps = Apps::new();
+    let media = meridian_mpris::Players::watch(|| ());
+    {
+        let media = Rc::clone(&media);
+        apps.connect_changed(move || media.set_apps(apps::installed()));
+    }
     let shell = Rc::new(Shell {
         streams: streams::Streams::new(Rc::clone(&questions), application),
         drives: drives::Drives::follow(),
@@ -214,10 +220,10 @@ fn main() -> ExitCode {
         display,
         screenshots,
         wayland,
-        apps: Apps::new(),
+        apps,
         overlays: Overlays::default(),
         monitor: monitor::Monitor::new(),
-        media: meridian_mpris::Players::watch(|| ()),
+        media,
         notifications,
         open_card: control_center::open_card::OpenCard::default(),
         modem: Cell::new(false),
