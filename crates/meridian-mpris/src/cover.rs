@@ -20,8 +20,11 @@ use base64ct::{Base64, Base64Unpadded, Encoding};
 
 const KEPT: usize = 8;
 const LARGEST: usize = 4 << 20;
+/// Upper bound on raw `data:` payload bytes accepted before decoding.
+const MAX_DATA_PAYLOAD: usize = LARGEST * 4;
 /// How long a fetch waits for more of a cover before it gives up.
 const STALLED: Duration = Duration::from_secs(15);
+const PID_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Runs {
@@ -48,13 +51,17 @@ async fn runs(player: &str) -> Runs {
             .await
             .map_err(zbus::Error::from)
     };
-    let Ok(pid) = owner.await else {
+    let Some(Ok(pid)) = meridian_loop::within(PID_LOOKUP_TIMEOUT, owner).await else {
         return Runs::Unknown;
     };
-    if !meridian_desktop::access::sandboxed(pid) {
-        return Runs::Host;
-    }
-    meridian_desktop::access::app_id(pid).map_or(Runs::Unknown, Runs::Flatpak)
+    meridian_loop::off_thread(move || {
+        if !meridian_desktop::access::sandboxed(pid) {
+            return Runs::Host;
+        }
+        meridian_desktop::access::app_id(pid).map_or(Runs::Unknown, Runs::Flatpak)
+    })
+    .await
+    .unwrap_or(Runs::Unknown)
 }
 
 async fn local(url: &str, runs: &Runs, folder: &Path) -> Option<PathBuf> {
@@ -72,8 +79,17 @@ async fn local(url: &str, runs: &Runs, folder: &Path) -> Option<PathBuf> {
                 .map_err(|error| tracing::warn!("cover {url} not read: {error}"))
                 .ok()?
         }
-        ("https", Runs::Host) if path.exists() => return Some(path),
-        ("https", Runs::Host) => fetched(url).await?,
+        ("https", Runs::Host) => {
+            let cached = path.clone();
+            let hit = meridian_loop::off_thread(move || touch_cached(&cached))
+                .await
+                .ok()
+                .unwrap_or(false);
+            if hit {
+                return Some(path);
+            }
+            fetched(url).await?
+        }
         _ => {
             tracing::debug!("cover {url} not taken from a player that runs as {runs:?}");
             return None;
@@ -93,6 +109,20 @@ async fn local(url: &str, runs: &Runs, folder: &Path) -> Option<PathBuf> {
     Some(path)
 }
 
+fn touch_cached(path: &Path) -> bool {
+    let Ok(file) = std::fs::OpenOptions::new().read(true).open(path) else {
+        return false;
+    };
+    if !file
+        .metadata()
+        .is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+    {
+        return false;
+    }
+    let _ = file.set_modified(std::time::SystemTime::now());
+    true
+}
+
 fn kept_path(url: &str, folder: &Path) -> PathBuf {
     let mut hasher = DefaultHasher::new();
     url.hash(&mut hasher);
@@ -101,16 +131,24 @@ fn kept_path(url: &str, folder: &Path) -> PathBuf {
 
 fn data(url: &str) -> Option<Vec<u8>> {
     let (header, payload) = url.split_once(',')?;
+    if payload.is_empty() || payload.len() > MAX_DATA_PAYLOAD {
+        return None;
+    }
+    let is_base64 = header.to_ascii_lowercase().ends_with(";base64");
     let unescaped: Vec<u8> = percent_encoding::percent_decode_str(payload).collect();
-    let bytes = if header.to_ascii_lowercase().ends_with(";base64") {
+    if is_base64 {
         let text = std::str::from_utf8(&unescaped).ok()?;
-        Base64::decode_vec(text)
+        let estimated = text.len() / 4 * 3;
+        if estimated > LARGEST + 3 {
+            return None;
+        }
+        let bytes = Base64::decode_vec(text)
             .or_else(|_| Base64Unpadded::decode_vec(text))
-            .ok()?
+            .ok()?;
+        (!bytes.is_empty() && bytes.len() <= LARGEST).then_some(bytes)
     } else {
-        unescaped
-    };
-    (bytes.len() <= LARGEST).then_some(bytes)
+        (!unescaped.is_empty() && unescaped.len() <= LARGEST).then_some(unescaped)
+    }
 }
 
 /// The cover at the https address `url`, fetched; none past [`LARGEST`]
@@ -284,8 +322,26 @@ mod tests {
             Some(&[0x89, b'P', b'N', b'G'][..])
         );
         assert_eq!(data("data:,a%20b").as_deref(), Some(&b"a b"[..]));
+        assert_eq!(data("data:image/png;base64,"), None);
+        assert_eq!(data("data:image/png;base64,!!!invalid!!!"), None);
+        assert_eq!(data("data:,"), None);
         let large = format!("data:,{}", "a".repeat(LARGEST + 1));
         assert_eq!(data(&large), None);
+        let huge_base64 = format!("data:image/png;base64,{}", "A".repeat(LARGEST * 4 / 3 + 8));
+        assert_eq!(data(&huge_base64), None);
+    }
+
+    #[test]
+    fn touch_cached_rejects_empty_and_refreshes_valid_files() {
+        let folder = tempfile::tempdir().expect("temp folder");
+        let empty = folder.path().join("empty");
+        std::fs::write(&empty, b"").expect("empty file");
+        assert!(!touch_cached(&empty));
+
+        let valid = folder.path().join("valid");
+        std::fs::write(&valid, b"pngdata").expect("valid file");
+        assert!(touch_cached(&valid));
+        assert!(!touch_cached(&folder.path().join("missing")));
     }
 
     #[test]

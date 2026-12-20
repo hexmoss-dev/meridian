@@ -24,10 +24,13 @@ const PREFIX: &str = "org.mpris.MediaPlayer2";
 const PATH: &str = "/org/mpris/MediaPlayer2";
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
 const DBUS: &str = "org.freedesktop.DBus";
+const NO_TRACK: &str = "/org/mpris/MediaPlayer2/TrackList/NoTrack";
 const MAX_TEXT_BYTES: usize = 1024;
 const MAX_ART_URL_BYTES: usize = 4096;
 const MAX_PLAYERS: usize = 64;
-const PEER_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
+/// Bounds every D-Bus call to a media player so a frozen or unresponsive
+/// service never stalls discovery, polling, or controls.
+const DBUS_CALL_TIMEOUT: Duration = Duration::from_secs(2);
 const APPS_REFRESH_COOLDOWN: Duration = Duration::from_secs(2);
 
 /// What the player shown plays, and what it can be asked to do.
@@ -39,6 +42,8 @@ pub struct Playing {
     pub identity: String,
     /// The player's desktop entry without ".desktop", if it says or resolves to one.
     pub desktop_entry: String,
+    /// The current track's MPRIS object path when present.
+    pub track_id: String,
     /// The track's, else the player's own name.
     pub title: String,
     pub artist: String,
@@ -53,10 +58,22 @@ pub struct Playing {
     /// In microseconds; 0 when the player does not tell.
     pub length: i64,
     pub can_seek: bool,
+    /// Playback rate in thousandths (1000 = 1.0x; 0 treated as 1.0x).
+    pub rate_millis: u32,
     /// Whether it plays in a random order, when it tells.
     pub shuffle: Option<bool>,
     /// "None", "Track" or "Playlist", when it tells.
     pub repeat: Option<String>,
+}
+
+impl Playing {
+    pub fn rate(&self) -> f64 {
+        if self.rate_millis == 0 {
+            1.0
+        } else {
+            f64::from(self.rate_millis) / 1000.0
+        }
+    }
 }
 
 /// A player on the bus, to choose among them.
@@ -75,6 +92,7 @@ struct Player {
     peer: identity::PeerInfo,
     named: Option<Rc<Properties>>,
     last_played: Option<Instant>,
+    seeked_position: Option<(i64, Instant)>,
     kept: Option<Rc<Properties>>,
     _following: meridian_loop::Task,
 }
@@ -85,11 +103,18 @@ impl Player {
     }
 
     fn told(&mut self, player: Properties) {
+        let status = bus::get::<String>(&player, "PlaybackStatus");
+        let active = matches!(status.as_deref(), Some("Playing" | "Paused"));
+        let prev_key = self.named.as_deref().map(track_fingerprint);
         self.named = bus::get::<Properties>(&player, "Metadata")
             .filter(|metadata| {
                 bus::get::<String>(metadata, "xesam:title").is_some_and(|title| !title.is_empty())
+                    || (active && !metadata.is_empty())
             })
             .map(Rc::new);
+        if self.named.as_deref().map(track_fingerprint) != prev_key {
+            self.seeked_position = None;
+        }
         self.player = player;
     }
 
@@ -104,15 +129,67 @@ impl Player {
         self.named.as_deref().or(self.kept.as_deref())
     }
 
+    fn can_control(&self) -> bool {
+        bus::get::<bool>(&self.player, "CanControl").unwrap_or(true)
+    }
+
     fn flag(&self, name: &str) -> bool {
-        bus::get(&self.player, name).unwrap_or(false)
+        self.can_control() && bus::get(&self.player, name).unwrap_or(false)
+    }
+
+    fn length(&self) -> i64 {
+        self.metadata()
+            .and_then(metadata_length)
+            .unwrap_or(0)
+            .max(0)
+    }
+
+    fn rate_millis(&self) -> u32 {
+        bus::get::<f64>(&self.player, "Rate")
+            .filter(|rate| rate.is_finite() && *rate > 0.0)
+            .map_or(1000, |rate| {
+                (rate.clamp(0.05, 16.0) * 1000.0).round() as u32
+            })
+    }
+
+    fn can_call(&self, method: &str) -> bool {
+        match method {
+            "PlayPause" => self.flag(if self.playing() {
+                "CanPause"
+            } else {
+                "CanPlay"
+            }),
+            "Play" => self.flag("CanPlay"),
+            "Pause" => self.flag("CanPause"),
+            "Next" => self.flag("CanGoNext"),
+            "Previous" => self.flag("CanGoPrevious"),
+            _ => self.can_control(),
+        }
     }
 }
 
+fn track_fingerprint(metadata: &Properties) -> (Option<String>, Option<String>) {
+    let id = track_id(metadata).map(|path| path.to_string());
+    let title = bus::get::<String>(metadata, "xesam:title");
+    (id, title)
+}
+
+fn metadata_length(metadata: &Properties) -> Option<i64> {
+    bus::get::<i64>(metadata, "mpris:length")
+        .or_else(|| {
+            bus::get::<u64>(metadata, "mpris:length").and_then(|length| i64::try_from(length).ok())
+        })
+        .or_else(|| bus::get::<u32>(metadata, "mpris:length").map(i64::from))
+        .or_else(|| bus::get::<i32>(metadata, "mpris:length").map(i64::from))
+}
+
 fn track_id(metadata: &Properties) -> Option<ObjectPath<'static>> {
-    bus::get::<ObjectPath<'static>>(metadata, "mpris:trackid").or_else(|| {
-        bus::get::<String>(metadata, "mpris:trackid").and_then(|id| ObjectPath::try_from(id).ok())
-    })
+    bus::get::<ObjectPath<'static>>(metadata, "mpris:trackid")
+        .or_else(|| {
+            bus::get::<String>(metadata, "mpris:trackid")
+                .and_then(|id| ObjectPath::try_from(id).ok())
+        })
+        .filter(|path| path.as_str() != NO_TRACK)
 }
 
 type Changed = Rc<dyn Fn()>;
@@ -250,6 +327,14 @@ impl Players {
 
     /// Shows the player `name` from now on, while it is there.
     pub fn choose(&self, name: &str) {
+        let exists = self
+            .players
+            .borrow()
+            .iter()
+            .any(|player| player.name == name && player.has_track());
+        if !exists {
+            return;
+        }
         self.chosen.replace(Some(name.to_owned()));
         self.changed();
     }
@@ -271,10 +356,21 @@ impl Players {
             player: player.name.clone(),
             identity: resolved.identity.clone(),
             desktop_entry: resolved.desktop_entry,
+            track_id: metadata
+                .and_then(track_id)
+                .map(|path| cut(path.to_string()))
+                .unwrap_or_default(),
             title: cut(text("xesam:title").unwrap_or(resolved.identity)),
             artist: cut(metadata
                 .and_then(|metadata| bus::get::<Vec<String>>(metadata, "xesam:artist"))
-                .map(|artists| artists.join(", "))
+                .map(|artists| {
+                    artists
+                        .iter()
+                        .map(|artist| artist.trim())
+                        .filter(|artist| !artist.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
                 .unwrap_or_default()),
             art_url: text("mpris:artUrl")
                 .filter(|url| url.len() <= MAX_ART_URL_BYTES)
@@ -284,15 +380,9 @@ impl Players {
             can_play_pause: player.flag(if is_playing { "CanPause" } else { "CanPlay" }),
             can_go_next: player.flag("CanGoNext"),
             can_raise: bus::get(&player.application, "CanRaise").unwrap_or(false),
-            length: metadata
-                .and_then(|metadata| {
-                    bus::get::<i64>(metadata, "mpris:length").or_else(|| {
-                        bus::get::<u64>(metadata, "mpris:length")
-                            .and_then(|length| i64::try_from(length).ok())
-                    })
-                })
-                .unwrap_or(0),
+            length: player.length(),
             can_seek: player.flag("CanSeek"),
+            rate_millis: player.rate_millis(),
             shuffle: bus::get(&player.player, "Shuffle"),
             repeat: bus::get(&player.player, "LoopStatus"),
         })
@@ -305,20 +395,16 @@ impl Players {
             let players = self.players.borrow();
             (self.bus.get()?.clone(), self.front(&players)?.name.clone())
         };
-        let (position,): (OwnedValue,) = bus
-            .call_method(
-                Some(name.as_str()),
-                PATH,
-                Some(bus::PROPERTIES),
-                "Get",
-                &(PLAYER, "Position"),
-            )
-            .await
-            .ok()?
-            .body()
-            .deserialize()
-            .ok()?;
-        i64::try_from(position).ok()
+        let call = bus.call_method(
+            Some(name.as_str()),
+            PATH,
+            Some(bus::PROPERTIES),
+            "Get",
+            &(PLAYER, "Position"),
+        );
+        let reply = meridian_loop::within(DBUS_CALL_TIMEOUT, call).await?.ok()?;
+        let (position,): (OwnedValue,) = reply.body().deserialize().ok()?;
+        i64::try_from(position).ok().map(|pos| pos.max(0))
     }
 
     /// How many times a player has jumped in its track, which a position
@@ -327,21 +413,45 @@ impl Players {
         self.jumps.get()
     }
 
+    /// The most recent position reported by a `Seeked` signal for the shown
+    /// player, together with when it arrived.
+    pub fn seeked_position(&self) -> Option<(i64, Instant)> {
+        let players = self.players.borrow();
+        self.front(&players)?.seeked_position
+    }
+
     /// Takes the track of the player shown to `microseconds` into it.
     pub fn seek_to(&self, microseconds: i64) {
-        let track = {
+        let target = {
             let players = self.players.borrow();
-            self.front(&players)
-                .and_then(|player| bus::get::<Properties>(&player.player, "Metadata"))
-                .and_then(|metadata| track_id(&metadata))
+            self.front(&players).and_then(|player| {
+                if !player.flag("CanSeek") {
+                    return None;
+                }
+                let track = player.metadata().and_then(track_id)?;
+                let length = player.length();
+                let pos = if length > 0 {
+                    microseconds.clamp(0, length)
+                } else {
+                    microseconds.max(0)
+                };
+                Some((track, pos))
+            })
         };
-        if let Some(track) = track {
-            self.ask(PLAYER, "SetPosition", (track, microseconds.max(0)));
+        if let Some((track, pos)) = target {
+            self.ask(PLAYER, "SetPosition", (track, pos));
         }
     }
 
     /// Plays in a random order, or in order.
     pub fn set_shuffle(&self, shuffle: bool) {
+        let allowed = {
+            let players = self.players.borrow();
+            self.front(&players).is_some_and(Player::can_control)
+        };
+        if !allowed {
+            return;
+        }
         self.ask(
             bus::PROPERTIES,
             "Set",
@@ -351,6 +461,13 @@ impl Players {
 
     /// Repeats as `repeat` says: "None", "Track" or "Playlist".
     pub fn set_repeat(&self, repeat: &str) {
+        let allowed = {
+            let players = self.players.borrow();
+            self.front(&players).is_some_and(Player::can_control)
+        };
+        if !allowed {
+            return;
+        }
         self.ask(
             bus::PROPERTIES,
             "Set",
@@ -360,12 +477,28 @@ impl Players {
 
     /// Brings the player's window up.
     pub fn raise(&self) {
+        let allowed = {
+            let players = self.players.borrow();
+            self.front(&players)
+                .is_some_and(|player| bus::get(&player.application, "CanRaise").unwrap_or(false))
+        };
+        if !allowed {
+            return;
+        }
         self.ask(PREFIX, "Raise", ());
     }
 
     /// Asks the player shown to do what `method` of its player interface
     /// does: `PlayPause`, `Next`, `Previous`.
     pub fn call(&self, method: &str) {
+        let allowed = {
+            let players = self.players.borrow();
+            self.front(&players)
+                .is_some_and(|player| player.can_call(method))
+        };
+        if !allowed {
+            return;
+        }
         self.ask(PLAYER, method, ());
     }
 
@@ -382,17 +515,19 @@ impl Players {
         };
         let method = method.to_owned();
         meridian_loop::spawn(async move {
-            if let Err(error) = bus
-                .call_method(
-                    Some(name.as_str()),
-                    PATH,
-                    Some(interface),
-                    method.as_str(),
-                    &body,
-                )
-                .await
-            {
-                tracing::warn!("{interface} {method} failed: {error}");
+            let call = bus.call_method(
+                Some(name.as_str()),
+                PATH,
+                Some(interface),
+                method.as_str(),
+                &body,
+            );
+            match meridian_loop::within(DBUS_CALL_TIMEOUT, call).await {
+                Some(Ok(_)) => {}
+                Some(Err(error)) => {
+                    tracing::warn!("{interface} {method} on {name} failed: {error}");
+                }
+                None => tracing::warn!("{interface} {method} on {name} timed out"),
             }
         });
     }
@@ -510,6 +645,7 @@ impl Players {
             peer: identity::PeerInfo::default(),
             named: None,
             last_played: None,
+            seeked_position: None,
             kept: None,
             _following: following,
         });
@@ -577,6 +713,9 @@ impl Players {
     }
 
     fn remove(&self, name: &str) {
+        if self.chosen.borrow().as_deref() == Some(name) {
+            self.chosen.replace(None);
+        }
         let removed = {
             let mut players = self.players.borrow_mut();
             let before = players.len();
@@ -599,9 +738,80 @@ fn cut(mut text: String) -> String {
     text
 }
 
+struct InitialState {
+    application: Properties,
+    player: Properties,
+    application_cut: bus::Cut,
+    player_cut: bus::Cut,
+    jumps: u64,
+    seeked: Option<(i64, Instant)>,
+}
+
+async fn load_initial_properties(
+    bus: &Connection,
+    name: &str,
+    said: &mut (impl futures_util::Stream<Item = zbus::Message> + Unpin),
+) -> InitialState {
+    let (application_cut, player_cut) = (bus::Cut::default(), bus::Cut::default());
+    let mut jumps = 0;
+    let mut seeked = None;
+    let mut application = Properties::new();
+    if let Some(answer) = bus::draining(
+        meridian_loop::within(DBUS_CALL_TIMEOUT, bus::get_all(bus, name, PATH, PREFIX)),
+        said,
+        |signal| {
+            if let Some(Event::Seeked(pos)) = heard(&signal) {
+                jumps += 1;
+                if let Some(pos) = pos {
+                    seeked = Some((pos, Instant::now()));
+                }
+            }
+        },
+    )
+    .await
+    {
+        application_cut.answered(&answer);
+        application = bus::properties_in(answer, name, PATH, PREFIX);
+    } else {
+        tracing::debug!("{name} {PREFIX} GetAll timed out");
+    }
+    let player = if let Some(answer) = bus::draining(
+        meridian_loop::within(DBUS_CALL_TIMEOUT, bus::get_all(bus, name, PATH, PLAYER)),
+        said,
+        |signal| match heard(&signal) {
+            Some(Event::Changed(of, changed, invalidated))
+                if of == PREFIX && application_cut.passes(&signal) =>
+            {
+                take_in(&mut application, changed, &invalidated);
+            }
+            Some(Event::Seeked(pos)) => {
+                jumps += 1;
+                if let Some(pos) = pos {
+                    seeked = Some((pos, Instant::now()));
+                }
+            }
+            _ => {}
+        },
+    )
+    .await
+    {
+        player_cut.answered(&answer);
+        bus::properties_in(answer, name, PATH, PLAYER)
+    } else {
+        tracing::debug!("{name} {PLAYER} GetAll timed out");
+        Properties::new()
+    };
+    InitialState {
+        application,
+        player,
+        application_cut,
+        player_cut,
+        jumps,
+        seeked,
+    }
+}
+
 async fn follow(players: Weak<Players>, bus: Connection, name: String) {
-    // Only the player itself is heard: all players' objects are at one
-    // path.
     let mut said = match bus::signals_of(&bus, &name).await {
         Ok(said) => Box::pin(said),
         Err(error) => {
@@ -609,47 +819,19 @@ async fn follow(players: Weak<Players>, bus: Connection, name: String) {
             return;
         }
     };
-    // Each interface's changes are taken up from its own answer, and the
-    // application's go on while the player's are read.
-    let (application_cut, player_cut) = (bus::Cut::default(), bus::Cut::default());
-    let mut jumps = 0;
-    let answer = bus::draining(
-        bus::get_all(&bus, &name, PATH, PREFIX),
-        &mut said,
-        |signal| {
-            if let Some(Event::Seeked) = heard(&signal) {
-                jumps += 1;
-            }
-        },
-    )
-    .await;
-    application_cut.answered(&answer);
-    let mut application = bus::properties_in(answer, &name, PATH, PREFIX);
-    let answer = bus::draining(
-        bus::get_all(&bus, &name, PATH, PLAYER),
-        &mut said,
-        |signal| match heard(&signal) {
-            Some(Event::Changed(of, changed, invalidated))
-                if of == PREFIX && application_cut.passes(&signal) =>
-            {
-                take_in(&mut application, changed, &invalidated);
-            }
-            Some(Event::Seeked) => jumps += 1,
-            _ => {}
-        },
-    )
-    .await;
-    player_cut.answered(&answer);
-    let player = bus::properties_in(answer, &name, PATH, PLAYER);
+    let initial = load_initial_properties(&bus, &name, &mut said).await;
     let peer = lookup_peer(&bus, &name).await;
     let Some(followed) = players.upgrade() else {
         return;
     };
-    followed.jumps.set(followed.jumps.get() + jumps);
+    followed.jumps.set(followed.jumps.get() + initial.jumps);
     followed.update(&name, |followed| {
-        followed.application = application;
+        followed.application = initial.application;
         followed.peer = peer;
-        followed.told(player);
+        followed.told(initial.player);
+        if initial.seeked.is_some() {
+            followed.seeked_position = initial.seeked;
+        }
         if followed.playing() {
             followed.last_played = Some(Instant::now());
         }
@@ -666,8 +848,8 @@ async fn follow(players: Weak<Players>, bus: Connection, name: String) {
         match told {
             Event::Changed(of, changed, invalidated) => {
                 let cut = match of.as_str() {
-                    PLAYER => &player_cut,
-                    PREFIX => &application_cut,
+                    PLAYER => &initial.player_cut,
+                    PREFIX => &initial.application_cut,
                     _ => continue,
                 };
                 if !cut.passes(&signal) {
@@ -683,10 +865,13 @@ async fn follow(players: Weak<Players>, bus: Connection, name: String) {
                     }
                 });
             }
-            // A jump in the track, which the position asked for again tells.
-            Event::Seeked => {
+            Event::Seeked(position) => {
                 players.jumps.set(players.jumps.get() + 1);
-                players.changed();
+                players.update(&name, |player| {
+                    if let Some(pos) = position {
+                        player.seeked_position = Some((pos, Instant::now()));
+                    }
+                });
             }
         }
     }
@@ -698,7 +883,7 @@ async fn lookup_peer(bus: &Connection, name: &str) -> identity::PeerInfo {
         let proxy = zbus::fdo::DBusProxy::new(bus).await.ok()?;
         proxy.get_connection_unix_process_id(bus_name).await.ok()
     };
-    let Some(Some(pid)) = meridian_loop::within(PEER_LOOKUP_TIMEOUT, pid_lookup).await else {
+    let Some(Some(pid)) = meridian_loop::within(DBUS_CALL_TIMEOUT, pid_lookup).await else {
         return identity::PeerInfo::default();
     };
     meridian_loop::off_thread(move || identity::inspect_pid(pid))
@@ -708,7 +893,7 @@ async fn lookup_peer(bus: &Connection, name: &str) -> identity::PeerInfo {
 
 enum Event {
     Changed(String, Properties, Vec<String>),
-    Seeked,
+    Seeked(Option<i64>),
 }
 
 fn heard(signal: &zbus::Message) -> Option<Event> {
@@ -721,7 +906,10 @@ fn heard(signal: &zbus::Message) -> Option<Event> {
             let (of, changed, invalidated) = bus::body(signal)?;
             Some(Event::Changed(of, changed, invalidated))
         }
-        (PLAYER, "Seeked") => Some(Event::Seeked),
+        (PLAYER, "Seeked") => {
+            let position = bus::body::<(i64,)>(signal).map(|(pos,)| pos.max(0));
+            Some(Event::Seeked(position))
+        }
         _ => None,
     }
 }
