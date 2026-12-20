@@ -10,8 +10,8 @@ use std::io;
 
 use crate::{
     draw::{
-        circ, fill_class, folded, ground_shadow, inner_top_rim, num, optical_play_triangle,
-        rounded_star, rr, stop_color, subtle_contour_stroke, svg,
+        circ, fill_class, folded, inner_top_rim, num, optical_play_triangle, rounded_star, rr,
+        stop_color, subtle_contour_stroke, svg,
     },
     marks::{Ink, arc_band, capsule, circ_cw, gear, on_circle, rounded_poly},
     pixels,
@@ -558,14 +558,13 @@ pub fn emblems(ink: &Ink) -> Vec<(&'static str, String)> {
     ]
 }
 
-fn folder_shell(tones: &Tones, back: &str, front: &str, sheets: &str, shadow_rx: f64) -> String {
+fn folder_shell(tones: &Tones, back: &str, front: &str, sheets: &str) -> String {
     let deep_stop = stop_color(&tones.deep, Some(class::DEEP));
     let ink_stop = stop_color(&tones.ink, Some(class::INK));
     let light_stop = stop_color(&tones.light, Some(class::LIGHT));
     let defs = format!(
         r#"<defs><linearGradient id="fb" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" {deep_stop}/><stop offset="100%" {ink_stop}/></linearGradient><linearGradient id="fts" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" {light_stop} stop-opacity="0.52"/><stop offset="52%" {light_stop} stop-opacity="0"/></linearGradient><linearGradient id="fbs" x1="0" y1="0" x2="0" y2="1"><stop offset="58%" {deep_stop} stop-opacity="0"/><stop offset="100%" {deep_stop} stop-opacity="0.42"/></linearGradient><clipPath id="cb"><path d="{back}"/></clipPath><clipPath id="cf"><path d="{front}"/></clipPath></defs>"#,
     );
-    let shadow = ground_shadow("f", 32.0, 54.8, shadow_rx, 2.0, 0.16);
     let back_fill = format!(r#"<path d="{back}" fill="url(#fb)"/>"#);
     let back_rim = inner_top_rim("b", back, &tones.light, 0.28, 1.5, Some(class::LIGHT));
     let crease = format!(
@@ -580,19 +579,12 @@ fn folder_shell(tones: &Tones, back: &str, front: &str, sheets: &str, shadow_rx:
     let front_rim = inner_top_rim("f", front, &tones.pale, 0.34, 1.6, Some(class::PALE));
     let front_contour =
         subtle_contour_stroke("f", front, &tones.ink, 0.06, 0.24, 0.75, Some(class::INK));
-    defs + &shadow
-        + &back_fill
-        + &back_rim
-        + sheets
-        + &crease
-        + &front_fill
-        + &front_rim
-        + &front_contour
+    defs + &back_fill + &back_rim + sheets + &crease + &front_fill + &front_rim + &front_contour
 }
 
 fn folder(tones: &Tones) -> String {
     let front = rr(5.0, 20.0, 54.0, 34.0, 8.0);
-    folder_shell(tones, BACK_CLOSED, &front, "", 23.5)
+    folder_shell(tones, BACK_CLOSED, &front, "")
 }
 
 fn open(tones: &Tones) -> String {
@@ -612,7 +604,7 @@ fn open(tones: &Tones) -> String {
             0.65,
             Some(class::INK),
         );
-    folder_shell(tones, BACK_OPEN, FRONT_OPEN, &sheets, 21.5)
+    folder_shell(tones, BACK_OPEN, FRONT_OPEN, &sheets)
 }
 
 fn folder24_shell(tones: &Tones, back: &str, front: &str, sheets: &str) -> String {
@@ -666,7 +658,6 @@ fn trash_bin(full: bool) -> String {
          C19.9 57.2 18.1 55.5 17.9 53.2Z"
     );
     let lid_d = rr(12.0, 12.2, 40.0, 6.2, 3.1);
-    let shadow = ground_shadow("t", 32.0, 58.0, 17.0, 1.9, 0.18);
     let papers = if full {
         format!(
             r#"<g transform="translate(0 1.4)"><path d="M21 21L23.5 14.8L32 16.2L30.5 21.5Z" fill="{hi}" stroke="{base}" stroke-opacity="0.35" stroke-width="0.6"/><path d="M29.5 21L34.5 13.6L43.5 16.0L40.5 21.5Z" fill="{page}" stroke="{base}" stroke-opacity="0.35" stroke-width="0.6"/><path d="M36 21L41.5 15.8L46.5 18.8L44.5 21.5Z" fill="{light}"/></g>"#,
@@ -692,7 +683,7 @@ fn trash_bin(full: bool) -> String {
     } else {
         lid_inner
     };
-    trash_defs() + &shadow + &papers + &body + &lid
+    trash_defs() + &papers + &body + &lid
 }
 
 fn trash() -> String {

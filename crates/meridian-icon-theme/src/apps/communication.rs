@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use super::{AliasGroup, AppIcon, dgrad, satin_shape, silver_metal, vgrad, vgrad3};
 use crate::{
-    draw::{circ, f2, fill, ground_shadow, inner_top_rim, line, rr, subtle_contour_stroke},
+    draw::{circ, f2, fill, inner_top_rim, line, rr, subtle_contour_stroke},
     marks::{arc_band, capsule, on_circle, rounded_poly},
     tones::{Tones, graphite as gr},
 };
@@ -263,12 +263,11 @@ fn slack_drop(x: f64, y: f64, size: f64, sharp_corner: u8) -> String {
 
 fn discord_mascot(tones: &Tones) -> String {
     const BODY: &str = "M19 12.2C23.5 11.4 27.8 11.4 32 11.8C36.2 11.4 40.5 11.4 45 12.2C48.8 12.9 51.8 14.5 53.5 16.5C56.2 22.8 57.6 30.2 57.8 38.4C57.9 42 56.2 45.2 53 47.4C49.4 49.8 45.6 51.2 41.4 52.2C40.5 52.4 39.6 51.9 39.2 51.1L37.8 48.2C35.9 48.7 34 49 32 49C30 49 28.1 48.7 26.2 48.2L24.8 51.1C24.4 51.9 23.5 52.4 22.6 52.2C18.4 51.2 14.6 49.8 11 47.4C7.8 45.2 6.1 42 6.2 38.4C6.4 30.2 7.8 22.8 10.5 16.5C12.2 14.5 15.2 12.9 19 12.2Z";
-    let shadow = ground_shadow("dc", 32.0, 54.5, 21.0, 2.0, 0.22);
     let shell = satin_shape("dc", BODY, &tones.light, &tones.deep, &tones.ink);
     let eye_grad = vgrad("dce", "#ffffff", &tones.pale);
     let ink = &tones.ink;
     format!(
-        r#"{shadow}{shell}{eye_grad}<path d="M18.8 43.2C23.0 45.4 27.4 46.4 32 46.4C36.6 46.4 41.0 45.4 45.2 43.2" fill="none" stroke="{ink}" stroke-opacity="0.22" stroke-width="1.6" stroke-linecap="round"/><g fill="{ink}" opacity="0.24" transform="translate(0 1.2)"><ellipse cx="23.2" cy="34.2" rx="4.4" ry="5.1"/><ellipse cx="40.8" cy="34.2" rx="4.4" ry="5.1"/></g><ellipse cx="23.2" cy="34.2" rx="4.4" ry="5.1" fill="url(#dce)"/><ellipse cx="40.8" cy="34.2" rx="4.4" ry="5.1" fill="url(#dce)"/>"#
+        r#"{shell}{eye_grad}<path d="M18.8 43.2C23.0 45.4 27.4 46.4 32 46.4C36.6 46.4 41.0 45.4 45.2 43.2" fill="none" stroke="{ink}" stroke-opacity="0.22" stroke-width="1.6" stroke-linecap="round"/><g fill="{ink}" opacity="0.24" transform="translate(0 1.2)"><ellipse cx="23.2" cy="34.2" rx="4.4" ry="5.1"/><ellipse cx="40.8" cy="34.2" rx="4.4" ry="5.1"/></g><ellipse cx="23.2" cy="34.2" rx="4.4" ry="5.1" fill="url(#dce)"/><ellipse cx="40.8" cy="34.2" rx="4.4" ry="5.1" fill="url(#dce)"/>"#
     )
 }
 
@@ -287,7 +286,6 @@ fn vesktop() -> String {
     let green = Tones::app("green");
     let blue = Tones::app("blue");
     let violet = Tones::app("violet");
-    let shadow = ground_shadow("vk", 32.0, 58.6, 20.5, 1.9, 0.22);
     let card = rr(6.0, 6.0, 52.0, 52.0, 11.0);
     let rim = inner_top_rim("vkr", &card, "#ffffff", 0.40, 1.6, None);
     let contour = subtle_contour_stroke("vkk", &card, gr::INK, 0.12, 0.30, 0.75, None);
@@ -315,7 +313,7 @@ fn vesktop() -> String {
         );
     }
     format!(
-        r#"{sheen}{white_grad}{rose_grad}{shadow}<g clip-path="url(#vkc)">{stripes}<path d="{card}" fill="url(#vks)"/></g>{rim}{contour}<g opacity="0.24" transform="translate(0 1.5)"><path d="{V_SHAPE}" fill="{ink}" stroke="{ink}" stroke-width="5" stroke-linejoin="round"/><path d="{C_CURVE}" fill="{ink}" stroke="{ink}" stroke-width="5" stroke-linejoin="round"/></g><path d="{V_SHAPE}" fill="none" stroke="{ink}" stroke-width="5" stroke-linejoin="round"/><path d="{V_SHAPE}" fill="url(#vkv)"/><path d="{C_CURVE}" fill="{ink}" opacity="0.20" transform="translate(-0.8 1.0)"/><path d="{C_CURVE}" fill="none" stroke="{ink}" stroke-width="5" stroke-linejoin="round"/><path d="{C_CURVE}" fill="url(#vkp)"/>"#,
+        r#"{sheen}{white_grad}{rose_grad}<g clip-path="url(#vkc)">{stripes}<path d="{card}" fill="url(#vks)"/></g>{rim}{contour}<g opacity="0.24" transform="translate(0 1.5)"><path d="{V_SHAPE}" fill="{ink}" stroke="{ink}" stroke-width="5" stroke-linejoin="round"/><path d="{C_CURVE}" fill="{ink}" stroke="{ink}" stroke-width="5" stroke-linejoin="round"/></g><path d="{V_SHAPE}" fill="none" stroke="{ink}" stroke-width="5" stroke-linejoin="round"/><path d="{V_SHAPE}" fill="url(#vkv)"/><path d="{C_CURVE}" fill="{ink}" opacity="0.20" transform="translate(-0.8 1.0)"/><path d="{C_CURVE}" fill="none" stroke="{ink}" stroke-width="5" stroke-linejoin="round"/><path d="{C_CURVE}" fill="url(#vkp)"/>"#,
         ink = gr::INK,
     )
 }
@@ -326,20 +324,18 @@ fn telegram() -> String {
         "M43.0 22.8L25.8 36.0L25.4 43.2C25.4 43.8 26.1 44.1 26.6 43.7L31.4 39.8L28.8 37.8Z";
     const CREASE: &str = "M25.8 36.0L31.4 39.8L26.0 43.7Z";
     let blue = Tones::app("blue");
-    let shadow = ground_shadow("tg", 32.0, 58.5, 19.0, 2.0, 0.22);
     let disc = circ(32.0, 32.0, 25.5);
     let body = satin_shape("tg", &disc, &blue.light, &blue.deep, &blue.ink);
     let wing_grad = vgrad("tgw", "#ffffff", &blue.pale);
     let fold_grad = vgrad("tgf", &blue.fold, &blue.light);
     let (ink, base) = (&blue.ink, &blue.base);
     format!(
-        r##"{shadow}{body}{wing_grad}{fold_grad}<path d="{PLANE}" fill="{ink}" opacity="0.24" transform="translate(0 1.4)"/><path d="{PLANE}" fill="url(#tgw)"/><path d="{FOLD}" fill="url(#tgf)"/><path d="{CREASE}" fill="{base}" opacity="0.52"/><path d="M26.2 35.8L42.8 23.0" fill="none" stroke="#ffffff" stroke-opacity="0.65" stroke-width="0.9" stroke-linecap="round"/>"##
+        r##"{body}{wing_grad}{fold_grad}<path d="{PLANE}" fill="{ink}" opacity="0.24" transform="translate(0 1.4)"/><path d="{PLANE}" fill="url(#tgw)"/><path d="{FOLD}" fill="url(#tgf)"/><path d="{CREASE}" fill="{base}" opacity="0.52"/><path d="M26.2 35.8L42.8 23.0" fill="none" stroke="#ffffff" stroke-opacity="0.65" stroke-width="0.9" stroke-linecap="round"/>"##
     )
 }
 
 fn signal_desktop() -> String {
     let blue = Tones::app("blue");
-    let shadow = ground_shadow("sg", 32.0, 58.5, 19.0, 2.0, 0.22);
     let mut halo = String::new();
     for step in 0..9 {
         let start = 158.0 + f64::from(step) * 37.0;
@@ -355,7 +351,7 @@ fn signal_desktop() -> String {
     let bubble_svg = satin_shape("sgb", &bubble, &blue.light, &blue.deep, &blue.ink);
     let gloss = arc_band(32.0, 32.0, 14.5, 1.8, 206.0, 262.0);
     format!(
-        r##"{shadow}{halo_grad}<path d="{halo}" fill="url(#sgh)"/>{halo_contour}{bubble_svg}<path d="{gloss}" fill="#ffffff" opacity="0.24"/>"##
+        r##"{halo_grad}<path d="{halo}" fill="url(#sgh)"/>{halo_contour}{bubble_svg}<path d="{gloss}" fill="#ffffff" opacity="0.24"/>"##
     )
 }
 
@@ -367,13 +363,12 @@ fn element_desktop() -> String {
         "M28.5 40.7A12.2 12.2 0 0 1 16.3 28.5",
     );
     let green = Tones::app("green");
-    let shadow = ground_shadow("el", 32.0, 58.5, 19.0, 2.0, 0.22);
     let disc = circ(32.0, 32.0, 25.5);
     let body = satin_shape("el", &disc, &green.light, &green.deep, &green.ink);
     let arm_grad = vgrad("ela", "#ffffff", &green.pale);
     let ink = &green.ink;
     format!(
-        r#"{shadow}{body}{arm_grad}<path d="{ARCS}" fill="none" stroke="{ink}" stroke-opacity="0.24" stroke-width="3.6" stroke-linecap="round" transform="translate(0 1.2)"/><path d="{ARCS}" fill="none" stroke="url(#ela)" stroke-width="3.6" stroke-linecap="round"/>"#
+        r#"{body}{arm_grad}<path d="{ARCS}" fill="none" stroke="{ink}" stroke-opacity="0.24" stroke-width="3.6" stroke-linecap="round" transform="translate(0 1.2)"/><path d="{ARCS}" fill="none" stroke="url(#ela)" stroke-width="3.6" stroke-linecap="round"/>"#
     )
 }
 
@@ -382,7 +377,6 @@ fn slack() -> String {
     let green = Tones::app("green");
     let amber = Tones::app("amber");
     let pink = Tones::app("pink");
-    let shadow = ground_shadow("sl", 32.0, 58.0, 19.0, 2.0, 0.20);
     let parts = [
         ("sb1", rr(8.5, 20.8, 21.9, 9.6, 4.8), &blue),
         ("sb2", slack_drop(20.8, 8.5, 9.6, 2), &blue),
@@ -403,7 +397,7 @@ fn slack() -> String {
             &tones.ink,
         ));
     }
-    format!(r#"{shadow}<g transform="translate(32 32) scale(1.06) translate(-32 -32)">{body}</g>"#)
+    format!(r#"<g transform="translate(32 32) scale(1.06) translate(-32 -32)">{body}</g>"#)
 }
 
 const TB_BACK_WING: &str = concat!(
@@ -494,7 +488,6 @@ const TB_EYE: &str = concat!(
 
 fn thunderbird() -> String {
     let blue = Tones::app("blue");
-    let shadow = ground_shadow("tb", 32.0, 58.2, 19.0, 2.0, 0.22);
     let env = rr(18.6, 20.8, 27.0, 24.8, 8.8);
     let back_grad = vgrad("tbbw", &blue.base, &blue.deep);
     let back_rim = inner_top_rim("tbbw", TB_BACK_WING, &blue.pale, 0.36, 1.2, None);
@@ -508,7 +501,7 @@ fn thunderbird() -> String {
     let bird_out = subtle_contour_stroke("tbb", TB_BIRD, &blue.ink, 0.10, 0.28, 0.75, None);
     let (ink, deep, base, light) = (&blue.ink, &blue.deep, &blue.base, &blue.light);
     format!(
-        r##"<defs><clipPath id="tbbwc"><path d="{TB_BACK_WING}"/></clipPath><clipPath id="tbec"><path d="{env}"/></clipPath><clipPath id="tbbc"><path d="{TB_BIRD}"/></clipPath></defs>{shadow}{back_grad}{env_grad}{bird_grad}{ribbon_grad}{wing_grad}{crown_grad}<path d="{TB_BACK_WING}" fill="url(#tbbw)"/><g clip-path="url(#tbbwc)"><path d="{TB_BACK_SHEEN}" fill="{light}" opacity="0.48"/><path d="{env}" fill="{ink}" opacity="0.18" transform="translate(-0.8 0.4)"/><path d="{TB_BIRD}" fill="{ink}" opacity="0.28" transform="translate(0.8 -0.4)"/></g>{back_rim}{back_out}<g clip-path="url(#tbec)"><path d="{env}" fill="url(#tbenv)"/><path d="M20.2 42.8L28.4 32.4M43.4 42.8L35.2 32.4" fill="none" stroke="{light}" stroke-opacity="0.60" stroke-width="1.15" stroke-linecap="round"/><path d="M19.0 24.4L30.6 34.8Q31.8 35.8 33.0 34.8L44.6 24.4" fill="none" stroke="{ink}" stroke-opacity="0.13" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" transform="translate(0 1.0)"/><path d="M18.6 20.8L45.6 20.8L44.6 24.0L33.0 34.4Q31.8 35.4 30.6 34.4L19.0 24.0Z" fill="#ffffff" opacity="0.98"/><path d="M19.0 24.0L30.6 34.4Q31.8 35.4 33.0 34.4L44.6 24.0" fill="none" stroke="{base}" stroke-opacity="0.92" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="{TB_BIRD}" fill="{ink}" opacity="0.18" transform="translate(0.4 0.8)"/></g><path d="{TB_BIRD}" fill="url(#tbb)"/><g clip-path="url(#tbbc)"><path d="{TB_RIBBON}" fill="url(#tbr)" opacity="0.62"/><path d="{TB_WING_HI}" fill="url(#tbw)" opacity="0.62"/><path d="{TB_CROWN_HI}" fill="url(#tbc)" opacity="0.42"/><path d="{TB_WINGLET_HI}" fill="#ffffff" opacity="0.28"/></g>{bird_rim}{bird_out}<path d="{TB_EYE}" fill="{deep}" opacity="0.24" transform="translate(0 0.4)"/><path d="{TB_EYE}" fill="{ink}"/><circle cx="31.5" cy="14.3" r="0.6" fill="#ffffff" opacity="0.96"/>"##
+        r##"<defs><clipPath id="tbbwc"><path d="{TB_BACK_WING}"/></clipPath><clipPath id="tbec"><path d="{env}"/></clipPath><clipPath id="tbbc"><path d="{TB_BIRD}"/></clipPath></defs>{back_grad}{env_grad}{bird_grad}{ribbon_grad}{wing_grad}{crown_grad}<path d="{TB_BACK_WING}" fill="url(#tbbw)"/><g clip-path="url(#tbbwc)"><path d="{TB_BACK_SHEEN}" fill="{light}" opacity="0.48"/><path d="{env}" fill="{ink}" opacity="0.18" transform="translate(-0.8 0.4)"/><path d="{TB_BIRD}" fill="{ink}" opacity="0.28" transform="translate(0.8 -0.4)"/></g>{back_rim}{back_out}<g clip-path="url(#tbec)"><path d="{env}" fill="url(#tbenv)"/><path d="M20.2 42.8L28.4 32.4M43.4 42.8L35.2 32.4" fill="none" stroke="{light}" stroke-opacity="0.60" stroke-width="1.15" stroke-linecap="round"/><path d="M19.0 24.4L30.6 34.8Q31.8 35.8 33.0 34.8L44.6 24.4" fill="none" stroke="{ink}" stroke-opacity="0.13" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" transform="translate(0 1.0)"/><path d="M18.6 20.8L45.6 20.8L44.6 24.0L33.0 34.4Q31.8 35.4 30.6 34.4L19.0 24.0Z" fill="#ffffff" opacity="0.98"/><path d="M19.0 24.0L30.6 34.4Q31.8 35.4 33.0 34.4L44.6 24.0" fill="none" stroke="{base}" stroke-opacity="0.92" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="{TB_BIRD}" fill="{ink}" opacity="0.18" transform="translate(0.4 0.8)"/></g><path d="{TB_BIRD}" fill="url(#tbb)"/><g clip-path="url(#tbbc)"><path d="{TB_RIBBON}" fill="url(#tbr)" opacity="0.62"/><path d="{TB_WING_HI}" fill="url(#tbw)" opacity="0.62"/><path d="{TB_CROWN_HI}" fill="url(#tbc)" opacity="0.42"/><path d="{TB_WINGLET_HI}" fill="#ffffff" opacity="0.28"/></g>{bird_rim}{bird_out}<path d="{TB_EYE}" fill="{deep}" opacity="0.24" transform="translate(0 0.4)"/><path d="{TB_EYE}" fill="{ink}"/><circle cx="31.5" cy="14.3" r="0.6" fill="#ffffff" opacity="0.96"/>"##
     )
 }
 
@@ -559,7 +552,6 @@ const BB_CORE_GLOW: &str = concat!(
 fn betterbird() -> String {
     let orange = Tones::app("orange");
     let amber = Tones::app("amber");
-    let shadow = ground_shadow("bb", 32.0, 58.5, 19.0, 2.0, 0.22);
     let medallion = circ(32.0, 32.0, 25.5);
     let dish = circ(32.0, 32.0, 22.4);
     let silver = silver_metal("bbm");
@@ -573,7 +565,7 @@ fn betterbird() -> String {
     let glow_grad = vgrad("bbg", &amber.pale, &amber.light);
     let (gr_ink, gr_deep, orange_ink) = (gr::INK, gr::DEEP, &orange.ink);
     format!(
-        r#"<defs><clipPath id="bbmc"><path d="{medallion}"/></clipPath><clipPath id="bbfc"><path d="{BB_PHOENIX}"/></clipPath></defs>{shadow}{silver}{dish_grad}{phoenix_grad}{glow_grad}<path d="{medallion}" fill="url(#bbm)"/>{med_rim}<path d="{dish}" fill="url(#bbd)" opacity="0.65"/><path d="{dish}" fill="none" stroke="{gr_deep}" stroke-opacity="0.22" stroke-width="0.9"/>{med_contour}<g transform="translate(32 32) scale(0.84) translate(-32 -32)"><path d="{BB_PHOENIX}" fill="{gr_ink}" opacity="0.20" transform="translate(0 1.4)"/><g clip-path="url(#bbfc)"><path d="{BB_PHOENIX}" fill="url(#bbf)"/><path d="{BB_CORE_GLOW}" fill="url(#bbg)" opacity="0.56"/></g>{phoenix_rim}{phoenix_contour}<circle cx="33.2" cy="19.2" r="0.9" fill="{orange_ink}"/></g>"#
+        r#"<defs><clipPath id="bbmc"><path d="{medallion}"/></clipPath><clipPath id="bbfc"><path d="{BB_PHOENIX}"/></clipPath></defs>{silver}{dish_grad}{phoenix_grad}{glow_grad}<path d="{medallion}" fill="url(#bbm)"/>{med_rim}<path d="{dish}" fill="url(#bbd)" opacity="0.65"/><path d="{dish}" fill="none" stroke="{gr_deep}" stroke-opacity="0.22" stroke-width="0.9"/>{med_contour}<g transform="translate(32 32) scale(0.84) translate(-32 -32)"><path d="{BB_PHOENIX}" fill="{gr_ink}" opacity="0.20" transform="translate(0 1.4)"/><g clip-path="url(#bbfc)"><path d="{BB_PHOENIX}" fill="url(#bbf)"/><path d="{BB_CORE_GLOW}" fill="url(#bbg)" opacity="0.56"/></g>{phoenix_rim}{phoenix_contour}<circle cx="33.2" cy="19.2" r="0.9" fill="{orange_ink}"/></g>"#
     )
 }
 
@@ -581,7 +573,6 @@ fn internet_mail() -> String {
     const FLAP: &str =
         "M6 15.6C6 13.4 7.7 12 9.8 12H54.2C56.3 12 58 13.4 58 15.6L33.8 35.2Q32 36.7 30.2 35.2Z";
     let blue = Tones::app("blue");
-    let shadow = ground_shadow("im", 32.0, 55.2, 23.0, 2.0, 0.22);
     let env = rr(6.0, 12.0, 52.0, 40.0, 6.0);
     let sheet = rr(11.5, 15.8, 41.0, 23.0, 3.0);
     let env_grad = vgrad("ime", &blue.light, &blue.deep);
@@ -591,7 +582,7 @@ fn internet_mail() -> String {
     let contour = subtle_contour_stroke("im", &env, &blue.ink, 0.10, 0.28, 0.75, None);
     let (ink, deep, fold) = (&blue.ink, &blue.deep, &blue.fold);
     format!(
-        r#"<defs><clipPath id="imc"><path d="{env}"/></clipPath></defs>{shadow}{env_grad}{sheet_grad}{flap_grad}<g clip-path="url(#imc)"><path d="{env}" fill="url(#ime)"/><path d="M6 52L27.5 31.5H36.5L58 52Z" fill="{deep}" opacity="0.34"/><path d="{sheet}" fill="url(#ims)"/><path d="{}" fill="{fold}" opacity="0.72"/><path d="{FLAP}" fill="{ink}" opacity="0.25" transform="translate(0 2.0)"/><path d="{FLAP}" fill="url(#imf)"/></g>{rim}{contour}"#,
+        r#"<defs><clipPath id="imc"><path d="{env}"/></clipPath></defs>{env_grad}{sheet_grad}{flap_grad}<g clip-path="url(#imc)"><path d="{env}" fill="url(#ime)"/><path d="M6 52L27.5 31.5H36.5L58 52Z" fill="{deep}" opacity="0.34"/><path d="{sheet}" fill="url(#ims)"/><path d="{}" fill="{fold}" opacity="0.72"/><path d="{FLAP}" fill="{ink}" opacity="0.25" transform="translate(0 2.0)"/><path d="{FLAP}" fill="url(#imf)"/></g>{rim}{contour}"#,
         rr(17.0, 20.5, 22.0, 2.4, 1.2)
     )
 }
@@ -607,20 +598,18 @@ const PM_FOLD: &str = "M6.5 10.0L32.0 28.6L26.8 33.2Q25.0 34.8 23.2 33.2L6.5 19.
 
 fn proton_mail() -> String {
     let violet = Tones::app("violet");
-    let shadow = ground_shadow("pm", 32.0, 56.0, 22.0, 2.0, 0.22);
     let body_grad = vgrad("pmb", &violet.light, &violet.base);
     let pillar_grad = vgrad("pmp", &violet.pale, &violet.light);
     let fold_grad = vgrad("pmf", &violet.pale, &violet.light);
     let rim = inner_top_rim("pm", PM_OUTER, "#ffffff", 0.24, 1.2, None);
     let contour = subtle_contour_stroke("pm", PM_OUTER, &violet.ink, 0.10, 0.26, 0.75, None);
     format!(
-        r#"<defs><clipPath id="pmc"><path d="{PM_OUTER}"/></clipPath></defs>{shadow}{body_grad}{pillar_grad}{fold_grad}<g clip-path="url(#pmc)"><path d="{PM_OUTER}" fill="url(#pmb)"/><path d="{PM_FOLD}" fill="url(#pmf)"/><path d="{PM_PILLAR}" fill="url(#pmp)"/></g>{rim}{contour}"#
+        r#"<defs><clipPath id="pmc"><path d="{PM_OUTER}"/></clipPath></defs>{body_grad}{pillar_grad}{fold_grad}<g clip-path="url(#pmc)"><path d="{PM_OUTER}" fill="url(#pmb)"/><path d="{PM_FOLD}" fill="url(#pmf)"/><path d="{PM_PILLAR}" fill="url(#pmp)"/></g>{rim}{contour}"#
     )
 }
 
 fn zoom() -> String {
     let blue = Tones::app("blue");
-    let shadow = ground_shadow("zm", 32.0, 52.5, 22.0, 2.0, 0.22);
     let body = rr(6.0, 15.0, 34.0, 34.0, 8.5);
     let hood = rounded_poly(
         &[(41.8, 25.0), (57.8, 17.5), (57.8, 46.5), (41.8, 39.0)],
@@ -633,14 +622,13 @@ fn zoom() -> String {
     let ring_grad = vgrad("zmr", "#ffffff", &blue.pale);
     let (ink, deep) = (&blue.ink, &blue.deep);
     format!(
-        r##"{shadow}{hood_svg}{body_svg}{ring_grad}<path d="{lens_ring}" fill="{ink}" opacity="0.24" transform="translate(0 1.2)"/><path d="{lens_ring}" fill="url(#zmr)" opacity="0.88"/><path d="{lens_core}" fill="{deep}" opacity="0.55"/><circle cx="20.6" cy="29.6" r="1.8" fill="#ffffff" opacity="0.65"/>"##
+        r##"{hood_svg}{body_svg}{ring_grad}<path d="{lens_ring}" fill="{ink}" opacity="0.24" transform="translate(0 1.2)"/><path d="{lens_ring}" fill="url(#zmr)" opacity="0.88"/><path d="{lens_core}" fill="{deep}" opacity="0.55"/><circle cx="20.6" cy="29.6" r="1.8" fill="#ffffff" opacity="0.65"/>"##
     )
 }
 
 fn teams_for_linux() -> String {
     let violet = Tones::app("violet");
     let teal = Tones::app("teal");
-    let shadow = ground_shadow("tm", 32.0, 54.5, 22.0, 2.0, 0.22);
     let back_head = circ(49.8, 21.6, 5.2);
     let back_body = rr(42.2, 28.2, 15.8, 19.2, 6.2);
     let mid_head = circ(35.0, 18.6, 7.0);
@@ -656,13 +644,12 @@ fn teams_for_linux() -> String {
         + &satin_shape("tmm2", &mid_body, &violet.light, &violet.deep, violet_ink);
     let front = satin_shape("tmc", &card, &violet.base, violet_ink, violet_ink);
     format!(
-        r#"<defs><clipPath id="tmcb"><path d="{back_body}"/></clipPath><clipPath id="tmcm"><path d="{mid_head}{mid_body}"/></clipPath></defs>{shadow}{back}<g clip-path="url(#tmcb)"><path d="{mid_body}" fill="{teal_ink}" opacity="0.22" transform="translate(1.6 1.0)"/></g>{mid}<g clip-path="url(#tmcm)"><path d="{card}" fill="{violet_ink}" opacity="0.30" transform="translate(1.8 1.6)"/></g>{front}{t_grad}<path d="{t_top}{t_stem}" fill="{violet_ink}" opacity="0.26" transform="translate(0 1.0)"/><path d="{t_top}{t_stem}" fill="url(#tmt)"/>"#
+        r#"<defs><clipPath id="tmcb"><path d="{back_body}"/></clipPath><clipPath id="tmcm"><path d="{mid_head}{mid_body}"/></clipPath></defs>{back}<g clip-path="url(#tmcb)"><path d="{mid_body}" fill="{teal_ink}" opacity="0.22" transform="translate(1.6 1.0)"/></g>{mid}<g clip-path="url(#tmcm)"><path d="{card}" fill="{violet_ink}" opacity="0.30" transform="translate(1.8 1.6)"/></g>{front}{t_grad}<path d="{t_top}{t_stem}" fill="{violet_ink}" opacity="0.26" transform="translate(0 1.0)"/><path d="{t_top}{t_stem}" fill="url(#tmt)"/>"#
     )
 }
 
 fn whatsapp() -> String {
     let green = Tones::app("green");
-    let shadow = ground_shadow("wa", 32.0, 58.5, 19.0, 2.0, 0.22);
     let bubble = round_bubble(32.5, 31.5, 24.2, (8.0, 56.0), 154.0, 116.0);
     let body = satin_shape("wa", &bubble, &green.light, &green.deep, &green.ink);
     let inner_ring = round_bubble(32.5, 31.5, 20.2, (12.2, 51.8), 154.0, 116.0);
@@ -670,7 +657,7 @@ fn whatsapp() -> String {
     let phone_grad = vgrad("wap", "#ffffff", &green.pale);
     let ink = &green.ink;
     format!(
-        r##"{shadow}{body}{phone_grad}<path d="{inner_ring}" fill="none" stroke="#ffffff" stroke-opacity="0.24" stroke-width="1.3"/><path d="{phone}" fill="{ink}" opacity="0.24" transform="translate(0 1.2)"/><path d="{phone}" fill="url(#wap)"/>"##
+        r##"{body}{phone_grad}<path d="{inner_ring}" fill="none" stroke="#ffffff" stroke-opacity="0.24" stroke-width="1.3"/><path d="{phone}" fill="{ink}" opacity="0.24" transform="translate(0 1.2)"/><path d="{phone}" fill="url(#wap)"/>"##
     )
 }
 
@@ -683,7 +670,6 @@ fn viber() -> String {
         "C8.4 13.0 16.2 6.8 32.0 6.8Z",
     );
     let violet = Tones::app("violet");
-    let shadow = ground_shadow("vb", 32.0, 58.4, 17.5, 2.0, 0.22);
     let body = vgrad3("vb", &violet.light, &violet.base, &violet.deep)
         + &format!(r#"<path d="{BUBBLE}" fill="url(#vb)"/>"#)
         + &inner_top_rim("vb", BUBBLE, "#ffffff", 0.38, 1.5, None)
@@ -694,14 +680,13 @@ fn viber() -> String {
     let glyph_grad = vgrad("vbg", "#ffffff", &violet.pale);
     let ink = &violet.ink;
     format!(
-        r#"{shadow}{body}{glyph_grad}<path d="{phone}{w1}{w2}" fill="{ink}" opacity="0.22" transform="translate(0 1.2)"/><path d="{phone}{w1}{w2}" fill="url(#vbg)"/>"#
+        r#"{body}{glyph_grad}<path d="{phone}{w1}{w2}" fill="{ink}" opacity="0.22" transform="translate(0 1.2)"/><path d="{phone}{w1}{w2}" fill="url(#vbg)"/>"#
     )
 }
 
 fn hexchat() -> String {
     let amber = Tones::app("amber");
     let orange = Tones::app("orange");
-    let shadow = ground_shadow("hx", 32.0, 56.5, 19.0, 2.0, 0.22);
     let hex_pts = |radius: f64| {
         [
             on_circle(32.0, 32.0, radius, 0.0),
@@ -729,7 +714,7 @@ fn hexchat() -> String {
         subtle_contour_stroke("hxr", &outer_hex, &orange.deep, 0.10, 0.28, 0.75, None);
     let (base, deep) = (&orange.base, &orange.deep);
     format!(
-        r#"<defs><clipPath id="hxco"><path d="{outer_hex}"/></clipPath><clipPath id="hxci"><path d="{inner_hex}"/></clipPath></defs>{shadow}{plate_grad}{frame_grad}{gloss_grad}<path d="{inner_hex}" fill="url(#hxp)"/><g clip-path="url(#hxci)"><path d="{back_bar}{front_bar}" fill="{deep}" opacity="0.16" transform="translate(0 1.0)"/><path d="{inner_hex}" fill="none" stroke="{base}" stroke-opacity="0.18" stroke-width="1.6" transform="translate(0 0.8)"/></g><g clip-path="url(#hxco)"><path d="{back_bar}{front_bar}" fill="url(#hxo)"/><path d="{front_bar}" fill="url(#hxf)" opacity="0.26"/></g><path d="{outer_hex}{inner_hex}" fill="url(#hxo)" fill-rule="evenodd"/>{ring_rim}{ring_contour}"#
+        r#"<defs><clipPath id="hxco"><path d="{outer_hex}"/></clipPath><clipPath id="hxci"><path d="{inner_hex}"/></clipPath></defs>{plate_grad}{frame_grad}{gloss_grad}<path d="{inner_hex}" fill="url(#hxp)"/><g clip-path="url(#hxci)"><path d="{back_bar}{front_bar}" fill="{deep}" opacity="0.16" transform="translate(0 1.0)"/><path d="{inner_hex}" fill="none" stroke="{base}" stroke-opacity="0.18" stroke-width="1.6" transform="translate(0 0.8)"/></g><g clip-path="url(#hxco)"><path d="{back_bar}{front_bar}" fill="url(#hxo)"/><path d="{front_bar}" fill="url(#hxf)" opacity="0.26"/></g><path d="{outer_hex}{inner_hex}" fill="url(#hxo)" fill-rule="evenodd"/>{ring_rim}{ring_contour}"#
     )
 }
 
@@ -757,25 +742,23 @@ fn fractal() -> String {
     );
     let teal = Tones::app("teal");
     let blue = Tones::app("blue");
-    let shadow = ground_shadow("fr", 32.0, 58.0, 20.5, 2.0, 0.22);
     let grad = dgrad("fr", &teal.light, &blue.base);
     let rim = inner_top_rim("fr", BUBBLE, "#ffffff", 0.36, 1.5, None);
     let contour = subtle_contour_stroke("fr", BUBBLE, &blue.ink, 0.10, 0.28, 0.75, None);
     let spiral_grad = vgrad("frs", "#ffffff", &teal.pale);
     let ink = &blue.ink;
     format!(
-        r#"{shadow}{grad}<path d="{BUBBLE}" fill="url(#fr)"/>{rim}{contour}{spiral_grad}<path d="{SPIRAL}" fill="none" stroke="{ink}" stroke-opacity="0.26" stroke-width="3.6" stroke-linecap="round" transform="translate(0 1.2)"/><path d="{SPIRAL}" fill="none" stroke="url(#frs)" stroke-width="3.6" stroke-linecap="round"/><circle cx="31.5" cy="30.6" r="1.9" fill="{ink}" opacity="0.22"/><circle cx="31.5" cy="29.8" r="1.9" fill="url(#frs)"/>"#
+        r#"{grad}<path d="{BUBBLE}" fill="url(#fr)"/>{rim}{contour}{spiral_grad}<path d="{SPIRAL}" fill="none" stroke="{ink}" stroke-opacity="0.26" stroke-width="3.6" stroke-linecap="round" transform="translate(0 1.2)"/><path d="{SPIRAL}" fill="none" stroke="url(#frs)" stroke-width="3.6" stroke-linecap="round"/><circle cx="31.5" cy="30.6" r="1.9" fill="{ink}" opacity="0.22"/><circle cx="31.5" cy="29.8" r="1.9" fill="url(#frs)"/>"#
     )
 }
 
 fn mattermost() -> String {
     const PIN: &str = "M46.6 12.6C46.0 18.8 45.2 24.4 42.6 28.0C40.4 31.0 36.2 31.6 33.4 29.4C30.6 27.2 30.2 23.0 32.4 20.0C35.2 16.4 40.6 14.2 46.6 12.6Z";
     let blue = Tones::app("blue");
-    let shadow = ground_shadow("mm", 32.0, 58.5, 19.0, 2.0, 0.22);
     let ring = arc_band(32.0, 32.0, 20.6, 8.8, 340.0, 632.0);
     let ring_svg = satin_shape("mmr", &ring, &blue.light, &blue.deep, &blue.ink);
     let pin_svg = satin_shape("mmp", PIN, &blue.pale, &blue.base, &blue.ink);
-    format!("{shadow}{ring_svg}{pin_svg}")
+    format!("{ring_svg}{pin_svg}")
 }
 
 fn rocketchat() -> String {
@@ -806,14 +789,13 @@ fn rocketchat() -> String {
         "C45.2 43.6 52.2 39.2 52.2 32.0Z",
     );
     let pink = Tones::app("pink");
-    let shadow = ground_shadow("rc", 33.0, 56.2, 20.0, 2.0, 0.22);
     let body = satin_shape("rcb", OUTER, &pink.light, &pink.deep, &pink.ink);
     let field_grad = vgrad("rci", "#ffffff", &pink.page);
     let dot_grad = vgrad("rcd", &pink.base, &pink.deep);
     let dots = circ(27.2, 32.0, 2.8) + &circ(35.6, 32.0, 2.8) + &circ(44.0, 32.0, 2.8);
     let ink = &pink.ink;
     format!(
-        r#"<defs><clipPath id="rcic"><path d="{INNER}"/></clipPath></defs>{shadow}{body}{field_grad}{dot_grad}<path d="{INNER}" fill="url(#rci)"/><g clip-path="url(#rcic)"><path d="{INNER}" fill="none" stroke="{ink}" stroke-opacity="0.22" stroke-width="1.6"/></g><path d="{dots}" fill="{ink}" opacity="0.18" transform="translate(0 0.9)"/><path d="{dots}" fill="url(#rcd)"/>"#
+        r#"<defs><clipPath id="rcic"><path d="{INNER}"/></clipPath></defs>{body}{field_grad}{dot_grad}<path d="{INNER}" fill="url(#rci)"/><g clip-path="url(#rcic)"><path d="{INNER}" fill="none" stroke="{ink}" stroke-opacity="0.22" stroke-width="1.6"/></g><path d="{dots}" fill="{ink}" opacity="0.18" transform="translate(0 0.9)"/><path d="{dots}" fill="url(#rcd)"/>"#
     )
 }
 
@@ -823,7 +805,6 @@ fn zulip() -> String {
     const BOT_SHADOW: &str = "M31.68 39.5H35.2L30.4 47.0H26.9Z";
     let teal = Tones::app("teal");
     let blue = Tones::app("blue");
-    let shadow = ground_shadow("zl", 32.0, 58.5, 19.0, 2.0, 0.22);
     let disc = circ(32.0, 32.0, 25.5);
     let disc_grad = dgrad("zl", &teal.light, &blue.deep);
     let disc_rim = inner_top_rim("zl", &disc, "#ffffff", 0.34, 1.5, None);
@@ -845,7 +826,7 @@ fn zulip() -> String {
     let diag_grad = dgrad("zld", "#ffffff", &blue.pale);
     let ink = &blue.ink;
     format!(
-        r##"<defs><clipPath id="zlc"><path d="{z_outer}"/></clipPath><linearGradient id="zls1" x1="1" y1="0" x2="0" y2="0"><stop offset="0%" stop-color="{ink}" stop-opacity="0.24"/><stop offset="100%" stop-color="{ink}" stop-opacity="0"/></linearGradient><linearGradient id="zls2" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="{ink}" stop-opacity="0.24"/><stop offset="100%" stop-color="{ink}" stop-opacity="0"/></linearGradient></defs>{shadow}{disc_grad}<path d="{disc}" fill="url(#zl)"/>{disc_rim}{disc_contour}{horiz_grad}{diag_grad}<path d="{z_outer}" fill="{ink}" opacity="0.26" transform="translate(0 1.4)"/><g clip-path="url(#zlc)"><path d="{z_outer}" fill="url(#zlh)"/><path d="{TOP_SHADOW}" fill="url(#zls1)"/><path d="{BOT_SHADOW}" fill="url(#zls2)"/><path d="{DIAG}" fill="url(#zld)"/><path d="M37.1 17.0L32.32 24.5M31.68 39.5L26.9 47.0" fill="none" stroke="#ffffff" stroke-opacity="0.58" stroke-width="0.7"/></g><path d="{z_outer}" fill="none" stroke="{ink}" stroke-opacity="0.14" stroke-width="0.6"/>"##
+        r##"<defs><clipPath id="zlc"><path d="{z_outer}"/></clipPath><linearGradient id="zls1" x1="1" y1="0" x2="0" y2="0"><stop offset="0%" stop-color="{ink}" stop-opacity="0.24"/><stop offset="100%" stop-color="{ink}" stop-opacity="0"/></linearGradient><linearGradient id="zls2" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="{ink}" stop-opacity="0.24"/><stop offset="100%" stop-color="{ink}" stop-opacity="0"/></linearGradient></defs>{disc_grad}<path d="{disc}" fill="url(#zl)"/>{disc_rim}{disc_contour}{horiz_grad}{diag_grad}<path d="{z_outer}" fill="{ink}" opacity="0.26" transform="translate(0 1.4)"/><g clip-path="url(#zlc)"><path d="{z_outer}" fill="url(#zlh)"/><path d="{TOP_SHADOW}" fill="url(#zls1)"/><path d="{BOT_SHADOW}" fill="url(#zls2)"/><path d="{DIAG}" fill="url(#zld)"/><path d="M37.1 17.0L32.32 24.5M31.68 39.5L26.9 47.0" fill="none" stroke="#ffffff" stroke-opacity="0.58" stroke-width="0.7"/></g><path d="{z_outer}" fill="none" stroke="{ink}" stroke-opacity="0.14" stroke-width="0.6"/>"##
     )
 }
 
@@ -853,7 +834,6 @@ fn mumble() -> String {
     let slate = Tones::app("slate");
     let blue = Tones::app("blue");
     let amber = Tones::app("amber");
-    let shadow = ground_shadow("mb", 32.0, 58.5, 18.5, 2.0, 0.22);
     let band = arc_band(32.0, 31.0, 21.2, 5.2, 182.0, 358.0);
     let pad = arc_band(32.0, 31.0, 17.6, 2.4, 200.0, 340.0);
     let left_shell = rr(7.5, 27.5, 10.5, 18.5, 5.2);
@@ -878,7 +858,7 @@ fn mumble() -> String {
     let pad_fill =
         fill(&pad, gr::MID_DARK) + &fill(&left_pad, gr::INK) + &fill(&right_pad, gr::INK);
     format!(
-        r#"{shadow}{band_svg}{pad_fill}{boom}{shells}{mic_svg}{wave_grad}<path d="{wave}" fill="url(#mbw)"/>"#
+        r#"{band_svg}{pad_fill}{boom}{shells}{mic_svg}{wave_grad}<path d="{wave}" fill="url(#mbw)"/>"#
     )
 }
 
@@ -886,7 +866,6 @@ fn teamspeak3() -> String {
     const SHIELD: &str = "M32 7.5C40.8 7.5 48.6 9.8 54 12.6C54.6 12.9 55 13.6 55 14.3V31.4C55 43.6 45.2 52.4 33 56.3C32.4 56.5 31.6 56.5 31 56.3C18.8 52.4 9 43.6 9 31.4V14.3C9 13.6 9.4 12.9 10 12.6C15.4 9.8 23.2 7.5 32 7.5Z";
     let blue = Tones::app("blue");
     let slate = Tones::app("slate");
-    let shadow = ground_shadow("ts", 32.0, 58.5, 17.5, 2.0, 0.22);
     let body = satin_shape("ts", SHIELD, &blue.base, &slate.ink, &slate.ink);
     let arc = arc_band(32.0, 31.0, 12.6, 3.2, 185.0, 355.0);
     let left_ear = rr(16.6, 29.0, 5.2, 10.6, 2.6);
@@ -901,14 +880,13 @@ fn teamspeak3() -> String {
     let glyph_grad = vgrad("tsg", "#ffffff", &blue.pale);
     let ink = &slate.ink;
     format!(
-        r#"{shadow}{body}{glyph_grad}<path d="{arc}{left_ear}{right_ear}{mic}" fill="{ink}" opacity="0.28" transform="translate(0 1.2)"/><path d="{arc}{left_ear}{right_ear}{mic}" fill="url(#tsg)"/>{boom}"#
+        r#"{body}{glyph_grad}<path d="{arc}{left_ear}{right_ear}{mic}" fill="{ink}" opacity="0.28" transform="translate(0 1.2)"/><path d="{arc}{left_ear}{right_ear}{mic}" fill="url(#tsg)"/>{boom}"#
     )
 }
 
 fn jami() -> String {
     let teal = Tones::app("teal");
     let blue = Tones::app("blue");
-    let shadow = ground_shadow("jm", 32.0, 56.5, 18.0, 2.0, 0.22);
     let arm = |deg: f64| {
         let a = on_circle(32.0, 32.0, 18.5, deg + 180.0);
         let b = on_circle(32.0, 32.0, 18.5, deg);
@@ -922,7 +900,7 @@ fn jami() -> String {
     let s2 = satin_shape("jm2", &c2, &blue.light, &blue.base, &blue.ink);
     let ink = &blue.ink;
     format!(
-        r#"<defs><clipPath id="jmc0"><path d="{c0}"/></clipPath><clipPath id="jmc1"><path d="{c0}{c1}"/></clipPath></defs>{shadow}{s0}<g clip-path="url(#jmc0)"><path d="{c1}" fill="{ink}" opacity="0.20" transform="translate(0 1.2)"/><path d="{c1}" fill="none" stroke="{ink}" stroke-opacity="0.22" stroke-width="2.4"/></g>{s1}<g clip-path="url(#jmc1)"><path d="{c2}" fill="{ink}" opacity="0.20" transform="translate(0 1.2)"/><path d="{c2}" fill="none" stroke="{ink}" stroke-opacity="0.22" stroke-width="2.4"/></g>{s2}"#
+        r#"<defs><clipPath id="jmc0"><path d="{c0}"/></clipPath><clipPath id="jmc1"><path d="{c0}{c1}"/></clipPath></defs>{s0}<g clip-path="url(#jmc0)"><path d="{c1}" fill="{ink}" opacity="0.20" transform="translate(0 1.2)"/><path d="{c1}" fill="none" stroke="{ink}" stroke-opacity="0.22" stroke-width="2.4"/></g>{s1}<g clip-path="url(#jmc1)"><path d="{c2}" fill="{ink}" opacity="0.20" transform="translate(0 1.2)"/><path d="{c2}" fill="none" stroke="{ink}" stroke-opacity="0.22" stroke-width="2.4"/></g>{s2}"#
     )
 }
 
@@ -936,7 +914,6 @@ fn session_desktop() -> String {
         "H26.8A9.1 9.1 0 0 1 26.8 16.9Z",
     );
     let green = Tones::app("green");
-    let shadow = ground_shadow("ss", 32.0, 58.5, 19.0, 2.0, 0.22);
     let disc = circ(32.0, 32.0, 25.5);
     let bezel = circ(32.0, 32.0, 22.8);
     let body = satin_shape("ss", &disc, gr::MID_DARK, gr::INK, gr::INK);
@@ -945,7 +922,7 @@ fn session_desktop() -> String {
     let s_contour = subtle_contour_stroke("sss", S_RIBBON, &green.ink, 0.12, 0.30, 0.65, None);
     let gr_light = gr::LIGHT;
     format!(
-        r##"{shadow}{body}<path d="{bezel}" fill="none" stroke="{gr_light}" stroke-opacity="0.14" stroke-width="0.8"/>{s_grad}<path d="{S_RIBBON}" fill="#000000" opacity="0.34" transform="translate(0 1.4)"/><path d="{S_RIBBON}" fill="url(#sss)"/>{s_rim}{s_contour}"##
+        r##"{body}<path d="{bezel}" fill="none" stroke="{gr_light}" stroke-opacity="0.14" stroke-width="0.8"/>{s_grad}<path d="{S_RIBBON}" fill="#000000" opacity="0.34" transform="translate(0 1.4)"/><path d="{S_RIBBON}" fill="url(#sss)"/>{s_rim}{s_contour}"##
     )
 }
 
@@ -953,12 +930,11 @@ fn tokodon() -> String {
     const BUBBLE: &str = "M20.5 7.5H43.5C51.2 7.5 56.5 12.8 56.5 20.5V35.5C56.5 43.2 51.2 48.5 43.5 48.5H30.5C24.2 48.5 20.8 51.5 18.2 55.2C17.4 56.3 15.8 55.9 15.8 54.5V48.2C10.5 47 7.5 42.2 7.5 35.5V20.5C7.5 12.8 12.8 7.5 20.5 7.5Z";
     const PILLARS: &str = "M18.6 38.2V25.2C18.6 19.6 22.8 16.4 27.8 16.4C30.4 16.4 31.6 17.6 32 19.0C32.4 17.6 33.6 16.4 36.2 16.4C41.2 16.4 45.4 19.6 45.4 25.2V38.2C45.4 39.6 44.3 40.6 43 40.6C41.6 40.6 40.6 39.6 40.6 38.2V25.6C40.6 22.6 38.8 21.0 36.4 21.0C34.2 21.0 33.6 22.6 33.6 25.0V34.6C33.6 35.8 32.9 36.8 32 36.8C31.1 36.8 30.4 35.8 30.4 34.6V25.0C30.4 22.6 29.8 21.0 27.6 21.0C25.2 21.0 23.4 22.6 23.4 25.6V38.2C23.4 39.6 22.4 40.6 21 40.6C19.7 40.6 18.6 39.6 18.6 38.2Z";
     let violet = Tones::app("violet");
-    let shadow = ground_shadow("tk", 32.0, 58.2, 20.0, 2.0, 0.22);
     let body = satin_shape("tk", BUBBLE, &violet.light, &violet.deep, &violet.ink);
     let m_grad = vgrad("tkm", "#ffffff", &violet.pale);
     let ink = &violet.ink;
     format!(
-        r#"{shadow}{body}{m_grad}<path d="{PILLARS}" fill="{ink}" opacity="0.24" transform="translate(0 1.2)"/><path d="{PILLARS}" fill="url(#tkm)"/>"#
+        r#"{body}{m_grad}<path d="{PILLARS}" fill="{ink}" opacity="0.24" transform="translate(0 1.2)"/><path d="{PILLARS}" fill="url(#tkm)"/>"#
     )
 }
 
@@ -979,7 +955,6 @@ fn ferdium() -> String {
         "C18.2 39.6 14.8 33.8 13.2 27.4Z",
     );
     let violet = Tones::app("violet");
-    let shadow = ground_shadow("fd", 32.0, 58.5, 19.0, 2.0, 0.22);
     let disc = circ(32.0, 32.0, 25.5);
     let disc_grad = vgrad3("fd", &violet.light, &violet.base, &violet.deep);
     let rim = inner_top_rim("fd", &disc, "#ffffff", 0.34, 1.5, None);
@@ -987,14 +962,13 @@ fn ferdium() -> String {
     let mark_grad = vgrad("fdm", "#ffffff", &violet.pale);
     let ink = &violet.ink;
     format!(
-        r#"{shadow}{disc_grad}<path d="{disc}" fill="url(#fd)"/>{rim}{contour}{mark_grad}<path d="{MARK}" fill="{ink}" opacity="0.26" transform="translate(0 1.4)"/><path d="{MARK}" fill="url(#fdm)"/>"#
+        r#"{disc_grad}<path d="{disc}" fill="url(#fd)"/>{rim}{contour}{mark_grad}<path d="{MARK}" fill="{ink}" opacity="0.26" transform="translate(0 1.4)"/><path d="{MARK}" fill="url(#fdm)"/>"#
     )
 }
 
 fn fbmessenger() -> String {
     let blue = Tones::app("blue");
     let violet = Tones::app("violet");
-    let shadow = ground_shadow("fm", 32.0, 58.5, 19.0, 2.0, 0.22);
     let bubble = round_bubble(32.0, 30.8, 23.8, (12.2, 55.6), 146.0, 112.0);
     let grad = dgrad("fm", &blue.light, &violet.deep);
     let rim = inner_top_rim("fm", &bubble, "#ffffff", 0.34, 1.5, None);
@@ -1013,19 +987,17 @@ fn fbmessenger() -> String {
     let bolt_grad = vgrad("fmb", "#ffffff", &blue.pale);
     let ink = &violet.ink;
     format!(
-        r#"{shadow}{grad}<path d="{bubble}" fill="url(#fm)"/>{rim}{contour}{bolt_grad}<path d="{bolt}" fill="{ink}" opacity="0.26" transform="translate(0 1.3)"/><path d="{bolt}" fill="url(#fmb)"/>"#
+        r#"{grad}<path d="{bubble}" fill="url(#fm)"/>{rim}{contour}{bolt_grad}<path d="{bolt}" fill="{ink}" opacity="0.26" transform="translate(0 1.3)"/><path d="{bolt}" fill="url(#fmb)"/>"#
     )
 }
 
 fn akregator() -> String {
     let amber = Tones::app("amber");
     let orange = Tones::app("orange");
-    let shadow = ground_shadow("ak", 32.0, 58.2, 20.5, 2.0, 0.22);
     let dot = circ(14.0, 50.0, 6.8);
     let inner = arc_band(14.0, 50.0, 23.0, 7.6, 270.0, 360.0);
     let outer = arc_band(14.0, 50.0, 38.8, 7.8, 270.0, 360.0);
-    shadow
-        + &satin_shape("ak2", &outer, &amber.light, &orange.deep, &orange.ink)
+    satin_shape("ak2", &outer, &amber.light, &orange.deep, &orange.ink)
         + &satin_shape("ak1", &inner, &amber.light, &orange.base, &orange.ink)
         + &satin_shape("ak0", &dot, &amber.fold, &orange.base, &orange.ink)
 }
@@ -1040,14 +1012,13 @@ fn newsflash() -> String {
         (33.0, 29.6),
     ];
     let orange = Tones::app("orange");
-    let shadow = ground_shadow("nf", 32.0, 58.5, 20.5, 1.9, 0.22);
     let tile = rr(6.0, 6.0, 52.0, 52.0, 11.0);
     let body = satin_shape("nf", &tile, &orange.light, &orange.deep, &orange.ink);
     let bolt = rounded_poly(BOLT_VERTS, 1.3);
     let bolt_grad = vgrad("nfb", "#ffffff", &orange.pale);
     let ink = &orange.ink;
     format!(
-        r#"{shadow}{body}{bolt_grad}<path d="{bolt}" fill="{ink}" opacity="0.26" transform="translate(0 1.4)"/><path d="{bolt}" fill="url(#nfb)"/>"#
+        r#"{body}{bolt_grad}<path d="{bolt}" fill="{ink}" opacity="0.26" transform="translate(0 1.4)"/><path d="{bolt}" fill="url(#nfb)"/>"#
     )
 }
 
@@ -1056,13 +1027,12 @@ fn internet_chat() -> String {
     const FRONT: &str = "M12.5 20.5H37.5C40.8 20.5 43.5 23.2 43.5 26.5V40.8C43.5 44.1 40.8 46.8 37.5 46.8H21.2L11.6 52.6C10.7 53.1 9.8 52.1 10.4 51.3L13.8 46.8H12.5C9.2 46.8 6.5 44.1 6.5 40.8V26.5C6.5 23.2 9.2 20.5 12.5 20.5Z";
     let teal = Tones::app("teal");
     let blue = Tones::app("blue");
-    let shadow = ground_shadow("ic", 32.0, 55.0, 22.0, 2.0, 0.22);
     let back_svg = satin_shape("icb", BACK, &blue.light, &blue.deep, &blue.ink);
     let front_svg = satin_shape("ict", FRONT, &teal.light, &teal.deep, &teal.ink);
     let dots = circ(17.5, 33.6, 2.7) + &circ(25.0, 33.6, 2.7) + &circ(32.5, 33.6, 2.7);
     let dot_grad = vgrad("icd", "#ffffff", &teal.pale);
     let (blue_ink, teal_ink) = (&blue.ink, &teal.ink);
     format!(
-        r#"<defs><clipPath id="icc"><path d="{BACK}"/></clipPath></defs>{shadow}{back_svg}<g clip-path="url(#icc)"><path d="{FRONT}" fill="{blue_ink}" opacity="0.26" transform="translate(1.8 -1.4)"/></g>{front_svg}{dot_grad}<path d="{dots}" fill="{teal_ink}" opacity="0.24" transform="translate(0 1.0)"/><path d="{dots}" fill="url(#icd)"/>"#
+        r#"<defs><clipPath id="icc"><path d="{BACK}"/></clipPath></defs>{back_svg}<g clip-path="url(#icc)"><path d="{FRONT}" fill="{blue_ink}" opacity="0.26" transform="translate(1.8 -1.4)"/></g>{front_svg}{dot_grad}<path d="{dots}" fill="{teal_ink}" opacity="0.24" transform="translate(0 1.0)"/><path d="{dots}" fill="url(#icd)"/>"#
     )
 }

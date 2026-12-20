@@ -15,7 +15,7 @@ mod security_system;
 use std::{fs, io, path::Path};
 
 use crate::{
-    draw::{circ, ground_shadow, inner_top_rim, involute_gear, subtle_contour_stroke, svg},
+    draw::{circ, inner_top_rim, involute_gear, subtle_contour_stroke, svg},
     theme::Theme,
     tones::{
         Tones,
@@ -70,11 +70,10 @@ const NEAR_ARCH: &str = "M7.5 52.2V30A14.5 14.5 0 0 1 36.5 30V52.2A1.8 1.8 0 0 1
 const FAR_ARCH: &str = "M27.5 52.2V30A14.5 14.5 0 0 1 56.5 30V52.2A1.8 1.8 0 0 1 54.7 54H49.3A1.8 1.8 0 0 1 47.5 52.2V30A5.5 5.5 0 0 0 36.5 30V52.2A1.8 1.8 0 0 1 34.7 54H29.3A1.8 1.8 0 0 1 27.5 52.2Z";
 
 fn mark() -> String {
-    let shadow = ground_shadow("m", 32.0, 52.0, 21.0, 2.0, 0.20);
     let far_rim = inner_top_rim("mf", FAR_ARCH, "#ffffff", 0.45, 1.4, None);
     let near_rim = inner_top_rim("mn", NEAR_ARCH, HI, 0.40, 1.4, None);
     format!(
-        r#"<defs><linearGradient id="mf" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{PAGE}"/><stop offset="100%" stop-color="{BASE}"/></linearGradient><linearGradient id="mn" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{DEEP}"/><stop offset="100%" stop-color="{MID_DARK}"/></linearGradient><clipPath id="cfar"><path d="{FAR_ARCH}"/></clipPath></defs>{shadow}<g transform="translate(0 -2.75)"><g clip-path="url(#cfar)"><path d="{FAR_ARCH}" fill="url(#mf)"/><path d="{NEAR_ARCH}" fill="{INK}" opacity="0.22" transform="translate(2.0 0.6)"/></g>{far_rim}<path d="{NEAR_ARCH}" fill="url(#mn)"/>{near_rim}</g>"#
+        r#"<defs><linearGradient id="mf" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{PAGE}"/><stop offset="100%" stop-color="{BASE}"/></linearGradient><linearGradient id="mn" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{DEEP}"/><stop offset="100%" stop-color="{MID_DARK}"/></linearGradient><clipPath id="cfar"><path d="{FAR_ARCH}"/></clipPath></defs><g transform="translate(0 -2.75)"><g clip-path="url(#cfar)"><path d="{FAR_ARCH}" fill="url(#mf)"/><path d="{NEAR_ARCH}" fill="{INK}" opacity="0.22" transform="translate(2.0 0.6)"/></g>{far_rim}<path d="{NEAR_ARCH}" fill="url(#mn)"/>{near_rim}</g>"#
     )
 }
 
@@ -83,11 +82,10 @@ fn settings() -> String {
     let gear = involute_gear(32.0, 32.0, 20.2, 26.0, 9);
     let hole = circ(32.0, 32.0, 8.2);
     let ring = circ(32.0, 32.0, 14.8);
-    let shadow = ground_shadow("s", 32.0, 58.5, 20.0, 2.0, 0.22);
     let rim = inner_top_rim("sg", &gear, &slate.pale, 0.44, 1.5, None);
     let contour = subtle_contour_stroke("sg", &gear, &slate.ink, 0.12, 0.32, 0.7, None);
     format!(
-        r#"<defs><linearGradient id="sg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{light}"/><stop offset="55%" stop-color="{base}"/><stop offset="100%" stop-color="{deep}"/></linearGradient><linearGradient id="sd" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{ink}"/><stop offset="100%" stop-color="{deep}"/></linearGradient></defs>{shadow}<path d="{gear}{hole}" fill="url(#sg)" fill-rule="evenodd"/>{rim}{contour}<path d="{ring}{hole}" fill="url(#sd)" fill-rule="evenodd"/><circle cx="32" cy="32" r="14.8" fill="none" stroke="{ink}" stroke-opacity="0.30" stroke-width="0.8"/><circle cx="32" cy="32" r="8.2" fill="none" stroke="{pale}" stroke-opacity="0.38" stroke-width="0.8"/>"#,
+        r#"<defs><linearGradient id="sg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{light}"/><stop offset="55%" stop-color="{base}"/><stop offset="100%" stop-color="{deep}"/></linearGradient><linearGradient id="sd" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{ink}"/><stop offset="100%" stop-color="{deep}"/></linearGradient></defs><path d="{gear}{hole}" fill="url(#sg)" fill-rule="evenodd"/>{rim}{contour}<path d="{ring}{hole}" fill="url(#sd)" fill-rule="evenodd"/><circle cx="32" cy="32" r="14.8" fill="none" stroke="{ink}" stroke-opacity="0.30" stroke-width="0.8"/><circle cx="32" cy="32" r="8.2" fill="none" stroke="{pale}" stroke-opacity="0.38" stroke-width="0.8"/>"#,
         light = slate.light,
         base = slate.base,
         deep = slate.deep,
@@ -166,6 +164,10 @@ mod tests {
             assert!(!doc.contains("var(--"), "{name}: unresolved CSS var");
             assert!(!doc.contains("<text"), "{name}: embedded <text>");
             assert!(!doc.contains("<filter"), "{name}: SVG filter");
+            assert!(
+                !doc.contains("ground-shadow"),
+                "{name}: must not include a grounding shadow"
+            );
             assert!(
                 !(doc.contains("<rect") && (doc.contains("rx=") || doc.contains("ry="))),
                 "{name}: circular <rect rx> instead of draw::rr"
