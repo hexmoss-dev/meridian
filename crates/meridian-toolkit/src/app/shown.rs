@@ -382,6 +382,40 @@ impl<M: 'static> Shown<M> {
         false
     }
 
+    pub(super) fn settle_resize_due(
+        &mut self,
+        typesetter: &mut Typesetter,
+        told: &mut Vec<M>,
+    ) -> bool {
+        if !self.drawn_once || self.surface.closed() || self.hidden || self.leaving.is_some() {
+            return false;
+        }
+        // Check frame pacing before resolving size so unpaced surfaces do not
+        // send layer/window reconfigures that would mark them pending.
+        if !self.claim_frame() {
+            return false;
+        }
+        let Some(size) = self.size(typesetter) else {
+            return false;
+        };
+        if self.drawn.size.is_none_or(|was| was == size) {
+            return false;
+        }
+        self.pre_layout_at(size, typesetter, told);
+        true
+    }
+
+    fn claim_frame(&mut self) -> bool {
+        if !self.frame_ready && self.draws_now() {
+            self.frame_ready = true;
+        }
+        self.frame_ready
+    }
+
+    pub(super) fn take_due(&mut self) -> bool {
+        std::mem::take(&mut self.frame_ready) || self.draws_now()
+    }
+
     /// Lays out a newly configured surface without committing edits so window
     /// size, toolbar overflow, and fit callbacks can settle before frame one.
     pub(super) fn pre_layout(&mut self, typesetter: &mut Typesetter, told: &mut Vec<M>) {
@@ -391,6 +425,10 @@ impl<M: 'static> Shown<M> {
         let Some(size) = self.size(typesetter) else {
             return;
         };
+        self.pre_layout_at(size, typesetter, told);
+    }
+
+    fn pre_layout_at(&mut self, size: (u32, u32), typesetter: &mut Typesetter, told: &mut Vec<M>) {
         let room = match &self.surface {
             Shell::Window { surface, .. } => surface.frame_room(),
             _ => 0,

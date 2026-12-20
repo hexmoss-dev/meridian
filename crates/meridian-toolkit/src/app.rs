@@ -847,6 +847,7 @@ struct Shown<M> {
     fading: Option<Fading>,
     told_shown: Option<M>,
     drawn_once: bool,
+    frame_ready: bool,
     told_gone: Option<M>,
     told_output: Option<OnOutput<M>>,
     output: Option<String>,
