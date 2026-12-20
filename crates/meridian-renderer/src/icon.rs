@@ -45,13 +45,19 @@ use super::{
     raster::Rasterizer,
     svg,
 };
-use crate::geometry::{Physical, Point, Size};
+use crate::geometry::{Logical, Physical, Point, Scale, Size};
 
 const NICE: i32 = 10;
 
 /// The most bytes of icons kept on the GPU while none of them was drawn in
 /// the last two frames.
-const MAX_BYTES: usize = 32 << 20;
+const MAX_BYTES: u64 = 16 << 20;
+
+// Power-of-two bucket band around 1x canonical icon size: downscaling to 0.5x
+// stays within bilinear's 2x2 footprint and upscaling to 1.25x absorbs drag
+// lifts and spring overshoots without rasterizing transient sizes.
+const ICON_BUCKET_MIN: f64 = 0.5 - 1e-4;
+const ICON_BUCKET_MAX: f64 = 1.25;
 
 /// Cap on distinct missing icon lookups remembered for one-time debug warnings.
 #[cfg(debug_assertions)]
@@ -338,13 +344,8 @@ impl Icons {
         let kept = &mut *self.0.borrow_mut();
         kept.follow(theme);
         kept.generation += 1;
-        let size = |loaded: &Loaded| {
-            loaded.icon.as_ref().map_or(0, |icon| {
-                let (width, height) = icon.texture.size();
-                width as usize * height as usize * 4
-            })
-        };
-        let mut total: usize = kept.loaded.values().map(size).sum();
+        let size = |loaded: &Loaded| loaded.icon.as_ref().map_or(0, |icon| icon.texture.bytes());
+        let mut total: u64 = kept.loaded.values().map(size).fold(0, u64::saturating_add);
         if total <= MAX_BYTES {
             return;
         }
@@ -360,7 +361,7 @@ impl Icons {
                 break;
             }
             if let Some(loaded) = kept.loaded.remove(&key) {
-                total -= size(&loaded);
+                total = total.saturating_sub(size(&loaded));
             }
         }
     }
@@ -1132,6 +1133,51 @@ pub fn icon_pixels(size: Size<f64, Physical>, scale: f64) -> Drawing {
     }
 }
 
+fn icon_scale_bucket(scale: f64) -> f64 {
+    if !scale.is_finite() || scale <= 0.0 {
+        return 1.0;
+    }
+    if scale < ICON_BUCKET_MIN {
+        let mut bucket = 0.5;
+        while scale < bucket * 0.5 - 1e-4 && bucket > 1.0 / 64.0 {
+            bucket *= 0.5;
+        }
+        bucket
+    } else if scale > ICON_BUCKET_MAX {
+        let max_scale = f64::from(meridian_canvas::limits::SCALE);
+        let mut bucket = 2.0;
+        while scale > bucket * ICON_BUCKET_MAX && bucket < max_scale {
+            bucket *= 2.0;
+        }
+        bucket
+    } else {
+        1.0
+    }
+}
+
+/// How an icon of canonical logical `size` is drawn under ancestor
+/// `placing_scale` on an output at `output_scale`, quantized to power-of-two
+/// scale buckets so continuous zoom or hover animations reuse cached textures.
+pub fn scaled_icon_pixels(
+    size: Size<f64, Logical>,
+    placing_scale: (f64, f64),
+    output_scale: Scale<f64>,
+) -> Drawing {
+    let bucket = icon_scale_bucket(placing_scale.0.max(placing_scale.1));
+    let physical = Size::from((
+        size.w * output_scale.x * bucket,
+        size.h * output_scale.y * bucket,
+    ));
+    let mut drawing = icon_pixels(physical, output_scale.x);
+    if bucket < 1.0 {
+        // Keep the unscaled optical tier so downscaled icons never swap art
+        // across theme size directories mid-animation.
+        let natural = Size::from((size.w * output_scale.x, size.h * output_scale.y));
+        drawing.logical = icon_pixels(natural, output_scale.x).logical;
+    }
+    drawing
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1567,12 +1613,62 @@ mod tests {
     }
 
     #[test]
+    fn scaled_icon_pixels_uses_canonical_power_of_two_buckets() {
+        let size = Size::from((112.0, 112.0));
+        let output = Scale::from(1.75);
+        let natural = icon_pixels(Size::from((112.0 * 1.75, 112.0 * 1.75)), 1.75);
+
+        // Rest (0.57x), intermediate hover frames, peak (1.0x), and slight
+        // spring overshoot all map to the exact canonical peak drawing.
+        for scale in [0.5, 0.5714, 0.72, 0.89, 0.95, 1.0, 1.05, 1.25] {
+            assert_eq!(
+                scaled_icon_pixels(size, (scale, scale), output),
+                natural,
+                "scale={scale}"
+            );
+        }
+
+        // Deeper downscales use power-of-two half buckets while keeping the
+        // canonical optical logical size.
+        let half = scaled_icon_pixels(size, (0.4, 0.4), output);
+        assert_eq!(half.pixels, (98, 98));
+        assert_eq!(half.logical, natural.logical);
+        assert_eq!(scaled_icon_pixels(size, (0.25, 0.25), output), half);
+
+        let quarter = scaled_icon_pixels(size, (0.2, 0.2), output);
+        assert_eq!(quarter.pixels, (49, 49));
+        assert_eq!(quarter.logical, natural.logical);
+
+        // Larger static upscales quantize to 2x, 4x buckets.
+        let double = scaled_icon_pixels(Size::from((32.0, 32.0)), (2.0, 2.0), Scale::from(1.0));
+        assert_eq!(double.pixels, (64, 64));
+        assert_eq!(double.logical, 64);
+        assert_eq!(
+            scaled_icon_pixels(Size::from((32.0, 32.0)), (1.5, 1.5), Scale::from(1.0)),
+            double
+        );
+    }
+
+    fn quarter_budget_size(renderer: &mut Renderer) -> (i32, i32) {
+        for height in (512..=1024).rev().step_by(32) {
+            let size = (1024, height);
+            let texture = crate::gpu::texture_of(renderer, "test", DrmFourcc::Abgr8888, size)
+                .expect("a texture");
+            let bytes = texture.bytes();
+            if bytes * 4 <= MAX_BYTES && bytes * 5 > MAX_BYTES {
+                return size;
+            }
+        }
+        panic!("no test texture size sits between 1/5 and 1/4 of {MAX_BYTES}");
+    }
+
+    #[test]
     fn icons_not_drawn_lately_go_once_there_are_too_many() {
         let mut gpu = crate::gpu::testing::Gpu::any().expect("a GPU");
         let icons = Icons::default();
         icons.prepare("Adwaita");
-        // Five a little under a quarter of the budget each: one too many.
-        let side = 1448;
+        // Five textures each just under a quarter of MAX_BYTES: four fit, five evict.
+        let size = quarter_budget_size(&mut gpu.renderer);
         let revision = icons.0.borrow().theme_revision;
         for (name, used) in [
             ("older", 0),
@@ -1581,13 +1677,9 @@ mod tests {
             ("now", 3),
             ("too", 3),
         ] {
-            let texture = crate::gpu::texture_of(
-                &mut gpu.renderer,
-                "test",
-                DrmFourcc::Abgr8888,
-                (side, side),
-            )
-            .expect("a texture");
+            let texture =
+                crate::gpu::texture_of(&mut gpu.renderer, "test", DrmFourcc::Abgr8888, size)
+                    .expect("a texture");
             icons.0.borrow_mut().loaded.insert(
                 (vec![name.to_owned()], at_one((8, 8))),
                 Loaded {
@@ -1624,19 +1716,58 @@ mod tests {
     }
 
     #[test]
+    fn icon_cache_budget_counts_actual_texture_bytes() {
+        let mut gpu = crate::gpu::testing::Gpu::any().expect("a GPU");
+        let icons = Icons::default();
+        icons.prepare("Adwaita");
+        let revision = icons.0.borrow().theme_revision;
+        // Five 8-byte-per-pixel 720x720 textures: raw w*h*4 would be ~9.9 MiB
+        // (under 16 MiB), whereas actual GPU memory is ~19.8 MiB (over 16 MiB).
+        let side = 720;
+        for (index, name) in ["a", "b", "c", "d", "e"].into_iter().enumerate() {
+            let texture = crate::gpu::texture_of(
+                &mut gpu.renderer,
+                "test",
+                DrmFourcc::Abgr16161616f,
+                (side, side),
+            )
+            .expect("a texture");
+            icons.0.borrow_mut().loaded.insert(
+                (vec![name.to_owned()], at_one((8, 8))),
+                Loaded {
+                    icon: Some(Icon {
+                        texture,
+                        symbolic: false,
+                    }),
+                    used: index as u64,
+                    accented: false,
+                    revision,
+                    source: None,
+                },
+            );
+        }
+        icons.0.borrow_mut().generation = 3;
+        icons.prepare("Adwaita");
+        assert!(
+            !icons
+                .0
+                .borrow()
+                .loaded
+                .contains_key(&(vec!["a".to_owned()], at_one((8, 8)))),
+            "eviction must use actual texture.bytes() rather than width * height * 4"
+        );
+    }
+
+    #[test]
     fn icons_the_last_frame_drew_stay_however_many_there_are() {
         let mut gpu = crate::gpu::testing::Gpu::any().expect("a GPU");
         let icons = Icons::default();
         icons.prepare("Adwaita");
         let revision = icons.0.borrow().theme_revision;
         for name in ["one", "two", "three", "four", "five"] {
-            let texture = crate::gpu::texture_of(
-                &mut gpu.renderer,
-                "test",
-                DrmFourcc::Abgr8888,
-                (1448, 1448),
-            )
-            .expect("a texture");
+            let texture =
+                crate::gpu::texture_of(&mut gpu.renderer, "test", DrmFourcc::Abgr8888, (960, 960))
+                    .expect("a texture");
             icons.0.borrow_mut().loaded.insert(
                 (vec![name.to_owned()], at_one((8, 8))),
                 Loaded {

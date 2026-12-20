@@ -1302,3 +1302,390 @@ fn faded_canvas_picture_is_released_after_transient_ttl() {
     drain_gpu(&mut gpu.renderer);
     assert_eq!(held_bytes(&gpu.renderer, "faded canvas"), 0);
 }
+
+fn dock_magnification_model(icon_names: &[&str], rest_scale: f32, now: Instant) -> Model {
+    let mut model = empty_model(1440, 240, now);
+    let mut edits = Vec::new();
+    let mut top_children = Vec::new();
+    for (index, name) in icon_names.iter().enumerate() {
+        let base = 100 + index as u32 * 10;
+        let x = 120.0 + index as f32 * 70.0;
+        edits.extend([
+            meridian_canvas::Edit::Node {
+                id: node_id(base),
+                node: NodeData::Group(Group {
+                    translation: At { x, y: 80.0 },
+                    ..Group::default()
+                }),
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(base + 1),
+                node: NodeData::Group(Group {
+                    scale: At {
+                        x: rest_scale,
+                        y: rest_scale,
+                    },
+                    ..Group::default()
+                }),
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(base + 2),
+                node: NodeData::Icon(meridian_canvas::Icon {
+                    rect: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 112.0,
+                        height: 112.0,
+                    },
+                    names: vec![(*name).to_owned()],
+                    palette: [[1.0; 4]; 4],
+                }),
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(base + 3),
+                node: NodeData::Group(Group {
+                    opacity: 0.45,
+                    ..Group::default()
+                }),
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(base + 4),
+                node: NodeData::Rectangle(Filled {
+                    rect: Rect {
+                        x: 52.0,
+                        y: 116.0,
+                        width: 8.0,
+                        height: 4.0,
+                    },
+                    radii: [2.0; 4],
+                    color: [1.0, 1.0, 1.0, 1.0],
+                    bottom: None,
+                    border: None,
+                }),
+            },
+            meridian_canvas::Edit::Children {
+                group: node_id(base + 3),
+                children: vec![node_id(base + 4)],
+            },
+            meridian_canvas::Edit::Children {
+                group: node_id(base + 1),
+                children: vec![node_id(base + 2), node_id(base + 3)],
+            },
+            meridian_canvas::Edit::Children {
+                group: node_id(base),
+                children: vec![node_id(base + 1)],
+            },
+        ]);
+        top_children.push(node_id(base));
+    }
+    edits.push(meridian_canvas::Edit::Children {
+        group: node_id(1),
+        children: top_children,
+    });
+    apply_edits(&mut model, &edits, now);
+    model
+}
+
+struct MagnificationMotionStats {
+    extra_icon_rasters: u64,
+    peak_group_picture_bytes: u64,
+    offscreen_runs: usize,
+    offscreen_scene_runs: usize,
+    offscreen_gpu_us: u128,
+    max_icon_width: i32,
+}
+
+fn dock_scale_edits(
+    count: usize,
+    rest_scale: f32,
+    step: u64,
+    steps: u64,
+) -> Vec<meridian_canvas::Edit> {
+    let focus = step as f32 * (count as f32 / steps as f32);
+    (0..count)
+        .map(|index| {
+            let base = 100 + index as u32 * 10;
+            let distance = (focus - index as f32).abs();
+            let bump = if distance < 2.5 {
+                f32::midpoint((std::f32::consts::PI * distance / 2.5).cos(), 1.0)
+            } else {
+                0.0
+            };
+            let target = if step == steps / 2 && index == count / 2 {
+                1.03
+            } else {
+                rest_scale + (1.0 - rest_scale) * bump
+            };
+            meridian_canvas::Edit::Animate(meridian_canvas::Animation {
+                node: node_id(base + 1),
+                channel: Channel::Scale,
+                target: [target, target, 0.0, 0.0],
+                velocity: None,
+                curve: meridian_canvas::Curve::Spring { response: 0.06 },
+                cookie: 0,
+            })
+        })
+        .collect()
+}
+
+fn run_dock_magnification_motion(
+    model: &mut Model,
+    resources: &Resources,
+    gpu: &mut Gpu,
+    drawing: &(Glyphs, Icons, RefCell<crate::raster::Rasterizer>),
+    spot: Spot,
+    (icon_count, rest_scale, start, steps): (usize, f32, Instant, u64),
+) -> (MagnificationMotionStats, Instant) {
+    use std::time::Duration;
+
+    let taken_before = drawing.1.taken();
+    let mut stats = MagnificationMotionStats {
+        extra_icon_rasters: 0,
+        peak_group_picture_bytes: 0,
+        offscreen_runs: 0,
+        offscreen_scene_runs: 0,
+        offscreen_gpu_us: 0,
+        max_icon_width: 0,
+    };
+    let mut now = start;
+    for step in 0..steps {
+        now = start + Duration::from_millis((step + 1) * 8);
+        let edits = dock_scale_edits(icon_count, rest_scale, step, steps);
+        apply_edits(model, &edits, now);
+        drawing.1.prepare("no-such-theme");
+        let drawn = elements(
+            model,
+            resources,
+            &mut gpu.renderer,
+            spot,
+            painting_at(now, drawing),
+        );
+        for element in &drawn {
+            if element.kind() != "rounded_rect" {
+                stats.max_icon_width = stats.max_icon_width.max(element.geometry.size.w);
+            }
+        }
+        let _ = drawing
+            .1
+            .take_up(&mut gpu.renderer, &mut drawing.2.borrow_mut());
+        drain_gpu(&mut gpu.renderer);
+        stats.peak_group_picture_bytes = stats
+            .peak_group_picture_bytes
+            .max(held_bytes(&gpu.renderer, "group picture"));
+        for (_, took) in gpu.renderer.take_gpu_runs().into_iter().flatten() {
+            for (run, duration) in took.passes {
+                if run.what != meridian_vulkan::UPLOADS {
+                    stats.offscreen_runs += 1;
+                    stats.offscreen_gpu_us += duration.as_micros();
+                    stats.offscreen_scene_runs += usize::from(run.what == "scene");
+                }
+            }
+        }
+    }
+    stats.extra_icon_rasters = drawing.1.taken() - taken_before;
+    (stats, now)
+}
+
+#[test]
+fn dock_magnification_motion_avoids_re_rasterization_and_offscreen_layers() {
+    const ICONS: [&str; 8] = [
+        "go-next-symbolic",
+        "go-previous-symbolic",
+        "go-up-symbolic",
+        "go-down-symbolic",
+        "list-add-symbolic",
+        "list-remove-symbolic",
+        "window-close-symbolic",
+        "system-search-symbolic",
+    ];
+    let rest_scale = 64.0_f32 / 112.0;
+    let mut gpu = Gpu::any().expect("a GPU");
+    gpu.renderer.time_passes(true);
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let resources = Resources::default();
+    let start = Instant::now();
+    let spot = Spot {
+        origin: Point::from((0.0, 0.0)),
+        scale: Scale::from(1.75),
+        alpha: 1.0,
+    };
+    let mut model = dock_magnification_model(&ICONS, rest_scale, start);
+
+    drawing.1.prepare("no-such-theme");
+    let _ = elements(
+        &mut model,
+        &resources,
+        &mut gpu.renderer,
+        spot,
+        painting_at(start, &drawing),
+    );
+    let (warm_taken, _) = drawing
+        .1
+        .take_up(&mut gpu.renderer, &mut drawing.2.borrow_mut());
+    assert_eq!(warm_taken, ICONS.len());
+    let warm_elements = elements(
+        &mut model,
+        &resources,
+        &mut gpu.renderer,
+        spot,
+        painting_at(start, &drawing),
+    );
+    assert_eq!(warm_elements.len(), ICONS.len() * 2);
+    drain_gpu(&mut gpu.renderer);
+    let _ = gpu.renderer.take_gpu_runs();
+
+    let (stats, _) = run_dock_magnification_motion(
+        &mut model,
+        &resources,
+        &mut gpu,
+        &drawing,
+        spot,
+        (ICONS.len(), rest_scale, start, 32),
+    );
+    assert!(
+        stats.max_icon_width >= 180,
+        "expected icons to magnify near 196 px at peak, got {}",
+        stats.max_icon_width
+    );
+    assert_eq!(
+        stats.extra_icon_rasters, 0,
+        "magnifying dock icons must not rasterize extra sizes"
+    );
+    assert_eq!(
+        stats.peak_group_picture_bytes, 0,
+        "magnifying icon groups must not allocate offscreen group pictures"
+    );
+    assert_eq!(
+        stats.offscreen_runs,
+        0,
+        "magnifying dock motion must emit zero offscreen GPU runs (scene={}, gpu_ms={:.3})",
+        stats.offscreen_scene_runs,
+        stats.offscreen_gpu_us as f64 / 1000.0
+    );
+    assert!(
+        model.pictures.layers.until(PICTURES_KEPT_FOR).is_none(),
+        "no group layers should be created for direct-scaled dock icons"
+    );
+}
+
+#[test]
+fn wide_dock_magnification_reuses_power_of_two_buckets_without_offscreen_layers() {
+    const ICONS: [&str; 4] = [
+        "go-next-symbolic",
+        "go-previous-symbolic",
+        "go-up-symbolic",
+        "go-down-symbolic",
+    ];
+    let rest_scale = 0.4_f32;
+    let mut gpu = Gpu::any().expect("a GPU");
+    gpu.renderer.time_passes(true);
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let resources = Resources::default();
+    let start = Instant::now();
+    let spot = Spot {
+        origin: Point::from((0.0, 0.0)),
+        scale: Scale::from(1.75),
+        alpha: 1.0,
+    };
+    let mut model = dock_magnification_model(&ICONS, rest_scale, start);
+
+    drawing.1.prepare("no-such-theme");
+    let _ = elements(
+        &mut model,
+        &resources,
+        &mut gpu.renderer,
+        spot,
+        painting_at(start, &drawing),
+    );
+    let _ = drawing
+        .1
+        .take_up(&mut gpu.renderer, &mut drawing.2.borrow_mut());
+    drain_gpu(&mut gpu.renderer);
+    let _ = gpu.renderer.take_gpu_runs();
+
+    let (first, after_first) = run_dock_magnification_motion(
+        &mut model,
+        &resources,
+        &mut gpu,
+        &drawing,
+        spot,
+        (ICONS.len(), rest_scale, start, 24),
+    );
+    assert!(
+        first.extra_icon_rasters <= ICONS.len() as u64,
+        "first 2.5x cycle should at most populate the 1.0x bucket once per icon, got {}",
+        first.extra_icon_rasters
+    );
+    assert_eq!(first.peak_group_picture_bytes, 0);
+
+    let (second, _) = run_dock_magnification_motion(
+        &mut model,
+        &resources,
+        &mut gpu,
+        &drawing,
+        spot,
+        (ICONS.len(), rest_scale, after_first, 24),
+    );
+    assert_eq!(
+        second.extra_icon_rasters, 0,
+        "repeated 2.5x magnification must reuse warm 0.5x and 1.0x buckets"
+    );
+    assert_eq!(second.peak_group_picture_bytes, 0);
+    assert_eq!(second.offscreen_runs, 0);
+}
+
+#[test]
+fn scaling_group_with_text_keeps_offscreen_resize_picture() {
+    use std::time::Duration;
+
+    let mut gpu = Gpu::any().expect("a GPU");
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let mut resources = Resources::default();
+    let (text_id, text_node) = written(&mut resources);
+    let now = Instant::now();
+    let mut model = empty_model(400, 300, now);
+    apply_edits(
+        &mut model,
+        &[
+            meridian_canvas::Edit::Node {
+                id: node_id(2),
+                node: NodeData::Group(Group {
+                    scale: At { x: 0.5, y: 0.5 },
+                    ..Group::default()
+                }),
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(text_id),
+                node: text_node,
+            },
+            meridian_canvas::Edit::Children {
+                group: node_id(2),
+                children: vec![node_id(text_id)],
+            },
+            meridian_canvas::Edit::Children {
+                group: node_id(1),
+                children: vec![node_id(2)],
+            },
+            meridian_canvas::Edit::Animate(meridian_canvas::Animation {
+                node: node_id(2),
+                channel: Channel::Scale,
+                target: [1.0, 1.0, 0.0, 0.0],
+                velocity: None,
+                curve: meridian_canvas::Curve::Spring { response: 0.3 },
+                cookie: 0,
+            }),
+        ],
+        now,
+    );
+    let _ = elements(
+        &mut model,
+        &resources,
+        &mut gpu.renderer,
+        at_one(),
+        painting_at(now + Duration::from_millis(50), &drawing),
+    );
+    assert!(
+        held_bytes(&gpu.renderer, "group picture") > 0,
+        "scaling group containing text must keep offscreen resize picture"
+    );
+}
