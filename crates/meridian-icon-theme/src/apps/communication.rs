@@ -121,8 +121,8 @@ pub const LINKS: &[AliasGroup] = &[
 
 /// Returns the 30 canonical communication, chat, mail, and feed app icons.
 pub fn icons() -> Vec<AppIcon> {
-    let violet = Tones::of("violet");
-    let amber = Tones::of("amber");
+    let violet = Tones::app("violet");
+    let amber = Tones::app("amber");
     vec![
         ("discord", discord_mascot(&violet)),
         ("discord-canary", discord_mascot(&amber)),
@@ -281,12 +281,12 @@ fn vesktop() -> String {
         "M33 24.5H46V27.5H50V33H43.5V30.5H35.5V44.5H43.5V42H50V47.5",
         "H46V50.5H33V47.5H29V27.5H33Z",
     );
-    let pink = Tones::of("pink");
-    let orange = Tones::of("orange");
-    let amber = Tones::of("amber");
-    let green = Tones::of("green");
-    let blue = Tones::of("blue");
-    let violet = Tones::of("violet");
+    let pink = Tones::app("pink");
+    let orange = Tones::app("orange");
+    let amber = Tones::app("amber");
+    let green = Tones::app("green");
+    let blue = Tones::app("blue");
+    let violet = Tones::app("violet");
     let shadow = ground_shadow("vk", 32.0, 58.6, 20.5, 1.9, 0.22);
     let card = rr(6.0, 6.0, 52.0, 52.0, 11.0);
     let rim = inner_top_rim("vkr", &card, "#ffffff", 0.40, 1.6, None);
@@ -325,7 +325,7 @@ fn telegram() -> String {
     const FOLD: &str =
         "M43.0 22.8L25.8 36.0L25.4 43.2C25.4 43.8 26.1 44.1 26.6 43.7L31.4 39.8L28.8 37.8Z";
     const CREASE: &str = "M25.8 36.0L31.4 39.8L26.0 43.7Z";
-    let blue = Tones::of("blue");
+    let blue = Tones::app("blue");
     let shadow = ground_shadow("tg", 32.0, 58.5, 19.0, 2.0, 0.22);
     let disc = circ(32.0, 32.0, 25.5);
     let body = satin_shape("tg", &disc, &blue.light, &blue.deep, &blue.ink);
@@ -338,7 +338,7 @@ fn telegram() -> String {
 }
 
 fn signal_desktop() -> String {
-    let blue = Tones::of("blue");
+    let blue = Tones::app("blue");
     let shadow = ground_shadow("sg", 32.0, 58.5, 19.0, 2.0, 0.22);
     let mut halo = String::new();
     for step in 0..9 {
@@ -366,7 +366,7 @@ fn element_desktop() -> String {
         "M40.7 35.5A12.2 12.2 0 0 1 28.5 47.7",
         "M28.5 40.7A12.2 12.2 0 0 1 16.3 28.5",
     );
-    let green = Tones::of("green");
+    let green = Tones::app("green");
     let shadow = ground_shadow("el", 32.0, 58.5, 19.0, 2.0, 0.22);
     let disc = circ(32.0, 32.0, 25.5);
     let body = satin_shape("el", &disc, &green.light, &green.deep, &green.ink);
@@ -378,10 +378,10 @@ fn element_desktop() -> String {
 }
 
 fn slack() -> String {
-    let blue = Tones::of("blue");
-    let green = Tones::of("green");
-    let amber = Tones::of("amber");
-    let pink = Tones::of("pink");
+    let blue = Tones::app("blue");
+    let green = Tones::app("green");
+    let amber = Tones::app("amber");
+    let pink = Tones::app("pink");
     let shadow = ground_shadow("sl", 32.0, 58.0, 19.0, 2.0, 0.20);
     let parts = [
         ("sb1", rr(8.5, 20.8, 21.9, 9.6, 4.8), &blue),
@@ -493,7 +493,7 @@ const TB_EYE: &str = concat!(
 );
 
 fn thunderbird() -> String {
-    let blue = Tones::of("blue");
+    let blue = Tones::app("blue");
     let shadow = ground_shadow("tb", 32.0, 58.2, 19.0, 2.0, 0.22);
     let env = rr(18.6, 20.8, 27.0, 24.8, 8.8);
     let back_grad = vgrad("tbbw", &blue.base, &blue.deep);
@@ -557,8 +557,8 @@ const BB_CORE_GLOW: &str = concat!(
 );
 
 fn betterbird() -> String {
-    let orange = Tones::of("orange");
-    let amber = Tones::of("amber");
+    let orange = Tones::app("orange");
+    let amber = Tones::app("amber");
     let shadow = ground_shadow("bb", 32.0, 58.5, 19.0, 2.0, 0.22);
     let medallion = circ(32.0, 32.0, 25.5);
     let dish = circ(32.0, 32.0, 22.4);
@@ -580,7 +580,7 @@ fn betterbird() -> String {
 fn internet_mail() -> String {
     const FLAP: &str =
         "M6 15.6C6 13.4 7.7 12 9.8 12H54.2C56.3 12 58 13.4 58 15.6L33.8 35.2Q32 36.7 30.2 35.2Z";
-    let blue = Tones::of("blue");
+    let blue = Tones::app("blue");
     let shadow = ground_shadow("im", 32.0, 55.2, 23.0, 2.0, 0.22);
     let env = rr(6.0, 12.0, 52.0, 40.0, 6.0);
     let sheet = rr(11.5, 15.8, 41.0, 23.0, 3.0);
@@ -606,7 +606,7 @@ const PM_PILLAR: &str = "M45.0 17.8L57.5 9.8V54.0H45.0Z";
 const PM_FOLD: &str = "M6.5 10.0L32.0 28.6L26.8 33.2Q25.0 34.8 23.2 33.2L6.5 19.6Z";
 
 fn proton_mail() -> String {
-    let violet = Tones::of("violet");
+    let violet = Tones::app("violet");
     let shadow = ground_shadow("pm", 32.0, 56.0, 22.0, 2.0, 0.22);
     let body_grad = vgrad("pmb", &violet.light, &violet.base);
     let pillar_grad = vgrad("pmp", &violet.pale, &violet.light);
@@ -619,7 +619,7 @@ fn proton_mail() -> String {
 }
 
 fn zoom() -> String {
-    let blue = Tones::of("blue");
+    let blue = Tones::app("blue");
     let shadow = ground_shadow("zm", 32.0, 52.5, 22.0, 2.0, 0.22);
     let body = rr(6.0, 15.0, 34.0, 34.0, 8.5);
     let hood = rounded_poly(
@@ -638,8 +638,8 @@ fn zoom() -> String {
 }
 
 fn teams_for_linux() -> String {
-    let violet = Tones::of("violet");
-    let teal = Tones::of("teal");
+    let violet = Tones::app("violet");
+    let teal = Tones::app("teal");
     let shadow = ground_shadow("tm", 32.0, 54.5, 22.0, 2.0, 0.22);
     let back_head = circ(49.8, 21.6, 5.2);
     let back_body = rr(42.2, 28.2, 15.8, 19.2, 6.2);
@@ -661,7 +661,7 @@ fn teams_for_linux() -> String {
 }
 
 fn whatsapp() -> String {
-    let green = Tones::of("green");
+    let green = Tones::app("green");
     let shadow = ground_shadow("wa", 32.0, 58.5, 19.0, 2.0, 0.22);
     let bubble = round_bubble(32.5, 31.5, 24.2, (8.0, 56.0), 154.0, 116.0);
     let body = satin_shape("wa", &bubble, &green.light, &green.deep, &green.ink);
@@ -682,7 +682,7 @@ fn viber() -> String {
         "C11.4 46.2 8.4 40.0 8.4 28.0",
         "C8.4 13.0 16.2 6.8 32.0 6.8Z",
     );
-    let violet = Tones::of("violet");
+    let violet = Tones::app("violet");
     let shadow = ground_shadow("vb", 32.0, 58.4, 17.5, 2.0, 0.22);
     let body = vgrad3("vb", &violet.light, &violet.base, &violet.deep)
         + &format!(r#"<path d="{BUBBLE}" fill="url(#vb)"/>"#)
@@ -699,8 +699,8 @@ fn viber() -> String {
 }
 
 fn hexchat() -> String {
-    let amber = Tones::of("amber");
-    let orange = Tones::of("orange");
+    let amber = Tones::app("amber");
+    let orange = Tones::app("orange");
     let shadow = ground_shadow("hx", 32.0, 56.5, 19.0, 2.0, 0.22);
     let hex_pts = |radius: f64| {
         [
@@ -755,8 +755,8 @@ fn fractal() -> String {
         "A13.8 13.8 0 0 1 45.8 30.0",
         "A16.7 16.7 0 0 1 40.9 41.8",
     );
-    let teal = Tones::of("teal");
-    let blue = Tones::of("blue");
+    let teal = Tones::app("teal");
+    let blue = Tones::app("blue");
     let shadow = ground_shadow("fr", 32.0, 58.0, 20.5, 2.0, 0.22);
     let grad = dgrad("fr", &teal.light, &blue.base);
     let rim = inner_top_rim("fr", BUBBLE, "#ffffff", 0.36, 1.5, None);
@@ -770,7 +770,7 @@ fn fractal() -> String {
 
 fn mattermost() -> String {
     const PIN: &str = "M46.6 12.6C46.0 18.8 45.2 24.4 42.6 28.0C40.4 31.0 36.2 31.6 33.4 29.4C30.6 27.2 30.2 23.0 32.4 20.0C35.2 16.4 40.6 14.2 46.6 12.6Z";
-    let blue = Tones::of("blue");
+    let blue = Tones::app("blue");
     let shadow = ground_shadow("mm", 32.0, 58.5, 19.0, 2.0, 0.22);
     let ring = arc_band(32.0, 32.0, 20.6, 8.8, 340.0, 632.0);
     let ring_svg = satin_shape("mmr", &ring, &blue.light, &blue.deep, &blue.ink);
@@ -805,7 +805,7 @@ fn rocketchat() -> String {
         "C22.6 41.0 28.4 43.6 35.8 43.6",
         "C45.2 43.6 52.2 39.2 52.2 32.0Z",
     );
-    let pink = Tones::of("pink");
+    let pink = Tones::app("pink");
     let shadow = ground_shadow("rc", 33.0, 56.2, 20.0, 2.0, 0.22);
     let body = satin_shape("rcb", OUTER, &pink.light, &pink.deep, &pink.ink);
     let field_grad = vgrad("rci", "#ffffff", &pink.page);
@@ -821,8 +821,8 @@ fn zulip() -> String {
     const DIAG: &str = "M37.1 17.0L46.0 17.0L26.9 47.0L18.0 47.0Z";
     const TOP_SHADOW: &str = "M37.1 17.0L32.32 24.5H28.8L33.6 17.0Z";
     const BOT_SHADOW: &str = "M31.68 39.5H35.2L30.4 47.0H26.9Z";
-    let teal = Tones::of("teal");
-    let blue = Tones::of("blue");
+    let teal = Tones::app("teal");
+    let blue = Tones::app("blue");
     let shadow = ground_shadow("zl", 32.0, 58.5, 19.0, 2.0, 0.22);
     let disc = circ(32.0, 32.0, 25.5);
     let disc_grad = dgrad("zl", &teal.light, &blue.deep);
@@ -850,9 +850,9 @@ fn zulip() -> String {
 }
 
 fn mumble() -> String {
-    let slate = Tones::of("slate");
-    let blue = Tones::of("blue");
-    let amber = Tones::of("amber");
+    let slate = Tones::app("slate");
+    let blue = Tones::app("blue");
+    let amber = Tones::app("amber");
     let shadow = ground_shadow("mb", 32.0, 58.5, 18.5, 2.0, 0.22);
     let band = arc_band(32.0, 31.0, 21.2, 5.2, 182.0, 358.0);
     let pad = arc_band(32.0, 31.0, 17.6, 2.4, 200.0, 340.0);
@@ -884,8 +884,8 @@ fn mumble() -> String {
 
 fn teamspeak3() -> String {
     const SHIELD: &str = "M32 7.5C40.8 7.5 48.6 9.8 54 12.6C54.6 12.9 55 13.6 55 14.3V31.4C55 43.6 45.2 52.4 33 56.3C32.4 56.5 31.6 56.5 31 56.3C18.8 52.4 9 43.6 9 31.4V14.3C9 13.6 9.4 12.9 10 12.6C15.4 9.8 23.2 7.5 32 7.5Z";
-    let blue = Tones::of("blue");
-    let slate = Tones::of("slate");
+    let blue = Tones::app("blue");
+    let slate = Tones::app("slate");
     let shadow = ground_shadow("ts", 32.0, 58.5, 17.5, 2.0, 0.22);
     let body = satin_shape("ts", SHIELD, &blue.base, &slate.ink, &slate.ink);
     let arc = arc_band(32.0, 31.0, 12.6, 3.2, 185.0, 355.0);
@@ -906,8 +906,8 @@ fn teamspeak3() -> String {
 }
 
 fn jami() -> String {
-    let teal = Tones::of("teal");
-    let blue = Tones::of("blue");
+    let teal = Tones::app("teal");
+    let blue = Tones::app("blue");
     let shadow = ground_shadow("jm", 32.0, 56.5, 18.0, 2.0, 0.22);
     let arm = |deg: f64| {
         let a = on_circle(32.0, 32.0, 18.5, deg + 180.0);
@@ -935,7 +935,7 @@ fn session_desktop() -> String {
         "H37.2A2.9 2.9 0 0 0 37.2 35.1",
         "H26.8A9.1 9.1 0 0 1 26.8 16.9Z",
     );
-    let green = Tones::of("green");
+    let green = Tones::app("green");
     let shadow = ground_shadow("ss", 32.0, 58.5, 19.0, 2.0, 0.22);
     let disc = circ(32.0, 32.0, 25.5);
     let bezel = circ(32.0, 32.0, 22.8);
@@ -952,7 +952,7 @@ fn session_desktop() -> String {
 fn tokodon() -> String {
     const BUBBLE: &str = "M20.5 7.5H43.5C51.2 7.5 56.5 12.8 56.5 20.5V35.5C56.5 43.2 51.2 48.5 43.5 48.5H30.5C24.2 48.5 20.8 51.5 18.2 55.2C17.4 56.3 15.8 55.9 15.8 54.5V48.2C10.5 47 7.5 42.2 7.5 35.5V20.5C7.5 12.8 12.8 7.5 20.5 7.5Z";
     const PILLARS: &str = "M18.6 38.2V25.2C18.6 19.6 22.8 16.4 27.8 16.4C30.4 16.4 31.6 17.6 32 19.0C32.4 17.6 33.6 16.4 36.2 16.4C41.2 16.4 45.4 19.6 45.4 25.2V38.2C45.4 39.6 44.3 40.6 43 40.6C41.6 40.6 40.6 39.6 40.6 38.2V25.6C40.6 22.6 38.8 21.0 36.4 21.0C34.2 21.0 33.6 22.6 33.6 25.0V34.6C33.6 35.8 32.9 36.8 32 36.8C31.1 36.8 30.4 35.8 30.4 34.6V25.0C30.4 22.6 29.8 21.0 27.6 21.0C25.2 21.0 23.4 22.6 23.4 25.6V38.2C23.4 39.6 22.4 40.6 21 40.6C19.7 40.6 18.6 39.6 18.6 38.2Z";
-    let violet = Tones::of("violet");
+    let violet = Tones::app("violet");
     let shadow = ground_shadow("tk", 32.0, 58.2, 20.0, 2.0, 0.22);
     let body = satin_shape("tk", BUBBLE, &violet.light, &violet.deep, &violet.ink);
     let m_grad = vgrad("tkm", "#ffffff", &violet.pale);
@@ -978,7 +978,7 @@ fn ferdium() -> String {
         "C28.6 36.8 25.8 40.0 22.6 39.8",
         "C18.2 39.6 14.8 33.8 13.2 27.4Z",
     );
-    let violet = Tones::of("violet");
+    let violet = Tones::app("violet");
     let shadow = ground_shadow("fd", 32.0, 58.5, 19.0, 2.0, 0.22);
     let disc = circ(32.0, 32.0, 25.5);
     let disc_grad = vgrad3("fd", &violet.light, &violet.base, &violet.deep);
@@ -992,8 +992,8 @@ fn ferdium() -> String {
 }
 
 fn fbmessenger() -> String {
-    let blue = Tones::of("blue");
-    let violet = Tones::of("violet");
+    let blue = Tones::app("blue");
+    let violet = Tones::app("violet");
     let shadow = ground_shadow("fm", 32.0, 58.5, 19.0, 2.0, 0.22);
     let bubble = round_bubble(32.0, 30.8, 23.8, (12.2, 55.6), 146.0, 112.0);
     let grad = dgrad("fm", &blue.light, &violet.deep);
@@ -1018,8 +1018,8 @@ fn fbmessenger() -> String {
 }
 
 fn akregator() -> String {
-    let amber = Tones::of("amber");
-    let orange = Tones::of("orange");
+    let amber = Tones::app("amber");
+    let orange = Tones::app("orange");
     let shadow = ground_shadow("ak", 32.0, 58.2, 20.5, 2.0, 0.22);
     let dot = circ(14.0, 50.0, 6.8);
     let inner = arc_band(14.0, 50.0, 23.0, 7.6, 270.0, 360.0);
@@ -1039,7 +1039,7 @@ fn newsflash() -> String {
         (43.4, 29.6),
         (33.0, 29.6),
     ];
-    let orange = Tones::of("orange");
+    let orange = Tones::app("orange");
     let shadow = ground_shadow("nf", 32.0, 58.5, 20.5, 1.9, 0.22);
     let tile = rr(6.0, 6.0, 52.0, 52.0, 11.0);
     let body = satin_shape("nf", &tile, &orange.light, &orange.deep, &orange.ink);
@@ -1054,8 +1054,8 @@ fn newsflash() -> String {
 fn internet_chat() -> String {
     const BACK: &str = "M28.5 11.2H51.5C54.8 11.2 57.5 13.9 57.5 17.2V30.4C57.5 33.7 54.8 36.4 51.5 36.4H50.2L53.6 41.2C54.2 42.0 53.3 43.0 52.4 42.5L43.6 36.4H28.5C25.2 36.4 22.5 33.7 22.5 30.4V17.2C22.5 13.9 25.2 11.2 28.5 11.2Z";
     const FRONT: &str = "M12.5 20.5H37.5C40.8 20.5 43.5 23.2 43.5 26.5V40.8C43.5 44.1 40.8 46.8 37.5 46.8H21.2L11.6 52.6C10.7 53.1 9.8 52.1 10.4 51.3L13.8 46.8H12.5C9.2 46.8 6.5 44.1 6.5 40.8V26.5C6.5 23.2 9.2 20.5 12.5 20.5Z";
-    let teal = Tones::of("teal");
-    let blue = Tones::of("blue");
+    let teal = Tones::app("teal");
+    let blue = Tones::app("blue");
     let shadow = ground_shadow("ic", 32.0, 55.0, 22.0, 2.0, 0.22);
     let back_svg = satin_shape("icb", BACK, &blue.light, &blue.deep, &blue.ink);
     let front_svg = satin_shape("ict", FRONT, &teal.light, &teal.deep, &teal.ink);

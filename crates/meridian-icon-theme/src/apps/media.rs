@@ -269,7 +269,7 @@ fn play_mark(cx: f64, cy: f64, h: f64, r: f64, color: &str, shadow_color: &str) 
 }
 
 fn vlc() -> String {
-    let orange = Tones::of("orange");
+    let orange = Tones::app("orange");
     let base = rounded_poly(
         &[
             (13.8, 46.2),
@@ -298,7 +298,7 @@ fn vlc() -> String {
 }
 
 fn mpv() -> String {
-    let violet = Tones::of("violet");
+    let violet = Tones::app("violet");
     let disc = circ(32.0, 32.0, 25.5);
     let offset_disc = circ(30.2, 30.2, 19.2);
     let center_disc = circ(32.0, 32.0, 13.0);
@@ -316,8 +316,8 @@ fn mpv() -> String {
 }
 
 fn gnome_mpv() -> String {
-    let blue = Tones::of("blue");
-    let violet = Tones::of("violet");
+    let blue = Tones::app("blue");
+    let violet = Tones::app("violet");
     let outer = circ(32.0, 32.0, 25.4);
     let shadow = ground_shadow("gmpv", 32.0, 58.6, 17.5, 1.9, 0.22);
     let disc = diag_satin("gmpv", &outer, &blue.light, &violet.deep, &violet.ink);
@@ -343,7 +343,7 @@ fn gnome_mpv() -> String {
 }
 
 fn multimedia_video_player() -> String {
-    let violet = Tones::of("violet");
+    let violet = Tones::app("violet");
     let body = rr(6.5, 22.0, 51.0, 31.0, 5.5);
     let rail = rr(6.5, 21.5, 51.0, 6.2, 2.0);
     let clapper = rounded_poly(&[(6.5, 16.0), (56.2, 11.0), (57.2, 17.2), (7.5, 22.2)], 2.2);
@@ -384,8 +384,8 @@ fn multimedia_video_player() -> String {
 }
 
 fn kodi() -> String {
-    let blue = Tones::of("blue");
-    let teal = Tones::of("teal");
+    let blue = Tones::app("blue");
+    let teal = Tones::app("teal");
     let outer = diamond_path(32.0, 32.0, 25.4, 4.8);
     let left_wing = rounded_poly(&[(6.0, 32.0), (21.0, 17.0), (21.0, 47.0)], 1.2);
     let top_facet = rounded_poly(
@@ -415,8 +415,8 @@ fn kodi() -> String {
 }
 
 fn stremio() -> String {
-    let violet = Tones::of("violet");
-    let blue = Tones::of("blue");
+    let violet = Tones::app("violet");
+    let blue = Tones::app("blue");
     let d = diamond_path(32.0, 32.0, 25.0, 5.0);
     let shadow = ground_shadow("strm", 32.0, 58.4, 16.5, 1.9, 0.22);
     let shape = diag_satin("strm", &d, &violet.light, &blue.deep, &violet.ink);
@@ -429,8 +429,8 @@ fn stremio() -> String {
 }
 
 fn jellyfin() -> String {
-    let violet = Tones::of("violet");
-    let blue = Tones::of("blue");
+    let violet = Tones::app("violet");
+    let blue = Tones::app("blue");
     let outer = "M32 8.2C36.8 8.2 52.8 39.2 52.8 47.4C52.8 53.6 44.2 56.5 32 56.5C19.8 56.5 11.2 53.6 11.2 47.4C11.2 39.2 27.2 8.2 32 8.2Z";
     let mid = "M32 21.8C35.2 21.8 44.4 39.4 44.4 44.6C44.4 48.4 39.2 50.2 32 50.2C24.8 50.2 19.6 48.4 19.6 44.6C19.6 39.4 28.8 21.8 32 21.8Z";
     let core = "M32 32.4C33.8 32.4 38.6 41.2 38.6 44.0C38.6 46.1 35.8 47.0 32 47.0C28.2 47.0 25.4 46.1 25.4 44.0C25.4 41.2 30.2 32.4 32 32.4Z";
@@ -444,8 +444,8 @@ fn jellyfin() -> String {
 }
 
 fn plexhometheater() -> String {
-    let amber = Tones::of("amber");
-    let orange = Tones::of("orange");
+    let amber = Tones::app("amber");
+    let orange = Tones::app("orange");
     let back = rounded_poly(
         &[
             (9.0, 8.5),
@@ -477,9 +477,9 @@ fn plexhometheater() -> String {
 }
 
 fn freetube() -> String {
-    let pink = Tones::of("pink");
-    let blue = Tones::of("blue");
-    let teal = Tones::of("teal");
+    let pink = Tones::app("pink");
+    let blue = Tones::app("blue");
+    let teal = Tones::app("teal");
     let badge = rr(6.0, 6.0, 52.0, 52.0, 12.0);
     let f_frame = rounded_poly(
         &[
@@ -506,7 +506,7 @@ fn freetube() -> String {
 }
 
 fn spotify_client() -> String {
-    let green = Tones::of("green");
+    let green = Tones::app("green");
     let base = disc_base("spot", &green.light, &green.base, &green.ink);
     let w1 = "M17.8 24.4Q32.5 19.6 47.4 26.2";
     let w2 = "M20.2 32.4Q32.4 28.6 44.6 34.0";
@@ -525,7 +525,7 @@ fn spotify_client() -> String {
 }
 
 fn cider() -> String {
-    let pink = Tones::of("pink");
+    let pink = Tones::app("pink");
     let base = disc_base("cid", &pink.light, &pink.deep, &pink.ink);
     let grooves = vinyl_grooves(32.0, 32.0, &[21.8, 18.8], &pink.ink, 0.22);
     let ring = circ(32.0, 32.0, 15.4);
@@ -539,7 +539,7 @@ fn cider() -> String {
 }
 
 fn tidal_hifi() -> String {
-    let slate = Tones::of("slate");
+    let slate = Tones::app("slate");
     let centers = [(13.8, 22.9), (32.0, 22.9), (50.2, 22.9), (32.0, 41.1)];
     let half = 9.0;
     let shadow = ground_shadow("tdl", 32.0, 52.2, 16.5, 1.9, 0.22);
@@ -591,7 +591,7 @@ fn tidal_hifi() -> String {
 }
 
 fn youtube_music() -> String {
-    let pink = Tones::of("pink");
+    let pink = Tones::app("pink");
     let base = disc_base("ytm", &pink.light, &pink.deep, &pink.ink);
     let play = play_mark(32.2, 32.0, 14.0, 1.6, &pink.pale, &pink.ink);
     format!(
@@ -601,8 +601,8 @@ fn youtube_music() -> String {
 }
 
 fn multimedia_audio_player() -> String {
-    let pink = Tones::of("pink");
-    let violet = Tones::of("violet");
+    let pink = Tones::app("pink");
+    let violet = Tones::app("violet");
     let disc = circ(32.0, 32.0, 25.4);
     let shadow = ground_shadow("map", 32.0, 58.6, 17.5, 1.9, 0.22);
     let base = diag_satin("map", &disc, &pink.light, &violet.deep, &violet.ink);
@@ -616,9 +616,9 @@ fn multimedia_audio_player() -> String {
 }
 
 fn strawberry() -> String {
-    let pink = Tones::of("pink");
-    let green = Tones::of("green");
-    let amber = Tones::of("amber");
+    let pink = Tones::app("pink");
+    let green = Tones::app("green");
+    let amber = Tones::app("amber");
     let berry = "M32 17.5C43.5 17.5 50.5 23.0 50.5 32.0C50.5 42.5 40.5 56.5 32 56.5C23.5 56.5 13.5 42.5 13.5 32.0C13.5 23.0 20.5 17.5 32 17.5Z";
     let stem = rr(30.2, 7.5, 3.6, 10.5, 1.8);
     let leaves = "M32 14.0C38.5 11.5 46.5 13.5 48.0 18.8C43.0 21.8 37.5 21.2 32 19.6C26.5 21.2 21.0 21.8 16.0 18.8C17.5 13.5 25.5 11.5 32 14.0Z";
@@ -683,8 +683,8 @@ fn clementine() -> String {
         "M43.4 41.8L42.2 48.4",
     );
     const SHEEN_G: &str = r##"<defs><radialGradient id="clemg" cx="38%" cy="62%" r="60%"><stop offset="0%" stop-color="#ffffff" stop-opacity="0.34"/><stop offset="100%" stop-color="#ffffff" stop-opacity="0"/></radialGradient></defs>"##;
-    let orange = Tones::of("orange");
-    let amber = Tones::of("amber");
+    let orange = Tones::app("orange");
+    let amber = Tones::app("amber");
     let shadow = ground_shadow("clem", 32.0, 57.6, 19.5, 1.9, 0.22);
     let rind = diag_satin("clemo", OUTER, &amber.light, &orange.deep, &orange.ink);
     let pith_g = vgrad("clemp", "#ffffff", &amber.pale);
@@ -696,8 +696,8 @@ fn clementine() -> String {
 }
 
 fn shortwave() -> String {
-    let amber = Tones::of("amber");
-    let orange = Tones::of("orange");
+    let amber = Tones::app("amber");
+    let orange = Tones::app("orange");
     let chassis = rr(6.0, 16.5, 52.0, 36.5, 6.0);
     let antenna = "M13.0 16.5L47.0 10.8";
     let grille = rr(10.5, 21.5, 22.5, 26.5, 3.0);
@@ -736,7 +736,7 @@ fn shortwave() -> String {
 }
 
 fn podcasts() -> String {
-    let pink = Tones::of("pink");
+    let pink = Tones::app("pink");
     let shell = rr(5.0, 11.0, 54.0, 42.0, 7.5);
     let label = rr(10.0, 16.0, 44.0, 21.0, 3.0);
     let window = rr(14.5, 22.0, 35.0, 11.5, 5.75);
@@ -797,8 +797,8 @@ fn podcasts() -> String {
 }
 
 fn blanket() -> String {
-    let blue = Tones::of("blue");
-    let teal = Tones::of("teal");
+    let blue = Tones::app("blue");
+    let teal = Tones::app("teal");
     let outer = "M12.0 12.0Q32 10.8 52.0 12.0Q58.0 12.4 58.0 18.5L58.0 46.0Q58.0 52.0 52.0 52.0L12.0 52.0Q6.0 52.0 6.0 46.0L6.0 18.5Q6.0 12.4 12.0 12.0Z";
     let wave1 =
         "M6.0 25.5C16.0 19.5 24.5 29.5 34.5 25.5C44.0 21.8 50.5 26.5 58.0 23.0L58.0 52.0L6.0 52.0Z";
@@ -829,9 +829,9 @@ fn blanket() -> String {
 }
 
 fn audacity() -> String {
-    let blue = Tones::of("blue");
-    let orange = Tones::of("orange");
-    let amber = Tones::of("amber");
+    let blue = Tones::app("blue");
+    let orange = Tones::app("orange");
+    let amber = Tones::app("amber");
     let band = arc_band(32.0, 32.0, 20.6, 6.6, 172.0, 368.0);
     let cushion = arc_band(32.0, 32.0, 17.5, 2.2, 224.0, 316.0);
     let left_cup = rr(6.8, 31.0, 11.0, 23.8, 5.5);
@@ -913,7 +913,7 @@ fn obs() -> String {
 }
 
 fn gpu_screen_recorder() -> String {
-    let pink = Tones::of("pink");
+    let pink = Tones::app("pink");
     let body = rr(6.0, 11.0, 52.0, 36.5, 5.5);
     let screen = rr(9.5, 14.5, 45.0, 29.5, 3.0);
     let stand = rounded_poly(
@@ -943,8 +943,8 @@ fn gpu_screen_recorder() -> String {
 }
 
 fn kdenlive() -> String {
-    let blue = Tones::of("blue");
-    let pink = Tones::of("pink");
+    let blue = Tones::app("blue");
+    let pink = Tones::app("pink");
     let badge = rr(6.0, 6.0, 52.0, 52.0, 11.0);
     let shadow = ground_shadow("kden", 32.0, 58.8, 19.5, 1.9, 0.22);
     let badge_s = satin_shape("kdenb", &badge, gr::DEEP, gr::INK, gr::INK);
@@ -977,10 +977,10 @@ fn kdenlive() -> String {
 }
 
 fn resolve() -> String {
-    let blue = Tones::of("blue");
-    let amber = Tones::of("amber");
-    let pink = Tones::of("pink");
-    let orange = Tones::of("orange");
+    let blue = Tones::app("blue");
+    let amber = Tones::app("amber");
+    let pink = Tones::app("pink");
+    let orange = Tones::app("orange");
     let badge = rr(6.0, 6.0, 52.0, 52.0, 11.0);
     let shadow = ground_shadow("rslv", 32.0, 58.8, 19.5, 1.9, 0.22);
     let badge_s = satin_shape("rslvb", &badge, &blue.ink, gr::INK, gr::INK);
@@ -1048,11 +1048,11 @@ fn handbrake() -> String {
         "C16.6 56.4 10.4 49.8 10.4 38.6",
         "C10.4 27.6 16.2 20.6 26.2 20.6Z",
     );
-    let amber = Tones::of("amber");
-    let orange = Tones::of("orange");
-    let green = Tones::of("green");
-    let teal = Tones::of("teal");
-    let pink = Tones::of("pink");
+    let amber = Tones::app("amber");
+    let orange = Tones::app("orange");
+    let green = Tones::app("green");
+    let teal = Tones::app("teal");
+    let pink = Tones::app("pink");
     let shadow = ground_shadow("hb", 32.4, 58.0, 19.5, 1.9, 0.22);
     let crown_s = satin_shape("hbc", CROWN, &green.light, &green.deep, &green.ink);
     let fruit_g = vgrad3("hbp", &amber.light, &amber.base, &orange.deep);
@@ -1103,7 +1103,7 @@ fn handbrake() -> String {
 }
 
 fn shotcut() -> String {
-    let teal = Tones::of("teal");
+    let teal = Tones::app("teal");
     let left_strip = rounded_poly(&[(6.0, 16.5), (30.2, 16.5), (27.4, 48.0), (6.0, 48.0)], 3.2);
     let right_strip = rounded_poly(
         &[(36.6, 16.5), (58.0, 16.5), (58.0, 48.0), (33.8, 48.0)],
@@ -1135,7 +1135,7 @@ fn shotcut() -> String {
 }
 
 fn pulseeffects() -> String {
-    let blue = Tones::of("blue");
+    let blue = Tones::app("blue");
     let disc = circ(32.0, 32.0, 25.5);
     let shadow = ground_shadow("peq", 32.0, 58.6, 17.5, 1.9, 0.22);
     let disc_g = vgrad3("peqd", &blue.light, &blue.base, &blue.deep);
@@ -1167,9 +1167,9 @@ fn pulseeffects() -> String {
 fn helvum() -> String {
     const TEAL_CABLE: &str = "M19.6 26.8C32.4 26.8 31.6 43.2 44.4 43.2";
     const AMBER_CABLE: &str = "M19.6 43.2C32.4 43.2 31.6 26.8 44.4 26.8";
-    let teal = Tones::of("teal");
-    let amber = Tones::of("amber");
-    let orange = Tones::of("orange");
+    let teal = Tones::app("teal");
+    let amber = Tones::app("amber");
+    let orange = Tones::app("orange");
     let left_mod = rr(5.4, 11.2, 14.6, 41.6, 4.2);
     let right_mod = rr(44.0, 11.2, 14.6, 41.6, 4.2);
     let left_hdr = rr(8.2, 14.4, 9.0, 3.6, 1.8);
@@ -1215,7 +1215,7 @@ fn helvum() -> String {
 }
 
 fn kmix() -> String {
-    let green = Tones::of("green");
+    let green = Tones::app("green");
     let top_deck = rr(6.0, 11.5, 52.0, 35.0, 5.5);
     let lip = rr(6.0, 42.0, 52.0, 10.5, 4.0);
     let shadow = ground_shadow("kmix", 32.0, 54.6, 23.0, 2.0, 0.22);
@@ -1255,8 +1255,8 @@ fn kmix() -> String {
 }
 
 fn ardour() -> String {
-    let pink = Tones::of("pink");
-    let orange = Tones::of("orange");
+    let pink = Tones::app("pink");
+    let orange = Tones::app("orange");
     let tri = rounded_poly(&[(32.0, 6.2), (59.0, 54.8), (5.0, 54.8)], 3.8);
     let shadow = ground_shadow("ard", 32.0, 56.8, 21.5, 2.0, 0.22);
     let tri_g = vgrad3("ardt", &orange.light, &pink.base, &pink.deep);
@@ -1292,10 +1292,10 @@ fn reaper() -> String {
     const TOP_CREST: &str = "M9.0 7.0H55.0V16.6C44.0 13.0 25.0 13.2 13.8 19.4L9.0 19.4Z";
     const S_CURVE: &str = "M13.8 19.4C24.4 24.4 34.8 34.2 32.0 54.8";
     const BROW_ARC: &str = "M13.8 19.4Q31.6 12.2 52.2 16.4";
-    let green = Tones::of("green");
-    let amber = Tones::of("amber");
-    let orange = Tones::of("orange");
-    let blue = Tones::of("blue");
+    let green = Tones::app("green");
+    let amber = Tones::app("amber");
+    let orange = Tones::app("orange");
+    let blue = Tones::app("blue");
     let shadow = ground_shadow("reap", 32.0, 58.6, 15.0, 1.9, 0.22);
     let right_g = dgrad("reapr", &amber.light, &orange.deep);
     let left_g = vgrad("reapl", &green.light, &green.deep);
@@ -1313,7 +1313,7 @@ fn musescore() -> String {
         "M17.2 41.2V30.0A4.8 4.8 0 0 1 26.8 30.0V41.2",
         "M26.8 30.0A4.8 4.8 0 0 1 36.4 30.0V36.0A5.2 5.2 0 0 0 46.8 36.0V32.2",
     );
-    let blue = Tones::of("blue");
+    let blue = Tones::app("blue");
     let disc = circ(32.0, 32.0, 25.5);
     let shadow = ground_shadow("muse", 32.0, 58.5, 18.0, 1.9, 0.22);
     let base = satin_shape("muse", &disc, &blue.light, &blue.deep, &blue.ink);
@@ -1326,8 +1326,8 @@ fn musescore() -> String {
 }
 
 fn mixxx() -> String {
-    let pink = Tones::of("pink");
-    let blue = Tones::of("blue");
+    let pink = Tones::app("pink");
+    let blue = Tones::app("blue");
     let deck = rr(5.2, 12.2, 53.6, 39.6, 5.6);
     let shadow = ground_shadow("mixx", 32.0, 53.8, 23.5, 2.0, 0.24);
     let deck_s = satin_shape("mixxd", &deck, gr::DEEP, gr::INK, gr::INK);
@@ -1374,9 +1374,9 @@ fn mixxx() -> String {
 }
 
 fn picard() -> String {
-    let amber = Tones::of("amber");
-    let orange = Tones::of("orange");
-    let violet = Tones::of("violet");
+    let amber = Tones::app("amber");
+    let orange = Tones::app("orange");
+    let violet = Tones::app("violet");
     let disc = circ(32.0, 32.0, 25.4);
     let shadow = ground_shadow("pic", 32.0, 58.6, 17.5, 1.9, 0.22);
     let left_g = vgrad("picl", &amber.light, &orange.base);

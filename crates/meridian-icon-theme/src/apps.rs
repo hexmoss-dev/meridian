@@ -79,7 +79,7 @@ fn mark() -> String {
 }
 
 fn settings() -> String {
-    let slate = Tones::of("slate");
+    let slate = Tones::app("slate");
     let gear = involute_gear(32.0, 32.0, 20.2, 26.0, 9);
     let hole = circ(32.0, 32.0, 8.2);
     let ring = circ(32.0, 32.0, 14.8);

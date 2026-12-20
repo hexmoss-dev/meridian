@@ -394,7 +394,7 @@ fn steam_crank_arm(pivot: (f64, f64), left_x: f64, angle_deg: f64, half_w: f64) 
 fn steam() -> String {
     const WHEEL: (f64, f64) = (38.8, 24.4);
     const PIVOT: (f64, f64) = (23.2, 41.0);
-    let blue = Tones::of("blue");
+    let blue = Tones::app("blue");
     let disc = circ(32.0, 32.0, 25.5);
     let shadow = ground_shadow("st", 32.0, 58.6, 17.5, 1.9, 0.22);
     let grad = format!(
@@ -416,8 +416,8 @@ fn steam() -> String {
 }
 
 fn lutris() -> String {
-    let amber = Tones::of("amber");
-    let orange = Tones::of("orange");
+    let amber = Tones::app("amber");
+    let orange = Tones::app("orange");
     let shadow = ground_shadow("lu", 32.0, 58.6, 17.5, 1.9, 0.22);
     let orb = circ(35.0, 36.0, 15.0);
     let orb_grad = format!(
@@ -470,8 +470,8 @@ fn lutris() -> String {
 }
 
 fn heroic() -> String {
-    let teal = Tones::of("teal");
-    let blue = Tones::of("blue");
+    let teal = Tones::app("teal");
+    let blue = Tones::app("blue");
     let shield = rounded_poly(
         &[
             (32.0, 6.8),
@@ -513,7 +513,7 @@ fn heroic() -> String {
 
 fn potion_bottle(id: &str, cx: f64, top_y: f64, width: f64, liquid_tones: [&str; 3]) -> String {
     let [liquid_top, liquid_bottom, contour] = liquid_tones;
-    let amber = Tones::of("amber");
+    let amber = Tones::app("amber");
     let half_w = width * 0.5;
     let neck_half = width * 0.22;
     let cork_h = 4.2;
@@ -590,10 +590,10 @@ fn potion_bottle(id: &str, cx: f64, top_y: f64, width: f64, liquid_tones: [&str;
 }
 
 fn bottles() -> String {
-    let blue = Tones::of("blue");
-    let amber = Tones::of("amber");
-    let orange = Tones::of("orange");
-    let pink = Tones::of("pink");
+    let blue = Tones::app("blue");
+    let amber = Tones::app("amber");
+    let orange = Tones::app("orange");
+    let pink = Tones::app("pink");
     let shadow = ground_shadow("bt", 32.0, 55.0, 22.0, 1.9, 0.22);
     let blue_bottle = potion_bottle(
         "btl",
@@ -620,14 +620,14 @@ fn bottles() -> String {
 }
 
 fn prism_launcher() -> String {
-    let green = Tones::of("green");
-    let teal = Tones::of("teal");
-    let blue = Tones::of("blue");
-    let violet = Tones::of("violet");
-    let pink = Tones::of("pink");
-    let amber = Tones::of("amber");
-    let orange = Tones::of("orange");
-    let slate = Tones::of("slate");
+    let green = Tones::app("green");
+    let teal = Tones::app("teal");
+    let blue = Tones::app("blue");
+    let violet = Tones::app("violet");
+    let pink = Tones::app("pink");
+    let amber = Tones::app("amber");
+    let orange = Tones::app("orange");
+    let slate = Tones::app("slate");
     let verts: Vec<(f64, f64)> = (0..6)
         .map(|idx| on_circle(32.0, 32.0, 25.6, f64::from(idx) * 60.0 - 90.0))
         .collect();
@@ -679,7 +679,7 @@ fn prism_launcher() -> String {
 fn modrinth() -> String {
     const AXIS_DEG: f64 = 46.0;
     const GAP_HALF_DEG: f64 = 27.0;
-    let green = Tones::of("green");
+    let green = Tones::app("green");
     let base = disc_base("mr", &green.base, &green.deep, &green.ink);
     let ring = arc_band(
         32.0,
@@ -729,8 +729,8 @@ fn modrinth() -> String {
 }
 
 fn minecraft() -> String {
-    let green = Tones::of("green");
-    let amber = Tones::of("amber");
+    let green = Tones::app("green");
+    let amber = Tones::app("amber");
     let cube = iso_cube(32.0, 32.0, 24.4, 12.95, 25.9);
     let shadow = ground_shadow("mc", 32.0, 58.6, 18.5, 1.9, 0.22);
     let top_grad = vgrad("mct", &green.light, &green.base);
@@ -834,7 +834,7 @@ fn retroarch() -> String {
 }
 
 fn dolphin_emu() -> String {
-    let blue = Tones::of("blue");
+    let blue = Tones::app("blue");
     let disc = circ(32.0, 32.0, 25.5);
     let shadow = ground_shadow("dl", 32.0, 58.6, 17.5, 1.9, 0.22);
     let disc_grad = vgrad3("dlm", "#ffffff", gr::PAGE, gr::LIGHT);
@@ -870,8 +870,8 @@ fn dolphin_emu() -> String {
 }
 
 fn pcsx2() -> String {
-    let blue = Tones::of("blue");
-    let violet = Tones::of("violet");
+    let blue = Tones::app("blue");
+    let violet = Tones::app("violet");
     let diamond = rounded_poly(&[(32.0, 6.0), (58.0, 32.0), (32.0, 58.0), (6.0, 32.0)], 3.6);
     let shadow = ground_shadow("ps", 32.0, 58.6, 15.0, 1.9, 0.22);
     let tile_grad = vgrad("psb", "#ffffff", gr::PAGE);
@@ -922,8 +922,8 @@ fn pcsx2() -> String {
 }
 
 fn rpcs3() -> String {
-    let violet = Tones::of("violet");
-    let blue = Tones::of("blue");
+    let violet = Tones::app("violet");
+    let blue = Tones::app("blue");
     let verts: Vec<(f64, f64)> = (0..6)
         .map(|idx| on_circle(32.0, 32.0, 25.9, f64::from(idx) * 60.0 - 90.0))
         .collect();
@@ -953,8 +953,8 @@ fn rpcs3() -> String {
 }
 
 fn duckstation() -> String {
-    let amber = Tones::of("amber");
-    let orange = Tones::of("orange");
+    let amber = Tones::app("amber");
+    let orange = Tones::app("orange");
     let base = disc_base("dk", &amber.light, &amber.deep, &amber.ink);
     let head_grad = vgrad("dkh", "#ffffff", &amber.pale);
     let bill_grad = vgrad("dkb", &orange.light, &orange.deep);
@@ -994,10 +994,10 @@ fn duckstation() -> String {
 }
 
 fn ryujinx() -> String {
-    let teal = Tones::of("teal");
-    let blue = Tones::of("blue");
-    let pink = Tones::of("pink");
-    let orange = Tones::of("orange");
+    let teal = Tones::app("teal");
+    let blue = Tones::app("blue");
+    let pink = Tones::app("pink");
+    let orange = Tones::app("orange");
     let left_jc = concat!(
         "M16.5 9.5H19.7A1.8 1.8 0 0 1 21.5 11.3V46.7A1.8 1.8 0 0 1 19.7 48.5",
         "H16.5A10 10 0 0 1 6.5 38.5V19.5A10 10 0 0 1 16.5 9.5Z",
@@ -1024,9 +1024,9 @@ fn ryujinx() -> String {
 }
 
 fn citra() -> String {
-    let orange = Tones::of("orange");
-    let amber = Tones::of("amber");
-    let green = Tones::of("green");
+    let orange = Tones::app("orange");
+    let amber = Tones::app("amber");
+    let green = Tones::app("green");
     let rind = circ(32.0, 32.4, 25.0);
     let pith = circ(32.0, 32.4, 21.4);
     let shadow = ground_shadow("ci", 32.0, 58.6, 17.5, 1.9, 0.22);
@@ -1052,7 +1052,7 @@ fn citra() -> String {
 }
 
 fn cemu() -> String {
-    let blue = Tones::of("blue");
+    let blue = Tones::app("blue");
     let tile = rr(6.0, 6.0, 52.0, 52.0, 11.0);
     let shadow = ground_shadow("cm", 32.0, 58.6, 20.0, 1.9, 0.22);
     let tile_grad = vgrad3("cmb", &blue.light, &blue.base, &blue.deep);
@@ -1068,7 +1068,7 @@ fn cemu() -> String {
 }
 
 fn ppsspp() -> String {
-    let blue = Tones::of("blue");
+    let blue = Tones::app("blue");
     let shadow = ground_shadow("pp", 32.0, 58.4, 17.5, 1.9, 0.22);
     let grad = vgrad3("ppb", &blue.light, &blue.base, &blue.deep);
     let glint = vgrad("pph", "#ffffff", &blue.pale);
@@ -1110,9 +1110,9 @@ fn ppsspp() -> String {
 }
 
 fn mgba() -> String {
-    let violet = Tones::of("violet");
-    let green = Tones::of("green");
-    let teal = Tones::of("teal");
+    let violet = Tones::app("violet");
+    let green = Tones::app("green");
+    let teal = Tones::app("teal");
     let shell = concat!(
         "M15.8 13.6H48.2C54.2 13.6 58.2 18.6 58.2 25.4V38.6",
         "C58.2 45.4 54.2 50.4 48.2 50.4H15.8",
@@ -1139,8 +1139,8 @@ fn mgba() -> String {
 }
 
 fn melon_ds() -> String {
-    let green = Tones::of("green");
-    let pink = Tones::of("pink");
+    let green = Tones::app("green");
+    let pink = Tones::app("pink");
     let base = disc_base("ml", &green.base, &green.ink, &green.ink);
     let pith = circ(32.0, 32.0, 21.4);
     let flesh = circ(32.0, 32.0, 19.2);
@@ -1174,7 +1174,7 @@ fn melon_ds() -> String {
 }
 
 fn snes9x() -> String {
-    let violet = Tones::of("violet");
+    let violet = Tones::app("violet");
     let shell = concat!(
         "M17.0 20.0C21.2 20.0 23.2 21.2 26.0 21.2H38.0",
         "C40.8 21.2 42.8 20.0 47.0 20.0",
@@ -1212,8 +1212,8 @@ fn snes9x() -> String {
 }
 
 fn dosbox() -> String {
-    let amber = Tones::of("amber");
-    let green = Tones::of("green");
+    let amber = Tones::app("amber");
+    let green = Tones::app("green");
     let casing = rr(6.6, 7.0, 50.8, 41.2, 5.8);
     let stand = rr(16.4, 47.4, 31.2, 9.6, 3.2);
     let shadow = ground_shadow("db", 32.0, 58.6, 18.0, 1.9, 0.22);
@@ -1236,8 +1236,8 @@ fn dosbox() -> String {
 }
 
 fn goverlay() -> String {
-    let orange = Tones::of("orange");
-    let green = Tones::of("green");
+    let orange = Tones::app("orange");
+    let green = Tones::app("green");
     let panel = rr(5.6, 10.8, 52.8, 42.4, 7.0);
     let shadow = ground_shadow("go", 32.0, 54.8, 22.0, 1.9, 0.22);
     let body = dark_satin("gob", &panel);
@@ -1271,9 +1271,9 @@ fn goverlay() -> String {
 }
 
 fn corectrl() -> String {
-    let amber = Tones::of("amber");
-    let orange = Tones::of("orange");
-    let pink = Tones::of("pink");
+    let amber = Tones::app("amber");
+    let orange = Tones::app("orange");
+    let pink = Tones::app("pink");
     let body = rr(9.5, 9.5, 45.0, 45.0, 6.5);
     let shadow = ground_shadow("cc", 32.0, 58.3, 19.5, 1.9, 0.22);
     let mut leads = String::new();
@@ -1300,7 +1300,7 @@ fn corectrl() -> String {
 }
 
 fn nvidia() -> String {
-    let green = Tones::of("green");
+    let green = Tones::app("green");
     let tile = rr(6.0, 6.0, 52.0, 52.0, 11.0);
     let shadow = ground_shadow("nv", 32.0, 58.6, 20.0, 1.9, 0.22);
     let card_grad = vgrad("nvb", gr::MID_DARK, gr::INK);
@@ -1346,8 +1346,8 @@ fn nvidia() -> String {
 }
 
 fn pupgui2() -> String {
-    let blue = Tones::of("blue");
-    let teal = Tones::of("teal");
+    let blue = Tones::app("blue");
+    let teal = Tones::app("teal");
     let disc = circ(32.0, 32.0, 25.4);
     let shadow = ground_shadow("pu", 32.0, 58.6, 17.5, 1.9, 0.22);
     let body = diag_satin("pub", &disc, &teal.light, &blue.deep, &blue.ink);
@@ -1372,7 +1372,7 @@ fn pupgui2() -> String {
 }
 
 fn wine() -> String {
-    let pink = Tones::of("pink");
+    let pink = Tones::app("pink");
     let goblet = concat!(
         "M18.6 6.6H45.4C46.8 6.6 47.8 7.8 48.0 9.4",
         "L48.6 18.8C49.0 29.0 42.6 35.8 34.4 37.0",
@@ -1397,9 +1397,9 @@ fn wine() -> String {
 }
 
 fn winetricks() -> String {
-    let amber = Tones::of("amber");
-    let orange = Tones::of("orange");
-    let pink = Tones::of("pink");
+    let amber = Tones::app("amber");
+    let orange = Tones::app("orange");
+    let pink = Tones::app("pink");
     let wand = capsule(15.6, 54.6, 36.6, 23.6, 5.2);
     let tip = capsule(32.8, 29.2, 36.6, 23.6, 5.2);
     let ribbon = concat!(
@@ -1423,8 +1423,8 @@ fn winetricks() -> String {
 }
 
 fn itch() -> String {
-    let pink = Tones::of("pink");
-    let orange = Tones::of("orange");
+    let pink = Tones::app("pink");
+    let orange = Tones::app("orange");
     let tile = rr(6.0, 6.0, 52.0, 52.0, 11.0);
     let shadow = ground_shadow("ic", 32.0, 58.6, 20.0, 1.9, 0.22);
     let tile_grad = vgrad3("icb", &pink.light, &orange.base, &pink.deep);
@@ -1464,13 +1464,13 @@ fn itch() -> String {
 }
 
 fn openrgb() -> String {
-    let amber = Tones::of("amber");
-    let orange = Tones::of("orange");
-    let green = Tones::of("green");
-    let teal = Tones::of("teal");
-    let blue = Tones::of("blue");
-    let violet = Tones::of("violet");
-    let pink = Tones::of("pink");
+    let amber = Tones::app("amber");
+    let orange = Tones::app("orange");
+    let green = Tones::app("green");
+    let teal = Tones::app("teal");
+    let blue = Tones::app("blue");
+    let violet = Tones::app("violet");
+    let pink = Tones::app("pink");
     let shadow = ground_shadow("rg", 32.0, 58.6, 12.5, 1.9, 0.22);
     let bulb = circ(32.0, 26.8, 20.4);
     let core_grad = vgrad("rgw", "#ffffff", gr::HI);
@@ -1510,8 +1510,8 @@ fn openrgb() -> String {
 }
 
 fn cooler_control() -> String {
-    let blue = Tones::of("blue");
-    let teal = Tones::of("teal");
+    let blue = Tones::app("blue");
+    let teal = Tones::app("teal");
     let disc = circ(32.0, 32.0, 25.4);
     let shadow = ground_shadow("cl", 32.0, 58.6, 17.5, 1.9, 0.22);
     let body = dark_satin("clb", &disc);
@@ -1543,7 +1543,7 @@ fn cooler_control() -> String {
 }
 
 fn piper() -> String {
-    let teal = Tones::of("teal");
+    let teal = Tones::app("teal");
     let mouse = concat!(
         "M32.0 6.6C41.8 6.6 48.2 12.6 48.8 22.8",
         "L49.4 37.8C49.8 49.4 42.4 57.4 32.0 57.4",
@@ -1574,10 +1574,10 @@ fn piper() -> String {
 }
 
 fn gaming_gamepad() -> String {
-    let teal = Tones::of("teal");
-    let pink = Tones::of("pink");
-    let amber = Tones::of("amber");
-    let blue = Tones::of("blue");
+    let teal = Tones::app("teal");
+    let pink = Tones::app("pink");
+    let amber = Tones::app("amber");
+    let blue = Tones::app("blue");
     let left_bumper =
         "M12.2 20.0C13.0 14.2 15.6 12.4 19.2 12.4H22.0C23.2 12.4 24.0 13.2 24.0 14.4V20.0H12.2Z";
     let right_bumper =
@@ -1629,8 +1629,8 @@ fn gaming_gamepad() -> String {
 }
 
 fn moonlight() -> String {
-    let blue = Tones::of("blue");
-    let slate = Tones::of("slate");
+    let blue = Tones::app("blue");
+    let slate = Tones::app("slate");
     let disc = circ(32.0, 32.0, 25.4);
     let shadow = ground_shadow("mn", 32.0, 58.6, 17.5, 1.9, 0.22);
     let night = diag_satin("mnb", &disc, &slate.deep, gr::INK, gr::INK);
@@ -1649,9 +1649,9 @@ fn moonlight() -> String {
 }
 
 fn parsec() -> String {
-    let pink = Tones::of("pink");
-    let orange = Tones::of("orange");
-    let blue = Tones::of("blue");
+    let pink = Tones::app("pink");
+    let orange = Tones::app("orange");
+    let blue = Tones::app("blue");
     let back_outer = rounded_poly(
         &[
             (13.6, 10.0),
@@ -1689,7 +1689,7 @@ fn parsec() -> String {
 }
 
 fn osu() -> String {
-    let pink = Tones::of("pink");
+    let pink = Tones::app("pink");
     let outer = circ(32.0, 32.0, 25.2);
     let inner = circ(32.0, 32.0, 21.5);
     let dot = circ(32.0, 32.0, 3.5);

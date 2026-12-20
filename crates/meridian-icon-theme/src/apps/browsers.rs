@@ -311,10 +311,10 @@ fn fox_icon(palette: &FoxPalette<'_>) -> String {
 }
 
 fn firefox() -> String {
-    let violet = Tones::of("violet");
-    let orange = Tones::of("orange");
-    let amber = Tones::of("amber");
-    let pink = Tones::of("pink");
+    let violet = Tones::app("violet");
+    let orange = Tones::app("orange");
+    let amber = Tones::app("amber");
+    let pink = Tones::app("pink");
     fox_icon(&FoxPalette {
         globe: [&violet.light, &violet.base, &violet.deep, &violet.ink],
         globe_rim: "#ffffff",
@@ -327,8 +327,8 @@ fn firefox() -> String {
 }
 
 fn firefox_developer() -> String {
-    let blue = Tones::of("blue");
-    let teal = Tones::of("teal");
+    let blue = Tones::app("blue");
+    let teal = Tones::app("teal");
     fox_icon(&FoxPalette {
         globe: [&blue.light, &blue.base, &blue.deep, &blue.ink],
         globe_rim: "#ffffff",
@@ -341,10 +341,10 @@ fn firefox_developer() -> String {
 }
 
 fn firefox_nightly() -> String {
-    let violet = Tones::of("violet");
-    let blue = Tones::of("blue");
-    let teal = Tones::of("teal");
-    let slate = Tones::of("slate");
+    let violet = Tones::app("violet");
+    let blue = Tones::app("blue");
+    let teal = Tones::app("teal");
+    let slate = Tones::app("slate");
     fox_icon(&FoxPalette {
         globe: [&violet.base, &violet.deep, &violet.ink, &slate.ink],
         globe_rim: &violet.pale,
@@ -413,7 +413,7 @@ fn aperture_ring(sectors: [(&str, &str); 3], core: &Tones, contour: &str) -> Str
 }
 
 fn chromium() -> String {
-    let blue = Tones::of("blue");
+    let blue = Tones::app("blue");
     aperture_ring(
         [
             (&blue.base, &blue.deep),
@@ -426,10 +426,10 @@ fn chromium() -> String {
 }
 
 fn google_chrome() -> String {
-    let pink = Tones::of("pink");
-    let amber = Tones::of("amber");
-    let green = Tones::of("green");
-    let blue = Tones::of("blue");
+    let pink = Tones::app("pink");
+    let amber = Tones::app("amber");
+    let green = Tones::app("green");
+    let blue = Tones::app("blue");
     aperture_ring(
         [
             (&pink.light, &pink.base),
@@ -490,9 +490,9 @@ const BRAVE_NOSE_LEFT: &str = "M25.4 31.6L32.0 32.4V38.0L27.2 34.8Z";
 const BRAVE_NOSE_RIGHT: &str = "M38.6 31.6L32.0 32.4V38.0L36.8 34.8Z";
 
 fn brave() -> String {
-    let orange = Tones::of("orange");
-    let amber = Tones::of("amber");
-    let pink = Tones::of("pink");
+    let orange = Tones::app("orange");
+    let amber = Tones::app("amber");
+    let pink = Tones::app("pink");
     let shadow = ground(15.5);
     let mane = rounded_poly(BRAVE_MANE, 1.4);
     let face = rounded_poly(BRAVE_FACE, 1.7);
@@ -532,7 +532,7 @@ fn vivaldi() -> String {
         "L23.86 19.71",
         "A3.42 3.42 0 0 0 17.74 22.69Z",
     );
-    let pink = Tones::of("pink");
+    let pink = Tones::app("pink");
     let shadow = ground(18.5);
     let disc = sculpted_disc("bg", 25.5, [&pink.light, &pink.base, &pink.deep], &pink.ink);
     let v_grad = vgrad("vm", "#ffffff", &pink.pale);
@@ -543,8 +543,8 @@ fn vivaldi() -> String {
 }
 
 fn zen_browser() -> String {
-    let orange = Tones::of("orange");
-    let amber = Tones::of("amber");
+    let orange = Tones::app("orange");
+    let amber = Tones::app("amber");
     let shadow = ground(18.5);
     let base = sculpted_disc(
         "bg",
@@ -583,7 +583,7 @@ fn librewolf() -> String {
         "L15.4 52.8Z",
     );
     const EYE: &str = "M31.6 25.6C32.8 24.4 34.4 24.0 35.4 24.4C34.8 25.8 33.4 26.4 31.6 25.6Z";
-    let blue = Tones::of("blue");
+    let blue = Tones::app("blue");
     let shadow = ground(18.5);
     let disc = sculpted_disc("bg", 25.5, [&blue.light, &blue.base, &blue.deep], &blue.ink);
     let inner_clip = clip_def("cp1", &circ(32.0, 32.0, 20.4));
@@ -596,7 +596,7 @@ fn librewolf() -> String {
 }
 
 fn opera() -> String {
-    let pink = Tones::of("pink");
+    let pink = Tones::app("pink");
     let shadow = ground(18.0);
     let outer = circ(32.0, 32.0, 25.5);
     let hole = ellipse_path(32.0, 32.0, 10.6, 16.2);
@@ -648,9 +648,9 @@ fn microsoft_edge() -> String {
         "C53.4 22.8 46.2 17.2 37.2 15.6",
         "C28.4 14.0 20.2 14.6 14.0 16.0Z",
     );
-    let teal = Tones::of("teal");
-    let blue = Tones::of("blue");
-    let green = Tones::of("green");
+    let teal = Tones::app("teal");
+    let blue = Tones::app("blue");
+    let green = Tones::app("green");
     let shadow = ground(18.5);
     let blue_grad = dgrad("mb", &blue.light, &blue.deep);
     let bowl_grad = vgrad("md", &blue.deep, &blue.ink);
@@ -669,7 +669,7 @@ fn microsoft_edge() -> String {
 }
 
 fn tor() -> String {
-    let violet = Tones::of("violet");
+    let violet = Tones::app("violet");
     let shadow = ground(18.5);
     let outer = circ(32.0, 32.0, 25.5);
     let base_g = globe_grad("bg", [&violet.base, &violet.deep, &violet.ink]);
@@ -702,9 +702,9 @@ fn mullvad_browser() -> String {
         (21.6, 46.5),
         (15.0, 46.5),
     ];
-    let amber = Tones::of("amber");
-    let blue = Tones::of("blue");
-    let slate = Tones::of("slate");
+    let amber = Tones::app("amber");
+    let blue = Tones::app("blue");
+    let slate = Tones::app("slate");
     let shadow = ground_shadow("s", 32.0, 58.6, 21.0, 2.0, 0.24);
     let tile = rr(6.0, 6.0, 52.0, 52.0, 12.0);
     let bg = vgrad3("bg", &slate.deep, &blue.ink, gr::INK);
@@ -789,8 +789,8 @@ fn diamond_needle(style: &NeedleStyle<'_>) -> String {
 }
 
 fn epiphany() -> String {
-    let blue = Tones::of("blue");
-    let pink = Tones::of("pink");
+    let blue = Tones::app("blue");
+    let pink = Tones::app("pink");
     let shadow = ground(18.5);
     let outer = circ(32.0, 32.0, 25.5);
     let bezel = silver_metal("sm")
@@ -830,10 +830,10 @@ fn falkon() -> String {
         "C40.4 25.6 37.6 26.8 34.4 28.4",
         "C26.8 31.2 19.0 32.4 11.6 31.4Z",
     );
-    let violet = Tones::of("violet");
-    let blue = Tones::of("blue");
-    let amber = Tones::of("amber");
-    let orange = Tones::of("orange");
+    let violet = Tones::app("violet");
+    let blue = Tones::app("blue");
+    let amber = Tones::app("amber");
+    let orange = Tones::app("orange");
     let shadow = ground(18.5);
     let outer = circ(32.0, 32.0, 25.5);
     let disc = sculpted_disc(
@@ -886,9 +886,9 @@ fn waterfox() -> String {
         "M22.2 14.4C24.8 15.8 26.2 17.6 25.8 19.2C25.4 20.6 22.8 21.0 21.8 19.8C20.8 18.4 21.0 16.4 22.2 14.4Z",
         "M41.8 14.4C43.0 16.4 43.2 18.4 42.2 19.8C41.2 21.0 38.6 20.6 38.2 19.2C37.8 17.6 39.2 15.8 41.8 14.4Z",
     );
-    let teal = Tones::of("teal");
-    let blue = Tones::of("blue");
-    let violet = Tones::of("violet");
+    let teal = Tones::app("teal");
+    let blue = Tones::app("blue");
+    let violet = Tones::app("violet");
     let shadow = ground_shadow("s", 32.0, 54.4, 21.0, 2.0, 0.20);
     let left_g = dgrad("wl", &teal.light, &blue.base);
     let center_g = vgrad("wc", &blue.base, &blue.deep);
@@ -917,7 +917,7 @@ fn qutebrowser() -> String {
         "M39.0 40.0C44.5 37.5 51.5 39.5 53.5 44.5C50.0 51.0 42.5 55.5 35.0 55.8",
         "C33.5 51.5 36.5 47.5 36.5 44.0C36.5 42.0 37.2 40.8 39.0 40.0Z",
     );
-    let blue = Tones::of("blue");
+    let blue = Tones::app("blue");
     let shadow = ground(18.5);
     let outer = circ(32.0, 32.0, 25.5);
     let clip = clip_def("cp1", &outer);
@@ -945,8 +945,8 @@ fn floorp() -> String {
     const F_STEM: &str = "M22.2 19.2Q22.2 17.0 24.4 17.0H29.4V44.0L24.0 47.0Q22.2 47.8 22.2 45.8Z";
     const F_MID: &str = "M22.2 29.0H40.6Q42.2 29.0 41.4 30.4L39.0 34.6Q38.3 35.8 36.8 35.8H22.2Z";
     const F_TOP: &str = "M24.4 17.0H44.6Q46.2 17.0 45.4 18.4L43.0 22.8Q42.3 24.0 40.8 24.0H22.2V19.2Q22.2 17.0 24.4 17.0Z";
-    let blue = Tones::of("blue");
-    let teal = Tones::of("teal");
+    let blue = Tones::app("blue");
+    let teal = Tones::app("teal");
     let shadow = ground(18.5);
     let disc = sculpted_disc(
         "bg",
@@ -964,8 +964,8 @@ fn floorp() -> String {
 }
 
 fn thorium() -> String {
-    let blue = Tones::of("blue");
-    let teal = Tones::of("teal");
+    let blue = Tones::app("blue");
+    let teal = Tones::app("teal");
     let shadow = ground(18.5);
     let outer = circ(32.0, 32.0, 25.5);
     let shell = dark_metal("dm")
@@ -990,9 +990,9 @@ fn thorium() -> String {
 }
 
 fn midori() -> String {
-    let green = Tones::of("green");
-    let orange = Tones::of("orange");
-    let pink = Tones::of("pink");
+    let green = Tones::app("green");
+    let orange = Tones::app("orange");
+    let pink = Tones::app("pink");
     let shadow = ground(18.5);
     let disc = sculpted_disc(
         "bg",
@@ -1014,7 +1014,7 @@ fn midori() -> String {
 }
 
 fn ladybird() -> String {
-    let pink = Tones::of("pink");
+    let pink = Tones::app("pink");
     let shadow = ground(18.0);
     let outer = circ(32.0, 32.0, 25.5);
     let clip = clip_def("cp1", &outer);
@@ -1032,8 +1032,8 @@ fn ladybird() -> String {
 }
 
 fn internet_web_browser() -> String {
-    let blue = Tones::of("blue");
-    let teal = Tones::of("teal");
+    let blue = Tones::app("blue");
+    let teal = Tones::app("teal");
     let shadow = ground(18.5);
     let outer = circ(32.0, 32.0, 25.5);
     let clip = clip_def("cp1", &outer);
