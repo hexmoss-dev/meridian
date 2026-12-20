@@ -11,8 +11,8 @@ use crate::{
     i18n::tr,
     menu::menu,
     view::{
-        Align, Insets, Widget, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook, WidgetMaterial,
-        first_fitting, label, spinner,
+        Align, Insets, Widget, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook, first_fitting,
+        label, spinner,
     },
 };
 
@@ -77,11 +77,12 @@ pub(super) fn controls_view<M: Clone + 'static>(
     let bar = first_fitting([wide, narrow]);
     let metrics = crate::density::density_metrics();
     let bar_height = metrics.small_button.max(metrics.slider_height) + 12.0;
-    crate::overlay![bar]
-        .part(Tier::Menu)
+    View::from(crate::overlay![bar])
+        .styled(|look, style| {
+            crate::view::widget::material::app_part(look, style, Tier::Menu, style.floating);
+        })
         .radius(meridian_style::control_radius(bar_height))
         .input_region()
-        .into()
 }
 
 #[track_caller]

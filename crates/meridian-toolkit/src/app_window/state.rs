@@ -141,6 +141,9 @@ impl AppWindow {
             AppWindowMessage::ToolbarMiddleFit(title, available, natural) => {
                 self.apply_middle_fit(title, available, natural)
             }
+            AppWindowMessage::PageScrolled(title, past_top) => {
+                self.apply_page_scrolled(title, past_top)
+            }
             AppWindowMessage::Open(uri) => {
                 if let Some(display) = &self.display {
                     let not_opened = Rc::clone(&self.tell_not_opened);
@@ -262,6 +265,22 @@ impl AppWindow {
         }
     }
 
+    fn apply_page_scrolled(&mut self, title: String, past_top: bool) -> bool {
+        if !self.toolbar_key_active(&title) {
+            return false;
+        }
+        let mut scrolled = self.scrolled_pages.borrow_mut();
+        if past_top {
+            scrolled.insert(title)
+        } else {
+            scrolled.remove(&title)
+        }
+    }
+
+    pub(super) fn page_scrolled(&self, key: &str) -> bool {
+        self.scrolled_pages.borrow().contains(key)
+    }
+
     pub(super) fn note_toolbar_key(&self, key: &str) {
         self.active_toolbar_keys.borrow_mut().insert(key.to_owned());
     }
@@ -277,6 +296,9 @@ impl AppWindow {
         self.switcher_dropped
             .borrow_mut()
             .retain(|key, _| active.contains(key));
+        self.scrolled_pages
+            .borrow_mut()
+            .retain(|key| active.contains(key));
     }
 
     fn toolbar_key_active(&self, key: &str) -> bool {

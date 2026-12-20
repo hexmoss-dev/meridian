@@ -148,22 +148,7 @@ fn kind<M: 'static, N: 'static>(kind: Kind<M>, told: &Told<M, N>, meta: MapperMe
             slide: stack.slide,
             children: views(stack.children, told, meta),
         })),
-        Kind::Scroll(scroll) => Kind::Scroll(Box::new(Scroll {
-            axis: scroll.axis,
-            content: Box::new(scroll.content.mapped_meta(told, meta)),
-            pinned: scroll
-                .pinned
-                .map(|header| Box::new(header.mapped_meta(told, meta))),
-            grows: scroll.grows,
-            paged: scroll.paged,
-            bar_ends: scroll.bar_ends,
-            covered: scroll.covered,
-            covered_bottom: scroll.covered_bottom,
-            scroll_to: scroll.scroll_to,
-            preserve_anchor: scroll.preserve_anchor,
-            hide_scrollbar: scroll.hide_scrollbar,
-            cross_bleed: scroll.cross_bleed,
-        })),
+        Kind::Scroll(scroll) => Kind::Scroll(Box::new(map_scroll(*scroll, told, meta))),
         Kind::LazyGrid(grid) => {
             let (build, told) = (grid.build, Rc::clone(told));
             Kind::LazyGrid(Box::new(LazyGrid {
@@ -212,6 +197,31 @@ fn kind<M: 'static, N: 'static>(kind: Kind<M>, told: &Told<M, N>, meta: MapperMe
                 make(style).mapped_meta(&told, meta)
             }))
         }
+    }
+}
+
+fn map_scroll<M: 'static, N: 'static>(
+    scroll: Scroll<M>,
+    told: &Told<M, N>,
+    meta: MapperMeta,
+) -> Scroll<N> {
+    Scroll {
+        axis: scroll.axis,
+        content: Box::new(scroll.content.mapped_meta(told, meta)),
+        pinned: scroll
+            .pinned
+            .map(|header| Box::new(header.mapped_meta(told, meta))),
+        grows: scroll.grows,
+        paged: scroll.paged,
+        bar_ends: scroll.bar_ends,
+        covered: scroll.covered,
+        covered_bottom: scroll.covered_bottom,
+        glass_header: scroll.glass_header,
+        clip_top: scroll.clip_top,
+        scroll_to: scroll.scroll_to,
+        preserve_anchor: scroll.preserve_anchor,
+        hide_scrollbar: scroll.hide_scrollbar,
+        cross_bleed: scroll.cross_bleed,
     }
 }
 
@@ -348,6 +358,9 @@ fn handlers<M: 'static, N: 'static>(
         scrolled: handlers.scrolled.map(|scrolled| owned(scrolled, told)),
         scrolled_bounds: handlers
             .scrolled_bounds
+            .map(|scrolled| owned(scrolled, told)),
+        scrolled_past_top: handlers
+            .scrolled_past_top
             .map(|scrolled| owned(scrolled, told)),
         pulled: handlers.pulled.map(|pulled| {
             let (at, pulled) = *pulled;

@@ -254,11 +254,6 @@ fn scrollbar(cited: &mut Cited) {
             px(crate::tree::BAR_LONGEST)
         ),
     );
-    cited.value(
-        "scroll-fade",
-        "How far in from a scroll view's ends content running on past them fades out",
-        px(crate::draw::SCROLL_FADE),
-    );
 }
 
 fn sidebar(cited: &mut Cited) {

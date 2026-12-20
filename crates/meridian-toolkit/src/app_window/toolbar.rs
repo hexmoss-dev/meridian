@@ -1,9 +1,11 @@
 use std::rc::Rc;
 
+use meridian_motion::Spring;
+use meridian_style::Tier;
 use meridian_text::Font;
 
 use crate::{
-    WidgetInput, WidgetLayout, WidgetLook, WidgetMotion,
+    WidgetAccess, WidgetInput, WidgetLayout, WidgetLook, WidgetMotion,
     button::{Button, icon_button},
     i18n::tr,
     menu::{MenuItem, menu, submenu},
@@ -146,6 +148,7 @@ pub(super) struct PageToolbar<M> {
     pub(super) bar: Option<View<M>>,
     pub(super) clearance: f32,
     pub(super) stacked_bottom: bool,
+    pub(super) key: String,
 }
 
 impl<M: Clone + 'static> Chrome<'_, M> {
@@ -350,7 +353,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
     }
 
     #[track_caller]
-    pub(super) fn narrow_list_top(&self, scrolled: bool) -> View<M> {
+    pub(super) fn narrow_list_top(&self, scrolled: bool, overflow_key: String) -> View<M> {
         let inset = self.window.inset();
         let start = self.start(Backdrop::Flat(None));
         let left = if start.is_some() {
@@ -367,8 +370,9 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         let leading = self.leading.take();
         let leading = (!leading.is_empty()).then(|| navigation::capsule(leading));
         let title = self.panel_title.take();
-        let overflow_key = format!("\0list:{}", title.as_deref().unwrap_or_default());
         self.window.note_toolbar_key(&overflow_key);
+        let scrolled_header =
+            scrolled && !self.window.floating_sidebar() && self.window.page_scrolled(&overflow_key);
         let [actions, menu] =
             self.trailing(overflow_key, self.actions.take(), (Vec::new(), None), true);
         let leading_lane = Self::lane(vec![(start, "start"), (leading, "leading")], Align::Start);
@@ -381,17 +385,36 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             .margin(Insets::x(TOOLBAR_SPACING))
             .shrink_limit(MIDDLE_LEAST)
             .key("list-title");
+        if !scrolled_header {
+            return self
+                .as_window_handle(
+                    crate::centered_row(leading_lane, middle, trailing_lane)
+                        .margin(Insets {
+                            top: inset,
+                            right,
+                            bottom: if scrolled { 0.0 } else { inset },
+                            left,
+                        })
+                        .min_size(0.0, navigation::capsule_height())
+                        .align(Align::Fill, Align::Start),
+                )
+                .key("narrow-list-top");
+        }
+        let mut content = crate::centered_row(leading_lane, middle, trailing_lane)
+            .margin(Insets {
+                top: inset,
+                right,
+                bottom: inset,
+                left,
+            })
+            .min_size(0.0, navigation::capsule_height());
+        flatten_toolbar_glass(&mut content);
         self.as_window_handle(
-            crate::centered_row(leading_lane, middle, trailing_lane)
-                .margin(Insets {
-                    top: inset,
-                    right,
-                    bottom: if scrolled { 0.0 } else { inset },
-                    left,
-                })
-                .min_size(0.0, navigation::capsule_height())
-                .align(Align::Fill, Align::Start),
+            crate::overlay![scrolled_header_band(), content]
+                .min_size(0.0, self.window.toolbar_height()),
         )
+        .input_region()
+        .align(Align::Fill, Align::Start)
         .key("narrow-list-top")
     }
 
@@ -633,25 +656,32 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             Align::End,
         );
         let middle = Self::page_middle(page.middle.take(), page.title.clone(), subtitle);
+        let scrolled_header = page.scrolled
+            && !self.window.floating_sidebar()
+            && self.window.page_scrolled(&toolbar_key);
+        let mut content = crate::centered_row(leading_lane, middle, trailing_lane).margin(Insets {
+            top: inset,
+            right,
+            bottom: inset,
+            left,
+        });
+        if scrolled_header {
+            flatten_toolbar_glass(&mut content);
+        }
+        if has_switcher && !self.window.narrow() {
+            content = self.told.attach_middle_fit(content, toolbar_key.clone());
+        }
         let mut bar = self
             .as_window_handle(
-                crate::centered_row(leading_lane, middle, trailing_lane)
-                    .margin(Insets {
-                        right,
-                        left,
-                        ..Insets::default()
-                    })
+                crate::overlay![..scrolled_header.then(scrolled_header_band), content]
                     .min_size(0.0, toolbar),
             )
             .align(Align::Fill, Align::Start)
             .key("toolbar");
-        bar.layout.padding = Insets::y(inset);
+        if scrolled_header {
+            bar = bar.input_region();
+        }
         let bar = self.told.attach_toolbar_size(bar, toolbar_key.clone());
-        let bar = if has_switcher && !self.window.narrow() {
-            self.told.attach_middle_fit(bar, toolbar_key)
-        } else {
-            bar
-        };
         let bar = match page.toolbar_hidden {
             None => Some(bar),
             Some(false) => Some(bar.animate(SLIDE)),
@@ -661,6 +691,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             bar,
             clearance: bar_clearance,
             stacked_bottom,
+            key: toolbar_key,
         }
     }
 
@@ -679,5 +710,64 @@ pub(super) fn page_toolbar_key<M>(page: &Page<M>) -> String {
     match page.key {
         Some(key) => format!("\0key:{:016x}", key.raw()),
         None => page.title.clone().unwrap_or_default(),
+    }
+}
+
+#[track_caller]
+fn scrolled_header_band<M>() -> View<M> {
+    let hairline = empty()
+        .min_size(0.0, 1.0)
+        .align(Align::Fill, Align::End)
+        .styled(|look, style| {
+            look.fill = Some(style.sidebar.rim.into());
+        })
+        .hidden_from_access()
+        .key("header-hairline");
+    View::from(crate::overlay![hairline].expand())
+        .styled(|look, style| {
+            if crate::view::widget::material::app_glass_active(style) {
+                let glass = style.glass(Tier::Bar);
+                look.glass = Some(
+                    crate::view::Glass::for_tier(style, Tier::Bar)
+                        .at_edge([true, true, false, true]),
+                );
+                look.fill = Some(glass.fill.into());
+            } else {
+                look.glass = None;
+                look.fill = Some(style.dialog.background.into());
+            }
+        })
+        .fade_transition(Spring::QUICK)
+        .hidden_from_access()
+        .key("scrolled-header-band")
+}
+
+fn flatten_toolbar_glass<M>(view: &mut View<M>) {
+    if !view.styling.is_empty() {
+        view.styling.push(Box::new(|_, look, style| {
+            if crate::view::widget::material::app_glass_active(style)
+                && look.glass.is_some_and(|glass| glass.frost > 0)
+            {
+                look.glass = None;
+                let light = style.scheme == meridian_style::Scheme::Light;
+                look.fill = Some(
+                    if light {
+                        [1.0, 1.0, 1.0, 0.72]
+                    } else {
+                        [1.0, 1.0, 1.0, 0.10]
+                    }
+                    .into(),
+                );
+                look.foreground = Some(style.glass(Tier::Bar).foreground.into());
+                look.border = Some((1.0, style.inset().rim.into()));
+            }
+        }));
+    }
+    if let Some(children) = view.kind.children_mut() {
+        for child in children {
+            flatten_toolbar_glass(child);
+        }
+    } else if let Kind::Scroll(scroll) = &mut view.kind {
+        flatten_toolbar_glass(&mut scroll.content);
     }
 }

@@ -350,6 +350,8 @@ pub fn scroll<M>(axis: Axis, content: impl IntoView<M>) -> widgets::Scroll<M> {
         ),
         covered: 0.0,
         covered_bottom: 0.0,
+        glass_header: false,
+        clip_top: true,
         scroll_to: None,
         preserve_anchor: false,
         hide_scrollbar: false,
@@ -379,6 +381,8 @@ pub fn carousel<M>(
         bar_ends: super::BarEnds::fixed(0.0, 0.0),
         covered: 0.0,
         covered_bottom: 0.0,
+        glass_header: false,
+        clip_top: true,
         scroll_to: None,
         preserve_anchor: false,
         hide_scrollbar: false,
@@ -692,7 +696,7 @@ pub fn pixel_path<M>(
 }
 
 /// `content` in a line at most `widest` across: when it is wider, cut to
-/// that, faded at the ends it runs past, and sliding to its end and back,
+/// `content` clipped to its edges, gliding to its end and back,
 /// waiting a while at each, as a line too long for its room does.
 #[track_caller]
 pub fn marquee<M>(content: impl IntoView<M>, widest: impl Into<Length>) -> View<M> {

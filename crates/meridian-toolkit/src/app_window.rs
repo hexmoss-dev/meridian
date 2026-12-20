@@ -140,6 +140,8 @@ pub enum AppWindowMessage {
     /// The toolbar of the page of this title had `available` width for its
     /// middle view, whose natural width measured `natural`.
     ToolbarMiddleFit(String, f32, f32),
+    /// Whether the scrolled page of this title has scrolled past its top edge.
+    PageScrolled(String, bool),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,6 +197,7 @@ pub struct AppWindow {
     left_out: RefCell<HashMap<String, Vec<usize>>>,
     toolbar_heights: RefCell<HashMap<String, f32>>,
     switcher_dropped: RefCell<HashMap<String, f32>>,
+    scrolled_pages: RefCell<HashSet<String>>,
     active_toolbar_keys: RefCell<HashSet<String>>,
     toast: Option<ActiveToast>,
     toast_gen: u64,
@@ -318,6 +321,25 @@ impl<M: 'static> Dispatch<M> {
             }
         }
     }
+
+    fn attach_scrolled_past_top(&self, mut view: View<M>, title: String) -> View<M> {
+        match self {
+            Self::Tell(told) => {
+                let told = Rc::clone(told);
+                view.handlers_mut().scrolled_past_top = Some(Rc::new(move |past_top| {
+                    told(AppWindowMessage::PageScrolled(title.clone(), past_top))
+                }));
+                view
+            }
+            Self::Run(run) => {
+                let run = Rc::clone(run);
+                view.run_mut().scrolled_past_top = Some(Rc::new(move |past_top| {
+                    run(AppWindowMessage::PageScrolled(title.clone(), past_top));
+                }));
+                view
+            }
+        }
+    }
 }
 
 struct WindowBindings<M> {
@@ -414,6 +436,7 @@ impl AppWindow {
             left_out: RefCell::new(HashMap::new()),
             toolbar_heights: RefCell::new(HashMap::new()),
             switcher_dropped: RefCell::new(HashMap::new()),
+            scrolled_pages: RefCell::new(HashSet::new()),
             active_toolbar_keys: RefCell::new(HashSet::new()),
             toast: None,
             toast_gen: 0,

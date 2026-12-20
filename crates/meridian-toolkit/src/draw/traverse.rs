@@ -19,8 +19,12 @@ fn scroll_content_bounds<M>(scrolled: &Scrolled, scroll_place: Place, child: &No
     }
     match scrolled.axis {
         Axis::Down => Insets {
-            top: (child.layout.margin.top - scrolled.base_covered).max(0.0),
-            bottom: (child.layout.margin.bottom - scrolled.covered_bottom).max(0.0),
+            top: if scrolled.clip_top || scrolled.pinned_height > 0.0 {
+                (child.layout.margin.top - scrolled.base_covered).max(0.0)
+            } else {
+                child.layout.margin.top.max(0.0)
+            },
+            bottom: child.layout.margin.bottom.max(0.0),
             left: (child.place.x + scrolled.cross_bleed.0).max(0.0),
             right: (scroll_place.width + scrolled.cross_bleed.1
                 - (child.place.x + child.place.width))
@@ -34,6 +38,20 @@ fn scroll_content_bounds<M>(scrolled: &Scrolled, scroll_place: Place, child: &No
                 - (child.place.y + child.place.height))
                 .max(0.0),
         },
+    }
+}
+
+fn child_sticky_top<M>(shown: &Shown<M>, index: usize, inherited: f32) -> f32 {
+    match shown {
+        Shown::Scroll(scrolled) if index == 0 => {
+            if !scrolled.clip_top && scrolled.pinned_height == 0.0 {
+                scrolled.covered
+            } else {
+                0.0
+            }
+        }
+        Shown::Scroll(_) => 0.0,
+        _ => inherited,
     }
 }
 
@@ -275,7 +293,12 @@ fn child_parent_fade(fade: Option<Fade>, inherited: Option<ParentFade>) -> Optio
 }
 
 impl Drawing<'_> {
-    fn passed_over<M>(&mut self, node: &mut Node<M>, fade: Option<Fade>) -> Option<NodeId> {
+    fn passed_over<M>(
+        &mut self,
+        node: &mut Node<M>,
+        fade: Option<Fade>,
+        sticky_top: f32,
+    ) -> Option<NodeId> {
         let from = node
             .sent
             .drawn_from
@@ -313,9 +336,11 @@ impl Drawing<'_> {
         let saved = self.push_inherited(node, touched(node));
         let mut children_clean = true;
         let mut children_settled = false;
-        for child in &mut node.children {
+        let shown = &node.shown;
+        for (index, child) in node.children.iter_mut().enumerate() {
             if child.sent.listed {
-                self.node(child, None);
+                let child_sticky = child_sticky_top(shown, index, sticky_top);
+                self.node_in(child, None, child_sticky);
                 children_clean &= child.sent.subtree_clean;
             }
             children_settled |= child.sent.subtree_settled_now;
@@ -329,7 +354,16 @@ impl Drawing<'_> {
     }
 
     pub(crate) fn node<M>(&mut self, node: &mut Node<M>, fade: Option<Fade>) -> (NodeId, bool) {
-        if let Some(group) = self.passed_over(node, fade) {
+        self.node_in(node, fade, 0.0)
+    }
+
+    fn node_in<M>(
+        &mut self,
+        node: &mut Node<M>,
+        fade: Option<Fade>,
+        sticky_top: f32,
+    ) -> (NodeId, bool) {
+        if let Some(group) = self.passed_over(node, fade, sticky_top) {
             return (group, false);
         }
         let inherited = InheritedLook {
@@ -339,7 +373,7 @@ impl Drawing<'_> {
             held: self.held,
             hover_revealed: self.hover_revealed,
         };
-        let drawn = self.in_full(node, fade);
+        let drawn = self.in_full(node, fade, sticky_top);
         self.record_node_steadiness(node, fade, inherited);
         drawn
     }
@@ -381,7 +415,12 @@ impl Drawing<'_> {
         node.sent.starting_fold = None;
     }
 
-    fn in_full<M>(&mut self, node: &mut Node<M>, fade: Option<Fade>) -> (NodeId, bool) {
+    fn in_full<M>(
+        &mut self,
+        node: &mut Node<M>,
+        fade: Option<Fade>,
+        sticky_top: f32,
+    ) -> (NodeId, bool) {
         for dropped in std::mem::take(&mut node.dropped) {
             self.forget(dropped);
         }
@@ -414,6 +453,7 @@ impl Drawing<'_> {
             drawn,
             pose.opacity,
             inherited_parent_fade,
+            sticky_top,
         );
         if node.sent.children != children {
             self.edits.push(Edit::Children {
@@ -468,6 +508,10 @@ impl Drawing<'_> {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal node child emission passing layout and sticky state"
+    )]
     fn emit_node_children<M>(
         &mut self,
         node: &mut Node<M>,
@@ -476,6 +520,7 @@ impl Drawing<'_> {
         drawn: bool,
         opacity: [f32; 4],
         inherited_parent_fade: Option<ParentFade>,
+        sticky_top: f32,
     ) -> (Vec<NodeId>, bool) {
         let mut children = Vec::new();
         let cut = self.own_cut(node, drawn, &mut children);
@@ -491,6 +536,7 @@ impl Drawing<'_> {
             self.parent_fade,
             children_out.as_mut(),
             cut,
+            sticky_top,
             &mut children,
         );
         self.focus_ring(node, whole, drawn, &mut children);
@@ -620,6 +666,10 @@ impl Drawing<'_> {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal traversal helper passing cut and sticky offset"
+    )]
     fn inside<M>(
         &mut self,
         node: &mut Node<M>,
@@ -627,13 +677,22 @@ impl Drawing<'_> {
         parent_fade: Option<ParentFade>,
         children_out: Option<&mut Option<u32>>,
         mut cut: Vec<NodeId>,
+        sticky_top: f32,
         children: &mut Vec<NodeId>,
     ) {
         let folds = Folds::of(node, drawn);
         let glided = self.scroll(node);
         if cuts(node) {
             let own = cut.len();
-            self.children(node, drawn, parent_fade, children_out, &folds, &mut cut);
+            self.children(
+                node,
+                drawn,
+                parent_fade,
+                children_out,
+                &folds,
+                sticky_top,
+                &mut cut,
+            );
             let is_scroll = matches!(node.shown, Shown::Scroll(_));
             let content_count = usize::from(node.children.first().is_some_and(|c| c.sent.listed));
             let mut pinned_ids = if is_scroll && cut.len() > own + content_count {
@@ -676,11 +735,23 @@ impl Drawing<'_> {
                 self.destroy(id);
             }
             let own = children.len();
-            self.children(node, drawn, parent_fade, children_out, &folds, children);
+            self.children(
+                node,
+                drawn,
+                parent_fade,
+                children_out,
+                &folds,
+                sticky_top,
+                children,
+            );
             self.departing(node, own, &folds, children, None);
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal traversal helper passing fold and sticky offset"
+    )]
     fn children<M>(
         &mut self,
         node: &mut Node<M>,
@@ -688,6 +759,7 @@ impl Drawing<'_> {
         parent_fade: Option<ParentFade>,
         mut children_out: Option<&mut Option<u32>>,
         folds: &Folds,
+        sticky_top: f32,
         ids: &mut Vec<NodeId>,
     ) {
         let transitions = stack_transitions(node);
@@ -723,10 +795,11 @@ impl Drawing<'_> {
                 }
                 _ => None,
             };
+            let child_sticky = child_sticky_top(shown, index, sticky_top);
             // A sticky view goes down no further than the bottom of what
             // it is in.
             child.stuck = child.look.sticky.then_some(meridian_canvas::Sticky {
-                top: 0.0,
+                top: sticky_top,
                 until: pass.room - child.place.height,
             });
             let attached = child.sent.group.as_ref().is_some_and(|(id, _)| {
@@ -734,7 +807,14 @@ impl Drawing<'_> {
             });
             child.sent.listed = false;
             if shown.shows(child) {
-                self.draw_shown_child(child, attached, &pass, children_out.as_deref_mut(), ids);
+                self.draw_shown_child(
+                    child,
+                    attached,
+                    &pass,
+                    child_sticky,
+                    children_out.as_deref_mut(),
+                    ids,
+                );
             } else {
                 self.draw_hidden_child(child, attached, pass.stack_out, ids);
             }
@@ -746,6 +826,7 @@ impl Drawing<'_> {
         child: &mut Node<M>,
         attached: bool,
         pass: &ChildrenPass<'_>,
+        sticky_top: f32,
         children_out: Option<&mut Option<u32>>,
         ids: &mut Vec<NodeId>,
     ) {
@@ -765,7 +846,7 @@ impl Drawing<'_> {
                 Fade::Out(cf.spring, cookie, cf.scale, cf.offset)
             };
             child.leaving = None;
-            let (id, faded) = self.node(child, Some(fade));
+            let (id, faded) = self.node_in(child, Some(fade), sticky_top);
             if faded {
                 *pending = None;
             }
@@ -790,7 +871,7 @@ impl Drawing<'_> {
             )
         };
         child.leaving = None;
-        ids.push(self.node(child, fade).0);
+        ids.push(self.node_in(child, fade, sticky_top).0);
         child.sent.listed = true;
     }
 

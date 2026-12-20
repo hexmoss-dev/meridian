@@ -12,7 +12,6 @@ use crate::{
     IntoView, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook, WidgetMotion,
     access::Role,
     button::{button, icon_button},
-    controls,
     i18n::tr,
     menu::MenuItem,
     paint,
@@ -406,14 +405,14 @@ pub fn action_pill<M>(actions: impl IntoIterator<Item = PillAction<M>>) -> View<
     .slide_fade_transition(Spring::SWIFT, 0.0, 16.0)
 }
 
-/// `bar` floating over a page in a window, on the bars' tier: glass where
-/// the style has glass, which an app's has not, else in the shade of a
-/// sidebar, so every part floating over a page reads as one kind of thing,
-/// casting the bars' shadow.
+/// `bar` floating over a page in a window, on the bars' tier: frosted glass
+/// when glass or app glass is on, else in the shade of a sidebar with a 1 px
+/// rim, casting the bars' shadow when surface shadows are enabled.
 #[track_caller]
 fn over_page<M>(bar: impl IntoView<M>) -> View<M> {
-    bar.into()
-        .styled(|look, style| controls::part(look, style, Tier::Bar, style.sidebar))
+    bar.into().styled(|look, style| {
+        crate::view::widget::material::app_part(look, style, Tier::Bar, style.sidebar);
+    })
 }
 
 /// A page's views as tabs on a capsule floating over it, `chosen` of
@@ -1324,6 +1323,131 @@ mod tests {
                 let _row = super::capsule([crate::row![label::<()>("A")]]);
                 let _dropdown = super::capsule([crate::dropdown(["A", "B"], 0, |_| ())]);
             });
+        }
+    }
+
+    type ViewBuilder = fn() -> View<()>;
+
+    fn view_emits_glass(view: View<()>, style: &Style) -> bool {
+        use meridian_canvas::{Edit, NodeData};
+        let edits = crate::draw::drawn_edits(view.styled_in(style), 480.0, 320.0);
+        edits.iter().any(|edit| {
+            matches!(
+                edit,
+                Edit::Node {
+                    node: NodeData::Glass(_),
+                    ..
+                }
+            )
+        })
+    }
+
+    fn take_popover<M>(view: View<M>) -> Option<View<M>> {
+        if let Some(popover) = view.popover {
+            return Some(*popover.root);
+        }
+        if let crate::view::Kind::Overlay(children)
+        | crate::view::Kind::Boxed(crate::view::Boxed { children, .. })
+        | crate::view::Kind::Form(_, children) = view.kind
+        {
+            return children.into_iter().find_map(take_popover);
+        }
+        None
+    }
+
+    fn floating_app_glass_cases() -> [(&'static str, ViewBuilder); 11] {
+        use crate::{Insets, label};
+        [
+            ("capsule", || super::capsule([empty::<()>()])),
+            ("pill", || super::pill(label("Title"), Insets::x(10.0))),
+            ("floating_surface", || {
+                super::floating_surface(label("Filter"), Insets::all(6.0))
+            }),
+            ("action_pill", || {
+                super::action_pill([super::PillAction::new(
+                    "user-trash-symbolic",
+                    "Delete",
+                    Some(()),
+                )])
+            }),
+            ("menu", || {
+                crate::menu([vec![crate::MenuItem::new("Copy", ())]])
+            }),
+            ("popover_card", || crate::popover_card(label("Choice"))),
+            ("search_bar", || {
+                crate::search_bar(true, crate::search_entry("", "Find", |_| ()))
+            }),
+            ("toast", || crate::toast("Saved", ()).into()),
+            ("banner", || crate::banner("Offline").into()),
+            ("touch_bar", || {
+                crate::focus::build_touch_bar_view(&[
+                    crate::focus::TextAction::Copy,
+                    crate::focus::TextAction::Paste,
+                ])
+            }),
+            ("combo_popup", || {
+                let row: View<()> = crate::combo_row("Choice", ["One", "Two"], 0, |_| ()).into();
+                take_popover(row).expect("combo_row popup")
+            }),
+        ]
+    }
+
+    #[test]
+    fn app_glass_wires_floating_chrome_and_overlays_while_keeping_cards_and_dialogs_solid() {
+        use crate::label;
+        use meridian_style::Scheme;
+
+        let floating_cases = floating_app_glass_cases();
+        let solid_cases: [(&str, ViewBuilder); 3] = [
+            ("card_list", || {
+                crate::card_list([crate::list_row("Item")]).into()
+            }),
+            ("dialog", || {
+                crate::dialog("Settings", (), label("Body"))
+                    .no_scrim()
+                    .into()
+            }),
+            ("alert", || {
+                crate::alert("Delete?")
+                    .body("Cannot undo")
+                    .answer("Cancel", crate::Answer::Plain, ())
+                    .no_scrim()
+                    .into()
+            }),
+        ];
+
+        for scheme in [Scheme::Light, Scheme::Dark] {
+            let app_on = Style::new(Choices {
+                scheme,
+                app: true,
+                glass: true,
+                glass_apps: true,
+                ..Choices::default()
+            });
+            let app_off = Style::new(Choices {
+                scheme,
+                app: true,
+                glass: true,
+                glass_apps: false,
+                ..Choices::default()
+            });
+
+            for (name, build) in floating_cases {
+                assert!(
+                    view_emits_glass(build(), &app_on),
+                    "{name} must emit glass when app_glass() is ON ({scheme:?})"
+                );
+                assert!(
+                    !view_emits_glass(build(), &app_off),
+                    "{name} must emit zero glass when app_glass() is OFF ({scheme:?})"
+                );
+            }
+            for (name, build) in solid_cases {
+                assert!(
+                    !view_emits_glass(build(), &app_on),
+                    "{name} must stay solid even when app_glass() is ON ({scheme:?})"
+                );
+            }
         }
     }
 }

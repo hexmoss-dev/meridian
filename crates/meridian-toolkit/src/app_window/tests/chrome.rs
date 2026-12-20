@@ -2626,3 +2626,255 @@ fn flush_narrow_overlay_sidebar_and_list_panel_follow_mode() {
     assert!(list_panel.look.box_shadow.is_none());
     assert!(find_key(list_panel, Key::of("sidebar-divider")).is_some());
 }
+
+fn find_modal_panel<M>(node: &crate::tree::Node<M>, key: Key) -> Option<&crate::tree::Node<M>> {
+    if node.key == Some(key) && node.handlers.modal() {
+        return Some(node);
+    }
+    node.children
+        .iter()
+        .find_map(|child| find_modal_panel(child, key))
+}
+
+fn draw_sidebar_window(
+    win: &AppWindow,
+    key: &'static str,
+    width: f32,
+    style: &meridian_style::Style,
+) -> crate::tree::Node<()> {
+    let surface = win.managed_window(
+        Key::of(key),
+        WindowOptions::default(),
+        Body::sidebar(
+            empty::<()>().expand(),
+            Page::new(empty::<()>().expand()).title("Main"),
+        )
+        .info(empty::<()>().expand()),
+        noop_run(),
+        Rc::new(|| {}),
+        style.corner_scale,
+    );
+    crate::draw::drawn_in_style(surface.into_root(), style, width, 600.0)
+}
+
+#[test]
+fn wide_sidebars_use_opt_in_sidebar_glass_and_narrow_drawers_use_app_glass() {
+    use meridian_style::{Choices, Style};
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+
+    for (floating_sidebar, expected_at_edge) in [(true, [false; 4]), (false, [true; 4])] {
+        let mut win = AppWindow::on_run(None, About::default(), &noop_run());
+        win.set_floating_sidebar(floating_sidebar);
+        win.update(AppWindowMessage::Sized(1100.0, 600.0));
+        let off = Style::new(Choices {
+            app: true,
+            glass: true,
+            glass_apps: true,
+            glass_sidebar: false,
+            floating_sidebar,
+            ..Choices::default()
+        });
+        let on = Style::new(Choices {
+            app: true,
+            glass: true,
+            glass_apps: true,
+            glass_sidebar: true,
+            floating_sidebar,
+            ..Choices::default()
+        });
+
+        let root_off = draw_sidebar_window(&win, "wide", 1100.0, &off);
+        for key in ["sidebar", "info"] {
+            let (panel, _, _) = find_key(&root_off, Key::of(key)).expect(key);
+            assert!(
+                panel.look.glass.is_none(),
+                "wide {key} (floating={floating_sidebar}) must stay solid when sidebar_glass is OFF"
+            );
+        }
+
+        let root_on = draw_sidebar_window(&win, "wide", 1100.0, &on);
+        for key in ["sidebar", "info"] {
+            let (panel, _, _) = find_key(&root_on, Key::of(key)).expect(key);
+            let glass = panel.look.glass.expect("wide sidebar glass when opted in");
+            assert!(glass.behind_window, "wide {key} must sample behind_window");
+            assert_eq!(
+                glass.at_edge, expected_at_edge,
+                "wide {key} at_edge mismatch (floating={floating_sidebar})"
+            );
+        }
+    }
+
+    let app_on = Style::new(Choices {
+        app: true,
+        glass: true,
+        glass_apps: true,
+        glass_sidebar: false,
+        ..Choices::default()
+    });
+    let app_off = Style::new(Choices {
+        app: true,
+        glass: true,
+        glass_apps: false,
+        glass_sidebar: false,
+        ..Choices::default()
+    });
+    let mut narrow_win = AppWindow::on_run(None, About::default(), &noop_run());
+    narrow_win.update(AppWindowMessage::Sized(420.0, 600.0));
+    narrow_win.update(AppWindowMessage::Sidebar);
+
+    let narrow_on = draw_sidebar_window(&narrow_win, "narrow", 420.0, &app_on);
+    let drawer_on = find_modal_panel(&narrow_on, Key::of("sidebar")).expect("modal sidebar");
+    assert!(
+        drawer_on.look.glass.is_some_and(|g| !g.behind_window),
+        "narrow overlay sidebar must use in-window app glass when ON"
+    );
+    let narrow_off = draw_sidebar_window(&narrow_win, "narrow", 420.0, &app_off);
+    let drawer_off = find_modal_panel(&narrow_off, Key::of("sidebar")).expect("modal sidebar");
+    assert!(
+        drawer_off.look.glass.is_none(),
+        "narrow overlay sidebar must stay solid when app glass is OFF"
+    );
+
+    narrow_win.update(AppWindowMessage::Info);
+    let info_on = draw_sidebar_window(&narrow_win, "narrow", 420.0, &app_on);
+    let info_drawer = find_modal_panel(&info_on, Key::of("info")).expect("modal info");
+    assert!(
+        info_drawer.look.glass.is_some_and(|g| !g.behind_window),
+        "narrow overlay info drawer must use app glass when ON"
+    );
+}
+
+fn find_scroll_mut<M>(node: &mut crate::tree::Node<M>) -> Option<&mut crate::tree::Scrolled> {
+    if let crate::tree::Shown::Scroll(scrolled) = &mut node.shown {
+        return Some(scrolled);
+    }
+    node.children.iter_mut().find_map(find_scroll_mut)
+}
+
+fn draw_scrolled_header_page(
+    win: &AppWindow,
+    run: &Rc<dyn Fn(AppWindowMessage)>,
+    style: &meridian_style::Style,
+) -> crate::tree::Node<()> {
+    let surface = win.managed_window(
+        Key::of("scrolled-header"),
+        WindowOptions::default(),
+        Body::page(
+            Page::scrolled(empty::<()>().min_size(0.0, 1400.0))
+                .title("Privacy & Security")
+                .action(icon_button("system-search-symbolic", "Search").on_press(())),
+        ),
+        Rc::clone(run),
+        Rc::new(|| {}),
+        style.corner_scale,
+    );
+    crate::draw::drawn_in_style(surface.into_root(), style, 700.0, 600.0)
+}
+
+#[test]
+fn scrolled_top_header_band_follows_floating_sidebar_and_scroll_state() {
+    use meridian_style::{Choices, Style};
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let messages: Rc<RefCell<Vec<AppWindowMessage>>> = Rc::new(RefCell::new(Vec::new()));
+    let push = Rc::clone(&messages);
+    let run: Rc<dyn Fn(AppWindowMessage)> = Rc::new(move |msg| push.borrow_mut().push(msg));
+    let mut win = AppWindow::on_run(None, About::default(), &run);
+    win.update(AppWindowMessage::Sized(700.0, 600.0));
+
+    let floating_on = Style::new(Choices {
+        app: true,
+        glass: true,
+        glass_apps: true,
+        floating_sidebar: true,
+        ..Choices::default()
+    });
+    let docked_on = Style::new(Choices {
+        app: true,
+        glass: true,
+        glass_apps: true,
+        floating_sidebar: false,
+        ..Choices::default()
+    });
+    let docked_off = Style::new(Choices {
+        app: true,
+        glass: true,
+        glass_apps: false,
+        floating_sidebar: false,
+        ..Choices::default()
+    });
+
+    // At scroll_y == 0 (docked or floating): seamless top chrome, zero header band or hairline.
+    win.set_floating_sidebar(false);
+    let mut at_top = draw_scrolled_header_page(&win, &run, &docked_on);
+    assert!(find_key(&at_top, Key::of("scrolled-header-band")).is_none());
+    assert!(find_key(&at_top, Key::of("header-hairline")).is_none());
+    let (title_top, _, _) = find_key(&at_top, Key::of("title")).expect("title pill");
+    assert!(title_top.look.glass.is_some());
+
+    // Scroll past top and deliver PageScrolled into AppWindow.
+    let scrolled = find_scroll_mut(&mut at_top).expect("page scroll");
+    scrolled.offset = 48.0;
+    at_top.tell_laid_out(&mut Vec::new());
+    let mut changed = false;
+    for msg in messages.borrow_mut().drain(..) {
+        changed |= win.update_changed(msg);
+    }
+    assert!(changed, "scrolling past top must update AppWindow state");
+
+    // Floating Panels ON (default): no header band, no hairline, content runs full-bleed
+    // behind floating frosted pills without flattening capsule glass.
+    win.set_floating_sidebar(true);
+    let mut floating_scrolled = draw_scrolled_header_page(&win, &run, &floating_on);
+    assert!(find_key(&floating_scrolled, Key::of("scrolled-header-band")).is_none());
+    assert!(find_key(&floating_scrolled, Key::of("header-hairline")).is_none());
+    let (title_floating, _, _) =
+        find_key(&floating_scrolled, Key::of("title")).expect("floating title pill");
+    assert!(
+        title_floating.look.glass.is_some(),
+        "floating mode keeps frosted glass on toolbar pills while scrolled"
+    );
+    assert!(
+        !find_scroll_mut(&mut floating_scrolled)
+            .expect("scroll")
+            .clip_top,
+        "floating mode lets scrolled content flow full-bleed behind floating pills"
+    );
+
+    // Floating Panels OFF (docked) + app_glass ON: full-width frosted header band + 1 px hairline,
+    // nested capsule glass flattened so pills do not double-frost.
+    win.set_floating_sidebar(false);
+    let docked_scrolled_on = draw_scrolled_header_page(&win, &run, &docked_on);
+    let (band, bx, by) =
+        find_key(&docked_scrolled_on, Key::of("scrolled-header-band")).expect("header band");
+    assert!(bx.abs() < 0.5 && by.abs() < 0.5 && (band.place.width - 700.0).abs() < 0.5);
+    let band_glass = band.look.glass.expect("frosted docked header band");
+    assert_eq!(band_glass.at_edge, [true, true, false, true]);
+    assert!(!band_glass.behind_window);
+    let (hairline, _, _) = find_key(band, Key::of("header-hairline")).expect("1 px hairline");
+    assert!((hairline.place.height - 1.0).abs() < 0.01);
+    let (title_docked, _, _) =
+        find_key(&docked_scrolled_on, Key::of("title")).expect("docked title pill");
+    assert!(
+        title_docked.look.glass.is_none(),
+        "docked scrolled header band flattens nested capsule glass"
+    );
+
+    // Floating Panels OFF (docked) + app_glass OFF: opaque window-surface strip + 1 px hairline,
+    // hard-clipping scrolled content at the hairline.
+    let mut docked_scrolled_off = draw_scrolled_header_page(&win, &run, &docked_off);
+    let (band_off, _, _) =
+        find_key(&docked_scrolled_off, Key::of("scrolled-header-band")).expect("solid band");
+    assert!(band_off.look.glass.is_none());
+    assert_eq!(
+        band_off.look.fill,
+        Some(docked_off.dialog.background.into())
+    );
+    assert!(find_key(band_off, Key::of("header-hairline")).is_some());
+    assert!(
+        find_scroll_mut(&mut docked_scrolled_off)
+            .expect("scroll")
+            .clip_top
+    );
+}

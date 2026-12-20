@@ -4,8 +4,35 @@ use meridian_style::Tier;
 
 use crate::{
     controls,
-    view::{Glass, Paint, Widget},
+    view::{Glass, Look, Paint, Widget},
 };
+
+pub(crate) const fn app_glass_active(style: &meridian_style::Style) -> bool {
+    style.glass || style.app_glass()
+}
+
+pub(crate) fn app_part(
+    look: &mut Look,
+    style: &meridian_style::Style,
+    tier: Tier,
+    plain: meridian_style::Card,
+) {
+    if app_glass_active(style) {
+        let glass = style.glass(tier);
+        look.glass = Some(Glass::for_tier(style, tier));
+        look.fill = Some(glass.fill.into());
+        look.foreground = Some(glass.foreground.into());
+        look.border = None;
+    } else {
+        look.glass = None;
+        look.fill = Some(plain.background.into());
+        look.foreground = Some(plain.foreground.into());
+        look.border = Some((1.0, plain.rim.into()));
+    }
+    if let Some(depth) = style.glass(tier).depth {
+        look.box_shadow = Some(controls::cast(depth));
+    }
+}
 
 /// Shell surface materials: desktop tiers, control surfaces, and glass.
 ///

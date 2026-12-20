@@ -467,7 +467,7 @@ impl<M> Scroll<M> {
         Self(self.0.preserve_anchor())
     }
 
-    /// Hides the overlay scrollbar while keeping scrolling and edge fades active.
+    /// Hides the overlay scrollbar while keeping scrolling active.
     pub fn hide_scrollbar(self) -> Self {
         Self(self.0.hide_scrollbar())
     }
@@ -492,8 +492,9 @@ impl<M> Scroll<M> {
     }
 
     /// Keeps scrolled content clear of `top` (such as a floating toolbar)
-    /// and `bottom` (such as an action pill or floating composer), matching
-    /// the scrollbar ends and top/bottom fades to those insets.
+    /// and `bottom` (such as an action pill or floating composer), aligning
+    /// the scrollbar ends, top clip, and scroll-into-view clearance to those
+    /// insets while letting scrolled content flow behind bottom controls.
     pub fn scroll_insets(self, top: impl Into<Length>, bottom: impl Into<Length>) -> Self {
         let top = top.into().0;
         let bottom = bottom.into().0;
@@ -516,7 +517,7 @@ impl<M> Scroll<M> {
     }
 
     /// Pins `header` directly below the top scroll inset so scrolled content
-    /// starts and fades below it while the header stays fixed in view.
+    /// starts and clips cleanly below it while the header stays fixed in view.
     pub fn pinned_header(self, header: impl IntoView<M>) -> Self {
         let mut header = header.into();
         header.layout.align[1] = crate::Align::Start;

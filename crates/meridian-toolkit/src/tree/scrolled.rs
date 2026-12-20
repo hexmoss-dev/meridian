@@ -14,7 +14,7 @@ impl Scrolled {
         axis: Axis,
         grows: Option<f32>,
         paged: Option<usize>,
-        (bar_ends, covered, covered_bottom): ((f32, f32), f32, f32),
+        (bar_ends, covered, covered_bottom, clip_top): ((f32, f32), f32, f32, bool),
         scroll_to: Option<ScrollOffsetTarget>,
         (preserve_anchor, hide_scrollbar, cross_bleed): (bool, bool, (f32, f32)),
     ) -> Self {
@@ -31,6 +31,7 @@ impl Scrolled {
             grows,
             told: None,
             told_bounds: None,
+            told_past_top: None,
             paged: paged.map(|asked| Paged {
                 asked,
                 turning: true,
@@ -46,6 +47,7 @@ impl Scrolled {
             covered,
             base_covered: covered,
             covered_bottom,
+            clip_top,
             overscroll: 0.0,
             pinned_height: 0.0,
             scroll_to,

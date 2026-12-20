@@ -167,7 +167,6 @@ impl Ids {
 }
 
 const MARQUEE_FADE: f32 = 12.0;
-pub(crate) const SCROLL_FADE: f32 = 16.0;
 
 const BAR_FILL: f32 = 0.42;
 const SLIDE_WAIT: f32 = 2.0;

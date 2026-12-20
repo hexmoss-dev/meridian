@@ -1508,7 +1508,14 @@ fn tooltips<M: 'static>(node: &mut Node<M>, style: &Style) -> bool {
         return false;
     }
     let tip = |text: &str| {
-        let mut tip = controls::tooltip(text);
+        let mut tip = controls::tooltip(text).styled(|look, style| {
+            crate::view::widget::material::app_part(
+                look,
+                style,
+                meridian_style::Tier::Menu,
+                style.floating,
+            );
+        });
         tip.in_style(style);
         tip
     };
@@ -3365,5 +3372,47 @@ mod submenu_tests {
 
         drop(harness);
         server.join().expect("server thread");
+    }
+
+    #[test]
+    fn tooltip_popup_follows_app_glass_setting() {
+        use super::tooltips;
+        use crate::{
+            WidgetAccess,
+            tree::{Node, Rest},
+            view::empty,
+        };
+        use meridian_style::{Choices, Scheme, Style};
+
+        let mut node = Node::new(empty::<()>().tooltip("Preferences"));
+        node.rest = Some(Rest::Long);
+        for scheme in [Scheme::Light, Scheme::Dark] {
+            let on = Style::new(Choices {
+                scheme,
+                app: true,
+                glass: true,
+                glass_apps: true,
+                ..Choices::default()
+            });
+            let off = Style::new(Choices {
+                scheme,
+                app: true,
+                glass: true,
+                glass_apps: false,
+                ..Choices::default()
+            });
+            tooltips(&mut node, &on);
+            let tip_on = node.tooltip.as_ref().expect("tooltip built when resting");
+            assert!(
+                tip_on.root.look.glass.is_some(),
+                "tooltip must emit glass when app_glass() is ON ({scheme:?})"
+            );
+            tooltips(&mut node, &off);
+            let tip_off = node.tooltip.as_ref().expect("tooltip kept when resting");
+            assert!(
+                tip_off.root.look.glass.is_none(),
+                "tooltip must emit zero glass when app_glass() is OFF ({scheme:?})"
+            );
+        }
     }
 }
