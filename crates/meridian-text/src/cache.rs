@@ -10,6 +10,9 @@ pub(crate) const MAX_CACHED_SETS: usize = 2048;
 // Keeps long paragraphs or pasted text out of the shaping cache.
 pub(crate) const MAX_CACHED_TEXT_BYTES: usize = 256;
 
+// Holds distinct font sizes and faces queried for single-line height without unbounded growth.
+const MAX_CACHED_LINE_HEIGHTS: usize = 32;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StyleKey {
     Normal,
@@ -95,9 +98,32 @@ impl FontKey {
 pub(crate) struct SetCache {
     entries: HashMap<Box<str>, Vec<(FontKey, Set)>>,
     order: VecDeque<(Box<str>, FontKey)>,
+    line_heights: VecDeque<(FontKey, f32)>,
 }
 
 impl SetCache {
+    pub(crate) fn line_height(&self, font: &Font) -> Option<f32> {
+        self.line_heights
+            .iter()
+            .find_map(|(key, height)| key.matches(font).then_some(*height))
+    }
+
+    pub(crate) fn insert_line_height(&mut self, font: &Font, height: f32) {
+        if let Some((_, existing)) = self
+            .line_heights
+            .iter_mut()
+            .find(|(key, _)| key.matches(font))
+        {
+            *existing = height;
+            return;
+        }
+        while self.line_heights.len() >= MAX_CACHED_LINE_HEIGHTS {
+            self.line_heights.pop_front();
+        }
+        self.line_heights
+            .push_back((FontKey::from_font(font), height));
+    }
+
     pub(crate) fn get(&self, text: &str, font: &Font) -> Option<&Set> {
         if text.len() > MAX_CACHED_TEXT_BYTES {
             return None;
@@ -154,6 +180,7 @@ impl SetCache {
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
         self.order.clear();
+        self.line_heights.clear();
     }
 }
 
@@ -204,9 +231,14 @@ mod tests {
         assert!(cache.get(&oversized, &Font::BODY).is_none());
         assert_eq!(cache.order.len(), 2);
 
+        cache.insert_line_height(&Font::BODY, 16.0);
+        assert_eq!(cache.line_height(&Font::BODY), Some(16.0));
+        assert_eq!(cache.line_height(&Font::HEADING), None);
+
         cache.clear();
         assert!(cache.entries.is_empty());
         assert_eq!(cache.order, []);
+        assert_eq!(cache.line_height(&Font::BODY), None);
     }
 
     #[test]

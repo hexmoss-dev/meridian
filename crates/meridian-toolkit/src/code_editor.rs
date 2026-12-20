@@ -786,11 +786,39 @@ impl CodeEditorBars {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct MatchIndex {
+    pub(crate) sorted: bool,
+    pub(crate) max_line_span: usize,
+}
+
+impl MatchIndex {
+    fn of(matches: &[CodeMatch]) -> Self {
+        let mut sorted = true;
+        let mut max_line_span = 0_usize;
+        let mut prev_start_line = 0_usize;
+        for (idx, hit) in matches.iter().enumerate() {
+            if hit.start > hit.end || (idx > 0 && hit.start.line < prev_start_line) {
+                sorted = false;
+                break;
+            }
+            prev_start_line = hit.start.line;
+            max_line_span = max_line_span.max(hit.end.line - hit.start.line);
+        }
+        Self {
+            sorted,
+            max_line_span,
+        }
+    }
+}
+
 pub(crate) struct CodeEditorNode<M> {
     pub(crate) spec: CodeEditorSpec<M>,
     pub(crate) layout: LineLayoutCache,
     pub(crate) highlights: HighlightCache,
     pub(crate) bars: CodeEditorBars,
+    pub(crate) match_index: MatchIndex,
+    font: meridian_text::Font,
     glide: Option<Motion>,
     preferred_visual_x: Option<f32>,
     told_version: u64,
@@ -801,6 +829,8 @@ pub(crate) struct CodeEditorNode<M> {
 impl<M> CodeEditorNode<M> {
     pub(crate) fn new(spec: CodeEditorSpec<M>) -> Self {
         spec.sync_buffer_options();
+        let match_index = MatchIndex::of(&spec.highlights);
+        let font = build_editor_font(spec.font_family.as_deref(), spec.font_size);
         let (version, cursor, sx, sy) = {
             let state = spec.handle.borrow();
             (
@@ -815,6 +845,8 @@ impl<M> CodeEditorNode<M> {
             layout: LineLayoutCache::default(),
             highlights: HighlightCache::default(),
             bars: CodeEditorBars::default(),
+            match_index,
+            font,
             glide: None,
             preferred_visual_x: None,
             told_version: version,
@@ -831,6 +863,10 @@ impl<M> CodeEditorNode<M> {
         let gutter_changed = self.spec.show_line_numbers != new_spec.show_line_numbers;
         self.spec = new_spec;
         self.spec.sync_buffer_options();
+        self.match_index = MatchIndex::of(&self.spec.highlights);
+        if font_changed {
+            self.font = build_editor_font(self.spec.font_family.as_deref(), self.spec.font_size);
+        }
         if !same_handle {
             self.layout.clear();
             self.highlights.clear();
@@ -875,10 +911,9 @@ impl<M> CodeEditorNode<M> {
         height: f32,
         typesetter: &mut Typesetter,
     ) -> ViewportMetrics {
-        let font = build_editor_font(self.spec.font_family.as_deref(), self.spec.font_size);
         let state = self.spec.handle.borrow();
         self.layout.sync_font_and_viewport(
-            &font,
+            &self.font,
             &state.buffer,
             (width, height),
             self.spec.show_line_numbers,
@@ -933,7 +968,21 @@ impl<M> CodeEditorNode<M> {
                 self.spec.word_wrap,
                 metrics.text_width,
             );
-            self.shape_visible_range(state, visible.clone(), typesetter);
+            let geometry_changed = self.shape_visible_range(state, visible.clone(), typesetter);
+            if !geometry_changed
+                && (!self.spec.word_wrap
+                    || layout::has_vertical_scrollbar(metrics.total_height, viewport.1)
+                        == self.layout.vbar_reserved())
+            {
+                state.scroll_x = if self.spec.word_wrap {
+                    0.0
+                } else {
+                    state.scroll_x.clamp(0.0, metrics.max_scroll_x)
+                };
+                state.scroll_y = probe_y;
+                state.visible_lines = visible;
+                break;
+            }
             if let Some(updated) =
                 self.sync_wrapped_scrollbar(&state.buffer, viewport, metrics, typesetter)
             {
@@ -1003,7 +1052,7 @@ impl<M> CodeEditorNode<M> {
         state: &CodeEditorState,
         visible: Range<usize>,
         typesetter: &mut Typesetter,
-    ) {
+    ) -> bool {
         let center = usize::midpoint(visible.start, visible.end);
         self.highlights.prepare(
             self.spec.highlighter.as_ref(),
@@ -1012,8 +1061,9 @@ impl<M> CodeEditorNode<M> {
             self.spec.dark_mode,
             state.highlight_generation,
         );
+        let mut geometry_changed = false;
         for line_idx in visible {
-            let _ = self.layout.ensure_line(
+            geometry_changed |= self.layout.ensure_line_measured(
                 &state.buffer,
                 line_idx,
                 self.spec.highlighter.as_ref(),
@@ -1023,6 +1073,7 @@ impl<M> CodeEditorNode<M> {
                 typesetter,
             );
         }
+        geometry_changed
     }
 
     fn apply_caret_reveal(

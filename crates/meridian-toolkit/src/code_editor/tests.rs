@@ -1779,3 +1779,153 @@ fn sync_viewport_clamp_emits_on_scroll_on_resize_and_wrap_toggle() {
         "shrinking document below scroll_y must emit on_scroll with clamped scroll_y=0"
     );
 }
+
+#[test]
+fn gutter_digits_fast_path_matches_typesetter_glyphs_and_positions() {
+    let doc = (0..10_005)
+        .map(|i| format!("row {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let handle = CodeEditorHandle::from_str(&doc);
+    let style = Style::new(Choices::default());
+    let mut view: View<()> = code_editor(&handle)
+        .word_wrap(false)
+        .show_line_numbers(true)
+        .into();
+    view.in_style(&style);
+    let mut root = Node::new(view);
+    let mut typesetter = Typesetter::default();
+
+    handle.set_cursor(10_002, 0);
+    handle.scroll_to_line(9_998);
+    let nodes = render_editor_nodes(&mut root, &style, 400.0, 140.0, &mut typesetter, true);
+
+    let (gutter_w, line_h, font, digits) = match &mut root.shown {
+        crate::tree::Shown::CodeEditor(editor) => {
+            let m = editor.current_metrics(400.0, 140.0, &mut typesetter);
+            let f = editor.layout.font().clone().tabular();
+            let has_fast = editor.layout.gutter_digits(&mut typesetter).is_some();
+            (m.gutter_width, m.line_height, f, has_fast)
+        }
+        _ => panic!("expected CodeEditor"),
+    };
+    assert!(digits, "monospace font should use cached GutterDigits");
+
+    let mut gutter_glyphs: Vec<(u32, f32, f32)> = nodes
+        .iter()
+        .filter_map(|node| match node {
+            NodeData::Text(t) => Some(t),
+            _ => None,
+        })
+        .filter(|t| t.glyphs.iter().all(|g| t.origin.x + g.offset.x < gutter_w))
+        .flat_map(|t| {
+            t.glyphs
+                .iter()
+                .map(|g| (g.id, t.origin.x + g.offset.x, t.origin.y + g.offset.y))
+        })
+        .collect();
+    assert_ne!(gutter_glyphs.len(), 0);
+
+    // Compare emitted glyph IDs for 5-digit line "10003" (cursor line) against Typesetter::set.
+    let expected = typesetter.set("10003", &font, None);
+    let expected_ids: Vec<u32> = expected.runs[0].glyphs.iter().map(|g| g.id).collect();
+    let rule_x = (gutter_w - 1.0).floor();
+    let expected_x0 = (rule_x - layout::GUTTER_PAD_RIGHT - expected.width)
+        .max(2.0)
+        .floor();
+    gutter_glyphs.sort_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.1.total_cmp(&b.1)));
+    let matching_row: Vec<(u32, f32)> = gutter_glyphs
+        .iter()
+        .filter(|&&(id, x, _)| id == expected_ids[0] && (x - expected_x0).abs() <= 1.0)
+        .map(|&(id, x, _)| (id, x))
+        .collect();
+    assert!(
+        !matching_row.is_empty() && line_h > 0.0,
+        "expected line 10003 first glyph at x~{expected_x0}, gutter_glyphs={gutter_glyphs:?}"
+    );
+}
+
+#[test]
+fn paint_match_highlights_handles_sorted_unsorted_reversed_and_multiline_matches() {
+    let doc = (0..120)
+        .map(|i| format!("line {i:03} alpha beta gamma"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let style = Style::new(Choices::default());
+    let mut typesetter = Typesetter::default();
+
+    // Sorted list with a multi-line match starting before first_vis and spanning into view.
+    let sorted_matches = vec![
+        CodeMatch::new(CodePos::new(5, 0), CodePos::new(5, 4)),
+        CodeMatch::new(CodePos::new(40, 5), CodePos::new(55, 10)),
+        CodeMatch::new(CodePos::new(56, 9), CodePos::new(56, 14)),
+        CodeMatch::new(CodePos::new(110, 0), CodePos::new(110, 4)),
+    ];
+    let handle_sorted = CodeEditorHandle::from_str(&doc);
+    handle_sorted.scroll_to_line(52);
+    let mut view_sorted: View<()> = code_editor(&handle_sorted)
+        .word_wrap(false)
+        .highlights(sorted_matches.clone(), Some(2))
+        .into();
+    view_sorted.in_style(&style);
+    let mut root_sorted = Node::new(view_sorted);
+    let nodes_sorted = render_editor_nodes(
+        &mut root_sorted,
+        &style,
+        420.0,
+        140.0,
+        &mut typesetter,
+        true,
+    );
+
+    // Unsorted + reversed equivalent match list must render the exact same highlight rectangles.
+    let unsorted_matches = vec![
+        CodeMatch::new(CodePos::new(110, 4), CodePos::new(110, 0)),
+        CodeMatch::new(CodePos::new(56, 14), CodePos::new(56, 9)),
+        CodeMatch::new(CodePos::new(55, 10), CodePos::new(40, 5)),
+        CodeMatch::new(CodePos::new(5, 0), CodePos::new(5, 4)),
+    ];
+    let handle_unsorted = CodeEditorHandle::from_str(&doc);
+    handle_unsorted.scroll_to_line(52);
+    let mut view_unsorted: View<()> = code_editor(&handle_unsorted)
+        .word_wrap(false)
+        .highlights(unsorted_matches, Some(1))
+        .into();
+    view_unsorted.in_style(&style);
+    let mut root_unsorted = Node::new(view_unsorted);
+    let nodes_unsorted = render_editor_nodes(
+        &mut root_unsorted,
+        &style,
+        420.0,
+        140.0,
+        &mut typesetter,
+        true,
+    );
+
+    let highlight_rects = |nodes: &[NodeData]| -> Vec<([i32; 4], bool)> {
+        let mut rects: Vec<_> = nodes
+            .iter()
+            .filter_map(|node| match node {
+                NodeData::Rectangle(r) if (r.radii[0] - 2.0).abs() < 0.01 => Some((
+                    [
+                        r.rect.x.round() as i32,
+                        r.rect.y.round() as i32,
+                        r.rect.width.round() as i32,
+                        r.rect.height.round() as i32,
+                    ],
+                    r.border.is_some(),
+                )),
+                _ => None,
+            })
+            .collect();
+        rects.sort_unstable();
+        rects
+    };
+    let sorted_rects = highlight_rects(&nodes_sorted);
+    let unsorted_rects = highlight_rects(&nodes_unsorted);
+    assert!(
+        sorted_rects.len() >= 4,
+        "expected multiline + single-line match rects, got {sorted_rects:?}"
+    );
+    assert_eq!(sorted_rects, unsorted_rects);
+}
