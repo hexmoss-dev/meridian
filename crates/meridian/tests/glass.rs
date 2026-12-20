@@ -930,7 +930,7 @@ fn clarity_range_preserves_vivid_hues_and_opens_crystal_transmission() {
 }
 
 #[test]
-fn cross_polarity_glass_remains_readable_at_full_clarity() {
+fn cross_polarity_glass_keeps_wcag_aa_through_default_and_opens_above_half() {
     let cases = [
         ("teal", 0x0D_5661, Contrast::Light, [0x10u8, 0x12, 0x16]),
         ("black", 0x00_0000, Contrast::Light, [0x10u8, 0x12, 0x16]),
@@ -939,7 +939,6 @@ fn cross_polarity_glass_remains_readable_at_full_clarity() {
     for (name, bg, contrast, ink) in cases {
         let session =
             Session::configured(|config| config.output_size = Some(Size::from((800, 500))));
-        session.change_settings(|desktop| desktop.glass_optics.clarity = 1.0);
         let (_client, window) = session.open_window(
             Solid::new(name, bg)
                 .decorations(Decorations::Client)
@@ -948,16 +947,38 @@ fn cross_polarity_glass_remains_readable_at_full_clarity() {
         session.move_window(window.id, 0, 0);
         let mut painted = Painted::at_top_left(session.connect(), (800, 500));
         pane(&mut painted, (250.0, 150.0), [30.0; 4], contrast);
-        session.settle();
-        let px = session.screenshot().pixel(400, 250);
-        let cr = meridian_accent::contrast_ratio(
-            ink.map(|ch| f32::from(ch) / 255.0),
-            px.map(|ch| f32::from(ch) / 255.0),
-        );
-        assert!(
-            cr >= 4.5,
-            "{name} under {contrast:?} at clarity=1.0 failed WCAG AA: {px:02x?} ({cr:.2}:1)"
-        );
+
+        let mut samples = Vec::new();
+        for clarity in [0.0, 0.5, 1.0] {
+            session.change_settings(|desktop| desktop.glass_optics.clarity = clarity);
+            session.settle();
+            let px = session.screenshot().pixel(400, 250);
+            if clarity <= 0.5 {
+                let cr = meridian_accent::contrast_ratio(
+                    ink.map(|ch| f32::from(ch) / 255.0),
+                    px.map(|ch| f32::from(ch) / 255.0),
+                );
+                assert!(
+                    cr >= 4.5,
+                    "{name} under {contrast:?} at clarity={clarity} failed WCAG AA: {px:02x?} ({cr:.2}:1)"
+                );
+            }
+            samples.push(px);
+        }
+        let [frosted, balanced, crystal] = [samples[0], samples[1], samples[2]];
+        match contrast {
+            Contrast::Light => assert!(
+                luminance(crystal) + 0.15 < luminance(balanced)
+                    && luminance(balanced) < luminance(frosted),
+                "{name}: light glass should open monotonically toward crystal: {frosted:02x?} -> {balanced:02x?} -> {crystal:02x?}"
+            ),
+            Contrast::Dark => assert!(
+                luminance(crystal) > luminance(balanced) + 0.15
+                    && luminance(balanced) > luminance(frosted),
+                "{name}: dark glass should open monotonically toward crystal: {frosted:02x?} -> {balanced:02x?} -> {crystal:02x?}"
+            ),
+            Contrast::None => unreachable!(),
+        }
     }
 }
 
@@ -1398,5 +1419,44 @@ fn sharp_bevel_preserves_crisp_edge_detail_in_bevel_without_interior_seam() {
                 && bevel_peak > flat_peak + 20,
             "{mode}: curved outer bevel must preserve measurably sharper stripe detail than blurred interior and flat edge: bevel=({bevel_energy}, peak {bevel_peak}), interior=({interior_energy}, peak {interior_peak}), flat=({flat_energy}, peak {flat_peak})"
         );
+
+        session.change_settings(|desktop| {
+            desktop.glass_optics.clarity = 1.0;
+            desktop.glass_optics.refraction = 1.0;
+        });
+        session.settle();
+        let crystal = session.screenshot();
+        let mut crystal_seam_step = 0u8;
+        for x in 260..540 {
+            let above = crystal.pixel(x, 137);
+            let at = crystal.pixel(x, 138);
+            let below = crystal.pixel(x, 139);
+            for ch in 0..3 {
+                crystal_seam_step = crystal_seam_step
+                    .max(above[ch].abs_diff(at[ch]))
+                    .max(at[ch].abs_diff(below[ch]));
+            }
+        }
+        assert!(
+            crystal_seam_step <= 4,
+            "{mode}: crystal C=1.0 R=1.0 seam jump across depth == 28 bezel boundary: max step {crystal_seam_step}"
+        );
+        let top_rim_sum = |shot: &meridian::control::Image| -> u16 {
+            (110..=112)
+                .map(|y| {
+                    let px = shot.pixel(400, y);
+                    u16::from(px[0]) + u16::from(px[1]) + u16::from(px[2])
+                })
+                .max()
+                .unwrap_or(0)
+        };
+        if contrast == Contrast::Dark {
+            assert!(
+                top_rim_sum(&crystal) > top_rim_sum(&flat) + 80,
+                "{mode}: C=1.0 R=1.0 crystal rim should shine brighter than calm R=0.0: crystal={}, flat={}",
+                top_rim_sum(&crystal),
+                top_rim_sum(&flat)
+            );
+        }
     }
 }

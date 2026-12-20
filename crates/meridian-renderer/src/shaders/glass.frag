@@ -74,24 +74,28 @@ const float LIGHT_CHROMA_CLEAR = 1.24;
 const float BEVEL_SATURATION = 1.48;
 // Dark glass attenuates smoothly like luminous optical glass and rolls off
 // bright highlights along a clarity-weighted ceiling: 0% keeps primary and
-// muted text comfortably above 4.5:1, 50% balances airy transmission with
-// crisp readability, and 100% opens to the clearest ceiling that still keeps
-// white text above WCAG AA (4.5:1) over pure white while letting dark and
-// vivid backdrops pass straight through.
+// muted text above 4.5:1, 50% balances airy transmission with strict WCAG AA
+// (>= 4.5:1) over pure white, and 50% -> 100% opens smoothly toward clear
+// crystal glass so bright highlights and vivid blues glow cleanly through.
 const float BRIGHTEST_UNDER_DARK = 0.32;
-const float BRIGHTEST_UNDER_CLEAR_DARK = 0.455;
+const float BRIGHTEST_UNDER_MID_DARK = 0.455;
+const float BRIGHTEST_UNDER_CLEAR_DARK = 0.68;
 const float DARK_GAIN = 1.04;
-const float DARK_CLEAR_GAIN = 1.10;
+const float DARK_MID_GAIN = 1.10;
+const float DARK_CLEAR_GAIN = 1.14;
 const float DARKEST_UNDER_DARK = 0.050;
-const float DARKEST_UNDER_CLEAR_DARK = 0.010;
+const float DARKEST_UNDER_MID_DARK = 0.010;
+const float DARKEST_UNDER_CLEAR_DARK = 0.005;
 // Light glass works in perceptual space: a smooth polynomial max lifts dark
-// backdrops to a luminous translucent pearl floor that preserves chroma and
-// keeps dark text above WCAG AA (4.5:1) even at 100% clarity while staying
-// virtually clear on bright same-polarity backdrops.
+// backdrops to a luminous translucent pearl floor at 0%-50% clarity (strict
+// WCAG AA >= 4.5:1 over pure black) and opens smoothly from 50% -> 100% into
+// clear crystal glass while staying virtually clear on bright backdrops.
 const float LIGHT_DARK_VEIL = 0.80;
-const float LIGHT_DARK_CLEAR_VEIL = 0.53;
+const float LIGHT_DARK_MID_VEIL = 0.53;
+const float LIGHT_DARK_CLEAR_VEIL = 0.35;
 const float LIGHT_BRIGHT_VEIL = 0.10;
-const float LIGHT_BRIGHT_CLEAR_VEIL = 0.01;
+const float LIGHT_BRIGHT_MID_VEIL = 0.01;
+const float LIGHT_BRIGHT_CLEAR_VEIL = 0.005;
 const float LIGHT_FLOOR_SLOPE = 0.10;
 const float LIGHT_KNEE = 0.10;
 // Smooth superellipse bevel h(t) = (1 - (1 - t)^2.5)^(1/2.5), avoiding a
@@ -99,9 +103,11 @@ const float LIGHT_KNEE = 0.10;
 const float INDEX = 1.65;
 const float INV_TURN_SCALE = 0.7619393177;
 const float STEEPNESS = 1.8;
-// Subtle red/blue prism split along the curved lip.
+// Subtle red/blue prism split along the curved lip, widening past 50% refraction.
 const float DISPERSION = 0.030;
+const float DISPERSION_HIGH = 0.048;
 const float SHARP_DISPERSION = 0.040;
+const float SHARP_DISPERSION_HIGH = 0.058;
 const float LENS_DISPERSION = 0.055;
 // Overhead light angled toward top-left (3-4-5 unit vector): top-left and
 // bottom-right curved bevel arcs catch bright opposing crystal highlights
@@ -125,8 +131,8 @@ vec4 sharp_at(vec2 pixel) {
 }
 
 // Smooth optical bevel sharpness weight: peaks along the curved outer Snell
-// lip and falls with zero slope to 0 by 70% of bezel depth so glass_sharp
-// matches glass_inside seamlessly at the depth == bezel split.
+// lip and falls with zero slope to 0 before depth == bezel so glass_sharp
+// matches glass_inside seamlessly at the split boundary.
 float bevel_sharp_weight(float depth) {
     if (lens > 0.5 || bend <= 0.0 || bezel <= 0.0)
         return 0.0;
@@ -134,20 +140,28 @@ float bevel_sharp_weight(float depth) {
     if (r <= 0.0)
         return 0.0;
     float c = clamp(clarity, 0.0, 1.0);
+    float hi_r = smoothstep(0.5, 1.0, r);
+    float hi_c = smoothstep(0.5, 1.0, c);
     float t = clamp(depth / bezel, 0.0, 1.0);
-    float profile = smoothstep(0.70, 0.0, t);
-    float shaped = profile * sqrt(profile);
-    float r_gain = r * (1.80 - 0.80 * r);
-    float c_gain = mix(0.64, 0.95, c);
-    return clamp(shaped * r_gain * c_gain, 0.0, 0.95);
+    float edge_end = mix(0.70, 0.88, hi_r);
+    float profile = smoothstep(edge_end, 0.0, t);
+    float shaped = mix(profile * sqrt(profile), profile, 0.45 * hi_r);
+    float r_gain = r * (1.80 - 0.80 * r) + 0.08 * hi_r;
+    float c_gain = mix(0.64, 0.95, c) + 0.05 * hi_c;
+    return clamp(shaped * r_gain * c_gain, 0.0, 0.99);
 }
 
 vec4 sharp_ray(vec2 pixel, vec2 shift, float shift_mag) {
     vec4 green = sharp_at(pixel + shift);
-    if (SHARP_DISPERSION * abs(shift_mag) < 0.15)
+    float disp = mix(
+        SHARP_DISPERSION,
+        SHARP_DISPERSION_HIGH,
+        smoothstep(0.5, 1.0, clamp(refraction, 0.0, 1.0))
+    );
+    if (disp * abs(shift_mag) < 0.15)
         return green;
-    vec4 red = sharp_at(pixel + shift * (1.0 + SHARP_DISPERSION));
-    vec4 blue = sharp_at(pixel + shift * (1.0 - SHARP_DISPERSION));
+    vec4 red = sharp_at(pixel + shift * (1.0 + disp));
+    vec4 blue = sharp_at(pixel + shift * (1.0 - disp));
     float alpha_min = min(min(red.a, green.a), blue.a);
     if (alpha_min < 0.99)
         return green;
@@ -160,9 +174,13 @@ vec4 sharp_ray(vec2 pixel, vec2 shift, float shift_mag) {
 vec3 through_light_glass(vec3 color, float bevel_edge, vec3 luma) {
     vec3 enc = pow(clamp(color, 0.0, 1.0), vec3(1.0 / 2.2));
     float el = dot(enc, luma);
-    float bright_curve_t = clarity * (0.28 + 0.72 * clarity);
-    float floor_l = mix(LIGHT_DARK_VEIL, LIGHT_DARK_CLEAR_VEIL, clarity);
-    float bright_veil = mix(LIGHT_BRIGHT_VEIL, LIGHT_BRIGHT_CLEAR_VEIL, bright_curve_t);
+    float c = clamp(clarity, 0.0, 1.0);
+    float hi_c = smoothstep(0.5, 1.0, c);
+    float bright_curve_t = c * (0.28 + 0.72 * c);
+    float floor_l = mix(LIGHT_DARK_VEIL, LIGHT_DARK_MID_VEIL, c)
+        + (LIGHT_DARK_CLEAR_VEIL - LIGHT_DARK_MID_VEIL) * hi_c;
+    float bright_veil = mix(LIGHT_BRIGHT_VEIL, LIGHT_BRIGHT_MID_VEIL, bright_curve_t)
+        + (LIGHT_BRIGHT_CLEAR_VEIL - LIGHT_BRIGHT_MID_VEIL) * hi_c;
     float floor_curve = floor_l + LIGHT_FLOOR_SLOPE * el;
     float bright_curve = mix(el, 1.0, bright_veil);
     float h = max(LIGHT_KNEE - abs(floor_curve - bright_curve), 0.0) / LIGHT_KNEE;
@@ -177,8 +195,8 @@ vec3 through_light_glass(vec3 color, float bevel_edge, vec3 luma) {
     );
     vec3 pearl_tint = vec3(0.992, 0.996, 1.0) / dot(vec3(0.992, 0.996, 1.0), luma);
     vec3 base = mix(vec3(target_l), min(vec3(target_l) * pearl_tint, 1.0), veil);
-    float bright_sat = mix(LIGHT_SATURATION, LIGHT_CLEAR_SATURATION, clarity) * (1.0 - bright_veil);
-    float dark_chroma = mix(LIGHT_CHROMA_FROSTED, LIGHT_CHROMA_CLEAR, clarity);
+    float bright_sat = mix(LIGHT_SATURATION, LIGHT_CLEAR_SATURATION, c) * (1.0 - bright_veil);
+    float dark_chroma = mix(LIGHT_CHROMA_FROSTED, LIGHT_CHROMA_CLEAR, c);
     float chroma_gain = mix(bright_sat, dark_chroma, lift);
     chroma_gain = mix(chroma_gain, min(chroma_gain * 1.25, BEVEL_SATURATION), bevel_edge);
     float least = min(min(enc.r, enc.g), enc.b);
@@ -186,24 +204,28 @@ vec3 through_light_glass(vec3 color, float bevel_edge, vec3 luma) {
         chroma_gain = min(chroma_gain, max(1.0, (el - 0.5 * least) / (el - least)));
     vec3 raw = base + chroma_gain * (enc - el);
     float excess = max(max(max(raw.r, raw.g), raw.b) - 1.0, 0.0);
-    float pull_cap = mix(0.08, 0.0, clarity);
+    float pull_cap = mix(0.08, 0.0, c);
     return clamp(raw - vec3(min(0.30 * excess, pull_cap)), 0.0, 1.0);
 }
 
 // Luminous optical attenuation for dark glass in linear SDR light.
 vec3 through_dark_glass(vec3 color, float bevel_edge, vec3 luma) {
     color = max(color, 0.0);
+    float c = clamp(clarity, 0.0, 1.0);
+    float hi_c = smoothstep(0.5, 1.0, c);
     float grey = dot(color, luma);
-    float saturation = mix(mix(DARK_SATURATION, DARK_CLEAR_SATURATION, clarity), BEVEL_SATURATION, bevel_edge);
+    float saturation = mix(mix(DARK_SATURATION, DARK_CLEAR_SATURATION, c), BEVEL_SATURATION, bevel_edge);
     float least = min(min(color.r, color.g), color.b);
     if (least < grey)
         saturation = min(saturation, max(1.0, (grey - 0.5 * least) / (grey - least)));
     color = max(grey + saturation * (color - grey), 0.0);
     float luminance = max(dot(color, luma), 0.0);
-    float ceil_enc = mix(BRIGHTEST_UNDER_DARK, BRIGHTEST_UNDER_CLEAR_DARK, clarity);
+    float ceil_enc = mix(BRIGHTEST_UNDER_DARK, BRIGHTEST_UNDER_MID_DARK, c)
+        + (BRIGHTEST_UNDER_CLEAR_DARK - BRIGHTEST_UNDER_MID_DARK) * hi_c;
     float ceil_lin = pow(ceil_enc, 2.2);
-    float gain = mix(DARK_GAIN, DARK_CLEAR_GAIN, clarity);
-    float floor_enc = mix(DARKEST_UNDER_DARK, DARKEST_UNDER_CLEAR_DARK, clarity);
+    float gain = mix(DARK_GAIN, DARK_MID_GAIN, c) + (DARK_CLEAR_GAIN - DARK_MID_GAIN) * hi_c;
+    float floor_enc = mix(DARKEST_UNDER_DARK, DARKEST_UNDER_MID_DARK, c)
+        + (DARKEST_UNDER_CLEAR_DARK - DARKEST_UNDER_MID_DARK) * hi_c;
     float floor_lin = pow(floor_enc, 2.2);
     float clamped_lum = min(luminance, 1.0);
     // Cubic soft-clip optical transmission keeps dark and vivid backdrops
@@ -218,7 +240,7 @@ vec3 through_dark_glass(vec3 color, float bevel_edge, vec3 luma) {
         // lower clarity so blue skies and rich hues stay vibrant instead of grey.
         float compress = clamp(1.0 - target / max(clamped_lum, 1e-6), 0.0, 1.0);
         float t_lum = max(dot(color, luma), 0.0);
-        float boost = 1.0 + 0.35 * compress * (1.0 - 0.35 * clarity);
+        float boost = 1.0 + 0.35 * compress * (1.0 - 0.35 * c);
         float t_least = min(min(color.r, color.g), color.b);
         if (t_least < t_lum)
             boost = min(boost, max(1.0, (t_lum - 0.45 * t_least) / (t_lum - t_least)));
@@ -227,7 +249,7 @@ vec3 through_dark_glass(vec3 color, float bevel_edge, vec3 luma) {
         // frost without greying out cool or saturated backdrops.
         float rel_warm = (color.r - color.b) / max(t_lum, 1e-4);
         float warm = smoothstep(0.0, 1.2, rel_warm) * smoothstep(0.75, 0.97, clamped_lum);
-        float cool_tame = mix(0.18, 0.0, clarity) * warm * (1.0 - bevel_edge);
+        float cool_tame = mix(0.18, 0.0, c) * warm * (1.0 - bevel_edge);
         vec3 neutral = vec3(0.96, 0.98, 1.04) * t_lum;
         color = mix(color, neutral, cool_tame);
     } else {
@@ -283,7 +305,12 @@ vec4 refracted_ray(vec2 pixel, float depth, vec2 normal, float dir) {
     float shift_mag = dir * bend * turned(depth / bezel);
     vec2 shift = normal * shift_mag;
     vec4 green = at(pixel + shift);
-    float disp = lens > 0.5 ? LENS_DISPERSION : DISPERSION;
+    float blur_disp = mix(
+        DISPERSION,
+        DISPERSION_HIGH,
+        smoothstep(0.5, 1.0, clamp(refraction, 0.0, 1.0))
+    );
+    float disp = lens > 0.5 ? LENS_DISPERSION : blur_disp;
     float disp_min = lens > 0.5 ? 0.15 : 0.25;
     vec4 blur_color = green;
     if (disp * abs(shift_mag) >= disp_min) {
@@ -340,19 +367,23 @@ vec3 optical_rim(
 ) {
     float c = clamp(clarity, 0.0, 1.0);
     float r = clamp(refraction, 0.0, 1.0);
+    float hi_c = smoothstep(0.5, 1.0, c);
+    float hi_r = smoothstep(0.5, 1.0, r);
+    float crystal_rim = hi_r * mix(0.55, 1.0, hi_c);
     float px = max(scale, 1.0);
     float minor = min(shape_size.x, shape_size.y) / px;
     float size_t = smoothstep(0.0, 1.0, sqrt(clamp((minor - 24.0) / 196.0, 0.0, 1.0)));
     float rel_len2 = dot(rel, rel);
     vec2 dir_p = rel_len2 > 1e-6 ? rel * inversesqrt(rel_len2) : vec2(0.0, -1.0);
     float facing = mix(dot(normal, LIGHT_DIR), dot(dir_p, LIGHT_DIR), 0.35);
-    float dir_weight = facing >= 0.0 ? 1.0 : 0.85;
+    float dir_weight = facing >= 0.0 ? 1.0 : mix(0.85, 0.94, hi_r);
     float directional = pow(abs(facing), 2.3) * dir_weight;
     float corner_curve = 2.0 * abs(normal.x * normal.y);
-    float rim_base = light ? 0.08 : 0.07;
+    float rim_base = (light ? 0.08 : 0.07) + 0.04 * crystal_rim;
     float flat_lit = 0.42 + 0.30 * directional;
     float curved_lit = clamp(
-        (rim_base + (1.0 - rim_base) * directional) * (1.0 + 0.28 * corner_curve),
+        (rim_base + (1.0 - rim_base) * directional)
+            * (1.0 + mix(0.28, 0.50, hi_r) * corner_curve),
         0.0,
         1.0
     );
@@ -367,10 +398,11 @@ vec3 optical_rim(
     float side_weight = 0.75 + 0.25 * (normal.x * normal.x);
     float size_cut = mix(0.84, 1.08, size_t);
     float edge_mod = mix(0.82, 1.0, 0.5 * c + 0.5 * r);
-    float dark_k = (light
+    float dark_k = ((light
         ? mix(0.05, 0.15, bright_bg) * side_weight * size_cut
         : mix(0.025, 0.13, bright_bg) * side_weight * size_cut
-            * (1.0 - 0.50 * directional * (1.0 - 0.7 * very_bright))) * edge_mod;
+            * (1.0 - 0.50 * directional * (1.0 - 0.7 * very_bright))) * edge_mod)
+        + 0.03 * bright_bg * crystal_rim;
     rgb = max(mix(rgb, rgb * (1.0 - dark_k) - vec3(0.012 * dark_k), outer_mask), 0.0);
 
     // Specular hairline, curved bevel Fresnel roll-off, and corner bevel glint
@@ -389,6 +421,7 @@ vec3 optical_rim(
         2.8 * px,
         4.5 * px
     );
+    lip_w = min(lip_w, max(4.9 * px - lit_start, 2.0 * px));
     float lip_t = clamp((depth - lit_start) / lip_w, 0.0, 1.0);
     float lip_u = 1.0 - lip_t;
     float lip_rise = 2.8 * lip_u;
@@ -396,17 +429,20 @@ vec3 optical_rim(
     float cos_theta = lip_run * inversesqrt(lip_rise * lip_rise + lip_run * lip_run);
     float lip_mask = smoothstep(lit_start - 0.5, lit_start + 0.5, depth);
     float bevel_fresnel = pow(1.0 - cos_theta, 3.0) * lip_mask;
-    float rim_profile = mix(0.88, 0.68, r) * hairline
-        + r * (is_lens ? 0.44 : mix(0.28, 0.52, c)) * bevel_fresnel;
+    float rim_profile = (mix(0.88, 0.68, r) + 0.18 * crystal_rim) * hairline
+        + r * (is_lens ? 0.44 : mix(0.28, 0.52, c) + 0.22 * crystal_rim) * bevel_fresnel;
     float glint_spread = mix(0.70, 2.10, size_t) * px;
-    float glint_strength = mix(0.07, 0.15, size_t) * r * (is_lens ? 1.0 : mix(0.55, 1.15, c));
+    float glint_strength = mix(0.07, 0.15, size_t)
+        * r
+        * (is_lens ? 1.0 : mix(0.55, 1.15, c))
+        * (1.0 + 1.50 * crystal_rim);
     float corner_glint = smoothstep(lit_start + lit_w + glint_spread, lit_start, depth)
         * corner_curve
         * directional
         * directional
         * glint_strength;
-    float clarity_mod = mix(0.58, 1.34, c);
-    float refract_mod = mix(0.68, 1.24, r);
+    float clarity_mod = mix(0.58, 1.34, c) + 0.08 * hi_c;
+    float refract_mod = mix(0.68, 1.24, r) + 0.18 * hi_r;
     float spec_strength = is_lens
         ? (light ? mix(0.52, 0.42, bright_bg) : mix(0.48, 0.54, bright_bg))
             * mix(0.68, 1.12, r)
@@ -414,8 +450,13 @@ vec3 optical_rim(
             * mix(0.92, 1.06, size_t)
             * clarity_mod
             * refract_mod;
-    float spec = clamp(lit * spec_strength * rim_profile + corner_glint, 0.0, 0.70);
-    vec3 rim_rgb = mix(vec3(1.0), clamp(rgb * 1.35 + vec3(0.32), 0.0, 1.0), 0.40);
+    float spec_cap = mix(0.70, 0.90, crystal_rim);
+    float spec = clamp(lit * spec_strength * rim_profile + corner_glint, 0.0, spec_cap);
+    vec3 rim_rgb = mix(
+        vec3(1.0),
+        clamp(rgb * 1.35 + vec3(0.32), 0.0, 1.0),
+        mix(0.40, 0.18, crystal_rim)
+    );
     rgb = 1.0 - (1.0 - rgb) * (1.0 - rim_rgb * spec);
     return clamp(rgb, 0.0, 1.0);
 }
@@ -504,7 +545,10 @@ void main() {
     if (rimmed > 0.5 && bend > 0.0 && bezel > 0.0 && depth >= -1.0 && depth < bezel && color.a > 0.0) {
         vec4 outside = at(pixel + normal * (depth + 4.0 * px));
         if (outside.a > 1e-4) {
-            float spill_k = mix(0.055, 0.12, 0.5 * clamp(clarity, 0.0, 1.0) + 0.5 * clamp(refraction, 0.0, 1.0));
+            float c = clamp(clarity, 0.0, 1.0);
+            float r = clamp(refraction, 0.0, 1.0);
+            float spill_k = mix(0.055, 0.12, 0.5 * c + 0.5 * r)
+                + 0.04 * smoothstep(0.5, 1.0, c) * smoothstep(0.5, 1.0, r);
             float spill = spill_k * exp(-max(depth, 0.0) / max(bezel * 0.35, 1.0)) * outside.a;
             color.rgb = mix(color.rgb, outside.rgb * (color.a / outside.a), spill);
         }

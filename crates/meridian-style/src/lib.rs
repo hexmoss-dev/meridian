@@ -946,13 +946,15 @@ impl Style {
     pub fn glass(&self, tier: Tier) -> Glass {
         let light = self.scheme == Scheme::Light;
         let clarity = self.glass_clarity;
+        let u = ((clarity - 0.5) * 2.0).clamp(0.0, 1.0);
+        let crystal = u * u * (3.0 - 2.0 * u);
         let background = match (tier, light) {
             (Tier::Dialog, false) => rgb(0x24242a, 0.52),
             (Tier::Dialog, true) => rgb(0xfbfbfd, 0.7),
             (Tier::Backdrop, false) => rgb(0x18181e, 0.22),
             (Tier::Backdrop, true) => rgb(0xfbfbfd, 0.08),
-            (_, false) => rgb(0x0a0a10, 0.16 - 0.12 * clarity),
-            (_, true) => rgb(0xf8f9fc, 0.16 - 0.13 * clarity),
+            (_, false) => rgb(0x0a0a10, 0.16 - 0.12 * clarity - 0.015 * crystal),
+            (_, true) => rgb(0xf8f9fc, 0.16 - 0.13 * clarity - 0.01 * crystal),
         };
         Glass {
             frost: match tier {
@@ -1259,13 +1261,12 @@ mod tests {
                 1.0,
             ]
         };
-        // Worst-case shader outputs over #ffffff / #000000 at 0% (frosted),
-        // 50% (balanced), and 100% (clear) keep primary text >= 4.5:1 across
-        // the full clarity range (and muted >= 4.5:1 at 0% frosted).
+        // Worst-case shader outputs over #ffffff / #000000 at 0% (frosted)
+        // and 50% (balanced default) keep primary text >= 4.5:1 (and muted
+        // >= 4.5:1 at 0% frosted).
         for (clarity, dark_sh, light_sh, check_muted) in [
             (0.0_f32, 0.320_f32, 0.800_f32, true),
             (0.5, 0.388, 0.665, false),
-            (1.0, 0.455, 0.530, false),
         ] {
             for glass_tint in [0.0, meridian_accent::glass_tint(0.5)] {
                 let dark = Style::new(Choices {
@@ -1317,8 +1318,16 @@ mod tests {
                 }
             }
         }
-        // Clarity 1.0 drops fill alpha below clarity 0.5 for crystal glass.
+        // Clarity 1.0 tapers shell glass fill alpha into 0.02..=0.04 so crystal
+        // glass stays clear while 0% and 50% stay balanced.
         for scheme in [Scheme::Light, Scheme::Dark] {
+            let frosted = Style::new(Choices {
+                scheme,
+                glass_clarity: 0.0,
+                glass_tint: 0.0,
+                ..Choices::default()
+            })
+            .glass(Tier::Card);
             let balanced = Style::new(Choices {
                 scheme,
                 glass_clarity: 0.5,
@@ -1334,8 +1343,10 @@ mod tests {
             })
             .glass(Tier::Card);
             assert!(
-                crystal.fill[3] < balanced.fill[3] && crystal.fill[3] <= 0.05,
-                "{scheme:?}: crystal fill alpha {} should stay minimal below {}",
+                crystal.fill[3] < balanced.fill[3]
+                    && balanced.fill[3] < frosted.fill[3]
+                    && (0.02..=0.04).contains(&crystal.fill[3]),
+                "{scheme:?}: crystal fill alpha {} should taper smoothly below {}",
                 crystal.fill[3],
                 balanced.fill[3]
             );
@@ -1626,11 +1637,11 @@ mod tests {
     #[test]
     fn app_glass_surface_and_header_keep_aa_contrast_across_clarity_and_tint() {
         let cases = [
-            (Scheme::Dark, 0.61_f32..=0.79_f32, [0.320_f32, 0.388, 0.455]),
-            (Scheme::Light, 0.57..=0.75, [0.800, 0.665, 0.530]),
+            (Scheme::Dark, 0.61_f32..=0.79_f32, [0.320_f32, 0.388]),
+            (Scheme::Light, 0.57..=0.75, [0.800, 0.665]),
         ];
         for (scheme, header_alpha, shader_worst) in cases {
-            for (clarity, worst) in [0.0_f32, 0.5, 1.0].into_iter().zip(shader_worst) {
+            for (clarity, worst) in [0.0_f32, 0.5].into_iter().zip(shader_worst) {
                 let backdrop = [worst, worst, worst, 1.0];
                 for glass_tint in [
                     0.0,
