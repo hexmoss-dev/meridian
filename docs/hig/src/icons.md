@@ -66,13 +66,17 @@ CSS `var(--)` custom properties.
 Every full-color icon uses one finish under a single overhead light source:
 
 - Body fill: soft vertical or diagonal gradients in OKLCH tones of one hue,
-  plus a seven-stop graphite ramp for hardware. Places and file types use a
-  calm ramp (lightness 0.36 to 0.91 across the eight named hues) suited to
-  dense file grids, while app icons use a richer satin ramp of the same hues
-  (lightness 0.33 to 0.94 with higher chroma on chromatic accents and
-  restrained slate) so icons remain distinct over wallpapers and tinted glass.
-  No primary body fill is pure white or near black, so one drawing holds its
-  edge on light, dark, and glass surfaces.
+  plus a seven-stop graphite ramp for hardware. Full-color icons step chroma
+  in tiers across the same eight named hues (keeping slate restrained across
+  every tier): hardware stays neutral graphite and file-type sheets stay calm
+  tinted vellum; places, folders, lit device screens, and live accent
+  recoloring use a mid-rich satin ramp (lightness 0.34 to 0.92) that stays
+  balanced in dense file grids; app icons and fixed-hue file-type marks and
+  folds use a richer satin ramp (lightness 0.33 to 0.94 with higher chroma on
+  chromatic accents) so apps stay distinct over wallpapers and tinted glass
+  and file categories scan at a glance. No primary body fill is pure white or
+  near black, so one drawing holds its edge on light, dark, and glass
+  surfaces.
 - Top inner bevel: a clipped, contour-following highlight stroke along the
   top edge with round joins.
 - Contour stroke: a faint bottom-weighted outer outline with round joins that
@@ -147,16 +151,17 @@ the four icon guides:
 
 ### File types
 
-A file type is a tinted vellum sheet fitted to the upright guide
-({{#include icon-values.txt:guide-portrait}}), tinted in the hue of its
-category (such as documents, audio, video, images, code, or archives). The
-top-right corner folds forward with filleted dog-ear curves and a soft curl
-shadow beneath it. A single vector mark sits centered below the fold at
-`(32, 37.5)`, sized to {{#include icon-values.txt:mark-scale}} times an
-emblem's span, with no text labels. Where a place and a file type share a
-meaning (such as pictures, music, video, code, or archives), both use the
-same picture across sizes so icons stay recognizable between sidebars,
-lists, and grids.
+A file type is a calm tinted vellum sheet fitted to the upright guide
+({{#include icon-values.txt:guide-portrait}}), paired with a richer satin fold
+and vector mark in the hue of its category (such as documents, audio, video,
+images, code, or archives) so categories remain scannable without turning
+dense file lists loud. The top-right corner folds forward with filleted
+dog-ear curves and a soft curl shadow beneath it. A single vector mark sits
+centered below the fold at `(32, 37.5)`, sized to
+{{#include icon-values.txt:mark-scale}} times an emblem's span, with no text
+labels. Where a place and a file type share a meaning (such as pictures,
+music, video, code, or archives), both use the same picture across sizes so
+icons stay recognizable between sidebars, lists, and grids.
 
 ### Devices
 
@@ -172,9 +177,9 @@ emblems.
 An app's icon is a free sculpted silhouette in the same sculpted satin finish
 and eight named OKLCH hues as the rest of the theme, using the richer app tone
 ramp so icons stay vivid over wallpapers and tinted glass while folders stay
-calm. Each drawing fits the four optical shape guides without a uniform
-background tile. A tile or plate is used only when the app's own object is
-naturally a screen, card, or badge.
+a step quieter. Each drawing fits the four optical shape guides without a
+uniform background tile. A tile or plate is used only when the app's own
+object is naturally a screen, card, or badge.
 
 Each Meridian app installs its full-color icon under its reverse-DNS app ID
 into the `hicolor` theme from its own repository, alongside a `-symbolic`
