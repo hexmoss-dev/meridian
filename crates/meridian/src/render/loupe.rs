@@ -4,6 +4,7 @@
 //! there larger in a pill with a card's rim and shadow.
 
 use meridian_kms::drm::buffer::DrmFourcc;
+use meridian_renderer::glass::pane::{Bend, Contrast, Optics, Placed, pane_params_in};
 use meridian_vulkan::{Renderer, Texture, VulkanError};
 
 use super::{
@@ -14,11 +15,12 @@ use super::{
     whole,
 };
 use crate::{
+    color::NamedPrimaries,
     geometry::{Logical, Physical, Point, Rectangle, Scale, Size, Transform},
     glass::CardGlass,
     renderer::{
         self,
-        programs::{loupe, loupe_converted},
+        programs::{glass, loupe, loupe_converted},
     },
     scene::{self, Draw, Element, Id, Input},
     settings::Look,
@@ -108,8 +110,10 @@ pub fn element(
 
 /// The loupe over text as `view` has it, on an output whose layout starts
 /// at `origin`, shown at `scale` in `target`, over what `elements` draw,
-/// the cursor left out, frontmost first: the pill's rim, the text and its
-/// shadow. None where nothing could be drawn.
+/// the cursor left out, frontmost first: with `optics` set, a clear optical
+/// glass lens with edge bevel refraction and an optical rim; otherwise a card
+/// rim over the magnified text, and in both cases its drop shadow. None where
+/// nothing could be drawn.
 #[expect(
     clippy::too_many_arguments,
     reason = "what the loupe shows, where, and in what look"
@@ -123,6 +127,7 @@ pub fn text_elements(
     (origin, scale): (Point<i32, Logical>, Scale<f64>),
     target: &Target,
     look: &Look,
+    optics: Option<Optics>,
 ) -> Option<Vec<OutputElement>> {
     let local =
         |rect: Rectangle<f64, Logical>| Rectangle::new(rect.loc - origin.to_f64(), rect.size);
@@ -141,28 +146,36 @@ pub fn text_elements(
         .ok()?;
     let pill = local(view.pill);
     let radius = pill.size.h / 2.0;
-    let radii = Radii::all(radius);
-    let mut shown = Vec::new();
-    let card = CardGlass::for_look(look);
-    let mut shape = |rect: RoundedRect| {
-        let mut rect = rect;
-        rect.recolor(|color| target.color(color));
-        shown.push(rect.element(scale));
-    };
-    shape(RoundedRect::new(ids.rim, pill, card.plain_rim, radii, view.alpha).hollowed([1.0; 4]));
     let dst = pill.to_physical_precise_round(scale);
-    let mut text = Element::new(
-        ids.fill,
-        dst,
-        shaped(
-            whole(&texture),
+    let mut shown = Vec::new();
+    if let Some(optics) = optics {
+        shown.push(optical_pill(
+            ids.fill,
+            &texture,
+            (pill, dst, radius),
+            (scale, view.alpha),
+            (target, look, optics),
+        ));
+    } else {
+        let radii = Radii::all(radius);
+        let card = CardGlass::for_look(look);
+        let mut rim =
+            RoundedRect::new(ids.rim, pill, card.plain_rim, radii, view.alpha).hollowed([1.0; 4]);
+        rim.recolor(|color| target.color(color));
+        shown.push(rim.element(scale));
+        let mut text = Element::new(
+            ids.fill,
             dst,
-            Some((pill.to_physical(scale), radii.scaled(scale.x))),
-            None,
-        ),
-    );
-    text.alpha = view.alpha;
-    shown.push(text);
+            shaped(
+                whole(&texture),
+                dst,
+                Some((pill.to_physical(scale), radii.scaled(scale.x))),
+                None,
+            ),
+        );
+        text.alpha = view.alpha;
+        shown.push(text);
+    }
     shown.extend(assets.shadows.elements(
         renderer,
         &ids.shadow,
@@ -175,6 +188,65 @@ pub fn text_elements(
         view.alpha,
     ));
     Some(shown)
+}
+
+fn optical_pill(
+    id: Id,
+    texture: &Texture,
+    (pill, dst, radius): (Rectangle<f64, Logical>, Rectangle<i32, Physical>, f64),
+    (scale, alpha): (Scale<f64>, f32),
+    (target, look, optics): (&Target, &Look, Optics),
+) -> OutputElement {
+    let pill_phys = pill.to_physical(scale);
+    let radii = [radius * scale.x; 4];
+    let placed = Placed {
+        rect: pill_phys,
+        radii,
+        opacity: alpha,
+        fade: 0.0,
+        scale: scale.x,
+        at_edge: [false; 4],
+    };
+    let (bezel, bend) = placed.bevel(optics.refraction as f32, optics.bend);
+    let origin = pill_phys.loc - dst.loc.to_f64();
+    let contrast = if look.dark {
+        Contrast::Dark
+    } else {
+        Contrast::Light
+    };
+    let bt2020 = target.description.named == Some(NamedPrimaries::Bt2020)
+        || target.description.primaries == NamedPrimaries::Bt2020.primaries();
+    let params = glass::Params {
+        bezel: bezel as f32,
+        bend: bend as f32,
+        runs_on: [0.0; 4],
+        upright: 0.0,
+        bends_outward: if optics.bend == Bend::Outward {
+            1.0
+        } else {
+            0.0
+        },
+        scale: scale.x.max(1.0) as f32,
+        rimmed: 1.0,
+        lens: 1.0,
+        ..pane_params_in(
+            dst.size.to_f64(),
+            (origin.x, origin.y),
+            (pill_phys.size.w, pill_phys.size.h),
+            (radii, 0.0),
+            contrast,
+            optics.clarity as f32,
+            target.white(),
+            bt2020,
+        )
+    };
+    let mut element = Element::new(
+        id,
+        dst,
+        Draw::effect(&glass::SHADER, &params, Input::Texture(whole(texture))),
+    );
+    element.alpha = alpha;
+    element
 }
 
 fn pixels_around(

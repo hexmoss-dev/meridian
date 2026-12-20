@@ -28,7 +28,7 @@ use meridian_text::Font;
 use crate::{animation::Spring, render::canvas::model::Pace};
 
 /// Everything Meridian follows of the session's settings.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Desktop {
     pub look: Look,
     pub animations: Animations,
@@ -62,6 +62,9 @@ pub struct Desktop {
     /// The shell is made of glass, and so is what the overview shows behind
     /// its cards: the wallpaper, blurred.
     pub glass: bool,
+    /// Floating app controls, scrolled headers, popovers, and interactive
+    /// optical lenses use glass while `glass` is on.
+    pub glass_apps: bool,
     /// How clear glass is and how far its edges bend what is behind.
     pub glass_optics: Optics,
     /// Applied to windows as they open, in order.
@@ -69,6 +72,42 @@ pub struct Desktop {
     pub night_light: NightLight,
     pub auto_brightness: AutoBrightness,
     pub vibration: Vibration,
+}
+
+impl Default for Desktop {
+    fn default() -> Self {
+        Self {
+            look: Look::default(),
+            animations: Animations::default(),
+            input: Input::default(),
+            workspaces: WorkspaceCount::default(),
+            layouts: Vec::new(),
+            eight_bit: Vec::new(),
+            sdr_brightness: None,
+            hdr_peaks: Vec::new(),
+            variable_refresh_rate_always: false,
+            idle_refresh_step_down: false,
+            full_rate_pointer: false,
+            overlay_planes_off: false,
+            live_previews: false,
+            behaviour: Behaviour::default(),
+            glass: false,
+            glass_apps: true,
+            glass_optics: Optics::default(),
+            window_rules: Vec::new(),
+            night_light: NightLight::default(),
+            auto_brightness: AutoBrightness::default(),
+            vibration: Vibration::default(),
+        }
+    }
+}
+
+impl Desktop {
+    /// Whether in-app glass and interactive optical drag lenses are active.
+    #[must_use]
+    pub const fn app_glass(&self) -> bool {
+        self.glass && self.glass_apps
+    }
 }
 
 /// Which touches the vibration motor is felt for, on a device that has one,
