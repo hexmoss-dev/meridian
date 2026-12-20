@@ -9,7 +9,7 @@ use meridian_canvas::{
     Shadow,
 };
 use meridian_motion::Spring;
-use meridian_style::Style;
+use meridian_style::{Style, Tier};
 
 use crate::{
     controls,
@@ -87,7 +87,20 @@ impl HeldLens {
     }
 
     pub(crate) fn tab_capsule(style: &Style) -> Option<Self> {
-        Self::from_style(style, (1.03, 1.03), 0.08, 0.03, None)
+        if !style.app_glass() {
+            return None;
+        }
+        let bar_glass = style.glass(Tier::Bar);
+        let lens_token = style.lens();
+        Some(Self {
+            glass: Glass::for_tier(style, Tier::Bar),
+            fill: bar_glass.fill,
+            shadow: controls::cast(lens_token.depth),
+            lift_scale: (1.03, 1.03),
+            max_stretch_x: 0.08,
+            max_squeeze_y: 0.03,
+            flight_key: None,
+        })
     }
 }
 
@@ -376,10 +389,18 @@ mod tests {
         let slider_lens = HeldLens::slider_thumb(&on).expect("slider lens when app_glass on");
         assert_eq!(slider_lens.glass.frost, 0);
         assert!(!slider_lens.glass.behind_window);
-        assert!(HeldLens::level_pill(&on).is_some());
-        assert!(HeldLens::switch_thumb(&on, true).is_some());
-        assert!(HeldLens::toggle_pill(&on, 1).is_some());
-        assert!(HeldLens::tab_capsule(&on).is_some());
+        let level_lens = HeldLens::level_pill(&on).expect("level lens when app_glass on");
+        assert_eq!(level_lens.glass.frost, 0);
+        let switch_lens = HeldLens::switch_thumb(&on, true).expect("switch lens when app_glass on");
+        assert_eq!(switch_lens.glass.frost, 0);
+        let toggle_lens = HeldLens::toggle_pill(&on, 1).expect("toggle lens when app_glass on");
+        assert_eq!(toggle_lens.glass.frost, 0);
+        let tab_lens = HeldLens::tab_capsule(&on).expect("tab glass when app_glass on");
+        let bar_glass = on.glass(meridian_style::Tier::Bar);
+        assert_eq!(tab_lens.glass.frost, bar_glass.frost);
+        assert!(tab_lens.glass.frost > 0);
+        assert_eq!(tab_lens.fill, bar_glass.fill);
+        assert!(!tab_lens.glass.behind_window);
 
         for disabled in [&off, &master_off] {
             assert!(HeldLens::slider_thumb(disabled).is_none());
