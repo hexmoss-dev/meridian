@@ -1200,16 +1200,16 @@ impl<M> Node<M> {
     }
 
     pub(crate) fn ask_focus_keyed(&mut self, key: Key, typing: bool) -> bool {
-        let found = self.children.iter_mut().any(|child| {
-            if child.key == Some(key) {
-                child.focus_asked = true;
-                child.focus_typing = typing;
-                child.sum();
-                true
-            } else {
-                child.ask_focus_keyed(key, typing)
-            }
-        });
+        if self.key == Some(key) {
+            self.focus_asked = true;
+            self.focus_typing = typing;
+            self.sum();
+            return true;
+        }
+        let found = self
+            .children
+            .iter_mut()
+            .any(|child| child.ask_focus_keyed(key, typing));
         if found {
             self.sum();
         }
@@ -1217,19 +1217,19 @@ impl<M> Node<M> {
     }
 
     pub(crate) fn reveal_keyed(&mut self, key: Key, centered: bool) -> bool {
-        let found = self.children.iter_mut().any(|child| {
-            if child.key == Some(key) {
-                if centered {
-                    child.revealed_centered = true;
-                } else {
-                    child.revealed = true;
-                }
-                child.sum();
-                true
+        if self.key == Some(key) {
+            if centered {
+                self.revealed_centered = true;
             } else {
-                child.reveal_keyed(key, centered)
+                self.revealed = true;
             }
-        });
+            self.sum();
+            return true;
+        }
+        let found = self
+            .children
+            .iter_mut()
+            .any(|child| child.reveal_keyed(key, centered));
         if found {
             self.sum();
         }
@@ -2145,5 +2145,26 @@ mod tests {
         alt.swap_shape();
         assert_eq!(alt.holds.expands, [true, false]);
         assert!(alt.sums_cover());
+    }
+
+    #[test]
+    fn ask_focus_keyed_and_reveal_keyed_match_keyed_root_node() {
+        use crate::{Widget, view::Key};
+
+        let key = Key::of(("pane-files", 1_u64, 1_usize));
+        let mut root =
+            super::Node::<()>::new(label("root").key(("pane-files", 1_u64, 1_usize)).into());
+        assert!(
+            root.ask_focus_keyed(key, true),
+            "keyed root node must be focusable via ask_focus_keyed"
+        );
+        assert!(root.focus_asked && root.focus_typing && root.holds.asks);
+
+        assert!(
+            root.reveal_keyed(key, true),
+            "keyed root node must be revealable via reveal_keyed"
+        );
+        assert!(root.revealed_centered && root.holds.seeks);
+        assert!(root.sums_cover());
     }
 }
