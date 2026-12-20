@@ -391,6 +391,7 @@ impl Card {
     }
 
     fn start_over(&mut self) {
+        self.shell.apps.flush_settling();
         if std::mem::take(&mut self.stale) {
             self.list_apps();
         }
