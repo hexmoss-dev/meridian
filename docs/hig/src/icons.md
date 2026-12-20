@@ -65,10 +65,14 @@ CSS `var(--)` custom properties.
 
 Every full-color icon uses one finish under a single overhead light source:
 
-- Body fill: soft vertical or diagonal gradients in calm OKLCH tones of one
-  hue (lightness 0.36 to 0.91 across the eight named hues, plus a seven-stop
-  graphite ramp for hardware). No primary body fill is pure white or near
-  black, so one drawing holds its edge on light, dark, and glass surfaces.
+- Body fill: soft vertical or diagonal gradients in OKLCH tones of one hue,
+  plus a seven-stop graphite ramp for hardware. Places and file types use a
+  calm ramp (lightness 0.36 to 0.91 across the eight named hues) suited to
+  dense file grids, while app icons use a richer satin ramp of the same hues
+  (lightness 0.33 to 0.94 with higher chroma on chromatic accents and
+  restrained slate) so icons remain distinct over wallpapers and tinted glass.
+  No primary body fill is pure white or near black, so one drawing holds its
+  edge on light, dark, and glass surfaces.
 - Top inner bevel: a clipped, contour-following highlight stroke along the
   top edge with round joins.
 - Contour stroke: a faint bottom-weighted outer outline with round joins that
@@ -166,9 +170,11 @@ emblems.
 ## App icons
 
 An app's icon is a free sculpted silhouette in the same sculpted satin finish
-and OKLCH palette as the rest of the theme, fitted to the four optical shape
-guides without a uniform background tile. A tile or plate is used only when
-the app's own object is naturally a screen, card, or badge.
+and eight named OKLCH hues as the rest of the theme, using the richer app tone
+ramp so icons stay vivid over wallpapers and tinted glass while folders stay
+calm. Each drawing fits the four optical shape guides without a uniform
+background tile. A tile or plate is used only when the app's own object is
+naturally a screen, card, or badge.
 
 Each Meridian app installs its full-color icon under its reverse-DNS app ID
 into the `hicolor` theme from its own repository, alongside a `-symbolic`
