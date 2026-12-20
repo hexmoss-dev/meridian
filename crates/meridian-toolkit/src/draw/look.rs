@@ -115,7 +115,10 @@ pub(super) fn group_of<M>(
             Shown::Entry(_) | Shown::CodeEditor(_) | Shown::Marquee(_)
         )
         || matches!(&node.shown, Shown::Scroll(scrolled) if scrolled.paged.is_some());
-    let has_slide_out = node.departing.iter().any(|departing| departing.slide_out);
+    let has_slide_out = node
+        .departing
+        .iter()
+        .any(|departing| departing.slide_out && departing.cookie.is_some());
     NodeData::Group(Group {
         translation,
         scale,

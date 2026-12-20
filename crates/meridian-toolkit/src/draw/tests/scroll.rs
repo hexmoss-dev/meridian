@@ -422,6 +422,55 @@ fn carousel_pop_does_not_clip_sliding_out_page_until_settled() {
 }
 
 #[test]
+fn carousel_pop_without_glide_keeps_content_clip() {
+    let pages = |two: bool| -> View<()> {
+        let mut list: Vec<View<()>> = vec![empty().background([1.0, 0.0, 0.0, 1.0]).key("p0")];
+        if two {
+            list.push(empty().background([0.0, 0.0, 1.0, 1.0]).key("p1"));
+        }
+        crate::carousel(crate::Axis::Across, list).page(0).into()
+    };
+    let mut canvas = Canvas::new(pages(true));
+    let mut tree: meridian_canvas::Tree = meridian_canvas::Tree::default();
+    let mut effects = Vec::new();
+    for edit in canvas.draw(None) {
+        tree.apply(edit, &mut effects).unwrap();
+    }
+    let content_id = canvas.root.children[0]
+        .sent
+        .group
+        .as_ref()
+        .expect("carousel content drawn")
+        .0;
+    let popped_id = canvas.root.children[0].children[1]
+        .sent
+        .group
+        .as_ref()
+        .expect("trailing page drawn")
+        .0;
+    let page_width = canvas.root.place.width;
+
+    let popped = canvas.draw(Some(pages(false)));
+    assert!(
+        popped
+            .iter()
+            .any(|edit| matches!(edit, Edit::Destroy(id) if *id == popped_id)),
+        "unbaked departing page is destroyed immediately when no glide starts"
+    );
+    for edit in popped {
+        tree.apply(edit, &mut effects).unwrap();
+    }
+    let NodeData::Group(group) = &tree.get(content_id).expect("content node").data else {
+        panic!("expected content group");
+    };
+    let clip = group
+        .clip
+        .as_ref()
+        .expect("content clip stays present when no slide-out glide runs");
+    assert!((clip.rect.width - page_width).abs() < 0.5);
+}
+
+#[test]
 fn repeated_scroll_target_does_not_abort_active_programmatic_glide() {
     let view = |gen_scroll: Option<u64>| -> View<()> {
         let mut list = crate::lazy_list(30, 20.0, |_| empty().min_size(0.0, 20.0));
