@@ -23,15 +23,17 @@ The title stays in the middle of the toolbar while the buttons at its ends
 leave it room, and is cut short where they do not.
 
 The toolbar has no ground of its own while a page sits at its top: its
-interactive controls float over the page on capsules,
-{{#include values.txt:capsule}} tall, backed by frosted glass when App Glass is
-on (or the sidebar's shade with a 1 px rim when off) and casting the bars'
-shadow when surface shadows are enabled, so every control group reads as the
-same kind of thing. Back and Forward share one capsule, Up has its own beside
-them where the page has a parent (going up is not a step through history), a
-path bar or view switcher sits on its own capsule, the page's actions share
-one, and the window menu has its own. A static page title sits centered in the
-middle as plain heading text without a capsule wrapper. The window's own
+controls float over the page on capsules, {{#include values.txt:capsule}} tall,
+backed by frosted glass when App Glass is on (or the sidebar's shade with a
+1 px rim when off) and casting the bars' shadow when surface shadows are
+enabled, so every control group reads as the same kind of thing. Back and
+Forward share one capsule, Up has its own beside them where the page has a
+parent (going up is not a step through history), a path bar or view switcher
+sits on its own capsule, the page's actions share one, and the window menu has
+its own. With Floating Panels on, a static page title sits on its own floating
+pill so it stays legible over scrolled content; with Floating Panels off, a
+static page title sits centered as plain heading text without a capsule wrapper
+so it blends cleanly into the docked header band. The window's own
 buttons are small circles off any capsule (Close alone by default, with
 minimize and maximize optional in Settings), using frosted App Glass when
 floating over a page with App Glass enabled and staying flat on a panel's top
@@ -61,14 +63,14 @@ pill holding one button is.
 A page that scrolls starts its content clear of the toolbar, with no header
 strip or divider line while it rests at its top. With Floating Panels on (the
 default), no full-width header strip or hairline appears as the page scrolls:
-content flows full-bleed up behind the floating toolbar while a soft
-non-interactive vertical gradient veil fades in behind the top toolbar edge so
-plain-text titles stay legible and floating frosted capsules keep their own
-glass and refraction over scrolling content. When Floating Panels is turned off
-in Settings, scrolling brings up a full-width docked top header band with a
-crisp 1 px bottom hairline: a calm window-matched frosted veil blurring
-scrolled content behind it when App Glass is on (with interactive toolbar
-capsules flattened to subtle borderless elevated fills so they never
+content flows full-bleed up behind the floating toolbar pills (including the
+page title pill), with a progressive top-edge blur confined within the toolbar
+height when App Glass is on (and sharp full-bleed scrolling with zero gradient
+wash when App Glass is off). When Floating Panels is
+turned off in Settings, scrolling brings up a full-width docked top header
+band with a crisp 1 px bottom hairline: a calm window-matched frosted veil
+blurring scrolled content behind it when App Glass is on (with interactive
+toolbar capsules flattened to subtle borderless elevated fills so they never
 double-frost), or an opaque window-surface strip when App Glass is off.
 Scrolled content clips crisply with no scroll-edge fade in either mode. A
 section's header can stay pinned under the toolbar while its rows are still in

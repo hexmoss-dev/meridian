@@ -474,7 +474,9 @@ impl Pane {
             .shape
             .inside_with_clip(self.refraction, self.bend, self.rimmed, self.clip)
             .filter(|inside| geometry.contains_rect(*inside));
-        let rim_draw = match sharp.filter(|_| !self.lens && bend > 0.0) {
+        let rim_draw = match sharp
+            .filter(|_| !self.lens && bend > 0.0 && !self.shape.runs_on().iter().all(|&r| r))
+        {
             Some((sharp_texture, sharp_history)) => Draw::effect(
                 &glass_sharp::SHADER,
                 &params,

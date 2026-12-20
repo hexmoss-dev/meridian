@@ -400,7 +400,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             let top_veil = (scrolled
                 && self.window.floating_sidebar()
                 && self.window.page_scrolled(&overflow_key))
-            .then(|| super::toolbar::top_scroll_veil(self.window.toolbar_height(), None));
+            .then(|| super::toolbar::top_scroll_veil(self.window.toolbar_height()));
             let top_bar = self.narrow_list_top(scrolled, overflow_key);
             let first: View<M> = if scrolled {
                 crate::overlay![list.expand(), ..top_veil, top_bar]
