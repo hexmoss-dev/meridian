@@ -94,10 +94,12 @@ Under Surfaces on the Appearance page, opaque surfaces (windows, sidebars,
 cards and menus) are tinted slightly with the accent by default at 50%
 strength, soft surface shadows are off by default, and **Floating Panels**
 (on by default) floats sidebars inset from window edges and keeps toolbar
-controls floating over full-bleed scrolling content with a soft top gradient
-veil once scrolled. Turning Floating Panels off docks sidebars flush
-full-height against the window edge with a 1 px inner divider and frames
-scrolled pages with a full-width top header band and 1 px bottom hairline.
+controls and page titles on floating pills over scrolling content (with a
+progressive toolbar-height top-edge blur when App Glass is on). Turning
+Floating Panels off docks sidebars flush full-height against the window edge
+with a 1 px inner divider, renders static page titles as plain centered text,
+and frames scrolled pages with a full-width top header band and 1 px bottom
+hairline.
 
 ## Windows
 

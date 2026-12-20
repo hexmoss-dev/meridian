@@ -779,11 +779,24 @@ fn efficient_merge(a: Rectangle<i32, Physical>, b: Rectangle<i32, Physical>) -> 
     i64::from(merged.size.h) * 20 <= i64::from(max_h) * 27 && merged_px * 10 <= separate_px * 22
 }
 
-fn shapes_disjoint(a: &[usize], b: &[usize], prepared: &[Prepared]) -> bool {
+fn is_fading_backdrop_veil(item: &Prepared) -> bool {
+    item.found.glass.contrast == Contrast::None
+        && !item.found.placed.is_empty()
+        && item.found.placed.iter().all(|shape| shape.fade > 0.0)
+}
+
+fn shapes_compatible(a: &[usize], b: &[usize], prepared: &[Prepared]) -> bool {
     for &ia in a {
         for &ib in b {
-            for ea in &prepared[ia].extents {
-                if prepared[ib].extents.iter().any(|eb| ea.overlaps(*eb)) {
+            let pa = &prepared[ia];
+            let pb = &prepared[ib];
+            let veil_under = (is_fading_backdrop_veil(pa) && pa.found.index > pb.found.index)
+                || (is_fading_backdrop_veil(pb) && pb.found.index > pa.found.index);
+            if veil_under {
+                continue;
+            }
+            for ea in &pa.extents {
+                if pb.extents.iter().any(|eb| ea.overlaps(*eb)) {
                     return false;
                 }
             }
@@ -802,7 +815,11 @@ fn element_on_sibling(
     members
         .iter()
         .copied()
-        .filter(|&other| other != owner && element_index < prepared[other].found.index)
+        .filter(|&other| {
+            other != owner
+                && !is_fading_backdrop_veil(&prepared[other])
+                && element_index < prepared[other].found.index
+        })
         .any(|other| {
             prepared[other]
                 .extents
@@ -879,7 +896,7 @@ fn merge_key_chunk(
             for j in (i + 1)..groups.len() {
                 let (rect_i, rect_j) = (groups[i].1, groups[j].1);
                 if !efficient_merge(rect_i, rect_j)
-                    || !shapes_disjoint(&groups[i].0, &groups[j].0, prepared)
+                    || !shapes_compatible(&groups[i].0, &groups[j].0, prepared)
                 {
                     continue;
                 }
@@ -3007,5 +3024,107 @@ mod tests {
             assert!(whole.contains_rect(area));
             assert_eq!((area.loc.x % unit, area.loc.y % unit), (0, 0));
         }
+    }
+
+    #[test]
+    fn fading_top_veil_coalesces_with_floating_toolbar_pills_unless_blocked() {
+        let mut renderer = renderer::open_test_software();
+        let whole = Rectangle::from_size((1600, 900).into());
+        let win_rect = Rectangle::new((100, 100).into(), (1200, 700).into());
+        let scale = 1.0_f64;
+        let optics = Optics::default();
+
+        let veil_rect = Rectangle::new((100, 100).into(), (1200, 56).into());
+        let left_pill = Rectangle::new((120, 110).into(), (80, 36).into());
+        let right_pill = Rectangle::new((1080, 110).into(), (100, 36).into());
+        let make_veil = |index: usize, behind_end: usize| {
+            let mut found = intra_window_found(index, behind_end, veil_rect, win_rect, scale);
+            found.glass.contrast = Contrast::None;
+            found.placed[0].fade = 56.0;
+            found.placed[0].at_edge = [true; 4];
+            found
+        };
+
+        // Clean stack: floating pills over fading top-edge blur veil coalesce into one backdrop.
+        let (r_id, l_id, v_id, card_id, floor_id) =
+            (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+        let mut elements = vec![
+            OutputElement::new(
+                r_id,
+                Rectangle::new(right_pill.loc, (0, 0).into()),
+                Draw::Solid([0.0; 4]),
+            ),
+            OutputElement::new(
+                l_id,
+                Rectangle::new(left_pill.loc, (0, 0).into()),
+                Draw::Solid([0.0; 4]),
+            ),
+            OutputElement::new(
+                v_id,
+                Rectangle::new(veil_rect.loc, (0, 0).into()),
+                Draw::Solid([0.0; 4]),
+            ),
+            OutputElement::new(card_id, win_rect, Draw::Solid([0.1, 0.2, 0.8, 1.0])),
+            OutputElement::new(floor_id, win_rect, Draw::Solid([0.9, 0.9, 0.9, 1.0])),
+        ];
+        let mut panes = Panes::default();
+        glaze_all(
+            &mut renderer,
+            (&Target::SDR, whole, scale),
+            vec![
+                intra_window_found(0, 4, right_pill, win_rect, scale),
+                intra_window_found(1, 4, left_pill, win_rect, scale),
+                make_veil(2, 4),
+            ],
+            ([0.0, 0.0, 0.0, 1.0], optics),
+            None,
+            &mut panes,
+            &mut elements,
+        );
+        assert_eq!(
+            panes.surfaces.len(),
+            1,
+            "fading top blur veil and floating toolbar pills must share one backdrop"
+        );
+
+        // An unrelated opaque element between the pills and the veil must block coalescing.
+        let (r2, blocker_id, v2, c2, f2) = (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+        let mut blocked = vec![
+            OutputElement::new(
+                r2,
+                Rectangle::new(right_pill.loc, (0, 0).into()),
+                Draw::Solid([0.0; 4]),
+            ),
+            OutputElement::new(
+                blocker_id,
+                Rectangle::new((1060, 108).into(), (140, 40).into()),
+                Draw::Solid([1.0, 0.0, 0.0, 1.0]),
+            ),
+            OutputElement::new(
+                v2,
+                Rectangle::new(veil_rect.loc, (0, 0).into()),
+                Draw::Solid([0.0; 4]),
+            ),
+            OutputElement::new(c2, win_rect, Draw::Solid([0.1, 0.2, 0.8, 1.0])),
+            OutputElement::new(f2, win_rect, Draw::Solid([0.9, 0.9, 0.9, 1.0])),
+        ];
+        let mut blocked_panes = Panes::default();
+        glaze_all(
+            &mut renderer,
+            (&Target::SDR, whole, scale),
+            vec![
+                intra_window_found(0, 4, right_pill, win_rect, scale),
+                make_veil(2, 4),
+            ],
+            ([0.0, 0.0, 0.0, 1.0], optics),
+            None,
+            &mut blocked_panes,
+            &mut blocked,
+        );
+        assert_eq!(
+            blocked_panes.surfaces.len(),
+            2,
+            "opaque element between toolbar pill and fading veil must block coalescing"
+        );
     }
 }

@@ -143,7 +143,6 @@ fn first_label<M>(view: &View<M>) -> Option<String> {
 }
 
 pub(super) const STACKED_BOTTOM_SPACING: f32 = 6.0;
-const TOP_SCROLL_VEIL_TAIL: f32 = 20.0;
 
 pub(super) struct PageToolbar<M> {
     pub(super) bar: Option<View<M>>,
@@ -387,7 +386,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             vec![(actions, "actions"), (menu, "trailing"), (end, "end")],
             Align::End,
         );
-        let middle = Self::title(title, None, None)
+        let middle = Self::title(title, None, self.window.floating_sidebar(), None)
             .align(Align::Center, Align::Center)
             .margin(Insets::x(TOOLBAR_SPACING))
             .shrink_limit(MIDDLE_LEAST)
@@ -509,6 +508,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
     fn title(
         title: Option<String>,
         subtitle: Option<String>,
+        floating: bool,
         page_bg: Option<meridian_style::Color>,
     ) -> View<M> {
         // Reserve enough room for short badges ("3 tracks", "1 of 3") beside a
@@ -545,6 +545,9 @@ impl<M: Clone + 'static> Chrome<'_, M> {
                 .align(Align::Center, Align::Center)
                 .into(),
         };
+        if floating {
+            return navigation::pill(content, Insets::x(TITLE_SIDES));
+        }
         let size = navigation::capsule_height();
         let heading: View<M> = crate::overlay![content.margin(Insets::x(TITLE_SIDES))]
             .min_size(0.0, size)
@@ -565,9 +568,10 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         middle: Option<View<M>>,
         title: Option<String>,
         subtitle: Option<String>,
+        floating: bool,
         page_bg: Option<meridian_style::Color>,
     ) -> View<M> {
-        let title = Self::title(title, subtitle, page_bg);
+        let title = Self::title(title, subtitle, floating, page_bg);
         let middle = middle.unwrap_or(title);
         // One the page keyed keeps its key, which it may focus it by.
         let middle = match middle.key {
@@ -684,8 +688,17 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             ],
             Align::End,
         );
-        let title_bg = (!scrolled_header).then_some(page.background).flatten();
-        let middle = Self::page_middle(page.middle.take(), page.title.clone(), subtitle, title_bg);
+        let floating = self.window.floating_sidebar();
+        let title_bg = (!floating && !scrolled_header)
+            .then_some(page.background)
+            .flatten();
+        let middle = Self::page_middle(
+            page.middle.take(),
+            page.title.clone(),
+            subtitle,
+            floating,
+            title_bg,
+        );
         let mut content = crate::centered_row(leading_lane, middle, trailing_lane).margin(Insets {
             top: inset,
             right,
@@ -718,7 +731,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             && page.toolbar_hidden != Some(true)
             && self.window.floating_sidebar()
             && self.window.page_scrolled(&toolbar_key);
-        let top_veil = floating_veil.then(|| top_scroll_veil(bar_clearance, page.background));
+        let top_veil = floating_veil.then(|| top_scroll_veil(bar_clearance));
         PageToolbar {
             bar,
             top_veil,
@@ -747,27 +760,23 @@ pub(super) fn page_toolbar_key<M>(page: &Page<M>) -> String {
 }
 
 #[track_caller]
-pub(super) fn top_scroll_veil<M>(height: f32, page_bg: Option<meridian_style::Color>) -> View<M> {
-    let top_h = (height * 0.56).round();
-    let tail_h = (height + TOP_SCROLL_VEIL_TAIL - top_h).max(1.0);
-    let band = |band_h: f32, top_alpha: f32, bottom_alpha: f32| {
-        empty()
-            .min_size(0.0, band_h)
-            .align(Align::Fill, Align::Start)
-            .styled(move |look, style| {
-                let base = page_bg.unwrap_or(style.dialog.background);
-                look.fill = Some(crate::view::Fill::Gradient {
-                    top: meridian_style::alpha(base, top_alpha),
-                    bottom: meridian_style::alpha(base, bottom_alpha),
-                });
-            })
-    };
-    crate::column![band(top_h, 0.98, 0.86), band(tail_h, 0.86, 0.0)]
+pub(super) fn top_scroll_veil<M>(height: f32) -> View<M> {
+    empty()
+        .min_size(0.0, height)
         .align(Align::Fill, Align::Start)
+        .styled(move |look, style| {
+            if crate::view::widget::material::app_glass_active(style) {
+                let frost = style.glass(Tier::Bar).frost;
+                look.glass = Some(
+                    crate::view::Glass::frosted(frost, meridian_canvas::Contrast::None)
+                        .fade(height)
+                        .at_edge([true; 4]),
+                );
+            }
+        })
         .fade_transition(Spring::QUICK)
         .hidden_from_access()
         .key("top-scroll-veil")
-        .into()
 }
 
 #[track_caller]

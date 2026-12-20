@@ -1036,7 +1036,9 @@ fn the_end_of_a_page_scrolls_out_from_under_its_pill() {
 
 #[test]
 fn a_page_scrolled_up_runs_full_bleed_in_floating_mode_and_shows_header_band_when_docked() {
-    for (floating_sidebar, glass_apps) in [(true, false), (false, true), (false, false)] {
+    for (floating_sidebar, glass_apps) in
+        [(true, false), (true, true), (false, true), (false, false)]
+    {
         let session = Session::builder().size(1000, 800).start();
         let compositor = session.compositor();
         crate::looping::on_loop(|| {
@@ -1077,32 +1079,27 @@ fn a_page_scrolled_up_runs_full_bleed_in_floating_mode_and_shows_header_band_whe
                 });
             }
             let near_toolbar = pixel(100, 52 + 4);
-            let further_down = pixel(100, 52 + 24 + 4);
+            let further_down = pixel(100, 52 + 16 + 4);
             assert!(
-                green(further_down),
-                "scrolled content below the top chrome must stay full-bleed green: {further_down:?}"
+                green(near_toolbar) && near_toolbar == further_down,
+                "zero scroll fade below the toolbar: {near_toolbar:?} vs {further_down:?}"
             );
+            let under = pixel(100, 30);
             if floating_sidebar {
-                // Floating mode fades a soft top scroll-edge veil over toolbar_height + 20 px
-                // while scrolled content below the veil stays pure full-bleed green.
-                run_until("floating top scroll-edge veil settles", || {
-                    let under = pixel(100, 30);
-                    let near = pixel(100, 52 + 4);
-                    let far = pixel(100, 52 + 24 + 4);
-                    green(far)
-                        && green(near)
-                        && under != at_top_header
-                        && under != far
-                        && near != far
-                        && under[0] > near[0]
-                        && near[0] > far[0]
-                });
+                if glass_apps {
+                    // Progressive top-edge blur stays pure blur (no opaque tint wash) and
+                    // fades to 0 by the bottom of the toolbar.
+                    assert!(
+                        green(under),
+                        "floating app-glass top blur must keep underlying hue without opaque wash: {under:?}"
+                    );
+                } else {
+                    assert_eq!(
+                        under, near_toolbar,
+                        "floating solid mode runs scrolled content sharp and full-bleed behind pills"
+                    );
+                }
             } else {
-                assert!(
-                    green(near_toolbar) && near_toolbar == further_down,
-                    "docked mode has zero fade below the header hairline: {near_toolbar:?} vs {further_down:?}"
-                );
-                let under = pixel(100, 30);
                 assert_ne!(
                     under, near_toolbar,
                     "docked mode frosts or covers scrolled content behind the header band: {under:?}"

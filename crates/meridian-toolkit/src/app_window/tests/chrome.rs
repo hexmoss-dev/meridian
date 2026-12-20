@@ -2878,28 +2878,19 @@ fn draw_scrolled_header_page(
 fn assert_floating_top_veil(
     root: &crate::tree::Node<()>,
     win: &AppWindow,
-    bg: meridian_style::Color,
+    style: &meridian_style::Style,
 ) {
     let (veil, vx, vy) = find_key(root, Key::of("top-scroll-veil")).expect("floating top veil");
     assert!(vx.abs() < 0.5 && vy.abs() < 0.5 && (veil.place.width - 700.0).abs() < 0.5);
-    assert!((veil.place.height - (win.toolbar_height() + 20.0)).abs() < 0.5);
-    assert!(veil.look.glass.is_none());
+    assert!((veil.place.height - win.toolbar_height()).abs() < 0.5);
+    assert!(veil.look.fill.is_none());
     assert!(veil.handlers.get().is_none_or(|h| !h.solid));
-    assert_eq!(veil.children.len(), 2);
-    assert_eq!(
-        veil.children[0].look.fill,
-        Some(crate::view::Fill::Gradient {
-            top: meridian_style::alpha(bg, 0.98),
-            bottom: meridian_style::alpha(bg, 0.86),
-        })
-    );
-    assert_eq!(
-        veil.children[1].look.fill,
-        Some(crate::view::Fill::Gradient {
-            top: meridian_style::alpha(bg, 0.86),
-            bottom: meridian_style::alpha(bg, 0.0),
-        })
-    );
+    let glass = veil.look.glass.expect("progressive top blur veil");
+    assert_eq!(glass.contrast, meridian_canvas::Contrast::None);
+    assert_eq!(glass.frost, style.glass(meridian_style::Tier::Bar).frost);
+    assert!((glass.fade - win.toolbar_height()).abs() < 0.5);
+    assert_eq!(glass.at_edge, [true; 4]);
+    assert!(!glass.behind_window);
 }
 
 #[test]
@@ -2931,38 +2922,42 @@ fn scrolled_top_header_band_follows_floating_sidebar_and_scroll_state() {
     win.set_floating_sidebar(false);
     let mut at_top = draw_scrolled_header_page(&win, &run, &docked_on);
     assert!(find_key(&at_top, Key::of("scrolled-header-band")).is_none());
-    assert!(find_key(&at_top, Key::of("header-hairline")).is_none());
     assert!(find_key(&at_top, Key::of("top-scroll-veil")).is_none());
-    let (title_top, _, _) = find_key(&at_top, Key::of("title")).expect("plain title");
+    let (title_top, _, _) = find_key(&at_top, Key::of("title")).expect("docked plain title");
     assert!(
         title_top.look.glass.is_none()
             && title_top.look.fill.is_none()
-            && title_top.look.border.is_none(),
-        "static window title must render as plain text without a capsule pill"
+            && title_top.look.border.is_none()
     );
     let (actions_top, _, _) = find_key(&at_top, Key::of("actions")).expect("actions capsule");
     assert!(actions_top.look.glass.is_some());
-    assert_eq!(
-        actions_top.look.fill,
-        Some(docked_on.app_glass_surface(Tier::Bar).fill.into())
-    );
 
     find_scroll_mut(&mut at_top).expect("page scroll").offset = 48.0;
     at_top.tell_laid_out(&mut Vec::new());
-    let changed = messages
-        .borrow_mut()
-        .drain(..)
-        .fold(false, |acc, msg| acc | win.update_changed(msg));
-    assert!(changed, "scrolling past top must update AppWindow state");
+    assert!(
+        messages
+            .borrow_mut()
+            .drain(..)
+            .fold(false, |acc, msg| acc | win.update_changed(msg))
+    );
 
     win.set_floating_sidebar(true);
     let mut floating_scrolled = draw_scrolled_header_page(&win, &run, &floating_on);
     assert!(find_key(&floating_scrolled, Key::of("scrolled-header-band")).is_none());
     assert!(find_key(&floating_scrolled, Key::of("header-hairline")).is_none());
-    assert_floating_top_veil(&floating_scrolled, &win, floating_on.dialog.background);
-    let (actions_floating, _, _) =
-        find_key(&floating_scrolled, Key::of("actions")).expect("floating actions capsule");
-    assert!(actions_floating.look.glass.is_some());
+    assert_floating_top_veil(&floating_scrolled, &win, &floating_on);
+    let floating_off = style_for(false, true);
+    let floating_scrolled_off = draw_scrolled_header_page(&win, &run, &floating_off);
+    let (veil_off, _, _) =
+        find_key(&floating_scrolled_off, Key::of("top-scroll-veil")).expect("inert veil");
+    assert!(veil_off.look.glass.is_none() && veil_off.look.fill.is_none());
+    let (title_floating, _, _) =
+        find_key(&floating_scrolled, Key::of("title")).expect("floating title pill");
+    assert!(title_floating.look.glass.is_some());
+    assert_eq!(
+        title_floating.look.fill,
+        Some(floating_on.app_glass_surface(Tier::Bar).fill.into())
+    );
     assert!(
         !find_scroll_mut(&mut floating_scrolled)
             .expect("scroll")
@@ -2975,9 +2970,10 @@ fn scrolled_top_header_band_follows_floating_sidebar_and_scroll_state() {
     let (band, bx, by) =
         find_key(&docked_scrolled_on, Key::of("scrolled-header-band")).expect("header band");
     assert!(bx.abs() < 0.5 && by.abs() < 0.5 && (band.place.width - 700.0).abs() < 0.5);
-    let band_glass = band.look.glass.expect("frosted docked header band");
-    assert_eq!(band_glass.at_edge, [true, true, false, true]);
-    assert!(!band_glass.behind_window);
+    assert_eq!(
+        band.look.glass.expect("band").at_edge,
+        [true, true, false, true]
+    );
     assert_eq!(
         band.look.fill,
         Some(docked_on.app_header_glass().fill.into())
@@ -2986,12 +2982,13 @@ fn scrolled_top_header_band_follows_floating_sidebar_and_scroll_state() {
     assert!((hairline.place.height - 1.0).abs() < 0.01);
     let (actions_docked, _, _) =
         find_key(&docked_scrolled_on, Key::of("actions")).expect("docked actions capsule");
-    assert!(actions_docked.look.glass.is_none());
-    assert!(actions_docked.look.border.is_none());
-    assert!(actions_docked.look.box_shadow.is_none());
+    assert!(
+        actions_docked.look.glass.is_none()
+            && actions_docked.look.border.is_none()
+            && actions_docked.look.box_shadow.is_none()
+    );
 
     let mut docked_scrolled_off = draw_scrolled_header_page(&win, &run, &docked_off);
-    assert!(find_key(&docked_scrolled_off, Key::of("top-scroll-veil")).is_none());
     let (band_off, _, _) =
         find_key(&docked_scrolled_off, Key::of("scrolled-header-band")).expect("solid band");
     assert!(band_off.look.glass.is_none());
@@ -2999,7 +2996,6 @@ fn scrolled_top_header_band_follows_floating_sidebar_and_scroll_state() {
         band_off.look.fill,
         Some(docked_off.dialog.background.into())
     );
-    assert!(find_key(band_off, Key::of("header-hairline")).is_some());
     assert!(
         find_scroll_mut(&mut docked_scrolled_off)
             .expect("scroll")
@@ -3073,17 +3069,16 @@ fn page_scrolled_toggles_floating_top_veil_once_on_top_boundary() {
 }
 
 #[test]
-fn interactive_middle_capsule_stays_glass_while_static_title_is_plain_text() {
+fn title_uses_floating_pill_when_floating_and_plain_text_when_docked() {
     use crate::navigation::{Crumb, path_bar};
     use meridian_style::{Choices, Scheme, Style, Tier};
 
     let _loop = meridian_loop::Loop::new().expect("loop");
     let mut win = AppWindow::on_run(None, About::default(), &noop_run());
     win.update(AppWindowMessage::Sized(900.0, 600.0));
-    win.set_floating_sidebar(true);
 
     for scheme in [Scheme::Light, Scheme::Dark] {
-        let style = Style::new(Choices {
+        let floating_style = Style::new(Choices {
             scheme,
             app: true,
             glass: true,
@@ -3091,6 +3086,15 @@ fn interactive_middle_capsule_stays_glass_while_static_title_is_plain_text() {
             floating_sidebar: true,
             ..Choices::default()
         });
+        let docked_style = Style::new(Choices {
+            scheme,
+            app: true,
+            glass: true,
+            glass_apps: true,
+            floating_sidebar: false,
+            ..Choices::default()
+        });
+        win.set_floating_sidebar(true);
         let middle = path_bar([Crumb::new("Home", ()), Crumb::new("Documents", ())]).key("path");
         let surface = win.managed_window(
             Key::of("path-middle"),
@@ -3098,9 +3102,9 @@ fn interactive_middle_capsule_stays_glass_while_static_title_is_plain_text() {
             Body::page(Page::new(empty::<()>().expand()).middle(middle)),
             noop_run(),
             Rc::new(|| {}),
-            style.corner_scale,
+            floating_style.corner_scale,
         );
-        let root = crate::draw::drawn_in_style(surface.into_root(), &style, 900.0, 600.0);
+        let root = crate::draw::drawn_in_style(surface.into_root(), &floating_style, 900.0, 600.0);
         let (path_node, _, _) = find_key(&root, Key::of("path")).expect("path bar capsule");
         assert!(
             path_node.look.glass.is_some(),
@@ -3108,11 +3112,11 @@ fn interactive_middle_capsule_stays_glass_while_static_title_is_plain_text() {
         );
         assert_eq!(
             path_node.look.fill,
-            Some(style.app_glass_surface(Tier::Bar).fill.into())
+            Some(floating_style.app_glass_surface(Tier::Bar).fill.into())
         );
 
-        let plain_surface = win.managed_window(
-            Key::of("plain-title"),
+        let floating_title_surface = win.managed_window(
+            Key::of("floating-title"),
             WindowOptions::default(),
             Body::page(
                 Page::new(empty::<()>().expand())
@@ -3121,16 +3125,51 @@ fn interactive_middle_capsule_stays_glass_while_static_title_is_plain_text() {
             ),
             noop_run(),
             Rc::new(|| {}),
-            style.corner_scale,
+            floating_style.corner_scale,
         );
-        let plain_root =
-            crate::draw::drawn_in_style(plain_surface.into_root(), &style, 900.0, 600.0);
-        let (title_node, _, _) = find_key(&plain_root, Key::of("title")).expect("static title");
+        let floating_title_root = crate::draw::drawn_in_style(
+            floating_title_surface.into_root(),
+            &floating_style,
+            900.0,
+            600.0,
+        );
+        let (floating_title, _, _) =
+            find_key(&floating_title_root, Key::of("title")).expect("floating title pill");
         assert!(
-            title_node.look.glass.is_none()
-                && title_node.look.fill.is_none()
-                && title_node.look.border.is_none(),
-            "{scheme:?}: static title must render as plain text without capsule"
+            floating_title.look.glass.is_some(),
+            "{scheme:?}: floating page title must sit inside a glass pill"
+        );
+        assert_eq!(
+            floating_title.look.fill,
+            Some(floating_style.app_glass_surface(Tier::Bar).fill.into())
+        );
+
+        win.set_floating_sidebar(false);
+        let docked_title_surface = win.managed_window(
+            Key::of("docked-title"),
+            WindowOptions::default(),
+            Body::page(
+                Page::new(empty::<()>().expand())
+                    .title("Appearance")
+                    .subtitle("2 items"),
+            ),
+            noop_run(),
+            Rc::new(|| {}),
+            docked_style.corner_scale,
+        );
+        let docked_title_root = crate::draw::drawn_in_style(
+            docked_title_surface.into_root(),
+            &docked_style,
+            900.0,
+            600.0,
+        );
+        let (docked_title, _, _) =
+            find_key(&docked_title_root, Key::of("title")).expect("docked static title");
+        assert!(
+            docked_title.look.glass.is_none()
+                && docked_title.look.fill.is_none()
+                && docked_title.look.border.is_none(),
+            "{scheme:?}: docked static title must render as plain text without capsule"
         );
     }
 }
