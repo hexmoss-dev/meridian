@@ -18,7 +18,9 @@ mod touch;
 mod traverse;
 
 pub(crate) use self::{
-    content::push_bucket as push_spot_bucket,
+    content::{
+        PaintedRun, PaintedUnderline, prepare_painted_spans, push_bucket as push_spot_bucket,
+    },
     look::{DrawnFrom, decoration_lines},
     touch::{TouchBarDraw, TouchOverlay},
 };

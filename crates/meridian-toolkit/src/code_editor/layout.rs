@@ -1,7 +1,7 @@
 //! Viewport virtualization, per-line shaping cache, tab expansion mapping,
 //! soft-wrap height tracking, caret geometry, and pointer hit-testing.
 
-use std::{collections::HashMap, ops::Range, rc::Rc};
+use std::{borrow::Cow, collections::HashMap, ops::Range, rc::Rc};
 
 use meridian_text::{Editable, Font, StyleSpan, Typesetter, Weight};
 
@@ -10,6 +10,7 @@ use super::{
     highlight::{CodeSpan, HighlightCache, SyntaxHighlighter},
 };
 use crate::{
+    draw::{PaintedRun, PaintedUnderline, prepare_painted_spans},
     entry::Preedit,
     tree::{BAR_REACH, BAR_ROOM, BAR_SHORTEST, BAR_SLIM},
     view::{Axis, Paint, TextSpan},
@@ -162,6 +163,30 @@ const OVERSCAN_LINES: usize = 4;
 /// Maximum shaped single-line layouts cached per editor instance.
 const MAX_SHAPED_LINES: usize = 256;
 
+// Groups wrapped line heights into 128-line blocks so single-line exact-height
+// updates flush O(N / 128) block prefix sums instead of all N lines.
+const HEIGHT_BLOCK: usize = 128;
+
+#[derive(Default)]
+enum CachedGutterDigits {
+    #[default]
+    Unchecked,
+    Ready(GutterDigits),
+    Unsupported,
+}
+
+pub(crate) struct GutterDigits {
+    pub(crate) font: meridian_text::FontData,
+    pub(crate) coords: Vec<i16>,
+    pub(crate) size: f32,
+    pub(crate) skew: f32,
+    pub(crate) embolden: bool,
+    pub(crate) height: f32,
+    pub(crate) digit_advance: f32,
+    pub(crate) glyph_ids: [u32; 10],
+    pub(crate) glyph_y: [f32; 10],
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum RevealCaret {
     #[default]
@@ -192,7 +217,8 @@ pub(crate) struct ShapedLine {
     raw_to_disp: Option<Vec<usize>>,
     disp_to_raw: Option<Vec<usize>>,
     pub(crate) preedit_display: Option<Range<usize>>,
-    pub(crate) color_spans: Vec<TextSpan>,
+    pub(crate) painted_runs: Vec<PaintedRun>,
+    pub(crate) painted_underlines: Vec<PaintedUnderline>,
 }
 
 impl ShapedLine {
@@ -228,8 +254,9 @@ struct WrappedHeights {
     char_advance_bits: u32,
     tab_width: usize,
     heights: Vec<f32>,
-    tops: Vec<f32>,
-    dirty_from: Option<usize>,
+    block_sums: Vec<f64>,
+    block_tops: Vec<f64>,
+    dirty_block: Option<usize>,
     #[cfg(test)]
     full_syncs: u64,
 }
@@ -268,7 +295,7 @@ impl WrappedHeights {
             let text = buffer.line(edited_line).unwrap_or("");
             let est_cols = estimate_display_cols(text, buffer.tab_width());
             let rows = est_cols.saturating_sub(1) / chars_per_row + 1;
-            self.set_exact(edited_line, rows as f32 * line_height);
+            let _ = self.set_exact(edited_line, rows as f32 * line_height);
             self.flush_tops();
             return;
         }
@@ -281,69 +308,123 @@ impl WrappedHeights {
         {
             self.full_syncs += 1;
         }
+        self.rebuild_all(
+            buffer,
+            chars_per_row,
+            line_height,
+            key.4,
+            shaped_lines.filter(|lines| !lines.is_empty()),
+        );
+    }
+
+    fn rebuild_all(
+        &mut self,
+        buffer: &CodeBuffer,
+        chars_per_row: usize,
+        line_height: f32,
+        tab_width: usize,
+        shaped_lines: Option<&HashMap<usize, ShapedLine>>,
+    ) {
         let count = buffer.line_count();
+        let num_blocks = count.div_ceil(HEIGHT_BLOCK);
         self.heights.clear();
         self.heights.reserve(count);
+        self.block_sums.clear();
+        self.block_sums.reserve(num_blocks);
+        self.block_tops.clear();
+        self.block_tops.reserve(num_blocks + 1);
+        let mut total = f64::from(PAD_Y);
+        self.block_tops.push(total);
+        let mut block_acc = 0.0_f64;
+        let mut in_block = 0_usize;
         for idx in 0..count {
             let exact = shaped_lines.and_then(|lines| {
                 let line = lines.get(&idx)?;
                 (line.line_version == buffer.line_version(idx).unwrap_or(0)
-                    && line.tab_width == key.4
+                    && line.tab_width == tab_width
                     && line.preedit_hash == 0)
                     .then(|| line.editable.height())
             });
             let height = exact.unwrap_or_else(|| {
                 let text = buffer.line(idx).unwrap_or("");
-                let est_cols = estimate_display_cols(text, key.4);
+                let est_cols = estimate_display_cols(text, tab_width);
                 let rows = est_cols.saturating_sub(1) / chars_per_row + 1;
                 rows as f32 * line_height
             });
             self.heights.push(height);
+            block_acc += f64::from(height);
+            in_block += 1;
+            if in_block == HEIGHT_BLOCK {
+                self.block_sums.push(block_acc);
+                total += block_acc;
+                self.block_tops.push(total);
+                block_acc = 0.0;
+                in_block = 0;
+            }
         }
-        self.tops.resize(count + 1, PAD_Y);
-        self.dirty_from = Some(0);
-        self.flush_tops();
+        if in_block > 0 {
+            self.block_sums.push(block_acc);
+            total += block_acc;
+            self.block_tops.push(total);
+        }
+        self.dirty_block = None;
     }
 
-    fn set_exact(&mut self, line_idx: usize, height: f32) {
+    fn set_exact(&mut self, line_idx: usize, height: f32) -> bool {
         let Some(slot) = self.heights.get_mut(line_idx) else {
-            return;
+            return false;
         };
-        if (slot.to_bits()) != height.to_bits() {
-            *slot = height;
-            self.dirty_from = Some(self.dirty_from.map_or(line_idx, |prev| prev.min(line_idx)));
+        if slot.to_bits() == height.to_bits() {
+            return false;
         }
+        let old = *slot;
+        *slot = height;
+        let block = line_idx / HEIGHT_BLOCK;
+        self.block_sums[block] =
+            (self.block_sums[block] + (f64::from(height) - f64::from(old))).max(0.0);
+        self.dirty_block = Some(self.dirty_block.map_or(block, |prev| prev.min(block)));
+        true
     }
 
     fn flush_tops(&mut self) {
-        let Some(from) = self.dirty_from.take() else {
+        let Some(from_block) = self.dirty_block.take() else {
             return;
         };
-        if self.tops.len() != self.heights.len() + 1 {
-            self.tops.resize(self.heights.len() + 1, PAD_Y);
+        let num_blocks = self.block_sums.len();
+        if self.block_tops.len() != num_blocks + 1 {
+            self.block_tops.resize(num_blocks + 1, f64::from(PAD_Y));
         }
-        let start = from.min(self.heights.len());
+        let start = from_block.min(num_blocks);
         if start == 0 {
-            self.tops[0] = PAD_Y;
+            self.block_tops[0] = f64::from(PAD_Y);
         }
-        let mut acc = self.tops[start];
-        for idx in start..self.heights.len() {
-            acc += self.heights[idx];
-            self.tops[idx + 1] = acc;
+        let mut acc = self.block_tops[start];
+        for block in start..num_blocks {
+            acc += self.block_sums[block];
+            self.block_tops[block + 1] = acc;
         }
     }
 
-    fn line_top(&mut self, line_idx: usize) -> f32 {
+    fn line_top_f64(&mut self, line_idx: usize) -> f64 {
         self.flush_tops();
-        self.tops
-            .get(line_idx)
-            .copied()
-            .unwrap_or_else(|| self.tops.last().copied().unwrap_or(PAD_Y))
+        if line_idx >= self.heights.len() {
+            return self.block_tops.last().copied().unwrap_or(f64::from(PAD_Y));
+        }
+        let block = line_idx / HEIGHT_BLOCK;
+        let mut acc = self.block_tops[block];
+        for &height in &self.heights[(block * HEIGHT_BLOCK)..line_idx] {
+            acc += f64::from(height);
+        }
+        acc
+    }
+
+    fn line_top(&mut self, line_idx: usize) -> f32 {
+        self.line_top_f64(line_idx) as f32
     }
 
     fn total_height(&mut self) -> f32 {
         self.flush_tops();
-        self.tops.last().copied().unwrap_or(PAD_Y) + PAD_Y
+        (self.block_tops.last().copied().unwrap_or(f64::from(PAD_Y)) + f64::from(PAD_Y)) as f32
     }
 
     fn line_at_y(&mut self, y: f32) -> usize {
@@ -352,8 +433,22 @@ impl WrappedHeights {
         if count <= 1 || y <= PAD_Y {
             return 0;
         }
-        let idx = self.tops[1..=count].partition_point(|&bottom| bottom <= y);
-        idx.min(count - 1)
+        let y64 = f64::from(y);
+        let num_blocks = self.block_sums.len();
+        let block = self.block_tops[1..=num_blocks].partition_point(|&bottom| bottom <= y64);
+        if block >= num_blocks {
+            return count - 1;
+        }
+        let start = block * HEIGHT_BLOCK;
+        let end = (start + HEIGHT_BLOCK).min(count);
+        let mut acc = self.block_tops[block];
+        for (offset, &height) in self.heights[start..end].iter().enumerate() {
+            acc += f64::from(height);
+            if acc > y64 {
+                return start + offset;
+            }
+        }
+        (end - 1).min(count - 1)
     }
 
     fn visible_range(&mut self, scroll_y: f32, viewport_h: f32) -> Range<usize> {
@@ -362,9 +457,44 @@ impl WrappedHeights {
         if count == 0 {
             return 0..0;
         }
-        let first = self.tops[1..=count].partition_point(|&bottom| bottom < scroll_y);
-        let last = self.tops[..count].partition_point(|&top| top <= scroll_y + viewport_h);
+        let num_blocks = self.block_sums.len();
+        let first = self.first_bottom_at_least(f64::from(scroll_y), count, num_blocks);
+        let last = self.first_top_greater_than(f64::from(scroll_y + viewport_h), count, num_blocks);
         first.saturating_sub(OVERSCAN_LINES)..last.saturating_add(OVERSCAN_LINES).min(count)
+    }
+
+    fn first_bottom_at_least(&self, y64: f64, count: usize, num_blocks: usize) -> usize {
+        let block = self.block_tops[1..=num_blocks].partition_point(|&bottom| bottom < y64);
+        if block >= num_blocks {
+            return count;
+        }
+        let start = block * HEIGHT_BLOCK;
+        let end = (start + HEIGHT_BLOCK).min(count);
+        let mut acc = self.block_tops[block];
+        for (offset, &height) in self.heights[start..end].iter().enumerate() {
+            acc += f64::from(height);
+            if acc >= y64 {
+                return start + offset;
+            }
+        }
+        end
+    }
+
+    fn first_top_greater_than(&self, limit64: f64, count: usize, num_blocks: usize) -> usize {
+        let block = self.block_tops[1..=num_blocks].partition_point(|&bottom| bottom <= limit64);
+        if block >= num_blocks {
+            return count;
+        }
+        let start = block * HEIGHT_BLOCK;
+        let end = (start + HEIGHT_BLOCK).min(count);
+        let mut acc = self.block_tops[block];
+        for (offset, &height) in self.heights[start..end].iter().enumerate() {
+            if acc > limit64 {
+                return start + offset;
+            }
+            acc += f64::from(height);
+        }
+        end
     }
 }
 
@@ -399,7 +529,7 @@ impl UnwrappedWidths {
             self.buffer_version = key.0;
             let text = buffer.line(edited_line).unwrap_or("");
             let est = estimate_display_cols(text, tab_width) as f32 * char_advance;
-            self.set_exact(edited_line, est);
+            let _ = self.set_exact(edited_line, est);
             return;
         }
         self.buffer_version = key.0;
@@ -408,9 +538,11 @@ impl UnwrappedWidths {
         let count = buffer.line_count();
         self.widths.clear();
         self.widths.reserve(count);
+        let shaped_lines = (!shaped_lines.is_empty()).then_some(shaped_lines);
         let mut max_w = 0.0_f32;
         for idx in 0..count {
-            let exact = shaped_lines.get(&idx).and_then(|line| {
+            let exact = shaped_lines.and_then(|lines| {
+                let line = lines.get(&idx)?;
                 (line.line_version == buffer.line_version(idx).unwrap_or(0)
                     && line.tab_width == tab_width
                     && line.preedit_hash == 0)
@@ -426,13 +558,14 @@ impl UnwrappedWidths {
         self.max_width = max_w;
     }
 
-    fn set_exact(&mut self, line_idx: usize, width: f32) {
+    fn set_exact(&mut self, line_idx: usize, width: f32) -> bool {
         let Some(slot) = self.widths.get_mut(line_idx) else {
-            return;
+            return false;
         };
         if slot.to_bits() == width.to_bits() {
-            return;
+            return false;
         }
+        let prev_max = self.max_width;
         let was_max = *slot >= self.max_width;
         *slot = width;
         if width >= self.max_width {
@@ -440,6 +573,7 @@ impl UnwrappedWidths {
         } else if was_max {
             self.max_width = self.widths.iter().copied().fold(0.0, f32::max);
         }
+        self.max_width.to_bits() != prev_max.to_bits()
     }
 
     fn clear(&mut self) {
@@ -462,6 +596,8 @@ pub(crate) struct LineLayoutCache {
     wrapped: WrappedHeights,
     wrapped_unreserved: WrappedHeights,
     unwrapped: UnwrappedWidths,
+    cached_gutter_width: Option<(u32, f32)>,
+    gutter_digits: CachedGutterDigits,
     last_gutter_width: f32,
     last_metrics: Option<ViewportMetrics>,
     metrics_ready: bool,
@@ -480,6 +616,8 @@ impl Default for LineLayoutCache {
             wrapped: WrappedHeights::default(),
             wrapped_unreserved: WrappedHeights::default(),
             unwrapped: UnwrappedWidths::default(),
+            cached_gutter_width: None,
+            gutter_digits: CachedGutterDigits::Unchecked,
             last_gutter_width: 0.0,
             last_metrics: None,
             metrics_ready: false,
@@ -495,6 +633,8 @@ impl LineLayoutCache {
         self.vbar_reserved = false;
         self.vbar_scope = (u64::MAX, 0, 0, 0, false);
         self.wrapped_unreserved = WrappedHeights::default();
+        self.cached_gutter_width = None;
+        self.gutter_digits = CachedGutterDigits::Unchecked;
         self.last_metrics = None;
     }
 
@@ -533,6 +673,8 @@ impl LineLayoutCache {
         self.vbar_reserved = false;
         self.vbar_scope = (u64::MAX, 0, 0, 0, false);
         self.wrapped_unreserved = WrappedHeights::default();
+        self.cached_gutter_width = None;
+        self.gutter_digits = CachedGutterDigits::Unchecked;
         self.last_metrics = None;
     }
 
@@ -566,20 +708,25 @@ impl LineLayoutCache {
         );
         if word_wrap {
             if self.vbar_scope != scope {
-                let base_width = text_width_for(width, text_x, true, false);
-                let est_height = if self.vbar_reserved {
-                    self.wrapped_unreserved.sync(
-                        buffer,
-                        base_width,
-                        self.line_height,
-                        self.char_advance,
-                        None,
-                    );
-                    self.wrapped_unreserved.total_height()
+                let min_height = PAD_Y * 2.0 + buffer.line_count() as f32 * self.line_height;
+                if has_vertical_scrollbar(min_height, height) {
+                    self.vbar_reserved = true;
                 } else {
-                    self.total_height(buffer, true, base_width)
-                };
-                self.vbar_reserved = has_vertical_scrollbar(est_height, height);
+                    let base_width = text_width_for(width, text_x, true, false);
+                    let est_height = if self.vbar_reserved {
+                        self.wrapped_unreserved.sync(
+                            buffer,
+                            base_width,
+                            self.line_height,
+                            self.char_advance,
+                            None,
+                        );
+                        self.wrapped_unreserved.total_height()
+                    } else {
+                        self.total_height(buffer, true, base_width)
+                    };
+                    self.vbar_reserved = has_vertical_scrollbar(est_height, height);
+                }
                 self.vbar_scope = scope;
             }
             let wrap_w = text_width_for(width, text_x, true, self.vbar_reserved);
@@ -617,7 +764,7 @@ impl LineLayoutCache {
     }
 
     pub(crate) fn gutter_width(
-        &self,
+        &mut self,
         show_line_numbers: bool,
         line_count: usize,
         typesetter: &mut Typesetter,
@@ -626,10 +773,71 @@ impl LineLayoutCache {
             return 0.0;
         }
         let digits = line_count.max(1).ilog10().max(1) + 1;
+        if let Some((cached_digits, cached_width)) = self.cached_gutter_width
+            && cached_digits == digits
+        {
+            return cached_width;
+        }
         let sample: String = std::iter::repeat_n('8', digits as usize).collect();
         let num_font = self.font.clone().tabular();
         let width = typesetter.set(&sample, &num_font, None).width;
-        (width + GUTTER_PAD_LEFT + GUTTER_PAD_RIGHT).ceil()
+        let total = (width + GUTTER_PAD_LEFT + GUTTER_PAD_RIGHT).ceil();
+        self.cached_gutter_width = Some((digits, total));
+        total
+    }
+
+    pub(crate) fn gutter_digits(&mut self, typesetter: &mut Typesetter) -> Option<&GutterDigits> {
+        if matches!(self.gutter_digits, CachedGutterDigits::Unchecked) {
+            self.gutter_digits = match build_gutter_digits(&self.font, typesetter) {
+                Some(digits) => CachedGutterDigits::Ready(digits),
+                None => CachedGutterDigits::Unsupported,
+            };
+        }
+        match &self.gutter_digits {
+            CachedGutterDigits::Ready(digits) => Some(digits),
+            CachedGutterDigits::Unchecked | CachedGutterDigits::Unsupported => None,
+        }
+    }
+
+    pub(crate) fn collect_line_tops(
+        &mut self,
+        buffer: &CodeBuffer,
+        visible: Range<usize>,
+        word_wrap: bool,
+        text_width: f32,
+    ) -> Vec<(usize, f32, f32)> {
+        let mut tops = Vec::with_capacity(visible.len());
+        if visible.is_empty() {
+            return tops;
+        }
+        if word_wrap {
+            self.sync_wrapped(buffer, text_width);
+            let mut top = self.wrapped.line_top_f64(visible.start);
+            for line_idx in visible {
+                let line_h = self
+                    .lines
+                    .get(&line_idx)
+                    .map_or(self.line_height, |line| line.editable.height());
+                let step_h = self
+                    .wrapped
+                    .heights
+                    .get(line_idx)
+                    .copied()
+                    .unwrap_or(line_h);
+                tops.push((line_idx, top as f32, line_h));
+                top += f64::from(step_h);
+            }
+        } else {
+            for line_idx in visible {
+                let top = PAD_Y + line_idx as f32 * self.line_height;
+                let line_h = self
+                    .lines
+                    .get(&line_idx)
+                    .map_or(self.line_height, |line| line.editable.height());
+                tops.push((line_idx, top, line_h));
+            }
+        }
+        tops
     }
 
     pub(crate) fn visible_range(
@@ -728,7 +936,7 @@ impl LineLayoutCache {
         clippy::too_many_arguments,
         reason = "shaping a single virtualized line requires buffer, highlighter, cache, preedit, and typesetter"
     )]
-    pub(crate) fn ensure_line(
+    pub(crate) fn ensure_line_measured(
         &mut self,
         buffer: &CodeBuffer,
         line_idx: usize,
@@ -737,7 +945,7 @@ impl LineLayoutCache {
         preedit: Option<&Preedit>,
         visible_center: usize,
         typesetter: &mut Typesetter,
-    ) -> &ShapedLine {
+    ) -> bool {
         let line_version = buffer.line_version(line_idx).unwrap_or(0);
         let tab_width = buffer.tab_width();
         let scope = highlights.scope_generation();
@@ -771,11 +979,36 @@ impl LineLayoutCache {
         }
         let shaped = self.lines.get(&line_idx).expect("line just shaped");
         if self.wrap_width.is_some() {
-            self.wrapped.set_exact(line_idx, shaped.editable.height());
+            self.wrapped.set_exact(line_idx, shaped.editable.height())
         } else {
-            self.unwrapped.set_exact(line_idx, shaped.editable.width());
+            self.unwrapped.set_exact(line_idx, shaped.editable.width())
         }
-        shaped
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shaping a single virtualized line requires buffer, highlighter, cache, preedit, and typesetter"
+    )]
+    pub(crate) fn ensure_line(
+        &mut self,
+        buffer: &CodeBuffer,
+        line_idx: usize,
+        highlighter: Option<&Rc<dyn SyntaxHighlighter>>,
+        highlights: &mut HighlightCache,
+        preedit: Option<&Preedit>,
+        visible_center: usize,
+        typesetter: &mut Typesetter,
+    ) -> &ShapedLine {
+        let _ = self.ensure_line_measured(
+            buffer,
+            line_idx,
+            highlighter,
+            highlights,
+            preedit,
+            visible_center,
+            typesetter,
+        );
+        self.lines.get(&line_idx).expect("line just shaped")
     }
 
     pub(crate) fn metrics(
@@ -1008,8 +1241,51 @@ pub(crate) fn reveal_scroll_targets(
     (sx, sy)
 }
 
-struct DisplayLine {
-    text: String,
+fn build_gutter_digits(font: &Font, typesetter: &mut Typesetter) -> Option<GutterDigits> {
+    let num_font = font.clone().tabular();
+    let set = typesetter.set("0123456789", &num_font, None);
+    if set.runs.len() != 1 {
+        return None;
+    }
+    let run = &set.runs[0];
+    if run.glyphs.len() != 10 {
+        return None;
+    }
+    let digit_advance = set.width / 10.0;
+    if digit_advance <= 0.0 {
+        return None;
+    }
+    let mut glyph_ids = [0_u32; 10];
+    let mut glyph_y = [0.0_f32; 10];
+    for (idx, glyph) in run.glyphs.iter().enumerate() {
+        if glyph.start != idx || glyph.end != idx + 1 {
+            return None;
+        }
+        if (glyph.x - idx as f32 * digit_advance).abs() > 0.1 {
+            return None;
+        }
+        glyph_ids[idx] = glyph.id;
+        glyph_y[idx] = glyph.y;
+    }
+    let pair = typesetter.set("88", &num_font, None);
+    if (pair.width - 2.0 * digit_advance).abs() > 0.1 {
+        return None;
+    }
+    Some(GutterDigits {
+        font: run.font.clone(),
+        coords: run.coords.clone(),
+        size: run.size,
+        skew: run.skew,
+        embolden: run.embolden,
+        height: set.height,
+        digit_advance,
+        glyph_ids,
+        glyph_y,
+    })
+}
+
+struct DisplayLine<'a> {
+    text: Cow<'a, str>,
     raw_to_disp: Option<Vec<usize>>,
     disp_to_raw: Option<Vec<usize>>,
     preedit: Option<Range<usize>>,
@@ -1034,7 +1310,7 @@ fn shape_single_line(
         expand_display_line(raw, tab_width, preedit)
     } else {
         DisplayLine {
-            text: raw.to_owned(),
+            text: Cow::Borrowed(raw),
             raw_to_disp: None,
             disp_to_raw: None,
             preedit: None,
@@ -1043,6 +1319,10 @@ fn shape_single_line(
     let (style_spans, color_spans) =
         map_code_spans(code_spans, raw.len(), display.raw_to_disp.as_deref());
     let editable = typesetter.editable_in_styled(&display.text, font, wrap_width, &style_spans);
+    let (painted_runs, painted_underlines) = editable.single_set().map_or_else(
+        || (Vec::new(), Vec::new()),
+        |set| prepare_painted_spans(set, &color_spans),
+    );
     ShapedLine {
         line_version: meta.0,
         highlight_scope: meta.1,
@@ -1052,15 +1332,16 @@ fn shape_single_line(
         raw_to_disp: display.raw_to_disp,
         disp_to_raw: display.disp_to_raw,
         preedit_display: display.preedit,
-        color_spans,
+        painted_runs,
+        painted_underlines,
     }
 }
 
-fn expand_display_line(
-    raw: &str,
+fn expand_display_line<'a>(
+    raw: &'a str,
     tab_width: usize,
     preedit: Option<(usize, &Preedit)>,
-) -> DisplayLine {
+) -> DisplayLine<'a> {
     let tab_width = tab_width.max(1);
     let mut display = String::with_capacity(raw.len() + 16);
     let mut raw_to_disp = vec![0_usize; raw.len() + 1];
@@ -1106,7 +1387,7 @@ fn expand_display_line(
     raw_to_disp[raw.len()] = display.len();
     disp_to_raw.push(raw.len());
     DisplayLine {
-        text: display,
+        text: Cow::Owned(display),
         raw_to_disp: Some(raw_to_disp),
         disp_to_raw: Some(disp_to_raw),
         preedit: preedit_range,
@@ -1195,6 +1476,10 @@ fn map_code_spans(
 }
 
 fn estimate_display_cols(text: &str, tab_width: usize) -> usize {
+    let bytes = text.as_bytes();
+    if bytes.iter().all(|&byte| byte < 0x80 && byte != b'\t') {
+        return bytes.len();
+    }
     let tab_width = tab_width.max(1);
     let mut cols = 0_usize;
     for ch in text.chars() {
@@ -1261,8 +1546,10 @@ mod tests {
             cache.wrapped.full_syncs, before_syncs,
             "single-line edits with active scrollbar must not trigger full document rescans"
         );
-        // First edit initializes wrapped_unreserved once; subsequent edits stay incremental.
-        assert_eq!(cache.wrapped_unreserved.full_syncs, before_unreserved + 1);
+        assert_eq!(
+            cache.wrapped_unreserved.full_syncs, before_unreserved,
+            "tall documents skip unreserved wrapped height scans altogether"
+        );
 
         // Long single-line insert that increases wrapped rows matches a fresh full sync.
         buffer.insert(&"longword ".repeat(30));
@@ -1291,5 +1578,131 @@ mod tests {
             .abs()
                 < 1e-3
         );
+
+        // Short-wrapping document whose unwrapped height fits in the viewport still
+        // updates wrapped_unreserved incrementally after its initial sync.
+        let short_doc = (0..5)
+            .map(|i| format!("line {i} {}", "wrapped_segment ".repeat(14)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut short_buf = CodeBuffer::from_str(&short_doc);
+        let mut short_cache = LineLayoutCache::default();
+        let _ = short_cache.sync_font_and_viewport(
+            &font,
+            &short_buf,
+            (260.0, 200.0),
+            true,
+            true,
+            &mut typesetter,
+        );
+        assert!(short_cache.vbar_reserved());
+        let short_unreserved_before = short_cache.wrapped_unreserved.full_syncs;
+        short_buf.set_cursor(2, 0);
+        for _ in 0..4 {
+            short_buf.insert("z");
+            let _ = short_cache.sync_font_and_viewport(
+                &font,
+                &short_buf,
+                (260.0, 200.0),
+                true,
+                true,
+                &mut typesetter,
+            );
+        }
+        assert_eq!(
+            short_cache.wrapped_unreserved.full_syncs,
+            short_unreserved_before + 1
+        );
+    }
+
+    #[test]
+    fn wrapped_heights_block_sums_match_linear_prefix_across_block_boundaries() {
+        let count = HEIGHT_BLOCK * 2 + 44;
+        let doc = (0..count)
+            .map(|i| format!("line {i:03} {}", "abcde ".repeat((i % 7) + 1)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let buffer = CodeBuffer::from_str(&doc);
+        let mut wrapped = WrappedHeights::default();
+        wrapped.sync(&buffer, 240.0, 18.0, 8.0, None);
+
+        // Apply exact height overrides spanning block 0, block 1 boundary, and block 2.
+        for (line, height) in [
+            (0, 36.5_f32),
+            (HEIGHT_BLOCK - 1, 54.25),
+            (HEIGHT_BLOCK, 18.75),
+            (HEIGHT_BLOCK + 1, 72.5),
+            (HEIGHT_BLOCK * 2 - 1, 37.25),
+            (HEIGHT_BLOCK * 2, 90.5),
+            (count - 1, 54.75),
+        ] {
+            assert!(wrapped.set_exact(line, height));
+        }
+        assert!(!wrapped.set_exact(HEIGHT_BLOCK, 18.75));
+
+        let mut oracle_tops = Vec::with_capacity(count + 1);
+        let mut acc = f64::from(PAD_Y);
+        oracle_tops.push(acc);
+        for &h in &wrapped.heights {
+            acc += f64::from(h);
+            oracle_tops.push(acc);
+        }
+
+        assert!(
+            (wrapped.total_height() - (oracle_tops[count] + f64::from(PAD_Y)) as f32).abs() < 1e-3
+        );
+        for (idx, &oracle) in oracle_tops.iter().enumerate() {
+            let got = wrapped.line_top(idx);
+            let expected = oracle as f32;
+            assert!(
+                (got - expected).abs() < 1e-3,
+                "line_top({idx}): got={got}, expected={expected}"
+            );
+        }
+
+        let probe_ys = [
+            0.0_f32,
+            PAD_Y,
+            PAD_Y + 0.1,
+            oracle_tops[HEIGHT_BLOCK - 1] as f32,
+            oracle_tops[HEIGHT_BLOCK] as f32 - 0.01,
+            oracle_tops[HEIGHT_BLOCK] as f32,
+            oracle_tops[HEIGHT_BLOCK] as f32 + 0.01,
+            oracle_tops[HEIGHT_BLOCK * 2] as f32,
+            oracle_tops[count] as f32 - 0.01,
+            oracle_tops[count] as f32 + 500.0,
+        ];
+        for y in probe_ys {
+            let expected_line = if y <= PAD_Y {
+                0
+            } else {
+                oracle_tops[1..=count]
+                    .partition_point(|&bottom| bottom <= f64::from(y))
+                    .min(count - 1)
+            };
+            assert_eq!(wrapped.line_at_y(y), expected_line, "line_at_y({y})");
+
+            let viewport_h = 220.0_f32;
+            let expected_first =
+                oracle_tops[1..=count].partition_point(|&bottom| bottom < f64::from(y));
+            let expected_last =
+                oracle_tops[..count].partition_point(|&top| top <= f64::from(y + viewport_h));
+            let expected_range = expected_first.saturating_sub(OVERSCAN_LINES)
+                ..expected_last.saturating_add(OVERSCAN_LINES).min(count);
+            assert_eq!(
+                wrapped.visible_range(y, viewport_h),
+                expected_range,
+                "visible_range({y}, {viewport_h})"
+            );
+        }
+    }
+
+    #[test]
+    fn estimate_display_cols_matches_char_count_for_ascii_tabs_and_utf8() {
+        assert_eq!(estimate_display_cols("", 4), 0);
+        assert_eq!(estimate_display_cols("plain ascii 123", 4), 15);
+        assert_eq!(estimate_display_cols("\tabc", 4), 7);
+        assert_eq!(estimate_display_cols("a\tb", 4), 5);
+        assert_eq!(estimate_display_cols("café\t🚀", 4), 9);
     }
 }

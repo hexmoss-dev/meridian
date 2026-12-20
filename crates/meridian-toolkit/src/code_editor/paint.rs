@@ -3,17 +3,16 @@
 //! selection, syntax-colored glyph runs, line-number gutter, scrollbar thumbs,
 //! and blinking caret.
 
-use meridian_canvas::{Border, Color, NodeData, Point, Rect, Rectangle};
+use meridian_canvas::{Border, Color, Glyph, NodeData, Point, Rect, Rectangle, Text};
 use meridian_style::alpha;
-use meridian_text::{Run, Set, Spot};
 
 use super::{
-    CodeEditorBars, CodeEditorNode,
+    CodeEditorBars, CodeEditorNode, MatchIndex,
     buffer::{CodeBuffer, CodeMatch, CodePos},
-    layout::{GUTTER_PAD_RIGHT, ScrollbarTrack, ShapedLine, ViewportMetrics},
+    layout::{GUTTER_PAD_RIGHT, GutterDigits, ScrollbarTrack, ShapedLine, ViewportMetrics},
 };
 use crate::{
-    draw::Drawing,
+    draw::{Drawing, PaintedRun, PaintedUnderline},
     tree::{BAR_ROOM, BAR_SLIM, BAR_WIDE, Place},
 };
 
@@ -122,7 +121,7 @@ pub(crate) fn paint_code_editor<M>(
 )]
 fn paint_chrome<M>(
     drawing: &mut Drawing<'_>,
-    editor: &CodeEditorNode<M>,
+    editor: &mut CodeEditorNode<M>,
     tops: &[(usize, f32, f32)],
     cursor_line: usize,
     scroll: (f32, f32),
@@ -133,11 +132,11 @@ fn paint_chrome<M>(
     if editor.spec.show_line_numbers && metrics.gutter_width > 0.0 {
         paint_gutter(
             drawing,
+            &mut editor.layout,
             tops,
             cursor_line,
             scroll.1,
             metrics,
-            editor.layout.font(),
             drawing.foreground,
             text_color,
             nodes,
@@ -161,18 +160,10 @@ fn collect_visible_lines<M>(
     let state = editor.spec.handle.borrow();
     let cursor = state.buffer.cursor();
     let selection = state.buffer.selection();
-    let mut tops = Vec::with_capacity(visible.len());
-    for line_idx in visible {
-        let line_top =
-            editor
-                .layout
-                .line_top(&state.buffer, line_idx, editor.spec.word_wrap, text_width);
-        let shaped_h = editor
+    let tops =
+        editor
             .layout
-            .shaped_line(line_idx)
-            .map_or(editor.layout.line_height(), |line| line.editable.height());
-        tops.push((line_idx, line_top, shaped_h));
-    }
+            .collect_line_tops(&state.buffer, visible, editor.spec.word_wrap, text_width);
     VisibleLines {
         cursor,
         selection,
@@ -197,6 +188,7 @@ fn paint_editor_overlays_and_text<M>(
     let state = editor.spec.handle.borrow();
     paint_match_highlights(
         &editor.spec.highlights,
+        editor.match_index,
         editor.spec.active_match,
         (
             alpha(editor.spec.warning_color, MATCH_PASSIVE_ALPHA),
@@ -337,6 +329,7 @@ fn paint_row_backgrounds<M>(
 )]
 fn paint_match_highlights(
     matches: &[CodeMatch],
+    index: MatchIndex,
     active: Option<usize>,
     (passive_color, active_color, active_border): (Color, Color, Border),
     line_tops: &[(usize, f32, f32)],
@@ -352,12 +345,22 @@ fn paint_match_highlights(
     let first_vis = line_tops[0].0;
     let last_vis = line_tops[line_tops.len() - 1].0;
     let origin_x = metrics.text_x - scroll_x;
-    for (idx, hit) in matches.iter().enumerate() {
+    let start_idx = if index.sorted {
+        matches
+            .partition_point(|hit| hit.start.line.saturating_add(index.max_line_span) < first_vis)
+    } else {
+        0
+    };
+    for (rel_idx, hit) in matches[start_idx..].iter().enumerate() {
+        let idx = start_idx + rel_idx;
         let (start, end) = if hit.start <= hit.end {
             (hit.start, hit.end)
         } else {
             (hit.end, hit.start)
         };
+        if index.sorted && start.line > last_vis {
+            break;
+        }
         if end.line < first_vis || start.line > last_vis {
             continue;
         }
@@ -366,10 +369,10 @@ fn paint_match_highlights(
         } else {
             (passive_color, None)
         };
-        for &(line_idx, line_top, _) in line_tops {
-            if line_idx < start.line || line_idx > end.line {
-                continue;
-            }
+        let seg_first = start.line.max(first_vis);
+        let seg_last = end.line.min(last_vis);
+        for &(line_idx, line_top, _) in &line_tops[(seg_first - first_vis)..=(seg_last - first_vis)]
+        {
             let Some(shaped) = layout.shaped_line(line_idx) else {
                 continue;
             };
@@ -491,6 +494,7 @@ fn paint_visible_text(
     nodes: &mut Vec<NodeData>,
 ) {
     let origin_x = metrics.text_x - scroll_x;
+    let clip_right = metrics.width + 24.0;
     for &(line_idx, line_top, line_h) in line_tops {
         let y = line_top - scroll_y;
         if y + line_h < 0.0 || y > metrics.height {
@@ -499,30 +503,24 @@ fn paint_visible_text(
         let Some(shaped) = layout.shaped_line(line_idx) else {
             continue;
         };
-        let Some(set) = shaped.editable.single_set() else {
-            continue;
-        };
         let origin = Point { x: origin_x, y };
-        let needs_horizontal_clip = scroll_x > 0.0 || origin_x + set.width > metrics.width + 24.0;
-        let clipped_set;
-        let active_set = if needs_horizontal_clip {
-            clipped_set = clip_set_horizontally(set, origin_x, metrics.gutter_width, metrics.width);
-            &clipped_set
-        } else {
-            set
-        };
-        if shaped.color_spans.is_empty() {
-            nodes.extend(drawing.glyphs(active_set, origin, text_color));
-        } else {
-            nodes.extend(drawing.styled_glyphs(
-                active_set,
-                origin,
-                text_color,
-                &[],
-                &shaped.color_spans,
-                1.0,
-            ));
-        }
+        let clip_x = (scroll_x > 0.0 || origin_x + shaped.editable.width() > clip_right)
+            .then_some((metrics.gutter_width, clip_right));
+        emit_painted_runs(
+            drawing,
+            &shaped.painted_runs,
+            origin,
+            clip_x,
+            text_color,
+            nodes,
+        );
+        emit_painted_underlines(
+            &shaped.painted_underlines,
+            origin,
+            clip_x,
+            text_color,
+            nodes,
+        );
         if let Some(range) = shaped.preedit_display.clone() {
             for [x0, _, x1, y1] in shaped.editable.boxes(range) {
                 if let Some(rect) = clipped_rect(
@@ -540,54 +538,96 @@ fn paint_visible_text(
     }
 }
 
-fn clip_set_horizontally(set: &Set, origin_x: f32, min_x: f32, max_x: f32) -> Set {
-    let runs: Vec<Run> = set
-        .runs
-        .iter()
-        .filter_map(|run| {
-            let glyphs: Vec<_> = run
-                .glyphs
-                .iter()
-                .copied()
-                .filter(|glyph| {
-                    let gx = origin_x + glyph.x;
-                    gx >= min_x && gx <= max_x + 24.0
-                })
-                .collect();
-            (!glyphs.is_empty()).then(|| {
-                let mut kept = run.clone();
-                kept.glyphs = glyphs;
-                kept
-            })
-        })
-        .collect();
-    let spots: Vec<Spot> = set
-        .spots
-        .iter()
-        .filter(|spot| origin_x + spot.right >= min_x && origin_x + spot.left <= max_x + 24.0)
-        .cloned()
-        .collect();
-    Set {
-        width: set.width,
-        height: set.height,
-        baseline: set.baseline,
-        runs,
-        spots,
-        inline_boxes: Vec::new(),
+fn emit_painted_runs(
+    drawing: &mut Drawing<'_>,
+    runs: &[PaintedRun],
+    origin: Point,
+    clip_x: Option<(f32, f32)>,
+    text_color: Color,
+    nodes: &mut Vec<NodeData>,
+) {
+    for run in runs {
+        let glyphs = match clip_x {
+            Some((min_x, max_x)) => {
+                let filtered: Vec<Glyph> = run
+                    .glyphs
+                    .iter()
+                    .copied()
+                    .filter(|glyph| {
+                        let gx = origin.x + glyph.offset.x;
+                        gx >= min_x && gx <= max_x
+                    })
+                    .collect();
+                if filtered.is_empty() {
+                    continue;
+                }
+                filtered
+            }
+            None => run.glyphs.clone(),
+        };
+        let Some(font) = drawing
+            .fonts
+            .font(drawing.typesetter, &run.font, &run.coords)
+        else {
+            continue;
+        };
+        nodes.push(NodeData::Text(Text {
+            origin,
+            font,
+            size: run.size,
+            color: run.color.unwrap_or(text_color),
+            skew: run.skew,
+            embolden: run.embolden,
+            glyphs,
+        }));
+    }
+}
+
+fn emit_painted_underlines(
+    underlines: &[PaintedUnderline],
+    origin: Point,
+    clip_x: Option<(f32, f32)>,
+    text_color: Color,
+    nodes: &mut Vec<NodeData>,
+) {
+    for line in underlines {
+        let color = line.color.unwrap_or(text_color);
+        let rect = match clip_x {
+            Some((min_x, max_x)) => {
+                let Some(clipped) = clipped_rect(
+                    origin.x + line.left,
+                    origin.y + line.top,
+                    origin.x + line.right,
+                    origin.y + line.top + line.size,
+                    min_x,
+                    max_x,
+                ) else {
+                    continue;
+                };
+                clipped
+            }
+            None => Rect {
+                x: origin.x + line.left,
+                y: origin.y + line.top,
+                width: line.right - line.left,
+                height: line.size,
+            },
+        };
+        nodes.push(solid_rect(rect, 0.0, color));
     }
 }
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "gutter rendering requires line geometry, active line, font, and theme colors"
+    reason = "gutter rendering requires line geometry, active line, layout cache, and theme colors"
 )]
 fn paint_gutter(
     drawing: &mut Drawing<'_>,
+    layout: &mut super::layout::LineLayoutCache,
     line_tops: &[(usize, f32, f32)],
     cursor_line: usize,
     scroll_y: f32,
     metrics: ViewportMetrics,
-    font: &meridian_text::Font,
     foreground: Color,
     text_color: Color,
     nodes: &mut Vec<NodeData>,
@@ -613,8 +653,23 @@ fn paint_gutter(
         0.0,
         alpha(foreground, GUTTER_DIVIDER_ALPHA),
     ));
-    let num_font = font.clone().tabular();
     let dim_color = alpha(text_color, GUTTER_DIM_ALPHA);
+    if let Some(digits) = layout.gutter_digits(drawing.typesetter) {
+        paint_gutter_fast(
+            drawing,
+            digits,
+            line_tops,
+            cursor_line,
+            scroll_y,
+            rule_x,
+            metrics,
+            text_color,
+            dim_color,
+            nodes,
+        );
+        return;
+    }
+    let num_font = layout.font().clone().tabular();
     for &(line_idx, top, _) in line_tops {
         let y = top - scroll_y;
         if y + metrics.line_height < 0.0 || y > metrics.height {
@@ -631,6 +686,86 @@ fn paint_gutter(
         };
         nodes.extend(drawing.glyphs(&num_set, Point { x: num_x, y: num_y }, color));
     }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "batched gutter digit emission needs cached digits, visible line positions, and theme colors"
+)]
+fn paint_gutter_fast(
+    drawing: &mut Drawing<'_>,
+    digits: &GutterDigits,
+    line_tops: &[(usize, f32, f32)],
+    cursor_line: usize,
+    scroll_y: f32,
+    rule_x: f32,
+    metrics: ViewportMetrics,
+    text_color: Color,
+    dim_color: Color,
+    nodes: &mut Vec<NodeData>,
+) {
+    let Some(font) = drawing
+        .fonts
+        .font(drawing.typesetter, &digits.font, &digits.coords)
+    else {
+        return;
+    };
+    let mut dim_glyphs = Vec::with_capacity(line_tops.len() * 5);
+    let mut active_glyphs = Vec::with_capacity(8);
+    let y_pad = ((metrics.line_height - digits.height) * 0.5).floor();
+    let mut buf = [0_u8; 20];
+    for &(line_idx, top, _) in line_tops {
+        let y = top - scroll_y;
+        if y + metrics.line_height < 0.0 || y > metrics.height {
+            continue;
+        }
+        let slice = format_line_number(line_idx + 1, &mut buf);
+        let num_x = (rule_x - GUTTER_PAD_RIGHT - slice.len() as f32 * digits.digit_advance)
+            .max(2.0)
+            .floor();
+        let num_y = y + y_pad;
+        let target = if line_idx == cursor_line {
+            &mut active_glyphs
+        } else {
+            &mut dim_glyphs
+        };
+        for (col, &digit) in slice.iter().enumerate() {
+            let d = usize::from(digit);
+            target.push(Glyph {
+                id: digits.glyph_ids[d],
+                offset: Point {
+                    x: num_x + col as f32 * digits.digit_advance,
+                    y: num_y + digits.glyph_y[d],
+                },
+            });
+        }
+    }
+    for (color, glyphs) in [(dim_color, dim_glyphs), (text_color, active_glyphs)] {
+        if !glyphs.is_empty() {
+            nodes.push(NodeData::Text(Text {
+                origin: Point::default(),
+                font,
+                size: digits.size,
+                color,
+                skew: digits.skew,
+                embolden: digits.embolden,
+                glyphs,
+            }));
+        }
+    }
+}
+
+fn format_line_number(mut value: usize, buf: &mut [u8; 20]) -> &[u8] {
+    let mut pos = buf.len();
+    loop {
+        pos -= 1;
+        buf[pos] = (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    &buf[pos..]
 }
 
 fn paint_scrollbars(

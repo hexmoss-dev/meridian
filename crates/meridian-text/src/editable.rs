@@ -48,16 +48,21 @@ impl Typesetter {
         width: Option<f32>,
         spans: &[StyleSpan],
     ) -> Editable {
-        let line_height = self.lay_out(" ", font, None).height();
-        let slices: Vec<&str> = text.split('\n').collect();
-        let local_spans = partition_paragraph_spans(&slices, spans);
-        let paragraphs: Vec<Paragraph> = slices
-            .into_iter()
-            .zip(local_spans)
-            .map(|(slice, para_spans)| {
-                self.shape_paragraph(slice, font, width, line_height, para_spans)
-            })
-            .collect();
+        let line_height = self.cached_line_height(font);
+        let paragraphs = if text.contains('\n') {
+            let slices: Vec<&str> = text.split('\n').collect();
+            let local_spans = partition_paragraph_spans(&slices, spans);
+            slices
+                .into_iter()
+                .zip(local_spans)
+                .map(|(slice, para_spans)| {
+                    self.shape_paragraph(slice, font, width, line_height, para_spans)
+                })
+                .collect()
+        } else {
+            let local_spans = clamp_single_paragraph_spans(text.len(), spans);
+            vec![self.shape_paragraph(text, font, width, line_height, local_spans)]
+        };
         let mut editable = Editable {
             paragraphs,
             text: text.to_owned(),
@@ -69,6 +74,15 @@ impl Typesetter {
         };
         editable.recompute_layout();
         editable
+    }
+
+    fn cached_line_height(&mut self, font: &Font) -> f32 {
+        if let Some(height) = self.sets.line_height(font) {
+            return height;
+        }
+        let height = self.lay_out(" ", font, None).height();
+        self.sets.insert_line_height(font, height);
+        height
     }
 
     fn shape_paragraph(
@@ -582,6 +596,23 @@ fn shift_spot(
             strikethrough: spot.strikethrough + y_top,
             strikethrough_size: spot.strikethrough_size,
         })
+}
+
+fn clamp_single_paragraph_spans(len: usize, spans: &[StyleSpan]) -> Vec<StyleSpan> {
+    spans
+        .iter()
+        .filter_map(|span| {
+            let end = span.range.end.min(len);
+            (span.range.start < end).then(|| StyleSpan {
+                range: span.range.start..end,
+                weight: span.weight,
+                italic: span.italic,
+                monospace: span.monospace,
+                font_family: span.font_family.clone(),
+                font_size: span.font_size,
+            })
+        })
+        .collect()
 }
 
 fn partition_paragraph_spans(slices: &[&str], spans: &[StyleSpan]) -> Vec<Vec<StyleSpan>> {
