@@ -8,6 +8,7 @@ use meridian_renderer::glass::{SLACK, backdrop, evened, gauge, grown, pane, reac
 
 use std::{
     collections::VecDeque,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -22,17 +23,18 @@ use self::{
     backdrop::Backdrop,
     chain::Chain,
     gauge::{Gauge, Measure},
-    pane::{Optics, Pane, pane_params},
+    pane::{Bend, Optics, Pane, pane_params},
 };
 use super::{OutputElement, Place, target::Target};
 use crate::{
     canvas::with_canvas,
+    color::NamedPrimaries,
     compositor::with_states,
-    geometry::{Logical, Physical, Point, Rectangle, Scale, Size},
+    geometry::{Logical, Physical, Point, Rectangle, Scale, Size, Transform},
     glass::{CardGlass, Glass, glass_of},
     outputs::Output,
     renderer::{self, programs::glass},
-    scene::{self, Id},
+    scene::{self, Content, Draw, History, Id, Sampled, View},
 };
 
 const SPARE_FOR: Duration = Duration::from_secs(30);
@@ -136,6 +138,7 @@ impl Panes {
             ids: Vec::new(),
             insides: Vec::new(),
             behinds: Vec::new(),
+            baked: Vec::new(),
         };
         if let Some(outgrown) = self.surfaces.insert(key, glazed) {
             self.keep(outgrown.backdrop, Instant::now());
@@ -177,7 +180,7 @@ fn backdrop_area(
             (needed.size.h / 8).max(SLACK),
         )
     } else {
-        (SLACK, SLACK)
+        (0, 0)
     };
     let room = Rectangle::new(
         (needed.loc.x - across, needed.loc.y - down).into(),
@@ -230,6 +233,85 @@ struct Glazed {
     ids: Vec<Id>,
     insides: Vec<Id>,
     behinds: Vec<Id>,
+    baked: Vec<Option<BakedPane>>,
+}
+
+#[derive(Debug)]
+struct BakedPane {
+    key: BakeKey,
+    texture: Texture,
+    history: Rc<History>,
+    opaque: Vec<Rectangle<i32, Physical>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BakeKey {
+    area: Rectangle<i32, Physical>,
+    backdrop_area: Rectangle<i32, Physical>,
+    blur_count: u64,
+    fourcc: u32,
+    rect: [u64; 4],
+    radii: [u64; 4],
+    opacity: u32,
+    fade: u64,
+    scale: u64,
+    at_edge: [bool; 4],
+    contrast: Contrast,
+    clarity: u32,
+    refraction: u32,
+    bend: Bend,
+    white: u32,
+    rimmed: bool,
+    lens: bool,
+    bt2020: bool,
+    simple_corners: bool,
+}
+
+impl BakeKey {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "captures every parameter that determines a baked 1x glass pane texture"
+    )]
+    fn of(
+        area: Rectangle<i32, Physical>,
+        backdrop_area: Rectangle<i32, Physical>,
+        blur_count: u64,
+        fourcc: DrmFourcc,
+        shape: &Placed,
+        glass: &Glass,
+        (optics, refraction, rimmed): (Optics, f32, bool),
+        target: &Target,
+        simple_corners: bool,
+    ) -> Self {
+        let bt2020 = target.description.named == Some(NamedPrimaries::Bt2020)
+            || target.description.primaries == NamedPrimaries::Bt2020.primaries();
+        Self {
+            area,
+            backdrop_area,
+            blur_count,
+            fourcc: fourcc as u32,
+            rect: [
+                shape.rect.loc.x.to_bits(),
+                shape.rect.loc.y.to_bits(),
+                shape.rect.size.w.to_bits(),
+                shape.rect.size.h.to_bits(),
+            ],
+            radii: shape.radii.map(f64::to_bits),
+            opacity: shape.opacity.to_bits(),
+            fade: shape.fade.to_bits(),
+            scale: shape.scale.to_bits(),
+            at_edge: shape.at_edge,
+            contrast: glass.contrast,
+            clarity: (optics.clarity as f32).to_bits(),
+            refraction: refraction.to_bits(),
+            bend: optics.bend,
+            white: target.white().to_bits(),
+            rimmed,
+            lens: glass.frost == 0,
+            bt2020,
+            simple_corners,
+        }
+    }
 }
 
 /// A panel Meridian draws on glass itself, as Alt+Tab's, the snap layouts',
@@ -390,6 +472,7 @@ pub fn frost(
     pictured: &[Pictured<'_>],
     clear: [f32; 4],
     optics: Optics,
+    loupe_view: Option<View>,
     panes: &mut Panes,
     elements: &mut Vec<OutputElement>,
 ) {
@@ -424,6 +507,7 @@ pub fn frost(
         (target, whole, output.current_scale()),
         found,
         (clear, optics),
+        loupe_view,
         panes,
         elements,
     );
@@ -469,6 +553,7 @@ pub fn frost_alone(
         (target, Rectangle::from_size(size), scale),
         found,
         ([0.0; 4], optics),
+        None,
         &mut Panes::default(),
         elements,
     );
@@ -479,6 +564,7 @@ fn glaze_all(
     (target, whole, scale): (&Target, Rectangle<i32, Physical>, f64),
     mut found: Vec<Found>,
     (clear, optics): ([f32; 4], Optics),
+    loupe_view: Option<View>,
     panes: &mut Panes,
     elements: &mut Vec<OutputElement>,
 ) {
@@ -496,6 +582,7 @@ fn glaze_all(
         }
     }
     panes.let_go_of_spare(now);
+    let visible_source = loupe_view.and_then(|view| view.to_source_rect(whole, whole.size));
 
     let mut found = VecDeque::from(found);
     while let Some(next) = found.pop_front() {
@@ -505,6 +592,7 @@ fn glaze_all(
             (target, whole, scale),
             clear,
             optics,
+            visible_source,
             panes,
             elements,
             next,
@@ -663,11 +751,16 @@ pub fn tint(
     told
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "renders glass backdrop and pane elements with optional loupe viewport culling"
+)]
 fn glaze(
     renderer: &mut Renderer,
     (target, whole, scale): (&Target, Rectangle<i32, Physical>, f64),
     clear: [f32; 4],
     optics: Optics,
+    visible_source: Option<Rectangle<i32, Physical>>,
     panes: &mut Panes,
     elements: &mut Vec<OutputElement>,
     Found {
@@ -693,28 +786,25 @@ fn glaze(
         Some(clip) => element.clipped(clip),
         None => element,
     };
-    let Some(bounds) = placed
-        .iter()
-        .map(|shape| shape.extent().to_i32_up())
-        .chain(room)
-        .reduce(Rectangle::merge)
-    else {
-        return 0;
-    };
     let refraction = if glass.bends {
         optics.refraction as f32
     } else {
         0.0
     };
-    let bend = placed
-        .iter()
-        .map(|shape| shape.bend_reach(refraction, optics.bend))
-        .max()
-        .unwrap_or(0);
+    let rimmed = glass.bends && (glass.contrast != Contrast::None || glass.frost == 0);
     let (halvings, spread) = thinned(glass.frost, optics.clarity, scale);
-    let Some(needed) = grown(bounds, reach(halvings, spread) + bend).intersection(whole) else {
+    let Some(needed) = needed_area(
+        &placed,
+        room,
+        reach(halvings, spread),
+        (refraction, optics.bend),
+        whole,
+    ) else {
         return 0;
     };
+    if visible_source.is_some_and(|visible| !needed.overlaps(visible)) {
+        return 0;
+    }
     if renderer.device_lost() {
         return 0;
     }
@@ -755,16 +845,35 @@ fn glaze(
     // Topmost first, and a shape added later is over those before it.
     let can_cull_behind =
         placed.len() == 1 && behind == index + 1 && clear[3] >= 1.0 && *target == Target::SDR;
-    let panes: Vec<OutputElement> = pane_elements(
-        glazed,
-        &placed,
-        &glass,
-        (optics, refraction),
-        (target, can_cull_behind),
-    )
-    .into_iter()
-    .map(bound)
-    .collect();
+    let built = if visible_source.is_some() {
+        baked_pane_elements(
+            renderer,
+            glazed,
+            &placed,
+            &glass,
+            (optics, refraction, rimmed),
+            (target, whole),
+        )
+        .unwrap_or_else(|| {
+            pane_elements(
+                glazed,
+                &placed,
+                &glass,
+                (optics, refraction),
+                (target, can_cull_behind),
+            )
+        })
+    } else {
+        glazed.baked.clear();
+        pane_elements(
+            glazed,
+            &placed,
+            &glass,
+            (optics, refraction),
+            (target, can_cull_behind),
+        )
+    };
+    let panes: Vec<OutputElement> = built.into_iter().map(bound).collect();
     let added = panes.len();
     elements.splice(index + 1..=index, panes);
     added
@@ -778,6 +887,80 @@ fn backdrop_fourcc(target: &Target) -> DrmFourcc {
     }
 }
 
+/// Outward pixels beyond `shape.extent()` sampled by `glass.frag` on `[top, right, bottom, left]`.
+fn outward_sample(shape: &Placed, refraction: f32, bend: Bend) -> [i32; 4] {
+    let (bezel, bend_px) = shape.bevel(refraction, bend);
+    if bend_px <= 0.0 || bezel <= 0.0 {
+        return [0; 4];
+    }
+    let extra = match bend {
+        Bend::Outward => shape.bend_reach(refraction, bend),
+        // Inward bevel rays fold back into the pane; only edge spill (4 logical px)
+        // plus bilinear and 4-tap supersampling footprint reach outside.
+        Bend::Inward => (4.0 * shape.scale.max(1.0)).ceil() as i32 + 2,
+    };
+    shape
+        .runs_on()
+        .map(|runs_on| if runs_on { 0 } else { extra })
+}
+
+fn needed_area(
+    placed: &[Placed],
+    room: Option<Rectangle<i32, Physical>>,
+    blur_reach: i32,
+    (refraction, bend): (f32, Bend),
+    whole: Rectangle<i32, Physical>,
+) -> Option<Rectangle<i32, Physical>> {
+    let mut max_outward = 0;
+    let mut merged: Option<Rectangle<i32, Physical>> = None;
+    for shape in placed {
+        let [top, right, bottom, left] = outward_sample(shape, refraction, bend);
+        max_outward = max_outward.max(top).max(right).max(bottom).max(left);
+        let ext = shape.extent().to_i32_up();
+        let rect = Rectangle::new(
+            (ext.loc.x - left - blur_reach, ext.loc.y - top - blur_reach).into(),
+            (
+                ext.size.w + left + right + 2 * blur_reach,
+                ext.size.h + top + bottom + 2 * blur_reach,
+            )
+                .into(),
+        );
+        merged = Some(merged.map_or(rect, |acc| acc.merge(rect)));
+    }
+    if let Some(room) = room {
+        let rect = grown(room, blur_reach + max_outward);
+        merged = Some(merged.map_or(rect, |acc| acc.merge(rect)));
+    }
+    merged?.intersection(whole)
+}
+
+fn build_pane(
+    backdrop: &Backdrop,
+    (id, inside_id): (Id, Id),
+    shape: Placed,
+    glass: &Glass,
+    (optics, refraction, rimmed): (Optics, f32, bool),
+    white: f32,
+    behind: Option<(Id, Texture, Rc<History>)>,
+) -> Pane {
+    Pane {
+        id,
+        inside_id,
+        blur: backdrop.blurred().clone(),
+        history: backdrop.history.clone(),
+        area: backdrop.area,
+        shape,
+        contrast: glass.contrast,
+        clarity: optics.clarity as f32,
+        refraction,
+        bend: optics.bend,
+        white,
+        rimmed,
+        lens: glass.frost == 0,
+        behind,
+    }
+}
+
 fn pane_elements(
     glazed: &Glazed,
     placed: &[Placed],
@@ -786,6 +969,7 @@ fn pane_elements(
     (target, can_cull_behind): (&Target, bool),
 ) -> Vec<OutputElement> {
     let backdrop = &glazed.backdrop;
+    let rimmed = glass.bends && (glass.contrast != Contrast::None || glass.frost == 0);
     placed
         .iter()
         .zip(glazed.ids.iter().zip(&glazed.insides).zip(&glazed.behinds))
@@ -796,25 +980,166 @@ fn pane_elements(
                     let (texture, history) = backdrop.behind();
                     (*behind_id, texture.clone(), history.clone())
                 });
-            Pane {
-                id: *id,
-                inside_id: *inside_id,
-                blur: backdrop.blurred().clone(),
-                history: backdrop.history.clone(),
-                area: backdrop.area,
-                shape: *shape,
-                contrast: glass.contrast,
-                clarity: optics.clarity as f32,
-                refraction,
-                bend: optics.bend,
-                white: target.white(),
-                rimmed: glass.bends && (glass.contrast != Contrast::None || glass.frost == 0),
-                lens: glass.frost == 0,
-                behind: sharp_behind,
-            }
+            build_pane(
+                backdrop,
+                (*id, *inside_id),
+                *shape,
+                glass,
+                (optics, refraction, rimmed),
+                target.white(),
+                sharp_behind,
+            )
             .elements_for(target)
         })
         .collect()
+}
+
+/// Bakes each glass shape at 1x resolution into a cached texture so magnified
+/// views sample a plain texture instead of running the refraction shader per
+/// magnified screen fragment.
+fn baked_pane_elements(
+    renderer: &mut Renderer,
+    glazed: &mut Glazed,
+    placed: &[Placed],
+    glass: &Glass,
+    (optics, refraction, rimmed): (Optics, f32, bool),
+    (target, whole): (&Target, Rectangle<i32, Physical>),
+) -> Option<Vec<OutputElement>> {
+    let fourcc = backdrop_fourcc(target);
+    let blur_count = glazed.backdrop.history.count();
+    let backdrop_area = glazed.backdrop.area;
+    let simple_corners = renderer.simple_corners;
+    glazed.baked.resize_with(placed.len(), || None);
+    let mut elements = Vec::with_capacity(placed.len());
+    for (slot_idx, shape) in placed.iter().enumerate().rev() {
+        let Some(area) = (shape.opacity > 0.0)
+            .then(|| shape.extent().to_i32_up().intersection(whole))
+            .flatten()
+        else {
+            glazed.baked[slot_idx] = None;
+            continue;
+        };
+        let key = BakeKey::of(
+            area,
+            backdrop_area,
+            blur_count,
+            fourcc,
+            shape,
+            glass,
+            (optics, refraction, rimmed),
+            target,
+            simple_corners,
+        );
+        if glazed.baked[slot_idx]
+            .as_ref()
+            .is_none_or(|cached| cached.key != key)
+            && let Err(error) = bake_pane_slot(
+                renderer,
+                glazed,
+                slot_idx,
+                key,
+                shape,
+                glass,
+                (optics, refraction, rimmed),
+                (target, fourcc),
+            )
+        {
+            if !error.is_device_lost() {
+                tracing::warn!("cannot cache magnified glass pane: {error}");
+            }
+            glazed.baked[slot_idx] = None;
+            return None;
+        }
+        if let Some(baked) = &glazed.baked[slot_idx] {
+            elements.push(baked_element(glazed.ids[slot_idx], baked));
+        }
+    }
+    Some(elements)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "bakes one 1x glass pane into its cached texture slot"
+)]
+fn bake_pane_slot(
+    renderer: &mut Renderer,
+    glazed: &mut Glazed,
+    slot_idx: usize,
+    key: BakeKey,
+    shape: &Placed,
+    glass: &Glass,
+    (optics, refraction, rimmed): (Optics, f32, bool),
+    (target, fourcc): (&Target, DrmFourcc),
+) -> Result<(), VulkanError> {
+    let area = key.area;
+    let raw = build_pane(
+        &glazed.backdrop,
+        (glazed.ids[slot_idx], glazed.insides[slot_idx]),
+        *shape,
+        glass,
+        (optics, refraction, rimmed),
+        target.white(),
+        None,
+    )
+    .elements_for(target);
+    let opaque: Vec<Rectangle<i32, Physical>> = if shape.opacity >= 1.0 {
+        raw.iter()
+            .flat_map(|element| element.opaque.iter().copied())
+            .filter_map(|rect| rect.intersection(area))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let offset = Point::from((-area.loc.x, -area.loc.y));
+    let shifted: Vec<OutputElement> = raw
+        .into_iter()
+        .map(|element| element.clipped(area).moved(offset))
+        .collect();
+    let wanted_size = (area.size.w.cast_unsigned(), area.size.h.cast_unsigned());
+    let reused = glazed.baked[slot_idx].take().filter(|cached| {
+        cached.texture.size() == wanted_size && cached.texture.format().fourcc == fourcc as u32
+    });
+    let (texture, history) = match reused {
+        Some(cached) => (cached.texture, cached.history),
+        None => (
+            renderer::texture_of(renderer, "baked glass", fourcc, (area.size.w, area.size.h))?,
+            Rc::new(History::default()),
+        ),
+    };
+    scene::record_into(
+        renderer,
+        &texture,
+        shifted,
+        area.size,
+        Transform::Normal,
+        [0.0; 4],
+    )?;
+    history.changed(vec![Rectangle::from_size(
+        (area.size.w, area.size.h).into(),
+    )]);
+    glazed.baked[slot_idx] = Some(BakedPane {
+        key,
+        texture,
+        history,
+        opaque,
+    });
+    Ok(())
+}
+
+fn baked_element(id: Id, baked: &BakedPane) -> OutputElement {
+    let (width, height) = baked.texture.size();
+    let mut element = OutputElement::new(
+        id,
+        baked.key.area,
+        Draw::Texture(Sampled {
+            image: baked.texture.clone(),
+            src: Rectangle::from_size((f64::from(width), f64::from(height)).into()),
+            transform: Transform::Normal,
+            content: Some(Content::of(&baked.history)),
+        }),
+    );
+    element.opaque.clone_from(&baked.opaque);
+    element
 }
 
 fn find(surface: &WlSurface, elements: &[OutputElement]) -> Option<Found> {
@@ -1149,6 +1474,7 @@ mod tests {
             (&hdr, whole, 1.0),
             found,
             ([0.0, 0.0, 0.0, 1.0], Optics::default()),
+            None,
             &mut panes,
             &mut elements,
         );
@@ -1164,6 +1490,7 @@ mod tests {
             (&Target::SDR, whole, 1.0),
             found,
             ([0.0, 0.0, 0.0, 1.0], Optics::default()),
+            None,
             &mut panes,
             &mut elements,
         );
@@ -1179,6 +1506,7 @@ mod tests {
             (&hdr, whole, 1.0),
             found,
             ([0.0, 0.0, 0.0, 1.0], Optics::default()),
+            None,
             &mut panes,
             &mut elements,
         );
@@ -1186,6 +1514,389 @@ mod tests {
             panes.surfaces[&key].backdrop.behind().0.format().fourcc,
             DrmFourcc::Abgr16161616f as u32,
             "switching back to HDR must not reuse SDR spare or backdrop"
+        );
+    }
+
+    #[test]
+    fn inward_bend_and_attached_edges_keep_backdrop_tight_without_initial_slack() {
+        use crate::scene::Draw;
+
+        let mut renderer = renderer::open_test_software();
+        let whole = Rectangle::from_size((2880, 1800).into());
+        let win_rect = Rectangle::new((565, 287).into(), (1750, 1225).into());
+        let page_rect = Rectangle::new((965, 287).into(), (1350, 1225).into());
+        let optics = Optics::default();
+        let scale = 1.75_f64;
+
+        let pill_id = Id::new();
+        let bg_id = Id::new();
+        let mut panes = Panes::default();
+        let mut elements = vec![
+            OutputElement::new(
+                pill_id,
+                Rectangle::new((1500, 305).into(), (260, 77).into()),
+                Draw::Solid([0.0; 4]),
+            ),
+            OutputElement::new(bg_id, whole, Draw::Solid([0.1, 0.2, 0.3, 1.0])),
+        ];
+        glaze_all(
+            &mut renderer,
+            (&Target::SDR, whole, scale),
+            vec![Found {
+                index: 0,
+                behind: 1,
+                glass: Glass {
+                    shapes: Vec::new(),
+                    contrast: Contrast::Dark,
+                    frost: 3,
+                    bends: true,
+                },
+                placed: vec![Placed {
+                    rect: Rectangle::new((1500.0, 305.0).into(), (260.0, 77.0).into()),
+                    radii: [38.5; 4],
+                    opacity: 1.0,
+                    fade: 0.0,
+                    scale,
+                    at_edge: [false; 4],
+                }],
+                room: None,
+                within: Some(win_rect),
+            }],
+            ([0.0, 0.0, 0.0, 1.0], optics),
+            None,
+            &mut panes,
+            &mut elements,
+        );
+        let pill_area = panes.surfaces[&pill_id].backdrop.area;
+        assert!(
+            pill_area.size.w <= 400 && pill_area.size.h <= 176,
+            "floating inward-bent pill backdrop should omit inward bend_reach and initial SLACK: got {:?}",
+            pill_area.size
+        );
+
+        let header_id = Id::new();
+        let mut header_panes = Panes::default();
+        let mut header_elements = vec![
+            OutputElement::new(
+                header_id,
+                Rectangle::new((965, 287).into(), (1350, 105).into()),
+                Draw::Solid([0.0; 4]),
+            ),
+            OutputElement::new(bg_id, whole, Draw::Solid([0.1, 0.2, 0.3, 1.0])),
+        ];
+        glaze_all(
+            &mut renderer,
+            (&Target::SDR, whole, scale),
+            vec![Found {
+                index: 0,
+                behind: 1,
+                glass: Glass {
+                    shapes: Vec::new(),
+                    contrast: Contrast::Dark,
+                    frost: 3,
+                    bends: true,
+                },
+                placed: vec![Placed {
+                    rect: Rectangle::new((965.0, 287.0).into(), (1350.0, 105.0).into()),
+                    radii: [0.0; 4],
+                    opacity: 1.0,
+                    fade: 0.0,
+                    scale,
+                    at_edge: [true, true, false, true],
+                }],
+                room: None,
+                within: Some(page_rect),
+            }],
+            ([0.0, 0.0, 0.0, 1.0], optics),
+            None,
+            &mut header_panes,
+            &mut header_elements,
+        );
+        let header_area = header_panes.surfaces[&header_id].backdrop.area;
+        assert!(
+            header_area.size.w <= 1350 && header_area.size.h <= 176,
+            "docked header backdrop should stay tight on bottom and omit initial SLACK: got {:?}",
+            header_area.size
+        );
+    }
+
+    #[test]
+    fn static_behind_window_sidebar_skips_reblur_when_adjacent_page_scrolls() {
+        use crate::scene::Draw;
+
+        let mut renderer = renderer::open_test_software();
+        let whole = Rectangle::from_size((1280, 720).into());
+        let win_rect = Rectangle::new((100, 60).into(), (1000, 600).into());
+        let sidebar_rect = Rectangle::new((108, 68).into(), (240, 584).into());
+        let pill_rect = Rectangle::new((600, 76).into(), (180, 44).into());
+        let optics = Optics::default();
+
+        let sidebar_id = Id::new();
+        let pill_id = Id::new();
+        let card_id = Id::new();
+        let floor_id = Id::new();
+        let wallpaper_id = Id::new();
+        let mut panes = Panes::default();
+
+        let run_frame = |renderer: &mut Renderer, panes: &mut Panes, card_y: i32| {
+            let mut elements = vec![
+                OutputElement::new(sidebar_id, sidebar_rect, Draw::Solid([0.0; 4])),
+                OutputElement::new(pill_id, pill_rect, Draw::Solid([0.0; 4])),
+                OutputElement::new(
+                    card_id,
+                    Rectangle::new((420, card_y).into(), (600, 200).into()),
+                    Draw::Solid([0.8, 0.4, 0.2, 1.0]),
+                ),
+                OutputElement::new(floor_id, win_rect, Draw::Solid([0.12, 0.12, 0.14, 1.0])),
+                OutputElement::new(wallpaper_id, whole, Draw::Solid([0.05, 0.34, 0.38, 1.0])),
+            ];
+            let found = vec![
+                Found {
+                    index: 0,
+                    behind: 4, // behind_window -> starts below floor (wallpaper only)
+                    glass: Glass {
+                        shapes: Vec::new(),
+                        contrast: Contrast::Dark,
+                        frost: 3,
+                        bends: true,
+                    },
+                    placed: vec![Placed {
+                        rect: sidebar_rect.to_f64(),
+                        radii: [12.0; 4],
+                        opacity: 1.0,
+                        fade: 0.0,
+                        scale: 1.0,
+                        at_edge: [false; 4],
+                    }],
+                    room: None,
+                    within: Some(win_rect),
+                },
+                Found {
+                    index: 1,
+                    behind: 2, // inside window -> over scrolling card
+                    glass: Glass {
+                        shapes: Vec::new(),
+                        contrast: Contrast::Dark,
+                        frost: 3,
+                        bends: true,
+                    },
+                    placed: vec![Placed {
+                        rect: pill_rect.to_f64(),
+                        radii: [22.0; 4],
+                        opacity: 1.0,
+                        fade: 0.0,
+                        scale: 1.0,
+                        at_edge: [false; 4],
+                    }],
+                    room: None,
+                    within: Some(win_rect),
+                },
+            ];
+            glaze_all(
+                renderer,
+                (&Target::SDR, whole, 1.0),
+                found,
+                ([0.0, 0.0, 0.0, 1.0], optics),
+                None,
+                panes,
+                &mut elements,
+            );
+        };
+
+        run_frame(&mut renderer, &mut panes, 80);
+        let sidebar_gen_1 = panes.surfaces[&sidebar_id].backdrop.history.count();
+        let pill_gen_1 = panes.surfaces[&pill_id].backdrop.history.count();
+
+        run_frame(&mut renderer, &mut panes, 100);
+        let sidebar_gen_2 = panes.surfaces[&sidebar_id].backdrop.history.count();
+        let pill_gen_2 = panes.surfaces[&pill_id].backdrop.history.count();
+
+        assert_eq!(
+            sidebar_gen_1, sidebar_gen_2,
+            "static behind_window floating sidebar must not re-blur when adjacent page scrolls"
+        );
+        assert!(
+            pill_gen_2 > pill_gen_1,
+            "floating toolbar pill over scrolling card must re-blur"
+        );
+    }
+
+    #[test]
+    fn outward_bend_preserves_outward_reach_on_unattached_edges_only() {
+        let shape = Placed {
+            rect: Rectangle::new((200.0, 200.0).into(), (400.0, 100.0).into()),
+            radii: [0.0; 4],
+            opacity: 1.0,
+            fade: 0.0,
+            scale: 1.75,
+            at_edge: [true, false, false, true],
+        };
+        let outward = outward_sample(&shape, 0.5, Bend::Outward);
+        let reach_out = shape.bend_reach(0.5, Bend::Outward);
+        assert_eq!(outward, [0, reach_out, reach_out, 0]);
+
+        let inward = outward_sample(&shape, 0.5, Bend::Inward);
+        assert_eq!(inward, [0, 9, 9, 0]);
+        assert!(inward[2] < shape.bend_reach(0.5, Bend::Inward));
+    }
+
+    fn loupe_glass_scene(
+        whole: Rectangle<i32, Physical>,
+        top_rect: Rectangle<i32, Physical>,
+        dock_rect: Rectangle<i32, Physical>,
+        [top_id, dock_id, bg_id]: [Id; 3],
+        bg_color: [f32; 4],
+    ) -> (Vec<Found>, Vec<OutputElement>) {
+        let pane_glass = || Glass {
+            shapes: Vec::new(),
+            contrast: Contrast::Dark,
+            frost: 3,
+            bends: true,
+        };
+        let found = vec![
+            Found {
+                index: 0,
+                behind: 2,
+                glass: pane_glass(),
+                placed: vec![Placed {
+                    rect: top_rect.to_f64(),
+                    radii: [0.0; 4],
+                    opacity: 1.0,
+                    fade: 0.0,
+                    scale: 1.75,
+                    at_edge: [true, true, false, true],
+                }],
+                room: None,
+                within: None,
+            },
+            Found {
+                index: 1,
+                behind: 2,
+                glass: pane_glass(),
+                placed: vec![Placed {
+                    rect: dock_rect.to_f64(),
+                    radii: [42.0; 4],
+                    opacity: 1.0,
+                    fade: 0.0,
+                    scale: 1.75,
+                    at_edge: [false; 4],
+                }],
+                room: None,
+                within: None,
+            },
+        ];
+        let elements = vec![
+            OutputElement::new(top_id, top_rect, Draw::Solid([0.0; 4])),
+            OutputElement::new(dock_id, dock_rect, Draw::Solid([0.0; 4])),
+            OutputElement::new(bg_id, whole, Draw::Solid(bg_color)),
+        ];
+        (found, elements)
+    }
+
+    #[test]
+    fn magnified_view_culls_off_viewport_glass_and_caches_baked_pane_texture() {
+        let mut renderer = renderer::open_test_software();
+        let whole = Rectangle::from_size((2880, 1800).into());
+        let top_rect = Rectangle::new((0, 0).into(), (2880, 48).into());
+        let dock_rect = Rectangle::new((890, 1620).into(), (1100, 130).into());
+        let optics = Optics::default();
+        let ids = [Id::new(), Id::new(), Id::new()];
+        let [top_id, dock_id, _] = ids;
+        let bg = [0.05, 0.34, 0.38, 1.0];
+        let mut panes = Panes::default();
+
+        // Warm 1x frame so both top panel and dock have cached backdrops.
+        let (found, mut elements) = loupe_glass_scene(whole, top_rect, dock_rect, ids, bg);
+        glaze_all(
+            &mut renderer,
+            (&Target::SDR, whole, 1.75),
+            found,
+            ([0.0, 0.0, 0.0, 1.0], optics),
+            None,
+            &mut panes,
+            &mut elements,
+        );
+        let top_gen_before = panes.surfaces[&top_id].backdrop.history.count();
+
+        // Zoom 3.8x over the dock only.
+        let zoom_a = View::normalized(Point::from((900.0, 1320.0)), 3.8, whole.size);
+        let (found, mut elements) = loupe_glass_scene(whole, top_rect, dock_rect, ids, bg);
+        glaze_all(
+            &mut renderer,
+            (&Target::SDR, whole, 1.75),
+            found,
+            ([0.0, 0.0, 0.0, 1.0], optics),
+            zoom_a,
+            &mut panes,
+            &mut elements,
+        );
+        assert!(panes.surfaces.contains_key(&top_id));
+        assert_eq!(
+            panes.surfaces[&top_id].backdrop.history.count(),
+            top_gen_before
+        );
+        let dock_baked_el = elements
+            .iter()
+            .find(|el| el.geometry == dock_rect && matches!(el.draw, Draw::Texture(_)))
+            .expect("magnified dock must emit cached 1x texture element");
+        assert!(
+            !dock_baked_el.opaque.is_empty(),
+            "opaque interior preserved for culling behind baked glass"
+        );
+        assert!(
+            elements
+                .iter()
+                .all(|el| !matches!(el.draw, Draw::Effect { .. })),
+            "magnified pass must not invoke glass::SHADER per magnified fragment"
+        );
+        let bake_count_1 = panes.surfaces[&dock_id].baked[0]
+            .as_ref()
+            .expect("baked slot")
+            .history
+            .count();
+
+        // Pan 4 px over static dock: cached baked texture is reused with zero re-bake.
+        let zoom_b = View::normalized(Point::from((904.0, 1320.0)), 3.8, whole.size);
+        let (found, mut elements) = loupe_glass_scene(whole, top_rect, dock_rect, ids, bg);
+        glaze_all(
+            &mut renderer,
+            (&Target::SDR, whole, 1.75),
+            found,
+            ([0.0, 0.0, 0.0, 1.0], optics),
+            zoom_b,
+            &mut panes,
+            &mut elements,
+        );
+        let bake_count_2 = panes.surfaces[&dock_id].baked[0]
+            .as_ref()
+            .expect("baked slot")
+            .history
+            .count();
+        assert_eq!(
+            bake_count_1, bake_count_2,
+            "panning over static glass must reuse baked texture without re-baking"
+        );
+
+        // Reset back to 1.0x: baked textures are freed and live shader panes return.
+        let (found, mut elements) = loupe_glass_scene(whole, top_rect, dock_rect, ids, bg);
+        glaze_all(
+            &mut renderer,
+            (&Target::SDR, whole, 1.75),
+            found,
+            ([0.0, 0.0, 0.0, 1.0], optics),
+            None,
+            &mut panes,
+            &mut elements,
+        );
+        assert!(
+            panes.surfaces[&dock_id].baked.is_empty(),
+            "returning to 1.0x must release cached baked glass textures"
+        );
+        assert!(
+            elements
+                .iter()
+                .any(|el| matches!(el.draw, Draw::Effect { .. })),
+            "1.0x rendering restores direct glass shader elements"
         );
     }
 }

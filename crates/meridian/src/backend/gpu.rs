@@ -969,6 +969,11 @@ impl Gpu {
                 room: panel.room,
             }))
             .collect();
+        let loupe_view = shell
+            .text_loupe_view(output, now)
+            .is_none()
+            .then(|| shell.loupe_view(output, now))
+            .flatten();
         let before = painted.elements.len();
         glass::frost(
             &mut self.renderer,
@@ -977,6 +982,7 @@ impl Gpu {
             &pictured,
             clear,
             shell.desktop.glass_optics,
+            loupe_view,
             panes,
             &mut painted.elements,
         );
