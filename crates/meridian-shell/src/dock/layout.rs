@@ -85,10 +85,20 @@ pub(super) struct Span {
 pub(super) fn lay_out(pieces: &[Piece], sizing: &Sizing, span: Span) -> Laid {
     let rest = sizing.rest();
     // A gap is as wide as the first icon at rest.
-    let gap_width = pieces
-        .iter()
-        .find(|piece| !piece.fixed)
-        .map_or(0.0, |piece| piece.width * rest + SPACING);
+    let gap_width = first_gap_width(pieces, rest);
+    if !span.whole {
+        return lay_out_centered(pieces, sizing, span, rest, gap_width);
+    }
+    lay_out_whole(pieces, sizing, span, rest, gap_width)
+}
+
+fn lay_out_centered(
+    pieces: &[Piece],
+    sizing: &Sizing,
+    span: Span,
+    rest: f32,
+    gap_width: f32,
+) -> Laid {
     let mut laid = Laid {
         slots: Vec::with_capacity(pieces.len()),
         rest_width: 0.0,
@@ -97,90 +107,307 @@ pub(super) fn lay_out(pieces: &[Piece], sizing: &Sizing, span: Span) -> Laid {
         trailing_gap: gap_width * sizing.trailing,
         widest: 0.0,
     };
-    let runs: Vec<Range<usize>> = if span.whole {
-        lanes(pieces)
-    } else {
-        std::iter::once(0..pieces.len()).collect()
-    };
     let mut tallest: f32 = 0.0;
-    let mut widths = Vec::with_capacity(runs.len());
-    for run in &runs {
-        let mut width = 0.0;
-        for (at, piece) in pieces[run.clone()].iter().enumerate() {
-            let scale = if piece.fixed {
-                piece.room
-            } else {
-                tallest = tallest.max(piece.height);
-                laid.widest = laid.widest.max(piece.width);
-                rest * piece.room
-            };
-            if at > 0 {
-                width += SPACING * piece.room;
-            }
-            let gap = gap_width * piece.gap;
-            let after = gap_width * piece.after;
-            width += gap;
-            laid.slots.push(Slot {
-                x: width,
-                scale,
-                gap,
-                after,
-            });
-            width += piece.width * scale + after;
-        }
-        widths.push(width);
-    }
-    if let Some(last) = widths.last_mut() {
-        *last += laid.trailing_gap;
-    }
-    let between = SPACING * runs.len().saturating_sub(1) as f32;
-    laid.rest_width = (widths.iter().sum::<f32>() + between).max(sizing.icon);
+    let width = measure_run(
+        pieces,
+        rest,
+        gap_width,
+        &mut laid.slots,
+        &mut tallest,
+        &mut laid.widest,
+    ) + laid.trailing_gap;
+    laid.rest_width = width.max(sizing.icon);
     laid.rest_height = (tallest * rest).ceil();
     // Room for an icon grown under the pointer to leap too.
     laid.headroom = tallest - laid.rest_height + sizing.bounce;
-    // With nothing pinned or open, or the one icon there dragged away, the
-    // plate stays an icon's size, for apps to be dropped on.
     if laid.slots.is_empty() {
         laid.rest_height = sizing.icon;
     }
-    let lefts = if span.whole {
-        place_lanes(pieces, &runs, &widths, span)
-    } else {
-        widths[0] = laid.rest_width;
-        vec![f32::midpoint(span.start, span.end) - laid.rest_width / 2.0]
+    let left = f32::midpoint(span.start, span.end) - laid.rest_width / 2.0;
+    if let Some(pointer) = sizing.pointer
+        && rest < sizing.grown
+    {
+        magnify(
+            &mut laid.slots,
+            pieces,
+            sizing,
+            pointer - left,
+            laid.rest_width,
+        );
+    }
+    for slot in &mut laid.slots {
+        slot.x += left;
+    }
+    laid
+}
+
+fn lay_out_whole(pieces: &[Piece], sizing: &Sizing, span: Span, rest: f32, gap_width: f32) -> Laid {
+    let mut laid = Laid {
+        slots: Vec::with_capacity(pieces.len()),
+        rest_width: 0.0,
+        rest_height: 0.0,
+        headroom: 0.0,
+        trailing_gap: gap_width * sizing.trailing,
+        widest: 0.0,
     };
+    let mut tallest: f32 = 0.0;
+    let runs = LaneRuns::of(pieces);
+    let mut widths = LaneValues::default();
+    for run in runs.as_slice() {
+        let width = measure_run(
+            &pieces[run.clone()],
+            rest,
+            gap_width,
+            &mut laid.slots,
+            &mut tallest,
+            &mut laid.widest,
+        );
+        widths.push(width);
+    }
+    if let Some(last) = widths.as_mut_slice().last_mut() {
+        *last += laid.trailing_gap;
+    }
+    let between = SPACING * runs.len().saturating_sub(1) as f32;
+    laid.rest_width = (widths.as_slice().iter().sum::<f32>() + between).max(sizing.icon);
+    laid.rest_height = (tallest * rest).ceil();
+    laid.headroom = tallest - laid.rest_height + sizing.bounce;
+    if laid.slots.is_empty() {
+        laid.rest_height = sizing.icon;
+    }
+    let lefts = place_lanes(pieces, runs.as_slice(), widths.as_slice(), span);
     let reach_margin = REACH * laid.widest * rest;
-    for ((run, left), width) in runs.iter().zip(lefts).zip(widths) {
+    for ((run, &left), &width) in runs
+        .as_slice()
+        .iter()
+        .zip(lefts.as_slice())
+        .zip(widths.as_slice())
+    {
         let (slots, pieces) = (&mut laid.slots[run.clone()], &pieces[run.clone()]);
         if let Some(pointer) = sizing.pointer
             && rest < sizing.grown
-            && (!span.whole
-                || (left - reach_margin..=left + width + reach_margin).contains(&pointer))
+            && (left - reach_margin..=left + width + reach_margin).contains(&pointer)
         {
             magnify(slots, pieces, sizing, pointer - left, width);
         }
         for slot in slots.iter_mut() {
             slot.x += left;
         }
-        if span.whole {
-            keep_within(slots, pieces, span);
-        }
+        keep_within(slots, pieces, span);
     }
     laid
 }
 
-fn lanes(pieces: &[Piece]) -> Vec<Range<usize>> {
-    let mut runs: Vec<Range<usize>> = Vec::new();
-    for (at, piece) in pieces.iter().enumerate() {
-        match runs.last_mut() {
-            Some(run) if pieces[run.start].lane == piece.lane => run.end = at + 1,
-            _ => runs.push(at..at + 1),
-        }
+/// Whether a pointer at `pointer` falls within magnification reach of any
+/// lane run when spanning the whole edge.
+pub(super) fn pointer_in_reach(
+    pieces: &[Piece],
+    sizing: &Sizing,
+    span: Span,
+    pointer: f32,
+) -> bool {
+    let rest = sizing.rest();
+    if rest >= sizing.grown || pieces.is_empty() {
+        return false;
     }
-    runs
+    if !span.whole {
+        return true;
+    }
+    let gap_width = first_gap_width(pieces, rest);
+    let runs = LaneRuns::of(pieces);
+    let mut widths = LaneValues::default();
+    let mut widest: f32 = 0.0;
+    for run in runs.as_slice() {
+        let width = measure_run_width(&pieces[run.clone()], rest, gap_width, &mut widest);
+        widths.push(width);
+    }
+    if let Some(last) = widths.as_mut_slice().last_mut() {
+        *last += gap_width * sizing.trailing;
+    }
+    let lefts = place_lanes(pieces, runs.as_slice(), widths.as_slice(), span);
+    let reach_margin = REACH * widest * rest;
+    lefts
+        .as_slice()
+        .iter()
+        .zip(widths.as_slice())
+        .any(|(&left, &width)| {
+            (left - reach_margin..=left + width + reach_margin).contains(&pointer)
+        })
 }
 
-fn place_lanes(pieces: &[Piece], runs: &[Range<usize>], widths: &[f32], span: Span) -> Vec<f32> {
+fn first_gap_width(pieces: &[Piece], rest: f32) -> f32 {
+    pieces
+        .iter()
+        .find(|piece| !piece.fixed)
+        .map_or(0.0, |piece| piece.width * rest + SPACING)
+}
+
+fn measure_run(
+    pieces: &[Piece],
+    rest: f32,
+    gap_width: f32,
+    slots: &mut Vec<Slot>,
+    tallest: &mut f32,
+    widest: &mut f32,
+) -> f32 {
+    let mut width = 0.0;
+    for (at, piece) in pieces.iter().enumerate() {
+        let scale = if piece.fixed {
+            piece.room
+        } else {
+            *tallest = tallest.max(piece.height);
+            *widest = widest.max(piece.width);
+            rest * piece.room
+        };
+        if at > 0 {
+            width += SPACING * piece.room;
+        }
+        let gap = gap_width * piece.gap;
+        let after = gap_width * piece.after;
+        width += gap;
+        slots.push(Slot {
+            x: width,
+            scale,
+            gap,
+            after,
+        });
+        width += piece.width * scale + after;
+    }
+    width
+}
+
+fn measure_run_width(pieces: &[Piece], rest: f32, gap_width: f32, widest: &mut f32) -> f32 {
+    let mut width = 0.0;
+    for (at, piece) in pieces.iter().enumerate() {
+        let scale = if piece.fixed {
+            piece.room
+        } else {
+            *widest = widest.max(piece.width);
+            rest * piece.room
+        };
+        if at > 0 {
+            width += SPACING * piece.room;
+        }
+        width += gap_width * piece.gap + piece.width * scale + gap_width * piece.after;
+    }
+    width
+}
+
+/// Inline storage for the usual 1-3 dock lanes (`Start`, `Center`, `End`),
+/// spilling to the heap only when lanes interleave more than 3 runs.
+enum LaneRuns {
+    Inline {
+        items: [Range<usize>; 3],
+        len: usize,
+    },
+    Heap(Vec<Range<usize>>),
+}
+
+impl LaneRuns {
+    fn of(pieces: &[Piece]) -> Self {
+        let mut runs = Self::Inline {
+            items: [0..0, 0..0, 0..0],
+            len: 0,
+        };
+        for (at, piece) in pieces.iter().enumerate() {
+            let matches_last = runs
+                .last_mut()
+                .is_some_and(|run| pieces[run.start].lane == piece.lane);
+            if matches_last {
+                if let Some(run) = runs.last_mut() {
+                    run.end = at + 1;
+                }
+            } else {
+                runs.push(at..at + 1);
+            }
+        }
+        runs
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Inline { len, .. } => *len,
+            Self::Heap(vec) => vec.len(),
+        }
+    }
+
+    fn as_slice(&self) -> &[Range<usize>] {
+        match self {
+            Self::Inline { items, len } => &items[..*len],
+            Self::Heap(vec) => vec.as_slice(),
+        }
+    }
+
+    fn last_mut(&mut self) -> Option<&mut Range<usize>> {
+        match self {
+            Self::Inline { items, len } => (*len > 0).then(|| &mut items[*len - 1]),
+            Self::Heap(vec) => vec.last_mut(),
+        }
+    }
+
+    fn push(&mut self, run: Range<usize>) {
+        match self {
+            Self::Inline { items, len } if *len < items.len() => {
+                items[*len] = run;
+                *len += 1;
+            }
+            Self::Inline { items, len } => {
+                let mut vec = Vec::with_capacity(*len + 1);
+                vec.extend(items[..*len].iter().cloned());
+                vec.push(run);
+                *self = Self::Heap(vec);
+            }
+            Self::Heap(vec) => vec.push(run),
+        }
+    }
+}
+
+enum LaneValues {
+    Inline { items: [f32; 3], len: usize },
+    Heap(Vec<f32>),
+}
+
+impl Default for LaneValues {
+    fn default() -> Self {
+        Self::Inline {
+            items: [0.0; 3],
+            len: 0,
+        }
+    }
+}
+
+impl LaneValues {
+    fn as_slice(&self) -> &[f32] {
+        match self {
+            Self::Inline { items, len } => &items[..*len],
+            Self::Heap(vec) => vec.as_slice(),
+        }
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [f32] {
+        match self {
+            Self::Inline { items, len } => &mut items[..*len],
+            Self::Heap(vec) => vec.as_mut_slice(),
+        }
+    }
+
+    fn push(&mut self, value: f32) {
+        match self {
+            Self::Inline { items, len } if *len < items.len() => {
+                items[*len] = value;
+                *len += 1;
+            }
+            Self::Inline { items, len } => {
+                let mut vec = Vec::with_capacity(*len + 1);
+                vec.extend_from_slice(&items[..*len]);
+                vec.push(value);
+                *self = Self::Heap(vec);
+            }
+            Self::Heap(vec) => vec.push(value),
+        }
+    }
+}
+
+fn place_lanes(pieces: &[Piece], runs: &[Range<usize>], widths: &[f32], span: Span) -> LaneValues {
     let width_of = |lane: Lane| {
         runs.iter()
             .zip(widths)
@@ -190,16 +417,18 @@ fn place_lanes(pieces: &[Piece], runs: &[Range<usize>], widths: &[f32], span: Sp
     let after_start =
         width_of(Lane::Start).map_or(span.start, |width| span.start + width + SPACING);
     let before_end = width_of(Lane::End).map_or(span.end, |width| span.end - width - SPACING);
-    runs.iter()
-        .zip(widths)
-        .map(|(run, width)| match pieces[run.start].lane {
+    let mut lefts = LaneValues::default();
+    for (run, width) in runs.iter().zip(widths) {
+        let left = match pieces[run.start].lane {
             Lane::Start => span.start,
             Lane::End => span.end - width,
             Lane::Center => (f32::midpoint(span.start, span.end) - width / 2.0)
                 .min(before_end - width)
                 .max(after_start),
-        })
-        .collect()
+        };
+        lefts.push(left);
+    }
+    lefts
 }
 
 fn keep_within(slots: &mut [Slot], pieces: &[Piece], span: Span) {
@@ -281,20 +510,23 @@ fn magnify(slots: &mut [Slot], pieces: &[Piece], sizing: &Sizing, pointer: f32, 
     }
 }
 
+/// Maximum plate width from an already laid-out single-run dock.
+pub(super) fn wanted_width_of(laid: &Laid, sizing: &Sizing) -> f32 {
+    let spread = (REACH + 1.0) * (sizing.grown - sizing.rest()) * laid.widest;
+    (laid.rest_width + 2.0 * spread).ceil() + 2.0 * PLATE_PADDING
+}
+
 /// How wide the plate gets at most, whichever end the pointer is at, so
 /// that growing icons never resizes the row.
 pub(super) fn wanted_width(pieces: &[Piece], sizing: &Sizing) -> f32 {
-    let laid = lay_out(
-        pieces,
-        sizing,
-        Span {
-            start: 0.0,
-            end: 0.0,
-            whole: false,
-        },
-    );
-    let spread = (REACH + 1.0) * (sizing.grown - sizing.rest()) * laid.widest;
-    (laid.rest_width + 2.0 * spread).ceil() + 2.0 * PLATE_PADDING
+    let rest = sizing.rest();
+    let gap_width = first_gap_width(pieces, rest);
+    let mut widest: f32 = 0.0;
+    let width =
+        measure_run_width(pieces, rest, gap_width, &mut widest) + gap_width * sizing.trailing;
+    let rest_width = width.max(sizing.icon);
+    let spread = (REACH + 1.0) * (sizing.grown - rest) * widest;
+    (rest_width + 2.0 * spread).ceil() + 2.0 * PLATE_PADDING
 }
 
 pub(super) fn fit_into(pieces: &[Piece], sizing: &Sizing, width: f32) -> (f32, f32) {
@@ -666,5 +898,91 @@ mod tests {
             (with.slots[1].after - 58.0).abs() < 1e-3,
             "slot.after must carry full gap width"
         );
+    }
+
+    #[test]
+    fn wanted_width_matches_laid_and_pointer_in_reach_skips_empty_bar_gaps() {
+        let big = Piece {
+            width: 112.0,
+            height: 120.0,
+            ..icon()
+        };
+        let pieces = [
+            Piece {
+                lane: Lane::Start,
+                ..big
+            },
+            Piece {
+                lane: Lane::Center,
+                ..big
+            },
+            Piece {
+                lane: Lane::Center,
+                ..big
+            },
+            Piece {
+                lane: Lane::End,
+                ..big
+            },
+        ];
+        let base = Sizing {
+            image: 96.0,
+            trailing: 0.5,
+            ..sizing()
+        };
+        let centered = lay_out(&pieces, &base, across(1920.0));
+        assert!((wanted_width(&pieces, &base) - wanted_width_of(&centered, &base)).abs() < 1e-3);
+
+        let whole = Span {
+            start: 12.0,
+            end: 1908.0,
+            whole: true,
+        };
+        let resting = lay_out(&pieces, &base, whole);
+        // Empty gap between Start (~12..68) and Center (~900..1016): pointer at 500 is out of reach.
+        assert!(!pointer_in_reach(&pieces, &base, whole, 500.0));
+        let in_gap = lay_out(
+            &pieces,
+            &Sizing {
+                pointer: Some(500.0),
+                ..base
+            },
+            whole,
+        );
+        assert_eq!(in_gap.slots, resting.slots);
+
+        // Pointer over Center lane is within reach and magnifies icons.
+        assert!(pointer_in_reach(&pieces, &base, whole, 960.0));
+        let over_center = lay_out(
+            &pieces,
+            &Sizing {
+                pointer: Some(960.0),
+                ..base
+            },
+            whole,
+        );
+        assert!(over_center.slots[1].scale > base.rest());
+
+        // More than 3 interleaved runs spill cleanly from inline storage to heap.
+        let interleaved = [
+            Piece {
+                lane: Lane::Start,
+                ..big
+            },
+            Piece {
+                lane: Lane::Center,
+                ..big
+            },
+            Piece {
+                lane: Lane::Start,
+                ..big
+            },
+            Piece {
+                lane: Lane::End,
+                ..big
+            },
+        ];
+        let spilled = lay_out(&interleaved, &base, whole);
+        assert_eq!(spilled.slots.len(), 4);
     }
 }

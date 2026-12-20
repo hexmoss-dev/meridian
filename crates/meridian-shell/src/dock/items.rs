@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use meridian_toolkit::{
     Align, Image, Insets, Paint, Spring, View, WidgetAccess, WidgetLayout, WidgetLook,
-    WidgetMotion, canvas::Filter, column, empty, image, label, overlay, paint, row, spinner,
+    WidgetMotion, canvas::Filter, column, empty, image, label, memo, overlay, paint, row, spinner,
     style::Tier, surface::WidgetMaterial,
 };
 
@@ -159,8 +159,24 @@ impl Item {
         (image_size, factor): (f32, f32),
         edge: Edge,
     ) -> View<M> {
-        let shown = self.shown(image_size);
-        self.framed(factor, edge, shown)
+        memo(
+            ContentKey {
+                kind: self.kind,
+                face: self.face.clone(),
+                badge: self.badge.clone(),
+                picture: self.picture.clone(),
+                gauge: self.gauge,
+                running: self.running,
+                focused: self.focused,
+                attention: self.attention,
+                dimmed: self.dimmed,
+                spinning: self.spinning,
+                image_size_bits: image_size.to_bits(),
+                factor_bits: factor.to_bits(),
+                edge,
+            },
+            build_item_content,
+        )
     }
 
     /// `view` as screen readers are told of it: by what they call it, its
@@ -181,34 +197,19 @@ impl Item {
     /// the bottom turned a quarter, so that what is in it is as far from
     /// the edge as there.
     pub(super) fn framed<M: 'static>(&self, factor: f32, edge: Edge, shown: View<M>) -> View<M> {
-        let (away, beside, toward) = (ABOVE * factor, BESIDE * factor, BELOW * factor);
-        let dot = self.dot(factor, edge);
-        match edge {
-            Edge::Left => row![dot, shown]
-                .margin(Insets {
-                    top: beside,
-                    right: away,
-                    bottom: beside,
-                    left: toward,
-                })
-                .into(),
-            Edge::Right => row![shown, dot]
-                .margin(Insets {
-                    top: beside,
-                    right: toward,
-                    bottom: beside,
-                    left: away,
-                })
-                .into(),
-            Edge::Top | Edge::Bottom => column![shown, dot]
-                .margin(Insets {
-                    top: away,
-                    right: beside,
-                    bottom: toward,
-                    left: beside,
-                })
-                .into(),
-        }
+        framed_with_dot(
+            dot_view(
+                self.kind,
+                self.running,
+                self.focused,
+                self.attention,
+                factor,
+                edge,
+            ),
+            factor,
+            edge,
+            shown,
+        )
     }
 
     /// Where it shows the windows it stands for, from its corner, its
@@ -229,138 +230,206 @@ impl Item {
             _ => (x, y, size, size),
         }
     }
+}
 
-    fn shown<M: 'static>(&self, size: f32) -> View<M> {
-        match (&self.picture, self.kind) {
-            (Some(picture), Kind::Minimized) => self.shown_minimized(picture, size),
-            (_, Kind::Launcher) => {
-                let symbolic =
-                    matches!(&self.face, Face::Named(name) if name.ends_with("-symbolic"));
-                let drawn = if symbolic { size * GLYPH_SIZE } else { size };
-                overlay![self.face.view(drawn).align(Align::Center, Align::Center)]
-                    .min_size(size, size)
-                    .into()
-            }
-            _ => self.shown_icon(size),
-        }
+#[derive(Clone, PartialEq)]
+struct ContentKey {
+    kind: Kind,
+    face: Face,
+    badge: Option<Face>,
+    picture: Option<Image>,
+    gauge: Option<program::Gauge>,
+    running: bool,
+    focused: bool,
+    attention: bool,
+    dimmed: bool,
+    spinning: bool,
+    image_size_bits: u32,
+    factor_bits: u32,
+    edge: Edge,
+}
+
+fn build_item_content<M: 'static>(key: &ContentKey) -> View<M> {
+    let image_size = f32::from_bits(key.image_size_bits);
+    let factor = f32::from_bits(key.factor_bits);
+    let shown = shown_content(key, image_size);
+    let dot = dot_view(
+        key.kind,
+        key.running,
+        key.focused,
+        key.attention,
+        factor,
+        key.edge,
+    );
+    framed_with_dot(dot, factor, key.edge, shown)
+}
+
+fn framed_with_dot<M: 'static>(dot: View<M>, factor: f32, edge: Edge, shown: View<M>) -> View<M> {
+    let (away, beside, toward) = (ABOVE * factor, BESIDE * factor, BELOW * factor);
+    match edge {
+        Edge::Left => row![dot, shown]
+            .margin(Insets {
+                top: beside,
+                right: away,
+                bottom: beside,
+                left: toward,
+            })
+            .into(),
+        Edge::Right => row![shown, dot]
+            .margin(Insets {
+                top: beside,
+                right: toward,
+                bottom: beside,
+                left: away,
+            })
+            .into(),
+        Edge::Top | Edge::Bottom => column![shown, dot]
+            .margin(Insets {
+                top: away,
+                right: beside,
+                bottom: toward,
+                left: beside,
+            })
+            .into(),
     }
+}
 
-    fn shown_minimized<M: 'static>(&self, picture: &Image, size: f32) -> View<M> {
-        let (shown_width, shown_height) = picture_size(picture, size);
-        let mut layers = vec![
-            image(picture)
-                .min_size(shown_width, shown_height)
-                .radius(shown_width.min(shown_height) * PICTURE_ROUNDING)
-                .clip()
-                .align(Align::Center, Align::Center),
-        ];
+fn shown_content<M: 'static>(key: &ContentKey, size: f32) -> View<M> {
+    match (&key.picture, key.kind) {
+        (Some(picture), Kind::Minimized) => shown_minimized(key, picture, size),
+        (_, Kind::Launcher) => {
+            let symbolic = matches!(&key.face, Face::Named(name) if name.ends_with("-symbolic"));
+            let drawn = if symbolic { size * GLYPH_SIZE } else { size };
+            overlay![key.face.view(drawn).align(Align::Center, Align::Center)]
+                .min_size(size, size)
+                .into()
+        }
+        _ => shown_icon(key, size),
+    }
+}
+
+fn shown_minimized<M: 'static>(key: &ContentKey, picture: &Image, size: f32) -> View<M> {
+    let (shown_width, shown_height) = picture_size(picture, size);
+    let mut layers = vec![
+        image(picture)
+            .min_size(shown_width, shown_height)
+            .radius(shown_width.min(shown_height) * PICTURE_ROUNDING)
+            .clip()
+            .align(Align::Center, Align::Center),
+    ];
+    layers.extend(
+        key.badge
+            .as_ref()
+            .map(|face| face.view(size * BADGE_SIZE).align(Align::End, Align::End)),
+    );
+    let view: View<M> = overlay(layers).min_size(size, size).into();
+    if key.dimmed {
+        view.filter(DIMMED_FILTER).opacity(DIMMED_OPACITY)
+    } else {
+        view
+    }
+}
+
+fn shown_icon<M: 'static>(key: &ContentKey, size: f32) -> View<M> {
+    let mut layers = vec![key.face.view(size)];
+    if !key.spinning {
         layers.extend(
-            self.badge
+            key.badge
                 .as_ref()
                 .map(|face| face.view(size * BADGE_SIZE).align(Align::End, Align::End)),
         );
-        let view: View<M> = overlay(layers).min_size(size, size).into();
-        if self.dimmed {
-            view.filter(DIMMED_FILTER).opacity(DIMMED_OPACITY)
-        } else {
-            view
-        }
     }
+    layers.extend(key.gauge.map(|gauge| {
+        program::gauge(gauge, size * GAUGE_WIDTH, size * GAUGE_HEIGHT)
+            .align(Align::Center, Align::End)
+    }));
+    let base: View<M> = overlay(layers).min_size(size, size).into();
+    let base = if key.dimmed {
+        base.filter(DIMMED_FILTER).opacity(DIMMED_OPACITY)
+    } else {
+        base
+    };
+    if key.spinning {
+        overlay![base, spinner_badge(size)]
+            .min_size(size, size)
+            .into()
+    } else {
+        base
+    }
+}
 
-    fn shown_icon<M: 'static>(&self, size: f32) -> View<M> {
-        let mut layers = vec![self.face.view(size)];
-        if !self.spinning {
-            layers.extend(
-                self.badge
-                    .as_ref()
-                    .map(|face| face.view(size * BADGE_SIZE).align(Align::End, Align::End)),
-            );
-        }
-        layers.extend(self.gauge.map(|gauge| {
-            program::gauge(gauge, size * GAUGE_WIDTH, size * GAUGE_HEIGHT)
-                .align(Align::Center, Align::End)
-        }));
-        let base: View<M> = overlay(layers).min_size(size, size).into();
-        let base = if self.dimmed {
-            base.filter(DIMMED_FILTER).opacity(DIMMED_OPACITY)
-        } else {
-            base
-        };
-        if self.spinning {
-            overlay![base, spinner_badge(size)]
-                .min_size(size, size)
+/// Short while its app runs, long while it is in use, in the accent
+/// while a window of it asks to be raised; not there otherwise.
+fn dot_view<M: 'static>(
+    kind: Kind,
+    running: bool,
+    focused: bool,
+    attention: bool,
+    factor: f32,
+    edge: Edge,
+) -> View<M> {
+    let running = running && kind != Kind::Minimized;
+    let long = running && focused;
+    let opacity = if attention || long {
+        1.0
+    } else if running {
+        DOT_RUNNING
+    } else {
+        0.0
+    };
+    let paint = if attention {
+        paint::ACCENT_TEXT
+    } else {
+        Paint::Foreground(1.0)
+    };
+    let (length, thick, gap) = (
+        if long { DOT_LONG } else { DOT } * factor,
+        DOT * factor,
+        DOT_ABOVE * factor,
+    );
+    let dot = empty()
+        .radius(thick / 2.0)
+        .background(paint)
+        .opacity(opacity)
+        .animate(Spring::QUICK);
+    // Along the edge, as long as the dots are at most, away from the
+    // icon by its gap.
+    match edge {
+        Edge::Left | Edge::Right => {
+            let (align, margin) = if edge == Edge::Left {
+                (
+                    Align::End,
+                    Insets {
+                        right: gap,
+                        ..Insets::default()
+                    },
+                )
+            } else {
+                (
+                    Align::Start,
+                    Insets {
+                        left: gap,
+                        ..Insets::default()
+                    },
+                )
+            };
+            overlay![dot.min_size(thick, length).align(align, Align::Center)]
+                .min_size(thick, DOT_LONG * factor)
+                .align(align, Align::Center)
+                .margin(margin)
                 .into()
-        } else {
-            base
         }
-    }
-
-    /// Short while its app runs, long while it is in use, in the accent
-    /// while a window of it asks to be raised; not there otherwise.
-    fn dot<M: 'static>(&self, factor: f32, edge: Edge) -> View<M> {
-        let running = self.running && self.kind != Kind::Minimized;
-        let long = running && self.focused;
-        let opacity = if self.attention || long {
-            1.0
-        } else if running {
-            DOT_RUNNING
-        } else {
-            0.0
-        };
-        let paint = if self.attention {
-            paint::ACCENT_TEXT
-        } else {
-            Paint::Foreground(1.0)
-        };
-        let (length, thick, gap) = (
-            if long { DOT_LONG } else { DOT } * factor,
-            DOT * factor,
-            DOT_ABOVE * factor,
-        );
-        let dot = empty()
-            .radius(thick / 2.0)
-            .background(paint)
-            .opacity(opacity)
-            .animate(Spring::QUICK);
-        // Along the edge, as long as the dots are at most, away from the
-        // icon by its gap.
-        match edge {
-            Edge::Left | Edge::Right => {
-                let (align, margin) = if edge == Edge::Left {
-                    (
-                        Align::End,
-                        Insets {
-                            right: gap,
-                            ..Insets::default()
-                        },
-                    )
-                } else {
-                    (
-                        Align::Start,
-                        Insets {
-                            left: gap,
-                            ..Insets::default()
-                        },
-                    )
-                };
-                overlay![dot.min_size(thick, length).align(align, Align::Center)]
-                    .min_size(thick, DOT_LONG * factor)
-                    .align(align, Align::Center)
-                    .margin(margin)
-                    .into()
-            }
-            Edge::Top | Edge::Bottom => overlay![
-                dot.min_size(length, thick)
-                    .align(Align::Center, Align::Start)
-            ]
-            .min_size(DOT_LONG * factor, thick)
-            .align(Align::Center, Align::Start)
-            .margin(Insets {
-                top: gap,
-                ..Insets::default()
-            })
-            .into(),
-        }
+        Edge::Top | Edge::Bottom => overlay![
+            dot.min_size(length, thick)
+                .align(Align::Center, Align::Start)
+        ]
+        .min_size(DOT_LONG * factor, thick)
+        .align(Align::Center, Align::Start)
+        .margin(Insets {
+            top: gap,
+            ..Insets::default()
+        })
+        .into(),
     }
 }
 

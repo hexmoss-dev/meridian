@@ -318,7 +318,7 @@ impl Row {
                 let (left, right) = self.plate_ends_of(pieces, laid);
                 return (left, 0.0, right - left, height);
             }
-            let span = layout::wanted_width(pieces, &self.sizing()).min(width);
+            let span = layout::wanted_width_of(laid, &self.sizing()).min(width);
             return ((width - span) / 2.0, 0.0, span, height);
         }
         let (left, right) = self.plate_ends_of(pieces, laid);
@@ -424,20 +424,16 @@ impl Row {
                 .popover_offset(gap_x, gap_y)
                 .on_popover_dismissed(Message::MenuClosed);
         }
-        let leaping = match item.launched {
-            Some(launched) => overlay![inner].bounce_toward(
+        let wrapped: View<Message> = match item.launched {
+            Some(launched) => overlay![overlay![inner].bounce_toward(
                 on.shift((0.0, -self.bounce_height())),
                 BOUNCE.as_secs_f32(),
                 launched.leaps.unwrap_or(0),
-            ),
-            None => overlay![inner],
+            )]
+            .into(),
+            None => overlay![inner].into(),
         };
-        let outer = on.place_scaled(
-            overlay![leaping].into(),
-            (slot.x, y),
-            (width, height),
-            scale,
-        );
+        let outer = on.place_scaled(wrapped, (slot.x, y), (width, height), scale);
         self.arriving(item, on, outer)
             .animate(moving)
             .key(&item.key)
