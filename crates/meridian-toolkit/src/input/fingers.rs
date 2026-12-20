@@ -418,7 +418,10 @@ impl Fingers {
         let (target, held) = (by == Finger::Pointer)
             .then(|| take_thumb(root, (x, y), told).or_else(|| band_under(root, (x, y))))
             .flatten()
-            .or_else(|| reading_fingers(root, (x, y), touch).map(|target| (target, Held::Touch)))
+            .or_else(|| {
+                reading_fingers(root, (x, y), touch)
+                    .map(|target| (target, Held::Touch { dragging: false }))
+            })
             .or_else(|| super::lens::scrub_down(root, (x, y), touch))
             .or_else(|| gesture(root, by, (x, y), (at, now)))?;
         let mut press = Press {
@@ -433,7 +436,7 @@ impl Fingers {
             felt: None,
             keys,
         };
-        if press.held == Held::Touch {
+        if matches!(press.held, Held::Touch { .. }) {
             touched(root, &press, Phase::Down, told);
             felt_touch(root, &mut press, Phase::Down, &mut self.felt);
         }

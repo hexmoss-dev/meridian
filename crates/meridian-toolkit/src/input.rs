@@ -78,7 +78,9 @@ const LATEST: Duration = Duration::from_micros(41_667);
 
 #[derive(Debug, Clone, PartialEq)]
 enum Held {
-    Touch,
+    Touch {
+        dragging: bool,
+    },
     Gesture {
         dragging: bool,
         done: bool,

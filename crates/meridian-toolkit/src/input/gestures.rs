@@ -17,7 +17,9 @@ use super::{
 use crate::{
     haptics::Haptic,
     tree::{BAR_REST, Node, Shown},
-    view::{Carries, Drag, DragPhase, DragPreview, Fellow, Finger, Handlers, Phase, Pinch, Touch},
+    view::{
+        Axis, Carries, Drag, DragPhase, DragPreview, Fellow, Finger, Handlers, Phase, Pinch, Touch,
+    },
 };
 
 pub(super) fn touched<M>(root: &Node<M>, press: &Press, phase: Phase, told: &mut Vec<M>) {
@@ -112,6 +114,54 @@ pub(super) fn dragged<M>(
     }
 }
 
+fn move_touch_or_scrub<M: Clone>(
+    root: &mut Node<M>,
+    press: &mut Press,
+    at: Instant,
+    now: Instant,
+    told: &mut Vec<M>,
+    felt: &mut Vec<Haptic>,
+) -> bool {
+    let dx = (press.at.0 - press.from.0).abs();
+    let dy = (press.at.1 - press.from.1).abs();
+    if let Held::Touch { dragging } = press.held {
+        if !dragging && matches!(press.by, Finger::Touch(_)) {
+            let in_vertical_scroll =
+                hit::scroller(root, press.target).is_some_and(|(_, axis)| axis == Axis::Down);
+            if in_vertical_scroll && dy > NEAR && dy > dx {
+                touched(root, press, Phase::Canceled, told);
+                if scroll_with(root, press, at, now) {
+                    return true;
+                }
+            }
+            if dx > 4.0 || (!in_vertical_scroll && dy > 4.0) {
+                press.held = Held::Touch { dragging: true };
+            }
+        }
+        touched(root, press, Phase::Moved, told);
+        felt_touch(root, press, Phase::Moved, felt);
+        return true;
+    }
+    if matches!(press.held, Held::Scrub { .. }) {
+        if matches!(
+            press.held,
+            Held::Scrub {
+                dragging: false,
+                ..
+            }
+        ) && matches!(press.by, Finger::Touch(_))
+            && dy > NEAR
+            && dy > dx
+            && scroll_with(root, press, at, now)
+        {
+            return true;
+        }
+        super::lens::scrub_moved(root, press, told);
+        return true;
+    }
+    false
+}
+
 pub(super) fn moved<M: Clone>(
     root: &mut Node<M>,
     press: &mut Press,
@@ -120,13 +170,7 @@ pub(super) fn moved<M: Clone>(
     told: &mut Vec<M>,
     felt: &mut Vec<Haptic>,
 ) -> Option<Away<M>> {
-    if press.held == Held::Touch {
-        touched(root, press, Phase::Moved, told);
-        felt_touch(root, press, Phase::Moved, felt);
-        return None;
-    }
-    if matches!(press.held, Held::Scrub { .. }) {
-        super::lens::scrub_moved(root, press, told);
+    if move_touch_or_scrub(root, press, at, now, told, felt) {
         return None;
     }
     if matches!(press.held, Held::InBarDrag { .. }) {
@@ -397,7 +441,7 @@ pub(super) fn ended<M: Clone>(
         return pressed;
     };
     match press.held {
-        Held::Touch => {
+        Held::Touch { .. } => {
             let phase = if cancelled {
                 Phase::Canceled
             } else {
