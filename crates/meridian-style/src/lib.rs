@@ -5,7 +5,7 @@
 //!
 //! By default, [`Choices::default`] matches a Meridian session: light style,
 //! teal accent, `1.5` (`Large`) continuous corners, accent-tinted glass and
-//! surfaces at `0.5` strength, and surface shadows on. Under another
+//! surfaces at `0.5` strength, and surface shadows off. Under another
 //! compositor where the Settings portal does not serve
 //! `io.github.meridian_de.appearance`, `Session::portal` and
 //! `Session::portal_session` (with the `settings` feature) default to `1.0`
@@ -316,7 +316,7 @@ impl Default for Choices {
             shell_dark: false,
             corner_scale: 1.5,
             simple_corners: false,
-            shadows: true,
+            shadows: false,
             density: Density::Default,
             inline_submenus: false,
             floating_sidebar: true,
@@ -1059,13 +1059,7 @@ mod tests {
         assert!(plain.dark_content);
         assert_eq!(plain.depth, Some(shadow(4.0, 16.0, black(0.2))));
         let default_card = Style::new(Choices::default()).glass(Tier::Card);
-        assert_eq!(default_card.depth, Some(shadow(4.0, 16.0, black(0.2))));
-        let flat_card = Style::new(Choices {
-            shadows: false,
-            ..Choices::default()
-        })
-        .glass(Tier::Card);
-        assert_eq!(flat_card.depth, None);
+        assert_eq!(default_card.depth, None);
         let tinted = Style::new(Choices {
             scheme: Scheme::Dark,
             accent: 0xff0000,

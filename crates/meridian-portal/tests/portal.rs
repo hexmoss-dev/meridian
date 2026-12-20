@@ -329,7 +329,7 @@ mod settings {
         assert_eq!(get::<bool>(&appearance["floating-sidebar"]), Some(true));
         assert_eq!(
             get::<bool>(&namespaces["io.github.meridian_de.surfaces"]["shadows"]),
-            Some(true)
+            Some(false)
         );
         assert!(get::<f64>(&namespaces["io.github.meridian_de.motion"]["speed"]).is_some());
         let mut panel: Vec<&str> = namespaces["io.github.meridian_de.panel"]

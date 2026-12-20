@@ -3893,8 +3893,8 @@ fn an_applet_is_given_folders_of_its_own() {
 #[test]
 fn an_applet_s_notification_opens_its_card() {
     // A banner under the bar, at its right end.
-    const BANNER: (i32, i32) = (850, 140);
-    const BANNER_CLICK: (i32, i32) = (850, 120);
+    const BANNER: (i32, i32) = (850, 100);
+    const BANNER_CLICK: (i32, i32) = (850, 100);
     let (panel, folder) = with_applet(
         "notice",
         "while [ ! -e post ]; do sleep 0.05; done\n\

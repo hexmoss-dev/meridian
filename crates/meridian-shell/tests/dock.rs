@@ -2572,7 +2572,7 @@ fn a_drive_that_cannot_be_taken_out_says_why() {
 
     let compositor = dock.session.compositor();
     // A banner under the bar, at its right end.
-    let banner = (dock.width - 110, 140);
+    let banner = (dock.width - 110, 100);
     let backdrop = dock.screenshot().pixel(banner.0, banner.1);
     let (_, right) = dock.plate_ends();
     compositor.right_click(right - 30, dock.dock_centre().1);
