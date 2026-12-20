@@ -258,6 +258,8 @@ struct Row {
     shell: Rc<Shell>,
     search: Rc<SearchCard>,
     settings: groups::Dock,
+    look: Look,
+    has_apps: bool,
     enabled: Option<Rc<Enabled>>,
     row: Vec<Item>,
     folders: HashMap<String, Folder>,
@@ -318,11 +320,18 @@ impl Row {
     fn new(sender: Sender<Message>, shell: &Rc<Shell>, search: Rc<SearchCard>) -> Self {
         sender.send(Message::Refresh);
         sender.send(Message::Settings);
+        let settings: groups::Dock = config::get();
+        let look = Look::named(settings.style.name(), &settings.solid_color);
+        let has_apps = meridian_applets::dock_layout(&settings)
+            .iter()
+            .any(|placement| placement.instance == "apps");
         let mut row = Self {
             sender,
             shell: Rc::clone(shell),
             search,
-            settings: config::get(),
+            settings,
+            look,
+            has_apps,
             enabled: None,
             row: Vec::new(),
             folders: HashMap::new(),
@@ -386,6 +395,10 @@ impl Row {
 
     fn reload_settings(&mut self) {
         self.settings = config::get();
+        self.look = Look::named(self.settings.style.name(), &self.settings.solid_color);
+        self.has_apps = meridian_applets::dock_layout(&self.settings)
+            .iter()
+            .any(|placement| placement.instance == "apps");
     }
 
     fn placements(&self) -> Vec<Placement> {
@@ -400,6 +413,9 @@ impl Row {
     }
 
     fn has_applet(&self, kind: &str) -> bool {
+        if kind == "apps" {
+            return self.has_apps;
+        }
         self.applets().iter().any(|placed| placed == kind)
     }
 
@@ -593,8 +609,7 @@ impl Row {
     }
 
     fn look(&self) -> Look {
-        let settings = self.settings();
-        Look::named(settings.style.name(), &settings.solid_color)
+        self.look
     }
 
     /// How far the plate is from the bottom edge: clear of it while it
@@ -832,12 +847,27 @@ impl Row {
         // An open menu holds the icons at rest, so that it stays by its
         // own, and none grows while one is dragged.
         if self.menu.is_none() && !self.dragging() && self.magnifies() {
-            let moved = !self.zoom || self.pointer.is_none_or(|was| (was - x).abs() > 1e-3);
+            let previous = self.pointer;
+            let moved = !self.zoom || previous.is_none_or(|was| (was - x).abs() > 1e-3);
             if moved {
+                let effective = if !entered && self.zoom && self.whole_edge() {
+                    let pieces = self.pieces();
+                    let sizing = self.sizing();
+                    let span = self.span();
+                    layout::pointer_in_reach(&pieces, &sizing, span, x)
+                        || previous.is_some_and(|was| {
+                            layout::pointer_in_reach(&pieces, &sizing, span, was)
+                        })
+                } else {
+                    true
+                };
                 self.pointer = Some(x);
-                self.zoom_to(true);
+                if effective {
+                    self.zoom_to(true);
+                    return (true, entered);
+                }
             }
-            return (entered || moved, entered);
+            return (entered, entered);
         }
         (entered, entered)
     }
@@ -845,14 +875,6 @@ impl Row {
     fn step(&self, dx: f32, dy: f32) {
         let by = if dy == 0.0 { dx } else { dy };
         dots::step_on(&self.shell.wayland, self.output.as_deref(), by);
-    }
-
-    fn settle_pointer(&mut self) {
-        let pieces = self.pieces();
-        let laid = self.laid_with(&pieces);
-        let height = self.height(&laid);
-        let bottom = height - self.row_below() - layout::PLATE_PADDING;
-        self.send_rectangles(&pieces, &laid, bottom);
     }
 
     fn settle(&mut self) {
@@ -1004,12 +1026,8 @@ impl Component for Row {
                 return true;
             }
         };
-        if changed {
-            if full_settle {
-                self.settle();
-            } else {
-                self.settle_pointer();
-            }
+        if changed && full_settle {
+            self.settle();
         }
         changed
     }

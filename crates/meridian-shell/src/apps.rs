@@ -606,7 +606,7 @@ pub fn app_menu_items<M>(
 }
 
 /// What an icon shows.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub enum Face {
     /// The icon theme's by the first of these names it has.
     Themed(Vec<String>),
