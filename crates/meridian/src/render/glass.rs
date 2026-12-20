@@ -4,7 +4,7 @@
 //! the same blur.
 
 pub(super) use meridian_renderer::glass::chain;
-use meridian_renderer::glass::{SLACK, backdrop, evened, gauge, grown, pane, reach, thinned};
+use meridian_renderer::glass::{SLACK, backdrop, gauge, grown, pane, reach, thinned};
 
 use std::{
     collections::VecDeque,
@@ -124,8 +124,11 @@ impl Panes {
                 return Ok(());
             }
             // Glass moving, as a window's does on its way into the
-            // overview, takes its backdrop along while it is large enough.
-            if let Some(area) = moved_over(backdrop.area.size, needed, whole) {
+            // overview, takes its backdrop along while it has slack on
+            // each overflowing axis and stays locked to the blur grid.
+            if has_move_slack(backdrop.area, needed, whole, blur.0)
+                && let Some(area) = moved_over(backdrop.area.size, needed, whole, blur.0)
+            {
                 backdrop.move_to(area);
                 return Ok(());
             }
@@ -176,6 +179,44 @@ fn matches_backdrop(backdrop: &Backdrop, blur: (u32, f32), fourcc: DrmFourcc) ->
         && backdrop.behind().0.format().fourcc == fourcc as u32
 }
 
+fn blur_unit(halvings: u32) -> i32 {
+    1_i32 << halvings.min(16)
+}
+
+fn has_move_slack(
+    area: Rectangle<i32, Physical>,
+    needed: Rectangle<i32, Physical>,
+    whole: Rectangle<i32, Physical>,
+    halvings: u32,
+) -> bool {
+    let unit = blur_unit(halvings);
+    let axis_ready = |start: i32, size: i32, req_start: i32, req_size: i32, room: i32| {
+        let fits = req_start >= start && req_start + req_size <= start + size;
+        fits || size >= req_size + 2 * unit || size + unit > room
+    };
+    axis_ready(
+        area.loc.x,
+        area.size.w,
+        needed.loc.x,
+        needed.size.w,
+        whole.size.w,
+    ) && axis_ready(
+        area.loc.y,
+        area.size.h,
+        needed.loc.y,
+        needed.size.h,
+        whole.size.h,
+    )
+}
+
+fn aligned_span(start: i32, size: i32, low: i32, length: i32, unit: i32) -> (i32, i32) {
+    let clamped_start = start.clamp(low, low + length);
+    let clamped_end = (start + size).clamp(clamped_start, low + length);
+    let aligned_start = low + ((clamped_start - low) / unit) * unit;
+    let wanted = (((clamped_end - aligned_start + unit - 1) / unit) * unit).min(length);
+    (aligned_start.min(low + length - wanted), wanted)
+}
+
 fn backdrop_area(
     needed: Rectangle<i32, Physical>,
     whole: Rectangle<i32, Physical>,
@@ -195,13 +236,33 @@ fn backdrop_area(
         (needed.size.w + 2 * across, needed.size.h + 2 * down).into(),
     );
     let area = room.intersection(whole).unwrap_or(needed);
-    evened(area, 1 << halvings, whole)
+    let unit = blur_unit(halvings);
+    let (x, w) = aligned_span(area.loc.x, area.size.w, whole.loc.x, whole.size.w, unit);
+    let (y, h) = aligned_span(area.loc.y, area.size.h, whole.loc.y, whole.size.h, unit);
+    Rectangle::new((x, y).into(), (w, h).into())
+}
+
+fn moved_axis(start: i32, length: i32, wanted: i32, low: i32, room: i32, unit: i32) -> Option<i32> {
+    let min_pos = low.max(start + length - wanted);
+    let max_pos = start.min(low + room - wanted);
+    if min_pos > max_pos {
+        return None;
+    }
+    let ideal = (start - (wanted - length) / 2).clamp(min_pos, max_pos);
+    let grid_min = low + ((min_pos - low + unit - 1) / unit) * unit;
+    let grid_max = low + ((max_pos - low) / unit) * unit;
+    if grid_min <= grid_max {
+        let rounded = low + ((ideal - low + unit / 2) / unit) * unit;
+        return Some(rounded.clamp(grid_min, grid_max));
+    }
+    (wanted + unit > room).then_some(ideal)
 }
 
 fn moved_over(
     size: Size<i32, Physical>,
     needed: Rectangle<i32, Physical>,
     whole: Rectangle<i32, Physical>,
+    halvings: u32,
 ) -> Option<Rectangle<i32, Physical>> {
     if size.w < needed.size.w
         || size.h < needed.size.h
@@ -210,23 +271,23 @@ fn moved_over(
     {
         return None;
     }
-    let span = |start: i32, length: i32, wanted: i32, low: i32, room: i32| {
-        (start - (wanted - length) / 2).clamp(low, low + room - wanted)
-    };
-    let x = span(
+    let unit = blur_unit(halvings);
+    let x = moved_axis(
         needed.loc.x,
         needed.size.w,
         size.w,
         whole.loc.x,
         whole.size.w,
-    );
-    let y = span(
+        unit,
+    )?;
+    let y = moved_axis(
         needed.loc.y,
         needed.size.h,
         size.h,
         whole.loc.y,
         whole.size.h,
-    );
+        unit,
+    )?;
     let area = Rectangle::new((x, y).into(), size);
     area.contains_rect(needed).then_some(area)
 }
@@ -1833,13 +1894,14 @@ mod tests {
             Rectangle::new((2700, 1700).into(), (180, 100).into()),
             Rectangle::new((0, 0).into(), (400, 200).into()),
         ] {
-            let area = moved_over(size, needed, whole).expect("room for it");
+            let area = moved_over(size, needed, whole, 4).expect("room for it");
             assert_eq!(area.size, size);
             assert!(area.contains_rect(needed), "{area:?} {needed:?}");
             assert!(whole.contains_rect(area), "{area:?}");
+            assert_eq!((area.loc.x % 16, area.loc.y % 16), (0, 0));
         }
         let larger = Rectangle::new((0, 0).into(), (401, 200).into());
-        assert_eq!(moved_over(size, larger, whole), None);
+        assert_eq!(moved_over(size, larger, whole, 4), None);
     }
 
     #[test]
@@ -2882,5 +2944,68 @@ mod tests {
             key_a, key_b,
             "baked pane cache key must invalidate when behind_history advances"
         );
+    }
+
+    #[test]
+    fn sliding_glass_backdrop_keeps_kawase_grid_alignment_and_avoids_per_frame_moves() {
+        let mut renderer = renderer::open_test_software();
+        let mut panes = Panes::default();
+        let key = Id::new();
+        let whole = Rectangle::from_size((2880, 1800).into());
+        let blur = (3_u32, 1.0_f32);
+        let unit = 1_i32 << blur.0;
+
+        let mut last_area = None;
+        let mut last_id = None;
+        let mut updates = 0_usize;
+        let mut reallocs = 0_usize;
+        for step in 0..40 {
+            let needed = Rectangle::new((1650 + step * 2, 1650).into(), (260, 150).into());
+            panes
+                .fit(&mut renderer, key, needed, whole, blur, DrmFourcc::Abgr8888)
+                .expect("fit sliding glass");
+            let glazed = &panes.surfaces[&key];
+            let area = glazed.backdrop.area;
+            assert!(
+                area.contains_rect(needed),
+                "step {step}: {area:?} vs {needed:?}"
+            );
+            assert!(whole.contains_rect(area), "step {step}: {area:?}");
+            assert_eq!(
+                (area.loc.x % unit, area.loc.y % unit),
+                (0, 0),
+                "step {step}: backdrop origin {:?} broke 1<<{} Kawase phase lock",
+                area.loc,
+                blur.0
+            );
+            if last_area.replace(area) != Some(area) {
+                updates += 1;
+            }
+            if last_id.replace(glazed.id) != Some(glazed.id) {
+                reallocs += 1;
+            }
+        }
+        assert_eq!(
+            reallocs, 2,
+            "expected one initial backdrop plus one slack upgrade, got {reallocs} allocations"
+        );
+        assert!(
+            updates <= 3,
+            "sliding glass backdrop moved or reallocated {updates} times across 80 px of travel"
+        );
+    }
+
+    #[test]
+    fn moved_over_stays_phase_locked_across_long_horizontal_travel() {
+        let whole = Rectangle::from_size((2880, 1800).into());
+        let size = Size::from((400, 200));
+        let unit = 1_i32 << 3;
+        for x in (100..=2400).step_by(3) {
+            let needed = Rectangle::new((x, 1650).into(), (260, 150).into());
+            let area = moved_over(size, needed, whole, 3).expect("aligned move");
+            assert!(area.contains_rect(needed));
+            assert!(whole.contains_rect(area));
+            assert_eq!((area.loc.x % unit, area.loc.y % unit), (0, 0));
+        }
     }
 }
