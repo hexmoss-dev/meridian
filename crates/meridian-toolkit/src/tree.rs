@@ -913,6 +913,7 @@ pub(crate) struct Node<M> {
     pub(crate) told_size: Option<(f32, f32)>,
     pub(crate) left_out: bool,
     pub(crate) told_left_out: Option<Vec<usize>>,
+    pub(crate) told_past_top: Option<bool>,
     pub(crate) told_place: Option<Placed>,
     pub(crate) slide: Option<Slide>,
     pub(crate) kept: Option<Box<dyn Any>>,
@@ -1006,6 +1007,7 @@ impl<M> Node<M> {
                 Self::tell_scroll(scrolled, handlers, told);
             }
         }
+        self.tell_container_past_top(told);
         if let Shown::CodeEditor(editor) = &mut self.shown {
             editor.emit_callbacks(told);
         }
@@ -1018,19 +1020,69 @@ impl<M> Node<M> {
     }
 
     pub(crate) fn tell_scroll_past_top(&mut self, told: &mut Vec<M>) {
-        if !self.holds.laid_out || (!self.holds.scroll && !self.holds.anchors) {
+        if !self.holds.laid_out
+            || (!self.holds.scroll && !self.holds.anchors && self.told_past_top != Some(true))
+        {
             return;
         }
         if let Shown::Scroll(scrolled) = &mut self.shown
             && let Some(handlers) = self.handlers.get()
         {
             Self::tell_past_top(scrolled, handlers, told);
+        } else {
+            self.tell_container_past_top(told);
         }
         for child in &mut self.children {
             child.tell_scroll_past_top(told);
         }
         if let Some(popover) = &mut self.popover {
             popover.root.tell_scroll_past_top(told);
+        }
+    }
+
+    fn any_vertical_scroll_past_top(&self) -> bool {
+        if !self.holds.scroll {
+            return false;
+        }
+        if matches!(
+            &self.shown,
+            Shown::Scroll(scrolled) if scrolled.axis == Axis::Down && scrolled.offset > 0.5
+        ) {
+            return true;
+        }
+        self.children.iter().any(Self::any_vertical_scroll_past_top)
+    }
+
+    fn tell_container_past_top(&mut self, told: &mut Vec<M>) {
+        if matches!(self.shown, Shown::Scroll(_)) {
+            return;
+        }
+        let has_cb = self.handlers.get().is_some_and(|handlers| {
+            handlers.scrolled_past_top.is_some()
+                || handlers
+                    .run
+                    .as_deref()
+                    .is_some_and(|run| run.scrolled_past_top.is_some())
+        });
+        if !has_cb {
+            return;
+        }
+        let past_top = self.any_vertical_scroll_past_top();
+        if self.told_past_top == Some(past_top) {
+            return;
+        }
+        self.told_past_top = Some(past_top);
+        if let Some(handlers) = self.handlers.get() {
+            if let Some(cb) = &handlers.scrolled_past_top {
+                told.push(cb(past_top));
+            }
+            if let Some(run) = handlers
+                .run
+                .as_deref()
+                .and_then(|run| run.scrolled_past_top.as_ref())
+            {
+                run(past_top);
+            }
         }
     }
 
