@@ -6,7 +6,7 @@ mod access;
 mod input;
 mod layout;
 mod look;
-mod material;
+pub(crate) mod material;
 mod motion;
 
 use std::hash::Hash;

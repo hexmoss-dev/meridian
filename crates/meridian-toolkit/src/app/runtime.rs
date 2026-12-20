@@ -285,6 +285,7 @@ impl<C: Component + 'static> Runtime<C> {
                 false,
                 &mut heard,
             );
+            shown.root.tell_scroll_past_top(&mut messages);
             shown.left |= shown
                 .leaving
                 .is_some_and(|cookie| settled.contains(&cookie));

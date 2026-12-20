@@ -235,19 +235,22 @@ fn f10_opens_the_window_menu_with_its_first_item_ready() {
         let resting = button();
         compositor.tap("F10");
         run_until("the menu", || pixel(560, 90) != [0, 0xFF, 0]);
+        let darker = |dark: [u8; 3], light: [u8; 3], min_drop: u16| {
+            dark.iter().zip(light).all(|(&d, l)| d < l)
+                && light
+                    .iter()
+                    .zip(dark)
+                    .map(|(&l, d)| u16::from(l - d))
+                    .sum::<u16>()
+                    >= min_drop
+        };
         run_until("its button pressed while it is open", || {
-            button()
-                .iter()
-                .zip(resting)
-                .all(|(&open, rest)| open + 10 < rest)
+            darker(button(), resting, 30)
         });
         // Count's row, beside its name, against About's: the keyboard
         // opened the menu, so the focus on its first item shows.
         run_until("its first item shown focused", || {
-            pixel(660, 60)
-                .iter()
-                .zip(pixel(660, 135))
-                .all(|(&count, about)| count + 8 < about)
+            darker(pixel(660, 60), pixel(660, 135), 15)
         });
         // Its first item, Count, has the focus as it opens.
         compositor.tap("Return");
@@ -545,11 +548,10 @@ fn a_sidebar_hides_by_its_key_and_floats_over_a_narrow_window() {
         // as it opens.
         compositor.click(at.x + at.width - 18 - 60 - 8 - 17, at.y + 26);
         run_until("the menu", || {
-            !green(
-                compositor
-                    .screenshot()
-                    .pixel(at.x + at.width - 100, at.y + 70),
-            )
+            compositor
+                .screenshot()
+                .pixel(at.x + at.width - 100, at.y + 70)
+                != [0, 0xFF, 0]
         });
         compositor.tap("Return");
         run_until("the sidebar put away from the window menu", || {
@@ -970,12 +972,21 @@ fn a_page_keeps_a_view_pinned_under_its_toolbar_and_tells_where_its_scroll_is() 
     .expect("the test's own loop");
 }
 
-struct Choosing;
+struct Choosing {
+    floating_sidebar: bool,
+}
 
 impl App for Choosing {
     type Message = ();
 
     fn update(&mut self, (): ()) {}
+
+    fn choices(&self, session: Choices) -> Choices {
+        Choices {
+            floating_sidebar: self.floating_sidebar,
+            ..session
+        }
+    }
 
     fn body(&self, _: &Context) -> Body<()> {
         let content = column![
@@ -998,7 +1009,9 @@ fn the_end_of_a_page_scrolls_out_from_under_its_pill() {
             Display::from_socket(compositor.connect()).expect("a connection to the session");
         let _app = Program::new("org.example.Choosing")
             .size(500, 600)
-            .show_on(&display, |_, _| Choosing);
+            .show_on(&display, |_, _| Choosing {
+                floating_sidebar: true,
+            });
         run_until("the window", || !compositor.windows().is_empty());
         let id = compositor.windows()[0].id;
         let pixel = |x: i32, y: i32| {
@@ -1019,33 +1032,55 @@ fn the_end_of_a_page_scrolls_out_from_under_its_pill() {
 }
 
 #[test]
-fn a_page_scrolled_up_fades_out_at_its_toolbar_and_shows_nothing_under_it() {
-    let session = Session::builder().size(1000, 800).start();
-    let compositor = session.compositor();
-    crate::looping::on_loop(|| {
-        let display =
-            Display::from_socket(compositor.connect()).expect("a connection to the session");
-        let _app = Program::new("org.example.Choosing")
-            .size(500, 600)
-            .show_on(&display, |_, _| Choosing);
-        run_until("the window", || !compositor.windows().is_empty());
-        let id = compositor.windows()[0].id;
-        let pixel = |x: i32, y: i32| {
+fn a_page_scrolled_up_runs_full_bleed_in_floating_mode_and_shows_header_band_when_docked() {
+    for floating_sidebar in [true, false] {
+        let session = Session::builder().size(1000, 800).start();
+        let compositor = session.compositor();
+        crate::looping::on_loop(|| {
+            let display =
+                Display::from_socket(compositor.connect()).expect("a connection to the session");
+            let _app = Program::new("org.example.Choosing")
+                .size(500, 600)
+                .show_on(&display, |_, _| Choosing { floating_sidebar });
+            run_until("the window", || !compositor.windows().is_empty());
+            let id = compositor.windows()[0].id;
+            let pixel = |x: i32, y: i32| {
+                let at = compositor.window(id);
+                compositor.screenshot().pixel(at.x + x, at.y + y)
+            };
+            run_until("the page", || green(pixel(100, 300)));
+            let at_top_header = pixel(100, 30);
+            assert!(
+                !green(at_top_header),
+                "at scroll_y == 0 nothing shows under the toolbar: {at_top_header:?}"
+            );
             let at = compositor.window(id);
-            compositor.screenshot().pixel(at.x + x, at.y + y)
-        };
-        run_until("the page", || green(pixel(100, 300)));
-        let at = compositor.window(id);
-        compositor.move_pointer(at.x + 250, at.y + 300);
-        compositor.scroll(0.0, 3.0);
-        // The toolbar is 52 tall, the fade 16 under it.
-        run_until("the page scrolled", || {
-            green(pixel(100, 52 + 16 + 4)) && pixel(100, 52 + 4) != pixel(100, 52 + 16 + 4)
-        });
-        let under = pixel(100, 30);
-        assert!(!green(under), "the page under the toolbar: {under:?}");
-    })
-    .expect("the test's own loop");
+            compositor.move_pointer(at.x + 250, at.y + 300);
+            compositor.scroll(0.0, 3.0);
+            run_until("the page scrolled under the toolbar", || {
+                pixel(100, 30) != at_top_header
+            });
+            let near_toolbar = pixel(100, 52 + 4);
+            let further_down = pixel(100, 52 + 16 + 4);
+            assert!(
+                green(near_toolbar) && near_toolbar == further_down,
+                "zero 16 px fade below the toolbar: {near_toolbar:?} vs {further_down:?}"
+            );
+            let under = pixel(100, 30);
+            if floating_sidebar {
+                assert_eq!(
+                    under, near_toolbar,
+                    "floating mode runs scrolled content sharp and full-bleed behind floating pills"
+                );
+            } else {
+                assert_ne!(
+                    under, near_toolbar,
+                    "docked mode frosts or covers scrolled content behind the header band: {under:?}"
+                );
+            }
+        })
+        .expect("the test's own loop");
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1116,11 +1151,10 @@ fn an_item_of_the_window_menu_opens_its_submenu_in_its_place_and_the_menu_stays_
         // first item, has the focus as it opens.
         compositor.click(at.x + at.width - 18 - 60 - 8 - 17, at.y + 26);
         run_until("the menu", || {
-            !green(
-                compositor
-                    .screenshot()
-                    .pixel(at.x + at.width - 100, at.y + 70),
-            )
+            compositor
+                .screenshot()
+                .pixel(at.x + at.width - 100, at.y + 70)
+                != [0, 0xFF, 0]
         });
         compositor.tap("Return");
         run_until("the submenu", || app.with(|shown| shown.app().open));

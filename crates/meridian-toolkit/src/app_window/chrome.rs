@@ -141,6 +141,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
                 page,
                 toolbar.bar,
                 toolbar.clearance,
+                toolbar.key,
                 bottom_overlay,
                 below,
                 bottom_fade,
@@ -195,9 +196,10 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         page: Page<M>,
         bar: Option<View<M>>,
         bar_clearance: f32,
+        toolbar_key: String,
         bottom_overlay: Option<View<M>>,
         below: f32,
-        bottom_fade: bool,
+        bottom_bar_end: bool,
         background: crate::view::Paint,
     ) -> View<M> {
         let bottom_corner = if self.end_on_info {
@@ -213,12 +215,13 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             add_vertical_margin(sticky.align(Align::Fill, Align::Start), bar_clearance, 0.0)
         });
         let (body, pinned_over) = if page.scrolled {
-            let content = placed(Self::scrolled(
+            let content = placed(self.scrolled(
                 page.content,
                 page.title,
+                toolbar_key,
                 bar_clearance,
                 below,
-                bottom_fade,
+                bottom_bar_end,
                 bottom_corner,
                 page.pinned,
             ));
@@ -280,7 +283,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         let panel = build_panel_box(top, content, width, start, window_inset, floating_sidebar);
         let margin = panel_margin(start, window_inset, floating_sidebar);
         panel
-            .styled(move |look, style| style_panel(look, style, floating, floating_sidebar))
+            .styled(move |look, style| style_panel(look, style, floating, floating_sidebar, start))
             .input_region()
             .margin(margin)
             .align(if start { Align::Start } else { Align::End }, Align::Fill)
@@ -369,8 +372,17 @@ impl<M: Clone + 'static> Chrome<'_, M> {
                     .key("detail")
             });
             let mut list = list;
-            let scrolled = apply_narrow_list_scroll(&mut list, self.window.toolbar_height());
-            let top_bar = self.narrow_list_top(scrolled);
+            let overflow_key = format!(
+                "\0list:{}",
+                self.panel_title.borrow().as_deref().unwrap_or_default()
+            );
+            let scrolled = apply_narrow_list_scroll(
+                &mut list,
+                self.window.toolbar_height(),
+                &self.told,
+                overflow_key.clone(),
+            );
+            let top_bar = self.narrow_list_top(scrolled, overflow_key);
             let first: View<M> = if scrolled {
                 crate::overlay![list.expand(), top_bar]
                     .background(paint::WINDOW)
@@ -511,12 +523,18 @@ impl<M: Clone + 'static> Chrome<'_, M> {
     }
 
     #[track_caller]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal page scroll composition helper"
+    )]
     fn scrolled(
+        &self,
         content: View<M>,
         title: Option<String>,
+        toolbar_key: String,
         toolbar: f32,
         below: f32,
-        bottom_fade: bool,
+        bottom_bar_end: bool,
         bottom_corner: crate::view::CornerClearance,
         pinned: Option<View<M>>,
     ) -> View<M> {
@@ -527,7 +545,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
                 ..Insets::default()
             })
             .key("scroll-content");
-        let end_clearance = if bottom_fade {
+        let end_clearance = if bottom_bar_end {
             (below, crate::view::CornerClearance::None)
         } else {
             (0.0, bottom_corner)
@@ -536,10 +554,12 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         // bar keeps clear of the window's corner too.
         let mut view = View::from(scroll(Axis::Down, column).key(("page", title)))
             .bar_ends_with_corners((toolbar, crate::view::CornerClearance::None), end_clearance)
-            .covered(toolbar);
-        if bottom_fade {
+            .covered(toolbar)
+            .under_glass_header();
+        if below > 0.0 {
             view = view.covered_bottom(below);
         }
+        let view = self.told.attach_scrolled_past_top(view, toolbar_key);
         match pinned {
             Some(header) => view.pinned_header(align_pinned(header)),
             None => view,
@@ -592,7 +612,12 @@ fn align_pinned<M>(mut view: View<M>) -> View<M> {
     view
 }
 
-fn apply_narrow_list_scroll<M>(view: &mut View<M>, clearance: f32) -> bool {
+fn apply_narrow_list_scroll<M: 'static>(
+    view: &mut View<M>,
+    clearance: f32,
+    told: &Dispatch<M>,
+    overflow_key: String,
+) -> bool {
     let crate::view::Kind::Scroll(scroll) = &mut view.kind else {
         return false;
     };
@@ -600,12 +625,15 @@ fn apply_narrow_list_scroll<M>(view: &mut View<M>, clearance: f32) -> bool {
         return false;
     }
     scroll.covered = scroll.covered.max(clearance);
+    scroll.glass_header = true;
     scroll.bar_ends.start = scroll.bar_ends.start.max(clearance);
     scroll.bar_ends.start_corner = crate::view::CornerClearance::None;
     scroll.content.layout.margin.top += clearance;
     if let Some(alt) = &mut scroll.content.alternate {
         alt.layout.margin.top += clearance;
     }
+    let taken = std::mem::replace(view, empty());
+    *view = told.attach_scrolled_past_top(taken, overflow_key);
     true
 }
 
@@ -714,25 +742,54 @@ fn style_panel(
     style: &meridian_style::Style,
     floating: bool,
     floating_sidebar: bool,
+    start: bool,
 ) {
-    if floating_sidebar {
-        controls::part(look, style, Tier::Card, style.sidebar);
-        // Docked, it floats beside the page as the toolbar's pills
-        // do and casts their shadow; over the page, the cards'.
-        if !floating {
-            look.box_shadow = style
-                .shadows_enabled
-                .then(|| controls::cast(style.shadows.bar));
+    if floating {
+        if crate::view::widget::material::app_glass_active(style) {
+            let at_edge = if floating_sidebar {
+                [false; 4]
+            } else {
+                [true, !start, true, start]
+            };
+            let glass = style.glass(Tier::Card);
+            look.glass = Some(crate::view::Glass::for_tier(style, Tier::Card).at_edge(at_edge));
+            look.fill = Some(glass.fill.into());
+            look.foreground = Some(glass.foreground.into());
+            look.border = None;
+        } else {
             look.glass = None;
+            look.fill = Some(style.sidebar.background.into());
+            look.foreground = Some(style.sidebar.foreground.into());
+            look.border = floating_sidebar.then(|| (1.0, style.sidebar.rim.into()));
         }
+        look.box_shadow = style
+            .shadows_enabled
+            .then(|| controls::cast(style.shadows.card));
         return;
     }
+
+    if style.sidebar_glass() {
+        let at_edge = if floating_sidebar {
+            [false; 4]
+        } else {
+            [true; 4]
+        };
+        let glass = style.glass(Tier::Bar);
+        look.glass = Some(crate::view::Glass::for_sidebar(style, Tier::Bar, at_edge));
+        look.fill = Some(glass.fill.into());
+        look.foreground = Some(glass.foreground.into());
+        look.border = None;
+        look.box_shadow =
+            (floating_sidebar && style.shadows_enabled).then(|| controls::cast(style.shadows.bar));
+        return;
+    }
+
+    look.glass = None;
     look.fill = Some(style.sidebar.background.into());
     look.foreground = Some(style.sidebar.foreground.into());
-    look.border = None;
-    look.glass = None;
+    look.border = floating_sidebar.then(|| (1.0, style.sidebar.rim.into()));
     look.box_shadow =
-        (floating && style.shadows_enabled).then(|| controls::cast(style.shadows.card));
+        (floating_sidebar && style.shadows_enabled).then(|| controls::cast(style.shadows.bar));
 }
 
 #[track_caller]

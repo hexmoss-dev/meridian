@@ -503,7 +503,7 @@ fn repeated_scroll_target_does_not_abort_active_programmatic_glide() {
 }
 
 #[test]
-fn scroll_insets_clips_both_top_and_bottom_and_reveal_centered_centers_in_visible_band() {
+fn scroll_insets_clips_top_flows_past_bottom_and_reveal_centered_centers_in_visible_band() {
     let view = || -> View<()> {
         let rows = (0..10).map(|i| empty().min_size(100.0, 20.0).key(("row", i)));
         crate::scroll(crate::Axis::Down, crate::column(rows))
@@ -512,18 +512,17 @@ fn scroll_insets_clips_both_top_and_bottom_and_reveal_centered_centers_in_visibl
             .into()
     };
     let mut canvas = Canvas::new(view());
-    let edits = canvas.draw(None);
-    let cut_clip = edits.iter().find_map(|edit| match edit {
-        Edit::Node {
-            node: NodeData::Group(group),
-            ..
-        } => group.clip.filter(|clip| clip.fade.y > 0.0),
-        _ => None,
-    });
-    let clip = cut_clip.expect("scroll cut group has vertical fade clip");
+    let _ = canvas.draw(None);
+    let Some((_, NodeData::Group(cut_group))) = &canvas.root.sent.cut else {
+        panic!("scroll cut group");
+    };
+    let clip = cut_group.clip.expect("scroll cut group has clip");
+    assert_eq!(clip.fade, meridian_canvas::Point::default());
     assert_eq!(clip.rect.y, 10.0);
-    assert_eq!(clip.rect.height, 70.0);
-    assert_eq!(clip.radii, [0.0; 4]);
+    assert_eq!(clip.rect.height, 90.0);
+    assert_eq!(clip.radii[0], 0.0);
+    assert_eq!(clip.radii[1], 0.0);
+    assert!(clip.radii[2] > 0.0 && clip.radii[3] > 0.0);
 
     // Row 5 spans y = 10 (top inset) + 100..120 -> center = 120.
     // Visible band is [10..80], visible center = 45 -> target offset = 75.
@@ -966,5 +965,68 @@ fn empty_shadowed_clipped_view_skips_empty_cut_group() {
     assert!(
         root.sent.cut.is_none(),
         "empty shadowed clipped view should not emit an empty cut group"
+    );
+}
+
+#[test]
+fn crisp_scroll_edges_emit_zero_fade_and_flow_full_bleed_behind_bottom_controls() {
+    let view = |axis: crate::Axis| -> View<()> {
+        let rows = (0..10).map(|i| empty().min_size(100.0, 20.0).key(("row", i)));
+        let list: View<()> = match axis {
+            crate::Axis::Down => crate::column(rows).into(),
+            crate::Axis::Across => crate::row(rows).into(),
+        };
+        crate::scroll(axis, list)
+            .scroll_insets(10.0, 24.0)
+            .radius(12.0)
+            .into()
+    };
+
+    let mut vertical = Canvas::new(view(crate::Axis::Down));
+    let _ = vertical.draw(None);
+    let Some((_, NodeData::Group(cut_group))) = &vertical.root.sent.cut else {
+        panic!("expected vertical scroll cut group");
+    };
+    let clip = cut_group.clip.expect("scroll cut clip");
+    assert_eq!(clip.fade, meridian_canvas::Point::default());
+    assert_eq!(clip.rect.y, 10.0);
+    assert_eq!(
+        clip.rect.height, 90.0,
+        "vertical scroll must flow full-bleed behind floating bottom controls"
+    );
+    assert_eq!(clip.radii[0], 0.0);
+    assert_eq!(clip.radii[1], 0.0);
+    assert!(
+        clip.radii[2] > 0.0 && clip.radii[3] > 0.0,
+        "bottom corner radii stay intact without bottom clip cutoff: {:?}",
+        clip.radii
+    );
+
+    // Bottom clearance still protects scroll-into-view / focus reveal.
+    assert!(
+        vertical
+            .root
+            .reveal_keyed(crate::view::Key::of(("row", 9)), false)
+    );
+    let _ = vertical.draw(None);
+    let Shown::Scroll(scrolled) = &vertical.root.shown else {
+        unreachable!("root is scroll");
+    };
+    // Row 9 sits at content y = 10 + 180..200; visible bottom = 100 - 24 = 76
+    // -> target offset >= 200 - 76 = 124 (plus bottom margin keeps final item clear).
+    assert!(
+        scrolled.offset >= 123.5,
+        "last item must scroll clear above covered_bottom, got offset {}",
+        scrolled.offset
+    );
+
+    let mut horizontal = Canvas::new(view(crate::Axis::Across));
+    let _ = horizontal.draw(None);
+    let Some((_, NodeData::Group(h_cut))) = &horizontal.root.sent.cut else {
+        panic!("expected horizontal scroll cut group");
+    };
+    assert_eq!(
+        h_cut.clip.expect("horizontal cut clip").fade,
+        meridian_canvas::Point::default()
     );
 }

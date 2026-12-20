@@ -132,9 +132,14 @@ impl Drawing<'_> {
             overlay.bar_layout = None;
             return None;
         };
-        let same_layout = overlay.bar.is_some()
-            && overlay.bar_layout.as_ref() == Some(bar_layout)
-            && !self.afresh;
+        let same_look = overlay.bar.as_ref().is_some_and(|cur| {
+            cur.look.glass == next_node.look.glass
+                && cur.look.fill == next_node.look.fill
+                && cur.look.foreground == next_node.look.foreground
+                && cur.look.border == next_node.look.border
+        });
+        let same_layout =
+            same_look && overlay.bar_layout.as_ref() == Some(bar_layout) && !self.afresh;
         if !same_layout {
             if let Some(old) = overlay.bar.take() {
                 self.forget(old);

@@ -6,7 +6,7 @@ use meridian_canvas::{
 use meridian_motion::Spring;
 use meridian_style::alpha;
 
-use super::{BAR_FILL, Drawing, SCROLL_FADE, curve, look::thumb_placed};
+use super::{BAR_FILL, Drawing, curve, look::thumb_placed};
 use crate::{
     tree::{Node, Shown},
     view::Axis,
@@ -134,39 +134,24 @@ impl Drawing<'_> {
     }
 
     pub(super) fn cut<M>(&mut self, node: &mut Node<M>, children: Vec<NodeId>) -> NodeId {
-        let (fade, covered_top, covered_bottom, bleed_x, bleed_y) = match &node.shown {
-            Shown::Scroll(scrolled) if scrolled.axis == Axis::Across => (
-                Point {
-                    x: SCROLL_FADE,
-                    y: 0.0,
-                },
-                0.0,
-                0.0,
-                (0.0, 0.0),
-                scrolled.cross_bleed,
-            ),
-            Shown::Scroll(scrolled) => (
-                Point {
-                    x: 0.0,
-                    y: SCROLL_FADE,
-                },
-                scrolled.covered,
-                scrolled.covered_bottom,
-                scrolled.cross_bleed,
-                (0.0, 0.0),
-            ),
-            _ => (Point::default(), 0.0, 0.0, (0.0, 0.0), (0.0, 0.0)),
+        let (covered_top, bleed_x, bleed_y) = match &node.shown {
+            Shown::Scroll(scrolled) if scrolled.axis == Axis::Across => {
+                (0.0, (0.0, 0.0), scrolled.cross_bleed)
+            }
+            Shown::Scroll(scrolled) => {
+                let clip_top = if scrolled.clip_top || scrolled.pinned_height > 0.0 {
+                    scrolled.covered
+                } else {
+                    0.0
+                };
+                (clip_top, scrolled.cross_bleed, (0.0, 0.0))
+            }
+            _ => (0.0, (0.0, 0.0), (0.0, 0.0)),
         };
         let mut radii = node.look.drawn_radii(node.place.width, node.place.height);
-        // Cut where what floats over its ends stops, content fades out going
-        // under them, and those corners are inside the view.
         if covered_top > 0.0 {
             radii[0] = 0.0;
             radii[1] = 0.0;
-        }
-        if covered_bottom > 0.0 {
-            radii[2] = 0.0;
-            radii[3] = 0.0;
         }
         let group = NodeData::Group(Group {
             clip: Some(Clip {
@@ -174,13 +159,10 @@ impl Drawing<'_> {
                     x: -bleed_x.0,
                     y: covered_top - bleed_y.0,
                     width: (node.place.width + bleed_x.0 + bleed_x.1).max(0.0),
-                    height: (node.place.height - covered_top - covered_bottom
-                        + bleed_y.0
-                        + bleed_y.1)
-                        .max(0.0),
+                    height: (node.place.height - covered_top + bleed_y.0 + bleed_y.1).max(0.0),
                 },
                 radii,
-                fade,
+                fade: Point::default(),
             }),
             ..Group::default()
         });

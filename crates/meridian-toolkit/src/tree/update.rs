@@ -169,6 +169,7 @@ impl<M> Node<M> {
                     || h.middle_fit.is_some()
                     || h.scrolled.is_some()
                     || h.scrolled_bounds.is_some()
+                    || h.scrolled_past_top.is_some()
                     || h.turned.is_some()
             })
             || run.is_some_and(|r| {
@@ -176,6 +177,7 @@ impl<M> Node<M> {
                     || r.sized.is_some()
                     || r.left_out.is_some()
                     || r.middle_fit.is_some()
+                    || r.scrolled_past_top.is_some()
             });
         let height_for_width = self.layout.leaves_out
             || self.layout.aspect_fit.is_some()
@@ -972,6 +974,7 @@ fn update_scroll(scrolled: &mut Scrolled, new: &Scrolled) -> (bool, bool) {
         || anchor_changed;
     let covered_changed = scrolled.base_covered.to_bits() != new.base_covered.to_bits()
         || scrolled.covered_bottom.to_bits() != new.covered_bottom.to_bits()
+        || scrolled.clip_top != new.clip_top
         || scrolled.hide_scrollbar != new.hide_scrollbar
         || scrolled.cross_bleed.0.to_bits() != new.cross_bleed.0.to_bits()
         || scrolled.cross_bleed.1.to_bits() != new.cross_bleed.1.to_bits();
@@ -984,6 +987,7 @@ fn update_scroll(scrolled: &mut Scrolled, new: &Scrolled) -> (bool, bool) {
     scrolled.base_covered = new.base_covered;
     scrolled.covered = new.base_covered + scrolled.pinned_height;
     scrolled.covered_bottom = new.covered_bottom;
+    scrolled.clip_top = new.clip_top;
     scrolled.scroll_to = new.scroll_to;
     scrolled.preserve_anchor = new.preserve_anchor;
     scrolled.hide_scrollbar = new.hide_scrollbar;
@@ -1155,6 +1159,7 @@ fn split_scroll<M>(scroll: crate::view::Scroll<M>) -> (Shown<M>, Vec<View<M>>) {
             scroll.bar_ends.effective(),
             scroll.covered,
             scroll.covered_bottom,
+            scroll.clip_top,
         ),
         scroll.scroll_to,
         (

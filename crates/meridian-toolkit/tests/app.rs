@@ -603,24 +603,23 @@ impl Component for Reds {
 }
 
 #[test]
-fn a_list_fades_out_at_an_end_it_goes_on_past() {
+fn a_list_clips_crisply_at_ends_it_goes_on_past() {
     let session = Session::start();
     let compositor = session.compositor();
     crate::looping::on_loop(|| {
         let display = Display::from_socket(compositor.connect()).unwrap();
         let _app = Running::new(&display, |_| Reds);
-        // Over the light background, the less of the red shows the more
-        // green there is.
-        let faded = |y| compositor.screenshot().pixel(50, y)[1];
+        // Over the light background, any alpha fade would lift the green channel.
+        let green = |y| compositor.screenshot().pixel(50, y)[1];
         run_until(
-            "the list, sharp at the top and fading at the bottom",
-            || faded(50) == 0 && faded(3) == 0 && faded(97) > 0x80,
+            "the list, crisp at both top and bottom with zero fade",
+            || green(50) == 0 && green(3) == 0 && green(97) == 0,
         );
-        // 22 pixels on, the first row is no longer made, and the list
-        // still fades at the top for all it goes on past it.
         compositor.move_pointer(50, 50);
         compositor.scroll(0.0, 1.0);
-        run_until("fading at the top", || faded(3) > 0x80 && faded(50) == 0);
+        run_until("still crisp at top after scrolling", || {
+            green(3) == 0 && green(50) == 0 && green(97) == 0
+        });
     })
     .unwrap();
 }

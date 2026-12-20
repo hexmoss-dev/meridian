@@ -279,6 +279,7 @@ pub(crate) struct Scrolled {
     pub(crate) grows: Option<f32>,
     pub(crate) told: Option<f32>,
     pub(crate) told_bounds: Option<(u32, u32, u32)>,
+    pub(crate) told_past_top: Option<bool>,
     pub(crate) paged: Option<Paged>,
     pub(crate) bar: Bar,
     pub(crate) bar_ends: (f32, f32),
@@ -288,6 +289,7 @@ pub(crate) struct Scrolled {
     /// Base top clearance before adding any pinned header's height.
     pub(crate) base_covered: f32,
     pub(crate) covered_bottom: f32,
+    pub(crate) clip_top: bool,
     pub(crate) overscroll: f32,
     /// Laid-out height of the optional pinned header (`children[1]`).
     pub(crate) pinned_height: f32,
@@ -1014,6 +1016,43 @@ impl<M> Node<M> {
         }
     }
 
+    pub(crate) fn tell_scroll_past_top(&mut self, told: &mut Vec<M>) {
+        if let Shown::Scroll(scrolled) = &mut self.shown
+            && let Some(handlers) = self.handlers.get()
+        {
+            Self::tell_past_top(scrolled, handlers, told);
+        }
+        for child in &mut self.children {
+            child.tell_scroll_past_top(told);
+        }
+        if let Some(popover) = &mut self.popover {
+            popover.root.tell_scroll_past_top(told);
+        }
+    }
+
+    fn tell_past_top(
+        scrolled: &mut Scrolled,
+        handlers: &crate::view::Handlers<M>,
+        told: &mut Vec<M>,
+    ) {
+        let run_past_top = handlers
+            .run
+            .as_deref()
+            .and_then(|run| run.scrolled_past_top.as_ref());
+        if handlers.scrolled_past_top.is_some() || run_past_top.is_some() {
+            let past_top = scrolled.offset > 0.5;
+            if scrolled.told_past_top != Some(past_top) {
+                scrolled.told_past_top = Some(past_top);
+                if let Some(cb) = &handlers.scrolled_past_top {
+                    told.push(cb(past_top));
+                }
+                if let Some(run) = run_past_top {
+                    run(past_top);
+                }
+            }
+        }
+    }
+
     fn tell_scroll(
         scrolled: &mut Scrolled,
         handlers: &crate::view::Handlers<M>,
@@ -1042,6 +1081,7 @@ impl<M> Node<M> {
                 }));
             }
         }
+        Self::tell_past_top(scrolled, handlers, told);
         let settling = scrolled.glide.is_some_and(|glide| glide.cookie.is_some());
         if let Some(turned) = &handlers.turned
             && let Some(paged) = &mut scrolled.paged

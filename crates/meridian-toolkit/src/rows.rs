@@ -18,8 +18,8 @@ use crate::{
     entry::WIDTH as FIELD_WIDTH,
     haptics::Haptic,
     view::{
-        Align, Axis, BoxShadow, Insets, Kind, Length, Paint, Side, View, WidgetMaterial, column,
-        desktop_icon, empty, entry, form_row, icon, label, row, scroll,
+        Align, Axis, BoxShadow, Insets, Kind, Length, Paint, Side, View, column, desktop_icon,
+        empty, entry, form_row, icon, label, row, scroll,
     },
 };
 
@@ -905,10 +905,12 @@ pub fn popover_card<M>(list: impl IntoView<M>) -> View<M> {
     View::from(
         crate::overlay![list.margin(Insets::all(MENU_PADDING))]
             .min_size(MENU_WIDTH, 0.0)
-            .clip()
-            .part(Tier::Menu),
+            .clip(),
     )
-    .styled(crate::menu::card_corners)
+    .styled(|look, style| {
+        crate::view::widget::material::app_part(look, style, Tier::Menu, style.floating);
+        crate::menu::card_corners(look, style);
+    })
 }
 
 /// How tall the list of a combo row with a search is at most.
@@ -1047,10 +1049,12 @@ pub fn search_combo_row<M: 'static>(
         View::from(
             crate::overlay![menu]
                 .min_size(SEARCHED_MENU_WIDTH, 0.0)
-                .clip()
-                .part(Tier::Menu),
+                .clip(),
         )
-        .styled(crate::menu::card_corners)
+        .styled(|look, style| {
+            crate::view::widget::material::app_part(look, style, Tier::Menu, style.floating);
+            crate::menu::card_corners(look, style);
+        })
     });
     SearchComboRow {
         line: if several {
@@ -2208,15 +2212,30 @@ pub fn revealer<M>(revealed: bool, content: impl IntoView<M>) -> View<M> {
 pub fn search_bar<M>(revealed: bool, entry: impl IntoView<M>) -> View<M> {
     use crate::preferences::{NARROW_PAGE, NARROW_PAGE_SIDES, PAGE_MOST, PAGE_SIDES};
     let content_most = PAGE_MOST - 2.0 * PAGE_SIDES;
+    let radius = crate::density::density_metrics().regular_button_radius;
+    let glass_surface = |look: &mut crate::view::Look, style: &meridian_style::Style| {
+        if crate::view::widget::material::app_glass_active(style) {
+            let glass = style.glass(Tier::Bar);
+            look.glass = Some(crate::view::Glass::for_tier(style, Tier::Bar));
+            look.fill = Some(glass.fill.into());
+            look.foreground = Some(glass.foreground.into());
+            if let Some(depth) = glass.depth {
+                look.box_shadow = Some(crate::controls::cast(depth));
+            }
+        }
+    };
     revealer(
         revealed,
-        crate::overlay![entry.into()]
+        View::from(crate::overlay![entry.into()].radius(radius))
+            .styled(glass_surface)
             .clamp(content_most, content_most)
             .align(Align::Fill, Align::Center)
             .margin(Insets::xy(PAGE_SIDES, 6.0))
             .below_width(
                 NARROW_PAGE,
                 empty()
+                    .radius(radius)
+                    .styled(glass_surface)
                     .clamp(content_most, content_most)
                     .align(Align::Fill, Align::Center)
                     .margin(Insets::xy(NARROW_PAGE_SIDES, 6.0)),

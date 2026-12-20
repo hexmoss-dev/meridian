@@ -95,7 +95,7 @@ impl<M> Page<M> {
 
     /// Lets a non-scrolled page's content run behind the floating toolbar
     /// pills from `y = 0` (for full-bleed canvases or custom scroll views
-    /// that manage their own top fade via [`crate::Scroll::scroll_insets`]).
+    /// that manage their own top inset via [`crate::Scroll::scroll_insets`]).
     /// Window control buttons on this page receive an opaque floating circle
     /// backing so they stay legible over variable-luminance content.
     pub fn under_toolbar(mut self) -> Self {
@@ -229,9 +229,9 @@ impl<M> Page<M> {
 
     /// `view` floating at the bottom of the page, such as a navigation bar,
     /// separate floating pills, or a hybrid bar with detached controls.
-    /// Scrolled pages clear and fade behind it, and active toasts lift above
-    /// it. Temporarily yields to [`Page::action_pill`] while selection mode is
-    /// active.
+    /// Scrolled pages flow behind it while keeping bottom scroll clearance,
+    /// and active toasts lift above it. Temporarily yields to
+    /// [`Page::action_pill`] while selection mode is active.
     pub fn bottom_bar(mut self, view: impl IntoView<M>) -> Self {
         self.bottom_bar = Some(view.into());
         self

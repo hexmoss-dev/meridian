@@ -5,7 +5,7 @@
 mod build;
 mod events;
 mod map;
-mod widget;
+pub(crate) mod widget;
 
 pub(crate) use build::{
     NARROW, WIDE, form, form_row, owned_stack, owned_tabs_stack, view as view_of,
@@ -1034,6 +1034,8 @@ pub(crate) struct Scroll<M> {
     pub(crate) bar_ends: BarEnds,
     pub(crate) covered: f32,
     pub(crate) covered_bottom: f32,
+    pub(crate) glass_header: bool,
+    pub(crate) clip_top: bool,
     pub(crate) scroll_to: Option<ScrollOffsetTarget>,
     pub(crate) preserve_anchor: bool,
     pub(crate) hide_scrollbar: bool,
@@ -1327,6 +1329,9 @@ impl<M: 'static> View<M> {
         match &mut self.kind {
             Kind::Scroll(scroll) => {
                 scroll.bar_ends.resolve(&style);
+                scroll.clip_top = !(scroll.glass_header
+                    && (style.floating_sidebar
+                        || crate::view::widget::material::app_glass_active(&style)));
                 scroll.content.in_style(&style);
                 if let Some(pinned) = &mut scroll.pinned {
                     pinned.in_style(&style);
@@ -1787,6 +1792,7 @@ pub(crate) struct RunHandlers {
     pub(crate) placed: Option<Rc<dyn Fn(Placed)>>,
     pub(crate) left_out: Option<Rc<dyn Fn(Vec<usize>)>>,
     pub(crate) middle_fit: Option<Rc<dyn Fn(f32, f32)>>,
+    pub(crate) scrolled_past_top: Option<Rc<dyn Fn(bool)>>,
     pub(crate) expires: Option<(Duration, Rc<dyn Fn()>)>,
     pub(crate) focus: Option<Rc<dyn Fn(bool)>>,
     pub(crate) touch_activity: Option<Rc<dyn Fn()>>,
@@ -1965,6 +1971,7 @@ pub(crate) struct Handlers<M> {
     pub(crate) focus: Option<Focused<M>>,
     pub(crate) scrolled: Option<Rc<dyn Fn(f32) -> M>>,
     pub(crate) scrolled_bounds: Option<Rc<dyn Fn(ScrollBounds) -> M>>,
+    pub(crate) scrolled_past_top: Option<Rc<dyn Fn(bool) -> M>>,
     pub(crate) pulled: Option<Box<(f32, M)>>,
     pub(crate) turned: Option<Rc<dyn Fn(usize) -> M>>,
     pub(crate) sized: Option<Rc<dyn Fn(f32, f32) -> M>>,
@@ -2055,6 +2062,7 @@ impl<M> Default for Handlers<M> {
             focus: None,
             scrolled: None,
             scrolled_bounds: None,
+            scrolled_past_top: None,
             pulled: None,
             turned: None,
             sized: None,
@@ -2467,6 +2475,13 @@ impl<M> View<M> {
     pub(crate) fn covered_bottom(mut self, covered: f32) -> Self {
         if let Kind::Scroll(scroll) = &mut self.kind {
             scroll.covered_bottom = covered;
+        }
+        self
+    }
+
+    pub(crate) fn under_glass_header(mut self) -> Self {
+        if let Kind::Scroll(scroll) = &mut self.kind {
+            scroll.glass_header = true;
         }
         self
     }

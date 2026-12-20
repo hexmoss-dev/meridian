@@ -16,9 +16,7 @@ use crate::{
         MENU_PADDING, MENU_ROW_SIDES, SEARCHED_LIST, SEARCHED_MENU_WIDTH, error_label, fill_line,
         form_line, opening_line, search_entry,
     },
-    view::{
-        Align, Axis, Insets, Paint, Side, View, WidgetMaterial, column, empty, icon, label, scroll,
-    },
+    view::{Align, Axis, Insets, Paint, Side, View, column, empty, icon, label, scroll},
 };
 
 const ROW_VALUE_MAX_WIDTH: f32 = 240.0;
@@ -288,10 +286,12 @@ fn build_popover<M: 'static>(picker: &FontPickerRow<M>, default_label: &str) -> 
     View::from(
         crate::overlay![body]
             .min_size(SEARCHED_MENU_WIDTH, 0.0)
-            .clip()
-            .part(Tier::Menu),
+            .clip(),
     )
-    .styled(crate::menu::card_corners)
+    .styled(|look, style| {
+        crate::view::widget::material::app_part(look, style, Tier::Menu, style.floating);
+        crate::menu::card_corners(look, style);
+    })
 }
 
 fn build_choice_items<M: 'static>(

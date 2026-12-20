@@ -675,12 +675,12 @@ pub(crate) fn item_corners(look: &mut crate::view::Look, style: &meridian_style:
 #[track_caller]
 pub fn menu_card<M: 'static>(content: impl IntoView<M>) -> View<M> {
     let content = content.into();
-    View::from(
-        crate::overlay![content.margin(Insets::all(PADDING))]
-            .clip()
-            .part(Tier::Menu),
+    View::from(crate::overlay![content.margin(Insets::all(PADDING))].clip()).styled(
+        |look, style| {
+            crate::view::widget::material::app_part(look, style, Tier::Menu, style.floating);
+            card_corners(look, style);
+        },
     )
-    .styled(card_corners)
 }
 
 /// A point `at` on its surface with `menu` beside it, below it or above as

@@ -16,8 +16,8 @@ use crate::access::Role;
 use crate::button::{button, icon_button};
 use crate::view::{
     Align, Axis, Insets, IntoView, Key, Keysym, Kind, Length, Paint, Sink, View, Widget,
-    WidgetAccess, WidgetInput, WidgetLayout, WidgetLook, WidgetMaterial, WidgetMotion, column,
-    empty, entry, grid, icon, label, overlay, responsive, row, scroll, spinner,
+    WidgetAccess, WidgetInput, WidgetLayout, WidgetLook, WidgetMotion, column, empty, entry, grid,
+    icon, label, overlay, responsive, row, scroll, spinner,
 };
 
 pub(crate) const DIALOG_WIDTH: f32 = 420.0;
@@ -1137,19 +1137,22 @@ pub(crate) fn toast_sink_at<M>(
 ) -> Toast<M> {
     let height = toast_height();
     Toast {
-        bar: overlay(Vec::<View<M>>::new())
-            .min_size(0.0, height)
-            .radius(meridian_style::control_radius(height))
-            .part(Tier::Menu)
-            .align(Align::Center, Align::End)
-            .margin(Insets {
-                top: TOAST_SIDES,
-                right: TOAST_SIDES,
-                bottom,
-                left: TOAST_SIDES,
-            })
-            .slide_fade_transition(Spring::SWIFT, 0.0, 16.0)
-            .into(),
+        bar: View::from(
+            overlay(Vec::<View<M>>::new())
+                .min_size(0.0, height)
+                .radius(meridian_style::control_radius(height)),
+        )
+        .styled(|look, style| {
+            crate::view::widget::material::app_part(look, style, Tier::Menu, style.floating);
+        })
+        .align(Align::Center, Align::End)
+        .margin(Insets {
+            top: TOAST_SIDES,
+            right: TOAST_SIDES,
+            bottom,
+            left: TOAST_SIDES,
+        })
+        .slide_fade_transition(Spring::SWIFT, 0.0, 16.0),
         text: text.into(),
         action: None,
         dismissed,
@@ -1449,13 +1452,34 @@ impl<M> From<Banner<M>> for View<M> {
             dismiss,
         } = banner;
         if bar.look.fill.is_none() {
-            let tint = match tone {
-                BannerTone::Accent => crate::paint::ACCENT.opacity(0.2),
-                BannerTone::Success => crate::paint::SUCCESS.opacity(0.2),
-                BannerTone::Warning => crate::paint::WARNING.opacity(0.22),
-                BannerTone::Error => crate::paint::ERROR.opacity(0.2),
-            };
-            bar = bar.background(tint);
+            bar = bar.styled(move |look, style| {
+                if crate::view::widget::material::app_glass_active(style) {
+                    let glass = style.glass(Tier::Bar);
+                    let signal = match tone {
+                        BannerTone::Accent => style.accent.background,
+                        BannerTone::Success => style.success.background,
+                        BannerTone::Warning => style.warning.background,
+                        BannerTone::Error => style.error.background,
+                    };
+                    look.glass = Some(crate::view::Glass::for_tier(style, Tier::Bar));
+                    look.fill = Some(banner_glass_fill(glass.fill, signal).into());
+                    look.foreground = Some(glass.foreground.into());
+                    if let Some(depth) = glass.depth {
+                        look.box_shadow = Some(controls::cast(depth));
+                    }
+                } else {
+                    let tint = match tone {
+                        BannerTone::Accent => meridian_style::alpha(style.accent.background, 0.2),
+                        BannerTone::Success => meridian_style::alpha(style.success.background, 0.2),
+                        BannerTone::Warning => {
+                            meridian_style::alpha(style.warning.background, 0.22)
+                        }
+                        BannerTone::Error => meridian_style::alpha(style.error.background, 0.2),
+                    };
+                    look.glass = None;
+                    look.fill = Some(tint.into());
+                }
+            });
         }
         let content = crate::row![
             label(text)
@@ -1487,6 +1511,19 @@ impl<M> From<Banner<M>> for View<M> {
         bar.kind = Kind::Overlay(vec![content.into()]);
         bar
     }
+}
+
+fn banner_glass_fill(
+    base: meridian_style::Color,
+    signal: meridian_style::Color,
+) -> meridian_style::Color {
+    const TINT_SHARE: f32 = 0.18;
+    [
+        base[0] * (1.0 - TINT_SHARE) + signal[0] * TINT_SHARE,
+        base[1] * (1.0 - TINT_SHARE) + signal[1] * TINT_SHARE,
+        base[2] * (1.0 - TINT_SHARE) + signal[2] * TINT_SHARE,
+        base[3].max(TINT_SHARE),
+    ]
 }
 
 impl<M> IntoView<M> for Banner<M> {}
@@ -1616,14 +1653,15 @@ mod tests {
 
     #[test]
     fn a_toast_floats_in_the_shade_and_shadow_of_a_pill() {
-        let style = Style::new(Choices {
+        let solid_style = Style::new(Choices {
             scheme: Scheme::Dark,
             app: true,
+            glass_apps: false,
             shadows: true,
             ..Choices::default()
         });
         let toast: View<()> = super::toast("Saved", ()).into();
-        let edits = drawn_edits(toast.styled_in(&style), 300.0, 100.0);
+        let edits = drawn_edits(toast.styled_in(&solid_style), 300.0, 100.0);
         let nodes: Vec<&NodeData> = edits
             .iter()
             .filter_map(|edit| match edit {
@@ -1631,11 +1669,15 @@ mod tests {
                 _ => None,
             })
             .collect();
+        assert!(!nodes.iter().any(|node| matches!(node, NodeData::Glass(_))));
         let fill = nodes.iter().find_map(|node| match node {
             NodeData::Rectangle(rectangle) => Some(rectangle),
             _ => None,
         });
-        assert_eq!(fill.map(|fill| fill.color), Some(style.sidebar.background));
+        assert_eq!(
+            fill.map(|fill| fill.color),
+            Some(solid_style.sidebar.background)
+        );
         let shadow = nodes.iter().find_map(|node| match node {
             NodeData::Shadow(shadow) => Some(shadow),
             _ => None,
@@ -1644,10 +1686,41 @@ mod tests {
         assert_eq!(
             (shadow.offset.y, shadow.blur, shadow.color),
             (
-                style.shadows.bar.y,
-                style.shadows.bar.blur,
-                style.shadows.bar.color
+                solid_style.shadows.bar.y,
+                solid_style.shadows.bar.blur,
+                solid_style.shadows.bar.color
             )
+        );
+
+        let glass_style = Style::new(Choices {
+            scheme: Scheme::Dark,
+            app: true,
+            glass: true,
+            glass_apps: true,
+            shadows: true,
+            ..Choices::default()
+        });
+        let glass_toast: View<()> = super::toast("Saved", ()).into();
+        let glass_edits = drawn_edits(glass_toast.styled_in(&glass_style), 300.0, 100.0);
+        let glass_nodes: Vec<&NodeData> = glass_edits
+            .iter()
+            .filter_map(|edit| match edit {
+                Edit::Node { node, .. } => Some(node),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            glass_nodes
+                .iter()
+                .any(|node| matches!(node, NodeData::Glass(_)))
+        );
+        let glass_fill = glass_nodes.iter().find_map(|node| match node {
+            NodeData::Rectangle(rectangle) => Some(rectangle.color),
+            _ => None,
+        });
+        assert_eq!(
+            glass_fill,
+            Some(glass_style.glass(meridian_style::Tier::Menu).fill)
         );
     }
 

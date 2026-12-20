@@ -18,6 +18,8 @@ pub(crate) use self::text::{
     SelectionGranularity, TextAction, build_text_context_menu, edge_scroll_delta,
     outside_edge_depth, text_capabilities,
 };
+#[cfg(test)]
+pub(crate) use self::touch::build_touch_bar_view;
 pub(crate) use self::touch::{
     CARET_DROP_Y, HANDLE_RADIUS, HandleKind, TouchBarAction, TouchBarLayout, TouchConsume,
     VisibleHandle,
