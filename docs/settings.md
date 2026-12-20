@@ -32,7 +32,7 @@ below, as in `meridian-settings window-rules`. Search finds the pages too.
 | Page | Argument | Summary |
 | --- | --- | --- |
 | Panel | `panel` | Panel style, size, clock options, and applets. See [the panel and the dock](panel-and-dock.md). |
-| Dock | `dock` | Dock position, style, auto-hide, icon size, magnification, pinned apps, and applets. See [the panel and the dock](panel-and-dock.md). |
+| Dock | `dock` | Dock position, style, auto-hide, icon size, magnification, pinned apps, and applets (including opt-in Force Quit in running apps' menus). See [the panel and the dock](panel-and-dock.md). |
 | Control Center | `control-center` | Card layout options and Custom Tiles (buttons running a command, or toggles with on, off, and status commands where exit status 0 marks the tile active and the first output line shows under the title). Arrange tiles directly in the Control Center with Edit Controls. |
 | Notifications | `notifications` | Do Not Disturb (manual and scheduled), lock screen visibility, and per-app notification controls. |
 | Behavior | `behaviour` | Window cascading, Super button bindings, terminal swallowing, Num Lock at start, Performance Overlay, focused-app CPU/VRAM priority, desktop icons, and screenshot/recording folders and encoding options. |
@@ -112,7 +112,7 @@ sizes, rows a page, custom tiles), `device` (the kind of device,
 double tap to wake, the bottom edge's gestures, Num Lock at start),
 `displays` (the setup kept for
 each set of displays, VRR, HDR peaks, night light and brightness), `dock`
-(the pinned apps, how it hides and looks, its applets), `fonts` (the interface, document, monospace and title
+(the pinned apps, how it hides and looks, its applets, and opt-in Force Quit in app menus), `fonts` (the interface, document, monospace and title
 fonts, hinting, antialiasing and how much larger all text is), `glass`
 (whether the shell is glass, how clear, and its tint with the accent),
 `keyboard`

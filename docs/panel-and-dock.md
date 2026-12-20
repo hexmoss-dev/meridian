@@ -121,7 +121,7 @@ Apps at the other; a shorter dock runs the three together.
 | Applet | What it shows |
 | --- | --- |
 | Show Apps | Opens the apps on Search's card; its icon can be changed in its settings |
-| Apps | The pinned apps, then the running ones; with Show Running Apps off in its settings, only the pinned ones |
+| Apps | The pinned apps, then the running ones; its settings toggle Show Running Apps and opt-in Show Force Quit for running apps' menus |
 | Separator | A line between applets; place as many as you like |
 | Space | Room kept empty, its width in pixels or percent of the display |
 | Minimized Windows | A live picture of each minimized window |

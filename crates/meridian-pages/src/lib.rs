@@ -289,7 +289,7 @@ pub const PAGES: &[Page] = &[
         name: "dock",
         title: tr_noop!("dock"),
         icon: "user-bookmarks-symbolic",
-        keywords: "icons auto-hide magnification show apps grid downloads trash folders",
+        keywords: "icons auto-hide magnification show apps grid downloads trash folders force quit",
         rows: &[
             row(tr_noop!("icon-size"), "icon-size"),
             row(tr_noop!("auto-hide"), "visibility"),
@@ -541,5 +541,6 @@ mod tests {
             );
         }
         assert!(pages("vrr").contains(&"displays"));
+        assert!(pages("force quit").contains(&"dock"));
     }
 }

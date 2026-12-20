@@ -207,7 +207,12 @@ impl Row {
                 MenuItem::new(title.clone(), chose(Choice::Focus(window.id)))
             })
             .collect();
-        let quitting = app_quit_items(windows.len(), chose(Choice::Quit), chose(Choice::ForceQuit));
+        let quitting = app_quit_items(
+            windows.len(),
+            self.settings().show_force_quit,
+            chose(Choice::Quit),
+            chose(Choice::ForceQuit),
+        );
         let Some(app) = &item.app else {
             return vec![focusing, quitting];
         };
@@ -218,7 +223,12 @@ impl Row {
     }
 }
 
-fn app_quit_items<M>(window_count: usize, quit: M, force_quit: M) -> Vec<MenuItem<M>> {
+fn app_quit_items<M>(
+    window_count: usize,
+    show_force_quit: bool,
+    quit: M,
+    force_quit: M,
+) -> Vec<MenuItem<M>> {
     if window_count == 0 {
         return Vec::new();
     }
@@ -227,10 +237,11 @@ fn app_quit_items<M>(window_count: usize, quit: M, force_quit: M) -> Vec<MenuIte
     } else {
         tr!("quit")
     };
-    vec![
-        MenuItem::new(quit_label, quit),
-        MenuItem::new(tr!("force-quit"), force_quit).destructive(),
-    ]
+    let mut items = vec![MenuItem::new(quit_label, quit)];
+    if show_force_quit {
+        items.push(MenuItem::new(tr!("force-quit"), force_quit).destructive());
+    }
+    items
 }
 
 fn dock_menu<M: Clone + 'static>(sections: Vec<Vec<MenuItem<M>>>) -> View<M> {
@@ -340,15 +351,27 @@ mod tests {
     }
 
     #[test]
-    fn app_quit_items_include_force_quit_only_when_windows_are_open() {
-        assert!(app_quit_items(0, Choice::Quit, Choice::ForceQuit).is_empty());
+    fn app_quit_items_gate_force_quit_on_opt_in_setting() {
+        assert!(!meridian_config::groups::Dock::default().show_force_quit);
+        assert!(app_quit_items(0, false, Choice::Quit, Choice::ForceQuit).is_empty());
+        assert!(app_quit_items(0, true, Choice::Quit, Choice::ForceQuit).is_empty());
 
-        let single = app_quit_items(1, Choice::Quit, Choice::ForceQuit);
-        let single_labels: Vec<&str> = single.iter().map(MenuItem::label).collect();
-        assert_eq!(single_labels, ["Quit", "Force Quit"]);
+        let single_default = app_quit_items(1, false, Choice::Quit, Choice::ForceQuit);
+        let single_default_labels: Vec<&str> = single_default.iter().map(MenuItem::label).collect();
+        assert_eq!(single_default_labels, ["Quit"]);
 
-        let multiple = app_quit_items(3, Choice::Quit, Choice::ForceQuit);
-        let multiple_labels: Vec<&str> = multiple.iter().map(MenuItem::label).collect();
-        assert_eq!(multiple_labels, ["Quit All Windows", "Force Quit"]);
+        let multiple_default = app_quit_items(3, false, Choice::Quit, Choice::ForceQuit);
+        let multiple_default_labels: Vec<&str> =
+            multiple_default.iter().map(MenuItem::label).collect();
+        assert_eq!(multiple_default_labels, ["Quit All Windows"]);
+
+        let single_enabled = app_quit_items(1, true, Choice::Quit, Choice::ForceQuit);
+        let single_enabled_labels: Vec<&str> = single_enabled.iter().map(MenuItem::label).collect();
+        assert_eq!(single_enabled_labels, ["Quit", "Force Quit"]);
+
+        let multiple_enabled = app_quit_items(3, true, Choice::Quit, Choice::ForceQuit);
+        let multiple_enabled_labels: Vec<&str> =
+            multiple_enabled.iter().map(MenuItem::label).collect();
+        assert_eq!(multiple_enabled_labels, ["Quit All Windows", "Force Quit"]);
     }
 }
