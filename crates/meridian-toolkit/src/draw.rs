@@ -321,12 +321,25 @@ impl Drawing<'_> {
         self.leaving == Leaving::Allowed
     }
 
+    pub(crate) fn cancel_layout_transitions<M>(&mut self, node: &mut Node<M>) {
+        self.cancel_transitions_inner(node, false);
+    }
+
     pub(crate) fn cancel_transitions<M>(&mut self, node: &mut Node<M>) {
+        self.cancel_transitions_inner(node, true);
+    }
+
+    fn cancel_transitions_inner<M>(&mut self, node: &mut Node<M>, clear_attention: bool) {
         self.leaving = Leaving::Canceled;
         node.sent.fold_transition = None;
-        node.sent.attention_cookie = None;
-        if let Some((id, _)) = node.sent.attention_node.take() {
-            self.destroy(id);
+        if let Some((_, began)) = &mut node.sent.transition {
+            *began = None;
+        }
+        if clear_attention {
+            node.sent.attention_cookie = None;
+            if let Some((id, _)) = node.sent.attention_node.take() {
+                self.destroy(id);
+            }
         }
         for departing in node.departing.drain(..) {
             self.forget(departing.node);
@@ -335,7 +348,7 @@ impl Drawing<'_> {
             if !node.shown.shows(child) {
                 child.leaving = None;
             }
-            self.cancel_transitions(child);
+            self.cancel_transitions_inner(child, clear_attention);
         }
     }
 

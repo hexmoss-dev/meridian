@@ -573,19 +573,19 @@ impl Drawing<'_> {
         node.sent.hover_revealed = hover_shown;
         let opacity_glide = ending_phased_pulse || toggling_enabled || toggling_hover_reveal;
         if sinking && opacity_glide {
-            self.send_gliding(
-                &mut node.sent.group,
-                group,
-                Some(Spring::QUICK),
-                &[Channel::Translation, Channel::Scale, Channel::Opacity],
-            )
+            let channels: &[Channel] = if self.mode.snap_layout {
+                &[Channel::Scale, Channel::Opacity]
+            } else {
+                &[Channel::Translation, Channel::Scale, Channel::Opacity]
+            };
+            self.send_gliding(&mut node.sent.group, group, Some(Spring::QUICK), channels)
         } else if sinking {
-            self.send_gliding(
-                &mut node.sent.group,
-                group,
-                Some(Spring::QUICK),
-                &SUNK_CHANNELS,
-            )
+            let channels: &[Channel] = if self.mode.snap_layout {
+                &[Channel::Scale]
+            } else {
+                &SUNK_CHANNELS
+            };
+            self.send_gliding(&mut node.sent.group, group, Some(Spring::QUICK), channels)
         } else if opacity_glide {
             self.send_gliding(
                 &mut node.sent.group,
@@ -775,15 +775,19 @@ impl Drawing<'_> {
         // Only a stack drawn before crossfades, and only a view
         // drawn before has what folds come into it: what first
         // shows is there at once.
-        let fade = entering_fade(
-            child,
-            pass.drawn,
-            attached,
-            pass.is_stack,
-            pass.stack_in,
-            pass.parent_fade,
-            pass.folds,
-        );
+        let fade = if self.mode.snap_layout {
+            None
+        } else {
+            entering_fade(
+                child,
+                pass.drawn,
+                attached,
+                pass.is_stack,
+                pass.stack_in,
+                pass.parent_fade,
+                pass.folds,
+            )
+        };
         child.leaving = None;
         ids.push(self.node(child, fade).0);
         child.sent.listed = true;

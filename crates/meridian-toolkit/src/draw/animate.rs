@@ -65,7 +65,7 @@ impl Drawing<'_> {
         spring: Option<Spring>,
         wants_cookies: bool,
     ) -> Vec<(Channel, u32)> {
-        if self.mode.reduced_motion {
+        if self.mode.reduced_motion || self.mode.snap_layout {
             return Vec::new();
         }
         let (Some(target), Some(scale)) = (
@@ -337,6 +337,11 @@ impl Drawing<'_> {
         drawn: bool,
     ) -> Option<Spring> {
         let inherited = self.transition;
+        if self.mode.snap_layout {
+            node.sent.transition = node.look.transition.map(|(_, key)| (key, None));
+            node.sent.fold_transition = None;
+            return inherited;
+        }
         if let Some((spring, key)) = node.look.transition {
             let now = self.now;
             let settling = Duration::from_millis(spring.settled_millis());
@@ -383,11 +388,15 @@ impl Drawing<'_> {
             }
         }
         if node.sent.slide != node.slide || node.slide.is_some() && moved {
-            let along = match node.slide {
-                Some(slide) => slide.curve(SLIDE_WAIT),
-                None => curve(Spring::QUICK),
-            };
-            self.go_along(slot, Channel::Translation, target, along);
+            match node.slide {
+                Some(slide) => {
+                    self.go_along(slot, Channel::Translation, target, slide.curve(SLIDE_WAIT));
+                }
+                None if !self.mode.snap_layout => {
+                    self.go_along(slot, Channel::Translation, target, curve(Spring::QUICK));
+                }
+                None => {}
+            }
         }
     }
 

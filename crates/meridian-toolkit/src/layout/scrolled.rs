@@ -245,6 +245,12 @@ pub(super) fn lay_out_scrolled<M>(
         } else {
             scrolled.offset.clamp(0.0, scrolled.most)
         };
+        if scrolled
+            .glide
+            .is_some_and(|glide| (glide.to - scrolled.offset).abs() > 0.5)
+        {
+            scrolled.cancel_glide();
+        }
         rest(scrolled, shown, was_offset);
     }
     place_scrolled(scrolled, content, whole, length, typesetter);

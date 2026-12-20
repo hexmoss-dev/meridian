@@ -946,6 +946,7 @@ impl Drawn {
             self.keys = KeysHeld::Drawn;
         }
         self.prepare_frame(&on, root, display, typesetter);
+        let resized = self.size.is_some_and(|was| was != on.size);
         let mut edits = Vec::new();
         if self.size != Some(on.size) {
             edits.push(Edit::Size { width, height });
@@ -974,7 +975,7 @@ impl Drawn {
                 held: false,
                 hover_revealed: false,
                 afresh: self.style.replace(*style) != Some(*style),
-                leaving: if scheme_changed {
+                leaving: if scheme_changed || resized {
                     crate::draw::Leaving::Canceled
                 } else {
                     crate::draw::Leaving::Allowed
@@ -982,7 +983,7 @@ impl Drawn {
                 mode: DrawMode {
                     reduced_motion: self.fingers.motion_pace().is_infinite(),
                     track_arrivals: on.track_arrivals,
-                    snap_layout: on.snap_layout,
+                    snap_layout: on.snap_layout || resized,
                 },
                 scale: on.surface.scale(),
                 now: Instant::now(),
@@ -994,6 +995,8 @@ impl Drawn {
             }
             if scheme_changed {
                 drawing.cancel_transitions(root);
+            } else if resized {
+                drawing.cancel_layout_transitions(root);
             }
             let pre_draw_scroll = self.focus.touch_scroll_signature(root);
             let (drawn, faded) = drawing.root(root, fade);
@@ -3115,6 +3118,243 @@ mod submenu_tests {
         drop(root);
         drop(window);
         drop(display);
+        server.join().expect("server thread");
+    }
+
+    struct RecordingShowing {
+        surface: wayland_client::protocol::wl_surface::WlSurface,
+        edits: std::cell::RefCell<Vec<meridian_canvas::Edit>>,
+    }
+
+    impl crate::surface::Showing for RecordingShowing {
+        fn size(&self) -> Option<(u32, u32)> {
+            None
+        }
+        fn closed(&self) -> bool {
+            false
+        }
+        fn pending(&self) -> bool {
+            false
+        }
+        fn take_settled(&self) -> Vec<u32> {
+            Vec::new()
+        }
+        fn take_input(&self) -> Vec<(crate::seat::Input, std::time::Instant)> {
+            Vec::new()
+        }
+        fn put_back(&self, _: Vec<(crate::seat::Input, std::time::Instant)>) {}
+        fn edit(&self, edits: &[meridian_canvas::Edit]) {
+            self.edits.borrow_mut().extend_from_slice(edits);
+        }
+        fn take_frame(&self) -> bool {
+            true
+        }
+        fn await_frame(&self) {}
+        fn wl_surface(&self) -> &wayland_client::protocol::wl_surface::WlSurface {
+            &self.surface
+        }
+        fn want_cursor(&self, _: Option<crate::view::Cursor>) {}
+    }
+
+    fn build_resize_motion_root(
+        win: &crate::app_window::AppWindow,
+        push: &std::rc::Rc<dyn Fn(crate::app_window::AppWindowMessage)>,
+        style: &meridian_style::Style,
+        extra_banner: bool,
+    ) -> crate::View<()> {
+        use crate::{
+            Body, Page, Widget, WidgetLayout, card_list, column, level_bar, paint,
+            preferences::{sidebar as pref_sidebar, sidebar_item, sidebar_title},
+            progress, section, slider,
+            surface::WindowOptions,
+            switch_row,
+            view::Key,
+            view_switcher, views,
+        };
+
+        let sidebar = pref_sidebar([(
+            sidebar_title("General").key("sec-general"),
+            vec![
+                sidebar_item("video-display-symbolic", "Display", true, ()).key("display"),
+                sidebar_item("audio-volume-high-symbolic", "Sound", false, ()).key("sound"),
+            ],
+        )]);
+        let card = card_list(views![
+            switch_row("Night Light", true, ()).subtitle("Shift display colors"),
+            slider(0.5, |_, _| ()).expand_width(),
+            progress(paint::ACCENT, 0.6),
+            level_bar(0.4, 1.0),
+        ]);
+        let banner = extra_banner.then(|| crate::banner("Pending notice").key("departing-banner"));
+        let page =
+            Page::scrolled(column![..banner, section("Display").content(card)].spacing(12.0))
+                .title("Settings")
+                .middle(view_switcher(["General", "Advanced", "About"], 0, |_| ()));
+        let mut root_view = win
+            .managed_window(
+                Key::of("main"),
+                WindowOptions::default(),
+                Body::sidebar(sidebar, page),
+                std::rc::Rc::clone(push),
+                std::rc::Rc::new(|| {}),
+                1.0,
+            )
+            .into_root();
+        root_view.in_style(style);
+        root_view
+    }
+
+    struct ResizeDrawHarness {
+        drawn: crate::app::Drawn,
+        root: crate::tree::Node<()>,
+        gone: Vec<crate::tree::Node<()>>,
+        showing: RecordingShowing,
+        display: crate::display::Display,
+        typesetter: meridian_text::Typesetter,
+        style: meridian_style::Style,
+    }
+
+    impl ResizeDrawHarness {
+        fn new(
+            display: crate::display::Display,
+            win: &crate::app_window::AppWindow,
+            push: &std::rc::Rc<dyn Fn(crate::app_window::AppWindowMessage)>,
+        ) -> Self {
+            let surface = {
+                let shared = display.shared();
+                shared.globals.compositor.create_surface(
+                    &shared.handle,
+                    std::sync::Arc::new(std::sync::Mutex::new(crate::surface::Told::default())),
+                )
+            };
+            let style = meridian_style::Style::new(meridian_style::Choices::default());
+            let root = crate::tree::Node::new(build_resize_motion_root(win, push, &style, true));
+            Self {
+                drawn: crate::app::Drawn::default(),
+                root,
+                gone: Vec::new(),
+                showing: RecordingShowing {
+                    surface,
+                    edits: std::cell::RefCell::new(Vec::new()),
+                },
+                display,
+                typesetter: meridian_text::Typesetter::default(),
+                style,
+            }
+        }
+
+        fn update_and_draw(
+            &mut self,
+            win: &crate::app_window::AppWindow,
+            push: &std::rc::Rc<dyn Fn(crate::app_window::AppWindowMessage)>,
+            extra_banner: bool,
+            size: (u32, u32),
+        ) -> Vec<meridian_canvas::Edit> {
+            let view = build_resize_motion_root(win, push, &self.style, extra_banner);
+            self.root.update(view, &mut self.gone);
+            self.showing.edits.borrow_mut().clear();
+            let on = crate::app::On {
+                surface: &self.showing,
+                parent: None,
+                size,
+                content: crate::tree::Place {
+                    x: 0.0,
+                    y: 0.0,
+                    width: size.0 as f32,
+                    height: size.1 as f32,
+                },
+                solid: None,
+                shows: true,
+                track_arrivals: false,
+                snap_layout: false,
+            };
+            let _ = self.drawn.draw(
+                on,
+                &mut self.root,
+                &mut self.gone,
+                None,
+                &self.display,
+                &mut self.typesetter,
+                &self.style,
+            );
+            std::mem::take(&mut *self.showing.edits.borrow_mut())
+        }
+    }
+
+    #[test]
+    fn drawn_draw_snaps_layout_and_cancels_departing_on_surface_resize_while_preserving_fixed_size_motion()
+     {
+        use std::{cell::RefCell, rc::Rc};
+
+        use meridian_canvas::{Channel, Edit};
+
+        use crate::{
+            About,
+            app_window::{AppWindow, AppWindowMessage},
+            display::Display,
+            focus::touch_tests::spawn_loupe_stub_server,
+        };
+
+        let _loop = meridian_loop::Loop::new().expect("loop");
+        let (client, _, server) = spawn_loupe_stub_server(13);
+        let display = Display::from_socket(client).expect("display");
+        let queue: Rc<RefCell<Vec<AppWindowMessage>>> = Rc::new(RefCell::new(Vec::new()));
+        let push: Rc<dyn Fn(AppWindowMessage)> = {
+            let q = Rc::clone(&queue);
+            Rc::new(move |msg: AppWindowMessage| q.borrow_mut().push(msg))
+        };
+        let mut win = AppWindow::on_run(None, About::default(), &push);
+        let mut harness = ResizeDrawHarness::new(display, &win, &push);
+
+        win.update_changed(AppWindowMessage::Sized(900.0, 640.0));
+        let _ = harness.update_and_draw(&win, &push, true, (900, 640));
+
+        win.update_changed(AppWindowMessage::Sidebar);
+        let toggle_edits = harness.update_and_draw(&win, &push, true, (900, 640));
+        assert!(
+            toggle_edits
+                .iter()
+                .any(|e| matches!(e, Edit::Animate(a) if a.channel == Channel::Translation)),
+            "non-resize sidebar toggle must animate Translation"
+        );
+
+        // Re-open sidebar so breakpoint resize crosses docked -> hidden -> docked.
+        win.update_changed(AppWindowMessage::Sidebar);
+        let _ = harness.update_and_draw(&win, &push, true, (900, 640));
+
+        // Remove banner so it enters departing, then resize across wide -> narrow -> wide.
+        for (idx, &(w, h)) in [(740, 620), (520, 580), (620, 600), (920, 660)]
+            .iter()
+            .enumerate()
+        {
+            win.update_changed(AppWindowMessage::Sized(w as f32, h as f32));
+            let edits = harness.update_and_draw(&win, &push, idx == 2, (w, h));
+            let layout_anims: Vec<_> = edits
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e,
+                        Edit::Animate(a)
+                            if matches!(a.channel, Channel::Translation | Channel::Bounds)
+                    )
+                })
+                .collect();
+            assert!(
+                layout_anims.is_empty(),
+                "resize to {w}x{h} must emit zero Translation/Bounds animations, got {layout_anims:?}"
+            );
+        }
+
+        win.update_changed(AppWindowMessage::Sidebar);
+        let post_resize_toggle = harness.update_and_draw(&win, &push, false, (920, 660));
+        assert!(
+            post_resize_toggle
+                .iter()
+                .any(|e| matches!(e, Edit::Animate(a) if a.channel == Channel::Translation)),
+            "fixed-size sidebar toggle after resize must still animate"
+        );
+
+        drop(harness);
         server.join().expect("server thread");
     }
 }
