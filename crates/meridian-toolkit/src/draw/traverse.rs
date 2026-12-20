@@ -631,18 +631,6 @@ impl Drawing<'_> {
         let folds = Folds::of(node, drawn);
         let glided = self.scroll(node);
         if cuts(node) {
-            // What its own group held goes into the cut one: a node is in
-            // one group at a time.
-            if node.sent.cut.is_none()
-                && !node.sent.children.is_empty()
-                && let Some((group, _)) = node.sent.group
-            {
-                self.edits.push(Edit::Children {
-                    group,
-                    children: Vec::new(),
-                });
-                node.sent.children.clear();
-            }
             let own = cut.len();
             self.children(node, drawn, parent_fade, children_out, &folds, &mut cut);
             let is_scroll = matches!(node.shown, Shown::Scroll(_));
@@ -659,7 +647,26 @@ impl Drawing<'_> {
                 &mut cut,
                 is_scroll.then_some(&mut pinned_ids),
             );
-            children.push(self.cut(node, cut));
+            if !is_scroll && cut.is_empty() {
+                if let Some((id, _)) = node.sent.cut.take() {
+                    node.sent.cut_children.clear();
+                    self.destroy(id);
+                }
+            } else {
+                // What its own group held goes into the cut one: a node is in
+                // one group at a time.
+                if node.sent.cut.is_none()
+                    && !node.sent.children.is_empty()
+                    && let Some((group, _)) = node.sent.group
+                {
+                    self.edits.push(Edit::Children {
+                        group,
+                        children: Vec::new(),
+                    });
+                    node.sent.children.clear();
+                }
+                children.push(self.cut(node, cut));
+            }
             children.extend(pinned_ids);
             self.bar(node, glided, children);
         } else {

@@ -437,3 +437,189 @@ fn a_card_moved_by_part_of_a_pixel_is_drawn_where_it_is() {
     );
     assert!(shown(&mut gpu, drawn) == shown(&mut gpu, expected));
 }
+
+fn shadowed_card_model(flush_top_hover: bool) -> Model {
+    use meridian_canvas::{Clip, Edit, Shadow};
+
+    let whole = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 240.0,
+        height: 160.0,
+    };
+    let mut edits = vec![
+        Edit::Node {
+            id: node_id(2),
+            node: NodeData::Group(Group {
+                translation: At { x: 30.0, y: 20.0 },
+                ..Group::default()
+            }),
+        },
+        Edit::Node {
+            id: node_id(3),
+            node: NodeData::Shadow(Shadow {
+                rect: whole,
+                radii: [12.0; 4],
+                offset: At { x: 0.0, y: 2.0 },
+                blur: 8.0,
+                spread: 0.0,
+                color: [0.0, 0.0, 0.0, 0.16],
+                inset: false,
+            }),
+        },
+        Edit::Node {
+            id: node_id(4),
+            node: NodeData::Rectangle(Filled {
+                rect: whole,
+                radii: [12.0; 4],
+                color: [0.96, 0.96, 0.98, 1.0],
+                bottom: None,
+                border: None,
+            }),
+        },
+        Edit::Node {
+            id: node_id(5),
+            node: NodeData::Group(Group {
+                clip: Some(Clip {
+                    rect: whole,
+                    radii: [12.0; 4],
+                    fade: At { x: 0.0, y: 0.0 },
+                }),
+                ..Group::default()
+            }),
+        },
+        Edit::Node {
+            id: node_id(6),
+            node: NodeData::Rectangle(Filled {
+                rect: Rect {
+                    x: 16.0,
+                    y: 16.0,
+                    width: 208.0,
+                    height: 128.0,
+                },
+                radii: [0.0; 4],
+                color: [0.2, 0.4, 0.8, 1.0],
+                bottom: None,
+                border: None,
+            }),
+        },
+    ];
+    let mut cut_children = vec![node_id(6)];
+    if flush_top_hover {
+        edits.push(Edit::Node {
+            id: node_id(7),
+            node: NodeData::Rectangle(Filled {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 240.0,
+                    height: 44.0,
+                },
+                radii: [0.0; 4],
+                color: [0.9, 0.2, 0.2, 1.0],
+                bottom: None,
+                border: None,
+            }),
+        });
+        cut_children.insert(0, node_id(7));
+    }
+    edits.push(Edit::Children {
+        group: node_id(5),
+        children: cut_children,
+    });
+    edits.push(Edit::Children {
+        group: node_id(2),
+        children: vec![node_id(3), node_id(4), node_id(5)],
+    });
+    tree(edits, vec![node_id(2)])
+}
+
+#[test]
+fn rounded_clip_skips_offscreen_tiles_when_children_clear_corners_and_re_enables_on_hover() {
+    use meridian_canvas::Edit;
+
+    let mut gpu = Gpu::any().expect("a GPU");
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let resources = Resources::default();
+    let now = Instant::now();
+    let tile_textures = |renderer: &meridian_vulkan::Renderer| -> usize {
+        renderer
+            .gpu_memory()
+            .0
+            .iter()
+            .filter(|entry| entry.what == "group tile" || entry.what == "group picture")
+            .map(|entry| entry.textures)
+            .sum()
+    };
+
+    for simple_corners in [false, true] {
+        gpu.renderer.simple_corners = simple_corners;
+        let mut model = shadowed_card_model(false);
+        let drawn = elements(
+            &mut model,
+            &resources,
+            &mut gpu.renderer,
+            at_one(),
+            painting_at(now, &drawing),
+        );
+        gpu.renderer.flush().expect("flush");
+        gpu.renderer.cleanup();
+        assert_eq!(
+            tile_textures(&gpu.renderer),
+            0,
+            "inset children clearing rounded corners must not allocate offscreen tiles (simple={simple_corners})"
+        );
+        let direct_pixels = shown(&mut gpu, drawn);
+
+        // Hovered top row touches the top rounded corners -> allocates tiles and clips corners.
+        let mut hovered = shadowed_card_model(true);
+        let hover_drawn = elements(
+            &mut hovered,
+            &resources,
+            &mut gpu.renderer,
+            at_one(),
+            painting_at(now, &drawing),
+        );
+        gpu.renderer.flush().expect("flush");
+        gpu.renderer.cleanup();
+        assert!(
+            tile_textures(&gpu.renderer) > 0,
+            "flush child touching rounded corners must engage rounded clip tiles"
+        );
+        let hover_pixels = shown(&mut gpu, hover_drawn);
+        // The outermost top-left corner pixel (30, 20) must NOT show the red hover fill.
+        let corner_offset = ((20 * DISPLAY.0 + 30) * 4) as usize;
+        assert!(
+            hover_pixels[corner_offset] < 180,
+            "rounded clip must mask the corner pixel of flush hover fill: {:?}",
+            &hover_pixels[corner_offset..corner_offset + 4]
+        );
+        // Removing the flush hover child drops the offscreen tile layer again and restores exact pixels.
+        hovered
+            .tree
+            .apply(
+                Edit::Children {
+                    group: node_id(5),
+                    children: vec![node_id(6)],
+                },
+                &mut Vec::new(),
+            )
+            .expect("unhover");
+        let unhovered = elements(
+            &mut hovered,
+            &resources,
+            &mut gpu.renderer,
+            at_one(),
+            painting_at(now, &drawing),
+        );
+        gpu.renderer.flush().expect("flush");
+        while gpu.renderer.running() {
+            gpu.renderer.cleanup();
+            std::thread::yield_now();
+        }
+        gpu.renderer.cleanup();
+        assert_eq!(tile_textures(&gpu.renderer), 0);
+        assert_eq!(shown(&mut gpu, unhovered), direct_pixels);
+    }
+    gpu.renderer.simple_corners = false;
+}
