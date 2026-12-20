@@ -1,4 +1,4 @@
-// Compiled from src/shaders by tests/programs.rs, fingerprint 8929d7a4d70109b7.
+// Compiled from src/shaders by tests/programs.rs, fingerprint ad43cdb29a2647c4.
 
 pub mod rounded_texture {
     pub const SHADER: meridian_vulkan::Shader = meridian_vulkan::Shader {

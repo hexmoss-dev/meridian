@@ -693,7 +693,10 @@ fn behind_window_docked_sidebar_blurs_desktop_without_bleeding_opaque_page() {
     let inside = light_shot.pixel(224, 124);
     let outside_corner = light_shot.pixel(201, 101);
     assert!(
-        inside[1] > 0x80 && outside_corner[0] > 0xC0 && outside_corner[1] < 0x30,
+        inside[1] > 0x60
+            && inside[1] > outside_corner[1].saturating_add(0x40)
+            && outside_corner[0] > 0xC0
+            && outside_corner[1] < 0x30,
         "flush sidebar should respect rounded top-left window corner: inside={inside:02x?}, corner={outside_corner:02x?}"
     );
 }
@@ -884,4 +887,44 @@ fn clear_optical_lens_keeps_canvas_sharp_with_optical_rim() {
             Contrast::None => unreachable!(),
         }
     }
+}
+
+#[test]
+fn clarity_range_preserves_vivid_hues_and_opens_crystal_transmission() {
+    let session = Session::configured(|config| config.output_size = Some(Size::from((800, 500))));
+    let (_purple, window) = session.open_window(
+        Solid::new("purple", 0x6C_28C8)
+            .decorations(Decorations::Client)
+            .size(800, 500),
+    );
+    session.move_window(window.id, 0, 0);
+    let mut painted = Painted::at_top_left(session.connect(), (800, 500));
+    pane(&mut painted, (250.0, 150.0), [30.0; 4], Contrast::Dark);
+
+    session.change_settings(|desktop| desktop.glass_optics.clarity = 0.0);
+    session.settle();
+    let tinted = session.screenshot().pixel(400, 250);
+
+    session.change_settings(|desktop| desktop.glass_optics.clarity = 0.5);
+    session.settle();
+    let balanced = session.screenshot().pixel(400, 250);
+
+    session.change_settings(|desktop| desktop.glass_optics.clarity = 1.0);
+    session.settle();
+    let crystal = session.screenshot().pixel(400, 250);
+
+    for (label, color) in [
+        ("tinted", tinted),
+        ("balanced", balanced),
+        ("crystal", crystal),
+    ] {
+        assert!(
+            color[2] > color[1].saturating_add(110) && color[0] > color[1].saturating_add(50),
+            "{label} dark glass over vivid purple washed out: {color:02x?}"
+        );
+    }
+    assert!(
+        crystal[2] >= balanced[2] && balanced[2] >= tinted[2],
+        "clarity range should increase luminous transmission: tinted={tinted:02x?}, balanced={balanced:02x?}, crystal={crystal:02x?}"
+    );
 }

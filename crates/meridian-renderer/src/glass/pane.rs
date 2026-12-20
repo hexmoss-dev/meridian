@@ -916,7 +916,8 @@ mod tests {
     #[test]
     fn opposite_polarity_backdrops_stay_clean_smoked_and_pearly_frosted() {
         let mut renderer = renderer();
-        // Pure white under dark glass stays deep smoked charcoal across clarities.
+        // Pure white under dark glass stays readable smoked frost at 0%-50%
+        // clarity and opens into luminous crystal transmission at 100%.
         let white_dark_frosted =
             sample_glass(&mut renderer, [255, 255, 255, 255], Contrast::Dark, 0.0);
         let white_dark_default =
@@ -924,32 +925,52 @@ mod tests {
         let white_dark_clear =
             sample_glass(&mut renderer, [255, 255, 255, 255], Contrast::Dark, 1.0);
         assert!(
-            white_dark_frosted[0] <= 66
-                && white_dark_default[0] <= 74
-                && white_dark_clear[0] <= 82
+            white_dark_frosted[0] <= 90
+                && white_dark_default[0] <= 120
+                && white_dark_clear[0] >= 160
                 && white_dark_frosted[0] < white_dark_default[0]
                 && white_dark_default[0] < white_dark_clear[0],
-            "white under dark glass should stay smoked and scale with clarity: {white_dark_frosted:?} {white_dark_default:?} {white_dark_clear:?}"
+            "white under dark glass should scale from tinted smoked to crystal clear: {white_dark_frosted:?} {white_dark_default:?} {white_dark_clear:?}"
         );
-        // Warm cream under frosted dark glass stays smoked below the dark
-        // ceiling without muddying or exceeding readable contrast.
+        // Warm cream under frosted dark glass stays clean without muddying or
+        // exceeding readable contrast.
         let warm_dark = sample_glass(&mut renderer, [252, 236, 196, 255], Contrast::Dark, 0.0);
         assert!(
-            warm_dark[0] <= 82 && warm_dark[0].abs_diff(warm_dark[2]) <= 28,
+            warm_dark[0] <= 104 && warm_dark[0].abs_diff(warm_dark[2]) <= 40,
             "warm cream under dark glass should stay clean smoked: {warm_dark:?}"
         );
-        // Black under light glass lifts into luminous pearl frost so dark text
-        // and gray icons stay legible, relaxing as clarity rises.
+        // Black under light glass lifts into luminous translucent frost at 0%
+        // and 50% clarity and relaxes into crystal glass at 100%.
         let black_light_frosted = sample_glass(&mut renderer, [0, 0, 0, 255], Contrast::Light, 0.0);
+        let black_light_default = sample_glass(&mut renderer, [0, 0, 0, 255], Contrast::Light, 0.5);
         let black_light_clear = sample_glass(&mut renderer, [0, 0, 0, 255], Contrast::Light, 1.0);
         assert!(
-            (212..=230).contains(&black_light_frosted[0]),
-            "frosted light glass over black should read luminous pearl: {black_light_frosted:?}"
+            (196..=214).contains(&black_light_frosted[0]),
+            "frosted light glass over black should read luminous frost: {black_light_frosted:?}"
         );
         assert!(
-            (198..=216).contains(&black_light_clear[0])
-                && black_light_clear[0] < black_light_frosted[0],
-            "clear light glass over black should stay more translucent: {black_light_clear:?} vs {black_light_frosted:?}"
+            (156..=180).contains(&black_light_default[0])
+                && black_light_default[0] < black_light_frosted[0],
+            "balanced light glass over black should read airy translucent: {black_light_default:?} vs {black_light_frosted:?}"
+        );
+        assert!(
+            (72..=96).contains(&black_light_clear[0])
+                && black_light_clear[0] < black_light_default[0],
+            "clear light glass over black should relax into crystal glass: {black_light_clear:?} vs {black_light_default:?}"
+        );
+        // Vivid purple (sRGB #6c28c8 -> linear [38, 4, 150]) and sky blue
+        // (sRGB #4fa3f7 -> linear [19, 95, 238]) preserve rich chroma through
+        // dark glass instead of washing into smoky gray.
+        let purple_dark = sample_glass(&mut renderer, [38, 4, 150, 255], Contrast::Dark, 0.5);
+        assert!(
+            purple_dark[2] > purple_dark[1].saturating_add(130)
+                && purple_dark[0] > purple_dark[1].saturating_add(60),
+            "vivid purple under dark glass must stay vibrant violet: {purple_dark:?}"
+        );
+        let sky_dark = sample_glass(&mut renderer, [19, 95, 238, 255], Contrast::Dark, 1.0);
+        assert!(
+            sky_dark[2] > 210 && sky_dark[2] > sky_dark[0].saturating_add(140),
+            "clear dark glass over blue sky must stay luminous azure: {sky_dark:?}"
         );
     }
 
@@ -957,7 +978,7 @@ mod tests {
     fn light_glass_stays_monotonic_across_backdrop_luminances() {
         let mut renderer = renderer();
         let levels = [0.0f32, 0.15, 0.30, 0.42, 0.50, 0.65, 0.80, 1.0];
-        let cases = [(0.0f32, 212u8, 234u8), (0.5, 206, 228), (1.0, 198, 222)];
+        let cases = [(0.0f32, 196u8, 232u8), (0.5, 156, 224), (1.0, 74, 214)];
         for (clarity, min_floor, max_bright) in cases {
             let samples: Vec<(f32, [u8; 4])> = levels
                 .iter()
@@ -1084,6 +1105,81 @@ mod tests {
         assert!(
             attached_top[1].abs_diff(attached_center[1]) <= 2,
             "attached top edge should suppress rim: top={attached_top:?}, center={attached_center:?}"
+        );
+    }
+
+    #[test]
+    fn directional_bevel_rim_peaks_on_top_left_and_bottom_right_arcs() {
+        const SIZE: u32 = 128;
+        let mut renderer = renderer();
+        let bytes = [60u8, 90, 140, 255].repeat((SIZE * SIZE) as usize);
+        let behind = renderer
+            .import_memory(
+                &bytes,
+                u32::from_le_bytes(*b"AB24"),
+                (SIZE, SIZE),
+                SIZE as usize * 4,
+                false,
+            )
+            .expect("backdrop uploads");
+        let size = f64::from(SIZE);
+        let shown = crate::gpu::texture(
+            &mut renderer,
+            "diagonal_rim",
+            (SIZE.cast_signed(), SIZE.cast_signed()),
+        )
+        .expect("target");
+        // Circle of radius 64 so 45-degree perimeter arcs sit at ~19 px from each corner.
+        let params = glass::Params {
+            rimmed: 1.0,
+            scale: 1.0,
+            bezel: 14.0,
+            bend: 0.0,
+            ..pane_params(
+                (size, size).into(),
+                (0.0, 0.0),
+                (size, size),
+                ([64.0; 4], 0.0),
+                Contrast::Dark,
+                0.5,
+                1.0,
+            )
+        };
+        crate::scene::pass(
+            &mut renderer,
+            &glass::SHADER,
+            &params,
+            Some(&behind),
+            &shown,
+        )
+        .expect("draws");
+        let mut luma_at = |x: u32, y: u32| -> u16 {
+            let px = renderer
+                .read(
+                    &shown,
+                    Region {
+                        x,
+                        y,
+                        width: 1,
+                        height: 1,
+                    },
+                )
+                .and_then(|r| r.rgba())
+                .expect("reads");
+            u16::from(px[0]) + u16::from(px[1]) + u16::from(px[2])
+        };
+        // Along the 45-degree diagonals of a 128 px circle, r = 63.5 puts pixels at ~19 and ~108.
+        let top_left = luma_at(19, 19);
+        let bottom_right = luma_at(108, 108);
+        let top_right = luma_at(108, 19);
+        let bottom_left = luma_at(19, 108);
+        assert!(
+            top_left > top_right + 120 && top_left > bottom_left + 120,
+            "top-left bevel arc should sparkle much brighter than off-diagonal arcs: tl={top_left}, br={bottom_right}, tr={top_right}, bl={bottom_left}"
+        );
+        assert!(
+            bottom_right > top_right + 100 && bottom_right > bottom_left + 100,
+            "bottom-right bevel arc should catch opposing diagonal highlight: tl={top_left}, br={bottom_right}, tr={top_right}, bl={bottom_left}"
         );
     }
 
@@ -1258,9 +1354,10 @@ mod tests {
     ) -> [u8; 3] {
         let enc = linear.map(|c| (c / white).clamp(0.0, 1.0).powf(1.0 / 2.2));
         let el = luma[0] * enc[0] + luma[1] * enc[1] + luma[2] * enc[2];
-        let floor_l = 0.87 + (0.815 - 0.87) * clarity;
-        let bright_veil = 0.11 + (0.03 - 0.11) * clarity;
-        let floor_curve = floor_l + 0.04 * el;
+        let clarity_curve = clarity * (0.28 + 0.72 * clarity);
+        let floor_l = 0.80 + (0.32 - 0.80) * clarity_curve;
+        let bright_veil = 0.10 + (0.01 - 0.10) * clarity_curve;
+        let floor_curve = floor_l + 0.10 * el;
         let bright_curve = el + (1.0 - el) * bright_veil;
         let h = (0.10 - (floor_curve - bright_curve).abs()).max(0.0) / 0.10;
         let target_l = (floor_curve.max(bright_curve) + 0.25 * 0.10 * h * h).min(1.0);
@@ -1270,12 +1367,12 @@ mod tests {
             bright_veil
         };
         let lift = ((veil - bright_veil) / (floor_l - bright_veil).max(1e-4)).clamp(0.0, 1.0);
-        let pearl_raw = [0.988_f32, 0.993, 1.0];
+        let pearl_raw = [0.992_f32, 0.996, 1.0];
         let pearl_luma = luma[0] * pearl_raw[0] + luma[1] * pearl_raw[1] + luma[2] * pearl_raw[2];
         let pearl_tint = pearl_raw.map(|c| c / pearl_luma);
         let base = pearl_tint.map(|t| target_l + ((target_l * t).min(1.0) - target_l) * veil);
-        let bright_sat = (1.14 + (1.06 - 1.14) * clarity) * (1.0 - bright_veil);
-        let dark_chroma = 1.05 + (1.18 - 1.05) * clarity;
+        let bright_sat = (1.16 + (1.08 - 1.16) * clarity) * (1.0 - bright_veil);
+        let dark_chroma = 1.14 + (1.24 - 1.14) * clarity;
         let mut chroma_gain = bright_sat + (dark_chroma - bright_sat) * lift;
         let least = enc[0].min(enc[1]).min(enc[2]);
         if least < el {
@@ -1283,7 +1380,7 @@ mod tests {
         }
         let raw = [0, 1, 2].map(|ch| base[ch] + chroma_gain * (enc[ch] - el));
         let excess = (raw[0].max(raw[1]).max(raw[2]) - 1.0).max(0.0);
-        let pull_cap = 0.09 * (1.0 - clarity);
+        let pull_cap = 0.08 * (1.0 - clarity);
         let pullback = (0.30 * excess).min(pull_cap);
         let white_enc = white.max(1e-6).powf(1.0 / 2.2);
         [0, 1, 2].map(|ch| {
