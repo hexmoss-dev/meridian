@@ -15,11 +15,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use meridian_glsl::{FRAGMENT_INTERFACE, PARAMS_BINDING, Stage, TEXTURE_BINDING};
-
-/// Where the renderer's own shaders that sample two textures find the
-/// second.
-const SECOND_BINDING: u32 = 2;
+use meridian_glsl::{FRAGMENT_INTERFACE, PARAMS_BINDING, SECOND_BINDING, Stage, TEXTURE_BINDING};
 
 const HEADER: &str = "// Compiled from shaders by tests/compiled.rs, fingerprint ";
 
@@ -103,19 +99,25 @@ fn write(fingerprint: u64) {
         )
         .unwrap();
     }
-    let preprocessed = meridian_glsl::preprocess(
-        &fs::read_to_string(root.join("tests/shaders/params.frag")).unwrap(),
-        Stage::Fragment,
-        "params.gles",
-        out.path(),
-    )
-    .unwrap_or_else(|error| panic!("{error}"));
-    let translated =
-        meridian_glsl::translate(&preprocessed).unwrap_or_else(|error| panic!("{error}"));
-    let compiled =
-        meridian_glsl::compile(&translated.source, Stage::Fragment, "params", out.path())
-            .unwrap_or_else(|error| panic!("{error}"));
-    fs::copy(compiled, root.join("tests/shaders/params.frag.spv")).unwrap();
+    for test_shader in ["params", "dual"] {
+        let preprocessed = meridian_glsl::preprocess(
+            &fs::read_to_string(root.join(format!("tests/shaders/{test_shader}.frag"))).unwrap(),
+            Stage::Fragment,
+            &format!("{test_shader}.gles"),
+            out.path(),
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        let translated =
+            meridian_glsl::translate(&preprocessed).unwrap_or_else(|error| panic!("{error}"));
+        let compiled =
+            meridian_glsl::compile(&translated.source, Stage::Fragment, test_shader, out.path())
+                .unwrap_or_else(|error| panic!("{error}"));
+        fs::copy(
+            compiled,
+            root.join(format!("tests/shaders/{test_shader}.frag.spv")),
+        )
+        .unwrap();
+    }
     fs::write(
         root.join("shaders/bindings.rs"),
         format!(

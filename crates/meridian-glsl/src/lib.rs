@@ -20,6 +20,8 @@ use std::{
 pub const TEXTURE_BINDING: u32 = 0;
 /// The descriptor binding of a shader's uniform block.
 pub const PARAMS_BINDING: u32 = 1;
+/// The descriptor binding of a second texture a shader samples.
+pub const SECOND_BINDING: u32 = 2;
 
 /// What every fragment shader drawing a quad gets from the vertex shader
 /// and the push constants, and what it writes. The push constants are laid
@@ -156,6 +158,8 @@ pub struct Translated {
     pub uniforms: Vec<Uniform>,
     /// Of the uniform block, a whole number of vec4s.
     pub size: u32,
+    /// Whether the shader also samples `second` at `SECOND_BINDING`.
+    pub second: bool,
 }
 
 fn run(command: &mut Command, what: &str) -> Result<Vec<u8>, ShaderError> {
@@ -257,6 +261,43 @@ fn renamed(line: &str, rename: impl Fn(&str) -> Option<&'static str>) -> String 
     out
 }
 
+fn parse_uniform(
+    ty: &str,
+    declared: &str,
+    offset: &mut u32,
+    line: &str,
+) -> Result<Uniform, ShaderError> {
+    let refused = |what| ShaderError::NotCarried {
+        what,
+        line: line.to_owned(),
+    };
+    let ty = Ty::parse(ty).ok_or_else(|| refused("a uniform of a type not carried over"))?;
+    let (name, length) = match declared.split_once('[') {
+        Some((name, rest)) => {
+            let length = rest
+                .strip_suffix(']')
+                .and_then(|length| length.parse::<u32>().ok())
+                .filter(|&length| length > 0 && ty == Ty::Vec4)
+                .ok_or_else(|| refused("an array this does not carry over"))?;
+            (name, Some(length))
+        }
+        None => (declared, None),
+    };
+    if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err(refused("a uniform this does not carry over"));
+    }
+    let (align, size) = ty.std140();
+    *offset = offset.next_multiple_of(align);
+    let uniform = Uniform {
+        ty,
+        name: name.to_owned(),
+        offset: *offset,
+        length,
+    };
+    *offset += size * length.unwrap_or(1);
+    Ok(uniform)
+}
+
 /// A preprocessed GLES 100 fragment shader as a Vulkan one: the texture at
 /// `TEXTURE_BINDING`, alpha and tint from the push constants, every other
 /// uniform in a std140 block at `PARAMS_BINDING`.
@@ -273,6 +314,7 @@ pub fn translate(preprocessed: &str) -> Result<Translated, ShaderError> {
     let mut uniforms = Vec::new();
     let mut offset = 0u32;
     let mut body = String::new();
+    let mut second = false;
     for line in preprocessed.lines() {
         let words: Vec<&str> = line
             .trim()
@@ -295,32 +337,19 @@ pub fn translate(preprocessed: &str) -> Result<Translated, ShaderError> {
                 );
                 continue;
             }
-            ["uniform", ty, declared] if line.trim().ends_with(';') => {
-                let ty = Ty::parse(ty)
-                    .ok_or_else(|| refused("a uniform of a type not carried over", line))?;
-                let (name, length) = match declared.split_once('[') {
-                    Some((name, rest)) => {
-                        let length = rest
-                            .strip_suffix(']')
-                            .and_then(|length| length.parse::<u32>().ok())
-                            .filter(|&length| length > 0 && ty == Ty::Vec4)
-                            .ok_or_else(|| refused("an array this does not carry over", line))?;
-                        (name, Some(length))
-                    }
-                    None => (*declared, None),
-                };
-                if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-                    return Err(refused("a uniform this does not carry over", line));
+            ["uniform", "sampler2D", "second"] => {
+                if second {
+                    return Err(refused("a second texture declared more than once", line));
                 }
-                let (align, size) = ty.std140();
-                offset = offset.next_multiple_of(align);
-                uniforms.push(Uniform {
-                    ty,
-                    name: name.to_owned(),
-                    offset,
-                    length,
-                });
-                offset += size * length.unwrap_or(1);
+                second = true;
+                let _ = writeln!(
+                    body,
+                    "layout(set = 0, binding = {SECOND_BINDING}) uniform sampler2D second;"
+                );
+                continue;
+            }
+            ["uniform", ty, declared] if line.trim().ends_with(';') => {
+                uniforms.push(parse_uniform(ty, declared, &mut offset, line)?);
                 continue;
             }
             ["uniform", ..] => return Err(refused("a uniform this does not carry over", line)),
@@ -361,6 +390,7 @@ pub fn translate(preprocessed: &str) -> Result<Translated, ShaderError> {
         source,
         uniforms,
         size: offset.next_multiple_of(16),
+        second,
     })
 }
 
@@ -441,5 +471,21 @@ mod tests {
     fn an_array_of_anything_else_is_refused() {
         assert!(translate("uniform float weights[4];\n").is_err());
         assert!(translate("uniform vec4 colors[];\n").is_err());
+    }
+
+    #[test]
+    fn a_second_sampler_binds_to_second_binding() {
+        let translated = translate(
+            "#version 100\nuniform sampler2D tex;\nuniform sampler2D second;\n\
+             varying vec2 v_coords;\nvoid main() { gl_FragColor = texture2D(tex, v_coords) + texture2D(second, v_coords); }\n",
+        )
+        .unwrap();
+        assert!(translated.second);
+        assert!(
+            translated
+                .source
+                .contains("binding = 2) uniform sampler2D second;")
+        );
+        assert!(translate("uniform sampler2D second;\nuniform sampler2D second;\n").is_err());
     }
 }

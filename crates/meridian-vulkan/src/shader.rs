@@ -1,12 +1,14 @@
 //! Fragment shaders built with the program, and the parameters each takes.
 
 /// A fragment shader drawing a quad, compiled at build time: its SPIR-V,
-/// whether it samples a texture, and how large its uniform block is.
+/// whether it samples a texture (and optionally a second one at binding 2),
+/// and how large its uniform block is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shader {
     pub name: &'static str,
     pub spirv: &'static [u8],
     pub sampled: bool,
+    pub second: bool,
     /// None when it takes no parameters.
     pub params: usize,
 }

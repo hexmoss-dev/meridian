@@ -21,7 +21,9 @@ use crate::geometry::{Buffer, Physical, Point, Rectangle, Size, Transform};
 pub use damage::{Drawn, Tracker};
 pub(crate) use draw::scale_rect;
 pub use draw::{View, affine, instances, projection, sampling_matrix, texture_matrix};
-pub use draw::{draw, draw_into, draw_into_view, draw_view, pass, pass_over, record_into};
+pub use draw::{
+    draw, draw_into, draw_into_view, draw_view, pass, pass_dual, pass_over, record_into,
+};
 pub use pixels::Pixels;
 
 /// What an element draws from that its owner keeps until the frames
@@ -195,11 +197,16 @@ impl<T: Image> Sampled<T> {
     }
 }
 
-/// What an effect shader draws from: a texture, or coordinates across `src`
-/// of a space `size` large, for a shape drawn from nothing.
+/// What an effect shader draws from: one texture, two textures bound at
+/// slots 0 and 2, or coordinates across `src` of a space `size` large for a
+/// shape drawn from nothing.
 #[derive(Debug, Clone)]
 pub enum Input<T> {
     Texture(Sampled<T>),
+    DualTexture {
+        primary: Sampled<T>,
+        secondary: Sampled<T>,
+    },
     Space {
         src: Rectangle<f64, Buffer>,
         size: Size<i32, Buffer>,
@@ -262,6 +269,16 @@ impl<T: Image> Draw<T> {
                     && match (a_input, b_input) {
                         (Input::Texture(a), Input::Texture(b)) => a.same_as(b),
                         (
+                            Input::DualTexture {
+                                primary: a_primary,
+                                secondary: a_secondary,
+                            },
+                            Input::DualTexture {
+                                primary: b_primary,
+                                secondary: b_secondary,
+                            },
+                        ) => a_primary.same_as(b_primary) && a_secondary.same_as(b_secondary),
+                        (
                             Input::Space {
                                 src: a,
                                 size: a_size,
@@ -282,9 +299,23 @@ impl<T: Image> Draw<T> {
         match self {
             Self::Texture(sampled)
             | Self::Effect {
-                input: Input::Texture(sampled),
+                input:
+                    Input::Texture(sampled)
+                    | Input::DualTexture {
+                        primary: sampled, ..
+                    },
                 ..
             } => Some(sampled),
+            _ => None,
+        }
+    }
+
+    fn secondary_sampled(&self) -> Option<&Sampled<T>> {
+        match self {
+            Self::Effect {
+                input: Input::DualTexture { secondary, .. },
+                ..
+            } => Some(secondary),
             _ => None,
         }
     }
@@ -402,6 +433,15 @@ impl<T: Image> Element<T> {
         Some(self.draw.sampled()?.content.as_ref()?.count)
     }
 
+    pub(crate) fn content_counts(&self) -> (Option<u64>, Option<u64>) {
+        let count_of =
+            |sampled: Option<&Sampled<T>>| sampled.and_then(|s| Some(s.content.as_ref()?.count));
+        (
+            count_of(self.draw.sampled()),
+            count_of(self.draw.secondary_sampled()),
+        )
+    }
+
     /// Whether both draw the same where they are, but for content.
     pub fn same_as(&self, other: &Self) -> bool {
         self.geometry == other.geometry
@@ -412,18 +452,31 @@ impl<T: Image> Element<T> {
             && self.draw.same_as(&other.draw)
     }
 
-    fn content_damage(&self, count: u64) -> Option<Vec<Rectangle<i32, Physical>>> {
-        let sampled = self.draw.sampled()?;
-        let content = sampled.content.as_ref()?;
-        let damage = content.history.since(count)?;
+    fn content_damage_for(
+        &self,
+        previous: (Option<u64>, Option<u64>),
+    ) -> Option<Vec<Rectangle<i32, Physical>>> {
         let area = self.area()?;
-        Some(
-            damage
-                .into_iter()
-                .filter_map(|rect| buffer_to_output(sampled, self.geometry, rect, self.reach))
-                .filter_map(|rect| rect.intersection(area))
-                .collect(),
-        )
+        let mut rects = Vec::new();
+        for (sampled, prev) in [
+            (self.draw.sampled(), previous.0),
+            (self.draw.secondary_sampled(), previous.1),
+        ] {
+            let current = sampled.and_then(|s| Some(s.content.as_ref()?.count));
+            if current == prev {
+                continue;
+            }
+            let sampled = sampled?;
+            let content = sampled.content.as_ref()?;
+            let damage = content.history.since(prev?)?;
+            rects.extend(
+                damage
+                    .into_iter()
+                    .filter_map(|rect| buffer_to_output(sampled, self.geometry, rect, self.reach))
+                    .filter_map(|rect| rect.intersection(area)),
+            );
+        }
+        Some(rects)
     }
 }
 
