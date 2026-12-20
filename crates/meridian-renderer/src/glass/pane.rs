@@ -911,11 +911,26 @@ mod tests {
     #[test]
     fn opposite_polarity_backdrops_stay_clean_smoked_and_pearly_frosted() {
         let mut renderer = renderer();
+        // Pure white under dark glass stays deep smoked charcoal across clarities.
+        let white_dark_frosted =
+            sample_glass(&mut renderer, [255, 255, 255, 255], Contrast::Dark, 0.0);
+        let white_dark_default =
+            sample_glass(&mut renderer, [255, 255, 255, 255], Contrast::Dark, 0.5);
+        let white_dark_clear =
+            sample_glass(&mut renderer, [255, 255, 255, 255], Contrast::Dark, 1.0);
+        assert!(
+            white_dark_frosted[0] <= 66
+                && white_dark_default[0] <= 74
+                && white_dark_clear[0] <= 82
+                && white_dark_frosted[0] < white_dark_default[0]
+                && white_dark_default[0] < white_dark_clear[0],
+            "white under dark glass should stay smoked and scale with clarity: {white_dark_frosted:?} {white_dark_default:?} {white_dark_clear:?}"
+        );
         // Warm cream under frosted dark glass stays smoked below the dark
         // ceiling without muddying or exceeding readable contrast.
         let warm_dark = sample_glass(&mut renderer, [252, 236, 196, 255], Contrast::Dark, 0.0);
         assert!(
-            warm_dark[0] <= 112 && warm_dark[0].abs_diff(warm_dark[2]) <= 28,
+            warm_dark[0] <= 82 && warm_dark[0].abs_diff(warm_dark[2]) <= 28,
             "warm cream under dark glass should stay clean smoked: {warm_dark:?}"
         );
         // Black under light glass lifts into luminous pearl frost so dark text
@@ -923,11 +938,11 @@ mod tests {
         let black_light_frosted = sample_glass(&mut renderer, [0, 0, 0, 255], Contrast::Light, 0.0);
         let black_light_clear = sample_glass(&mut renderer, [0, 0, 0, 255], Contrast::Light, 1.0);
         assert!(
-            (180..=210).contains(&black_light_frosted[0]),
+            (212..=230).contains(&black_light_frosted[0]),
             "frosted light glass over black should read luminous pearl: {black_light_frosted:?}"
         );
         assert!(
-            (138..=168).contains(&black_light_clear[0])
+            (198..=216).contains(&black_light_clear[0])
                 && black_light_clear[0] < black_light_frosted[0],
             "clear light glass over black should stay more translucent: {black_light_clear:?} vs {black_light_frosted:?}"
         );
@@ -937,7 +952,7 @@ mod tests {
     fn light_glass_stays_monotonic_across_backdrop_luminances() {
         let mut renderer = renderer();
         let levels = [0.0f32, 0.15, 0.30, 0.42, 0.50, 0.65, 0.80, 1.0];
-        let cases = [(0.0f32, 180u8, 232u8), (0.5, 165, 222), (1.0, 140, 214)];
+        let cases = [(0.0f32, 212u8, 234u8), (0.5, 206, 228), (1.0, 198, 222)];
         for (clarity, min_floor, max_bright) in cases {
             let samples: Vec<(f32, [u8; 4])> = levels
                 .iter()
@@ -1237,30 +1252,35 @@ mod tests {
     ) -> [u8; 3] {
         let enc = linear.map(|c| (c / white).clamp(0.0, 1.0).powf(1.0 / 2.2));
         let el = luma[0] * enc[0] + luma[1] * enc[1] + luma[2] * enc[2];
-        let floor_l = 0.79 + (0.60 - 0.79) * clarity;
-        let bright_veil = 0.14 + (0.04 - 0.14) * clarity;
-        let floor_curve = floor_l + 0.06 * el;
+        let floor_l = 0.87 + (0.815 - 0.87) * clarity;
+        let bright_veil = 0.11 + (0.03 - 0.11) * clarity;
+        let floor_curve = floor_l + 0.04 * el;
         let bright_curve = el + (1.0 - el) * bright_veil;
-        let h = (0.14 - (floor_curve - bright_curve).abs()).max(0.0) / 0.14;
-        let target_l = floor_curve.max(bright_curve) + 0.25 * 0.14 * h * h;
+        let h = (0.10 - (floor_curve - bright_curve).abs()).max(0.0) / 0.10;
+        let target_l = (floor_curve.max(bright_curve) + 0.25 * 0.10 * h * h).min(1.0);
         let veil = if el < 0.9999 {
             ((target_l - el) / (1.0 - el)).clamp(bright_veil, 1.0)
         } else {
             bright_veil
         };
         let lift = ((veil - bright_veil) / (floor_l - bright_veil).max(1e-4)).clamp(0.0, 1.0);
-        let sat_b = 1.14 + (1.06 - 1.14) * clarity;
-        let sat_d = 2.35 + (1.95 - 2.35) * clarity;
-        let mut sat = sat_b + (sat_d - sat_b) * lift;
+        let pearl_raw = [0.988_f32, 0.993, 1.0];
+        let pearl_luma = luma[0] * pearl_raw[0] + luma[1] * pearl_raw[1] + luma[2] * pearl_raw[2];
+        let pearl_tint = pearl_raw.map(|c| c / pearl_luma);
+        let base = pearl_tint.map(|t| target_l + ((target_l * t).min(1.0) - target_l) * veil);
+        let bright_sat = (1.14 + (1.06 - 1.14) * clarity) * (1.0 - bright_veil);
+        let dark_chroma = 1.05 + (1.18 - 1.05) * clarity;
+        let mut chroma_gain = bright_sat + (dark_chroma - bright_sat) * lift;
         let least = enc[0].min(enc[1]).min(enc[2]);
         if least < el {
-            sat = sat.min(((el - 0.5 * least) / (el - least)).max(1.0));
+            chroma_gain = chroma_gain.min(((el - 0.5 * least) / (el - least)).max(1.0));
         }
-        let veil_rgb = [0.97, 0.98, 1.0];
+        let raw = [0, 1, 2].map(|ch| base[ch] + chroma_gain * (enc[ch] - el));
+        let excess = (raw[0].max(raw[1]).max(raw[2]) - 1.0).max(0.0);
+        let pullback = (0.30 * excess).min(0.09);
         let white_enc = white.max(1e-6).powf(1.0 / 2.2);
         [0, 1, 2].map(|ch| {
-            let boosted = (el + sat * (enc[ch] - el)).clamp(0.0, 1.0);
-            let mixed = (boosted + (veil_rgb[ch] - boosted) * veil).clamp(0.0, 1.0);
+            let mixed = (raw[ch] - pullback).clamp(0.0, 1.0);
             (mixed * white_enc * 255.0).round() as u8
         })
     }
