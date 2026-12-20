@@ -13,9 +13,9 @@ use crate::geometry::{Physical, Rectangle};
 /// that glass growing a little, as a dock does while its icons grow, keeps
 /// what it has.
 pub const SLACK: i32 = 32;
-const CLEAREST: f64 = 3.0;
-const GAUSSIAN_AT_ONE: f64 = 2.5;
-const MIN_SIGMA: f64 = 1.25;
+const CLEAREST: f64 = 3.2;
+const GAUSSIAN_AT_ONE: f64 = 2.3;
+const MIN_SIGMA: f64 = 1.15;
 
 /// How far around it what is behind glass is blurred into it, in output
 /// pixels.
@@ -48,9 +48,11 @@ pub fn thinned(frost: u32, clarity: f64, scale: f64) -> (u32, f32) {
     }
     let clarity = clarity.clamp(0.0, 1.0);
     let scale = scale.max(1.0);
-    // Keep logical blur smoothness consistent across HiDPI scales and keep
-    // creamy diffusion through the middle of the clarity range.
-    let halvings = f64::from(frost) + scale.log2() - CLEAREST * clarity.powi(3);
+    // Keep logical blur smoothness consistent across HiDPI scales while
+    // opening smoothly from frosted diffusion at 0% through balanced glass at
+    // 50% to crisp crystal blur at 100%.
+    let clarity_blur = clarity * clarity * (0.4 + 0.6 * clarity);
+    let halvings = f64::from(frost) + scale.log2() - CLEAREST * clarity_blur;
     if halvings > 1.0 {
         let whole = halvings.ceil();
         (whole as u32, 2f64.powf(halvings - whole) as f32)
@@ -107,17 +109,20 @@ mod tests {
             halvings == wanted.0 && (spread - wanted.1).abs() < 1e-6
         };
         assert!(near(thinned(4, 0.0, 1.0), (4, 1.0)));
-        let mid_spread = 2f64.powf(-3.0 * 0.5_f64.powi(3)) as f32;
+        let mid_spread = 2f64.powf(-CLEAREST * (0.25 * (0.4 + 0.6 * 0.5))) as f32;
         assert!(near(thinned(4, 0.5, 1.0), (4, mid_spread)));
         assert!(near(thinned(3, 0.5, 1.0), (3, mid_spread)));
-        assert!(near(thinned(4, 1.0, 1.0), (0, 2.5)));
-        assert!(near(thinned(3, 1.0, 1.0), (0, 1.25)));
+        let clear_card_sigma = (GAUSSIAN_AT_ONE * 2f64.powf(4.0 - CLEAREST - 1.0)) as f32;
+        assert!(near(thinned(4, 1.0, 1.0), (0, clear_card_sigma)));
+        assert!(near(thinned(3, 1.0, 1.0), (0, MIN_SIGMA as f32)));
         // Never drops below the minimum full-res Gaussian deviation.
-        assert!(near(thinned(1, 1.0, 1.0), (0, 1.25)));
-        assert!(near(thinned(4, 3.0, 1.0), (0, 2.5)));
+        assert!(near(thinned(1, 1.0, 1.0), (0, MIN_SIGMA as f32)));
+        assert!(near(thinned(4, 3.0, 1.0), (0, clear_card_sigma)));
         // HiDPI scales add log2(scale) halvings so logical blur stays matched.
         assert!(near(thinned(3, 0.0, 2.0), (4, 1.0)));
-        assert!(near(thinned(3, 1.0, 2.0), (0, 2.5)));
+        let clear_hidpi_bar =
+            ((GAUSSIAN_AT_ONE * 2f64.powf(3.0 + 1.0 - CLEAREST - 1.0)).max(MIN_SIGMA * 2.0)) as f32;
+        assert!(near(thinned(3, 1.0, 2.0), (0, clear_hidpi_bar)));
         assert!(reach(0, 2.5) >= 8);
         assert!(reach(3, 1.0) >= 32);
         assert!(reach(4, 1.0) >= 68);

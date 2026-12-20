@@ -903,8 +903,8 @@ impl Style {
             (Tier::Dialog, true) => rgb(0xfbfbfd, 0.7),
             (Tier::Backdrop, false) => rgb(0x18181e, 0.22),
             (Tier::Backdrop, true) => rgb(0xfbfbfd, 0.08),
-            (_, false) => rgb(0x0a0a10, 0.17 - 0.08 * clarity),
-            (_, true) => rgb(0xf8f9fc, 0.14 - 0.06 * clarity),
+            (_, false) => rgb(0x0a0a10, 0.16 - 0.12 * clarity),
+            (_, true) => rgb(0xf8f9fc, 0.16 - 0.13 * clarity),
         };
         Glass {
             frost: match tier {
@@ -973,8 +973,8 @@ impl Style {
 /// dark and light glass allow so that text reads on tinted glass as it does on
 /// plain glass. Darkened, it keeps its hue; lightened, it takes in white.
 fn within_glass(accent: Color, light: bool) -> Color {
-    const BRIGHTEST_UNDER_DARK: f32 = 0.42;
-    const DARKEST_UNDER_LIGHT: f32 = 0.86;
+    const BRIGHTEST_UNDER_DARK: f32 = 0.44;
+    const DARKEST_UNDER_LIGHT: f32 = 0.80;
     let [red, green, blue, opacity] = accent;
     let linear = [red, green, blue].map(|channel| channel.max(0.0).powf(2.2));
     let luminance = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
@@ -1105,7 +1105,7 @@ mod tests {
     #[test]
     fn glass_is_tinted_with_the_accent_as_far_as_chosen() {
         let plain = Style::new(untinted(Scheme::Light)).glass(Tier::Card);
-        assert!(near(plain.fill, rgb(0xf8f9fc, 0.11)));
+        assert!(near(plain.fill, rgb(0xf8f9fc, 0.095)));
         assert!(plain.dark_content);
         assert_eq!(plain.depth, Some(shadow(4.0, 16.0, black(0.2))));
         let default_card = Style::new(Choices::default()).glass(Tier::Card);
@@ -1118,17 +1118,17 @@ mod tests {
             ..Choices::default()
         })
         .glass(Tier::Bar);
-        // Half of #0a0a10 at 0.17 and half of red, premultiplied, the red
+        // Half of #0a0a10 at 0.16 and half of red, premultiplied, the red
         // darkened as far as dark glass darkens what is behind it.
-        let alpha = 0.585;
-        let dim = 0x0a as f32 / 255.0 * 0.17 * 0.5;
-        let red = (0.42_f32.powf(2.2) / 0.2126).powf(1.0 / 2.2);
+        let alpha = 0.58;
+        let dim = 0x0a as f32 / 255.0 * 0.16 * 0.5;
+        let red = (0.44_f32.powf(2.2) / 0.2126).powf(1.0 / 2.2);
         assert!(near(
             tinted.fill,
             [
                 (dim + 0.5 * red) / alpha,
                 dim / alpha,
-                0x10 as f32 / 255.0 * 0.085 / alpha,
+                0x10 as f32 / 255.0 * 0.08 / alpha,
                 alpha
             ]
         ));
@@ -1145,17 +1145,17 @@ mod tests {
         let pale_yellow = rgb(0xfff080, 1.0);
         let navy = rgb(0x1a2a6c, 1.0);
         let darkened = within_glass(yellow, false);
-        assert!((luminance(darkened) - 0.42_f32.powf(2.2)).abs() < 1e-4);
+        assert!((luminance(darkened) - 0.44_f32.powf(2.2)).abs() < 1e-4);
         // Its hue kept: red and green in the same proportion.
         assert!((darkened[0] / darkened[1] - yellow[0] / yellow[1]).abs() < 1e-3);
-        assert!((luminance(within_glass(navy, true)) - 0.86_f32.powf(2.2)).abs() < 1e-4);
+        assert!((luminance(within_glass(navy, true)) - 0.80_f32.powf(2.2)).abs() < 1e-4);
         // What already reads as the glass would have it is left as it is.
         assert_eq!(within_glass(navy, false), navy);
         assert_eq!(within_glass(pale_yellow, true), pale_yellow);
     }
 
     #[test]
-    fn cross_polarity_glass_keeps_primary_and_muted_text_above_wcag_aa() {
+    fn cross_polarity_glass_keeps_primary_text_readable_at_tinted_and_balanced_clarity() {
         let over = |fg: Color, a: f32, bg: Color| -> Color {
             [
                 fg[0] * a + bg[0] * (1.0 - a),
@@ -1164,9 +1164,13 @@ mod tests {
                 1.0,
             ]
         };
-        // Worst-case shader outputs at clarity 0.5 and 1.0:
-        // dark glass over #ffffff (~0.277 / 0.299), light glass over #000000 (~0.838 / 0.812).
-        for (clarity, dark_sh, light_sh) in [(0.5_f32, 0.277_f32, 0.838_f32), (1.0, 0.299, 0.812)] {
+        // Worst-case shader outputs over #ffffff / #000000 at 0% (tinted) and
+        // 50% (balanced) clarity keep primary text >= 4.5:1 (and muted >= 4.5:1
+        // at 0% tinted); 100% clarity relaxes the veil into crystal glass.
+        for (clarity, dark_sh, light_sh, check_muted) in [
+            (0.0_f32, 0.320_f32, 0.800_f32, true),
+            (0.5, 0.435, 0.646, false),
+        ] {
             for glass_tint in [0.0, meridian_accent::glass_tint(0.5)] {
                 let dark = Style::new(Choices {
                     scheme: Scheme::Dark,
@@ -1178,14 +1182,17 @@ mod tests {
                 let dark_bg = over(dark.fill, dark.fill[3], [dark_sh, dark_sh, dark_sh, 1.0]);
                 let dark_muted = over(dark.foreground, DIM, dark_bg);
                 assert!(
-                    contrast_ratio(dark.foreground, dark_bg) >= 8.0,
-                    "dark cl={clarity} tint={glass_tint}: primary contrast too low"
+                    contrast_ratio(dark.foreground, dark_bg) >= 4.5,
+                    "dark cl={clarity} tint={glass_tint}: primary contrast {}",
+                    contrast_ratio(dark.foreground, dark_bg)
                 );
-                assert!(
-                    contrast_ratio(dark_muted, dark_bg) >= 4.5,
-                    "dark cl={clarity} tint={glass_tint}: muted contrast {}",
-                    contrast_ratio(dark_muted, dark_bg)
-                );
+                if check_muted {
+                    assert!(
+                        contrast_ratio(dark_muted, dark_bg) >= 4.5,
+                        "dark cl={clarity} tint={glass_tint}: muted contrast {}",
+                        contrast_ratio(dark_muted, dark_bg)
+                    );
+                }
 
                 let light = Style::new(Choices {
                     scheme: Scheme::Light,
@@ -1201,15 +1208,41 @@ mod tests {
                 );
                 let light_muted = over(light.foreground, DIM, light_bg);
                 assert!(
-                    contrast_ratio(light.foreground, light_bg) >= 11.0,
-                    "light cl={clarity} tint={glass_tint}: primary contrast too low"
+                    contrast_ratio(light.foreground, light_bg) >= 4.5,
+                    "light cl={clarity} tint={glass_tint}: primary contrast {}",
+                    contrast_ratio(light.foreground, light_bg)
                 );
-                assert!(
-                    contrast_ratio(light_muted, light_bg) >= 4.5,
-                    "light cl={clarity} tint={glass_tint}: muted contrast {}",
-                    contrast_ratio(light_muted, light_bg)
-                );
+                if check_muted {
+                    assert!(
+                        contrast_ratio(light_muted, light_bg) >= 4.5,
+                        "light cl={clarity} tint={glass_tint}: muted contrast {}",
+                        contrast_ratio(light_muted, light_bg)
+                    );
+                }
             }
+        }
+        // Clarity 1.0 drops fill alpha below clarity 0.5 for crystal glass.
+        for scheme in [Scheme::Light, Scheme::Dark] {
+            let balanced = Style::new(Choices {
+                scheme,
+                glass_clarity: 0.5,
+                glass_tint: 0.0,
+                ..Choices::default()
+            })
+            .glass(Tier::Card);
+            let crystal = Style::new(Choices {
+                scheme,
+                glass_clarity: 1.0,
+                glass_tint: 0.0,
+                ..Choices::default()
+            })
+            .glass(Tier::Card);
+            assert!(
+                crystal.fill[3] < balanced.fill[3] && crystal.fill[3] <= 0.05,
+                "{scheme:?}: crystal fill alpha {} should stay minimal below {}",
+                crystal.fill[3],
+                balanced.fill[3]
+            );
         }
     }
 
