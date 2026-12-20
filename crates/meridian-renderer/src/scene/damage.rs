@@ -273,16 +273,11 @@ impl<T: Image> Tracker<T> {
         catch_up: bool,
     ) -> Drawn<'_, T> {
         let output = Rect::from_size(size);
-        let mut damage = self.compared(&elements, output);
         let clear_bits = clear.map(f32::to_bits);
         let view_bits = view.map(View::bits);
-        if self.size != Some(size) || self.clear != Some(clear_bits) || self.view != view_bits {
-            damage = vec![output];
+        let (damage, reset) = self.frame_damage(&elements, size, clear_bits, view);
+        if reset {
             self.slots.clear();
-        }
-        damage.retain_mut(|rect| rect.intersection(output).map(|on| *rect = on).is_some());
-        if let Some(view) = view {
-            damage = map_to_screen(&damage, view, size);
         }
         if self.slots.len() <= slot {
             self.slots.resize_with(slot + 1, || None);
@@ -336,18 +331,11 @@ impl<T: Image> Tracker<T> {
         catch_up: bool,
     ) -> Drawn<'_, T> {
         let output = Rect::from_size(size);
-        let mut damage = self.compared(&elements, output);
         let clear_bits = clear.map(f32::to_bits);
         let view_bits = view.map(View::bits);
-        let reset =
-            self.size != Some(size) || self.clear != Some(clear_bits) || self.view != view_bits;
+        let (damage, reset) = self.frame_damage(&elements, size, clear_bits, view);
         if reset {
-            damage = vec![output];
             self.frames.clear();
-        }
-        damage.retain_mut(|rect| rect.intersection(output).map(|on| *rect = on).is_some());
-        if let Some(view) = view {
-            damage = map_to_screen(&damage, view, size);
         }
         let total = if damage.is_empty() && !catch_up {
             Vec::new()
@@ -370,6 +358,37 @@ impl<T: Image> Tracker<T> {
         self.frames.push_front(damage);
         self.frames.truncate(KEPT_FRAMES);
         self.finish_drawn_view(total, held, size, view)
+    }
+
+    fn frame_damage(
+        &mut self,
+        elements: &[Element<T>],
+        size: Size<i32, Physical>,
+        clear_bits: [u32; 4],
+        view: Option<View>,
+    ) -> (Vec<Rect>, bool) {
+        let output = Rect::from_size(size);
+        let view_bits = view.map(View::bits);
+        let reset =
+            self.size != Some(size) || self.clear != Some(clear_bits) || self.view != view_bits;
+        let clip = view
+            .and_then(|view| view.to_source_rect(output, size))
+            .unwrap_or(output);
+        if reset {
+            self.collect_visible(elements, clip);
+            let damage = if output.is_empty() {
+                Vec::new()
+            } else {
+                vec![output]
+            };
+            return (damage, true);
+        }
+        let mut damage = self.compared(elements, clip);
+        damage.retain_mut(|rect| rect.intersection(clip).map(|on| *rect = on).is_some());
+        if let Some(view) = view {
+            damage = map_to_screen(&damage, view, size);
+        }
+        (damage, false)
     }
 
     fn commit_frame(
@@ -402,7 +421,7 @@ impl<T: Image> Tracker<T> {
 
     fn finish_drawn_view(
         &mut self,
-        total: Vec<Rect>,
+        mut total: Vec<Rect>,
         held: Vec<Option<Held>>,
         size: Size<i32, Physical>,
         view: Option<View>,
@@ -410,7 +429,8 @@ impl<T: Image> Tracker<T> {
         let Some(view) = view else {
             return self.finish_drawn(total.clone(), &total, held);
         };
-        let Some(screen_bounds) = total.into_iter().reduce(Rect::merge) else {
+        let output = Rect::from_size(size);
+        let Some(source_clip) = view.to_source_rect(output, size) else {
             return Drawn {
                 damage: Vec::new(),
                 draws: Vec::new(),
@@ -418,15 +438,25 @@ impl<T: Image> Tracker<T> {
                 held: Vec::new(),
             };
         };
-        let Some(source_bounds) = view.to_source_rect(screen_bounds, size) else {
+        coalesce_adjacent(&mut total);
+        if total.len() == 1 && total[0] == output {
+            return self.finish_drawn(total, &[source_clip], held);
+        }
+        let source_rects: Vec<Rect> = total
+            .iter()
+            .filter_map(|&rect| view.to_source_rect(rect, size))
+            .collect();
+        let mut plan_over = shaped(source_rects, source_clip);
+        coalesce_adjacent(&mut plan_over);
+        if plan_over.is_empty() {
             return Drawn {
                 damage: Vec::new(),
                 draws: Vec::new(),
                 clear: Vec::new(),
                 held: Vec::new(),
             };
-        };
-        self.finish_drawn(vec![screen_bounds], &[source_bounds], held)
+        }
+        self.finish_drawn(total, &plan_over, held)
     }
 
     fn finish_drawn(
@@ -496,29 +526,88 @@ impl<T: Image> Tracker<T> {
         Some(start..self.visible_pool.len())
     }
 
-    fn compared(&mut self, elements: &[Element<T>], output: Rect) -> Vec<Rect> {
-        let mut damage = Vec::new();
+    fn reset_visible_scratch(&mut self, clip: Rect) {
         self.visible_pool.clear();
         self.next_shown.clear();
         self.opaque_scratch.clear();
         self.uncovered_scratch.clear();
-        self.uncovered_scratch.push(output);
-        self.was_scratch.clear();
+        if !clip.is_empty() {
+            self.uncovered_scratch.push(clip);
+        }
         self.instances.clear();
+    }
+
+    fn add_opaque(&mut self, element: &Element<T>, on: Rect) -> bool {
+        if element.opaque.is_empty() {
+            return true;
+        }
+        let added_from = self.opaque_scratch.len();
+        self.opaque_scratch.extend(
+            element
+                .opaque
+                .iter()
+                .filter_map(|rect| rect.intersection(on)),
+        );
+        if self.opaque_scratch.len() > added_from {
+            Rect::subtract_rects_into(
+                &mut self.uncovered_scratch,
+                &mut self.subtract_scratch,
+                self.opaque_scratch[added_from..].iter().copied(),
+            );
+        }
+        self.opaque_scratch.len() < MAX_OPAQUE_RECTS
+            && self.uncovered_scratch.len() <= MAX_UNCOVERED
+    }
+
+    fn collect_visible(&mut self, elements: &[Element<T>], clip: Rect) {
+        self.reset_visible_scratch(clip);
         let mut culling = true;
         for (at, element) in elements.iter().enumerate() {
             if self.uncovered_scratch.is_empty() {
                 break;
             }
-            let instance = self.instances.entry(element.id).or_insert(0);
-            let key = (element.id, *instance);
-            *instance += 1;
             let Some(area) = element.area() else {
                 continue;
             };
-            let Some(on) = area.intersection(output) else {
+            let Some(on) = area.intersection(clip) else {
                 continue;
             };
+            let instance = self.instances.entry(element.id).or_insert(0);
+            let key = (element.id, *instance);
+            *instance += 1;
+            let Some(visible) = self.element_visible(on, element.hole, culling) else {
+                continue;
+            };
+            if culling {
+                culling = self.add_opaque(element, on);
+            }
+            self.next_shown.push(Shown {
+                at,
+                key,
+                count: count_of(element),
+                visible,
+            });
+        }
+    }
+
+    fn compared(&mut self, elements: &[Element<T>], clip: Rect) -> Vec<Rect> {
+        let mut damage = Vec::new();
+        self.reset_visible_scratch(clip);
+        self.was_scratch.clear();
+        let mut culling = true;
+        for (at, element) in elements.iter().enumerate() {
+            if self.uncovered_scratch.is_empty() {
+                break;
+            }
+            let Some(area) = element.area() else {
+                continue;
+            };
+            let Some(on) = area.intersection(clip) else {
+                continue;
+            };
+            let instance = self.instances.entry(element.id).or_insert(0);
+            let key = (element.id, *instance);
+            *instance += 1;
             let Some(visible) = self.element_visible(on, element.hole, culling) else {
                 continue;
             };
@@ -539,23 +628,8 @@ impl<T: Image> Tracker<T> {
                 }
                 None => damage.push(area),
             }
-            if culling && !element.opaque.is_empty() {
-                let added_from = self.opaque_scratch.len();
-                self.opaque_scratch.extend(
-                    element
-                        .opaque
-                        .iter()
-                        .filter_map(|rect| rect.intersection(on)),
-                );
-                if self.opaque_scratch.len() > added_from {
-                    Rect::subtract_rects_into(
-                        &mut self.uncovered_scratch,
-                        &mut self.subtract_scratch,
-                        self.opaque_scratch[added_from..].iter().copied(),
-                    );
-                }
-                culling = self.opaque_scratch.len() < MAX_OPAQUE_RECTS
-                    && self.uncovered_scratch.len() <= MAX_UNCOVERED;
+            if culling {
+                culling = self.add_opaque(element, on);
             }
             self.was_scratch.push(rank);
             self.next_shown.push(Shown {
@@ -595,6 +669,44 @@ fn map_to_screen(damage: &[Rect], view: View, size: Size<i32, Physical>) -> Vec<
         .iter()
         .filter_map(|&rect| view.to_screen_rect(rect, size))
         .collect()
+}
+
+fn merge_adjacent(a: Rect, b: Rect) -> Option<Rect> {
+    if a.loc.y == b.loc.y && a.size.h == b.size.h {
+        if a.loc.x + a.size.w == b.loc.x {
+            return Some(Rect::new(a.loc, (a.size.w + b.size.w, a.size.h).into()));
+        }
+        if b.loc.x + b.size.w == a.loc.x {
+            return Some(Rect::new(b.loc, (a.size.w + b.size.w, a.size.h).into()));
+        }
+    }
+    if a.loc.x == b.loc.x && a.size.w == b.size.w {
+        if a.loc.y + a.size.h == b.loc.y {
+            return Some(Rect::new(a.loc, (a.size.w, a.size.h + b.size.h).into()));
+        }
+        if b.loc.y + b.size.h == a.loc.y {
+            return Some(Rect::new(b.loc, (a.size.w, a.size.h + b.size.h).into()));
+        }
+    }
+    None
+}
+
+fn coalesce_adjacent(rects: &mut Vec<Rect>) {
+    let mut i = 0;
+    while i < rects.len() {
+        let mut merged = false;
+        for j in (i + 1)..rects.len() {
+            if let Some(combined) = merge_adjacent(rects[i], rects[j]) {
+                rects[i] = combined;
+                rects.swap_remove(j);
+                merged = true;
+                break;
+            }
+        }
+        if !merged {
+            i += 1;
+        }
+    }
 }
 
 fn reordered<T>(was: &[Option<usize>], elements: &[Element<T>], shown: &[Shown]) -> Vec<Rect> {
@@ -1427,5 +1539,69 @@ mod tests {
         let reset =
             tracker.changed_frame_view(vec![inside_moved, outside_changed], size, 1, CLEAR, None);
         assert_eq!(reset.damage, whole());
+    }
+
+    #[test]
+    fn tracker_view_keeps_disjoint_damage_separate_and_culls_behind_opaque_viewport() {
+        let mut tracker = Tracker::default();
+        let size = Size::from((400, 200));
+        let view = View::normalized((100.0, 50.0).into(), 4.0, size).expect("4x view");
+        let (tl_id, br_id, mid_id, cover_id, behind_id, off_id) = (
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+        );
+        // 4x view covers source [100..200, 50..100].
+        let build = |color: f32| {
+            vec![
+                solid(mid_id, rect(145, 70, 10, 10), 1.0),
+                solid(tl_id, rect(102, 52, 4, 4), color),
+                solid(br_id, rect(192, 92, 4, 4), color),
+                opaque(solid(cover_id, rect(90, 40, 120, 70), 0.5)),
+                opaque(solid(behind_id, rect(0, 0, 400, 200), 0.2)),
+                solid(off_id, rect(10, 10, 20, 20), 0.8),
+            ]
+        };
+
+        let first = tracker.slot_frame_view(build(0.3), size, 0, true, CLEAR, Some(view));
+        assert_eq!(first.damage, vec![rect(0, 0, 400, 200)]);
+        assert_eq!(
+            first.draws.len(),
+            4,
+            "elements outside or occluded behind the zoomed viewport are culled"
+        );
+        assert!(
+            !first
+                .draws
+                .iter()
+                .any(|(el, _)| el.id == behind_id || el.id == off_id)
+        );
+
+        let partial =
+            tracker.changed_slot_frame_view(build(0.9), size, 0, false, CLEAR, Some(view));
+        assert_eq!(partial.damage.len(), 2, "disjoint updates stay disjoint");
+        let dmg_area: i32 = partial.damage.iter().map(|r| r.size.w * r.size.h).sum();
+        assert_eq!(dmg_area, 16 * 16 * 2);
+        assert!(
+            !partial.draws.iter().any(|(el, _)| el.id == mid_id),
+            "unchanged middle element between disjoint rects must not be redrawn"
+        );
+        let draw_area: i32 = partial
+            .draws
+            .iter()
+            .flat_map(|(_, rs)| rs.iter())
+            .map(|r| r.size.w * r.size.h)
+            .sum();
+        assert_eq!(draw_area, 4 * 4 * 2 * 2);
+
+        // Panning to a shifted view uses the reset path and re-culls for the updated viewport.
+        let panned_view = View::normalized((105.0, 52.0).into(), 4.0, size).expect("panned view");
+        let panned =
+            tracker.changed_slot_frame_view(build(0.9), size, 0, false, CLEAR, Some(panned_view));
+        assert_eq!(panned.damage, vec![rect(0, 0, 400, 200)]);
+        assert_eq!(panned.draws.len(), 4);
     }
 }
