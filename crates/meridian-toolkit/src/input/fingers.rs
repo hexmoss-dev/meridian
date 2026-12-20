@@ -14,7 +14,7 @@ use super::{
     hit::{
         band_under, bar_at_axis, carries_target, cursor, deepest, drawn_over, edge_in, find,
         finger_menu, gesture, holder, reading_fingers, scroll_at_edge, scroll_taker, scrolled,
-        take_thumb, takes_text_pointer, turned, zoomed,
+        scroller, take_thumb, takes_text_pointer, turned, zoomed,
     },
     hover::{Resting, left_tooltips, mark, pointed, pointed_with, rested, rested_long, resting_in},
     scroll::{rest, rest_bars, speed, step_code_glides, stop_glides, wheel},
@@ -24,7 +24,7 @@ use crate::{
     seat::Input,
     tree::Node,
     view::{
-        Carry, Cursor, DropAction, DropEvent, DropPhase, Finger, Modifiers, Phase, Placed,
+        Axis, Carry, Cursor, DropAction, DropEvent, DropPhase, Finger, Modifiers, Phase, Placed,
         PointerButton, ScrollDelta, ScrollSource, WindowControl,
     },
 };
@@ -419,8 +419,17 @@ impl Fingers {
             .then(|| take_thumb(root, (x, y), told).or_else(|| band_under(root, (x, y))))
             .flatten()
             .or_else(|| {
-                reading_fingers(root, (x, y), touch)
-                    .map(|target| (target, Held::Touch { dragging: false }))
+                reading_fingers(root, (x, y), touch).map(|target| {
+                    let in_vertical_scroll =
+                        touch && scroller(root, target).is_some_and(|(_, axis)| axis == Axis::Down);
+                    (
+                        target,
+                        Held::Touch {
+                            started: !in_vertical_scroll,
+                            dragging: false,
+                        },
+                    )
+                })
             })
             .or_else(|| super::lens::scrub_down(root, (x, y), touch))
             .or_else(|| gesture(root, by, (x, y), (at, now)))?;
@@ -436,7 +445,7 @@ impl Fingers {
             felt: None,
             keys,
         };
-        if matches!(press.held, Held::Touch { .. }) {
+        if matches!(press.held, Held::Touch { started: true, .. }) {
             touched(root, &press, Phase::Down, told);
             felt_touch(root, &mut press, Phase::Down, &mut self.felt);
         }

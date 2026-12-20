@@ -409,9 +409,8 @@ fn press_holds_lens(press: &Press, in_scroll: bool) -> bool {
     match press.held {
         Held::InBarDrag { .. } => true,
         Held::Scrub { dragging, .. } => dragging || !touch,
-        Held::Touch { dragging } | Held::Gesture { dragging, .. } => {
-            dragging || !touch || !in_scroll
-        }
+        Held::Touch { started, dragging } => started && (dragging || !touch || !in_scroll),
+        Held::Gesture { dragging, .. } => dragging || !touch || !in_scroll,
         Held::Scroll { .. }
         | Held::CodeScroll { .. }
         | Held::Lifted(_, _)

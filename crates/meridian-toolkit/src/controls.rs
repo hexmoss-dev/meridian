@@ -694,7 +694,12 @@ fn sliding<M: 'static>(
     let bar = bar
         .on_touch(move |touch| {
             let held = matches!(touch.phase, Phase::Down | Phase::Moved);
-            Some(slid(level_share(&touch) * top, held))
+            let value_share = if touch.phase == Phase::Canceled {
+                touch.set_from.unwrap_or(share)
+            } else {
+                level_share(&touch)
+            };
+            Some(slid(value_share * top, held))
         })
         .touch_haptic(|touch| {
             let share = level_share(touch);
@@ -881,7 +886,12 @@ fn track_and_knob<M: 'static>(
         })
         .on_touch(move |touch| {
             let held = matches!(touch.phase, Phase::Down | Phase::Moved);
-            Some(slid(share_at(&touch, parks, knob_size), held))
+            let share = if touch.phase == Phase::Canceled {
+                touch.set_from.unwrap_or(value)
+            } else {
+                share_at(&touch, parks, knob_size)
+            };
+            Some(slid(share, held))
         })
         .touch_haptic(move |touch| {
             let share = share_at(touch, parks, knob_size);
@@ -3155,5 +3165,352 @@ mod tests {
             drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
             assert_eq!(live_glass_of(&root).len(), 0);
         }
+    }
+
+    fn scrolled_slider_page(
+        initial: f32,
+    ) -> (
+        crate::tree::Node<(f32, bool)>,
+        crate::tree::Place,
+        meridian_text::Typesetter,
+        crate::draw::Ids,
+    ) {
+        use crate::{
+            draw::{Ids, drawn_with},
+            tree::{Node, Place},
+            view::{Axis, scroll},
+        };
+
+        let styled = app_style(true, Scheme::Light);
+        let page = crate::column![
+            empty().min_size(320.0, 100.0),
+            super::slider(initial, |value, held| (value, held)).min_size(320.0, 40.0),
+            empty().min_size(320.0, 600.0),
+        ]
+        .spacing(8.0);
+        let area = Place {
+            x: 0.0,
+            y: 0.0,
+            width: 360.0,
+            height: 260.0,
+        };
+        let mut root = Node::new(View::from(scroll(Axis::Down, page)).styled_in(&styled));
+        let mut typesetter = meridian_text::Typesetter::default();
+        let mut ids = Ids::default();
+        let mut edits = Vec::new();
+        root.allocate(area, &mut typesetter);
+        drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+        (root, area, typesetter, ids)
+    }
+
+    #[test]
+    fn touch_scroll_starting_on_slider_leaves_value_unchanged() {
+        use std::time::{Duration, Instant};
+
+        use crate::{
+            draw::drawn_with,
+            input::Fingers,
+            seat::Input,
+            tree::Shown,
+            view::{Finger, Modifiers},
+        };
+
+        let (mut root, _, mut typesetter, mut ids) = scrolled_slider_page(0.5);
+        let mut edits = Vec::new();
+        let mut fingers = Fingers::default();
+        let mut now = Instant::now();
+        let mut told = Vec::new();
+
+        // Start touch far left of the 0.5 knob so any premature Down shifts the value.
+        feed_input(
+            &mut fingers,
+            &mut root,
+            &Input::Down {
+                by: Finger::Touch(10),
+                x: 80.0,
+                y: 124.0,
+                keys: Modifiers::default(),
+            },
+            now,
+            &mut told,
+        );
+        fingers.mark(&mut root);
+        edits.clear();
+        drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+        assert!(
+            told.is_empty(),
+            "touch down on scrolled slider must defer before scroll disambiguates: {told:?}"
+        );
+        assert_eq!(live_glass_of(&root).len(), 0);
+
+        for dy in [16.0_f32, 60.0] {
+            now += Duration::from_millis(16);
+            feed_input(
+                &mut fingers,
+                &mut root,
+                &Input::Moved {
+                    by: Finger::Touch(10),
+                    x: 80.0,
+                    y: 124.0 - dy,
+                },
+                now,
+                &mut told,
+            );
+            fingers.mark(&mut root);
+            edits.clear();
+            drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+            assert!(
+                told.is_empty(),
+                "vertical touch scroll starting on slider must emit zero value changes: {told:?}"
+            );
+            assert_eq!(live_glass_of(&root).len(), 0);
+        }
+
+        let offset = match &root.shown {
+            Shown::Scroll(scrolled) => scrolled.offset,
+            _ => panic!("expected Scroll root"),
+        };
+        assert!(
+            offset > 10.0,
+            "expected vertical scroll offset > 10: {offset}"
+        );
+
+        now += Duration::from_millis(16);
+        feed_input(
+            &mut fingers,
+            &mut root,
+            &Input::Up {
+                by: Finger::Touch(10),
+            },
+            now,
+            &mut told,
+        );
+        assert!(
+            told.is_empty(),
+            "scroll release must not change slider: {told:?}"
+        );
+
+        // Cancelled deferred touch emits nothing.
+        now += Duration::from_millis(32);
+        feed_input(
+            &mut fingers,
+            &mut root,
+            &Input::Down {
+                by: Finger::Touch(11),
+                x: 80.0,
+                y: 124.0,
+                keys: Modifiers::default(),
+            },
+            now,
+            &mut told,
+        );
+        feed_input(&mut fingers, &mut root, &Input::Cancelled, now, &mut told);
+        assert!(
+            told.is_empty(),
+            "cancelled deferred touch must emit nothing: {told:?}"
+        );
+    }
+
+    #[test]
+    fn scrolled_slider_touch_horizontal_drag_updates_and_activates_lens() {
+        use std::time::{Duration, Instant};
+
+        use crate::{
+            draw::drawn_with,
+            input::Fingers,
+            seat::Input,
+            view::{Finger, Modifiers},
+        };
+
+        let (mut root, _, mut typesetter, mut ids) = scrolled_slider_page(0.5);
+        let mut edits = Vec::new();
+        let mut fingers = Fingers::default();
+        let mut now = Instant::now();
+        let mut told = Vec::new();
+
+        feed_input(
+            &mut fingers,
+            &mut root,
+            &Input::Down {
+                by: Finger::Touch(12),
+                x: 120.0,
+                y: 124.0,
+                keys: Modifiers::default(),
+            },
+            now,
+            &mut told,
+        );
+        assert_eq!(told, []);
+        now += Duration::from_millis(16);
+        feed_input(
+            &mut fingers,
+            &mut root,
+            &Input::Moved {
+                by: Finger::Touch(12),
+                x: 240.0,
+                y: 124.0,
+            },
+            now,
+            &mut told,
+        );
+        fingers.mark(&mut root);
+        edits.clear();
+        drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+        assert_eq!(told.len(), 2, "expected Down then Moved: {told:?}");
+        assert!(told[0].1 && told[1].1 && told[1].0 > told[0].0);
+        assert_eq!(live_glass_of(&root).len(), 1);
+        now += Duration::from_millis(16);
+        feed_input(
+            &mut fingers,
+            &mut root,
+            &Input::Up {
+                by: Finger::Touch(12),
+            },
+            now,
+            &mut told,
+        );
+        assert_eq!(told.len(), 3);
+        assert!(!told[2].1);
+        fingers.mark(&mut root);
+        edits.clear();
+        drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+        assert_eq!(live_glass_of(&root).len(), 0);
+    }
+
+    #[test]
+    fn scrolled_slider_supports_clean_touch_tap_and_pointer_click() {
+        use std::time::{Duration, Instant};
+
+        use crate::{
+            draw::drawn_with,
+            input::Fingers,
+            seat::Input,
+            view::{Finger, Modifiers},
+        };
+
+        let (mut root, _, mut typesetter, mut ids) = scrolled_slider_page(0.5);
+        let mut edits = Vec::new();
+        let mut fingers = Fingers::default();
+        let mut now = Instant::now();
+        let mut told = Vec::new();
+
+        feed_input(
+            &mut fingers,
+            &mut root,
+            &Input::Down {
+                by: Finger::Touch(13),
+                x: 250.0,
+                y: 124.0,
+                keys: Modifiers::default(),
+            },
+            now,
+            &mut told,
+        );
+        assert_eq!(told, []);
+        now += Duration::from_millis(16);
+        feed_input(
+            &mut fingers,
+            &mut root,
+            &Input::Up {
+                by: Finger::Touch(13),
+            },
+            now,
+            &mut told,
+        );
+        assert_eq!(told.len(), 2, "tap must emit Down then Up: {told:?}");
+        assert!(told[0].1 && !told[1].1);
+        assert!(
+            told[1].0 > 0.65,
+            "tap near right side must jump slider value: {:?}",
+            told[1]
+        );
+
+        told.clear();
+        now += Duration::from_millis(32);
+        feed_input(
+            &mut fingers,
+            &mut root,
+            &Input::Down {
+                by: Finger::Pointer,
+                x: 250.0,
+                y: 124.0,
+                keys: Modifiers::default(),
+            },
+            now,
+            &mut told,
+        );
+        fingers.mark(&mut root);
+        edits.clear();
+        drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+        assert_eq!(told.len(), 1, "pointer click must emit on Down: {told:?}");
+        assert!(told[0].1 && told[0].0 > 0.65);
+        assert_eq!(live_glass_of(&root).len(), 1);
+        feed_input(
+            &mut fingers,
+            &mut root,
+            &Input::Up {
+                by: Finger::Pointer,
+            },
+            now,
+            &mut told,
+        );
+    }
+
+    #[test]
+    fn canceled_slider_touch_restores_initial_value() {
+        use std::time::Instant;
+
+        use crate::{
+            draw::{Ids, drawn_with},
+            input::Fingers,
+            seat::Input,
+            tree::{Node, Place},
+            view::{Finger, Modifiers},
+        };
+
+        let styled = app_style(true, Scheme::Light);
+        let area = Place {
+            x: 0.0,
+            y: 0.0,
+            width: 320.0,
+            height: 40.0,
+        };
+        let mut root = Node::new(
+            super::slider(0.5, |value, held| (value, held))
+                .min_size(320.0, 40.0)
+                .styled_in(&styled),
+        );
+        let mut typesetter = meridian_text::Typesetter::default();
+        let mut ids = Ids::default();
+        let mut edits = Vec::new();
+        root.allocate(area, &mut typesetter);
+        drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+
+        let mut fingers = Fingers::default();
+        let now = Instant::now();
+        let mut told = Vec::new();
+        feed_input(
+            &mut fingers,
+            &mut root,
+            &Input::Down {
+                by: Finger::Touch(14),
+                x: 260.0,
+                y: 20.0,
+                keys: Modifiers::default(),
+            },
+            now,
+            &mut told,
+        );
+        assert_eq!(told.len(), 1);
+        assert!(told[0].0 > 0.7 && told[0].1);
+
+        feed_input(&mut fingers, &mut root, &Input::Cancelled, now, &mut told);
+        assert_eq!(told.len(), 2);
+        assert!(!told[1].1, "cancel must clear held");
+        assert!(
+            (told[1].0 - 0.5).abs() < 1e-4,
+            "cancel must restore initial value 0.5: {:?}",
+            told[1]
+        );
     }
 }
