@@ -948,6 +948,53 @@ impl Style {
         self.glass_sidebar
     }
 
+    /// Frosted glass tokens for floating controls, capsules, menus, popovers,
+    /// tooltips, toasts, banners, and narrow drawers inside toolkit apps.
+    #[must_use]
+    pub fn app_glass_surface(&self, tier: Tier) -> Glass {
+        let mut glass = self.glass(tier);
+        if matches!(tier, Tier::Dialog | Tier::Backdrop) {
+            return glass;
+        }
+        let light = self.scheme == Scheme::Light;
+        let clarity = self.glass_clarity;
+        let background = if light {
+            rgb(0xfafbfd, 0.24 - 0.14 * clarity)
+        } else {
+            rgb(0x4e5462, 0.32 - 0.12 * clarity)
+        };
+        glass.fill = mixed(
+            background,
+            within_glass(self.accent.background, light),
+            self.glass_tint,
+        );
+        glass
+    }
+
+    /// Frosted glass tokens for a docked scrolled app header band: a heavier
+    /// window-matched translucent veil that softens scrolled controls passing
+    /// underneath without pale fog blotches.
+    #[must_use]
+    pub fn app_header_glass(&self) -> Glass {
+        let light = self.scheme == Scheme::Light;
+        let clarity = self.glass_clarity;
+        let (veil, opacity) = if light {
+            (rgb(0xf5f7f8, 1.0), 0.74 - 0.16 * clarity)
+        } else {
+            (rgb(0x1f2226, 1.0), 0.78 - 0.16 * clarity)
+        };
+        let base = mixed(self.dialog.background, veil, 0.5);
+        Glass {
+            frost: 3,
+            dark_content: light,
+            fill: alpha(base, opacity),
+            foreground: if light { rgb(0x101216, 1.0) } else { WHITE },
+            depth: None,
+            accent: alpha(self.accent.background, 0.75),
+            destructive: alpha(self.destructive.background, 0.75),
+        }
+    }
+
     /// Shared optical tokens for a crystal-clear interactive drag lens.
     #[must_use]
     pub fn lens(&self) -> Lens {
@@ -1488,5 +1535,89 @@ mod tests {
         assert!(shell.glass);
         assert!(!shell.app_glass());
         assert!(!shell.sidebar_glass());
+    }
+
+    fn composite_over(fg: Color, bg: Color) -> Color {
+        let a = fg[3];
+        [
+            fg[0] * a + bg[0] * (1.0 - a),
+            fg[1] * a + bg[1] * (1.0 - a),
+            fg[2] * a + bg[2] * (1.0 - a),
+            1.0,
+        ]
+    }
+
+    #[test]
+    fn app_glass_surface_lifts_dark_controls_above_page_ground() {
+        let dark_untinted = Style::new(Choices {
+            scheme: Scheme::Dark,
+            app: true,
+            glass_apps: true,
+            glass_tint: 0.0,
+            surface_tint: 0.0,
+            ..Choices::default()
+        });
+        let page = dark_untinted.dialog.background;
+        let shell_on_page = composite_over(dark_untinted.glass(Tier::Bar).fill, page);
+        let app_on_page = composite_over(dark_untinted.app_glass_surface(Tier::Bar).fill, page);
+        assert!(
+            app_on_page[0] > shell_on_page[0] + 0.04
+                && app_on_page[1] > shell_on_page[1] + 0.04
+                && app_on_page[2] > shell_on_page[2] + 0.04,
+            "dark app glass {app_on_page:?} must lift visibly above shell glass {shell_on_page:?}"
+        );
+        assert_eq!(
+            dark_untinted.app_glass_surface(Tier::Dialog),
+            dark_untinted.glass(Tier::Dialog)
+        );
+        assert_eq!(
+            dark_untinted.app_glass_surface(Tier::Backdrop),
+            dark_untinted.glass(Tier::Backdrop)
+        );
+    }
+
+    #[test]
+    fn app_glass_surface_and_header_keep_aa_contrast_across_clarity_and_tint() {
+        let cases = [
+            (Scheme::Dark, 0.61_f32..=0.79_f32, [0.320_f32, 0.388, 0.455]),
+            (Scheme::Light, 0.57..=0.75, [0.800, 0.665, 0.530]),
+        ];
+        for (scheme, header_alpha, shader_worst) in cases {
+            for (clarity, worst) in [0.0_f32, 0.5, 1.0].into_iter().zip(shader_worst) {
+                let backdrop = [worst, worst, worst, 1.0];
+                for glass_tint in [
+                    0.0,
+                    meridian_accent::glass_tint(0.5),
+                    meridian_accent::glass_tint(1.0),
+                ] {
+                    let style = Style::new(Choices {
+                        scheme,
+                        app: true,
+                        glass_apps: true,
+                        glass_clarity: clarity,
+                        glass_tint,
+                        ..Choices::default()
+                    });
+                    let surface = style.app_glass_surface(Tier::Menu);
+                    let surface_bg = composite_over(surface.fill, backdrop);
+                    assert!(
+                        contrast_ratio(surface.foreground, surface_bg) >= 4.5,
+                        "{scheme:?} app surface cl={clarity} tint={glass_tint}: contrast {}",
+                        contrast_ratio(surface.foreground, surface_bg)
+                    );
+
+                    let header = style.app_header_glass();
+                    assert_eq!(header.frost, 3);
+                    assert_eq!(header.depth, None);
+                    assert!(header_alpha.contains(&header.fill[3]));
+                    let header_bg = composite_over(header.fill, backdrop);
+                    assert!(
+                        contrast_ratio(header.foreground, header_bg) >= 9.0,
+                        "{scheme:?} header cl={clarity}: contrast {}",
+                        contrast_ratio(header.foreground, header_bg)
+                    );
+                }
+            }
+        }
     }
 }
