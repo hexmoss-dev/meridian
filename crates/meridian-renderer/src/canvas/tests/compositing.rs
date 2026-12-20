@@ -1689,3 +1689,174 @@ fn scaling_group_with_text_keeps_offscreen_resize_picture() {
         "scaling group containing text must keep offscreen resize picture"
     );
 }
+
+fn island_plate_edits(group_id: u32, x: f32, width: f32) -> [meridian_canvas::Edit; 4] {
+    let rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        width,
+        height: 68.0,
+    };
+    [
+        meridian_canvas::Edit::Node {
+            id: node_id(group_id),
+            node: NodeData::Group(Group {
+                translation: At { x, y: 100.0 },
+                ..Group::default()
+            }),
+        },
+        meridian_canvas::Edit::Node {
+            id: node_id(group_id + 1),
+            node: NodeData::Glass(meridian_canvas::Glass {
+                rect,
+                radii: [20.0; 4],
+                opacity: 1.0,
+                contrast: meridian_canvas::Contrast::Dark,
+                frost: 3,
+                fade: 0.0,
+                at_edge: [false; 4],
+                behind_window: false,
+            }),
+        },
+        meridian_canvas::Edit::Node {
+            id: node_id(group_id + 2),
+            node: NodeData::Rectangle(Filled {
+                rect,
+                radii: [20.0; 4],
+                color: [0.1, 0.1, 0.1, 0.4],
+                bottom: None,
+                border: None,
+            }),
+        },
+        meridian_canvas::Edit::Children {
+            group: node_id(group_id),
+            children: vec![node_id(group_id + 1), node_id(group_id + 2)],
+        },
+    ]
+}
+
+fn animate_island_plate(group_id: u32, x: f32, width: f32) -> [meridian_canvas::Edit; 3] {
+    let curve = meridian_canvas::Curve::Spring { response: 0.2 };
+    let bounds = [0.0, 0.0, width, 68.0];
+    [
+        meridian_canvas::Edit::Animate(meridian_canvas::Animation {
+            node: node_id(group_id),
+            channel: Channel::Translation,
+            target: [x, 100.0, 0.0, 0.0],
+            velocity: None,
+            curve,
+            cookie: 0,
+        }),
+        meridian_canvas::Edit::Animate(meridian_canvas::Animation {
+            node: node_id(group_id + 1),
+            channel: Channel::Bounds,
+            target: bounds,
+            velocity: None,
+            curve,
+            cookie: 0,
+        }),
+        meridian_canvas::Edit::Animate(meridian_canvas::Animation {
+            node: node_id(group_id + 2),
+            channel: Channel::Bounds,
+            target: bounds,
+            velocity: None,
+            curve,
+            cookie: 0,
+        }),
+    ]
+}
+
+fn two_island_model(start: Instant) -> Model {
+    let mut model = empty_model(1646, 200, start);
+    let mut init = Vec::new();
+    init.extend(island_plate_edits(10, 550.0, 412.2));
+    init.extend(island_plate_edits(20, 974.2, 122.0));
+    init.push(meridian_canvas::Edit::Children {
+        group: node_id(1),
+        children: vec![node_id(10), node_id(20)],
+    });
+    apply_edits(&mut model, &init, start);
+    model
+}
+
+#[test]
+fn animating_glass_islands_keep_stationary_edges_and_gap_steady_while_resting_snaps() {
+    use std::time::Duration;
+
+    let mut gpu = Gpu::any().expect("a GPU");
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let resources = Resources::default();
+    let spot = Spot {
+        origin: Point::from((0.0, 0.0)),
+        scale: Scale::from(1.75),
+        alpha: 1.0,
+    };
+    let start = Instant::now();
+    let dt = Duration::from_micros(8333);
+    let mut model = two_island_model(start);
+
+    // Phase 1: expand Island 0 left while keeping its right edge fixed at 962.2 (1683.85 phys).
+    apply_edits(&mut model, &animate_island_plate(10, 500.0, 462.2), start);
+    let mut max_stationary_drift = 0.0_f64;
+    for step in 1..=24 {
+        let drawn = elements(
+            &mut model,
+            &resources,
+            &mut gpu.renderer,
+            spot,
+            painting_at(start + dt * step, &drawing),
+        );
+        let right = model.glass[0].placed.rect.loc.x + model.glass[0].placed.rect.size.w;
+        max_stationary_drift = max_stationary_drift.max((right - 962.2 * 1.75).abs());
+        let rect_right = drawn
+            .iter()
+            .find(|element| element.geometry.size.w > 500)
+            .map(|element| element.geometry.loc.x + element.geometry.size.w)
+            .expect("island 0 fill rect");
+        assert_eq!(rect_right, 1684, "rect right edge jumped at step {step}");
+    }
+    assert!(
+        max_stationary_drift < 0.05,
+        "stationary right edge wobbled by {max_stationary_drift:.3} phys px"
+    );
+
+    // Phase 2: expand Island 0 right and slide Island 1 right keeping 12.0 logical px gap.
+    let phase2 = start + Duration::from_secs(1);
+    let mut move_both = Vec::new();
+    move_both.extend(animate_island_plate(10, 480.3, 501.9));
+    move_both.extend(animate_island_plate(20, 994.2, 122.0));
+    apply_edits(&mut model, &move_both, phase2);
+    let mut max_gap_drift = 0.0_f64;
+    for step in 1..=24 {
+        let _ = elements(
+            &mut model,
+            &resources,
+            &mut gpu.renderer,
+            spot,
+            painting_at(phase2 + dt * step, &drawing),
+        );
+        let right0 = model.glass[0].placed.rect.loc.x + model.glass[0].placed.rect.size.w;
+        let left1 = model.glass[1].placed.rect.loc.x;
+        max_gap_drift = max_gap_drift.max(((left1 - right0) - 12.0 * 1.75).abs());
+    }
+    assert!(
+        max_gap_drift < 0.05,
+        "gap between animating islands jittered by {max_gap_drift:.3} phys px"
+    );
+
+    // Once settled at a fractional position, the resting group snaps to whole pixels.
+    let settled = phase2 + Duration::from_secs(2);
+    model.settle(settled, |_| {});
+    let _ = elements(
+        &mut model,
+        &resources,
+        &mut gpu.renderer,
+        spot,
+        painting_at(settled, &drawing),
+    );
+    let resting_left = model.glass[0].placed.rect.loc.x;
+    assert!(
+        (resting_left - resting_left.round()).abs() < 1e-6,
+        "resting glass island should snap to whole output pixels, got {resting_left}"
+    );
+}
