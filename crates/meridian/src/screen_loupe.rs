@@ -38,11 +38,18 @@ impl Default for ScreenLoupe {
 impl ScreenLoupe {
     /// Whether magnification is currently above 1.0x or still animating.
     pub fn active(&self) -> bool {
+        if self.zoom.target() > MIN_ZOOM {
+            return true;
+        }
+        if self.zoom.ends() == self.zoom.start() {
+            return false;
+        }
         self.active_at(Instant::now())
     }
 
     pub fn active_at(&self, now: Instant) -> bool {
-        self.zoom.target() > MIN_ZOOM || self.zoom.value(now) > MIN_ZOOM + ACTIVE_EPSILON
+        self.zoom.target() > MIN_ZOOM
+            || (!self.zoom.done(now) && self.zoom.value(now) > MIN_ZOOM + ACTIVE_EPSILON)
     }
 
     pub fn animating(&self, now: Instant) -> bool {
@@ -50,6 +57,9 @@ impl ScreenLoupe {
     }
 
     pub fn factor(&self, now: Instant) -> f64 {
+        if self.zoom.target() <= MIN_ZOOM && self.zoom.done(now) {
+            return MIN_ZOOM;
+        }
         let value = self.zoom.value(now);
         if self.zoom.target() <= MIN_ZOOM && value <= MIN_ZOOM + ACTIVE_EPSILON {
             MIN_ZOOM
