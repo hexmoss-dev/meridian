@@ -4701,3 +4701,147 @@ fn hovering_magnified_dock_avoids_icon_churn_and_offscreen_group_bakes() {
         "hovering magnified dock allocated {peak_group_pics} offscreen group pictures"
     );
 }
+
+fn plate_spans_on_row(img: &Image, y: i32, bg: [u8; 3], min_span: i32) -> Vec<(i32, i32)> {
+    let width = img.width.cast_signed();
+    let mut spans = Vec::new();
+    let mut start = None;
+    for x in 0..width {
+        let px = img.pixel(x, y);
+        let diff = (i32::from(px[0]) - i32::from(bg[0])).abs()
+            + (i32::from(px[1]) - i32::from(bg[1])).abs()
+            + (i32::from(px[2]) - i32::from(bg[2])).abs();
+        match (start, diff > 15) {
+            (None, true) => start = Some(x),
+            (Some(first), false) => {
+                if x - first >= min_span {
+                    spans.push((first, x - 1));
+                }
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(first) = start
+        && width - first >= min_span
+    {
+        spans.push((first, width - 1));
+    }
+    spans
+}
+
+fn start_magnified_dock(style: groups::EdgeStyle) -> Dock {
+    const APPS: [&str; 6] = [
+        "org.example.One",
+        "org.example.Two",
+        "org.example.Three",
+        "org.example.Four",
+        "org.example.Five",
+        "org.example.Six",
+    ];
+    let favorites: Vec<String> = APPS.iter().map(|id| format!("{id}.desktop")).collect();
+    Dock::start_installed(
+        Dock::builder()
+            .size(1600, 900)
+            .glass()
+            .dark()
+            .animated(1.0)
+            .config::<groups::Dock>(move |dock| {
+                dock.style = style;
+                dock.visibility = groups::DockVisibility::Always;
+                dock.favorite_apps = favorites;
+                dock.show_downloads = false;
+                dock.magnification = true;
+                dock.magnification_scale = 1.75;
+                dock.icon_size = 48;
+            }),
+        &APPS,
+        |session| {
+            let downloads = session.directory().join("Downloads");
+            fs::create_dir_all(&downloads).expect("downloads folder");
+            let uri = format!("file://{}", downloads.display());
+            session
+                .config()
+                .update::<groups::Dock>(|dock| dock.folders = vec![uri])
+                .expect("write folders");
+            session.command(SHELL)
+        },
+    )
+}
+
+fn assert_smooth_magnification_plate(style: groups::EdgeStyle, expected_plates: usize) {
+    let dock = start_magnified_dock(style);
+    dock.move_pointer(dock.width - 1, 0);
+    pause(400);
+    dock.settle();
+
+    let y_plate = if style == groups::EdgeStyle::Attached {
+        dock.height - 3
+    } else {
+        dock.height - 11
+    };
+    let rest_img = dock.screenshot();
+    let bg = rest_img.pixel(8, y_plate);
+    let rest_spans = plate_spans_on_row(&rest_img, y_plate, bg, 20);
+    assert_eq!(
+        rest_spans.len(),
+        expected_plates,
+        "{style:?}: {rest_spans:?}"
+    );
+    let rest_left = rest_spans.first().expect("first plate").0;
+    let rest_right = rest_spans.last().expect("last plate").1;
+
+    let enter_y = dock.height - 24;
+    dock.move_pointer(i32::midpoint(rest_left, rest_right), enter_y);
+    pause(16);
+    let early_spans = plate_spans_on_row(&dock.screenshot(), y_plate, bg, 20);
+    assert_eq!(early_spans.len(), expected_plates);
+    pause(450);
+    let settled_spans = plate_spans_on_row(&dock.screenshot(), y_plate, bg, 20);
+    assert_eq!(settled_spans.len(), expected_plates);
+
+    let total_right_growth = (settled_spans.last().expect("settled").1 - rest_right).abs();
+    let early_right_growth = (early_spans.last().expect("early").1 - rest_right).abs();
+    assert!(
+        total_right_growth >= 20,
+        "{style:?}: right grew by {total_right_growth}px"
+    );
+    assert!(
+        early_right_growth * 10 < total_right_growth * 8,
+        "{style:?}: plate right edge snapped on enter ({early_right_growth}px of {total_right_growth}px)"
+    );
+
+    let (sweep_start, sweep_end) = (rest_left + 10, rest_right - 10);
+    dock.move_pointer(sweep_start, enter_y);
+    pause(350);
+    let mut prev = plate_spans_on_row(&dock.screenshot(), y_plate, bg, 20);
+    let mut max_step = 0_i32;
+    for step in 1..=36 {
+        dock.move_pointer(
+            sweep_start + ((sweep_end - sweep_start) * step) / 36,
+            enter_y,
+        );
+        pause(12);
+        let current = plate_spans_on_row(&dock.screenshot(), y_plate, bg, 20);
+        assert_eq!(current.len(), expected_plates, "{style:?}: step {step}");
+        let delta = current
+            .iter()
+            .zip(&prev)
+            .map(|(cur, was)| (cur.0 - was.0).abs().max((cur.1 - was.1).abs()))
+            .max()
+            .unwrap_or(0);
+        max_step = max_step.max(delta);
+        prev = current;
+    }
+    assert!(
+        max_step <= 32,
+        "{style:?}: plate jumped {max_step}px in one step"
+    );
+}
+
+#[test]
+fn magnified_dock_plates_track_smoothly_across_floating_and_attached_styles() {
+    assert_smooth_magnification_plate(groups::EdgeStyle::Floating, 2);
+    assert_smooth_magnification_plate(groups::EdgeStyle::FloatingBar, 1);
+    assert_smooth_magnification_plate(groups::EdgeStyle::Attached, 1);
+}

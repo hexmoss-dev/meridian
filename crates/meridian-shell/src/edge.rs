@@ -187,12 +187,38 @@ pub fn attached<M: 'static>(
     deep: f32,
     content: View<M>,
 ) -> View<M> {
-    let (fill, foreground) = if style.glass {
-        let glass = style.glass(Tier::Bar);
-        (glass.fill, glass.foreground)
-    } else {
-        (style.dialog.background, style.dialog.foreground)
-    };
+    attached_with(style, edge, flare, deep, content, None)
+}
+
+/// Like [`attached`], animating its inner plate layers and end flares on
+/// `spring` so width changes glide instead of snapping ahead of the outer box.
+pub fn attached_animated<M: 'static>(
+    style: &Style,
+    edge: Edge,
+    flare: f32,
+    deep: f32,
+    content: View<M>,
+    spring: Spring,
+) -> View<M> {
+    attached_with(style, edge, flare, deep, content, Some(spring))
+}
+
+fn animate_if<M>(view: View<M>, spring: Option<Spring>) -> View<M> {
+    match spring {
+        Some(spring) => view.animate(spring),
+        None => view,
+    }
+}
+
+fn attached_body<M: 'static>(
+    style: &Style,
+    edge: Edge,
+    flare: f32,
+    deep: f32,
+    fill: Color,
+    content: View<M>,
+    spring: Option<Spring>,
+) -> View<M> {
     // Top left, top right, bottom right, bottom left: which meet the edge.
     let at_edge = match edge {
         Edge::Top => [true, true, false, false],
@@ -203,18 +229,20 @@ pub fn attached<M: 'static>(
     let radii = at_edge.map(|at| if at { 0.0 } else { ATTACHED_RADIUS });
     let mut body = vec![];
     if style.glass {
-        body.push(
+        body.push(animate_if(
             empty()
                 .tier_glass(Tier::Bar)
                 .radii(at_edge.map(|at| if at { -flare } else { ATTACHED_RADIUS })),
-        );
+            spring,
+        ));
     }
-    body.push(
+    body.push(animate_if(
         empty()
             .background(fill)
             .radii(radii)
             .box_shadow(depth(style)),
-    );
+        spring,
+    ));
     body.push(content);
     let along = matches!(edge, Edge::Top | Edge::Bottom);
     // Over each other, the flares at the ends: in a row the body would be
@@ -234,6 +262,24 @@ pub fn attached<M: 'static>(
         })
     }
     .input_region();
+    animate_if(body.into(), spring)
+}
+
+fn attached_with<M: 'static>(
+    style: &Style,
+    edge: Edge,
+    flare: f32,
+    deep: f32,
+    content: View<M>,
+    spring: Option<Spring>,
+) -> View<M> {
+    let (fill, foreground) = if style.glass {
+        let glass = style.glass(Tier::Bar);
+        (glass.fill, glass.foreground)
+    } else {
+        (style.dialog.background, style.dialog.foreground)
+    };
+    let body = attached_body(style, edge, flare, deep, fill, content, spring);
     let (start, end) = match edge {
         Edge::Top => ((Align::Start, Align::Start), (Align::End, Align::Start)),
         Edge::Bottom => ((Align::Start, Align::End), (Align::End, Align::End)),
@@ -244,8 +290,14 @@ pub fn attached<M: 'static>(
     // into it.
     overlay![
         body,
-        flare_view(flare, fill, edge, true).align(start.0, start.1),
-        flare_view(flare, fill, edge, false).align(end.0, end.1),
+        animate_if(
+            flare_view(flare, fill, edge, true).align(start.0, start.1),
+            spring
+        ),
+        animate_if(
+            flare_view(flare, fill, edge, false).align(end.0, end.1),
+            spring
+        ),
     ]
     .foreground(foreground)
     .into()

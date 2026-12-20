@@ -16,7 +16,12 @@ mod stack;
 mod trash;
 pub(crate) mod view;
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use meridian_applets::Placement;
 use meridian_config::groups;
@@ -282,6 +287,7 @@ struct Row {
     pointer: Option<f32>,
     zoom: bool,
     zooming: Option<Timer>,
+    zoom_moved: Option<Instant>,
     under: Option<String>,
     hovered: Option<String>,
     menu: Option<String>,
@@ -354,6 +360,7 @@ impl Row {
             pointer: None,
             zoom: false,
             zooming: None,
+            zoom_moved: None,
             under: None,
             hovered: None,
             menu: None,
@@ -819,10 +826,18 @@ impl Row {
         if std::mem::replace(&mut self.zoom, magnified) == magnified {
             return;
         }
-        self.zooming = Some(self.sender.after(
-            motion::lingers(meridian_toolkit::Spring::QUICK),
-            Message::Zoomed,
-        ));
+        self.zoom_moved = None;
+        let settle = motion::settles(meridian_toolkit::Spring::QUICK);
+        self.zooming = (!settle.is_zero()).then(|| self.sender.after(settle, Message::Zoomed));
+    }
+
+    fn zoomed(&mut self) -> bool {
+        let settle = motion::settles(meridian_toolkit::Spring::QUICK);
+        if let Some(left) = zoom_remaining(self.zoom_moved.take(), Instant::now(), settle) {
+            self.zooming = Some(self.sender.after(left, Message::Zoomed));
+            return false;
+        }
+        self.zooming.take().is_some()
     }
 
     fn pointed(&mut self, at: Option<f32>) -> (bool, bool) {
@@ -863,6 +878,9 @@ impl Row {
                 };
                 self.pointer = Some(x);
                 if effective {
+                    if self.zoom && self.zooming.is_some() {
+                        self.zoom_moved = Some(Instant::now());
+                    }
                     self.zoom_to(true);
                     return (true, entered);
                 }
@@ -967,7 +985,9 @@ impl Row {
             Message::Pointer(at) => {
                 let _ = self.pointed(at);
             }
-            Message::Zoomed => self.zooming = None,
+            Message::Zoomed => {
+                let _ = self.zoomed();
+            }
             Message::Hovered(key, over) => {
                 let _ = self.hovered(key, over);
             }
@@ -1017,6 +1037,7 @@ impl Component for Row {
         let (changed, full_settle) = match message {
             Message::Moved => (self.window_moved(), true),
             Message::Pointer(at) => self.pointed(at),
+            Message::Zoomed => (self.zoomed(), false),
             Message::Hovered(key, over) => (self.hovered(key, over), false),
             Message::FileDragged(phase) if phase != meridian_toolkit::DragPhase::Began => {
                 return false;
@@ -1113,5 +1134,41 @@ impl Component for Row {
     fn view(&self, cx: &Context) -> Vec<Surface<Message>> {
         let style = cx.style();
         vec![self.surface_view(style)]
+    }
+}
+
+pub(super) fn zoom_remaining(
+    moved: Option<Instant>,
+    now: Instant,
+    settle: Duration,
+) -> Option<Duration> {
+    let moved = moved?;
+    settle
+        .checked_sub(now.saturating_duration_since(moved))
+        .filter(|left| !left.is_zero())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zoom_handoff_defers_while_pointer_moves_and_clears_after_settle() {
+        let t0 = Instant::now();
+        let settle = Duration::from_millis(290);
+        assert_eq!(zoom_remaining(None, t0 + settle, settle), None);
+        assert_eq!(
+            zoom_remaining(Some(t0 + Duration::from_millis(200)), t0 + settle, settle),
+            Some(Duration::from_millis(200))
+        );
+        assert_eq!(
+            zoom_remaining(
+                Some(t0 + Duration::from_millis(200)),
+                t0 + Duration::from_millis(490),
+                settle,
+            ),
+            None
+        );
+        assert_eq!(zoom_remaining(Some(t0), t0, Duration::ZERO), None);
     }
 }
