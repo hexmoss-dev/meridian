@@ -29,16 +29,17 @@ anything behind it. The others stay clear, as their words are short and sit
 on controls of their own.
 
 Every free edge of glass carries an optical rim drawn by the glass shader: a
-delicate outer grazing edge and a thin directional specular highlight brightest
-along the top edge with a softer bounce opposite. Edges that meet the edge of
-the display, a flare or a fade omit the rim.
+delicate outer grazing edge scaled to the brightness behind it, and a thin
+directional specular highlight brightest along the top edge with a softer
+bounce opposite. Edges that meet the edge of the display, a flare or a fade
+omit the rim.
 
 ## Clarity, refraction and tint
 
 Settings sets three more things about all glass. Clarity, from frosted to
-clear, blurs what is behind less and lets more of its brightness through;
-white text over clear dark glass still reads at 4.5:1, and dark text over
-light glass at 6:1.
+clear, blurs what is behind less and lets more of its brightness through.
+Even at full clarity over pure white or pure black, both primary text and
+dimmed secondary text read at 4.5:1 or better on dark and light glass alike.
 
 Refraction bends what is behind along the edges of glass, each color bent
 a little apart from the others. By default the edge shows what lies further
