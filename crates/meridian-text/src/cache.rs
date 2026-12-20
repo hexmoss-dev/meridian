@@ -1,14 +1,19 @@
 use std::collections::{HashMap, VecDeque};
 
-use parley::{FontFamilyName, FontStyle, setting::Tag};
+use parley::{FontFamilyName, FontStyle, Layout, setting::Tag};
 
-use crate::{Font, Set, font::Role};
+use crate::{Breaks, Font, Set, font::Role};
 
 // Holds the full emoji catalog and typical UI labels/headers on a surface without unbounded growth.
 pub(crate) const MAX_CACHED_SETS: usize = 2048;
 
 // Keeps long paragraphs or pasted text out of the shaping cache.
 pub(crate) const MAX_CACHED_TEXT_BYTES: usize = 256;
+
+// Holds shaped parley layouts for wrapped and ellipsized paragraphs so interactive
+// resizes re-break lines without repeating font resolution and HarfRust shaping.
+pub(crate) const MAX_CACHED_LAYOUTS: usize = 512;
+pub(crate) const MAX_CACHED_LAYOUT_BYTES: usize = 512;
 
 // Holds distinct font sizes and faces queried for single-line height without unbounded growth.
 const MAX_CACHED_LINE_HEIGHTS: usize = 32;
@@ -94,10 +99,14 @@ impl FontKey {
     }
 }
 
+type LayoutBucket = Vec<(FontKey, Breaks, Layout<()>)>;
+
 #[derive(Default)]
 pub(crate) struct SetCache {
     entries: HashMap<Box<str>, Vec<(FontKey, Set)>>,
     order: VecDeque<(Box<str>, FontKey)>,
+    layouts: HashMap<Box<str>, LayoutBucket>,
+    layout_order: VecDeque<(Box<str>, FontKey, Breaks)>,
     line_heights: VecDeque<(FontKey, f32)>,
 }
 
@@ -177,9 +186,84 @@ impl SetCache {
         }
     }
 
+    pub(crate) fn layout(&self, text: &str, font: &Font, breaks: Breaks) -> Option<Layout<()>> {
+        if text.len() > MAX_CACHED_LAYOUT_BYTES {
+            return None;
+        }
+        self.layouts
+            .get(text)?
+            .iter()
+            .find_map(|(key, stored_breaks, layout)| {
+                (*stored_breaks == breaks && key.matches(font)).then(|| layout.clone())
+            })
+    }
+
+    pub(crate) fn insert_layout(
+        &mut self,
+        text: &str,
+        font: &Font,
+        breaks: Breaks,
+        layout: Layout<()>,
+    ) {
+        self.insert_layout_with_limit(text, font, breaks, layout, MAX_CACHED_LAYOUTS);
+    }
+
+    fn insert_layout_with_limit(
+        &mut self,
+        text: &str,
+        font: &Font,
+        breaks: Breaks,
+        layout: Layout<()>,
+        limit: usize,
+    ) {
+        if text.len() > MAX_CACHED_LAYOUT_BYTES || limit == 0 {
+            return;
+        }
+        if let Some(bucket) = self.layouts.get_mut(text)
+            && let Some((_, _, existing)) = bucket
+                .iter_mut()
+                .find(|(key, stored_breaks, _)| *stored_breaks == breaks && key.matches(font))
+        {
+            *existing = layout;
+            return;
+        }
+        while self.layout_order.len() >= limit {
+            self.evict_oldest_layout();
+        }
+        let key = FontKey::from_font(font);
+        let text_key: Box<str> = text.into();
+        if let Some(bucket) = self.layouts.get_mut(text) {
+            bucket.push((key.clone(), breaks, layout));
+        } else {
+            self.layouts
+                .insert(text_key.clone(), vec![(key.clone(), breaks, layout)]);
+        }
+        self.layout_order.push_back((text_key, key, breaks));
+    }
+
+    fn evict_oldest_layout(&mut self) {
+        let Some((text, key, breaks)) = self.layout_order.pop_front() else {
+            return;
+        };
+        let empty = self.layouts.get_mut(text.as_ref()).is_some_and(|bucket| {
+            if let Some(at) = bucket
+                .iter()
+                .position(|(stored, stored_breaks, _)| *stored_breaks == breaks && *stored == key)
+            {
+                bucket.swap_remove(at);
+            }
+            bucket.is_empty()
+        });
+        if empty {
+            self.layouts.remove(text.as_ref());
+        }
+    }
+
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
         self.order.clear();
+        self.layouts.clear();
+        self.layout_order.clear();
         self.line_heights.clear();
     }
 }
@@ -278,5 +362,91 @@ mod tests {
         let feat_off = Font::from_description("Sans 11 #zero=0");
         assert!(FontKey::from_font(&feat_on).matches(&feat_on));
         assert!(!FontKey::from_font(&feat_on).matches(&feat_off));
+    }
+
+    #[test]
+    fn layout_cache_distinguishes_breaks_evicts_fifo_and_matches_fresh_wraps() {
+        use crate::{Breaks, Justify, Typesetter};
+
+        let mut cache = SetCache::default();
+        cache.insert_layout_with_limit(
+            "a",
+            &Font::BODY,
+            Breaks::Anywhere,
+            parley::Layout::new(),
+            2,
+        );
+        cache.insert_layout_with_limit(
+            "a",
+            &Font::BODY,
+            Breaks::BetweenWords,
+            parley::Layout::new(),
+            2,
+        );
+        assert!(cache.layout("a", &Font::BODY, Breaks::Anywhere).is_some());
+        assert!(
+            cache
+                .layout("a", &Font::BODY, Breaks::BetweenWords)
+                .is_some()
+        );
+        cache.insert_layout_with_limit(
+            "b",
+            &Font::BODY,
+            Breaks::Anywhere,
+            parley::Layout::new(),
+            2,
+        );
+        assert!(cache.layout("a", &Font::BODY, Breaks::Anywhere).is_none());
+        assert!(
+            cache
+                .layout("a", &Font::BODY, Breaks::BetweenWords)
+                .is_some()
+        );
+        assert!(cache.layout("b", &Font::BODY, Breaks::Anywhere).is_some());
+
+        let oversized = "x".repeat(super::MAX_CACHED_LAYOUT_BYTES + 1);
+        cache.insert_layout_with_limit(
+            &oversized,
+            &Font::BODY,
+            Breaks::Anywhere,
+            parley::Layout::new(),
+            8,
+        );
+        assert!(
+            cache
+                .layout(&oversized, &Font::BODY, Breaks::Anywhere)
+                .is_none()
+        );
+        cache.clear();
+        assert!(cache.layouts.is_empty());
+        assert!(cache.layout_order.is_empty());
+
+        // Cached shaped layouts must produce bit-identical wraps across repeated
+        // width, alignment, and break-rule changes compared to fresh shaping.
+        let text = "Long wrapping paragraph with multiple sentences that reflows cleanly across narrow and wide widths";
+        let mut cached = Typesetter::default();
+        for &(justify, breaks) in &[
+            (Justify::Start, Breaks::Anywhere),
+            (Justify::Centre, Breaks::Anywhere),
+            (Justify::Start, Breaks::BetweenWords),
+            (Justify::Centre, Breaks::BetweenWords),
+        ] {
+            for width in [360.0_f32, 240.0, 140.0, 280.0, 420.0] {
+                let got = cached.wrapped(text, &Font::BODY, width, None, (justify, breaks));
+                let mut fresh = Typesetter::default();
+                let expected = fresh.wrapped(text, &Font::BODY, width, None, (justify, breaks));
+                assert_eq!(got.width.to_bits(), expected.width.to_bits());
+                assert_eq!(got.height.to_bits(), expected.height.to_bits());
+                assert_eq!(got.runs.len(), expected.runs.len());
+                for (a, b) in got.runs.iter().zip(&expected.runs) {
+                    assert_eq!(a.glyphs.len(), b.glyphs.len());
+                    for (ga, gb) in a.glyphs.iter().zip(&b.glyphs) {
+                        assert_eq!(ga.id, gb.id);
+                        assert_eq!(ga.x.to_bits(), gb.x.to_bits());
+                        assert_eq!(ga.y.to_bits(), gb.y.to_bits());
+                    }
+                }
+            }
+        }
     }
 }

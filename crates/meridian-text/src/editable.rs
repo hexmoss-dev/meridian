@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use parley::{Affinity, Alignment, Cluster, Cursor, Layout, Selection};
+use parley::{Affinity, Alignment, AlignmentOptions, Cluster, Cursor, Layout, Selection};
 
 use crate::{Breaks, Font, Run, Set, Spot, StyleSpan, Typesetter, set::Kept};
 
@@ -159,9 +159,56 @@ impl Editable {
         (self.paragraphs.len() == 1).then(|| &self.paragraphs[0].set)
     }
 
+    /// Re-breaks already-shaped paragraphs to `width` without repeating font
+    /// resolution or shaping. Returns whether the wrap width changed.
+    pub fn rewrap(&mut self, width: Option<f32>) -> bool {
+        if self.width.map(f32::to_bits) == width.map(f32::to_bits) {
+            return false;
+        }
+        self.width = width;
+        for para in &mut self.paragraphs {
+            para.layout
+                .set_alignment(Alignment::Start, AlignmentOptions::default());
+            para.layout.break_all_lines(width);
+            let mut set = Set::default();
+            set.add(&para.layout, Kept::Whole, 0);
+            para.height = if para.text.is_empty() {
+                self.line_height
+            } else {
+                set.height.max(self.line_height)
+            };
+            para.set = set;
+        }
+        self.recompute_layout();
+        true
+    }
+
+    fn matches_content(&self, text: &str, spans: &[StyleSpan]) -> bool {
+        if self.text != text {
+            return false;
+        }
+        if spans.is_empty() {
+            return self.paragraphs.iter().all(|para| para.spans.is_empty());
+        }
+        if !text.contains('\n') {
+            return self.paragraphs.len() == 1
+                && self.paragraphs[0].spans == clamp_single_paragraph_spans(text.len(), spans);
+        }
+        let slices: Vec<&str> = text.split('\n').collect();
+        if slices.len() != self.paragraphs.len() {
+            return false;
+        }
+        let local_spans = partition_paragraph_spans(&slices, spans);
+        self.paragraphs
+            .iter()
+            .zip(&local_spans)
+            .all(|(para, expected)| para.spans == *expected)
+    }
+
     /// Incrementally updates `self` for `text`, `font`, and `width`,
     /// re-shaping only paragraphs whose text changed when `font` and `width`
-    /// are unchanged. Returns the number of paragraphs shaped.
+    /// are unchanged, and re-breaking existing shaped layouts when only
+    /// `width` changes. Returns the number of paragraphs shaped.
     pub fn update(
         &mut self,
         typesetter: &mut Typesetter,
@@ -174,7 +221,8 @@ impl Editable {
 
     /// Incrementally updates `self` for `text`, `font`, `width`, and inline
     /// typographic `spans`, re-shaping only paragraphs whose text or local
-    /// spans changed. Returns the number of paragraphs shaped.
+    /// spans changed and re-breaking in place when only `width` changed.
+    /// Returns the number of paragraphs shaped.
     pub fn update_styled(
         &mut self,
         typesetter: &mut Typesetter,
@@ -183,7 +231,16 @@ impl Editable {
         width: Option<f32>,
         spans: &[StyleSpan],
     ) -> usize {
-        if self.font != *font || self.width.map(f32::to_bits) != width.map(f32::to_bits) {
+        if self.font != *font {
+            *self = typesetter.editable_in_styled(text, font, width, spans);
+            return self.paragraphs.len();
+        }
+        let width_changed = self.width.map(f32::to_bits) != width.map(f32::to_bits);
+        if width_changed && self.matches_content(text, spans) {
+            self.rewrap(width);
+            return 0;
+        }
+        if width_changed {
             *self = typesetter.editable_in_styled(text, font, width, spans);
             return self.paragraphs.len();
         }
@@ -926,5 +983,56 @@ mod tests {
         let _ = editable.next_word(999);
         let _ = editable.previous_word(999);
         let _ = editable.word_at(999);
+    }
+
+    #[test]
+    fn rewrap_and_width_only_update_match_fresh_shaping_without_reshaping() {
+        let mut typesetter = Typesetter::default();
+        let text = "fn resize_handler(width: f32, height: f32) -> f32 { width + height }\nsecond wrapped paragraph with longer words to break across lines";
+        let spans = [
+            StyleSpan {
+                range: 0..2,
+                weight: Some(parley::FontWeight::BOLD),
+                italic: false,
+                monospace: false,
+                font_family: None,
+                font_size: None,
+            },
+            StyleSpan {
+                range: 70..84,
+                weight: None,
+                italic: true,
+                monospace: false,
+                font_family: None,
+                font_size: None,
+            },
+        ];
+
+        let mut editable =
+            typesetter.editable_in_styled(text, &Font::MONOSPACE, Some(420.0), &spans);
+        assert!(!editable.rewrap(Some(420.0)));
+
+        for next_width in [Some(180.0), Some(260.0), None, Some(150.0)] {
+            let shaped =
+                editable.update_styled(&mut typesetter, text, &Font::MONOSPACE, next_width, &spans);
+            assert_eq!(shaped, 0, "width-only update must rewrap in place");
+            let fresh = typesetter.editable_in_styled(text, &Font::MONOSPACE, next_width, &spans);
+            assert_eq!(editable.width().to_bits(), fresh.width().to_bits());
+            assert_eq!(editable.height().to_bits(), fresh.height().to_bits());
+            for byte in [0, 12, 48, 72, text.len()] {
+                assert_eq!(editable.caret_place(byte), fresh.caret_place(byte));
+            }
+            let got_set = editable.runs_in_band(None);
+            let fresh_set = fresh.runs_in_band(None);
+            assert_eq!(got_set.runs.len(), fresh_set.runs.len());
+            for (a, b) in got_set.runs.iter().zip(&fresh_set.runs) {
+                assert_eq!(a.glyphs.len(), b.glyphs.len());
+                for (ga, gb) in a.glyphs.iter().zip(&b.glyphs) {
+                    assert_eq!(ga.id, gb.id);
+                    assert_eq!(ga.x.to_bits(), gb.x.to_bits());
+                    assert_eq!(ga.y.to_bits(), gb.y.to_bits());
+                }
+            }
+        }
     }
 }
