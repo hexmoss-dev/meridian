@@ -3,15 +3,17 @@
 //! what it is asked.
 
 pub mod cover;
+pub mod identity;
 
 use std::{
     cell::{Cell, OnceCell, RefCell},
     pin::pin,
     rc::{Rc, Weak},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use futures_util::StreamExt;
+use meridian_desktop::DesktopEntry;
 use meridian_loop::bus::{self, Properties};
 use zbus::{
     Connection, MatchRule, MessageStream,
@@ -22,20 +24,20 @@ const PREFIX: &str = "org.mpris.MediaPlayer2";
 const PATH: &str = "/org/mpris/MediaPlayer2";
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
 const DBUS: &str = "org.freedesktop.DBus";
-/// The most of a text a player tells that is shown, past which it is cut:
-/// laid out in a label, it is shaped whole each time it is told again.
 const MAX_TEXT_BYTES: usize = 1024;
-/// The longest address of a track's art taken; a longer one is none, as
-/// one cut short names another file.
 const MAX_ART_URL_BYTES: usize = 4096;
 const MAX_PLAYERS: usize = 64;
+const PEER_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
+const APPS_REFRESH_COOLDOWN: Duration = Duration::from_secs(2);
 
 /// What the player shown plays, and what it can be asked to do.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Playing {
     /// The player's name on the bus.
     pub player: String,
-    /// The player's desktop entry without ".desktop", if it says.
+    /// The player's resolved display name.
+    pub identity: String,
+    /// The player's desktop entry without ".desktop", if it says or resolves to one.
     pub desktop_entry: String,
     /// The track's, else the player's own name.
     pub title: String,
@@ -62,6 +64,7 @@ pub struct Playing {
 pub struct Listed {
     pub player: String,
     pub identity: String,
+    pub desktop_entry: String,
     pub playing: bool,
 }
 
@@ -69,6 +72,7 @@ struct Player {
     name: String,
     player: Properties,
     application: Properties,
+    peer: identity::PeerInfo,
     named: Option<Rc<Properties>>,
     last_played: Option<Instant>,
     kept: Option<Rc<Properties>>,
@@ -120,6 +124,9 @@ pub struct Players {
     next_follower: Cell<u64>,
     chosen: RefCell<Option<String>>,
     jumps: Cell<u64>,
+    apps: RefCell<Rc<[DesktopEntry]>>,
+    apps_loading: Cell<bool>,
+    apps_loaded_at: Cell<Option<Instant>>,
     bus: OnceCell<Connection>,
     watching: RefCell<Option<meridian_loop::Task>>,
 }
@@ -133,12 +140,66 @@ impl Players {
             next_follower: Cell::new(1),
             chosen: RefCell::default(),
             jumps: Cell::new(0),
+            apps: RefCell::new(Rc::from([])),
+            apps_loading: Cell::new(false),
+            apps_loaded_at: Cell::new(None),
             bus: OnceCell::new(),
             watching: RefCell::default(),
         });
         let watching = meridian_loop::Task::start(Self::find(Rc::downgrade(&players)));
         players.watching.replace(Some(watching));
         players
+    }
+
+    /// Updates the desktop entry catalog used to resolve player display names
+    /// and desktop entry IDs.
+    pub fn set_apps(&self, entries: impl Into<Rc<[DesktopEntry]>>) {
+        let next: Rc<[DesktopEntry]> = entries.into();
+        let unchanged = *self.apps.borrow() == next;
+        self.apps_loaded_at.set(Some(Instant::now()));
+        if unchanged {
+            return;
+        }
+        self.apps.replace(next);
+        if !self.players.borrow().is_empty() {
+            self.changed();
+        }
+    }
+
+    /// Scans installed desktop entries off-thread and refreshes player names.
+    pub fn reload_apps(self: &Rc<Self>) {
+        if self.apps_loading.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        meridian_loop::spawn(async move {
+            let loaded = meridian_loop::off_thread(meridian_desktop::apps::all).await;
+            let Some(players) = weak.upgrade() else {
+                return;
+            };
+            players.apps_loading.set(false);
+            if let Ok(entries) = loaded {
+                players.set_apps(entries);
+            }
+        });
+    }
+
+    fn resolve_player(&self, player: &Player) -> identity::ResolvedPlayer {
+        let raw_entry = bus::get::<String>(&player.application, "DesktopEntry").unwrap_or_default();
+        let raw_identity = bus::get::<String>(&player.application, "Identity").unwrap_or_default();
+        let apps = self.apps.borrow();
+        let mut resolved = identity::resolve(
+            &apps,
+            &identity::PlayerHints {
+                bus_name: &player.name,
+                desktop_entry: &raw_entry,
+                identity: &raw_identity,
+                peer: &player.peer,
+            },
+        );
+        resolved.identity = cut(resolved.identity);
+        resolved.desktop_entry = cut(resolved.desktop_entry);
+        resolved
     }
 
     /// Has `changed` run too whenever what is shown may have changed, until
@@ -173,11 +234,14 @@ impl Players {
         let mut listed: Vec<Listed> = players
             .iter()
             .filter(|player| player.has_track())
-            .map(|player| Listed {
-                player: player.name.clone(),
-                identity: cut(bus::get(&player.application, "Identity")
-                    .unwrap_or_else(|| player.name.clone())),
-                playing: player.playing(),
+            .map(|player| {
+                let resolved = self.resolve_player(player);
+                Listed {
+                    player: player.name.clone(),
+                    identity: resolved.identity,
+                    desktop_entry: resolved.desktop_entry,
+                    playing: player.playing(),
+                }
             })
             .collect();
         listed.sort_by_key(|listed| Some(&listed.player) != shown.as_ref());
@@ -196,6 +260,7 @@ impl Players {
         let players = self.players.borrow();
         let player = self.front(&players)?;
         let metadata = player.metadata();
+        let resolved = self.resolve_player(player);
         let text = |key: &str| {
             metadata
                 .and_then(|metadata| bus::get::<String>(metadata, key))
@@ -204,10 +269,9 @@ impl Players {
         let is_playing = player.playing();
         Some(Playing {
             player: player.name.clone(),
-            desktop_entry: cut(bus::get(&player.application, "DesktopEntry").unwrap_or_default()),
-            title: cut(text("xesam:title")
-                .or_else(|| bus::get(&player.application, "Identity"))
-                .unwrap_or_default()),
+            identity: resolved.identity.clone(),
+            desktop_entry: resolved.desktop_entry,
+            title: cut(text("xesam:title").unwrap_or(resolved.identity)),
             artist: cut(metadata
                 .and_then(|metadata| bus::get::<Vec<String>>(metadata, "xesam:artist"))
                 .map(|artists| artists.join(", "))
@@ -343,7 +407,15 @@ impl Players {
     }
 
     async fn find(weak: Weak<Self>) {
-        let bus = match bus::session().await {
+        let (bus_res, apps_res) = futures_util::future::join(
+            bus::session(),
+            meridian_loop::off_thread(meridian_desktop::apps::all),
+        )
+        .await;
+        if let (Some(players), Ok(entries)) = (weak.upgrade(), apps_res) {
+            players.set_apps(entries);
+        }
+        let bus = match bus_res {
             Ok(bus) => bus,
             Err(error) => {
                 tracing::warn!("no session bus to find players on: {error}");
@@ -435,11 +507,39 @@ impl Players {
             name,
             player: Properties::new(),
             application: Properties::new(),
+            peer: identity::PeerInfo::default(),
             named: None,
             last_played: None,
             kept: None,
             _following: following,
         });
+    }
+
+    fn maybe_refresh_apps(self: &Rc<Self>, player_name: &str) {
+        let stale = self
+            .apps_loaded_at
+            .get()
+            .is_none_or(|loaded| loaded.elapsed() >= APPS_REFRESH_COOLDOWN);
+        if !stale {
+            return;
+        }
+        let needs_lookup = {
+            let players = self.players.borrow();
+            let apps = self.apps.borrow();
+            players
+                .iter()
+                .find(|player| player.name == player_name)
+                .is_some_and(|player| {
+                    let resolved = self.resolve_player(player);
+                    resolved.desktop_entry.is_empty()
+                        || !apps
+                            .iter()
+                            .any(|entry| entry.app_id() == resolved.desktop_entry)
+                })
+        };
+        if needs_lookup {
+            self.reload_apps();
+        }
     }
 
     fn update(&self, name: &str, told: impl FnOnce(&mut Player)) {
@@ -541,17 +641,20 @@ async fn follow(players: Weak<Players>, bus: Connection, name: String) {
     .await;
     player_cut.answered(&answer);
     let player = bus::properties_in(answer, &name, PATH, PLAYER);
+    let peer = lookup_peer(&bus, &name).await;
     let Some(followed) = players.upgrade() else {
         return;
     };
     followed.jumps.set(followed.jumps.get() + jumps);
     followed.update(&name, |followed| {
         followed.application = application;
+        followed.peer = peer;
         followed.told(player);
         if followed.playing() {
             followed.last_played = Some(Instant::now());
         }
     });
+    followed.maybe_refresh_apps(&name);
     drop(followed);
     while let Some(signal) = said.next().await {
         let Some(told) = heard(&signal) else {
@@ -587,6 +690,20 @@ async fn follow(players: Weak<Players>, bus: Connection, name: String) {
             }
         }
     }
+}
+
+async fn lookup_peer(bus: &Connection, name: &str) -> identity::PeerInfo {
+    let pid_lookup = async {
+        let bus_name = zbus::names::BusName::try_from(name).ok()?;
+        let proxy = zbus::fdo::DBusProxy::new(bus).await.ok()?;
+        proxy.get_connection_unix_process_id(bus_name).await.ok()
+    };
+    let Some(Some(pid)) = meridian_loop::within(PEER_LOOKUP_TIMEOUT, pid_lookup).await else {
+        return identity::PeerInfo::default();
+    };
+    meridian_loop::off_thread(move || identity::inspect_pid(pid))
+        .await
+        .unwrap_or_default()
 }
 
 enum Event {
