@@ -212,8 +212,8 @@ committed in the repository.
     cargo test -p meridian-renderer --lib icon::tests   # verify GPU SVG painting
 
 Full-color icons use the sculpted satin helpers in `draw.rs` (continuous
-superellipse corners via `rr`, `inner_top_rim`, `subtle_contour_stroke`, and
-`ground_shadow`) and OKLCH tones from `meridian_accent::icon_tones`. Folders,
+superellipse corners via `rr`, `inner_top_rim`, and `subtle_contour_stroke`)
+and OKLCH tones from `meridian_accent::icon_tones`. Folders,
 places, and lit device screens attach `.accent*-stop` classes to gradient stops
 so both the compositor and external apps recolor them live when the session
 accent changes.

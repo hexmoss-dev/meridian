@@ -82,8 +82,11 @@ Every full-color icon uses one finish under a single overhead light source:
 - Contour stroke: a faint bottom-weighted outer outline with round joins that
   keeps pale silhouettes clear on light backgrounds and dark silhouettes
   separated on dark backgrounds.
-- Ground shadow: a soft radial pure-black shadow centered beneath the base
-  silhouette.
+
+Icons sit clean on their surface without an external floor grounding shadow,
+relying on the top inner bevel and contour stroke for separation on light,
+dark, and glass backgrounds. Internal cast shadows between overlapping parts of
+an icon remain part of its geometry.
 
 ### Optical shape guides
 
@@ -110,8 +113,8 @@ Full-color icons are drawn again for two smaller sizes because the 64-unit
 drawing loses clarity when shrunk that far:
 
 - At {{#include icon-values.txt:middle-size}}, the drawing simplifies to a
-  two-plane vertical gradient with a subtle top bevel and no ground shadow.
-  Folder emblems and file-type marks sit on whole pixels so edges stay sharp.
+  two-plane vertical gradient with a subtle top bevel. Folder emblems and
+  file-type marks sit on whole pixels so edges stay sharp.
 - At {{#include icon-values.txt:small-size}}, a folder or place uses its
   symbolic outline in the session accent, a device uses its symbolic outline
   in mid gray, and a file shows a small page in its type's hue with the mark
