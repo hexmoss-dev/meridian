@@ -284,6 +284,32 @@ pub fn pass<P: Params>(
     pass_over(renderer, shader, params, from, target, &[whole])
 }
 
+/// Draws all of `target` with a dual-texture `shader`, binding `primary` at
+/// slot 0 and `secondary` at slot 2.
+///
+/// # Errors
+/// When the GPU fails to take the draw.
+pub fn pass_dual<P: Params>(
+    renderer: &mut Renderer,
+    shader: &'static Shader,
+    params: &P,
+    primary: &Texture,
+    secondary: &Texture,
+    target: &Texture,
+) -> Result<(), VulkanError> {
+    let (width, height) = target.size();
+    let whole = Rectangle::from_size(Size::from((width.cast_signed(), height.cast_signed())));
+    pass_with(
+        renderer,
+        shader,
+        params,
+        Some(primary),
+        Some(secondary),
+        target,
+        &[whole],
+    )
+}
+
 /// The same pass drawing only `rects` of `target`, the rest of it kept.
 /// Recorded into the open run so offscreen blur and filter chains batch
 /// with the frame that submits next.
@@ -295,6 +321,18 @@ pub fn pass_over<P: Params>(
     shader: &'static Shader,
     params: &P,
     from: Option<&Texture>,
+    target: &Texture,
+    rects: &[Rectangle<i32, Physical>],
+) -> Result<(), VulkanError> {
+    pass_with(renderer, shader, params, from, None, target, rects)
+}
+
+fn pass_with<P: Params>(
+    renderer: &mut Renderer,
+    shader: &'static Shader,
+    params: &P,
+    from: Option<&Texture>,
+    second: Option<&Texture>,
     target: &Texture,
     rects: &[Rectangle<i32, Physical>],
 ) -> Result<(), VulkanError> {
@@ -320,16 +358,17 @@ pub fn pass_over<P: Params>(
         ),
     };
     let quads = instances(rects, size, (0, 0));
+    let std_params = standard(projection(size, Transform::Normal), tex_matrix, 1.0);
     let mut frame = renderer.frame(target, (width, height))?;
     within_drawn(&mut frame, rects, size, Transform::Normal);
-    frame.effect(
-        shader,
-        params,
-        from,
-        standard(projection(size, Transform::Normal), tex_matrix, 1.0),
-        &quads,
-        false,
-    )?;
+    match (from, second) {
+        (Some(primary), Some(secondary)) => {
+            frame.effect_dual(
+                shader, params, primary, secondary, std_params, &quads, false,
+            )?;
+        }
+        _ => frame.effect(shader, params, from, std_params, &quads, false)?,
+    }
     frame.record()
 }
 
@@ -530,18 +569,30 @@ fn draw_effect(
     if quads.is_empty() {
         return Ok(());
     }
-    let (texture, tex_matrix) = match input {
+    let (texture, second, tex_matrix) = match input {
         Input::Texture(sampled) => (
             Some(&sampled.image),
+            None,
             sampling_matrix(sampled, target.dst.size),
         ),
+        Input::DualTexture { primary, secondary } => (
+            Some(&primary.image),
+            Some(&secondary.image),
+            sampling_matrix(primary, target.dst.size),
+        ),
         Input::Space { src, size } => (
+            None,
             None,
             texture_matrix(*src, target.dst, *size, Transform::Normal),
         ),
     };
     let standard = standard(target.matrix, tex_matrix, target.alpha);
-    frame.effect_block(shader, params, texture, standard, &quads, blend)
+    match (texture, second) {
+        (Some(primary), Some(secondary)) => {
+            frame.effect_dual_block(shader, params, primary, secondary, standard, &quads, blend)
+        }
+        _ => frame.effect_block(shader, params, texture, standard, &quads, blend),
+    }
 }
 
 fn draw_textured_or_effect(

@@ -158,12 +158,22 @@ pub fn build(
                 program: name.to_owned(),
                 source: Box::new(source),
             })?;
+        if translated.second && program.kind != Kind::Texture {
+            return Err(ShaderError::Carrying {
+                program: name.to_owned(),
+                source: Box::new(ShaderError::NotCarried {
+                    what: "a second texture on a shader that samples no first",
+                    line: "uniform sampler2D second;".to_owned(),
+                }),
+            });
+        }
         crate::compile(&translated.source, Stage::Fragment, name, out)?;
         let same_as = taken.contains(&translated.uniforms);
         code.push_str(&module(
             program,
             &translated.uniforms,
             translated.size,
+            translated.second,
             same_as,
         ));
         if !same_as {
@@ -194,7 +204,13 @@ fn rust_type(ty: Ty) -> &'static str {
     }
 }
 
-fn module(program: &Program, uniforms: &[Uniform], size: u32, same_as: bool) -> String {
+fn module(
+    program: &Program,
+    uniforms: &[Uniform],
+    size: u32,
+    second: bool,
+    same_as: bool,
+) -> String {
     let name = program.name;
     let sampled = program.kind == Kind::Texture;
     let mut code = format!(
@@ -203,6 +219,7 @@ fn module(program: &Program, uniforms: &[Uniform], size: u32, same_as: bool) -> 
          \x20       name: \"{name}\",\n\
          \x20       spirv: include_bytes!(\"{name}.frag.spv\"),\n\
          \x20       sampled: {sampled},\n\
+         \x20       second: {second},\n\
          \x20       params: {size},\n\
          \x20   }};\n\n"
     );

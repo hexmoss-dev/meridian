@@ -62,7 +62,7 @@ type Map<K, V> = HashMap<K, V, BuildHasherDefault<IdHasher>>;
 struct Shown {
     at: usize,
     key: Key,
-    count: Option<u64>,
+    counts: (Option<u64>, Option<u64>),
     visible: Range<usize>,
 }
 
@@ -584,7 +584,7 @@ impl<T: Image> Tracker<T> {
             self.next_shown.push(Shown {
                 at,
                 key,
-                count: count_of(element),
+                counts: element.content_counts(),
                 visible,
             });
         }
@@ -611,14 +611,14 @@ impl<T: Image> Tracker<T> {
             let Some(visible) = self.element_visible(on, element.hole, culling) else {
                 continue;
             };
-            let count = count_of(element);
+            let counts = element.content_counts();
             let rank = self.by_key.get(&key).copied();
             match rank.map(|rank| (&self.shown[rank], &self.last[self.shown[rank].at])) {
                 Some((kept, before)) if element.same_as(before) => {
-                    if count != kept.count {
+                    if counts != kept.counts {
                         damage.extend(
-                            kept.count
-                                .and_then(|count| element.content_damage(count))
+                            element
+                                .content_damage_for(kept.counts)
                                 .unwrap_or_else(|| vec![area]),
                         );
                     }
@@ -635,7 +635,7 @@ impl<T: Image> Tracker<T> {
             self.next_shown.push(Shown {
                 at,
                 key,
-                count,
+                counts,
                 visible,
             });
         }
@@ -754,10 +754,6 @@ fn around_swapped<T>(
         min_after = min_after.min(was);
     }
     around
-}
-
-fn count_of<T: Image>(element: &Element<T>) -> Option<u64> {
-    Some(element.draw.sampled()?.content.as_ref()?.count)
 }
 
 fn intersected(a: &[Rect], b: &[Rect]) -> Vec<Rect> {
@@ -1372,7 +1368,7 @@ mod tests {
             .map(|at| Shown {
                 at,
                 key: (elements[at].id, 0),
-                count: None,
+                counts: (None, None),
                 visible: 0..0,
             })
             .collect();
@@ -1603,5 +1599,57 @@ mod tests {
             tracker.changed_slot_frame_view(build(0.9), size, 0, false, CLEAR, Some(panned_view));
         assert_eq!(panned.damage, vec![rect(0, 0, 400, 200)]);
         assert_eq!(panned.draws.len(), 4);
+    }
+
+    #[test]
+    fn dual_texture_secondary_history_change_damages_only_affected_region() {
+        use crate::{
+            geometry::{Buffer, Point, Transform},
+            gpu::programs::glass_sharp,
+            scene::{Content, Draw, History, Input, Sampled, tests::Picture},
+        };
+        use std::rc::Rc;
+
+        let primary_history = Rc::new(History::default());
+        let secondary_history = Rc::new(History::default());
+        let id = Id::new();
+        let make = || {
+            let sampled = |picture: Picture, history: &Rc<History>| Sampled {
+                src: Rectangle::from_size(Size::from((
+                    f64::from(picture.1.0),
+                    f64::from(picture.1.1),
+                ))),
+                image: picture,
+                transform: Transform::Normal,
+                content: Some(Content::of(history)),
+            };
+            Element::new(
+                id,
+                rect(20, 10, 100, 80),
+                Draw::Effect {
+                    shader: &glass_sharp::SHADER,
+                    params: Rc::from([0u8; 160]),
+                    input: Input::DualTexture {
+                        primary: sampled(Picture(1, (50, 40)), &primary_history),
+                        secondary: sampled(Picture(2, (100, 80)), &secondary_history),
+                    },
+                },
+            )
+        };
+
+        let mut tracker = Tracker::default();
+        let output = Size::from((200, 200));
+        let _ = tracker.frame(vec![make()], output, 0, CLEAR);
+        assert_eq!(
+            tracker.frame(vec![make()], output, 1, CLEAR).damage,
+            Vec::<Rect>::new()
+        );
+
+        secondary_history.changed(vec![Rectangle::<i32, Buffer>::new(
+            Point::from((12, 16)),
+            Size::from((10, 8)),
+        )]);
+        let drawn = tracker.frame(vec![make()], output, 1, CLEAR);
+        assert_eq!(drawn.damage, vec![rect(32, 26, 10, 8)]);
     }
 }

@@ -269,6 +269,7 @@ struct BakeKey {
     backdrop_id: Id,
     backdrop_area: Rectangle<i32, Physical>,
     blur_count: u64,
+    behind_count: u64,
     fourcc: u32,
     rect: [u64; 4],
     radii: [u64; 4],
@@ -296,7 +297,12 @@ impl BakeKey {
     )]
     fn of(
         area: Rectangle<i32, Physical>,
-        (backdrop_id, backdrop_area, blur_count): (Id, Rectangle<i32, Physical>, u64),
+        (backdrop_id, backdrop_area, blur_count, behind_count): (
+            Id,
+            Rectangle<i32, Physical>,
+            u64,
+            u64,
+        ),
         fourcc: DrmFourcc,
         shape: &Placed,
         glass: &Glass,
@@ -312,6 +318,7 @@ impl BakeKey {
             backdrop_id,
             backdrop_area,
             blur_count,
+            behind_count,
             fourcc: fourcc as u32,
             rect: [
                 shape.rect.loc.x.to_bits(),
@@ -1368,6 +1375,13 @@ fn needed_area(
     merged?.intersection(whole)
 }
 
+fn sharp_backdrop(backdrop: &Backdrop, frost: u32) -> Option<(Texture, Rc<History>)> {
+    (frost > 0).then(|| {
+        let (texture, history) = backdrop.behind();
+        (texture.clone(), history.clone())
+    })
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "constructs one Pane with backdrop, optics, and optional window clip"
@@ -1433,7 +1447,7 @@ fn pane_elements(
                 target.white(),
                 sharp_behind,
             )
-            .elements_for(target)
+            .elements_for_sharp(target, sharp_backdrop(backdrop, glass.frost))
         })
         .collect()
 }
@@ -1457,6 +1471,7 @@ fn baked_pane_elements(
 ) -> Option<Vec<OutputElement>> {
     let fourcc = backdrop_fourcc(target);
     let blur_count = glazed.backdrop.history.count();
+    let behind_count = glazed.backdrop.behind().1.count();
     let backdrop_area = glazed.backdrop.area;
     let simple_corners = renderer.simple_corners;
     slots.baked.resize_with(placed.len(), || None);
@@ -1471,7 +1486,7 @@ fn baked_pane_elements(
         };
         let key = BakeKey::of(
             area,
-            (glazed.id, backdrop_area, blur_count),
+            (glazed.id, backdrop_area, blur_count, behind_count),
             fourcc,
             shape,
             glass,
@@ -1536,7 +1551,7 @@ fn bake_pane_slot(
         target.white(),
         None,
     )
-    .elements_for(target);
+    .elements_for_sharp(target, sharp_backdrop(&glazed.backdrop, glass.frost));
     let opaque: Vec<Rectangle<i32, Physical>> = if shape.opacity >= 1.0 {
         raw.iter()
             .flat_map(|element| element.opaque.iter().copied())
@@ -2761,6 +2776,111 @@ mod tests {
             panes.surfaces.len(),
             3,
             "non-cluster glass pane between siblings overlapping upper needed area must prevent coalescing"
+        );
+    }
+
+    #[test]
+    fn build_pane_attaches_sharp_backdrop_for_frosted_glass_and_tracks_behind_in_bake_key() {
+        let mut renderer = renderer::open_test_software();
+        let area = Rectangle::from_size((128, 128).into());
+        let frosted_backdrop = Backdrop::new(&mut renderer, area, (3, 1.0)).expect("frosted");
+        let lens_backdrop = Backdrop::new(&mut renderer, area, (0, 0.0)).expect("lens");
+        let shape = Placed {
+            rect: Rectangle::new((16.0, 16.0).into(), (96.0, 96.0).into()),
+            radii: [16.0; 4],
+            opacity: 1.0,
+            fade: 0.0,
+            scale: 1.0,
+            at_edge: [false; 4],
+        };
+        let window_clip = WindowClip {
+            clip: None,
+            normalize_alpha: false,
+        };
+        let frosted_glass = Glass {
+            shapes: Vec::new(),
+            contrast: Contrast::Dark,
+            frost: 3,
+            bends: true,
+        };
+        let lens_glass = Glass {
+            frost: 0,
+            ..frosted_glass.clone()
+        };
+        let optics = Optics::default();
+
+        assert!(sharp_backdrop(&frosted_backdrop, frosted_glass.frost).is_some());
+        let frosted_els = build_pane(
+            &frosted_backdrop,
+            (Id::new(), Id::new()),
+            shape,
+            &frosted_glass,
+            (optics, 0.5, true),
+            window_clip,
+            1.0,
+            None,
+        )
+        .elements_for_sharp(
+            &Target::SDR,
+            sharp_backdrop(&frosted_backdrop, frosted_glass.frost),
+        );
+        assert!(matches!(
+            frosted_els[0].draw,
+            Draw::Effect {
+                input: crate::scene::Input::DualTexture { .. },
+                ..
+            }
+        ));
+
+        assert!(sharp_backdrop(&lens_backdrop, lens_glass.frost).is_none());
+        let lens_els = build_pane(
+            &lens_backdrop,
+            (Id::new(), Id::new()),
+            shape,
+            &lens_glass,
+            (optics, 0.5, true),
+            window_clip,
+            1.0,
+            None,
+        )
+        .elements_for_sharp(
+            &Target::SDR,
+            sharp_backdrop(&lens_backdrop, lens_glass.frost),
+        );
+        assert!(matches!(
+            lens_els[0].draw,
+            Draw::Effect {
+                input: crate::scene::Input::Texture(_),
+                ..
+            }
+        ));
+
+        let backdrop_id = Id::new();
+        let key_a = BakeKey::of(
+            area,
+            (backdrop_id, area, 1, 1),
+            DrmFourcc::Abgr8888,
+            &shape,
+            &frosted_glass,
+            (optics, 0.5, true),
+            window_clip,
+            &Target::SDR,
+            false,
+        );
+        let key_b = BakeKey::of(
+            area,
+            (backdrop_id, area, 1, 2),
+            DrmFourcc::Abgr8888,
+            &shape,
+            &frosted_glass,
+            (optics, 0.5, true),
+            window_clip,
+            &Target::SDR,
+            false,
+        );
+        assert_ne!(
+            key_a, key_b,
+            "baked pane cache key must invalidate when behind_history advances"
         );
     }
 }

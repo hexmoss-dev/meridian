@@ -1,10 +1,11 @@
-// Compiled from src/shaders by tests/programs.rs, fingerprint a67c0a4ffc79c27a.
+// Compiled from src/shaders by tests/programs.rs, fingerprint e84ea68cd95bbe6e.
 
 pub mod rounded_texture {
     pub const SHADER: meridian_vulkan::Shader = meridian_vulkan::Shader {
         name: "rounded_texture",
         spirv: include_bytes!("rounded_texture.frag.spv"),
         sampled: true,
+        second: false,
         params: 96,
     };
 
@@ -33,6 +34,7 @@ pub mod rounded_texture_converted {
         name: "rounded_texture_converted",
         spirv: include_bytes!("rounded_texture_converted.frag.spv"),
         sampled: true,
+        second: false,
         params: 208,
     };
 
@@ -73,6 +75,7 @@ pub mod rounded_rect {
         name: "rounded_rect",
         spirv: include_bytes!("rounded_rect.frag.spv"),
         sampled: false,
+        second: false,
         params: 112,
     };
 
@@ -109,6 +112,7 @@ pub mod box_shadow {
         name: "box_shadow",
         spirv: include_bytes!("box_shadow.frag.spv"),
         sampled: false,
+        second: false,
         params: 112,
     };
 
@@ -149,6 +153,7 @@ pub mod premultiply {
         name: "premultiply",
         spirv: include_bytes!("premultiply.frag.spv"),
         sampled: true,
+        second: false,
         params: 0,
     };
 
@@ -170,6 +175,7 @@ pub mod symbolic {
         name: "symbolic",
         spirv: include_bytes!("symbolic.frag.spv"),
         sampled: true,
+        second: false,
         params: 16,
     };
 
@@ -192,6 +198,7 @@ pub mod spinner {
         name: "spinner",
         spirv: include_bytes!("spinner.frag.spv"),
         sampled: false,
+        second: false,
         params: 48,
     };
 
@@ -222,6 +229,7 @@ pub mod raster_16 {
         name: "raster_16",
         spirv: include_bytes!("raster_16.frag.spv"),
         sampled: false,
+        second: false,
         params: 288,
     };
 
@@ -261,6 +269,7 @@ pub mod raster_64 {
         name: "raster_64",
         spirv: include_bytes!("raster_64.frag.spv"),
         sampled: false,
+        second: false,
         params: 1056,
     };
 
@@ -300,6 +309,7 @@ pub mod raster_256 {
         name: "raster_256",
         spirv: include_bytes!("raster_256.frag.spv"),
         sampled: false,
+        second: false,
         params: 4128,
     };
 
@@ -339,6 +349,7 @@ pub mod covered {
         name: "covered",
         spirv: include_bytes!("covered.frag.spv"),
         sampled: true,
+        second: false,
         params: 0,
     };
 
@@ -349,6 +360,7 @@ pub mod covered_even_odd {
         name: "covered_even_odd",
         spirv: include_bytes!("covered_even_odd.frag.spv"),
         sampled: true,
+        second: false,
         params: 0,
     };
 
@@ -359,6 +371,7 @@ pub mod glyphs {
         name: "glyphs",
         spirv: include_bytes!("glyphs.frag.spv"),
         sampled: true,
+        second: false,
         params: 1072,
     };
 
@@ -404,6 +417,7 @@ pub mod colr_fill {
         name: "colr_fill",
         spirv: include_bytes!("colr_fill.frag.spv"),
         sampled: true,
+        second: false,
         params: 880,
     };
 
@@ -476,6 +490,7 @@ pub mod colr_merge {
         name: "colr_merge",
         spirv: include_bytes!("colr_merge.frag.spv"),
         sampled: true,
+        second: false,
         params: 192,
     };
 
@@ -530,6 +545,7 @@ pub mod masked {
         name: "masked",
         spirv: include_bytes!("masked.frag.spv"),
         sampled: true,
+        second: false,
         params: 16,
     };
 
@@ -540,6 +556,7 @@ pub mod palette {
         name: "palette",
         spirv: include_bytes!("palette.frag.spv"),
         sampled: true,
+        second: false,
         params: 64,
     };
 
@@ -568,6 +585,7 @@ pub mod blocks {
         name: "blocks",
         spirv: include_bytes!("blocks.frag.spv"),
         sampled: true,
+        second: false,
         params: 32,
     };
 
@@ -594,6 +612,7 @@ pub mod halved {
         name: "halved",
         spirv: include_bytes!("halved.frag.spv"),
         sampled: true,
+        second: false,
         params: 0,
     };
 
@@ -604,6 +623,7 @@ pub mod halved_first {
         name: "halved_first",
         spirv: include_bytes!("halved_first.frag.spv"),
         sampled: true,
+        second: false,
         params: 0,
     };
 
@@ -614,6 +634,7 @@ pub mod gaussian {
         name: "gaussian",
         spirv: include_bytes!("gaussian.frag.spv"),
         sampled: true,
+        second: false,
         params: 32,
     };
 
@@ -640,6 +661,7 @@ pub mod gaussian_first {
         name: "gaussian_first",
         spirv: include_bytes!("gaussian_first.frag.spv"),
         sampled: true,
+        second: false,
         params: 32,
     };
 
@@ -650,6 +672,7 @@ pub mod filtered {
         name: "filtered",
         spirv: include_bytes!("filtered.frag.spv"),
         sampled: true,
+        second: false,
         params: 16,
     };
 
@@ -674,6 +697,7 @@ pub mod filtered_light {
         name: "filtered_light",
         spirv: include_bytes!("filtered_light.frag.spv"),
         sampled: true,
+        second: false,
         params: 16,
     };
 
@@ -684,6 +708,7 @@ pub mod blur_first {
         name: "blur_first",
         spirv: include_bytes!("blur_first.frag.spv"),
         sampled: true,
+        second: false,
         params: 16,
     };
 
@@ -708,6 +733,7 @@ pub mod blur_down {
         name: "blur_down",
         spirv: include_bytes!("blur_down.frag.spv"),
         sampled: true,
+        second: false,
         params: 16,
     };
 
@@ -718,6 +744,7 @@ pub mod blur_up {
         name: "blur_up",
         spirv: include_bytes!("blur_up.frag.spv"),
         sampled: true,
+        second: false,
         params: 16,
     };
 
@@ -728,6 +755,7 @@ pub mod glass {
         name: "glass",
         spirv: include_bytes!("glass.frag.spv"),
         sampled: true,
+        second: false,
         params: 160,
     };
 
@@ -785,11 +813,23 @@ pub mod glass {
     }
 }
 
+pub mod glass_sharp {
+    pub const SHADER: meridian_vulkan::Shader = meridian_vulkan::Shader {
+        name: "glass_sharp",
+        spirv: include_bytes!("glass_sharp.frag.spv"),
+        sampled: true,
+        second: true,
+        params: 160,
+    };
+
+}
+
 pub mod glass_inside {
     pub const SHADER: meridian_vulkan::Shader = meridian_vulkan::Shader {
         name: "glass_inside",
         spirv: include_bytes!("glass_inside.frag.spv"),
         sampled: true,
+        second: false,
         params: 160,
     };
 
@@ -800,6 +840,7 @@ pub mod turned {
         name: "turned",
         spirv: include_bytes!("turned.frag.spv"),
         sampled: true,
+        second: false,
         params: 80,
     };
 
@@ -822,4 +863,4 @@ pub mod turned {
 }
 
 /// Every shader, to make known to the renderer.
-pub const ALL: [&meridian_vulkan::Shader; 30] = [&rounded_texture::SHADER, &rounded_texture_converted::SHADER, &rounded_rect::SHADER, &box_shadow::SHADER, &premultiply::SHADER, &symbolic::SHADER, &spinner::SHADER, &raster_16::SHADER, &raster_64::SHADER, &raster_256::SHADER, &covered::SHADER, &covered_even_odd::SHADER, &glyphs::SHADER, &colr_fill::SHADER, &colr_merge::SHADER, &masked::SHADER, &palette::SHADER, &blocks::SHADER, &halved::SHADER, &halved_first::SHADER, &gaussian::SHADER, &gaussian_first::SHADER, &filtered::SHADER, &filtered_light::SHADER, &blur_first::SHADER, &blur_down::SHADER, &blur_up::SHADER, &glass::SHADER, &glass_inside::SHADER, &turned::SHADER];
+pub const ALL: [&meridian_vulkan::Shader; 31] = [&rounded_texture::SHADER, &rounded_texture_converted::SHADER, &rounded_rect::SHADER, &box_shadow::SHADER, &premultiply::SHADER, &symbolic::SHADER, &spinner::SHADER, &raster_16::SHADER, &raster_64::SHADER, &raster_256::SHADER, &covered::SHADER, &covered_even_odd::SHADER, &glyphs::SHADER, &colr_fill::SHADER, &colr_merge::SHADER, &masked::SHADER, &palette::SHADER, &blocks::SHADER, &halved::SHADER, &halved_first::SHADER, &gaussian::SHADER, &gaussian_first::SHADER, &filtered::SHADER, &filtered_light::SHADER, &blur_first::SHADER, &blur_down::SHADER, &blur_up::SHADER, &glass::SHADER, &glass_sharp::SHADER, &glass_inside::SHADER, &turned::SHADER];

@@ -1,5 +1,9 @@
 //_SAMPLED_
 
+#if defined(SHARP)
+uniform sampler2D second;
+#endif
+
 //_LIGHT_
 
 //_COVERAGE_
@@ -97,6 +101,7 @@ const float INV_TURN_SCALE = 0.7619393177;
 const float STEEPNESS = 1.8;
 // Subtle red/blue prism split along the curved lip.
 const float DISPERSION = 0.030;
+const float SHARP_DISPERSION = 0.040;
 const float LENS_DISPERSION = 0.055;
 // Overhead light angled toward top-left (3-4-5 unit vector): top-left and
 // bottom-right curved bevel arcs catch bright opposing crystal highlights
@@ -112,6 +117,43 @@ vec4 at(vec2 pixel) {
     vec4 color = raw_at(pixel);
     return lens > 0.5 ? to_light(color) : color;
 }
+
+#if defined(SHARP)
+vec4 sharp_at(vec2 pixel) {
+    vec2 texel = 1.0 / blur_size;
+    return to_light(texture2D(second, clamp(pixel * texel, texel * 0.5, 1.0 - texel * 0.5)));
+}
+
+// Smooth optical bevel sharpness weight: peaks along the curved outer Snell
+// lip and falls with zero slope to 0 by 70% of bezel depth so glass_sharp
+// matches glass_inside seamlessly at the depth == bezel split.
+float bevel_sharp_weight(float depth) {
+    if (lens > 0.5 || bend <= 0.0 || bezel <= 0.0)
+        return 0.0;
+    float r = clamp(refraction, 0.0, 1.0);
+    if (r <= 0.0)
+        return 0.0;
+    float c = clamp(clarity, 0.0, 1.0);
+    float t = clamp(depth / bezel, 0.0, 1.0);
+    float profile = smoothstep(0.70, 0.0, t);
+    float shaped = profile * sqrt(profile);
+    float r_gain = r * (1.80 - 0.80 * r);
+    float c_gain = mix(0.64, 0.95, c);
+    return clamp(shaped * r_gain * c_gain, 0.0, 0.95);
+}
+
+vec4 sharp_ray(vec2 pixel, vec2 shift, float shift_mag) {
+    vec4 green = sharp_at(pixel + shift);
+    if (SHARP_DISPERSION * abs(shift_mag) < 0.15)
+        return green;
+    vec4 red = sharp_at(pixel + shift * (1.0 + SHARP_DISPERSION));
+    vec4 blue = sharp_at(pixel + shift * (1.0 - SHARP_DISPERSION));
+    float alpha_min = min(min(red.a, green.a), blue.a);
+    if (alpha_min < 0.99)
+        return green;
+    return vec4(red.r, green.g, blue.b, alpha_min);
+}
+#endif
 
 // Perceptual adaptive pearl frost for light glass: returns gamma-2.2 encoded
 // SDR color directly so callers avoid a linear round-trip.
@@ -243,11 +285,22 @@ vec4 refracted_ray(vec2 pixel, float depth, vec2 normal, float dir) {
     vec4 green = at(pixel + shift);
     float disp = lens > 0.5 ? LENS_DISPERSION : DISPERSION;
     float disp_min = lens > 0.5 ? 0.15 : 0.25;
-    if (disp * abs(shift_mag) < disp_min)
-        return green;
-    vec4 red = at(pixel + shift * (1.0 + disp));
-    vec4 blue = at(pixel + shift * (1.0 - disp));
-    return vec4(red.r, green.g, blue.b, max(max(red.a, green.a), blue.a));
+    vec4 blur_color = green;
+    if (disp * abs(shift_mag) >= disp_min) {
+        vec4 red = at(pixel + shift * (1.0 + disp));
+        vec4 blue = at(pixel + shift * (1.0 - disp));
+        blur_color = vec4(red.r, green.g, blue.b, max(max(red.a, green.a), blue.a));
+    }
+#if defined(SHARP)
+    float sharp_w = bevel_sharp_weight(depth);
+    if (sharp_w > 0.001) {
+        vec4 sharp_color = sharp_ray(pixel, shift, shift_mag);
+        // Weight by sharp alpha so transparent pixels outside a rounded
+        // intra-window clip fall back to blur instead of darkening the bevel.
+        return mix(blur_color, sharp_color, sharp_w * sharp_color.a);
+    }
+#endif
+    return blur_color;
 }
 
 // 4-tap rotated-grid supersampling across the bevel lip so sharp backdrops

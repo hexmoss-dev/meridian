@@ -645,8 +645,142 @@ const PARAMS: Shader = Shader {
     name: "params",
     spirv: include_bytes!("shaders/params.frag.spv"),
     sampled: true,
+    second: false,
     params: 96,
 };
+
+struct BlendWeight(f32);
+
+impl Params for BlendWeight {
+    const SIZE: usize = 16;
+
+    fn write(&self, block: &mut [u8]) {
+        put(block, 0, &[self.0]);
+    }
+}
+
+const DUAL: Shader = Shader {
+    name: "dual",
+    spirv: include_bytes!("shaders/dual.frag.spv"),
+    sampled: true,
+    second: true,
+    params: 16,
+};
+
+#[test]
+fn a_dual_texture_shader_samples_both_textures_without_validation_errors() {
+    let run = |device: &Arc<Device>| {
+        let mut renderer = Renderer::new(device).expect("a renderer");
+        renderer.register(&DUAL).expect("dual shader registered");
+        let size = (8, 8);
+        let red: Vec<u8> = std::iter::repeat_n([240, 0, 0, 255], 64)
+            .flatten()
+            .collect();
+        let blue: Vec<u8> = std::iter::repeat_n([0, 0, 200, 255], 64)
+            .flatten()
+            .collect();
+        let primary = renderer
+            .import_memory(&red, ABGR, size, 32, false)
+            .expect("primary texture");
+        let secondary = renderer
+            .import_memory(&blue, ABGR, size, 32, false)
+            .expect("secondary texture");
+        let target = renderer
+            .create_texture(ABGR, size, "dual target")
+            .expect("target");
+        let standard = Standard {
+            matrix: projection(size),
+            tex_matrix: coordinates(size),
+            alpha: 1.0,
+            ..Standard::default()
+        };
+        let mut frame = renderer.frame(&target, size).expect("a frame");
+        frame
+            .effect_dual(
+                &DUAL,
+                &BlendWeight(0.25),
+                &primary,
+                &secondary,
+                standard,
+                &[whole(size)],
+                false,
+            )
+            .expect("dual effect draws");
+        frame.finish().expect("frame finishes");
+        let [r, g, b, a] = pixel(&read(&mut renderer, &target), 8, (4, 4));
+        assert!(r.abs_diff(180) <= 2, "red {r}");
+        assert_eq!(g, 0);
+        assert!(b.abs_diff(50) <= 2, "blue {b}");
+        assert_eq!(a, 255);
+    };
+
+    let hw = gpu();
+    run(&hw.vulkan);
+
+    let sw = Device::open(None, Priority::Normal, true).expect("lavapipe device");
+    run(&sw);
+    assert_eq!(sw.validation_errors(), 0, "lavapipe validation errors");
+}
+
+#[test]
+fn dual_texture_effect_rejects_mismatched_bindings_and_target_feedback() {
+    let gpu = gpu();
+    let mut renderer = Renderer::new(&gpu.vulkan).expect("a renderer");
+    renderer.register(&PARAMS).expect("params shader");
+    renderer.register(&DUAL).expect("dual shader");
+    let size = (4, 4);
+    let primary = renderer
+        .create_texture(ABGR, size, "primary")
+        .expect("primary");
+    let secondary = renderer
+        .create_texture(ABGR, size, "secondary")
+        .expect("secondary");
+    let target = renderer
+        .create_texture(ABGR, size, "target")
+        .expect("target");
+    let params = Swapped {
+        scale: 1.0,
+        tint_color: [0.0; 3],
+        swap: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        offset: [0.0; 2],
+    };
+    let mut frame = renderer.frame(&target, size).expect("a frame");
+    assert!(matches!(
+        frame.effect(
+            &DUAL,
+            &BlendWeight(0.5),
+            Some(&primary),
+            Standard::default(),
+            &[whole(size)],
+            false,
+        ),
+        Err(VulkanError::Misuse(_))
+    ));
+    assert!(matches!(
+        frame.effect_dual(
+            &PARAMS,
+            &params,
+            &primary,
+            &secondary,
+            Standard::default(),
+            &[whole(size)],
+            false,
+        ),
+        Err(VulkanError::Misuse(_))
+    ));
+    assert!(matches!(
+        frame.effect_dual(
+            &DUAL,
+            &BlendWeight(0.5),
+            &primary,
+            &target,
+            Standard::default(),
+            &[whole(size)],
+            false,
+        ),
+        Err(VulkanError::Misuse(_))
+    ));
+}
 
 #[test]
 fn a_carried_over_shader_reads_its_uniforms() {

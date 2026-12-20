@@ -749,7 +749,7 @@ fn behind_window_floating_sidebar_blurs_desktop_inside_opaque_margin() {
     );
     let near_page = shot.pixel(408, 250);
     assert!(
-        near_page[1] < 0x50 && mixed(near_page),
+        near_page[1] < 0x50 && near_page[0] > 0x40 && near_page[2] > 0x40,
         "opaque green page bled into floating sidebar: {near_page:02x?}"
     );
     let on_page = shot.pixel(550, 250);
@@ -1238,4 +1238,165 @@ fn sibling_toolbar_glass_pills_preserve_glyphs_gaps_and_overlapping_popover_blur
         "overlapping dark popover must blur and darken pill 2 beneath it: before={glyph2:02x?}, after={under_pop:02x?}"
     );
     assert_eq!(pop_shot.pixel(100 + 358, 80 + 32), glyph1);
+}
+
+fn striped_bevel_scene(contrast: Contrast) -> (Vec<Edit>, NodeId) {
+    let palette: [[f32; 4]; 6] = [
+        [0.09, 0.44, 0.96, 1.0],
+        [0.98, 0.36, 0.16, 1.0],
+        [0.08, 0.74, 0.42, 1.0],
+        [0.99, 0.82, 0.14, 1.0],
+        [0.86, 0.20, 0.72, 1.0],
+        [0.96, 0.97, 0.99, 1.0],
+    ];
+    let mut edits = vec![
+        Edit::Size {
+            width: 800,
+            height: 500,
+        },
+        Edit::Node {
+            id: node_id(1),
+            node: NodeData::Group(meridian_canvas::Group::default()),
+        },
+        Edit::Node {
+            id: node_id(2),
+            node: rect_node(0.0, 0.0, 800.0, 500.0, [0.07, 0.09, 0.15, 1.0]),
+        },
+    ];
+    let mut children = vec![node_id(2)];
+    let mut next_id = 3u32;
+    for i in 0..40 {
+        let x = 100.0 + i as f32 * 14.0;
+        let color = if i % 2 == 0 {
+            palette[(i / 2) % palette.len()]
+        } else {
+            [0.06, 0.07, 0.11, 1.0]
+        };
+        edits.push(Edit::Node {
+            id: node_id(next_id),
+            node: rect_node(x, 40.0, 14.0, 420.0, color),
+        });
+        children.push(node_id(next_id));
+        next_id += 1;
+    }
+    for (row, &color) in palette.iter().enumerate() {
+        let y = 78.0 + row as f32 * 56.0;
+        edits.push(Edit::Node {
+            id: node_id(next_id),
+            node: NodeData::Rectangle(meridian_canvas::Rectangle {
+                rect: Rect {
+                    x: 152.0,
+                    y,
+                    width: 48.0,
+                    height: 44.0,
+                },
+                radii: [12.0; 4],
+                color,
+                bottom: None,
+                border: None,
+            }),
+        });
+        children.push(node_id(next_id));
+        next_id += 1;
+    }
+    let glass_id = node_id(next_id);
+    children.push(glass_id);
+    edits.push(Edit::Node {
+        id: glass_id,
+        node: bevel_test_glass(contrast),
+    });
+    edits.push(Edit::Children {
+        group: node_id(1),
+        children,
+    });
+    edits.push(Edit::Root(Some(node_id(1))));
+    (edits, glass_id)
+}
+
+fn bevel_test_glass(contrast: Contrast) -> NodeData {
+    NodeData::Glass(Glass {
+        rect: Rect {
+            x: 180.0,
+            y: 110.0,
+            width: 440.0,
+            height: 280.0,
+        },
+        radii: [36.0; 4],
+        opacity: 1.0,
+        contrast,
+        frost: 4,
+        fade: 0.0,
+        at_edge: [false; 4],
+        behind_window: false,
+    })
+}
+
+fn row_sharpness(shot: &meridian::control::Image, y: i32) -> (u64, u32) {
+    let mut energy = 0u64;
+    let mut peak = 0u32;
+    for x in 260..540 {
+        let a = shot.pixel(x, y);
+        let b = shot.pixel(x + 1, y);
+        let diff = u32::from(a[0].abs_diff(b[0]))
+            + u32::from(a[1].abs_diff(b[1]))
+            + u32::from(a[2].abs_diff(b[2]));
+        energy += u64::from(diff) * u64::from(diff);
+        peak = peak.max(diff);
+    }
+    (energy, peak)
+}
+
+#[test]
+fn sharp_bevel_preserves_crisp_edge_detail_in_bevel_without_interior_seam() {
+    let session = Session::configured(|config| config.output_size = Some(Size::from((800, 500))));
+    let mut painted = Painted::at_top_left(session.connect(), (800, 500));
+    let (edits, glass_id) = striped_bevel_scene(Contrast::Dark);
+    painted.edit(&edits);
+
+    for (mode, contrast) in [("dark", Contrast::Dark), ("light", Contrast::Light)] {
+        painted.edit(&[Edit::Node {
+            id: glass_id,
+            node: bevel_test_glass(contrast),
+        }]);
+        session.change_settings(|desktop| {
+            desktop.glass_optics.clarity = 0.5;
+            desktop.glass_optics.refraction = 0.5;
+        });
+        session.settle();
+        let refracted = session.screenshot();
+        let (bevel_energy, bevel_peak) = row_sharpness(&refracted, 113);
+        let (interior_energy, interior_peak) = row_sharpness(&refracted, 220);
+
+        let mut seam_max_step = 0u8;
+        for x in 260..540 {
+            let above = refracted.pixel(x, 129);
+            let at = refracted.pixel(x, 130);
+            let below = refracted.pixel(x, 131);
+            for ch in 0..3 {
+                seam_max_step = seam_max_step
+                    .max(above[ch].abs_diff(at[ch]))
+                    .max(at[ch].abs_diff(below[ch]));
+            }
+        }
+        assert!(
+            seam_max_step <= 4,
+            "{mode}: seam jump across depth == bezel boundary: max vertical step {seam_max_step}"
+        );
+
+        session.change_settings(|desktop| {
+            desktop.glass_optics.clarity = 0.5;
+            desktop.glass_optics.refraction = 0.0;
+        });
+        session.settle();
+        let flat = session.screenshot();
+        let (flat_energy, flat_peak) = row_sharpness(&flat, 113);
+
+        assert!(
+            bevel_energy > interior_energy * 2
+                && bevel_energy > flat_energy * 2
+                && bevel_peak > interior_peak + 20
+                && bevel_peak > flat_peak + 20,
+            "{mode}: curved outer bevel must preserve measurably sharper stripe detail than blurred interior and flat edge: bevel=({bevel_energy}, peak {bevel_peak}), interior=({interior_energy}, peak {interior_peak}), flat=({flat_energy}, peak {flat_peak})"
+        );
+    }
 }

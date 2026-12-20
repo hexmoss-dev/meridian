@@ -288,6 +288,7 @@ impl Frame<'_> {
             P::SIZE,
             |block| params.write(block),
             texture,
+            None,
             standard,
             rects,
             blend,
@@ -313,6 +314,69 @@ impl Frame<'_> {
             block.len(),
             |into| into.copy_from_slice(block),
             texture,
+            None,
+            standard,
+            rects,
+            blend,
+        )
+    }
+
+    /// Draws with a dual-texture `shader`, binding `texture` at slot 0 and
+    /// `second` at slot 2, over `rects`.
+    ///
+    /// # Errors
+    /// When the shader does not sample two textures, the parameters are
+    /// another shader's, or either texture is invalid or is the target.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "what a dual-texture quad is drawn with"
+    )]
+    pub fn effect_dual<P: Params>(
+        &mut self,
+        shader: &Shader,
+        params: &P,
+        texture: &Texture,
+        second: &Texture,
+        standard: Standard,
+        rects: &[[f32; 4]],
+        blend: bool,
+    ) -> Result<(), VulkanError> {
+        self.effect_with(
+            shader,
+            P::SIZE,
+            |block| params.write(block),
+            Some(texture),
+            Some(second),
+            standard,
+            rects,
+            blend,
+        )
+    }
+
+    /// As [`Self::effect_dual`], with a pre-encoded uniform block.
+    ///
+    /// # Errors
+    /// As `effect_dual`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "what a dual-texture quad is drawn with"
+    )]
+    pub fn effect_dual_block(
+        &mut self,
+        shader: &Shader,
+        block: &[u8],
+        texture: &Texture,
+        second: &Texture,
+        standard: Standard,
+        rects: &[[f32; 4]],
+        blend: bool,
+    ) -> Result<(), VulkanError> {
+        self.effect_with(
+            shader,
+            block.len(),
+            |into| into.copy_from_slice(block),
+            Some(texture),
+            Some(second),
             standard,
             rects,
             blend,
@@ -326,6 +390,7 @@ impl Frame<'_> {
         size: usize,
         write: impl FnOnce(&mut [u8]),
         texture: Option<&Texture>,
+        second: Option<&Texture>,
         standard: Standard,
         rects: &[[f32; 4]],
         blend: bool,
@@ -333,22 +398,43 @@ impl Frame<'_> {
         if rects.is_empty() {
             return Ok(());
         }
+        if shader.second && !shader.sampled {
+            return Err(VulkanError::Misuse(
+                "a shader sampling a second texture without a first",
+            ));
+        }
         if shader.sampled != texture.is_some() {
             return Err(VulkanError::Misuse(
                 "a texture for a shader that samples none, or none for one that does",
+            ));
+        }
+        if shader.second != second.is_some() {
+            return Err(VulkanError::Misuse(
+                "a second texture for a shader that samples none, or none for one that does",
             ));
         }
         let texture = texture
             .map(|texture| self.sampled_by_effects(texture))
             .transpose()?;
         let texture = texture.map(|texture| self.sample(&texture)).transpose()?;
+        let second = second
+            .map(|second| {
+                if second.ycbcr().is_some() {
+                    return Err(VulkanError::Misuse(
+                        "a YUV texture cannot be sampled as a second effect texture",
+                    ));
+                }
+                let second = self.sampled_by_effects(second)?;
+                self.sample(&second)
+            })
+            .transpose()?;
         let params = self.block(shader, size, write)?;
         let (first, count) = self.instances(rects);
         self.draws.push(Draw {
             fragment: Fragment::Effect(shader.name),
             texture,
             sampler: self.renderer.sampler(),
-            second: None,
+            second,
             standard,
             first,
             count,
