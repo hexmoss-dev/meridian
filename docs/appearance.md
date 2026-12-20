@@ -103,10 +103,18 @@ hairline.
 
 ## Windows
 
-The Windows group sets which buttons titlebars show and on which side. By
-default titlebars show only Close at the right (`appmenu:close`); hover snap
-layouts open from the maximize button once maximize is enabled, and drag edge
-tiling and Super+Arrows work out of the box.
+The Windows group sets which buttons titlebars show, on which side, and whether
+they are colored. By default titlebars show only Close at the right
+(`appmenu:close`); hover snap layouts open from the maximize button once
+maximize is enabled, and drag edge tiling and Super+Arrows work out of the box.
+
+**Colored Window Buttons** (on by default) gives close, minimize, and maximize
+buttons red, yellow, and green fills with subtle 1 px darkening rims and dark
+symbols on active windows. Unfocused windows mute the buttons to neutral gray
+and restore their colors when hovered. Turning Colored Window Buttons off uses
+neutral circles (with App Glass when floating over a page with App Glass on,
+and a red highlight on Close when hovered). Dialog, info-sidebar, and tab close
+buttons stay neutral in both modes.
 
 ## Themes
 
