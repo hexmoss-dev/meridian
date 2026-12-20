@@ -1982,3 +1982,166 @@ fn wrapped_width_resize_rewraps_cached_lines_matching_fresh_render() {
         );
     }
 }
+
+fn draw_editor_edits(
+    root: &mut Node<()>,
+    style: &Style,
+    ids: &mut Ids,
+    typesetter: &mut Typesetter,
+) -> Vec<meridian_canvas::Edit> {
+    let mut edits = Vec::new();
+    let mut fonts = StubFonts;
+    let mut pictures = StubPictures;
+    let mut drawing = Drawing {
+        typesetter,
+        fonts: &mut fonts,
+        pictures: &mut pictures,
+        ids,
+        edits: &mut edits,
+        signals: [style.success.color, style.warning.color, style.error.color],
+        foreground: style.dialog.foreground,
+        focus_ring: style.focus_ring(),
+        selection: style.selection(),
+        link: style.accent.color,
+        default_link: style.accent.color,
+        transition: None,
+        recolor: None,
+        parent_fade: None,
+        held: false,
+        hover_revealed: false,
+        afresh: false,
+        leaving: Leaving::Allowed,
+        mode: crate::draw::DrawMode::default(),
+        scale: 1.75,
+        now: Instant::now(),
+        blinks_until: None,
+        surface: None,
+    };
+    let _ = drawing.node(root, None);
+    edits
+}
+
+fn count_text_edits(edits: &[meridian_canvas::Edit]) -> usize {
+    edits
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                meridian_canvas::Edit::Node {
+                    node: NodeData::Text(_),
+                    ..
+                }
+            )
+        })
+        .count()
+}
+
+#[test]
+fn smooth_scroll_within_visible_band_emits_only_scroll_translations_and_scrollbar() {
+    let doc = (0..60)
+        .map(|i| {
+            format!(
+                "line {i:02}: fn process_segment_{i:02}(input: &str, width: f32, height: f32) -> Option<usize> {{ let alpha = input.len() + {i}; Some(alpha * 2 + (width as usize) + (height as usize)) }} // wrapped comment text for smooth scroll"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let handle = CodeEditorHandle::from_str(&doc);
+    let style = Style::new(Choices::default());
+    let mut view: View<()> = code_editor(&handle)
+        .word_wrap(true)
+        .show_line_numbers(true)
+        .into();
+    view.in_style(&style);
+    let mut root = Node::new(view);
+    let mut typesetter = Typesetter::default();
+    let mut ids = Ids::default();
+    let place = Place {
+        x: 0.0,
+        y: 0.0,
+        width: 640.0,
+        height: 540.0,
+    };
+    root.allocate(place, &mut typesetter);
+    root.touched.typing = true;
+    let _ = draw_editor_edits(&mut root, &style, &mut ids, &mut typesetter);
+
+    // Small scroll within the same visible line band emits zero text puts and zero destroys.
+    let mut told = Vec::new();
+    if let crate::tree::Shown::CodeEditor(editor) = &mut root.shown {
+        editor.scroll_by_y(4.0, place, &mut told);
+    }
+    let small_edits = draw_editor_edits(&mut root, &style, &mut ids, &mut typesetter);
+    let small_destroys = small_edits
+        .iter()
+        .filter(|e| matches!(e, meridian_canvas::Edit::Destroy(_)))
+        .count();
+    assert_eq!(
+        count_text_edits(&small_edits),
+        0,
+        "scrolling within visible lines must not re-emit text nodes (edits={})",
+        small_edits.len()
+    );
+    assert_eq!(
+        small_destroys, 0,
+        "scrolling within visible lines must not destroy cached line or caret nodes"
+    );
+    assert!(
+        small_edits.len() <= 6,
+        "expected only scroll group translations and scrollbar thumb, got {} edits",
+        small_edits.len()
+    );
+
+    // Sustained smooth scroll across 60 wrapped lines keeps median edits minimal.
+    let mut text_puts = Vec::new();
+    let mut edit_counts = Vec::new();
+    for _ in 0..60 {
+        if let crate::tree::Shown::CodeEditor(editor) = &mut root.shown {
+            editor.scroll_by_y(8.0, place, &mut told);
+        }
+        let edits = draw_editor_edits(&mut root, &style, &mut ids, &mut typesetter);
+        text_puts.push(count_text_edits(&edits));
+        edit_counts.push(edits.len());
+    }
+    text_puts.sort_unstable();
+    edit_counts.sort_unstable();
+    assert_eq!(
+        text_puts[text_puts.len() / 2],
+        0,
+        "median frame during smooth scroll should emit zero text node updates"
+    );
+    assert!(
+        edit_counts[edit_counts.len() / 2] <= 6,
+        "median frame edit count should stay <= 6, got {}",
+        edit_counts[edit_counts.len() / 2]
+    );
+}
+
+#[test]
+fn update_spec_reports_unchanged_look_for_identical_rebuild() {
+    let handle = CodeEditorHandle::from_str("let x = 1;\nlet y = 2;");
+    let style = Style::new(Choices::default());
+    let build = |highlight_cur: bool| {
+        let mut view: View<()> = code_editor(&handle)
+            .word_wrap(true)
+            .show_line_numbers(true)
+            .highlight_current_line(highlight_cur)
+            .into();
+        view.in_style(&style);
+        match view.kind {
+            crate::view::Kind::CodeEditor(spec) => *spec,
+            _ => panic!("expected CodeEditor"),
+        }
+    };
+    let mut node = CodeEditorNode::new(build(true));
+    assert_eq!(
+        node.update_spec(build(true)),
+        (false, false),
+        "identical view rebuild during on_scroll must not mark look dirty"
+    );
+    assert_eq!(
+        node.update_spec(build(false)),
+        (false, true),
+        "changing a visual option must mark look dirty"
+    );
+}

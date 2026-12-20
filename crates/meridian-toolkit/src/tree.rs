@@ -552,6 +552,7 @@ pub(crate) struct Sent {
     pub(crate) subtree_undrawn_focusable: bool,
     pub(crate) budget_skipped: bool,
     pub(crate) content: Vec<(NodeId, NodeData)>,
+    pub(crate) code_editor: Option<Box<crate::code_editor::SentCodeEditor>>,
     pub(crate) ring_group: Option<(NodeId, NodeData)>,
     pub(crate) ring: Option<(NodeId, NodeData)>,
     pub(crate) band: Option<(NodeId, NodeData)>,

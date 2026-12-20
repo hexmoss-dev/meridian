@@ -161,8 +161,17 @@ impl Drawing<'_> {
             self.send_some(&mut node.sent.shadow, shadow, spring, ids);
         }
         let before = ids.len();
-        self.send_content(node, spring, ids);
-        self.blink(node, ids);
+        if matches!(node.shown, Shown::CodeEditor(_)) {
+            crate::code_editor::send_code_editor(self, node, ids);
+        } else {
+            if let Some(editor) = node.sent.code_editor.take() {
+                for id in editor.into_ids() {
+                    self.destroy(id);
+                }
+            }
+            self.send_content(node, spring, ids);
+            self.blink(node, ids);
+        }
         before
     }
 
@@ -419,33 +428,39 @@ impl Drawing<'_> {
             Shown::Entry(field) if node.touched.typing && !field.read_only => {
                 (self.caret(field, place), field.text.as_str().len())
             }
-            Shown::CodeEditor(editor) if node.touched.typing && !editor.spec.read_only => (
-                crate::code_editor::paint_code_editor_caret(self, editor, place),
-                editor.caret_revision(),
-            ),
             _ => (None, 0),
         };
-        let sent = &mut node.sent;
+        if let Some(id) = self.update_caret(&mut node.sent, caret, length) {
+            ids.push(id);
+        }
+    }
+
+    pub(crate) fn update_caret(
+        &mut self,
+        sent: &mut crate::tree::Sent,
+        caret: Option<NodeData>,
+        revision: usize,
+    ) -> Option<NodeId> {
         let Some(caret) = caret else {
             if let Some((id, _)) = sent.caret.take() {
                 self.destroy(id);
             }
             sent.blinking_since = None;
-            return;
+            return None;
         };
         let moved =
-            sent.caret.as_ref().is_none_or(|(_, was)| *was != caret) || sent.caret_text != length;
-        sent.caret_text = length;
+            sent.caret.as_ref().is_none_or(|(_, was)| *was != caret) || sent.caret_text != revision;
+        sent.caret_text = revision;
         let color = match &caret {
             NodeData::Rectangle(rectangle) => rectangle.color,
             _ => unreachable!("a caret is a rectangle"),
         };
-        if moved {
+        let caret_id = if moved {
             if let Some((id, _)) = sent.caret.take() {
                 self.destroy(id);
             }
             let mut slot = None;
-            ids.push(self.send_moving(&mut slot, caret, None));
+            let id = self.send_moving(&mut slot, caret, None);
             let blink = Curve::Sweep {
                 span: [0.0, 0.0, 0.0, -color[3]],
                 travel: BLINK_FADE,
@@ -454,19 +469,20 @@ impl Drawing<'_> {
             self.go_along(&mut slot, Channel::Color, color, blink);
             sent.caret = slot;
             sent.blinking_since = Some(self.now);
+            Some(id)
         } else {
-            ids.extend(sent.caret.as_ref().map(|(id, _)| *id));
-        }
-        let Some(since) = sent.blinking_since else {
-            return;
+            sent.caret.as_ref().map(|(id, _)| *id)
         };
-        let until = since + BLINK_FOR;
-        if self.now < until {
-            self.blinks_until = Some(self.blinks_until.map_or(until, |due| due.min(until)));
-        } else {
-            sent.blinking_since = None;
-            self.go_along(&mut sent.caret, Channel::Color, color, curve(Spring::QUICK));
+        if let Some(since) = sent.blinking_since {
+            let until = since + BLINK_FOR;
+            if self.now < until {
+                self.blinks_until = Some(self.blinks_until.map_or(until, |due| due.min(until)));
+            } else {
+                sent.blinking_since = None;
+                self.go_along(&mut sent.caret, Channel::Color, color, curve(Spring::QUICK));
+            }
         }
+        caret_id
     }
 }
 

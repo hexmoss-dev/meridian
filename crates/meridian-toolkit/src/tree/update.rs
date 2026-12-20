@@ -474,6 +474,10 @@ impl<M> Node<M> {
                 let (changed, dirty) = rich.update_spec(*spec);
                 (changed, dirty, Vec::new())
             }
+            (Shown::CodeEditor(editor), Kind::CodeEditor(spec)) => {
+                let (changed, dirty) = editor.update_spec(*spec);
+                (changed, dirty, Vec::new())
+            }
             (_, kind) => {
                 let (shown, children) = split(kind);
                 let (changed, dirty) = self.update_shown(shown, &children, gone);

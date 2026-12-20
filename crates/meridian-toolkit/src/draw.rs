@@ -213,7 +213,7 @@ pub(crate) enum ParentFade {
     ChildrenIn,
 }
 
-type Slot = Option<(NodeId, NodeData)>;
+pub(crate) type Slot = Option<(NodeId, NodeData)>;
 
 const BAND_FILL: f32 = 0.2;
 
@@ -377,6 +377,44 @@ impl Drawing<'_> {
         drawn
     }
 
+    pub(crate) fn send_slot(&mut self, slot: &mut Slot, data: NodeData) -> NodeId {
+        self.send(slot, data)
+    }
+
+    pub(crate) fn send_optional(
+        &mut self,
+        slot: &mut Slot,
+        data: Option<NodeData>,
+    ) -> Option<NodeId> {
+        if let Some(data) = data {
+            Some(self.send(slot, data))
+        } else {
+            if let Some((id, _)) = slot.take() {
+                self.destroy(id);
+            }
+            None
+        }
+    }
+
+    pub(crate) fn destroy_id(&mut self, id: NodeId) {
+        self.destroy(id);
+    }
+
+    pub(crate) fn set_children(
+        &mut self,
+        group: NodeId,
+        stored: &mut Vec<NodeId>,
+        next: Vec<NodeId>,
+    ) {
+        if *stored != next {
+            self.edits.push(Edit::Children {
+                group,
+                children: next.clone(),
+            });
+            *stored = next;
+        }
+    }
+
     fn send(&mut self, slot: &mut Slot, data: NodeData) -> NodeId {
         if let Some((id, sent)) = slot
             && std::mem::discriminant(sent) != std::mem::discriminant(&data)
@@ -512,6 +550,7 @@ impl Drawing<'_> {
             glass,
             background,
             content,
+            code_editor,
             ring_group,
             ring,
             band,
@@ -536,6 +575,11 @@ impl Drawing<'_> {
             .chain(caret);
         for (id, _) in own.chain(content) {
             self.destroy(id);
+        }
+        if let Some(editor) = code_editor {
+            for id in editor.into_ids() {
+                self.destroy(id);
+            }
         }
         let departed = node.departing.into_iter().map(|departing| departing.node);
         for child in node
