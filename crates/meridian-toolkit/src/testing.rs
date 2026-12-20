@@ -806,6 +806,7 @@ impl<C: Component + 'static> Driver<C> {
                         ..menu
                     },
                     &laid.text_actions,
+                    Some(&style),
                 )
         });
         assert!(
@@ -828,7 +829,8 @@ impl<C: Component + 'static> Driver<C> {
                 .chain(std::mem::take(&mut laid.fingers.pressed.context_menus))
             {
                 any |= if menu.builtin_text {
-                    laid.root.open_text_context_menu(menu, &laid.text_actions)
+                    laid.root
+                        .open_text_context_menu(menu, &laid.text_actions, Some(&style))
                 } else {
                     laid.root.open_context_menu(menu)
                 };

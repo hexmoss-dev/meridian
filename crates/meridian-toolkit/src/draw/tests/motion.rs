@@ -1086,3 +1086,43 @@ fn snap_layout_suppresses_layout_transitions_entering_fades_arrivals_and_sinking
         "non-resize transition must still animate Translation"
     );
 }
+
+#[test]
+fn switch_lens_flight_under_reduced_motion_keeps_subtree_clean_consistent() {
+    use meridian_style::{Choices, Style};
+
+    let glass_style = Style::new(Choices {
+        app: true,
+        glass: true,
+        glass_apps: true,
+        ..Choices::default()
+    });
+    let build = |on: bool| -> View<()> { crate::switch(on).key("toggle").styled_in(&glass_style) };
+
+    // Flipping a Switch while animations are disabled (`reduced_motion = true`)
+    // must disarm `lens_flight` before group pose is computed so the afresh
+    // debug check never sees stray Translation/Scale edits.
+    let mut canvas = Canvas::new(build(false));
+    canvas.mode.reduced_motion = true;
+    let _ = canvas.draw(None);
+    let flipped = canvas.draw(Some(build(true)));
+    assert!(
+        !flipped.iter().any(|e| matches!(
+            e,
+            Edit::Node {
+                node: NodeData::Glass(_),
+                ..
+            }
+        )),
+        "reduced motion switch flip must not leave an optical flight lens active"
+    );
+
+    // Turning animations off mid-flight while a Switch lens flight is active
+    // must clear the active flight cleanly without panicking or leaving a lens.
+    let mut live = Canvas::new(build(false));
+    let _ = live.draw(None);
+    let _ = live.draw(Some(build(true)));
+    live.mode.reduced_motion = true;
+    live.root.sent.subtree_clean = false;
+    let _ = live.draw(Some(build(true)));
+}

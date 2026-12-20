@@ -299,6 +299,9 @@ impl Drawing<'_> {
         fade: Option<Fade>,
         sticky_top: f32,
     ) -> Option<NodeId> {
+        if self.mode.reduced_motion && node.sent.lens_flight != crate::lens::LensFlight::Idle {
+            return None;
+        }
         let from = node
             .sent
             .drawn_from
@@ -445,6 +448,17 @@ impl Drawing<'_> {
             || touch.hovered
             || touch.pressed
             || touch.focused;
+        // Disarm or cancel lens flight before computing the group's scale and
+        // translation so pose_node_group and the debug afresh check agree.
+        if node.sent.lens_flight != crate::lens::LensFlight::Idle
+            && (self.mode.reduced_motion
+                || (node.sent.lens_flight == crate::lens::LensFlight::Armed
+                    && (node.touched.held
+                        || node.touched.lens_drag_x.is_some()
+                        || node.look.held_lens.is_none())))
+        {
+            node.sent.lens_flight = crate::lens::LensFlight::Idle;
+        }
         let pose = self.pose_node_group(node, whole, fade, drawn, hover_shown, spring);
         let (children, children_faded) = self.emit_node_children(
             node,
