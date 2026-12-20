@@ -297,6 +297,7 @@ pub struct Model {
     /// Where the color of the window shown at it is told.
     pub tint: Option<Marked>,
     pub floor: Id,
+    pub content_floor: Id,
     /// Accumulated progress of each spinner so speed changes do not jump.
     pub spinners: HashMap<NodeId, SpinnerClock>,
     /// Whether a visible spinner was drawn last time.
@@ -319,6 +320,7 @@ impl Default for Model {
             gauge: None,
             tint: None,
             floor: Id::new(),
+            content_floor: Id::new(),
             spinners: HashMap::new(),
             spinning: false,
             pace: Pace::default(),

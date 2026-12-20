@@ -44,6 +44,16 @@ uniform float rimmed;
 // 1 for a clear refractive optical lens over an unblurred gamma-encoded
 // backdrop without frosted contrast veiling; 0 for frosted glass.
 uniform float lens;
+// From 0 (flat unbent glass) to 1 (full curved bevel), driving rim catchlight
+// and corner glint strength alongside clarity.
+uniform float refraction;
+// 1 when an intra-window backdrop cleared transparent outside the window's
+// rounded silhouette so blurred interior pixels renormalize to full alpha.
+uniform float normalize_alpha;
+// Optional enclosing window clip in blur pixels; active when clip_size > 0.
+uniform vec2 clip_origin;
+uniform vec2 clip_size;
+uniform vec4 clip_radii;
 
 // Rec. 709 and BT.2020 luma weights; a negative white selects BT.2020 so
 // glass::Params stays unchanged while HDR works even when white == 1.0.
@@ -275,6 +285,8 @@ vec3 optical_rim(
     float bg_lum,
     bool is_lens
 ) {
+    float c = clamp(clarity, 0.0, 1.0);
+    float r = clamp(refraction, 0.0, 1.0);
     float px = max(scale, 1.0);
     float minor = min(shape_size.x, shape_size.y) / px;
     float size_t = smoothstep(0.0, 1.0, sqrt(clamp((minor - 24.0) / 196.0, 0.0, 1.0)));
@@ -285,29 +297,31 @@ vec3 optical_rim(
     float directional = pow(abs(facing), 2.3) * dir_weight;
     float corner_curve = 2.0 * abs(normal.x * normal.y);
     float rim_base = light ? 0.08 : 0.07;
-    float lit = clamp(
-        (rim_base + (1.0 - rim_base) * directional) * (1.0 + 0.32 * corner_curve),
+    float flat_lit = 0.42 + 0.30 * directional;
+    float curved_lit = clamp(
+        (rim_base + (1.0 - rim_base) * directional) * (1.0 + 0.28 * corner_curve),
         0.0,
         1.0
     );
+    float lit = mix(flat_lit, curved_lit, r);
 
-    // Outer cut-edge separation scales with both backdrop brightness and pane
-    // minor size: delicate on compact pills/lenses, firmer on large sheets.
+    // Outer cut-edge separation scales gently with backdrop brightness, pane
+    // minor size, and clarity/refraction so glass never looks heavily outlined.
     float shade_w = clamp(mix(0.52, 0.85, size_t) * px, 0.68, 1.85);
     float outer_mask = 1.0 - smoothstep(shade_w - 0.35, shade_w + 0.4, depth);
     float bright_bg = smoothstep(0.24, 0.82, bg_lum);
     float very_bright = smoothstep(0.72, 0.96, bg_lum);
     float side_weight = 0.75 + 0.25 * (normal.x * normal.x);
     float size_cut = mix(0.84, 1.08, size_t);
-    float dark_k = light
-        ? mix(0.10, 0.24, bright_bg) * side_weight * size_cut
-        : mix(0.04, 0.20, bright_bg) * side_weight * size_cut
-            * (1.0 - 0.50 * directional * (1.0 - 0.7 * very_bright));
-    rgb = max(mix(rgb, rgb * (1.0 - dark_k) - vec3(0.02 * dark_k), outer_mask), 0.0);
+    float edge_mod = mix(0.82, 1.0, 0.5 * c + 0.5 * r);
+    float dark_k = (light
+        ? mix(0.05, 0.15, bright_bg) * side_weight * size_cut
+        : mix(0.025, 0.13, bright_bg) * side_weight * size_cut
+            * (1.0 - 0.50 * directional * (1.0 - 0.7 * very_bright))) * edge_mod;
+    rgb = max(mix(rgb, rgb * (1.0 - dark_k) - vec3(0.012 * dark_k), outer_mask), 0.0);
 
-    // Specular hairline and curved corner bevel glint scale from ~0.82 px
-    // hairline + ~0.70 px glint on small pills/lenses to ~1.38 px hairline +
-    // ~2.10 px bevel glint on large cards and wide translucent sidebars.
+    // Specular hairline, curved bevel Fresnel roll-off, and corner bevel glint
+    // scale from compact pills up to large cards with clarity and refraction.
     float lit_start = light
         ? max(shade_w, mix(0.78, 1.05, size_t) * px)
         : mix(0.18, 0.62, very_bright) * px;
@@ -317,19 +331,38 @@ vec3 optical_rim(
         0.0,
         1.0
     );
+    float lip_w = clamp(
+        bezel > 0.0 ? bezel * 0.60 : mix(2.8, 4.4, size_t) * px,
+        2.8 * px,
+        4.5 * px
+    );
+    float lip_t = clamp((depth - lit_start) / lip_w, 0.0, 1.0);
+    float lip_u = 1.0 - lip_t;
+    float lip_rise = 2.8 * lip_u;
+    float lip_run = sqrt(max(1.0 - lip_u * lip_u, 0.0));
+    float cos_theta = lip_run * inversesqrt(lip_rise * lip_rise + lip_run * lip_run);
+    float lip_mask = smoothstep(lit_start - 0.5, lit_start + 0.5, depth);
+    float bevel_fresnel = pow(1.0 - cos_theta, 3.0) * lip_mask;
+    float rim_profile = mix(0.88, 0.68, r) * hairline
+        + r * (is_lens ? 0.44 : mix(0.28, 0.52, c)) * bevel_fresnel;
     float glint_spread = mix(0.70, 2.10, size_t) * px;
-    float glint_strength = mix(0.12, 0.22, size_t);
+    float glint_strength = mix(0.07, 0.15, size_t) * r * (is_lens ? 1.0 : mix(0.55, 1.15, c));
     float corner_glint = smoothstep(lit_start + lit_w + glint_spread, lit_start, depth)
         * corner_curve
         * directional
         * directional
         * glint_strength;
+    float clarity_mod = mix(0.58, 1.34, c);
+    float refract_mod = mix(0.68, 1.24, r);
     float spec_strength = is_lens
-        ? (light ? mix(0.74, 0.62, bright_bg) : mix(0.70, 0.76, bright_bg))
-        : (light ? mix(0.78, 0.66, bright_bg) : mix(0.70, 0.78, bright_bg))
-            * mix(0.92, 1.06, size_t);
-    float spec = clamp(lit * spec_strength * hairline + corner_glint, 0.0, 0.92);
-    vec3 rim_rgb = mix(vec3(1.0), clamp(rgb * 1.35 + vec3(0.32), 0.0, 1.0), 0.18);
+        ? (light ? mix(0.52, 0.42, bright_bg) : mix(0.48, 0.54, bright_bg))
+            * mix(0.68, 1.12, r)
+        : (light ? mix(0.45, 0.37, bright_bg) : mix(0.41, 0.47, bright_bg))
+            * mix(0.92, 1.06, size_t)
+            * clarity_mod
+            * refract_mod;
+    float spec = clamp(lit * spec_strength * rim_profile + corner_glint, 0.0, 0.70);
+    vec3 rim_rgb = mix(vec3(1.0), clamp(rgb * 1.35 + vec3(0.32), 0.0, 1.0), 0.40);
     rgb = 1.0 - (1.0 - rgb) * (1.0 - rim_rgb * spec);
     return clamp(rgb, 0.0, 1.0);
 }
@@ -371,22 +404,32 @@ void main() {
 #if defined(INSIDE)
     vec4 color;
     if (lens > 0.5) {
-        color = raw_at(pixel) * alpha;
+        vec4 raw = raw_at(pixel);
+        if (normalize_alpha > 0.5 && raw.a > 1e-4)
+            raw = vec4(raw.rgb / raw.a, 1.0);
+        color = raw * alpha;
     } else {
         color = at(pixel);
+        float out_a = normalize_alpha > 0.5 ? (color.a > 1e-4 ? 1.0 : 0.0) : color.a;
         if (contrast > 1.5 && color.a > 0.0) {
             vec3 sdr = through_light_glass(color.rgb / (color.a * sdr_white), 0.0, luma);
             float white_enc = sdr_white == 1.0 ? 1.0 : pow(max(sdr_white, 1e-6), 1.0 / 2.2);
-            color = vec4(sdr * white_enc * color.a, color.a) * alpha;
+            color = vec4(sdr * white_enc * out_a, out_a) * alpha;
         } else {
-            if (contrast > 0.5 && color.a > 0.0)
-                color = vec4(through_dark_glass(color.rgb / (color.a * sdr_white), 0.0, luma) * sdr_white * color.a, color.a);
+            if (contrast > 0.5 && color.a > 0.0) {
+                color = vec4(through_dark_glass(color.rgb / (color.a * sdr_white), 0.0, luma) * sdr_white * out_a, out_a);
+            } else if (normalize_alpha > 0.5 && color.a > 1e-4) {
+                color = vec4(color.rgb / color.a, 1.0);
+            }
             color = to_encoded(color) * alpha;
         }
     }
 #else
     vec2 p = pixel - shape_origin;
     float cov = shape_coverage(p);
+    if (clip_size.x > 0.0 && clip_size.y > 0.0) {
+        cov = min(cov, coverage(pixel - clip_origin, clip_size, clip_radii));
+    }
     float faded = fade > 0.0 ? smoothstep(0.0, fade, shape_size.y - p.y) : 1.0;
     if (cov <= 0.0 || faded <= 0.0) {
         gl_FragColor = dithered(debug_tinted(vec4(0.0)));
@@ -408,7 +451,8 @@ void main() {
     if (rimmed > 0.5 && bend > 0.0 && bezel > 0.0 && depth >= -1.0 && depth < bezel && color.a > 0.0) {
         vec4 outside = at(pixel + normal * (depth + 4.0 * px));
         if (outside.a > 1e-4) {
-            float spill = 0.055 * exp(-max(depth, 0.0) / max(bezel * 0.35, 1.0)) * outside.a;
+            float spill_k = mix(0.055, 0.12, 0.5 * clamp(clarity, 0.0, 1.0) + 0.5 * clamp(refraction, 0.0, 1.0));
+            float spill = spill_k * exp(-max(depth, 0.0) / max(bezel * 0.35, 1.0)) * outside.a;
             color.rgb = mix(color.rgb, outside.rgb * (color.a / outside.a), spill);
         }
     }
@@ -416,15 +460,19 @@ void main() {
     vec2 half_sz = max(shape_size * 0.5, vec2(1.0));
     vec2 rel = clamp((p - half_sz) / half_sz, -1.0, 1.0);
     float weight = alpha * cov * faded;
+    float out_a = normalize_alpha > 0.5 ? (color.a > 1e-4 ? 1.0 : 0.0) : color.a;
     if (lens > 0.5 && color.a > 0.0) {
         if (draw_rim) {
             float white_enc = sdr_white == 1.0 ? 1.0 : pow(max(sdr_white, 1e-6), 1.0 / 2.2);
             vec3 sdr = pow(max(color.rgb / (color.a * sdr_white), 0.0), vec3(1.0 / 2.2));
             bool is_light = contrast > 1.5;
             sdr = optical_rim(sdr, max(depth, 0.0), normal, rel, is_light, dot(sdr, luma), true);
-            color = vec4(sdr * white_enc * color.a, color.a) * weight;
+            color = vec4(sdr * white_enc * out_a, out_a) * weight;
         } else {
-            color = to_encoded(color) * weight;
+            vec4 norm = normalize_alpha > 0.5 && color.a > 1e-4
+                ? vec4(color.rgb / color.a, 1.0)
+                : color;
+            color = to_encoded(norm) * weight;
         }
     } else if (contrast > 0.5 && color.a > 0.0) {
         float bevel_edge = (bend > 0.0 && bezel > 0.0 && depth >= -1.0 && depth < bezel)
@@ -440,14 +488,17 @@ void main() {
             sdr = optical_rim(sdr, max(depth, 0.0), normal, rel, is_light, bg_lum, false);
         }
         float white_enc = sdr_white == 1.0 ? 1.0 : pow(max(sdr_white, 1e-6), 1.0 / 2.2);
-        color = vec4(sdr * white_enc * color.a, color.a) * weight;
+        color = vec4(sdr * white_enc * out_a, out_a) * weight;
     } else if (draw_rim) {
         float white_enc = sdr_white == 1.0 ? 1.0 : pow(max(sdr_white, 1e-6), 1.0 / 2.2);
         vec3 sdr = pow(max(color.rgb / (color.a * sdr_white), 0.0), vec3(1.0 / 2.2));
         sdr = optical_rim(sdr, max(depth, 0.0), normal, rel, false, dot(sdr, luma), false);
-        color = vec4(sdr * white_enc * color.a, color.a) * weight;
+        color = vec4(sdr * white_enc * out_a, out_a) * weight;
     } else {
-        color = to_encoded(color) * weight;
+        vec4 norm = normalize_alpha > 0.5 && color.a > 1e-4
+            ? vec4(color.rgb / color.a, 1.0)
+            : color;
+        color = to_encoded(norm) * weight;
     }
 #endif
 

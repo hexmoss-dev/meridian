@@ -80,6 +80,9 @@ pub struct GlassPane {
     pub contrast: Contrast,
     pub frost: u32,
     pub behind_window: bool,
+    /// Enclosing rounded window clip in output pixels when the canvas was cut
+    /// to a window shape.
+    pub clip: Option<(Rectangle<f64, Physical>, [f64; 4])>,
 }
 
 /// Where the canvas goes on the output: its origin in the output's pixels,

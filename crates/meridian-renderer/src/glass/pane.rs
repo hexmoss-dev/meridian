@@ -233,6 +233,95 @@ impl Placed {
             )
         })
     }
+
+    fn inside_with_clip(
+        &self,
+        refraction: f32,
+        bend: Bend,
+        rimmed: bool,
+        clip: Option<(Rectangle<f64, Physical>, [f64; 4])>,
+    ) -> Option<Rectangle<i32, Physical>> {
+        let inside = self.inside(refraction, bend, rimmed)?;
+        match clip {
+            Some(clip) => trim_inside_for_clip(inside, clip),
+            None => Some(inside),
+        }
+    }
+}
+
+fn trim_inside_for_clip(
+    mut rect: Rectangle<i32, Physical>,
+    (clip, radii): (Rectangle<f64, Physical>, [f64; 4]),
+) -> Option<Rectangle<i32, Physical>> {
+    const CONTINUOUS: f64 = 1.4;
+    let cx = clip.loc.x;
+    let cy = clip.loc.y;
+    let cr = clip.loc.x + clip.size.w;
+    let cb = clip.loc.y + clip.size.h;
+    let clip_inner = Rectangle::new(
+        (cx.ceil() as i32, cy.ceil() as i32).into(),
+        (
+            (cr.floor() as i32 - cx.ceil() as i32).max(0),
+            (cb.floor() as i32 - cy.ceil() as i32).max(0),
+        )
+            .into(),
+    );
+    rect = rect.intersection(clip_inner)?;
+    let max_span = clip.size.w.min(clip.size.h) * 0.5;
+    let span = |radius: f64| (radius.max(0.0) * CONTINUOUS).min(max_span).ceil() as i32;
+    for (s, is_left, is_top) in [
+        (span(radii[0]), true, true),
+        (span(radii[1]), false, true),
+        (span(radii[2]), false, false),
+        (span(radii[3]), true, false),
+    ] {
+        if s <= 0 {
+            continue;
+        }
+        let corner_x = if is_left {
+            cx.floor() as i32
+        } else {
+            cr.ceil() as i32 - s
+        };
+        let corner_y = if is_top {
+            cy.floor() as i32
+        } else {
+            cb.ceil() as i32 - s
+        };
+        let corner = Rectangle::new((corner_x, corner_y).into(), (s, s).into());
+        if !rect.overlaps(corner) {
+            continue;
+        }
+        let (l, t, r, b) = (
+            rect.loc.x,
+            rect.loc.y,
+            rect.loc.x + rect.size.w,
+            rect.loc.y + rect.size.h,
+        );
+        let h_cut = if is_left {
+            let nl = l.max(corner_x + s + 1);
+            (r > nl).then(|| Rectangle::new((nl, t).into(), (r - nl, b - t).into()))
+        } else {
+            let nr = r.min(corner_x - 1);
+            (nr > l).then(|| Rectangle::new((l, t).into(), (nr - l, b - t).into()))
+        };
+        let v_cut = if is_top {
+            let nt = t.max(corner_y + s + 1);
+            (b > nt).then(|| Rectangle::new((l, nt).into(), (r - l, b - nt).into()))
+        } else {
+            let nb = b.min(corner_y - 1);
+            (nb > t).then(|| Rectangle::new((l, t).into(), (r - l, nb - t).into()))
+        };
+        let area = |candidate: Option<Rectangle<i32, Physical>>| {
+            candidate.map_or(0_i64, |c| i64::from(c.size.w) * i64::from(c.size.h))
+        };
+        rect = if area(h_cut) >= area(v_cut) {
+            h_cut
+        } else {
+            v_cut
+        }?;
+    }
+    Some(rect)
 }
 
 /// The blur behind one shape of glass.
@@ -262,6 +351,11 @@ pub struct Pane {
     /// Whether this pane is a crystal-clear refractive optical lens over an
     /// unblurred gamma-encoded backdrop (`frost == 0`) with no frosted veiling.
     pub lens: bool,
+    /// Optional enclosing rounded window clip in output pixels.
+    pub clip: Option<(Rectangle<f64, Physical>, [f64; 4])>,
+    /// Renormalize blurred premultiplied alpha when the backdrop cleared
+    /// transparent outside the window's rounded corners.
+    pub normalize_alpha: bool,
     /// The unblurred backdrop over `area`, when the pane is translucent on
     /// an opaque display target: placed opaque directly under `inside` so
     /// elements behind the fading glass are culled instead of redrawn.
@@ -283,11 +377,21 @@ impl Pane {
         self.elements_with_luma(bt2020)
     }
 
-    fn elements_with_luma(self, bt2020: bool) -> Vec<OutputElement> {
-        let geometry = self.shape.extent().to_i32_up();
+    fn params_for(&self, bt2020: bool) -> (glass::Params, f64, f64) {
         let origin = self.shape.rect.loc - self.area.loc.to_f64();
         let size = self.shape.rect.size;
         let (bezel, bend) = self.shape.bevel(self.refraction, self.bend);
+        let (clip_origin, clip_size, clip_radii) = match self.clip {
+            Some((clip_rect, clip_radii)) => {
+                let clip_loc = clip_rect.loc - self.area.loc.to_f64();
+                (
+                    [clip_loc.x as f32, clip_loc.y as f32],
+                    [clip_rect.size.w as f32, clip_rect.size.h as f32],
+                    clip_radii.map(|radius| radius as f32),
+                )
+            }
+            None => ([0.0; 2], [0.0; 2], [0.0; 4]),
+        };
         let params = glass::Params {
             bezel: bezel as f32,
             bend: bend as f32,
@@ -300,6 +404,11 @@ impl Pane {
             scale: self.shape.scale.max(1.0) as f32,
             rimmed: if self.rimmed { 1.0 } else { 0.0 },
             lens: if self.lens { 1.0 } else { 0.0 },
+            refraction: self.refraction.clamp(0.0, 1.0),
+            normalize_alpha: if self.normalize_alpha { 1.0 } else { 0.0 },
+            clip_origin,
+            clip_size,
+            clip_radii,
             ..pane_params_in(
                 self.area.size.to_f64(),
                 (origin.x, origin.y),
@@ -311,6 +420,12 @@ impl Pane {
                 bt2020,
             )
         };
+        (params, bezel, bend)
+    }
+
+    fn elements_with_luma(self, bt2020: bool) -> Vec<OutputElement> {
+        let geometry = self.shape.extent().to_i32_up();
+        let (params, bezel, bend) = self.params_for(bt2020);
         let (width, height) = self.blur.size();
         let across = f64::from(width) / f64::from(self.area.size.w.max(1));
         let down = f64::from(height) / f64::from(self.area.size.h.max(1));
@@ -336,7 +451,7 @@ impl Pane {
         };
         let inside = self
             .shape
-            .inside(self.refraction, self.bend, self.rimmed)
+            .inside_with_clip(self.refraction, self.bend, self.rimmed, self.clip)
             .filter(|inside| geometry.contains_rect(*inside));
         let mut rimmed = Element::new(
             self.id,
@@ -471,6 +586,11 @@ pub fn pane_params_in(
         scale: 1.0,
         rimmed: 0.0,
         lens: 0.0,
+        refraction: 0.0,
+        normalize_alpha: 0.0,
+        clip_origin: [0.0; 2],
+        clip_size: [0.0; 2],
+        clip_radii: [0.0; 4],
     }
 }
 
@@ -1055,6 +1175,7 @@ mod tests {
                 scale: 1.0,
                 bezel: 14.0,
                 bend: 0.0,
+                refraction: 0.5,
                 runs_on,
                 ..pane_params(
                     (size, size).into(),
@@ -1135,6 +1256,7 @@ mod tests {
             scale: 1.0,
             bezel: 14.0,
             bend: 0.0,
+            refraction: 0.5,
             ..pane_params(
                 (size, size).into(),
                 (0.0, 0.0),
@@ -1174,11 +1296,11 @@ mod tests {
         let top_right = luma_at(108, 19);
         let bottom_left = luma_at(19, 108);
         assert!(
-            top_left > top_right + 120 && top_left > bottom_left + 120,
+            top_left > top_right + 75 && top_left > bottom_left + 75,
             "top-left bevel arc should sparkle much brighter than off-diagonal arcs: tl={top_left}, br={bottom_right}, tr={top_right}, bl={bottom_left}"
         );
         assert!(
-            bottom_right > top_right + 100 && bottom_right > bottom_left + 100,
+            bottom_right > top_right + 60 && bottom_right > bottom_left + 60,
             "bottom-right bevel arc should catch opposing diagonal highlight: tl={top_left}, br={bottom_right}, tr={top_right}, bl={bottom_left}"
         );
     }
@@ -1202,6 +1324,8 @@ mod tests {
             white: 1.0,
             rimmed: true,
             lens: false,
+            clip: None,
+            normalize_alpha: false,
             behind: None,
         }
         .elements();
@@ -1487,6 +1611,7 @@ mod tests {
             scale: 1.0,
             rimmed: 1.0,
             lens: 1.0,
+            refraction: 0.5,
             ..pane_params(
                 size.into(),
                 (0.0, 0.0),
@@ -1722,6 +1847,7 @@ mod tests {
                 scale: 1.0,
                 bezel: 0.0,
                 bend: 0.0,
+                refraction: 0.5,
                 ..pane_params(
                     (sz, sz).into(),
                     (0.0, 0.0),
@@ -1756,6 +1882,96 @@ mod tests {
         assert!(
             large_lift > small_lift + 10,
             "large glass surface should have a richer rim than a small pill: small={small:?} (lift {small_lift}), large={large:?} (lift {large_lift})"
+        );
+    }
+
+    #[test]
+    fn optical_rim_modulates_with_clarity_and_refraction() {
+        let mut renderer = renderer();
+        let side = 160u32;
+        let bytes = [40u8, 60, 80, 255].repeat((side * side) as usize);
+        let behind = renderer
+            .import_memory(
+                &bytes,
+                u32::from_le_bytes(*b"AB24"),
+                (side, side),
+                side as usize * 4,
+                false,
+            )
+            .expect("backdrop uploads");
+        let shown = crate::gpu::texture(
+            &mut renderer,
+            "rim_mod",
+            (side.cast_signed(), side.cast_signed()),
+        )
+        .expect("dst");
+        let sz = f64::from(side);
+        let sample = |renderer: &mut Renderer, clarity: f32, refraction: f32| -> (u8, u8) {
+            let (bezel, bend) = placed(sz, 24.0, 1.0).bevel(refraction, Bend::Inward);
+            let params = glass::Params {
+                rimmed: 1.0,
+                scale: 1.0,
+                bezel: bezel as f32,
+                bend: bend as f32,
+                refraction,
+                ..pane_params(
+                    (sz, sz).into(),
+                    (0.0, 0.0),
+                    (sz, sz),
+                    ([24.0; 4], 0.0),
+                    Contrast::Dark,
+                    clarity,
+                    1.0,
+                )
+            };
+            crate::scene::pass(renderer, &glass::SHADER, &params, Some(&behind), &shown)
+                .expect("draws");
+            let col = renderer
+                .read(
+                    &shown,
+                    Region {
+                        x: side / 2,
+                        y: 0,
+                        width: 1,
+                        height: 16,
+                    },
+                )
+                .and_then(|r| r.rgba())
+                .expect("reads");
+            let peak = col.chunks(4).take(4).map(|p| p[1]).max().unwrap_or(0);
+            let lip_shoulder = col[2 * 4 + 1];
+            let inner = col[15 * 4 + 1];
+            (
+                peak.saturating_sub(inner),
+                lip_shoulder.saturating_sub(inner),
+            )
+        };
+
+        let (frosted_flat, flat_shoulder) = sample(&mut renderer, 0.0, 0.0);
+        let (balanced, _) = sample(&mut renderer, 0.5, 0.5);
+        let (clear_curved, curved_shoulder) = sample(&mut renderer, 1.0, 1.0);
+        let (frosted_curved, _) = sample(&mut renderer, 0.0, 1.0);
+        let (clear_flat, clear_flat_shoulder) = sample(&mut renderer, 1.0, 0.0);
+
+        assert!(
+            clear_curved > balanced + 15 && balanced > frosted_flat + 10,
+            "rim specular should ramp smoothly with clarity and refraction: c0r0={frosted_flat}, c50r50={balanced}, c100r100={clear_curved}"
+        );
+        assert!(
+            clear_flat > frosted_flat + 8,
+            "clarity must modulate rim specular: c0r0={frosted_flat}, c100r0={clear_flat}"
+        );
+        assert!(
+            frosted_curved > frosted_flat + 6,
+            "refraction must modulate rim specular: c0r0={frosted_flat}, c0r100={frosted_curved}"
+        );
+        assert!(
+            balanced < 105,
+            "default 50%/50% rim lift should stay refined instead of harsh white: lift={balanced}"
+        );
+        assert!(
+            curved_shoulder > clear_flat_shoulder + 2 && flat_shoulder <= 2,
+            "curved bevel Fresnel should roll smoothly past the 1 px hairline while r=0 stays flat: c100r100={curved_shoulder}, c100r0={clear_flat_shoulder}, c0r0={flat_shoulder}"
         );
     }
 }

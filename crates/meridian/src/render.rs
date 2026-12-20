@@ -988,10 +988,20 @@ impl<'a> Painter<'a> {
         // One drawn as a card casts none, as cards do.
         if window.gets_shadow() && pose.round > 0.0 && self.rounded.is_none() {
             // Keep the canvas floor behind this window's own border and shadow
-            // so behind-window glass and gauges read the scene underneath.
-            let floor = crate::canvas::floor_id(window.wl_surface())
-                .and_then(|id| self.elements.iter().rposition(|element| element.id == id))
-                .map(|index| self.elements.remove(index));
+            // so behind-window glass and gauges read the scene underneath, while
+            // leaving `content_floor` right below the canvas' own elements so
+            // intra-window glass excludes border, shadow, and desktop wallpaper.
+            let floor = crate::canvas::floor_ids(window.wl_surface()).and_then(
+                |(floor_id, content_floor_id)| {
+                    let index = self
+                        .elements
+                        .iter()
+                        .rposition(|element| element.id == floor_id)?;
+                    let floor = self.elements[index].clone();
+                    self.elements[index].id = content_floor_id;
+                    Some(floor)
+                },
+            );
             self.border(window, &framing);
             self.shadow(window, &framing);
             if let Some(floor) = floor {

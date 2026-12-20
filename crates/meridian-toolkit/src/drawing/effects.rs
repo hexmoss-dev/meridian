@@ -111,6 +111,8 @@ impl OwnCanvas {
                 rimmed: pane.contrast != meridian_renderer::glass::Contrast::None
                     || pane.frost == 0,
                 lens: pane.frost == 0,
+                clip: pane.clip,
+                normalize_alpha: false,
                 behind: None,
             }
             .elements();

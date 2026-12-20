@@ -365,9 +365,11 @@ pub fn with_canvas<T>(states: &SurfaceData, f: impl FnOnce(&mut Canvas) -> T) ->
     canvas.as_mut().map(f)
 }
 
-pub fn floor_id(surface: &WlSurface) -> Option<crate::scene::Id> {
+pub fn floor_ids(surface: &WlSurface) -> Option<(crate::scene::Id, crate::scene::Id)> {
     with_states(surface, |states| {
-        with_canvas(states, |canvas| canvas.model.floor)
+        with_canvas(states, |canvas| {
+            (canvas.model.floor, canvas.model.content_floor)
+        })
     })
 }
 
