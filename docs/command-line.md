@@ -14,12 +14,13 @@ Commands are a noun and a verb; a bare noun lists or shows.
     meridian window focused             # the focused one
     meridian window pick                # click one, print it
 
-A window is named by its ID, `app:REGEX`, `title:REGEX` or `pid:N`; with
-several matches the most recently focused is taken, and with no name at all,
-the focused window.
+A window is named by its ID, `app:REGEX`, `title:REGEX`, `pid:N` or
+`identifier:ID` (its external toplevel identifier); with several matches the
+most recently focused is taken, and with no name at all, the focused window.
 
     meridian window focus app:foot
     meridian window close title:Downloads
+    meridian window kill                # kills its client forcefully
     meridian window maximize            # toggles; or on, off
     meridian window minimize 42 on
     meridian window fullscreen
