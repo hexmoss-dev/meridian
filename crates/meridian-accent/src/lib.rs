@@ -200,6 +200,25 @@ pub fn icon_tones(color: u32) -> IconTones {
     }
 }
 
+/// The icon tones of `color`'s hue for full-color app icons, with richer
+/// satin chroma that holds against wallpapers and tinted glass while keeping
+/// low-chroma accents restrained.
+pub fn app_icon_tones(color: u32) -> IconTones {
+    let (_, chroma, hue) = Oklab::of(color).lch();
+    let strength = (chroma / 0.12).min(1.0);
+    let tone =
+        |lightness: f32, max_chroma: f32| Oklab::in_gamut(lightness, max_chroma * strength, hue);
+    IconTones {
+        deep: tone(0.46, 0.145),
+        base: tone(0.58, 0.165),
+        light: tone(0.69, 0.140),
+        page: tone(0.92, 0.030),
+        fold: tone(0.81, 0.065),
+        pale: tone(0.94, 0.035),
+        ink: tone(0.33, 0.105),
+    }
+}
+
 /// `color` darkened in Oklab as little as white text on it needs to read
 /// at `contrast` to 1; `color` itself where it already does.
 pub fn under_white(color: u32, contrast: f32) -> u32 {
@@ -661,6 +680,52 @@ mod tests {
             assert!(hue_distance(hue, wanted) < 0.05, "{tone:06x}");
         }
         assert!(Oklab::of(tones.pale).l < 0.97 && Oklab::of(tones.ink).l > 0.3);
+    }
+
+    #[test]
+    fn app_icon_tones_lift_chromatic_accents_while_keeping_slate_restrained() {
+        for preset in &NAMED {
+            let folder = icon_tones(preset.color);
+            let app = app_icon_tones(preset.color);
+            let order = [
+                app.ink, app.deep, app.base, app.light, app.fold, app.page, app.pale,
+            ];
+            let lightness: Vec<f32> = order.iter().map(|&tone| Oklab::of(tone).l).collect();
+            assert!(lightness.is_sorted(), "{}: {lightness:?}", preset.name);
+            assert!(
+                Oklab::of(app.pale).l < 0.97 && Oklab::of(app.ink).l > 0.3,
+                "{}",
+                preset.name
+            );
+
+            let (_, _, wanted_hue) = Oklab::of(preset.color).lch();
+            for tone in [app.deep, app.base, app.light] {
+                let (_, _, hue) = Oklab::of(tone).lch();
+                assert!(
+                    hue_distance(hue, wanted_hue) < 0.05,
+                    "{}: {tone:06x}",
+                    preset.name
+                );
+            }
+
+            let (_, folder_chroma, _) = Oklab::of(folder.base).lch();
+            let (_, app_chroma, _) = Oklab::of(app.base).lch();
+            if preset.name == "slate" {
+                assert!(
+                    app_chroma < 0.045,
+                    "slate base chroma too high: {app_chroma}"
+                );
+            } else {
+                assert!(
+                    app_chroma > folder_chroma * 1.35,
+                    "{}: app chroma {app_chroma} not meaningfully richer than folder {folder_chroma}",
+                    preset.name
+                );
+            }
+        }
+
+        let neutral = app_icon_tones(0x808080);
+        assert!(Oklab::of(neutral.base).lch().1 < 0.005);
     }
 
     #[test]
