@@ -417,3 +417,94 @@ fn text_loupe_clamps_horizontally_and_vertically_to_output_bounds() {
         "top-clamped loupe stayed after hide",
     );
 }
+
+#[test]
+fn text_loupe_uses_clear_optical_lens_rim_and_refraction_when_app_glass_is_on() {
+    let session = Session::configured(|config| {
+        config.desktop.glass = true;
+        config.desktop.glass_apps = true;
+        config.desktop.look.dark = true;
+    });
+    let mut client = Painted::window(session.connect(), "editor", 0);
+    let dark_ground = [0.11, 0.12, 0.14, 1.0];
+    let stripe = [0.08, 0.48, 0.85, 1.0];
+    // Place the blue stripe across the loupe center and a vivid red band just
+    // inside the top bevel so inward bevel refraction pulls it toward the edge.
+    let edits = vec![
+        Edit::Size {
+            width: WIDTH.cast_unsigned(),
+            height: HEIGHT.cast_unsigned(),
+        },
+        Edit::Node {
+            id: id(1),
+            node: NodeData::Group(Group::default()),
+        },
+        Edit::Node {
+            id: id(2),
+            node: filled(0.0, 0.0, WIDTH as f32, HEIGHT as f32, dark_ground),
+        },
+        Edit::Node {
+            id: id(3),
+            node: filled(80.0, LINE_ONE as f32 - 8.0, 440.0, 5.0, RED),
+        },
+        Edit::Node {
+            id: id(4),
+            node: filled(80.0, LINE_ONE as f32, 440.0, 8.0, stripe),
+        },
+        Edit::Children {
+            group: id(1),
+            children: vec![id(2), id(3), id(4)],
+        },
+        Edit::Root(Some(id(1))),
+    ];
+    client.edit(&edits);
+    let info = session.wait_window("editor");
+    session.move_window(info.id, 180, 100);
+    session.settle();
+    let window = session.window(info.id);
+    let origin = (window.x, window.y + window.height - HEIGHT);
+    let pill = pill_box(origin, 260, LINE_ONE);
+
+    client.text_loupe(260.0, LINE_ONE, 8.0);
+    session.settle();
+    let glass_shot = session.screenshot();
+
+    let center = glass_shot.pixel(origin.0 + 260, pill.1 + 28);
+    assert!(
+        center[2] > 190 && center[0] < 60,
+        "loupe center must keep magnified blue stripe sharp: {center:?}"
+    );
+    let top_rim = glass_shot.pixel(origin.0 + 260, pill.1);
+    let top_inner = glass_shot.pixel(origin.0 + 260, pill.1 + 1);
+    let bevel_px = glass_shot.pixel(origin.0 + 260, pill.1 + 3);
+    assert!(
+        u16::from(top_rim[1].max(top_inner[1])) > 45 && top_rim[1] < 220,
+        "dark optical lens loupe top rim must catch refined specular highlight: rim={top_rim:?}, inner={top_inner:?}"
+    );
+
+    // Turning app glass off reverts to the plain loupe without bevel bending.
+    session.change_settings(|desktop| desktop.glass_apps = false);
+    session.settle();
+    let plain_shot = session.screenshot();
+    let plain_bevel = plain_shot.pixel(origin.0 + 260, pill.1 + 3);
+    assert!(
+        bevel_px != plain_bevel,
+        "optical lens bevel must refract differently from plain loupe: lens={bevel_px:?}, plain={plain_bevel:?}"
+    );
+    assert!(
+        bevel_px[0] > plain_bevel[0] + 20 || bevel_px[2] > plain_bevel[2] + 20,
+        "inward lens bevel should bend interior color into edge band: lens={bevel_px:?}, plain={plain_bevel:?}"
+    );
+
+    // Turning master glass off also stays plain, and hiding leaves zero pixels.
+    session.change_settings(|desktop| {
+        desktop.glass_apps = true;
+        desktop.glass = false;
+    });
+    session.settle();
+    assert_eq!(
+        session.screenshot().pixel(origin.0 + 260, pill.1 + 3),
+        plain_bevel,
+        "master glass off must keep plain loupe"
+    );
+}

@@ -1054,6 +1054,10 @@ impl Gpu {
                 (output_area(output).loc, scale),
                 target,
                 &shell.desktop.look,
+                shell
+                    .desktop
+                    .app_glass()
+                    .then_some(shell.desktop.glass_optics),
             )
         {
             // Under the cursor, over all else.
