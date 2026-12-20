@@ -56,7 +56,9 @@ ring {{#include values.txt:switch-ring}} wide, and a small dim knob,
 {{#include values.txt:switch-knob-off}} across, sits at its start. On, the
 track fills with the accent and the knob turns white and grows to
 {{#include values.txt:switch-knob-on}}, nearly the track's height, as it
-slides to the end on the swift spring. The knob casts no shadow.
+slides to the end on the swift spring. The knob casts no shadow and stays solid
+at rest; while pressed, dragged or toggling with App Glass on, it briefly lifts
+into a clear refractive optical lens.
 
 A switch nearly always sits at the end of a row whose title names what it
 turns on. Pressing anywhere on the row flips it, so the whole row is the
@@ -84,10 +86,12 @@ a faint track {{#include values.txt:slider-track}} thick with a knob
 on it, {{#include values.txt:slider-knob}} across and ringed so that it
 shows on a light page, in a slider {{#include values.txt:slider}} tall. The
 accent fills the track from its start to the knob, whose edge reaches the
-slider's ends at either end of the range. The knob grows
-{{#include values.txt:slider-held}} while it is held and follows the finger
-or the pointer at once, so it never trails behind its fill. A finger or the
-pointer landing anywhere on the slider sets it there, and moving slides it.
+slider's ends at either end of the range. The knob stays solid at rest; while
+held or dragged it grows {{#include values.txt:slider-held}}, lifts into a
+clear refractive optical lens when App Glass is on so the track shows through
+it, and follows the finger or the pointer at once so it never trails behind its
+fill. A finger or the pointer landing anywhere on the slider sets it there, and
+moving slides it.
 
 Three sliders are made for their purpose:
 
@@ -200,11 +204,13 @@ that one and opens nothing.
 ## Toggle groups
 
 A toggle group is a few choices side by side in a faint pill, the
-chosen one raised on a card, as the light or the dark style. Each toggle is at least
-{{#include values.txt:toggle}} wide and tall; the group is
+chosen one raised on a solid card at rest, as the light or the dark style. Each
+toggle is at least {{#include values.txt:toggle}} wide and tall; the group is
 {{#include values.txt:toggle-radius}} round and keeps
-{{#include values.txt:toggle-room}} round its toggles. A toggle showing a
-symbol has a tooltip naming it.
+{{#include values.txt:toggle-room}} round its toggles. Pressing or dragging
+across segments with App Glass on lifts the selection indicator into a clear
+refractive optical blob that settles back to solid on release. A toggle showing
+a symbol has a tooltip naming it.
 
 ## Avatars
 
@@ -217,7 +223,8 @@ their name picks, so the same person always has the same color:
 ## Tooltips
 
 A tooltip names what a control does, in a few words on a floating pill
-{{#include values.txt:tooltip}} tall, the words
+{{#include values.txt:tooltip}} tall (frosted App Glass when enabled, or the
+sidebar's shade with a 1 px rim when off), the words
 {{#include values.txt:tooltip-sides}} inside its ends. It shows once the pointer has rested on
 the control for {{#include values.txt:tooltip-wait}}, and goes when the
 control is pressed. Only the pointer rests on a control, so a finger never

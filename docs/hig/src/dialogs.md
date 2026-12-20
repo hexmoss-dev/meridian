@@ -3,7 +3,7 @@
 ## Dialogs
 
 A dialog asks for something the page cannot hold: a few fields to fill in,
-a choice that needs room, a set of preferences. It is a sheet in the
+a choice that needs room, a set of preferences. It is an opaque sheet in the
 window's own color, {{#include values.txt:sheet-radius}} round, over the
 window shaded under it. The shade takes presses meant for what is under it,
 so nothing behind a dialog is changed by accident.

@@ -95,10 +95,12 @@ Under Desktop Surfaces on the Appearance page:
 
 Under Surfaces on the Appearance page, opaque surfaces (windows, sidebars,
 cards and menus) are tinted slightly with the accent by default at 50%
-strength, soft surface shadows are off by default, and **Floating Sidebar**
-(on by default) floats sidebars inset from the window edges with rounded
-corners. Turning Floating Sidebar off docks sidebars flush full-height
-against the window edge with a 1 px inner divider.
+strength, soft surface shadows are off by default, and **Floating Panels**
+(on by default) floats sidebars inset from window edges and keeps toolbar pills
+floating over full-bleed scrolling content. Turning Floating Panels off docks
+sidebars flush full-height against the window edge with a 1 px inner divider
+and frames scrolled pages with a full-width top header band and 1 px bottom
+hairline.
 
 ## Windows
 

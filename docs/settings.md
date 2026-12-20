@@ -108,7 +108,7 @@ other defaults in `/etc/meridian/GROUP.toml` and fix values for everyone in
 
 The groups in files so far are `appearance` (the light or dark style and
 its schedule, the accent, the shell kept dark, corner size, simple corners,
-density, submenus, and floating or flush docked sidebars), `control-center` (the tiles and their
+density, submenus, and floating or docked panels and toolbars), `control-center` (the tiles and their
 sizes, rows a page, custom tiles), `device` (the kind of device,
 double tap to wake, the bottom edge's gestures, Num Lock at start),
 `displays` (the setup kept for

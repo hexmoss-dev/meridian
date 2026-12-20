@@ -1,20 +1,35 @@
 # Glass and depth
 
-Glass belongs to the shell: the panel, the dock, the Control Center, Search,
-notifications and the shell's menus. It blurs what is behind it, lays a thin
-tint over that and has a faint rim inside its edge. Apps are not glass: a
-window, its menus and its dialogs are opaque and told apart by shade
-([Color](color.md)). On a page the blur showed little but the page's own
-color, and each piece of glass was one more blur to draw again every frame
-it changed.
+Glass is Meridian's shared material for the shell (the panel, the dock, the
+Control Center, Search, notifications and system menus) and for floating
+controls and overlays inside apps. It blurs what is behind it, lays a thin tint
+over that and draws an optical rim along every free edge.
 
-A question asked on an app's behalf, such as whether it may use the camera
-or share the screen, belongs to that app and is opaque as its dialogs are.
-The password asked for a system task is the shell's own and stays on glass
-over the dimmed desktop.
+Inside apps, glass is controlled by two settings under Appearance (both gated
+by the master Glass switch):
 
-Glass can be turned off in Settings. Each part of the shell then falls back
-to a solid card of the same shape.
+- **App Glass** (on by default) puts frosted glass behind floating controls and
+  overlays: menus, dropdown popovers, tooltips, floating top and bottom toolbar
+  capsules, selection action pills, touch text-selection action bars, search
+  bars, toasts, floating banners, narrow overlay drawers, and the docked top
+  header band once a page scrolls with Floating Panels turned off. While
+  actively pressed or dragged, sliders, switches, segmented toggle groups, tab
+  indicators and the touch text loupe lift into a clear refractive optical lens
+  with zero blur cost at rest.
+- **Translucent Sidebars** (off by default) lets wide docked and floating
+  sidebars blur the desktop behind the window while the page stays opaque. By
+  default, wide sidebars stay solid tinted surfaces ([Color](color.md)).
+
+Static content inside an app stays opaque: page backgrounds, cards and card
+lists, form lists, drag-and-drop preview pills, and modal dialogs. A question
+asked on an app's behalf, such as whether it may use the camera or share the
+screen, belongs to that app and stays opaque as its dialogs are. The password
+asked for a system task belongs to the shell and stays on glass over the dimmed
+desktop.
+
+Turning off Glass in Settings reverts every shell and app surface to a solid
+card of the same shape with no GPU blur passes. Turning off App Glass alone
+keeps the shell on glass while making app floating chrome and overlays solid.
 
 ## Tiers
 
@@ -77,7 +92,7 @@ shadows are off by default and can be enabled in Settings. When enabled in an
 app, overlays and what floats over a page cast them: a dialog the dialogs'
 shadow; a menu, a popover, a tooltip, a toast, a pill or bar over a page and a
 floating sidebar docked beside it the bars'; and a sidebar floating over a
-narrow window the cards'. When Floating Sidebar is off, a docked sidebar sits
+narrow window the cards'. When Floating Panels is off, a docked sidebar sits
 flush against the window edge separated from the page by a 1 px hairline
 divider without a drop shadow, and still casts the cards' shadow when shown
 over a narrow window. The shell's glass casts the rest:

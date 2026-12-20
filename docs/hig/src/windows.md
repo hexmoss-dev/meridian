@@ -22,13 +22,14 @@ document. Its toolbar holds, from start to end:
 The title stays in the middle of the toolbar while the buttons at its ends
 leave it room, and is cut short where they do not.
 
-The toolbar has no ground of its own: its parts float over the page as
-pills, {{#include values.txt:capsule}} tall, in the shade of a sidebar
-and casting the bars' shadow, so every part reads as the same kind of
-thing. Back and Forward share one pill, Up has its own beside them where
-the page has a parent (going up is not a step through history), the title
-or a path has its own, the page's actions share one, and the window menu
-has its own. The window's own buttons are
+The toolbar has no ground of its own while a page sits at its top: its parts
+float over the page as pills, {{#include values.txt:capsule}} tall, backed by
+frosted glass when App Glass is on (or the sidebar's shade with a 1 px rim when
+off) and casting the bars' shadow when surface shadows are enabled, so every
+part reads as the same kind of thing. Back and Forward share one pill, Up has
+its own beside them where the page has a parent (going up is not a step through
+history), the title or a path has its own, the page's actions share one, and
+the window menu has its own. The window's own buttons are
 the one part off a pill: small circles (Close alone by default, with minimize
 and maximize optional in Settings), the same on the toolbar as on a panel's
 top row, where a pill in the panel's own shade would barely show.
@@ -54,13 +55,18 @@ also moves to that floating bottom bar whenever the window is narrower than
 window is wide and has room. No pill is ever narrower than it is tall, as a
 pill holding one button is.
 
-A page that scrolls starts its content clear of the toolbar. Scrolled up,
-the content fades out over the last {{#include values.txt:scroll-fade}} before
-the toolbar and is not drawn under it, so the pills always stand on the
-window's color and nothing reads through between them. A section's header
-can stay pinned under the toolbar while
-its rows are still in sight. Each page keeps where it was
-scrolled to.
+A page that scrolls starts its content clear of the toolbar, with no header
+strip or divider line while it rests at its top. With Floating Panels on (the
+default), no top header strip or hairline appears as the page scrolls: content
+flows sharp and full-bleed all the way up behind the floating toolbar pills,
+which keep their frosted glass over the scrolled content. When Floating Panels
+is turned off in Settings, scrolling brings up a full-width docked top header
+band with a crisp 1 px bottom hairline: frosted glass blurring scrolled content
+behind it when App Glass is on (with toolbar capsules flattened to raised inset
+pills so they never double-frost), or an opaque window-surface strip when App
+Glass is off. Scrolled content clips crisply with no fade smudge in either
+mode. A section's header can stay pinned under the toolbar while its rows are
+still in sight. Each page keeps where it was scrolled to.
 
 A scrollbar lies over the content along its edge and takes no room from
 it. It shows while the content scrolls and while the pointer is near it,
@@ -92,12 +98,15 @@ again.
 An app with a few areas, as Settings has its pages, shows them in a
 **sidebar**. An app whose content is a list of things, as conversations or
 contacts, shows the list in a **list panel**, and what is open from it beside
-it. By default, either stands at the window's side as a panel
+it. By default, either stands at the window's side as a solid panel
 {{#include values.txt:panel-radius}} round, floating
 {{#include values.txt:panel-inset}} in from the window's edges. When
-Floating Sidebar is turned off in Settings, panels dock flush full-height
+Floating Panels is turned off in Settings, panels dock flush full-height
 against the window edge with square inner corners and a 1 px hairline divider
-along the inner edge:
+along the inner edge, and scrolled pages gain a docked top header band with a
+1 px bottom hairline. When Translucent Sidebars is enabled in Settings, wide
+docked and floating panels blur the desktop behind the window while the page
+beside them stays opaque:
 
 {{#include values.txt:panel-widths}}
 
@@ -142,9 +151,10 @@ the page or fits again. While a window is being resized, a sidebar already
 on its way keeps sliding to its new target instead of jumping there.
 
 A sidebar floating over the page shades the page under it, the shade fading
-with it. While floating, the panel is modal so clicks, tab focus, and
-keyboard shortcuts stay inside it instead of reaching the page underneath.
-A press on the shade, or Escape, puts the sidebar away.
+with it, and uses frosted App Glass when App Glass is on. While floating, the
+panel is modal so clicks, tab focus, and keyboard shortcuts stay inside it
+instead of reaching the page underneath. A press on the shade, or Escape, puts
+the sidebar away.
 
 ## The info sidebar
 
@@ -175,10 +185,11 @@ toolbar view switcher runs out of room, primary navigation moves to the bottom
 of the page as floating pills {{#include values.txt:bottom-bar-inset}} above
 the bottom edge. Apps may use a single centered floating capsule, separate
 floating pills for distinct roles, or a hybrid pairing a navigation capsule
-with a detached search or action pill. Scrolled content clears the bar and
-fades out over {{#include values.txt:scroll-fade}} before reaching it, active
-toasts lift above it, and a selection action pill temporarily takes its place
-while items are selected.
+with a detached search or action pill. Scrolled content flows full-bleed behind
+the floating bottom controls with crisp scroll edges while keeping enough
+bottom scroll clearance for the last item and keyboard focus to clear the bar.
+Active toasts lift above it, and a selection action pill temporarily takes its
+place while items are selected.
 
 Documents open side by side are tabs along the top, each on a capsule of
 its own as tall as the path's, {{#include values.txt:tabs-spacing}} apart.
