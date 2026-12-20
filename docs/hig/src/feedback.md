@@ -28,7 +28,8 @@ toast state on the app.
 A banner tells of a state that lasts, such as being offline or a setting
 that keeps something from working. It stays above the page's content for as
 long as what it tells is so, as a pill
-{{#include values.txt:banner}} tall tinted with the accent, and it can carry
+{{#include values.txt:banner}} tall tinted with its tone (backed by frosted
+App Glass when enabled, or a flat tonal tint when off), and it can carry
 a button that does something about it: Connect, Turn On.
 
 ## Progress

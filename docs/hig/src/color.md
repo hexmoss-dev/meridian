@@ -44,13 +44,15 @@ filled with a signal color.
 
 Parts are told apart by shade. Rows sit on the window's ground; the sidebar
 is a shade apart from it, and raised parts are lighter. A dialog opens over
-the rest as an overlay: opaque, with a hairline round it and a shadow.
-Menus, popovers, tooltips and toasts float as the toolbar's pills do, in the
-sidebar's shade with a hairline round them and the bars' shadow, so what
-floats over a page reads as one kind of thing. A sidebar docked beside the
-page floats inset from the window's edges and casts the bars' shadow too;
-floating over a narrow window, it casts the cards'. The
-grays carry a trace of the accent's hue, so they lean its way.
+the rest as an opaque sheet in the window's ground with a shadow when surface
+shadows are on. Menus, popovers, tooltips, toasts and toolbar pills float over
+a page on frosted glass when App Glass is on ([Glass and depth](glass.md)),
+falling back to the sidebar's shade with a hairline round them when App Glass
+is off, so what floats over a page reads as one kind of thing. A wide sidebar
+docked beside the page stays solid by default (or blurs the desktop behind the
+window when Translucent Sidebars is enabled) and floats inset from the window's
+edges; floating over a narrow window, it uses frosted App Glass when enabled.
+The grays carry a trace of the accent's hue, so they lean its way.
 
 These surfaces are tinted further with the accent by default at 50% strength
 (configurable or turned off in Settings, apart from the glass's own tint): the
