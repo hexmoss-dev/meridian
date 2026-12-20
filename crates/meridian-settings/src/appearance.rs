@@ -1008,14 +1008,6 @@ impl Appearance {
                 tr!("app-glass"),
                 tr!("floating-controls-and-overlays-in-apps-use-glass"),
             ));
-            if glass.apps {
-                rows.push(config::switch::<groups::Glass>(
-                    |glass| &mut glass.sidebar_glass,
-                    "glass-sidebar",
-                    tr!("translucent-sidebars"),
-                    tr!("blur-the-desktop-behind-wide-app-sidebars"),
-                ));
-            }
         }
         rows.extend([
             dimmed(
@@ -1622,7 +1614,7 @@ mod tests {
     }
 
     #[test]
-    fn glass_section_gates_app_glass_and_translucent_sidebars_rows() {
+    fn glass_section_gates_app_glass_and_hides_translucent_sidebars() {
         use meridian_config::groups;
         use meridian_toolkit::{App, Body, Context, Page, Widget};
 
@@ -1660,7 +1652,7 @@ mod tests {
             ..groups::Glass::default()
         });
         assert!(app.shows("App Glass"));
-        assert!(app.shows("Translucent Sidebars"));
+        assert!(!app.shows("Translucent Sidebars"));
 
         app.send(groups::Glass {
             enabled: false,
