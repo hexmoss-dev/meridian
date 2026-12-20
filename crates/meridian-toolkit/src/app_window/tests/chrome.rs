@@ -2878,3 +2878,53 @@ fn scrolled_top_header_band_follows_floating_sidebar_and_scroll_state() {
             .clip_top
     );
 }
+
+#[test]
+fn page_scrolled_skips_view_rebuild_while_floating_sidebar_is_active() {
+    use meridian_style::{Choices, Style};
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let messages: Rc<RefCell<Vec<AppWindowMessage>>> = Rc::new(RefCell::new(Vec::new()));
+    let push = Rc::clone(&messages);
+    let run: Rc<dyn Fn(AppWindowMessage)> = Rc::new(move |msg| push.borrow_mut().push(msg));
+    let mut win = AppWindow::on_run(None, About::default(), &run);
+    win.update(AppWindowMessage::Sized(700.0, 600.0));
+    win.set_floating_sidebar(true);
+
+    let floating_on = Style::new(Choices {
+        app: true,
+        glass: true,
+        glass_apps: true,
+        floating_sidebar: true,
+        ..Choices::default()
+    });
+    let docked_on = Style::new(Choices {
+        app: true,
+        glass: true,
+        glass_apps: true,
+        floating_sidebar: false,
+        ..Choices::default()
+    });
+
+    let mut at_top = draw_scrolled_header_page(&win, &run, &floating_on);
+    let scrolled = find_scroll_mut(&mut at_top).expect("page scroll");
+    scrolled.offset = 48.0;
+    at_top.tell_laid_out(&mut Vec::new());
+    let drained: Vec<_> = messages.borrow_mut().drain(..).collect();
+    assert!(!drained.is_empty(), "scroll past top should report state");
+    let changed = drained
+        .into_iter()
+        .fold(false, |acc, msg| acc | win.update_changed(msg));
+    assert!(
+        !changed,
+        "floating mode shows no scrolled header band, so crossing top must not trigger a rebuild"
+    );
+
+    // State is still recorded if floating mode is turned off later.
+    win.set_floating_sidebar(false);
+    let docked = draw_scrolled_header_page(&win, &run, &docked_on);
+    assert!(
+        find_key(&docked, Key::of("scrolled-header-band")).is_some(),
+        "docked header band must appear once floating mode is disabled"
+    );
+}

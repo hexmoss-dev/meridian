@@ -846,3 +846,62 @@ fn glass_builders_forward_clear_lens_at_edge_and_behind_window_to_canvas_edits()
     assert!((floating.opacity - 0.85).abs() < 1e-6);
     assert!((floating.fade - 6.0).abs() < 1e-6);
 }
+
+#[test]
+fn rounded_clipped_glass_casts_glass_outside_cut_group_without_shadow() {
+    use meridian_style::Tier;
+
+    let style = Style::new(meridian_style::Choices {
+        shadows: false,
+        ..meridian_style::Choices::default()
+    });
+    let floating: View<()> = crate::column![label("Sidebar").key(1)]
+        .radius(12.0)
+        .clip()
+        .glass(Glass::for_sidebar(&style, Tier::Bar, [false; 4]))
+        .background([0.1, 0.1, 0.1, 0.2])
+        .into();
+    let mut canvas = Canvas::new(floating);
+    let edits = canvas.draw(None);
+    assert_eq!(
+        root_children(&canvas, &edits),
+        ["glass", "rectangle", "group"]
+    );
+    let clip_of = |of: NodeId| {
+        edits
+            .iter()
+            .find_map(|edit| match edit {
+                Edit::Node {
+                    id,
+                    node: NodeData::Group(group),
+                } if *id == of => Some(group.clip),
+                _ => None,
+            })
+            .expect("group node")
+    };
+    let root = canvas.root.sent.group.as_ref().expect("drawn").0;
+    assert!(
+        clip_of(root).is_none(),
+        "glass must sit outside the rounded cut group so inner tiles stay cacheable"
+    );
+    let inner = canvas.root.sent.cut.as_ref().expect("cut group").0;
+    let scaled = 12.0 * meridian_style::Choices::default().corner_scale;
+    assert!(clip_of(inner).is_some_and(|clip| clip.radii == [scaled; 4]));
+    assert_eq!(
+        canvas.root.sent.cut_children,
+        [group_of(&canvas.root.children[0])]
+    );
+
+    // Square clipped glass (docked sidebar) needs no separate cut group.
+    let docked: View<()> = crate::column![label("Docked").key(1)]
+        .clip()
+        .glass(Glass::for_sidebar(&style, Tier::Bar, [true; 4]))
+        .background([0.1, 0.1, 0.1, 0.2])
+        .into();
+    let mut docked_canvas = Canvas::new(docked);
+    let _ = docked_canvas.draw(None);
+    assert!(
+        docked_canvas.root.sent.cut.is_none(),
+        "square clipped glass should stay in its own group without an extra cut layer"
+    );
+}

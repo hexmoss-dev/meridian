@@ -236,8 +236,14 @@ pub(super) fn cuts<M>(node: &Node<M>) -> bool {
 }
 
 pub(super) fn casts_out<M>(node: &Node<M>) -> bool {
+    let rounded_glass = node.look.glass.is_some()
+        && node
+            .look
+            .drawn_radii(node.place.width, node.place.height)
+            .iter()
+            .any(|&radius| radius > 0.0);
     node.look.clip
-        && node.look.box_shadow.is_some_and(|shadow| !shadow.inset)
+        && (node.look.box_shadow.is_some_and(|shadow| !shadow.inset) || rounded_glass)
         && !matches!(
             node.shown,
             Shown::Scroll(_) | Shown::Entry(_) | Shown::CodeEditor(_) | Shown::Marquee(_)
