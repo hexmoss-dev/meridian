@@ -183,20 +183,20 @@ pub struct IconTones {
 }
 
 /// The icon tones of `color`'s hue, each at its lightness in Oklab with a
-/// calm satin chroma scaled from `color`'s chroma.
+/// mid-rich satin chroma scaled from `color`'s chroma.
 pub fn icon_tones(color: u32) -> IconTones {
     let (_, chroma, hue) = Oklab::of(color).lch();
     let strength = (chroma / 0.11).min(0.94);
     let tone =
         |lightness: f32, max_chroma: f32| Oklab::in_gamut(lightness, max_chroma * strength, hue);
     IconTones {
-        deep: tone(0.49, 0.068),
-        base: tone(0.60, 0.078),
-        light: tone(0.71, 0.064),
-        page: tone(0.90, 0.017),
-        fold: tone(0.80, 0.034),
-        pale: tone(0.91, 0.022),
-        ink: tone(0.36, 0.054),
+        deep: tone(0.47, 0.105),
+        base: tone(0.59, 0.122),
+        light: tone(0.70, 0.100),
+        page: tone(0.91, 0.020),
+        fold: tone(0.80, 0.044),
+        pale: tone(0.92, 0.026),
+        ink: tone(0.34, 0.075),
     }
 }
 
@@ -659,10 +659,7 @@ mod tests {
         assert!(hue_distance(slate, wanted) < 0.05);
     }
 
-    #[test]
-    fn an_icon_s_tones_keep_its_hue_from_deep_to_pale() {
-        let teal = named("teal");
-        let tones = icon_tones(teal);
+    fn assert_tone_ramp(tones: IconTones, source: u32, label: &str) {
         let order = [
             tones.ink,
             tones.deep,
@@ -673,13 +670,48 @@ mod tests {
             tones.pale,
         ];
         let lightness: Vec<f32> = order.iter().map(|&tone| Oklab::of(tone).l).collect();
-        assert!(lightness.is_sorted(), "{lightness:?}");
-        let (_, _, wanted) = Oklab::of(teal).lch();
-        for tone in [tones.deep, tones.base, tones.page] {
+        assert!(lightness.is_sorted(), "{label}: {lightness:?}");
+        assert!(
+            Oklab::of(tones.pale).l < 0.97 && Oklab::of(tones.ink).l > 0.3,
+            "{label}"
+        );
+        let (_, _, wanted) = Oklab::of(source).lch();
+        for tone in [tones.deep, tones.base, tones.light] {
             let (_, _, hue) = Oklab::of(tone).lch();
-            assert!(hue_distance(hue, wanted) < 0.05, "{tone:06x}");
+            assert!(hue_distance(hue, wanted) < 0.05, "{label}: {tone:06x}");
         }
-        assert!(Oklab::of(tones.pale).l < 0.97 && Oklab::of(tones.ink).l > 0.3);
+    }
+
+    #[test]
+    fn an_icon_s_tones_keep_its_hue_from_deep_to_pale() {
+        for preset in &NAMED {
+            let tones = icon_tones(preset.color);
+            assert_tone_ramp(tones, preset.color, preset.name);
+            let (_, base_chroma, _) = Oklab::of(tones.base).lch();
+            if preset.name == "slate" {
+                assert!(
+                    base_chroma < 0.035,
+                    "slate folder base chroma too high: {base_chroma}"
+                );
+            } else {
+                assert!(
+                    base_chroma > 0.085,
+                    "{}: folder base chroma too washed out: {base_chroma}",
+                    preset.name
+                );
+            }
+        }
+
+        for wallpaper in [0xd6362f_u32, 0x1aa6b7, 0xd4a017] {
+            assert_tone_ramp(
+                icon_tones(wallpaper),
+                wallpaper,
+                &format!("{wallpaper:06x}"),
+            );
+        }
+
+        let neutral = icon_tones(0x808080);
+        assert!(Oklab::of(neutral.base).lch().1 < 0.005);
     }
 
     #[test]
@@ -687,38 +719,26 @@ mod tests {
         for preset in &NAMED {
             let folder = icon_tones(preset.color);
             let app = app_icon_tones(preset.color);
-            let order = [
-                app.ink, app.deep, app.base, app.light, app.fold, app.page, app.pale,
-            ];
-            let lightness: Vec<f32> = order.iter().map(|&tone| Oklab::of(tone).l).collect();
-            assert!(lightness.is_sorted(), "{}: {lightness:?}", preset.name);
-            assert!(
-                Oklab::of(app.pale).l < 0.97 && Oklab::of(app.ink).l > 0.3,
-                "{}",
-                preset.name
-            );
-
-            let (_, _, wanted_hue) = Oklab::of(preset.color).lch();
-            for tone in [app.deep, app.base, app.light] {
-                let (_, _, hue) = Oklab::of(tone).lch();
-                assert!(
-                    hue_distance(hue, wanted_hue) < 0.05,
-                    "{}: {tone:06x}",
-                    preset.name
-                );
-            }
+            assert_tone_ramp(app, preset.color, preset.name);
 
             let (_, folder_chroma, _) = Oklab::of(folder.base).lch();
             let (_, app_chroma, _) = Oklab::of(app.base).lch();
+            let (_, folder_light_chroma, _) = Oklab::of(folder.light).lch();
+            let (_, app_light_chroma, _) = Oklab::of(app.light).lch();
             if preset.name == "slate" {
                 assert!(
-                    app_chroma < 0.045,
-                    "slate base chroma too high: {app_chroma}"
+                    folder_chroma < app_chroma && app_chroma < 0.045,
+                    "slate chroma out of bounds: folder={folder_chroma}, app={app_chroma}"
                 );
             } else {
                 assert!(
-                    app_chroma > folder_chroma * 1.35,
-                    "{}: app chroma {app_chroma} not meaningfully richer than folder {folder_chroma}",
+                    app_chroma > folder_chroma,
+                    "{}: app base chroma {app_chroma} not richer than folder {folder_chroma}",
+                    preset.name
+                );
+                assert!(
+                    app_light_chroma > folder_light_chroma * 1.25,
+                    "{}: app light chroma {app_light_chroma} not clearly richer than folder {folder_light_chroma}",
                     preset.name
                 );
             }
