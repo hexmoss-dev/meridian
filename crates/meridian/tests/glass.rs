@@ -928,3 +928,35 @@ fn clarity_range_preserves_vivid_hues_and_opens_crystal_transmission() {
         "clarity range should increase luminous transmission: tinted={tinted:02x?}, balanced={balanced:02x?}, crystal={crystal:02x?}"
     );
 }
+
+#[test]
+fn cross_polarity_glass_remains_readable_at_full_clarity() {
+    let cases = [
+        ("teal", 0x0D_5661, Contrast::Light, [0x10u8, 0x12, 0x16]),
+        ("black", 0x00_0000, Contrast::Light, [0x10u8, 0x12, 0x16]),
+        ("white", 0xFF_FFFF, Contrast::Dark, [0xFFu8, 0xFF, 0xFF]),
+    ];
+    for (name, bg, contrast, ink) in cases {
+        let session =
+            Session::configured(|config| config.output_size = Some(Size::from((800, 500))));
+        session.change_settings(|desktop| desktop.glass_optics.clarity = 1.0);
+        let (_client, window) = session.open_window(
+            Solid::new(name, bg)
+                .decorations(Decorations::Client)
+                .size(800, 500),
+        );
+        session.move_window(window.id, 0, 0);
+        let mut painted = Painted::at_top_left(session.connect(), (800, 500));
+        pane(&mut painted, (250.0, 150.0), [30.0; 4], contrast);
+        session.settle();
+        let px = session.screenshot().pixel(400, 250);
+        let cr = meridian_accent::contrast_ratio(
+            ink.map(|ch| f32::from(ch) / 255.0),
+            px.map(|ch| f32::from(ch) / 255.0),
+        );
+        assert!(
+            cr >= 4.5,
+            "{name} under {contrast:?} at clarity=1.0 failed WCAG AA: {px:02x?} ({cr:.2}:1)"
+        );
+    }
+}

@@ -59,20 +59,23 @@ const float LIGHT_CHROMA_FROSTED = 1.14;
 const float LIGHT_CHROMA_CLEAR = 1.24;
 const float BEVEL_SATURATION = 1.48;
 // Dark glass attenuates smoothly like luminous optical glass and rolls off
-// bright highlights along a clarity-weighted ceiling: tinted (0%) and default
-// (50%) keep white text comfortably legible while vivid hues stay rich, and
-// crystal clear (100%) opens transmission up to true clear glass.
+// bright highlights along a clarity-weighted ceiling: 0% keeps primary and
+// muted text comfortably above 4.5:1, 50% balances airy transmission with
+// crisp readability, and 100% opens to the clearest ceiling that still keeps
+// white text above WCAG AA (4.5:1) over pure white while letting dark and
+// vivid backdrops pass straight through.
 const float BRIGHTEST_UNDER_DARK = 0.32;
-const float BRIGHTEST_UNDER_CLEAR_DARK = 0.68;
+const float BRIGHTEST_UNDER_CLEAR_DARK = 0.455;
 const float DARK_GAIN = 1.04;
 const float DARK_CLEAR_GAIN = 1.10;
 const float DARKEST_UNDER_DARK = 0.050;
 const float DARKEST_UNDER_CLEAR_DARK = 0.010;
 // Light glass works in perceptual space: a smooth polynomial max lifts dark
-// backdrops to a luminous translucent frost floor at 0%-50% clarity while
-// preserving chroma transmission, then relaxes at 100% into clear crystal.
+// backdrops to a luminous translucent pearl floor that preserves chroma and
+// keeps dark text above WCAG AA (4.5:1) even at 100% clarity while staying
+// virtually clear on bright same-polarity backdrops.
 const float LIGHT_DARK_VEIL = 0.80;
-const float LIGHT_DARK_CLEAR_VEIL = 0.32;
+const float LIGHT_DARK_CLEAR_VEIL = 0.53;
 const float LIGHT_BRIGHT_VEIL = 0.10;
 const float LIGHT_BRIGHT_CLEAR_VEIL = 0.01;
 const float LIGHT_FLOOR_SLOPE = 0.10;
@@ -105,9 +108,9 @@ vec4 at(vec2 pixel) {
 vec3 through_light_glass(vec3 color, float bevel_edge, vec3 luma) {
     vec3 enc = pow(clamp(color, 0.0, 1.0), vec3(1.0 / 2.2));
     float el = dot(enc, luma);
-    float clarity_curve = clarity * (0.28 + 0.72 * clarity);
-    float floor_l = mix(LIGHT_DARK_VEIL, LIGHT_DARK_CLEAR_VEIL, clarity_curve);
-    float bright_veil = mix(LIGHT_BRIGHT_VEIL, LIGHT_BRIGHT_CLEAR_VEIL, clarity_curve);
+    float bright_curve_t = clarity * (0.28 + 0.72 * clarity);
+    float floor_l = mix(LIGHT_DARK_VEIL, LIGHT_DARK_CLEAR_VEIL, clarity);
+    float bright_veil = mix(LIGHT_BRIGHT_VEIL, LIGHT_BRIGHT_CLEAR_VEIL, bright_curve_t);
     float floor_curve = floor_l + LIGHT_FLOOR_SLOPE * el;
     float bright_curve = mix(el, 1.0, bright_veil);
     float h = max(LIGHT_KNEE - abs(floor_curve - bright_curve), 0.0) / LIGHT_KNEE;
@@ -145,8 +148,7 @@ vec3 through_dark_glass(vec3 color, float bevel_edge, vec3 luma) {
         saturation = min(saturation, max(1.0, (grey - 0.5 * least) / (grey - least)));
     color = max(grey + saturation * (color - grey), 0.0);
     float luminance = max(dot(color, luma), 0.0);
-    float clarity_curve = clarity * (0.32 + 0.68 * clarity);
-    float ceil_enc = mix(BRIGHTEST_UNDER_DARK, BRIGHTEST_UNDER_CLEAR_DARK, clarity_curve);
+    float ceil_enc = mix(BRIGHTEST_UNDER_DARK, BRIGHTEST_UNDER_CLEAR_DARK, clarity);
     float ceil_lin = pow(ceil_enc, 2.2);
     float gain = mix(DARK_GAIN, DARK_CLEAR_GAIN, clarity);
     float floor_enc = mix(DARKEST_UNDER_DARK, DARKEST_UNDER_CLEAR_DARK, clarity);
@@ -260,9 +262,10 @@ vec4 refracted_at(vec2 pixel, float depth, vec2 normal) {
         refracted_ray(pixel + o3, d3, normal, dir));
 }
 
-// Razor-thin directional Fresnel bevel catchlight peaking along top-left and
-// bottom-right curved arcs, gently tapering along straight edges, with a
-// backdrop-aware outer cut-edge hairline and zero interior fog halo.
+// Directional Fresnel bevel catchlight peaking along top-left and
+// bottom-right curved arcs, tapering along straight edges, with rim width,
+// outer cut-edge weight, and corner glint spread scaled dynamically from
+// compact pills/lenses up to large sheets by the shape's logical minor size.
 vec3 optical_rim(
     vec3 rgb,
     float depth,
@@ -273,6 +276,8 @@ vec3 optical_rim(
     bool is_lens
 ) {
     float px = max(scale, 1.0);
+    float minor = min(shape_size.x, shape_size.y) / px;
+    float size_t = smoothstep(0.0, 1.0, sqrt(clamp((minor - 24.0) / 196.0, 0.0, 1.0)));
     float rel_len2 = dot(rel, rel);
     vec2 dir_p = rel_len2 > 1e-6 ? rel * inversesqrt(rel_len2) : vec2(0.0, -1.0);
     float facing = mix(dot(normal, LIGHT_DIR), dot(dir_p, LIGHT_DIR), 0.35);
@@ -286,37 +291,43 @@ vec3 optical_rim(
         1.0
     );
 
-    // Outer cut-edge separation driven by raw backdrop brightness: bright
-    // scenes get a crisp outer cut edge so light glass separates from light
-    // backdrops and dark glass frames its inner specular highlight on white;
-    // dark scenes soften outer darkening so specular rims gleam cleanly.
-    float shade_w = clamp(0.65 * px, 0.85, 1.35);
+    // Outer cut-edge separation scales with both backdrop brightness and pane
+    // minor size: delicate on compact pills/lenses, firmer on large sheets.
+    float shade_w = clamp(mix(0.52, 0.85, size_t) * px, 0.68, 1.85);
     float outer_mask = 1.0 - smoothstep(shade_w - 0.35, shade_w + 0.4, depth);
     float bright_bg = smoothstep(0.24, 0.82, bg_lum);
     float very_bright = smoothstep(0.72, 0.96, bg_lum);
     float side_weight = 0.75 + 0.25 * (normal.x * normal.x);
+    float size_cut = mix(0.84, 1.08, size_t);
     float dark_k = light
-        ? mix(0.10, 0.24, bright_bg) * side_weight
-        : mix(0.04, 0.20, bright_bg) * side_weight * (1.0 - 0.50 * directional * (1.0 - 0.7 * very_bright));
+        ? mix(0.10, 0.24, bright_bg) * side_weight * size_cut
+        : mix(0.04, 0.20, bright_bg) * side_weight * size_cut
+            * (1.0 - 0.50 * directional * (1.0 - 0.7 * very_bright));
     rgb = max(mix(rgb, rgb * (1.0 - dark_k) - vec3(0.02 * dark_k), outer_mask), 0.0);
 
-    // Razor-thin (~1-1.3 logical px) specular hairline catching diagonal
-    // curved bevel arcs without bleeding haze into the glass interior.
-    float lit_start = light ? max(shade_w, px) : mix(0.22, 0.62, very_bright) * px;
-    float lit_w = clamp(0.95 * px, 1.05, 1.9);
+    // Specular hairline and curved corner bevel glint scale from ~0.82 px
+    // hairline + ~0.70 px glint on small pills/lenses to ~1.38 px hairline +
+    // ~2.10 px bevel glint on large cards and wide translucent sidebars.
+    float lit_start = light
+        ? max(shade_w, mix(0.78, 1.05, size_t) * px)
+        : mix(0.18, 0.62, very_bright) * px;
+    float lit_w = clamp(mix(0.82, 1.38, size_t) * px, 0.85, 3.0);
     float hairline = clamp(
         min(depth + 0.5, lit_start + lit_w) - max(depth - 0.5, lit_start),
         0.0,
         1.0
     );
-    float corner_glint = smoothstep(lit_start + lit_w + 1.0 * px, lit_start, depth)
+    float glint_spread = mix(0.70, 2.10, size_t) * px;
+    float glint_strength = mix(0.12, 0.22, size_t);
+    float corner_glint = smoothstep(lit_start + lit_w + glint_spread, lit_start, depth)
         * corner_curve
         * directional
         * directional
-        * 0.16;
+        * glint_strength;
     float spec_strength = is_lens
-        ? (light ? mix(0.76, 0.64, bright_bg) : mix(0.72, 0.78, bright_bg))
-        : (light ? mix(0.80, 0.68, bright_bg) : mix(0.72, 0.80, bright_bg));
+        ? (light ? mix(0.74, 0.62, bright_bg) : mix(0.70, 0.76, bright_bg))
+        : (light ? mix(0.78, 0.66, bright_bg) : mix(0.70, 0.78, bright_bg))
+            * mix(0.92, 1.06, size_t);
     float spec = clamp(lit * spec_strength * hairline + corner_glint, 0.0, 0.92);
     vec3 rim_rgb = mix(vec3(1.0), clamp(rgb * 1.35 + vec3(0.32), 0.0, 1.0), 0.18);
     rgb = 1.0 - (1.0 - rgb) * (1.0 - rim_rgb * spec);
@@ -382,7 +393,7 @@ void main() {
         return;
     }
     float px = max(scale, 1.0);
-    float rim_band = 3.0 * px;
+    float rim_band = 5.0 * px;
     float band = max(bend > 0.0 ? bezel : 0.0, rimmed > 0.5 ? rim_band : 0.0);
     float beyond = max(bezel, rim_band) + max(0.0, -min(min(radii.x, radii.y), min(radii.z, radii.w))) + 1.0;
     vec4 out_by = runs_on * beyond;
