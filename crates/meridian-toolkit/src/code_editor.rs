@@ -27,7 +27,9 @@ pub(crate) use buffer::find_literal_ranges;
 pub use buffer::{CodeBuffer, CodeMatch, CodePos, CodeSelection, LineEnding, SearchOptions};
 pub use highlight::{CodeSpan, NoHighlighter, SyntaxHighlighter};
 pub(crate) use input::CodeAction;
-pub(crate) use paint::{paint_code_editor, paint_code_editor_caret};
+#[cfg(test)]
+pub(crate) use paint::paint_code_editor;
+pub(crate) use paint::{SentCodeEditor, send_code_editor};
 
 use highlight::HighlightCache;
 use layout::{LineLayoutCache, RevealCaret, ViewportMetrics, build_editor_font};
@@ -861,6 +863,25 @@ impl<M> CodeEditorNode<M> {
             || self.spec.font_size.to_bits() != new_spec.font_size.to_bits();
         let wrap_changed = self.spec.word_wrap != new_spec.word_wrap;
         let gutter_changed = self.spec.show_line_numbers != new_spec.show_line_numbers;
+        let same_highlighter = match (&self.spec.highlighter, &new_spec.highlighter) {
+            (Some(old), Some(new)) => Rc::ptr_eq(old, new),
+            (None, None) => true,
+            _ => false,
+        };
+        let layout_changed = font_changed || wrap_changed || gutter_changed || !same_handle;
+        let look_changed = layout_changed
+            || !same_highlighter
+            || self.spec.shade_alternate_lines != new_spec.shade_alternate_lines
+            || self.spec.highlight_current_line != new_spec.highlight_current_line
+            || self.spec.highlights != new_spec.highlights
+            || self.spec.active_match != new_spec.active_match
+            || self.spec.color != new_spec.color
+            || self.spec.read_only != new_spec.read_only
+            || self.spec.tab_width != new_spec.tab_width
+            || self.spec.dark_mode != new_spec.dark_mode
+            || self.spec.accent_color.map(f32::to_bits) != new_spec.accent_color.map(f32::to_bits)
+            || self.spec.warning_color.map(f32::to_bits)
+                != new_spec.warning_color.map(f32::to_bits);
         self.spec = new_spec;
         self.spec.sync_buffer_options();
         self.match_index = MatchIndex::of(&self.spec.highlights);
@@ -881,10 +902,7 @@ impl<M> CodeEditorNode<M> {
             self.glide = None;
             self.preferred_visual_x = None;
         }
-        (
-            font_changed || wrap_changed || gutter_changed || !same_handle,
-            true,
-        )
+        (layout_changed, look_changed)
     }
 
     pub(crate) fn retypeset(&mut self) {

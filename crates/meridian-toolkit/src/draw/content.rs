@@ -149,9 +149,6 @@ impl Drawing<'_> {
             Shown::Label(text) => self.text(text, typing, place, node.layout.align[0], label_dim),
             Shown::Path(path) => vec![self.path(path, place)],
             Shown::Levels(spec) => crate::levels::levels_nodes(spec, place, self.foreground),
-            Shown::CodeEditor(editor) => {
-                crate::code_editor::paint_code_editor(self, editor, typing, place)
-            }
             Shown::RichText(rich) => {
                 crate::rich_text::paint_rich_text(self, rich, typing, place, node.layout.align)
             }

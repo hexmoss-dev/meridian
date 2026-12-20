@@ -157,8 +157,8 @@ fn text_width_for(width: f32, text_x: f32, word_wrap: bool, vbar_reserved: bool)
     (width - text_x - right_pad).max(1.0)
 }
 
-/// Extra lines shaped above and below the viewport to absorb small scroll steps.
-const OVERSCAN_LINES: usize = 4;
+/// Extra lines shaped above and below the viewport to absorb smooth scroll steps.
+const OVERSCAN_LINES: usize = 8;
 
 /// Maximum shaped single-line layouts cached per editor instance.
 const MAX_SHAPED_LINES: usize = 256;
@@ -253,6 +253,10 @@ impl ShapedLine {
         }
     }
 
+    pub(crate) fn preedit_hash(&self) -> u64 {
+        self.preedit_hash
+    }
+
     pub(crate) fn boxes_for_raw(&self, raw_start: usize, raw_end: usize) -> Vec<[f32; 4]> {
         let start = self.raw_to_display(raw_start);
         let end = self.raw_to_display(raw_end);
@@ -310,8 +314,7 @@ impl WrappedHeights {
         {
             self.buffer_version = key.0;
             let text = buffer.line(edited_line).unwrap_or("");
-            let est_cols = estimate_display_cols(text, buffer.tab_width());
-            let rows = est_cols.saturating_sub(1) / chars_per_row + 1;
+            let rows = estimate_wrapped_rows(text, chars_per_row, buffer.tab_width());
             let _ = self.set_exact(edited_line, rows as f32 * line_height);
             self.flush_tops();
             return;
@@ -365,8 +368,7 @@ impl WrappedHeights {
             });
             let height = exact.unwrap_or_else(|| {
                 let text = buffer.line(idx).unwrap_or("");
-                let est_cols = estimate_display_cols(text, tab_width);
-                let rows = est_cols.saturating_sub(1) / chars_per_row + 1;
+                let rows = estimate_wrapped_rows(text, chars_per_row, tab_width);
                 rows as f32 * line_height
             });
             self.heights.push(height);
@@ -1503,6 +1505,50 @@ fn map_code_spans(
     (style_spans, color_spans)
 }
 
+fn estimate_wrapped_rows(text: &str, chars_per_row: usize, tab_width: usize) -> usize {
+    let limit = chars_per_row.max(1);
+    let tab_width = tab_width.max(1);
+    let mut rows = 1_usize;
+    let mut col = 0_usize;
+    let mut chars = text.chars().peekable();
+    while let Some(&ch) = chars.peek() {
+        if ch.is_whitespace() {
+            chars.next();
+            let advance = if ch == '\t' {
+                tab_width - (col % tab_width)
+            } else {
+                1
+            };
+            if col + advance > limit && col > 0 {
+                rows += 1;
+                col = 0;
+            } else {
+                col += advance;
+            }
+            continue;
+        }
+        let mut word_len = 0_usize;
+        while let Some(&next) = chars.peek() {
+            if next.is_whitespace() {
+                break;
+            }
+            chars.next();
+            word_len += 1;
+        }
+        if col > 0 && col + word_len > limit {
+            rows += 1;
+            col = 0;
+        }
+        if word_len > limit {
+            rows += (word_len - 1) / limit;
+            col = (word_len - 1) % limit + 1;
+        } else {
+            col += word_len;
+        }
+    }
+    rows
+}
+
 fn estimate_display_cols(text: &str, tab_width: usize) -> usize {
     let bytes = text.as_bytes();
     if bytes.iter().all(|&byte| byte < 0x80 && byte != b'\t') {
@@ -1732,5 +1778,17 @@ mod tests {
         assert_eq!(estimate_display_cols("\tabc", 4), 7);
         assert_eq!(estimate_display_cols("a\tb", 4), 5);
         assert_eq!(estimate_display_cols("café\t🚀", 4), 9);
+    }
+
+    #[test]
+    fn estimate_wrapped_rows_accounts_for_word_boundaries() {
+        // Eight 7-char words separated by spaces (63 chars) at 20 cols/row:
+        // "aaaaaaa bbbbbbb" (15) -> "ccccccc ddddddd" (15) -> "eeeeeee fffffff" (15)
+        // -> "ggggggg hhhhhhh" (15) = 4 rows (raw char division gives 4; at 14 cols/row
+        // only 1 word fits per row -> 8 rows vs raw division 5).
+        let line = "aaaaaaa bbbbbbb ccccccc ddddddd eeeeeee fffffff ggggggg hhhhhhh";
+        assert_eq!(estimate_wrapped_rows(line, 14, 4), 8);
+        assert_eq!(estimate_wrapped_rows(line, 20, 4), 4);
+        assert_eq!(estimate_wrapped_rows("", 20, 4), 1);
     }
 }
