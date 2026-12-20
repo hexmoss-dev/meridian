@@ -1681,3 +1681,92 @@ fn flush_sidebar_docks_edge_to_edge_without_shadow_and_floats_over_narrow_window
         );
     }
 }
+
+#[test]
+fn resize_settles_breakpoint_and_chrome_before_first_committed_frame() {
+    struct BreakpointApp {
+        narrow: Cell<bool>,
+    }
+
+    impl App for BreakpointApp {
+        type Message = ();
+
+        fn update(&mut self, (): ()) {}
+
+        fn body(&self, cx: &Context) -> Body<()> {
+            self.narrow.set(cx.narrow());
+            let sidebar = empty().background(BLUE).expand();
+            let page = Page::new(empty().background(GREEN).expand())
+                .title("Breakpoint Resize")
+                .under_toolbar();
+            Body::sidebar(sidebar, page)
+        }
+    }
+
+    let session = Session::builder().size(1000, 700).start();
+    let compositor = session.compositor();
+    crate::looping::on_loop(|| {
+        let display = Display::from_socket(compositor.connect()).expect("connect");
+        let app = Program::new("org.example.ResizeSettle")
+            .name("ResizeSettle")
+            .size(800, 600)
+            .show_on(&display, |_, _| BreakpointApp {
+                narrow: Cell::new(false),
+            });
+        let mut id = None;
+        run_until("wide window mapped", || {
+            id = compositor
+                .windows()
+                .into_iter()
+                .find(|w| w.app_id == "org.example.ResizeSettle")
+                .map(|w| w.id);
+            id.is_some()
+                && app.with(|shown| {
+                    shown
+                        .window_geometry()
+                        .is_some_and(|g| (g.width, g.height) == (800.0, 600.0))
+                })
+        });
+        let id = id.expect("window id");
+        compositor.move_window(id, 50, 50);
+        let pixel = |x: i32, y: i32| compositor.screenshot().pixel(50 + x, 50 + y);
+        run_until("wide sidebar drawn", || {
+            let [r, g, b] = pixel(80, 300);
+            b > r.saturating_add(60) && b > g.saturating_add(60)
+        });
+
+        // Cross SPLIT_WIDTH downward: the very first commit at width 480 must
+        // already observe narrow=true and hide the docked sidebar.
+        compositor.resize_window(id, 480, 600);
+        run_until("first commit at narrow width", || {
+            compositor.window(id).width == 480
+        });
+        assert!(
+            app.with(|shown| shown.app().narrow.get()),
+            "first committed frame at 480px must already settle cx.narrow() == true"
+        );
+        assert!(
+            green(pixel(80, 300)),
+            "first committed frame at 480px must already hide the docked sidebar, got {:?}",
+            pixel(80, 300)
+        );
+
+        // Cross SPLIT_WIDTH back upward: the very first commit at width 800
+        // must already observe narrow=false and restore the docked sidebar.
+        compositor.resize_window(id, 800, 600);
+        run_until("first commit at wide width", || {
+            compositor.window(id).width == 800
+        });
+        assert!(
+            !app.with(|shown| shown.app().narrow.get()),
+            "first committed frame at 800px must already settle cx.narrow() == false"
+        );
+        let [r, g, b] = pixel(80, 300);
+        assert!(
+            b > r.saturating_add(60) && b > g.saturating_add(60),
+            "first committed frame at 800px must already dock the sidebar, got {:?}",
+            [r, g, b]
+        );
+    })
+    .expect("on_loop");
+}

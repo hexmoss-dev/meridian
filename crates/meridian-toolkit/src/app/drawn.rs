@@ -2665,6 +2665,7 @@ mod submenu_tests {
             root,
             gone,
             drawn,
+            frame_ready: false,
             access: None,
             access_told: None,
             access_keyboard: None,

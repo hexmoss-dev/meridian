@@ -182,7 +182,7 @@ impl<C: Component + 'static> Runtime<C> {
         }
         let style = self.style.get();
         let mut told = Vec::new();
-        let pending_subscriptions = if state.described {
+        let mut pending_listed = if state.described {
             None
         } else {
             let (listed, made) = self.describe_and_bind(state, &style, &mut told);
@@ -191,9 +191,15 @@ impl<C: Component + 'static> Runtime<C> {
             } else {
                 listed
             };
-            let subscribed = std::mem::replace(&mut state.subscribed, Subscribed::new());
-            Some((subscribed, listed))
+            Some(listed)
         };
+        if let Some(listed) = self.settle_resized_surfaces(state, &style, &mut told) {
+            pending_listed = Some(listed);
+        }
+        let pending_subscriptions = pending_listed.map(|listed| {
+            let subscribed = std::mem::replace(&mut state.subscribed, Subscribed::new());
+            (subscribed, listed)
+        });
         RenderPhase1 {
             style,
             more,
@@ -348,6 +354,35 @@ impl<C: Component + 'static> Runtime<C> {
                 break;
             }
             (listed, _) = self.describe_and_bind(state, style, told);
+        }
+        listed
+    }
+
+    fn settle_resized_surfaces(
+        &self,
+        state: &mut State<C>,
+        style: &Style,
+        told: &mut Vec<C::Message>,
+    ) -> Option<Vec<Subscription<C::Message>>> {
+        // Settle size, breakpoint, and toolbar overflow feedback for resized
+        // surfaces that commit this turn so frame one matches the resized
+        // geometry instead of committing stale chrome.
+        let mut listed = None;
+        for _ in 0..4 {
+            let mut resize_told = Vec::new();
+            let mut settled_any = false;
+            for shown in &mut state.shown {
+                settled_any |= shown.settle_resize_due(&mut state.typesetter, &mut resize_told);
+            }
+            if !settled_any || !self.apply_initial_messages(state, &mut resize_told) {
+                break;
+            }
+            let (next_listed, made) = self.describe_and_bind(state, style, told);
+            listed = Some(if made {
+                self.settle_initial_configure(state, style, told, next_listed)
+            } else {
+                next_listed
+            });
         }
         listed
     }
@@ -513,7 +548,7 @@ impl<C: Component + 'static> Runtime<C> {
         let mut needs_flush = false;
         for shown in &mut state.shown {
             let held = shown.drawn.keys_held();
-            let draws = shown.draws_now();
+            let draws = shown.take_due();
             if draws {
                 shown.draw(&self.display, &mut state.typesetter, style);
                 again |= held && !shown.drawn.keys_held();

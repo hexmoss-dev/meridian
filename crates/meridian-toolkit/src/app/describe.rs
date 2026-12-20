@@ -121,6 +121,7 @@ fn make_shown<M: 'static>(
         fading: described.fading,
         told_shown: described.shown,
         drawn_once: false,
+        frame_ready: false,
         told_gone: described.gone,
         told_output: described.output,
         output: None,
