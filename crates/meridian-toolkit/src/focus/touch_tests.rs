@@ -986,7 +986,7 @@ pub(crate) fn spawn_loupe_stub_server(canvas_version: u32) -> LoupeStubServer {
 #[test]
 fn canvas_v13_text_loupe_sends_and_deduplicates_wire_requests() {
     let _loop = meridian_loop::Loop::new().expect("loop");
-    let (client, loupes, thread) = spawn_loupe_stub_server(13);
+    let (client, loupes, thread) = spawn_loupe_stub_server(meridian_canvas::WIRE_PROTOCOL_VERSION);
     let display = crate::display::Display::from_socket(client).expect("display");
     let window = WindowSurface::new(&display, &WindowOptions::default(), (0, 0), (0, 0), None);
 

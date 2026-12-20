@@ -878,6 +878,8 @@ fn static_glass_model(resources: &mut Resources) -> Model {
         contrast: meridian_canvas::Contrast::Dark,
         frost: 1,
         fade: 0.0,
+        at_edge: [false; 4],
+        behind_window: false,
     });
     let mut model = tree(
         vec![

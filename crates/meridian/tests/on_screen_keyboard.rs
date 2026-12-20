@@ -822,6 +822,8 @@ impl CanvasKeyboard {
                 contrast: Contrast::None,
                 frost,
                 fade: 0.0,
+                at_edge: [false; 4],
+                behind_window: false,
             }),
             None => NodeData::Group(Group::default()),
         };

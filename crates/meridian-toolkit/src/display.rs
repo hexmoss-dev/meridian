@@ -370,7 +370,7 @@ impl Display {
             #[cfg(not(feature = "own-drawing"))]
             {
                 return Err(Error::Missing(
-                    "meridian_canvas_manager_v1 (v11; enable the own-drawing feature to draw on older or other compositors)",
+                    "meridian_canvas_manager_v1 (v14; enable the own-drawing feature to draw on older or other compositors)",
                 ));
             }
         };
@@ -1474,7 +1474,7 @@ impl Dispatch<XdgWmBase, ()> for Heard {
 }
 
 const CANVAS_MIN_VERSION: u32 = meridian_canvas::WIRE_PROTOCOL_VERSION;
-const CANVAS_MAX_VERSION: u32 = 13;
+const CANVAS_MAX_VERSION: u32 = 14;
 
 fn negotiated_canvas_version(advertised: u32) -> Option<u32> {
     (advertised >= CANVAS_MIN_VERSION).then(|| advertised.min(CANVAS_MAX_VERSION))
@@ -1707,8 +1707,8 @@ mod tests {
     #[test]
     fn canvas_manager_version_check_rejects_older_wire_and_clamps_newer() {
         const {
-            assert!(CANVAS_MIN_VERSION >= 11);
-            assert!(CANVAS_MAX_VERSION >= 13);
+            assert!(CANVAS_MIN_VERSION >= 14);
+            assert!(CANVAS_MAX_VERSION >= 14);
             assert!(CANVAS_MAX_VERSION >= CANVAS_MIN_VERSION);
         }
         assert_eq!(negotiated_canvas_version(0), None);

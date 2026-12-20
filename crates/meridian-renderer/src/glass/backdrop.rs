@@ -27,7 +27,7 @@ pub struct Backdrop {
     behind: Texture,
     behind_history: Rc<History>,
     drawn: bool,
-    chain: Chain,
+    chain: Option<Chain>,
     /// Changes each time the blur does.
     pub history: Rc<History>,
 }
@@ -70,13 +70,17 @@ impl Backdrop {
             )?,
             behind_history: Rc::new(History::default()),
             drawn: false,
-            chain: Chain::new(
-                renderer,
-                area.size,
-                halvings,
-                spread,
-                halvings < HALVED_FROM,
-            )?,
+            chain: if halvings == 0 && spread <= 0.0 {
+                None
+            } else {
+                Some(Chain::new(
+                    renderer,
+                    area.size,
+                    halvings,
+                    spread,
+                    halvings < HALVED_FROM,
+                )?)
+            },
             history: Rc::new(History::default()),
         })
     }
@@ -101,7 +105,7 @@ impl Backdrop {
             behind: gpu::texture(renderer, "gauge backdrop", (size.w, size.h))?,
             behind_history: Rc::new(History::default()),
             drawn: false,
-            chain: Chain::halving(renderer, size, halvings)?,
+            chain: Some(Chain::halving(renderer, size, halvings)?),
             history: Rc::new(History::default()),
         })
     }
@@ -147,16 +151,20 @@ impl Backdrop {
         let mut frame = renderer.frame(&self.behind, self.behind.size())?;
         scene::draw(&mut frame, &drawn, self.area.size, Transform::Normal, clear)?;
         frame.record()?;
-        let (bw, bh) = self.behind.size();
-        let behind_size = Size::from((bw.cast_signed(), bh.cast_signed()));
-        let behind_damage: Vec<_> = drawn
-            .damage
-            .iter()
-            .filter_map(|&rect| {
-                scene::scale_rect(rect, self.area.size, behind_size).map(|(scaled, _)| scaled)
-            })
-            .collect();
-        let blurred = self.chain.blur(renderer, &self.behind, &behind_damage)?;
+        let blurred = if let Some(chain) = &mut self.chain {
+            let (bw, bh) = self.behind.size();
+            let behind_size = Size::from((bw.cast_signed(), bh.cast_signed()));
+            let behind_damage: Vec<_> = drawn
+                .damage
+                .iter()
+                .filter_map(|&rect| {
+                    scene::scale_rect(rect, self.area.size, behind_size).map(|(scaled, _)| scaled)
+                })
+                .collect();
+            chain.blur(renderer, &self.behind, &behind_damage)?
+        } else {
+            drawn.damage.clone()
+        };
         self.drawn = true;
         self.behind_history
             .changed(buffer_rects(drawn.damage.iter().copied()));
@@ -171,14 +179,17 @@ impl Backdrop {
     }
 
     /// The blur, in light, as large as the area, or half as large from
-    /// `HALVED_FROM` halvings.
+    /// `HALVED_FROM` halvings. For a clear optical lens (`halvings == 0`
+    /// and `spread <= 0.0`), returns the unblurred gamma-encoded backdrop
+    /// directly without allocating a blur chain.
     pub fn blurred(&self) -> &Texture {
-        self.chain.blurred()
+        self.chain.as_ref().map_or(&self.behind, Chain::blurred)
     }
 
-    /// Its smallest halving, in light.
+    /// Its smallest halving, in light, or the unblurred backdrop when no
+    /// blur chain was allocated.
     pub fn smallest(&self) -> &Texture {
-        self.chain.smallest()
+        self.chain.as_ref().map_or(&self.behind, Chain::smallest)
     }
 }
 
@@ -326,6 +337,54 @@ mod tests {
         assert!(
             edge[0] < 1e-3 && edge[2] < 1e-3,
             "clear color bled from slack border into glass edge: {edge:?}"
+        );
+    }
+
+    #[test]
+    fn clear_backdrop_skips_blur_chain_and_preserves_sharp_pixels() {
+        let mut gpu = Gpu::any().expect("a GPU");
+        let area = Rectangle::new((0, 0).into(), (64, 32).into());
+        let mut backdrop = Backdrop::new(&mut gpu.renderer, area, (0, 0.0)).expect("clear");
+        assert!(std::ptr::eq(backdrop.blurred(), backdrop.behind().0));
+        assert!(std::ptr::eq(backdrop.smallest(), backdrop.behind().0));
+
+        let left = Element::new(
+            Id::new(),
+            Rectangle::new((0, 0).into(), (32, 32).into()),
+            Draw::Solid([1.0, 0.0, 0.0, 1.0]),
+        );
+        let right = Element::new(
+            Id::new(),
+            Rectangle::new((32, 0).into(), (32, 32).into()),
+            Draw::Solid([0.0, 0.0, 1.0, 1.0]),
+        );
+        assert!(
+            backdrop
+                .update(&mut gpu.renderer, &[left, right], area, [0.0; 4])
+                .expect("clear update")
+        );
+        let seam = gpu
+            .renderer
+            .read(
+                backdrop.blurred(),
+                meridian_vulkan::Region {
+                    x: 31,
+                    y: 16,
+                    width: 2,
+                    height: 1,
+                },
+            )
+            .and_then(|readback| readback.rgba())
+            .expect("readback");
+        assert!(
+            seam[0] > 240 && seam[2] < 15,
+            "left pixel blurred across seam: {:?}",
+            &seam[0..4]
+        );
+        assert!(
+            seam[4] < 15 && seam[6] > 240,
+            "right pixel blurred across seam: {:?}",
+            &seam[4..8]
         );
     }
 }

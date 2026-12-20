@@ -1,4 +1,4 @@
-// Compiled from src/shaders by tests/programs.rs, fingerprint cff9a7bf539dbf04.
+// Compiled from src/shaders by tests/programs.rs, fingerprint 8929d7a4d70109b7.
 
 pub mod rounded_texture {
     pub const SHADER: meridian_vulkan::Shader = meridian_vulkan::Shader {
@@ -748,6 +748,7 @@ pub mod glass {
         pub upright: f32,
         pub scale: f32,
         pub rimmed: f32,
+        pub lens: f32,
     }
 
     impl meridian_vulkan::Params for Params {
@@ -769,6 +770,7 @@ pub mod glass {
             meridian_vulkan::put(block, 96, &[self.upright]);
             meridian_vulkan::put(block, 100, &[self.scale]);
             meridian_vulkan::put(block, 104, &[self.rimmed]);
+            meridian_vulkan::put(block, 108, &[self.lens]);
         }
     }
 }

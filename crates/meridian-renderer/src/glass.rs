@@ -21,7 +21,11 @@ const MIN_SIGMA: f64 = 1.25;
 /// pixels.
 pub fn reach(halvings: u32, spread: f32) -> i32 {
     if halvings == 0 {
-        (spread.max(0.0) * 3.0).ceil() as i32 + 1
+        if spread <= 0.0 {
+            0
+        } else {
+            (spread * 3.0).ceil() as i32 + 1
+        }
     } else {
         let halvings = halvings.min(16);
         // Down passes tap levels 0..halvings-1 and up passes tap levels
@@ -39,6 +43,9 @@ pub fn reach(halvings: u32, spread: f32) -> i32 {
 /// full-resolution separable Gaussian (`halvings == 0`) with `spread` as its
 /// standard deviation in output pixels.
 pub fn thinned(frost: u32, clarity: f64, scale: f64) -> (u32, f32) {
+    if frost == 0 {
+        return (0, 0.0);
+    }
     let clarity = clarity.clamp(0.0, 1.0);
     let scale = scale.max(1.0);
     // Keep logical blur smoothness consistent across HiDPI scales and keep
@@ -116,6 +123,10 @@ mod tests {
         assert!(reach(4, 1.0) >= 68);
         assert!(reach(5, 1.0) >= 140);
         assert!(reach(4, 0.5) < reach(4, 1.0));
+        assert!(near(thinned(0, 0.0, 1.0), (0, 0.0)));
+        assert!(near(thinned(0, 0.5, 2.0), (0, 0.0)));
+        assert!(near(thinned(0, 1.0, 2.0), (0, 0.0)));
+        assert_eq!(reach(0, 0.0), 0);
     }
 
     #[test]

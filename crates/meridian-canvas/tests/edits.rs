@@ -96,6 +96,18 @@ fn every_kind() -> Vec<Edit> {
             contrast: Contrast::Light,
             frost: 6,
             fade: 12.0,
+            at_edge: [false; 4],
+            behind_window: false,
+        }),
+        NodeData::Glass(Glass {
+            rect: RECT,
+            radii: [12.0; 4],
+            opacity: 1.0,
+            contrast: Contrast::Dark,
+            frost: 0,
+            fade: 0.0,
+            at_edge: [true, false, true, true],
+            behind_window: true,
         }),
         NodeData::Text(Text {
             origin: Point { x: 10.0, y: 20.0 },
@@ -410,8 +422,10 @@ fn past_their_limits() -> Vec<Edit> {
             radii: [nan; 4],
             opacity: -1.0,
             contrast: Contrast::Dark,
-            frost: 0,
+            frost: limits::FROST + 1,
             fade: nan,
+            at_edge: [false; 4],
+            behind_window: false,
         }),
         NodeData::Text(Text {
             origin: Point { x: nan, y: nan },
@@ -1298,9 +1312,128 @@ fn plain_text_keeps_opcode_20_and_synthesized_text_uses_opcode_25() {
 }
 
 #[test]
+fn plain_glass_keeps_opcode_19_and_extended_glass_uses_opcode_26() {
+    let plain = Edit::Node {
+        id: id(1),
+        node: NodeData::Glass(Glass {
+            rect: RECT,
+            radii: [12.0; 4],
+            contrast: Contrast::Light,
+            frost: 4,
+            ..Glass::default()
+        }),
+    };
+    let plain_wire = bytes(std::slice::from_ref(&plain));
+    assert_eq!(plain_wire[0], 19);
+    assert_eq!(decoded(&plain_wire).expect("decoded plain glass"), [plain]);
+
+    let mut legacy_zero_frost = plain_wire;
+    let frost_offset = legacy_zero_frost.len() - 5;
+    legacy_zero_frost[frost_offset] = 0;
+    assert_eq!(
+        decoded(&legacy_zero_frost)
+            .expect_err("legacy glass frost 0 rejected")
+            .what,
+        "a frost is out of bounds"
+    );
+
+    let clear_lens = Edit::Node {
+        id: id(2),
+        node: NodeData::Glass(Glass {
+            rect: RECT,
+            radii: [12.0; 4],
+            contrast: Contrast::Light,
+            frost: 0,
+            ..Glass::default()
+        }),
+    };
+    let clear_wire = bytes(std::slice::from_ref(&clear_lens));
+    assert_eq!(clear_wire[0], 26);
+    assert_eq!(
+        decoded(&clear_wire).expect("decoded clear lens"),
+        [clear_lens]
+    );
+
+    let sidebar = Edit::Node {
+        id: id(3),
+        node: NodeData::Glass(Glass {
+            rect: RECT,
+            contrast: Contrast::Dark,
+            frost: 4,
+            at_edge: [true, false, true, true],
+            behind_window: true,
+            ..Glass::default()
+        }),
+    };
+    let sidebar_wire = bytes(std::slice::from_ref(&sidebar));
+    assert_eq!(sidebar_wire[0], 26);
+    assert_eq!(
+        decoded(&sidebar_wire).expect("decoded sidebar glass"),
+        [sidebar]
+    );
+}
+
+#[test]
+fn glass_pane_rejects_unknown_flags_and_clamps_out_of_bounds_frost() {
+    let sidebar = Edit::Node {
+        id: id(3),
+        node: NodeData::Glass(Glass {
+            rect: RECT,
+            contrast: Contrast::Dark,
+            frost: 4,
+            at_edge: [true, false, true, true],
+            behind_window: true,
+            ..Glass::default()
+        }),
+    };
+    let mut unknown_flags = bytes(std::slice::from_ref(&sidebar));
+    *unknown_flags.last_mut().expect("flags byte") |= 1 << 5;
+    assert_eq!(
+        decoded(&unknown_flags)
+            .expect_err("unknown glass pane flags rejected")
+            .what,
+        "unknown glass pane flags"
+    );
+
+    let too_frosted = Edit::Node {
+        id: id(4),
+        node: NodeData::Glass(Glass {
+            rect: RECT,
+            radii: [8.0; 4],
+            contrast: Contrast::Dark,
+            frost: limits::FROST + 2,
+            at_edge: [true, false, false, false],
+            behind_window: true,
+            ..Glass::default()
+        }),
+    };
+    assert_eq!(
+        decoded(&bytes(std::slice::from_ref(&too_frosted)))
+            .expect_err("frost past limit rejected")
+            .what,
+        "a frost is out of bounds"
+    );
+    let mut clamped = Vec::new();
+    too_frosted.write_within_limits(&mut clamped);
+    let decoded_clamped = decoded(&clamped).expect("clamped glass pane");
+    let [
+        Edit::Node {
+            node: NodeData::Glass(clamped_glass),
+            ..
+        },
+    ] = decoded_clamped.as_slice()
+    else {
+        panic!("expected glass edit");
+    };
+    assert_eq!(clamped_glass.frost, limits::FROST);
+    assert_eq!(clamped_glass.at_edge, [true, false, false, false]);
+    assert!(clamped_glass.behind_window);
+}
+
+#[test]
 fn wire_opcodes_keep_backward_compatible_tags_and_minimum_version() {
     const {
-        assert!(meridian_canvas::WIRE_PROTOCOL_VERSION >= 11);
+        assert!(meridian_canvas::WIRE_PROTOCOL_VERSION >= 14);
     }
     let mut tags: Vec<u8> = every_kind()
         .iter()
@@ -1310,6 +1443,6 @@ fn wire_opcodes_keep_backward_compatible_tags_and_minimum_version() {
     tags.dedup();
     assert_eq!(
         tags,
-        [1, 2, 3, 4, 5, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]
+        [1, 2, 3, 4, 5, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]
     );
 }

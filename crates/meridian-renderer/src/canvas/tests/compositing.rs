@@ -49,6 +49,8 @@ fn glass_in_a_cut_group_is_cut_where_the_canvas_shows_stretched() {
         contrast: meridian_canvas::Contrast::None,
         frost: 3,
         fade: 0.0,
+        at_edge: [false; 4],
+        behind_window: false,
     };
     let edits = vec![
         meridian_canvas::Edit::Node {
