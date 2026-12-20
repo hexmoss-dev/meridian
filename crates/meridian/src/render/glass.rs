@@ -39,12 +39,22 @@ use crate::{
 
 const SPARE_FOR: Duration = Duration::from_secs(30);
 pub(super) const WALLPAPER_FROST: u32 = 5;
+// Pixel slack around a sibling glass pane's extent to accept its own
+// anti-aliased border, stroke, or icon glyph painted on top of it.
+const SIBLING_GLYPH_SLACK: i32 = 2;
+// Maximum compatible intra-window panes considered in one pairwise
+// coalescing group, keeping worst-case clustering work bounded.
+const MAX_CLUSTER_CANDIDATES: usize = 32;
+// Maximum `elements` span scanned between the topmost and bottommost
+// pane of a coalesced cluster.
+const MAX_CLUSTER_ELEMENT_SPAN: usize = 512;
 
 /// What an output keeps of the glass on it from frame to frame, by the
 /// element of the surface it is under.
 #[derive(Debug, Default)]
 pub struct Panes {
     surfaces: HashMap<Id, Glazed>,
+    slots: HashMap<Id, PaneSlots>,
     spare: Option<(Backdrop, Instant)>,
     /// What is behind each canvas measured, by the canvas' floor.
     gauges: HashMap<Id, Gauge>,
@@ -79,6 +89,7 @@ impl Panes {
     /// Drops all cached glass backdrops, gauges, and tints.
     pub fn clear(&mut self) {
         self.surfaces.clear();
+        self.slots.clear();
         self.spare = None;
         self.gauges.clear();
         self.tints.clear();
@@ -134,11 +145,8 @@ impl Panes {
             )?
         };
         let glazed = Glazed {
+            id: Id::new(),
             backdrop,
-            ids: Vec::new(),
-            insides: Vec::new(),
-            behinds: Vec::new(),
-            baked: Vec::new(),
         };
         if let Some(outgrown) = self.surfaces.insert(key, glazed) {
             self.keep(outgrown.backdrop, Instant::now());
@@ -229,7 +237,12 @@ fn pixels(area: Rectangle<i32, Physical>) -> i64 {
 
 #[derive(Debug)]
 struct Glazed {
+    id: Id,
     backdrop: Backdrop,
+}
+
+#[derive(Debug, Default)]
+struct PaneSlots {
     ids: Vec<Id>,
     insides: Vec<Id>,
     behinds: Vec<Id>,
@@ -253,6 +266,7 @@ struct WindowClip {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct BakeKey {
     area: Rectangle<i32, Physical>,
+    backdrop_id: Id,
     backdrop_area: Rectangle<i32, Physical>,
     blur_count: u64,
     fourcc: u32,
@@ -282,8 +296,7 @@ impl BakeKey {
     )]
     fn of(
         area: Rectangle<i32, Physical>,
-        backdrop_area: Rectangle<i32, Physical>,
-        blur_count: u64,
+        (backdrop_id, backdrop_area, blur_count): (Id, Rectangle<i32, Physical>, u64),
         fourcc: DrmFourcc,
         shape: &Placed,
         glass: &Glass,
@@ -296,6 +309,7 @@ impl BakeKey {
             || target.description.primaries == NamedPrimaries::Bt2020.primaries();
         Self {
             area,
+            backdrop_id,
             backdrop_area,
             blur_count,
             fourcc: fourcc as u32,
@@ -582,6 +596,333 @@ pub fn frost_alone(
     );
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ClusterKey {
+    behind_end: usize,
+    frost: u32,
+    bends: bool,
+    within: Option<Rectangle<i32, Physical>>,
+    clip: Option<Rectangle<i32, Physical>>,
+}
+
+struct Prepared {
+    found: Found,
+    key: Id,
+    blur: (u32, f32),
+    refraction: f32,
+    needed: Option<Rectangle<i32, Physical>>,
+    extents: Vec<Rectangle<i32, Physical>>,
+    cluster_key: Option<ClusterKey>,
+}
+
+struct Cluster {
+    anchor: Id,
+    members: Vec<Prepared>,
+    needed: Option<Rectangle<i32, Physical>>,
+    blur: (u32, f32),
+    within: Option<Rectangle<i32, Physical>>,
+}
+
+impl Cluster {
+    fn max_index(&self) -> usize {
+        self.members
+            .iter()
+            .map(|member| member.found.index)
+            .max()
+            .unwrap_or(0)
+    }
+}
+
+fn prepare_found(
+    found: Found,
+    elements: &[OutputElement],
+    whole: Rectangle<i32, Physical>,
+    scale: f64,
+    optics: Optics,
+) -> Prepared {
+    let key = elements[found.index].id;
+    let clip = elements[found.index].clip;
+    let whole_effective = found
+        .within
+        .and_then(|within| within.intersection(whole))
+        .unwrap_or(whole);
+    let refraction = if found.glass.bends {
+        optics.refraction as f32
+    } else {
+        0.0
+    };
+    let blur = thinned(found.glass.frost, optics.clarity, scale);
+    let needed = needed_area(
+        &found.placed,
+        found.room,
+        reach(blur.0, blur.1),
+        (refraction, optics.bend),
+        whole_effective,
+    );
+    let extents: Vec<Rectangle<i32, Physical>> = found
+        .placed
+        .iter()
+        .map(|shape| shape.extent().to_i32_up())
+        .collect();
+    let cluster_key = found
+        .behind_end
+        .filter(|_| {
+            found.behind == found.index + 1
+                && found.room.is_none()
+                && needed.is_some()
+                && !extents.is_empty()
+        })
+        .map(|behind_end| ClusterKey {
+            behind_end,
+            frost: found.glass.frost,
+            bends: found.glass.bends,
+            within: found.within,
+            clip,
+        });
+    Prepared {
+        found,
+        key,
+        blur,
+        refraction,
+        needed,
+        extents,
+        cluster_key,
+    }
+}
+
+fn clipped_extent(
+    extent: Rectangle<i32, Physical>,
+    clip: Option<Rectangle<i32, Physical>>,
+) -> Option<Rectangle<i32, Physical>> {
+    match clip {
+        Some(clip) => extent.intersection(clip),
+        None => Some(extent).filter(|rect| !rect.is_empty()),
+    }
+}
+
+fn efficient_merge(a: Rectangle<i32, Physical>, b: Rectangle<i32, Physical>) -> bool {
+    let merged = a.merge(b);
+    let merged_px = pixels(merged);
+    let separate_px = pixels(a) + pixels(b);
+    if merged_px <= separate_px * 2 {
+        return true;
+    }
+    let max_h = a.size.h.max(b.size.h);
+    i64::from(merged.size.h) * 20 <= i64::from(max_h) * 27 && merged_px * 10 <= separate_px * 22
+}
+
+fn shapes_disjoint(a: &[usize], b: &[usize], prepared: &[Prepared]) -> bool {
+    for &ia in a {
+        for &ib in b {
+            for ea in &prepared[ia].extents {
+                if prepared[ib].extents.iter().any(|eb| ea.overlaps(*eb)) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+fn element_on_sibling(
+    element_index: usize,
+    area: Rectangle<i32, Physical>,
+    owner: usize,
+    members: &[usize],
+    prepared: &[Prepared],
+) -> bool {
+    members
+        .iter()
+        .copied()
+        .filter(|&other| other != owner && element_index < prepared[other].found.index)
+        .any(|other| {
+            prepared[other]
+                .extents
+                .iter()
+                .any(|&extent| grown(extent, SIBLING_GLYPH_SLACK).contains_rect(area))
+        })
+}
+
+fn pane_intervening_clean(
+    owner: usize,
+    max_behind: usize,
+    members: &[usize],
+    prepared: &[Prepared],
+    elements: &[OutputElement],
+) -> bool {
+    let Some(needed) = prepared[owner].needed else {
+        return false;
+    };
+    let start = prepared[owner].found.index + 1;
+    for (elem_idx, element) in elements.iter().enumerate().take(max_behind).skip(start) {
+        if members.iter().any(|&m| prepared[m].found.index == elem_idx) {
+            continue;
+        }
+        let Some(area) = element.area() else {
+            continue;
+        };
+        if area.overlaps(needed) && !element_on_sibling(elem_idx, area, owner, members, prepared) {
+            return false;
+        }
+    }
+    !prepared.iter().enumerate().any(|(other_idx, other)| {
+        !members.contains(&other_idx)
+            && other.found.index >= start
+            && other.found.index < max_behind
+            && other.extents.iter().any(|&ext| {
+                clipped_extent(ext, elements[other.found.index].clip)
+                    .is_some_and(|area| area.overlaps(needed))
+            })
+    })
+}
+
+fn can_coalesce_group(
+    members: &[usize],
+    prepared: &[Prepared],
+    elements: &[OutputElement],
+) -> bool {
+    let Some(min_index) = members.iter().map(|&m| prepared[m].found.index).min() else {
+        return false;
+    };
+    let Some(max_behind) = members.iter().map(|&m| prepared[m].found.behind).max() else {
+        return false;
+    };
+    if max_behind.saturating_sub(min_index) > MAX_CLUSTER_ELEMENT_SPAN {
+        return false;
+    }
+    members
+        .iter()
+        .all(|&owner| pane_intervening_clean(owner, max_behind, members, prepared, elements))
+}
+
+fn merge_key_chunk(
+    chunk: &[usize],
+    prepared: &[Prepared],
+    elements: &[OutputElement],
+) -> Vec<Vec<usize>> {
+    let mut groups: Vec<(Vec<usize>, Rectangle<i32, Physical>)> = chunk
+        .iter()
+        .filter_map(|&idx| Some((vec![idx], prepared[idx].needed?)))
+        .collect();
+    let mut combined = Vec::new();
+    loop {
+        let mut best: Option<(usize, usize, i128, i128)> = None;
+        for i in 0..groups.len() {
+            for j in (i + 1)..groups.len() {
+                let (rect_i, rect_j) = (groups[i].1, groups[j].1);
+                if !efficient_merge(rect_i, rect_j)
+                    || !shapes_disjoint(&groups[i].0, &groups[j].0, prepared)
+                {
+                    continue;
+                }
+                let merged_px = i128::from(pixels(rect_i.merge(rect_j)));
+                let separate_px = i128::from(pixels(rect_i) + pixels(rect_j));
+                if best.is_some_and(|(_, _, bm, bs)| merged_px * bs >= bm * separate_px) {
+                    continue;
+                }
+                combined.clear();
+                combined.extend_from_slice(&groups[i].0);
+                combined.extend_from_slice(&groups[j].0);
+                if can_coalesce_group(&combined, prepared, elements) {
+                    best = Some((i, j, merged_px, separate_px));
+                }
+            }
+        }
+        let Some((i, j, _, _)) = best else {
+            break;
+        };
+        let (other_members, other_rect) = groups.swap_remove(j);
+        groups[i].0.extend(other_members);
+        groups[i].1 = groups[i].1.merge(other_rect);
+    }
+    groups.into_iter().map(|(members, _)| members).collect()
+}
+
+fn build_clusters(
+    prepared: Vec<Prepared>,
+    elements: &[OutputElement],
+    panes: &Panes,
+) -> Vec<Cluster> {
+    let mut keyed: Vec<(ClusterKey, Vec<usize>)> = Vec::new();
+    let mut index_groups: Vec<Vec<usize>> = Vec::new();
+    for (idx, item) in prepared.iter().enumerate() {
+        let Some(key) = item.cluster_key else {
+            index_groups.push(vec![idx]);
+            continue;
+        };
+        if let Some((_, bucket)) = keyed.iter_mut().find(|(existing, _)| *existing == key) {
+            bucket.push(idx);
+        } else {
+            keyed.push((key, vec![idx]));
+        }
+    }
+    for (_, bucket) in keyed {
+        for chunk in bucket.chunks(MAX_CLUSTER_CANDIDATES) {
+            index_groups.extend(merge_key_chunk(chunk, &prepared, elements));
+        }
+    }
+    let mut slots: Vec<Option<Prepared>> = prepared.into_iter().map(Some).collect();
+    let mut clusters: Vec<Cluster> = index_groups
+        .into_iter()
+        .filter_map(|group| {
+            let mut members: Vec<Prepared> = group
+                .into_iter()
+                .filter_map(|idx| slots[idx].take())
+                .collect();
+            if members.is_empty() {
+                return None;
+            }
+            members.sort_by_key(|member| std::cmp::Reverse(member.found.index));
+            let anchor = members
+                .iter()
+                .filter(|member| panes.surfaces.contains_key(&member.key))
+                .max_by_key(|member| {
+                    (
+                        pixels(panes.surfaces[&member.key].backdrop.area),
+                        member.found.index,
+                    )
+                })
+                .unwrap_or(&members[0])
+                .key;
+            let needed = members
+                .iter()
+                .filter_map(|member| member.needed)
+                .reduce(Rectangle::merge);
+            let blur = members[0].blur;
+            let within = members[0].found.within;
+            Some(Cluster {
+                anchor,
+                members,
+                needed,
+                blur,
+                within,
+            })
+        })
+        .collect();
+    clusters.sort_by_key(|cluster| std::cmp::Reverse(cluster.max_index()));
+    clusters
+}
+
+fn shift_clusters(clusters: &mut VecDeque<Cluster>, spliced: &[(usize, usize)]) {
+    for &(splice_index, added) in spliced {
+        for cluster in clusters.iter_mut() {
+            for member in &mut cluster.members {
+                if member.found.index > splice_index {
+                    member.found.index += added;
+                }
+                if member.found.behind > splice_index {
+                    member.found.behind += added;
+                }
+                if let Some(end) = &mut member.found.behind_end
+                    && *end > splice_index
+                {
+                    *end += added;
+                }
+            }
+        }
+    }
+}
+
 fn glaze_all(
     renderer: &mut Renderer,
     (target, whole, scale): (&Target, Rectangle<i32, Physical>, f64),
@@ -592,11 +933,19 @@ fn glaze_all(
     elements: &mut Vec<OutputElement>,
 ) {
     found.sort_by_key(|found| std::cmp::Reverse(found.index));
+    let active_panes: Vec<Id> = found.iter().map(|found| elements[found.index].id).collect();
+    let prepared: Vec<Prepared> = found
+        .into_iter()
+        .map(|item| prepare_found(item, elements, whole, scale, optics))
+        .collect();
+    let clusters = build_clusters(prepared, elements, panes);
+    let active_backdrops: Vec<Id> = clusters.iter().map(|cluster| cluster.anchor).collect();
+
     let now = Instant::now();
     let gone: Vec<Id> = panes
         .surfaces
         .keys()
-        .filter(|key| !found.iter().any(|found| elements[found.index].id == **key))
+        .filter(|key| !active_backdrops.contains(key))
         .copied()
         .collect();
     for key in gone {
@@ -604,33 +953,24 @@ fn glaze_all(
             panes.keep(glazed.backdrop, now);
         }
     }
+    panes.slots.retain(|key, _| active_panes.contains(key));
     panes.let_go_of_spare(now);
     let visible_source = loupe_view.and_then(|view| view.to_source_rect(whole, whole.size));
 
-    let mut found = VecDeque::from(found);
-    while let Some(next) = found.pop_front() {
-        let index = next.index;
-        let added = glaze(
+    let mut clusters = VecDeque::from(clusters);
+    while let Some(cluster) = clusters.pop_front() {
+        let spliced = glaze_cluster(
             renderer,
-            (target, whole, scale),
+            (target, whole),
             clear,
             optics,
             visible_source,
             panes,
             elements,
-            next,
+            &cluster,
         );
-        // The panes went in under it: what is behind glass above that
-        // reached past it starts that much further down.
-        for above in &mut found {
-            if above.behind > index {
-                above.behind += added;
-            }
-            if let Some(end) = &mut above.behind_end
-                && *end > index
-            {
-                *end += added;
-            }
+        if !spliced.is_empty() {
+            shift_clusters(&mut clusters, &spliced);
         }
     }
 }
@@ -781,125 +1121,152 @@ pub fn tint(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "renders glass backdrop and pane elements with optional loupe viewport culling"
+    reason = "renders a shared glass backdrop and its member pane elements with optional loupe culling"
 )]
-fn glaze(
+fn glaze_cluster(
     renderer: &mut Renderer,
-    (target, whole, scale): (&Target, Rectangle<i32, Physical>, f64),
+    (target, whole): (&Target, Rectangle<i32, Physical>),
     clear: [f32; 4],
     optics: Optics,
     visible_source: Option<Rectangle<i32, Physical>>,
     panes: &mut Panes,
     elements: &mut Vec<OutputElement>,
-    Found {
-        index,
-        behind,
-        behind_end,
-        glass,
-        placed,
-        room,
-        within,
-        clip: window_clip,
-    }: Found,
-) -> usize {
+    cluster: &Cluster,
+) -> Vec<(usize, usize)> {
     // A window's glass blurs only what is within the window, and glass in
     // a group that cuts what is in it only what is within the cut: what is
     // round them is not behind it, and the blur runs on at their edges as
     // it is there.
-    let whole = within
+    let whole = cluster
+        .within
         .and_then(|within| within.intersection(whole))
         .unwrap_or(whole);
-    let key = elements[index].id;
-    // Cut as its surface is, as while its workspace slides.
-    let clip = elements[index].clip;
-    let bound = |element: OutputElement| match clip {
-        Some(clip) => element.clipped(clip),
-        None => element,
+    let Some(cluster_needed) = cluster.needed else {
+        return Vec::new();
     };
-    let refraction = if glass.bends {
-        optics.refraction as f32
-    } else {
-        0.0
-    };
-    let rimmed = glass.bends && (glass.contrast != Contrast::None || glass.frost == 0);
-    let (halvings, spread) = thinned(glass.frost, optics.clarity, scale);
-    let Some(needed) = needed_area(
-        &placed,
-        room,
-        reach(halvings, spread),
-        (refraction, optics.bend),
-        whole,
-    ) else {
-        return 0;
-    };
-    if visible_source.is_some_and(|visible| !needed.overlaps(visible)) {
-        return 0;
+    if visible_source.is_some_and(|visible| !cluster_needed.overlaps(visible)) {
+        return Vec::new();
     }
     if renderer.device_lost() {
-        return 0;
+        return Vec::new();
     }
     if let Err(error) = panes.fit(
         renderer,
-        key,
-        needed,
+        cluster.anchor,
+        cluster_needed,
         whole,
-        (halvings, spread),
+        cluster.blur,
         backdrop_fourcc(target),
     ) {
         if !error.is_device_lost() {
             tracing::warn!("cannot draw glass: {error}");
         }
-        return 0;
+        return Vec::new();
     }
-    let Some(glazed) = panes.surfaces.get_mut(&key) else {
-        return 0;
+    let Some(max_behind) = cluster.members.iter().map(|m| m.found.behind).max() else {
+        return Vec::new();
     };
-    let below = behind_end.map_or(&elements[behind..], |end| &elements[behind..end]);
+    let behind_end = cluster.members[0].found.behind_end;
+    let below = behind_end.map_or(&elements[max_behind..], |end| &elements[max_behind..end]);
     let backdrop_clear = if behind_end.is_some() {
         [0.0; 4]
     } else {
         clear
     };
-    let window_clip = WindowClip {
-        clip: window_clip,
-        normalize_alpha: behind_end.is_some(),
+    let Some(glazed) = panes.surfaces.get_mut(&cluster.anchor) else {
+        return Vec::new();
     };
     if let Err(error) = glazed
         .backdrop
-        .update(renderer, below, needed, backdrop_clear)
+        .update(renderer, below, cluster_needed, backdrop_clear)
     {
         if !error.is_device_lost() {
             tracing::warn!("cannot blur what is behind glass: {error}");
         }
-        return 0;
+        return Vec::new();
     }
-    let slots = placed.len();
-    glazed.ids.resize_with(slots.max(glazed.ids.len()), Id::new);
-    glazed
+    let Some(glazed) = panes.surfaces.get(&cluster.anchor) else {
+        return Vec::new();
+    };
+    let mut spliced = Vec::with_capacity(cluster.members.len());
+    for member in &cluster.members {
+        if visible_source
+            .is_some_and(|visible| member.needed.is_none_or(|needed| !needed.overlaps(visible)))
+        {
+            continue;
+        }
+        let index = member.found.index;
+        let added = emit_cluster_member(
+            renderer,
+            glazed,
+            &mut panes.slots,
+            member,
+            (target, whole, clear, optics, visible_source.is_some()),
+            elements,
+        );
+        if added > 0 {
+            spliced.push((index, added));
+        }
+    }
+    spliced
+}
+
+fn emit_cluster_member(
+    renderer: &mut Renderer,
+    glazed: &Glazed,
+    all_slots: &mut HashMap<Id, PaneSlots>,
+    member: &Prepared,
+    (target, whole, clear, optics, magnified): (
+        &Target,
+        Rectangle<i32, Physical>,
+        [f32; 4],
+        Optics,
+        bool,
+    ),
+    elements: &mut Vec<OutputElement>,
+) -> usize {
+    let index = member.found.index;
+    let clip = elements[index].clip;
+    let slots = all_slots.entry(member.key).or_default();
+    let count = member.found.placed.len();
+    slots.ids.resize_with(count.max(slots.ids.len()), Id::new);
+    slots
         .insides
-        .resize_with(slots.max(glazed.insides.len()), Id::new);
-    glazed
+        .resize_with(count.max(slots.insides.len()), Id::new);
+    slots
         .behinds
-        .resize_with(slots.max(glazed.behinds.len()), Id::new);
-    // Topmost first, and a shape added later is over those before it.
-    let can_cull_behind = slots == 1
-        && behind == index + 1
-        && behind_end.is_none()
+        .resize_with(count.max(slots.behinds.len()), Id::new);
+    let rimmed = member.found.glass.bends
+        && (member.found.glass.contrast != Contrast::None || member.found.glass.frost == 0);
+    let window_clip = WindowClip {
+        clip: member.found.clip,
+        normalize_alpha: member.found.behind_end.is_some(),
+    };
+    let can_cull_behind = count == 1
+        && member.found.behind == index + 1
+        && member.found.behind_end.is_none()
         && clear[3] >= 1.0
         && *target == Target::SDR;
     let built = build_glazed_elements(
         renderer,
         glazed,
-        &placed,
-        &glass,
-        (optics, refraction, rimmed),
+        slots,
+        &member.found.placed,
+        &member.found.glass,
+        (optics, member.refraction, rimmed),
         window_clip,
-        (target, whole, visible_source.is_some()),
+        (target, whole, magnified),
         can_cull_behind,
     );
-    let panes: Vec<OutputElement> = built.into_iter().map(bound).collect();
-    let added = panes.len();
-    elements.splice(index + 1..=index, panes);
+    let pane_els: Vec<OutputElement> = built
+        .into_iter()
+        .map(|element| match clip {
+            Some(clip) => element.clipped(clip),
+            None => element,
+        })
+        .collect();
+    let added = pane_els.len();
+    elements.splice(index + 1..=index, pane_els);
     added
 }
 
@@ -909,7 +1276,8 @@ fn glaze(
 )]
 fn build_glazed_elements(
     renderer: &mut Renderer,
-    glazed: &mut Glazed,
+    glazed: &Glazed,
+    slots: &mut PaneSlots,
     placed: &[Placed],
     glass: &Glass,
     (optics, refraction, rimmed): (Optics, f32, bool),
@@ -921,6 +1289,7 @@ fn build_glazed_elements(
         && let Some(baked) = baked_pane_elements(
             renderer,
             glazed,
+            slots,
             placed,
             glass,
             (optics, refraction, rimmed),
@@ -931,10 +1300,11 @@ fn build_glazed_elements(
         return baked;
     }
     if !magnified {
-        glazed.baked.clear();
+        slots.baked.clear();
     }
     pane_elements(
         glazed,
+        slots,
         placed,
         glass,
         (optics, refraction),
@@ -1034,6 +1404,7 @@ fn build_pane(
 
 fn pane_elements(
     glazed: &Glazed,
+    slots: &PaneSlots,
     placed: &[Placed],
     glass: &Glass,
     (optics, refraction): (Optics, f32),
@@ -1044,7 +1415,7 @@ fn pane_elements(
     let rimmed = glass.bends && (glass.contrast != Contrast::None || glass.frost == 0);
     placed
         .iter()
-        .zip(glazed.ids.iter().zip(&glazed.insides).zip(&glazed.behinds))
+        .zip(slots.ids.iter().zip(&slots.insides).zip(&slots.behinds))
         .rev()
         .flat_map(|(shape, ((id, inside_id), behind_id))| {
             let sharp_behind = (can_cull_behind && shape.opacity > 0.0 && shape.opacity < 1.0)
@@ -1070,9 +1441,14 @@ fn pane_elements(
 /// Bakes each glass shape at 1x resolution into a cached texture so magnified
 /// views sample a plain texture instead of running the refraction shader per
 /// magnified screen fragment.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "bakes magnified 1x glass textures for a pane using its shared backdrop and slots"
+)]
 fn baked_pane_elements(
     renderer: &mut Renderer,
-    glazed: &mut Glazed,
+    glazed: &Glazed,
+    slots: &mut PaneSlots,
     placed: &[Placed],
     glass: &Glass,
     (optics, refraction, rimmed): (Optics, f32, bool),
@@ -1083,20 +1459,19 @@ fn baked_pane_elements(
     let blur_count = glazed.backdrop.history.count();
     let backdrop_area = glazed.backdrop.area;
     let simple_corners = renderer.simple_corners;
-    glazed.baked.resize_with(placed.len(), || None);
+    slots.baked.resize_with(placed.len(), || None);
     let mut elements = Vec::with_capacity(placed.len());
     for (slot_idx, shape) in placed.iter().enumerate().rev() {
         let Some(area) = (shape.opacity > 0.0)
             .then(|| shape.extent().to_i32_up().intersection(whole))
             .flatten()
         else {
-            glazed.baked[slot_idx] = None;
+            slots.baked[slot_idx] = None;
             continue;
         };
         let key = BakeKey::of(
             area,
-            backdrop_area,
-            blur_count,
+            (glazed.id, backdrop_area, blur_count),
             fourcc,
             shape,
             glass,
@@ -1105,12 +1480,13 @@ fn baked_pane_elements(
             target,
             simple_corners,
         );
-        if glazed.baked[slot_idx]
+        if slots.baked[slot_idx]
             .as_ref()
             .is_none_or(|cached| cached.key != key)
             && let Err(error) = bake_pane_slot(
                 renderer,
                 glazed,
+                slots,
                 slot_idx,
                 key,
                 shape,
@@ -1123,11 +1499,11 @@ fn baked_pane_elements(
             if !error.is_device_lost() {
                 tracing::warn!("cannot cache magnified glass pane: {error}");
             }
-            glazed.baked[slot_idx] = None;
+            slots.baked[slot_idx] = None;
             return None;
         }
-        if let Some(baked) = &glazed.baked[slot_idx] {
-            elements.push(baked_element(glazed.ids[slot_idx], baked));
+        if let Some(baked) = &slots.baked[slot_idx] {
+            elements.push(baked_element(slots.ids[slot_idx], baked));
         }
     }
     Some(elements)
@@ -1139,7 +1515,8 @@ fn baked_pane_elements(
 )]
 fn bake_pane_slot(
     renderer: &mut Renderer,
-    glazed: &mut Glazed,
+    glazed: &Glazed,
+    slots: &mut PaneSlots,
     slot_idx: usize,
     key: BakeKey,
     shape: &Placed,
@@ -1151,7 +1528,7 @@ fn bake_pane_slot(
     let area = key.area;
     let raw = build_pane(
         &glazed.backdrop,
-        (glazed.ids[slot_idx], glazed.insides[slot_idx]),
+        (slots.ids[slot_idx], slots.insides[slot_idx]),
         *shape,
         glass,
         (optics, refraction, rimmed),
@@ -1174,7 +1551,7 @@ fn bake_pane_slot(
         .map(|element| element.clipped(area).moved(offset))
         .collect();
     let wanted_size = (area.size.w.cast_unsigned(), area.size.h.cast_unsigned());
-    let reused = glazed.baked[slot_idx].take().filter(|cached| {
+    let reused = slots.baked[slot_idx].take().filter(|cached| {
         cached.texture.size() == wanted_size && cached.texture.format().fourcc == fourcc as u32
     });
     let (texture, history) = match reused {
@@ -1195,7 +1572,7 @@ fn bake_pane_slot(
     history.changed(vec![Rectangle::from_size(
         (area.size.w, area.size.h).into(),
     )]);
-    glazed.baked[slot_idx] = Some(BakedPane {
+    slots.baked[slot_idx] = Some(BakedPane {
         key,
         texture,
         history,
@@ -1951,7 +2328,7 @@ mod tests {
                 .all(|el| !matches!(el.draw, Draw::Effect { .. })),
             "magnified pass must not invoke glass::SHADER per magnified fragment"
         );
-        let bake_count_1 = panes.surfaces[&dock_id].baked[0]
+        let bake_count_1 = panes.slots[&dock_id].baked[0]
             .as_ref()
             .expect("baked slot")
             .history
@@ -1969,7 +2346,7 @@ mod tests {
             &mut panes,
             &mut elements,
         );
-        let bake_count_2 = panes.surfaces[&dock_id].baked[0]
+        let bake_count_2 = panes.slots[&dock_id].baked[0]
             .as_ref()
             .expect("baked slot")
             .history
@@ -1991,7 +2368,7 @@ mod tests {
             &mut elements,
         );
         assert!(
-            panes.surfaces[&dock_id].baked.is_empty(),
+            panes.slots[&dock_id].baked.is_empty(),
             "returning to 1.0x must release cached baked glass textures"
         );
         assert!(
@@ -1999,6 +2376,391 @@ mod tests {
                 .iter()
                 .any(|el| matches!(el.draw, Draw::Effect { .. })),
             "1.0x rendering restores direct glass shader elements"
+        );
+    }
+
+    fn intra_window_found(
+        index: usize,
+        behind_end: usize,
+        rect: Rectangle<i32, Physical>,
+        within: Rectangle<i32, Physical>,
+        scale: f64,
+    ) -> Found {
+        Found {
+            index,
+            behind: index + 1,
+            behind_end: Some(behind_end),
+            glass: Glass {
+                shapes: Vec::new(),
+                contrast: Contrast::Light,
+                frost: 3,
+                bends: true,
+            },
+            placed: vec![Placed {
+                rect: rect.to_f64(),
+                radii: [20.0; 4],
+                opacity: 1.0,
+                fade: 0.0,
+                scale,
+                at_edge: [false; 4],
+            }],
+            room: None,
+            within: Some(within),
+            clip: None,
+        }
+    }
+
+    fn sibling_buttons_frame(
+        button_rects: &[Rectangle<i32, Physical>; 4],
+        glass_ids: &[Id; 4],
+        glyph_ids: &[Id; 4],
+        (card_id, floor_id): (Id, Id),
+        win_rect: Rectangle<i32, Physical>,
+        scale: f64,
+        count: usize,
+    ) -> (Vec<Found>, Vec<OutputElement>) {
+        let mut elements = Vec::new();
+        let mut found = Vec::new();
+        let behind_end = count * 2 + 1;
+        for slot in (4 - count..4).rev() {
+            let rect = button_rects[slot];
+            let glyph_rect =
+                Rectangle::new((rect.loc.x + 16, rect.loc.y + 16).into(), (24, 24).into());
+            elements.push(OutputElement::new(
+                glyph_ids[slot],
+                glyph_rect,
+                Draw::Solid([0.1, 0.1, 0.1, 1.0]),
+            ));
+            let marker_index = elements.len();
+            elements.push(OutputElement::new(
+                glass_ids[slot],
+                Rectangle::new(rect.loc, (0, 0).into()),
+                Draw::Solid([0.0; 4]),
+            ));
+            found.push(intra_window_found(
+                marker_index,
+                behind_end,
+                rect,
+                win_rect,
+                scale,
+            ));
+        }
+        elements.push(OutputElement::new(
+            card_id,
+            Rectangle::new((120, 100).into(), (1160, 400).into()),
+            Draw::Solid([0.2, 0.5, 0.8, 1.0]),
+        ));
+        elements.push(OutputElement::new(
+            floor_id,
+            win_rect,
+            Draw::Solid([0.95, 0.96, 0.96, 1.0]),
+        ));
+        (found, elements)
+    }
+
+    #[test]
+    fn sibling_intra_window_glass_panes_coalesce_into_one_shared_backdrop() {
+        let mut renderer = renderer::open_test_software();
+        let whole = Rectangle::from_size((1600, 900).into());
+        let win_rect = Rectangle::new((100, 100).into(), (1200, 700).into());
+        let scale = 1.75_f64;
+        let optics = Optics::default();
+        let button_rects = [
+            Rectangle::new((970, 116).into(), (56, 56).into()),
+            Rectangle::new((1040, 116).into(), (56, 56).into()),
+            Rectangle::new((1110, 116).into(), (56, 56).into()),
+            Rectangle::new((1180, 116).into(), (56, 56).into()),
+        ];
+        let glass_ids = [Id::new(), Id::new(), Id::new(), Id::new()];
+        let glyph_ids = [Id::new(), Id::new(), Id::new(), Id::new()];
+        let bg_ids = (Id::new(), Id::new());
+
+        let mut panes = Panes::default();
+        let (found, mut elements) = sibling_buttons_frame(
+            &button_rects,
+            &glass_ids,
+            &glyph_ids,
+            bg_ids,
+            win_rect,
+            scale,
+            4,
+        );
+        glaze_all(
+            &mut renderer,
+            (&Target::SDR, whole, scale),
+            found,
+            ([0.0, 0.0, 0.0, 1.0], optics),
+            None,
+            &mut panes,
+            &mut elements,
+        );
+        assert_eq!(
+            panes.surfaces.len(),
+            1,
+            "4 adjacent floating window buttons must share 1 Backdrop"
+        );
+
+        let mut frame1_pane_ids = Vec::new();
+        for slot in 0..4 {
+            let glyph_pos = elements
+                .iter()
+                .position(|el| el.id == glyph_ids[slot])
+                .expect("glyph present");
+            let marker_pos = elements
+                .iter()
+                .position(|el| el.id == glass_ids[slot])
+                .expect("marker present");
+            assert!(glyph_pos < marker_pos);
+            let spliced = &elements[marker_pos + 1];
+            assert!(matches!(spliced.draw, Draw::Effect { .. }));
+            assert_eq!(spliced.geometry, button_rects[slot]);
+            frame1_pane_ids.push(spliced.id);
+        }
+
+        let (found, mut elements) = sibling_buttons_frame(
+            &button_rects,
+            &glass_ids,
+            &glyph_ids,
+            bg_ids,
+            win_rect,
+            scale,
+            3,
+        );
+        glaze_all(
+            &mut renderer,
+            (&Target::SDR, whole, scale),
+            found,
+            ([0.0, 0.0, 0.0, 1.0], optics),
+            None,
+            &mut panes,
+            &mut elements,
+        );
+        assert_eq!(panes.surfaces.len(), 1);
+        for slot in 1..4 {
+            let marker_pos = elements
+                .iter()
+                .position(|el| el.id == glass_ids[slot])
+                .expect("marker present");
+            assert_eq!(
+                elements[marker_pos + 1].id,
+                frame1_pane_ids[slot],
+                "pane OutputElement Id must stay stable when a sibling disappears"
+            );
+        }
+    }
+
+    #[test]
+    fn overlapping_upper_glass_popover_does_not_coalesce_with_toolbar() {
+        let mut renderer = renderer::open_test_software();
+        let whole = Rectangle::from_size((1600, 900).into());
+        let win_rect = Rectangle::new((100, 100).into(), (1200, 700).into());
+        let scale = 1.0_f64;
+        let optics = Optics::default();
+
+        let pop_rect = Rectangle::new((560, 110).into(), (200, 160).into());
+        let left_rect = Rectangle::new((500, 116).into(), (80, 44).into());
+        let right_rect = Rectangle::new((592, 116).into(), (80, 44).into());
+        let (pop_id, left_id, right_id, card_id, floor_id) =
+            (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+
+        let mut elements = vec![
+            OutputElement::new(
+                pop_id,
+                Rectangle::new(pop_rect.loc, (0, 0).into()),
+                Draw::Solid([0.0; 4]),
+            ),
+            OutputElement::new(
+                right_id,
+                Rectangle::new(right_rect.loc, (0, 0).into()),
+                Draw::Solid([0.0; 4]),
+            ),
+            OutputElement::new(
+                left_id,
+                Rectangle::new(left_rect.loc, (0, 0).into()),
+                Draw::Solid([0.0; 4]),
+            ),
+            OutputElement::new(card_id, win_rect, Draw::Solid([0.2, 0.4, 0.7, 1.0])),
+            OutputElement::new(floor_id, win_rect, Draw::Solid([0.9, 0.9, 0.9, 1.0])),
+        ];
+        let found = vec![
+            intra_window_found(0, 4, pop_rect, win_rect, scale),
+            intra_window_found(1, 4, right_rect, win_rect, scale),
+            intra_window_found(2, 4, left_rect, win_rect, scale),
+        ];
+
+        let mut panes = Panes::default();
+        glaze_all(
+            &mut renderer,
+            (&Target::SDR, whole, scale),
+            found,
+            ([0.0, 0.0, 0.0, 1.0], optics),
+            None,
+            &mut panes,
+            &mut elements,
+        );
+        assert_eq!(
+            panes.surfaces.len(),
+            2,
+            "overlapping popover must get its own Backdrop while toolbar siblings coalesce"
+        );
+        assert!(panes.surfaces.contains_key(&pop_id));
+    }
+
+    #[test]
+    fn intervening_opaque_element_overlapping_needed_area_blocks_coalescing() {
+        let mut renderer = renderer::open_test_software();
+        let whole = Rectangle::from_size((1600, 900).into());
+        let win_rect = Rectangle::new((100, 100).into(), (1200, 700).into());
+        let scale = 1.0_f64;
+        let optics = Optics::default();
+
+        let top_rect = Rectangle::new((200, 120).into(), (80, 44).into());
+        let bot_rect = Rectangle::new((300, 120).into(), (80, 44).into());
+        let blocker_rect = Rectangle::new((220, 120).into(), (120, 44).into());
+        let (top_id, blocker_id, bot_id, card_id, floor_id) =
+            (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+
+        let mut elements = vec![
+            OutputElement::new(
+                top_id,
+                Rectangle::new(top_rect.loc, (0, 0).into()),
+                Draw::Solid([0.0; 4]),
+            ),
+            OutputElement::new(blocker_id, blocker_rect, Draw::Solid([1.0, 0.0, 0.0, 1.0])),
+            OutputElement::new(
+                bot_id,
+                Rectangle::new(bot_rect.loc, (0, 0).into()),
+                Draw::Solid([0.0; 4]),
+            ),
+            OutputElement::new(card_id, win_rect, Draw::Solid([0.1, 0.2, 0.8, 1.0])),
+            OutputElement::new(floor_id, win_rect, Draw::Solid([0.9, 0.9, 0.9, 1.0])),
+        ];
+        let found = vec![
+            intra_window_found(0, 4, top_rect, win_rect, scale),
+            intra_window_found(2, 4, bot_rect, win_rect, scale),
+        ];
+
+        let mut panes = Panes::default();
+        glaze_all(
+            &mut renderer,
+            (&Target::SDR, whole, scale),
+            found,
+            ([0.0, 0.0, 0.0, 1.0], optics),
+            None,
+            &mut panes,
+            &mut elements,
+        );
+        assert_eq!(
+            panes.surfaces.len(),
+            2,
+            "opaque element between panes overlapping upper needed area must block coalescing"
+        );
+    }
+
+    #[test]
+    fn distant_intra_window_glass_panes_keep_separate_backdrops() {
+        let mut renderer = renderer::open_test_software();
+        let whole = Rectangle::from_size((1600, 900).into());
+        let win_rect = Rectangle::new((100, 100).into(), (1200, 700).into());
+        let scale = 1.0_f64;
+        let optics = Optics::default();
+
+        let top_rect = Rectangle::new((120, 116).into(), (120, 44).into());
+        let bottom_rect = Rectangle::new((1060, 730).into(), (180, 40).into());
+        let (top_id, bottom_id, card_id, floor_id) = (Id::new(), Id::new(), Id::new(), Id::new());
+
+        let mut elements = vec![
+            OutputElement::new(
+                bottom_id,
+                Rectangle::new(bottom_rect.loc, (0, 0).into()),
+                Draw::Solid([0.0; 4]),
+            ),
+            OutputElement::new(
+                top_id,
+                Rectangle::new(top_rect.loc, (0, 0).into()),
+                Draw::Solid([0.0; 4]),
+            ),
+            OutputElement::new(card_id, win_rect, Draw::Solid([0.2, 0.4, 0.6, 1.0])),
+            OutputElement::new(floor_id, win_rect, Draw::Solid([0.9, 0.9, 0.9, 1.0])),
+        ];
+        let found = vec![
+            intra_window_found(0, 3, bottom_rect, win_rect, scale),
+            intra_window_found(1, 3, top_rect, win_rect, scale),
+        ];
+
+        let mut panes = Panes::default();
+        glaze_all(
+            &mut renderer,
+            (&Target::SDR, whole, scale),
+            found,
+            ([0.0, 0.0, 0.0, 1.0], optics),
+            None,
+            &mut panes,
+            &mut elements,
+        );
+        assert_eq!(
+            panes.surfaces.len(),
+            2,
+            "distant panes must stay in separate backdrops to avoid blurring empty interior"
+        );
+    }
+
+    #[test]
+    fn intervening_non_cluster_glass_pane_blocks_coalescing() {
+        let mut renderer = renderer::open_test_software();
+        let whole = Rectangle::from_size((1600, 900).into());
+        let win_rect = Rectangle::new((100, 100).into(), (1200, 700).into());
+        let scale = 1.0_f64;
+        let optics = Optics::default();
+
+        let top_rect = Rectangle::new((200, 120).into(), (80, 44).into());
+        let mid_rect = Rectangle::new((230, 120).into(), (90, 44).into());
+        let bot_rect = Rectangle::new((300, 120).into(), (80, 44).into());
+        let (top_id, mid_id, bot_id, card_id, floor_id) =
+            (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+
+        let mut mid = intra_window_found(1, 4, mid_rect, win_rect, scale);
+        mid.glass.frost = 0;
+
+        let mut elements = vec![
+            OutputElement::new(
+                top_id,
+                Rectangle::new(top_rect.loc, (0, 0).into()),
+                Draw::Solid([0.0; 4]),
+            ),
+            OutputElement::new(
+                mid_id,
+                Rectangle::new(mid_rect.loc, (0, 0).into()),
+                Draw::Solid([0.0; 4]),
+            ),
+            OutputElement::new(
+                bot_id,
+                Rectangle::new(bot_rect.loc, (0, 0).into()),
+                Draw::Solid([0.0; 4]),
+            ),
+            OutputElement::new(card_id, win_rect, Draw::Solid([0.1, 0.2, 0.8, 1.0])),
+            OutputElement::new(floor_id, win_rect, Draw::Solid([0.9, 0.9, 0.9, 1.0])),
+        ];
+        let found = vec![
+            intra_window_found(0, 4, top_rect, win_rect, scale),
+            mid,
+            intra_window_found(2, 4, bot_rect, win_rect, scale),
+        ];
+
+        let mut panes = Panes::default();
+        glaze_all(
+            &mut renderer,
+            (&Target::SDR, whole, scale),
+            found,
+            ([0.0, 0.0, 0.0, 1.0], optics),
+            None,
+            &mut panes,
+            &mut elements,
+        );
+        assert_eq!(
+            panes.surfaces.len(),
+            3,
+            "non-cluster glass pane between siblings overlapping upper needed area must prevent coalescing"
         );
     }
 }
