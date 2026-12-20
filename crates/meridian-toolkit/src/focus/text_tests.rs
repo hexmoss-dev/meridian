@@ -895,8 +895,8 @@ fn builtin_text_context_menu_receives_card_glass_and_solid_styling() {
                 );
                 assert_eq!(
                     pop.look.fill,
-                    Some(style.glass(Tier::Menu).fill.into()),
-                    "{scheme:?} app_glass=true builtin text menu must have Menu glass fill"
+                    Some(style.app_glass_surface(Tier::Menu).fill.into()),
+                    "{scheme:?} app_glass=true builtin text menu must have Menu app glass fill"
                 );
             } else {
                 assert!(

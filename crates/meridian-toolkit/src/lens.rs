@@ -90,7 +90,7 @@ impl HeldLens {
         if !style.app_glass() {
             return None;
         }
-        let bar_glass = style.glass(Tier::Bar);
+        let bar_glass = style.app_glass_surface(Tier::Bar);
         let lens_token = style.lens();
         Some(Self {
             glass: Glass::for_tier(style, Tier::Bar),
@@ -402,7 +402,7 @@ mod tests {
         let toggle_lens = HeldLens::toggle_pill(&on, 1).expect("toggle lens when app_glass on");
         assert_eq!(toggle_lens.glass.frost, 0);
         let tab_lens = HeldLens::tab_capsule(&on).expect("tab glass when app_glass on");
-        let bar_glass = on.glass(meridian_style::Tier::Bar);
+        let bar_glass = on.app_glass_surface(meridian_style::Tier::Bar);
         assert_eq!(tab_lens.glass.frost, bar_glass.frost);
         assert!(tab_lens.glass.frost > 0);
         assert_eq!(tab_lens.fill, bar_glass.fill);

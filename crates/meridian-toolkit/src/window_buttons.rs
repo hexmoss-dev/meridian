@@ -79,7 +79,7 @@ pub(crate) fn window_buttons_sink<M: Clone>(
     match backdrop {
         Backdrop::Floating => buttons.styled(|look, style| {
             let fg = if style.app_glass() {
-                style.glass(Tier::Bar).foreground
+                crate::view::widget::material::surface_glass(style, Tier::Bar).foreground
             } else {
                 style.floating.foreground
             };
@@ -87,7 +87,9 @@ pub(crate) fn window_buttons_sink<M: Clone>(
         }),
         Backdrop::Page(bg) => buttons.styled(move |look, style| {
             look.foreground = if style.app_glass() {
-                Some(Paint::Color(style.glass(Tier::Bar).foreground))
+                Some(Paint::Color(
+                    crate::view::widget::material::surface_glass(style, Tier::Bar).foreground,
+                ))
             } else {
                 bg.and_then(|color| contrast_ink_on(color, style))
                     .map(Paint::Color)
@@ -100,7 +102,7 @@ pub(crate) fn window_buttons_sink<M: Clone>(
     }
 }
 
-fn contrast_ink_on(backdrop: Color, style: &meridian_style::Style) -> Option<Color> {
+pub(crate) fn contrast_ink_on(backdrop: Color, style: &meridian_style::Style) -> Option<Color> {
     let alpha = backdrop[3].clamp(0.0, 1.0);
     if alpha <= 0.0 {
         return None;
@@ -141,7 +143,7 @@ pub(crate) fn close_button_sink<M: Clone>(close: Sink<M>) -> View<M> {
 
 fn style_circle(look: &mut Look, style: &meridian_style::Style, backdrop: Backdrop) {
     if !matches!(backdrop, Backdrop::Flat(_)) && style.app_glass() {
-        let glass = style.glass(Tier::Bar);
+        let glass = crate::view::widget::material::surface_glass(style, Tier::Bar);
         look.glass = Some(Glass::for_tier(style, Tier::Bar));
         look.fill = Some(glass.fill.into());
         look.border = None;

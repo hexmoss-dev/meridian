@@ -1077,18 +1077,32 @@ fn a_page_scrolled_up_runs_full_bleed_in_floating_mode_and_shows_header_band_whe
                 });
             }
             let near_toolbar = pixel(100, 52 + 4);
-            let further_down = pixel(100, 52 + 16 + 4);
+            let further_down = pixel(100, 52 + 24 + 4);
             assert!(
-                green(near_toolbar) && near_toolbar == further_down,
-                "zero 16 px fade below the toolbar: {near_toolbar:?} vs {further_down:?}"
+                green(further_down),
+                "scrolled content below the top chrome must stay full-bleed green: {further_down:?}"
             );
-            let under = pixel(100, 30);
             if floating_sidebar {
-                assert_eq!(
-                    under, near_toolbar,
-                    "floating mode runs scrolled content sharp and full-bleed behind floating pills"
-                );
+                // Floating mode fades a soft top scroll-edge veil over toolbar_height + 20 px
+                // while scrolled content below the veil stays pure full-bleed green.
+                run_until("floating top scroll-edge veil settles", || {
+                    let under = pixel(100, 30);
+                    let near = pixel(100, 52 + 4);
+                    let far = pixel(100, 52 + 24 + 4);
+                    green(far)
+                        && green(near)
+                        && under != at_top_header
+                        && under != far
+                        && near != far
+                        && under[0] > near[0]
+                        && near[0] > far[0]
+                });
             } else {
+                assert!(
+                    green(near_toolbar) && near_toolbar == further_down,
+                    "docked mode has zero fade below the header hairline: {near_toolbar:?} vs {further_down:?}"
+                );
+                let under = pixel(100, 30);
                 assert_ne!(
                     under, near_toolbar,
                     "docked mode frosts or covers scrolled content behind the header band: {under:?}"

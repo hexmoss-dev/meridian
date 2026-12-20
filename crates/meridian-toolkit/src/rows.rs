@@ -2215,7 +2215,7 @@ pub fn search_bar<M>(revealed: bool, entry: impl IntoView<M>) -> View<M> {
     let radius = crate::density::density_metrics().regular_button_radius;
     let glass_surface = |look: &mut crate::view::Look, style: &meridian_style::Style| {
         if crate::view::widget::material::app_glass_active(style) {
-            let glass = style.glass(Tier::Bar);
+            let glass = crate::view::widget::material::surface_glass(style, Tier::Bar);
             look.glass = Some(crate::view::Glass::for_tier(style, Tier::Bar));
             look.fill = Some(glass.fill.into());
             look.foreground = Some(glass.foreground.into());
