@@ -84,6 +84,9 @@ pub struct Dock {
     /// Apps with windows open join the pinned apps. Off, the dock holds the
     /// pinned apps alone, a pinned app with windows open keeping its dot.
     pub show_running_apps: bool,
+    /// Show Force Quit in each running app's dock menu to kill unresponsive
+    /// windows immediately.
+    pub show_force_quit: bool,
     /// An app that cannot open another window leaves the dock while all its
     /// windows are minimized, the pictures of its windows standing for it,
     /// while "minimized" is among the applets.
@@ -145,6 +148,7 @@ impl Default for Dock {
             icon_size: 48,
             current_workspace_only: false,
             show_running_apps: true,
+            show_force_quit: false,
             hide_minimized_apps: true,
             launcher_icon: "meridian".to_owned(),
             applets: [

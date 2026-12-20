@@ -1119,15 +1119,47 @@ fn force_quit_in_an_app_s_menu_kills_a_window_that_ignores_close() {
         dock.settle();
         let middle = dock.card_middle().expect("the app's menu");
         let image = dock.screenshot();
+        let card_top = (dock.usable().y..dock.usable_bottom() - 10)
+            .find(|&row| close_to(image.pixel(middle, row), CARD, 8))
+            .expect("the menu's top edge");
         let card_bottom = (dock.usable().y..dock.usable_bottom() - 10)
             .rev()
             .find(|&row| close_to(image.pixel(middle, row), CARD, 8))
             .expect("the menu's bottom edge");
-        (middle, card_bottom)
+        (middle, card_top, card_bottom)
     };
 
+    // By default Force Quit is hidden, so the bottom item is polite Quit and
+    // leaves an unresponsive window open.
+    let (middle, default_top, default_bottom) = open_menu();
+    let default_height = default_bottom - default_top;
+    compositor.click(middle, default_bottom - 20);
+    wait_until("the menu to close after default Quit", || {
+        dock.card_width() == 0
+    });
+    pause(300);
+    dock.settle();
+    assert!(
+        compositor
+            .windows()
+            .iter()
+            .any(|window| window.id == alpha.id),
+        "Force Quit must stay hidden by default so bottom item triggers polite Quit"
+    );
+    assert!(!alpha_window.disconnected());
+
+    // Opting into Force Quit adds the destructive row at the bottom of the menu.
+    dock.change_dock(|dock| dock.show_force_quit = true);
+    pause(300);
+    dock.settle();
+
     // Polite Quit (above Force Quit) does not remove an unresponsive window.
-    let (middle, card_bottom) = open_menu();
+    let (middle, enabled_top, card_bottom) = open_menu();
+    let enabled_height = card_bottom - enabled_top;
+    assert!(
+        enabled_height > default_height + 20,
+        "enabling show_force_quit must add the Force Quit row ({default_height} -> {enabled_height})"
+    );
     compositor.click(middle, card_bottom - 52);
     wait_until("the menu to close after Quit", || dock.card_width() == 0);
     pause(300);
@@ -1142,7 +1174,7 @@ fn force_quit_in_an_app_s_menu_kills_a_window_that_ignores_close() {
     assert!(!alpha_window.disconnected());
 
     // Force Quit (bottom item) kills the client through meridian_control.
-    let (middle, card_bottom) = open_menu();
+    let (middle, _, card_bottom) = open_menu();
     compositor.click(middle, card_bottom - 20);
     wait_until("the unresponsive window to be force-killed", || {
         compositor

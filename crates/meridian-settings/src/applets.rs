@@ -1281,12 +1281,20 @@ impl Applets {
                 ));
             }
             "show-apps" => rows.push(launcher_icon_row()),
-            "apps" => rows.push(config::switch::<groups::Dock>(
-                |dock| &mut dock.show_running_apps,
-                "show-running-apps",
-                tr!("show-running-apps"),
-                tr!("apps-with-windows-open-join-the"),
-            )),
+            "apps" => {
+                rows.push(config::switch::<groups::Dock>(
+                    |dock| &mut dock.show_running_apps,
+                    "show-running-apps",
+                    tr!("show-running-apps"),
+                    tr!("apps-with-windows-open-join-the"),
+                ));
+                rows.push(config::switch::<groups::Dock>(
+                    |dock| &mut dock.show_force_quit,
+                    "show-force-quit",
+                    tr!("show-force-quit"),
+                    tr!("show-force-quit-subtitle"),
+                ));
+            }
             "minimized" => rows.push(config::switch::<groups::Dock>(
                 |dock| &mut dock.hide_minimized_apps,
                 "hide-minimized-apps",
@@ -1984,5 +1992,49 @@ mod tests {
             app.with(|harness| harness.undrafted.iter().any(|id| id == "color:accent")),
             "confirming an applet color must clear its hex draft"
         );
+    }
+
+    struct DockAppsHarness {
+        applets: Applets,
+        ui: Ui,
+        chosen: usize,
+    }
+
+    impl App for DockAppsHarness {
+        type Message = Shown;
+
+        fn update(&mut self, message: Self::Message) {
+            match message {
+                Shown::Choose(_) => self.chosen += 1,
+                other => self.applets.update(&self.ui, &other),
+            }
+        }
+
+        fn body(&self, _cx: &Context) -> Body<Self::Message> {
+            Body::page(Page::new(empty())).over(self.applets.dialog(&self.ui))
+        }
+    }
+
+    #[test]
+    fn dock_apps_applet_settings_shows_opt_in_force_quit_switch() {
+        assert!(!meridian_config::groups::Dock::default().show_force_quit);
+        let mut app = AppDriver::new(|sender| DockAppsHarness {
+            applets: Applets::new(Owner::Dock, &sender),
+            ui: Ui::default(),
+            chosen: 0,
+        });
+        app.send(Shown::Applets(
+            Owner::Dock,
+            Message::Settings("apps".to_owned()),
+        ));
+        assert!(app.shows("Show Running Apps"));
+        assert!(app.shows("Show Force Quit"));
+        assert!(app.shows("Add Force Quit to a running app's menu to kill unresponsive windows"));
+        assert_eq!(
+            app.check_state("Show Force Quit"),
+            Some(meridian_toolkit::CheckState::Unchecked)
+        );
+        app.press("Show Force Quit");
+        assert_eq!(app.with(|harness| harness.chosen), 1);
     }
 }
