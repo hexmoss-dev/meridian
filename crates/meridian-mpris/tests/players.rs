@@ -15,6 +15,7 @@ const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
 const APPLICATION_XML: &str = r#"<node><interface name="org.mpris.MediaPlayer2">
   <method name="Raise"/>
   <property name="Identity" type="s" access="read"/>
+  <property name="DesktopEntry" type="s" access="read"/>
 </interface></node>"#;
 const PLAYER_XML: &str = r#"<node><interface name="org.mpris.MediaPlayer2.Player">
   <method name="SetPosition"><arg type="o" direction="in"/><arg type="x" direction="in"/></method>
@@ -55,7 +56,18 @@ fn the_player_shown_is_followed_and_asked() {
     let directory = tempfile::tempdir().expect("a directory for the bus");
     let bus = Bus::start(directory.path());
     // SAFETY: the only test in its binary, before it connects to any bus.
-    unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", bus.address()) };
+    unsafe {
+        std::env::set_var("DBUS_SESSION_BUS_ADDRESS", bus.address());
+        std::env::set_var("XDG_DATA_HOME", directory.path().join("data"));
+        std::env::set_var("XDG_DATA_DIRS", directory.path().join("empty-system-data"));
+    }
+    let applications = directory.path().join("data/applications");
+    std::fs::create_dir_all(&applications).expect("applications dir");
+    std::fs::write(
+        applications.join("org.mozilla.firefox.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Firefox\nExec=firefox %u\nStartupWMClass=firefox\n",
+    )
+    .expect("desktop entry written");
     let metadata = HashMap::from([
         ("xesam:title", value("A Song")),
         ("xesam:artist", value(vec!["Someone", "Another"])),
@@ -143,6 +155,76 @@ fn the_player_shown_is_followed_and_asked() {
 
     drop(player);
     wait(&mut running, "the player gone", || {
+        players.shown().is_none()
+    });
+
+    resolves_player_identities(&mut running, &bus, &players);
+}
+
+fn resolves_player_identities(running: &mut Loop, bus: &Bus, players: &Players) {
+    let firefox = Service::builder("org.mpris.MediaPlayer2.firefox.instance_1_42")
+        .object_with_properties(
+            PATH,
+            APPLICATION_XML,
+            [
+                ("Identity", value("Mozilla org.mozilla.firefox")),
+                ("DesktopEntry", value("firefox")),
+            ],
+            |_, _| Ok(Reply::empty()),
+        )
+        .object_with_properties(
+            PATH,
+            PLAYER_XML,
+            [
+                ("PlaybackStatus", value("Playing")),
+                (
+                    "Metadata",
+                    value(HashMap::from([("xesam:title", value("Video"))])),
+                ),
+            ],
+            |_, _| Ok(Reply::empty()),
+        )
+        .start(bus.address());
+    let fallback = Service::builder("org.mpris.MediaPlayer2.com.spotify.Client.instance99")
+        .object_with_properties(
+            PATH,
+            APPLICATION_XML,
+            [("Identity", value("")), ("DesktopEntry", value(""))],
+            |_, _| Ok(Reply::empty()),
+        )
+        .object_with_properties(
+            PATH,
+            PLAYER_XML,
+            [
+                ("PlaybackStatus", value("Paused")),
+                (
+                    "Metadata",
+                    value(HashMap::from([("xesam:title", value("Track"))])),
+                ),
+            ],
+            |_, _| Ok(Reply::empty()),
+        )
+        .start(bus.address());
+
+    wait(running, "both players listed", || players.list().len() == 2);
+    let listed = players.list();
+    let fx = listed
+        .iter()
+        .find(|p| p.player == "org.mpris.MediaPlayer2.firefox.instance_1_42")
+        .expect("firefox listed");
+    assert_eq!(fx.identity, "Firefox");
+    let shown = players.shown().expect("firefox shown");
+    assert_eq!(shown.desktop_entry, "org.mozilla.firefox");
+
+    let fb = listed
+        .iter()
+        .find(|p| p.player == "org.mpris.MediaPlayer2.com.spotify.Client.instance99")
+        .expect("fallback listed");
+    assert_eq!(fb.identity, "Spotify");
+
+    drop(firefox);
+    drop(fallback);
+    wait(running, "identity test players gone", || {
         players.shown().is_none()
     });
 }
