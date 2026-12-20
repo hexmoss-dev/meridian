@@ -49,9 +49,9 @@ shadows are on. Menus, popovers, tooltips, toasts and toolbar pills float over
 a page on frosted glass when App Glass is on ([Glass and depth](glass.md)),
 falling back to the sidebar's shade with a hairline round them when App Glass
 is off, so what floats over a page reads as one kind of thing. A wide sidebar
-docked beside the page stays solid by default (or blurs the desktop behind the
-window when Translucent Sidebars is enabled) and floats inset from the window's
-edges; floating over a narrow window, it uses frosted App Glass when enabled.
+beside the page stays solid and floats inset from the window's edges (or docks
+flush against the edge when Floating Panels is off); floating over a narrow
+window, it uses frosted App Glass when enabled.
 The grays carry a trace of the accent's hue, so they lean its way.
 
 These surfaces are tinted further with the accent by default at 50% strength

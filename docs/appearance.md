@@ -85,10 +85,7 @@ Under Desktop Surfaces on the Appearance page:
   the style. Glass is also a control for the Control Center.
 - App Glass, off by default while Glass is enabled. Enables glass for floating
   controls, scrolled headers, drawers, popovers, and interactive drag lenses
-  inside toolkit apps.
-- Translucent Sidebars, off by default while Glass and App Glass are enabled.
-  Blurs the desktop behind wide app sidebars while keeping the rest of each
-  window opaque.
+  inside toolkit apps. Wide sidebars stay solid tinted surfaces.
 - Clarity, from frosted to as clear as keeps text readable.
 - Tint with Accent, on by default at 50% strength. The tint stays slight
   even at full strength, and rims and text stay neutral.
@@ -96,11 +93,11 @@ Under Desktop Surfaces on the Appearance page:
 Under Surfaces on the Appearance page, opaque surfaces (windows, sidebars,
 cards and menus) are tinted slightly with the accent by default at 50%
 strength, soft surface shadows are off by default, and **Floating Panels**
-(on by default) floats sidebars inset from window edges and keeps toolbar pills
-floating over full-bleed scrolling content. Turning Floating Panels off docks
-sidebars flush full-height against the window edge with a 1 px inner divider
-and frames scrolled pages with a full-width top header band and 1 px bottom
-hairline.
+(on by default) floats sidebars inset from window edges and keeps toolbar
+controls floating over full-bleed scrolling content with a soft top gradient
+veil once scrolled. Turning Floating Panels off docks sidebars flush
+full-height against the window edge with a 1 px inner divider and frames
+scrolled pages with a full-width top header band and 1 px bottom hairline.
 
 ## Windows
 

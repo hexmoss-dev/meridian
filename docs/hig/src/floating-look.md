@@ -8,19 +8,20 @@ bottom, a back button in a corner.
 ## A page
 
 The toolbar is {{#include values.txt:toolbar}} tall, with no ground of its own:
-its parts float over the page as pills backed by frosted App Glass when enabled
-(or the sidebar's shade when App Glass is off). With Floating Panels on (the
-default), scrolled content runs sharp and full-bleed all the way up behind the
-floating top toolbar pills with no header band or hairline; turning Floating
-Panels off switches to docked sidebars and a full-width top header band with a
-1 px bottom hairline once a page scrolls. Every pill on the toolbar keeps the
-same single-line capsule height ({{#include values.txt:capsule}}). A page's
-subtitle sits inline after the title with a dim separator on that single line.
-The page's actions sit at its end as plain round icons on a pill, the window
-menu on the next, and a pushed page has its back button at its start. Scrolled
-content flows full-bleed behind floating bottom controls with crisp scroll
-edges while keeping bottom scroll clearance for the final item and keyboard
-focus.
+its interactive controls float over the page on capsules backed by frosted App
+Glass when enabled (or the sidebar's shade when App Glass is off), while a
+static page title sits centered as plain heading text. With Floating Panels on
+(the default), scrolled content runs full-bleed up behind the floating top
+toolbar with a soft vertical gradient veil behind the top edge and no header
+band or hairline; turning Floating Panels off switches to docked sidebars and a
+full-width top header band with a 1 px bottom hairline once a page scrolls.
+Every capsule on the toolbar keeps the same single-line height
+({{#include values.txt:capsule}}). A page's subtitle sits inline after the
+title with a dim separator on that single line. The page's actions sit at its
+end as plain round icons on a capsule, the window menu on the next, and a
+pushed page has its back button at its start. Scrolled content flows full-bleed
+behind floating bottom controls with crisp scroll edges and no fade while
+keeping bottom scroll clearance for the final item and keyboard focus.
 
 A page the person went to from another one, a pushed page, has a back button
 at its top left. Where the page is about one thing, such as a contact, a

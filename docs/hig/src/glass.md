@@ -5,23 +5,24 @@ Control Center, Search, notifications and system menus) and for floating
 controls and overlays inside apps. It blurs what is behind it, lays a thin tint
 over that and draws an optical rim along every free edge.
 
-Inside apps, glass is controlled by two settings under Appearance (both gated
-by the master Glass switch):
+Inside apps, glass is controlled by **App Glass** under Appearance (off by
+default, gated by the master Glass switch). When enabled, App Glass puts
+frosted glass behind floating controls and overlays: menus, dropdown popovers,
+tooltips, floating top and bottom toolbar capsules, floating window control
+circles, selection action pills, touch text-selection action bars, search bars,
+toasts, floating banners, narrow overlay drawers, and the docked top header
+band once a page scrolls with Floating Panels turned off. In the dark style,
+floating app glass uses a lifted cool-graphite translucent fill so pills and
+menus stand visibly lighter than the dark page canvas; docked scrolled header
+bands use a heavier window-matched translucent veil so bright controls
+scrolling underneath glow softly without fog blotches. While actively pressed
+or dragged, sliders, switches, segmented toggle groups, tab indicators and the
+touch text loupe lift into a clear refractive optical lens with zero blur cost
+at rest.
 
-- **App Glass** (off by default) puts frosted glass behind floating controls and
-  overlays: menus, dropdown popovers, tooltips, floating top and bottom toolbar
-  capsules, selection action pills, touch text-selection action bars, search
-  bars, toasts, floating banners, narrow overlay drawers, and the docked top
-  header band once a page scrolls with Floating Panels turned off. While
-  actively pressed or dragged, sliders, switches, segmented toggle groups, tab
-  indicators and the touch text loupe lift into a clear refractive optical lens
-  with zero blur cost at rest.
-- **Translucent Sidebars** (off by default) lets wide docked and floating
-  sidebars blur the desktop behind the window while the page stays opaque. By
-  default, wide sidebars stay solid tinted surfaces ([Color](color.md)).
-
-Static content inside an app stays opaque: page backgrounds, cards and card
-lists, form lists, drag-and-drop preview pills, and modal dialogs. A question
+Static content inside an app stays opaque: page backgrounds, wide docked and
+floating sidebars ([Color](color.md)), cards and card lists, form lists,
+drag-and-drop preview pills, and modal dialogs. A question
 asked on an app's behalf, such as whether it may use the camera or share the
 screen, belongs to that app and stays opaque as its dialogs are. The password
 asked for a system task belongs to the shell and stays on glass over the dimmed
