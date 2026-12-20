@@ -2573,7 +2573,11 @@ fn the_card_fades_out_where_it_is() {
 
 #[test]
 fn a_card_faded_in_has_all_of_its_glass() {
-    let center = Center::start_configured(|builder| (builder.animated(1.0).glass()).dark());
+    // Omit the playing media player so the dock's animated now-playing
+    // visualizer does not advance between the two full-screen captures.
+    let center = Center::started(&[PLAYER_NAME], false, None, SIZE, |builder| {
+        (builder.animated(1.0).glass()).dark()
+    });
     let compositor = center.session.compositor();
     // Up to a little way in from the left of where the card comes.
     let red_window = Window::open(compositor, "red");
@@ -2610,7 +2614,12 @@ fn a_card_faded_in_has_all_of_its_glass() {
 
 #[test]
 fn the_menu_s_tooltips_are_glass() {
-    let center = Center::start_configured(|builder| builder.glass().dark());
+    let center = Center::start_configured(|builder| {
+        builder
+            .glass()
+            .dark()
+            .config::<groups::Glass>(|glass| glass.tint = false)
+    });
     let compositor = center.session.compositor();
     let red_window = Window::open(compositor, "red");
     let red = compositor.wait_window("red");
