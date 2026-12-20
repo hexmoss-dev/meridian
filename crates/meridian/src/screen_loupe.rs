@@ -53,7 +53,7 @@ impl ScreenLoupe {
     }
 
     pub fn animating(&self, now: Instant) -> bool {
-        !self.zoom.done(now)
+        !self.zoom.done(now) && self.active_at(now)
     }
 
     pub fn factor(&self, now: Instant) -> f64 {
@@ -322,5 +322,33 @@ mod tests {
         assert!(!loupe.animating(done));
         assert!(!loupe.active_at(done));
         assert_eq!(loupe.factor(done), 1.0);
+    }
+
+    #[test]
+    fn animating_stops_once_reset_snaps_to_identity() {
+        let mut loupe = ScreenLoupe::default();
+        let start = Instant::now();
+        let animated = Animations::default();
+        let output = make_output("DP-1", (0, 0), (1920, 1080), 1.0, Transform::Normal);
+
+        // Small zoom (1.06x) then reset: spring settling time (NEAR * 0.06 = 6e-5)
+        // extends past ACTIVE_EPSILON (1e-4) where factor() already snapped to 1.0.
+        assert!(loupe.scroll(&wheel(-30), instant_animations(), start));
+        assert!(loupe.reset(animated, start));
+
+        let mut saw_snapped_tail = false;
+        for ms in 1..400 {
+            let at = start + Duration::from_millis(ms);
+            if loupe.view(&output, (960.0, 540.0).into(), at).is_none() {
+                if !loupe.zoom.done(at) {
+                    saw_snapped_tail = true;
+                }
+                assert!(
+                    !loupe.animating(at),
+                    "animating must stop once view() snaps to None at +{ms}ms"
+                );
+            }
+        }
+        assert!(saw_snapped_tail, "expected spring tail past ACTIVE_EPSILON");
     }
 }

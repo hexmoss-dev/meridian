@@ -294,6 +294,7 @@ impl Screen {
             drawing,
             transform,
             cursor,
+            view,
             flip: Flip::new(Instant::now()),
             game: None,
             feedback: None,
@@ -333,7 +334,7 @@ impl Screen {
             Ok(()) => {
                 swapchain.queue_ahead();
                 self.keep_frame(&ahead.target, ahead.drawing, false, ahead.transform);
-                self.frames.set_view(None);
+                self.frames.set_view(ahead.view);
                 self.flip = ahead.flip;
                 self.feedback = ahead.feedback;
                 self.note_game(ahead.game, Instant::now());

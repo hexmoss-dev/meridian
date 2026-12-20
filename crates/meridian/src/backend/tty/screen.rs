@@ -268,6 +268,8 @@ pub(super) struct Ahead {
     transform: Transform,
     /// Cursor plane state staged for when this frame commits.
     cursor: CursorShown,
+    /// Magnified viewport rendered into this frame, if any.
+    view: Option<crate::scene::View>,
     /// How it came to be, for the pacing log once it is shown.
     pub flip: Flip,
     /// Covering fullscreen window and frame count recorded with this frame.
