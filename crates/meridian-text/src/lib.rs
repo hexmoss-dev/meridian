@@ -207,7 +207,16 @@ impl Typesetter {
         breaks: Breaks,
         alignment: Alignment,
     ) -> Layout<()> {
-        self.lay_out_styled(line, font, width, breaks, alignment, &[])
+        let mut layout = if let Some(cached) = self.sets.layout(line, font, breaks) {
+            cached
+        } else {
+            let shaped = self.shape_rich(line, font, breaks, &[], &[]);
+            self.sets.insert_layout(line, font, breaks, shaped.clone());
+            shaped
+        };
+        layout.set_alignment(alignment, AlignmentOptions::default());
+        layout.break_all_lines(width);
+        layout
     }
 
     pub(crate) fn lay_out_styled(
@@ -219,6 +228,9 @@ impl Typesetter {
         alignment: Alignment,
         spans: &[StyleSpan],
     ) -> Layout<()> {
+        if spans.is_empty() {
+            return self.lay_out_breaking(line, font, width, breaks, alignment);
+        }
         self.lay_out_rich(line, font, width, breaks, alignment, spans, &[])
     }
 
@@ -233,6 +245,20 @@ impl Typesetter {
         width: Option<f32>,
         breaks: Breaks,
         alignment: Alignment,
+        spans: &[StyleSpan],
+        inline_boxes: &[InlineBoxSpec],
+    ) -> Layout<()> {
+        let mut layout = self.shape_rich(line, font, breaks, spans, inline_boxes);
+        layout.set_alignment(alignment, AlignmentOptions::default());
+        layout.break_all_lines(width);
+        layout
+    }
+
+    fn shape_rich(
+        &mut self,
+        line: &str,
+        font: &Font,
+        breaks: Breaks,
         spans: &[StyleSpan],
         inline_boxes: &[InlineBoxSpec],
     ) -> Layout<()> {
@@ -270,10 +296,7 @@ impl Typesetter {
             emoji_stack.as_deref(),
             has_family_span,
         );
-        let mut layout = builder.build(line);
-        layout.set_alignment(alignment, AlignmentOptions::default());
-        layout.break_all_lines(width);
-        layout
+        builder.build(line)
     }
 }
 
