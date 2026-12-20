@@ -355,13 +355,21 @@ impl<M: Clone + 'static> Chrome<'_, M> {
     #[track_caller]
     pub(super) fn narrow_list_top(&self, scrolled: bool, overflow_key: String) -> View<M> {
         let inset = self.window.inset();
-        let start = self.start(Backdrop::Flat(None));
+        self.window.note_toolbar_key(&overflow_key);
+        let scrolled_header =
+            scrolled && !self.window.floating_sidebar() && self.window.page_scrolled(&overflow_key);
+        let backdrop = if scrolled_header {
+            Backdrop::Flat(None)
+        } else {
+            Backdrop::Page(None)
+        };
+        let start = self.start(backdrop);
         let left = if start.is_some() {
             inset + PANEL_SIDES
         } else {
             inset
         };
-        let end = self.end(Backdrop::Flat(None));
+        let end = self.end(backdrop);
         let right = if end.is_some() {
             inset + PANEL_SIDES
         } else {
@@ -370,9 +378,6 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         let leading = self.leading.take();
         let leading = (!leading.is_empty()).then(|| navigation::capsule(leading));
         let title = self.panel_title.take();
-        self.window.note_toolbar_key(&overflow_key);
-        let scrolled_header =
-            scrolled && !self.window.floating_sidebar() && self.window.page_scrolled(&overflow_key);
         let [actions, menu] =
             self.trailing(overflow_key, self.actions.take(), (Vec::new(), None), true);
         let leading_lane = Self::lane(vec![(start, "start"), (leading, "leading")], Align::Start);
@@ -619,10 +624,15 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         let subtitle = page.subtitle.take();
         let bar_clearance = self.window.toolbar_height_for(&toolbar_key);
         let docked_start = !start;
-        let backdrop = if page.under_toolbar {
+        let scrolled_header = page.scrolled
+            && !self.window.floating_sidebar()
+            && self.window.page_scrolled(&toolbar_key);
+        let backdrop = if scrolled_header {
+            Backdrop::Flat(page.background)
+        } else if page.under_toolbar {
             Backdrop::Floating
         } else {
-            Backdrop::Flat(page.background)
+            Backdrop::Page(page.background)
         };
         let start = start.then(|| self.start(backdrop)).flatten();
         let left = Self::edge_margin(start.is_some(), docked_start, inset);
@@ -656,9 +666,6 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             Align::End,
         );
         let middle = Self::page_middle(page.middle.take(), page.title.clone(), subtitle);
-        let scrolled_header = page.scrolled
-            && !self.window.floating_sidebar()
-            && self.window.page_scrolled(&toolbar_key);
         let mut content = crate::centered_row(leading_lane, middle, trailing_lane).margin(Insets {
             top: inset,
             right,

@@ -1322,6 +1322,109 @@ fn window_buttons_over_under_toolbar_preserve_hover_and_close_destructive() {
     }
 }
 
+#[test]
+fn window_buttons_respect_app_glass_at_same_size_and_flatten_in_scrolled_header() {
+    use meridian_style::window_buttons::{AT_REST, CIRCLE};
+    use meridian_style::{Choices, Scheme, Style, Tier};
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let active = crate::surface::WindowState::default().active(true);
+    let keys = [
+        "window-minimize-symbolic",
+        "window-maximize-symbolic",
+        "window-close-symbolic",
+    ];
+
+    for scheme in [Scheme::Light, Scheme::Dark] {
+        let solid_style = Style::new(Choices {
+            scheme,
+            app: true,
+            glass: true,
+            glass_apps: false,
+            shadows: true,
+            ..Default::default()
+        });
+        let glass_style = Style::new(Choices {
+            scheme,
+            app: true,
+            glass: true,
+            glass_apps: true,
+            shadows: true,
+            ..Default::default()
+        });
+
+        let plain_solid =
+            draw_window_buttons_root(Page::new(empty().expand()), &solid_style, active, false);
+        let plain_glass =
+            draw_window_buttons_root(Page::new(empty().expand()), &glass_style, active, false);
+        let under_glass = draw_window_buttons_root(
+            Page::new(empty().expand()).under_toolbar(),
+            &glass_style,
+            active,
+            false,
+        );
+        let bar_glass = glass_style.glass(Tier::Bar);
+        let expected_ink = meridian_style::alpha(bar_glass.foreground, AT_REST);
+
+        for name in keys {
+            let (solid_node, sx, sy) = find_key(&plain_solid, Key::of(name)).expect("solid btn");
+            assert!(solid_node.sent.glass.is_none());
+            for (label, root) in [("page", &plain_glass), ("under_toolbar", &under_glass)] {
+                let (node, gx, gy) = find_key(root, Key::of(name)).expect("glass btn");
+                assert!((gx - sx).abs() < 1e-3 && (gy - sy).abs() < 1e-3);
+                assert!(
+                    (node.place.width - CIRCLE).abs() < 1e-3
+                        && (node.place.height - CIRCLE).abs() < 1e-3
+                );
+                let Some((_, meridian_canvas::NodeData::Glass(glass))) = &node.sent.glass else {
+                    panic!("{scheme:?} {label} {name} must emit Glass when app_glass is on");
+                };
+                assert_eq!(glass.frost, bar_glass.frost);
+                assert_eq!(glass.radii, [CIRCLE / 2.0; 4]);
+                assert!(color_close(button_rect(node).color, bar_glass.fill));
+                assert!(color_close(button_icon_color(node), expected_ink));
+            }
+        }
+
+        // Docked scrolled header flattens window buttons with zero nested glass.
+        let mut win = AppWindow::on_run(None, About::default(), &noop_run());
+        win.update(AppWindowMessage::Layout(ButtonLayout::parse(
+            "appmenu:minimize,maximize,close",
+        )));
+        win.update(AppWindowMessage::Sized(900.0, 600.0));
+        win.update(AppWindowMessage::State(active));
+        win.set_floating_sidebar(false);
+        win.update(AppWindowMessage::PageScrolled("Scrolled".to_owned(), true));
+        let surface = win.managed_window(
+            Key::of("main"),
+            WindowOptions::default(),
+            Body::page(Page::scrolled(empty::<()>().min_size(0.0, 2000.0)).title("Scrolled")),
+            noop_run(),
+            Rc::new(|| {}),
+            1.0,
+        );
+        let docked_scrolled =
+            crate::draw::drawn_in_style(surface.into_root(), &glass_style, 900.0, 600.0);
+        let (band, _, _) =
+            find_key(&docked_scrolled, Key::of("scrolled-header-band")).expect("scrolled band");
+        assert!(band.sent.glass.is_some());
+        for name in keys {
+            let (node, _, _) = find_key(&docked_scrolled, Key::of(name)).expect("docked btn");
+            assert!(node.sent.glass.is_none());
+            assert!(
+                (node.place.width - CIRCLE).abs() < 1e-3
+                    && (node.place.height - CIRCLE).abs() < 1e-3
+            );
+        }
+
+        let docked_info =
+            draw_window_buttons_root(Page::new(empty().expand()), &glass_style, active, true);
+        let (info_close, _, _) =
+            find_key(&docked_info, Key::of("window-close-symbolic")).expect("info close");
+        assert!(info_close.sent.glass.is_none());
+    }
+}
+
 #[derive(Clone)]
 enum SwitcherMsg {
     Tab(usize),
