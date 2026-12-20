@@ -1097,3 +1097,145 @@ fn docked_scrolled_header_matches_window_corners_without_wallpaper_corner_bruise
         assert_docked_header_corners(name, radius, scale);
     }
 }
+
+fn toolbar_pill_node(x: f32) -> NodeData {
+    NodeData::Glass(Glass {
+        rect: Rect {
+            x,
+            y: 14.0,
+            width: 36.0,
+            height: 36.0,
+        },
+        radii: [18.0; 4],
+        opacity: 1.0,
+        contrast: Contrast::Light,
+        frost: 3,
+        fade: 0.0,
+        at_edge: [false; 4],
+        behind_window: false,
+    })
+}
+
+fn open_sibling_toolbar_window(session: &Session) -> Painted {
+    let mut window = Painted::window(session.connect(), "coalesced-toolbar", 24);
+    let nodes = [
+        (1, NodeData::Group(meridian_canvas::Group::default())),
+        (2, rect_node(0.0, 0.0, 500.0, 32.0, [0.90, 0.10, 0.10, 1.0])),
+        (
+            3,
+            rect_node(0.0, 32.0, 500.0, 268.0, [0.10, 0.20, 0.90, 1.0]),
+        ),
+        (4, toolbar_pill_node(340.0)),
+        (
+            5,
+            rect_node(352.0, 26.0, 12.0, 12.0, [0.95, 0.90, 0.05, 1.0]),
+        ),
+        (6, toolbar_pill_node(384.0)),
+        (
+            7,
+            rect_node(396.0, 26.0, 12.0, 12.0, [0.05, 0.90, 0.10, 1.0]),
+        ),
+        (8, toolbar_pill_node(428.0)),
+        (
+            9,
+            rect_node(440.0, 26.0, 12.0, 12.0, [0.05, 0.85, 0.85, 1.0]),
+        ),
+    ];
+    let mut edits = vec![Edit::Size {
+        width: 500,
+        height: 300,
+    }];
+    for (id, node) in nodes {
+        edits.push(Edit::Node {
+            id: node_id(id),
+            node,
+        });
+    }
+    edits.push(Edit::Children {
+        group: node_id(1),
+        children: (2..=9).map(node_id).collect(),
+    });
+    edits.push(Edit::Root(Some(node_id(1))));
+    window.edit(&edits);
+    let info = session
+        .windows()
+        .into_iter()
+        .find(|w| w.app_id == "coalesced-toolbar")
+        .unwrap();
+    session.move_window(info.id, 100, 80);
+    session.settle();
+    window
+}
+
+#[test]
+fn sibling_toolbar_glass_pills_preserve_glyphs_gaps_and_overlapping_popover_blur() {
+    let session = Session::configured(|config| config.output_size = Some(Size::from((800, 500))));
+    let mut window = open_sibling_toolbar_window(&session);
+
+    let shot = session.screenshot();
+    let glyph1 = shot.pixel(100 + 358, 80 + 32);
+    let glyph2 = shot.pixel(100 + 402, 80 + 32);
+    let glyph3 = shot.pixel(100 + 446, 80 + 32);
+    assert!(
+        glyph1[0] > 0xC0 && glyph1[1] > 0xC0 && glyph1[2] < 0x30,
+        "pill 1 yellow glyph missing or buried: {glyph1:02x?}"
+    );
+    assert!(
+        glyph2[1] > 0xC0 && glyph2[0] < 0x30 && glyph2[2] < 0x30,
+        "pill 2 green glyph missing or buried: {glyph2:02x?}"
+    );
+    assert!(
+        glyph3[1] > 0xB0 && glyph3[2] > 0xB0 && glyph3[0] < 0x30,
+        "pill 3 cyan glyph missing or buried: {glyph3:02x?}"
+    );
+    for (label, x) in [("pill1", 347), ("pill2", 391), ("pill3", 435)] {
+        let px = shot.pixel(100 + x, 80 + 32);
+        assert!(
+            px[0] > 0x70 && px[2] > 0x70,
+            "{label} glass did not blur red/blue seam together: {px:02x?}"
+        );
+    }
+    let gap_top = shot.pixel(100 + 380, 80 + 24);
+    let gap_bot = shot.pixel(100 + 380, 80 + 40);
+    assert!(
+        gap_top[0] > 0xC0 && gap_top[2] < 0x30,
+        "gap above seam must stay crisp red: {gap_top:02x?}"
+    );
+    assert!(
+        gap_bot[2] > 0xC0 && gap_bot[0] < 0x30,
+        "gap below seam must stay crisp blue: {gap_bot:02x?}"
+    );
+
+    window.edit(&[
+        Edit::Node {
+            id: node_id(10),
+            node: NodeData::Glass(Glass {
+                rect: Rect {
+                    x: 374.0,
+                    y: 10.0,
+                    width: 100.0,
+                    height: 110.0,
+                },
+                radii: [12.0; 4],
+                opacity: 1.0,
+                contrast: Contrast::Dark,
+                frost: 3,
+                fade: 0.0,
+                at_edge: [false; 4],
+                behind_window: false,
+            }),
+        },
+        Edit::Children {
+            group: node_id(1),
+            children: (2..=10).map(node_id).collect(),
+        },
+    ]);
+    session.settle();
+    let pop_shot = session.screenshot();
+    let under_pop = pop_shot.pixel(100 + 402, 80 + 32);
+    assert!(
+        under_pop[1] < glyph2[1].saturating_sub(0x40),
+        "overlapping dark popover must blur and darken pill 2 beneath it: before={glyph2:02x?}, after={under_pop:02x?}"
+    );
+    assert_eq!(pop_shot.pixel(100 + 358, 80 + 32), glyph1);
+}
