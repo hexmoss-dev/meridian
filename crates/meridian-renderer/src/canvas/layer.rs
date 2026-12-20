@@ -44,6 +44,9 @@ pub(super) const MAX_BLUR_DEVIATION: f64 = MAX_DEVIATION * (1_u32 << MAX_HALVING
 /// Deviations past which a blur leaves less than a byte of alpha.
 const REACH: f64 = 4.0;
 const TILE: i32 = 512;
+// Quantizes edge tiles to 128 px steps so interactive resizes reuse Vulkan tile
+// textures across small dimension changes instead of reallocating every pixel.
+const TILE_STEP: i32 = 128;
 // Half-tile overdraw margin avoids thrashing on short scroll reversals while
 // evicting off-viewport tiles promptly during sustained scrolling.
 const TILE_MARGIN: i32 = TILE / 2;
@@ -971,7 +974,11 @@ fn span(start: i32, cut: bool, (from, length): (i32, i32)) -> Option<(i32, i32)>
         return Some((start, TILE));
     }
     let (start, end) = (start.max(from), (start + TILE).min(from + length));
-    (end > start).then_some((start, end - start))
+    if end <= start {
+        return None;
+    }
+    let rounded = ((end - start + TILE_STEP - 1) / TILE_STEP * TILE_STEP).min(TILE);
+    Some((start, rounded))
 }
 
 fn picture(
@@ -1589,5 +1596,64 @@ mod tests {
         assert!(sized.size.w > 0 && sized.size.h > 0);
         assert_eq!(sized.size.w % texel, 0);
         assert_eq!(sized.size.h % texel, 0);
+    }
+
+    #[test]
+    fn tiled_resize_reuses_edge_tile_textures_across_step_buckets() {
+        let mut gpu = Gpu::any().expect("a GPU");
+        let id = Id::new();
+        let bounds = Rectangle::from_size(Size::from((1200, 900)));
+        let mut layer = Layer::default();
+        let mut prev_ids: HashSet<Id> = HashSet::default();
+        let mut reallocs = 0usize;
+
+        for step in 0..=60 {
+            let width = 700 + step * 5;
+            let height = 560 + step * 3;
+            let view = Rectangle::<f64, Physical>::new(
+                (0.0, 50.0).into(),
+                (f64::from(width), f64::from(height - 50)).into(),
+            );
+            let look = Look {
+                clip: Some((view, Radii::all(0.0))),
+                blur: (0.0, 0.0),
+                brightness: 1.0,
+                saturation: 1.0,
+                fade: [0.0, 0.0, 16.0, 16.0],
+                shadows: Vec::new(),
+                opacity: 1.0,
+            };
+            let rows = vec![Element::new(
+                id,
+                Rectangle::new((24, 66).into(), (width - 48, height - 80).into()),
+                Draw::Solid([0.2, 0.3, 0.4, 1.0]),
+            )];
+            let drawn = layer
+                .tiled(
+                    &mut gpu.renderer,
+                    &rows,
+                    &look,
+                    ((0, 50).into(), bounds),
+                    None,
+                )
+                .expect("the layer draws");
+            let cur_ids: HashSet<Id> = drawn.iter().map(|e| e.id).collect();
+            for element in &drawn {
+                let area = element.area().expect("a tile shows");
+                assert_eq!(
+                    area.intersection(whole_pixels(view)),
+                    Some(area),
+                    "quantized tile element must remain clipped to cut"
+                );
+            }
+            if step > 0 {
+                reallocs += cur_ids.iter().filter(|id| !prev_ids.contains(id)).count();
+            }
+            prev_ids = cur_ids;
+        }
+        assert!(
+            reallocs <= 10,
+            "60-frame resize should reuse quantized edge tiles with <= 10 reallocations, got {reallocs}"
+        );
     }
 }
