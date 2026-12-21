@@ -21,17 +21,18 @@ use meridian_config::{
 };
 use meridian_control::{Follower, Keys, Layouts};
 use meridian_toolkit::{
-    Align, Display, Font, Insets, Keysym, Secret, Sender, Spring, Timer, View, Weight, Widget,
-    WidgetAccess, WidgetInput, WidgetLayout, WidgetLook, WidgetMotion, avatar, battery,
+    Align, Display, Font, Insets, Keysym, Paint, Secret, Sender, Spring, Timer, View, Weight,
+    Widget, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook, WidgetMotion, avatar, battery,
     canvas::{DropShadow, Point},
     column, empty, grid, icon, label, overlay, paint, password_entry, radio, row, spinner, stack,
+    style::Tier,
     surface::{Output, WidgetMaterial},
 };
 
 pub use crate::battery::Level;
 use crate::{
     battery::Battery,
-    look::{BACKDROP, DIM, WHITE, menu, menu_row, white},
+    look::{BACKDROP, CARD_RADIUS, DIM, WHITE, menu, menu_row},
 };
 
 const LOGIND: &str = "org.freedesktop.login1";
@@ -51,7 +52,9 @@ const LINE: f32 = 32.0;
 const MENU_GAP: f32 = 8.0;
 /// How far the corner keeps from the monitor's edges.
 const CORNER_MARGIN: f32 = 24.0;
+const CAPSULE_ROOM: f32 = 3.0;
 const ROUND: f32 = 34.0;
+const CORNER_HEIGHT: f32 = ROUND + 2.0 * CAPSULE_ROOM;
 const DIGIT: f32 = 64.0;
 const DIGIT_GAP: f32 = 12.0;
 const DIGIT_FONT: Font = Font::BODY.weight(Weight::LIGHT).size(26.0);
@@ -579,31 +582,32 @@ impl Face {
         let typing = if self.layouts.names.len() > 1 && self.pin.is_none() {
             let shown = self.layouts.active.saturating_sub(1);
             let short = self.layouts.short.get(shown).map_or("", String::as_str);
-            let checked = white(0.18);
-            let button = overlay![
+            let layout_radius = meridian_toolkit::style::control_radius(LAYOUT);
+            let inner_size = LAYOUT - 2.0 * CAPSULE_ROOM;
+            let face = overlay![
                 label(short)
                     .font(LAYOUT_FONT)
                     .align(Align::Center, Align::Center)
             ]
-            .min_size(LAYOUT, LAYOUT)
-            .radius(meridian_toolkit::style::control_radius(LAYOUT))
-            .background(if open == Some(Menu::Layouts) {
-                checked
-            } else {
-                white(0.1)
-            })
-            .hover_background(checked)
-            .pressed_background(checked)
+            .min_size(inner_size, inner_size)
+            .radius_within(layout_radius, CAPSULE_ROOM)
+            .bar_control(true, open == Some(Menu::Layouts))
             .on_press(wrap(Said::Toggle {
                 output: output.name.clone(),
                 menu: Menu::Layouts,
             }))
             .focusable(false)
-            .align(Align::Start, Align::Center)
-            .margin(Insets {
-                left: LAYOUT_GAP,
-                ..Insets::default()
-            });
+            .margin(Insets::all(CAPSULE_ROOM));
+            let button = overlay![face]
+                .min_size(LAYOUT, LAYOUT)
+                .radius(layout_radius)
+                .part(Tier::Bar)
+                .align(Align::Start, Align::Center)
+                .margin(Insets {
+                    left: LAYOUT_GAP,
+                    ..Insets::default()
+                })
+                .key("face-layout-pill");
             // As wide on the other side, so that the password stays in the
             // middle.
             row![empty().min_size(LAYOUT + LAYOUT_GAP, 0.0), password, button].into()
@@ -693,17 +697,16 @@ impl Face {
     }
 
     fn number_pad<M: Clone + 'static>(&self, wrap: fn(Said) -> M) -> View<M> {
-        let key = |view: View<M>, pressed: Said, name: String| {
+        let key = |view: View<M>, pressed: Said, name: String, slot: usize| {
             overlay![view.align(Align::Center, Align::Center)]
                 .min_size(DIGIT, DIGIT)
                 .radius(meridian_toolkit::style::control_radius(DIGIT))
-                .background(white(0.1))
-                .hover_background(white(0.18))
-                .pressed_background(white(0.26))
+                .control(true)
                 .accessible_name(name)
                 .on_press(wrap(pressed))
                 .focusable(false)
                 .enabled(!self.disabled)
+                .key(("face-pin-key", slot))
         };
         let mut keys: Vec<View<M>> = ('1'..='9')
             .chain(['0'])
@@ -718,6 +721,7 @@ impl Face {
                     label(digit.to_string()).font(DIGIT_FONT).into(),
                     Said::Digit(digit),
                     digit.to_string(),
+                    place,
                 )
                 .cell(column, row, 1, 1)
                 .into()
@@ -728,19 +732,26 @@ impl Face {
                 icon("edit-clear-symbolic", ICON * 1.5).into(),
                 Said::Erase,
                 tr!("delete"),
+                10,
             )
             .cell(2, 3, 1, 1)
             .into(),
         );
-        grid(keys)
-            .grid_spacing(DIGIT_GAP, DIGIT_GAP)
-            .align(Align::Center, Align::Start)
-            .margin(Insets {
-                top: SPACING,
-                bottom: SPACING,
-                ..Insets::default()
-            })
-            .into()
+        overlay![
+            grid(keys)
+                .grid_spacing(DIGIT_GAP, DIGIT_GAP)
+                .margin(Insets::all(DIGIT_GAP))
+        ]
+        .radius(CARD_RADIUS)
+        .part(Tier::Card)
+        .align(Align::Center, Align::Start)
+        .margin(Insets {
+            top: SPACING,
+            bottom: SPACING,
+            ..Insets::default()
+        })
+        .key("face-pin-pad")
+        .into()
     }
 
     /// A dot for each of the PIN's digits in the password's pill, those
@@ -753,7 +764,7 @@ impl Face {
             empty()
                 .min_size(PIN_DOT, PIN_DOT)
                 .radius(PIN_DOT / 2.0)
-                .background(if place < typed { WHITE } else { white(0.3) })
+                .background(Paint::Foreground(if place < typed { 1.0 } else { 0.3 }))
         });
         self.pill(
             row(dots)
@@ -761,6 +772,7 @@ impl Face {
                 .align(Align::Center, Align::Center)
                 .into(),
         )
+        .key("face-pin-pill")
         .accessible_name(tr!("pin"))
         .autofocus()
         .on_key(move |struck| {
@@ -826,17 +838,16 @@ impl Face {
                 })
                 .into(),
         )
+        .key("face-password-pill")
     }
 
     fn pill<M: Clone + 'static>(&self, inside: View<M>) -> View<M> {
         let radius = meridian_toolkit::style::control_radius(ENTRY[1]);
-        overlay![look::highlight(radius, 0.2), inside]
+        overlay![inside]
             .min_size(ENTRY[0], ENTRY[1])
             .radius(radius)
-            .background(white(0.14))
-            .focus_background(white(0.2))
+            .part(Tier::Bar)
             .focus_within()
-            .box_shadow(look::shadow(4.0, 16.0, 0.18))
             .refused(self.refusals)
             .enabled(!self.disabled)
             .into()
@@ -891,13 +902,7 @@ impl Face {
                 menu,
             })
         };
-        let checked = |view: View<M>, menu: Menu| {
-            if open == Some(menu) {
-                view.background(paint::CONTROL)
-            } else {
-                view
-            }
-        };
+        let capsule_radius = meridian_toolkit::style::control_radius(CORNER_HEIGHT);
         let mut buttons: Vec<View<_>> = Vec::new();
         if let Some(level) = &self.battery {
             buttons.push(
@@ -910,6 +915,7 @@ impl Face {
                 .spacing(4.0)
                 .align(Align::Start, Align::Center)
                 .margin(Insets {
+                    left: 8.0,
                     right: 4.0,
                     ..Insets::default()
                 })
@@ -930,23 +936,31 @@ impl Face {
                     ..Insets::default()
                 })
             ]
-            .min_size(0.0, 32.0)
-            .radius(meridian_toolkit::style::control_radius(32.0))
-            .flat_control()
+            .min_size(0.0, ROUND)
+            .radius_within(capsule_radius, CAPSULE_ROOM)
+            .bar_control(true, open == Some(Menu::Desktops))
             .on_press(toggle(Menu::Desktops))
             .focusable(false)
             .align(Align::Start, Align::Center);
-            buttons.push(checked(desktop.into(), Menu::Desktops));
+            buttons.push(desktop.into());
         }
         if self.keys.available {
-            buttons.push(round("input-keyboard-symbolic").on_press(wrap(Said::Keys)));
+            buttons.push(
+                round("input-keyboard-symbolic", capsule_radius, false).on_press(wrap(Said::Keys)),
+            );
         }
-        buttons.push(checked(
-            round("system-shutdown-symbolic").on_press(toggle(Menu::Power)),
-            Menu::Power,
-        ));
-        row(buttons)
-            .spacing(8.0)
+        buttons.push(
+            round(
+                "system-shutdown-symbolic",
+                capsule_radius,
+                open == Some(Menu::Power),
+            )
+            .on_press(toggle(Menu::Power)),
+        );
+        overlay![row(buttons).spacing(4.0).margin(Insets::all(CAPSULE_ROOM))]
+            .min_size(0.0, CORNER_HEIGHT)
+            .radius(capsule_radius)
+            .part(Tier::Bar)
             .align(Align::End, Align::End)
             .margin(Insets {
                 right: CORNER_MARGIN,
@@ -1007,18 +1021,18 @@ impl Face {
         menu.map(|menu| {
             menu.align(Align::End, Align::End).margin(Insets {
                 right: CORNER_MARGIN,
-                bottom: CORNER_MARGIN + lift + ROUND + MENU_GAP,
+                bottom: CORNER_MARGIN + lift + CORNER_HEIGHT + MENU_GAP,
                 ..Insets::default()
             })
         })
     }
 }
 
-fn round<M>(name: &str) -> View<M> {
+fn round<M>(name: &str, capsule_radius: f32, open: bool) -> View<M> {
     overlay![icon(name, ICON).align(Align::Center, Align::Center)]
         .min_size(ROUND, ROUND)
-        .radius(meridian_toolkit::style::control_radius(ROUND))
-        .flat_control()
+        .radius_within(capsule_radius, CAPSULE_ROOM)
+        .bar_control(true, open)
         .focusable(false)
         .align(Align::Start, Align::Center)
         .into()
@@ -1062,4 +1076,309 @@ fn ask_logind(leave: Leave, power: Power, tell: Rc<dyn Fn(Said)>) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use meridian_toolkit::{
+        Context,
+        style::{Choices, Scheme, Style, Tier},
+        surface::{Component, Surface, WindowOptions, window},
+        testing::Driver,
+    };
+
+    use super::*;
+
+    struct FaceProbe {
+        face: Face,
+        output: Output,
+        choices: Choices,
+        with_card: bool,
+    }
+
+    impl FaceProbe {
+        fn new(
+            sender: &Sender<Said>,
+            choices: Choices,
+            pin: Option<usize>,
+            open_menu: Option<Menu>,
+        ) -> Self {
+            let output = Output::new("eDP-1", 1280, 800);
+            let told = sender.clone();
+            let face = Face {
+                power: Power::All,
+                tell: Rc::new(move |said| told.send(said)),
+                time: ("12:34".to_owned(), "Monday, December 21".to_owned()),
+                name: "Alex".to_owned(),
+                picture: None,
+                pickable: false,
+                password: Secret::default(),
+                placeholder: "Password".to_owned(),
+                secret: true,
+                revealed: false,
+                refusals: 0,
+                line: Line::Hint,
+                hint: String::new(),
+                caps_lock: false,
+                waiting: false,
+                disabled: false,
+                pin,
+                pin_offered: pin.is_some(),
+                touchscreen: pin.is_some(),
+                menu: open_menu.map(|menu| (output.name.clone(), menu)),
+                layouts: Layouts {
+                    names: vec!["English".to_owned(), "German".to_owned()],
+                    short: vec!["en".to_owned(), "de".to_owned()],
+                    active: 1,
+                },
+                keys: Keys {
+                    available: true,
+                    ..Keys::default()
+                },
+                battery: None,
+                heights: HashMap::new(),
+                desktops: vec!["Meridian".to_owned(), "Fallback".to_owned()],
+                desktop: 0,
+                _clock: sender.after(Duration::from_secs(3600), Said::Tick),
+                _clock_format: None,
+                _keyboard: None,
+                _battery: Battery::inert(),
+            };
+            Self {
+                face,
+                output,
+                choices,
+                with_card: true,
+            }
+        }
+    }
+
+    impl Component for FaceProbe {
+        type Message = Said;
+
+        fn choices(&self, _session: Choices) -> Choices {
+            self.choices
+        }
+
+        fn update(&mut self, _message: Said) {}
+
+        fn view(&self, _cx: &Context) -> Vec<Surface<Said>> {
+            let cards = if self.with_card {
+                vec![look::card(label("Now Playing").into()).key("face-test-card")]
+            } else {
+                Vec::new()
+            };
+            let parts = Parts {
+                cards,
+                ..Parts::default()
+            };
+            vec![window(
+                "face-probe",
+                WindowOptions::new(),
+                self.face.view(&self.output, |said| said, parts),
+            )]
+        }
+    }
+
+    fn close_color(left: [f32; 4], right: [f32; 4]) -> bool {
+        left.into_iter()
+            .zip(right)
+            .all(|(a, b)| (a - b).abs() < 0.002)
+    }
+
+    #[test]
+    fn pill_layout_corner_card_and_menu_use_shell_glass_when_enabled() {
+        let choices = Choices {
+            scheme: Scheme::Dark,
+            glass: true,
+            ..Choices::default()
+        };
+        let style = Style::new(choices);
+        let driver = Driver::with_size(1280.0, 800.0, move |sender| {
+            FaceProbe::new(&sender, choices, None, Some(Menu::Power))
+        });
+
+        let bar_glass = style.glass(Tier::Bar).fill;
+        let card_glass = style.glass(Tier::Card).fill;
+        let menu_glass = style.glass(Tier::Menu).fill;
+
+        for key in ["face-password-pill", "face-layout-pill"] {
+            let bg = driver
+                .drawn_background_of_key(key)
+                .unwrap_or_else(|| panic!("expected background for {key}"));
+            assert!(
+                close_color(bg.color, bar_glass),
+                "{key} should paint Tier::Bar glass fill: got {:?}, expected {:?}",
+                bg.color,
+                bar_glass
+            );
+            assert!(
+                bg.border.is_none(),
+                "{key} on shell glass must rely on shader rim, not a 1 px border"
+            );
+        }
+
+        let corner_bg = driver
+            .drawn_background_of_key(Part::Corner)
+            .expect("expected background for Part::Corner");
+        assert!(
+            close_color(corner_bg.color, bar_glass),
+            "corner capsule should paint Tier::Bar glass fill: got {:?}, expected {:?}",
+            corner_bg.color,
+            bar_glass
+        );
+        assert!(corner_bg.border.is_none());
+
+        let card_bg = driver
+            .drawn_background_of_key("face-test-card")
+            .expect("media/notifications card background");
+        assert!(
+            close_color(card_bg.color, card_glass),
+            "look::card should paint Tier::Card glass fill"
+        );
+        assert!(card_bg.border.is_none());
+
+        let menu_bg = driver
+            .drawn_background_of_key(Part::Menu)
+            .expect("open power menu background");
+        assert!(
+            close_color(menu_bg.color, menu_glass),
+            "open power menu should paint Tier::Menu glass fill: got {:?}, expected {:?}",
+            menu_bg.color,
+            menu_glass
+        );
+        assert!(menu_bg.border.is_none());
+    }
+
+    #[test]
+    fn face_surfaces_fall_back_to_solid_rimmed_chrome_when_glass_is_off() {
+        let choices = Choices {
+            scheme: Scheme::Dark,
+            glass: false,
+            ..Choices::default()
+        };
+        let style = Style::new(choices);
+        let driver = Driver::with_size(1280.0, 800.0, move |sender| {
+            FaceProbe::new(&sender, choices, None, Some(Menu::Power))
+        });
+
+        for key in ["face-password-pill", "face-layout-pill", "face-test-card"] {
+            let bg = driver
+                .drawn_background_of_key(key)
+                .unwrap_or_else(|| panic!("expected solid background for {key}"));
+            assert!(
+                close_color(bg.color, style.overlay.background),
+                "{key} with glass off should paint solid overlay fill: got {:?}, expected {:?}",
+                bg.color,
+                style.overlay.background
+            );
+            assert!(
+                bg.border.is_some(),
+                "{key} with glass off should draw a 1 px rim"
+            );
+        }
+
+        let corner_bg = driver
+            .drawn_background_of_key(Part::Corner)
+            .expect("expected solid background for Part::Corner");
+        assert!(close_color(corner_bg.color, style.overlay.background));
+        assert!(corner_bg.border.is_some());
+
+        let menu_bg = driver
+            .drawn_background_of_key(Part::Menu)
+            .expect("open power menu solid background");
+        assert!(
+            close_color(menu_bg.color, style.floating.background),
+            "open power menu with glass off should paint solid floating fill"
+        );
+        assert!(menu_bg.border.is_some());
+    }
+
+    #[test]
+    fn touch_pin_pad_uses_one_glass_card_with_flat_un_nested_digit_keys() {
+        let choices = Choices {
+            scheme: Scheme::Dark,
+            glass: true,
+            ..Choices::default()
+        };
+        let style = Style::new(choices);
+        let driver = Driver::with_size(1280.0, 800.0, move |sender| {
+            let mut probe = FaceProbe::new(&sender, choices, Some(4), None);
+            probe.with_card = false;
+            probe
+        });
+
+        let card_glass = style.glass(Tier::Card).fill;
+        let pad_bg = driver
+            .drawn_background_of_key("face-pin-pad")
+            .expect("PIN pad card background");
+        assert!(
+            close_color(pad_bg.color, card_glass),
+            "PIN pad container should paint Tier::Card glass fill"
+        );
+        assert!(pad_bg.border.is_none());
+
+        let control_fill = style.controls(true).fill;
+        let expected_key_color = [
+            style.glass(Tier::Card).foreground[0],
+            style.glass(Tier::Card).foreground[1],
+            style.glass(Tier::Card).foreground[2],
+            style.glass(Tier::Card).foreground[3] * control_fill,
+        ];
+        for slot in 0_usize..11 {
+            let key_bg = driver
+                .drawn_background_of_key(("face-pin-key", slot))
+                .unwrap_or_else(|| panic!("expected PIN key {slot}"));
+            assert!(
+                close_color(key_bg.color, expected_key_color),
+                "PIN key {slot} should use flat on-glass control shade, not nested glass: got {:?}, expected {:?}",
+                key_bg.color,
+                expected_key_color
+            );
+            assert!(
+                key_bg.border.is_some(),
+                "PIN key {slot} should carry subtle inset rim on glass"
+            );
+        }
+
+        let shell_glass_rects = driver
+            .drawn_backgrounds()
+            .into_iter()
+            .filter(|bg| close_color(bg.color, card_glass) && bg.border.is_none())
+            .count();
+        assert_eq!(
+            shell_glass_rects, 3,
+            "only face-pill, corner capsule, and the single PIN pad card should paint shell glass (never 11 digit keys)"
+        );
+    }
+
+    #[test]
+    fn face_glass_tracks_light_scheme_tokens_without_hardcoded_white_fills() {
+        let choices = Choices {
+            scheme: Scheme::Light,
+            glass: true,
+            ..Choices::default()
+        };
+        let style = Style::new(choices);
+        let driver = Driver::with_size(1280.0, 800.0, move |sender| {
+            FaceProbe::new(&sender, choices, None, Some(Menu::Layouts))
+        });
+
+        let bar_glass = style.glass(Tier::Bar).fill;
+        let menu_glass = style.glass(Tier::Menu).fill;
+        for key in ["face-password-pill", "face-layout-pill"] {
+            let bg = driver
+                .drawn_background_of_key(key)
+                .unwrap_or_else(|| panic!("expected light glass background for {key}"));
+            assert!(close_color(bg.color, bar_glass));
+            assert!(bg.border.is_none());
+        }
+        let layouts_bg = driver
+            .drawn_background_of_key(Part::Layouts)
+            .expect("open layouts menu background");
+        assert!(close_color(layouts_bg.color, menu_glass));
+        assert!(layouts_bg.border.is_none());
+    }
 }

@@ -695,7 +695,7 @@ impl Component for Screen {
     fn choices(&self, session: Choices) -> Choices {
         Choices {
             scheme: Scheme::Dark,
-            ..session
+            ..session.for_shell()
         }
     }
 }

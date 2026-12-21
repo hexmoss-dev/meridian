@@ -1720,7 +1720,7 @@ fn the_wallpaper_follows_the_style_as_it_changes() {
     exits_with(&mut lock, 0);
 }
 
-const BACKDROP: [u8; 3] = [0x1e, 0x1e, 0x24];
+const BACKDROP: [u8; 3] = [0x1b, 0x1b, 0x1b];
 
 #[test]
 fn without_a_wallpaper_the_backdrop_is_one_flat_colour() {
@@ -1853,7 +1853,7 @@ fn the_battery_shows_in_the_corner_where_there_is_one() {
 }
 
 const POWER: (i32, i32) = (918, 599);
-const POWER_MENU: (i32, i32) = (850, 549);
+const POWER_MENU: (i32, i32) = (860, 544);
 const POWER_ROWS: [(i32, i32); 3] = [(885, 549), (885, 513), (885, 477)];
 const POWER_XML: &str = r#"<node><interface name="org.freedesktop.login1.Manager">
   <method name="Suspend"><arg type="b" direction="in"/></method>
