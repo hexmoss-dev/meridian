@@ -3,7 +3,7 @@
 //! there kept, those that come faded in, and those that go faded out, a
 //! window's picture that it comes back out of with its room kept a moment.
 
-use std::{collections::HashMap, fmt::Write as _};
+use std::{collections::HashMap, fmt::Write as _, time::Duration};
 
 use meridian_applets::Placement;
 
@@ -248,12 +248,16 @@ impl Row {
     }
 
     fn close_later(&mut self, leaving: Vec<String>) {
+        let wait = close_delay_for(&config::get());
+        if wait.is_zero() {
+            for key in leaving {
+                self.closed(&key);
+            }
+            return;
+        }
         for key in leaving {
             if !self.timers.contains_key(&format!("closed:{key}")) {
-                let timer = self.sender.after(
-                    crate::motion::lingers(meridian_toolkit::Spring::QUICK),
-                    Message::Closed(key.clone()),
-                );
+                let timer = self.sender.after(wait, Message::Closed(key.clone()));
                 self.timers.insert(format!("closed:{key}"), timer);
             }
         }
@@ -522,6 +526,10 @@ fn reclaim_item(shown: &mut HashMap<String, Item>, key: String, kind: Kind, comi
     item
 }
 
+fn close_delay_for(motion: &meridian_config::groups::Motion) -> Duration {
+    crate::motion::settles_for(motion, meridian_toolkit::Spring::SWIFT)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -592,5 +600,22 @@ mod tests {
             !reclaimed.coming,
             "existing item must not replay fade-in animation"
         );
+    }
+
+    #[test]
+    fn close_delay_uses_full_swift_settle_and_zero_when_animations_off() {
+        let normal = meridian_config::groups::Motion::default();
+        let wait = close_delay_for(&normal);
+        assert_eq!(
+            wait,
+            crate::motion::settles_for(&normal, meridian_toolkit::Spring::SWIFT)
+        );
+        assert!(wait > crate::motion::lingers_for(&normal, meridian_toolkit::Spring::QUICK));
+
+        let off = meridian_config::groups::Motion {
+            animations: false,
+            ..meridian_config::groups::Motion::default()
+        };
+        assert_eq!(close_delay_for(&off), Duration::ZERO);
     }
 }

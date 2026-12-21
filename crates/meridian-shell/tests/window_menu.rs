@@ -5,7 +5,7 @@ use meridian_testing::{Client, KeyAction, Session, Window, WindowId, close_to, w
 
 const SHELL: &str = env!("CARGO_BIN_EXE_meridian-shell");
 const GREEN: u32 = 0x00ff00;
-const CARD: [u8; 3] = [0x29, 0x31, 0x31];
+const CARD: [u8; 3] = [0x2b, 0x32, 0x32];
 const MINIMIZE: i32 = 30;
 const ALWAYS_ON_TOP: i32 = 103;
 const CLOSE: i32 = 217;

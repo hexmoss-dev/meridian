@@ -892,7 +892,7 @@ fn notify_replacing(session: &Session, replaces: u32) -> u32 {
 // on the page a tile or a button opens in its place.
 const STATUS: (i32, i32) = (930, 16);
 const MENU: (i32, i32) = (576, 120);
-const MENU_COLOR: [u8; 3] = [0x29, 0x31, 0x31];
+const MENU_COLOR: [u8; 3] = [0x2b, 0x32, 0x32];
 const ACCENT: [u8; 3] = [0x0F, 0x8B, 0x8D];
 const LIT: [u8; 3] = ACCENT;
 const LIT_HOVERED: [u8; 3] = [0x27, 0x97, 0x98];
@@ -923,7 +923,7 @@ const FILLED: [u8; 3] = [48, 84, 85];
 const LOUDER_FILLED: [u8; 3] = [96, 63, 62];
 const ABOVE_NAME: i32 = 14;
 const INPUT_Y: i32 = 370;
-const INPUTS: (i32, i32) = (911, 370);
+const INPUTS: (i32, i32) = (913, 364);
 const BACK: (i32, i32) = (601, 70);
 const PAGE_SWITCH: (i32, i32) = (910, 70);
 const OSD: (i32, i32) = (548, 622);
@@ -4808,7 +4808,7 @@ fn a_banner_fades_out_as_it_goes() {
     let mut between = false;
     wait_until("the banner to go", || {
         let pixel = center.screenshot().pixel(BANNER.0, BANNER.1);
-        between |= far(pixel, [0x29, 0x31, 0x31]) && far(pixel, backdrop);
+        between |= far(pixel, MENU_COLOR) && far(pixel, backdrop);
         !far(pixel, backdrop)
     });
     assert!(between, "the banner went at once");
@@ -5115,11 +5115,11 @@ fn a_notification_cut_off_by_the_list_s_end_keeps_its_corners() {
         let left = (MENU.0..760)
             .find(|&x| !close_to(image.pixel(x, middle), MENU_COLOR, 8))
             .expect("the notification's side");
-        // At its cut, faded nearly to the card: its side there is nearer
-        // the card than the notification further in.
-        let cut = list_bottom + 2;
+        // At the list's clipped bottom edge, the rounded corner clips the side
+        // back to the card while the cut notification's interior reaches it.
+        let cut = list_bottom;
         let corner = image.pixel(left, cut)[0];
-        let inside = image.pixel(left + 6, cut)[0];
+        let inside = image.pixel(left + 16, cut)[0];
         assert!(
             corner.abs_diff(MENU_COLOR[0]) < corner.abs_diff(inside),
             "{corner} between the card's {} and {inside}",
@@ -5626,6 +5626,7 @@ fn dark_runs(image: &Image, x: i32) -> Vec<(i32, i32)> {
 
 #[test]
 fn the_level_shows_clear_of_a_large_dock_that_keeps_no_room() {
+    const BACKDROP: [u8; 3] = [0xd0, 0xd0, 0xd0];
     let center = Center::start_configured(|builder| {
         builder.config::<groups::Dock>(|dock| {
             dock.visibility = groups::DockVisibility::Dodge;
@@ -5636,11 +5637,16 @@ fn the_level_shows_clear_of_a_large_dock_that_keeps_no_room() {
     // Down a column through the left of the pill and of the dock's plate.
     let x = 400;
     wait_until("the level over the dock", || {
-        let runs: Vec<_> = dark_runs(&center.session.compositor().screenshot(), x)
+        let image = center.session.compositor().screenshot();
+        let runs: Vec<_> = dark_runs(&image, x)
             .into_iter()
             .filter(|(top, bottom)| bottom - top > 10)
             .collect();
-        matches!(runs[..], [.., (_, pill), (plate, _)] if plate - pill > 8)
+        runs.windows(2).any(|pair| {
+            let ((_, pill), (plate, _)) = (pair[0], pair[1]);
+            plate - pill > 8
+                && (pill + 2..plate - 2).all(|y| close_to(image.pixel(x, y), BACKDROP, 8))
+        })
     });
 }
 
@@ -6456,11 +6462,15 @@ fn the_top_row_has_a_background_only_where_that_is_kept() {
     let_services_be_read();
     center.open_menu();
     assert!(
-        center.shows(BESIDE_BATTERY, MENU_COLOR) && center.shows(IN_BUTTON, MENU_COLOR),
-        "a background by default"
+        !center.shows(BESIDE_BATTERY, MENU_COLOR) && !center.shows(IN_BUTTON, MENU_COLOR),
+        "no background by default"
     );
+    change_panel(&center, |c| c.top_row_glass = false);
+    wait_until("the backgrounds gone", || {
+        center.shows(BESIDE_BATTERY, MENU_COLOR) && center.shows(IN_BUTTON, MENU_COLOR)
+    });
     change_panel(&center, |c| c.top_row_glass = true);
-    wait_until("the backgrounds", || {
+    wait_until("the backgrounds back", || {
         !center.shows(BESIDE_BATTERY, MENU_COLOR) && !center.shows(IN_BUTTON, MENU_COLOR)
     });
 }

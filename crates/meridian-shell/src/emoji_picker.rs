@@ -498,36 +498,32 @@ impl Component for Card {
         let Some(open) = &self.open else {
             return Vec::new();
         };
-        let drawn = self
-            .groups
-            .as_ref()
-            .is_some_and(|groups| !groups.is_empty());
+        let Some(groups) = &self.groups else {
+            return Vec::new();
+        };
+        let drawn = !groups.is_empty();
         let mut content = Vec::new();
         if drawn {
             content.push(field(&open.query));
         }
         content.push(if open.lines.is_empty() {
-            if self.loading {
-                meridian_toolkit::empty().min_size(0.0, LINES as f32 * LINE)
+            let none = if drawn {
+                tr!("no-emoji-found")
             } else {
-                let none = if drawn {
-                    tr!("no-emoji-found")
-                } else {
-                    tr!("no-emoji-to-show")
-                };
-                label(none)
-                    .wrap()
-                    .centered()
-                    .opacity(NONE_OPACITY)
-                    .align(Align::Center, Align::Center)
-                    .min_size(0.0, LINES as f32 * LINE)
-                    .margin(Insets {
-                        right: NONE_SIDES,
-                        left: NONE_SIDES,
-                        ..Insets::default()
-                    })
-                    .into()
-            }
+                tr!("no-emoji-to-show")
+            };
+            label(none)
+                .wrap()
+                .centered()
+                .opacity(NONE_OPACITY)
+                .align(Align::Center, Align::Center)
+                .min_size(0.0, LINES as f32 * LINE)
+                .margin(Insets {
+                    right: NONE_SIDES,
+                    left: NONE_SIDES,
+                    ..Insets::default()
+                })
+                .into()
         } else {
             list(open)
         });
@@ -543,21 +539,24 @@ impl Component for Card {
 }
 
 fn field(query: &str) -> View<Message> {
+    let empty = query.is_empty();
     let text = entry(query)
         .placeholder(tr!("search-emoji"))
         .no_focus_ring()
         .autofocus()
         .on_input(|typed| Message::Typed(typed.clone()))
-        .on_key(|keystroke| {
+        .on_key(move |keystroke| {
             if !keystroke.pressed {
                 return None;
             }
+            let held = keystroke.modifiers;
+            let plain = !held.shift && !held.control && !held.alt && !held.logo;
             match keystroke.keysym {
                 Keysym::Return | Keysym::KP_Enter => Some(Message::PickChosen),
-                Keysym::Left => Some(Message::Move(-1, 0)),
-                Keysym::Right => Some(Message::Move(1, 0)),
-                Keysym::Up => Some(Message::Move(0, -1)),
-                Keysym::Down => Some(Message::Move(0, 1)),
+                Keysym::Left if empty && plain => Some(Message::Move(-1, 0)),
+                Keysym::Right if empty && plain => Some(Message::Move(1, 0)),
+                Keysym::Up if plain => Some(Message::Move(0, -1)),
+                Keysym::Down if plain => Some(Message::Move(0, 1)),
                 _ => None,
             }
         })
@@ -787,6 +786,71 @@ mod tests {
         assert_eq!(
             cache.items,
             vec!["🔥".to_owned(), "🎉".to_owned(), "😀".to_owned()]
+        );
+    }
+
+    #[test]
+    fn left_and_right_keys_edit_search_text_when_query_is_non_empty() {
+        use meridian_toolkit::{
+            surface::{Component, Surface, WindowOptions, window},
+            testing::Driver,
+        };
+
+        struct FieldHarness {
+            query: String,
+            moves: Vec<(isize, isize)>,
+        }
+
+        impl Component for FieldHarness {
+            type Message = Message;
+
+            fn update(&mut self, message: Message) {
+                match message {
+                    Message::Typed(text) => self.query = text,
+                    Message::Move(dx, dy) => self.moves.push((dx, dy)),
+                    _ => {}
+                }
+            }
+
+            fn view(&self, _: &Context) -> Vec<Surface<Message>> {
+                vec![window(
+                    "emoji",
+                    WindowOptions::default(),
+                    field(&self.query),
+                )]
+            }
+        }
+
+        // Empty query: plain Left/Right navigate the grid; Shift+Left does not.
+        let mut empty_driver = Driver::with_size(320.0, 80.0, |_| FieldHarness {
+            query: String::new(),
+            moves: Vec::new(),
+        });
+        empty_driver.shortcut("Left");
+        empty_driver.shortcut("Right");
+        empty_driver.shortcut("<Shift>Left");
+        assert_eq!(
+            empty_driver.with(|harness| harness.moves.clone()),
+            vec![(-1, 0), (1, 0)]
+        );
+
+        // Non-empty query: Left/Right edit text instead of moving the grid; Up/Down still move.
+        let mut typing_driver = Driver::with_size(320.0, 80.0, |_| FieldHarness {
+            query: "smile".to_owned(),
+            moves: Vec::new(),
+        });
+        typing_driver.shortcut("Left");
+        typing_driver.shortcut("<Shift>Left");
+        typing_driver.shortcut("<Control>Left");
+        typing_driver.shortcut("Right");
+        assert!(
+            typing_driver.with(|harness| harness.moves.is_empty()),
+            "Left/Right must stay in the text field while a search query is present"
+        );
+        typing_driver.shortcut("Down");
+        assert_eq!(
+            typing_driver.with(|harness| harness.moves.clone()),
+            vec![(0, 1)]
         );
     }
 }

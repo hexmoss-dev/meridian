@@ -191,48 +191,7 @@ impl Bars {
             .month
             .map(|month| meridian_time::date(month, Written::MonthYear))
             .unwrap_or_default();
-        let control = |content: View<Message>, sides: f32, pressed: Message| {
-            overlay![
-                content
-                    .margin(Insets {
-                        top: 0.0,
-                        right: sides,
-                        bottom: 0.0,
-                        left: sides,
-                    })
-                    .align(Align::Center, Align::Center)
-            ]
-            .min_size(CONTROL, CONTROL)
-            .radius(meridian_toolkit::style::control_radius(CONTROL))
-            .control(true)
-            .focusable(false)
-            .on_press(pressed)
-            .align(Align::Start, Align::Center)
-        };
-        let arrow = |name: &str, tooltip: String, months: i32| {
-            control(icon(name, 16.0).into(), 0.0, Message::Turn(months)).tooltip(tooltip)
-        };
-        row![
-            // Taking no width, so that a long month's name never widens the
-            // card past the month.
-            label(title)
-                .font(TITLE_FONT)
-                .ellipsize()
-                .max_text_width(0.0)
-                .expand_width()
-                .align(Align::Fill, Align::Center),
-            control(label(tr!("today")).into(), CONTROL_SIDES, Message::Today),
-            arrow("go-previous-symbolic", tr!("previous-month"), -1),
-            arrow("go-next-symbolic", tr!("next-month"), 1),
-        ]
-        .spacing(HEADING_SPACING)
-        .margin(Insets {
-            top: 0.0,
-            right: 0.0,
-            bottom: HEADING_BELOW,
-            left: BESIDE,
-        })
-        .into()
+        month_heading(title)
     }
 
     fn month_grid(&self) -> View<Message> {
@@ -370,7 +329,6 @@ fn day(number: i8, is: DayIs, index: i32) -> View<Message> {
     let day = overlay(content)
         .min_size(DAY, DAY)
         .radius(meridian_toolkit::style::control_radius(DAY))
-        .focusable(false)
         .on_press(Message::Choose(index))
         .margin(Insets::all(DAY_MARGIN));
     let day = if is.today {
@@ -411,6 +369,111 @@ fn city_of(zone: &str) -> String {
     zone.rsplit('/').next().unwrap_or(zone).replace('_', " ")
 }
 
+fn month_heading(title: String) -> View<Message> {
+    let control = |content: View<Message>, sides: f32, pressed: Message| {
+        overlay![
+            content
+                .margin(Insets {
+                    top: 0.0,
+                    right: sides,
+                    bottom: 0.0,
+                    left: sides,
+                })
+                .align(Align::Center, Align::Center)
+        ]
+        .min_size(CONTROL, CONTROL)
+        .radius(meridian_toolkit::style::control_radius(CONTROL))
+        .control(true)
+        .on_press(pressed)
+        .align(Align::Start, Align::Center)
+    };
+    let arrow = |name: &str, tooltip: String, months: i32| {
+        control(icon(name, 16.0).into(), 0.0, Message::Turn(months))
+            .accessible_name(tooltip.clone())
+            .tooltip(tooltip)
+    };
+    row![
+        // Taking no width, so that a long month's name never widens the
+        // card past the month.
+        label(title)
+            .font(TITLE_FONT)
+            .ellipsize()
+            .max_text_width(0.0)
+            .expand_width()
+            .align(Align::Fill, Align::Center),
+        control(label(tr!("today")).into(), CONTROL_SIDES, Message::Today),
+        arrow("go-previous-symbolic", tr!("previous-month"), -1),
+        arrow("go-next-symbolic", tr!("next-month"), 1),
+    ]
+    .spacing(HEADING_SPACING)
+    .margin(Insets {
+        top: 0.0,
+        right: 0.0,
+        bottom: HEADING_BELOW,
+        left: BESIDE,
+    })
+    .into()
+}
+
 fn after(date: civil::Date, days: i64) -> Option<civil::Date> {
     date.checked_add(Span::new().days(days)).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use meridian_toolkit::{
+        Context,
+        surface::{Component, Surface, WindowOptions, window},
+        testing::Driver,
+    };
+
+    use super::*;
+
+    #[test]
+    fn calendar_header_and_day_cells_are_keyboard_focusable_and_activatable() {
+        struct CalendarHarness {
+            events: Vec<&'static str>,
+        }
+
+        impl Component for CalendarHarness {
+            type Message = Message;
+
+            fn update(&mut self, message: Message) {
+                match message {
+                    Message::Today => self.events.push("today"),
+                    Message::Turn(-1) => self.events.push("prev"),
+                    Message::Turn(1) => self.events.push("next"),
+                    Message::Choose(15) => self.events.push("day-15"),
+                    _ => {}
+                }
+            }
+
+            fn view(&self, _: &Context) -> Vec<Surface<Message>> {
+                let content = meridian_toolkit::column![
+                    month_heading("December 2026".to_owned()),
+                    day(
+                        15,
+                        DayIs {
+                            today: false,
+                            chosen: false,
+                            other_month: false,
+                        },
+                        15,
+                    ),
+                ];
+                vec![window("calendar", WindowOptions::default(), content)]
+            }
+        }
+
+        let mut driver =
+            Driver::with_size(320.0, 200.0, |_| CalendarHarness { events: Vec::new() });
+        for _ in 0..4 {
+            driver.shortcut("Tab");
+            driver.shortcut("Return");
+        }
+        assert_eq!(
+            driver.with(|harness| harness.events.clone()),
+            vec!["today", "prev", "next", "day-15"]
+        );
+    }
 }

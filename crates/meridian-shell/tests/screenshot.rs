@@ -554,7 +554,7 @@ fn a_part_hidden_is_in_blocks_of_five() {
 
 #[test]
 fn the_paint_bar_keeps_off_the_dock() {
-    const BAR: [u8; 3] = [0x29, 0x31, 0x31];
+    const BAR: [u8; 3] = [0x2b, 0x32, 0x32];
     let shots = Shots::start();
     shots.open();
     let compositor = shots.session.compositor();
@@ -601,7 +601,7 @@ fn a_selection_is_resized_by_its_corner_and_moved() {
     let (left, top) = (window.x - 60, window.y - 40);
     compositor.drag((left, top), (left + 120, top + 80));
     compositor.drag((left + 120, top + 80), (left + 160, top + 100));
-    compositor.drag((left + 80, top + 50), (x - 80, y - 50));
+    compositor.drag((left + 80, top + 50), (x, y));
     compositor.tap("Return");
     let (width, height, pixels) = picture(&shots.saved());
     assert_eq!((width, height), (160, 100));

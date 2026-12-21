@@ -44,11 +44,17 @@ pub(in crate::bar) enum NoticesEvent {
     More(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Going {
+    toward: f32,
+    velocity: f32,
+}
+
 #[derive(Default)]
 pub(super) struct Notices {
     expanded: HashSet<String>,
     dragged: Option<(u32, f32)>,
-    going: HashMap<u32, (f32, Option<Timer>)>,
+    going: HashMap<u32, (Going, Option<Timer>)>,
     copied: Option<u32>,
     clearing: Vec<Timer>,
     clearing_ids: Vec<u32>,
@@ -69,7 +75,16 @@ impl Bars {
             }
             NoticesEvent::Clear => self.clear_all(),
             NoticesEvent::Aside(id) => {
-                self.center.notices.going.insert(id, (1.0, None));
+                self.center.notices.going.insert(
+                    id,
+                    (
+                        Going {
+                            toward: 1.0,
+                            velocity: 0.0,
+                        },
+                        None,
+                    ),
+                );
             }
             NoticesEvent::Cleared => {
                 let notices = &mut self.center.notices;
@@ -89,7 +104,7 @@ impl Bars {
 
     fn row_heard(&mut self, heard: notice::Event) {
         match heard {
-            notice::Event::Dismiss(id) => self.slide_aside(id, 1.0),
+            notice::Event::Dismiss(id) => self.slide_aside(id, 1.0, 0.0),
             notice::Event::Activate(id, action) => {
                 notice::activate(&self.shell, id, &action);
                 self.menu_closed();
@@ -120,7 +135,7 @@ impl Bars {
                             } else {
                                 moved.signum()
                             };
-                            self.slide_aside(id, toward);
+                            self.slide_aside(id, toward, drag.vx);
                         }
                     }
                 }
@@ -128,11 +143,26 @@ impl Bars {
         }
     }
 
-    fn slide_aside(&mut self, id: u32, toward: f32) {
-        let gone = self
-            .sender
-            .after(motion::lingers(GLIDE), heard(NoticesEvent::Gone(id)));
-        self.center.notices.going.insert(id, (toward, Some(gone)));
+    fn slide_aside(&mut self, id: u32, toward: f32, velocity: f32) {
+        if self
+            .center
+            .notices
+            .dragged
+            .is_some_and(|(dragged, _)| dragged == id)
+        {
+            self.center.notices.dragged = None;
+        }
+        let wait = motion::settles(GLIDE);
+        if wait.is_zero() {
+            self.center.notices.going.remove(&id);
+            self.shell.notifications.dismiss(id);
+            return;
+        }
+        let gone = self.sender.after(wait, heard(NoticesEvent::Gone(id)));
+        self.center
+            .notices
+            .going
+            .insert(id, (Going { toward, velocity }, Some(gone)));
     }
 
     fn clear_all(&mut self) {
@@ -156,21 +186,44 @@ impl Bars {
                 group[..shown].iter().map(|notice| notice.id)
             })
             .collect();
-        let apart = Duration::from_millis(motion::at_speed(CLEARING_MSEC).into());
-        let mut clearing: Vec<Timer> = (0u32..)
-            .zip(&shown)
-            .map(|(at, &id)| {
-                self.sender
-                    .after(apart * at, heard(NoticesEvent::Aside(id)))
-            })
-            .collect();
-        let last = apart * u32::try_from(shown.len().saturating_sub(1)).unwrap_or(u32::MAX);
-        clearing.push(
-            self.sender
-                .after(last + motion::lingers(GLIDE), heard(NoticesEvent::Cleared)),
-        );
-        self.center.notices.clearing = clearing;
-        self.center.notices.clearing_ids = all_ids;
+        let settings = crate::config::get();
+        match clear_schedule(&settings, shown.len()) {
+            ClearSchedule::Immediate => {
+                self.center.notices.going.clear();
+                self.center.notices.clearing.clear();
+                self.center.notices.clearing_ids.clear();
+                self.shell.notifications.clear_ids(&all_ids);
+            }
+            ClearSchedule::Together(finish) => {
+                for &id in &shown {
+                    self.center.notices.going.insert(
+                        id,
+                        (
+                            Going {
+                                toward: 1.0,
+                                velocity: 0.0,
+                            },
+                            None,
+                        ),
+                    );
+                }
+                self.center.notices.clearing =
+                    vec![self.sender.after(finish, heard(NoticesEvent::Cleared))];
+                self.center.notices.clearing_ids = all_ids;
+            }
+            ClearSchedule::Staggered { apart, finish } => {
+                let mut clearing: Vec<Timer> = (0u32..)
+                    .zip(&shown)
+                    .map(|(at, &id)| {
+                        self.sender
+                            .after(apart * at, heard(NoticesEvent::Aside(id)))
+                    })
+                    .collect();
+                clearing.push(self.sender.after(finish, heard(NoticesEvent::Cleared)));
+                self.center.notices.clearing = clearing;
+                self.center.notices.clearing_ids = all_ids;
+            }
+        }
     }
 
     pub(super) fn notices_view(&self, style: &Style) -> Option<View<Message>> {
@@ -190,18 +243,23 @@ impl Bars {
             let expanded = notices.expanded.contains(app);
             let shown = if expanded { group.len() } else { 1 };
             for notice in &group[..shown] {
-                let going = notices.going.get(&notice.id).map(|(toward, _)| *toward);
+                let going = notices.going.get(&notice.id).map(|(going, _)| *going);
+                let dragged = notices
+                    .dragged
+                    .filter(|(dragged, _)| *dragged == notice.id)
+                    .map(|(_, dx)| dx);
                 let shown = Shown {
                     copied: notices.copied == Some(notice.id),
-                    dragged: notices
-                        .dragged
-                        .filter(|(dragged, _)| *dragged == notice.id)
-                        .map(|(_, dx)| dx),
-                    going,
+                    dragged,
+                    going: going.map(|going| going.toward),
+                    going_velocity: going.map(|going| going.velocity),
                     sideways: true,
                     ..Shown::default()
                 };
-                let row = notice::view(style, notice, shown, width, &row_heard).animate(GLIDE);
+                let mut row = notice::view(style, notice, shown, width, &row_heard);
+                if let Some(spring) = row_spring(dragged) {
+                    row = row.animate(spring);
+                }
                 rows.push(element(row, notice.id, above, going.is_some()));
                 if going.is_none() {
                     above = ROW_SPACING;
@@ -271,4 +329,85 @@ fn element(content: View<Message>, key: impl Hash, above: f32, going: bool) -> V
         .key(key)
         .animate(GLIDE)
         .into()
+}
+
+fn row_spring(dragged: Option<f32>) -> Option<Spring> {
+    dragged.is_none().then_some(GLIDE)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ClearSchedule {
+    Immediate,
+    Together(Duration),
+    Staggered { apart: Duration, finish: Duration },
+}
+
+fn clear_schedule(settings: &meridian_config::groups::Motion, shown_count: usize) -> ClearSchedule {
+    let settle = motion::settles_for(settings, GLIDE);
+    if settle.is_zero() {
+        return ClearSchedule::Immediate;
+    }
+    if !motion::spatial_enabled_for(settings) {
+        return ClearSchedule::Together(settle);
+    }
+    let apart = Duration::from_millis(motion::at_speed_for(settings, CLEARING_MSEC).into());
+    let last = apart * u32::try_from(shown_count.saturating_sub(1)).unwrap_or(u32::MAX);
+    ClearSchedule::Staggered {
+        apart,
+        finish: last + settle,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use meridian_config::groups::Motion;
+
+    use super::*;
+
+    #[test]
+    fn dragged_notice_row_tracks_without_glide_spring() {
+        assert_eq!(row_spring(Some(18.0)), None);
+        assert_eq!(row_spring(None), Some(GLIDE));
+    }
+
+    #[test]
+    fn clear_schedule_skips_stagger_on_reduced_motion_and_clears_immediately_when_off() {
+        let off = Motion {
+            animations: false,
+            ..Motion::default()
+        };
+        assert_eq!(clear_schedule(&off, 4), ClearSchedule::Immediate);
+
+        let reduced = Motion {
+            animations: true,
+            reduced_motion: true,
+            ..Motion::default()
+        };
+        let expected_settle = motion::settles_for(&reduced, GLIDE);
+        assert_eq!(
+            clear_schedule(&reduced, 4),
+            ClearSchedule::Together(expected_settle)
+        );
+        assert!(expected_settle > motion::lingers_for(&reduced, GLIDE));
+
+        let full = Motion::default();
+        assert_eq!(
+            clear_schedule(&full, 3),
+            ClearSchedule::Staggered {
+                apart: Duration::from_millis(u64::from(CLEARING_MSEC)),
+                finish: Duration::from_millis(u64::from(CLEARING_MSEC) * 2)
+                    + motion::settles_for(&full, GLIDE),
+            }
+        );
+    }
+
+    #[test]
+    fn going_retains_throw_velocity() {
+        let going = Going {
+            toward: 1.0,
+            velocity: 850.0,
+        };
+        assert_eq!(going.toward, 1.0);
+        assert_eq!(going.velocity, 850.0);
+    }
 }

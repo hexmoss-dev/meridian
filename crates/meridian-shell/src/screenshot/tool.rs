@@ -13,13 +13,13 @@ use meridian_config::groups;
 use meridian_toolkit::meridian::OutputPictures;
 use meridian_toolkit::{
     Align, Context, Cursor, Display as Connection, Image, Insets, Keystroke, Keysym, Phase, Pixels,
-    Sender, Side, Touch, View, WidgetInput, WidgetLayout, WidgetLook,
+    Sender, Side, Touch, View, Widget, WidgetInput, WidgetLayout, WidgetLook,
     canvas::Color,
     empty, image, image_part, label, overlay,
-    style::Style,
+    style::{Style, Tier},
     surface::{
         Anchor, Component, CopyError, KeyboardInteractivity, Layer, LayerOptions, Output, Surface,
-        copy, layer,
+        WidgetMaterial, copy, layer,
     },
 };
 
@@ -1627,15 +1627,16 @@ fn size_label(area: &Area, scale: f64) -> View<Message> {
         (narrow(area.x) + 6.0, narrow(area.y) + 6.0)
     };
     placed(
-        overlay![label(text).color(WHITE).margin(Insets {
+        overlay![label(text).margin(Insets {
             top: 3.0,
-            right: 6.0,
+            right: 8.0,
             bottom: 3.0,
-            left: 6.0,
+            left: 8.0,
         })]
         .min_size(0.0, HEIGHT)
-        .radius(6.0)
-        .background([0.0, 0.0, 0.0, 0.7])
+        .radius(meridian_toolkit::style::control_radius(HEIGHT))
+        .part(Tier::Bar)
+        .key("size-label")
         .align(Align::Start, Align::Start),
         left,
         top,
@@ -1695,4 +1696,71 @@ fn paint_bar_place(
 
 fn point_of(at: (f64, f64)) -> (f32, f32) {
     (at.0 as f32, at.1 as f32)
+}
+
+#[cfg(test)]
+mod tests {
+    use meridian_toolkit::{
+        style::{Choices, Scheme, Tier},
+        surface::{WindowOptions, window},
+        testing::Driver,
+    };
+
+    use super::*;
+
+    struct SizeBadgeProbe {
+        choices: Choices,
+        area: Area,
+        scale: f64,
+    }
+
+    impl Component for SizeBadgeProbe {
+        type Message = Message;
+
+        fn choices(&self, _: Choices) -> Choices {
+            self.choices
+        }
+
+        fn update(&mut self, _: Message) {}
+
+        fn view(&self, _cx: &Context) -> Vec<Surface<Message>> {
+            vec![window(
+                "shot",
+                WindowOptions::new(),
+                overlay![size_label(&self.area, self.scale)],
+            )]
+        }
+    }
+
+    #[test]
+    fn size_label_uses_bar_glass_and_opaque_fallback_across_schemes() {
+        let area = Area::new(40.0, 60.0, 320.0, 240.0);
+        for scheme in [Scheme::Light, Scheme::Dark] {
+            for glass in [true, false] {
+                let choices = Choices {
+                    scheme,
+                    glass,
+                    ..Choices::default()
+                };
+                let style = Style::new(choices);
+                let driver = Driver::with_size(600.0, 400.0, |_| SizeBadgeProbe {
+                    choices,
+                    area,
+                    scale: 2.0,
+                });
+                assert!(driver.shows("640 × 480"));
+                let drawn = driver
+                    .drawn_background_of_key("size-label")
+                    .expect("size-label background drawn");
+                if glass {
+                    assert_eq!(drawn.color, style.glass(Tier::Bar).fill);
+                    assert_eq!(drawn.border, None);
+                } else {
+                    assert_eq!(drawn.color, style.overlay.background);
+                    let border = drawn.border.expect("opaque bar border");
+                    assert_eq!(border.color, style.overlay.rim);
+                }
+            }
+        }
+    }
 }

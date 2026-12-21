@@ -22,7 +22,7 @@ mod stream;
 mod torch;
 
 use meridian_locale::tr;
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::HashMap, rc::Rc, time::Duration};
 
 use meridian_config::groups;
 use meridian_toolkit::{
@@ -688,16 +688,20 @@ impl Bars {
 
     fn turn_to(&mut self, page: Page) {
         let center = &mut self.center;
-        if page == center.page && center.leaving.is_none() {
-            return;
-        }
-        center.leaving = Some(center.leaving.unwrap_or(center.page));
-        center.page = page;
-        center.network.set_watching_strengths(page == Page::Network);
-        center.faded = Some(
-            self.sender
-                .after(motion::lingers(TURN), Message::Center(Event::Faded)),
+        let turn = apply_page_turn(
+            &mut center.page,
+            &mut center.leaving,
+            page,
+            motion::lingers(TURN),
         );
+        match turn {
+            PageTurn::Unchanged => return,
+            PageTurn::Immediate => center.faded = None,
+            PageTurn::Fade(wait) => {
+                center.faded = Some(self.sender.after(wait, Message::Center(Event::Faded)));
+            }
+        }
+        center.network.set_watching_strengths(page == Page::Network);
     }
 
     fn page_faded(&mut self) {
@@ -1025,5 +1029,99 @@ impl Bars {
             .inset()
             .into(),
         ])
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum PageTurn {
+    Unchanged,
+    Immediate,
+    Fade(Duration),
+}
+
+fn apply_page_turn(
+    current: &mut Page,
+    leaving: &mut Option<Page>,
+    target: Page,
+    linger: Duration,
+) -> PageTurn {
+    if target == *current {
+        return PageTurn::Unchanged;
+    }
+    let previous = leaving.unwrap_or(*current);
+    *current = target;
+    if linger.is_zero() || previous == target {
+        *leaving = None;
+        return PageTurn::Immediate;
+    }
+    *leaving = Some(previous);
+    PageTurn::Fade(linger)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_turn_with_zero_linger_skips_leaving_state() {
+        let mut current = Page::Card;
+        let mut leaving = None;
+        assert_eq!(
+            apply_page_turn(&mut current, &mut leaving, Page::Network, Duration::ZERO),
+            PageTurn::Immediate
+        );
+        assert_eq!(current, Page::Network);
+        assert_eq!(leaving, None);
+    }
+
+    #[test]
+    fn rapid_back_navigation_clears_leaving_instead_of_duplicating_key() {
+        let linger = Duration::from_millis(200);
+        let mut current = Page::Card;
+        let mut leaving = None;
+        assert_eq!(
+            apply_page_turn(&mut current, &mut leaving, Page::Network, linger),
+            PageTurn::Fade(linger)
+        );
+        assert_eq!(current, Page::Network);
+        assert_eq!(leaving, Some(Page::Card));
+
+        assert_eq!(
+            apply_page_turn(&mut current, &mut leaving, Page::Card, linger),
+            PageTurn::Immediate
+        );
+        assert_eq!(current, Page::Card);
+        assert_eq!(leaving, None);
+    }
+
+    #[test]
+    fn rapid_redirect_preserves_original_leaving_page_without_duplicate() {
+        let linger = Duration::from_millis(200);
+        let mut current = Page::Card;
+        let mut leaving = None;
+        assert_eq!(
+            apply_page_turn(&mut current, &mut leaving, Page::Network, linger),
+            PageTurn::Fade(linger)
+        );
+        assert_eq!(
+            apply_page_turn(&mut current, &mut leaving, Page::Bluetooth, linger),
+            PageTurn::Fade(linger)
+        );
+        assert_eq!(current, Page::Bluetooth);
+        assert_eq!(leaving, Some(Page::Card));
+        assert_ne!(Some(current), leaving);
+    }
+
+    #[test]
+    fn turning_to_same_page_is_unchanged() {
+        let linger = Duration::from_millis(200);
+        let mut current = Page::Network;
+        let mut leaving = Some(Page::Card);
+        assert_eq!(
+            apply_page_turn(&mut current, &mut leaving, Page::Network, linger),
+            PageTurn::Unchanged
+        );
+        assert_eq!(current, Page::Network);
+        assert_eq!(leaving, Some(Page::Card));
     }
 }

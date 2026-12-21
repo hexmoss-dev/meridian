@@ -231,10 +231,9 @@ pub(super) fn paint_bar(style: &Style, tool: &Tool) -> View<Message> {
     buttons.push(separator(SEPARATOR_SIDES));
     let ready = tool.capturable();
     let action = |name: &str, tooltip: String, sensitive: bool, pressed: Message| {
-        let shown = button(icon(name, SYMBOL).into(), 0.0, false, pressed)
+        button(icon(name, SYMBOL).into(), 0.0, false, pressed)
             .tooltip(tooltip)
-            .enabled(sensitive);
-        if sensitive { shown } else { shown.opacity(0.4) }
+            .enabled(sensitive)
     };
     buttons.extend([
         action(

@@ -85,7 +85,7 @@ impl Shade {
     pub fn foreground(self) -> Color {
         match self {
             Self::Dark => [1.0, 1.0, 1.0, 1.0],
-            Self::Light => [0.11, 0.11, 0.13, 1.0],
+            Self::Light => [0.11, 0.11, 0.11, 1.0],
         }
     }
 }
