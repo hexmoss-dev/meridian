@@ -639,7 +639,7 @@ impl Default for Windows {
             overview_hides_dock: false,
             overview_shows_desktop_icons: true,
             // Read from the window's edge inwards on each side.
-            button_layout: "appmenu:close".to_owned(),
+            button_layout: "appmenu:minimize,maximize,close".to_owned(),
         }
     }
 }
@@ -2101,7 +2101,7 @@ impl Default for Motion {
         Self {
             animations: true,
             speed: 1.0,
-            minimize_effect: MinimizeEffect::MagicLamp,
+            minimize_effect: MinimizeEffect::Scale,
             reduced_motion: false,
         }
     }
@@ -2116,9 +2116,9 @@ impl Group for Motion {
 #[serde(rename_all = "kebab-case")]
 pub enum MinimizeEffect {
     /// Shrunk into it.
+    #[default]
     Scale,
     /// Bent down into it, as through a funnel, when the icon is below.
-    #[default]
     MagicLamp,
 }
 
@@ -2167,13 +2167,13 @@ impl Default for Glass {
     fn default() -> Self {
         Self {
             enabled: true,
-            apps: false,
-            apps_clarity: 0.5,
+            apps: true,
+            apps_clarity: 0.25,
             apps_refraction: 0.5,
             clarity: 0.5,
             refraction: 0.5,
             refraction_outward: false,
-            tint: true,
+            tint: false,
             tint_strength: 0.5,
         }
     }
@@ -2261,7 +2261,7 @@ impl Default for Appearance {
             simple_corners: false,
             density: Density::Default,
             submenus: Submenus::Cascading,
-            colored_window_buttons: true,
+            colored_window_buttons: false,
         }
     }
 }

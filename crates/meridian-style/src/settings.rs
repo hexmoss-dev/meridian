@@ -996,7 +996,9 @@ mod tests {
         assert!(chosen.inline_submenus);
         assert!(!chosen.colored_window_buttons);
         assert!(chosen.glass);
-        assert!((chosen.glass_tint - meridian_accent::glass_tint(0.5)).abs() < 1e-6);
+        assert!(chosen.glass_apps);
+        assert!((chosen.glass_apps_clarity - 0.25).abs() < 1e-6);
+        assert!(chosen.glass_tint.abs() < f32::EPSILON);
         assert!((chosen.surface_tint - meridian_accent::surface_tint(0.5)).abs() < 1e-6);
         assert!(!chosen.shadows);
         assert_eq!(
@@ -1490,18 +1492,18 @@ mod tests {
             .choices_with(&store);
         assert!((chosen.corner_scale - 1.5).abs() < f32::EPSILON);
         assert!(!chosen.simple_corners);
-        assert!(chosen.colored_window_buttons);
+        assert!(!chosen.colored_window_buttons);
 
-        let neutral_buttons: HashMap<String, OwnedValue> = HashMap::from([(
+        let colored_buttons: HashMap<String, OwnedValue> = HashMap::from([(
             "colored-window-buttons".to_owned(),
-            OwnedValue::try_from(Value::from(false)).expect("zvariant"),
+            OwnedValue::try_from(Value::from(true)).expect("zvariant"),
         )]);
-        let chosen_neutral = Portal::of(HashMap::from([(
+        let chosen_colored = Portal::of(HashMap::from([(
             MERIDIAN_APPEARANCE.to_owned(),
-            neutral_buttons,
+            colored_buttons,
         )]))
         .choices_with(&store);
-        assert!(!chosen_neutral.colored_window_buttons);
+        assert!(chosen_colored.colored_window_buttons);
     }
 
     #[test]
