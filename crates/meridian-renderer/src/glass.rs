@@ -29,10 +29,15 @@ pub fn reach(halvings: u32, spread: f32) -> i32 {
         }
     } else {
         let halvings = halvings.min(16);
-        // Down passes tap levels 0..halvings-1 and up passes tap levels
-        // halvings..1, each reaching spread + 0.5 bilinear texels at its level.
-        let taps = (3_i32 << halvings) - 3;
-        ((f64::from(spread.max(0.0)) + 0.5) * f64::from(taps)).ceil() as i32 + 1
+        let spread = f64::from(spread.max(0.0));
+        // Down passes clamp positive spread to at least 1.0 to prefilter 2x
+        // decimation; up passes keep the requested spread.
+        let down_spread = if spread > 0.0 { spread.max(1.0) } else { 0.0 };
+        let down_taps = (1_i32 << halvings) - 1;
+        let up_taps = (2_i32 << halvings) - 2;
+        ((down_spread + 0.5) * f64::from(down_taps) + (spread + 0.5) * f64::from(up_taps)).ceil()
+            as i32
+            + 1
     }
 }
 

@@ -252,6 +252,9 @@ fn blur_pyramid(
     spread: f32,
     changed: &[Rect],
 ) -> Result<Vec<Rect>, VulkanError> {
+    // Clamp positive down-pass spread to at least 1.0 so the 3x3 tent always
+    // spans the full 2x decimation footprint even at high clarity.
+    let down_spread = if spread > 0.0 { spread.max(1.0) } else { 0.0 };
     let mut from = picture.clone();
     let mut rects = changed.to_vec();
     for (index, level) in down.iter().enumerate() {
@@ -261,7 +264,7 @@ fn blur_pyramid(
             &blur_down::SHADER
         };
         rects = reached(&rects, level, |rect| halved_out(grown(rect, READS)));
-        pass(renderer, shader, &from, level, spread, &rects)?;
+        pass(renderer, shader, &from, level, down_spread, &rects)?;
         from = level.clone();
     }
     for level in up.iter().rev() {
@@ -504,5 +507,58 @@ mod tests {
         assert_eq!(halved((100, 30).into(), 2), (25, 8).into());
         assert_eq!(halved((5, 5).into(), 6), (1, 1).into());
         assert_eq!(halved((0, 7).into(), 0), (1, 7).into());
+    }
+
+    #[test]
+    fn thin_glyph_scrolling_at_default_clarity_spread_stays_free_of_aliasing_shimmer() {
+        let mut renderer = renderer();
+        let size = (96_i32, 96_i32);
+        let whole = Rect::from_size(size.into());
+        let (width, height) = (size.0 as usize, size.1 as usize);
+
+        // 50% default clarity produces spread ~= 0.656 at halvings = 3.
+        let mut peaks = Vec::new();
+        for dx in 0..8usize {
+            let mut bytes = vec![0u8; width * height * 4];
+            for px in bytes.as_chunks_mut::<4>().0 {
+                px[3] = 255;
+            }
+            let mut put = |x: usize, y: usize| {
+                let at = (y * width + x) * 4;
+                bytes[at..at + 4].copy_from_slice(&[255, 255, 255, 255]);
+            };
+            // Thin 1 px-stroke 'H' glyph (7x9) translating 1 px per step.
+            let (ox, oy) = (40 + dx, 40);
+            for y in 0..9 {
+                put(ox, oy + y);
+                put(ox + 6, oy + y);
+            }
+            for x in 0..7 {
+                put(ox + x, oy + 4);
+            }
+            let src = renderer
+                .import_memory(
+                    &bytes,
+                    ABGR,
+                    (width as u32, height as u32),
+                    width * 4,
+                    false,
+                )
+                .expect("glyph uploads");
+            let mut chain = Chain::new(&mut renderer, size.into(), 3, 0.656, true).expect("chain");
+            chain.blur(&mut renderer, &src, &[whole]).expect("blur");
+            let (_, _, halves) = light(&mut renderer, &chain);
+            let peak = halves.iter().map(|texel| texel[0]).fold(0.0_f32, f32::max);
+            peaks.push(peak);
+        }
+        let min_peak = peaks.iter().copied().fold(f32::INFINITY, f32::min);
+        let max_peak = peaks.iter().copied().fold(0.0_f32, f32::max);
+        let mean = peaks.iter().sum::<f32>() / peaks.len() as f32;
+        let ripple = (max_peak - min_peak) / mean;
+        assert!(
+            ripple < 0.08,
+            "thin glyph peak pulsed by {:.1}% across 1 px scroll steps (peaks={peaks:?})",
+            ripple * 100.0
+        );
     }
 }
