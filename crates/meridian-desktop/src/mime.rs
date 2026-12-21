@@ -6,6 +6,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
 /// A file's name matched no type and its bytes look like text.
@@ -35,7 +36,8 @@ pub struct Database {
     dot_suffixes_ci: HashMap<String, Vec<Glob>>,
     other_suffixes: Vec<(Glob, String)>,
     patterns: Vec<(Glob, String)>,
-    magic: Vec<Magic>,
+    magic_paths: Vec<PathBuf>,
+    magic: OnceLock<Vec<Magic>>,
     aliases: HashMap<String, String>,
     parents: HashMap<String, Vec<String>>,
     icons: HashMap<String, String>,
@@ -112,9 +114,7 @@ impl Database {
                 }
             }
             cleared.extend(emptied);
-            if let Ok(bytes) = fs::read(folder.join("magic")) {
-                database.magic.extend(parse_magic(&bytes));
-            }
+            database.magic_paths.push(folder.join("magic"));
             for (alias, kind) in read_pairs(&folder.join("aliases"), ' ') {
                 database.aliases.entry(alias).or_insert(kind);
             }
@@ -132,9 +132,19 @@ impl Database {
             }
         }
         database
-            .magic
-            .sort_by_key(|magic| std::cmp::Reverse(magic.priority));
-        database
+    }
+
+    fn magic(&self) -> &[Magic] {
+        self.magic.get_or_init(|| {
+            let mut rules = Vec::new();
+            for path in &self.magic_paths {
+                if let Ok(bytes) = fs::read(path) {
+                    rules.extend(parse_magic(&bytes));
+                }
+            }
+            rules.sort_by_key(|magic| std::cmp::Reverse(magic.priority));
+            rules
+        })
     }
 
     fn index_glob(&mut self, glob: Glob) {
@@ -251,7 +261,7 @@ impl Database {
     }
 
     fn all_by_content<'a>(&'a self, bytes: &[u8]) -> impl Iterator<Item = &'a Magic> {
-        self.magic
+        self.magic()
             .iter()
             .filter(|magic| magic.rules.iter().any(|rule| rule.matches(bytes)))
     }
@@ -922,5 +932,36 @@ mod tests {
         let (root, database) = database();
         let missing = root.path().join("does-not-exist-no-ext");
         assert_ne!(database.guess_file(&missing), EMPTY);
+    }
+
+    #[test]
+    fn magic_rules_parse_lazily_on_first_content_sniff() {
+        let (root, database) = database();
+        assert!(
+            database.magic.get().is_none(),
+            "load_from must not eagerly parse magic rules"
+        );
+        assert_eq!(database.by_name("A.PNG"), ["image/png"]);
+        assert_eq!(database.guess(Some("A.PNG"), None), "image/png");
+        assert_eq!(
+            database.guess_file(&root.path().join("never-opened.png")),
+            "image/png"
+        );
+        assert!(
+            database.magic.get().is_none(),
+            "glob-only lookups must not trigger magic parsing"
+        );
+
+        let mystery = root.path().join("mystery-image");
+        fs::write(&mystery, b"\x89PNG\r\n\x1a\n").unwrap();
+        assert_eq!(database.guess_file(&mystery), "image/png");
+        assert!(
+            database.magic.get().is_some(),
+            "content sniff must initialize magic rules on first use"
+        );
+        assert_eq!(
+            database.guess(Some("x.amb"), Some(b"AMB ....B..")),
+            "application/x-ambiguous-b"
+        );
     }
 }
