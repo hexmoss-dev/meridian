@@ -37,6 +37,13 @@ impl Battery {
             _following: following,
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn inert() -> Self {
+        Self {
+            _following: meridian_loop::Task::start(async {}),
+        }
+    }
 }
 
 async fn follow(changed: impl Fn(Option<Level>)) -> zbus::Result<()> {
