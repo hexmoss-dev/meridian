@@ -432,7 +432,11 @@ pub fn view_switcher<M: 'static>(
                 .small()
                 .radius_within(capsule_radius(), CAPSULE_ROOM)
                 .on_press(choose(at));
-            let tab = if at == chosen { tab } else { tab.flat() };
+            let tab = if at == chosen {
+                tab.on_glass()
+            } else {
+                tab.flat()
+            };
             tab.role(Role::Tab)
                 .accessible_name(name)
                 .selected(at == chosen)
@@ -1398,7 +1402,7 @@ mod tests {
         use meridian_style::Scheme;
 
         let floating_cases = floating_app_glass_cases();
-        let solid_cases: [(&str, ViewBuilder); 3] = [
+        let solid_surfaces: [(&str, ViewBuilder); 3] = [
             ("card_list", || {
                 crate::card_list([crate::list_row("Item")]).into()
             }),
@@ -1442,12 +1446,51 @@ mod tests {
                     "{name} must emit zero glass when app_glass() is OFF ({scheme:?})"
                 );
             }
-            for (name, build) in solid_cases {
+            for (name, build) in solid_surfaces {
+                let root = build().styled_in(&app_on);
                 assert!(
-                    !view_emits_glass(build(), &app_on),
-                    "{name} must stay solid even when app_glass() is ON ({scheme:?})"
+                    root.look.glass.is_none(),
+                    "{name} sheet itself must stay solid even when app_glass() is ON ({scheme:?})"
                 );
             }
+            assert!(
+                !view_emits_glass(crate::card_list([crate::list_row("Item")]).into(), &app_on),
+                "card_list rows stay solid ({scheme:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn view_switcher_active_tab_does_not_nest_glass_inside_capsule() {
+        fn find_keyed<M>(
+            node: &crate::tree::Node<M>,
+            target: crate::view::Key,
+        ) -> Option<&crate::tree::Node<M>> {
+            if node.key == Some(target) {
+                return Some(node);
+            }
+            node.children
+                .iter()
+                .find_map(|child| find_keyed(child, target))
+        }
+
+        let app_on = Style::new(Choices {
+            app: true,
+            glass: true,
+            glass_apps: true,
+            shadows: true,
+            ..Choices::default()
+        });
+        let switcher = super::view_switcher(["All", "Recent", "Starred"], 1, |idx| idx);
+        let root = crate::draw::drawn_in_style(switcher, &app_on, 400.0, 60.0);
+        assert!(root.look.glass.is_some(), "switcher capsule uses app glass");
+        for idx in 0_usize..3 {
+            let tab = find_keyed(&root, crate::view::Key::of(idx)).expect("tab");
+            assert!(
+                tab.look.glass.is_none(),
+                "tab {idx} inside switcher_capsule must not nest glass"
+            );
+            assert!(tab.look.box_shadow.is_none());
         }
     }
 }

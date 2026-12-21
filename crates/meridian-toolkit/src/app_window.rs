@@ -32,7 +32,7 @@ use meridian_motion::Spring;
 #[cfg(test)]
 use crate::Sender;
 use crate::{
-    WidgetInput, WidgetLayout, WidgetMotion,
+    WidgetInput, WidgetLayout,
     about::About,
     app::{Surface, window_keyed},
     display::Display,
@@ -774,15 +774,16 @@ impl AppWindow {
         });
         // The sidebars slide and fade as they are put away and come back,
         // the page widening and narrowing with them.
-        let view = View::from(crate::overlay![main, ..info.into_iter().flatten()]).transition(
-            SLIDE,
-            (
-                rooms.left > 0.0,
-                sidebar_out,
-                rooms.right > 0.0,
-                rooms.info_out,
-            ),
-        );
+        let view = View::from(crate::overlay![main, ..info.into_iter().flatten()])
+            .transition_on_resize(
+                SLIDE,
+                (
+                    rooms.left > 0.0,
+                    sidebar_out,
+                    rooms.right > 0.0,
+                    rooms.info_out,
+                ),
+            );
         self.prune_toolbar_maps();
         view
     }

@@ -334,7 +334,9 @@ impl Drawing<'_> {
             return;
         }
         node.sent.fold_transition = None;
-        if let Some((_, began)) = &mut node.sent.transition {
+        if (clear_attention || !node.look.transition_on_resize)
+            && let Some((_, began)) = &mut node.sent.transition
+        {
             *began = None;
         }
         if clear_attention {
@@ -452,7 +454,7 @@ impl Drawing<'_> {
     }
 
     fn send_moving(&mut self, slot: &mut Slot, data: NodeData, spring: Option<Spring>) -> NodeId {
-        let channels: &[Channel] = if self.mode.snap_layout {
+        let channels: &[Channel] = if self.mode.snap_layout && self.transition.is_none() {
             &SNAP_LAYOUT_CHANNELS
         } else {
             &CHANNELS

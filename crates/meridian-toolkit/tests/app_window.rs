@@ -1710,8 +1710,8 @@ fn resize_settles_breakpoint_and_chrome_before_first_committed_frame() {
             b > r.saturating_add(60) && b > g.saturating_add(60)
         });
 
-        // Cross SPLIT_WIDTH downward: the very first commit at width 480 must
-        // already observe narrow=true and hide the docked sidebar.
+        // Cross SPLIT_WIDTH downward: the first commit at width 480 settles
+        // narrow=true before commit while the sidebar glides smoothly off-screen.
         compositor.resize_window(id, 480, 600);
         run_until("first commit at narrow width", || {
             compositor.window(id).width == 480
@@ -1720,14 +1720,12 @@ fn resize_settles_breakpoint_and_chrome_before_first_committed_frame() {
             app.with(|shown| shown.app().narrow.get()),
             "first committed frame at 480px must already settle cx.narrow() == true"
         );
-        assert!(
-            green(pixel(80, 300)),
-            "first committed frame at 480px must already hide the docked sidebar, got {:?}",
-            pixel(80, 300)
-        );
+        run_until("docked sidebar finishes sliding away", || {
+            green(pixel(80, 300))
+        });
 
-        // Cross SPLIT_WIDTH back upward: the very first commit at width 800
-        // must already observe narrow=false and restore the docked sidebar.
+        // Cross SPLIT_WIDTH back upward: the first commit at width 800 settles
+        // narrow=false before commit while the sidebar glides back in.
         compositor.resize_window(id, 800, 600);
         run_until("first commit at wide width", || {
             compositor.window(id).width == 800
@@ -1736,12 +1734,10 @@ fn resize_settles_breakpoint_and_chrome_before_first_committed_frame() {
             !app.with(|shown| shown.app().narrow.get()),
             "first committed frame at 800px must already settle cx.narrow() == false"
         );
-        let [r, g, b] = pixel(80, 300);
-        assert!(
-            b > r.saturating_add(60) && b > g.saturating_add(60),
-            "first committed frame at 800px must already dock the sidebar, got {:?}",
-            [r, g, b]
-        );
+        run_until("docked sidebar finishes sliding in", || {
+            let [r, g, b] = pixel(80, 300);
+            b > r.saturating_add(60) && b > g.saturating_add(60)
+        });
     })
     .expect("on_loop");
 }

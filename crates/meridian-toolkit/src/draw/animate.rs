@@ -337,7 +337,7 @@ impl Drawing<'_> {
         drawn: bool,
     ) -> Option<Spring> {
         let inherited = self.transition;
-        if self.mode.snap_layout {
+        if self.mode.snap_layout && !node.look.transition_on_resize {
             node.sent.transition = node.look.transition.map(|(_, key)| (key, None));
             node.sent.fold_transition = None;
             return inherited;
@@ -356,6 +356,10 @@ impl Drawing<'_> {
             }
         } else {
             node.sent.transition = None;
+        }
+        if self.mode.snap_layout {
+            node.sent.fold_transition = None;
+            return inherited;
         }
         if self.allows_leaving() && self.transition.is_none() {
             let now = self.now;

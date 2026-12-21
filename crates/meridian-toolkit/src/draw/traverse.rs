@@ -661,7 +661,7 @@ impl Drawing<'_> {
         } else {
             let velocity = node.look.offset_velocity;
             let wants_settled = node.handlers.get().is_some_and(|h| h.settled.is_some());
-            let channels: &[Channel] = if self.mode.snap_layout {
+            let channels: &[Channel] = if self.mode.snap_layout && self.transition.is_none() {
                 &SNAP_LAYOUT_CHANNELS
             } else {
                 &CHANNELS

@@ -853,16 +853,10 @@ const SIDEBAR_SEARCH_FADE_GLASS_ALPHA: f32 = 0.94;
 
 fn strip_search_surface<M>(view: &mut View<M>) {
     if let Some(look) = view.look.get_mut() {
-        look.fill = None;
-        look.hovered = None;
-        look.pressed = None;
-        look.focused = None;
-        look.border = None;
-        look.box_shadow = None;
-        look.glass = None;
-        look.focus_within = false;
-        look.clip = false;
+        controls::strip_glass_surface(look);
     }
+    view.styling
+        .push(Box::new(|_, look, _| controls::strip_glass_surface(look)));
     view.layout.least[1] = 0.0;
 }
 

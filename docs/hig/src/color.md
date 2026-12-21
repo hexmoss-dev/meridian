@@ -45,11 +45,12 @@ filled with a signal color.
 Parts are told apart by shade. Rows sit on the window's ground; the sidebar
 is a shade apart from it, and raised parts are lighter. A dialog opens over
 the rest as an opaque sheet in the window's ground with a shadow when surface
-shadows are on. Menus, popovers, tooltips, toasts, sidebar search pills, and
-toolbar pills float over a page on frosted glass when App Glass is on ([Glass
-and depth](glass.md)), falling back to the sidebar's shade with a hairline
-round them when App Glass is off, so what floats over a page reads as one kind
-of thing. A wide sidebar, list panel, or info sidebar docks flush full-height
+shadows are on. Menus, popovers, tooltips, toasts, sidebar search pills, toolbar pills, and
+standalone buttons, search fields, dropdowns, and spin buttons sit on frosted
+glass when App Glass is on ([Glass and depth](glass.md)) with tinted glass
+tones for suggested and destructive buttons, falling back to solid surfaces
+with a hairline round them when App Glass is off, so interactive chrome reads
+as one kind of thing. A wide sidebar, list panel, or info sidebar docks flush full-height
 against the window's edge with a 1 px inner divider, using subdued
 window-backed glass when App Glass is on and staying solid when App Glass is
 off; sliding over a narrow window as a drawer, it uses frosted App Glass when

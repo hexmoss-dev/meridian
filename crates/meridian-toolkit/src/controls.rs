@@ -1311,6 +1311,92 @@ pub(crate) fn active(look: &mut Look, style: &Style, on_glass: bool) {
     }
 }
 
+fn glass_for_token(token: meridian_style::Glass) -> Glass {
+    let contrast = if token.dark_content {
+        meridian_canvas::Contrast::Light
+    } else {
+        meridian_canvas::Contrast::Dark
+    };
+    Glass::frosted(token.frost, contrast)
+}
+
+fn over_glass_fill(base: Color, ink: Color, share: f32) -> Color {
+    let alpha = share + base[3] * (1.0 - share);
+    if alpha <= 0.0 {
+        return [0.0; 4];
+    }
+    let keep = base[3] * (1.0 - share);
+    [
+        (ink[0] * share + base[0] * keep) / alpha,
+        (ink[1] * share + base[1] * keep) / alpha,
+        (ink[2] * share + base[2] * keep) / alpha,
+        alpha,
+    ]
+}
+
+pub(crate) fn app_glass_plate(look: &mut Look, style: &Style) {
+    let glass = style.app_glass_surface(Tier::Bar);
+    look.glass = Some(glass_for_token(glass));
+    look.fill = Some(glass.fill.into());
+    look.foreground = Some(glass.foreground.into());
+    look.border = None;
+    look.box_shadow = glass.depth.map(cast);
+}
+
+pub(crate) fn app_glass_interactive(look: &mut Look, style: &Style) {
+    let glass = style.app_glass_surface(Tier::Bar);
+    let (hover, pressed) = match style.scheme {
+        Scheme::Dark => (0.08, 0.15),
+        Scheme::Light => (0.06, 0.12),
+    };
+    look.glass = Some(glass_for_token(glass));
+    look.fill = Some(glass.fill.into());
+    look.hovered = Some(over_glass_fill(glass.fill, glass.foreground, hover).into());
+    look.pressed = Some(over_glass_fill(glass.fill, glass.foreground, pressed).into());
+    look.foreground = Some(glass.foreground.into());
+    look.border = None;
+    look.box_shadow = glass.depth.map(cast);
+}
+
+pub(crate) fn app_glass_toned(look: &mut Look, token: meridian_style::Glass) {
+    look.glass = Some(glass_for_token(token));
+    signal(look, token.fill, token.foreground);
+    look.border = None;
+    look.box_shadow = token.depth.map(cast);
+}
+
+pub(crate) fn app_glass_active_toggle(look: &mut Look, style: &Style) {
+    let glass = style.app_glass_surface(Tier::Bar);
+    let soft = style.accent.soft;
+    let fill = over_glass_fill(glass.fill, soft, soft[3]);
+    let hover = over_glass_fill(glass.fill, soft, (soft[3] * WASH_CHOSEN_HOVER).min(0.6));
+    let pressed = over_glass_fill(glass.fill, soft, (soft[3] * ACTIVE_PRESSED).min(0.75));
+    look.glass = Some(glass_for_token(glass));
+    look.fill = Some(fill.into());
+    look.hovered = Some(hover.into());
+    look.pressed = Some(pressed.into());
+    look.foreground = Some(style.accent.color.into());
+    look.border = None;
+    look.box_shadow = glass.depth.map(cast);
+}
+
+pub(crate) fn strip_glass_surface(look: &mut Look) {
+    look.fill = None;
+    look.hovered = None;
+    look.pressed = None;
+    look.focused = None;
+    look.border = None;
+    look.box_shadow = None;
+    look.glass = None;
+    look.focus_within = false;
+    look.clip = false;
+}
+
+pub(crate) fn strip_nested_glass(look: &mut Look) {
+    look.glass = None;
+    look.box_shadow = None;
+}
+
 pub(crate) fn washed(look: &mut Look, style: &Style, chosen: bool) {
     let soft = style.accent.soft;
     if chosen {

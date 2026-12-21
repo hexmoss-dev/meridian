@@ -609,7 +609,11 @@ fn owned_tab_switcher<M: 'static>(names: &[String], active: usize) -> View<M> {
                 crate::navigation::capsule_radius(),
                 crate::navigation::CAPSULE_ROOM,
             );
-            let tab = if at == active { tab } else { tab.flat() };
+            let tab = if at == active {
+                tab.on_glass()
+            } else {
+                tab.flat()
+            };
             let mut view: View<M> = tab
                 .role(Role::Tab)
                 .accessible_name(name.clone())

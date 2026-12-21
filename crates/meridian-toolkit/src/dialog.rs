@@ -1488,6 +1488,7 @@ impl<M> From<Banner<M>> for View<M> {
                 .expand_width(),
             ..action.map(|(text, pressed)| {
                 button(text)
+                    .on_glass()
                     .on_press(pressed)
                     .align(Align::End, Align::Center)
                     .key("action")
@@ -2433,6 +2434,78 @@ mod tests {
                 );
                 assert!((answer_h - (expected.large_button + 6.0)).abs() < 0.5);
             });
+        }
+    }
+
+    #[test]
+    fn alert_and_form_buttons_use_app_glass_while_banner_action_stays_non_nested() {
+        use crate::view::Key;
+        use meridian_canvas::Contrast;
+        use meridian_style::{Choices, Scheme, Style};
+
+        fn shown_keyed<M>(
+            node: &crate::tree::Node<M>,
+            target: Key,
+        ) -> Option<&crate::tree::Node<M>> {
+            if node.key == Some(target) {
+                return Some(node);
+            }
+            node.children
+                .iter()
+                .filter(|child| node.shown.shows(child))
+                .find_map(|child| shown_keyed(child, target))
+        }
+
+        for scheme in [Scheme::Light, Scheme::Dark] {
+            let app_on = Style::new(Choices {
+                scheme,
+                app: true,
+                glass: true,
+                glass_apps: true,
+                shadows: true,
+                ..Choices::default()
+            });
+
+            let alert_view: View<u8> = super::alert("Delete?")
+                .answer("Cancel", super::Answer::Plain, 0)
+                .answer("Delete", super::Answer::Destructive, 1)
+                .no_scrim()
+                .into();
+            let alert_root = crate::draw::drawn_in_style(alert_view, &app_on, 600.0, 400.0);
+            assert!(alert_root.look.glass.is_none(), "alert sheet stays solid");
+            let cancel = shown_keyed(&alert_root, Key::of(("answer", 0_usize))).expect("cancel");
+            let delete = shown_keyed(&alert_root, Key::of(("answer", 1_usize))).expect("delete");
+            assert!(cancel.look.glass.is_some());
+            let del_glass = delete.look.glass.expect("destructive alert glass");
+            assert_eq!(del_glass.contrast, Contrast::Dark);
+            assert_eq!(
+                delete.look.fill,
+                Some(app_on.app_glass_destructive().fill.into())
+            );
+
+            let form_view: View<u8> = super::form_dialog("Rename", crate::empty())
+                .cancel("Cancel", 0)
+                .confirm("Save", Some(1))
+                .no_scrim()
+                .into();
+            let form_root = crate::draw::drawn_in_style(form_view, &app_on, 600.0, 500.0);
+            assert!(form_root.look.glass.is_none(), "form sheet stays solid");
+            let confirm = shown_keyed(&form_root, Key::of("confirm")).expect("confirm");
+            let confirm_glass = confirm.look.glass.expect("suggested form glass");
+            assert_eq!(confirm_glass.contrast, Contrast::Dark);
+            assert_eq!(
+                confirm.look.fill,
+                Some(app_on.app_glass_suggested().fill.into())
+            );
+
+            let banner_view = View::from(super::banner("Offline").action("Retry", ()));
+            let banner_root = crate::draw::drawn_in_style(banner_view, &app_on, 500.0, 120.0);
+            assert!(banner_root.look.glass.is_some());
+            let action = shown_keyed(&banner_root, Key::of("action")).expect("banner action");
+            assert!(
+                action.look.glass.is_none(),
+                "banner action button must not nest glass inside banner"
+            );
         }
     }
 }

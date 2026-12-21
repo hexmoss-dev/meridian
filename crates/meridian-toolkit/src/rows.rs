@@ -653,7 +653,7 @@ pub fn dropdown<M: 'static>(
 ) -> Dropdown<M> {
     let choices: Vec<String> = choices.into_iter().map(|s| s.as_ref().to_owned()).collect();
     Dropdown {
-        button: control_pill_unset(opening_line()),
+        button: control_pill_unset(opening_line().styled(|_, _| {})),
         shown: choices.get(chosen).cloned().unwrap_or_default(),
         menu: choice_menu(&choices, chosen, picked),
         closed: None,
@@ -788,16 +788,21 @@ impl<M: 'static> From<Dropdown<M>> for View<M> {
         access.role.get_or_insert(Role::ComboBox);
         access.name.get_or_insert(shown.clone());
         access.shows.get_or_insert(shown);
-        let mut view = size_control_pill(button, small, on_toolbar)
-            .hover_background(paint::ROW_HOVER)
-            .pressed_background(paint::LIST_ROW_PRESSED)
+        button.styling[0] = Box::new(move |_, look, style| {
+            if !flat && !on_toolbar && style.app_glass() {
+                crate::controls::app_glass_interactive(look, style);
+            } else {
+                if !flat {
+                    look.fill = Some(Paint::Foreground(0.08).into());
+                }
+                look.hovered = Some(paint::ROW_HOVER.into());
+                look.pressed = Some(paint::LIST_ROW_PRESSED.into());
+            }
+        });
+        size_control_pill(button, small, on_toolbar)
             .color_transition(Spring::QUICK)
             .press_scale()
-            .owned_popover(Side::Bottom, menu, closed);
-        if !flat {
-            view = view.background(Paint::Foreground(0.08));
-        }
-        view
+            .owned_popover(Side::Bottom, menu, closed)
     }
 }
 
@@ -984,78 +989,7 @@ pub fn search_combo_row<M: 'static>(
         );
         value.push(label(shown.name.clone()).ellipsize().into());
     }
-    let menu = several.then(|| {
-        let wanted = search.trim().to_lowercase();
-        let mut first_match = None;
-        let items: Vec<View<M>> = choices
-            .iter()
-            .enumerate()
-            .filter_map(|(at, choice)| {
-                if !wanted.is_empty() && !choice.name.to_lowercase().contains(&wanted) {
-                    return None;
-                }
-                first_match.get_or_insert(at);
-                let mut parts: Vec<View<M>> = choice
-                    .icon
-                    .iter()
-                    .map(|icon| desktop_icon(icon, CHOICE_ICON))
-                    .collect();
-                parts.push(
-                    label(choice.name.clone())
-                        .ellipsize()
-                        .align(Align::Start, Align::Center)
-                        .expand_width()
-                        .into(),
-                );
-                parts.push(
-                    icon("object-select-symbolic", 16.0)
-                        .opacity(if Some(at) == chosen { 1.0 } else { 0.0 })
-                        .into(),
-                );
-                Some(
-                    View::from(
-                        crate::overlay![row(parts).spacing(8.0).margin(Insets {
-                            top: 0.0,
-                            right: MENU_ROW_SIDES,
-                            bottom: 0.0,
-                            left: MENU_ROW_SIDES,
-                        })]
-                        .min_size(0.0, crate::menu::item_height()),
-                    )
-                    .styled(crate::menu::item_corners)
-                    .hover_background(paint::ROW_HOVER)
-                    .pressed_background(paint::LIST_ROW_PRESSED)
-                    .color_transition(Spring::QUICK)
-                    .on_press(picked(at))
-                    .accessible_name(choice.name.clone())
-                    .role(Role::MenuItemRadio)
-                    .toggled(Some(at) == chosen)
-                    .key(("choice", at)),
-                )
-            })
-            .collect();
-        let list = scroll(
-            Axis::Down,
-            column(items).arrow_navigation().role(Role::Menu),
-        )
-        .max_content_size(SEARCHED_LIST);
-        let mut filter = search_entry(search, "", searched).autofocus().key("search");
-        if let Some(at) = first_match {
-            filter = filter.on_submit(picked(at));
-        }
-        let menu = crate::column![filter, list.key("list")]
-            .spacing(MENU_PADDING)
-            .margin(Insets::all(MENU_PADDING));
-        View::from(
-            crate::overlay![menu]
-                .min_size(SEARCHED_MENU_WIDTH, 0.0)
-                .clip(),
-        )
-        .styled(|look, style| {
-            crate::view::widget::material::app_part(look, style, Tier::Menu, style.floating);
-            crate::menu::card_corners(look, style);
-        })
-    });
+    let menu = several.then(|| search_combo_menu(choices, chosen, search, searched, picked));
     SearchComboRow {
         line: if several {
             opening_line()
@@ -1070,6 +1004,88 @@ pub fn search_combo_row<M: 'static>(
         closed: None,
         error: None,
     }
+}
+
+fn search_combo_menu<M: 'static>(
+    choices: &[Choice],
+    chosen: Option<usize>,
+    search: &str,
+    searched: impl Fn(String) -> M + 'static,
+    picked: impl Fn(usize) -> M,
+) -> View<M> {
+    let wanted = search.trim().to_lowercase();
+    let mut first_match = None;
+    let items: Vec<View<M>> = choices
+        .iter()
+        .enumerate()
+        .filter_map(|(at, choice)| {
+            if !wanted.is_empty() && !choice.name.to_lowercase().contains(&wanted) {
+                return None;
+            }
+            first_match.get_or_insert(at);
+            let mut parts: Vec<View<M>> = choice
+                .icon
+                .iter()
+                .map(|icon| desktop_icon(icon, CHOICE_ICON))
+                .collect();
+            parts.push(
+                label(choice.name.clone())
+                    .ellipsize()
+                    .align(Align::Start, Align::Center)
+                    .expand_width()
+                    .into(),
+            );
+            parts.push(
+                icon("object-select-symbolic", 16.0)
+                    .opacity(if Some(at) == chosen { 1.0 } else { 0.0 })
+                    .into(),
+            );
+            Some(
+                View::from(
+                    crate::overlay![row(parts).spacing(8.0).margin(Insets {
+                        top: 0.0,
+                        right: MENU_ROW_SIDES,
+                        bottom: 0.0,
+                        left: MENU_ROW_SIDES,
+                    })]
+                    .min_size(0.0, crate::menu::item_height()),
+                )
+                .styled(crate::menu::item_corners)
+                .hover_background(paint::ROW_HOVER)
+                .pressed_background(paint::LIST_ROW_PRESSED)
+                .color_transition(Spring::QUICK)
+                .on_press(picked(at))
+                .accessible_name(choice.name.clone())
+                .role(Role::MenuItemRadio)
+                .toggled(Some(at) == chosen)
+                .key(("choice", at)),
+            )
+        })
+        .collect();
+    let list = scroll(
+        Axis::Down,
+        column(items).arrow_navigation().role(Role::Menu),
+    )
+    .max_content_size(SEARCHED_LIST);
+    let mut filter = search_entry(search, "", searched)
+        .on_glass()
+        .autofocus()
+        .key("search");
+    if let Some(at) = first_match {
+        filter = filter.on_submit(picked(at));
+    }
+    let menu = crate::column![filter, list.key("list")]
+        .spacing(MENU_PADDING)
+        .margin(Insets::all(MENU_PADDING));
+    View::from(
+        crate::overlay![menu]
+            .min_size(SEARCHED_MENU_WIDTH, 0.0)
+            .clip(),
+    )
+    .styled(|look, style| {
+        crate::view::widget::material::app_part(look, style, Tier::Menu, style.floating);
+        crate::menu::card_corners(look, style);
+    })
 }
 
 impl<M> SearchComboRow<M> {
@@ -1450,11 +1466,9 @@ pub fn spin_button<M: 'static>(
 ) -> SpinButton<M> {
     SpinButton {
         pill: control_pill_unset(
-            crate::row(Vec::<View<M>>::new())
-                .clip()
-                .background(Paint::Foreground(0.1))
-                .focus_within()
-                .into(),
+            View::from(crate::row(Vec::<View<M>>::new()).clip())
+                .styled(|_, _| {})
+                .focus_within(),
         ),
         number: Number::new(value, steps, set),
         small: false,
@@ -1497,6 +1511,14 @@ impl<M: 'static> From<SpinButton<M>> for View<M> {
         } else {
             metrics.regular_button
         };
+        let mut pill = pill;
+        pill.styling[0] = Box::new(move |_, look, style| {
+            if !on_toolbar && style.app_glass() {
+                crate::controls::app_glass_plate(look, style);
+            } else {
+                look.fill = Some(Paint::Foreground(0.1).into());
+            }
+        });
         let mut pill = size_control_pill(pill, small, on_toolbar);
         // Named, it holds its field and buttons as one, the field called
         // as it is.
@@ -1973,6 +1995,7 @@ pub struct SearchEntry<M> {
     enabled: bool,
     small: bool,
     on_toolbar: bool,
+    on_glass: bool,
     on_focus: Option<Rc<dyn Fn(bool) -> M>>,
     on_submit: Option<M>,
     suffixes: Vec<View<M>>,
@@ -1998,11 +2021,9 @@ pub fn search_entry<M: 'static>(
     };
     SearchEntry {
         pill: control_pill_unset(
-            crate::overlay(Vec::<View<M>>::new())
-                .clip()
-                .background(Paint::Foreground(0.1))
-                .focus_within()
-                .into(),
+            View::from(crate::overlay(Vec::<View<M>>::new()).clip())
+                .styled(|_, _| {})
+                .focus_within(),
         ),
         text: text.to_owned(),
         placeholder,
@@ -2012,6 +2033,7 @@ pub fn search_entry<M: 'static>(
         enabled: true,
         small: false,
         on_toolbar: false,
+        on_glass: false,
         on_focus: None,
         on_submit: None,
         suffixes: Vec::new(),
@@ -2029,6 +2051,11 @@ impl<M: 'static> SearchEntry<M> {
     pub fn on_toolbar(mut self) -> Self {
         self.small = true;
         self.on_toolbar = true;
+        self
+    }
+
+    pub(crate) fn on_glass(mut self) -> Self {
+        self.on_glass = true;
         self
     }
     /// Gives the inner search field keyboard focus when it first shows.
@@ -2087,11 +2114,20 @@ impl<M: 'static> From<SearchEntry<M>> for View<M> {
             enabled,
             small,
             on_toolbar,
+            on_glass,
             on_focus,
             on_submit,
             suffixes,
         } = search;
         let metrics = crate::density::density_metrics();
+        let mut pill = pill;
+        pill.styling[0] = Box::new(move |_, look, style| {
+            if !on_toolbar && !on_glass && style.app_glass() {
+                crate::controls::app_glass_plate(look, style);
+            } else {
+                look.fill = Some(Paint::Foreground(0.1).into());
+            }
+        });
         let mut pill = size_control_pill(pill, small, on_toolbar);
         let inline_cap = (metrics.small_button - 4.0).max(16.0);
         let clear = (!text.is_empty()).then(|| {
@@ -2173,7 +2209,7 @@ fn compact_search_suffix<M>(view: View<M>, small: bool, inline_cap: f32) -> View
             view.layout.least[1] = h.min(inline_cap);
         }
     }
-    view
+    view.styled(|look, _| crate::controls::strip_nested_glass(look))
 }
 
 impl<M: 'static> IntoView<M> for SearchEntry<M> {}
@@ -2224,10 +2260,16 @@ pub fn search_bar<M>(revealed: bool, entry: impl IntoView<M>) -> View<M> {
             }
         }
     };
+    let inner = entry.into().styled(|look, style| {
+        if crate::view::widget::material::app_glass_active(style) {
+            crate::controls::strip_glass_surface(look);
+        }
+    });
     revealer(
         revealed,
-        View::from(crate::overlay![entry.into()].radius(radius))
+        View::from(crate::overlay![inner].radius(radius))
             .styled(glass_surface)
+            .focus_within()
             .clamp(content_most, content_most)
             .align(Align::Fill, Align::Center)
             .margin(Insets::xy(PAGE_SIDES, 6.0))
@@ -2236,6 +2278,7 @@ pub fn search_bar<M>(revealed: bool, entry: impl IntoView<M>) -> View<M> {
                 empty()
                     .radius(radius)
                     .styled(glass_surface)
+                    .focus_within()
                     .clamp(content_most, content_most)
                     .align(Align::Fill, Align::Center)
                     .margin(Insets::xy(NARROW_PAGE_SIDES, 6.0)),
@@ -3602,5 +3645,133 @@ mod tests {
             search().on_toolbar().exact_radius(0.0).into(),
             true,
         );
+    }
+
+    #[test]
+    fn standalone_search_dropdown_and_spin_button_use_app_glass() {
+        use meridian_style::{Choices, Scheme, Style, Tier};
+
+        for scheme in [Scheme::Light, Scheme::Dark] {
+            let app_on = Style::new(Choices {
+                scheme,
+                app: true,
+                glass: true,
+                glass_apps: true,
+                shadows: true,
+                ..Choices::default()
+            });
+            let app_off = Style::new(Choices {
+                scheme,
+                app: true,
+                glass: true,
+                glass_apps: false,
+                shadows: true,
+                ..Choices::default()
+            });
+            let bar = app_on.app_glass_surface(Tier::Bar);
+
+            let cases: [(&str, crate::View<()>); 3] = [
+                ("search", super::search_entry("", "Find", |_| ()).into()),
+                (
+                    "dropdown",
+                    super::dropdown(["Anything", "Images"], 0, |_| ()).into(),
+                ),
+                (
+                    "spin",
+                    super::spin_button(4.0, Steps::new(0.0, 10.0, 1.0), |_| ()).into(),
+                ),
+            ];
+            for (name, view) in cases {
+                let on_look = view.styled_in(&app_on).look;
+                let glass = on_look
+                    .glass
+                    .unwrap_or_else(|| panic!("{name} must emit glass ({scheme:?})"));
+                assert_eq!(glass.frost, bar.frost);
+                assert_eq!(on_look.fill, Some(bar.fill.into()));
+                assert!(on_look.border.is_none() && on_look.box_shadow.is_some());
+            }
+
+            for view in [
+                crate::View::from(super::search_entry("", "Find", |_| ())),
+                super::dropdown(["Anything", "Images"], 0, |_| ()).into(),
+                super::spin_button(4.0, Steps::new(0.0, 10.0, 1.0), |_| ()).into(),
+            ] {
+                let off_look = view.styled_in(&app_off).look;
+                assert!(off_look.glass.is_none() && off_look.box_shadow.is_none());
+            }
+
+            let drop_look = crate::View::from(super::dropdown(["A", "B"], 0, |_| ()))
+                .styled_in(&app_on)
+                .look;
+            assert!(drop_look.hovered.is_some() && drop_look.hovered != drop_look.fill);
+            assert!(drop_look.pressed.is_some() && drop_look.pressed != drop_look.hovered);
+        }
+    }
+
+    fn take_popover<M>(view: crate::View<M>) -> Option<crate::View<M>> {
+        if let Some(popover) = view.popover {
+            return Some(*popover.root);
+        }
+        if let crate::view::Kind::Overlay(children)
+        | crate::view::Kind::Boxed(crate::view::Boxed { children, .. })
+        | crate::view::Kind::Form(_, children) = view.kind
+        {
+            return children.into_iter().find_map(take_popover);
+        }
+        None
+    }
+
+    #[test]
+    fn toolbar_search_bar_suffix_and_combo_filter_avoid_nested_app_glass() {
+        use crate::Widget;
+        use meridian_style::{Choices, Style};
+
+        let app_on = Style::new(Choices {
+            app: true,
+            glass: true,
+            glass_apps: true,
+            shadows: true,
+            ..Choices::default()
+        });
+
+        for view in [
+            crate::View::from(super::dropdown(["A", "B"], 0, |_| ()).flat()),
+            super::dropdown(["A", "B"], 0, |_| ()).on_toolbar().into(),
+            super::search_entry("", "Find", |_| ()).on_toolbar().into(),
+            super::spin_button(1.0, Steps::new(0.0, 10.0, 1.0), |_| ())
+                .on_toolbar()
+                .into(),
+        ] {
+            let look = view.styled_in(&app_on).look;
+            assert!(look.glass.is_none() && look.box_shadow.is_none());
+        }
+
+        let bar = super::search_bar(true, super::search_entry("", "Find", |_| ()).key("inner"));
+        let bar_node = crate::draw::drawn_in_style(bar, &app_on, 500.0, 80.0);
+        let inner = keyed(&bar_node, Key::of("inner")).expect("inner search_entry");
+        assert!(inner.look.glass.is_none() && inner.look.fill.is_none());
+        assert!(inner.look.box_shadow.is_none());
+
+        let with_suffix = super::search_entry("q", "Find", |_| ())
+            .suffix(crate::icon_button("edit-find-symbolic", "Go").key("sfx"));
+        let sfx_node = crate::draw::drawn_in_style(with_suffix, &app_on, 300.0, 60.0);
+        assert!(sfx_node.look.glass.is_some());
+        let sfx = keyed(&sfx_node, Key::of("sfx")).expect("suffix");
+        assert!(sfx.look.glass.is_none() && sfx.look.box_shadow.is_none());
+
+        let combo: crate::View<()> = super::search_combo_row(
+            "City",
+            &[super::Choice::new("Kyiv"), super::Choice::new("Lviv")],
+            Some(0),
+            "",
+            |_| (),
+            |_| (),
+        )
+        .into();
+        let popup = take_popover(combo).expect("search combo popover");
+        let popup_node = crate::draw::drawn_in_style(popup, &app_on, 320.0, 300.0);
+        assert!(popup_node.look.glass.is_some());
+        let filter = keyed(&popup_node, Key::of("search")).expect("combo search filter");
+        assert!(filter.look.glass.is_none() && filter.look.box_shadow.is_none());
     }
 }
