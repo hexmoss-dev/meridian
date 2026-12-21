@@ -6,7 +6,9 @@ Print opens the screenshot tool. Every display freezes and dims at once, and a
 bar on the pointer's display has three modes:
 
 - Selection: drag out an area. Handles on its edges and corners resize it;
-  with no paint tool picked, a drag inside moves it.
+  with no paint tool picked, a drag inside moves it. A dimension badge showing
+  the selection size (`WxH`) floats beside it on shell glass matching the tool
+  and paint bars.
 - Window: click a window. What is shown in its place is the clean picture
   of that window alone, with its shadow on a clear background, which is what
   will be saved.
@@ -73,9 +75,10 @@ How recordings are made:
 ## The color picker
 
 Super+Shift+C picks a color: a loupe shows the pixels around the pointer,
-zoomed, the one in the middle outlined. Click to pick; Escape gives up. A small
-card then shows the color in each color system, and the row you choose is
-copied.
+zoomed and undistorted, the one in the middle outlined, framed by a drop shadow
+and specular optical edge rim when Glass is enabled. Click to pick; Escape
+gives up. A small card then shows the color in each color system, and the row
+you choose is copied.
 
 From a terminal, `meridian color` prints the color clicked next, as `#rrggbb`
 unless `--format` asks for `rgb`, `hsl`, `hsv`, `oklch` or `cmyk`.

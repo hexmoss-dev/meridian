@@ -9,7 +9,11 @@ The face is plain. Nothing on it is a gradient, which bands on many
 displays: the login screen, and the lock without a wallpaper, are one flat
 color, and the lock keeps the wallpaper blurred when there is one. The
 login screen looks the same for everyone at every hour, in the dark style,
-since it belongs to no one.
+since it belongs to no one. When Glass is enabled, the entry pill, layout
+switcher, and corner capsule sit on `Tier::Bar` shell glass, Now Playing,
+Notifications, and the touch PIN number pad sit on `Tier::Card` glass (with
+un-nested keys inside one card), and popup menus sit on `Tier::Menu` glass,
+falling back to solid surfaces when Glass is off.
 
 ## Typing
 

@@ -35,11 +35,11 @@ ANCHOR_END: surface-tint
 ANCHOR: surfaces
 | Surface | Light | Dark |
 | --- | --- | --- |
-| Window's ground | `#f4f8f8`, text `#0e1818` | `#131818`, text `#eff5f5` |
-| Sidebar | `#e9f0f0`, text `#0e1818` | `#191f1f`, text `#eff5f5` |
-| Raised | `#ffffff`, text `#0e1818` | `#212828`, text `#eff5f5` |
-| Overlay | `#ffffff`, text `#0e1818` | `#293131`, text `#eff5f5` |
-| Segmented control's thumb | `#ffffff` | `#343d3d` |
+| Window's ground | `#f7f7f7`, text `#161616` | `#191919`, text `#f4f4f4` |
+| Sidebar | `#eeeeee`, text `#161616` | `#202020`, text `#f4f4f4` |
+| Raised | `#ffffff`, text `#161616` | `#282828`, text `#f4f4f4` |
+| Overlay | `#ffffff`, text `#161616` | `#313131`, text `#f4f4f4` |
+| Segmented control's thumb | `#ffffff` | `#3c3c3c` |
 ANCHOR_END: surfaces
 ANCHOR: dim
 62%
@@ -75,11 +75,11 @@ ANCHOR_END: avatar-colours
 ANCHOR: glass-tiers
 | Tier | Frost | Light fill | Dark fill |
 | --- | --- | --- | --- |
-| Bar, dock, pill | 3 | `#f8f9fc` at 9.5% | `#0a0a10` at 10% |
-| Card | 4 | `#f8f9fc` at 9.5% | `#0a0a10` at 10% |
-| Menu, tooltip | 4 | `#f8f9fc` at 9.5% | `#0a0a10` at 10% |
-| Dialog | 4 | `#fbfbfd` at 70% | `#24242a` at 52% |
-| All of the screen | 6 | `#fbfbfd` at 8% | `#18181e` at 22% |
+| Bar, dock, pill | 3 | `#fafafa` at 9.5% | `#0c0c0c` at 10% |
+| Card | 4 | `#fafafa` at 9.5% | `#0c0c0c` at 10% |
+| Menu, tooltip | 4 | `#fafafa` at 9.5% | `#0c0c0c` at 10% |
+| Dialog | 4 | `#fafafa` at 70% | `#242424` at 52% |
+| All of the screen | 6 | `#fafafa` at 8% | `#181818` at 22% |
 ANCHOR_END: glass-tiers
 ANCHOR: glass-chosen
 75%
@@ -151,12 +151,6 @@ ANCHOR_END: bottom-bar-inset
 ANCHOR: split-width
 600 px
 ANCHOR_END: split-width
-ANCHOR: panel-inset
-5 px
-ANCHOR_END: panel-inset
-ANCHOR: panel-radius
-11.43 px
-ANCHOR_END: panel-radius
 ANCHOR: panel-widths
 | Panel | Share of the window | Least | Most |
 | --- | --- | --- | --- |
@@ -225,7 +219,6 @@ ANCHOR: radii
 | Part | Corners |
 | --- | --- |
 | A window | 15 px |
-| The side panel | 11.43 px |
 | A dialog | 18 px |
 | An alert | 18 px |
 | A sheet along a window's bottom | 11.43 px |

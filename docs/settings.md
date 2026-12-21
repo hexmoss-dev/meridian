@@ -41,8 +41,8 @@ at the top of the sidebar finds pages and settings too.
 | Window Rules | `window-rules` | Per-app, per-title, and per-tag window rules. See [windows](windows.md#window-rules). |
 
 The kind of machine reported by the system picks defaults that differ between a
-tablet, a laptop, and a desktop: panel height, Double Tap to Wake, the power
-button, and lock delay after screen blanking. A handset counts as a tablet. Any
+tablet, a laptop, and a desktop: Double Tap to Wake, the power button, and lock
+delay after screen blanking. A handset counts as a tablet. Any
 setting changed by hand keeps its value regardless of device kind. When the
 system reports the wrong kind, `meridian settings set device device-type tablet`
 (or `laptop`, `desktop`) overrides it.
@@ -117,8 +117,8 @@ double tap to wake, the bottom edge's gestures, Num Lock at start),
 each set of displays, VRR, HDR peaks, night light and brightness), `dock`
 (the pinned apps, how it hides and looks, its applets, and opt-in Force Quit in app menus), `fonts` (the interface, document, monospace and title
 fonts, hinting, antialiasing and how much larger all text is), `glass`
-(whether glass is enabled, opt-in app glass, shell and app clarity and
-refraction, and tint with the accent),
+(whether glass is enabled, app glass, shell and app clarity and refraction,
+and opt-in tint with the accent),
 `keyboard`
 (the layouts and their xkb options, key repeat, and the on-screen
 keyboard: how it is set out in landscape and portrait, gliding, suggestions, autocorrect and the words added),
@@ -160,8 +160,8 @@ colors), `window-rules` (see [windows](windows.md#window-rules)), `windows`
 them, snap layouts, the hot corner, what the overview hides and the
 titlebar buttons) and
 `workspaces` (dynamic workspaces and their number).
-A key not set follows the kind of device: a tablet's bar is taller than a
-computer's.
+A key not set follows the kind of device: a tablet enables Double Tap to Wake
+and uses a shorter lock delay after screen blanking.
 
 The rotation lock, Do Not Disturb and Airplane
 Mode, with the radios it switches back on, are flipped often and are no

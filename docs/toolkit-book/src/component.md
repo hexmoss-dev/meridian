@@ -15,7 +15,7 @@ Stay on `App` whenever your program shows standard application windows (includin
 - `wlr-layer-shell` overlays, bars, or panels via `surface::layer`.
 - `ext-session-lock-v1` lock screens via `surface::lock_surface`.
 - Off-screen surface snapshots via `surface::copy`.
-- Custom chrome or glass shell materials via `surface::WidgetMaterial` (application windows are flat and opaque).
+- Custom chrome or shell-tier glass materials via `surface::WidgetMaterial` (standard `App` windows manage App Glass automatically).
 
 ## Building surfaces with `Component`
 

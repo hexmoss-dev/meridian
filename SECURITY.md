@@ -5,7 +5,7 @@ Please report a vulnerability privately instead of opening a public issue: throu
 GitHub, or by mail to sachesi <xsachesi@pm.me>. Say what you found, how to reproduce it
 and which commit you ran; a fix is worked out with you before anything is published.
 
-Meridian has no releases yet; fixes go to `main`.
+Fixes go to `main` and the latest tagged release.
 
 What counts: anything that lets a user's password, keyring or session reach another
 user or another process; logging in or unlocking without the password PAM asks for; a

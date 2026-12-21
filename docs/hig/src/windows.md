@@ -31,17 +31,16 @@ Forward share one capsule, Up has its own beside them where the page has a
 parent (going up is not a step through history), a path bar or view switcher
 sits on its own capsule, the page's actions share one, and the window menu has
 its own. A static page title sits on its own pill so titles match path bars and tool
-capsules across apps. The
-window's own buttons are small circles off any capsule (Close alone by default,
-with minimize and maximize optional in Settings). By default, Colored Window
-Buttons is on: active windows paint red, yellow, and green circles with 1 px
-darkening rims and subtle dark symbols for close, minimize, and
-maximize/restore, sharpening the symbol ink on hover and deepening the fill
-when pressed, while unfocused windows mute the circles to neutral gray and
-restore their color on hover. Turning Colored Window Buttons off in Settings >
-Appearance > Windows uses neutral circles (backed by frosted App Glass over the
-page or docked scrolled header when App Glass is enabled, or flat on a panel's
-top row).
+capsules across apps. The window's own buttons are small circles off any capsule (Minimize,
+Maximize, and Close on the right by default, configurable in Settings). By
+default, Colored Window Buttons is off: windows use neutral circles (backed by
+frosted App Glass over the page or docked scrolled header when App Glass is
+enabled, or flat on a panel's top row, with a red highlight on Close when
+hovered). Turning Colored Window Buttons on in Settings > Appearance > Windows
+paints red, yellow, and green circles with 1 px darkening rims and subtle dark
+symbols on active windows, sharpening the symbol ink on hover and deepening
+the fill when pressed, while unfocused windows mute the circles to neutral gray
+and restore their color on hover.
 A plain button on a capsule is a flat round icon, small; a suggested or
 destructive one keeps its fill. The toolbar can hold a view switcher in its
 middle, in the title's place.

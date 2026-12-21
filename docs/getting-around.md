@@ -66,7 +66,11 @@ tie-breaking.
 
 Super+S, the top left corner of the display, or three fingers swiped up on a
 touchpad or a touchscreen opens the overview: every window of the workspace laid out side by
-side, and a strip of the display's workspaces. Click a window to go to it, drag
+side, and a strip of the display's workspaces. Selected and hovered windows
+carry a hollow glass selection border (drawn ahead of the window so sidebar
+glass stays unaffected), a glass close button, and a glass window title pill,
+with a matching hollow glass ring on the workspace strip (and solid fallbacks
+when Glass is off). Click a window to go to it, drag
 it onto another workspace to move it there, or start typing to search. Three
 fingers down, Super+S again or Escape leaves it.
 
