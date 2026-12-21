@@ -909,11 +909,13 @@ impl Appearance {
         let steps = groups::Corners::ALL;
         let last = steps.len() - 1;
         let saved_at = steps.iter().position(|&step| step == corners).unwrap_or(0);
-        let at = ui
+        let share = ui
             .sliding(SIZE)
-            .map_or(saved_at, |step| (step.round() as usize).min(last));
+            .map_or(saved_at as f32 / last as f32, |held| {
+                (held as f32).clamp(0.0, 1.0)
+            });
+        let at = ((share * last as f32).round() as usize).min(last);
         let shown = steps[at];
-        let share = at as f32 / last as f32;
         let name = match shown {
             groups::Corners::None => tr!("none"),
             groups::Corners::Small => tr!("small"),
@@ -925,7 +927,7 @@ impl Appearance {
         let locked =
             config::locked::<groups::Appearance>(SIZE, |appearance| appearance.corners = other);
         let commit: Rc<dyn Fn(f64)> = Rc::new(move |value| {
-            let step = steps[(value.round() as usize).min(last)];
+            let step = steps[((value.clamp(0.0, 1.0) * last as f64).round() as usize).min(last)];
             config::change::<groups::Appearance>(move |appearance| appearance.corners = step);
         });
         let rows = [
@@ -933,12 +935,12 @@ impl Appearance {
                 .in_form()
                 .subtitle(config::subtitle_of(locked, name))
                 .suffixes([slider(share, move |share, held| {
-                    let step_index =
-                        ((share.clamp(0.0, 1.0) * last as f32).round() as usize).min(last);
+                    let continuous = f64::from(share.clamp(0.0, 1.0));
+                    let step_index = ((continuous * last as f64).round() as usize).min(last);
                     Shown::LiveSlide {
                         key: SIZE,
                         share: step_index as f64 / last as f64,
-                        value: step_index as f64,
+                        value: continuous,
                         held,
                         commit: Rc::clone(&commit),
                     }
@@ -989,6 +991,15 @@ impl Appearance {
     }
 
     fn app_glass_rows(ui: &Ui, glass: &groups::Glass) -> Vec<View<Shown>> {
+        let mut active_only = config::switch::<groups::Glass>(
+            |glass| &mut glass.apps_active_only,
+            "glass-apps-active-only",
+            tr!("app-glass-active-window-only"),
+            tr!("app-glass-renders-only-on-the-focused-window"),
+        );
+        if !glass.apps {
+            active_only = active_only.enabled(false);
+        }
         vec![
             config::switch::<groups::Glass>(
                 |glass| &mut glass.apps,
@@ -996,6 +1007,7 @@ impl Appearance {
                 tr!("app-glass"),
                 tr!("floating-controls-and-overlays-in-apps-use-glass"),
             ),
+            active_only,
             config::live_scale::<groups::Glass, _>(
                 ui,
                 |glass| &mut glass.apps_clarity,
@@ -1017,19 +1029,10 @@ impl Appearance {
         ]
     }
 
-    fn shell_group_for(ui: &Ui, glass: &groups::Glass) -> View<Shown> {
-        let mut rows = vec![config::switch::<groups::Glass>(
-            |glass| &mut glass.enabled,
-            "glass",
-            tr!("glass"),
-            tr!("what-is-behind-the-dock-the"),
-        )];
-        if glass.enabled {
-            rows.extend(Self::app_glass_rows(ui, glass));
-        }
+    fn shell_glass_rows(ui: &Ui, glass: &groups::Glass) -> [View<Shown>; 5] {
         let refraction_active = glass.enabled
             && (glass.refraction > 0.0 || (glass.apps && glass.apps_refraction > 0.0));
-        rows.extend([
+        [
             config::live_scale::<groups::Glass, _>(
                 ui,
                 |glass| &mut glass.clarity,
@@ -1071,13 +1074,26 @@ impl Appearance {
                 (0.0, 1.0),
             )
             .enabled(glass.enabled && glass.tint),
-            config::switch::<groups::Appearance>(
-                |appearance| &mut appearance.shell_dark,
-                "shell-dark",
-                tr!("always-dark"),
-                tr!("the-dock-the-top-bar-and"),
-            ),
-        ]);
+        ]
+    }
+
+    fn shell_group_for(ui: &Ui, glass: &groups::Glass) -> View<Shown> {
+        let mut rows = vec![config::switch::<groups::Glass>(
+            |glass| &mut glass.enabled,
+            "glass",
+            tr!("glass"),
+            tr!("what-is-behind-the-dock-the"),
+        )];
+        if glass.enabled {
+            rows.extend(Self::app_glass_rows(ui, glass));
+        }
+        rows.extend(Self::shell_glass_rows(ui, glass));
+        rows.push(config::switch::<groups::Appearance>(
+            |appearance| &mut appearance.shell_dark,
+            "shell-dark",
+            tr!("always-dark"),
+            tr!("the-dock-the-top-bar-and"),
+        ));
         section(tr!("shell")).rows(rows).key("shell").into()
     }
 
@@ -1181,9 +1197,7 @@ impl Appearance {
         .into()
     }
 
-    fn motion_group(ui: &Ui) -> View<Shown> {
-        let motion = config::get::<groups::Motion>();
-        let dimmed = |row: View<Shown>| row.enabled(motion.animations);
+    fn animation_speed_row(ui: &Ui, motion: &groups::Motion) -> View<Shown> {
         // On a scale of doublings: half the usual speed at one end, twice
         // it at the other, and the usual in the middle.
         let speed = ui.sliding(SPEED).unwrap_or(motion.speed);
@@ -1196,6 +1210,33 @@ impl Appearance {
                 1.0
             };
         });
+        list_row(tr!("animation-speed"))
+            .in_form()
+            .subtitle(config::subtitle_of(
+                speed_locked,
+                tr!("from-half-as-fast-to-twice"),
+            ))
+            .suffixes([slider(share, |share, held| {
+                let speed = 2_f64.powf(f64::from(share) * 2.0 - 1.0);
+                let speed = (speed * 100.0).round() / 100.0;
+                if held {
+                    Shown::Sliding(SPEED, Some(speed))
+                } else {
+                    Shown::Both(Rc::from([
+                        Shown::Sliding(SPEED, None),
+                        config::changing::<groups::Motion>(move |motion| {
+                            motion.speed = speed;
+                        }),
+                    ]))
+                }
+            })])
+            .key(SPEED)
+            .enabled(motion.animations && !speed_locked)
+            .into()
+    }
+
+    fn motion_group(ui: &Ui) -> View<Shown> {
+        let motion = config::get::<groups::Motion>();
         let rows = [
             config::switch::<groups::Motion>(
                 |motion| &mut motion.animations,
@@ -1203,30 +1244,8 @@ impl Appearance {
                 tr!("animations"),
                 tr!("windows-open-close-and-change-size"),
             ),
-            list_row(tr!("animation-speed"))
-                .in_form()
-                .subtitle(config::subtitle_of(
-                    speed_locked,
-                    tr!("from-half-as-fast-to-twice"),
-                ))
-                .suffixes([slider(share, |share, held| {
-                    let speed = 2_f64.powf(f64::from(share) * 2.0 - 1.0);
-                    let speed = (speed * 100.0).round() / 100.0;
-                    if held {
-                        Shown::Sliding(SPEED, Some(speed))
-                    } else {
-                        Shown::Both(Rc::from([
-                            Shown::Sliding(SPEED, None),
-                            config::changing::<groups::Motion>(move |motion| {
-                                motion.speed = speed;
-                            }),
-                        ]))
-                    }
-                })])
-                .key(SPEED)
-                .enabled(motion.animations && !speed_locked)
-                .into(),
-            dimmed(config::choices::<groups::Motion, _>(
+            Self::animation_speed_row(ui, &motion),
+            config::choices::<groups::Motion, _>(
                 |motion| &mut motion.minimize_effect,
                 "minimize-effect",
                 tr!("minimize-effect"),
@@ -1235,7 +1254,8 @@ impl Appearance {
                     (groups::MinimizeEffect::Scale, tr!("scale")),
                     (groups::MinimizeEffect::MagicLamp, tr!("magic-lamp")),
                 ],
-            )),
+            )
+            .enabled(motion.animations),
         ];
         section(tr!("animations")).rows(rows).key("motion").into()
     }
@@ -1686,6 +1706,7 @@ mod tests {
         });
         assert!(app.shows("Glass"));
         assert!(app.shows("App Glass"));
+        assert!(app.shows("Active Window Only"));
         assert!(app.shows("App Clarity"));
         assert!(app.shows("App Refraction"));
         assert!(!app.shows("Translucent Sidebars"));
@@ -1696,6 +1717,7 @@ mod tests {
             ..groups::Glass::default()
         });
         assert!(app.shows("App Glass"));
+        assert!(app.shows("Active Window Only"));
         assert!(app.shows("App Clarity"));
         assert!(app.shows("App Refraction"));
         assert!(!app.shows("Translucent Sidebars"));
@@ -1706,9 +1728,114 @@ mod tests {
             ..groups::Glass::default()
         });
         assert!(!app.shows("App Glass"));
+        assert!(!app.shows("Active Window Only"));
         assert!(!app.shows("App Clarity"));
         assert!(!app.shows("App Refraction"));
         assert!(!app.shows("Translucent Sidebars"));
+    }
+
+    #[test]
+    fn active_window_only_switch_disables_when_app_glass_is_off() {
+        use meridian_config::groups;
+
+        let mut app = AppDriver::new(|_| GlassHarness {
+            glass: groups::Glass {
+                enabled: true,
+                apps: true,
+                ..groups::Glass::default()
+            },
+            ui: crate::window::Ui::default(),
+        });
+        assert!(
+            focusable_names(&mut app)
+                .iter()
+                .any(|name| name == "Active Window Only"),
+            "Active Window Only must be enabled when App Glass is on"
+        );
+
+        app.send(groups::Glass {
+            enabled: true,
+            apps: false,
+            ..groups::Glass::default()
+        });
+        assert!(
+            !focusable_names(&mut app)
+                .iter()
+                .any(|name| name == "Active Window Only"),
+            "Active Window Only must be disabled when App Glass is off"
+        );
+    }
+
+    #[test]
+    fn corner_size_slider_tracks_continuous_share_while_dragging_and_snaps_on_release() {
+        use meridian_config::groups::Corners;
+        use meridian_toolkit::{App, Body, Context, Page};
+
+        struct CornersHarness {
+            ui: crate::window::Ui,
+            committed: Vec<f64>,
+        }
+
+        impl App for CornersHarness {
+            type Message = Shown;
+
+            fn update(&mut self, message: Shown) {
+                if let Shown::LiveSlide {
+                    key,
+                    value,
+                    held,
+                    share,
+                    ..
+                } = message
+                {
+                    self.ui.set_sliding(key, held.then_some(value));
+                    self.committed.push(share);
+                }
+            }
+
+            fn body(&self, _: &Context) -> Body<Self::Message> {
+                Body::page(Page::new(super::Appearance::corners_group(&self.ui)))
+            }
+        }
+
+        let mut app = AppDriver::new(|_| CornersHarness {
+            ui: crate::window::Ui::default(),
+            committed: Vec::new(),
+        });
+        // Mid-drag between Default (0.5) and Large (0.75): continuous share
+        // stays at 0.61 in UI state while detent resolves to Default (0.5).
+        app.send(Shown::LiveSlide {
+            key: "corner-size",
+            share: 0.5,
+            value: 0.61,
+            held: true,
+            commit: std::rc::Rc::new(|_| {}),
+        });
+        assert_eq!(app.with(|h| h.ui.sliding("corner-size")), Some(0.61));
+        assert!(app.shows("Default"));
+
+        // Crossing past 0.625 updates live subtitle to Large while keeping
+        // continuous thumb position 0.68.
+        app.send(Shown::LiveSlide {
+            key: "corner-size",
+            share: 0.75,
+            value: 0.68,
+            held: true,
+            commit: std::rc::Rc::new(|_| {}),
+        });
+        assert_eq!(app.with(|h| h.ui.sliding("corner-size")), Some(0.68));
+        assert!(app.shows("Large"));
+
+        // Release clears sliding state so the slider snaps to the saved stop.
+        app.send(Shown::LiveSlide {
+            key: "corner-size",
+            share: 0.75,
+            value: 0.68,
+            held: false,
+            commit: std::rc::Rc::new(|_| {}),
+        });
+        assert_eq!(app.with(|h| h.ui.sliding("corner-size")), None);
+        assert_eq!(Corners::ALL[3], Corners::Large);
     }
 
     #[test]
@@ -1843,6 +1970,13 @@ mod tests {
         )
         .expect("lock keyboard sliders");
 
+        fs::write(
+            locked_dir.join(format!("{}.toml", meridian_config::groups::Glass::NAME)),
+            "apps-active-only = false\n",
+        )
+        .expect("lock glass.apps-active-only");
+
+        assert!(store.is_locked::<meridian_config::groups::Glass>(|g| g.apps_active_only = true));
         assert!(store.is_locked::<Motion>(|m| m.speed = 2.0));
         assert!(store.is_locked::<Sound>(|s| s.alert_volume = 1.0));
         assert!(store.is_locked::<Keyboard>(|k| k.key_sound_volume = 1.0));

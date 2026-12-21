@@ -9,6 +9,11 @@ fn settings() -> Settings {
 #[test]
 fn windows_cascaded_as_they_open() {
     let settings = settings();
+    assert!(windows(&settings).cascade_windows);
+    settings.click_on(Role::ToggleButton, "Cascade New Windows");
+    wait_until("cascade-windows off", || {
+        !windows(&settings).cascade_windows
+    });
     settings.click_on(Role::ToggleButton, "Cascade New Windows");
     wait_until("cascade-windows on", || windows(&settings).cascade_windows);
 }

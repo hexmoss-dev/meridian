@@ -657,6 +657,15 @@ fn glass_clear_and_tinted() {
     settings.click_on(Role::ToggleButton, "Glass");
     wait_until("glass", || glass(&settings).enabled);
     assert!(glass(&settings).apps);
+    assert!(!glass(&settings).apps_active_only);
+    settings.click_on(Role::ToggleButton, "Active Window Only");
+    wait_until("app glass active window only", || {
+        glass(&settings).apps_active_only
+    });
+    settings.click_on(Role::ToggleButton, "Active Window Only");
+    wait_until("app glass on all windows", || {
+        !glass(&settings).apps_active_only
+    });
     let (x, y) = slider_end(&settings, "App Clarity");
     settings.click(x, y);
     wait_until("clear app glass", || glass(&settings).apps_clarity > 0.9);
