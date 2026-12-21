@@ -22,7 +22,7 @@ use crate::{
     format_of,
     heap::Heap,
     held::{Counted, Held, Holding},
-    image::{Released, Spares, Ycbcr, features_for, makes},
+    image::{ImageState, Released, Spares, Ycbcr, features_for, makes},
     import_sync_file, importable, modifiers,
     pipeline::{Pipelines, Standard},
 };
@@ -262,11 +262,21 @@ impl Texture {
 pub(crate) enum Use {
     Sampled,
     Target,
+    TargetDiscard,
     CopySource,
     CopyTarget,
 }
 
 impl Use {
+    fn state(self) -> ImageState {
+        match self {
+            Self::Sampled => ImageState::Sampled,
+            Self::Target | Self::TargetDiscard => ImageState::Target,
+            Self::CopySource => ImageState::CopySource,
+            Self::CopyTarget => ImageState::CopyTarget,
+        }
+    }
+
     fn layout(self) -> (vk::ImageLayout, vk::PipelineStageFlags2, vk::AccessFlags2) {
         match self {
             Self::Sampled => (
@@ -278,6 +288,11 @@ impl Use {
                 vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
                 vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
                 vk::AccessFlags2::COLOR_ATTACHMENT_READ | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+            ),
+            Self::TargetDiscard => (
+                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
             ),
             Self::CopySource => (
                 vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
@@ -293,45 +308,70 @@ impl Use {
     }
 
     fn writes(self) -> bool {
-        matches!(self, Self::Target | Self::CopyTarget)
+        matches!(self, Self::Target | Self::TargetDiscard | Self::CopyTarget)
     }
+}
+
+fn own_barrier(
+    image: &Image,
+    old: ImageState,
+    wanted: Use,
+) -> Option<vk::ImageMemoryBarrier2<'static>> {
+    if old == wanted.state() && !wanted.writes() {
+        return None;
+    }
+    let (new_layout, dst_stage, dst_access) = wanted.layout();
+    let (src_stage, src_access) = old.source_sync();
+    let old_layout = if matches!(wanted, Use::TargetDiscard) {
+        vk::ImageLayout::UNDEFINED
+    } else {
+        old.layout()
+    };
+    Some(
+        vk::ImageMemoryBarrier2::default()
+            .src_stage_mask(src_stage)
+            .src_access_mask(src_access)
+            .dst_stage_mask(dst_stage)
+            .dst_access_mask(dst_access)
+            .old_layout(old_layout)
+            .new_layout(new_layout)
+            .image(image.image)
+            .subresource_range(color_range()),
+    )
 }
 
 pub(crate) fn before(
     recording: &mut Recording,
     texture: &Texture,
     wanted: Use,
-) -> vk::ImageMemoryBarrier2<'static> {
+) -> Option<vk::ImageMemoryBarrier2<'static>> {
     let (layout, stage, access) = wanted.layout();
     match &texture.0.storage {
         Storage::Own(image) => {
-            let old = image.layout.replace(layout);
-            recording.save_layout(texture, old);
-            vk::ImageMemoryBarrier2::default()
-                .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-                .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
-                .dst_stage_mask(stage)
-                .dst_access_mask(access)
-                .old_layout(old)
-                .new_layout(layout)
-                .image(image.image)
-                .subresource_range(color_range())
+            let next = wanted.state();
+            let old = image.layout.replace(next);
+            if old != next {
+                recording.save_layout(texture, old);
+            }
+            own_barrier(image, old, wanted)
         }
-        Storage::Shared { image, .. } => image.acquiring(layout, stage, access),
+        Storage::Shared { image, .. } => Some(image.acquiring(layout, stage, access)),
         Storage::Split { luma, .. } => before(recording, luma, wanted),
         Storage::External {
             image,
             layout: ext_layout,
             ..
-        } => vk::ImageMemoryBarrier2::default()
-            .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-            .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
-            .dst_stage_mask(stage)
-            .dst_access_mask(access)
-            .old_layout(*ext_layout)
-            .new_layout(layout)
-            .image(*image)
-            .subresource_range(color_range()),
+        } => Some(
+            vk::ImageMemoryBarrier2::default()
+                .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+                .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
+                .dst_stage_mask(stage)
+                .dst_access_mask(access)
+                .old_layout(*ext_layout)
+                .new_layout(layout)
+                .image(*image)
+                .subresource_range(color_range()),
+        ),
     }
 }
 
@@ -561,7 +601,7 @@ pub(crate) struct Recording {
     shared: Vec<(Texture, Access)>,
     kept: Vec<Box<dyn Any>>,
     fenced: Vec<Box<dyn Fenced>>,
-    saved_layouts: Vec<(Texture, vk::ImageLayout)>,
+    saved_layouts: Vec<(Texture, ImageState)>,
     arena_used: usize,
 }
 
@@ -578,7 +618,7 @@ impl Recording {
         self.waits.extend(waits);
     }
 
-    fn save_layout(&mut self, texture: &Texture, old: vk::ImageLayout) {
+    fn save_layout(&mut self, texture: &Texture, old: ImageState) {
         if !self
             .saved_layouts
             .iter()
@@ -1563,8 +1603,9 @@ impl Renderer {
         // One barrier before each copy: two uploads to one texture write
         // it one after the other.
         for upload in &uploads {
-            let barrier = before(recording, &upload.texture, Use::CopyTarget);
-            self.barriers(buffer, &[barrier]);
+            if let Some(barrier) = before(recording, &upload.texture, Use::CopyTarget) {
+                self.barriers(buffer, &[barrier]);
+            }
             // SAFETY: the buffer is recording; the texture is in the layout
             // copies write to, the staging buffer holds every region.
             unsafe {
@@ -1679,6 +1720,7 @@ impl Renderer {
             if let Some(recording) = self.open.take() {
                 self.abandon(recording);
             }
+            self.released.free_all();
             return Err(VulkanError::Call(
                 "running commands",
                 vk::Result::ERROR_DEVICE_LOST,
@@ -1896,8 +1938,9 @@ impl Renderer {
         let mut recording = self.begin()?;
         let buffer = recording.buffer;
         recording.touch(texture, Use::CopySource);
-        let barrier = before(&mut recording, texture, Use::CopySource);
-        self.barriers(buffer, &[barrier]);
+        if let Some(barrier) = before(&mut recording, texture, Use::CopySource) {
+            self.barriers(buffer, &[barrier]);
+        }
         let (source, offset) = match converted {
             None => (texture.image(), region.offset()),
             Some(converted) => self.blit_converted(&mut recording, texture, region, converted),
@@ -1960,9 +2003,9 @@ impl Renderer {
         let layers = vk::ImageSubresourceLayers::default()
             .aspect_mask(vk::ImageAspectFlags::COLOR)
             .layer_count(1);
-        let into = |old, new, src_access, dst_access| {
+        let into = |old, new, src_stage, src_access, dst_access| {
             vk::ImageMemoryBarrier2::default()
-                .src_stage_mask(vk::PipelineStageFlags2::ALL_TRANSFER)
+                .src_stage_mask(src_stage)
                 .src_access_mask(src_access)
                 .dst_stage_mask(vk::PipelineStageFlags2::ALL_TRANSFER)
                 .dst_access_mask(dst_access)
@@ -1976,6 +2019,7 @@ impl Renderer {
             &[into(
                 vk::ImageLayout::UNDEFINED,
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                vk::PipelineStageFlags2::NONE,
                 vk::AccessFlags2::NONE,
                 vk::AccessFlags2::TRANSFER_WRITE,
             )],
@@ -2014,6 +2058,7 @@ impl Renderer {
             &[into(
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                 vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                vk::PipelineStageFlags2::ALL_TRANSFER,
                 vk::AccessFlags2::TRANSFER_WRITE,
                 vk::AccessFlags2::TRANSFER_READ,
             )],
@@ -2037,6 +2082,28 @@ impl Renderer {
     /// alive is let go of at the first cleanup after it does.
     pub fn running(&self) -> bool {
         !self.device.is_lost() && self.runs.iter().any(|run| run.commands.ticket().is_some())
+    }
+
+    /// Whether dropped dmabufs or their kept file descriptors are waiting to be
+    /// freed.
+    pub fn has_released(&self) -> bool {
+        self.released.has_pending()
+    }
+
+    /// Lets go of finished runs and, when no GPU work is in flight or recorded,
+    /// frees all queued dmabufs and closes their kept file descriptors without
+    /// waiting for another frame to be submitted.
+    pub fn flush_idle(&mut self) {
+        self.cleanup();
+        if self.device.is_lost() {
+            self.released.free_all();
+            return;
+        }
+        if self.open.is_some() || self.running() {
+            self.released.close_reached(&self.timeline);
+            return;
+        }
+        self.released.free_idle(&self.timeline);
     }
 
     /// When the first buffer or memory kept for reuse is let go of, for
@@ -2434,5 +2501,262 @@ mod tests {
         assert!(!super::is_implicit_sync_unsupported(&Errno::MFILE.into()));
         assert!(!super::is_implicit_sync_unsupported(&Errno::NOMEM.into()));
         assert!(!super::is_implicit_sync_unsupported(&Errno::BADF.into()));
+    }
+
+    #[test]
+    fn flush_idle_drains_released_dmabufs_without_another_frame() {
+        use std::{io::Read, os::fd::OwnedFd, os::unix::net::UnixStream, time::Duration};
+
+        let _lock = crate::device::test_lock();
+        let device = Device::open(None, Priority::Normal, true).expect("a Vulkan device");
+        let mut renderer = Renderer::new(&device).expect("a renderer");
+        assert!(!renderer.has_released());
+
+        let target = renderer
+            .create_texture(ABGR, (8, 8), "idle-drain")
+            .expect("a target");
+        let mut frame = renderer.frame(&target, (8, 8)).expect("a frame");
+        frame.solid(
+            [[1.0, 0.0], [0.0, 1.0], [0.0, 0.0]],
+            &[[0.0, 0.0, 8.0, 8.0]],
+            [1.0; 4],
+            false,
+        );
+        let ended = frame.finish().expect("frame submitted");
+
+        let mut readers = Vec::new();
+        for _ in 0..4 {
+            let (reader, writer) = UnixStream::pair().expect("socket pair");
+            reader
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .expect("read timeout");
+            readers.push(reader);
+            drop(crate::image::test_released_placeholder(
+                &device,
+                &renderer.released,
+                OwnedFd::from(writer),
+            ));
+        }
+
+        renderer.flush().expect("active flush");
+        assert!(renderer.has_released());
+
+        ended.wait(None).expect("frame finished");
+        renderer.flush_idle();
+        assert!(!renderer.has_released());
+        assert!(!renderer.running());
+
+        for mut reader in readers {
+            let mut buf = [0u8; 1];
+            assert_eq!(reader.read(&mut buf).expect("read eof"), 0);
+        }
+        drop(renderer);
+        assert_eq!(device.validation_errors(), 0);
+    }
+
+    #[test]
+    fn own_render_and_sample_barriers_use_narrow_stages_and_skip_redundant_reads() {
+        use ash::vk;
+
+        let _lock = crate::device::test_lock();
+        let device = Device::open(None, Priority::Normal, true).expect("a Vulkan device");
+        let mut renderer = Renderer::new(&device).expect("a renderer");
+        let texture = renderer
+            .create_texture(ABGR, (16, 16), "narrow-barrier")
+            .expect("a texture");
+        let mut recording = renderer.begin().expect("recording");
+
+        let to_target = super::before(&mut recording, &texture, super::Use::Target)
+            .expect("undefined -> target barrier");
+        assert_eq!(to_target.old_layout, vk::ImageLayout::UNDEFINED);
+        assert_eq!(
+            to_target.new_layout,
+            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
+        );
+        assert_eq!(to_target.src_stage_mask, vk::PipelineStageFlags2::NONE);
+        assert_eq!(to_target.src_access_mask, vk::AccessFlags2::NONE);
+        assert_eq!(
+            to_target.dst_stage_mask,
+            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
+        );
+        assert_eq!(
+            to_target.dst_access_mask,
+            vk::AccessFlags2::COLOR_ATTACHMENT_READ | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE
+        );
+
+        let to_sampled = super::before(&mut recording, &texture, super::Use::Sampled)
+            .expect("target -> sampled barrier");
+        assert_eq!(
+            to_sampled.old_layout,
+            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
+        );
+        assert_eq!(
+            to_sampled.new_layout,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
+        );
+        assert_eq!(
+            to_sampled.src_stage_mask,
+            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
+        );
+        assert_eq!(
+            to_sampled.src_access_mask,
+            vk::AccessFlags2::COLOR_ATTACHMENT_WRITE
+        );
+        assert_eq!(
+            to_sampled.dst_stage_mask,
+            vk::PipelineStageFlags2::FRAGMENT_SHADER
+        );
+        assert_eq!(
+            to_sampled.dst_access_mask,
+            vk::AccessFlags2::SHADER_SAMPLED_READ
+        );
+
+        assert!(
+            super::before(&mut recording, &texture, super::Use::Sampled).is_none(),
+            "Sampled -> Sampled must not emit a redundant barrier"
+        );
+
+        let war_target = super::before(&mut recording, &texture, super::Use::Target)
+            .expect("sampled -> target barrier");
+        assert_eq!(
+            war_target.old_layout,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
+        );
+        assert_eq!(
+            war_target.src_stage_mask,
+            vk::PipelineStageFlags2::FRAGMENT_SHADER
+        );
+        assert_eq!(war_target.src_access_mask, vk::AccessFlags2::NONE);
+
+        let _ = super::before(&mut recording, &texture, super::Use::Sampled);
+        let discard = super::before(&mut recording, &texture, super::Use::TargetDiscard)
+            .expect("sampled -> target discard barrier");
+        assert_eq!(discard.old_layout, vk::ImageLayout::UNDEFINED);
+        assert_eq!(
+            discard.src_stage_mask,
+            vk::PipelineStageFlags2::FRAGMENT_SHADER
+        );
+        assert_eq!(discard.src_access_mask, vk::AccessFlags2::NONE);
+        assert_eq!(
+            discard.dst_access_mask,
+            vk::AccessFlags2::COLOR_ATTACHMENT_WRITE
+        );
+
+        renderer.abandon(recording);
+        let super::Storage::Own(image) = &texture.0.storage else {
+            panic!("expected owned image");
+        };
+        assert_eq!(image.layout.state(), super::ImageState::Undefined);
+        drop(renderer);
+        assert_eq!(device.validation_errors(), 0);
+    }
+
+    #[test]
+    fn own_transfer_barriers_use_narrow_stages_and_skip_redundant_reads() {
+        use ash::vk;
+
+        let _lock = crate::device::test_lock();
+        let device = Device::open(None, Priority::Normal, true).expect("a Vulkan device");
+        let mut renderer = Renderer::new(&device).expect("a renderer");
+        let texture = renderer
+            .create_texture(ABGR, (16, 16), "narrow-transfer")
+            .expect("a texture");
+        let mut recording = renderer.begin().expect("recording");
+
+        let _ = super::before(&mut recording, &texture, super::Use::Target);
+        let to_src = super::before(&mut recording, &texture, super::Use::CopySource)
+            .expect("target -> copy source barrier");
+        assert_eq!(
+            to_src.src_stage_mask,
+            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
+        );
+        assert_eq!(
+            to_src.src_access_mask,
+            vk::AccessFlags2::COLOR_ATTACHMENT_WRITE
+        );
+        assert_eq!(to_src.dst_stage_mask, vk::PipelineStageFlags2::ALL_TRANSFER);
+        assert_eq!(to_src.dst_access_mask, vk::AccessFlags2::TRANSFER_READ);
+        assert!(
+            super::before(&mut recording, &texture, super::Use::CopySource).is_none(),
+            "CopySource -> CopySource must not emit a redundant barrier"
+        );
+
+        let to_dst = super::before(&mut recording, &texture, super::Use::CopyTarget)
+            .expect("copy source -> copy target barrier");
+        assert_eq!(to_dst.src_stage_mask, vk::PipelineStageFlags2::ALL_TRANSFER);
+        assert_eq!(to_dst.src_access_mask, vk::AccessFlags2::NONE);
+        assert_eq!(to_dst.dst_access_mask, vk::AccessFlags2::TRANSFER_WRITE);
+
+        let dst_waw = super::before(&mut recording, &texture, super::Use::CopyTarget)
+            .expect("copy target -> copy target WAW barrier");
+        assert_eq!(dst_waw.src_access_mask, vk::AccessFlags2::TRANSFER_WRITE);
+        assert_eq!(dst_waw.dst_access_mask, vk::AccessFlags2::TRANSFER_WRITE);
+
+        let upload_to_sampled = super::before(&mut recording, &texture, super::Use::Sampled)
+            .expect("copy target -> sampled barrier");
+        assert_eq!(
+            upload_to_sampled.src_stage_mask,
+            vk::PipelineStageFlags2::ALL_TRANSFER
+        );
+        assert_eq!(
+            upload_to_sampled.src_access_mask,
+            vk::AccessFlags2::TRANSFER_WRITE
+        );
+        assert_eq!(
+            upload_to_sampled.dst_stage_mask,
+            vk::PipelineStageFlags2::FRAGMENT_SHADER
+        );
+
+        renderer.abandon(recording);
+        drop(renderer);
+        assert_eq!(device.validation_errors(), 0);
+    }
+
+    #[test]
+    fn shared_dmabuf_always_emits_acquire_and_release_barriers() {
+        use std::{os::fd::OwnedFd, os::unix::net::UnixStream};
+
+        use ash::vk;
+
+        let _lock = crate::device::test_lock();
+        let device = Device::open(None, Priority::Normal, true).expect("a Vulkan device");
+        let mut renderer = Renderer::new(&device).expect("a renderer");
+        let (_reader, writer) = UnixStream::pair().expect("socket pair");
+        let image = crate::image::test_released_placeholder(
+            &device,
+            &renderer.released,
+            OwnedFd::from(writer),
+        );
+        let shared = super::Texture(Arc::new(super::TextureInner {
+            counted: renderer.held.count("shared test", 0),
+            storage: super::Storage::Shared { image },
+            y_inverted: false,
+        }));
+        let mut recording = renderer.begin().expect("recording");
+
+        let first = super::before(&mut recording, &shared, super::Use::Sampled)
+            .expect("first shared acquire");
+        assert_eq!(first.src_stage_mask, vk::PipelineStageFlags2::ALL_COMMANDS);
+        assert_eq!(
+            first.dst_stage_mask,
+            vk::PipelineStageFlags2::FRAGMENT_SHADER
+        );
+        assert_eq!(first.old_layout, vk::ImageLayout::GENERAL);
+        assert_eq!(first.src_queue_family_index, vk::QUEUE_FAMILY_FOREIGN_EXT);
+
+        let second = super::before(&mut recording, &shared, super::Use::Sampled)
+            .expect("subsequent shared acquire must not be skipped");
+        assert_eq!(second.old_layout, vk::ImageLayout::GENERAL);
+        assert_eq!(second.src_queue_family_index, vk::QUEUE_FAMILY_FOREIGN_EXT);
+
+        let release = super::after(&shared, super::Use::Sampled).expect("shared release");
+        assert_eq!(release.new_layout, vk::ImageLayout::GENERAL);
+        assert_eq!(release.dst_queue_family_index, vk::QUEUE_FAMILY_FOREIGN_EXT);
+
+        renderer.abandon(recording);
+        drop(shared);
+        renderer.flush_idle();
+        drop(renderer);
+        assert_eq!(device.validation_errors(), 0);
     }
 }

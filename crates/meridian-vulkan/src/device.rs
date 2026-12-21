@@ -158,6 +158,10 @@ struct Opened {
     shader_storage_image_extended_formats: bool,
 }
 
+/// Covers peak concurrent sync-file waits across multi-plane dmabufs without
+/// growing unboundedly over a session.
+pub(crate) const MAX_SPARE_SEMAPHORES: usize = 64;
+
 const VALIDATION_LAYER: &CStr = c"VK_LAYER_KHRONOS_validation";
 
 fn render_node(instance: &ash::Instance, physical: vk::PhysicalDevice) -> Option<u64> {

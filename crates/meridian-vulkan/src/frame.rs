@@ -12,7 +12,7 @@ use crate::{
     Ended, Params, Pass, Shader, VulkanError,
     image::Ycbcr,
     pipeline::{Fragment, PARAMS, SECOND, Standard, TEXTURE},
-    renderer::{Fenced, Region, Renderer, Texture, Use, after, before, push_standard},
+    renderer::{Fenced, Recording, Region, Renderer, Texture, Use, after, before, push_standard},
 };
 
 /// From a rectangle of the target's pixels to the texture's coordinates,
@@ -503,47 +503,20 @@ impl Frame<'_> {
             kept,
             fenced,
         } = self;
-        let format = target.format().vk;
-        let pipelines: Vec<(vk::Pipeline, Option<Ycbcr>)> = draws
-            .iter()
-            .map(|draw| {
-                let ycbcr = draw.texture.and_then(|at| sampled[at].ycbcr());
-                let pipeline = renderer
-                    .pipelines
-                    .get(draw.fragment, format, draw.blend, ycbcr)?;
-                Ok((pipeline, ycbcr))
-            })
-            .collect::<Result<_, VulkanError>>()?;
-
+        let pipelines = resolve_pipelines(renderer, target.format().vk, &draws, &sampled)?;
         let wait_semaphores = renderer.import_waits(waits)?;
-        let mut recording = renderer.begin()?;
+        let recording = renderer.begin()?;
+        let (mut recording, arena) = upload_arena(renderer, recording, &data)?;
         let buffer = recording.buffer;
-        let arena = if data.is_empty() {
-            (vk::Buffer::null(), 0)
-        } else {
-            match renderer.arena(&mut recording, &data) {
-                Ok(arena) => arena,
-                Err(error) => {
-                    renderer.restore_open(recording);
-                    return Err(error);
-                }
-            }
-        };
         recording.extend_waits(wait_semaphores);
 
-        let mut barriers: Vec<_> = sampled
-            .iter()
-            .map(|texture| before(&mut recording, texture, Use::Sampled))
-            .collect();
-        let target_barrier = before(&mut recording, &target, Use::Target);
-        let target_undefined = target_barrier.old_layout == vk::ImageLayout::UNDEFINED;
-        barriers.push(target_barrier);
-        renderer.barriers(buffer, &barriers);
-        for texture in &sampled {
-            recording.touch(texture, Use::Sampled);
-        }
-        recording.touch(&target, Use::Target);
-
+        let target_use = if is_full_covered(target.size(), area) {
+            Use::TargetDiscard
+        } else {
+            Use::Target
+        };
+        let target_undefined =
+            transition_frame_inputs(renderer, &mut recording, &sampled, &target, target_use);
         let pass = pass_area(target.size(), size, area, target_undefined);
         record(
             renderer,
@@ -554,25 +527,13 @@ impl Frame<'_> {
             &sampled,
             arena,
         );
+        release_frame_inputs(renderer, buffer, &sampled, &target, target_use);
 
-        let releases: Vec<_> = sampled
-            .iter()
-            .filter_map(|texture| after(texture, Use::Sampled))
-            .chain(after(&target, Use::Target))
-            .collect();
-        renderer.barriers(buffer, &releases);
-        let what = match draws.first() {
-            Some(first) if draws.iter().all(|draw| draw.fragment == first.fragment) => {
-                first.fragment.name()
-            }
-            Some(_) => "scene",
-            None => "clear",
-        };
         renderer.mark_pass(
             &recording,
             Pass {
                 size: target.size(),
-                what,
+                what: pass_kind(&draws),
             },
         );
         recording.keep(sampled);
@@ -580,6 +541,92 @@ impl Frame<'_> {
         recording.keep(kept);
         recording.hand_back(fenced);
         renderer.end_frame(recording, submit_shared)
+    }
+}
+
+fn resolve_pipelines(
+    renderer: &mut Renderer,
+    format: vk::Format,
+    draws: &[Draw],
+    sampled: &[Texture],
+) -> Result<Vec<(vk::Pipeline, Option<Ycbcr>)>, VulkanError> {
+    draws
+        .iter()
+        .map(|draw| {
+            let ycbcr = draw.texture.and_then(|at| sampled[at].ycbcr());
+            let pipeline = renderer
+                .pipelines
+                .get(draw.fragment, format, draw.blend, ycbcr)?;
+            Ok((pipeline, ycbcr))
+        })
+        .collect()
+}
+
+fn upload_arena(
+    renderer: &mut Renderer,
+    mut recording: Recording,
+    data: &[u8],
+) -> Result<(Recording, (vk::Buffer, usize)), VulkanError> {
+    if data.is_empty() {
+        return Ok((recording, (vk::Buffer::null(), 0)));
+    }
+    match renderer.arena(&mut recording, data) {
+        Ok(arena) => Ok((recording, arena)),
+        Err(error) => {
+            renderer.restore_open(recording);
+            Err(error)
+        }
+    }
+}
+
+fn transition_frame_inputs(
+    renderer: &Renderer,
+    recording: &mut Recording,
+    sampled: &[Texture],
+    target: &Texture,
+    target_use: Use,
+) -> bool {
+    let mut barriers: Vec<_> = sampled
+        .iter()
+        .filter_map(|texture| before(recording, texture, Use::Sampled))
+        .collect();
+    let target_barrier = before(recording, target, target_use);
+    let target_undefined = target_barrier
+        .as_ref()
+        .is_some_and(|barrier| barrier.old_layout == vk::ImageLayout::UNDEFINED);
+    if let Some(target_barrier) = target_barrier {
+        barriers.push(target_barrier);
+    }
+    renderer.barriers(recording.buffer, &barriers);
+    for texture in sampled {
+        recording.touch(texture, Use::Sampled);
+    }
+    recording.touch(target, target_use);
+    target_undefined
+}
+
+fn release_frame_inputs(
+    renderer: &Renderer,
+    buffer: vk::CommandBuffer,
+    sampled: &[Texture],
+    target: &Texture,
+    target_use: Use,
+) {
+    let releases: Vec<_> = sampled
+        .iter()
+        .filter_map(|texture| after(texture, Use::Sampled))
+        .chain(after(target, target_use))
+        .collect();
+    renderer.barriers(buffer, &releases);
+}
+
+fn pass_kind(draws: &[Draw]) -> &'static str {
+    match draws.first() {
+        Some(first) if draws.iter().all(|draw| draw.fragment == first.fragment) => {
+            first.fragment.name()
+        }
+        Some(_) => "scene",
+        None => "clear",
     }
 }
 
@@ -656,6 +703,17 @@ struct PassArea {
     scissor: vk::Rect2D,
 }
 
+fn is_full_covered(target_size: (u32, u32), within: Option<(Region, bool)>) -> bool {
+    let (target_width, target_height) = target_size;
+    within.is_some_and(|(area, covered)| {
+        covered
+            && area.x == 0
+            && area.y == 0
+            && area.width == target_width
+            && area.height == target_height
+    })
+}
+
 fn pass_area(
     target_size: (u32, u32),
     size: (u32, u32),
@@ -678,13 +736,7 @@ fn pass_area(
                 })
         },
     );
-    let full_covered = within.is_some_and(|(area, covered)| {
-        covered
-            && area.x == 0
-            && area.y == 0
-            && area.width == target_width
-            && area.height == target_height
-    });
+    let full_covered = is_full_covered(target_size, within);
     // Loading an UNDEFINED target reads uninitialized memory or compression
     // metadata; clear the full image once on first partial use while keeping
     // the caller's scissor bounds.
@@ -771,5 +823,60 @@ fn record(
             raw.cmd_draw(buffer, 4, draw.count, 0, draw.first);
         }
         raw.cmd_end_rendering(buffer);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: i32, y: i32, width: u32, height: u32) -> vk::Rect2D {
+        vk::Rect2D {
+            offset: vk::Offset2D { x, y },
+            extent: vk::Extent2D { width, height },
+        }
+    }
+
+    #[test]
+    fn pass_area_picks_dont_care_for_covered_and_preserves_partial_gaps() {
+        let size = (256, 128);
+        let full = Region {
+            x: 0,
+            y: 0,
+            width: 256,
+            height: 128,
+        };
+        let sub = Region {
+            x: 16,
+            y: 24,
+            width: 64,
+            height: 32,
+        };
+
+        for target_undefined in [true, false] {
+            let pass = pass_area(size, size, Some((full, true)), target_undefined);
+            assert_eq!(pass.load, vk::AttachmentLoadOp::DONT_CARE);
+            assert_eq!(pass.render_area, rect(0, 0, 256, 128));
+            assert_eq!(pass.scissor, rect(0, 0, 256, 128));
+        }
+
+        let partial_reused = pass_area(size, size, Some((sub, true)), false);
+        assert_eq!(partial_reused.load, vk::AttachmentLoadOp::DONT_CARE);
+        assert_eq!(partial_reused.render_area, rect(16, 24, 64, 32));
+        assert_eq!(partial_reused.scissor, rect(16, 24, 64, 32));
+
+        let partial_fresh = pass_area(size, size, Some((sub, true)), true);
+        assert_eq!(partial_fresh.load, vk::AttachmentLoadOp::CLEAR);
+        assert_eq!(partial_fresh.render_area, rect(0, 0, 256, 128));
+        assert_eq!(partial_fresh.scissor, rect(16, 24, 64, 32));
+
+        let disjoint_reused = pass_area(size, size, Some((sub, false)), false);
+        assert_eq!(disjoint_reused.load, vk::AttachmentLoadOp::LOAD);
+        assert_eq!(disjoint_reused.render_area, rect(16, 24, 64, 32));
+
+        let no_within_reused = pass_area(size, size, None, false);
+        assert_eq!(no_within_reused.load, vk::AttachmentLoadOp::LOAD);
+        let no_within_fresh = pass_area(size, size, None, true);
+        assert_eq!(no_within_fresh.load, vk::AttachmentLoadOp::CLEAR);
     }
 }
