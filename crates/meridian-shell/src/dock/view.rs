@@ -187,16 +187,7 @@ impl Row {
         }
         let (dx, dy) = on.shift((0.0, self.sunk));
         let content: View<Message> = overlay(layers).expand().offset(dx, dy).into();
-        let content = match foreground(look) {
-            Some(color) => content.foreground(color),
-            None if look.plateless() => edge::plateless(content, self.shade),
-            None => content,
-        };
-        let content = if self.following {
-            content
-        } else {
-            content.animate(Spring::SWIFT)
-        };
+        let content = wrap_dock_content(content, look, self.shade, self.following);
         let (x, y, width, area_height) = self.input_area_of(pieces, laid, height);
         let area = on
             .place(empty(), (x, y), (width, area_height))
@@ -425,15 +416,13 @@ impl Row {
                 .popover_offset(gap_x, gap_y)
                 .on_popover_dismissed(Message::MenuClosed);
         }
-        let wrapped: View<Message> = match item.launched {
-            Some(launched) => overlay![overlay![inner].bounce_toward(
+        let bounce = item.launched.map(|launched| {
+            (
                 on.shift((0.0, -self.bounce_height())),
-                BOUNCE.as_secs_f32(),
                 launched.leaps.unwrap_or(0),
-            )]
-            .into(),
-            None => overlay![inner].into(),
-        };
+            )
+        });
+        let wrapped = wrap_bounce(inner, bounce);
         let outer = on.place_scaled(wrapped, (slot.x, y), (width, height), scale);
         self.arriving(item, on, outer)
             .animate(moving)
@@ -561,6 +550,32 @@ const ON_BAR: Paint = Paint::styled(|style| {
         style.dialog.foreground
     })
 });
+
+fn wrap_dock_content<M: 'static>(
+    content: View<M>,
+    look: Look,
+    shade: edge::Shade,
+    following: bool,
+) -> View<M> {
+    let content = if following {
+        content
+    } else {
+        content.animate(Spring::SWIFT)
+    };
+    match foreground(look) {
+        Some(color) => content.foreground(color),
+        None if look.plateless() => edge::plateless(content, shade),
+        None => content,
+    }
+}
+
+fn wrap_bounce<M: 'static>(inner: View<M>, bounce: Option<((f32, f32), u32)>) -> View<M> {
+    let mut carrier = overlay![inner];
+    if let Some((by, leaps)) = bounce {
+        carrier = carrier.bounce_toward(by, BOUNCE.as_secs_f32(), leaps);
+    }
+    overlay![carrier].into()
+}
 
 fn foreground(look: Look) -> Option<Paint> {
     match look {
@@ -1038,5 +1053,99 @@ mod tests {
             max_sweep_accel < 2.5,
             "mid-sweep lurch {max_sweep_accel:.2}px/frame"
         );
+    }
+
+    #[test]
+    fn launch_bounce_keeps_inner_node_mounted_across_launch_and_landing() {
+        use meridian_toolkit::{
+            Context, button,
+            surface::{Component, Surface, WindowOptions, window},
+            testing::Driver,
+        };
+
+        struct Probe {
+            bounce: Option<((f32, f32), u32)>,
+        }
+
+        impl Component for Probe {
+            type Message = Option<((f32, f32), u32)>;
+
+            fn update(&mut self, bounce: Self::Message) {
+                self.bounce = bounce;
+            }
+
+            fn view(&self, _cx: &Context) -> Vec<Surface<Self::Message>> {
+                let inner: View<Self::Message> = button("Browser").on_press(self.bounce).into();
+                vec![window(
+                    "dock",
+                    WindowOptions::new(),
+                    wrap_bounce(inner, self.bounce),
+                )]
+            }
+        }
+
+        let mut driver = Driver::with_size(200.0, 200.0, |_| Probe { bounce: None });
+        driver.focus("Browser");
+        assert_eq!(driver.focused().as_deref(), Some("Browser"));
+
+        driver.send(Some(((0.0, -20.0), 0)));
+        assert_eq!(
+            driver.focused().as_deref(),
+            Some("Browser"),
+            "starting launch bounce must not remount inner dock icon"
+        );
+
+        driver.send(Some(((0.0, -20.0), 1)));
+        assert_eq!(driver.focused().as_deref(), Some("Browser"));
+
+        driver.send(None);
+        assert_eq!(
+            driver.focused().as_deref(),
+            Some("Browser"),
+            "landing launch bounce must not remount inner dock icon"
+        );
+    }
+
+    #[test]
+    fn plateless_dock_content_keeps_inner_node_mounted_across_sunk_changes() {
+        use meridian_toolkit::{
+            Context, button,
+            surface::{Component, Surface, WindowOptions, window},
+            testing::Driver,
+        };
+
+        struct Probe {
+            look: Look,
+            sunk: f32,
+        }
+
+        impl Component for Probe {
+            type Message = f32;
+
+            fn update(&mut self, sunk: f32) {
+                self.sunk = sunk;
+            }
+
+            fn view(&self, _cx: &Context) -> Vec<Surface<Self::Message>> {
+                let content: View<Self::Message> = overlay![button("DockItem").on_press(self.sunk)]
+                    .expand()
+                    .offset(0.0, self.sunk)
+                    .into();
+                vec![window(
+                    "dock",
+                    WindowOptions::new(),
+                    wrap_dock_content(content, self.look, edge::Shade::Dark, false),
+                )]
+            }
+        }
+
+        for look in [Look::Transparent, Look::AppColor] {
+            let mut driver = Driver::with_size(300.0, 120.0, |_| Probe { look, sunk: 0.0 });
+            driver.focus("DockItem");
+            driver.send(64.0);
+            assert_eq!(driver.focused().as_deref(), Some("DockItem"));
+            driver.send(0.0);
+            assert_eq!(driver.focused().as_deref(), Some("DockItem"));
+        }
     }
 }

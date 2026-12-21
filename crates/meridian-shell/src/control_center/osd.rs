@@ -24,7 +24,7 @@ use meridian_toolkit::{
     symbol,
 };
 
-use crate::{config, cover, motion};
+use crate::{config, cover};
 
 /// Shown for this long after the last change, then faded out.
 const SHOWN_MSEC: u32 = 1500;
@@ -319,7 +319,7 @@ impl Pill {
 
     fn hide_after(&mut self, msec: u32) {
         self.timer = (!self.held).then(|| {
-            let after = Duration::from_millis(u64::from(motion::at_speed(msec)));
+            let after = osd_dwell(msec);
             self.sender.after(after, Message::Hide(self.shown))
         });
     }
@@ -470,11 +470,18 @@ fn song(title: &str, artist: &str, cover: &Cover) -> View<Message> {
     .into()
 }
 
+fn osd_dwell(msec: u32) -> Duration {
+    Duration::from_millis(u64::from(msec))
+}
+
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use meridian_config::groups::Motion;
     use meridian_toolkit::testing::Driver;
 
-    use super::{Cover, Message, Pill, Sets};
+    use super::{Cover, Message, Pill, SHOWN_MSEC, SONG_SHOWN_MSEC, Sets, osd_dwell};
 
     fn osd_driver() -> Driver<Pill> {
         Driver::new(|sender| Pill {
@@ -531,5 +538,24 @@ mod tests {
             driver.with(|pill| !pill.held && pill.timer.is_some()),
             "late slider event must not set held or disarm the song OSD hide timer"
         );
+    }
+
+    #[test]
+    fn osd_reading_dwell_is_constant_wall_clock_regardless_of_motion_speed() {
+        for speed in [0.5, 1.0, 2.0] {
+            let motion = Motion {
+                speed,
+                ..Motion::default()
+            };
+            if (speed - 1.0).abs() > f64::EPSILON {
+                assert_ne!(crate::motion::at_speed_for(&motion, SHOWN_MSEC), SHOWN_MSEC);
+                assert_ne!(
+                    crate::motion::at_speed_for(&motion, SONG_SHOWN_MSEC),
+                    SONG_SHOWN_MSEC
+                );
+            }
+            assert_eq!(osd_dwell(SHOWN_MSEC), Duration::from_millis(1500));
+            assert_eq!(osd_dwell(SONG_SHOWN_MSEC), Duration::from_millis(3000));
+        }
     }
 }

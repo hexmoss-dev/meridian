@@ -24,7 +24,7 @@ use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 const SHELL: &str = env!("CARGO_BIN_EXE_meridian-shell");
 const ALPHA: &str = "org.example.Alpha";
 const BETA: &str = "org.example.Beta";
-const CARD: u32 = 0x28_35_36;
+const CARD: u32 = 0x2b3232;
 
 fn centre(rect: Rect) -> (i32, i32) {
     (rect.x + rect.width / 2, rect.y + rect.height / 2)
@@ -1353,7 +1353,7 @@ fn the_overview_keeps_its_card_above_the_dock_that_comes_out_for_it() {
         let shot = dock.screenshot();
         (0..dock.height)
             .rev()
-            .find(|&y| !close_to(shot.pixel(dock.width / 2 - 100, y), 0x1e_1e_24, 4))
+            .find(|&y| !close_to(shot.pixel(dock.width / 2 - 100, y), 0x1b_1b_1b, 4))
             .map_or(0, |y| y + 1)
     };
     wait_until("the card to keep above the dock", || {

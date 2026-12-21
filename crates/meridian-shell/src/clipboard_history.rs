@@ -295,7 +295,7 @@ impl Card {
         }
     }
 
-    fn header() -> View<Message> {
+    fn header(has_entries: bool) -> View<Message> {
         let title = label(tr!("clipboard"))
             .font(Font::HEADING)
             .expand_width()
@@ -319,7 +319,7 @@ impl Card {
         .min_size(0.0, CLEAR_HEIGHT)
         .radius(meridian_toolkit::style::control_radius(CLEAR_HEIGHT))
         .control(true)
-        .focusable(false)
+        .enabled(has_entries)
         .on_press(Message::Clear)
         .margin(Insets {
             bottom: HEADER_GAP,
@@ -446,7 +446,7 @@ impl Component for Card {
                 .max_content_size(LIST_HEIGHT)
                 .into()
         };
-        let content = column![Card::header(), list].on_key(|keystroke| {
+        let content = column![Card::header(!entries.is_empty()), list].on_key(|keystroke| {
             (keystroke.pressed && matches!(keystroke.keysym, Keysym::Delete | Keysym::KP_Delete))
                 .then_some(Message::Forget)
         });
@@ -645,5 +645,57 @@ mod tests {
         assert!(open.set_focused(2, true));
         assert_eq!(open.chosen, 2);
         assert!(!open.set_focused(2, true));
+    }
+
+    #[test]
+    fn clear_all_button_is_disabled_when_empty_and_keyboard_activatable_when_non_empty() {
+        use meridian_toolkit::{
+            surface::{WindowOptions, window},
+            testing::Driver,
+        };
+
+        struct HeaderHarness {
+            has_entries: bool,
+            cleared: usize,
+        }
+
+        impl Component for HeaderHarness {
+            type Message = Message;
+
+            fn update(&mut self, message: Message) {
+                if matches!(message, Message::Clear) {
+                    self.cleared += 1;
+                    self.has_entries = false;
+                }
+            }
+
+            fn view(&self, _: &Context) -> Vec<Surface<Message>> {
+                vec![window(
+                    "clipboard",
+                    WindowOptions::default(),
+                    Card::header(self.has_entries),
+                )]
+            }
+        }
+
+        let mut empty_driver = Driver::with_size(320.0, 80.0, |_| HeaderHarness {
+            has_entries: false,
+            cleared: 0,
+        });
+        empty_driver.shortcut("Tab");
+        assert_eq!(empty_driver.focused(), None);
+        empty_driver.shortcut("Return");
+        assert_eq!(empty_driver.with(|harness| harness.cleared), 0);
+
+        let mut filled_driver = Driver::with_size(320.0, 80.0, |_| HeaderHarness {
+            has_entries: true,
+            cleared: 0,
+        });
+        filled_driver.shortcut("Tab");
+        assert_eq!(filled_driver.focused().as_deref(), Some("Clear All"));
+        filled_driver.shortcut("Return");
+        assert_eq!(filled_driver.with(|harness| harness.cleared), 1);
+        filled_driver.shortcut("Tab");
+        assert_eq!(filled_driver.focused(), None);
     }
 }

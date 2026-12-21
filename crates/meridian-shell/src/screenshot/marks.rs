@@ -405,7 +405,7 @@ fn between(from: (f32, f32), to: (f32, f32)) -> [f32; 4] {
 fn on(color: Color) -> Color {
     let light = 0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2];
     if light > 0.6 {
-        [0.11, 0.11, 0.125, 1.0]
+        [0.11, 0.11, 0.11, 1.0]
     } else {
         [1.0; 4]
     }

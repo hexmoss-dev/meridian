@@ -747,23 +747,28 @@ impl Row {
         let Some(app) = self.item(key).and_then(|item| item.app.clone()) else {
             return;
         };
-        let windows = self.item(key).map_or(0, |item| item.windows.len());
-        if let Some(item) = self.item_mut(key) {
-            item.launched = Some(Launch {
-                at: std::time::Instant::now(),
-                windows,
-                leaps: None,
-            });
+        if motion::spatial_enabled() {
+            let windows = self.item(key).map_or(0, |item| item.windows.len());
+            if let Some(item) = self.item_mut(key) {
+                item.launched = Some(Launch {
+                    at: std::time::Instant::now(),
+                    windows,
+                    leaps: None,
+                });
+            }
+            self.timers.insert(
+                format!("wait:{key}"),
+                self.sender
+                    .after(LAUNCH_WAIT, Message::WaitedFor(key.to_owned())),
+            );
         }
-        self.timers.insert(
-            format!("wait:{key}"),
-            self.sender
-                .after(LAUNCH_WAIT, Message::WaitedFor(key.to_owned())),
-        );
         apps::launch(&app, new_window);
     }
 
     fn hop(&mut self, key: &str) {
+        if !motion::spatial_enabled() {
+            return;
+        }
         if let Some(item) = self.item_mut(key) {
             item.launched = Some(Launch {
                 at: std::time::Instant::now(),
@@ -781,17 +786,17 @@ impl Row {
         if launched.leaps.is_some() {
             return;
         }
-        let period = BOUNCE.as_secs_f64() / motion::speed().max(0.01);
-        let leaps = (launched.at.elapsed().as_secs_f64() / period)
-            .ceil()
-            .max(1.0) as u32;
+        self.timers.remove(&format!("wait:{key}"));
+        let Some(leaps) = bounce_leaps_for(&config::get(), launched.at.elapsed()) else {
+            self.landed(key);
+            return;
+        };
         if let Some(item) = self.item_mut(key) {
             item.launched = Some(Launch {
                 leaps: Some(leaps),
                 ..launched
             });
         }
-        self.timers.remove(&format!("wait:{key}"));
         self.landing(key, leaps);
     }
 
@@ -799,9 +804,10 @@ impl Row {
         let Some(launched) = self.item(key).and_then(|item| item.launched) else {
             return;
         };
-        let period = BOUNCE.as_secs_f64() / motion::speed().max(0.01);
-        let ends = Duration::from_secs_f64(period * f64::from(leaps));
-        let left = ends.saturating_sub(launched.at.elapsed());
+        let Some(left) = bounce_remaining_for(&config::get(), launched.at.elapsed(), leaps) else {
+            self.landed(key);
+            return;
+        };
         self.timers.insert(
             format!("leap:{key}"),
             self.sender.after(left, Message::Landed(key.to_owned())),
@@ -1148,8 +1154,31 @@ pub(super) fn zoom_remaining(
         .filter(|left| !left.is_zero())
 }
 
+fn bounce_leaps_for(motion: &meridian_config::groups::Motion, elapsed: Duration) -> Option<u32> {
+    if !motion::spatial_enabled_for(motion) {
+        return None;
+    }
+    let period = BOUNCE.as_secs_f64() / motion.speed.max(0.01);
+    Some((elapsed.as_secs_f64() / period).ceil().max(1.0) as u32)
+}
+
+fn bounce_remaining_for(
+    motion: &meridian_config::groups::Motion,
+    elapsed: Duration,
+    leaps: u32,
+) -> Option<Duration> {
+    if !motion::spatial_enabled_for(motion) {
+        return None;
+    }
+    let period = BOUNCE.as_secs_f64() / motion.speed.max(0.01);
+    let ends = Duration::from_secs_f64(period * f64::from(leaps));
+    Some(ends.saturating_sub(elapsed))
+}
+
 #[cfg(test)]
 mod tests {
+    use meridian_config::groups::Motion;
+
     use super::*;
 
     #[test]
@@ -1170,5 +1199,30 @@ mod tests {
             None
         );
         assert_eq!(zoom_remaining(Some(t0), t0, Duration::ZERO), None);
+    }
+
+    #[test]
+    fn launch_bounce_skips_when_animations_off_or_reduced_motion() {
+        let off = Motion {
+            animations: false,
+            ..Motion::default()
+        };
+        let reduced = Motion {
+            animations: true,
+            reduced_motion: true,
+            ..Motion::default()
+        };
+        let elapsed = Duration::from_millis(100);
+        assert_eq!(bounce_leaps_for(&off, elapsed), None);
+        assert_eq!(bounce_leaps_for(&reduced, elapsed), None);
+        assert_eq!(bounce_remaining_for(&off, elapsed, 1), None);
+        assert_eq!(bounce_remaining_for(&reduced, elapsed, 1), None);
+
+        let full = Motion::default();
+        assert_eq!(bounce_leaps_for(&full, elapsed), Some(1));
+        assert_eq!(
+            bounce_remaining_for(&full, elapsed, 1),
+            Some(BOUNCE.saturating_sub(elapsed))
+        );
     }
 }

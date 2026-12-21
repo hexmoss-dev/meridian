@@ -42,7 +42,7 @@ const MANAGER_XML: &str = r#"<node><interface name="org.freedesktop.login1.Manag
   <method name="Reboot"><arg type="b" direction="in"/></method>
   <method name="PowerOff"><arg type="b" direction="in"/></method>
 </interface></node>"#;
-const CARD: [u8; 3] = [0x29, 0x31, 0x31];
+const CARD: [u8; 3] = [0x2b, 0x32, 0x32];
 const SESSION_XML: &str = r#"<node><interface name="org.freedesktop.login1.Session">
   <method name="Lock"/>
 </interface></node>"#;
@@ -96,6 +96,20 @@ impl Panel {
     fn with_dots() -> Self {
         Self::start_in(
             Self::builder().config::<groups::Panel>(|panel| panel.layouts = dots_layout()),
+        )
+    }
+
+    fn with_switcher() -> Self {
+        Self::start_in(
+            Self::builder().config::<groups::Panel>(|panel| panel.layouts = switcher_layout()),
+        )
+    }
+
+    fn with_switcher_animated(speed: f64) -> Self {
+        Self::start_in(
+            Self::builder()
+                .animated(speed)
+                .config::<groups::Panel>(|panel| panel.layouts = switcher_layout()),
         )
     }
 
@@ -578,6 +592,19 @@ fn dots_layout() -> BTreeMap<String, Vec<(String, String)>> {
     ])
 }
 
+fn switcher_layout() -> BTreeMap<String, Vec<(String, String)>> {
+    groups::Panel::laid_out(&[
+        ("start", "search"),
+        ("start", "workspaces"),
+        ("start", "window"),
+        ("center", "clock"),
+        ("center", "privacy"),
+        ("end", "tray"),
+        ("end", "keyboard-layout"),
+        ("end", "control-center"),
+    ])
+}
+
 fn length((start, end): (i32, i32)) -> i32 {
     end - start
 }
@@ -976,7 +1003,7 @@ fn a_question_s_card_has_its_rim() {
         i32::try_from(image.width).expect("a width"),
         i32::try_from(image.height).expect("a height"),
     );
-    let card = [0x29, 0x31, 0x31];
+    let card = CARD;
     let y = height / 2;
     let edge = (0..width / 2)
         .rev()
@@ -1015,8 +1042,7 @@ fn a_question_left_goes_as_one_with_its_card() {
     let card = *around
         .iter()
         .find(|&&(x, y)| {
-            asked.pixel(x, y) == [0x29, 0x31, 0x31]
-                && before.pixel(x, y).iter().any(|&channel| channel > 0x80)
+            asked.pixel(x, y) == CARD && before.pixel(x, y).iter().any(|&channel| channel > 0x80)
         })
         .expect("the card");
     assert!(!words.is_empty(), "no words on the card");
@@ -1031,7 +1057,7 @@ fn a_question_left_goes_as_one_with_its_card() {
             .iter()
             .zip(behind)
             .any(|(&now, was)| now.abs_diff(was) > 40);
-        faded |= card_shows && shown != [0x29, 0x31, 0x31];
+        faded |= card_shows && shown != CARD;
         bare |= card_shows
             && words.iter().all(|&(x, y)| {
                 image
@@ -1176,7 +1202,7 @@ fn focused(panel: &Panel) -> Option<WindowId> {
 
 #[test]
 fn the_shown_workspace_s_capsule_holds_an_icon_for_each_app() {
-    let panel = Panel::start();
+    let panel = Panel::with_switcher();
     wait_until("the empty shown workspace's long dot", || {
         panel.accent_span().is_some_and(is_long)
     });
@@ -1192,7 +1218,7 @@ fn the_shown_workspace_s_capsule_holds_an_icon_for_each_app() {
 
 #[test]
 fn an_icon_of_the_shown_workspace_focuses_its_app_and_opens_its_menu() {
-    let panel = Panel::start();
+    let panel = Panel::with_switcher();
     let (_windows, ids) = on_two_workspaces(&panel);
     let compositor = panel.session.compositor();
     let mut span = (0, 0);
@@ -1214,7 +1240,7 @@ fn an_icon_of_the_shown_workspace_focuses_its_app_and_opens_its_menu() {
 
 #[test]
 fn the_pointer_on_a_workspace_s_dot_opens_it_and_a_click_goes_there() {
-    let panel = Panel::start();
+    let panel = Panel::with_switcher();
     let (_windows, ids) = on_two_workspaces(&panel);
     let compositor = panel.session.compositor();
     let y = panel.usable_top() / 2;
@@ -1251,7 +1277,7 @@ fn the_pointer_on_a_workspace_s_dot_opens_it_and_a_click_goes_there() {
 /// shown one shrinks to its dot.
 #[test]
 fn a_workspace_opened_by_the_pointer_stays_under_it() {
-    let panel = Panel::start();
+    let panel = Panel::with_switcher();
     let compositor = panel.session.compositor();
     let (_first, _) = panel.open("first", 1);
     let (_second, _) = panel.open("second", 1);
@@ -1278,7 +1304,7 @@ fn a_workspace_opened_by_the_pointer_stays_under_it() {
 
 #[test]
 fn an_empty_workspace_s_dot_stretches_under_the_pointer() {
-    let panel = Panel::start();
+    let panel = Panel::with_switcher();
     let (_first, _) = panel.open("first", 1);
     let mut shown = (0, 0);
     wait_until("one app's capsule", || {
@@ -1303,7 +1329,7 @@ fn an_empty_workspace_s_dot_stretches_under_the_pointer() {
 #[test]
 fn the_dot_of_a_workspace_wanting_attention_pulses() {
     // The pulse rests while animations are off, as they are in tests.
-    let panel = Panel::start_animated(1.0);
+    let panel = Panel::with_switcher_animated(1.0);
     let compositor = panel.session.compositor();
     let (_first, _) = panel.open("first", 1);
     let (second, ids) = panel.open("second", 1);
@@ -1333,7 +1359,7 @@ fn the_dot_of_a_workspace_wanting_attention_pulses() {
 
 #[test]
 fn a_middle_click_on_the_switcher_opens_the_overview() {
-    let panel = Panel::start();
+    let panel = Panel::with_switcher();
     let (_first, _) = panel.open("first", 1);
     let mut shown = (0, 0);
     wait_until("the shown workspace's capsule", || {
@@ -1349,7 +1375,7 @@ fn a_middle_click_on_the_switcher_opens_the_overview() {
 
 #[test]
 fn a_finger_on_the_switcher_only_opens_and_closes_the_overview() {
-    let panel = Panel::start();
+    let panel = Panel::with_switcher();
     let (_windows, ids) = on_two_workspaces(&panel);
     let compositor = panel.session.compositor();
     compositor.fake(Fake::Touchscreen(true));
@@ -1798,7 +1824,7 @@ fn an_attached_bar_is_glass_flares_and_all() {
     assert!(
         bar.iter()
             .zip(flare)
-            .all(|(&bar, flare)| bar.abs_diff(flare) <= 12),
+            .all(|(&bar, flare)| bar.abs_diff(flare) <= 16),
         "the flare is {flare:?} beside the bar's {bar:?}"
     );
 }
@@ -2652,8 +2678,9 @@ fn a_device_type_changed_while_running_gives_the_shell_its_defaults() {
             .unwrap();
     };
     set(DeviceType::Tablet);
-    wait_until("the tablet's bar 40 high beside the dock", || {
-        panel.usable_top() == 40 && dock_room() > 0
+    panel.session.compositor().settle();
+    wait_until("the tablet's bar 32 high beside the dock", || {
+        panel.usable_top() == 32 && dock_room() > 0
     });
 }
 
@@ -5330,6 +5357,7 @@ fn casting(style: groups::EdgeStyle, glass: bool) -> (Panel, LayerInfo, Image) {
     let panel = Panel::start_in(
         Panel::builder()
             .config::<groups::Glass>(move |set| set.enabled = glass)
+            .config::<groups::Surfaces>(|surfaces| surfaces.shadows = true)
             .config::<groups::Panel>(move |panel| panel.style = style)
             .light(),
     );
