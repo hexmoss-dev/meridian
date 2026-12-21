@@ -385,7 +385,7 @@ impl Gpu {
             window,
             blocked,
             scale,
-            (&shell.glazed, &shell.canvases, shell.desktop.glass_optics),
+            (&shell.glazed, &shell.canvases, shell.desktop.app_optics),
         )
         .inspect_err(|error| warn_gpu("could not take a snapshot of a window", error))
         .ok()
@@ -593,7 +593,7 @@ impl Gpu {
             window,
             false,
             scale,
-            (&shell.glazed, &shell.canvases, shell.desktop.glass_optics),
+            (&shell.glazed, &shell.canvases, shell.desktop.app_optics),
         )
         .inspect_err(|error| warn_gpu("could not picture a window", error))
         .ok()?;
@@ -974,14 +974,26 @@ impl Gpu {
             .is_none()
             .then(|| shell.loupe_view(output, now))
             .flatten();
+        let fading_behind: Vec<(&WlSurface, f32)> = shell
+            .windows
+            .iter()
+            .filter_map(|window| {
+                let opacity = window.behind_window_opacity(now);
+                (opacity < 1.0).then_some((window.wl_surface(), opacity))
+            })
+            .collect();
         let before = painted.elements.len();
         glass::frost(
             &mut self.renderer,
             (output, target),
             (&shell.glazed, &shell.canvases),
             &pictured,
+            &fading_behind,
             clear,
-            shell.desktop.glass_optics,
+            glass::GlassOptics {
+                shell: shell.desktop.shell_optics,
+                app: shell.desktop.app_optics,
+            },
             loupe_view,
             panes,
             &mut painted.elements,
@@ -1063,7 +1075,7 @@ impl Gpu {
                 shell
                     .desktop
                     .app_glass()
-                    .then_some(shell.desktop.glass_optics),
+                    .then_some(shell.desktop.app_optics),
             )
         {
             // Under the cursor, over all else.

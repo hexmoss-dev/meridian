@@ -557,6 +557,21 @@ pub struct Pictured<'a> {
     pub room: Option<Rectangle<i32, Physical>>,
 }
 
+/// Optical settings applied to shell glass and in-app window glass.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct GlassOptics {
+    pub shell: Optics,
+    pub app: Optics,
+}
+
+impl GlassOptics {
+    /// Optics for an app window (`app == true`) or a shell surface (`app == false`).
+    #[must_use]
+    pub const fn of(self, app: bool) -> Optics {
+        if app { self.app } else { self.shell }
+    }
+}
+
 struct Found {
     index: usize,
     behind: usize,
@@ -566,6 +581,7 @@ struct Found {
     room: Option<Rectangle<i32, Physical>>,
     within: Option<Rectangle<i32, Physical>>,
     clip: Option<(Rectangle<f64, Physical>, [f64; 4])>,
+    app: bool,
 }
 
 /// Puts the blur of what is behind each glass surface, each picture of one
@@ -580,8 +596,9 @@ pub fn frost(
     (output, target): (&Output, &Target),
     (glazed, canvases): (&[WlSurface], &[WlSurface]),
     pictured: &[Pictured<'_>],
+    fading_behind: &[(&WlSurface, f32)],
     clear: [f32; 4],
-    optics: Optics,
+    optics: GlassOptics,
     loupe_view: Option<View>,
     panes: &mut Panes,
     elements: &mut Vec<OutputElement>,
@@ -603,7 +620,13 @@ pub fn frost(
             canvases
                 .iter()
                 .filter(|surface| surface.is_alive())
-                .flat_map(|surface| find_in_canvas(surface, elements)),
+                .flat_map(|surface| {
+                    let behind_opacity = fading_behind
+                        .iter()
+                        .find(|(fading, _)| *fading == surface)
+                        .map_or(1.0, |&(_, opacity)| opacity);
+                    find_in_canvas(surface, elements, behind_opacity)
+                }),
         )
         .collect();
     for shape in found.iter_mut().flat_map(|found| &mut found.placed) {
@@ -655,14 +678,20 @@ pub fn frost_alone(
             canvases
                 .iter()
                 .filter(|surface| surface.is_alive())
-                .flat_map(|surface| find_in_canvas(surface, elements)),
+                .flat_map(|surface| find_in_canvas(surface, elements, 0.0)),
         )
         .collect();
     glaze_all(
         renderer,
         (target, Rectangle::from_size(size), scale),
         found,
-        ([0.0; 4], optics),
+        (
+            [0.0; 4],
+            GlassOptics {
+                shell: optics,
+                app: optics,
+            },
+        ),
         None,
         &mut Panes::default(),
         elements,
@@ -671,9 +700,10 @@ pub fn frost_alone(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ClusterKey {
-    behind_end: usize,
+    behind_end: Option<usize>,
     frost: u32,
     bends: bool,
+    app: bool,
     within: Option<Rectangle<i32, Physical>>,
     clip: Option<Rectangle<i32, Physical>>,
 }
@@ -681,6 +711,7 @@ struct ClusterKey {
 struct Prepared {
     found: Found,
     key: Id,
+    optics: Optics,
     blur: (u32, f32),
     refraction: f32,
     needed: Option<Rectangle<i32, Physical>>,
@@ -692,6 +723,7 @@ struct Cluster {
     anchor: Id,
     members: Vec<Prepared>,
     needed: Option<Rectangle<i32, Physical>>,
+    optics: Optics,
     blur: (u32, f32),
     within: Option<Rectangle<i32, Physical>>,
 }
@@ -711,8 +743,9 @@ fn prepare_found(
     elements: &[OutputElement],
     whole: Rectangle<i32, Physical>,
     scale: f64,
-    optics: Optics,
+    optics: GlassOptics,
 ) -> Prepared {
+    let optics = optics.of(found.app);
     let key = elements[found.index].id;
     let clip = elements[found.index].clip;
     let whole_effective = found
@@ -737,24 +770,22 @@ fn prepare_found(
         .iter()
         .map(|shape| shape.extent().to_i32_up())
         .collect();
-    let cluster_key = found
-        .behind_end
-        .filter(|_| {
-            found.behind == found.index + 1
-                && found.room.is_none()
-                && needed.is_some()
-                && !extents.is_empty()
-        })
-        .map(|behind_end| ClusterKey {
-            behind_end,
-            frost: found.glass.frost,
-            bends: found.glass.bends,
-            within: found.within,
-            clip,
-        });
+    let cluster_key = (found.behind == found.index + 1
+        && found.room.is_none()
+        && needed.is_some()
+        && !extents.is_empty())
+    .then_some(ClusterKey {
+        behind_end: found.behind_end,
+        frost: found.glass.frost,
+        bends: found.glass.bends,
+        app: found.app,
+        within: found.within,
+        clip,
+    });
     Prepared {
         found,
         key,
+        optics,
         blur,
         refraction,
         needed,
@@ -1109,12 +1140,14 @@ fn build_clusters(
                 .iter()
                 .filter_map(|member| member.needed)
                 .reduce(Rectangle::merge);
+            let optics = members[0].optics;
             let blur = members[0].blur;
             let within = members[0].found.within;
             Some(Cluster {
                 anchor,
                 members,
                 needed,
+                optics,
                 blur,
                 within,
             })
@@ -1148,7 +1181,7 @@ fn glaze_all(
     renderer: &mut Renderer,
     (target, whole, scale): (&Target, Rectangle<i32, Physical>, f64),
     mut found: Vec<Found>,
-    (clear, optics): ([f32; 4], Optics),
+    (clear, optics): ([f32; 4], GlassOptics),
     loupe_view: Option<View>,
     panes: &mut Panes,
     elements: &mut Vec<OutputElement>,
@@ -1184,7 +1217,6 @@ fn glaze_all(
             renderer,
             (target, whole),
             clear,
-            optics,
             visible_source,
             panes,
             elements,
@@ -1340,15 +1372,10 @@ pub fn tint(
     told
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "renders a shared glass backdrop and its member pane elements with optional loupe culling"
-)]
 fn glaze_cluster(
     renderer: &mut Renderer,
     (target, whole): (&Target, Rectangle<i32, Physical>),
     clear: [f32; 4],
-    optics: Optics,
     visible_source: Option<Rectangle<i32, Physical>>,
     panes: &mut Panes,
     elements: &mut Vec<OutputElement>,
@@ -1409,6 +1436,7 @@ fn glaze_cluster(
     let Some(glazed) = panes.surfaces.get(&cluster.anchor) else {
         return Vec::new();
     };
+    let single_member = cluster.members.len() == 1;
     let mut spliced = Vec::with_capacity(cluster.members.len());
     for member in &cluster.members {
         if visible_source
@@ -1422,7 +1450,14 @@ fn glaze_cluster(
             glazed,
             &mut panes.slots,
             member,
-            (target, whole, clear, optics, visible_source.is_some()),
+            (
+                target,
+                whole,
+                clear,
+                cluster.optics,
+                visible_source.is_some(),
+                single_member,
+            ),
             elements,
         );
         if added > 0 {
@@ -1437,11 +1472,12 @@ fn emit_cluster_member(
     glazed: &Glazed,
     all_slots: &mut HashMap<Id, PaneSlots>,
     member: &Prepared,
-    (target, whole, clear, optics, magnified): (
+    (target, whole, clear, optics, magnified, single_member): (
         &Target,
         Rectangle<i32, Physical>,
         [f32; 4],
         Optics,
+        bool,
         bool,
     ),
     elements: &mut Vec<OutputElement>,
@@ -1463,7 +1499,8 @@ fn emit_cluster_member(
         clip: member.found.clip,
         normalize_alpha: member.found.behind_end.is_some(),
     };
-    let can_cull_behind = count == 1
+    let can_cull_behind = single_member
+        && count == 1
         && member.found.behind == index + 1
         && member.found.behind_end.is_none()
         && clear[3] >= 1.0
@@ -1840,8 +1877,30 @@ fn find(surface: &WlSurface, elements: &[OutputElement]) -> Option<Found> {
     )
 }
 
-fn find_in_canvas(surface: &WlSurface, elements: &[OutputElement]) -> Vec<Found> {
+fn is_app_canvas(surface: &WlSurface, has_window: bool) -> bool {
+    if has_window {
+        return true;
+    }
+    let mut current = Some(surface.clone());
+    for _ in 0..64 {
+        let Some(popup) = current.as_ref().and_then(crate::xdg::popup_of) else {
+            break;
+        };
+        current = popup.parent();
+    }
+    current.is_some_and(|root| crate::xdg::toplevel_of(&root).is_some())
+}
+
+fn find_in_canvas(
+    surface: &WlSurface,
+    elements: &[OutputElement],
+    behind_window_opacity: f32,
+) -> Vec<Found> {
     let at = |id: Id| elements.iter().position(|element| element.id == id);
+    let has_window = with_states(surface, |states| {
+        with_canvas(states, |canvas| canvas.model.window.is_some()).unwrap_or(false)
+    });
+    let app = is_app_canvas(surface, has_window);
     with_states(surface, |states| {
         with_canvas(states, |canvas| {
             canvas
@@ -1849,6 +1908,9 @@ fn find_in_canvas(surface: &WlSurface, elements: &[OutputElement]) -> Vec<Found>
                 .glass
                 .iter()
                 .filter_map(|pane| {
+                    if pane.behind_window && behind_window_opacity <= 0.0 {
+                        return None;
+                    }
                     let index = at(pane.id)?;
                     let window = canvas.model.window.map(Rectangle::to_i32_round);
                     let within = match (window, elements[index].clip) {
@@ -1866,6 +1928,11 @@ fn find_in_canvas(surface: &WlSurface, elements: &[OutputElement]) -> Vec<Found>
                         .then_some(content_floor)
                         .flatten()
                         .filter(|&end| end > behind);
+                    let opacity_scale = if pane.behind_window {
+                        behind_window_opacity.clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    };
                     Some(Found {
                         index,
                         behind,
@@ -1877,12 +1944,13 @@ fn find_in_canvas(surface: &WlSurface, elements: &[OutputElement]) -> Vec<Found>
                             bends: true,
                         },
                         placed: vec![Placed {
-                            opacity: pane.placed.opacity * elements[index].alpha,
+                            opacity: pane.placed.opacity * elements[index].alpha * opacity_scale,
                             ..pane.placed
                         }],
                         room: None,
                         within,
                         clip: pane.clip,
+                        app,
                     })
                 })
                 .collect()
@@ -1958,6 +2026,7 @@ fn place(
         room: None,
         within: None,
         clip: None,
+        app: false,
     })
 }
 
@@ -2155,6 +2224,7 @@ mod tests {
                     room: None,
                     within: None,
                     clip: None,
+                    app: false,
                 }],
                 vec![
                     OutputElement::new(key, rect.to_i32_up(), Draw::Solid([0.0; 4])),
@@ -2170,7 +2240,7 @@ mod tests {
             &mut renderer,
             (&hdr, whole, 1.0),
             found,
-            ([0.0, 0.0, 0.0, 1.0], Optics::default()),
+            ([0.0, 0.0, 0.0, 1.0], GlassOptics::default()),
             None,
             &mut panes,
             &mut elements,
@@ -2186,7 +2256,7 @@ mod tests {
             &mut renderer,
             (&Target::SDR, whole, 1.0),
             found,
-            ([0.0, 0.0, 0.0, 1.0], Optics::default()),
+            ([0.0, 0.0, 0.0, 1.0], GlassOptics::default()),
             None,
             &mut panes,
             &mut elements,
@@ -2202,7 +2272,7 @@ mod tests {
             &mut renderer,
             (&hdr, whole, 1.0),
             found,
-            ([0.0, 0.0, 0.0, 1.0], Optics::default()),
+            ([0.0, 0.0, 0.0, 1.0], GlassOptics::default()),
             None,
             &mut panes,
             &mut elements,
@@ -2222,98 +2292,72 @@ mod tests {
         let whole = Rectangle::from_size((2880, 1800).into());
         let win_rect = Rectangle::new((565, 287).into(), (1750, 1225).into());
         let page_rect = Rectangle::new((965, 287).into(), (1350, 1225).into());
-        let optics = Optics::default();
+        let optics = GlassOptics::default();
         let scale = 1.75_f64;
-
-        let pill_id = Id::new();
         let bg_id = Id::new();
-        let mut panes = Panes::default();
-        let mut elements = vec![
-            OutputElement::new(
-                pill_id,
-                Rectangle::new((1500, 305).into(), (260, 77).into()),
-                Draw::Solid([0.0; 4]),
-            ),
-            OutputElement::new(bg_id, whole, Draw::Solid([0.1, 0.2, 0.3, 1.0])),
-        ];
-        glaze_all(
-            &mut renderer,
-            (&Target::SDR, whole, scale),
-            vec![Found {
-                index: 0,
-                behind: 1,
-                behind_end: None,
-                glass: Glass {
-                    shapes: Vec::new(),
-                    contrast: Contrast::Dark,
-                    frost: 3,
-                    bends: true,
-                },
-                placed: vec![Placed {
-                    rect: Rectangle::new((1500.0, 305.0).into(), (260.0, 77.0).into()),
-                    radii: [38.5; 4],
-                    opacity: 1.0,
-                    fade: 0.0,
-                    scale,
-                    at_edge: [false; 4],
+
+        let mut measure_area = |rect: Rectangle<i32, Physical>,
+                                radii: [f64; 4],
+                                at_edge: [bool; 4],
+                                within: Rectangle<i32, Physical>| {
+            let id = Id::new();
+            let mut panes = Panes::default();
+            let mut elements = vec![
+                OutputElement::new(id, rect, Draw::Solid([0.0; 4])),
+                OutputElement::new(bg_id, whole, Draw::Solid([0.1, 0.2, 0.3, 1.0])),
+            ];
+            glaze_all(
+                &mut renderer,
+                (&Target::SDR, whole, scale),
+                vec![Found {
+                    index: 0,
+                    behind: 1,
+                    behind_end: None,
+                    glass: Glass {
+                        shapes: Vec::new(),
+                        contrast: Contrast::Dark,
+                        frost: 3,
+                        bends: true,
+                    },
+                    placed: vec![Placed {
+                        rect: rect.to_f64(),
+                        radii,
+                        opacity: 1.0,
+                        fade: 0.0,
+                        scale,
+                        at_edge,
+                    }],
+                    room: None,
+                    within: Some(within),
+                    clip: None,
+                    app: true,
                 }],
-                room: None,
-                within: Some(win_rect),
-                clip: None,
-            }],
-            ([0.0, 0.0, 0.0, 1.0], optics),
-            None,
-            &mut panes,
-            &mut elements,
+                ([0.0, 0.0, 0.0, 1.0], optics),
+                None,
+                &mut panes,
+                &mut elements,
+            );
+            panes.surfaces[&id].backdrop.area
+        };
+
+        let pill_area = measure_area(
+            Rectangle::new((1500, 305).into(), (260, 77).into()),
+            [38.5; 4],
+            [false; 4],
+            win_rect,
         );
-        let pill_area = panes.surfaces[&pill_id].backdrop.area;
         assert!(
             pill_area.size.w <= 400 && pill_area.size.h <= 176,
             "floating inward-bent pill backdrop should omit inward bend_reach and initial SLACK: got {:?}",
             pill_area.size
         );
 
-        let header_id = Id::new();
-        let mut header_panes = Panes::default();
-        let mut header_elements = vec![
-            OutputElement::new(
-                header_id,
-                Rectangle::new((965, 287).into(), (1350, 105).into()),
-                Draw::Solid([0.0; 4]),
-            ),
-            OutputElement::new(bg_id, whole, Draw::Solid([0.1, 0.2, 0.3, 1.0])),
-        ];
-        glaze_all(
-            &mut renderer,
-            (&Target::SDR, whole, scale),
-            vec![Found {
-                index: 0,
-                behind: 1,
-                behind_end: None,
-                glass: Glass {
-                    shapes: Vec::new(),
-                    contrast: Contrast::Dark,
-                    frost: 3,
-                    bends: true,
-                },
-                placed: vec![Placed {
-                    rect: Rectangle::new((965.0, 287.0).into(), (1350.0, 105.0).into()),
-                    radii: [0.0; 4],
-                    opacity: 1.0,
-                    fade: 0.0,
-                    scale,
-                    at_edge: [true, true, false, true],
-                }],
-                room: None,
-                within: Some(page_rect),
-                clip: None,
-            }],
-            ([0.0, 0.0, 0.0, 1.0], optics),
-            None,
-            &mut header_panes,
-            &mut header_elements,
+        let header_area = measure_area(
+            Rectangle::new((965, 287).into(), (1350, 105).into()),
+            [0.0; 4],
+            [true, true, false, true],
+            page_rect,
         );
-        let header_area = header_panes.surfaces[&header_id].backdrop.area;
         assert!(
             header_area.size.w <= 1350 && header_area.size.h <= 176,
             "docked header backdrop should stay tight on bottom and omit initial SLACK: got {:?}",
@@ -2330,7 +2374,7 @@ mod tests {
         let win_rect = Rectangle::new((100, 60).into(), (1000, 600).into());
         let sidebar_rect = Rectangle::new((108, 68).into(), (240, 584).into());
         let pill_rect = Rectangle::new((600, 76).into(), (180, 44).into());
-        let optics = Optics::default();
+        let optics = GlassOptics::default();
 
         let sidebar_id = Id::new();
         let pill_id = Id::new();
@@ -2373,6 +2417,7 @@ mod tests {
                     room: None,
                     within: Some(win_rect),
                     clip: None,
+                    app: true,
                 },
                 Found {
                     index: 1,
@@ -2395,6 +2440,7 @@ mod tests {
                     room: None,
                     within: Some(win_rect),
                     clip: None,
+                    app: true,
                 },
             ];
             glaze_all(
@@ -2475,6 +2521,7 @@ mod tests {
                 room: None,
                 within: None,
                 clip: None,
+                app: false,
             },
             Found {
                 index: 1,
@@ -2492,6 +2539,7 @@ mod tests {
                 room: None,
                 within: None,
                 clip: None,
+                app: false,
             },
         ];
         let elements = vec![
@@ -2508,7 +2556,7 @@ mod tests {
         let whole = Rectangle::from_size((2880, 1800).into());
         let top_rect = Rectangle::new((0, 0).into(), (2880, 48).into());
         let dock_rect = Rectangle::new((890, 1620).into(), (1100, 130).into());
-        let optics = Optics::default();
+        let optics = GlassOptics::default();
         let ids = [Id::new(), Id::new(), Id::new()];
         let [top_id, dock_id, _] = ids;
         let bg = [0.05, 0.34, 0.38, 1.0];
@@ -2637,6 +2685,7 @@ mod tests {
             room: None,
             within: Some(within),
             clip: None,
+            app: true,
         }
     }
 
@@ -2694,7 +2743,7 @@ mod tests {
         let whole = Rectangle::from_size((1600, 900).into());
         let win_rect = Rectangle::new((100, 100).into(), (1200, 700).into());
         let scale = 1.75_f64;
-        let optics = Optics::default();
+        let optics = GlassOptics::default();
         let button_rects = [
             Rectangle::new((970, 116).into(), (56, 56).into()),
             Rectangle::new((1040, 116).into(), (56, 56).into()),
@@ -2785,7 +2834,7 @@ mod tests {
         let whole = Rectangle::from_size((1600, 900).into());
         let win_rect = Rectangle::new((100, 100).into(), (1200, 700).into());
         let scale = 1.0_f64;
-        let optics = Optics::default();
+        let optics = GlassOptics::default();
 
         let pop_rect = Rectangle::new((560, 110).into(), (200, 160).into());
         let left_rect = Rectangle::new((500, 116).into(), (80, 44).into());
@@ -2842,7 +2891,7 @@ mod tests {
         let whole = Rectangle::from_size((1600, 900).into());
         let win_rect = Rectangle::new((100, 100).into(), (1200, 700).into());
         let scale = 1.0_f64;
-        let optics = Optics::default();
+        let optics = GlassOptics::default();
 
         let top_rect = Rectangle::new((200, 120).into(), (80, 44).into());
         let bot_rect = Rectangle::new((300, 120).into(), (80, 44).into());
@@ -2893,7 +2942,7 @@ mod tests {
         let whole = Rectangle::from_size((1600, 900).into());
         let win_rect = Rectangle::new((100, 100).into(), (1200, 700).into());
         let scale = 1.0_f64;
-        let optics = Optics::default();
+        let optics = GlassOptics::default();
 
         let top_rect = Rectangle::new((120, 116).into(), (120, 44).into());
         let bottom_rect = Rectangle::new((1060, 730).into(), (180, 40).into());
@@ -2941,7 +2990,7 @@ mod tests {
         let whole = Rectangle::from_size((1600, 900).into());
         let win_rect = Rectangle::new((100, 100).into(), (1200, 700).into());
         let scale = 1.0_f64;
-        let optics = Optics::default();
+        let optics = GlassOptics::default();
 
         let top_rect = Rectangle::new((200, 120).into(), (80, 44).into());
         let mid_rect = Rectangle::new((230, 120).into(), (90, 44).into());
@@ -3168,7 +3217,7 @@ mod tests {
         let whole = Rectangle::from_size((1600, 900).into());
         let win_rect = Rectangle::new((100, 100).into(), (1200, 700).into());
         let scale = 1.0_f64;
-        let optics = Optics::default();
+        let optics = GlassOptics::default();
 
         let veil_rect = Rectangle::new((100, 100).into(), (1200, 56).into());
         let left_pill = Rectangle::new((120, 110).into(), (80, 36).into());
@@ -3342,7 +3391,7 @@ mod tests {
                 intra_window_found(3, 8, left_pill, win_rect, 1.0),
                 docked_band_found(6, 8, band_rect, win_rect, 1.0),
             ],
-            ([0.0, 0.0, 0.0, 1.0], Optics::default()),
+            ([0.0, 0.0, 0.0, 1.0], GlassOptics::default()),
             None,
             &mut panes,
             &mut elements,
@@ -3411,7 +3460,7 @@ mod tests {
                 intra_window_found(1, 8, left_pill, win_rect, 1.0),
                 docked_band_found(6, 8, band_rect, win_rect, 1.0),
             ],
-            ([0.0, 0.0, 0.0, 1.0], Optics::default()),
+            ([0.0, 0.0, 0.0, 1.0], GlassOptics::default()),
             None,
             &mut panes,
             &mut elements,
@@ -3449,7 +3498,7 @@ mod tests {
                 intra_window_found(0, 4, right_pill, win_rect, 1.0),
                 docked_band_found(2, 4, band_rect, win_rect, 1.0),
             ],
-            ([0.0, 0.0, 0.0, 1.0], Optics::default()),
+            ([0.0, 0.0, 0.0, 1.0], GlassOptics::default()),
             None,
             &mut blocked_panes,
             &mut blocked,
@@ -3554,6 +3603,7 @@ mod tests {
             room: None,
             within: Some(sidebar_rect),
             clip: None,
+            app: true,
         };
         let elements = vec![
             marker(ids.pill, pill_rect.loc),
@@ -3622,7 +3672,7 @@ mod tests {
             &mut renderer,
             (&Target::SDR, whole, 1.0),
             found1,
-            ([0.0, 0.0, 0.0, 1.0], Optics::default()),
+            ([0.0, 0.0, 0.0, 1.0], GlassOptics::default()),
             None,
             &mut panes,
             &mut elements1,
@@ -3646,7 +3696,7 @@ mod tests {
             &mut renderer,
             (&Target::SDR, whole, 1.0),
             found2,
-            ([0.0, 0.0, 0.0, 1.0], Optics::default()),
+            ([0.0, 0.0, 0.0, 1.0], GlassOptics::default()),
             None,
             &mut panes,
             &mut elements2,
@@ -3689,7 +3739,7 @@ mod tests {
                 intra_window_found(0, 4, pill_rect, win_rect, 1.0),
                 fade_only,
             ],
-            ([0.0, 0.0, 0.0, 1.0], Optics::default()),
+            ([0.0, 0.0, 0.0, 1.0], GlassOptics::default()),
             None,
             &mut blocked_panes,
             &mut blocked_elements,
@@ -3699,5 +3749,326 @@ mod tests {
             2,
             "opaque rounded_rect between pill and fade must block coalescing"
         );
+    }
+
+    fn layer_glass_found(
+        index: usize,
+        rect: Rectangle<i32, Physical>,
+        surface: Rectangle<i32, Physical>,
+        frost: u32,
+        opacity: f32,
+        scale: f64,
+    ) -> Found {
+        Found {
+            index,
+            behind: index + 1,
+            behind_end: None,
+            glass: Glass {
+                shapes: Vec::new(),
+                contrast: Contrast::Dark,
+                frost,
+                bends: true,
+            },
+            placed: vec![Placed {
+                rect: rect.to_f64(),
+                radii: [18.0; 4],
+                opacity,
+                fade: 0.0,
+                scale,
+                at_edge: [false; 4],
+            }],
+            room: None,
+            within: Some(surface),
+            clip: None,
+            app: false,
+        }
+    }
+
+    #[test]
+    fn floating_dock_islands_and_stacked_banners_coalesce_on_layer_surfaces() {
+        let mut renderer = renderer::open_test_software();
+        let whole = Rectangle::from_size((2880, 1800).into());
+        let scale = 2.0_f64;
+
+        let mut count_backdrops = |surface: Rectangle<i32, Physical>,
+                                   rects: &[Rectangle<i32, Physical>],
+                                   frost: u32,
+                                   fill_color: [f32; 4]| {
+            let mut elements = Vec::new();
+            let mut found = Vec::new();
+            for &rect in rects.iter().rev() {
+                let mut fill = OutputElement::new(Id::new(), rect, Draw::Solid(fill_color));
+                fill.clip = Some(surface);
+                elements.push(fill);
+                let mut shadow = pill_drop_shadow(rect);
+                shadow.clip = Some(surface);
+                elements.push(shadow);
+                let marker_index = elements.len();
+                let mut marker = glass_marker(rect);
+                marker.clip = Some(surface);
+                elements.push(marker);
+                found.push(layer_glass_found(
+                    marker_index,
+                    rect,
+                    surface,
+                    frost,
+                    1.0,
+                    scale,
+                ));
+            }
+            elements.push(OutputElement::new(
+                Id::new(),
+                whole,
+                Draw::Solid([0.1, 0.25, 0.45, 1.0]),
+            ));
+            let mut panes = Panes::default();
+            glaze_all(
+                &mut renderer,
+                (&Target::SDR, whole, scale),
+                found,
+                ([0.0, 0.0, 0.0, 1.0], GlassOptics::default()),
+                None,
+                &mut panes,
+                &mut elements,
+            );
+            panes.surfaces.len()
+        };
+
+        // Floating-island dock: 3 adjacent Tier::Bar (frost=3) islands on one layer surface.
+        let dock_backdrops = count_backdrops(
+            Rectangle::new((600, 1620).into(), (1680, 160).into()),
+            &[
+                Rectangle::new((760, 1650).into(), (520, 108).into()),
+                Rectangle::new((1304, 1650).into(), (320, 108).into()),
+                Rectangle::new((1648, 1650).into(), (240, 108).into()),
+            ],
+            3,
+            [0.05, 0.05, 0.08, 0.12],
+        );
+        assert_eq!(
+            dock_backdrops, 1,
+            "floating dock islands on one layer surface must share 1 Backdrop"
+        );
+
+        // Stacked notification banners: 3 Tier::Card (frost=4) cards with 16 px (8 logical px) gaps.
+        let banner_backdrops = count_backdrops(
+            Rectangle::new((2100, 64).into(), (760, 680).into()),
+            &[
+                Rectangle::new((2120, 80).into(), (720, 160).into()),
+                Rectangle::new((2120, 256).into(), (720, 160).into()),
+                Rectangle::new((2120, 432).into(), (720, 160).into()),
+            ],
+            4,
+            [0.08, 0.08, 0.12, 0.14],
+        );
+        assert_eq!(
+            banner_backdrops, 1,
+            "stacked notification banners on one layer surface must share 1 Backdrop"
+        );
+    }
+
+    #[test]
+    fn distant_floating_bar_islands_and_separate_layer_surfaces_stay_isolated() {
+        let mut renderer = renderer::open_test_software();
+        let whole = Rectangle::from_size((2880, 1800).into());
+        let bar_surface = Rectangle::new((0, 0).into(), (2880, 80).into());
+        let other_surface = Rectangle::new((0, 0).into(), (2880, 120).into());
+        let scale = 2.0_f64;
+
+        let rects = [
+            (
+                Rectangle::new((16, 12).into(), (180, 56).into()),
+                bar_surface,
+            ),
+            (
+                Rectangle::new((212, 12).into(), (160, 56).into()),
+                bar_surface,
+            ),
+            (
+                Rectangle::new((2620, 12).into(), (240, 56).into()),
+                bar_surface,
+            ),
+            (
+                Rectangle::new((388, 12).into(), (160, 56).into()),
+                other_surface,
+            ),
+        ];
+        let mut elements = Vec::new();
+        let mut found = Vec::new();
+        for &(rect, surface) in rects.iter().rev() {
+            let marker_index = elements.len();
+            let mut marker = glass_marker(rect);
+            marker.clip = Some(surface);
+            elements.push(marker);
+            found.push(layer_glass_found(
+                marker_index,
+                rect,
+                surface,
+                3,
+                1.0,
+                scale,
+            ));
+        }
+        elements.push(OutputElement::new(
+            Id::new(),
+            whole,
+            Draw::Solid([0.1, 0.25, 0.45, 1.0]),
+        ));
+        let mut panes = Panes::default();
+        glaze_all(
+            &mut renderer,
+            (&Target::SDR, whole, scale),
+            found,
+            ([0.0, 0.0, 0.0, 1.0], GlassOptics::default()),
+            None,
+            &mut panes,
+            &mut elements,
+        );
+        assert_eq!(
+            panes.surfaces.len(),
+            3,
+            "adjacent bar islands coalesce (1), distant right island stays separate (2), distinct surface clip stays separate (3)"
+        );
+    }
+
+    #[test]
+    fn multi_member_fading_layer_cluster_skips_behind_culling_while_single_member_keeps_it() {
+        let mut renderer = renderer::open_test_software();
+        let whole = Rectangle::from_size((1600, 900).into());
+        let surface = Rectangle::new((100, 100).into(), (700, 200).into());
+        let left = Rectangle::new((120, 120).into(), (260, 140).into());
+        let right = Rectangle::new((400, 120).into(), (260, 140).into());
+
+        let mut single_els = vec![
+            {
+                let mut m = glass_marker(left);
+                m.clip = Some(surface);
+                m
+            },
+            OutputElement::new(Id::new(), whole, Draw::Solid([0.2, 0.3, 0.4, 1.0])),
+        ];
+        let mut single_panes = Panes::default();
+        glaze_all(
+            &mut renderer,
+            (&Target::SDR, whole, 1.0),
+            vec![layer_glass_found(0, left, surface, 3, 0.5, 1.0)],
+            ([0.0, 0.0, 0.0, 1.0], GlassOptics::default()),
+            None,
+            &mut single_panes,
+            &mut single_els,
+        );
+        assert!(
+            single_els
+                .iter()
+                .any(|el| matches!(el.draw, Draw::Texture(_)) && !el.opaque.is_empty()),
+            "single fading layer pane should keep opaque sharp_behind culling"
+        );
+
+        let mut multi_els = vec![
+            {
+                let mut m = glass_marker(right);
+                m.clip = Some(surface);
+                m
+            },
+            {
+                let mut m = glass_marker(left);
+                m.clip = Some(surface);
+                m
+            },
+            OutputElement::new(Id::new(), whole, Draw::Solid([0.2, 0.3, 0.4, 1.0])),
+        ];
+        let mut multi_panes = Panes::default();
+        glaze_all(
+            &mut renderer,
+            (&Target::SDR, whole, 1.0),
+            vec![
+                layer_glass_found(0, right, surface, 3, 0.5, 1.0),
+                layer_glass_found(1, left, surface, 3, 0.5, 1.0),
+            ],
+            ([0.0, 0.0, 0.0, 1.0], GlassOptics::default()),
+            None,
+            &mut multi_panes,
+            &mut multi_els,
+        );
+        assert_eq!(multi_panes.surfaces.len(), 1);
+        assert!(
+            multi_els
+                .iter()
+                .all(|el| !matches!(el.draw, Draw::Texture(_))),
+            "multi-member fading behind_end=None cluster must not emit opaque sharp_behind over sibling shadows"
+        );
+    }
+
+    #[test]
+    fn shell_and_app_optics_apply_independently_and_never_coalesce() {
+        let mut renderer = renderer::open_test_software();
+        let whole = Rectangle::from_size((1600, 900).into());
+        let surface = Rectangle::new((100, 100).into(), (600, 200).into());
+        let shell_rect = Rectangle::new((120, 120).into(), (200, 120).into());
+        let app_rect = Rectangle::new((340, 120).into(), (200, 120).into());
+        let shell_id = Id::new();
+        let app_id = Id::new();
+        let optics = GlassOptics {
+            shell: Optics {
+                clarity: 0.0,
+                refraction: 0.2,
+                bend: Bend::Inward,
+            },
+            app: Optics {
+                clarity: 1.0,
+                refraction: 0.9,
+                bend: Bend::Inward,
+            },
+        };
+        let mut elements = vec![
+            {
+                let mut m = OutputElement::new(
+                    app_id,
+                    Rectangle::new(app_rect.loc, (0, 0).into()),
+                    Draw::Solid([0.0; 4]),
+                );
+                m.clip = Some(surface);
+                m
+            },
+            {
+                let mut m = OutputElement::new(
+                    shell_id,
+                    Rectangle::new(shell_rect.loc, (0, 0).into()),
+                    Draw::Solid([0.0; 4]),
+                );
+                m.clip = Some(surface);
+                m
+            },
+            OutputElement::new(Id::new(), whole, Draw::Solid([0.2, 0.3, 0.5, 1.0])),
+        ];
+        let mut app_found = layer_glass_found(0, app_rect, surface, 3, 1.0, 1.0);
+        app_found.app = true;
+        let shell_found = layer_glass_found(1, shell_rect, surface, 3, 1.0, 1.0);
+        let mut panes = Panes::default();
+        glaze_all(
+            &mut renderer,
+            (&Target::SDR, whole, 1.0),
+            vec![app_found, shell_found],
+            ([0.0, 0.0, 0.0, 1.0], optics),
+            None,
+            &mut panes,
+            &mut elements,
+        );
+        assert_eq!(
+            panes.surfaces.len(),
+            2,
+            "shell and app panes must never coalesce into one backdrop"
+        );
+        let shell_blur = (
+            panes.surfaces[&shell_id].backdrop.halvings,
+            panes.surfaces[&shell_id].backdrop.spread,
+        );
+        let app_blur = (
+            panes.surfaces[&app_id].backdrop.halvings,
+            panes.surfaces[&app_id].backdrop.spread,
+        );
+        assert_eq!(shell_blur, thinned(3, 0.0, 1.0));
+        assert_eq!(app_blur, thinned(3, 1.0, 1.0));
+        assert_ne!(shell_blur, app_blur);
     }
 }

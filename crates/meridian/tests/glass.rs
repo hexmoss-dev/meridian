@@ -106,8 +106,10 @@ impl Behind {
     }
 
     fn bending_outward(&self) {
-        self.session
-            .change_settings(|desktop| desktop.glass_optics.bend = Bend::Outward);
+        self.session.change_settings(|desktop| {
+            desktop.shell_optics.bend = Bend::Outward;
+            desktop.app_optics.bend = Bend::Outward;
+        });
     }
 
     fn glass_rounded(&self, x: i32, radii: [f32; 4], contrast: Contrast) -> Painted {
@@ -222,12 +224,12 @@ fn clearer_glass_blurs_less_but_still_blurs() {
     let behind = Behind::start();
     behind
         .session
-        .change_settings(|desktop| desktop.glass_optics.clarity = 0.0);
+        .change_settings(|desktop| desktop.shell_optics.clarity = 0.0);
     let _glass = behind.glass_at(300, Contrast::None);
     let frosted = behind.session.screenshot().pixel(386, 250);
     behind
         .session
-        .change_settings(|desktop| desktop.glass_optics.clarity = 1.0);
+        .change_settings(|desktop| desktop.shell_optics.clarity = 1.0);
     let mut clear = frosted;
     wait_until(
         || {
@@ -258,12 +260,12 @@ fn the_edge_shows_what_lies_further_in() {
     let behind = Behind::start();
     behind
         .session
-        .change_settings(|desktop| desktop.glass_optics.refraction = 1.0);
+        .change_settings(|desktop| desktop.shell_optics.refraction = 1.0);
     let _glass = behind.glass_at(385, Contrast::None);
     let bent = behind.session.screenshot().pixel(386, 250);
     behind
         .session
-        .change_settings(|desktop| desktop.glass_optics.refraction = 0.0);
+        .change_settings(|desktop| desktop.shell_optics.refraction = 0.0);
     let straight = behind.session.screenshot().pixel(386, 250);
     assert!(
         bent[2] > straight[2].saturating_add(8) && bent[0] < straight[0],
@@ -306,7 +308,7 @@ fn glass_set_to_no_refraction_shows_what_is_under_its_edge() {
     let behind = Behind::start();
     behind
         .session
-        .change_settings(|desktop| desktop.glass_optics.refraction = 0.0);
+        .change_settings(|desktop| desktop.shell_optics.refraction = 0.0);
     let _glass = behind.glass_at(402, Contrast::None);
     let edge = behind.session.screenshot().pixel(403, 250);
     assert!(edge[2] > edge[0], "the edge still bends: {edge:02x?}");
@@ -322,7 +324,7 @@ fn glass_at_the_edge_of_the_display_bends_nothing_there() {
     let bent = behind.session.screenshot().pixel(2, 250);
     behind
         .session
-        .change_settings(|desktop| desktop.glass_optics.refraction = 0.0);
+        .change_settings(|desktop| desktop.shell_optics.refraction = 0.0);
     let straight = behind.session.screenshot().pixel(2, 250);
     assert!(
         close_to(bent, straight),
@@ -901,15 +903,15 @@ fn clarity_range_preserves_vivid_hues_and_opens_crystal_transmission() {
     let mut painted = Painted::at_top_left(session.connect(), (800, 500));
     pane(&mut painted, (250.0, 150.0), [30.0; 4], Contrast::Dark);
 
-    session.change_settings(|desktop| desktop.glass_optics.clarity = 0.0);
+    session.change_settings(|desktop| desktop.shell_optics.clarity = 0.0);
     session.settle();
     let tinted = session.screenshot().pixel(400, 250);
 
-    session.change_settings(|desktop| desktop.glass_optics.clarity = 0.5);
+    session.change_settings(|desktop| desktop.shell_optics.clarity = 0.5);
     session.settle();
     let balanced = session.screenshot().pixel(400, 250);
 
-    session.change_settings(|desktop| desktop.glass_optics.clarity = 1.0);
+    session.change_settings(|desktop| desktop.shell_optics.clarity = 1.0);
     session.settle();
     let crystal = session.screenshot().pixel(400, 250);
 
@@ -950,7 +952,7 @@ fn cross_polarity_glass_keeps_wcag_aa_through_default_and_opens_above_half() {
 
         let mut samples = Vec::new();
         for clarity in [0.0, 0.5, 1.0] {
-            session.change_settings(|desktop| desktop.glass_optics.clarity = clarity);
+            session.change_settings(|desktop| desktop.shell_optics.clarity = clarity);
             session.settle();
             let px = session.screenshot().pixel(400, 250);
             if clarity <= 0.5 {
@@ -1380,8 +1382,8 @@ fn sharp_bevel_preserves_crisp_edge_detail_in_bevel_without_interior_seam() {
             node: bevel_test_glass(contrast),
         }]);
         session.change_settings(|desktop| {
-            desktop.glass_optics.clarity = 0.5;
-            desktop.glass_optics.refraction = 0.5;
+            desktop.shell_optics.clarity = 0.5;
+            desktop.shell_optics.refraction = 0.5;
         });
         session.settle();
         let refracted = session.screenshot();
@@ -1405,8 +1407,8 @@ fn sharp_bevel_preserves_crisp_edge_detail_in_bevel_without_interior_seam() {
         );
 
         session.change_settings(|desktop| {
-            desktop.glass_optics.clarity = 0.5;
-            desktop.glass_optics.refraction = 0.0;
+            desktop.shell_optics.clarity = 0.5;
+            desktop.shell_optics.refraction = 0.0;
         });
         session.settle();
         let flat = session.screenshot();
@@ -1421,8 +1423,8 @@ fn sharp_bevel_preserves_crisp_edge_detail_in_bevel_without_interior_seam() {
         );
 
         session.change_settings(|desktop| {
-            desktop.glass_optics.clarity = 1.0;
-            desktop.glass_optics.refraction = 1.0;
+            desktop.shell_optics.clarity = 1.0;
+            desktop.shell_optics.refraction = 1.0;
         });
         session.settle();
         let crystal = session.screenshot();
@@ -1459,4 +1461,311 @@ fn sharp_bevel_preserves_crisp_edge_detail_in_bevel_without_interior_seam() {
             );
         }
     }
+}
+
+#[test]
+fn shell_and_app_optics_control_layer_surfaces_and_app_windows_independently() {
+    let session = Session::configured(|config| config.output_size = Some(Size::from((800, 500))));
+    let (_white_client, white) = session.open_window(
+        Solid::new("white", 0xFF_FFFF)
+            .decorations(Decorations::Client)
+            .size(800, 500),
+    );
+    session.move_window(white.id, 0, 0);
+
+    let dark_glass = |x: f32, y: f32, width: f32, height: f32, r: f32| {
+        NodeData::Glass(Glass {
+            rect: Rect {
+                x,
+                y,
+                width,
+                height,
+            },
+            radii: [r; 4],
+            opacity: 1.0,
+            contrast: Contrast::Dark,
+            frost: 4,
+            fade: 0.0,
+            at_edge: [false; 4],
+            behind_window: false,
+        })
+    };
+
+    // Shell layer surface on left half.
+    let mut shell_layer = Painted::at_top_left(session.connect(), (800, 500));
+    shell_layer.edit(&[
+        Edit::Size {
+            width: 800,
+            height: 500,
+        },
+        Edit::Node {
+            id: node_id(1),
+            node: dark_glass(40.0, 120.0, 260.0, 220.0, 24.0),
+        },
+        Edit::Root(Some(node_id(1))),
+    ]);
+
+    // App toplevel window on right half with white floor and dark glass pane.
+    let mut app_win = Painted::window(session.connect(), "app-optics-test", 20);
+    app_win.edit(&[
+        Edit::Size {
+            width: 300,
+            height: 240,
+        },
+        Edit::Node {
+            id: node_id(1),
+            node: NodeData::Group(meridian_canvas::Group::default()),
+        },
+        Edit::Node {
+            id: node_id(2),
+            node: rect_node(0.0, 0.0, 300.0, 240.0, [1.0, 1.0, 1.0, 1.0]),
+        },
+        Edit::Node {
+            id: node_id(3),
+            node: dark_glass(20.0, 20.0, 260.0, 200.0, 20.0),
+        },
+        Edit::Children {
+            group: node_id(1),
+            children: vec![node_id(2), node_id(3)],
+        },
+        Edit::Root(Some(node_id(1))),
+    ]);
+    let app_info = session
+        .windows()
+        .into_iter()
+        .find(|w| w.app_id == "app-optics-test")
+        .unwrap();
+    session.move_window(app_info.id, 440, 120);
+
+    // Shell crystal clear (1.0), App frosted (0.0).
+    session.change_settings(|desktop| {
+        desktop.shell_optics.clarity = 1.0;
+        desktop.app_optics.clarity = 0.0;
+    });
+    session.settle();
+    let shot_a = session.screenshot();
+    let shell_clear = shot_a.pixel(170, 230);
+    let app_frosted = shot_a.pixel(590, 240);
+    assert!(
+        luminance(shell_clear) > luminance(app_frosted) + 0.2,
+        "shell clarity=1.0 should transmit much brighter than app clarity=0.0: shell={shell_clear:02x?}, app={app_frosted:02x?}"
+    );
+
+    // Swap: Shell frosted (0.0), App crystal clear (1.0).
+    session.change_settings(|desktop| {
+        desktop.shell_optics.clarity = 0.0;
+        desktop.app_optics.clarity = 1.0;
+    });
+    session.settle();
+    let shot_b = session.screenshot();
+    let shell_frosted = shot_b.pixel(170, 230);
+    let app_clear = shot_b.pixel(590, 240);
+    assert!(
+        luminance(app_clear) > luminance(shell_frosted) + 0.2,
+        "app clarity=1.0 should transmit much brighter than shell clarity=0.0: shell={shell_frosted:02x?}, app={app_clear:02x?}"
+    );
+    drop((shell_layer, app_win));
+}
+
+#[test]
+fn window_snapshot_alone_skips_behind_window_sidebar_keeping_solid_opaque_fill() {
+    use meridian::control::Shot;
+
+    let behind = Behind::start();
+    let _window = sidebar_window(
+        &behind,
+        "sidebar-snapshot",
+        vec![
+            // Opaque dark window background floor across the entire window.
+            (
+                2,
+                rect_node(0.0, 0.0, 500.0, 300.0, [0.12, 0.14, 0.18, 1.0]),
+            ),
+            // behind_window glass pane behind the 82% sidebar fill.
+            (
+                3,
+                NodeData::Glass(Glass {
+                    rect: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 220.0,
+                        height: 300.0,
+                    },
+                    radii: [0.0; 4],
+                    opacity: 1.0,
+                    contrast: Contrast::None,
+                    frost: 4,
+                    fade: 0.0,
+                    at_edge: [true; 4],
+                    behind_window: true,
+                }),
+            ),
+            // 82% translucent sidebar fill over the glass pane.
+            (
+                4,
+                rect_node(0.0, 0.0, 220.0, 300.0, [0.16, 0.18, 0.22, 0.82]),
+            ),
+            // Bright red/blue split inside the right page with an intra-window glass pill over it.
+            (
+                5,
+                rect_node(220.0, 0.0, 140.0, 300.0, [0.90, 0.10, 0.10, 1.0]),
+            ),
+            (
+                6,
+                rect_node(360.0, 0.0, 140.0, 300.0, [0.10, 0.20, 0.90, 1.0]),
+            ),
+            (
+                7,
+                NodeData::Glass(Glass {
+                    rect: Rect {
+                        x: 310.0,
+                        y: 100.0,
+                        width: 100.0,
+                        height: 100.0,
+                    },
+                    radii: [16.0; 4],
+                    opacity: 1.0,
+                    contrast: Contrast::None,
+                    frost: 4,
+                    fade: 0.0,
+                    at_edge: [false; 4],
+                    behind_window: false,
+                }),
+            ),
+        ],
+    );
+    let info = behind
+        .session
+        .windows()
+        .into_iter()
+        .find(|w| w.app_id == "sidebar-snapshot")
+        .unwrap();
+
+    // Live rendering blurs red/blue desktop behind the sidebar.
+    let live = behind.session.screenshot();
+    assert!(
+        live.pixel(280, 250)[0] > live.pixel(280, 250)[2],
+        "live behind_window sidebar over red desktop should pick up red tint: {:02x?}",
+        live.pixel(280, 250)
+    );
+
+    // Snapshot::alone (used for minimize/unminimize Lamp and window screenshots)
+    // must skip behind_window glass so the sidebar stays 100% opaque over the floor.
+    let alone = behind.session.shot(Shot::WindowAlone(info.id));
+    let margin_x = (alone.width.cast_signed() - 500) / 2;
+    let margin_y = (alone.height.cast_signed() - 300) / 2;
+    let sidebar_x = (margin_x + 110) as usize;
+    let sidebar_y = (margin_y + 150) as usize;
+    let at = (sidebar_y * alone.width as usize + sidebar_x) * 4;
+    let sidebar_rgba = &alone.pixels[at..at + 4];
+    assert_eq!(
+        sidebar_rgba[3], 255,
+        "Snapshot::alone sidebar must remain 100% opaque (no behind_window transparency glitch): {sidebar_rgba:?}"
+    );
+    assert!(
+        sidebar_rgba[0] < 60 && sidebar_rgba[1] < 65 && sidebar_rgba[2] < 80,
+        "Snapshot::alone sidebar should show solid dark floor + fill, not warped red/blue: {sidebar_rgba:?}"
+    );
+
+    // Intra-window glass pill in the same Snapshot::alone must still blur internal red/blue content.
+    let seam_rgb = alone.pixel(margin_x + 360, margin_y + 150);
+    assert!(
+        seam_rgb[0] > 0x50 && seam_rgb[2] > 0x50,
+        "Snapshot::alone must preserve intra-window glass blur over internal content: {seam_rgb:02x?}"
+    );
+}
+
+#[test]
+fn unminimizing_behind_window_sidebar_fades_smoothly_from_solid_to_frosted() {
+    use meridian::settings::{Animations, MinimizeEffect};
+
+    let session = Session::configured(|config| {
+        config.output_size = Some(Size::from((800, 500)));
+        config.desktop.animations = Animations {
+            enabled: true,
+            speed: 0.25,
+            minimize: MinimizeEffect::Scale,
+            reduced: false,
+        };
+    });
+    let (_bg_client, bg) = session.open_window(
+        Solid::new("bright-red", 0xFF_0000)
+            .decorations(Decorations::Client)
+            .size(800, 500),
+    );
+    session.move_window(bg.id, 0, 0);
+
+    let mut win = Painted::window(session.connect(), "sidebar-unminimize", 0);
+    win.edit(&[
+        Edit::Size {
+            width: 500,
+            height: 300,
+        },
+        Edit::Node {
+            id: node_id(1),
+            node: NodeData::Group(meridian_canvas::Group::default()),
+        },
+        Edit::Node {
+            id: node_id(2),
+            node: rect_node(0.0, 0.0, 500.0, 300.0, [0.05, 0.08, 0.14, 1.0]),
+        },
+        Edit::Node {
+            id: node_id(3),
+            node: NodeData::Glass(Glass {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 220.0,
+                    height: 300.0,
+                },
+                radii: [0.0; 4],
+                opacity: 1.0,
+                contrast: Contrast::None,
+                frost: 4,
+                fade: 0.0,
+                at_edge: [true; 4],
+                behind_window: true,
+            }),
+        },
+        Edit::Node {
+            id: node_id(4),
+            node: rect_node(0.0, 0.0, 220.0, 300.0, [0.10, 0.12, 0.16, 0.50]),
+        },
+        Edit::Children {
+            group: node_id(1),
+            children: vec![node_id(2), node_id(3), node_id(4)],
+        },
+        Edit::Root(Some(node_id(1))),
+    ]);
+    let info = session
+        .windows()
+        .into_iter()
+        .find(|w| w.app_id == "sidebar-unminimize")
+        .unwrap();
+    session.move_window(info.id, 150, 100);
+    session.settle();
+
+    // Settled live sidebar over bright red desktop carries strong red bleed through 50% fill.
+    let live_red = session.screenshot().pixel(260, 250)[0];
+    assert!(
+        live_red > 110,
+        "settled behind_window sidebar should show red desktop bleed: {live_red}"
+    );
+
+    // Minimize, settle, then unminimize and verify sidebar finishes cleanly at live frosted state.
+    session.minimize(info.id, Switch::On);
+    session.settle();
+    session.minimize(info.id, Switch::Off);
+    // Re-minimize mid-fade and unminimize again to ensure clean cancellation and recovery.
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    session.minimize(info.id, Switch::On);
+    session.settle();
+    session.minimize(info.id, Switch::Off);
+    session.settle();
+    let recovered = session.screenshot().pixel(260, 250);
+    assert!(
+        recovered[0].abs_diff(live_red) <= 4,
+        "re-unminimized behind_window sidebar did not recover live frosted glass: got {recovered:?}, expected red~{live_red}"
+    );
+    drop(win);
 }

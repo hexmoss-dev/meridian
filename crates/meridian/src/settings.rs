@@ -65,8 +65,10 @@ pub struct Desktop {
     /// Floating app controls, scrolled headers, popovers, and interactive
     /// optical lenses use glass while `glass` is on.
     pub glass_apps: bool,
-    /// How clear glass is and how far its edges bend what is behind.
-    pub glass_optics: Optics,
+    /// How clear shell glass is and how far its edges bend what is behind.
+    pub shell_optics: Optics,
+    /// How clear in-app glass is and how far its edges bend what is behind.
+    pub app_optics: Optics,
     /// Applied to windows as they open, in order.
     pub window_rules: Vec<WindowRule>,
     pub night_light: NightLight,
