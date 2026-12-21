@@ -194,7 +194,7 @@ pub(crate) struct Fingers {
     modifiers: Modifiers,
     pub(crate) direct_consumed: bool,
     long_press_touch: Option<Finger>,
-    pace: f64,
+    pace: crate::draw::Pace,
 }
 
 type DirectClick = (NodeId, PointerButton, u8, Instant, (f32, f32));

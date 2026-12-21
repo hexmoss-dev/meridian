@@ -110,6 +110,11 @@ impl Look {
         } else {
             rendering.icon_theme.clone()
         };
+        let (clarity, refraction) = if choices.app && choices.glass_apps {
+            (choices.glass_apps_clarity, choices.glass_apps_refraction)
+        } else {
+            (choices.glass_clarity, choices.glass_refraction)
+        };
         Self {
             hinting: Hinting::parse(&rendering.hinting),
             icon_theme,
@@ -124,8 +129,8 @@ impl Look {
                 reduced: rendering.reduced_motion,
             },
             glass: [glass[0], glass[1], glass[2], 1.0],
-            clarity: choices.glass_clarity,
-            refraction: choices.glass_refraction,
+            clarity,
+            refraction,
             bend: meridian_renderer::glass::pane::Bend::outward_if(
                 choices.glass_refraction_outward,
             ),
@@ -1665,5 +1670,68 @@ mod tests {
             !canvas.defer_for_first_frame_icons(&canvas.model.borrow(), 120, after_deadline),
             "expired hold deadline must release first frame without stalling"
         );
+    }
+
+    #[test]
+    fn look_uses_app_glass_optics_when_app_glass_enabled_and_shell_optics_otherwise() {
+        let rendering = meridian_style::Rendering {
+            hinting: String::new(),
+            icon_theme: String::new(),
+            animations: true,
+            speed: 1.0,
+            reduced_motion: false,
+        };
+        let base = meridian_style::Choices {
+            glass: true,
+            glass_clarity: 0.72,
+            glass_refraction: 0.81,
+            glass_apps_clarity: 0.19,
+            glass_apps_refraction: 0.37,
+            ..meridian_style::Choices::default()
+        };
+
+        let app_on = meridian_style::Choices {
+            app: true,
+            glass_apps: true,
+            ..base
+        };
+        let app_style = meridian_style::Style::new(app_on);
+        let app_fill =
+            crate::view::widget::material::surface_glass(&app_style, meridian_style::Tier::Card)
+                .fill;
+        let app_look = Look::of(&rendering, app_fill, &app_on);
+        assert_eq!(app_look.clarity, 0.19);
+        assert_eq!(app_look.refraction, 0.37);
+        assert_eq!(
+            app_fill,
+            app_style.app_glass_surface(meridian_style::Tier::Card).fill
+        );
+        assert_eq!(app_look.glass, [app_fill[0], app_fill[1], app_fill[2], 1.0]);
+
+        let shell = meridian_style::Choices {
+            app: false,
+            glass_apps: true,
+            ..base
+        };
+        let shell_style = meridian_style::Style::new(shell);
+        let shell_fill =
+            crate::view::widget::material::surface_glass(&shell_style, meridian_style::Tier::Card)
+                .fill;
+        let shell_look = Look::of(&rendering, shell_fill, &shell);
+        assert_eq!(shell_look.clarity, 0.72);
+        assert_eq!(shell_look.refraction, 0.81);
+        assert_eq!(
+            shell_fill,
+            shell_style.glass(meridian_style::Tier::Card).fill
+        );
+
+        let app_off = meridian_style::Choices {
+            app: true,
+            glass_apps: false,
+            ..base
+        };
+        let app_off_look = Look::of(&rendering, [0.5; 4], &app_off);
+        assert_eq!(app_off_look.clarity, 0.72);
+        assert_eq!(app_off_look.refraction, 0.81);
     }
 }

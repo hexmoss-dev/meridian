@@ -222,14 +222,16 @@ impl<M> From<LevelBar<M>> for View<M> {
                     [round; 4]
                 })
                 .background(Paint::Foreground(1.0))
-                .animate(Spring::QUICK);
+                .animate(Spring::QUICK)
+                .key("normal");
             if louder {
                 parts.push(
                     empty()
                         .width_fraction(share(level))
                         .radius(round)
                         .background(paint::DESTRUCTIVE)
-                        .animate(Spring::QUICK),
+                        .animate(Spring::QUICK)
+                        .key("overdrive"),
                 );
             }
             parts.push(normal);
@@ -716,11 +718,12 @@ fn level_fill<M: 'static>(share: f32, louder: bool, height: f32) -> View<M> {
     } else {
         paint::ACCENT_SOFT
     };
-    let fill = empty()
+    let mut fill = empty()
         .width_fraction(share)
         .align(Align::Start, Align::Fill)
         .background(soft)
         .animate(Spring::QUICK);
+    fill.look_mut().held_instant = true;
     let lens_h = (height - 10.0).clamp(14.0, 28.0);
     let mut lens = empty()
         .min_size(22.0, lens_h)
@@ -819,12 +822,18 @@ fn track_and_knob<M: 'static>(
     let mut filled = Vec::new();
     if let Some(normal) = normal {
         if value > normal {
-            filled.extend(fill_to(value, paint::DESTRUCTIVE, (track, knob_size)));
+            filled.extend(fill_to(
+                value,
+                paint::DESTRUCTIVE,
+                (track, knob_size),
+                "overdrive",
+            ));
         }
         filled.extend(fill_to(
             value.min(normal),
             paint::ACCENT,
             (track, knob_size),
+            "accent",
         ));
     }
     let track_round = meridian_style::control_radius(track);
@@ -837,7 +846,8 @@ fn track_and_knob<M: 'static>(
                 .align(Align::Start, Align::Fill)
                 .radius(track_round)
                 .background(Paint::Color(LEVEL_LIGHT))
-                .animate(Spring::QUICK),
+                .animate(Spring::QUICK)
+                .key("level-light"),
         );
     }
     let track = overlay(filled)
@@ -858,14 +868,14 @@ fn track_and_knob<M: 'static>(
                 Scheme::Light => (KNOB_RING.0, 0.14),
                 Scheme::Dark => (KNOB_RING.1, 0.3),
             };
-            look.border = Some((1.0, [0.0, 0.0, 0.024, ring].into()));
+            look.border = Some((1.0, [0.0, 0.0, 0.0, ring].into()));
             look.held_lens = crate::lens::HeldLens::slider_thumb(style);
             if style.shadows_enabled {
                 look.box_shadow = Some(BoxShadow {
                     offset: Point { x: 0.0, y: 1.0 },
                     blur: 3.0,
                     spread: 0.0,
-                    color: [0.0, 0.0, 0.024, drop],
+                    color: [0.0, 0.0, 0.0, drop],
                     inset: false,
                 });
             }
@@ -906,7 +916,12 @@ const KNOB_RING: (f32, f32) = (0.2, 0.35);
 /// `share` of the way in `paint`: where the middle of its `knob` wide knob
 /// is then. The pieces do not overlap, so a fill that lets the track show
 /// through is even.
-fn fill_to<M>(share: f32, paint: Paint, (track, knob): (f32, f32)) -> [View<M>; 2] {
+fn fill_to<M>(
+    share: f32,
+    paint: Paint,
+    (track, knob): (f32, f32),
+    key: &'static str,
+) -> [View<M>; 2] {
     // The knob's middle travels between these from either end.
     let ends = knob / 2.0;
     let round = meridian_style::control_radius(track);
@@ -914,18 +929,21 @@ fn fill_to<M>(share: f32, paint: Paint, (track, knob): (f32, f32)) -> [View<M>; 
         .min_size(ends, 0.0)
         .align(Align::Start, Align::Fill)
         .radii([round, 0.0, 0.0, round])
-        .background(paint);
+        .background(paint)
+        .key((key, "start"));
     let mut fill = empty()
         .width_fraction(share)
         .align(Align::Start, Align::Fill)
         .background(paint)
         .animate(Spring::QUICK);
     fill.look_mut().held_instant = true;
-    let along = crate::overlay![fill].margin(Insets {
-        left: ends,
-        right: ends,
-        ..Insets::default()
-    });
+    let along = crate::overlay![fill]
+        .margin(Insets {
+            left: ends,
+            right: ends,
+            ..Insets::default()
+        })
+        .key((key, "fill"));
     [start, along.into()]
 }
 
@@ -1258,7 +1276,7 @@ pub(crate) fn signal(look: &mut Look, fill: Color, on: Color) {
 pub(crate) const SIGNAL_HOVER: f32 = 0.1;
 pub(crate) const SIGNAL_PRESSED: f32 = 0.15;
 
-fn mixed(color: Color, toward: Color, share: f32) -> Color {
+pub(crate) fn mixed(color: Color, toward: Color, share: f32) -> Color {
     let [red, green, blue, alpha] = color;
     let mix = |from: f32, to: f32| from + (to - from) * share;
     [
@@ -1320,7 +1338,7 @@ fn glass_for_token(token: meridian_style::Glass) -> Glass {
     Glass::frosted(token.frost, contrast)
 }
 
-fn over_glass_fill(base: Color, ink: Color, share: f32) -> Color {
+pub(crate) fn over_glass_fill(base: Color, ink: Color, share: f32) -> Color {
     let alpha = share + base[3] * (1.0 - share);
     if alpha <= 0.0 {
         return [0.0; 4];
@@ -1334,26 +1352,32 @@ fn over_glass_fill(base: Color, ink: Color, share: f32) -> Color {
     ]
 }
 
+pub(crate) fn app_glass_interaction_shares(scheme: Scheme) -> (f32, f32) {
+    match scheme {
+        Scheme::Dark => (0.08, 0.15),
+        Scheme::Light => (0.06, 0.12),
+    }
+}
+
 pub(crate) fn app_glass_plate(look: &mut Look, style: &Style) {
     let glass = style.app_glass_surface(Tier::Bar);
     look.glass = Some(glass_for_token(glass));
     look.fill = Some(glass.fill.into());
-    look.foreground = Some(glass.foreground.into());
+    look.foreground
+        .get_or_insert_with(|| glass.foreground.into());
     look.border = None;
     look.box_shadow = glass.depth.map(cast);
 }
 
 pub(crate) fn app_glass_interactive(look: &mut Look, style: &Style) {
     let glass = style.app_glass_surface(Tier::Bar);
-    let (hover, pressed) = match style.scheme {
-        Scheme::Dark => (0.08, 0.15),
-        Scheme::Light => (0.06, 0.12),
-    };
+    let (hover, pressed) = app_glass_interaction_shares(style.scheme);
     look.glass = Some(glass_for_token(glass));
     look.fill = Some(glass.fill.into());
     look.hovered = Some(over_glass_fill(glass.fill, glass.foreground, hover).into());
     look.pressed = Some(over_glass_fill(glass.fill, glass.foreground, pressed).into());
-    look.foreground = Some(glass.foreground.into());
+    look.foreground
+        .get_or_insert_with(|| glass.foreground.into());
     look.border = None;
     look.box_shadow = glass.depth.map(cast);
 }
@@ -1711,7 +1735,7 @@ mod tests {
     }
 
     #[test]
-    fn a_menu_floats_in_an_app_s_sidebar_shade_and_as_an_overlay_in_the_shell() {
+    fn a_menu_floats_as_an_overlay_in_both_apps_and_the_shell() {
         let fill_and_shadow = |style: &Style| {
             let edits = drawn_edits(empty::<()>().part(Tier::Menu).styled_in(style), 100.0, 40.0);
             let nodes = self::nodes(&edits);
@@ -1732,9 +1756,10 @@ mod tests {
             ..Choices::default()
         });
         assert!(!app.glass);
+        assert_eq!(app.floating.background, app.overlay.background);
         assert_eq!(
             fill_and_shadow(&app),
-            (Some(app.sidebar.background), Some(app.shadows.bar.blur))
+            (Some(app.floating.background), Some(app.shadows.bar.blur))
         );
         let shell = style(false);
         assert_eq!(
@@ -3597,5 +3622,249 @@ mod tests {
             "cancel must restore initial value 0.5: {:?}",
             told[1]
         );
+    }
+
+    #[test]
+    fn level_control_fill_tracks_drag_instantly_while_held() {
+        use meridian_canvas::Channel;
+
+        use crate::{
+            draw::{Ids, drawn_with},
+            tree::{Node, Place},
+        };
+
+        let styled = app_style(true, Scheme::Dark);
+        let build = |value: f32| {
+            super::level(
+                (empty(), "Volume".to_owned()),
+                (value, 1.0),
+                40.0,
+                |v, h| (v, h),
+            )
+            .min_size(200.0, 40.0)
+            .styled_in(&styled)
+        };
+        let area = Place {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 40.0,
+        };
+        let mut root = Node::new(build(0.4));
+        let mut typesetter = meridian_text::Typesetter::default();
+        let mut ids = Ids::default();
+        let mut gone = Vec::new();
+        let mut edits = Vec::new();
+        root.allocate(area, &mut typesetter);
+        drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+
+        // Held drag moves fill immediately without lagging on a Bounds spring.
+        root.children[0].touched.held = true;
+        root.update(build(0.75), &mut gone);
+        root.allocate(area, &mut typesetter);
+        edits.clear();
+        drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+        assert!(
+            !edits
+                .iter()
+                .any(|e| matches!(e, Edit::Animate(a) if a.channel == Channel::Bounds)),
+            "held level fill must snap immediately without Bounds animation: {edits:?}"
+        );
+
+        // Programmatic update while not held keeps smooth Bounds animation.
+        root.children[0].touched.held = false;
+        root.update(build(0.25), &mut gone);
+        root.allocate(area, &mut typesetter);
+        edits.clear();
+        drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+        assert!(
+            edits
+                .iter()
+                .any(|e| matches!(e, Edit::Animate(a) if a.channel == Channel::Bounds)),
+            "unheld level update should animate fill bounds"
+        );
+    }
+
+    #[test]
+    fn overdrive_slider_and_level_bar_preserve_normal_fill_identity_across_unity() {
+        use crate::{
+            draw::{Ids, drawn_with},
+            tree::{Node, Place},
+            view::Key,
+        };
+
+        fn keyed_id<M>(node: &Node<M>, key: Key) -> Option<meridian_canvas::NodeId> {
+            if node.key == Some(key) {
+                return node.sent.group.as_ref().map(|(id, _)| *id);
+            }
+            node.children.iter().find_map(|child| keyed_id(child, key))
+        }
+
+        let styled = app_style(false, Scheme::Dark);
+        let area = Place {
+            x: 0.0,
+            y: 0.0,
+            width: 240.0,
+            height: 40.0,
+        };
+        let mut typesetter = meridian_text::Typesetter::default();
+        let mut ids = Ids::default();
+        let mut gone = Vec::new();
+        let mut edits = Vec::new();
+
+        let mut bar = Node::new(View::from(super::level_bar::<()>(0.8, 1.5)).styled_in(&styled));
+        bar.allocate(area, &mut typesetter);
+        drawn_with(&mut bar, &mut typesetter, &mut ids, &mut edits);
+        let normal_before = keyed_id(&bar, Key::of("normal")).expect("level_bar normal fill");
+        bar.update(
+            View::from(super::level_bar::<()>(1.2, 1.5)).styled_in(&styled),
+            &mut gone,
+        );
+        bar.allocate(area, &mut typesetter);
+        edits.clear();
+        drawn_with(&mut bar, &mut typesetter, &mut ids, &mut edits);
+        assert_eq!(
+            keyed_id(&bar, Key::of("normal")),
+            Some(normal_before),
+            "level_bar normal fill must keep its NodeId when overdrive mounts"
+        );
+        assert!(keyed_id(&bar, Key::of("overdrive")).is_some());
+
+        let mut slider =
+            Node::new(super::volume_slider(0.8, 1.5, 0.3, |_, _| ()).styled_in(&styled));
+        slider.allocate(area, &mut typesetter);
+        edits.clear();
+        drawn_with(&mut slider, &mut typesetter, &mut ids, &mut edits);
+        let accent_before =
+            keyed_id(&slider, Key::of(("accent", "fill"))).expect("slider accent fill");
+        slider.update(
+            super::volume_slider(1.2, 1.5, 0.3, |_, _| ()).styled_in(&styled),
+            &mut gone,
+        );
+        slider.allocate(area, &mut typesetter);
+        edits.clear();
+        drawn_with(&mut slider, &mut typesetter, &mut ids, &mut edits);
+        assert_eq!(
+            keyed_id(&slider, Key::of(("accent", "fill"))),
+            Some(accent_before),
+            "volume_slider accent fill must keep its NodeId when overdrive mounts"
+        );
+        assert!(keyed_id(&slider, Key::of(("overdrive", "fill"))).is_some());
+    }
+
+    #[test]
+    fn app_glass_surfaces_preserve_custom_foreground_and_destructive_dialog_ink() {
+        use crate::{
+            Answer,
+            draw::{Ids, drawn_with},
+            tree::{Node, Place},
+            view::Look,
+        };
+
+        let red = [0.9, 0.1, 0.1, 1.0];
+        let narrow = Place {
+            x: 0.0,
+            y: 0.0,
+            width: 360.0,
+            height: 480.0,
+        };
+        for scheme in [Scheme::Light, Scheme::Dark] {
+            let glass = app_style(true, scheme);
+
+            let mut plate = Look {
+                foreground: Some(red.into()),
+                ..Look::default()
+            };
+            super::app_glass_plate(&mut plate, &glass);
+            assert_eq!(plate.foreground, Some(red.into()));
+
+            let mut interactive = Look {
+                foreground: Some(red.into()),
+                ..Look::default()
+            };
+            super::app_glass_interactive(&mut interactive, &glass);
+            assert_eq!(interactive.foreground, Some(red.into()));
+
+            let mut default_interactive = Look::default();
+            super::app_glass_interactive(&mut default_interactive, &glass);
+            assert_eq!(
+                default_interactive.foreground,
+                Some(glass.app_glass_surface(Tier::Bar).foreground.into())
+            );
+
+            // Stacked narrow Alert and FormDialog keep destructive red text ink.
+            let mut typesetter = meridian_text::Typesetter::default();
+            for (kind, view) in [
+                (
+                    "Alert",
+                    View::<u8>::from(
+                        crate::alert("Delete Item?")
+                            .answer("Cancel", Answer::Plain, 0)
+                            .answer("Delete", Answer::Destructive, 1)
+                            .no_scrim(),
+                    ),
+                ),
+                (
+                    "FormDialog",
+                    View::<u8>::from(
+                        crate::form_dialog("Delete Account", empty())
+                            .cancel("Cancel", 0)
+                            .destructive_confirm("Delete", Some(1))
+                            .no_scrim(),
+                    ),
+                ),
+            ] {
+                let mut root = Node::new(view.styled_in(&glass));
+                root.allocate_root(narrow, &mut typesetter);
+                let mut edits = Vec::new();
+                drawn_with(&mut root, &mut typesetter, &mut Ids::default(), &mut edits);
+                assert!(
+                    nodes(&edits).iter().any(|node| matches!(
+                        node,
+                        NodeData::Text(text) if text.color == glass.destructive.color
+                    )),
+                    "{scheme:?}: stacked {kind} destructive button must keep destructive.color ink"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn slider_knob_ring_and_shadow_are_pure_neutral_in_light_and_dark() {
+        for scheme in [Scheme::Light, Scheme::Dark] {
+            let style = Style::new(Choices {
+                scheme,
+                shadows: true,
+                ..Choices::default()
+            });
+            let view = super::slider(0.5, |_, _| ()).styled_in(&style);
+            let root = crate::draw::drawn_in_style(view, &style, 280.0, 40.0);
+            let mut knobs = Vec::new();
+            collect_styled_knobs(&root, &mut knobs);
+            assert!(!knobs.is_empty(), "{scheme:?}: expected slider knob node");
+            for (border, shadow) in knobs {
+                assert_eq!(
+                    &border[..3],
+                    &[0.0, 0.0, 0.0],
+                    "{scheme:?}: slider knob border must be pure neutral: {border:?}"
+                );
+                assert_eq!(
+                    &shadow[..3],
+                    &[0.0, 0.0, 0.0],
+                    "{scheme:?}: slider knob shadow must be pure neutral: {shadow:?}"
+                );
+            }
+        }
+    }
+
+    fn collect_styled_knobs<M>(node: &crate::tree::Node<M>, found: &mut Vec<([f32; 4], [f32; 4])>) {
+        if let (Some((_, crate::view::Paint::Color(border))), Some(shadow)) =
+            (node.look.border, node.look.box_shadow)
+        {
+            found.push((border, shadow.color));
+        }
+        for child in &node.children {
+            collect_styled_knobs(child, found);
+        }
     }
 }

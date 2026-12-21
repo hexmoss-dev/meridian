@@ -628,6 +628,56 @@ fn a_list_let_go_of_moving_flies_on_and_a_finger_stops_it() {
 }
 
 #[test]
+fn touch_swipe_stops_at_lift_off_under_reduced_motion_and_keeps_physical_decay_across_speeds() {
+    for pace in [
+        crate::draw::Pace {
+            speed: 1.0,
+            reduced: true,
+        },
+        crate::draw::Pace {
+            speed: f64::INFINITY,
+            reduced: false,
+        },
+    ] {
+        let mut surface = Surface::new(list());
+        surface.fingers.set_pace(pace);
+        surface.take(&down(50.0, 90.0));
+        surface.take(&moved(50.0, 80.0));
+        surface.now += std::time::Duration::from_millis(50);
+        surface.take(&moved(50.0, 30.0));
+        surface.take(&UP);
+        let (at, gliding) = offset(&surface);
+        assert!(
+            !gliding && (at - 50.0).abs() < 0.01,
+            "pace={pace:?}: lift-off must stop at 50.0 without teleporting, got ({at}, {gliding})"
+        );
+    }
+
+    // Physical 1.0x wall-clock Decay keeps identical coast position at 0.5x, 1.0x, and 2.0x speed.
+    let sample_at = |speed: f64| {
+        let mut surface = Surface::new(list());
+        surface.fingers.set_pace(crate::draw::Pace {
+            speed,
+            reduced: false,
+        });
+        surface.take(&down(50.0, 90.0));
+        surface.take(&moved(50.0, 80.0));
+        surface.now += std::time::Duration::from_millis(50);
+        surface.take(&moved(50.0, 30.0));
+        surface.take(&UP);
+        surface.now += std::time::Duration::from_millis(100);
+        surface.take(&down(50.0, 50.0));
+        offset(&surface).0
+    };
+    let at_1x = sample_at(1.0);
+    let at_half = sample_at(0.5);
+    let at_double = sample_at(2.0);
+    assert!(at_1x > 50.0 && at_1x < 300.0);
+    assert!((at_half - at_1x).abs() < 1e-3, "{at_half} vs {at_1x}");
+    assert!((at_double - at_1x).abs() < 1e-3, "{at_double} vs {at_1x}");
+}
+
+#[test]
 fn a_view_taking_a_drag_says_the_action_it_would_have_and_hears_the_one_chosen() {
     let taking = || {
         empty()

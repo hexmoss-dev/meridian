@@ -269,6 +269,7 @@ fn build_popover<M: 'static>(picker: &FontPickerRow<M>, default_label: &str) -> 
     let mut filter = search_entry(&picker.search, tr!("search-font-name"), move |text| {
         on_search(text)
     })
+    .on_glass()
     .autofocus()
     .key("search");
     if let Some(first) = first_match {
@@ -585,5 +586,47 @@ mod tests {
         assert!(driver.shows("Manrope"));
         assert!(driver.shows("JetBrains Mono"));
         assert!(driver.shows("The quick brown fox"));
+    }
+
+    #[test]
+    fn font_picker_popover_search_entry_avoids_nested_app_glass() {
+        use meridian_style::{Choices, Style};
+
+        fn keyed<M>(
+            node: &crate::tree::Node<M>,
+            target: crate::view::Key,
+        ) -> Option<&crate::tree::Node<M>> {
+            if node.key == Some(target) {
+                return Some(node);
+            }
+            node.children.iter().find_map(|child| keyed(child, target))
+        }
+
+        let app_on = Style::new(Choices {
+            app: true,
+            glass: true,
+            glass_apps: true,
+            shadows: true,
+            ..Choices::default()
+        });
+        let picker = font_picker_row(
+            "Editor Font",
+            None,
+            "",
+            PickerMsg::Search,
+            PickerMsg::Select,
+        )
+        .families(sample_catalog());
+        let popup = super::build_popover(&picker, "Use System Default");
+        let root = crate::draw::drawn_in_style(popup, &app_on, 320.0, 400.0);
+        assert!(
+            root.look.glass.is_some(),
+            "font picker menu card uses glass"
+        );
+        let search = keyed(&root, crate::view::Key::of("search")).expect("popover search entry");
+        assert!(
+            search.look.glass.is_none() && search.look.box_shadow.is_none(),
+            "font picker search entry inside glass popover must not nest glass or drop shadow"
+        );
     }
 }

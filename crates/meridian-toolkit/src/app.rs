@@ -630,7 +630,7 @@ struct Runtime<C: Component> {
     applied_choices: Cell<meridian_style::Choices>,
     style: Cell<Style>,
     clock_24h: Cell<bool>,
-    motion_pace: Cell<f64>,
+    motion_pace: Cell<crate::draw::Pace>,
     /// Whether the session's choices changed since the style was made.
     restyled: Cell<bool>,
     scheduled: Cell<bool>,
@@ -813,6 +813,7 @@ impl<M: 'static> Carrying<M> {
             shows: self.carried_window.is_none(),
             track_arrivals: !self.lifting.settled,
             snap_layout: std::mem::take(&mut self.snap_next_draw),
+            snap_on_resize: true,
         };
         self.drawn.draw(
             on,
@@ -1174,7 +1175,7 @@ impl<C: Component + 'static> Running<C> {
                 applied_choices: Cell::new(applied_choices),
                 style: Cell::new(Style::new(applied_choices)),
                 clock_24h: Cell::new(clock_24h),
-                motion_pace: Cell::new(1.0),
+                motion_pace: Cell::new(crate::draw::Pace::default()),
                 // The session's fonts are taken as it first draws.
                 restyled: Cell::new(true),
                 session,
@@ -1274,6 +1275,7 @@ struct On<'a> {
     shows: bool,
     track_arrivals: bool,
     snap_layout: bool,
+    snap_on_resize: bool,
 }
 
 impl<M> crate::meridian::LayerEvents<M> for Surface<M> {

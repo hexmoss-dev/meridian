@@ -629,8 +629,8 @@ fn inline_subtitle_pill_shrinks_subtitle_first_and_clamps_pill_height() {
     assert!((wide_pill.place.height - navigation::capsule_height()).abs() < 0.5);
 
     // Constrain window width so title + subtitle cannot both fit at natural width,
-    // while title alone still fits comfortably.
-    let narrow = lay_out_at_text_scale(build(&win).into_root(), 380.0, 400.0, 1.0);
+    // while title alone still fits comfortably beside the default window buttons.
+    let narrow = lay_out_at_text_scale(build(&win).into_root(), 430.0, 400.0, 1.0);
     let (narrow_pill, _, _) = find_key(&narrow, Key::of("title")).expect("narrow title pill");
     let narrow_row = &narrow_pill.children[0];
     let narrow_title_w = narrow_row.children[0].place.width;

@@ -82,12 +82,8 @@ pub(super) fn schedule<C: Component + 'static>(running: &Rc<Runtime<C>>) {
     });
 }
 
-fn motion_pace(rendering: &meridian_style::Rendering) -> f64 {
-    if !rendering.animations || rendering.reduced_motion {
-        f64::INFINITY
-    } else {
-        rendering.speed
-    }
+fn motion_pace(rendering: &meridian_style::Rendering) -> crate::draw::Pace {
+    crate::draw::Pace::from_rendering(rendering)
 }
 
 impl<C: Component + 'static> Runtime<C> {
@@ -110,9 +106,11 @@ impl<C: Component + 'static> Runtime<C> {
         if style_changed || refresh_session {
             let rendering = self.session.rendering();
             self.motion_pace.set(motion_pace(&rendering));
+            let style = self.style.get();
             self.display.follow_rendering(
                 &rendering,
-                self.style.get().glass(meridian_style::Tier::Card).fill,
+                crate::view::widget::material::surface_glass(&style, meridian_style::Tier::Card)
+                    .fill,
                 &choices,
             );
         }
@@ -624,7 +622,7 @@ impl<C: Component + 'static> Runtime<C> {
         more: bool,
         messages: &mut Vec<C::Message>,
     ) {
-        let reduced_motion = self.motion_pace.get().is_infinite();
+        let reduced_motion = self.motion_pace.get().snaps_spatial();
         for (lift, origin) in lifts {
             match Carrying::lift(
                 &self.display,
@@ -1041,21 +1039,31 @@ mod tests {
             speed: 1.5,
             reduced_motion: false,
         };
-        assert!((super::motion_pace(&base) - 1.5).abs() < f64::EPSILON);
-        assert!(
-            super::motion_pace(&Rendering {
-                animations: false,
-                ..base.clone()
-            })
-            .is_infinite()
-        );
-        assert!(
-            super::motion_pace(&Rendering {
-                reduced_motion: true,
-                ..base
-            })
-            .is_infinite()
-        );
+        let normal = super::motion_pace(&base);
+        assert!((normal.speed - 1.5).abs() < f64::EPSILON);
+        assert!(!normal.reduced);
+
+        let disabled = super::motion_pace(&Rendering {
+            animations: false,
+            ..base.clone()
+        });
+        assert!(disabled.speed.is_infinite());
+        assert!(!disabled.reduced);
+
+        let reduced = super::motion_pace(&Rendering {
+            reduced_motion: true,
+            ..base.clone()
+        });
+        assert!((reduced.speed - 1.5).abs() < f64::EPSILON);
+        assert!(reduced.reduced);
+
+        let both = super::motion_pace(&Rendering {
+            animations: false,
+            reduced_motion: true,
+            ..base
+        });
+        assert!(both.speed.is_infinite());
+        assert!(both.reduced);
     }
 
     #[cfg(feature = "own-drawing")]

@@ -55,6 +55,9 @@ impl Drawing<'_> {
         }
         let cookie = self.ids.cookie();
         glide.cookie = Some(cookie);
+        if glide.pace <= 0.0 {
+            glide.pace = self.mode.pace.spatial_pace();
+        }
         for departing in &mut content.departing {
             if departing.slide_out && departing.cookie.is_none() {
                 departing.cookie = Some(cookie);

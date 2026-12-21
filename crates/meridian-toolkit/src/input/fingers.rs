@@ -30,12 +30,12 @@ use crate::{
 };
 
 impl Fingers {
-    pub(crate) fn set_pace(&mut self, pace: f64) {
+    pub(crate) fn set_pace(&mut self, pace: crate::draw::Pace) {
         self.pace = pace;
     }
 
-    pub(crate) fn motion_pace(&self) -> f64 {
-        if self.pace > 0.0 { self.pace } else { 1.0 }
+    pub(crate) fn motion_pace(&self) -> crate::draw::Pace {
+        self.pace
     }
 
     pub(crate) fn cursor<M>(&self, root: &Node<M>) -> Option<Cursor> {
@@ -310,7 +310,7 @@ impl Fingers {
             .into_iter()
             .partition(|press| matches!(press.held, Held::InBarDrag { .. }));
         self.presses = kept;
-        let pace = self.motion_pace();
+        let pace = self.motion_pace().spatial_pace();
         for press in cancelled {
             ended(root, &press, true, times, pace, told, &mut self.felt);
         }
@@ -367,7 +367,7 @@ impl Fingers {
             .into_iter()
             .partition(|press| press.by == Finger::Pointer);
         self.presses = kept;
-        let pace = self.motion_pace();
+        let pace = self.motion_pace().spatial_pace();
         for press in lost {
             ended(root, &press, true, (at, now), pace, told, &mut self.felt);
         }
@@ -391,7 +391,7 @@ impl Fingers {
             .into_iter()
             .partition(|press| press.by != Finger::Pointer);
         self.presses = kept;
-        let pace = self.motion_pace();
+        let pace = self.motion_pace().spatial_pace();
         for press in cancelled {
             ended(root, &press, true, (at, now), pace, told, &mut self.felt);
         }
@@ -484,7 +484,7 @@ impl Fingers {
         self.ask_of_window(root, &press, now);
         self.double_tap(root, &press, at, told);
         self.double_click(root, &press, at, told);
-        let pace = self.motion_pace();
+        let pace = self.motion_pace().spatial_pace();
         let pressed = ended(root, &press, false, (at, now), pace, told, &mut self.felt);
         self.pressed.add(pressed);
     }
@@ -824,7 +824,7 @@ impl Fingers {
             notches,
             across,
             now,
-            self.motion_pace(),
+            self.motion_pace().spatial_pace(),
         );
         self.track_wheeled_pages(root, paged, at, now);
     }
@@ -866,7 +866,13 @@ impl Fingers {
 
     fn let_go_of_pages<M>(&mut self, root: &mut Node<M>, at: Instant, now: Instant) {
         if let Some((id, recent)) = self.wheeled.take() {
-            rest(root, id, speed(&recent, at), now, self.motion_pace());
+            rest(
+                root,
+                id,
+                speed(&recent, at),
+                now,
+                self.motion_pace().spatial_pace(),
+            );
         }
     }
 

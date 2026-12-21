@@ -1646,6 +1646,73 @@ fn code_editor_touch_pan_fling_and_touch_down_glide_cancellation() {
 }
 
 #[test]
+fn code_editor_touch_fling_stops_at_lift_off_under_reduced_motion() {
+    let doc = (0..120)
+        .map(|i| format!("line {i:03} {}", "wide_content_".repeat(12)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let handle = CodeEditorHandle::from_str(&doc);
+    let style = Style::new(Choices::default());
+    let mut root = drawn_in_style(
+        code_editor::<()>(&handle).word_wrap(false),
+        &style,
+        360.0,
+        220.0,
+    );
+    let mut fingers = Fingers::default();
+    fingers.set_pace(crate::draw::Pace {
+        speed: 1.0,
+        reduced: true,
+    });
+    let finger = crate::view::Finger::Touch(1);
+    let mut t = Instant::now();
+    let mut told = Vec::new();
+    let mut lifts = Vec::new();
+    fingers.take(
+        &mut root,
+        &Input::Down {
+            by: finger,
+            x: 160.0,
+            y: 180.0,
+            keys: Modifiers::default(),
+        },
+        t,
+        t,
+        &mut told,
+        &mut lifts,
+    );
+    for step in 1..=3 {
+        t += Duration::from_millis(10);
+        fingers.take(
+            &mut root,
+            &Input::Moved {
+                by: finger,
+                x: 160.0,
+                y: 180.0 - step as f32 * 30.0,
+            },
+            t,
+            t,
+            &mut told,
+            &mut lifts,
+        );
+    }
+    let after_pan = handle.scroll_offset();
+    assert!(after_pan.1 > 40.0, "touch pan moved editor: {after_pan:?}");
+    t += Duration::from_millis(5);
+    fingers.take(
+        &mut root,
+        &Input::Up { by: finger },
+        t,
+        t,
+        &mut told,
+        &mut lifts,
+    );
+    let wake = fingers.tick(&mut root, t + Duration::from_millis(50), &mut told);
+    assert!(wake.is_none(), "reduced motion must not start a code fling");
+    assert_eq!(handle.scroll_offset(), after_pan);
+}
+
+#[test]
 fn code_editor_scrollbar_drag_track_click_widening_cursor_and_no_caret_corrupt() {
     use crate::testing::Driver;
 

@@ -12,11 +12,13 @@ use crate::{
 pub(crate) struct DrawnFrom {
     place: Place,
     touched: Touched,
+    raw_touched: Touched,
     foreground: Color,
     link: Color,
     recolor: Option<Spring>,
     held: bool,
     hover_revealed: bool,
+    reduced_motion: bool,
     cut_spring: Option<Spring>,
     stuck: Option<meridian_canvas::Sticky>,
     slide: Option<Slide>,
@@ -34,6 +36,7 @@ impl DrawnFrom {
         recolor: Option<Spring>,
         held: bool,
         hover_revealed: bool,
+        reduced_motion: bool,
     ) -> Self {
         let mut place = node.place;
         if width_free_label(node) {
@@ -42,11 +45,13 @@ impl DrawnFrom {
         Self {
             place,
             touched: touched(node),
+            raw_touched: node.touched,
             foreground,
             link,
             recolor,
             held,
             hover_revealed,
+            reduced_motion,
             cut_spring: node.cut_spring,
             stuck: node.stuck,
             slide: node.slide,
@@ -98,6 +103,7 @@ pub(super) fn group_of<M>(
     whole: Rect,
     keep_pivot: bool,
     hover_revealed: bool,
+    reduced_motion: bool,
 ) -> NodeData {
     let look = &node.look;
     let sunk = if look.sinks && node.touched.pressed {
@@ -105,7 +111,7 @@ pub(super) fn group_of<M>(
     } else {
         1.0
     };
-    let (scale_x, scale_y) = crate::lens::effective_scale(node, sunk);
+    let (scale_x, scale_y) = crate::lens::effective_scale(node, sunk, reduced_motion);
     let (translation, scale) =
         posed_xy(look, node.place, node.touched.lens_drag_x, scale_x, scale_y);
     let hidden_until_hover = look.reveal_on_hover && !hover_revealed;

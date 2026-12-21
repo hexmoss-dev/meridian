@@ -911,3 +911,87 @@ fn rounded_clipped_glass_casts_glass_outside_cut_group_without_shadow() {
         "square clipped glass should stay in its own group without an extra cut layer"
     );
 }
+
+#[test]
+fn snap_color_commits_recolor_animated_fill_border_text_and_fade_out_atomically() {
+    let dark_fill = [0.15, 0.15, 0.15, 1.0];
+    let dark_border = [0.3, 0.3, 0.3, 1.0];
+    let dark_text = [0.95, 0.95, 0.95, 1.0];
+    let light_fill = [0.95, 0.95, 0.95, 1.0];
+    let light_border = [0.8, 0.8, 0.8, 1.0];
+    let light_text = [0.1, 0.1, 0.1, 1.0];
+
+    let make = |fill: Option<Color>, border: Color, text: Color| -> View<()> {
+        let mut card = crate::overlay![label("Tone").foreground(text).key("text")]
+            .min_size(120.0, 40.0)
+            .border(1.0, border)
+            .color_transition(Spring::QUICK)
+            .animate(Spring::QUICK)
+            .key("card");
+        if let Some(bg) = fill {
+            card = card.background(bg);
+        }
+        card.into()
+    };
+
+    let mut canvas = Canvas::new(make(Some(dark_fill), dark_border, dark_text));
+    let _ = canvas.draw(None);
+
+    // Without snap_color, a color change glides via Channel::Color.
+    let gliding = canvas.draw(Some(make(Some(light_fill), light_border, light_text)));
+    assert!(
+        gliding
+            .iter()
+            .any(|e| matches!(e, Edit::Animate(a) if a.channel == Channel::Color)),
+        "normal color change glides Channel::Color"
+    );
+
+    // With snap_color, fill, border, and child text update via Edit::Node with zero Channel::Color animations.
+    canvas.mode.snap_color = true;
+    let snapped = canvas.draw(Some(make(Some(dark_fill), dark_border, dark_text)));
+    assert!(
+        !snapped
+            .iter()
+            .any(|e| matches!(e, Edit::Animate(a) if a.channel == Channel::Color)),
+        "snap_color must not emit Channel::Color animations: {snapped:?}"
+    );
+    assert!(
+        snapped.iter().any(|e| matches!(
+            e,
+            Edit::Node {
+                node: NodeData::Rectangle(rect),
+                ..
+            } if rect.color == dark_fill
+                && rect.border == Some(meridian_canvas::Border { width: 1.0, color: dark_border })
+        )),
+        "snap_color updates rectangle fill and border together in one Edit::Node: {snapped:?}"
+    );
+    assert!(
+        snapped.iter().any(|e| matches!(
+            e,
+            Edit::Node {
+                node: NodeData::Text(text),
+                ..
+            } if text.color == dark_text
+        )),
+        "snap_color updates child text color via Edit::Node: {snapped:?}"
+    );
+
+    // Removing the background under snap_color destroys it immediately instead of fading out in the old tone.
+    let removed = canvas.draw(Some(
+        empty()
+            .min_size(120.0, 40.0)
+            .color_transition(Spring::QUICK)
+            .key("card"),
+    ));
+    assert!(
+        !removed
+            .iter()
+            .any(|e| matches!(e, Edit::Animate(a) if a.channel == Channel::Color)),
+        "snap_color must not fade out removed backgrounds: {removed:?}"
+    );
+    assert!(
+        removed.iter().any(|e| matches!(e, Edit::Destroy(_))),
+        "snap_color destroys removed background immediately: {removed:?}"
+    );
+}

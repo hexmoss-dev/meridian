@@ -33,7 +33,7 @@ use crate::{
 };
 
 impl Drawn {
-    pub(super) fn set_pace(&mut self, pace: f64) {
+    pub(super) fn set_pace(&mut self, pace: crate::draw::Pace) {
         self.fingers.set_pace(pace);
         for popup in &mut self.popups {
             popup.drawn.set_pace(pace);
@@ -947,7 +947,7 @@ impl Drawn {
             self.keys = KeysHeld::Drawn;
         }
         self.prepare_frame(&on, root, display, typesetter);
-        let resized = self.size.is_some_and(|was| was != on.size);
+        let resized = on.snap_on_resize && self.size.is_some_and(|was| was != on.size);
         let mut edits = Vec::new();
         if self.size != Some(on.size) {
             edits.push(Edit::Size { width, height });
@@ -957,7 +957,9 @@ impl Drawn {
             let mut fonts = display.shared().fonts.borrow_mut();
             let mut pictures = display.shared().pictures.borrow_mut();
             let mut asking = self.pictures.ask_more(&mut pictures);
-            let scheme_changed = self.style.is_some_and(|was| was.scheme != style.scheme);
+            let prev_style = self.style.replace(*style);
+            let scheme_changed = prev_style.is_some_and(|was| was.scheme != style.scheme);
+            let style_changed = prev_style.is_some_and(|was| was != *style);
             let mut drawing = Drawing {
                 typesetter: &mut *typesetter,
                 fonts: &mut *fonts,
@@ -975,16 +977,17 @@ impl Drawn {
                 parent_fade: None,
                 held: false,
                 hover_revealed: false,
-                afresh: self.style.replace(*style) != Some(*style),
+                afresh: prev_style != Some(*style),
                 leaving: if scheme_changed || resized {
                     crate::draw::Leaving::Canceled
                 } else {
                     crate::draw::Leaving::Allowed
                 },
                 mode: DrawMode {
-                    reduced_motion: self.fingers.motion_pace().is_infinite(),
+                    pace: self.fingers.motion_pace(),
                     track_arrivals: on.track_arrivals,
                     snap_layout: on.snap_layout || resized,
+                    snap_color: style_changed,
                 },
                 scale: on.surface.scale(),
                 now: Instant::now(),
@@ -1216,6 +1219,7 @@ impl Drawn {
             touch_placed,
         );
         opened.drawn.pictures = preloaded;
+        opened.drawn.set_pace(self.fingers.motion_pace());
         self.popups.push(opened);
         (self.popups.last_mut().expect("just pushed"), placement)
     }
@@ -1273,6 +1277,7 @@ impl Drawn {
             shows: true,
             track_arrivals: false,
             snap_layout: false,
+            snap_on_resize: false,
         };
         popup.drawn.draw(
             on,
@@ -2806,6 +2811,7 @@ mod submenu_tests {
                 shows,
                 track_arrivals: false,
                 snap_layout: false,
+                snap_on_resize: true,
             };
             let _ = drawn.draw(
                 on,
@@ -2913,6 +2919,7 @@ mod submenu_tests {
             shows: true,
             track_arrivals: false,
             snap_layout: false,
+            snap_on_resize: true,
         };
         let _ = drawn.draw(
             on,
@@ -2998,6 +3005,7 @@ mod submenu_tests {
             shows: true,
             track_arrivals: false,
             snap_layout: false,
+            snap_on_resize: true,
         };
         let _ = drawn.draw(
             on,
@@ -3102,6 +3110,7 @@ mod submenu_tests {
             shows: true,
             track_arrivals: false,
             snap_layout: false,
+            snap_on_resize: true,
         };
         let _ = drawn.draw(
             on,
@@ -3141,6 +3150,22 @@ mod submenu_tests {
     struct RecordingShowing {
         surface: wayland_client::protocol::wl_surface::WlSurface,
         edits: std::cell::RefCell<Vec<meridian_canvas::Edit>>,
+    }
+
+    impl RecordingShowing {
+        fn new(display: &crate::display::Display) -> Self {
+            let surface = {
+                let shared = display.shared();
+                shared.globals.compositor.create_surface(
+                    &shared.handle,
+                    std::sync::Arc::new(std::sync::Mutex::new(crate::surface::Told::default())),
+                )
+            };
+            Self {
+                surface,
+                edits: std::cell::RefCell::new(Vec::new()),
+            }
+        }
     }
 
     impl crate::surface::Showing for RecordingShowing {
@@ -3237,23 +3262,14 @@ mod submenu_tests {
             win: &crate::app_window::AppWindow,
             push: &std::rc::Rc<dyn Fn(crate::app_window::AppWindowMessage)>,
         ) -> Self {
-            let surface = {
-                let shared = display.shared();
-                shared.globals.compositor.create_surface(
-                    &shared.handle,
-                    std::sync::Arc::new(std::sync::Mutex::new(crate::surface::Told::default())),
-                )
-            };
+            let showing = RecordingShowing::new(&display);
             let style = meridian_style::Style::new(meridian_style::Choices::default());
             let root = crate::tree::Node::new(build_resize_motion_root(win, push, &style, true));
             Self {
                 drawn: crate::app::Drawn::default(),
                 root,
                 gone: Vec::new(),
-                showing: RecordingShowing {
-                    surface,
-                    edits: std::cell::RefCell::new(Vec::new()),
-                },
+                showing,
                 display,
                 typesetter: meridian_text::Typesetter::default(),
                 style,
@@ -3284,6 +3300,7 @@ mod submenu_tests {
                 shows: true,
                 track_arrivals: false,
                 snap_layout: false,
+                snap_on_resize: true,
             };
             let _ = self.drawn.draw(
                 on,
@@ -3521,5 +3538,285 @@ mod submenu_tests {
                 "tooltip must emit zero glass when app_glass() is OFF ({scheme:?})"
             );
         }
+    }
+
+    #[test]
+    fn ensure_popup_inherits_parent_motion_pace_before_first_draw() {
+        use meridian_style::{Choices, Style};
+        use meridian_text::Typesetter;
+
+        use crate::{
+            app::{Drawn, drawn::DrawContext},
+            display::Display,
+            surface::{Parent, WindowOptions, WindowSurface},
+        };
+
+        let _loop = meridian_loop::Loop::new().expect("loop");
+        let (client, _grabs, server) = spawn_popup_stub_server();
+        let display = Display::from_socket(client).expect("display");
+        let window = WindowSurface::new(&display, &WindowOptions::default(), (0, 0), (0, 0), None);
+        let style = Style::new(Choices::default());
+        let mut typesetter = Typesetter::default();
+
+        for (slot, pace) in [
+            (
+                1_u8,
+                crate::draw::Pace {
+                    speed: 2.5,
+                    reduced: false,
+                },
+            ),
+            (
+                2_u8,
+                crate::draw::Pace {
+                    speed: 1.5,
+                    reduced: true,
+                },
+            ),
+            (
+                3_u8,
+                crate::draw::Pace {
+                    speed: f64::INFINITY,
+                    reduced: false,
+                },
+            ),
+        ] {
+            let mut drawn = Drawn::default();
+            drawn.set_pace(pace);
+            let mut popover = dismissible_popover(slot, true);
+            let mut ctx = DrawContext {
+                display: &display,
+                typesetter: &mut typesetter,
+                style: &style,
+                parent_size: (400, 300),
+                scale: 1.0,
+            };
+            let (popup, _) = drawn.ensure_popup(
+                Parent::Window(&window),
+                test_node_id(u32::from(slot)),
+                (20, 20, 40, 24),
+                &mut popover,
+                &mut ctx,
+            );
+            assert_eq!(popup.drawn.fingers.motion_pace(), pace);
+            drop(drawn);
+        }
+
+        drop(window);
+        drop(display);
+        server.join().expect("server thread");
+    }
+
+    #[test]
+    fn content_sized_surface_growth_keeps_animated_sibling_translations() {
+        use meridian_canvas::{Channel, Edit};
+        use meridian_motion::Spring;
+        use meridian_style::{Choices, Style};
+        use meridian_text::Typesetter;
+
+        use crate::{
+            Widget, WidgetLayout, WidgetMotion,
+            app::{Drawn, On},
+            column,
+            display::Display,
+            empty,
+            focus::touch_tests::spawn_loupe_stub_server,
+            tree::{Node, Place},
+        };
+
+        let _loop = meridian_loop::Loop::new().expect("loop");
+        let (client, _, server) = spawn_loupe_stub_server(meridian_canvas::WIRE_PROTOCOL_VERSION);
+        let display = Display::from_socket(client).expect("display");
+        let style = Style::new(Choices::default());
+        let mut typesetter = Typesetter::default();
+        let showing = RecordingShowing::new(&display);
+        let mut drawn = Drawn::default();
+        let mut gone = Vec::new();
+
+        let one: crate::View<()> = column![
+            empty()
+                .min_size(300.0, 80.0)
+                .key(1_u32)
+                .animate(Spring::SWIFT)
+        ]
+        .into();
+        let mut root = Node::new(one);
+        let first_on = On {
+            surface: &showing,
+            parent: None,
+            size: (300, 80),
+            content: Place {
+                x: 0.0,
+                y: 0.0,
+                width: 300.0,
+                height: 80.0,
+            },
+            solid: None,
+            shows: true,
+            track_arrivals: false,
+            snap_layout: false,
+            snap_on_resize: false,
+        };
+        let _ = drawn.draw(
+            first_on,
+            &mut root,
+            &mut gone,
+            None,
+            &display,
+            &mut typesetter,
+            &style,
+        );
+
+        let two: crate::View<()> = column![
+            empty()
+                .min_size(300.0, 80.0)
+                .key(2_u32)
+                .animate(Spring::SWIFT),
+            empty()
+                .min_size(300.0, 80.0)
+                .key(1_u32)
+                .animate(Spring::SWIFT),
+        ]
+        .into();
+        root.update(two, &mut gone);
+        showing.edits.borrow_mut().clear();
+        let grown_on = On {
+            size: (300, 160),
+            content: Place {
+                x: 0.0,
+                y: 0.0,
+                width: 300.0,
+                height: 160.0,
+            },
+            ..first_on
+        };
+        let _ = drawn.draw(
+            grown_on,
+            &mut root,
+            &mut gone,
+            None,
+            &display,
+            &mut typesetter,
+            &style,
+        );
+        let edits = std::mem::take(&mut *showing.edits.borrow_mut());
+        assert!(
+            edits.iter().any(
+                |edit| matches!(edit, Edit::Animate(anim) if anim.channel == Channel::Translation)
+            ),
+            "content-sized growth must let animated siblings glide to their new position: {edits:?}"
+        );
+
+        drop(drawn);
+        drop(showing);
+        drop(display);
+        server.join().expect("server thread");
+    }
+
+    #[test]
+    fn style_tone_change_snaps_recolor_fills_borders_and_text_atomically() {
+        use meridian_canvas::{Channel, Edit, NodeData};
+        use meridian_motion::Spring;
+        use meridian_style::{Choices, Scheme, Style};
+        use meridian_text::Typesetter;
+
+        use crate::{
+            Widget, WidgetLayout, WidgetLook, WidgetMotion,
+            app::{Drawn, On},
+            display::Display,
+            focus::touch_tests::spawn_loupe_stub_server,
+            tree::{Node, Place},
+        };
+
+        let _loop = meridian_loop::Loop::new().expect("loop");
+        let (client, _, server) = spawn_loupe_stub_server(meridian_canvas::WIRE_PROTOCOL_VERSION);
+        let display = Display::from_socket(client).expect("display");
+        let untinted = Style::new(Choices {
+            scheme: Scheme::Dark,
+            surface_tint: 0.0,
+            ..Choices::default()
+        });
+        let tinted = Style::new(Choices {
+            scheme: Scheme::Dark,
+            accent: 0x3584e4,
+            surface_tint: 1.0,
+            ..Choices::default()
+        });
+        let make = |style: &Style| -> crate::View<()> {
+            crate::overlay![crate::label("Surface").foreground(style.card.foreground)]
+                .min_size(180.0, 44.0)
+                .background(style.card.background)
+                .border(1.0, style.card.rim)
+                .color_transition(Spring::QUICK)
+                .key("card")
+                .into()
+        };
+
+        let mut typesetter = Typesetter::default();
+        let showing = RecordingShowing::new(&display);
+        let mut drawn = Drawn::default();
+        let mut gone = Vec::new();
+        let mut root = Node::new(make(&untinted).styled_in(&untinted));
+        let on = On {
+            surface: &showing,
+            parent: None,
+            size: (240, 80),
+            content: Place {
+                x: 0.0,
+                y: 0.0,
+                width: 240.0,
+                height: 80.0,
+            },
+            solid: None,
+            shows: true,
+            track_arrivals: false,
+            snap_layout: false,
+            snap_on_resize: false,
+        };
+        let _ = drawn.draw(
+            on,
+            &mut root,
+            &mut gone,
+            None,
+            &display,
+            &mut typesetter,
+            &untinted,
+        );
+
+        root.update(make(&tinted).styled_in(&tinted), &mut gone);
+        showing.edits.borrow_mut().clear();
+        let _ = drawn.draw(
+            on,
+            &mut root,
+            &mut gone,
+            None,
+            &display,
+            &mut typesetter,
+            &tinted,
+        );
+        let edits = std::mem::take(&mut *showing.edits.borrow_mut());
+        assert!(
+            !edits
+                .iter()
+                .any(|edit| matches!(edit, Edit::Animate(anim) if anim.channel == Channel::Color)),
+            "style tone change must commit colors atomically without gliding Channel::Color: {edits:?}"
+        );
+        let close = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4);
+        assert!(
+            edits.iter().any(|edit| matches!(
+                edit,
+                Edit::Node {
+                    node: NodeData::Rectangle(rect),
+                    ..
+                } if close(rect.color, tinted.card.background)
+                    && rect.border.is_some_and(|b| close(b.color, tinted.card.rim))
+            )),
+            "style tone change must emit new fill and border together in one Edit::Node: {edits:?}"
+        );
+
+        drop(drawn);
+        drop(showing);
+        drop(display);
+        server.join().expect("server thread");
     }
 }

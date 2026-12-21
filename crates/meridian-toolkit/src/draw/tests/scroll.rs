@@ -1030,3 +1030,52 @@ fn crisp_scroll_edges_emit_zero_fade_and_flow_full_bleed_behind_bottom_controls(
         meridian_canvas::Point::default()
     );
 }
+
+#[test]
+fn programmatic_scroll_glide_inherits_canvas_motion_pace() {
+    let make = |target: Option<(f32, u32)>| -> View<()> {
+        let view = crate::scroll(crate::Axis::Down, empty().min_size(100.0, 400.0));
+        match target {
+            Some((offset, generation)) => view.scroll_to(offset, generation).into(),
+            None => view.into(),
+        }
+    };
+
+    let mut canvas = Canvas::new(make(None));
+    canvas.mode.pace.speed = 2.0;
+    let _ = canvas.draw(None);
+    let _ = canvas.draw(Some(make(Some((80.0, 1)))));
+    let Shown::Scroll(scrolled) = &canvas.root.shown else {
+        panic!("expected scroll node");
+    };
+    let glide = scrolled.glide.expect("scroll_to creates a glide");
+    assert_eq!(glide.pace, 2.0);
+
+    // Changing pace before retargeting an in-flight glide stamps the updated pace.
+    canvas.mode.pace.speed = 0.5;
+    let _ = canvas.draw(Some(make(Some((160.0, 2)))));
+    let Shown::Scroll(scrolled) = &canvas.root.shown else {
+        panic!("expected scroll node");
+    };
+    assert_eq!(scrolled.glide.expect("updated glide").pace, 0.5);
+
+    for pace in [
+        crate::draw::Pace {
+            speed: 1.0,
+            reduced: true,
+        },
+        crate::draw::Pace {
+            speed: f64::INFINITY,
+            reduced: false,
+        },
+    ] {
+        let mut snapped = Canvas::new(make(None));
+        snapped.mode.pace = pace;
+        let _ = snapped.draw(None);
+        let _ = snapped.draw(Some(make(Some((80.0, 1)))));
+        let Shown::Scroll(scrolled) = &snapped.root.shown else {
+            panic!("expected scroll node");
+        };
+        assert!(scrolled.glide.expect("snapped glide").pace.is_infinite());
+    }
+}

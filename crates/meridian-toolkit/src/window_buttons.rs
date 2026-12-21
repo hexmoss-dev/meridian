@@ -167,6 +167,53 @@ fn style_colored_button(
     }
 }
 
+fn neutral_button_backdrop(
+    look: &mut Look,
+    style: &meridian_style::Style,
+    backdrop: Backdrop,
+    app_glass: bool,
+    (hover_share, pressed_share): (f32, f32),
+) -> (Paint, Paint) {
+    if app_glass {
+        let glass = crate::view::widget::material::surface_glass(style, Tier::Bar);
+        look.glass = Some(Glass::for_tier(style, Tier::Bar));
+        look.fill = Some(glass.fill.into());
+        look.border = None;
+        look.box_shadow = glass.depth.map(crate::controls::cast);
+        return (
+            crate::controls::over_glass_fill(glass.fill, glass.foreground, hover_share).into(),
+            crate::controls::over_glass_fill(glass.fill, glass.foreground, pressed_share).into(),
+        );
+    }
+    look.glass = None;
+    if matches!(backdrop, Backdrop::Floating) {
+        let floating = style.floating;
+        look.fill = Some(floating.background.into());
+        look.border = Some((1.0, floating.rim.into()));
+        look.box_shadow = style
+            .shadows_enabled
+            .then(|| crate::controls::cast(style.shadows.bar));
+        (
+            crate::controls::over_glass_fill(floating.background, floating.foreground, hover_share)
+                .into(),
+            crate::controls::over_glass_fill(
+                floating.background,
+                floating.foreground,
+                pressed_share,
+            )
+            .into(),
+        )
+    } else {
+        look.fill = Some(Paint::Foreground(FILL).into());
+        look.border = Some((1.0, Paint::Foreground(RIM)));
+        look.box_shadow = None;
+        (
+            Paint::Foreground(FILL + hover_share),
+            Paint::Foreground(FILL + pressed_share),
+        )
+    }
+}
+
 fn style_neutral_button(
     look: &mut Look,
     style: &meridian_style::Style,
@@ -174,34 +221,30 @@ fn style_neutral_button(
     active: bool,
     backdrop: Backdrop,
 ) {
-    if !matches!(backdrop, Backdrop::Flat(_)) && style.app_glass() {
-        let glass = crate::view::widget::material::surface_glass(style, Tier::Bar);
-        look.glass = Some(Glass::for_tier(style, Tier::Bar));
-        look.fill = Some(glass.fill.into());
-        look.border = None;
-        look.box_shadow = glass.depth.map(crate::controls::cast);
-    } else if matches!(backdrop, Backdrop::Floating) {
-        look.glass = None;
-        look.fill = Some(style.floating.background.into());
-        look.border = Some((1.0, style.floating.rim.into()));
-        look.box_shadow = style
-            .shadows_enabled
-            .then(|| crate::controls::cast(style.shadows.bar));
-    } else {
-        look.glass = None;
-        look.fill = Some(Paint::Foreground(FILL).into());
-        look.border = Some((1.0, Paint::Foreground(RIM)));
-        look.box_shadow = None;
-    }
+    let app_glass = !matches!(backdrop, Backdrop::Flat(_)) && style.app_glass();
+    let shares = crate::controls::app_glass_interaction_shares(style.scheme);
+    let (neutral_hover, neutral_pressed) =
+        neutral_button_backdrop(look, style, backdrop, app_glass, shares);
     look.hovered_border = None;
     look.foreground = Some(Paint::Foreground(if active { AT_REST } else { UNFOCUSED }));
     if button == WindowButton::Close {
-        look.hovered = Some(style.destructive.background.into());
-        look.pressed = Some(style.destructive.background.into());
-        look.hovered_foreground = Some(Paint::Color(style.destructive.foreground));
+        let (hover_fill, hover_fg) = if app_glass && style.scheme == meridian_style::Scheme::Dark {
+            let destructive = style.app_glass_destructive();
+            (destructive.fill, destructive.foreground)
+        } else {
+            (style.destructive.background, style.destructive.foreground)
+        };
+        let pressed_fill = crate::controls::mixed(
+            hover_fill,
+            [0.0, 0.0, 0.0, 1.0],
+            crate::controls::SIGNAL_PRESSED,
+        );
+        look.hovered = Some(hover_fill.into());
+        look.pressed = Some(pressed_fill.into());
+        look.hovered_foreground = Some(Paint::Color(hover_fg));
     } else {
-        look.hovered = None;
-        look.pressed = None;
+        look.hovered = Some(neutral_hover.into());
+        look.pressed = Some(neutral_pressed.into());
         look.hovered_foreground = Some(Paint::Foreground(1.0));
     }
 }
