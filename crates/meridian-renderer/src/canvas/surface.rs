@@ -178,24 +178,18 @@ pub(super) fn faded(
     kept
 }
 
-pub(super) fn cut_to(
+fn clip_glass_to_window(
     canvas: &mut Model,
-    renderer: &mut Renderer,
-    drawn: Vec<OutputElement>,
-    (shape, spot): ((Rectangle<f64, Physical>, Radii), Spot),
-    bounds: Rectangle<i32, Physical>,
-) -> Vec<OutputElement> {
-    let (window, radii) = shape;
+    (window, radii): (Rectangle<f64, Physical>, Radii),
+    whole_f: Rectangle<f64, Physical>,
+    spot: Spot,
+) {
     let round = [
         radii.top_left,
         radii.top_right,
         radii.bottom_right,
         radii.bottom_left,
     ];
-    let loc = shape.0.loc.to_i32_round();
-    let end = (shape.0.loc + shape.0.size.to_point()).to_i32_round();
-    let whole = Rectangle::new(loc, (end - loc).to_size());
-    let whole_f = whole.to_f64();
     let window_clip = (!radii.is_square()).then_some((whole_f, round));
     let logical = (
         spot.surface(window),
@@ -213,6 +207,51 @@ pub(super) fn cut_to(
         pane.shape.radii = own.1.map(|radius| radius.round() as i32);
         true
     });
+}
+
+/// Applies rounded window clipping directly to already-stretched run textures
+/// so scaled animations (such as Overview zoom) do not allocate or re-draw
+/// four per-frame corner offscreen layers as the window shrinks.
+pub(super) fn round_stretched(
+    canvas: &mut Model,
+    renderer: &Renderer,
+    drawn: Vec<OutputElement>,
+    (shape, spot): ((Rectangle<f64, Physical>, Radii), Spot),
+) -> Vec<OutputElement> {
+    let (window, radii) = shape;
+    let loc = window.loc.to_i32_round();
+    let end = (window.loc + window.size.to_point()).to_i32_round();
+    let whole = Rectangle::new(loc, (end - loc).to_size());
+    clip_glass_to_window(canvas, shape, whole.to_f64(), spot);
+    canvas.pictures.shaped.clear();
+    let floor = canvas.floor;
+    let simple_corners = renderer.simple_corners;
+    drawn
+        .into_iter()
+        .map(|element| {
+            let is_marker =
+                element.id == floor || canvas.glass.iter().any(|pane| pane.id == element.id);
+            if is_marker {
+                element.clipped(whole)
+            } else {
+                crate::rounded::rounded_surface(element, window, radii, false, simple_corners, None)
+                    .clipped(whole)
+            }
+        })
+        .collect()
+}
+
+pub(super) fn cut_to(
+    canvas: &mut Model,
+    renderer: &mut Renderer,
+    drawn: Vec<OutputElement>,
+    (shape, spot): ((Rectangle<f64, Physical>, Radii), Spot),
+    bounds: Rectangle<i32, Physical>,
+) -> Vec<OutputElement> {
+    let loc = shape.0.loc.to_i32_round();
+    let end = (shape.0.loc + shape.0.size.to_point()).to_i32_round();
+    let whole = Rectangle::new(loc, (end - loc).to_size());
+    clip_glass_to_window(canvas, shape, whole.to_f64(), spot);
     let floor = canvas.floor;
     let runs = runs(drawn, |element| {
         element.id == floor || canvas.glass.iter().any(|pane| pane.id == element.id)
@@ -281,7 +320,15 @@ pub(super) fn cut_to(
                 within
                     .iter()
                     .filter(|rect| rect.overlaps(area))
-                    .map(|&rect| element.clone().clipped(rect)),
+                    .map(|&rect| {
+                        let mut piece = element.clone().clipped(rect);
+                        piece.opaque = piece
+                            .opaque
+                            .into_iter()
+                            .filter_map(|opaque| opaque.intersection(rect))
+                            .collect();
+                        piece
+                    }),
             );
         }
         cut.reverse();

@@ -445,56 +445,62 @@ impl Pane {
         (params, bezel, bend)
     }
 
-    fn elements_with_luma(
-        self,
-        bt2020: bool,
+    fn sampled_in(
+        &self,
+        image: &Texture,
+        history: &Rc<History>,
+        drawn: Rectangle<i32, Physical>,
+    ) -> Sampled<Texture> {
+        let (width, height) = image.size();
+        let across = f64::from(width) / f64::from(self.area.size.w.max(1));
+        let down = f64::from(height) / f64::from(self.area.size.h.max(1));
+        let src = Rectangle::new(
+            (
+                f64::from(drawn.loc.x - self.area.loc.x) * across,
+                f64::from(drawn.loc.y - self.area.loc.y) * down,
+            )
+                .into(),
+            (
+                f64::from(drawn.size.w) * across,
+                f64::from(drawn.size.h) * down,
+            )
+                .into(),
+        );
+        Sampled {
+            image: image.clone(),
+            src,
+            transform: Transform::Normal,
+            content: Some(Content::of(history)),
+        }
+    }
+
+    fn rimmed_element(
+        &self,
+        geometry: Rectangle<i32, Physical>,
+        inside: Option<Rectangle<i32, Physical>>,
+        (params, bezel, bend): (&glass::Params, f64, f64),
         sharp: Option<(Texture, Rc<History>)>,
-    ) -> Vec<OutputElement> {
-        let geometry = self.shape.extent().to_i32_up();
-        let (params, bezel, bend) = self.params_for(bt2020);
-        let sampled_in =
-            |image: &Texture, history: &Rc<History>, drawn: Rectangle<i32, Physical>| {
-                let (width, height) = image.size();
-                let across = f64::from(width) / f64::from(self.area.size.w.max(1));
-                let down = f64::from(height) / f64::from(self.area.size.h.max(1));
-                let src = Rectangle::new(
-                    (
-                        f64::from(drawn.loc.x - self.area.loc.x) * across,
-                        f64::from(drawn.loc.y - self.area.loc.y) * down,
-                    )
-                        .into(),
-                    (
-                        f64::from(drawn.size.w) * across,
-                        f64::from(drawn.size.h) * down,
-                    )
-                        .into(),
-                );
-                Sampled {
-                    image: image.clone(),
-                    src,
-                    transform: Transform::Normal,
-                    content: Some(Content::of(history)),
-                }
-            };
-        let inside = self
-            .shape
-            .inside_with_clip(self.refraction, self.bend, self.rimmed, self.clip)
-            .filter(|inside| geometry.contains_rect(*inside));
-        let rim_draw = match sharp
-            .filter(|_| !self.lens && bend > 0.0 && !self.shape.runs_on().iter().all(|&r| r))
-        {
+    ) -> OutputElement {
+        // Matches `smoothstep(0.30, 1.0, c)` in `glass.frag`'s `bevel_sharp_weight`.
+        const SHARP_CLARITY_START: f32 = 0.30;
+        let rim_draw = match sharp.filter(|_| {
+            !self.lens
+                && bend > 0.0
+                && self.clarity > SHARP_CLARITY_START
+                && !self.shape.runs_on().iter().all(|&r| r)
+        }) {
             Some((sharp_texture, sharp_history)) => Draw::effect(
                 &glass_sharp::SHADER,
-                &params,
+                params,
                 Input::DualTexture {
-                    primary: sampled_in(&self.blur, &self.history, geometry),
-                    secondary: sampled_in(&sharp_texture, &sharp_history, geometry),
+                    primary: self.sampled_in(&self.blur, &self.history, geometry),
+                    secondary: self.sampled_in(&sharp_texture, &sharp_history, geometry),
                 },
             ),
             None => Draw::effect(
                 &glass::SHADER,
-                &params,
-                Input::Texture(sampled_in(&self.blur, &self.history, geometry)),
+                params,
+                Input::Texture(self.sampled_in(&self.blur, &self.history, geometry)),
             ),
         };
         let mut rimmed = Element::new(self.id, geometry, rim_draw);
@@ -508,24 +514,45 @@ impl Pane {
             reach = reach.max((bezel + 4.0 * self.shape.scale.max(1.0)).ceil() as i32 + 1);
         }
         rimmed.reach = reach;
-        let inside = inside.map(|inside| {
-            let mut element = Element::new(
-                self.inside_id,
-                inside,
-                Draw::effect(
-                    &glass_inside::SHADER,
-                    &params,
-                    Input::Texture(sampled_in(&self.blur, &self.history, inside)),
-                ),
-            );
-            element.alpha = self.shape.opacity;
-            // What is behind is drawn on the wallpaper's color, so its
-            // blur hides all under it.
-            if self.shape.opacity >= 1.0 {
-                element.opaque = vec![inside];
-            }
-            element
-        });
+        rimmed
+    }
+
+    fn inside_element(
+        &self,
+        inside: Rectangle<i32, Physical>,
+        params: &glass::Params,
+    ) -> OutputElement {
+        let mut element = Element::new(
+            self.inside_id,
+            inside,
+            Draw::effect(
+                &glass_inside::SHADER,
+                params,
+                Input::Texture(self.sampled_in(&self.blur, &self.history, inside)),
+            ),
+        );
+        element.alpha = self.shape.opacity;
+        // What is behind is drawn on the wallpaper's color, so its
+        // blur hides all under it.
+        if self.shape.opacity >= 1.0 {
+            element.opaque = vec![inside];
+        }
+        element
+    }
+
+    fn elements_with_luma(
+        self,
+        bt2020: bool,
+        sharp: Option<(Texture, Rc<History>)>,
+    ) -> Vec<OutputElement> {
+        let geometry = self.shape.extent().to_i32_up();
+        let (params, bezel, bend) = self.params_for(bt2020);
+        let inside = self
+            .shape
+            .inside_with_clip(self.refraction, self.bend, self.rimmed, self.clip)
+            .filter(|inside| geometry.contains_rect(*inside));
+        let rimmed = self.rimmed_element(geometry, inside, (&params, bezel, bend), sharp);
+        let inside = inside.map(|rect| self.inside_element(rect, &params));
         let sharp_behind = inside
             .as_ref()
             .filter(|_| self.shape.opacity > 0.0 && self.shape.opacity < 1.0)
@@ -545,13 +572,20 @@ fn sharp_behind(
     (id, texture, history): (Id, Texture, Rc<History>),
 ) -> Option<OutputElement> {
     let covered = inside.intersection(area)?;
+    let (width, height) = texture.size();
+    let across = f64::from(width) / f64::from(area.size.w.max(1));
+    let down = f64::from(height) / f64::from(area.size.h.max(1));
     let src = Rectangle::new(
         (
-            f64::from(covered.loc.x - area.loc.x),
-            f64::from(covered.loc.y - area.loc.y),
+            f64::from(covered.loc.x - area.loc.x) * across,
+            f64::from(covered.loc.y - area.loc.y) * down,
         )
             .into(),
-        (f64::from(covered.size.w), f64::from(covered.size.h)).into(),
+        (
+            f64::from(covered.size.w) * across,
+            f64::from(covered.size.h) * down,
+        )
+            .into(),
     );
     let mut element = Element::new(
         id,
@@ -2336,84 +2370,87 @@ mod tests {
 
         let dim = f64::from(WIDTH);
         let (bezel, bend) = placed(dim, 0.0, 1.0).bevel(0.8, Bend::Inward);
-        let params = glass::Params {
-            bezel: bezel as f32,
-            bend: bend as f32,
-            rimmed: 0.0,
-            refraction: 0.8,
-            ..pane_params(
-                (dim, dim).into(),
-                (0.0, 0.0),
-                (dim, dim),
-                ([0.0; 4], 0.0),
-                Contrast::Dark,
-                0.5,
-                1.0,
-            )
-        };
         let target_dual = crate::gpu::texture(&mut renderer, "dual_stripes", extent).expect("dual");
         let target_blur = crate::gpu::texture(&mut renderer, "blur_stripes", extent).expect("blur");
         let target_inside =
             crate::gpu::texture(&mut renderer, "inside_stripes", extent).expect("inside");
-
-        crate::scene::pass_dual(
-            &mut renderer,
-            &glass_sharp::SHADER,
-            &params,
-            chain.blurred(),
-            &sharp,
-            &target_dual,
-        )
-        .expect("dual pass");
-        crate::scene::pass(
-            &mut renderer,
-            &glass::SHADER,
-            &params,
-            Some(chain.blurred()),
-            &target_blur,
-        )
-        .expect("blur pass");
-        crate::scene::pass(
-            &mut renderer,
-            &glass_inside::SHADER,
-            &params,
-            Some(chain.blurred()),
-            &target_inside,
-        )
-        .expect("inside pass");
-
-        let dual_bevel = row_edge_energy(&mut renderer, &target_dual, 3);
-        let blur_bevel = row_edge_energy(&mut renderer, &target_blur, 3);
-        let dual_interior = row_edge_energy(&mut renderer, &target_dual, 40);
-        assert!(
-            dual_bevel > blur_bevel * 3 + 300 && dual_bevel > dual_interior * 3 + 300,
-            "sharp bevel must preserve measurably crisper stripe edges: dual={dual_bevel}, blur={blur_bevel}, interior={dual_interior}"
-        );
-
         let seam_region = Region {
             x: 30,
             y: bezel.ceil() as u32,
             width: 100,
             height: 2,
         };
-        let seam_dual = renderer
-            .read(&target_dual, seam_region)
-            .and_then(|r| r.rgba())
-            .expect("seam dual");
-        let seam_inside = renderer
-            .read(&target_inside, seam_region)
-            .and_then(|r| r.rgba())
-            .expect("seam inside");
-        let max_diff = seam_dual
-            .iter()
-            .zip(&seam_inside)
-            .map(|(a, b)| a.abs_diff(*b))
-            .max()
-            .unwrap_or(0);
-        assert!(
-            max_diff <= 1,
-            "glass_sharp must match glass_inside seamlessly at depth == bezel: max diff {max_diff}"
-        );
+
+        for (clarity, min_ratio, min_gain) in [(0.5_f32, 1u32, 100u32), (0.85, 3, 300)] {
+            let params = glass::Params {
+                bezel: bezel as f32,
+                bend: bend as f32,
+                rimmed: 0.0,
+                refraction: 0.8,
+                ..pane_params(
+                    (dim, dim).into(),
+                    (0.0, 0.0),
+                    (dim, dim),
+                    ([0.0; 4], 0.0),
+                    Contrast::Dark,
+                    clarity,
+                    1.0,
+                )
+            };
+            crate::scene::pass_dual(
+                &mut renderer,
+                &glass_sharp::SHADER,
+                &params,
+                chain.blurred(),
+                &sharp,
+                &target_dual,
+            )
+            .expect("dual pass");
+            crate::scene::pass(
+                &mut renderer,
+                &glass::SHADER,
+                &params,
+                Some(chain.blurred()),
+                &target_blur,
+            )
+            .expect("blur pass");
+            crate::scene::pass(
+                &mut renderer,
+                &glass_inside::SHADER,
+                &params,
+                Some(chain.blurred()),
+                &target_inside,
+            )
+            .expect("inside pass");
+
+            let dual_bevel = row_edge_energy(&mut renderer, &target_dual, 3);
+            let blur_bevel = row_edge_energy(&mut renderer, &target_blur, 3);
+            let dual_interior = row_edge_energy(&mut renderer, &target_dual, 40);
+            assert!(
+                dual_bevel > blur_bevel * min_ratio + min_gain
+                    && dual_bevel > dual_interior * min_ratio + min_gain,
+                "clarity={clarity} sharp bevel must preserve crisper stripe edges: dual={dual_bevel}, blur={blur_bevel}, interior={dual_interior}"
+            );
+
+            let seam_dual = renderer
+                .read(&target_dual, seam_region)
+                .and_then(|r| r.rgba())
+                .expect("seam dual");
+            let seam_inside = renderer
+                .read(&target_inside, seam_region)
+                .and_then(|r| r.rgba())
+                .expect("seam inside");
+            let max_diff = seam_dual
+                .iter()
+                .zip(&seam_inside)
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap_or(0);
+            assert!(
+                max_diff <= 1,
+                "clarity={clarity} glass_sharp must match glass_inside seamlessly at depth == bezel: max diff {max_diff}"
+            );
+        }
     }
 
     #[test]
@@ -2503,5 +2540,151 @@ mod tests {
             max_step <= 32,
             "thin 2 px stroke jumped by {max_step}/255 in a single 1 px scroll step across glass_sharp bevel"
         );
+    }
+
+    #[test]
+    fn frosted_clarity_emits_single_texture_glass_and_clear_emits_sharp_bevel() {
+        let mut renderer = renderer();
+        let blur = crate::gpu::texture(&mut renderer, "c_blur_tex", (200, 200)).expect("blur");
+        let sharp = crate::gpu::texture(&mut renderer, "c_sharp_tex", (200, 200)).expect("sharp");
+        let make_pane = |clarity: f32| {
+            Pane {
+                id: Id::new(),
+                inside_id: Id::new(),
+                blur: blur.clone(),
+                history: Rc::new(History::default()),
+                area: Rectangle::from_size((200, 200).into()),
+                shape: placed(200.0, 16.0, 1.0),
+                contrast: Contrast::Dark,
+                clarity,
+                refraction: 0.8,
+                bend: Bend::Inward,
+                white: 1.0,
+                rimmed: true,
+                lens: false,
+                clip: None,
+                normalize_alpha: false,
+                behind: None,
+            }
+            .elements_with_sharp(Some((sharp.clone(), Rc::new(History::default()))))
+        };
+
+        for clarity in [0.0_f32, 0.25, 0.30] {
+            let els = make_pane(clarity);
+            assert!(
+                matches!(
+                    els[0].draw,
+                    Draw::Effect {
+                        shader,
+                        input: Input::Texture(_),
+                        ..
+                    } if shader.name == glass::SHADER.name
+                ),
+                "clarity={clarity} must emit single-texture glass without glass_sharp"
+            );
+        }
+        for clarity in [0.50_f32, 1.0] {
+            let els = make_pane(clarity);
+            assert!(
+                matches!(
+                    els[0].draw,
+                    Draw::Effect {
+                        shader,
+                        input: Input::DualTexture { .. },
+                        ..
+                    } if shader.name == glass_sharp::SHADER.name
+                ),
+                "clarity={clarity} must emit dual-texture glass_sharp"
+            );
+        }
+    }
+
+    #[test]
+    fn frosted_clarity_shader_has_zero_sharp_bevel_leak_and_clear_stays_seamless() {
+        use crate::glass::chain::Chain;
+
+        const WIDTH: u32 = 160;
+        let mut renderer = renderer();
+        let extent = (WIDTH.cast_signed(), WIDTH.cast_signed());
+        let whole = Rectangle::from_size(extent.into());
+        let sharp = vertical_stripes(&mut renderer, WIDTH);
+        let mut chain = Chain::new(&mut renderer, whole.size, 4, 1.0, false).expect("blur chain");
+        chain.blur(&mut renderer, &sharp, &[whole]).expect("blur");
+
+        let dim = f64::from(WIDTH);
+        let (bezel, bend) = placed(dim, 0.0, 1.0).bevel(0.8, Bend::Inward);
+        let target_dual = crate::gpu::texture(&mut renderer, "c_dual", extent).expect("dual");
+        let target_other = crate::gpu::texture(&mut renderer, "c_other", extent).expect("other");
+        let params_at = |clarity: f32| glass::Params {
+            bezel: bezel as f32,
+            bend: bend as f32,
+            rimmed: 0.0,
+            refraction: 0.8,
+            ..pane_params(
+                (dim, dim).into(),
+                (0.0, 0.0),
+                (dim, dim),
+                ([0.0; 4], 0.0),
+                Contrast::Dark,
+                clarity,
+                1.0,
+            )
+        };
+        let compare = |renderer: &mut Renderer,
+                       clarity: f32,
+                       other: &'static meridian_vulkan::Shader,
+                       region: Region| {
+            let p = params_at(clarity);
+            crate::scene::pass_dual(
+                renderer,
+                &glass_sharp::SHADER,
+                &p,
+                chain.blurred(),
+                &sharp,
+                &target_dual,
+            )
+            .expect("dual");
+            crate::scene::pass(renderer, other, &p, Some(chain.blurred()), &target_other)
+                .expect("other");
+            let a = renderer
+                .read(&target_dual, region)
+                .and_then(|r| r.rgba())
+                .expect("read dual");
+            let b = renderer
+                .read(&target_other, region)
+                .and_then(|r| r.rgba())
+                .expect("read other");
+            a.iter()
+                .zip(&b)
+                .map(|(x, y)| x.abs_diff(*y))
+                .max()
+                .unwrap_or(0)
+        };
+
+        let bevel_band = Region {
+            x: 30,
+            y: 1,
+            width: 100,
+            height: bezel.ceil() as u32,
+        };
+        let leak = compare(&mut renderer, 0.25, &glass::SHADER, bevel_band);
+        assert!(
+            leak <= 1,
+            "clarity=0.25 leaked sharp stripes into bevel (max diff {leak})"
+        );
+
+        let seam_region = Region {
+            x: 30,
+            y: bezel.ceil() as u32,
+            width: 100,
+            height: 2,
+        };
+        for clarity in [0.50_f32, 1.0] {
+            let seam_diff = compare(&mut renderer, clarity, &glass_inside::SHADER, seam_region);
+            assert!(
+                seam_diff <= 1,
+                "clarity={clarity} glass_sharp must match glass_inside at depth == bezel (diff {seam_diff})"
+            );
+        }
     }
 }

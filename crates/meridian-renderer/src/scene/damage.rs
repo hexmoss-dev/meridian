@@ -22,12 +22,18 @@ const KEPT_FRAMES: usize = 4;
 const MAX_RECTS: usize = 32;
 const MAX_RECTS_SORTED: usize = MAX_RECTS * 8;
 /// Past this many opaque rectangles in a frame, or this many pieces of the
-/// output left uncovered by them, nothing more is culled: each element
-/// after is looked at against every piece, and each opaque rectangle cuts
-/// them up further. Culling only saves drawing, so stopping is safe, and
-/// it stops at the same point every frame.
+/// output left uncovered by them, small opaque elements stop being added so
+/// tracking stays bounded, while already collected occlusion stays active and
+/// large window/pane covers still cull what lies underneath them.
 const MAX_OPAQUE_RECTS: usize = 64;
+const MAX_LARGE_OPAQUE_RECTS: usize = 32;
 const MAX_UNCOVERED: usize = 256;
+// Minimum area (64x64 px) for an opaque rect to keep fragmenting uncovered
+// pieces once half the uncovered budget is used.
+const SMALL_OPAQUE_PIXELS: i64 = 4096;
+// Minimum area (256x256 px) for a full-window or pane cover to bypass the
+// small-widget opaque cap so occluded windows and wallpaper stay culled.
+const LARGE_OPAQUE_PIXELS: i64 = 65_536;
 
 type Rect = Rectangle<i32, Physical>;
 
@@ -495,21 +501,16 @@ impl<T: Image> Tracker<T> {
         }
     }
 
-    fn element_visible(
-        &mut self,
-        on: Rect,
-        hole: Option<Rect>,
-        culling: bool,
-    ) -> Option<Range<usize>> {
+    fn element_visible(&mut self, on: Rect, hole: Option<Rect>) -> Option<Range<usize>> {
         self.visible_scratch.clear();
-        if culling && !self.opaque_scratch.is_empty() {
+        if self.opaque_scratch.is_empty() {
+            self.visible_scratch.push(on);
+        } else {
             self.visible_scratch.extend(
                 self.uncovered_scratch
                     .iter()
                     .filter_map(|rect| rect.intersection(on)),
             );
-        } else {
-            self.visible_scratch.push(on);
         }
         if let Some(hole) = hole {
             Rect::subtract_rects_into(
@@ -537,31 +538,68 @@ impl<T: Image> Tracker<T> {
         self.instances.clear();
     }
 
-    fn add_opaque(&mut self, element: &Element<T>, on: Rect) -> bool {
-        if element.opaque.is_empty() {
-            return true;
+    fn accept_opaque_rect(&self, area: i64, small_open: bool, skip_tiny: bool) -> bool {
+        let total_cap = MAX_OPAQUE_RECTS + MAX_LARGE_OPAQUE_RECTS;
+        if area >= LARGE_OPAQUE_PIXELS {
+            return self.opaque_scratch.len() < total_cap;
         }
-        let added_from = self.opaque_scratch.len();
-        self.opaque_scratch.extend(
-            element
-                .opaque
+        small_open
+            && !(skip_tiny && area < SMALL_OPAQUE_PIXELS)
+            && self.opaque_scratch.len() < MAX_OPAQUE_RECTS
+    }
+
+    fn prune_covered_opaque(&mut self, mut old_len: usize) {
+        let mut i = 0;
+        while i < old_len {
+            let rect = self.opaque_scratch[i];
+            let covered = self.opaque_scratch[old_len..]
                 .iter()
-                .filter_map(|rect| rect.intersection(on)),
-        );
+                .any(|&large| large.contains_rect(rect));
+            if covered {
+                old_len -= 1;
+                self.opaque_scratch.swap(i, old_len);
+                self.opaque_scratch.swap_remove(old_len);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    fn add_opaque(&mut self, element: &Element<T>, on: Rect) {
+        if element.opaque.is_empty() {
+            return;
+        }
+        let small_open = self.opaque_scratch.len() < MAX_OPAQUE_RECTS
+            && self.uncovered_scratch.len() <= MAX_UNCOVERED;
+        let skip_tiny = self.uncovered_scratch.len() > MAX_UNCOVERED / 2;
+        let added_from = self.opaque_scratch.len();
+        let mut added_large = false;
+        for rect in element
+            .opaque
+            .iter()
+            .filter_map(|rect| rect.intersection(on))
+        {
+            let area = i64::from(rect.size.w) * i64::from(rect.size.h);
+            if !self.accept_opaque_rect(area, small_open, skip_tiny) {
+                continue;
+            }
+            added_large |= area >= LARGE_OPAQUE_PIXELS;
+            self.opaque_scratch.push(rect);
+        }
         if self.opaque_scratch.len() > added_from {
             Rect::subtract_rects_into(
                 &mut self.uncovered_scratch,
                 &mut self.subtract_scratch,
                 self.opaque_scratch[added_from..].iter().copied(),
             );
+            if added_large {
+                self.prune_covered_opaque(added_from);
+            }
         }
-        self.opaque_scratch.len() < MAX_OPAQUE_RECTS
-            && self.uncovered_scratch.len() <= MAX_UNCOVERED
     }
 
     fn collect_visible(&mut self, elements: &[Element<T>], clip: Rect) {
         self.reset_visible_scratch(clip);
-        let mut culling = true;
         for (at, element) in elements.iter().enumerate() {
             if self.uncovered_scratch.is_empty() {
                 break;
@@ -575,12 +613,10 @@ impl<T: Image> Tracker<T> {
             let instance = self.instances.entry(element.id).or_insert(0);
             let key = (element.id, *instance);
             *instance += 1;
-            let Some(visible) = self.element_visible(on, element.hole, culling) else {
+            let Some(visible) = self.element_visible(on, element.hole) else {
                 continue;
             };
-            if culling {
-                culling = self.add_opaque(element, on);
-            }
+            self.add_opaque(element, on);
             self.next_shown.push(Shown {
                 at,
                 key,
@@ -594,7 +630,6 @@ impl<T: Image> Tracker<T> {
         let mut damage = Vec::new();
         self.reset_visible_scratch(clip);
         self.was_scratch.clear();
-        let mut culling = true;
         for (at, element) in elements.iter().enumerate() {
             if self.uncovered_scratch.is_empty() {
                 break;
@@ -608,7 +643,7 @@ impl<T: Image> Tracker<T> {
             let instance = self.instances.entry(element.id).or_insert(0);
             let key = (element.id, *instance);
             *instance += 1;
-            let Some(visible) = self.element_visible(on, element.hole, culling) else {
+            let Some(visible) = self.element_visible(on, element.hole) else {
                 continue;
             };
             let counts = element.content_counts();
@@ -628,9 +663,7 @@ impl<T: Image> Tracker<T> {
                 }
                 None => damage.push(area),
             }
-            if culling {
-                culling = self.add_opaque(element, on);
-            }
+            self.add_opaque(element, on);
             self.was_scratch.push(rank);
             self.next_shown.push(Shown {
                 at,
@@ -1264,6 +1297,45 @@ mod tests {
         assert_eq!(frame(&mut tracker, &elements), whole());
         assert_eq!(frame(&mut tracker, &elements), Vec::new());
         assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn large_window_background_still_culls_occluded_elements_after_small_opaque_cap() {
+        let mut tracker = Tracker::default();
+        let size = Size::from((1000, 800));
+        let mut elements: Vec<Element<Picture>> = (0..80)
+            .map(|i| {
+                opaque(solid(
+                    Id::new(),
+                    rect((i % 10) * 30 + 10, (i / 10) * 30 + 10, 20, 20),
+                    0.8,
+                ))
+            })
+            .collect();
+        let top_window = Id::new();
+        let hidden_window = Id::new();
+        let wallpaper = Id::new();
+        elements.push(opaque(solid(top_window, rect(0, 0, 1000, 800), 0.2)));
+        elements.push(opaque(solid(hidden_window, rect(0, 0, 1000, 800), 0.4)));
+        elements.push(opaque(solid(wallpaper, rect(0, 0, 1000, 800), 0.6)));
+        let drawn = tracker.frame(elements, size, 0, CLEAR);
+        assert!(
+            drawn.draws.iter().any(|(el, _)| el.id == top_window),
+            "top window background must be drawn"
+        );
+        assert!(
+            !drawn.draws.iter().any(|(el, _)| el.id == hidden_window),
+            "occluded window below 80 small opaque widgets must stay culled"
+        );
+        assert!(
+            !drawn.draws.iter().any(|(el, _)| el.id == wallpaper),
+            "wallpaper below top opaque window must stay culled"
+        );
+        assert_eq!(
+            tracker.last_opaque.len(),
+            1,
+            "large opaque window cover must prune all smaller rects it contains"
+        );
     }
 
     #[test]

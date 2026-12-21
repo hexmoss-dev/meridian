@@ -162,7 +162,7 @@ impl Cast {
 
 #[derive(Debug)]
 struct RunLayer {
-    run: usize,
+    run: u64,
     layer: Layer,
     used: Instant,
     frame: u64,
@@ -182,7 +182,7 @@ impl Layers {
         self.frame = self.frame.wrapping_add(1);
     }
 
-    pub(super) fn get(&self, id: NodeId, run: usize) -> Option<&Layer> {
+    pub(super) fn get(&self, id: NodeId, run: u64) -> Option<&Layer> {
         self.by_node
             .get(&id)?
             .iter()
@@ -191,7 +191,7 @@ impl Layers {
     }
 
     /// The picture of run `run` of the group `id`, drawn through `now`.
-    pub fn of(&mut self, id: NodeId, run: usize, now: Instant) -> &mut Layer {
+    pub fn of(&mut self, id: NodeId, run: u64, now: Instant) -> &mut Layer {
         let frame = self.frame;
         let runs = self.by_node.entry(id).or_default();
         let pos = if let Some(pos) = runs.iter().position(|entry| entry.run == run) {
@@ -238,7 +238,7 @@ impl Layers {
     pub(super) fn evict_inactive(&mut self, now: Instant, kept_for: Duration, max_bytes: u64) {
         self.let_go(now, kept_for);
         let frame = self.frame;
-        let mut inactive: Vec<(Instant, NodeId, usize, u64)> = self
+        let mut inactive: Vec<(Instant, NodeId, u64, u64)> = self
             .by_node
             .iter()
             .flat_map(|(&id, runs)| {
@@ -264,7 +264,7 @@ impl Layers {
         }
     }
 
-    fn remove_run(&mut self, id: NodeId, run: usize) {
+    fn remove_run(&mut self, id: NodeId, run: u64) {
         let Some(runs) = self.by_node.get_mut(&id) else {
             return;
         };
@@ -274,7 +274,7 @@ impl Layers {
         }
     }
 
-    pub(super) fn active_keys(&self) -> Vec<(NodeId, usize)> {
+    pub(super) fn active_keys(&self) -> Vec<(NodeId, u64)> {
         let frame = self.frame;
         self.by_node
             .iter()
@@ -288,7 +288,7 @@ impl Layers {
 
     pub(super) fn touch_active(
         &mut self,
-        active: &[(NodeId, usize)],
+        active: &[(NodeId, u64)],
         now: Instant,
         kept_for: Duration,
         max_inactive_bytes: u64,
@@ -315,7 +315,7 @@ pub struct Layer {
     passes: Option<Passes>,
     flat: Option<Flat>,
     tiles: HashMap<(i32, i32), Tile>,
-    kept: Option<(Source, [f32; 4])>,
+    kept: Option<(Source, Point<i32, Physical>, [f32; 4])>,
     /// The tiles found to hold nothing, since it was kept.
     empty: HashSet<(i32, i32)>,
 }
@@ -338,12 +338,16 @@ pub struct Source {
     pub display: bool,
     /// Whether corners were circular arcs.
     pub simple_corners: bool,
+    /// Framing glass-pane run tag when a tiled group is split across glass
+    /// panes; `None` for single-run groups without glass.
+    pub run_tag: Option<u64>,
 }
 
 #[derive(Debug)]
 struct Tile {
     id: Id,
     drawn: Drawn,
+    opaque: Vec<Rectangle<i32, Physical>>,
 }
 
 #[derive(Debug, Default)]
@@ -720,9 +724,9 @@ impl Layer {
         };
         let cut = whole_pixels(shape);
         let grid = Grid { origin, cut };
-        let same = from.is_some() && self.kept.is_some_and(|(kept, _)| Some(kept) == from);
+        let same = from.is_some() && self.kept.is_some_and(|(kept, _, _)| Some(kept) == from);
         if !same {
-            self.kept = from.map(|from| (from, look.fade));
+            self.kept = from.map(|from| (from, origin, look.fade));
             self.empty.clear();
         }
         let Some(seen) = cut.intersection(bounds) else {
@@ -793,14 +797,17 @@ impl Layer {
                         unfit.insert(Tile {
                             id: Id::new(),
                             drawn: Drawn::new(renderer, rect.size, "group tile")?,
+                            opaque: Vec::new(),
                         });
                         unfit.into_mut()
                     }
                     Entry::Vacant(vacant) => vacant.insert(Tile {
                         id: Id::new(),
                         drawn: Drawn::new(renderer, rect.size, "group tile")?,
+                        opaque: Vec::new(),
                     }),
                 };
+                tile.opaque = tile_opaque_rects(&within, rect.size);
                 tile.drawn.update(renderer, within)?;
                 elements.extend(shown_tile(tile, rect, seen, look));
             }
@@ -808,12 +815,12 @@ impl Layer {
         Ok(elements)
     }
 
-    /// How its clip faded what is in it when its tiles were drawn `from`
+    /// The tile origin and clip fade from when its tiles were drawn `from`
     /// that, which they still hold; none when they were not.
-    pub fn kept_from(&self, from: &Source) -> Option<[f32; 4]> {
+    pub fn kept_from(&self, from: &Source) -> Option<(Point<i32, Physical>, [f32; 4])> {
         self.kept
-            .filter(|(kept, _)| kept == from)
-            .map(|(_, fade)| fade)
+            .filter(|(kept, _, _)| kept == from)
+            .map(|(_, origin, fade)| (origin, fade))
     }
 
     /// The tiles of a group cut to `cut`, laid from `origin`, that show
@@ -898,6 +905,44 @@ impl Layer {
     }
 }
 
+// Maximum opaque rectangles tracked per 512x512 group tile.
+const MAX_TILE_OPAQUE_RECTS: usize = 8;
+
+fn tile_opaque_rects(
+    within: &[OutputElement],
+    size: Size<i32, Physical>,
+) -> Vec<Rectangle<i32, Physical>> {
+    let whole = Rectangle::from_size(size);
+    let mut rects = Vec::new();
+    for element in within {
+        let Some(area) = element.area() else {
+            continue;
+        };
+        for &opaque in &element.opaque {
+            let Some(covered) = opaque
+                .intersection(area)
+                .and_then(|r| r.intersection(whole))
+            else {
+                continue;
+            };
+            if covered == whole {
+                return vec![whole];
+            }
+            if rects
+                .iter()
+                .any(|existing: &Rectangle<i32, Physical>| existing.contains_rect(covered))
+            {
+                continue;
+            }
+            rects.retain(|existing| !covered.contains_rect(*existing));
+            if rects.len() < MAX_TILE_OPAQUE_RECTS {
+                rects.push(covered);
+            }
+        }
+    }
+    rects
+}
+
 /// A tile over `rect` as it shows: faded and cut by only what of the clip
 /// crosses it, so that it is the same while edges of the clip away from it
 /// move.
@@ -907,6 +952,7 @@ fn shown_tile(
     seen: Rectangle<i32, Physical>,
     look: &Look,
 ) -> Option<OutputElement> {
+    let shown = seen.intersection(rect)?;
     let sampled = sampled(&tile.drawn.texture, &tile.drawn.history, (0.0, 0.0));
     let mut element = Element::new(
         tile.id,
@@ -914,7 +960,24 @@ fn shown_tile(
         faded(sampled, rect, look.clip, look.fade, None),
     );
     element.alpha = look.opacity;
-    Some(element.clipped(seen.intersection(rect)?))
+    if look.opacity >= 1.0 && !tile.opaque.is_empty() {
+        let uncut = match look.clip {
+            Some((shape, radii)) => crate::rounded::uncut_region(shape, radii, look.fade),
+            None => vec![shown],
+        };
+        for local in &tile.opaque {
+            let placed = Rectangle::new(local.loc + rect.loc, local.size);
+            let Some(visible) = placed.intersection(shown) else {
+                continue;
+            };
+            for &region in &uncut {
+                if let Some(covered) = visible.intersection(region) {
+                    element.opaque.push(covered);
+                }
+            }
+        }
+    }
+    Some(element.clipped(shown))
 }
 
 fn whole_pixels(shape: Rectangle<f64, Physical>) -> Rectangle<i32, Physical> {
@@ -1654,6 +1717,53 @@ mod tests {
         assert!(
             reallocs <= 10,
             "60-frame resize should reuse quantized edge tiles with <= 10 reallocations, got {reallocs}"
+        );
+    }
+
+    #[test]
+    fn shown_tile_propagates_opaque_regions_clipped_away_from_fade_and_corners() {
+        let mut gpu = Gpu::any().expect("a GPU");
+        let bounds = Rectangle::from_size(Size::from((600, 600)));
+        let view = Rectangle::<f64, Physical>::new((0.0, 0.0).into(), (512.0, 512.0).into());
+        let look = Look {
+            clip: Some((view, Radii::all(20.0))),
+            blur: (0.0, 0.0),
+            brightness: 1.0,
+            saturation: 1.0,
+            fade: [0.0, 0.0, 16.0, 0.0],
+            shadows: Vec::new(),
+            opacity: 1.0,
+        };
+        let mut card = Element::new(
+            Id::new(),
+            Rectangle::new((0, 0).into(), (512, 512).into()),
+            Draw::Solid([0.2, 0.25, 0.3, 1.0]),
+        );
+        card.opaque = vec![card.geometry];
+        let mut layer = Layer::default();
+        let drawn = layer
+            .tiled(
+                &mut gpu.renderer,
+                &[card],
+                &look,
+                ((0, 0).into(), bounds),
+                None,
+            )
+            .expect("tiled draw");
+        assert_eq!(drawn.len(), 1);
+        assert!(
+            !drawn[0].opaque.is_empty(),
+            "opaque tile content must mark shown_tile opaque inside uncut clip"
+        );
+        assert!(
+            drawn[0].opaque.iter().all(|rect| rect.loc.y >= 16),
+            "opaque region must exclude the 16 px top fade strip: {:?}",
+            drawn[0].opaque
+        );
+        assert!(
+            !drawn[0].opaque.iter().any(|rect| rect.contains((5, 20))),
+            "opaque region must exclude rounded corners: {:?}",
+            drawn[0].opaque
         );
     }
 }
