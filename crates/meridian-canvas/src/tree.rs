@@ -144,7 +144,7 @@ impl<A: Default> Tree<A> {
                 if std::mem::discriminant(&node.data) != std::mem::discriminant(&data) {
                     return Err(Invalid::Kind(id.0.get()));
                 }
-                for channel in CHANNELS {
+                for channel in Channel::ALL {
                     let (Some(was), Some(is)) = (node.data.channel(channel), data.channel(channel))
                     else {
                         continue;
@@ -280,15 +280,6 @@ impl<A> Tree<A> {
     }
 }
 
-const CHANNELS: [Channel; 6] = [
-    Channel::Translation,
-    Channel::Scale,
-    Channel::Turn,
-    Channel::Opacity,
-    Channel::Bounds,
-    Channel::Color,
-];
-
 impl NodeData {
     /// The values of its channel, the rest 0, if it has the channel.
     pub fn channel(&self, channel: Channel) -> Option<[f32; 4]> {
@@ -313,6 +304,11 @@ impl NodeData {
             (NodeData::Text(text), Channel::Color) => text.color,
             (NodeData::Icon(icon), Channel::Color) => icon.palette[0],
             (NodeData::Spinner(spinner), Channel::Color) => spinner.color,
+            (NodeData::Group(group), Channel::Radii) => group.clip.as_ref()?.radii,
+            (NodeData::Rectangle(shape), Channel::Radii) => shape.radii,
+            (NodeData::Shadow(shadow), Channel::Radii) => shadow.radii,
+            (NodeData::Glass(glass), Channel::Radii) => glass.radii,
+            (NodeData::Image(image), Channel::Radii) => image.radii,
             _ => return None,
         })
     }
@@ -329,6 +325,7 @@ impl NodeData {
                 height: d,
             };
         };
+        let radii = values.map(|radius| radius.max(0.0));
         match (self, channel) {
             (NodeData::Group(group), Channel::Translation) => {
                 group.translation = crate::Point { x: a, y: b };
@@ -353,6 +350,15 @@ impl NodeData {
             (NodeData::Text(text), Channel::Color) => text.color = values,
             (NodeData::Icon(icon), Channel::Color) => icon.palette[0] = values,
             (NodeData::Spinner(spinner), Channel::Color) => spinner.color = values,
+            (NodeData::Group(group), Channel::Radii) => {
+                if let Some(clip) = &mut group.clip {
+                    clip.radii = radii;
+                }
+            }
+            (NodeData::Rectangle(shape), Channel::Radii) => shape.radii = radii,
+            (NodeData::Shadow(shadow), Channel::Radii) => shadow.radii = radii,
+            (NodeData::Glass(glass), Channel::Radii) => glass.radii = radii,
+            (NodeData::Image(image), Channel::Radii) => image.radii = radii,
             _ => {}
         }
     }

@@ -27,6 +27,7 @@ const LATELY: Duration = Duration::from_secs(1);
 pub struct Motion {
     parts: [Part; 4],
     count: usize,
+    clamp_non_negative: bool,
     cookie: u32,
     curve: Curve,
     target: [f32; 4],
@@ -333,7 +334,9 @@ impl Motion {
                     f64::from(rate),
                     matches!(
                         animation.channel,
-                        crate::Channel::Translation | crate::Channel::Bounds
+                        crate::Channel::Translation
+                            | crate::Channel::Bounds
+                            | crate::Channel::Radii
                     ),
                     now,
                     pace,
@@ -390,6 +393,7 @@ impl Motion {
         Self {
             parts: [part(0), part(1), part(2), part(3)],
             count: animation.channel.count(),
+            clamp_non_negative: animation.channel == crate::Channel::Radii,
             cookie: animation.cookie,
             curve: animation.curve,
             target: animation.target,
@@ -448,18 +452,24 @@ impl Motion {
 
     /// The values at `now`, as many as the channel has, the rest 0.
     pub fn value(&self, now: Instant) -> [f32; 4] {
-        if let Some(hand) = &self.hand {
-            return hand.at(now).unwrap_or(self.target);
+        let values = if let Some(hand) = &self.hand {
+            hand.at(now).unwrap_or(self.target)
+        } else {
+            self.each(|part| match part {
+                Part::Spring(spring) => spring.value(now),
+                Part::Decay(decay) => decay.value(now),
+                Part::Shake(shake) => shake.value(now),
+                Part::Leap(leap) => leap.value(now),
+                Part::Sweep(sweep) => sweep.value(now),
+                Part::Wave(wave) => wave.value(now),
+                Part::Followed => 0.0,
+            })
+        };
+        if self.clamp_non_negative {
+            values.map(|value| value.max(0.0))
+        } else {
+            values
         }
-        self.each(|part| match part {
-            Part::Spring(spring) => spring.value(now),
-            Part::Decay(decay) => decay.value(now),
-            Part::Shake(shake) => shake.value(now),
-            Part::Leap(leap) => leap.value(now),
-            Part::Sweep(sweep) => sweep.value(now),
-            Part::Wave(wave) => wave.value(now),
-            Part::Followed => 0.0,
-        })
     }
 
     /// How fast each value goes at `now`, a second.

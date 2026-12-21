@@ -18,7 +18,7 @@ use crate::{
 /// rendering on newer compositors. Add new visual features as new opcodes and
 /// bump this constant so newer toolkits fall back to client-side drawing on
 /// older compositors instead of sending unrecognized edits.
-pub const WIRE_PROTOCOL_VERSION: u32 = 14;
+pub const WIRE_PROTOCOL_VERSION: u32 = 15;
 
 const SIZE: u8 = 1;
 const ROOT: u8 = 2;
@@ -874,6 +874,7 @@ impl Reader<'_, '_> {
             3 => Channel::Bounds,
             4 => Channel::Color,
             5 => Channel::Turn,
+            6 => Channel::Radii,
             _ => return Err("no channel has this byte"),
         };
         let mut target = [0.0; 4];
@@ -1264,6 +1265,7 @@ fn byte_of(channel: Channel) -> u8 {
         Channel::Bounds => 3,
         Channel::Color => 4,
         Channel::Turn => 5,
+        Channel::Radii => 6,
     }
 }
 
@@ -1280,5 +1282,6 @@ fn bounds(channel: Channel, index: usize) -> (f32, f32, &'static str) {
         Channel::Opacity | Channel::Color => (0.0, 1.0, "a share is not from 0 to 1"),
         Channel::Bounds if index < 2 => COORDINATE,
         Channel::Bounds => (0.0, limits::COORDINATE, "a length is out of bounds"),
+        Channel::Radii => (0.0, limits::COORDINATE, "a radius is out of bounds"),
     }
 }

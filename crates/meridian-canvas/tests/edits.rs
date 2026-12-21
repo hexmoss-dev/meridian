@@ -1433,7 +1433,7 @@ fn glass_pane_rejects_unknown_flags_and_clamps_out_of_bounds_frost() {
 #[test]
 fn wire_opcodes_keep_backward_compatible_tags_and_minimum_version() {
     const {
-        assert!(meridian_canvas::WIRE_PROTOCOL_VERSION >= 14);
+        assert!(meridian_canvas::WIRE_PROTOCOL_VERSION >= 15);
     }
     let mut tags: Vec<u8> = every_kind()
         .iter()
@@ -1444,5 +1444,170 @@ fn wire_opcodes_keep_backward_compatible_tags_and_minimum_version() {
     assert_eq!(
         tags,
         [1, 2, 3, 4, 5, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]
+    );
+}
+
+#[test]
+fn radii_channel_wire_roundtrips_and_validates_bounds() {
+    let animate = Edit::Animate(Animation {
+        node: id(1),
+        channel: Channel::Radii,
+        target: [4.0, 8.0, 12.0, 16.0],
+        velocity: Some([10.0, 20.0, 30.0, 40.0]),
+        curve: Curve::Spring { response: 0.2 },
+        cookie: 7,
+    });
+    let encoded = bytes(std::slice::from_ref(&animate));
+    assert_eq!(encoded[0], 5);
+    assert_eq!(encoded[5], 6, "Channel::Radii wire byte must be 6");
+    assert_eq!(
+        decoded(&encoded).expect("decode radii animation"),
+        [animate]
+    );
+
+    let negative = Edit::Animate(Animation {
+        node: id(1),
+        channel: Channel::Radii,
+        target: [-1.0, 4.0, 4.0, 4.0],
+        velocity: None,
+        curve: Curve::Spring { response: 0.2 },
+        cookie: 0,
+    });
+    assert_eq!(
+        decoded(&bytes(std::slice::from_ref(&negative)))
+            .expect_err("negative radius rejected")
+            .what,
+        "a radius is out of bounds"
+    );
+    let mut clamped = Vec::new();
+    negative.write_within_limits(&mut clamped);
+    let clamped_decoded = decoded(&clamped).expect("clamped radii");
+    let [Edit::Animate(clamped_anim)] = clamped_decoded.as_slice() else {
+        panic!("expected animate edit");
+    };
+    assert_eq!(clamped_anim.target, [0.0, 4.0, 4.0, 4.0]);
+}
+
+fn radii_target_cases() -> [(NodeId, NodeData, bool); 7] {
+    [
+        (
+            id(1),
+            NodeData::Group(Group {
+                clip: Some(Clip {
+                    rect: RECT,
+                    radii: [2.0; 4],
+                    fade: Point::default(),
+                }),
+                ..Group::default()
+            }),
+            true,
+        ),
+        (id(2), NodeData::Group(Group::default()), false),
+        (
+            id(3),
+            NodeData::Rectangle(Rectangle {
+                rect: RECT,
+                radii: [4.0; 4],
+                color: [1.0; 4],
+                bottom: None,
+                border: None,
+            }),
+            true,
+        ),
+        (
+            id(4),
+            NodeData::Shadow(Shadow {
+                rect: RECT,
+                radii: [6.0; 4],
+                offset: Point::default(),
+                blur: 4.0,
+                spread: 0.0,
+                color: [0.0, 0.0, 0.0, 0.5],
+                inset: false,
+            }),
+            true,
+        ),
+        (
+            id(5),
+            NodeData::Glass(Glass {
+                rect: RECT,
+                radii: [8.0; 4],
+                ..Glass::default()
+            }),
+            true,
+        ),
+        (
+            id(6),
+            NodeData::Image(Image {
+                rect: RECT,
+                image: ImageId(1),
+                source: None,
+                radii: [10.0; 4],
+                blocks: 0,
+                transform: Transform::Normal,
+            }),
+            true,
+        ),
+        (
+            id(7),
+            NodeData::Spinner(Spinner {
+                rect: RECT,
+                color: [1.0; 4],
+            }),
+            false,
+        ),
+    ]
+}
+
+#[test]
+fn radii_channel_targets_rounded_nodes_and_cancels_on_edit() {
+    let mut tree: Tree = Tree::default();
+    let mut effects = Vec::new();
+    for (node_id, node, supports_radii) in radii_target_cases() {
+        tree.apply(Edit::Node { id: node_id, node }, &mut effects)
+            .expect("insert node");
+        effects.clear();
+        let res = tree.apply(
+            Edit::Animate(Animation {
+                node: node_id,
+                channel: Channel::Radii,
+                target: [12.0, 14.0, 16.0, 18.0],
+                velocity: None,
+                curve: Curve::Spring { response: 0.2 },
+                cookie: 0,
+            }),
+            &mut effects,
+        );
+        if supports_radii {
+            assert!(res.is_ok(), "node {node_id:?} must accept Channel::Radii");
+            assert_eq!(
+                tree.get(node_id).unwrap().data.channel(Channel::Radii),
+                Some([12.0, 14.0, 16.0, 18.0])
+            );
+        } else {
+            assert_eq!(res, Err(Invalid::Channel(node_id.0.get())));
+        }
+    }
+    effects.clear();
+    tree.apply(
+        Edit::Node {
+            id: id(3),
+            node: NodeData::Rectangle(Rectangle {
+                rect: RECT,
+                radii: [20.0; 4],
+                color: [1.0; 4],
+                bottom: None,
+                border: None,
+            }),
+        },
+        &mut effects,
+    )
+    .expect("update rect");
+    assert_eq!(
+        effects,
+        vec![Effect::Set {
+            node: id(3),
+            channel: Channel::Radii,
+        }]
     );
 }
