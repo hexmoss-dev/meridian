@@ -992,23 +992,23 @@ fn panel_and_appearance_defaults_match_across_devices() {
         let appearance = on.get::<Appearance>();
         assert_eq!(appearance.density, Density::Default);
         assert_eq!(appearance.submenus, Submenus::Cascading);
-        assert!(appearance.colored_window_buttons);
+        assert!(!appearance.colored_window_buttons);
     }
     store
         .update::<Appearance>(|appearance| {
             appearance.density = Density::Comfortable;
             appearance.submenus = Submenus::Inline;
-            appearance.colored_window_buttons = false;
+            appearance.colored_window_buttons = true;
         })
         .expect("written");
     let updated = store.get::<Appearance>();
     assert_eq!(updated.density, Density::Comfortable);
     assert_eq!(updated.submenus, Submenus::Inline);
-    assert!(!updated.colored_window_buttons);
+    assert!(updated.colored_window_buttons);
     assert!(
         fs::read_to_string(store.file("appearance"))
             .expect("appearance file")
-            .contains("colored-window-buttons = false")
+            .contains("colored-window-buttons = true")
     );
 }
 
@@ -1226,24 +1226,37 @@ fn notifications_ignores_removed_dot_keys() {
 
 #[test]
 fn glass_apps_clarity_and_refraction_round_trip_and_enforce_range() {
-    use crate::groups::Glass;
+    use crate::groups::{Glass, MinimizeEffect, Motion, Surfaces, Windows};
 
     let (_root, store) = store();
     let defaults = store.get::<Glass>();
-    assert!((defaults.apps_clarity - 0.5).abs() < f64::EPSILON);
+    assert!(defaults.enabled);
+    assert!(defaults.apps);
+    assert!(!defaults.tint);
+    assert!((defaults.tint_strength - 0.5).abs() < f64::EPSILON);
+    assert!((defaults.apps_clarity - 0.25).abs() < f64::EPSILON);
     assert!((defaults.apps_refraction - 0.5).abs() < f64::EPSILON);
+    assert_eq!(
+        store.get::<Windows>().button_layout,
+        "appmenu:minimize,maximize,close"
+    );
+    assert_eq!(store.get::<Motion>().minimize_effect, MinimizeEffect::Scale);
+    assert_eq!(MinimizeEffect::default(), MinimizeEffect::Scale);
+    let surfaces = store.get::<Surfaces>();
+    assert!(surfaces.tint);
+    assert!((surfaces.tint_strength - 0.5).abs() < f64::EPSILON);
 
     store
         .update::<Glass>(|glass| {
-            glass.apps_clarity = 0.25;
+            glass.apps_clarity = 0.6;
             glass.apps_refraction = 0.75;
         })
         .expect("written");
     let text = fs::read_to_string(store.file("glass")).expect("glass file");
-    assert!(text.contains("apps-clarity = 0.25"));
+    assert!(text.contains("apps-clarity = 0.6"));
     assert!(text.contains("apps-refraction = 0.75"));
     let updated = store.get::<Glass>();
-    assert!((updated.apps_clarity - 0.25).abs() < f64::EPSILON);
+    assert!((updated.apps_clarity - 0.6).abs() < f64::EPSILON);
     assert!((updated.apps_refraction - 0.75).abs() < f64::EPSILON);
 
     assert!(matches!(

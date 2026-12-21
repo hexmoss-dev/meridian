@@ -402,7 +402,6 @@ impl Card {
             .large()
             .suggested()
             .enabled(grantable)
-            .opacity(if grantable { 1.0 } else { 0.5 })
             .on_press(Message::Answer(id, true))
             .key("grant");
         content.push(

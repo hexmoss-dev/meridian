@@ -568,7 +568,7 @@ impl Oklab {
                 .linear()
                 .iter()
                 .all(|channel| (-0.001..=1.001).contains(channel))
-                || chroma < 0.01
+                || chroma < 0.0005
             {
                 return lab.color();
             }

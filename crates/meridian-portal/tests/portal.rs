@@ -125,7 +125,15 @@ mod settings {
     #[test]
     fn the_window_buttons_are_read_as_set() {
         let portal = Portal::start();
-        let layout = "appmenu:minimize,maximize,close";
+        assert_eq!(
+            portal
+                .read_one("org.gnome.desktop.wm.preferences", "button-layout")
+                .ok()
+                .and_then(|val| get::<String>(&val))
+                .as_deref(),
+            Some("appmenu:minimize,maximize,close")
+        );
+        let layout = "close,minimize:appmenu";
         (portal.session.config())
             .update::<Windows>(|windows| layout.clone_into(&mut windows.button_layout))
             .expect("the buttons written");
@@ -328,12 +336,13 @@ mod settings {
         assert_eq!(get::<bool>(&appearance["simple-corners"]), Some(false));
         assert_eq!(
             get::<bool>(&appearance["colored-window-buttons"]),
-            Some(true)
+            Some(false)
         );
         let glass = &namespaces["io.github.meridian_de.glass"];
-        assert_eq!(get::<bool>(&glass["apps"]), Some(false));
-        assert_eq!(get::<f64>(&glass["apps-clarity"]), Some(0.5));
+        assert_eq!(get::<bool>(&glass["apps"]), Some(true));
+        assert_eq!(get::<f64>(&glass["apps-clarity"]), Some(0.25));
         assert_eq!(get::<f64>(&glass["apps-refraction"]), Some(0.5));
+        assert_eq!(get::<bool>(&glass["tint"]), Some(false));
         assert_eq!(
             get::<bool>(&namespaces["io.github.meridian_de.surfaces"]["shadows"]),
             Some(false)
@@ -385,8 +394,8 @@ mod settings {
         });
         (portal.session.config())
             .update::<meridian_config::groups::Glass>(|glass| {
-                glass.apps = true;
-                glass.apps_clarity = 0.25;
+                glass.apps = false;
+                glass.apps_clarity = 0.6;
                 glass.apps_refraction = 0.75;
             })
             .expect("the glass written");
@@ -416,11 +425,11 @@ mod settings {
                         })
                 })
             };
-            has_bool("apps", true)
-                && has_f64("apps-clarity", 0.25)
+            has_bool("apps", false)
+                && has_f64("apps-clarity", 0.6)
                 && has_f64("apps-refraction", 0.75)
         });
-        portal.appearance(|appearance| appearance.colored_window_buttons = false);
+        portal.appearance(|appearance| appearance.colored_window_buttons = true);
         wait_until("colored-window-buttons signalled", || {
             heard.snapshot().iter().any(|(_, message)| {
                 message
@@ -429,7 +438,7 @@ mod settings {
                     .is_ok_and(|(namespace, key, val)| {
                         namespace == "io.github.meridian_de.appearance"
                             && key == "colored-window-buttons"
-                            && get::<bool>(&val) == Some(false)
+                            && get::<bool>(&val) == Some(true)
                     })
             })
         });
