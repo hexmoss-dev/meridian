@@ -27,6 +27,117 @@ use crate::{
 
 const CASCADE: i32 = crate::titlebar::HEIGHT;
 
+struct CascadeGrid {
+    area: Rectangle<i32, Logical>,
+    max_x: i32,
+    max_y: i32,
+    step_x: i32,
+    step_y: i32,
+    base_lane_x: i32,
+    lane_count: i32,
+    steps_per_lane: i32,
+}
+
+impl CascadeGrid {
+    fn fits(&self, pt: Point<i32, Logical>) -> bool {
+        pt.x >= self.area.loc.x
+            && pt.x <= self.max_x
+            && pt.y >= self.area.loc.y
+            && pt.y <= self.max_y
+    }
+
+    fn lane_origin(&self, lane: i32, (ox, oy): (i32, i32)) -> Point<i32, Logical> {
+        let span_x = (self.max_x - self.area.loc.x).max(0);
+        let span_y = (self.max_y - self.area.loc.y).max(0);
+        let x = if self.step_x > 0 {
+            let raw = self.base_lane_x + lane * self.step_x + ox;
+            self.area.loc.x + raw.rem_euclid(span_x + 1)
+        } else {
+            self.area.loc.x
+        };
+        let y = if self.step_y > 0 {
+            self.area.loc.y + oy.min(span_y)
+        } else {
+            self.area.loc.y
+        };
+        Point::from((x, y))
+    }
+
+    fn find_free(
+        &self,
+        offset: (i32, i32),
+        occupied: &[Point<i32, Logical>],
+    ) -> Option<Point<i32, Logical>> {
+        for lane in 1..=self.lane_count {
+            let origin = self.lane_origin(lane, offset);
+            for step in 0..self.steps_per_lane {
+                let candidate = origin + Point::from((step * self.step_x, step * self.step_y));
+                if !self.fits(candidate) {
+                    break;
+                }
+                if !occupied.contains(&candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
+        None
+    }
+}
+
+fn cascade_position(
+    size: Size<i32, Logical>,
+    area: Rectangle<i32, Logical>,
+    front: Option<Point<i32, Logical>>,
+    occupied: &[Point<i32, Logical>],
+) -> Option<Point<i32, Logical>> {
+    let front = front?;
+    let avail_x = area.size.w - size.w;
+    let avail_y = area.size.h - size.h;
+    if avail_x <= 0 && avail_y <= 0 {
+        return None;
+    }
+    let step_x = if avail_x > 0 { CASCADE.min(avail_x) } else { 0 };
+    let step_y = if avail_y > 0 { CASCADE.min(avail_y) } else { 0 };
+    let diag_steps = if step_y > 0 {
+        (front.y - area.loc.y).div_euclid(step_y)
+    } else {
+        0
+    };
+    let grid = CascadeGrid {
+        area,
+        max_x: area.loc.x + avail_x.max(0),
+        max_y: area.loc.y + avail_y.max(0),
+        step_x,
+        step_y,
+        base_lane_x: (front.x - area.loc.x) - diag_steps * step_x,
+        lane_count: if step_x > 0 {
+            (avail_x / step_x + 1).max(1)
+        } else {
+            1
+        },
+        steps_per_lane: if step_y > 0 {
+            (avail_y / step_y + 1).max(1)
+        } else {
+            1
+        },
+    };
+    let direct = front + Point::from((step_x, step_y));
+    if grid.fits(direct) && !occupied.contains(&direct) {
+        return Some(direct);
+    }
+    let offsets = [
+        (0, 0),
+        (step_x / 2, 0),
+        (0, step_y / 2),
+        (step_x / 2, step_y / 2),
+        (step_x / 4, step_y / 4),
+        ((3 * step_x) / 4, (3 * step_y) / 4),
+    ];
+    offsets
+        .into_iter()
+        .find_map(|offset| grid.find_free(offset, occupied))
+}
+
 fn signal_kill(pid: i32, avoid_pid: Option<i32>) {
     if pid <= 0 || pid.cast_unsigned() == std::process::id() || Some(pid) == avoid_pid {
         return;
@@ -598,23 +709,30 @@ impl State {
     }
 
     fn cascaded(&self, id: WindowId, area: Rectangle<i32, Logical>) -> Option<Point<i32, Logical>> {
-        let size = self.shell.window(id)?.frame().size;
-        let front = self
-            .shell
-            .focus_order
-            .iter()
-            .filter_map(|&other| self.shell.window(other))
-            .find(|window| {
-                window.id != id
-                    && self.shell.shows(window)
-                    && window.parent().is_none()
-                    && !window.fitted()
-                    && area.to_f64().contains(center(window.frame()))
-            })?;
-        let at = front.location + Point::from((CASCADE, CASCADE));
-        let fits =
-            at.x + size.w <= area.loc.x + area.size.w && at.y + size.h <= area.loc.y + area.size.h;
-        fits.then_some(at)
+        let window = self.shell.window(id)?;
+        if window.fitted() || window.parent().is_some() || window.modal() {
+            return None;
+        }
+        let size = fitted_in(window, Some(area));
+        let mut front = None;
+        let mut occupied = Vec::new();
+        for &other in &self.shell.focus_order {
+            let Some(other) = self.shell.window(other) else {
+                continue;
+            };
+            if other.id != id
+                && self.shell.shows(other)
+                && other.parent().is_none()
+                && !other.fitted()
+                && area.to_f64().contains(center(other.frame()))
+            {
+                if front.is_none() {
+                    front = Some(other.location);
+                }
+                occupied.push(other.location);
+            }
+        }
+        cascade_position(size, area, front, &occupied)
     }
 
     fn unmap(&mut self, id: WindowId) {
@@ -1025,9 +1143,7 @@ impl State {
         let window = self.shell.window(id)?;
         let icon = self.icon_box(window)?;
         let now = Instant::now();
-        let busy = window
-            .motion
-            .is_some_and(|motion| !motion.done(now) && !motion.in_unbend_glass_tail(now));
+        let busy = window.motion.is_some_and(|motion| !motion.done(now));
         if busy || window.fullscreen() || !Lamp::bends_into(window.frame(), icon) {
             return None;
         }
@@ -1572,7 +1688,110 @@ mod tests {
     use std::os::unix::process::ExitStatusExt;
     use std::process::{Command, Stdio};
 
-    use super::{should_frame_early_on_commit, signal_kill};
+    use super::{
+        CASCADE, Point, Rectangle, Size, cascade_position, centered_on,
+        should_frame_early_on_commit, signal_kill,
+    };
+
+    #[test]
+    fn cascade_wraps_multi_column_and_avoids_occupied_for_up_to_20_windows() {
+        let area = Rectangle::new((0, 36).into(), (1440, 804).into());
+        let size = Size::from((960, 640));
+        let mut occupied = Vec::new();
+        let mut front = None;
+
+        for count in 1..=20 {
+            let at = cascade_position(size, area, front, &occupied)
+                .unwrap_or_else(|| centered_on(size, area));
+            assert!(
+                at.x >= area.loc.x
+                    && at.y >= area.loc.y
+                    && at.x + size.w <= area.loc.x + area.size.w
+                    && at.y + size.h <= area.loc.y + area.size.h,
+                "window {count} at {at:?} escaped workarea {area:?}"
+            );
+            assert!(
+                !occupied.contains(&at),
+                "window {count} collided with existing window at {at:?}"
+            );
+            if count == 1 {
+                assert_eq!(at, centered_on(size, area));
+            } else if count == 2 {
+                assert_eq!(at, occupied[0] + Point::from((CASCADE, CASCADE)));
+            }
+            occupied.push(at);
+            front = Some(at);
+        }
+        assert_eq!(occupied.len(), 20);
+    }
+
+    #[test]
+    fn cascade_centers_when_output_leaves_no_room_and_handles_single_axis_room() {
+        let area = Rectangle::new((16, 32).into(), (600, 400).into());
+        assert_eq!(
+            cascade_position(
+                (600, 400).into(),
+                area,
+                Some((16, 32).into()),
+                &[(16, 32).into()]
+            ),
+            None
+        );
+        assert_eq!(
+            cascade_position(
+                (700, 500).into(),
+                area,
+                Some((16, 32).into()),
+                &[(16, 32).into()]
+            ),
+            None
+        );
+
+        let wide = Size::from((600, 200));
+        let first = centered_on(wide, area);
+        let second = cascade_position(wide, area, Some(first), &[first]).expect("vertical room");
+        assert_eq!(second, first + Point::from((0, CASCADE)));
+        assert!(second.y + wide.h <= area.loc.y + area.size.h);
+
+        let tall = Size::from((300, 400));
+        let first = centered_on(tall, area);
+        let second = cascade_position(tall, area, Some(first), &[first]).expect("horizontal room");
+        assert_eq!(second, first + Point::from((CASCADE, 0)));
+        assert!(second.x + tall.w <= area.loc.x + area.size.w);
+    }
+
+    #[test]
+    fn cascade_skips_preoccupied_direct_slot_and_wraps_on_small_output() {
+        let area = Rectangle::new((0, 0).into(), (800, 600).into());
+        let size = Size::from((600, 480));
+        let mut occupied = Vec::new();
+        let mut front = None;
+        for count in 1..=20 {
+            let at = cascade_position(size, area, front, &occupied)
+                .unwrap_or_else(|| centered_on(size, area));
+            assert!(
+                at.x >= 0 && at.y >= 0 && at.x + size.w <= 800 && at.y + size.h <= 600,
+                "small-output window {count} at {at:?} escaped {area:?}"
+            );
+            assert!(
+                !occupied.contains(&at),
+                "small-output window {count} collided at {at:?}"
+            );
+            occupied.push(at);
+            front = Some(at);
+        }
+
+        let direct_taken = Point::from((140, 140));
+        let picked = cascade_position(
+            (300, 240).into(),
+            area,
+            Some((100, 100).into()),
+            &[(100, 100).into(), direct_taken],
+        )
+        .expect("alternate slot");
+        assert_ne!(picked, direct_taken);
+        assert_ne!(picked, Point::from((100, 100)));
+    }
 
     #[test]
     fn fixed_refresh_fullscreen_commit_waits_for_frame_clock() {

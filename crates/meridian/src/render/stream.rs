@@ -14,7 +14,7 @@ use super::{
 use crate::{
     geometry::{Logical, Point, Rectangle},
     glass::{CardGlass, premultiplied},
-    overview::{self, DARK_INK, WHITE_INK, WorkspaceThumbnail},
+    overview::{DARK_INK, WHITE_INK, WorkspaceThumbnail},
     scene::Id,
     stream_workspaces::{Asking, MAX_BARS, Question, Stream},
     typeset::Text,
@@ -95,24 +95,15 @@ pub(crate) fn chip_rect(
     Rectangle::new(Point::from((left, top)), (width, height).into())
 }
 
-fn chip_palette(
-    look: &crate::settings::Look,
-    glass: bool,
-    settled: bool,
-) -> ([f32; 4], [f32; 4], [f32; 4]) {
+fn chip_palette(look: &crate::settings::Look, glass: bool) -> ([f32; 4], [f32; 4], [f32; 4]) {
     if !glass {
         return (WHITE_INK, BAR_OFF, CHIP_COLOR);
     }
     let card = CardGlass::for_look(look);
-    let fill = if settled {
-        card.tint
-    } else {
-        overview::glass_title_transition_fill(look.shell_is_dark())
-    };
     (
         card.ink,
         premultiplied(meridian_style::alpha(card.ink, 0.32)),
-        fill,
+        card.tint,
     )
 }
 
@@ -163,7 +154,7 @@ impl Painter<'_> {
         &mut self,
         stream: &Stream,
         frame: Rectangle<f64, Logical>,
-        (strip, glass, settled): (bool, bool, bool),
+        (strip, glass): (bool, bool),
         alpha: f32,
     ) {
         let chip = chip_rect(stream, frame, strip);
@@ -174,7 +165,7 @@ impl Painter<'_> {
         let (bar, bar_gap) = (BAR_WIDTH * scale, BAR_GAP * scale);
         let origin = self.place.origin.to_f64();
         let middle = chip.loc.y + height / 2.0;
-        let (ink, bar_off, fill) = chip_palette(self.look, glass, settled);
+        let (ink, bar_off, fill) = chip_palette(self.look, glass);
         let mut x = chip.loc.x + sides;
         let pixels = (icon * self.place.scale.x).ceil() as u32;
         if let Some(found) = self.assets.theme_icons.icon(
@@ -235,10 +226,10 @@ impl Painter<'_> {
         stream: &Stream,
         (thumbnail, radius): (&WorkspaceThumbnail, f64),
         (shown, closer, color): (bool, bool, [f32; 4]),
-        (glass, settled, alpha): (bool, bool, f32),
+        (glass, alpha): (bool, f32),
     ) {
         if closer {
-            self.stream_close(stream, thumbnail.frame, (glass, settled), alpha);
+            self.stream_close(stream, thumbnail.frame, glass, alpha);
         }
         let (gap, width) = STRIP_RING;
         let gap = if shown { gap + 1.0 } else { gap };
@@ -250,7 +241,7 @@ impl Painter<'_> {
             alpha,
         );
         if !shown {
-            self.stream_chip(stream, thumbnail.frame, (true, glass, settled), alpha);
+            self.stream_chip(stream, thumbnail.frame, (true, glass), alpha);
         }
         if !shown || stream.lost.is_some() {
             self.stream_shade(
@@ -266,19 +257,14 @@ impl Painter<'_> {
         &mut self,
         stream: &Stream,
         frame: Rectangle<f64, Logical>,
-        (glass, settled): (bool, bool),
+        glass: bool,
         alpha: f32,
     ) {
         let origin = self.place.origin.to_f64();
         let close = close_button(frame);
         let (fill, ink) = if glass {
             let card = CardGlass::for_look(self.look);
-            let fill = if settled {
-                card.tint
-            } else {
-                overview::glass_title_transition_fill(self.look.shell_is_dark())
-            };
-            (fill, card.ink)
+            (card.tint, card.ink)
         } else {
             (CLOSE_COLOR, CLOSE_INK)
         };
@@ -317,7 +303,7 @@ impl Painter<'_> {
         stream: &Stream,
         (frame, radius, scale): (Rectangle<f64, Logical>, f64, f64),
         accent: [f32; 4],
-        (glass, settled, alpha): (bool, bool, f32),
+        (glass, alpha): (bool, f32),
     ) {
         let Some(lost) = &stream.lost else {
             return;
@@ -325,17 +311,10 @@ impl Painter<'_> {
         let at = lost.places(frame, scale);
         let (close_color, connect_color) = if glass {
             let card = CardGlass::for_look(self.look);
-            let close = if settled {
-                card.tint
-            } else {
-                overview::glass_title_transition_fill(true)
-            };
-            let connect = if settled {
-                premultiplied(meridian_style::alpha(accent, 0.78))
-            } else {
-                accent
-            };
-            (close, connect)
+            (
+                card.tint,
+                premultiplied(meridian_style::alpha(accent, 0.78)),
+            )
         } else {
             (PLAIN_COLOR, accent)
         };
@@ -408,22 +387,12 @@ impl Painter<'_> {
         &mut self,
         stream: &Stream,
         (question, at): (&Question, Asking),
-        (glass, settled): (bool, bool),
+        glass: bool,
         alpha: f32,
     ) {
         let (ink, plain, end_color) = if glass {
             let card = CardGlass::for_look(self.look);
-            let plain = if settled {
-                card.tint
-            } else {
-                overview::glass_title_transition_fill(self.look.shell_is_dark())
-            };
-            let end = if settled {
-                card.destructive
-            } else {
-                THROWN_COLOR
-            };
-            (card.ink, plain, end)
+            (card.ink, card.tint, card.destructive)
         } else if self.look.shell_is_dark() {
             (WHITE_INK, PLAIN_COLOR, THROWN_COLOR)
         } else {
@@ -477,13 +446,7 @@ impl Painter<'_> {
             1.0
         };
         let accent = self.accent();
-        let settled = overview.open_still(self.now);
-        self.stream_lost(
-            stream,
-            (pose.frame, radius, scale),
-            accent,
-            (glass, settled, alpha),
-        );
+        self.stream_lost(stream, (pose.frame, radius, scale), accent, (glass, alpha));
         let content = overview.progress(self.now) as f32;
         let color = ring_color(accent, overview.close_rim(window.id, self.now));
         self.stream_ring(
@@ -494,7 +457,7 @@ impl Painter<'_> {
             alpha * content,
         );
         if shown {
-            self.stream_chip(stream, pose.frame, (false, glass, settled), alpha * content);
+            self.stream_chip(stream, pose.frame, (false, glass), alpha * content);
         }
         self.rounded = Some(radius);
     }

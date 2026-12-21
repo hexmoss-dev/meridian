@@ -164,11 +164,11 @@ fn a_window_opened_from_a_terminal_opens_on_its_own_by_default() {
     session.move_window(terminal.id, 100, 150);
     session.settle();
     let place = frame(&session.window(terminal.id));
-    let middle = session.window(terminal.id).center();
+    let exposed = (place.0 + 16, session.window(terminal.id).center().1);
 
     let _program = Program::start(&session, data.path());
     let opened = session.wait_window(PROGRAM);
     session.settle();
     assert_ne!(frame(&session.window(opened.id)), place);
-    assert!(close_to(color_at(&session, middle), RED));
+    assert!(close_to(color_at(&session, exposed), RED));
 }

@@ -25,7 +25,7 @@ use wayland_server::{
 };
 
 use crate::{
-    animation::{Kind, Motion, Pose, Spring},
+    animation::{Animated, Kind, Motion, Pose, Spring},
     backend::{
         Backend,
         flip_log::FlipLog,
@@ -331,6 +331,8 @@ pub struct Shell {
     /// The arrow a finger going back from a side draws.
     /// The outputs as they were before the look changed, fading away.
     pub theme_fade: Option<ThemeFade>,
+    /// Live spring for `desktop.look.corner_scale` across corner-size changes.
+    pub corner_scale: Option<Animated>,
     /// Clients that did not draw during the last change of style, until
     /// they draw during one.
     pub style_silent: Vec<ClientId>,
@@ -436,6 +438,19 @@ impl Shell {
         })
     }
 
+    /// Live animated corner scale while a corner-size spring is in flight.
+    pub fn live_corner_scale(&self, now: Instant) -> Option<f32> {
+        self.corner_scale
+            .filter(|scale| !scale.done(now))
+            .map(|scale| scale.value(now).max(0.0) as f32)
+    }
+
+    /// Current corner scale, smoothly animated across appearance changes.
+    pub fn corner_scale(&self, now: Instant) -> f32 {
+        self.live_corner_scale(now)
+            .unwrap_or(self.desktop.look.corner_scale)
+    }
+
     /// Whether anything is still on its way.
     pub fn animating(&self) -> bool {
         self.moving(Self::canvases_animating)
@@ -498,6 +513,9 @@ impl Shell {
             || self.screen_loupe.animating(Instant::now())
             || canvases(self)
             || self.theme_fade.is_some()
+            || self
+                .corner_scale
+                .is_some_and(|scale| !scale.done(Instant::now()))
             || self.curtain.is_some()
             || self
                 .idle_dim
@@ -2552,5 +2570,187 @@ mod tests {
             state.shell.cursor.shown(),
             CursorImage::Named(CursorIcon::Text)
         );
+    }
+
+    #[test]
+    fn corner_scale_springs_smoothly_without_theme_fade_and_snaps_when_animations_off() {
+        let (_event_loop, mut state, _output) = headless_state();
+        state.shell.desktop.animations.enabled = true;
+        state.shell.desktop.look.corner_scale = 1.0;
+        state.shell.corner_scale = None;
+
+        let mut larger = state.shell.desktop.clone();
+        larger.look.corner_scale = 2.0;
+        let started = Instant::now();
+        state.apply_desktop(larger);
+
+        assert!(
+            state.shell.theme_fade.is_none(),
+            "corner_scale change must not freeze outputs with ThemeFade"
+        );
+        assert!(
+            state.shell.corner_scale.is_some(),
+            "corner_scale change must launch a smooth compositor spring"
+        );
+        assert!(state.shell.animating());
+        let mid = state
+            .shell
+            .corner_scale(started + Duration::from_millis(60));
+        assert!(
+            mid > 1.05 && mid < 1.98,
+            "mid-flight corner_scale should smoothly interpolate between 1.0 and 2.0, got {mid}"
+        );
+        let settled = state.shell.corner_scale(started + Duration::from_secs(2));
+        assert!(
+            (settled - 2.0).abs() < 1e-4,
+            "settled corner_scale should reach target 2.0, got {settled}"
+        );
+
+        // Turning animations off snaps immediately without holding an active spring.
+        let mut snapped = state.shell.desktop.clone();
+        snapped.animations.enabled = false;
+        snapped.look.corner_scale = 0.0;
+        state.apply_desktop(snapped);
+        assert!(state.shell.corner_scale.is_none());
+        assert_eq!(state.shell.corner_scale(Instant::now()), 0.0);
+    }
+
+    fn populate_sdr_capture_pane(state: &mut State, output: &Output, now: Instant) {
+        use crate::{
+            backend::gpu::{Capture, CaptureInto},
+            color::Description,
+            geometry::Rectangle,
+            render::{Painted, target::Target},
+        };
+
+        state.shell.desktop.glass = true;
+        // Full-res Gaussian clarity allocates a dynamic per-pane SDR capture backdrop.
+        state.shell.desktop.shell_optics.clarity = 1.0;
+        state.shell.performance.shown = true;
+        state
+            .shell
+            .performance
+            .write(&state.shell.typesetter, now, true, || {
+                crate::performance::Session {
+                    renderer: "test".to_owned(),
+                    up: Duration::ZERO,
+                    windows: 0,
+                    clients: 0,
+                }
+            });
+        let hdr = Target::of(Description::hdr(0.013, 1000.0, 203.0));
+        let empty = Painted::default();
+        let mut captures = vec![Capture {
+            cursor: false,
+            as_shown: true,
+            into: CaptureInto::Memory {
+                region: Rectangle::new((0, 0).into(), (4, 4).into()),
+                done: Box::new(|image| assert!(image.is_ok(), "HDR capture failed")),
+            },
+        }];
+        state.backend.gpu_mut().hand_out(
+            &mut captures,
+            output,
+            &hdr,
+            &mut state.shell,
+            now,
+            &empty,
+            Some(1),
+        );
+    }
+
+    fn gpu_bucket_textures(state: &State, what: &str) -> usize {
+        state
+            .backend
+            .gpu()
+            .renderer
+            .gpu_memory()
+            .0
+            .iter()
+            .find(|holding| holding.what == what)
+            .map_or(0, |holding| holding.textures)
+    }
+
+    #[test]
+    fn backend_idle_cleanup_drains_released_dmabufs_and_expired_sdr_capture_panes() {
+        let (_event_loop, mut state, output) = headless_state_sized((128, 96));
+        let t0 = Instant::now();
+        populate_sdr_capture_pane(&mut state, &output, t0);
+        assert_eq!(gpu_bucket_textures(&state, "glass backdrop"), 1);
+
+        let due = state
+            .backend
+            .kept_until_at(t0)
+            .expect("sdr_capture_panes must schedule an idle cleanup deadline");
+        assert!(due <= t0 + Duration::from_secs(30));
+
+        // Simulate an active frame with a released dmabuf when hardware allocation exists.
+        state.backend.gpu_mut().note_frame(t0);
+        let dropped_dmabuf = state
+            .backend
+            .gpu_mut()
+            .shared_target((32, 32))
+            .map(|(dmabuf, texture)| {
+                drop(texture);
+                drop(dmabuf);
+            })
+            .is_ok();
+        if dropped_dmabuf {
+            assert!(state.backend.gpu().renderer.has_released());
+            let idle_due = state
+                .backend
+                .kept_until_at(t0)
+                .expect("released dmabuf must schedule short idle drain deadline");
+            assert!(idle_due <= t0 + Duration::from_millis(50));
+
+            // Inside the 50 ms active window, let_go_of_kept preserves active pacing.
+            state.backend.let_go_of_kept(t0 + Duration::from_millis(10));
+            assert!(state.backend.gpu().renderer.has_released());
+        }
+
+        // Past both the 50 ms idle drain window and 30 s SDR capture TTL, everything drains.
+        state.backend.let_go_of_kept(t0 + Duration::from_secs(31));
+        assert!(!state.backend.gpu().renderer.has_released());
+        assert_eq!(
+            gpu_bucket_textures(&state, "glass backdrop"),
+            0,
+            "expired sdr_capture_panes must be released at idle"
+        );
+    }
+
+    #[test]
+    fn output_unplugged_forgets_wallpaper_textures_and_sdr_capture_panes() {
+        let (_event_loop, mut state, primary) = headless_state_sized((128, 96));
+        state.shell.desktop.glass = true;
+        state.frame();
+        let baseline_wallpapers = gpu_bucket_textures(&state, "wallpaper");
+
+        let extra = state
+            .add_output(Some((128, 96).into()), None, Some("EXTRA-1"))
+            .expect("add second output");
+        // Keep a clone simulating a client wl_output surviving unplug.
+        let held_extra = extra.clone();
+        state.frame();
+        let now = Instant::now();
+        populate_sdr_capture_pane(&mut state, &extra, now);
+        assert!(
+            gpu_bucket_textures(&state, "wallpaper") > baseline_wallpapers,
+            "second output should hold a cached wallpaper texture before unplug"
+        );
+        assert_eq!(gpu_bucket_textures(&state, "glass backdrop"), 1);
+
+        state.remove_output(&extra).expect("remove second output");
+        state.backend.gpu_mut().cleanup();
+        assert_eq!(
+            gpu_bucket_textures(&state, "wallpaper"),
+            baseline_wallpapers,
+            "unplugging output must release wallpaper textures even while Output clone lives"
+        );
+        assert_eq!(
+            gpu_bucket_textures(&state, "glass backdrop"),
+            0,
+            "unplugging output must drop its sdr_capture_panes entry"
+        );
+        drop((held_extra, primary));
     }
 }

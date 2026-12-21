@@ -1836,3 +1836,301 @@ fn disabling_glass_skips_client_blur_and_releases_backdrops_immediately() {
         without_glass.pixel(403, 250)
     );
 }
+
+fn open_split_glass_window(
+    session: &Session,
+    name: &str,
+) -> (Painted, meridian::control::WindowInfo) {
+    let mut win = Painted::window(session.connect(), name, 12);
+    let nid = |n: u32| NodeId(NonZeroU32::new(n).unwrap());
+    let half = |x: f32, color: [f32; 4]| {
+        NodeData::Rectangle(meridian_canvas::Rectangle {
+            rect: Rect {
+                x,
+                y: 0.0,
+                width: 150.0,
+                height: 240.0,
+            },
+            radii: [0.0; 4],
+            color,
+            bottom: None,
+            border: None,
+        })
+    };
+    win.edit(&[
+        Edit::Size {
+            width: 300,
+            height: 240,
+        },
+        Edit::Node {
+            id: nid(1),
+            node: NodeData::Group(meridian_canvas::Group::default()),
+        },
+        Edit::Node {
+            id: nid(2),
+            node: half(0.0, [0.95, 0.05, 0.05, 1.0]),
+        },
+        Edit::Node {
+            id: nid(3),
+            node: half(150.0, [0.05, 0.15, 0.95, 1.0]),
+        },
+        Edit::Node {
+            id: nid(4),
+            node: NodeData::Glass(Glass {
+                rect: Rect {
+                    x: 40.0,
+                    y: 40.0,
+                    width: 220.0,
+                    height: 160.0,
+                },
+                radii: [12.0; 4],
+                opacity: 1.0,
+                contrast: Contrast::None,
+                frost: 4,
+                fade: 0.0,
+                at_edge: [false; 4],
+                behind_window: false,
+            }),
+        },
+        Edit::Children {
+            group: nid(1),
+            children: vec![nid(2), nid(3), nid(4)],
+        },
+        Edit::Root(Some(nid(1))),
+    ]);
+    let info = session.wait_window(name);
+    (win, info)
+}
+
+#[test]
+fn glass_apps_active_only_suppresses_unfocused_window_glass() {
+    let session = Session::configured(|config| {
+        config.desktop.glass = true;
+        config.desktop.glass_apps = true;
+        config.desktop.glass_apps_active_only = true;
+        config.desktop.look.wallpaper.primary = [0.95, 0.05, 0.05, 1.0];
+    });
+
+    let (_left_win, left_info) = open_split_glass_window(&session, "glass-left");
+    session.move_window(left_info.id, 60, 120);
+    let (_right_win, right_info) = open_split_glass_window(&session, "glass-right");
+    session.move_window(right_info.id, 520, 120);
+    session.settle();
+
+    // Right window is focused: its glass blurs the red/blue seam at x=520+150=670,
+    // while left window is unfocused and suppresses app glass so its seam stays sharp.
+    let shot_right = session.screenshot();
+    assert!(
+        mixed(shot_right.pixel(668, 240)),
+        "focused app window must render live frosted glass: {:02x?}",
+        shot_right.pixel(668, 240)
+    );
+    assert!(
+        !mixed(shot_right.pixel(208, 240)),
+        "unfocused app window must suppress app glass when apps_active_only is on: {:02x?}",
+        shot_right.pixel(208, 240)
+    );
+
+    // Switching focus to left immediately swaps glass from right to left.
+    session.focus(left_info.id);
+    session.settle();
+    let shot_left = session.screenshot();
+    assert!(
+        mixed(shot_left.pixel(208, 240)),
+        "newly focused app window must render live frosted glass: {:02x?}",
+        shot_left.pixel(208, 240)
+    );
+    assert!(
+        !mixed(shot_left.pixel(668, 240)),
+        "newly unfocused app window must suppress app glass immediately: {:02x?}",
+        shot_left.pixel(668, 240)
+    );
+}
+
+fn open_lamp_sidebar_window(session: &Session) -> (Painted, WindowInfo) {
+    let mut win = Painted::window(session.connect(), "lamp-sidebar", 0);
+    win.edit(&[
+        Edit::Size {
+            width: 480,
+            height: 280,
+        },
+        Edit::Node {
+            id: node_id(1),
+            node: NodeData::Group(meridian_canvas::Group::default()),
+        },
+        Edit::Node {
+            id: node_id(2),
+            node: rect_node(0.0, 0.0, 480.0, 280.0, [0.10, 0.12, 0.16, 1.0]),
+        },
+        Edit::Node {
+            id: node_id(3),
+            node: NodeData::Glass(Glass {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 240.0,
+                    height: 280.0,
+                },
+                radii: [0.0; 4],
+                opacity: 1.0,
+                contrast: Contrast::None,
+                frost: 4,
+                fade: 0.0,
+                at_edge: [true; 4],
+                behind_window: true,
+            }),
+        },
+        Edit::Node {
+            id: node_id(4),
+            node: rect_node(0.0, 0.0, 240.0, 280.0, [0.12, 0.14, 0.18, 0.25]),
+        },
+        Edit::Node {
+            id: node_id(5),
+            node: rect_node(240.0, 0.0, 240.0, 280.0, [0.10, 0.85, 0.20, 1.0]),
+        },
+        Edit::Children {
+            group: node_id(1),
+            children: vec![node_id(2), node_id(3), node_id(4), node_id(5)],
+        },
+        Edit::Root(Some(node_id(1))),
+    ]);
+    let info = session.wait_window("lamp-sidebar");
+    (win, info)
+}
+
+fn capture_mid_bend_frame(session: &Session) -> meridian::control::Image {
+    use std::time::{Duration, Instant};
+
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        assert!(Instant::now() < deadline, "never captured mid-bend frame");
+        let shot = session.screenshot();
+        let green_count = |y: i32| {
+            (260..760)
+                .filter(|&x| {
+                    let px = shot.pixel(x, y);
+                    px[1] > 180 && px[0] < 60 && px[2] < 80
+                })
+                .count()
+        };
+        if green_count(70) > 200 && green_count(300) > 0 && green_count(300) < 180 {
+            return shot;
+        }
+    }
+}
+
+#[test]
+fn magic_lamp_glazed_snapshot_keeps_blurred_behind_window_sidebar_without_opaque_leak() {
+    use meridian::settings::{Animations, MinimizeEffect};
+
+    let session = Session::configured(|config| {
+        config.output_size = Some(Size::from((800, 500)));
+        config.desktop.glass = true;
+        config.desktop.animations = Animations {
+            enabled: true,
+            speed: 0.2,
+            minimize: MinimizeEffect::MagicLamp,
+            reduced: false,
+        };
+    });
+    let (_red_c, red_w) = session.open_window(
+        Solid::new("red", RED)
+            .decorations(Decorations::Client)
+            .size(400, 500),
+    );
+    session.move_window(red_w.id, 0, 0);
+    let (_blue_c, blue_w) = session.open_window(
+        Solid::new("blue", BLUE)
+            .decorations(Decorations::Client)
+            .size(400, 500),
+    );
+    session.move_window(blue_w.id, 400, 0);
+
+    let dock = support::toplevels::Dock::with_bar(session.connect());
+    let (_win, info) = open_lamp_sidebar_window(&session);
+    session.move_window(info.id, 260, 40);
+    wait_until(|| dock.knows("lamp-sidebar"), "dock told of lamp-sidebar");
+    dock.show_icon("lamp-sidebar", (100, 4, 40, 40));
+    wait_until(
+        || session.window(info.id).icon.is_some(),
+        "dock icon box placed",
+    );
+    session.settle();
+    assert!(mixed(session.screenshot().pixel(400, 120)));
+
+    session.minimize(info.id, Switch::On);
+    let mid_shot = capture_mid_bend_frame(&session);
+    let bent_seam = mid_shot.pixel(400, 90);
+    assert!(
+        mixed(bent_seam),
+        "Magic Lamp glazed_snapshot must keep real blurred red/blue inside behind_window sidebar: {bent_seam:02x?}"
+    );
+    let outside_red = mid_shot.pixel(220, 90);
+    assert!(
+        close_to(outside_red, rgb(RED)),
+        "pixels outside Magic Lamp snapshot frame must stay transparent over desktop: {outside_red:02x?}"
+    );
+}
+
+#[test]
+fn behind_window_sidebar_over_wallpaper_uses_live_blur_and_switches_to_lower_window() {
+    use meridian::settings::Shading;
+
+    let session = Session::configured(|config| {
+        config.output_size = Some(Size::from((800, 500)));
+        config.desktop.glass = true;
+        config.desktop.look.wallpaper.primary = [0.90, 0.12, 0.12, 1.0];
+        config.desktop.look.wallpaper.secondary = [0.12, 0.25, 0.90, 1.0];
+        config.desktop.look.wallpaper.shading = Shading::Horizontal;
+    });
+    let (_win, info) = open_lamp_sidebar_window(&session);
+    session.move_window(info.id, 280, 100);
+    session.settle();
+
+    // Pure wallpaper under sidebar: red-to-blue horizontal gradient shows blurred through glass.
+    let wp_px = session.screenshot().pixel(400, 240);
+    assert!(
+        wp_px[0] > 70 && wp_px[2] > 70 && wp_px[1] < 80,
+        "sidebar over horizontal red/blue wallpaper must show blended purple gradient: {wp_px:?}"
+    );
+
+    // Move a bright green window underneath: must immediately fall back to live desktop blur.
+    let (_green_c, green_w) = session.open_window(
+        Solid::new("green", 0x10_E020)
+            .decorations(Decorations::Client)
+            .size(300, 320),
+    );
+    session.move_window(green_w.id, 260, 80);
+    session.focus(info.id);
+    session.settle();
+    let over_green = session.screenshot().pixel(400, 240);
+    assert!(
+        over_green[1] > over_green[0] + 60,
+        "moving green window under sidebar must sample green window live: {over_green:?}"
+    );
+
+    // Move the green window away: returns cleanly to the wallpaper pyramid fast path.
+    session.move_window(green_w.id, 0, 0);
+    session.settle();
+    let restored = session.screenshot().pixel(400, 240);
+    assert!(
+        close_to(restored, wp_px),
+        "moving lower window away must restore identical wallpaper glass: before={wp_px:?} after={restored:?}"
+    );
+
+    // Disabling glass drops cached wallpaper pyramid cleanly and restores when re-enabled.
+    session.change_settings(|desktop| desktop.glass = false);
+    session.settle();
+    let flat_px = session.screenshot().pixel(400, 240);
+    assert!(
+        flat_px[0] < 60 && flat_px[2] < 70,
+        "disabling glass must show opaque sidebar floor: {flat_px:?}"
+    );
+    session.change_settings(|desktop| desktop.glass = true);
+    session.settle();
+    let reenabled = session.screenshot().pixel(400, 240);
+    assert!(
+        close_to(reenabled, wp_px),
+        "re-enabling glass must restore wallpaper glass: before={wp_px:?} after={reenabled:?}"
+    );
+}

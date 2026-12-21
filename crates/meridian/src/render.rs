@@ -213,6 +213,8 @@ pub fn output_elements(
         place,
         now,
     );
+    painter.corner_scale = shell.corner_scale(now);
+    painter.live_corner_scale = shell.live_corner_scale(now);
     painter.blackout = blackout;
     painter.curtain(output, shell.curtain.as_ref());
     painter.idle_dim(output, shell.idle_dim.as_ref());
@@ -355,6 +357,48 @@ impl Painter<'_> {
         self.elements.drain(before..).collect()
     }
 
+    fn paint_window_entry(
+        &mut self,
+        output: &Output,
+        (window, dimmed): (&mut Window, f32),
+        (workspaces, streams, overview): (
+            &crate::workspaces::Workspaces,
+            &crate::stream_workspaces::Streams,
+            Option<&Overview>,
+        ),
+        (selected, glass): (Option<(WindowId, Pose)>, bool),
+    ) {
+        let now = self.now;
+        let spread = overview.and_then(|open| open.pose(window.id, now, window.pose(now)));
+        let stream = streams.of_surface(window.wl_surface());
+        if let (Some(pose), Some(overview)) = (spread, overview) {
+            let lifted = selected.filter(|&(id, _)| id == window.id && stream.is_none());
+            if pose.frame.overlaps(output_area(output).to_f64()) {
+                if let Some(stream) = stream {
+                    let shown = workspaces.is_active(window.workspace);
+                    self.spread_stream(stream, window, pose, overview, (shown, glass));
+                }
+                self.spread_window(window, pose, dimmed, overview, lifted, glass);
+                self.rounded = None;
+            }
+            return;
+        }
+        let Some(offset) = workspaces
+            .window_offset(window, output, now)
+            .filter(|_| window.drawn())
+        else {
+            return;
+        };
+        let opacity = workspaces.window_opacity(window, now);
+        if let Some(stream) = stream {
+            let mut pose = window.pose(now);
+            pose.frame.loc.x += offset;
+            let accent = self.accent();
+            self.stream_lost(stream, (pose.frame, 0.0, 1.0), accent, (glass, opacity));
+        }
+        self.window_on_workspace(window, dimmed, output, offset, opacity);
+    }
+
     fn paint_windows(
         &mut self,
         output: &Output,
@@ -391,43 +435,21 @@ impl Painter<'_> {
         let mut scratchpad = workspaces
             .scratchpad_shown(&output.name(), now)
             .map(|alpha| (scratchpad_pane, alpha));
-        let lifted = |id| selected.is_some_and(|(selected, _)| selected == id);
         for (window, dimmed) in order_windows(windows, dimmed, overview, selected, now) {
             if window.workspace != SCRATCHPAD
                 && let Some(pane) = scratchpad.take()
             {
+                self.covered_frames.clear();
                 self.glass_across(output, pane, glass);
                 self.elements.append(under_glass);
             }
             self.leaving_over(leaving, Some(window.id));
-            let spread = overview.and_then(|open| open.pose(window.id, now, window.pose(now)));
-            let offset = workspaces.window_offset(window, output, now);
-            let stream = streams.of_surface(window.wl_surface());
-            if let (Some(pose), Some(overview)) = (spread, overview) {
-                let selected = selected.filter(|_| lifted(window.id) && stream.is_none());
-                if pose.frame.overlaps(output_area(output).to_f64()) {
-                    if let Some(stream) = stream {
-                        let shown = workspaces.is_active(window.workspace);
-                        self.spread_stream(stream, window, pose, overview, (shown, glass));
-                    }
-                    self.spread_window(window, pose, dimmed, overview, selected, glass);
-                    self.rounded = None;
-                }
-            } else if let Some(offset) = offset.filter(|_| window.drawn()) {
-                let opacity = workspaces.window_opacity(window, now);
-                if let Some(stream) = stream {
-                    let mut pose = window.pose(now);
-                    pose.frame.loc.x += offset;
-                    let accent = self.accent();
-                    self.stream_lost(
-                        stream,
-                        (pose.frame, 0.0, 1.0),
-                        accent,
-                        (glass, true, opacity),
-                    );
-                }
-                self.window_on_workspace(window, dimmed, output, offset, opacity);
-            }
+            self.paint_window_entry(
+                output,
+                (window, dimmed),
+                (workspaces, streams, overview),
+                (selected, glass),
+            );
             if let Some(snapping) = snapping.filter(|snapping| snapping.window == window.id) {
                 self.snap_preview(snapping, glass);
             }
@@ -456,7 +478,7 @@ impl Painter<'_> {
             self.stream_question(
                 stream,
                 (question, question.places(card)),
-                (shell.desktop.glass, overview.open_still(self.now)),
+                shell.desktop.glass,
                 alpha,
             );
         }
@@ -608,6 +630,9 @@ struct Painter<'a> {
     elements: Vec<OutputElement>,
     blackout: Option<&'a [WindowId]>,
     rounded: Option<f64>,
+    corner_scale: f32,
+    live_corner_scale: Option<f32>,
+    covered_frames: Vec<(Rectangle<f64, Logical>, f64)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -650,10 +675,11 @@ struct Framing {
     real_content: Rectangle<i32, Logical>,
     surface_offset: Point<i32, Logical>,
     corners: i32,
+    live_corners: f64,
 }
 
 impl Framing {
-    fn new(window: &Window, pose: Pose) -> Self {
+    fn new(window: &Window, pose: Pose, live_corner_scale: Option<f32>) -> Self {
         let real = window.frame();
         let scale = |shown: f64, real: i32| {
             if real > 0 {
@@ -666,6 +692,11 @@ impl Framing {
         // As tall a share of the frame as at rest, as in a picture of it.
         let titlebar = f64::from(window.titlebar_height()) * scale(pose.frame.size.h, real.size.h);
         let geometry = window.geometry();
+        let corners = window.corner_radius();
+        let live_corners = live_corner_scale.map_or_else(
+            || f64::from(corners),
+            |scale| f64::from(window.base_corner_radius()) * f64::from(scale),
+        );
         Self {
             pose,
             decor,
@@ -676,12 +707,13 @@ impl Framing {
             ),
             real_content: Rectangle::new(window.content_origin(), geometry.size),
             surface_offset: Point::default() - geometry.loc,
-            corners: window.corner_radius(),
+            corners,
+            live_corners,
         }
     }
 
     fn radius(&self) -> f64 {
-        f64::from(self.corners) * self.decor * self.pose.round
+        self.live_corners * self.decor * self.pose.round
     }
 }
 
@@ -705,7 +737,14 @@ impl<'a> Painter<'a> {
             elements: Vec::new(),
             blackout: None,
             rounded: None,
+            corner_scale: look.corner_scale,
+            live_corner_scale: None,
+            covered_frames: Vec::new(),
         }
+    }
+
+    fn rounded(&self, radius: f64) -> f64 {
+        radius * f64::from(self.corner_scale)
     }
 
     fn shape(&mut self, mut rect: RoundedRect) {
@@ -960,16 +999,55 @@ impl<'a> Painter<'a> {
         pose.frame.loc.x += offset;
         pose.alpha *= opacity;
         let start = self.elements.len();
+        let covers_before = self.covered_frames.len();
         self.window(window, pose, dimmed);
         if offset == 0.0 {
             return;
         }
         let area = output_area(output).to_f64();
         let slid = Rectangle::new(area.loc + Point::from((offset, 0.0)), area.size);
+        let mut idx = covers_before;
+        while idx < self.covered_frames.len() {
+            if let Some(clipped) = self.covered_frames[idx].0.intersection(slid) {
+                self.covered_frames[idx].0 = clipped;
+                idx += 1;
+            } else {
+                self.covered_frames.swap_remove(idx);
+            }
+        }
         let bounds = edges(self.place.physical_rect(slid));
         let drawn = self.elements.split_off(start);
         self.elements
             .extend(drawn.into_iter().map(|element| element.clipped(bounds)));
+    }
+
+    fn record_window_cover(
+        &mut self,
+        window: &Window,
+        framing: &Framing,
+        surfaces_start: usize,
+        reshaping: bool,
+    ) {
+        if framing.pose.alpha < 1.0
+            || reshaping
+            || self.rounded.is_some()
+            || window.asked_content().is_some()
+        {
+            return;
+        }
+        let content = edges(self.place.physical_rect(framing.content));
+        if content.is_empty() {
+            return;
+        }
+        let opaque_bounds = self.elements[surfaces_start..]
+            .iter()
+            .filter(|element| element.alpha >= 1.0)
+            .flat_map(|element| element.opaque.iter().copied())
+            .reduce(Rectangle::merge);
+        if opaque_bounds.is_some_and(|bounds| covers_most(bounds, content)) {
+            self.covered_frames
+                .push((framing.pose.frame, framing.radius()));
+        }
     }
 
     fn window(&mut self, window: &mut Window, pose: Pose, dimmed: f32) {
@@ -991,11 +1069,14 @@ impl<'a> Painter<'a> {
         if let (Some(before), Some(share)) = (&window.reshaped, reshaping) {
             self.picture(before.element(self.place, pose, share as f32));
         }
-        let framing = Framing::new(window, pose);
+        let framing = Framing::new(window, pose, self.live_corner_scale);
+        let covered = frame_covered_by(pose.frame, framing.radius(), &self.covered_frames);
         if dimmed > 0.0 {
             self.dim(window, &framing, dimmed);
         }
+        let surfaces_start = self.elements.len();
         self.surfaces(window, &framing);
+        self.record_window_cover(window, &framing, surfaces_start, reshaping.is_some());
         // One drawn as a card casts none, as cards do.
         if window.gets_shadow() && pose.round > 0.0 && self.rounded.is_none() {
             // Keep the canvas floor behind this window's own border and shadow
@@ -1013,8 +1094,10 @@ impl<'a> Painter<'a> {
                     Some(floor)
                 },
             );
-            self.border(window, &framing);
-            self.shadow(window, &framing);
+            if !covered {
+                self.border(window, &framing);
+                self.shadow(window, &framing);
+            }
             if let Some(floor) = floor {
                 self.elements.push(floor);
             }
@@ -1099,7 +1182,8 @@ impl<'a> Painter<'a> {
     }
 
     fn blacked_out(&mut self, window: &Window, pose: Pose) {
-        let framing = Framing::new(window, pose);
+        let framing = Framing::new(window, pose, self.live_corner_scale);
+        let covered = frame_covered_by(pose.frame, framing.radius(), &self.covered_frames);
         self.shape(RoundedRect::new(
             window.ids.blackout,
             Rectangle::new(pose.frame.loc - self.place.origin.to_f64(), pose.frame.size),
@@ -1107,7 +1191,10 @@ impl<'a> Painter<'a> {
             Radii::all(framing.radius()),
             pose.alpha,
         ));
-        if window.gets_shadow() && pose.round > 0.0 {
+        if pose.alpha >= 1.0 && self.rounded.is_none() {
+            self.covered_frames.push((pose.frame, framing.radius()));
+        }
+        if !covered && window.gets_shadow() && pose.round > 0.0 {
             self.border(window, &framing);
             self.shadow(window, &framing);
         }
@@ -1150,11 +1237,11 @@ impl<'a> Painter<'a> {
     fn snap_preview(&mut self, snapping: &Snapping, glass: bool) {
         let preview = snapping.preview(self.now);
         let area = Rectangle::new(preview.loc - self.place.origin.to_f64(), preview.size);
-        let radius = self.look.rounded(f64::from(CORNER_RADIUS));
+        let radius = self.rounded(f64::from(CORNER_RADIUS));
         let radii = Radii::all(radius);
         let opacity = snapping.opacity(self.now) as f32;
         if glass {
-            let shadow_radius = radius.round() as i32;
+            let shadow_radius = self.look.rounded(f64::from(CORNER_RADIUS)).round() as i32;
             self.card_shadow(&snapping.shadow_ids, preview, shadow_radius, opacity);
             let card = CardGlass::for_look(self.look);
             self.shape(RoundedRect::new(
@@ -1223,7 +1310,7 @@ impl<'a> Painter<'a> {
                 slot.loc - origin - reach,
                 slot.size + reach.to_size().upscale(2.0),
             );
-            let radii = Radii::all(self.look.rounded(switcher::HIGHLIGHT_RADIUS));
+            let radii = Radii::all(self.rounded(switcher::HIGHLIGHT_RADIUS));
             let card = CardGlass::for_look(self.look);
             let tint = card.selected;
             if glass {
@@ -1263,8 +1350,9 @@ impl<'a> Painter<'a> {
         alpha: f32,
         glass: bool,
     ) {
-        let radius = self.look.rounded(radius);
-        self.card_shadow(&ids.shadow, frame, radius as i32, alpha);
+        let shadow_radius = self.look.rounded(radius) as i32;
+        let radius = self.rounded(radius);
+        self.card_shadow(&ids.shadow, frame, shadow_radius, alpha);
         let area = Rectangle::new(frame.loc - self.place.origin.to_f64(), frame.size);
         let radii = Radii::all(radius);
         if glass {
@@ -1328,7 +1416,7 @@ impl<'a> Painter<'a> {
                 part.id,
                 Rectangle::new(part.area.loc - origin, part.area.size),
                 color,
-                Radii::all(self.look.rounded(snap_layouts::PART_RADIUS)),
+                Radii::all(self.rounded(snap_layouts::PART_RADIUS)),
                 alpha,
             ));
         }
@@ -1407,11 +1495,12 @@ impl<'a> Painter<'a> {
         let text = origin + at + Point::from((performance::PADDING, performance::PADDING));
         self.text(&panel.text, text, (1.0, 1.0), panel.ink, 1.0);
         let ids = &panel.ids;
-        let radius = self.look.rounded(performance::RADIUS);
+        let shadow_radius = self.look.rounded(performance::RADIUS) as i32;
+        let radius = self.rounded(performance::RADIUS);
         self.card_shadow(
             &ids.shadow,
             Rectangle::new(origin + at, size),
-            radius as i32,
+            shadow_radius,
             1.0,
         );
         let card = Rectangle::new(at, size);
@@ -1441,11 +1530,6 @@ impl<'a> Painter<'a> {
         let radii = Radii::all(size.h / 2.0);
         if glass {
             let card = CardGlass::for_look(self.look);
-            let fill = if overview.open_still(self.now) {
-                card.tint
-            } else {
-                overview::glass_title_transition_fill(self.look.shell_is_dark())
-            };
             self.text(&title.text, text, (1.0, 1.0), card.ink, alpha);
             self.card_shadow(
                 &overview.title_shadow,
@@ -1456,7 +1540,7 @@ impl<'a> Painter<'a> {
             self.shape(RoundedRect::new(
                 overview.title_pill,
                 rect,
-                fill,
+                card.tint,
                 radii,
                 alpha,
             ));
@@ -1500,20 +1584,14 @@ impl<'a> Painter<'a> {
         let pressed = glass && overview.close_pressed();
         let area = overview::close_button_area(pose.frame, hovered, pressed);
         let origin = self.place.origin.to_f64();
-        let settled = overview.open_still(self.now);
         let (tint, ink) = if glass {
             let card = CardGlass::for_look(self.look);
             if pressed {
                 (card.destructive_pressed, overview::WHITE_INK)
             } else if hovered {
                 (card.destructive, overview::WHITE_INK)
-            } else if settled {
-                (card.tint, card.ink)
             } else {
-                (
-                    overview::glass_title_transition_fill(self.look.shell_is_dark()),
-                    card.ink,
-                )
+                (card.tint, card.ink)
             }
         } else {
             (overview::CLOSE_COLOR, overview::WHITE_INK)
@@ -1561,7 +1639,7 @@ impl<'a> Painter<'a> {
             pose.frame.size + reach.to_size().upscale(2.0),
         );
         let radius =
-            self.look.rounded(f64::from(CORNER_RADIUS)) * scale * pose.round + overview::CLOSE_RIM;
+            self.rounded(f64::from(CORNER_RADIUS)) * scale * pose.round + overview::CLOSE_RIM;
         self.shape(
             RoundedRect::new(
                 overview.close_rim,
@@ -1585,7 +1663,7 @@ impl<'a> Painter<'a> {
             return;
         };
         let shown = overview.progress(self.now) as f32;
-        let inner_radius = Framing::new(window, pose).radius();
+        let inner_radius = Framing::new(window, pose, self.live_corner_scale).radius();
         let dark = self.look.shell_is_dark();
         for shape in overview_highlight_shapes(
             (overview.highlight, overview.highlight_rim),
@@ -1699,6 +1777,54 @@ impl<'a> Painter<'a> {
         }
     }
 
+    fn paint_strip_thumbnail(
+        &mut self,
+        thumbnail: &WorkspaceThumbnail,
+        overview: &Overview,
+        shell: &Shell,
+        (wanting, covered, ringed): (&[WorkspaceId], &[Covered], &[Option<WorkspaceId>]),
+        (origin, accent, shown): (Point<f64, Logical>, [f32; 4], f32),
+    ) {
+        let radius = overview.picture_radius(thumbnail);
+        if let Some(stream) = shell.streams.of_workspace(thumbnail.workspace) {
+            let active = shell.workspaces.is_active(thumbnail.workspace);
+            let thrown = shell
+                .windows
+                .iter()
+                .find(|window| window.workspace == thumbnail.workspace)
+                .map_or(0.0, |window| overview.close_rim(window.id, self.now));
+            let color = stream::ring_color([accent[0], accent[1], accent[2], 1.0], thrown);
+            let closer = overview.stream_closer() == Some(thumbnail.workspace);
+            self.stream_in_strip(
+                stream,
+                (thumbnail, radius),
+                (active, closer, color),
+                (shell.desktop.glass, shown),
+            );
+        }
+        self.strip_marks(
+            thumbnail,
+            wanting.contains(&thumbnail.workspace),
+            covered,
+            shown,
+        );
+        if let Some(ring) = ringed
+            .iter()
+            .rposition(|&ringed| ringed == Some(thumbnail.workspace))
+        {
+            self.overview_strip_ring(thumbnail, origin, radius, ring, shown, shell.desktop.glass);
+        }
+        if let Some(texture) = &thumbnail.texture {
+            self.rounded_texture(
+                thumbnail.element,
+                thumbnail.frame,
+                texture,
+                (radius, false),
+                shown,
+            );
+        }
+    }
+
     fn overview_strip(
         &mut self,
         output: &Output,
@@ -1726,58 +1852,19 @@ impl<'a> Painter<'a> {
                 .collect()
         });
         let origin = self.place.origin.to_f64();
-        let [r, g, b, _] = meridian_accent::rgba(self.look.accent);
+        let accent = meridian_accent::rgba(self.look.accent);
         for thumbnail in overview
             .strip
             .iter()
             .filter(|thumbnail| &thumbnail.output == output && thumbnail.texture.is_some())
         {
-            let radius = overview.picture_radius(thumbnail);
-            let stream = shell.streams.of_workspace(thumbnail.workspace);
-            if let Some(stream) = stream {
-                let active = shell.workspaces.is_active(thumbnail.workspace);
-                let thrown = shell
-                    .windows
-                    .iter()
-                    .find(|window| window.workspace == thumbnail.workspace)
-                    .map_or(0.0, |window| overview.close_rim(window.id, self.now));
-                let color = stream::ring_color([r, g, b, 1.0], thrown);
-                let closer = overview.stream_closer() == Some(thumbnail.workspace);
-                self.stream_in_strip(
-                    stream,
-                    (thumbnail, radius),
-                    (active, closer, color),
-                    (shell.desktop.glass, overview.open_still(self.now), shown),
-                );
-            }
-            self.strip_marks(
+            self.paint_strip_thumbnail(
                 thumbnail,
-                wanting.contains(&thumbnail.workspace),
-                &covered,
-                shown,
+                overview,
+                shell,
+                (&wanting, &covered, ringed),
+                (origin, accent, shown),
             );
-            if let Some(ring) = ringed
-                .iter()
-                .rposition(|&ringed| ringed == Some(thumbnail.workspace))
-            {
-                self.overview_strip_ring(
-                    thumbnail,
-                    origin,
-                    radius,
-                    ring,
-                    shown,
-                    shell.desktop.glass,
-                );
-            }
-            if let Some(texture) = &thumbnail.texture {
-                self.rounded_texture(
-                    thumbnail.element,
-                    thumbnail.frame,
-                    texture,
-                    (radius, false),
-                    shown,
-                );
-            }
         }
     }
 
@@ -2251,6 +2338,7 @@ impl<'a> Painter<'a> {
             );
         }
         let mut paint = paint;
+        paint.radius = (self.rounded(f64::from(CORNER_RADIUS)) * framing.pose.round) as f32;
         paint.background = self.target.color(paint.background);
         for colors in [&mut paint.fills, &mut paint.rims, &mut paint.symbols] {
             for color in colors {
@@ -2319,6 +2407,35 @@ fn within_corners(
     .into_iter()
     .flatten()
     .collect()
+}
+
+fn frame_covered_by(
+    lower: Rectangle<f64, Logical>,
+    lower_radius: f64,
+    covers: &[(Rectangle<f64, Logical>, f64)],
+) -> bool {
+    const EPS: f64 = 0.5;
+    covers.iter().any(|&(upper, upper_radius)| {
+        let l_right = lower.loc.x + lower.size.w;
+        let l_bottom = lower.loc.y + lower.size.h;
+        let u_right = upper.loc.x + upper.size.w;
+        let u_bottom = upper.loc.y + upper.size.h;
+        if upper.loc.x > lower.loc.x + EPS
+            || upper.loc.y > lower.loc.y + EPS
+            || u_right < l_right - EPS
+            || u_bottom < l_bottom - EPS
+        {
+            return false;
+        }
+        if upper_radius <= lower_radius + EPS {
+            return true;
+        }
+        let near_left = lower.loc.x < upper.loc.x + upper_radius - EPS;
+        let near_right = l_right > u_right - upper_radius + EPS;
+        let near_top = lower.loc.y < upper.loc.y + upper_radius - EPS;
+        let near_bottom = l_bottom > u_bottom - upper_radius + EPS;
+        !((near_top || near_bottom) && (near_left || near_right))
+    })
 }
 
 fn covers_most(surface: Rectangle<i32, Physical>, content: Rectangle<i32, Physical>) -> bool {
@@ -2533,5 +2650,27 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn frame_covered_by_suppresses_identical_and_contained_frames_while_respecting_exposed_corners()
+    {
+        let same = Rectangle::new((100.0, 100.0).into(), (800.0, 600.0).into());
+        assert!(frame_covered_by(same, 18.0, &[(same, 18.0)]));
+
+        let maximized = Rectangle::new((0.0, 32.0).into(), (1440.0, 868.0).into());
+        assert!(frame_covered_by(same, 18.0, &[(maximized, 0.0)]));
+        assert!(frame_covered_by(maximized, 0.0, &[(maximized, 0.0)]));
+
+        // Smaller upper window does not cover a larger lower window.
+        let small = Rectangle::new((200.0, 200.0).into(), (400.0, 300.0).into());
+        assert!(!frame_covered_by(same, 18.0, &[(small, 18.0)]));
+
+        // Rounded upper window does not hide square corners of an identical lower frame.
+        assert!(!frame_covered_by(same, 0.0, &[(same, 24.0)]));
+
+        // Inset square window clearing the upper window's rounded corners is covered.
+        let inset = Rectangle::new((130.0, 130.0).into(), (740.0, 540.0).into());
+        assert!(frame_covered_by(inset, 0.0, &[(same, 24.0)]));
     }
 }

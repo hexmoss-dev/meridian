@@ -195,6 +195,13 @@ impl Tty {
             )
     }
 
+    pub fn outputs(&self) -> impl Iterator<Item = &Output> {
+        self.screens
+            .iter()
+            .map(|screen| &screen.output)
+            .chain(self.virtuals.iter().map(|display| &display.screen.output))
+    }
+
     /// Takes the seat, drives the displays of the GPU they hang off and
     /// draws with it, and reads the seat's input devices, their events
     /// handled on `handle`.

@@ -34,6 +34,7 @@ type Scene<T> = fn(&Session) -> T;
 fn shot<T>(scene: Scene<T>) -> Image {
     let session = Session::configured(|config| {
         config.output_size = Some(Size::from((800, 500)));
+        config.desktop.behaviour.cascade_windows = false;
     });
     let _clients = scene(&session);
     session.settle();

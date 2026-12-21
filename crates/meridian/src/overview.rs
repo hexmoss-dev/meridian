@@ -52,8 +52,6 @@ const DARK_GLASS_HIGHLIGHT: [f32; 4] = [0.22, 0.23, 0.26, 0.28];
 const LIGHT_GLASS_HIGHLIGHT: [f32; 4] = [0.10, 0.12, 0.16, 0.14];
 const DARK_GLASS_HIGHLIGHT_RIM: [f32; 4] = [0.76, 0.78, 0.82, 0.82];
 const LIGHT_GLASS_HIGHLIGHT_RIM: [f32; 4] = [0.10, 0.12, 0.16, 0.42];
-const DARK_GLASS_TITLE_TRANSITION: [f32; 4] = [0.08, 0.08, 0.10, 0.72];
-const LIGHT_GLASS_TITLE_TRANSITION: [f32; 4] = [0.84, 0.85, 0.88, 0.86];
 /// Premultiplied black over the wallpaper blurred behind the cards.
 pub const DIM_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 0.4];
 /// Premultiplied cool light frost over the blurred wallpaper in light mode.
@@ -91,14 +89,6 @@ pub const fn glass_highlight_rim(dark: bool) -> [f32; 4] {
         DARK_GLASS_HIGHLIGHT_RIM
     } else {
         LIGHT_GLASS_HIGHLIGHT_RIM
-    }
-}
-
-pub const fn glass_title_transition_fill(dark: bool) -> [f32; 4] {
-    if dark {
-        DARK_GLASS_TITLE_TRANSITION
-    } else {
-        LIGHT_GLASS_TITLE_TRANSITION
     }
 }
 /// How far the ring reaches out around the workspace shown, and the one a

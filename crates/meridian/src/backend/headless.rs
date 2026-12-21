@@ -81,6 +81,10 @@ impl Headless {
         self.outputs.iter_mut().map(|screen| &mut screen.panes)
     }
 
+    pub fn outputs(&self) -> impl Iterator<Item = &Output> {
+        self.outputs.iter().map(|screen| &screen.output)
+    }
+
     /// The render node, for clients' timelines of explicit sync to be
     /// imported on.
     pub fn syncobj_device(&self) -> Option<OwnedFd> {

@@ -246,9 +246,9 @@ fn a_single_pixel_can_fill_a_window() {
     session.settle();
     let shot = session.screenshot();
     for (x, y) in [
-        (window.x + 2, window.y + 2),
+        (window.x + 20, window.y + 20),
         (window.x + window.width / 2, window.y + window.height / 2),
-        (window.x + window.width - 3, window.y + window.height - 3),
+        (window.x + window.width - 21, window.y + window.height - 21),
     ] {
         assert_color(&shot, (x, y), RED);
     }

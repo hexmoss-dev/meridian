@@ -612,13 +612,6 @@ impl Window {
         }
     }
 
-    /// Opacity multiplier in `0.0..=1.0` for `behind_window` glass panes while
-    /// transitioning from unminimize back to live rendering.
-    pub fn behind_window_opacity(&self, now: Instant) -> f32 {
-        self.motion
-            .map_or(1.0, |motion| motion.behind_window_opacity(now))
-    }
-
     /// Sets out on `motion` at the speed it shows going at, when it is on
     /// its way already.
     pub fn set_out(&mut self, motion: Option<&Motion>) {
@@ -781,13 +774,17 @@ impl Window {
         changed
     }
 
+    /// Unscaled corner radius from the canvas or the default frame radius.
+    pub fn base_corner_radius(&self) -> i32 {
+        crate::compositor::with_states(self.wl_surface(), crate::canvas::round)
+            .unwrap_or(CORNER_RADIUS)
+    }
+
     /// How round its frame's corners are, at rest: as its canvas says, or
     /// as clients drawing their own frames round theirs, scaled by the
     /// corner size.
     pub fn corner_radius(&self) -> i32 {
-        let radius = crate::compositor::with_states(self.wl_surface(), crate::canvas::round)
-            .unwrap_or(CORNER_RADIUS);
-        (f64::from(radius) * f64::from(self.corner_scale)).round() as i32
+        (f64::from(self.base_corner_radius()) * f64::from(self.corner_scale)).round() as i32
     }
 
     /// Whether `point` of the layout is on the window as it shows at rest:
