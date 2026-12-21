@@ -1326,7 +1326,7 @@ fn window_buttons_over_under_toolbar_preserve_hover_and_close_destructive() {
 }
 
 #[test]
-fn window_buttons_respect_app_glass_at_same_size_and_flatten_in_scrolled_header() {
+fn window_buttons_respect_app_glass_at_same_size_and_keep_glass_in_scrolled_header() {
     use meridian_style::window_buttons::{AT_REST, CIRCLE};
     use meridian_style::{Choices, Scheme, Style, Tier};
 
@@ -1391,7 +1391,8 @@ fn window_buttons_respect_app_glass_at_same_size_and_flatten_in_scrolled_header(
             }
         }
 
-        // Docked scrolled header flattens window buttons with zero nested glass.
+        // Docked scrolled header keeps neutral window buttons on glass while
+        // coalescing into the header band's shared backdrop.
         let mut win = AppWindow::on_run(None, About::default(), &noop_run());
         win.update(AppWindowMessage::Layout(ButtonLayout::parse(
             "appmenu:minimize,maximize,close",
@@ -1415,7 +1416,7 @@ fn window_buttons_respect_app_glass_at_same_size_and_flatten_in_scrolled_header(
         assert!(band.sent.glass.is_some());
         for name in keys {
             let (node, _, _) = find_key(&docked_scrolled, Key::of(name)).expect("docked btn");
-            assert!(node.sent.glass.is_none());
+            assert!(node.sent.glass.is_some());
             assert!(
                 (node.place.width - CIRCLE).abs() < 1e-3
                     && (node.place.height - CIRCLE).abs() < 1e-3
@@ -3045,6 +3046,29 @@ fn assert_floating_top_veil(
     assert!(!glass.behind_window);
 }
 
+fn assert_docked_scrolled_header(root: &crate::tree::Node<()>, style: &meridian_style::Style) {
+    use meridian_style::Tier;
+
+    assert!(find_key(root, Key::of("top-scroll-veil")).is_none());
+    let (band, bx, by) = find_key(root, Key::of("scrolled-header-band")).expect("header band");
+    assert!(bx.abs() < 0.5 && by.abs() < 0.5 && (band.place.width - 700.0).abs() < 0.5);
+    let band_glass = band.look.glass.expect("band");
+    assert_eq!(band_glass.contrast, meridian_canvas::Contrast::None);
+    assert_eq!(band_glass.frost, style.app_header_glass().frost);
+    assert_eq!(band_glass.at_edge, [true; 4]);
+    assert_eq!(band.look.fill, Some(style.app_header_glass().fill.into()));
+    let (hairline, _, _) = find_key(band, Key::of("header-hairline")).expect("1 px hairline");
+    assert!((hairline.place.height - 1.0).abs() < 0.01);
+    for key in ["title", "actions"] {
+        let (pill, _, _) = find_key(root, Key::of(key)).expect(key);
+        assert!(pill.look.glass.is_some());
+        assert_eq!(
+            pill.look.fill,
+            Some(style.app_glass_surface(Tier::Bar).fill.into())
+        );
+    }
+}
+
 #[test]
 fn scrolled_top_header_band_follows_floating_sidebar_and_scroll_state() {
     use meridian_style::{Choices, Style, Tier};
@@ -3075,11 +3099,11 @@ fn scrolled_top_header_band_follows_floating_sidebar_and_scroll_state() {
     let mut at_top = draw_scrolled_header_page(&win, &run, &docked_on);
     assert!(find_key(&at_top, Key::of("scrolled-header-band")).is_none());
     assert!(find_key(&at_top, Key::of("top-scroll-veil")).is_none());
-    let (title_top, _, _) = find_key(&at_top, Key::of("title")).expect("docked plain title");
-    assert!(
-        title_top.look.glass.is_none()
-            && title_top.look.fill.is_none()
-            && title_top.look.border.is_none()
+    let (title_top, _, _) = find_key(&at_top, Key::of("title")).expect("docked title pill");
+    assert!(title_top.look.glass.is_some());
+    assert_eq!(
+        title_top.look.fill,
+        Some(docked_on.app_glass_surface(Tier::Bar).fill.into())
     );
     let (actions_top, _, _) = find_key(&at_top, Key::of("actions")).expect("actions capsule");
     assert!(actions_top.look.glass.is_some());
@@ -3118,27 +3142,7 @@ fn scrolled_top_header_band_follows_floating_sidebar_and_scroll_state() {
 
     win.set_floating_sidebar(false);
     let docked_scrolled_on = draw_scrolled_header_page(&win, &run, &docked_on);
-    assert!(find_key(&docked_scrolled_on, Key::of("top-scroll-veil")).is_none());
-    let (band, bx, by) =
-        find_key(&docked_scrolled_on, Key::of("scrolled-header-band")).expect("header band");
-    assert!(bx.abs() < 0.5 && by.abs() < 0.5 && (band.place.width - 700.0).abs() < 0.5);
-    assert_eq!(
-        band.look.glass.expect("band").at_edge,
-        [true, true, false, true]
-    );
-    assert_eq!(
-        band.look.fill,
-        Some(docked_on.app_header_glass().fill.into())
-    );
-    let (hairline, _, _) = find_key(band, Key::of("header-hairline")).expect("1 px hairline");
-    assert!((hairline.place.height - 1.0).abs() < 0.01);
-    let (actions_docked, _, _) =
-        find_key(&docked_scrolled_on, Key::of("actions")).expect("docked actions capsule");
-    assert!(
-        actions_docked.look.glass.is_none()
-            && actions_docked.look.border.is_none()
-            && actions_docked.look.box_shadow.is_none()
-    );
+    assert_docked_scrolled_header(&docked_scrolled_on, &docked_on);
 
     let mut docked_scrolled_off = draw_scrolled_header_page(&win, &run, &docked_off);
     let (band_off, _, _) =
@@ -3221,7 +3225,7 @@ fn page_scrolled_toggles_floating_top_veil_once_on_top_boundary() {
 }
 
 #[test]
-fn title_uses_floating_pill_when_floating_and_plain_text_when_docked() {
+fn title_uses_pill_in_floating_and_docked_modes() {
     use crate::navigation::{Crumb, path_bar};
     use meridian_style::{Choices, Scheme, Style, Tier};
 
@@ -3318,10 +3322,12 @@ fn title_uses_floating_pill_when_floating_and_plain_text_when_docked() {
         let (docked_title, _, _) =
             find_key(&docked_title_root, Key::of("title")).expect("docked static title");
         assert!(
-            docked_title.look.glass.is_none()
-                && docked_title.look.fill.is_none()
-                && docked_title.look.border.is_none(),
-            "{scheme:?}: docked static title must render as plain text without capsule"
+            docked_title.look.glass.is_some(),
+            "{scheme:?}: docked static title must sit inside a glass pill"
+        );
+        assert_eq!(
+            docked_title.look.fill,
+            Some(docked_style.app_glass_surface(Tier::Bar).fill.into())
         );
     }
 }
