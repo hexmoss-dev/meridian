@@ -570,7 +570,6 @@ impl Gpu {
             output,
             workspace,
             hidden,
-            size,
             &texture,
         )
         .inspect_err(|error| warn_gpu("could not draw a workspace", error))
@@ -860,7 +859,21 @@ impl Gpu {
         cursor: bool,
         panes: &mut Panes,
     ) -> Painted {
-        self.elements_of(output, target, shell, now, cursor, None, panes)
+        self.elements_of(output, target, shell, now, (cursor, true), None, panes)
+    }
+
+    /// As [`Self::output_elements`], skipping canvas luminance and tint gauges
+    /// for one-shot captures whose `Panes` are immediately discarded.
+    pub fn output_elements_unmeasured(
+        &mut self,
+        output: &Output,
+        target: &Target,
+        shell: &mut Shell,
+        now: Instant,
+        cursor: bool,
+        panes: &mut Panes,
+    ) -> Painted {
+        self.elements_of(output, target, shell, now, (cursor, false), None, panes)
     }
 
     /// The cursor alone as an output shows it at `now`.
@@ -924,6 +937,12 @@ impl Gpu {
         built
     }
 
+    pub(crate) fn clear_capture_glass_backdrops(&mut self) {
+        for (panes, _) in self.sdr_capture_panes.values_mut() {
+            panes.clear_backdrops();
+        }
+    }
+
     fn base_elements(
         &mut self,
         (output, target): (&Output, &Target),
@@ -947,7 +966,11 @@ impl Gpu {
         if measure {
             self.measure_for_canvases(output, shell, (clear, &painted.elements), panes);
         }
-        let drawn_panels = glass::panels(shell, output);
+        if !shell.desktop.glass {
+            panes.clear_backdrops();
+            return painted;
+        }
+        let drawn_panels = glass::panels(shell, output, now);
         let pictured: Vec<Pictured<'_>> = shell
             .leaving
             .iter()
@@ -959,6 +982,7 @@ impl Gpu {
                     surface: *surface,
                     size: leaving.snapshot.pose().frame.size,
                     room: None,
+                    min_backdrop: None,
                 })
             })
             .chain(drawn_panels.iter().map(|panel| Pictured {
@@ -967,6 +991,7 @@ impl Gpu {
                 surface: Point::default(),
                 size: panel.size,
                 room: panel.room,
+                min_backdrop: panel.min_backdrop,
             }))
             .collect();
         let loupe_view = shell
@@ -1012,7 +1037,7 @@ impl Gpu {
         target: &Target,
         shell: &mut Shell,
         now: Instant,
-        cursor: bool,
+        (cursor, measure): (bool, bool),
         blackout: Option<&[WindowId]>,
         panes: &mut Panes,
     ) -> Painted {
@@ -1020,7 +1045,7 @@ impl Gpu {
             (output, target),
             shell,
             now,
-            (cursor, true),
+            (cursor, measure),
             blackout,
             panes,
         );
@@ -1049,17 +1074,20 @@ impl Gpu {
                     .elements
                 })
             };
-            if let Some(loupe) = loupe::element(
+            if let Some(loupe) = loupe::elements(
                 &mut self.renderer,
+                &self.assets,
                 &loupe_source,
                 pixel_under(output, shell.pointer),
-                size,
-                scale,
+                (output_area(output).loc, size, scale),
                 target,
+                &shell.color_loupe,
+                (&shell.desktop.look, shell.desktop.glass),
             ) {
                 // Under the cursor, over all else.
-                painted.elements.insert(painted.cursor.end, loupe);
-                painted.wallpaper += 1;
+                let at = painted.cursor.end;
+                painted.wallpaper += loupe.len();
+                painted.elements.splice(at..at, loupe);
             }
         }
         if let Some(view) = shell.text_loupe_view(output, now)
@@ -1087,8 +1115,8 @@ impl Gpu {
     }
 
     /// An output as `elements` draw it, from scratch, into a texture of its
-    /// logical size at its scale, not turned as the output is: to be drawn
-    /// over it as an element.
+    /// mode's physical size in upright orientation: to be drawn over it as an
+    /// element.
     pub fn output_texture(
         &mut self,
         output: &Output,
@@ -1097,11 +1125,16 @@ impl Gpu {
         elements: Vec<OutputElement>,
     ) -> Option<Texture> {
         let scale = output.current_scale();
-        let size = output_area(output)
-            .size
-            .to_f64()
-            .to_physical(scale)
-            .to_i32_round();
+        let size = output.current_mode().map_or_else(
+            || {
+                output_area(output)
+                    .size
+                    .to_f64()
+                    .to_physical(scale)
+                    .to_i32_round()
+            },
+            |mode| output.current_transform().transform_size(mode.size),
+        );
         // HDR in eight bits would band.
         let fourcc = if *target == Target::SDR {
             DrmFourcc::Abgr8888
@@ -1212,7 +1245,15 @@ impl Gpu {
                 blacked[usize::from(capture.cursor)].get_or_insert_with(|| {
                     let panes = &mut Panes::default();
                     let cursor = capture.cursor;
-                    self.elements_of(output, sdr, shell, now, cursor, Some(kept_out), panes)
+                    self.elements_of(
+                        output,
+                        sdr,
+                        shell,
+                        now,
+                        (cursor, true),
+                        Some(kept_out),
+                        panes,
+                    )
                 })
             } else if target != sdr {
                 in_sdr[usize::from(capture.cursor)].get_or_insert_with(|| {
@@ -1682,7 +1723,15 @@ mod tests {
 
         let hdr = Target::of(Description::hdr(0.013, 1000.0, 203.0));
         let mut panes = Panes::default();
-        let painted = gpu.elements_of(&output, &hdr, &mut shell, now, false, None, &mut panes);
+        let painted = gpu.elements_of(
+            &output,
+            &hdr,
+            &mut shell,
+            now,
+            (false, true),
+            None,
+            &mut panes,
+        );
         let clear = hdr.color(shell.desktop.look.wallpaper.primary);
         let picture = gpu
             .output_texture(&output, &hdr, clear, painted.elements)
@@ -1721,5 +1770,66 @@ mod tests {
                 "HDR loupe cell should match SDR-mapped red in HDR target, got {sample:?} vs {expected_sample:?}"
             );
         }
+    }
+
+    #[test]
+    fn output_texture_matches_rotated_fractional_mode_without_edge_line() {
+        use crate::{
+            outputs::{Mode, PhysicalProperties, Subpixel},
+            settings::Desktop,
+        };
+
+        let mut gpu = Gpu::vulkan(None).expect("software Vulkan GPU");
+        let output = Output::new(
+            "DSI-1".to_owned(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: String::new(),
+                model: String::new(),
+                serial_number: String::new(),
+            },
+        );
+        let mode = Mode {
+            size: (1800, 2880).into(),
+            refresh: 120_000,
+        };
+        output.add_mode(mode);
+        output.set_preferred(mode);
+        output.change_current_state(Some(mode), Some(Transform::_270), Some(1.75), None);
+
+        let now = Instant::now();
+        let mut desktop = Desktop::default();
+        desktop.look.wallpaper.primary = [0.0, 0.0, 1.0, 1.0];
+        let mut shell = Shell::new(desktop);
+        let mut panes = Panes::default();
+        let painted =
+            gpu.output_elements(&output, &Target::SDR, &mut shell, now, false, &mut panes);
+        let picture = gpu
+            .output_texture(
+                &output,
+                &Target::SDR,
+                [1.0, 0.0, 1.0, 1.0],
+                painted.elements,
+            )
+            .expect("fractional output texture");
+        assert_eq!(picture.size(), (2880, 1800));
+        let right = gpu
+            .renderer
+            .read(
+                &picture,
+                meridian_vulkan::Region {
+                    x: 2879,
+                    y: 900,
+                    width: 1,
+                    height: 1,
+                },
+            )
+            .and_then(|rb| rb.rgba())
+            .expect("read right edge");
+        assert!(
+            right[0] < 10 && right[2] > 240,
+            "right edge must stay blue wallpaper without clear-color bleed, got {right:?}"
+        );
     }
 }

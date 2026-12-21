@@ -108,7 +108,7 @@ impl Switcher {
     /// The glass under the panel, as under the shell's cards, in `look`.
     pub fn glass(&self, look: &crate::settings::Look) -> Glass {
         let radius = look.rounded(PANEL_RADIUS).round() as i32;
-        CardGlass::of(look.shell_is_dark()).under(self.panel.size.to_i32_round(), radius)
+        CardGlass::for_look(look).under(self.panel.size.to_i32_round(), radius)
     }
 
     pub fn selected_slot(&self) -> Option<Rectangle<f64, Logical>> {

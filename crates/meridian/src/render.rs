@@ -376,13 +376,14 @@ impl Painter<'_> {
         } = scene;
         let windows_ids: Vec<WindowId> = windows.iter().map(|window| window.id).collect();
         let selected = selected_in_overview(overview, windows, now);
-        if let (Some(overview), Some((id, pose, _))) = (overview, selected)
-            && windows
-                .iter()
-                .find(|window| window.id == id)
-                .is_none_or(|window| streams.of_surface(window.wl_surface()).is_none())
+        if let Some(overview) = overview
+            && let Some(id) = overview.title_window()
+            && let Some(window) = windows.iter().find(|window| window.id == id)
+            && streams.of_surface(window.wl_surface()).is_none()
+            && let Some(pose) = overview.pose(id, now, window.pose(now))
+            && pose.frame.overlaps(output_area(output).to_f64())
         {
-            self.overview_title(overview, pose);
+            self.overview_title(output, overview, pose, glass);
         }
         // Topmost first, so each goes right after the window it stays under.
         self.closings_under(gone, &windows_ids, None);
@@ -390,7 +391,7 @@ impl Painter<'_> {
         let mut scratchpad = workspaces
             .scratchpad_shown(&output.name(), now)
             .map(|alpha| (scratchpad_pane, alpha));
-        let lifted = |id| selected.is_some_and(|(selected, _, _)| selected == id);
+        let lifted = |id| selected.is_some_and(|(selected, _)| selected == id);
         for (window, dimmed) in order_windows(windows, dimmed, overview, selected, now) {
             if window.workspace != SCRATCHPAD
                 && let Some(pane) = scratchpad.take()
@@ -407,9 +408,9 @@ impl Painter<'_> {
                 if pose.frame.overlaps(output_area(output).to_f64()) {
                     if let Some(stream) = stream {
                         let shown = workspaces.is_active(window.workspace);
-                        self.spread_stream(stream, window, pose, overview, shown);
+                        self.spread_stream(stream, window, pose, overview, (shown, glass));
                     }
-                    self.spread_window(window, pose, dimmed, overview, selected);
+                    self.spread_window(window, pose, dimmed, overview, selected, glass);
                     self.rounded = None;
                 }
             } else if let Some(offset) = offset.filter(|_| window.drawn()) {
@@ -418,7 +419,12 @@ impl Painter<'_> {
                     let mut pose = window.pose(now);
                     pose.frame.loc.x += offset;
                     let accent = self.accent();
-                    self.stream_lost(stream, (pose.frame, 0.0, 1.0), accent, opacity);
+                    self.stream_lost(
+                        stream,
+                        (pose.frame, 0.0, 1.0),
+                        accent,
+                        (glass, true, opacity),
+                    );
                 }
                 self.window_on_workspace(window, dimmed, output, offset, opacity);
             }
@@ -447,7 +453,12 @@ impl Painter<'_> {
             && let Some(question) = &stream.question
         {
             let alpha = shown * overview.progress(self.now) as f32;
-            self.stream_question(stream, (question, question.places(card)), alpha);
+            self.stream_question(
+                stream,
+                (question, question.places(card)),
+                (shell.desktop.glass, overview.open_still(self.now)),
+                alpha,
+            );
         }
         let ringed = [
             shell.workspaces.row(&output.name()).map(Row::active),
@@ -473,27 +484,27 @@ fn selected_in_overview(
     overview: Option<&Overview>,
     windows: &[Window],
     now: Instant,
-) -> Option<(WindowId, Pose, f64)> {
+) -> Option<(WindowId, Pose)> {
     let overview = overview?;
     let id = overview.selected()?;
     let window = windows.iter().find(|window| window.id == id)?;
     let pose = overview.pose(id, now, window.pose(now))?;
-    Some((id, pose, f64::from(window.frame().size.w)))
+    Some((id, pose))
 }
 
 fn order_windows<'a>(
     windows: &'a mut [Window],
     dimmed: Vec<f32>,
     overview: Option<&Overview>,
-    selected: Option<(WindowId, Pose, f64)>,
+    selected: Option<(WindowId, Pose)>,
     now: Instant,
 ) -> Vec<(&'a mut Window, f32)> {
     // Minimizing, windows go over the ones left shown, which the focus
     // passing to them raised; a window dragged in the overview, or going
     // into a workspace's picture, goes over them all, and the one selected
-    // there over the rest, its highlight right under it.
+    // there over the rest, with its highlight.
     let above = |id| overview.is_some_and(|overview| overview.above(id, now));
-    let lifted = |id| selected.is_some_and(|(selected, _, _)| selected == id);
+    let lifted = |id| selected.is_some_and(|(selected, _)| selected == id);
     let mut order: Vec<_> = windows.iter_mut().zip(dimmed).rev().collect();
     order.sort_by_key(|(window, _)| {
         (
@@ -1413,26 +1424,52 @@ impl<'a> Painter<'a> {
         }
     }
 
-    fn overview_title(&mut self, overview: &Overview, pose: Pose) {
+    fn overview_title(&mut self, output: &Output, overview: &Overview, pose: Pose, glass: bool) {
         let Some(title) = &overview.title else {
             return;
         };
-        let frame = pose.frame;
-        let at = Point::from((
-            frame.loc.x + (frame.size.w - f64::from(title.size.w)) / 2.0,
-            frame.loc.y + frame.size.h + overview::TITLE_BELOW,
-        ));
-        let alpha = overview.progress(self.now) as f32;
-        let text = at + Point::from((overview::TITLE_PAD_X, overview::TITLE_PAD_Y));
-        self.text(&title.text, text, (1.0, 1.0), title.ink, alpha);
         let size = title.size.to_f64();
-        self.shape(RoundedRect::new(
-            title.pill,
-            Rectangle::new(at - self.place.origin.to_f64(), size),
-            overview::TITLE_PILL,
-            Radii::all(size.h / 2.0),
-            alpha,
-        ));
+        let pill = overview::title_pill_rect(pose.frame, size, crate::layers::usable_area(output));
+        let at = pill.loc;
+        let alpha = overview.progress(self.now) as f32;
+        let text = at
+            + Point::from((
+                overview::TITLE_PAD_X,
+                ((size.h - title.text.size.h) / 2.0).max(0.0),
+            ));
+        let rect = Rectangle::new(at - self.place.origin.to_f64(), size);
+        let radii = Radii::all(size.h / 2.0);
+        if glass {
+            let card = CardGlass::for_look(self.look);
+            let fill = if overview.open_still(self.now) {
+                card.tint
+            } else {
+                overview::glass_title_transition_fill(self.look.shell_is_dark())
+            };
+            self.text(&title.text, text, (1.0, 1.0), card.ink, alpha);
+            self.card_shadow(
+                &overview.title_shadow,
+                pill,
+                (size.h / 2.0).round() as i32,
+                alpha,
+            );
+            self.shape(RoundedRect::new(
+                overview.title_pill,
+                rect,
+                fill,
+                radii,
+                alpha,
+            ));
+        } else {
+            self.text(&title.text, text, (1.0, 1.0), title.ink, alpha);
+            self.shape(RoundedRect::new(
+                overview.title_pill,
+                rect,
+                overview::TITLE_PILL,
+                radii,
+                alpha,
+            ));
+        }
     }
 
     fn spread_window(
@@ -1441,30 +1478,53 @@ impl<'a> Painter<'a> {
         pose: Pose,
         dimmed: f32,
         overview: &Overview,
-        selected: Option<(WindowId, Pose, f64)>,
+        selected: Option<(WindowId, Pose)>,
+        glass: bool,
     ) {
         if overview.closer() == Some(window.id) && self.rounded.is_none() {
-            self.overview_close_button(overview, pose);
+            self.overview_close_button(overview, pose, glass);
         }
         let rim = overview.close_rim(window.id, self.now);
         if rim > 0.0 && self.rounded.is_none() {
             self.overview_close_rim(overview, pose, window.frame().size.w, rim);
         }
+        if self.rounded.is_none() {
+            self.overview_highlight(overview, window, selected, glass);
+        }
         self.window(window, pose, dimmed);
-        self.overview_highlight(overview, selected);
     }
 
-    fn overview_close_button(&mut self, overview: &Overview, pose: Pose) {
+    fn overview_close_button(&mut self, overview: &Overview, pose: Pose, glass: bool) {
         let alpha = overview.progress(self.now) as f32;
-        let area = overview::close_button(pose.frame);
+        let hovered = glass && overview.close_hovered();
+        let pressed = glass && overview.close_pressed();
+        let area = overview::close_button_area(pose.frame, hovered, pressed);
         let origin = self.place.origin.to_f64();
+        let settled = overview.open_still(self.now);
+        let (tint, ink) = if glass {
+            let card = CardGlass::for_look(self.look);
+            if pressed {
+                (card.destructive_pressed, overview::WHITE_INK)
+            } else if hovered {
+                (card.destructive, overview::WHITE_INK)
+            } else if settled {
+                (card.tint, card.ink)
+            } else {
+                (
+                    overview::glass_title_transition_fill(self.look.shell_is_dark()),
+                    card.ink,
+                )
+            }
+        } else {
+            (overview::CLOSE_COLOR, overview::WHITE_INK)
+        };
         let pixels = (ICON_SIZE * self.place.scale.x).ceil() as u32;
         let icon = self.assets.theme_icons.icon(
             &["window-close-symbolic"],
             icon::Drawing::square(pixels, self.place.scale.x),
         );
         if let Some(icon) = icon {
-            let inset = (overview::CLOSE_SIZE - ICON_SIZE) / 2.0;
+            let inset = (area.size.w - ICON_SIZE) / 2.0;
             self.icon(
                 overview.close_icon,
                 icon.texture,
@@ -1472,15 +1532,19 @@ impl<'a> Painter<'a> {
                     area.loc - origin + Point::from((inset, inset)),
                     (ICON_SIZE, ICON_SIZE).into(),
                 ),
-                [1.0; 4],
+                ink,
                 alpha,
             );
+        }
+        let radius = area.size.h / 2.0;
+        if glass {
+            self.card_shadow(&overview.close_shadow, area, radius as i32, alpha);
         }
         self.shape(RoundedRect::new(
             overview.close_button,
             Rectangle::new(area.loc - origin, area.size),
-            overview::CLOSE_COLOR,
-            Radii::all(overview::CLOSE_SIZE / 2.0),
+            tint,
+            Radii::all(radius),
             alpha,
         ));
     }
@@ -1510,30 +1574,28 @@ impl<'a> Painter<'a> {
         );
     }
 
-    fn overview_highlight(&mut self, overview: &Overview, selected: Option<(WindowId, Pose, f64)>) {
-        let Some((_, pose, width)) = selected else {
+    fn overview_highlight(
+        &mut self,
+        overview: &Overview,
+        window: &Window,
+        selected: Option<(WindowId, Pose)>,
+        glass: bool,
+    ) {
+        let Some((_, pose)) = selected else {
             return;
         };
         let shown = overview.progress(self.now) as f32;
-        let scale = if width > 0.0 {
-            pose.frame.size.w / width
-        } else {
-            1.0
-        };
-        let reach = Point::from((overview::HIGHLIGHT, overview::HIGHLIGHT));
-        let area = Rectangle::new(
-            pose.frame.loc - self.place.origin.to_f64() - reach,
-            pose.frame.size + reach.to_size().upscale(2.0),
-        );
-        let radius =
-            self.look.rounded(f64::from(CORNER_RADIUS)) * scale * pose.round + overview::HIGHLIGHT;
-        self.shape(RoundedRect::new(
-            overview.highlight,
-            area,
-            overview::highlight_color(self.look.shell_is_dark()),
-            Radii::all(radius),
-            shown,
-        ));
+        let inner_radius = Framing::new(window, pose).radius();
+        let dark = self.look.shell_is_dark();
+        for shape in overview_highlight_shapes(
+            (overview.highlight, overview.highlight_rim),
+            pose.frame,
+            self.place.origin.to_f64(),
+            inner_radius,
+            (dark, shown, glass),
+        ) {
+            self.shape(shape);
+        }
     }
 
     fn overview_backdrop(
@@ -1681,7 +1743,12 @@ impl<'a> Painter<'a> {
                     .map_or(0.0, |window| overview.close_rim(window.id, self.now));
                 let color = stream::ring_color([r, g, b, 1.0], thrown);
                 let closer = overview.stream_closer() == Some(thumbnail.workspace);
-                self.stream_in_strip(stream, (thumbnail, radius), (active, closer, color), shown);
+                self.stream_in_strip(
+                    stream,
+                    (thumbnail, radius),
+                    (active, closer, color),
+                    (shell.desktop.glass, overview.open_still(self.now), shown),
+                );
             }
             self.strip_marks(
                 thumbnail,
@@ -1689,6 +1756,19 @@ impl<'a> Painter<'a> {
                 &covered,
                 shown,
             );
+            if let Some(ring) = ringed
+                .iter()
+                .rposition(|&ringed| ringed == Some(thumbnail.workspace))
+            {
+                self.overview_strip_ring(
+                    thumbnail,
+                    origin,
+                    radius,
+                    ring,
+                    shown,
+                    shell.desktop.glass,
+                );
+            }
             if let Some(texture) = &thumbnail.texture {
                 self.rounded_texture(
                     thumbnail.element,
@@ -1698,28 +1778,53 @@ impl<'a> Painter<'a> {
                     shown,
                 );
             }
-            let Some(ring) = ringed
-                .iter()
-                .rposition(|&ringed| ringed == Some(thumbnail.workspace))
-            else {
-                continue;
+        }
+    }
+
+    fn overview_strip_ring(
+        &mut self,
+        thumbnail: &WorkspaceThumbnail,
+        origin: Point<f64, Logical>,
+        radius: f64,
+        ring: usize,
+        shown: f32,
+        glass: bool,
+    ) {
+        let [r, g, b, _] = meridian_accent::rgba(self.look.accent);
+        let reach = Point::from((overview::WORKSPACE_RING, overview::WORKSPACE_RING));
+        let area = Rectangle::new(
+            thumbnail.frame.loc - origin - reach,
+            thumbnail.frame.size + reach.to_size().upscale(2.0),
+        );
+        let radii = Radii::all(radius + overview::WORKSPACE_RING);
+        let dark = self.look.shell_is_dark();
+        if glass {
+            let (fill, rim) = if ring == 0 {
+                (
+                    overview::glass_highlight_fill(dark),
+                    overview::glass_highlight_rim(dark),
+                )
+            } else {
+                ([r * 0.72, g * 0.72, b * 0.72, 0.72], [r, g, b, 1.0])
             };
+            self.shape(
+                RoundedRect::new(thumbnail.ring_rim, area, rim, radii, shown)
+                    .hollowed([overview::HIGHLIGHT_RIM; 4]),
+            );
+            self.shape(
+                RoundedRect::new(thumbnail.ring, area, fill, radii, shown)
+                    .hollowed([overview::WORKSPACE_RING; 4]),
+            );
+        } else {
             let color = if ring == 0 {
-                overview::highlight_color(self.look.shell_is_dark())
+                overview::highlight_color(dark)
             } else {
                 [r, g, b, 1.0]
             };
-            let reach = Point::from((overview::WORKSPACE_RING, overview::WORKSPACE_RING));
-            self.shape(RoundedRect::new(
-                thumbnail.ring,
-                Rectangle::new(
-                    thumbnail.frame.loc - origin - reach,
-                    thumbnail.frame.size + reach.to_size().upscale(2.0),
-                ),
-                color,
-                Radii::all(radius + overview::WORKSPACE_RING),
-                shown,
-            ));
+            self.shape(
+                RoundedRect::new(thumbnail.ring, area, color, radii, shown)
+                    .hollowed([overview::WORKSPACE_RING; 4]),
+            );
         }
     }
 
@@ -2030,11 +2135,16 @@ impl<'a> Painter<'a> {
             posing,
             (!own_shape).then_some((shape, radii)),
         );
+        let canvas_shaped = !own_shape && crate::canvas::is_canvas_only(window.wl_surface());
         let conversions = conversions(window.wl_surface(), self.target);
         let own = scene::surface_id(window.wl_surface());
         let content = edges(place.physical_rect(framing.content));
         let clip = edges(shape);
         for element in surfaces {
+            if canvas_shaped {
+                self.elements.push(element.clipped(clip));
+                continue;
+            }
             let conversion = conversions
                 .iter()
                 .find(|(id, _)| *id == element.id)
@@ -2269,6 +2379,52 @@ pub fn tree_under(
         })
 }
 
+fn overview_highlight_shapes(
+    (highlight, highlight_rim): (Id, Id),
+    frame: Rectangle<f64, Logical>,
+    origin: Point<f64, Logical>,
+    inner_radius: f64,
+    (dark, shown, glass): (bool, f32, bool),
+) -> Vec<RoundedRect> {
+    let reach = Point::from((overview::HIGHLIGHT, overview::HIGHLIGHT));
+    let area = Rectangle::new(
+        frame.loc - origin - reach,
+        frame.size + reach.to_size().upscale(2.0),
+    );
+    let radii = Radii::all(inner_radius + overview::HIGHLIGHT);
+    if glass {
+        vec![
+            RoundedRect::new(
+                highlight_rim,
+                area,
+                overview::glass_highlight_rim(dark),
+                radii,
+                shown,
+            )
+            .hollowed([overview::HIGHLIGHT_RIM; 4]),
+            RoundedRect::new(
+                highlight,
+                area,
+                overview::glass_highlight_fill(dark),
+                radii,
+                shown,
+            )
+            .hollowed([overview::HIGHLIGHT; 4]),
+        ]
+    } else {
+        vec![
+            RoundedRect::new(
+                highlight,
+                area,
+                overview::highlight_color(dark),
+                radii,
+                shown,
+            )
+            .hollowed([overview::HIGHLIGHT; 4]),
+        ]
+    }
+}
+
 fn straight([red, green, blue, alpha]: [f32; 4]) -> [f32; 4] {
     if alpha <= 0.0 {
         return [0.0; 4];
@@ -2349,5 +2505,33 @@ mod tests {
         assert_eq!(painted.cursor, 0..0);
         assert_eq!(painted.wallpaper, 0);
         assert!(painted.without_cursor().is_empty());
+    }
+
+    #[test]
+    fn overview_highlight_is_hollowed_in_glass_and_plain_modes() {
+        let (highlight_id, rim_id) = (Id::new(), Id::new());
+        let frame = Rectangle::new((120.0, 90.0).into(), (400.0, 300.0).into());
+        let scale = Scale::from(2.0);
+        for (glass, dark) in [(true, true), (true, false), (false, true), (false, false)] {
+            let shapes = overview_highlight_shapes(
+                (highlight_id, rim_id),
+                frame,
+                Point::default(),
+                12.0,
+                (dark, 1.0, glass),
+            );
+            assert_eq!(shapes.len(), if glass { 2 } else { 1 });
+            for shape in shapes {
+                let element = shape.element(scale);
+                assert!(
+                    element.hole.is_some(),
+                    "glass={glass} dark={dark}: overview highlight shape must be hollowed so zero pixels paint over window interior"
+                );
+                assert!(
+                    element.opaque.is_empty(),
+                    "glass={glass} dark={dark}: hollowed highlight ring must not register opaque interior rects"
+                );
+            }
+        }
     }
 }

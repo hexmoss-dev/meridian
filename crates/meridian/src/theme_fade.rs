@@ -123,6 +123,9 @@ fn restyled(before: &Look, after: &Look) -> bool {
         || before.icon_theme != after.icon_theme
         || before.corner_scale.to_bits() != after.corner_scale.to_bits()
         || before.simple_corners != after.simple_corners
+        || (before.surface_tint > 0.0) != (after.surface_tint > 0.0)
+        || (before.glass_tint > 0.0) != (after.glass_tint > 0.0)
+        || before.colored_window_buttons != after.colored_window_buttons
 }
 
 impl State {
@@ -133,8 +136,8 @@ impl State {
             // In the display's colors, as it is laid over what is drawn.
             let target = self.backend.target(&output);
             let gpu = self.backend.gpu_mut();
-            // Glass drawn afresh, as the picture is drawn once.
-            let painted = gpu.output_elements(
+            // Glass drawn afresh without running throwaway canvas gauges.
+            let painted = gpu.output_elements_unmeasured(
                 &output,
                 &target,
                 &mut self.shell,
@@ -321,6 +324,47 @@ mod tests {
             &look,
             &Look {
                 cursor_size: 48,
+                ..look.clone()
+            }
+        ));
+        assert!(restyled(
+            &look,
+            &Look {
+                surface_tint: 0.0,
+                ..look.clone()
+            }
+        ));
+        assert!(!restyled(
+            &Look {
+                surface_tint: 0.05,
+                ..look.clone()
+            },
+            &Look {
+                surface_tint: 0.12,
+                ..look.clone()
+            }
+        ));
+        assert!(restyled(
+            &look,
+            &Look {
+                glass_tint: 0.08,
+                ..look.clone()
+            }
+        ));
+        assert!(!restyled(
+            &Look {
+                glass_tint: 0.05,
+                ..look.clone()
+            },
+            &Look {
+                glass_tint: 0.12,
+                ..look.clone()
+            }
+        ));
+        assert!(restyled(
+            &look,
+            &Look {
+                colored_window_buttons: true,
                 ..look.clone()
             }
         ));

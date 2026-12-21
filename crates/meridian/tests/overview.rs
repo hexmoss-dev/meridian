@@ -301,10 +301,10 @@ fn red_title(shot: &Image, (x, y, width): (i32, i32, i32)) -> (i32, i32) {
     let bar_end = (y..y + 200)
         .find(|&y| close_to(shot.pixel(left, y), rgb(WINDOWS[0].1)))
         .expect("red under the titlebar");
-    // Short of the close button on the right, about as wide as the bar is tall.
-    let right = x + width - (bar_end - y) - 4;
-    // The middle of the bar, clear of its round corners and their shadow.
+    // Short of the three right-side buttons, about twice the bar's height.
     let height = bar_end - y;
+    let right = x + width - 2 * height - 4;
+    // The middle of the bar, clear of its round corners and their shadow.
     let written: Vec<i32> = (y + height / 4..bar_end - height / 4)
         .flat_map(|y| (left..right).map(move |x| (x, y)))
         .filter(|&(x, y)| shot.pixel(x, y).iter().all(|&channel| channel < 0xB0))
@@ -1248,8 +1248,10 @@ fn a_window_taken_from_the_picture_of_the_workspace_shown_follows_the_pointer() 
     let shot = overview.session.screenshot();
     // Its picture, under the pointer where it was taken, beside the arrow.
     assert!(close_to(shot.pixel(476, 146), rgb(WINDOWS[0].1)));
-    // Let go away from the strip, it goes back to its place.
+    // Let go away from the strip without a downward flick; it goes back to its place.
     to((480, 400));
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    overview.session.settle();
     overview
         .session
         .request(Request::Pointer(PointerAction::Release(BTN_LEFT)));
@@ -1283,8 +1285,8 @@ fn with_reduced_motion_the_windows_fade_in_at_their_places_in_the_overview() {
     );
 }
 
-const BACKDROP: [u8; 3] = [0xed, 0xf0, 0xf5];
-const DARK_BACKDROP: [u8; 3] = [0x1e, 0x1e, 0x24];
+const BACKDROP: [u8; 3] = [0xee, 0xee, 0xee];
+const DARK_BACKDROP: [u8; 3] = [0x1b, 0x1b, 0x1b];
 
 fn card_of(shot: &meridian::control::Image) -> (i32, i32, i32, i32) {
     let (width, height) = (shot.width.cast_signed(), shot.height.cast_signed());
@@ -3226,4 +3228,247 @@ fn a_neighbor_window_can_return_to_its_card_drop_on_the_strip_or_close() {
         .request(Request::Pointer(PointerAction::Release(BTN_LEFT)));
     wait_until(|| closed(&overview, "blue"), "blue closed from neighbor");
     assert!(overview.active());
+}
+
+fn srgb_luminance([r, g, b]: [u8; 3]) -> f64 {
+    let channel = |c: u8| {
+        let s = f64::from(c) / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+}
+
+fn contrast_ratio(a: [u8; 3], b: [u8; 3]) -> f64 {
+    let la = srgb_luminance(a);
+    let lb = srgb_luminance(b);
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+#[test]
+fn overview_glass_controls_render_contrast_highlight_and_hover_in_dark_and_light() {
+    for dark in [true, false] {
+        let overview = Overview::configured(|config| {
+            config.desktop.workspaces = WorkspaceCount::Fixed(2);
+            config.desktop.look.dark = dark;
+            config.desktop.glass = true;
+            config.desktop.look.wallpaper.primary = if dark {
+                [0.12, 0.16, 0.24, 1.0]
+            } else {
+                [0.86, 0.88, 0.92, 1.0]
+            };
+        });
+        overview.open();
+        let shown = overview.shown(None);
+        let selected_id = shown.selected.expect("selected overview window");
+        let place = *shown
+            .places
+            .iter()
+            .find(|place| place.id == selected_id)
+            .expect("selected place");
+        // Hover over the selected window so its close button appears, then measure.
+        let win_mid = (place.x + place.width / 2, place.y + place.height / 2);
+        point_to(&overview.session, win_mid);
+        overview.session.settle();
+        let shot = overview.session.screenshot();
+
+        // Selection border halo + specular rim must contrast clearly against the backdrop.
+        let backdrop = shot.pixel(12, 320);
+        let rim_region = (place.y - 10..place.y).any(|y| {
+            let px = shot.pixel(place.x + place.width / 2, y.max(0));
+            px.iter()
+                .zip(backdrop)
+                .map(|(&a, b)| i32::from(a.abs_diff(b)))
+                .sum::<i32>()
+                > 60
+        });
+        assert!(
+            rim_region,
+            "dark={dark}: glass overview selection border must contrast clearly against backdrop {backdrop:?}"
+        );
+
+        // Title pill text vs pill fill must reach >= 4.5:1 contrast in both Dark and Light.
+        let pill_top = place.y + place.height + 10;
+        let pill_left = (place.x + place.width / 2 - 48).max(0);
+        let pill_right = (place.x + place.width / 2 + 48).min(overview.session.size.0 - 1);
+        let pill_bottom = (pill_top + 32).min(overview.session.size.1 - 1);
+        let mut brightest = [0u8; 3];
+        let mut darkest = [255u8; 3];
+        for y in pill_top..pill_bottom {
+            for x in pill_left..pill_right {
+                let px = shot.pixel(x, y);
+                if srgb_luminance(px) > srgb_luminance(brightest) {
+                    brightest = px;
+                }
+                if srgb_luminance(px) < srgb_luminance(darkest) {
+                    darkest = px;
+                }
+            }
+        }
+        let title_contrast = contrast_ratio(brightest, darkest);
+        assert!(
+            title_contrast >= 4.5,
+            "dark={dark}: glass title pill contrast {title_contrast:.2} < 4.5 (bright={brightest:?}, dark={darkest:?})"
+        );
+
+        // Hover directly over the close button and verify destructive red lift + >= 4.5:1 white X.
+        let close_pos = (place.x + place.width, place.y);
+        point_to(&overview.session, close_pos);
+        overview.session.settle();
+        let hovered_shot = overview.session.screenshot();
+        let mut max_red_delta = 0i32;
+        let mut btn_bright = [0u8; 3];
+        let mut btn_dark = [255u8; 3];
+        for y in (close_pos.1 - 12).max(0)..(close_pos.1 + 12).min(overview.session.size.1) {
+            for x in (close_pos.0 - 12).max(0)..(close_pos.0 + 12).min(overview.session.size.0) {
+                let px = hovered_shot.pixel(x, y);
+                max_red_delta = max_red_delta.max(i32::from(px[0]) - i32::from(px[2]));
+                if srgb_luminance(px) > srgb_luminance(btn_bright) {
+                    btn_bright = px;
+                }
+                if srgb_luminance(px) < srgb_luminance(btn_dark) {
+                    btn_dark = px;
+                }
+            }
+        }
+        assert!(
+            max_red_delta > 60,
+            "dark={dark}: hovered glass close button must show destructive red tint (max r-b={max_red_delta})"
+        );
+        let close_contrast = contrast_ratio(btn_bright, btn_dark);
+        assert!(
+            close_contrast >= 4.5,
+            "dark={dark}: hovered glass close button contrast {close_contrast:.2} < 4.5 (bright={btn_bright:?}, dark={btn_dark:?})"
+        );
+    }
+}
+
+fn open_behind_window_sidebar(session: &Session) -> (support::canvas::Painted, WindowInfo) {
+    use meridian_canvas::{Contrast, Edit, Glass, Group, NodeData, NodeId, Rect, Rectangle};
+    use std::num::NonZeroU32;
+
+    let nid = |n: u32| NodeId(NonZeroU32::new(n).unwrap());
+    let rect_node = |x: f32, width: f32, color: [f32; 4]| {
+        NodeData::Rectangle(Rectangle {
+            rect: Rect {
+                x,
+                y: 0.0,
+                width,
+                height: 360.0,
+            },
+            radii: [0.0; 4],
+            color,
+            bottom: None,
+            border: None,
+        })
+    };
+    let mut win = support::canvas::Painted::window(session.connect(), "sidebar-app", 12);
+    win.edit(&[
+        Edit::Size {
+            width: 480,
+            height: 360,
+        },
+        Edit::Node {
+            id: nid(1),
+            node: NodeData::Group(Group::default()),
+        },
+        Edit::Node {
+            id: nid(2),
+            node: rect_node(160.0, 320.0, [0.15, 0.16, 0.18, 1.0]),
+        },
+        Edit::Node {
+            id: nid(3),
+            node: NodeData::Glass(Glass {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 160.0,
+                    height: 360.0,
+                },
+                radii: [0.0; 4],
+                opacity: 1.0,
+                contrast: Contrast::Dark,
+                frost: 4,
+                fade: 0.0,
+                at_edge: [true, true, false, true],
+                behind_window: true,
+            }),
+        },
+        Edit::Node {
+            id: nid(4),
+            node: rect_node(0.0, 160.0, [0.08, 0.10, 0.14, 0.35]),
+        },
+        Edit::Children {
+            group: nid(1),
+            children: vec![nid(2), nid(3), nid(4)],
+        },
+        Edit::Root(Some(nid(1))),
+    ]);
+    let info = session.wait_window("sidebar-app");
+    (win, info)
+}
+
+#[test]
+fn selecting_a_window_with_behind_window_sidebar_glass_in_overview_does_not_shift_sidebar_tone() {
+    let session = Session::configured(|config| {
+        config.desktop.animations.enabled = false;
+        config.desktop.glass = true;
+        config.desktop.look.dark = true;
+        config.desktop.look.wallpaper.primary = [0.10, 0.25, 0.65, 1.0];
+    });
+    let (_sidebar_win, sidebar_info) = open_behind_window_sidebar(&session);
+    let (_other_client, other_info) = session.open_window(
+        Solid::new("other", 0x30_A040)
+            .decorations(Decorations::Client)
+            .size(360, 300),
+    );
+    session.settle();
+
+    session.request(Request::Overview(Some(Switch::On)));
+    wait_until(
+        || {
+            matches!(
+                session.request(Request::Overview(None)),
+                Response::Overview { active: true, .. }
+            )
+        },
+        "overview open",
+    );
+    session.settle();
+    let Response::Overview { places, .. } = session.request(Request::Overview(None)) else {
+        panic!("expected overview state");
+    };
+    let sidebar_place = *places
+        .iter()
+        .find(|p| p.id == sidebar_info.id)
+        .expect("sidebar window place");
+    let other_place = *places
+        .iter()
+        .find(|p| p.id == other_info.id)
+        .expect("other window place");
+
+    point_to(&session, other_place.center());
+    session.settle();
+    let unselected_shot = session.screenshot();
+
+    point_to(&session, sidebar_place.center());
+    session.settle();
+    let selected_shot = session.screenshot();
+
+    for (label, dx, dy) in [
+        ("edge", 8, sidebar_place.height / 2),
+        ("mid", 40, sidebar_place.height / 2),
+    ] {
+        let (x, y) = (sidebar_place.x + dx, sidebar_place.y + dy);
+        let before = unselected_shot.pixel(x, y);
+        let after = selected_shot.pixel(x, y);
+        assert!(
+            before.iter().zip(after).all(|(&a, b)| a.abs_diff(b) <= 1),
+            "{label} sidebar pixel shifted when selected in Overview: unselected={before:?}, selected={after:?}"
+        );
+    }
 }

@@ -279,7 +279,7 @@ fn screen_loupe_magnifies_glass_pane_cleanly_across_pan_and_reset() {
     use support::canvas::Painted;
     use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 
-    let session = Session::start();
+    let session = Session::configured(|config| config.desktop.glass = true);
     // Bright blue backdrop window under a dark-contrast glass layer pane.
     let (_blue_client, blue) = session.open_window(
         Solid::new("blue", 0x2080FF)

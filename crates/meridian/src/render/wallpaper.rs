@@ -185,6 +185,14 @@ pub fn needs_frosted(renderer: &Renderer, output: &Output, frost: bool) -> bool 
             .is_none_or(|(_, blurred)| blurred.is_none())
 }
 
+/// Drops any cached blurred overview wallpaper for `output`.
+pub fn clear_frosted(output: &Output) {
+    let mut drawn = drawn_of(output).borrow_mut();
+    if let Some((_, blurred)) = &mut drawn.backing {
+        *blurred = None;
+    }
+}
+
 /// Precomputes the blurred overview wallpaper for `output` when `frost` is on
 /// and its wallpaper is already painted on `renderer`'s device, or clears any
 /// cached blur when `frost` is off. Returns whether a blur pass was recorded.
@@ -196,13 +204,11 @@ pub fn warm_frosted(
     output: &Output,
     frost: bool,
 ) -> Result<bool, VulkanError> {
-    let mut drawn = drawn_of(output).borrow_mut();
     if !frost {
-        if let Some((_, blurred)) = &mut drawn.backing {
-            *blurred = None;
-        }
+        clear_frosted(output);
         return Ok(false);
     }
+    let mut drawn = drawn_of(output).borrow_mut();
     let Some(texture) = drawn
         .now
         .as_ref()

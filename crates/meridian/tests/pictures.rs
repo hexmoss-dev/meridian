@@ -151,6 +151,7 @@ fn windows(session: &Session) -> Vec<Running> {
 type Panes = (Vec<Running>, Vec<Painted>);
 
 fn glass(session: &Session) -> Panes {
+    session.change_settings(|desktop| desktop.glass = true);
     let mut clients = Vec::new();
     for (name, color, x) in [("red", 0xE0_2020, 0), ("blue", 0x20_40E0, 400)] {
         let (client, window) = session.open_window(
@@ -299,6 +300,7 @@ fn sans(line: &str, size: f32, origin: Point) -> NodeData {
 type Canvas = (Running, Painted, Vec<Box<dyn std::any::Any>>);
 
 fn canvas(session: &Session) -> Canvas {
+    session.change_settings(|desktop| desktop.glass = true);
     let (behind, window) = session.open_window(
         Solid::new("behind", 0x30_A050)
             .decorations(Decorations::Client)

@@ -9,14 +9,14 @@ use std::time::Instant;
 use wayland_protocols::xdg::shell::server::xdg_toplevel::State as XdgState;
 
 use crate::{
-    animation::{Animated, Spring, mix},
+    animation::{Animated, AnimatedRect, Spring},
     geometry::{Logical, Point, Rectangle, Size},
     grabs::Edges,
     layers::usable_area,
     outputs::Output,
     render::shadow::SliceIds,
     scene::Id,
-    settings::{Side, TileGaps},
+    settings::{Animations, Side, TileGaps},
     window::WindowId,
 };
 
@@ -387,15 +387,16 @@ pub struct Snapping {
     pub id: Id,
     /// Its shadow's, on glass.
     pub shadow_ids: SliceIds,
-    from: Rectangle<f64, Logical>,
-    from_opacity: f64,
-    along: Animated,
-    spring: Spring,
+    bounds: Rectangle<f64, Logical>,
+    frame: AnimatedRect,
+    opacity: Animated,
+    travel_spring: Spring,
+    fade_spring: Spring,
 }
 
 impl Snapping {
-    /// Grows out of `frame`, the window's, at `speed` times the usual pace;
-    /// at once when `speed` is infinite.
+    /// Grows out of `frame`, the window's, honoring `animations` (fading in
+    /// place at the target when reduced motion is enabled).
     pub fn new(
         window: WindowId,
         output: Output,
@@ -403,9 +404,16 @@ impl Snapping {
         gaps: TileGaps,
         frame: Rectangle<i32, Logical>,
         now: Instant,
-        speed: f64,
+        animations: Animations,
     ) -> Self {
-        let spring = Spring::QUICK.at_speed(speed);
+        let travel_spring = animations.travel(Spring::QUICK);
+        let fade_spring = animations.spring(Spring::QUICK);
+        let target = grown_area(&output, snap, gaps);
+        let start = if animations.reduced {
+            target
+        } else {
+            frame.to_f64()
+        };
         Self {
             window,
             output,
@@ -413,60 +421,54 @@ impl Snapping {
             gaps,
             id: Id::new(),
             shadow_ids: std::array::from_fn(|_| Id::new()),
-            from: frame.to_f64(),
-            from_opacity: 0.0,
-            along: Animated::at(0.0).toward(1.0, spring, now),
-            spring,
+            bounds: start.merge(target),
+            frame: AnimatedRect::at(start).toward(target, travel_spring, now),
+            opacity: Animated::at(0.0).toward(1.0, fade_spring, now),
+            travel_spring,
+            fade_spring,
         }
     }
 
-    /// Goes over to another place from where it shows at `now`.
+    /// Goes over to another place from where it shows at `now`, carrying its
+    /// current velocity.
     pub fn retarget(&mut self, output: Output, snap: Snap, now: Instant) {
-        self.from = self.preview(now);
-        self.from_opacity = self.opacity(now);
         self.output = output;
         self.snap = snap;
-        self.along = Animated::at(0.0).toward(1.0, self.spring, now);
+        let target = self.grown();
+        self.bounds = self.frame.value(now).merge(target);
+        self.frame = self.frame.toward(target, self.travel_spring, now);
+        self.opacity = self.opacity.toward(1.0, self.fade_spring, now);
     }
 
     fn grown(&self) -> Rectangle<f64, Logical> {
-        let area = self.snap.area(&self.output, self.gaps).to_f64();
-        Rectangle::new(
-            area.loc + Point::from((PREVIEW_INSET, PREVIEW_INSET)),
-            area.size - Size::from((2.0 * PREVIEW_INSET, 2.0 * PREVIEW_INSET)),
-        )
+        grown_area(&self.output, self.snap, self.gaps)
     }
 
     /// All the preview covers on its way to where it goes.
     pub fn room(&self) -> Rectangle<f64, Logical> {
-        self.from.merge(self.grown())
+        self.bounds
     }
 
     /// Where the preview shows at `now`.
     pub fn preview(&self, now: Instant) -> Rectangle<f64, Logical> {
-        let to = self.grown();
-        let along = self.along.value(now);
-        Rectangle::new(
-            (
-                mix(self.from.loc.x, to.loc.x, along),
-                mix(self.from.loc.y, to.loc.y, along),
-            )
-                .into(),
-            (
-                mix(self.from.size.w, to.size.w, along),
-                mix(self.from.size.h, to.size.h, along),
-            )
-                .into(),
-        )
+        self.frame.value(now)
     }
 
     pub fn opacity(&self, now: Instant) -> f64 {
-        mix(self.from_opacity, 1.0, self.along.value(now))
+        self.opacity.value(now).clamp(0.0, 1.0)
     }
 
     pub fn settled(&self, now: Instant) -> bool {
-        self.along.done(now)
+        self.frame.done(now) && self.opacity.done(now)
     }
+}
+
+fn grown_area(output: &Output, snap: Snap, gaps: TileGaps) -> Rectangle<f64, Logical> {
+    let area = snap.area(output, gaps).to_f64();
+    Rectangle::new(
+        area.loc + Point::from((PREVIEW_INSET, PREVIEW_INSET)),
+        area.size - Size::from((2.0 * PREVIEW_INSET, 2.0 * PREVIEW_INSET)),
+    )
 }
 
 pub(crate) const SLACK: i32 = 4;
@@ -936,5 +938,75 @@ mod tests {
             snap_at((500.0, 10.0).into(), full, with_bar, true, stacked_above),
             None
         );
+    }
+
+    #[test]
+    fn snapping_retarget_preserves_velocity_and_reduced_motion_fades_in_place() {
+        use std::time::Duration;
+
+        use crate::outputs::{Mode, PhysicalProperties, Subpixel};
+
+        let out = Output::new(
+            "DP-1".to_owned(),
+            PhysicalProperties {
+                size: Size::from((0, 0)),
+                subpixel: Subpixel::Unknown,
+                make: String::new(),
+                model: String::new(),
+                serial_number: String::new(),
+            },
+        );
+        out.change_current_state(
+            Some(Mode {
+                size: Size::from((1000, 800)),
+                refresh: 60_000,
+            }),
+            None,
+            None,
+            Some(Point::from((0, 0))),
+        );
+        let start = Instant::now();
+        let window_frame = Rectangle::new((200, 150).into(), (400, 300).into());
+        let mut snapping = Snapping::new(
+            WindowId(1),
+            out.clone(),
+            Snap::Tile(Tile::LEFT),
+            TileGaps::default(),
+            window_frame,
+            start,
+            Animations::default(),
+        );
+        let mid = start + Duration::from_millis(40);
+        let rate_before = snapping.frame.rate(mid);
+        assert!(
+            rate_before[0].abs() > 10.0,
+            "expected non-zero horizontal velocity before retarget: {rate_before:?}"
+        );
+        snapping.retarget(out.clone(), Snap::Tile(Tile::TOP_LEFT), mid);
+        let rate_after = snapping.frame.rate(mid);
+        assert!(
+            (rate_after[0] - rate_before[0]).abs() < 1e-6,
+            "retarget must preserve velocity: before={rate_before:?} after={rate_after:?}"
+        );
+
+        let reduced = Animations {
+            reduced: true,
+            ..Animations::default()
+        };
+        let mut calm = Snapping::new(
+            WindowId(2),
+            out.clone(),
+            Snap::Tile(Tile::LEFT),
+            TileGaps::default(),
+            window_frame,
+            start,
+            reduced,
+        );
+        assert_eq!(calm.preview(start), calm.grown());
+        assert!(calm.opacity(start) < 0.01);
+        assert!(calm.opacity(mid) > 0.1 && calm.opacity(mid) < 1.0);
+        assert!(!calm.settled(mid));
+        calm.retarget(out, Snap::Maximize, mid);
+        assert_eq!(calm.preview(mid), calm.grown());
     }
 }

@@ -256,6 +256,28 @@ pub fn drop_gpu_caches(states: &SurfaceData) {
     });
 }
 
+/// Whether `surface` is a canvas with no child subsurfaces.
+pub fn is_canvas_only(surface: &WlSurface) -> bool {
+    let mut is_root_canvas = false;
+    let mut has_child = false;
+    crate::compositor::with_surface_tree_downward(
+        surface,
+        &(),
+        |current, states, ()| {
+            if current == surface {
+                is_root_canvas = with_canvas(states, |_| true).unwrap_or(false);
+                crate::compositor::TraversalAction::DoChildren(())
+            } else {
+                has_child = true;
+                crate::compositor::TraversalAction::SkipChildren
+            }
+        },
+        |_, _, ()| {},
+        |_, _, ()| true,
+    );
+    is_root_canvas && !has_child
+}
+
 /// Applies the canvas edits of a surface's commit, at `now`, its
 /// animations moving as `animations` say: what it shows of its canvas from
 /// then on.

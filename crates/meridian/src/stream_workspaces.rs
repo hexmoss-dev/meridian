@@ -285,16 +285,22 @@ pub struct StreamIds {
     pub ring: Id,
     pub strip_ring: Id,
     pub chip: Id,
+    pub chip_shadow: crate::render::shadow::SliceIds,
     pub chip_icon: Id,
     pub bars: [Id; MAX_BARS as usize],
     pub close: Id,
+    pub close_shadow: crate::render::shadow::SliceIds,
     pub close_icon: Id,
     pub shade: Id,
     pub strip_shade: Id,
     pub lost_close: Id,
+    pub lost_close_shadow: crate::render::shadow::SliceIds,
     pub connect: Id,
+    pub connect_shadow: crate::render::shadow::SliceIds,
     pub keep: Id,
+    pub keep_shadow: crate::render::shadow::SliceIds,
     pub end: Id,
+    pub end_shadow: crate::render::shadow::SliceIds,
 }
 
 /// A window showing another machine's display.

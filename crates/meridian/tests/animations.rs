@@ -6,13 +6,13 @@ use std::{
 
 use meridian::{
     control::{Image, Request, Switch, WorkspaceTarget},
-    settings::Animations,
+    settings::{Animations, MinimizeEffect},
 };
 
 use meridian_testing::Window;
 use support::{
     BACKGROUND, Decorations, Heard, Session, Solid, assert_color, close_to, solid::Running,
-    wait_until,
+    toplevels::Iconic, wait_until,
 };
 
 const TITLEBAR: i32 = 40;
@@ -566,5 +566,51 @@ fn with_reduced_motion_a_window_minimizing_fades_where_it_is() {
             .screenshot()
             .pixel(window.x + window.width / 2, window.y + window.height / 2),
         BACKGROUND
+    );
+}
+
+#[test]
+fn re_minimizing_during_unbend_glass_tail_still_bends_with_magic_lamp() {
+    let speed = 0.25;
+    let session = Session::configured(|config| {
+        config.desktop.animations = Animations {
+            enabled: true,
+            speed,
+            minimize: MinimizeEffect::MagicLamp,
+            reduced: false,
+        };
+    });
+    let color = [0x30, 0x60, 0xC0];
+    let iconic = Iconic::new(&session, 0x3060C0);
+    session.settle();
+
+    session.minimize(iconic.window.id, Switch::On);
+    session.settle();
+    assert!(session.window(iconic.window.id).minimized);
+
+    let t0 = Instant::now();
+    let bend_len = meridian_motion::Animated::let_go(
+        0.0,
+        0.0,
+        1.0,
+        meridian_motion::Spring::SLOW.at_speed(speed),
+        t0,
+    )
+    .ends()
+    .duration_since(t0);
+
+    let unbend_started = Instant::now();
+    session.minimize(iconic.window.id, Switch::Off);
+    // Wait past the bend handoff into the ~480 ms glass-fade tail (at 0.25x speed)
+    // and force a frame so `finish_animations` clears `window.lamp`.
+    let into_tail = unbend_started + bend_len + Duration::from_millis(180);
+    if let Some(wait) = into_tail.checked_duration_since(Instant::now()) {
+        thread::sleep(wait);
+    }
+    let _ = session.screenshot();
+
+    assert!(
+        iconic.seen_bent(&session, true, color),
+        "re-minimizing during the unbend glass-fade tail must still bend with Magic Lamp"
     );
 }

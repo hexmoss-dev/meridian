@@ -1100,10 +1100,11 @@ impl State {
                 let Some(frame) = self.shell.window(id).map(Window::frame) else {
                     return;
                 };
-                let speed = self.shell.desktop.animations.pace();
+                let animations = self.shell.desktop.animations;
                 let gaps = self.shell.desktop.behaviour.tile_gaps;
-                self.shell.snapping =
-                    Some(Snapping::new(id, output, snap, gaps, frame, now, speed));
+                self.shell.snapping = Some(Snapping::new(
+                    id, output, snap, gaps, frame, now, animations,
+                ));
             }
         }
     }

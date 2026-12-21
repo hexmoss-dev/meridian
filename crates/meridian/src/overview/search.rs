@@ -80,8 +80,9 @@ impl State {
     }
 
     pub(crate) fn clear_search_handoff(&mut self) {
-        self.shell_actions.search_handoff = None;
-        if let Some(repeat) = self.shell_actions.repeat.take() {
+        if self.shell_actions.search_handoff.take().is_some()
+            && let Some(repeat) = self.shell_actions.repeat.take()
+        {
             self.loop_handle.remove(repeat);
         }
     }

@@ -9,10 +9,12 @@
 use super::{
     Painter,
     rounded::{Radii, RoundedRect},
+    shadow::SliceIds,
 };
 use crate::{
     geometry::{Logical, Point, Rectangle},
-    overview::{DARK_INK, WHITE_INK, WorkspaceThumbnail},
+    glass::{CardGlass, premultiplied},
+    overview::{self, DARK_INK, WHITE_INK, WorkspaceThumbnail},
     scene::Id,
     stream_workspaces::{Asking, MAX_BARS, Question, Stream},
     typeset::Text,
@@ -51,7 +53,14 @@ const LIGHT_PLAIN_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 0.12];
 /// Premultiplied red, as a window thrown away has round it.
 pub const THROWN_COLOR: [f32; 4] = crate::overview::CLOSE_RIM_COLOR;
 
-type Button<'a> = (&'a Text, Rectangle<f64, Logical>, Id, [f32; 4], [f32; 4]);
+type Button<'a> = (
+    &'a Text,
+    Rectangle<f64, Logical>,
+    Id,
+    &'a SliceIds,
+    [f32; 4],
+    [f32; 4],
+);
 
 /// The button ending a stream on its picture in the strip framed so.
 pub fn close_button(picture: Rectangle<f64, Logical>) -> Rectangle<f64, Logical> {
@@ -61,6 +70,49 @@ pub fn close_button(picture: Rectangle<f64, Logical>) -> Rectangle<f64, Logical>
             picture.loc.y - CLOSE_SIZE / 2.0 - 4.0,
         )),
         (CLOSE_SIZE, CLOSE_SIZE).into(),
+    )
+}
+
+/// Bounds of the machine-name and signal chip under `frame`.
+pub(crate) fn chip_rect(
+    stream: &Stream,
+    frame: Rectangle<f64, Logical>,
+    strip: bool,
+) -> Rectangle<f64, Logical> {
+    let (height, below) = if strip {
+        (STRIP_CHIP_HEIGHT, STRIP_CHIP_BELOW)
+    } else {
+        (CHIP_HEIGHT, CHIP_BELOW)
+    };
+    let scale = height / CHIP_HEIGHT;
+    let (sides, icon, gap) = (CHIP_SIDES * height, CHIP_ICON * height, CHIP_GAP * scale);
+    let name = stream.named.size.upscale(scale);
+    let (bar, bar_gap) = (BAR_WIDTH * scale, BAR_GAP * scale);
+    let bars = f64::from(MAX_BARS) * bar + f64::from(MAX_BARS - 1) * bar_gap;
+    let width = 2.0 * sides + icon + gap + name.w + gap + bars;
+    let top = frame.loc.y + frame.size.h + below;
+    let left = frame.loc.x + (frame.size.w - width) / 2.0;
+    Rectangle::new(Point::from((left, top)), (width, height).into())
+}
+
+fn chip_palette(
+    look: &crate::settings::Look,
+    glass: bool,
+    settled: bool,
+) -> ([f32; 4], [f32; 4], [f32; 4]) {
+    if !glass {
+        return (WHITE_INK, BAR_OFF, CHIP_COLOR);
+    }
+    let card = CardGlass::for_look(look);
+    let fill = if settled {
+        card.tint
+    } else {
+        overview::glass_title_transition_fill(look.shell_is_dark())
+    };
+    (
+        card.ink,
+        premultiplied(meridian_style::alpha(card.ink, 0.32)),
+        fill,
     )
 }
 
@@ -111,25 +163,19 @@ impl Painter<'_> {
         &mut self,
         stream: &Stream,
         frame: Rectangle<f64, Logical>,
-        strip: bool,
+        (strip, glass, settled): (bool, bool, bool),
         alpha: f32,
     ) {
-        let (height, below) = if strip {
-            (STRIP_CHIP_HEIGHT, STRIP_CHIP_BELOW)
-        } else {
-            (CHIP_HEIGHT, CHIP_BELOW)
-        };
+        let chip = chip_rect(stream, frame, strip);
+        let height = chip.size.h;
         let scale = height / CHIP_HEIGHT;
         let (sides, icon, gap) = (CHIP_SIDES * height, CHIP_ICON * height, CHIP_GAP * scale);
         let name = stream.named.size.upscale(scale);
         let (bar, bar_gap) = (BAR_WIDTH * scale, BAR_GAP * scale);
-        let bars = f64::from(MAX_BARS) * bar + f64::from(MAX_BARS - 1) * bar_gap;
-        let width = 2.0 * sides + icon + gap + name.w + gap + bars;
-        let top = frame.loc.y + frame.size.h + below;
-        let left = frame.loc.x + (frame.size.w - width) / 2.0;
         let origin = self.place.origin.to_f64();
-        let middle = top + height / 2.0;
-        let mut x = left + sides;
+        let middle = chip.loc.y + height / 2.0;
+        let (ink, bar_off, fill) = chip_palette(self.look, glass, settled);
+        let mut x = chip.loc.x + sides;
         let pixels = (icon * self.place.scale.x).ceil() as u32;
         if let Some(found) = self.assets.theme_icons.icon(
             &["video-display-symbolic"],
@@ -142,7 +188,7 @@ impl Painter<'_> {
                     Point::from((x, middle - icon / 2.0)) - origin,
                     (icon, icon).into(),
                 ),
-                WHITE_INK,
+                ink,
                 alpha,
             );
         }
@@ -151,7 +197,7 @@ impl Painter<'_> {
             &stream.named,
             Point::from((x, middle - name.h / 2.0)),
             (scale, scale),
-            WHITE_INK,
+            ink,
             alpha,
         );
         x += name.w + gap;
@@ -165,17 +211,21 @@ impl Painter<'_> {
                     Point::from((x, middle + tallest / 2.0 - tall)) - origin,
                     (bar, tall).into(),
                 ),
-                if lit { WHITE_INK } else { BAR_OFF },
+                if lit { ink } else { bar_off },
                 Radii::all(bar / 2.0),
                 alpha,
             ));
             x += bar + bar_gap;
         }
+        let radius = height / 2.0;
+        if glass {
+            self.card_shadow(&stream.ids.chip_shadow, chip, radius as i32, alpha);
+        }
         self.shape(RoundedRect::new(
             stream.ids.chip,
-            Rectangle::new(Point::from((left, top)) - origin, (width, height).into()),
-            CHIP_COLOR,
-            Radii::all(height / 2.0),
+            Rectangle::new(chip.loc - origin, chip.size),
+            fill,
+            Radii::all(radius),
             alpha,
         ));
     }
@@ -185,10 +235,10 @@ impl Painter<'_> {
         stream: &Stream,
         (thumbnail, radius): (&WorkspaceThumbnail, f64),
         (shown, closer, color): (bool, bool, [f32; 4]),
-        alpha: f32,
+        (glass, settled, alpha): (bool, bool, f32),
     ) {
         if closer {
-            self.stream_close(stream, thumbnail.frame, alpha);
+            self.stream_close(stream, thumbnail.frame, (glass, settled), alpha);
         }
         let (gap, width) = STRIP_RING;
         let gap = if shown { gap + 1.0 } else { gap };
@@ -200,7 +250,7 @@ impl Painter<'_> {
             alpha,
         );
         if !shown {
-            self.stream_chip(stream, thumbnail.frame, true, alpha);
+            self.stream_chip(stream, thumbnail.frame, (true, glass, settled), alpha);
         }
         if !shown || stream.lost.is_some() {
             self.stream_shade(
@@ -212,9 +262,26 @@ impl Painter<'_> {
         }
     }
 
-    fn stream_close(&mut self, stream: &Stream, frame: Rectangle<f64, Logical>, alpha: f32) {
+    fn stream_close(
+        &mut self,
+        stream: &Stream,
+        frame: Rectangle<f64, Logical>,
+        (glass, settled): (bool, bool),
+        alpha: f32,
+    ) {
         let origin = self.place.origin.to_f64();
         let close = close_button(frame);
+        let (fill, ink) = if glass {
+            let card = CardGlass::for_look(self.look);
+            let fill = if settled {
+                card.tint
+            } else {
+                overview::glass_title_transition_fill(self.look.shell_is_dark())
+            };
+            (fill, card.ink)
+        } else {
+            (CLOSE_COLOR, CLOSE_INK)
+        };
         let inset = (CLOSE_SIZE - CLOSE_ICON) / 2.0;
         let pixels = (CLOSE_ICON * self.place.scale.x).ceil() as u32;
         if let Some(found) = self.assets.theme_icons.icon(
@@ -228,15 +295,19 @@ impl Painter<'_> {
                     close.loc - origin + Point::from((inset, inset)),
                     (CLOSE_ICON, CLOSE_ICON).into(),
                 ),
-                CLOSE_INK,
+                ink,
                 alpha,
             );
+        }
+        let radius = CLOSE_SIZE / 2.0;
+        if glass {
+            self.card_shadow(&stream.ids.close_shadow, close, radius as i32, alpha);
         }
         self.shape(RoundedRect::new(
             stream.ids.close,
             Rectangle::new(close.loc - origin, close.size),
-            CLOSE_COLOR,
-            Radii::all(CLOSE_SIZE / 2.0),
+            fill,
+            Radii::all(radius),
             alpha,
         ));
     }
@@ -246,12 +317,28 @@ impl Painter<'_> {
         stream: &Stream,
         (frame, radius, scale): (Rectangle<f64, Logical>, f64, f64),
         accent: [f32; 4],
-        alpha: f32,
+        (glass, settled, alpha): (bool, bool, f32),
     ) {
         let Some(lost) = &stream.lost else {
             return;
         };
         let at = lost.places(frame, scale);
+        let (close_color, connect_color) = if glass {
+            let card = CardGlass::for_look(self.look);
+            let close = if settled {
+                card.tint
+            } else {
+                overview::glass_title_transition_fill(true)
+            };
+            let connect = if settled {
+                premultiplied(meridian_style::alpha(accent, 0.78))
+            } else {
+                accent
+            };
+            (close, connect)
+        } else {
+            (PLAIN_COLOR, accent)
+        };
         self.words_and_buttons(
             (&lost.text, at.text, WHITE_INK),
             [
@@ -259,18 +346,21 @@ impl Painter<'_> {
                     &lost.close,
                     at.close,
                     stream.ids.lost_close,
-                    PLAIN_COLOR,
+                    &stream.ids.lost_close_shadow,
+                    close_color,
                     WHITE_INK,
                 ),
                 (
                     &lost.connect,
                     at.connect,
                     stream.ids.connect,
-                    accent,
+                    &stream.ids.connect_shadow,
+                    connect_color,
                     WHITE_INK,
                 ),
             ],
             scale,
+            glass,
             alpha,
         );
         self.stream_shade(stream.ids.shade, (frame, radius), LOST_SHADE, alpha);
@@ -281,11 +371,12 @@ impl Painter<'_> {
         (text, at, ink): (&Text, Point<f64, Logical>, [f32; 4]),
         buttons: [Button<'_>; 2],
         scale: f64,
+        glass: bool,
         alpha: f32,
     ) {
         let origin = self.place.origin.to_f64();
         self.text(text, at, (scale, scale), ink, alpha);
-        for (label, button, id, color, label_ink) in buttons {
+        for (label, button, id, shadow, color, label_ink) in buttons {
             let size = label.size.upscale(scale);
             self.text(
                 label,
@@ -297,11 +388,15 @@ impl Painter<'_> {
                 label_ink,
                 alpha,
             );
+            let radius = button.size.h / 2.0;
+            if glass {
+                self.card_shadow(shadow, button, radius as i32, alpha);
+            }
             self.shape(RoundedRect::new(
                 id,
                 Rectangle::new(button.loc - origin, button.size),
                 color,
-                Radii::all(button.size.h / 2.0),
+                Radii::all(radius),
                 alpha,
             ));
         }
@@ -313,26 +408,49 @@ impl Painter<'_> {
         &mut self,
         stream: &Stream,
         (question, at): (&Question, Asking),
+        (glass, settled): (bool, bool),
         alpha: f32,
     ) {
-        let (ink, plain) = if self.look.shell_is_dark() {
-            (WHITE_INK, PLAIN_COLOR)
+        let (ink, plain, end_color) = if glass {
+            let card = CardGlass::for_look(self.look);
+            let plain = if settled {
+                card.tint
+            } else {
+                overview::glass_title_transition_fill(self.look.shell_is_dark())
+            };
+            let end = if settled {
+                card.destructive
+            } else {
+                THROWN_COLOR
+            };
+            (card.ink, plain, end)
+        } else if self.look.shell_is_dark() {
+            (WHITE_INK, PLAIN_COLOR, THROWN_COLOR)
         } else {
-            (DARK_INK, LIGHT_PLAIN_COLOR)
+            (DARK_INK, LIGHT_PLAIN_COLOR, THROWN_COLOR)
         };
         self.words_and_buttons(
             (&question.text, at.text, ink),
             [
-                (&question.keep, at.keep, stream.ids.keep, plain, ink),
+                (
+                    &question.keep,
+                    at.keep,
+                    stream.ids.keep,
+                    &stream.ids.keep_shadow,
+                    plain,
+                    ink,
+                ),
                 (
                     &question.end,
                     at.end,
                     stream.ids.end,
-                    THROWN_COLOR,
+                    &stream.ids.end_shadow,
+                    end_color,
                     WHITE_INK,
                 ),
             ],
             1.0,
+            glass,
             alpha,
         );
     }
@@ -348,7 +466,7 @@ impl Painter<'_> {
         window: &crate::window::Window,
         pose: crate::animation::Pose,
         overview: &crate::overview::Overview,
-        shown: bool,
+        (shown, glass): (bool, bool),
     ) {
         let radius = overview.card_radius(self.now);
         let alpha = pose.alpha;
@@ -359,7 +477,13 @@ impl Painter<'_> {
             1.0
         };
         let accent = self.accent();
-        self.stream_lost(stream, (pose.frame, radius, scale), accent, alpha);
+        let settled = overview.open_still(self.now);
+        self.stream_lost(
+            stream,
+            (pose.frame, radius, scale),
+            accent,
+            (glass, settled, alpha),
+        );
         let content = overview.progress(self.now) as f32;
         let color = ring_color(accent, overview.close_rim(window.id, self.now));
         self.stream_ring(
@@ -370,7 +494,7 @@ impl Painter<'_> {
             alpha * content,
         );
         if shown {
-            self.stream_chip(stream, pose.frame, false, alpha * content);
+            self.stream_chip(stream, pose.frame, (false, glass, settled), alpha * content);
         }
         self.rounded = Some(radius);
     }

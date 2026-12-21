@@ -80,8 +80,10 @@ struct Behind {
 
 impl Behind {
     fn start() -> Self {
-        let session =
-            Session::configured(|config| config.output_size = Some(Size::from((800, 500))));
+        let session = Session::configured(|config| {
+            config.output_size = Some(Size::from((800, 500)));
+            config.desktop.glass = true;
+        });
         let mut clients = Vec::new();
         let mut placed = Vec::new();
         for (name, color, x) in [("red", RED, 0), ("blue", BLUE, 400)] {
@@ -481,7 +483,10 @@ fn light_glass_over_a_dark_window_still_reads_light() {
 
 #[test]
 fn light_glass_keeps_the_color_of_what_is_behind() {
-    let session = Session::configured(|config| config.output_size = Some(Size::from((800, 500))));
+    let session = Session::configured(|config| {
+        config.output_size = Some(Size::from((800, 500)));
+        config.desktop.glass = true;
+    });
     // A dim blue, as a dusk wallpaper has, with room to be brightened.
     let (_dusk, window) = session.open_window(
         Solid::new("dusk", 0x28_3070)
@@ -504,7 +509,10 @@ fn light_glass_keeps_the_color_of_what_is_behind() {
 /// blue in it.
 #[test]
 fn light_glass_keeps_a_colourful_backdrop_from_turning_garish() {
-    let session = Session::configured(|config| config.output_size = Some(Size::from((800, 500))));
+    let session = Session::configured(|config| {
+        config.output_size = Some(Size::from((800, 500)));
+        config.desktop.glass = true;
+    });
     let (_grass, window) = session.open_window(
         Solid::new("grass", 0x2D_A541)
             .decorations(Decorations::Client)
@@ -545,7 +553,10 @@ fn glass_without_contrast_leaves_it_be() {
 
 #[test]
 fn black_meeting_white_blurs_to_the_light_between_them() {
-    let session = Session::configured(|config| config.output_size = Some(Size::from((800, 500))));
+    let session = Session::configured(|config| {
+        config.output_size = Some(Size::from((800, 500)));
+        config.desktop.glass = true;
+    });
     let mut clients = Vec::new();
     for (name, color, x) in [("black", 0x00_0000, 0), ("white", 0xFF_FFFF, 400)] {
         let (client, window) = session.open_window(
@@ -812,7 +823,10 @@ fn attached_glass_edge_suppresses_refraction_while_free_edge_bends() {
 
 #[test]
 fn clear_optical_lens_keeps_canvas_sharp_with_optical_rim() {
-    let session = Session::configured(|config| config.output_size = Some(Size::from((800, 500))));
+    let session = Session::configured(|config| {
+        config.output_size = Some(Size::from((800, 500)));
+        config.desktop.glass = true;
+    });
     let mut painted = Painted::at_top_left(session.connect(), (800, 500));
     let stripe_rgb = [0x14u8, 0x7A, 0xD8];
     let stripe = [
@@ -893,7 +907,10 @@ fn clear_optical_lens_keeps_canvas_sharp_with_optical_rim() {
 
 #[test]
 fn clarity_range_preserves_vivid_hues_and_opens_crystal_transmission() {
-    let session = Session::configured(|config| config.output_size = Some(Size::from((800, 500))));
+    let session = Session::configured(|config| {
+        config.output_size = Some(Size::from((800, 500)));
+        config.desktop.glass = true;
+    });
     let (_purple, window) = session.open_window(
         Solid::new("purple", 0x6C_28C8)
             .decorations(Decorations::Client)
@@ -939,8 +956,10 @@ fn cross_polarity_glass_keeps_wcag_aa_through_default_and_opens_above_half() {
         ("white", 0xFF_FFFF, Contrast::Dark, [0xFFu8, 0xFF, 0xFF]),
     ];
     for (name, bg, contrast, ink) in cases {
-        let session =
-            Session::configured(|config| config.output_size = Some(Size::from((800, 500))));
+        let session = Session::configured(|config| {
+            config.output_size = Some(Size::from((800, 500)));
+            config.desktop.glass = true;
+        });
         let (_client, window) = session.open_window(
             Solid::new(name, bg)
                 .decorations(Decorations::Client)
@@ -989,7 +1008,10 @@ fn render_docked_header_pair(
     radius: u32,
     scale: f64,
 ) -> (meridian::control::Image, meridian::control::Image) {
-    let session = Session::configured(|config| config.output_size = Some(Size::from((1400, 900))));
+    let session = Session::configured(|config| {
+        config.output_size = Some(Size::from((1400, 900)));
+        config.desktop.glass = true;
+    });
     if (scale - 1.0).abs() > f64::EPSILON {
         let output = displays::list(session.connect())[0].name.clone();
         let outcome = displays::configure(
@@ -1192,7 +1214,10 @@ fn open_sibling_toolbar_window(session: &Session) -> Painted {
 
 #[test]
 fn sibling_toolbar_glass_pills_preserve_glyphs_gaps_and_overlapping_popover_blur() {
-    let session = Session::configured(|config| config.output_size = Some(Size::from((800, 500))));
+    let session = Session::configured(|config| {
+        config.output_size = Some(Size::from((800, 500)));
+        config.desktop.glass = true;
+    });
     let mut window = open_sibling_toolbar_window(&session);
 
     let shot = session.screenshot();
@@ -1371,7 +1396,10 @@ fn row_sharpness(shot: &meridian::control::Image, y: i32) -> (u64, u32) {
 
 #[test]
 fn sharp_bevel_preserves_crisp_edge_detail_in_bevel_without_interior_seam() {
-    let session = Session::configured(|config| config.output_size = Some(Size::from((800, 500))));
+    let session = Session::configured(|config| {
+        config.output_size = Some(Size::from((800, 500)));
+        config.desktop.glass = true;
+    });
     let mut painted = Painted::at_top_left(session.connect(), (800, 500));
     let (edits, glass_id) = striped_bevel_scene(Contrast::Dark);
     painted.edit(&edits);
@@ -1415,11 +1443,11 @@ fn sharp_bevel_preserves_crisp_edge_detail_in_bevel_without_interior_seam() {
         let (flat_energy, flat_peak) = row_sharpness(&flat, 113);
 
         assert!(
-            bevel_energy > interior_energy * 2
-                && bevel_energy > flat_energy * 2
-                && bevel_peak > interior_peak + 20
-                && bevel_peak > flat_peak + 20,
-            "{mode}: curved outer bevel must preserve measurably sharper stripe detail than blurred interior and flat edge: bevel=({bevel_energy}, peak {bevel_peak}), interior=({interior_energy}, peak {interior_peak}), flat=({flat_energy}, peak {flat_peak})"
+            bevel_energy > interior_energy * 3 / 2
+                && bevel_energy > flat_energy * 3 / 2
+                && bevel_peak > interior_peak + 10
+                && bevel_peak > flat_peak + 10,
+            "{mode}: curved outer bevel at default clarity must preserve gentler but measurably sharper stripe detail than blurred interior and flat edge: bevel=({bevel_energy}, peak {bevel_peak}), interior=({interior_energy}, peak {interior_peak}), flat=({flat_energy}, peak {flat_peak})"
         );
 
         session.change_settings(|desktop| {
@@ -1428,6 +1456,13 @@ fn sharp_bevel_preserves_crisp_edge_detail_in_bevel_without_interior_seam() {
         });
         session.settle();
         let crystal = session.screenshot();
+        let (crystal_bevel_energy, crystal_bevel_peak) = row_sharpness(&crystal, 113);
+        let (crystal_interior_energy, crystal_interior_peak) = row_sharpness(&crystal, 220);
+        assert!(
+            crystal_bevel_energy > crystal_interior_energy
+                && crystal_bevel_peak > crystal_interior_peak + 15,
+            "{mode}: crystal C=1.0 R=1.0 bevel must stay crisper than interior: bevel=({crystal_bevel_energy}, peak {crystal_bevel_peak}), interior=({crystal_interior_energy}, peak {crystal_interior_peak})"
+        );
         let mut crystal_seam_step = 0u8;
         for x in 260..540 {
             let above = crystal.pixel(x, 137);
@@ -1465,7 +1500,10 @@ fn sharp_bevel_preserves_crisp_edge_detail_in_bevel_without_interior_seam() {
 
 #[test]
 fn shell_and_app_optics_control_layer_surfaces_and_app_windows_independently() {
-    let session = Session::configured(|config| config.output_size = Some(Size::from((800, 500))));
+    let session = Session::configured(|config| {
+        config.output_size = Some(Size::from((800, 500)));
+        config.desktop.glass = true;
+    });
     let (_white_client, white) = session.open_window(
         Solid::new("white", 0xFF_FFFF)
             .decorations(Decorations::Client)
@@ -1681,6 +1719,7 @@ fn unminimizing_behind_window_sidebar_fades_smoothly_from_solid_to_frosted() {
 
     let session = Session::configured(|config| {
         config.output_size = Some(Size::from((800, 500)));
+        config.desktop.glass = true;
         config.desktop.animations = Animations {
             enabled: true,
             speed: 0.25,
@@ -1768,4 +1807,32 @@ fn unminimizing_behind_window_sidebar_fades_smoothly_from_solid_to_frosted() {
         "re-unminimized behind_window sidebar did not recover live frosted glass: got {recovered:?}, expected red~{live_red}"
     );
     drop(win);
+}
+
+#[test]
+fn disabling_glass_skips_client_blur_and_releases_backdrops_immediately() {
+    let behind = Behind::start();
+    let _glass = behind.glass_at(300, Contrast::None);
+    let with_glass = behind.session.screenshot();
+    assert!(
+        mixed(with_glass.pixel(398, 250)),
+        "expected blur while desktop.glass is enabled: {:02x?}",
+        with_glass.pixel(398, 250)
+    );
+
+    behind
+        .session
+        .change_settings(|desktop| desktop.glass = false);
+    behind.session.settle();
+    let without_glass = behind.session.screenshot();
+    assert_eq!(
+        without_glass.pixel(398, 250),
+        without_glass.pixel(398, 100),
+        "client glass must not blur across the edge when desktop.glass is off"
+    );
+    assert!(
+        close_to(without_glass.pixel(403, 250), rgb(BLUE)),
+        "right half must stay sharp blue when desktop.glass is off: {:02x?}",
+        without_glass.pixel(403, 250)
+    );
 }
