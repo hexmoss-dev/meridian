@@ -953,6 +953,83 @@ fn floating_keys_dragged_off_a_side_dismiss_and_preserve_saved_place() {
 }
 
 #[test]
+fn floating_keys_lead_ahead_of_finger_at_both_bezels_and_reverse_cleanly() {
+    let keyboard = Keyboard::start_default();
+    keyboard.bring_up();
+    let compositor = keyboard.session.compositor();
+    let display_width = keyboard.display_width();
+    let surface = keyboard.surface().expect("the keyboard's surface");
+    let handle = keyboard.drag_handle();
+
+    // Drag to the left bezel while holding the finger down: the plate must
+    // lead completely off-screen instead of stalling half-visible.
+    compositor.touch(TouchAction::Down {
+        finger: 0,
+        x: f64::from(handle.0),
+        y: f64::from(handle.1),
+    });
+    for step in 1..=12 {
+        let x = handle.0 - handle.0 * step / 12;
+        compositor.touch(TouchAction::Move {
+            finger: 0,
+            x: f64::from(x),
+            y: f64::from(handle.1),
+        });
+    }
+    wait_until("plate led off left bezel", || {
+        keyboard.surface().is_some_and(|at| at.x + at.width <= 4)
+    });
+
+    // Pull back inward without releasing: plate follows smoothly back onto
+    // the display and stays up when released inside bounds.
+    for step in 1..=12 {
+        let x = handle.0 * step / 12;
+        compositor.touch(TouchAction::Move {
+            finger: 0,
+            x: f64::from(x),
+            y: f64::from(handle.1),
+        });
+    }
+    wait_until("plate returned onto display", || {
+        keyboard
+            .surface()
+            .is_some_and(|at| (at.x - surface.x).abs() <= 4)
+    });
+    compositor.touch(TouchAction::Up { finger: 0 });
+    compositor.settle();
+    assert!(
+        compositor.on_screen_keyboard(None),
+        "reversing back inside before release must not dismiss"
+    );
+
+    // Drag to the right bezel while holding: plate leads completely off the
+    // right edge, then dismisses cleanly on release.
+    let handle = keyboard.drag_handle();
+    compositor.touch(TouchAction::Down {
+        finger: 1,
+        x: f64::from(handle.0),
+        y: f64::from(handle.1),
+    });
+    for step in 1..=12 {
+        let x = handle.0 + (display_width - handle.0) * step / 12;
+        compositor.touch(TouchAction::Move {
+            finger: 1,
+            x: f64::from(x),
+            y: f64::from(handle.1),
+        });
+    }
+    wait_until("plate led off right bezel", || {
+        keyboard
+            .surface()
+            .is_some_and(|at| at.x >= display_width - 4)
+    });
+    compositor.touch(TouchAction::Up { finger: 1 });
+    wait_until("dismissed after right bezel release", || {
+        !compositor.on_screen_keyboard(None)
+    });
+}
+
+#[test]
 fn floating_keys_dragged_flush_to_bottom_park_without_dismissing() {
     let keyboard = Keyboard::start_default();
     keyboard.bring_up();

@@ -25,6 +25,9 @@ const TOOLBAR_ENDS: f32 = 3.0;
 /// How many buttons it has, and so how wide it is at least.
 const TOOLS: f32 = 4.0;
 pub const TOOLBAR_WIDTH: f32 = TOOLS * TOOL_WIDTH + TOOLS * TOOL_SPACING + 2.0 * TOOLBAR_ENDS;
+/// Horizontal inset from the inner plate left edge to the floating drag handle
+/// (`TOOLBAR_ENDS` plus Modes, Emoji, and Clipboard).
+pub(super) const HANDLE_LEFT_INSET: f32 = TOOLBAR_ENDS + 3.0 * (TOOL_WIDTH + TOOL_SPACING);
 const SWIPE_DOWN: f32 = 60.0;
 const MODE_HEIGHT: f32 = 32.0;
 const MENU_PADDING: f32 = 4.0;
