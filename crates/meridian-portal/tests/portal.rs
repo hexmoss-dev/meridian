@@ -340,6 +340,7 @@ mod settings {
         );
         let glass = &namespaces["io.github.meridian_de.glass"];
         assert_eq!(get::<bool>(&glass["apps"]), Some(true));
+        assert_eq!(get::<bool>(&glass["apps-active-only"]), Some(false));
         assert_eq!(get::<f64>(&glass["apps-clarity"]), Some(0.25));
         assert_eq!(get::<f64>(&glass["apps-refraction"]), Some(0.5));
         assert_eq!(get::<bool>(&glass["tint"]), Some(false));
@@ -395,6 +396,7 @@ mod settings {
         (portal.session.config())
             .update::<meridian_config::groups::Glass>(|glass| {
                 glass.apps = false;
+                glass.apps_active_only = true;
                 glass.apps_clarity = 0.6;
                 glass.apps_refraction = 0.75;
             })
@@ -426,6 +428,7 @@ mod settings {
                 })
             };
             has_bool("apps", false)
+                && has_bool("apps-active-only", true)
                 && has_f64("apps-clarity", 0.6)
                 && has_f64("apps-refraction", 0.75)
         });

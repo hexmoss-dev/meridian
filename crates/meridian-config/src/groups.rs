@@ -628,7 +628,7 @@ impl Default for Windows {
         Self {
             resize_with_right_button: true,
             edge_tiling: true,
-            cascade_windows: false,
+            cascade_windows: true,
             swallow_terminals: false,
             window_gaps: true,
             tile_gap_inner: 8,
@@ -2134,6 +2134,9 @@ pub struct Glass {
     /// and interactive drag lenses inside toolkit apps use glass while glass
     /// is enabled.
     pub apps: bool,
+    /// Renders app glass only on the focused window to reduce GPU and memory
+    /// usage on slower devices.
+    pub apps_active_only: bool,
     /// From 0, frosted, to 1, as clear as keeps text over app glass readable:
     /// app glass blurs what is behind less and darkens it less.
     #[key(range = 0.0..=1.0)]
@@ -2168,6 +2171,7 @@ impl Default for Glass {
         Self {
             enabled: true,
             apps: true,
+            apps_active_only: false,
             apps_clarity: 0.25,
             apps_refraction: 0.5,
             clarity: 0.5,

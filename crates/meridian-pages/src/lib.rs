@@ -238,6 +238,10 @@ pub const PAGES: &[Page] = &[
             row(tr_noop!("app-glass"), "glass-apps"),
             row(tr_noop!("app-clarity"), "glass-apps-clarity"),
             row(tr_noop!("app-refraction"), "glass-apps-refraction"),
+            row(
+                tr_noop!("app-glass-active-window-only"),
+                "glass-apps-active-only",
+            ),
             row(tr_noop!("tint-with-accent"), "glass-tint"),
             row(tr_noop!("always-dark"), "shell-dark"),
             row(tr_noop!("colored-window-buttons"), "colored-window-buttons"),

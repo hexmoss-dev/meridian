@@ -1232,14 +1232,14 @@ fn glass_apps_clarity_and_refraction_round_trip_and_enforce_range() {
     let defaults = store.get::<Glass>();
     assert!(defaults.enabled);
     assert!(defaults.apps);
+    assert!(!defaults.apps_active_only);
     assert!(!defaults.tint);
     assert!((defaults.tint_strength - 0.5).abs() < f64::EPSILON);
     assert!((defaults.apps_clarity - 0.25).abs() < f64::EPSILON);
     assert!((defaults.apps_refraction - 0.5).abs() < f64::EPSILON);
-    assert_eq!(
-        store.get::<Windows>().button_layout,
-        "appmenu:minimize,maximize,close"
-    );
+    let windows = store.get::<Windows>();
+    assert_eq!(windows.button_layout, "appmenu:minimize,maximize,close");
+    assert!(windows.cascade_windows);
     assert_eq!(store.get::<Motion>().minimize_effect, MinimizeEffect::Scale);
     assert_eq!(MinimizeEffect::default(), MinimizeEffect::Scale);
     let surfaces = store.get::<Surfaces>();
@@ -1248,16 +1248,24 @@ fn glass_apps_clarity_and_refraction_round_trip_and_enforce_range() {
 
     store
         .update::<Glass>(|glass| {
+            glass.apps_active_only = true;
             glass.apps_clarity = 0.6;
             glass.apps_refraction = 0.75;
         })
         .expect("written");
     let text = fs::read_to_string(store.file("glass")).expect("glass file");
+    assert!(text.contains("apps-active-only = true"));
     assert!(text.contains("apps-clarity = 0.6"));
     assert!(text.contains("apps-refraction = 0.75"));
     let updated = store.get::<Glass>();
+    assert!(updated.apps_active_only);
     assert!((updated.apps_clarity - 0.6).abs() < f64::EPSILON);
     assert!((updated.apps_refraction - 0.75).abs() < f64::EPSILON);
+
+    store
+        .update::<Windows>(|windows| windows.cascade_windows = false)
+        .expect("written");
+    assert!(!store.get::<Windows>().cascade_windows);
 
     assert!(matches!(
         store.update::<Glass>(|glass| glass.apps_clarity = 1.5),
