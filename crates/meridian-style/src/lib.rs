@@ -1028,9 +1028,9 @@ impl Style {
         let light = self.scheme == Scheme::Light;
         let clarity = self.glass_clarity;
         let (veil, opacity) = if light {
-            (rgb(0xf5f7f8, 1.0), 0.74 - 0.16 * clarity)
+            (rgb(0xf5f7f8, 1.0), 0.68 - 0.16 * clarity)
         } else {
-            (rgb(0x1f2226, 1.0), 0.78 - 0.16 * clarity)
+            (rgb(0x1f2226, 1.0), 0.70 - 0.16 * clarity)
         };
         let base = mixed(self.dialog.background, veil, 0.5);
         Glass {
@@ -1637,10 +1637,20 @@ mod tests {
     #[test]
     fn app_glass_surface_and_header_keep_aa_contrast_across_clarity_and_tint() {
         let cases = [
-            (Scheme::Dark, 0.61_f32..=0.79_f32, [0.320_f32, 0.388]),
-            (Scheme::Light, 0.57..=0.75, [0.800, 0.665]),
+            (
+                Scheme::Dark,
+                0.53_f32..=0.71_f32,
+                [0.320_f32, 0.388],
+                [1.0; 4],
+            ),
+            (
+                Scheme::Light,
+                0.51..=0.69,
+                [0.800, 0.665],
+                [0.0, 0.0, 0.0, 1.0],
+            ),
         ];
-        for (scheme, header_alpha, shader_worst) in cases {
+        for (scheme, header_alpha, shader_worst, raw_worst) in cases {
             for (clarity, worst) in [0.0_f32, 0.5].into_iter().zip(shader_worst) {
                 let backdrop = [worst, worst, worst, 1.0];
                 for glass_tint in [
@@ -1668,9 +1678,9 @@ mod tests {
                     assert_eq!(header.frost, 3);
                     assert_eq!(header.depth, None);
                     assert!(header_alpha.contains(&header.fill[3]));
-                    let header_bg = composite_over(header.fill, backdrop);
+                    let header_bg = composite_over(header.fill, raw_worst);
                     assert!(
-                        contrast_ratio(header.foreground, header_bg) >= 9.0,
+                        contrast_ratio(header.foreground, header_bg) >= 4.5,
                         "{scheme:?} header cl={clarity}: contrast {}",
                         contrast_ratio(header.foreground, header_bg)
                     );
