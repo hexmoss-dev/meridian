@@ -48,7 +48,10 @@ The screen locks:
   page.
 
 The lock shows the blurred wallpaper, or a flat color without one, and
-notifications if Settings > Notifications allows it.
+notifications if Settings > Notifications allows it. On both screens, the
+entry pill, layout switcher, corner capsule, cards (including the touch PIN
+pad container), and popup menus use shell glass when Glass is enabled and
+solid surfaces when Glass is off.
 
 While locked:
 

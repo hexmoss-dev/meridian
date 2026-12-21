@@ -195,9 +195,9 @@ install:
     cp -R {{release}}/sounds/. {{datadir}}/sounds/
     for theme in Meridian {{cursor_themes}}; do chmod -R u=rwX,go=rX {{datadir}}/icons/$theme; done
     chmod -R u=rwX,go=rX {{datadir}}/sounds/Meridian
-    # Spiral's desktop menu offers these two beside its own entries.
+    # Desktop context-menu entries for background and display settings.
     for entry in meridian-background meridian-displays; do {{paths}} data/desktop-menu/$entry.desktop.in | install -Dm644 /dev/stdin {{datadir}}/spiral/desktop-menu/$entry.desktop; done
-    # Spiral's menu of a picture offers to set it as the wallpaper.
+    # File-manager item-menu entry to set a picture as the wallpaper.
     {{paths}} data/item-menu/meridian-wallpaper.desktop.in | install -Dm644 /dev/stdin {{datadir}}/spiral/item-menu/meridian-wallpaper.desktop
     # The top bar's sound, the volume keys and the desktop's sounds go through
     # the daemon over D-Bus, which starts it when first asked.

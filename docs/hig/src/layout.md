@@ -64,8 +64,8 @@ than meeting them as a quarter circle does, bending over
 about as deep as a round corner of that radius. Where the corners would
 bend past half the shorter side, all four shrink together. Controls,
 buttons, fields, switches, checks, slider knobs, tooltips, toasts, banners,
-avatars, swatches, and floating panels all use continuous squircle corners
-scaled by the configured corner size, capping at full squircle span rather
+avatars, swatches, and floating pills and popovers all use continuous squircle
+corners scaled by the configured corner size, capping at full squircle span rather
 than snapping to circular ends (Simple Corners reaches circular ends at
 Largest). Only semantic circles (radios, a window's own buttons, and small
 indicator dots) stay circular at every corner size. A group holding rounded
@@ -96,7 +96,7 @@ page's main action, and small ones are for toolbars and capsules, where they
 sit beside the window's own buttons. Rows are at least
 {{#include values.txt:row}} tall under a pointer.
 
-An app follows the input it was last used by. Once a finger touches it,
-its rows grow to 56 px in all, its menu items to 44 px, its switches to
-46 by 28 px and its sliders' knobs to 24 px, and they go back to their
-pointer sizes as soon as the pointer is used again.
+Row height, menu item height, and control padding follow the static **Density**
+setting under Settings > Appearance > Layout (`Compact`, `Default`, or
+`Comfortable`), so targets can be made larger for touch screens without
+shifting layout when switching between touch and pointer input.

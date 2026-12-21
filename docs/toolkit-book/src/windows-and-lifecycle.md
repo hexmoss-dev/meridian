@@ -8,6 +8,33 @@ The complete program for this chapter is `crates/meridian-toolkit-book/src/bin/g
 cargo run -p meridian-toolkit-book --bin guide-windows
 ```
 
+## Hybrid window chrome and App Glass
+
+`AppWindow` applies Meridian's hybrid chrome model automatically from the
+`Body` you return:
+
+- Wide sidebars (`Body::sidebar`), list panels (`Body::list`), and info sidebars
+  (`Body::info`) dock flush full-height against the window edge with a 1 px
+  inner divider, using subdued window-backed glass when App Glass is on (the
+  default in Meridian) and solid sidebar surface when off.
+- Narrow-window drawers slide modally over the page flush to the window edge
+  over a scrim (`Tier::Card` glass when App Glass is on).
+- Top toolbar controls and static page titles sit on lifted `Tier::Bar` glass
+  capsules that stay seamless at the top of a page (and float over un-scrolled
+  `Page::under_toolbar()` content) and sit over a full-width docked scrolled
+  header band with a 1 px bottom hairline once the page scrolls.
+- Bottom controls (`Page::bottom_bar`, `Page::action_pill`, and narrow view
+  switchers) always float without a docked bottom panel while scrolled content
+  flows full-bleed behind them.
+- Attach `Body::sidebar_search(...)` on a `Body::sidebar` or `Body::list` window
+  to pin an always-visible glass search pill at the top of the panel while
+  sidebar items scroll underneath with a soft top fade.
+- Window buttons default to Minimize, Maximize, and Close on the right as
+  neutral circles, while standalone buttons (including tinted `.suggested()` and
+  `.destructive()` actions), search fields, dropdowns, and spin buttons pick up
+  App Glass automatically without nesting glass inside toolbar capsules, tabs,
+  or search bars.
+
 ## Secondary windows
 
 Return one `ExtraWindow` per open secondary window from `App::windows(&self)`. Each `ExtraWindow::new` takes a stable hashable key, a title, and a closure that receives that secondary window's own `Context` (with its own width, narrow breakpoint, and scale).

@@ -1,11 +1,14 @@
 # Glass and depth
 
 Glass is Meridian's shared material for the shell (the panel, the dock, the
-Control Center, Search, notifications and system menus) and for floating
-controls and overlays inside apps. It blurs what is behind it, lays a thin tint
-over that and draws an optical rim along every free edge.
+Control Center, Search, notifications, system menus, the lock and login
+screens, the screenshot tool and its dimension badge, Overview window title
+pills, close buttons, and hollow selection rings, and the color picker loupe's
+optical rim) and for floating controls, docked sidebars, and overlays inside
+apps. It blurs what is behind it, lays a thin tint over that and draws an
+optical rim along every free edge.
 
-Inside apps, glass is controlled by **App Glass** under Appearance (off by
+Inside apps, glass is controlled by **App Glass** under Appearance (on by
 default, gated by the master Glass switch). When enabled, App Glass puts
 frosted glass behind floating controls, overlays, docked chrome, and standalone
 controls: menus, dropdown popovers, tooltips, floating top and bottom toolbar
@@ -20,17 +23,17 @@ accent-tinted and red-tinted glass tones that keep white text at 4.5:1 or
 better in both light and dark styles (including action buttons inside alerts
 and dialogs, while the dialog sheets stay solid). Flat buttons and controls
 placed inside toolbar capsules, tab strips, or search bars stay flat without
-nested glass. In
-the dark style, floating app glass uses a lifted cool-graphite translucent fill
-so pills and menus stand visibly lighter than the dark page canvas; docked
-scrolled header bands use a calm window-matched translucent frost behind lifted
-glass toolbar pills so scrolled content glows softly underneath without
-double-blurring; wide docked sidebars use a subdued window-backed frost derived
-from the sidebar surface tint (`frost` 4, opacity 86% to 78% across clarity)
-that keeps text at 4.5:1 or better over any wallpaper or window behind it.
-While actively pressed or dragged, sliders, switches, segmented toggle groups,
-tab indicators and the touch text loupe lift into a clear refractive optical
-lens with zero blur cost at rest.
+nested glass. In the dark style, floating app glass uses a lifted neutral
+dark-graphite translucent fill so pills and menus stand visibly lighter than
+the dark page canvas without tinting warm surfaces blue; docked scrolled header
+bands derive their translucent frost directly from the calibrated window ground
+behind lifted glass toolbar pills so scrolled content glows softly underneath
+without double-blurring or hue seams; wide docked sidebars use a subdued
+window-backed frost derived from the sidebar surface tint (`frost` 4, opacity
+86% to 78% across clarity) that keeps text at 4.5:1 or better over any
+wallpaper or window behind it. While actively pressed or dragged, sliders,
+switches, segmented toggle groups, tab indicators and the touch text loupe lift
+into a clear refractive optical lens with zero blur cost at rest.
 
 Static content inside an app stays opaque: page backgrounds, cards and card
 lists, form lists, drag-and-drop preview pills, and modal dialogs. A question
@@ -40,8 +43,10 @@ asked for a system task belongs to the shell and stays on glass over the dimmed
 desktop.
 
 Turning off Glass in Settings reverts every shell and app surface to a solid
-card of the same shape with no GPU blur passes. Turning off App Glass alone
-keeps the shell on glass while making app floating chrome and overlays solid.
+card of the same shape with no GPU blur passes, immediately releases cached
+glass GPU memory, and skips client glass allocations. Turning off App Glass
+alone keeps the shell on glass while making app floating chrome and overlays
+solid.
 
 ## Tiers
 
@@ -63,11 +68,12 @@ omit the rim.
 
 ## Clarity, refraction and tint
 
-Settings tunes shell glass and app glass independently: Clarity and Refraction
-apply to the shell, while App Clarity and App Refraction under App Glass apply
-to app windows and popovers. Bend Outward and Tint with Accent apply to both.
-Clarity, from frosted (0%) through balanced default (50%) to crystal clear
-(100%), thins the blur and lets more of what lies behind through. From frosted through the 50% default,
+Settings tunes shell glass and app glass independently: Clarity (default 50%)
+and Refraction (default 50%) apply to the shell, while App Clarity (default
+25%) and App Refraction (default 50%) under App Glass apply to app windows and
+popovers. Bend Outward and Tint with Accent apply to both. Clarity, from
+frosted (0%) through 50% to crystal clear (100%), thins the blur and lets more
+of what lies behind through. From frosted through the 50% default,
 primary text stays at 4.5:1 or better even over pure white or pure black on
 dark and light glass alike (and dimmed secondary text stays at 4.5:1 or better
 when frosted). Pushing clarity past 50% opens the upper half smoothly into a
@@ -90,8 +96,9 @@ with a quiet hairline edge. An edge that meets the edge of the display, a
 flare or a fade runs on into it and bends nothing, and neither does a region
 an app asks to have blurred.
 
-Tint with Accent (on by default at 50% strength) lays a little of the accent
-over the glass's tint, slight even at full strength. Over dark glass the accent
+Tint with Accent (off by default, opt-in at 50% strength when enabled) lays a
+little of the accent over the glass's tint, slight even at full strength; when
+off, shell and app glass stay neutral. Over dark glass the accent
 is darkened, and over light glass lightened, as far as the glass keeps what is
 behind it, so text reads on tinted glass as it does on plain glass. Rims and
 text stay neutral.

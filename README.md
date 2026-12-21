@@ -140,9 +140,9 @@ how to read its logs.
 
 ## Status
 
-Meridian is young and changes quickly. It is usable today, but there are no
-releases yet. Settings keys, once added, are never renamed, so what you set
-survives updates.
+Meridian is young and changes quickly. Tagged releases are published on GitHub,
+library crates on crates.io, and packages on Fedora Copr. Settings keys, once
+added, are never renamed, so what you set survives updates.
 
 ## Documentation
 

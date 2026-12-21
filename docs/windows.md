@@ -45,8 +45,8 @@ A right-click on the titlebar also opens the window menu.
 - Fullscreen with Super+F, three fingers spread apart on a touchpad or
   a touchscreen, or as the app asks. Three fingers pinched together, or
   Super+F again, put it back.
-- Minimize with the titlebar's button or Super+H. Windows pour into the dock
-  with the magic lamp effect by default, or shrink into it when Scale is chosen
+- Minimize with the titlebar's button or Super+H. Windows shrink into the dock
+  with the Scale effect by default, or pour into it when Magic Lamp is chosen
   in Settings > Appearance.
 
 Tiled windows keep room between them and around them, 8 pixels each by default,

@@ -10,8 +10,8 @@ Style is also a control in the Control Center, Super+Ctrl+T switches between the
 two, and `meridian style` sets it and the rest of this page from a script, as
 [command-line.md](command-line.md#the-look) tells.
 
-**Always Dark**, under Shell, keeps the panel, the dock and their menus dark in
-the light style too.
+**Always Dark**, under Desktop Surfaces, keeps the panel, the dock and their
+menus dark in the light style too.
 
 ## Accent color
 
@@ -55,6 +55,13 @@ A sandboxed app outside a Meridian session reads the file only when the
 folder is shared with it, as `flatpak override --user
 --filesystem=xdg-config/meridian:ro` does.
 
+## Layout
+
+**Density** adjusts row height, menu item height, and control padding across
+apps in three steps: Compact, Default, and Comfortable (for larger touch
+targets). **Submenus** chooses whether nested menus open side by side
+(Cascading) or replace the current menu in place (Slide-in).
+
 ## Wallpaper
 
 The Background grid lists the wallpapers installed for Meridian and your own;
@@ -76,45 +83,50 @@ picture or the displays change.
 
 ## Glass
 
-The panel, the dock, the Control Center, menus, cards, the compositor's own
-surfaces (Alt+Tab, snap layouts, the scratchpad), and floating controls and
-overlays inside toolkit apps use glass: frosted, tinted, with an optical rim.
-Under Desktop Surfaces on the Appearance page:
+The panel, the dock, the Control Center, menus, cards, the lock and login
+screens, the screenshot tool (including its selection dimension badge), the
+compositor's own surfaces (Alt+Tab, snap layouts, the scratchpad, Overview
+window labels, close buttons, and hollow selection rings, and the color picker
+loupe's optical rim), and floating controls, docked sidebars, and overlays
+inside toolkit apps use glass: frosted, tinted, with an optical rim. Under
+Desktop Surfaces on the Appearance page:
 
 - Glass on or off. Off, every surface takes an opaque look that follows
-  the style. Glass is also a control for the Control Center.
-- App Glass, off by default while Glass is enabled. Enables glass for floating
+  the style and immediately releases glass GPU memory. Glass is also a control
+  for the Control Center.
+- App Glass, on by default while Glass is enabled. Enables glass for floating
   controls, scrolled headers, docked sidebars, narrow drawers, popovers,
   sidebar search pills, floating tabs, standalone buttons (including tinted
   accent and destructive action buttons), search fields, dropdowns, spin
-  buttons, and interactive drag lenses inside toolkit apps. **App Clarity** and
-  **App Refraction** sit directly under App Glass so app glass can be tuned
-  independently of shell glass.
+  buttons, and interactive drag lenses inside toolkit apps. **App Clarity**
+  (default 25%) and **App Refraction** (default 50%) sit directly under App
+  Glass so app glass can be tuned independently of shell glass.
 - Clarity and Refraction, for shell glass, from frosted (0%) through a WCAG AA
   balanced default (50%) to crystal clear (100%), with Bend Outward shared
   between shell and app glass.
-- Tint with Accent, on by default at 50% strength and shared between shell and
-  app glass. The tint stays slight even at full strength, and rims and text
-  stay neutral.
+- Tint with Accent, off by default (opt-in, at 50% strength when enabled) and
+  shared between shell and app glass so glass stays neutral by default. The
+  tint stays slight even at full strength, and rims and text stay neutral.
 
 Under Surfaces on the Appearance page, opaque surfaces (windows, sidebars,
 cards and menus) are tinted slightly with the accent by default at 50%
-strength, and soft surface shadows are off by default.
+strength using perceptual Oklab toning so cards stay crisp and elevation stays
+uniform across accents, and soft surface shadows are off by default.
 
 ## Windows
 
 The Windows group sets which buttons titlebars show, on which side, and whether
-they are colored. By default titlebars show only Close at the right
-(`appmenu:close`); hover snap layouts open from the maximize button once
-maximize is enabled, and drag edge tiling and Super+Arrows work out of the box.
+they are colored. By default titlebars show Minimize, Maximize, and Close on
+the right (`appmenu:minimize,maximize,close`); hover snap layouts open from the
+maximize button, and drag edge tiling and Super+Arrows work out of the box.
 
-**Colored Window Buttons** (on by default) gives close, minimize, and maximize
-buttons red, yellow, and green fills with subtle 1 px darkening rims and dark
-symbols on active windows. Unfocused windows mute the buttons to neutral gray
-and restore their colors when hovered. Turning Colored Window Buttons off uses
+**Colored Window Buttons** (off by default, opt-in) leaves window buttons as
 neutral circles (with App Glass when floating over a page with App Glass on,
-and a red highlight on Close when hovered). Dialog, info-sidebar, and tab close
-buttons stay neutral in both modes.
+and a red highlight on Close when hovered). Turning Colored Window Buttons on
+gives close, minimize, and maximize buttons red, yellow, and green fills with
+subtle 1 px darkening rims and dark symbols on active windows; unfocused
+windows mute the buttons to neutral gray and restore their colors when hovered.
+Dialog, info-sidebar, and tab close buttons stay neutral in both modes.
 
 ## Themes
 
@@ -143,8 +155,8 @@ symbols. Meridian installs both, so they are there on any distribution.
 ## Animations
 
 The Animations group turns animations on or off, sets how fast they play, from
-half as fast to twice as fast, and how windows minimize: magic lamp by default,
-or scale.
+half as fast to twice as fast, and how windows minimize: Scale by default, or
+Magic Lamp (opt-in).
 Animations is also a control for the Control Center.
 
 Meridian's animations run on a few shared springs. Menus and cards are there at

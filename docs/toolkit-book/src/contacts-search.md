@@ -53,6 +53,26 @@ found first:
 {{#include ../../../crates/meridian-toolkit-book/src/bin/contacts-4.rs:index}}
 ```
 
+## Always-visible sidebar search (`Body::sidebar_search`)
+
+When a `Body::sidebar` or `Body::list` window needs search pinned at the top of
+its panel while items scroll cleanly underneath it (as Settings does), pass the
+scrollable list alone to `Body::sidebar` or `Body::list` and attach the search
+entry through `Body::sidebar_search(...)`:
+
+```rust,ignore
+Body::sidebar(sidebar_scroll, page).sidebar_search(
+    search_entry(&self.query, "Search…", Message::Search).key("search"),
+)
+```
+
+`Body::sidebar_search` wraps the entry in a lifted toolbar-height capsule (using
+`Tier::Bar` App Glass when enabled, or solid sidebar surface with a 1 px rim
+when off), aligns it with the page toolbar pills, reserves top scroll clearance
+inside the sidebar scroll view, and adds a soft top fade with no hairline once
+the sidebar scrolls past the top. On narrow windows, clicking the search pill or
+its clear button keeps the slide-over drawer open.
+
 ## Next
 
 The next chapter removes a contact at once, without asking, and offers a

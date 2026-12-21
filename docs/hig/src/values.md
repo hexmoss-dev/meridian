@@ -28,8 +28,6 @@ Meridian's widgets are drawn with, so the two never differ.
 | `toolbar-middle-least` | 240 px | How wide a toolbar's title or path stays while actions can still leave it |
 | `bottom-bar-inset` | 12 px | How far a floating bottom navigation bar sits above a window's bottom |
 | `split-width` | 600 px | From how wide a window shows its panel beside its page |
-| `panel-inset` | 5 px | How far the side panel floats in from the window's edges |
-| `panel-radius` | 11.43 px | How round the side panel is |
 | `page-least` | 400 px | How wide a page stays beside a docked info sidebar |
 | `corner-room` | 5 px | How far what floats in a window's corner is from it |
 | `capsule-room` | 3 px | Room inside a capsule round its buttons, and between them |
