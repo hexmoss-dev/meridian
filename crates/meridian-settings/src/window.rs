@@ -512,6 +512,11 @@ impl Ui {
     pub fn sliding(&self, key: &str) -> Option<f64> {
         (self.sliding).and_then(|(held, value)| (held == key).then_some(value))
     }
+
+    #[cfg(test)]
+    pub(crate) fn set_sliding(&mut self, key: &'static str, value: Option<f64>) {
+        self.sliding = value.map(|value| (key, value));
+    }
 }
 
 /// Something done, told for a moment along the bottom of the window.
