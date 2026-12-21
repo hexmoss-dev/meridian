@@ -359,11 +359,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         self.window.note_toolbar_key(&overflow_key);
         let scrolled_header =
             scrolled && !self.window.floating_sidebar() && self.window.page_scrolled(&overflow_key);
-        let backdrop = if scrolled_header {
-            Backdrop::Flat(None)
-        } else {
-            Backdrop::Page(None)
-        };
+        let backdrop = Backdrop::Page(None);
         let start = self.start(backdrop);
         let left = if start.is_some() {
             inset + PANEL_SIDES
@@ -386,7 +382,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             vec![(actions, "actions"), (menu, "trailing"), (end, "end")],
             Align::End,
         );
-        let middle = Self::title(title, None, self.window.floating_sidebar(), None)
+        let middle = Self::title(title, None)
             .align(Align::Center, Align::Center)
             .margin(Insets::x(TOOLBAR_SPACING))
             .shrink_limit(MIDDLE_LEAST)
@@ -406,7 +402,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
                 )
                 .key("narrow-list-top");
         }
-        let mut content = crate::centered_row(leading_lane, middle, trailing_lane)
+        let content = crate::centered_row(leading_lane, middle, trailing_lane)
             .margin(Insets {
                 top: inset,
                 right,
@@ -414,7 +410,6 @@ impl<M: Clone + 'static> Chrome<'_, M> {
                 left,
             })
             .min_size(0.0, navigation::capsule_height());
-        flatten_toolbar_glass(&mut content);
         self.as_window_handle(
             crate::overlay![scrolled_header_band(), content]
                 .min_size(0.0, self.window.toolbar_height()),
@@ -505,12 +500,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
     }
 
     #[track_caller]
-    fn title(
-        title: Option<String>,
-        subtitle: Option<String>,
-        floating: bool,
-        page_bg: Option<meridian_style::Color>,
-    ) -> View<M> {
+    fn title(title: Option<String>, subtitle: Option<String>) -> View<M> {
         // Reserve enough room for short badges ("3 tracks", "1 of 3") beside a
         // long title while still ellipsizing long paths before the title.
         const SUBTITLE_PROTECTED: f32 = 56.0;
@@ -545,22 +535,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
                 .align(Align::Center, Align::Center)
                 .into(),
         };
-        if floating {
-            return navigation::pill(content, Insets::x(TITLE_SIDES));
-        }
-        let size = navigation::capsule_height();
-        let heading: View<M> = crate::overlay![content.margin(Insets::x(TITLE_SIDES))]
-            .min_size(0.0, size)
-            .max_height(size)
-            .visible_height(size)
-            .into();
-        match page_bg {
-            Some(bg) => heading.styled(move |look, style| {
-                look.foreground = crate::window_buttons::contrast_ink_on(bg, style)
-                    .map(crate::view::Paint::Color);
-            }),
-            None => heading,
-        }
+        navigation::pill(content, Insets::x(TITLE_SIDES))
     }
 
     #[track_caller]
@@ -568,10 +543,8 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         middle: Option<View<M>>,
         title: Option<String>,
         subtitle: Option<String>,
-        floating: bool,
-        page_bg: Option<meridian_style::Color>,
     ) -> View<M> {
-        let title = Self::title(title, subtitle, floating, page_bg);
+        let title = Self::title(title, subtitle);
         let middle = middle.unwrap_or(title);
         // One the page keyed keeps its key, which it may focus it by.
         let middle = match middle.key {
@@ -650,9 +623,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         let scrolled_header = (page.scrolled || page.under_toolbar)
             && !self.window.floating_sidebar()
             && self.window.page_scrolled(&toolbar_key);
-        let backdrop = if scrolled_header {
-            Backdrop::Flat(page.background)
-        } else if page.under_toolbar {
+        let backdrop = if page.under_toolbar {
             Backdrop::Floating
         } else {
             Backdrop::Page(page.background)
@@ -688,26 +659,13 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             ],
             Align::End,
         );
-        let floating = self.window.floating_sidebar();
-        let title_bg = (!floating && !scrolled_header)
-            .then_some(page.background)
-            .flatten();
-        let middle = Self::page_middle(
-            page.middle.take(),
-            page.title.clone(),
-            subtitle,
-            floating,
-            title_bg,
-        );
+        let middle = Self::page_middle(page.middle.take(), page.title.clone(), subtitle);
         let mut content = crate::centered_row(leading_lane, middle, trailing_lane).margin(Insets {
             top: inset,
             right,
             bottom: inset,
             left,
         });
-        if scrolled_header {
-            flatten_toolbar_glass(&mut content);
-        }
         if has_switcher && !self.window.narrow() {
             content = self.told.attach_middle_fit(content, toolbar_key.clone());
         }
@@ -798,8 +756,8 @@ fn scrolled_header_band<M>() -> View<M> {
                     style.glass(Tier::Bar)
                 };
                 look.glass = Some(
-                    crate::view::Glass::for_tier(style, Tier::Bar)
-                        .at_edge([true, true, false, true]),
+                    crate::view::Glass::frosted(glass.frost, meridian_canvas::Contrast::None)
+                        .at_edge([true; 4]),
                 );
                 look.fill = Some(glass.fill.into());
             } else {
@@ -810,40 +768,4 @@ fn scrolled_header_band<M>() -> View<M> {
         .fade_transition(Spring::QUICK)
         .hidden_from_access()
         .key("scrolled-header-band")
-}
-
-fn flatten_toolbar_glass<M>(view: &mut View<M>) {
-    if !view.styling.is_empty() {
-        view.styling.push(Box::new(|_, look, style| {
-            if crate::view::widget::material::app_glass_active(style)
-                && look.glass.is_some_and(|glass| glass.frost > 0)
-            {
-                look.glass = None;
-                let light = style.scheme == meridian_style::Scheme::Light;
-                look.fill = Some(
-                    if light {
-                        [0.0, 0.0, 0.0, 0.055]
-                    } else {
-                        [1.0, 1.0, 1.0, 0.09]
-                    }
-                    .into(),
-                );
-                let foreground = if style.app_glass() && !style.glass {
-                    style.app_header_glass().foreground
-                } else {
-                    style.glass(Tier::Bar).foreground
-                };
-                look.foreground = Some(foreground.into());
-                look.border = None;
-                look.box_shadow = None;
-            }
-        }));
-    }
-    if let Some(children) = view.kind.children_mut() {
-        for child in children {
-            flatten_toolbar_glass(child);
-        }
-    } else if let Kind::Scroll(scroll) = &mut view.kind {
-        flatten_toolbar_glass(&mut scroll.content);
-    }
 }

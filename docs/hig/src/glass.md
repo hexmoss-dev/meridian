@@ -14,8 +14,8 @@ toasts, floating banners, narrow overlay drawers, and the docked top header
 band once a page scrolls with Floating Panels turned off. In the dark style,
 floating app glass uses a lifted cool-graphite translucent fill so pills and
 menus stand visibly lighter than the dark page canvas; docked scrolled header
-bands use a heavier window-matched translucent veil so bright controls
-scrolling underneath glow softly without fog blotches. While actively pressed
+bands use a calm window-matched translucent frost behind lifted glass toolbar
+pills so scrolled controls glow softly underneath without double-blurring. While actively pressed
 or dragged, sliders, switches, segmented toggle groups, tab indicators and the
 touch text loupe lift into a clear refractive optical lens with zero blur cost
 at rest.
