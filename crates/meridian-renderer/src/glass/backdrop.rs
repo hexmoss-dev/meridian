@@ -14,7 +14,7 @@ use crate::{
     scene::{self, History, Tracker},
 };
 
-pub(super) const HALVED_FROM: u32 = 4;
+pub const HALVED_FROM: u32 = 4;
 
 #[derive(Debug)]
 enum Storage {
@@ -135,6 +135,74 @@ impl Backdrop {
             last_below: 0,
             history: Rc::new(History::default()),
         }
+    }
+
+    /// Whether this backdrop can serve `blur` in place (same mode: lens,
+    /// full-resolution Gaussian, or down-pyramid) without reallocating `behind`.
+    #[must_use]
+    pub fn can_serve_blur(&self, (halvings, spread): (u32, f32)) -> bool {
+        if self.halvings == 0 && self.spread <= 0.0 {
+            halvings == 0 && spread <= 0.0
+        } else if self.halvings == 0 {
+            halvings == 0 && spread > 0.0
+        } else {
+            halvings > 0
+        }
+    }
+
+    /// Updates `(halvings, spread)` in place without reallocating `behind` or
+    /// existing pyramid levels. Returns `Ok(true)` when served in place.
+    ///
+    /// # Errors
+    /// When extending the pyramid or re-blurring a Gaussian chain fails.
+    pub fn set_blur(
+        &mut self,
+        renderer: &mut Renderer,
+        (halvings, spread): (u32, f32),
+    ) -> Result<bool, VulkanError> {
+        if (self.halvings, self.spread) == (halvings, spread) {
+            return Ok(true);
+        }
+        if !self.can_serve_blur((halvings, spread)) {
+            return Ok(false);
+        }
+        let Storage::Full {
+            behind,
+            chain: Some(chain),
+            ..
+        } = &mut self.storage
+        else {
+            self.halvings = halvings;
+            self.spread = spread;
+            return Ok(true);
+        };
+        if halvings > 0 {
+            if halvings > chain.levels() {
+                chain.extend_levels(renderer, halvings, self.drawn)?;
+            }
+            if !chain.set_blur(halvings, spread) {
+                return Ok(false);
+            }
+            self.halvings = halvings;
+            self.spread = spread;
+            if self.drawn {
+                let changed = chain.reblur_up(renderer)?;
+                self.history.changed(buffer_rects(changed));
+            }
+            return Ok(true);
+        }
+        if !chain.set_blur(0, spread) {
+            return Ok(false);
+        }
+        self.halvings = 0;
+        self.spread = spread;
+        if self.drawn {
+            let (bw, bh) = behind.size();
+            let whole = Rectangle::from_size((bw.cast_signed(), bh.cast_signed()).into());
+            let changed = chain.blur(renderer, behind, &[whole])?;
+            self.history.changed(buffer_rects(changed));
+        }
+        Ok(true)
     }
 
     /// Whether this backdrop uses the 1x1 uniform-solid fast path.
@@ -724,13 +792,15 @@ mod tests {
             "oversized backdrop initial pass should skip clearing/drawing outside within, got {untouched:?}"
         );
         // Inside `small` away from its blur-reach edge, old magenta must not bleed in.
+        let blurred = backdrop.blurred();
+        let (bw, bh) = blurred.size();
         let inner = gpu
             .renderer
             .read_halves(
-                backdrop.blurred(),
+                blurred,
                 meridian_vulkan::Region {
-                    x: 40,
-                    y: 40,
+                    x: (40 * bw.cast_signed() / area.size.w).cast_unsigned(),
+                    y: (40 * bh.cast_signed() / area.size.h).cast_unsigned(),
                     width: 1,
                     height: 1,
                 },
@@ -792,17 +862,17 @@ mod tests {
                 .update(&mut gpu.renderer, &[green], small, [0.0; 4])
                 .expect("small update after move_to")
         );
+        let blurred = backdrop.blurred();
+        let (bw, bh) = blurred.size();
+        let edge_region = meridian_vulkan::Region {
+            x: (126 * bw.cast_signed() / area.size.w).cast_unsigned(),
+            y: (40 * bh.cast_signed() / area.size.h).cast_unsigned(),
+            width: 1,
+            height: 1,
+        };
         let edge = gpu
             .renderer
-            .read_halves(
-                backdrop.blurred(),
-                meridian_vulkan::Region {
-                    x: 126,
-                    y: 40,
-                    width: 1,
-                    height: 1,
-                },
-            )
+            .read_halves(blurred, edge_region)
             .expect("read blurred edge")
             .halves()
             .expect("halves")[0];
@@ -811,7 +881,7 @@ mod tests {
             "stale magenta outside within bled into blurred edge after move_to: {edge:?}"
         );
 
-        // Now draw full-area red, then shrink within to 128x128 with blue:
+        // Draw full-area red, then shrink within to 128x128 with blue:
         // stale red outside 128x128 must be cleared in the guard band so x=126 has zero red bleed.
         let red = Element::new(Id::new(), area, Draw::Solid([1.0, 0.0, 0.0, 1.0]));
         assert!(
@@ -827,15 +897,7 @@ mod tests {
         );
         let shrunk_edge = gpu
             .renderer
-            .read_halves(
-                backdrop.blurred(),
-                meridian_vulkan::Region {
-                    x: 126,
-                    y: 40,
-                    width: 1,
-                    height: 1,
-                },
-            )
+            .read_halves(backdrop.blurred(), edge_region)
             .expect("read shrunk blurred edge")
             .halves()
             .expect("halves")[0];
@@ -843,5 +905,54 @@ mod tests {
             shrunk_edge[0] < 1e-3,
             "stale red outside within bled into blurred edge after shrink: {shrunk_edge:?}"
         );
+    }
+
+    #[test]
+    fn set_blur_updates_pyramid_and_gaussian_in_place_without_reallocating_behind() {
+        let mut gpu = Gpu::any().expect("a GPU");
+        let area = Rectangle::new((0, 0).into(), (128, 128).into());
+        let bg = Element::new(Id::new(), area, Draw::Solid([0.2, 0.5, 0.8, 1.0]));
+
+        let mut pyramid = Backdrop::new(&mut gpu.renderer, area, (3, 0.656)).expect("pyramid");
+        assert!(
+            pyramid
+                .update(&mut gpu.renderer, std::slice::from_ref(&bg), area, [0.0; 4])
+                .expect("initial pyramid")
+        );
+        let behind_before = pyramid.behind().0.clone();
+        let behind_count_before = pyramid.behind().1.count();
+        let blur_count_before = pyramid.history.count();
+        assert!(
+            pyramid
+                .set_blur(&mut gpu.renderer, (4, 1.0))
+                .expect("extend pyramid in place")
+        );
+        assert!(pyramid.behind().0.same(&behind_before));
+        assert_eq!(pyramid.behind().1.count(), behind_count_before);
+        assert!(pyramid.history.count() > blur_count_before);
+        assert!(
+            pyramid
+                .set_blur(&mut gpu.renderer, (2, 0.7))
+                .expect("shrink lod in place")
+        );
+        assert!(pyramid.behind().0.same(&behind_before));
+        assert_eq!(pyramid.behind().1.count(), behind_count_before);
+        assert!(!pyramid.can_serve_blur((0, 2.0)));
+
+        let mut gauss = Backdrop::new(&mut gpu.renderer, area, (0, 1.5)).expect("gaussian");
+        assert!(
+            gauss
+                .update(&mut gpu.renderer, &[bg], area, [0.0; 4])
+                .expect("initial gaussian")
+        );
+        let g_behind = gauss.behind().0.clone();
+        let g_count = gauss.history.count();
+        assert!(
+            gauss
+                .set_blur(&mut gpu.renderer, (0, 3.0))
+                .expect("update gaussian in place")
+        );
+        assert!(gauss.behind().0.same(&g_behind));
+        assert!(gauss.history.count() > g_count);
     }
 }

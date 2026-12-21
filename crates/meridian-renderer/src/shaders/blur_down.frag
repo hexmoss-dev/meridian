@@ -21,9 +21,21 @@ vec4 at(vec2 coords) {
     return color;
 }
 
-// Nine-tap 3x3 tent prefilter across the halved footprint so thin strokes
-// and icons downsample without shimmer; zero spread takes the center box tap.
+// Linear FP16 even-dimension down passes use four bilinear taps at +/-0.75
+// texel (identical 4x4 B-spline [1,3,3,1]^2/64); nonlinear first passes and
+// odd-dimension fallbacks use the nine-tap 3x3 tent, and zero spread takes
+// the center box tap.
 void main() {
+#if !defined(FIRST)
+    if (spread < 0.0) {
+        vec2 d = texel * 0.75;
+        vec2 c = vec2(d.x, -d.y);
+        vec4 sum = at(v_coords - d) + at(v_coords + d)
+            + at(v_coords - c) + at(v_coords + c);
+        gl_FragColor = sum * 0.25 * alpha;
+        return;
+    }
+#endif
     if (spread <= 0.0) {
         gl_FragColor = at(v_coords) * alpha;
         return;

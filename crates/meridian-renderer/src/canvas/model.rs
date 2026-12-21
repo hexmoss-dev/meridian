@@ -392,6 +392,21 @@ pub(super) struct CachedElements {
     pub active_layers: Vec<(NodeId, u64)>,
 }
 
+#[derive(Debug)]
+pub(super) struct StretchedRun {
+    pub elements: Vec<OutputElement>,
+    pub opaque: Vec<Rectangle<i32, Physical>>,
+    pub marks: Vec<OutputElement>,
+}
+
+#[derive(Debug)]
+pub(super) struct StretchedCache {
+    pub stamp: u64,
+    pub runs: Vec<StretchedRun>,
+    pub glass: Vec<GlassPane>,
+    pub active_layers: Vec<(NodeId, u64)>,
+}
+
 /// The pictures and coverage kept from drawing a canvas for one sight.
 #[derive(Debug, Default)]
 pub struct Pictures {
@@ -413,6 +428,7 @@ pub struct Pictures {
     /// was.
     pub stretched: Vec<Layer>,
     pub stretched_used: Option<Instant>,
+    pub(super) stretched_cache: Option<StretchedCache>,
     /// Last resting element list and glass panes built for this sight.
     pub(super) elements: Option<CachedElements>,
     /// Key seen on the previous cacheable frame so caching promotes only on
@@ -460,6 +476,7 @@ impl Pictures {
         if self.drawn.is_none() || gone(self.stretched_used, TRANSIENT_KEPT_FOR) {
             self.stretched = Vec::new();
             self.stretched_used = None;
+            self.stretched_cache = None;
         }
         self.layers.let_go(now, PICTURES_KEPT_FOR);
     }
@@ -514,6 +531,11 @@ impl Model {
     /// Whether `id` itself is animating strictly along `Channel::Translation`.
     pub(super) fn moving_only_translation(&self, id: NodeId) -> bool {
         self.moving_channels.get(&id).copied() == Some(channel_bit(Channel::Translation))
+    }
+
+    /// Whether `id` itself is animating strictly along `Channel::Radii`.
+    pub(super) fn moving_only_radii(&self, id: NodeId) -> bool {
+        self.moving_channels.get(&id).copied() == Some(channel_bit(Channel::Radii))
     }
 
     /// Whether `channel` on `id` is still animating at `now`.
@@ -613,6 +635,7 @@ impl Model {
             }
             self.pictures.elements = None;
             self.pictures.last_elements_key = None;
+            self.pictures.stretched_cache = None;
             for effect in effects.drain(..) {
                 started |= self.take(&effect, now, pace);
             }

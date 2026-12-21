@@ -551,38 +551,29 @@ impl Blur {
         let across = left(clamped_deviation(deviation.0), halvings).max(1e-3) as f32;
         let down = left(clamped_deviation(deviation.1), halvings).max(1e-3) as f32;
         if halvings == 0 {
+            let params = crate::glass::chain::gaussian_params(texel, [1.0, 0.0], across, false);
             scene::pass(
                 renderer,
                 &gaussian_first::SHADER,
-                &gaussian::Params {
-                    texel,
-                    axis: [1.0, 0.0],
-                    deviation: across,
-                },
+                &params,
                 Some(from),
                 &self.across,
             )?;
         } else {
+            let params = crate::glass::chain::gaussian_params(texel, [1.0, 0.0], across, true);
             scene::pass(
                 renderer,
                 &gaussian::SHADER,
-                &gaussian::Params {
-                    texel,
-                    axis: [1.0, 0.0],
-                    deviation: across,
-                },
+                &params,
                 Some(from),
                 &self.across,
             )?;
         }
+        let down_params = crate::glass::chain::gaussian_params(texel, [0.0, 1.0], down, true);
         scene::pass(
             renderer,
             &gaussian::SHADER,
-            &gaussian::Params {
-                texel,
-                axis: [0.0, 1.0],
-                deviation: down,
-            },
+            &down_params,
             Some(&self.across),
             &self.done,
         )?;
@@ -943,6 +934,30 @@ fn tile_opaque_rects(
     rects
 }
 
+fn visible_tile_opaque(
+    tile_opaque: &[Rectangle<i32, Physical>],
+    rect_loc: Point<i32, Physical>,
+    shown: Rectangle<i32, Physical>,
+    look: &Look,
+) -> Vec<Rectangle<i32, Physical>> {
+    if look.opacity < 1.0 || tile_opaque.is_empty() {
+        return Vec::new();
+    }
+    let uncut = match look.clip {
+        Some((shape, radii)) => crate::rounded::uncut_region(shape, radii, look.fade),
+        None => vec![shown],
+    };
+    tile_opaque
+        .iter()
+        .filter_map(|local| Rectangle::new(local.loc + rect_loc, local.size).intersection(shown))
+        .flat_map(|visible| {
+            uncut
+                .iter()
+                .filter_map(move |&region| visible.intersection(region))
+        })
+        .collect()
+}
+
 /// A tile over `rect` as it shows: faded and cut by only what of the clip
 /// crosses it, so that it is the same while edges of the clip away from it
 /// move.
@@ -960,23 +975,7 @@ fn shown_tile(
         faded(sampled, rect, look.clip, look.fade, None),
     );
     element.alpha = look.opacity;
-    if look.opacity >= 1.0 && !tile.opaque.is_empty() {
-        let uncut = match look.clip {
-            Some((shape, radii)) => crate::rounded::uncut_region(shape, radii, look.fade),
-            None => vec![shown],
-        };
-        for local in &tile.opaque {
-            let placed = Rectangle::new(local.loc + rect.loc, local.size);
-            let Some(visible) = placed.intersection(shown) else {
-                continue;
-            };
-            for &region in &uncut {
-                if let Some(covered) = visible.intersection(region) {
-                    element.opaque.push(covered);
-                }
-            }
-        }
-    }
+    element.opaque = visible_tile_opaque(&tile.opaque, rect.loc, shown, look);
     Some(element.clipped(shown))
 }
 

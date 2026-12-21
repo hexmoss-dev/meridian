@@ -478,6 +478,51 @@ fn to_shape<T: Image>(
     Mat3::from_translation(offset) * sampling_matrix(sampled, dst.size).inverse()
 }
 
+fn shaped_solid(
+    color: [f32; 4],
+    dst: Rectangle<i32, Physical>,
+    shape: Rectangle<f64, Physical>,
+    radii: Radii,
+) -> Draw<Texture> {
+    if shape.size.w <= 0.0
+        || shape.size.h <= 0.0
+        || (radii.is_square() && is_whole(shape))
+        || Rectangle::subtract_rects_many([dst], uncut_region(shape, radii, [0.0; 4])).is_empty()
+    {
+        return Draw::Solid(color);
+    }
+    let src = Rectangle::new(
+        (
+            (f64::from(dst.loc.x) - shape.loc.x) / shape.size.w,
+            (f64::from(dst.loc.y) - shape.loc.y) / shape.size.h,
+        )
+            .into(),
+        (
+            f64::from(dst.size.w) / shape.size.w,
+            f64::from(dst.size.h) / shape.size.h,
+        )
+            .into(),
+    );
+    let params = rounded_rect::Params {
+        color,
+        bottom: color,
+        direction: [0.0, 1.0],
+        shape_size: [shape.size.w as f32, shape.size.h as f32],
+        radii: radii.params(),
+        hollow: 0.0,
+        inset: [0.0; 4],
+        inner_radii: [0.0; 4],
+    };
+    Draw::effect(
+        &rounded_rect::SHADER,
+        &params,
+        Input::Space {
+            src,
+            size: Size::from((1, 1)),
+        },
+    )
+}
+
 /// A client surface's element cut to a rounded `shape`, in output pixels,
 /// its colors converted as `conversion` says: what the corners cut away is
 /// not opaque. Unless it is drawn `in_place`, where its client put it, the
@@ -506,8 +551,14 @@ pub fn rounded_surface(
             .filter_map(|rect| rect.intersection(inside?))
             .collect();
     }
-    if let Draw::Texture(sampled) = element.draw {
-        element.draw = shaped(sampled, element.geometry, Some((shape, radii)), conversion);
+    match element.draw {
+        Draw::Texture(sampled) => {
+            element.draw = shaped(sampled, element.geometry, Some((shape, radii)), conversion);
+        }
+        Draw::Solid(color) if conversion.is_none() => {
+            element.draw = shaped_solid(color, element.geometry, shape, radii);
+        }
+        _ => {}
     }
     element
 }
