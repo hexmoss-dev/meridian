@@ -7,10 +7,10 @@
 use std::time::Duration;
 
 use meridian_motion::Spring;
-use meridian_style::{DISABLED, Scheme, Tier};
+use meridian_style::{Scheme, Tier};
 use meridian_text::Font;
 
-use crate::{controls, paint};
+use crate::{controls, i18n::tr, paint};
 
 use crate::access::Role;
 use crate::button::{button, icon_button};
@@ -641,7 +641,7 @@ fn form_action_buttons<M: Clone>(
         let btn = match msg {
             Some(pressed) => styled.on_press(pressed.clone()),
             // A button still, though it does nothing yet.
-            None => styled.enabled(false).opacity(DISABLED).role(Role::Button),
+            None => styled.enabled(false).role(Role::Button),
         };
         buttons.push(style_form_button(btn, along_bottom).key("confirm").into());
     }
@@ -1262,12 +1262,24 @@ pub fn hex(color: u32) -> String {
     format!("#{:06x}", color & 0x00ff_ffff)
 }
 
-/// A color written `#rrggbb` or `rrggbb`.
+/// A color written `#rrggbb`, `rrggbb`, `#rgb`, or `rgb`.
 pub fn parse_hex(text: &str) -> Option<u32> {
-    let digits = text.trim().trim_start_matches('#');
-    (digits.len() == 6)
-        .then(|| u32::from_str_radix(digits, 16).ok())
-        .flatten()
+    let trimmed = text.trim();
+    let digits = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    match digits.len() {
+        6 => u32::from_str_radix(digits, 16).ok(),
+        3 => {
+            let short = u32::from_str_radix(digits, 16).ok()?;
+            let red = (short >> 8) & 0xf;
+            let green = (short >> 4) & 0xf;
+            let blue = short & 0xf;
+            Some(((red * 0x11) << 16) | ((green * 0x11) << 8) | (blue * 0x11))
+        }
+        _ => None,
+    }
 }
 
 /// `color`, `0xrrggbb`, as 0..1 RGBA.
@@ -1293,7 +1305,7 @@ pub fn color_chooser<M: Clone + 'static>(
         let picked = &picked;
         shades.iter().enumerate().map(move |(at, &color)| {
             let tick = (chosen == Some(color)).then(|| {
-                let light = color_of(color)[..3].iter().sum::<f32>() > 2.0;
+                let light = meridian_style::contrast_ratio([1.0; 4], color_of(color)) < 3.0;
                 icon("object-select-symbolic", 16.0)
                     .foreground(if light {
                         [0.0, 0.0, 0.0, 0.8]
@@ -1319,7 +1331,8 @@ pub fn color_chooser<M: Clone + 'static>(
     });
     let metrics = crate::density::density_metrics();
     let typed = parse_hex(text);
-    let field = crate::overlay![
+    let invalid = !text.trim().is_empty() && typed.is_none();
+    let mut field = crate::overlay![
         entry(text)
             .placeholder("#rrggbb")
             .on_input(edited)
@@ -1333,6 +1346,9 @@ pub fn color_chooser<M: Clone + 'static>(
     .focus_within()
     .expand_width()
     .key("field");
+    if invalid {
+        field = field.border(1.0, paint::DESTRUCTIVE);
+    }
     let preview = empty()
         .min_size(metrics.regular_button, metrics.regular_button)
         .radius(metrics.regular_button_radius)
@@ -1341,7 +1357,15 @@ pub fn color_chooser<M: Clone + 'static>(
         .color_transition(Spring::QUICK)
         .key("preview");
     let entered = typed.map(&picked);
-    let custom = crate::row![preview, field]
+    let apply = match entered.clone() {
+        Some(msg) => button(tr!("apply")).suggested().on_press(msg),
+        None => button(tr!("apply"))
+            .suggested()
+            .enabled(false)
+            .role(Role::Button),
+    }
+    .key("apply");
+    let custom = crate::row![preview, field, apply]
         .spacing(6.0)
         .on_key(move |keystroke| {
             (keystroke.pressed && matches!(keystroke.keysym, Keysym::Return | Keysym::KP_Enter))
@@ -1677,7 +1701,7 @@ mod tests {
         });
         assert_eq!(
             fill.map(|fill| fill.color),
-            Some(solid_style.sidebar.background)
+            Some(solid_style.floating.background)
         );
         let shadow = nodes.iter().find_map(|node| match node {
             NodeData::Shadow(shadow) => Some(shadow),
@@ -2506,6 +2530,128 @@ mod tests {
                 action.look.glass.is_none(),
                 "banner action button must not nest glass inside banner"
             );
+        }
+    }
+
+    #[test]
+    fn disabled_form_dialog_confirm_relies_on_insensitive_without_double_opacity() {
+        use crate::view::Key;
+
+        let style = Style::new(Choices::default());
+        let form: View<u8> = super::form_dialog("Rename", crate::empty())
+            .cancel("Cancel", 0)
+            .confirm("Save", None)
+            .no_scrim()
+            .into();
+        let root = crate::draw::drawn_in_style(form, &style, 600.0, 500.0);
+        let confirm = keyed(&root, Key::of("confirm")).expect("disabled confirm button");
+        assert!(confirm.handlers.insensitive());
+        assert_eq!(confirm.look.opacity, 1.0);
+    }
+
+    #[test]
+    fn color_chooser_tick_uses_wcag_luminance_for_bright_and_dark_swatches() {
+        use crate::view::Key;
+
+        let style = Style::new(Choices::default());
+        let tick_color = |hex: u32| -> [f32; 4] {
+            let chooser = super::color_chooser("Color", Some(hex), "", |_| (), |_| (), ());
+            let root = crate::draw::drawn_in_style(chooser, &style, 600.0, 600.0);
+            let swatch = keyed(&root, Key::of(hex)).expect("selected swatch");
+            let tick = swatch
+                .children
+                .first()
+                .expect("selected swatch has tick icon");
+            match tick.look.foreground {
+                Some(crate::view::Paint::Color(color)) => color,
+                other => panic!("expected explicit Paint::Color tick foreground, got {other:?}"),
+            }
+        };
+
+        for bright in [0xf6d32d, 0xf5c211, 0xe5a50a, 0x57e389, 0x33d17a, 0xffa348] {
+            assert_eq!(
+                tick_color(bright),
+                [0.0, 0.0, 0.0, 0.8],
+                "bright swatch #{bright:06x} must use dark checkmark ink"
+            );
+        }
+        for dark in [0x1c71d8, 0xc01c28, 0x241f31] {
+            assert_eq!(
+                tick_color(dark),
+                [1.0, 1.0, 1.0, 1.0],
+                "dark swatch #{dark:06x} must use white checkmark ink"
+            );
+        }
+        for color in super::PALETTE.into_iter().flatten() {
+            assert_eq!(
+                tick_color(color),
+                meridian_accent::foreground_rgba(color),
+                "palette swatch #{color:06x} must match meridian_accent::foreground_rgba"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_hex_accepts_short_and_long_formats_and_rejects_malformed() {
+        assert_eq!(super::parse_hex("#1c71d8"), Some(0x1c71d8));
+        assert_eq!(super::parse_hex("1c71d8"), Some(0x1c71d8));
+        assert_eq!(super::parse_hex(" #F0A "), Some(0xff00aa));
+        assert_eq!(super::parse_hex("369"), Some(0x336699));
+        assert_eq!(super::parse_hex("#000"), Some(0x000000));
+        assert_eq!(super::parse_hex("#fff"), Some(0xffffff));
+
+        for bad in [
+            "", "   ", "#", "##fff", "+12", "+12345", "#12", "#1234", "#gggggg",
+        ] {
+            assert_eq!(super::parse_hex(bad), None, "must reject {bad:?}");
+        }
+    }
+
+    #[test]
+    fn color_chooser_custom_hex_apply_button_and_invalid_border() {
+        use crate::view::Key;
+
+        let style = Style::new(Choices::default());
+        let build = |text: &str| {
+            let chooser = super::color_chooser("Color", None, text, |_| 0_u32, |c| c, 0_u32);
+            crate::draw::drawn_in_style(chooser, &style, 500.0, 500.0)
+        };
+
+        // Empty input: disabled Apply without double-dimming, no destructive border.
+        let empty_root = build("");
+        let empty_field = keyed(&empty_root, Key::of("field")).expect("hex field");
+        let empty_apply = keyed(&empty_root, Key::of("apply")).expect("apply button");
+        assert!(empty_field.look.border.is_none());
+        assert!(empty_apply.handlers.insensitive());
+        assert_eq!(empty_apply.look.opacity, 1.0);
+
+        // Invalid non-empty input: destructive border on field, Apply stays disabled.
+        for invalid in ["#zzz", "#1234", "##fff"] {
+            let root = build(invalid);
+            let field = keyed(&root, Key::of("field")).expect("hex field");
+            let apply = keyed(&root, Key::of("apply")).expect("apply button");
+            assert_eq!(
+                field.look.border,
+                Some((1.0, crate::view::Paint::Color(style.destructive.background))),
+                "invalid hex {invalid:?} must show destructive border"
+            );
+            assert!(apply.handlers.insensitive());
+            assert_eq!(apply.look.opacity, 1.0);
+        }
+
+        // Valid 3-digit and 6-digit hex: no error border, enabled Apply emits parsed color.
+        for (input, expected) in [("#f0a", 0xff00aa_u32), ("1c71d8", 0x1c71d8_u32)] {
+            let root = build(input);
+            let field = keyed(&root, Key::of("field")).expect("hex field");
+            let apply = keyed(&root, Key::of("apply")).expect("apply button");
+            assert!(field.look.border.is_none());
+            assert!(!apply.handlers.insensitive());
+            let press = apply
+                .handlers
+                .get()
+                .and_then(|h| h.press.as_ref())
+                .expect("enabled apply button has press handler");
+            assert_eq!(*press, expected);
         }
     }
 }

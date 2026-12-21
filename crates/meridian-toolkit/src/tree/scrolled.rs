@@ -176,16 +176,15 @@ impl Scrolled {
         spring: Spring,
         now: Instant,
     ) {
-        let (from, carried, pace) = self.glide.map_or((self.offset, 0.0, 1.0), |glide| {
-            let (at, vel) = glide.state(now);
-            (at, vel, glide.pace)
-        });
+        let (from, carried) = self
+            .glide
+            .map_or((self.offset, 0.0), |glide| glide.state(now));
         self.glide = Some(Glide {
             from,
             to,
             velocity,
             carried,
-            pace,
+            pace: 0.0,
             curve: Curve::Spring {
                 response: spring.response as f32,
             },

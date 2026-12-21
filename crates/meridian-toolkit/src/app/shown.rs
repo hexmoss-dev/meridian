@@ -490,6 +490,10 @@ impl<M: 'static> Shown<M> {
             Shell::Window { surface, .. } => surface.frame_room(),
             _ => 0,
         };
+        let snap_on_resize = match &self.surface {
+            Shell::Layer { options, .. } => layer_snaps_on_resize(options, self.drawn.size, size),
+            _ => true,
+        };
         let on = On {
             surface: self.surface.showing(),
             parent,
@@ -504,6 +508,7 @@ impl<M: 'static> Shown<M> {
             shows,
             track_arrivals: false,
             snap_layout: false,
+            snap_on_resize,
         };
         let fade = match (self.fading, self.leaving) {
             (Some(fading), Some(cookie)) => Some(Fade::Out(
@@ -536,6 +541,25 @@ impl<M: 'static> Shown<M> {
     }
 }
 
+fn layer_snaps_on_resize(
+    options: &crate::surface::LayerOptions,
+    previous: Option<(u32, u32)>,
+    size: (u32, u32),
+) -> bool {
+    let Some(was) = previous else {
+        return false;
+    };
+    let content_width = options.size.0 == 0
+        && !options
+            .anchor
+            .contains(crate::surface::Anchor::Left | crate::surface::Anchor::Right);
+    let content_height = options.size.1 == 0
+        && !options
+            .anchor
+            .contains(crate::surface::Anchor::Top | crate::surface::Anchor::Bottom);
+    (was.0 != size.0 && !content_width) || (was.1 != size.1 && !content_height)
+}
+
 fn popup_origins(
     popups: &[Popup],
     space: u32,
@@ -551,5 +575,33 @@ fn popup_origins(
         let inner = access::popup_space(space, Some(popup.anchor));
         origins.push((inner, (at.0 - room.left as f32, at.1 - room.top as f32)));
         popup_origins(&popup.drawn.popups, inner, at, origins);
+    }
+}
+
+#[cfg(test)]
+mod resize_tests {
+    use super::layer_snaps_on_resize;
+    use crate::surface::{Anchor, LayerOptions};
+
+    #[test]
+    fn layer_snaps_on_resize_distinguishes_content_sized_and_stretched_axes() {
+        let banners = LayerOptions::new().anchor(Anchor::Top | Anchor::Right);
+        assert!(!layer_snaps_on_resize(&banners, None, (408, 165)));
+        assert!(!layer_snaps_on_resize(
+            &banners,
+            Some((408, 165)),
+            (408, 292)
+        ));
+
+        let dock = LayerOptions::new()
+            .anchor(Anchor::Bottom | Anchor::Left | Anchor::Right)
+            .size(0, 100);
+        assert!(layer_snaps_on_resize(&dock, Some((1280, 100)), (1920, 100)));
+        assert!(layer_snaps_on_resize(&dock, Some((1280, 100)), (1280, 120)));
+        assert!(!layer_snaps_on_resize(
+            &dock,
+            Some((1280, 100)),
+            (1280, 100)
+        ));
     }
 }

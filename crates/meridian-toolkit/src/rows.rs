@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use meridian_canvas::Point;
 use meridian_motion::Spring;
-use meridian_style::{DIM, DISABLED, Scheme, Tier};
+use meridian_style::{DIM, Scheme, Tier};
 use meridian_text::Font;
 
 use crate::paint;
@@ -1306,7 +1306,6 @@ impl<M: 'static> Number<M> {
                 self.steps.within(self.value + by * self.steps.step),
             ))
             .enabled(can)
-            .opacity(if can { 1.0 } else { DISABLED })
             .key(name.to_owned())
             .into()
     }
@@ -3773,5 +3772,30 @@ mod tests {
         assert!(popup_node.look.glass.is_some());
         let filter = keyed(&popup_node, Key::of("search")).expect("combo search filter");
         assert!(filter.look.glass.is_none() && filter.look.box_shadow.is_none());
+    }
+
+    #[test]
+    fn spin_button_disabled_step_buttons_do_not_double_dim() {
+        let at_min = drawn(
+            super::spin_button(0.0, Steps::new(0.0, 10.0, 1.0), |_| ()),
+            200.0,
+            60.0,
+        );
+        let less = keyed(&at_min, Key::of("list-remove-symbolic")).expect("decrement button");
+        let more = keyed(&at_min, Key::of("list-add-symbolic")).expect("increment button");
+        assert!(less.handlers.insensitive());
+        assert_eq!(less.look.opacity, 1.0);
+        assert!(!more.handlers.insensitive());
+
+        let at_max = drawn(
+            super::spin_button(10.0, Steps::new(0.0, 10.0, 1.0), |_| ()),
+            200.0,
+            60.0,
+        );
+        let less = keyed(&at_max, Key::of("list-remove-symbolic")).expect("decrement button");
+        let more = keyed(&at_max, Key::of("list-add-symbolic")).expect("increment button");
+        assert!(!less.handlers.insensitive());
+        assert!(more.handlers.insensitive());
+        assert_eq!(more.look.opacity, 1.0);
     }
 }

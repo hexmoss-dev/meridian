@@ -150,16 +150,6 @@ fn layout(cited: &mut Cited) {
         "From how wide a window shows its panel beside its page",
         px(window::SPLIT_WIDTH),
     );
-    cited.value(
-        "panel-inset",
-        "How far the side panel floats in from the window's edges",
-        px(window::INSET),
-    );
-    cited.value(
-        "panel-radius",
-        "How round the side panel is",
-        px(WINDOW_RADIUS - window::INSET / meridian_style::CONTINUOUS),
-    );
     cited.table(
         "panel-widths",
         &["Panel", "Share of the window", "Least", "Most"],
@@ -298,16 +288,9 @@ fn sidebar(cited: &mut Cited) {
 }
 
 fn roundness(cited: &mut Cited) {
-    use crate::{
-        app_window as window, button, controls as control, dialog, menu, navigation,
-        preferences as page, rows,
-    };
+    use crate::{button, controls as control, dialog, menu, navigation, preferences as page, rows};
     let rows = [
         ("A window", WINDOW_RADIUS),
-        (
-            "The side panel",
-            WINDOW_RADIUS - window::INSET / meridian_style::CONTINUOUS,
-        ),
         ("A dialog", dialog::SHEET_RADIUS),
         ("An alert", dialog::ALERT_RADIUS),
         ("A sheet along a window's bottom", dialog::BOTTOM_RADIUS),

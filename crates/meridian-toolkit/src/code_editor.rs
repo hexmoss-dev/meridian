@@ -1712,6 +1712,10 @@ impl<M> CodeEditorNode<M> {
         now: Instant,
         pace: f64,
     ) {
+        if !pace.is_finite() {
+            self.glide = None;
+            return;
+        }
         let (sx, sy, metrics) = {
             let state = self.spec.handle.borrow();
             let metrics = self.layout.cached_metrics(

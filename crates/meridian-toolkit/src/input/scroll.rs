@@ -160,46 +160,15 @@ pub(super) fn scrolls<M: Clone>(
             recent,
             pulled,
         } => {
-            let along = along(*axis, press.at);
-            recent.retain(|(when, _)| at.saturating_duration_since(*when) <= RECENT);
-            recent.push((at, along));
-            let wanted = *offset - (along - *took);
-            if let Some(view) = node_of(root, *scroll) {
-                if let Shown::Scroll(scrolled) = &mut view.shown {
-                    let to = wanted.clamp(0.0, scrolled.most);
-                    let overscroll = if scrolled.paged.is_some() {
-                        0.0
-                    } else if wanted < 0.0 {
-                        rubber_band(wanted)
-                    } else if wanted > scrolled.most {
-                        rubber_band(wanted - scrolled.most)
-                    } else {
-                        0.0
-                    };
-                    // Drawn where the finger had it a like time before each
-                    // refresh, which its reports need not come once each.
-                    scrolled.glide = Some(Glide {
-                        from: scrolled.offset + scrolled.overscroll,
-                        to: to + overscroll,
-                        velocity: None,
-                        carried: 0.0,
-                        pace: 1.0,
-                        curve: Curve::Follow { ago: 0.0 },
-                        since: at,
-                        cookie: None,
-                    });
-                    scrolled.offset = to;
-                    scrolled.overscroll = overscroll;
-                }
-                if let Some((far, pulled_by)) =
-                    view.handlers.get().and_then(|h| h.pulled.as_deref())
-                    && !*pulled
-                    && -wanted >= *far
-                {
-                    *pulled = true;
-                    told.push(pulled_by.clone());
-                }
-            }
+            drag_scroll(
+                root,
+                (*scroll, *axis, *took, *offset),
+                press.at,
+                at,
+                recent,
+                pulled,
+                told,
+            );
             true
         }
         Held::CodeScroll {
@@ -208,21 +177,7 @@ pub(super) fn scrolls<M: Clone>(
             offset,
             recent,
         } => {
-            recent.retain(|(when, _)| at.saturating_duration_since(*when) <= RECENT);
-            recent.push((at, press.at));
-            if let Some((view, frame)) = find_mut(root, *editor, Frame::SURFACE) {
-                let place = view.place;
-                let scale = frame.scale.max(1e-3);
-                let wanted = (
-                    offset.0 - (press.at.0 - took.0) / scale,
-                    offset.1 - (press.at.1 - took.1) / scale,
-                );
-                if let Shown::CodeEditor(code) = &mut view.shown
-                    && code.set_scroll_xy(wanted, place, told)
-                {
-                    view.sent.subtree_clean = false;
-                }
-            }
+            drag_code_scroll(root, *editor, (*took, *offset), press.at, at, recent, told);
             true
         }
         &mut Held::Thumb {
@@ -235,6 +190,88 @@ pub(super) fn scrolls<M: Clone>(
             true
         }
         _ => false,
+    }
+}
+
+fn overscroll_for(scrolled: &Scrolled, wanted: f32) -> f32 {
+    if scrolled.paged.is_some() {
+        0.0
+    } else if wanted < 0.0 {
+        rubber_band(wanted)
+    } else if wanted > scrolled.most {
+        rubber_band(wanted - scrolled.most)
+    } else {
+        0.0
+    }
+}
+
+fn drag_scroll<M: Clone>(
+    root: &mut Node<M>,
+    (scroll, axis, took, offset): (NodeId, Axis, f32, f32),
+    pos: (f32, f32),
+    at: Instant,
+    recent: &mut Vec<(Instant, f32)>,
+    pulled: &mut bool,
+    told: &mut Vec<M>,
+) {
+    let along = along(axis, pos);
+    recent.retain(|(when, _)| at.saturating_duration_since(*when) <= RECENT);
+    recent.push((at, along));
+    let wanted = offset - (along - took);
+    let Some(view) = node_of(root, scroll) else {
+        return;
+    };
+    if let Shown::Scroll(scrolled) = &mut view.shown {
+        let to = wanted.clamp(0.0, scrolled.most);
+        let overscroll = overscroll_for(scrolled, wanted);
+        // Drawn where the finger had it a like time before each
+        // refresh, which its reports need not come once each.
+        scrolled.glide = Some(Glide {
+            from: scrolled.offset + scrolled.overscroll,
+            to: to + overscroll,
+            velocity: None,
+            carried: 0.0,
+            pace: 1.0,
+            curve: Curve::Follow { ago: 0.0 },
+            since: at,
+            cookie: None,
+        });
+        scrolled.offset = to;
+        scrolled.overscroll = overscroll;
+    }
+    if let Some((far, pulled_by)) = view.handlers.get().and_then(|h| h.pulled.as_deref())
+        && !*pulled
+        && -wanted >= *far
+    {
+        *pulled = true;
+        told.push(pulled_by.clone());
+    }
+}
+
+fn drag_code_scroll<M>(
+    root: &mut Node<M>,
+    editor: NodeId,
+    (took, offset): ((f32, f32), (f32, f32)),
+    pos: (f32, f32),
+    at: Instant,
+    recent: &mut Vec<(Instant, (f32, f32))>,
+    told: &mut Vec<M>,
+) {
+    recent.retain(|(when, _)| at.saturating_duration_since(*when) <= RECENT);
+    recent.push((at, pos));
+    let Some((view, frame)) = find_mut(root, editor, Frame::SURFACE) else {
+        return;
+    };
+    let place = view.place;
+    let scale = frame.scale.max(1e-3);
+    let wanted = (
+        offset.0 - (pos.0 - took.0) / scale,
+        offset.1 - (pos.1 - took.1) / scale,
+    );
+    if let Shown::CodeEditor(code) = &mut view.shown
+        && code.set_scroll_xy(wanted, place, told)
+    {
+        view.sent.subtree_clean = false;
     }
 }
 
@@ -407,6 +444,10 @@ pub(super) fn fling<M>(root: &mut Node<M>, scroll: NodeId, speed: f32, now: Inst
             since: now,
             cookie: None,
         });
+        return;
+    }
+    if !pace.is_finite() {
+        scrolled.cancel_glide();
         return;
     }
     let to = (scrolled.offset + speed / DECELERATION).clamp(0.0, scrolled.most);

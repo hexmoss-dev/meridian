@@ -6,7 +6,7 @@ use meridian_text::{Font, Weight};
 use std::rc::Rc;
 
 use meridian_motion::Spring;
-use meridian_style::{DISABLED, Tier};
+use meridian_style::Tier;
 
 use crate::{
     IntoView, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook, WidgetMotion,
@@ -378,7 +378,7 @@ pub fn action_pill<M>(actions: impl IntoIterator<Item = PillAction<M>>) -> View<
                 .pressed_background(Paint::Foreground(0.2))
                 .color_transition(Spring::QUICK)
                 .on_press(pressed),
-            None => item.enabled(false).opacity(DISABLED),
+            None => item.enabled(false),
         }
     });
     over_page(crate::overlay![
@@ -1492,5 +1492,21 @@ mod tests {
             );
             assert!(tab.look.box_shadow.is_none());
         }
+    }
+
+    #[test]
+    fn disabled_action_pill_item_uses_single_insensitive_dimming() {
+        let pill = super::action_pill([
+            super::PillAction::new("edit-copy-symbolic", "Copy", None::<()>),
+            super::PillAction::new("user-trash-symbolic", "Delete", Some(())),
+        ]);
+        let root = crate::draw::drawn(pill, 300.0, 60.0);
+        let row = &root.children[0];
+        let disabled = &row.children[0];
+        let enabled = &row.children[1];
+        assert!(disabled.handlers.insensitive());
+        assert_eq!(disabled.look.opacity, 1.0);
+        assert!(!enabled.handlers.insensitive());
+        assert_eq!(enabled.look.opacity, 1.0);
     }
 }

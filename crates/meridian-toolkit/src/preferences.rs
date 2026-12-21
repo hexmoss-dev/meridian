@@ -74,7 +74,7 @@ pub struct ButtonLayout {
 
 impl Default for ButtonLayout {
     fn default() -> Self {
-        Self::parse("appmenu:close")
+        Self::parse("appmenu:minimize,maximize,close")
     }
 }
 
@@ -1149,6 +1149,17 @@ mod tests {
             }
         );
         assert_eq!(ButtonLayout::parse("close").end, [WindowButton::Close]);
+        assert_eq!(
+            ButtonLayout::parse("appmenu:close"),
+            ButtonLayout {
+                start: Vec::new(),
+                end: vec![WindowButton::Close],
+            }
+        );
+        assert_eq!(
+            ButtonLayout::default(),
+            ButtonLayout::parse("appmenu:minimize,maximize,close")
+        );
     }
 
     #[test]

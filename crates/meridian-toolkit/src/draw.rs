@@ -238,11 +238,56 @@ pub(crate) enum Leaving {
     Canceled,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Pace {
+    pub(crate) speed: f64,
+    pub(crate) reduced: bool,
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Self {
+            speed: 1.0,
+            reduced: false,
+        }
+    }
+}
+
+impl Pace {
+    pub(crate) fn from_rendering(rendering: &meridian_style::Rendering) -> Self {
+        Self {
+            speed: if rendering.animations {
+                rendering.speed
+            } else {
+                f64::INFINITY
+            },
+            reduced: rendering.reduced_motion,
+        }
+    }
+
+    pub(crate) fn effective_speed(self) -> f64 {
+        if self.speed > 0.0 { self.speed } else { 1.0 }
+    }
+
+    pub(crate) fn spatial_pace(self) -> f64 {
+        if self.reduced {
+            f64::INFINITY
+        } else {
+            self.effective_speed()
+        }
+    }
+
+    pub(crate) fn snaps_spatial(self) -> bool {
+        self.reduced || !self.effective_speed().is_finite()
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct DrawMode {
-    pub(crate) reduced_motion: bool,
+    pub(crate) pace: Pace,
     pub(crate) track_arrivals: bool,
     pub(crate) snap_layout: bool,
+    pub(crate) snap_color: bool,
 }
 
 pub(crate) struct Drawing<'a> {
@@ -487,6 +532,9 @@ impl Drawing<'_> {
             && std::mem::discriminant(sent) == std::mem::discriminant(&data)
         {
             for &channel in channels {
+                if self.mode.snap_color && channel == Channel::Color {
+                    continue;
+                }
                 let (Some(was), Some(is)) = (sent.channel(channel), data.channel(channel)) else {
                     continue;
                 };

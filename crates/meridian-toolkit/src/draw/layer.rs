@@ -224,7 +224,7 @@ impl Drawing<'_> {
         drawn: bool,
         ids: &mut Vec<NodeId>,
     ) {
-        let Some(recolor) = node.look.recolor else {
+        let Some(recolor) = node.look.recolor.filter(|_| !self.mode.snap_color) else {
             node.sent.background_leaving = None;
             self.send_some(&mut node.sent.background, background, spring, ids);
             return;

@@ -203,8 +203,11 @@ pub(crate) fn lens_active<M>(node: &Node<M>) -> bool {
 /// Computes the anisotropic `(scale_x, scale_y)` for `node`, incorporating
 /// lens lift, spring-damped drag velocity stretch, toggle flight stretch, or
 /// plain `held_scale` fallback when app glass is off.
-pub(crate) fn effective_scale<M>(node: &Node<M>, sunk: f32) -> (f32, f32) {
+pub(crate) fn effective_scale<M>(node: &Node<M>, sunk: f32, reduced_motion: bool) -> (f32, f32) {
     let base = node.look.scale * sunk;
+    if reduced_motion {
+        return (base, base);
+    }
     if let Some(lens) = node.look.held_lens {
         if node.touched.held || node.touched.lens_drag_x.is_some() {
             let stretch = f32::from(node.touched.lens_stretch) / STRETCH_SCALE;

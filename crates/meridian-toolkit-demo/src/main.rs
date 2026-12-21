@@ -84,6 +84,7 @@ impl DemoPage {
 #[derive(Debug, Clone)]
 pub enum Message {
     Open(DemoPage),
+    SidebarSearch(String),
     Switched,
     Checked(usize),
     Radio(usize),
@@ -117,6 +118,7 @@ pub enum Message {
 /// What every page shows, as it was last left.
 pub struct Demo {
     open: DemoPage,
+    sidebar_search: String,
     sender: Sender<Message>,
     asking: bool,
     dialog: bool,
@@ -164,6 +166,7 @@ impl Demo {
     fn new(sender: Sender<Message>) -> Self {
         Self {
             open: DemoPage::Buttons,
+            sidebar_search: String::new(),
             sender,
             asking: false,
             dialog: false,
@@ -196,9 +199,13 @@ impl Demo {
     }
 
     fn sidebar(&self) -> View<Message> {
+        let query = self.sidebar_search.trim().to_ascii_lowercase();
         let rows = |pages: &[DemoPage]| -> Vec<View<Message>> {
             pages
                 .iter()
+                .filter(|page| {
+                    query.is_empty() || page.title().to_ascii_lowercase().contains(&query)
+                })
                 .map(|&page| {
                     sidebar_item(
                         page.icon(),
@@ -210,11 +217,23 @@ impl Demo {
                 })
                 .collect()
         };
-        sidebar([
-            (sidebar_title("Parts").key("parts"), rows(&PARTS)),
-            (sidebar_title("Patterns").key("patterns"), rows(&PATTERNS)),
-        ])
-        .into()
+        let mut sections = Vec::new();
+        let parts = rows(&PARTS);
+        if !parts.is_empty() {
+            sections.push((sidebar_title("Parts").key("parts"), parts));
+        }
+        let patterns = rows(&PATTERNS);
+        if !patterns.is_empty() {
+            sections.push((sidebar_title("Patterns").key("patterns"), patterns));
+        }
+        if sections.is_empty() {
+            return label("No matching pages")
+                .opacity(style::DIM)
+                .center()
+                .expand()
+                .into();
+        }
+        sidebar(sections).into()
     }
 
     fn over(&self) -> Vec<View<Message>> {
@@ -278,6 +297,7 @@ impl App for Demo {
     fn update(&mut self, message: Message) {
         match message {
             Message::Open(page) => self.open = page,
+            Message::SidebarSearch(query) => self.sidebar_search = query,
             Message::Switched => self.switched = !self.switched,
             Message::Checked(at) => self.checks[at] = !self.checks[at],
             Message::Radio(at) => self.radio = at,
@@ -365,6 +385,11 @@ impl App for Demo {
                 ])
             });
         Body::sidebar(self.sidebar(), page)
+            .sidebar_search(search_entry(
+                &self.sidebar_search,
+                "Search pages",
+                Message::SidebarSearch,
+            ))
             .info(self.details())
             .over(self.over())
     }
@@ -396,5 +421,21 @@ mod tests {
         demo.press("Window Menu");
         demo.press("Show Details");
         assert!(demo.shows("A part every app is made of"));
+    }
+
+    #[test]
+    fn sidebar_search_filters_pages_and_clears_back_to_all_sections() {
+        let mut demo = AppDriver::new(Demo::new);
+        demo.send(super::Message::SidebarSearch("tab".to_owned()));
+        assert!(demo.shows("Tables"));
+        assert!(!demo.shows("Lists"));
+        assert!(!demo.shows("Parts"));
+        demo.send(super::Message::SidebarSearch("zzzz".to_owned()));
+        assert!(demo.shows("No matching pages"));
+        assert!(!demo.shows("Tables"));
+        demo.send(super::Message::SidebarSearch(String::new()));
+        assert!(demo.shows("Parts"));
+        assert!(demo.shows("Lists"));
+        assert!(demo.shows("Tables"));
     }
 }

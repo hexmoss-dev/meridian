@@ -476,7 +476,7 @@ fn enter_opacity_fades_in_on_first_draw_and_combines_with_arrival_cookies() {
 }
 
 #[test]
-fn enter_opacity_and_arrival_snap_immediately_under_reduced_motion() {
+fn reduced_motion_snaps_spatial_arrivals_while_preserving_enter_opacity() {
     let card = || {
         empty()
             .min_size(48.0, 48.0)
@@ -486,21 +486,106 @@ fn enter_opacity_and_arrival_snap_immediately_under_reduced_motion() {
             .enter_from(80.0, 40.0, 1)
             .enter_scaled(0.75, 1)
             .enter_opacity(0.0, 1)
+            .on_settled(())
     };
-    let mut canvas = Canvas::new(card());
-    canvas.mode.reduced_motion = true;
-    let edits = canvas.draw(None);
-    assert_eq!(
-        animations(&edits),
-        [],
-        "reduced motion snaps all arrival channels immediately"
-    );
-    let group = group_of(&canvas.root);
-    let settled = edits.iter().find_map(|edit| match edit {
+    // Reduced motion with animations on snaps spatial channels immediately
+    // while keeping the enter_opacity fade.
+    let mut reduced = Canvas::new(card());
+    reduced.mode.pace = crate::draw::Pace {
+        speed: 1.0,
+        reduced: true,
+    };
+    let edits = reduced.draw(None);
+    let group = group_of(&reduced.root);
+    let initial = edits.iter().find_map(|edit| match edit {
         Edit::Node {
             id,
             node: NodeData::Group(g),
         } if *id == group => Some((g.translation, g.scale, g.turn, g.opacity)),
+        _ => None,
+    });
+    assert_eq!(
+        initial,
+        Some((
+            Point { x: 0.0, y: 0.0 },
+            Point { x: 1.0, y: 1.0 },
+            -6.0,
+            0.0
+        ))
+    );
+    let anims = animations(&edits);
+    assert_eq!(
+        anims.len(),
+        1,
+        "reduced motion keeps only enter_opacity animation: {anims:?}"
+    );
+    assert_eq!(anims[0].node, group);
+    assert_eq!(anims[0].channel, Channel::Opacity);
+    assert_eq!(anims[0].target[0], 0.85);
+    assert_ne!(anims[0].cookie, 0);
+    assert_eq!(reduced.settle(anims[0].cookie), [()]);
+
+    #[cfg(feature = "own-drawing")]
+    {
+        let mut wire = Vec::new();
+        for edit in &edits {
+            edit.write_within_limits(&mut wire);
+        }
+        let mut model = meridian_renderer::canvas::model::Model::default();
+        let pace = meridian_renderer::canvas::model::Pace {
+            speed: 1.0,
+            reduced: true,
+        };
+        let (started, refused) = model.apply(&wire, Instant::now(), pace);
+        assert!(started);
+        assert!(refused.is_none());
+        assert!(model.animating());
+    }
+
+    // Spatial-only arrival (no enter_opacity) emits no animations under reduced motion.
+    let mut spatial_only = Canvas::new(
+        empty::<()>()
+            .min_size(48.0, 48.0)
+            .turn(-6.0)
+            .animate(Spring::SWIFT)
+            .enter_from(80.0, 40.0, 1)
+            .enter_scaled(0.75, 1),
+    );
+    spatial_only.mode.pace = crate::draw::Pace {
+        speed: 1.0,
+        reduced: true,
+    };
+    assert_eq!(animations(&spatial_only.draw(None)), []);
+}
+
+#[test]
+fn disabled_animations_snap_all_arrivals_including_enter_opacity() {
+    let card = empty::<()>()
+        .min_size(48.0, 48.0)
+        .opacity(0.85)
+        .turn(-6.0)
+        .animate(Spring::SWIFT)
+        .enter_from(80.0, 40.0, 1)
+        .enter_scaled(0.75, 1)
+        .enter_opacity(0.0, 1)
+        .on_settled(());
+    let mut disabled = Canvas::new(card);
+    disabled.mode.pace = crate::draw::Pace {
+        speed: f64::INFINITY,
+        reduced: false,
+    };
+    let disabled_edits = disabled.draw(None);
+    assert_eq!(
+        animations(&disabled_edits),
+        [],
+        "disabled animations snap all arrival channels immediately"
+    );
+    let disabled_group = group_of(&disabled.root);
+    let settled = disabled_edits.iter().find_map(|edit| match edit {
+        Edit::Node {
+            id,
+            node: NodeData::Group(g),
+        } if *id == disabled_group => Some((g.translation, g.scale, g.turn, g.opacity)),
         _ => None,
     });
     assert_eq!(
@@ -516,13 +601,13 @@ fn enter_opacity_and_arrival_snap_immediately_under_reduced_motion() {
     #[cfg(feature = "own-drawing")]
     {
         let mut wire = Vec::new();
-        for edit in &edits {
+        for edit in &disabled_edits {
             edit.write_within_limits(&mut wire);
         }
         let mut model = meridian_renderer::canvas::model::Model::default();
         let pace = meridian_renderer::canvas::model::Pace {
-            speed: 1.0,
-            reduced: true,
+            speed: f64::INFINITY,
+            reduced: false,
         };
         let (started, refused) = model.apply(&wire, Instant::now(), pace);
         assert!(!started);
@@ -1103,7 +1188,7 @@ fn switch_lens_flight_under_reduced_motion_keeps_subtree_clean_consistent() {
     // must disarm `lens_flight` before group pose is computed so the afresh
     // debug check never sees stray Translation/Scale edits.
     let mut canvas = Canvas::new(build(false));
-    canvas.mode.reduced_motion = true;
+    canvas.mode.pace.reduced = true;
     let _ = canvas.draw(None);
     let flipped = canvas.draw(Some(build(true)));
     assert!(
@@ -1122,7 +1207,111 @@ fn switch_lens_flight_under_reduced_motion_keeps_subtree_clean_consistent() {
     let mut live = Canvas::new(build(false));
     let _ = live.draw(None);
     let _ = live.draw(Some(build(true)));
-    live.mode.reduced_motion = true;
+    live.mode.pace.reduced = true;
     live.root.sent.subtree_clean = false;
     let _ = live.draw(Some(build(true)));
+}
+
+#[test]
+fn press_scale_button_with_owned_popover_unsinks_without_debug_mismatch() {
+    let mut canvas = Canvas::new(empty::<()>().min_size(60.0, 32.0).press_scale());
+    canvas.root.touched.pressed = true;
+    let _ = canvas.draw(None);
+    assert!(canvas.root.sent.subtree_clean);
+
+    // Release press while an owned popover is open: effective touched.pressed
+    // stays true for highlight paint, while raw press state must still trigger
+    // redraw so press_scale returns cleanly to 1.0 without hitting passed_over.
+    canvas.root.popover = Some(crate::tree::Popover::context_menu(
+        empty(),
+        (0.0, 0.0),
+        false,
+        None,
+        false,
+    ));
+    canvas.root.touched.pressed = false;
+    let edits = canvas.draw(None);
+    let scale_anim = animations(&edits)
+        .into_iter()
+        .find(|anim| anim.channel == Channel::Scale)
+        .expect("releasing press with owned popover must emit unsink Scale animation");
+    assert_eq!(scale_anim.target, [1.0, 1.0, 0.0, 0.0]);
+    assert_eq!(canvas.draw(None), []);
+}
+
+#[test]
+fn held_optical_drag_lens_does_not_lift_or_stretch_under_reduced_motion() {
+    use meridian_style::{Choices, Style};
+
+    let glass_style = Style::new(Choices {
+        app: true,
+        glass: true,
+        glass_apps: true,
+        ..Choices::default()
+    });
+    let build = || crate::slider(0.5, |_, _| ()).styled_in(&glass_style);
+
+    let mut live = Canvas::new(build());
+    let _ = live.draw(None);
+    live.root.children[1].touched.held = true;
+    live.root.children[1].touched.lens_stretch = crate::lens::quantize_stretch(0.8);
+    live.root.sent.subtree_clean = false;
+    let lifted = live.draw(None);
+    let knob = group_of(&live.root.children[1]);
+    let lift_scale = animations(&lifted)
+        .into_iter()
+        .find(|anim| anim.node == knob && anim.channel == Channel::Scale)
+        .expect("normal motion lifts and stretches held lens");
+    assert!(lift_scale.target[0] > 1.0 && lift_scale.target[0] > lift_scale.target[1]);
+
+    // Switching reduced_motion or disabling animations without clearing
+    // subtree_clean must snap the held lens back to 1.0x via DrawnFrom.
+    for pace in [
+        crate::draw::Pace {
+            speed: 1.0,
+            reduced: true,
+        },
+        crate::draw::Pace {
+            speed: f64::INFINITY,
+            reduced: false,
+        },
+    ] {
+        let mut switched = Canvas::new(build());
+        let _ = switched.draw(None);
+        switched.root.children[1].touched.held = true;
+        switched.root.children[1].touched.lens_stretch = crate::lens::quantize_stretch(0.8);
+        switched.root.sent.subtree_clean = false;
+        let _ = switched.draw(None);
+        let switched_knob = group_of(&switched.root.children[1]);
+        switched.mode.pace = pace;
+        let snapped = switched.draw(None);
+        let group_scale = snapped.iter().find_map(|edit| match edit {
+            Edit::Node {
+                id,
+                node: NodeData::Group(group),
+            } if *id == switched_knob => Some(group.scale),
+            _ => None,
+        });
+        assert_eq!(group_scale, Some(Point { x: 1.0, y: 1.0 }));
+
+        let mut fresh = Canvas::new(build());
+        fresh.mode.pace = pace;
+        fresh.root.children[1].touched.held = true;
+        fresh.root.children[1].touched.lens_stretch = crate::lens::quantize_stretch(0.8);
+        let edits = fresh.draw(None);
+        let fresh_knob = group_of(&fresh.root.children[1]);
+        let initial_scale = edits.iter().find_map(|edit| match edit {
+            Edit::Node {
+                id,
+                node: NodeData::Group(group),
+            } if *id == fresh_knob => Some(group.scale),
+            _ => None,
+        });
+        assert_eq!(initial_scale, Some(Point { x: 1.0, y: 1.0 }));
+        assert!(
+            !animations(&edits)
+                .iter()
+                .any(|anim| anim.node == fresh_knob && anim.channel == Channel::Scale)
+        );
+    }
 }

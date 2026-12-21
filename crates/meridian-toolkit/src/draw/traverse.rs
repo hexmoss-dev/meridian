@@ -299,7 +299,8 @@ impl Drawing<'_> {
         fade: Option<Fade>,
         sticky_top: f32,
     ) -> Option<NodeId> {
-        if self.mode.reduced_motion && node.sent.lens_flight != crate::lens::LensFlight::Idle {
+        let snaps_spatial = self.mode.pace.snaps_spatial();
+        if snaps_spatial && node.sent.lens_flight != crate::lens::LensFlight::Idle {
             return None;
         }
         let from = node
@@ -314,6 +315,7 @@ impl Drawing<'_> {
             self.recolor,
             self.held,
             self.hover_revealed,
+            snaps_spatial,
         );
         if node.sent.subtree_clean
             && self.transition.is_none()
@@ -399,6 +401,7 @@ impl Drawing<'_> {
                 inherited.recolor,
                 inherited.held,
                 inherited.hover_revealed,
+                self.mode.pace.snaps_spatial(),
             )
         });
         node.sent.subtree_clean = steady_own
@@ -451,7 +454,7 @@ impl Drawing<'_> {
         // Disarm or cancel lens flight before computing the group's scale and
         // translation so pose_node_group and the debug afresh check agree.
         if node.sent.lens_flight != crate::lens::LensFlight::Idle
-            && (self.mode.reduced_motion
+            && (self.mode.pace.snaps_spatial()
                 || (node.sent.lens_flight == crate::lens::LensFlight::Armed
                     && (node.touched.held
                         || node.touched.lens_drag_x.is_some()
@@ -493,7 +496,13 @@ impl Drawing<'_> {
     ) -> GroupPose {
         let turn = effective_turn(node);
         let keep_pivot = turn != 0.0 || node.sent.turned;
-        let mut group = group_of(node, whole, keep_pivot, hover_shown);
+        let mut group = group_of(
+            node,
+            whole,
+            keep_pivot,
+            hover_shown,
+            self.mode.pace.snaps_spatial(),
+        );
         if turn != 0.0 {
             node.sent.turned = true;
         }
@@ -801,6 +810,22 @@ impl Drawing<'_> {
             sent,
             ..
         } = node;
+        let slowest_fade_child = if children_out
+            .as_ref()
+            .is_some_and(|pending| pending.is_some())
+        {
+            children
+                .iter()
+                .enumerate()
+                .filter(|(_, child)| shown.shows(child))
+                .filter_map(|(index, child)| max_fade_response(child).map(|resp| (index, resp)))
+                .max_by(|(a_idx, a_resp), (b_idx, b_resp)| {
+                    a_resp.total_cmp(b_resp).then_with(|| b_idx.cmp(a_idx))
+                })
+                .map(|(index, _)| index)
+        } else {
+            None
+        };
         for (index, child) in children.iter_mut().enumerate() {
             child.cut_spring = if index == 0 { pass.cut_spring } else { None };
             child.scroll_bounds = match shown {
@@ -821,12 +846,14 @@ impl Drawing<'_> {
             });
             child.sent.listed = false;
             if shown.shows(child) {
+                let takes_cookie = slowest_fade_child.is_none_or(|slowest| slowest == index);
                 self.draw_shown_child(
                     child,
                     attached,
                     &pass,
                     child_sticky,
                     children_out.as_deref_mut(),
+                    takes_cookie,
                     ids,
                 );
             } else {
@@ -835,6 +862,10 @@ impl Drawing<'_> {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal traversal helper carrying parent fade and settle-cookie ownership"
+    )]
     fn draw_shown_child<M>(
         &mut self,
         child: &mut Node<M>,
@@ -842,6 +873,7 @@ impl Drawing<'_> {
         pass: &ChildrenPass<'_>,
         sticky_top: f32,
         children_out: Option<&mut Option<u32>>,
+        takes_cookie: bool,
         ids: &mut Vec<NodeId>,
     ) {
         if child.sent.group.is_none() && !self.ids.fit() {
@@ -853,7 +885,11 @@ impl Drawing<'_> {
         if let Some(pending) = children_out
             && let Some(cf) = child.look.fade
         {
-            let cookie = pending.unwrap_or(0);
+            let cookie = if takes_cookie {
+                pending.unwrap_or(0)
+            } else {
+                0
+            };
             let fade = if cf.children_only {
                 Fade::ChildrenOut(cookie)
             } else {
@@ -861,7 +897,7 @@ impl Drawing<'_> {
             };
             child.leaving = None;
             let (id, faded) = self.node_in(child, Some(fade), sticky_top);
-            if faded {
+            if takes_cookie && faded {
                 *pending = None;
             }
             ids.push(id);
@@ -1013,6 +1049,24 @@ struct ChildrenPass<'a> {
     stack_out: Option<(Spring, Point)>,
     parent_fade: Option<ParentFade>,
     folds: &'a Folds,
+}
+
+fn max_fade_response<M>(node: &Node<M>) -> Option<f64> {
+    let fade = node.look.fade?;
+    if fade.children_only {
+        node.children
+            .iter()
+            .filter(|child| node.shown.shows(child))
+            .filter_map(max_fade_response)
+            .reduce(f64::max)
+    } else {
+        let visible = node
+            .sent
+            .group
+            .as_ref()
+            .is_some_and(|(_, sent)| sent.channel(Channel::Opacity) != Some([0.0; 4]));
+        visible.then_some(fade.spring.response)
+    }
 }
 
 fn departing_fade<M>(departing: &Departing<M>, cookie: u32) -> Fade {

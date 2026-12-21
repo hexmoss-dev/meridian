@@ -8,7 +8,7 @@ use crate::{
     dialog::scrim_sink,
     menu::MenuItem,
     navigation, paint,
-    view::{Align, Axis, Finger, Insets, Sink, View, Widget, empty, scroll},
+    view::{Align, Axis, Finger, Insets, Keysym, Sink, View, Widget, empty, scroll},
 };
 
 use super::{
@@ -351,6 +351,9 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         let away = self.sidebar_away.clone();
         let top = self.panel_top();
         let search = self.sidebar_search.take();
+        let clear_search = out
+            .then(|| search.as_ref().and_then(sidebar_search_clear))
+            .flatten();
         let rows = if narrow {
             away.clone().attach_picked(sidebar)
         } else {
@@ -359,6 +362,17 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         let panel = self.panel_of(top, rows, search, width, narrow, true);
         let panel = slid(panel, docked || out, -width);
         let panel = if out {
+            let panel = match clear_search {
+                Some(clear_input) => panel.on_key(move |keystroke| {
+                    let plain = !keystroke.modifiers.control
+                        && !keystroke.modifiers.alt
+                        && !keystroke.modifiers.logo
+                        && !keystroke.modifiers.shift;
+                    (keystroke.pressed && keystroke.keysym == Keysym::Escape && plain)
+                        .then(|| clear_input(""))
+                }),
+                None => panel,
+            };
             let panel = away.clone().attach_shortcut(panel, "Escape");
             let panel = away.clone().attach_shortcut(panel, SIDEBAR_KEY);
             let panel = if self.sidebars.1.is_some() {
@@ -851,6 +865,22 @@ const SIDEBAR_SEARCH_SCROLL_KEY: &str = "\0sidebar-search";
 // slice coalescing with the search pill while hiding text slivers above it.
 const SIDEBAR_SEARCH_FADE_GLASS_ALPHA: f32 = 0.94;
 
+fn sidebar_search_clear<M>(view: &View<M>) -> Option<crate::view::Edited<M>> {
+    if let crate::view::Kind::Entry(field) = &view.kind {
+        return (!field.text.as_str().is_empty())
+            .then(|| view.handlers.get()?.input.as_ref().map(Rc::clone))
+            .flatten();
+    }
+    if let Some(children) = view.kind.children() {
+        return children.iter().find_map(sidebar_search_clear);
+    }
+    match &view.kind {
+        crate::view::Kind::Scroll(scroll) => sidebar_search_clear(&scroll.content),
+        crate::view::Kind::Marquee(child, _) => sidebar_search_clear(child),
+        _ => None,
+    }
+}
+
 fn strip_search_surface<M>(view: &mut View<M>) {
     if let Some(look) = view.look.get_mut() {
         controls::strip_glass_surface(look);
@@ -934,7 +964,12 @@ fn sidebar_search_fade<M: 'static>(top_inset: f32, fade_height: f32, on_sidebar:
         let bottom = meridian_style::alpha(ground, 0.0);
         if crate::view::widget::material::app_glass_active(style) {
             let frost = style.glass(Tier::Bar).frost;
-            let top = meridian_style::alpha(ground, SIDEBAR_SEARCH_FADE_GLASS_ALPHA);
+            let top_alpha = if on_sidebar && style.app_glass() {
+                SIDEBAR_SEARCH_FADE_GLASS_ALPHA.min(style.app_sidebar_glass().fill[3])
+            } else {
+                SIDEBAR_SEARCH_FADE_GLASS_ALPHA
+            };
+            let top = meridian_style::alpha(ground, top_alpha);
             empty()
                 .min_size(0.0, fade_height)
                 .align(Align::Fill, Align::Start)

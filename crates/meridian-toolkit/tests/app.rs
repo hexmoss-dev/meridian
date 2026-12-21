@@ -6556,7 +6556,7 @@ impl Component for GlassOverHalves {
 
 #[test]
 fn glass_blurs_what_the_window_draws_under_it() {
-    let session = Session::start();
+    let session = Session::builder().glass().start();
     let compositor = session.compositor();
     crate::looping::on_loop(|| {
         let display = Display::from_socket(compositor.connect()).unwrap();
@@ -6596,7 +6596,7 @@ fn glass_blurs_what_the_window_draws_under_it() {
 
 #[test]
 fn a_window_pictured_alone_shows_what_it_draws_under_its_glass_blurred() {
-    let session = Session::start();
+    let session = Session::builder().glass().start();
     let compositor = session.compositor();
     crate::looping::on_loop(|| {
         let display = Display::from_socket(compositor.connect()).unwrap();
@@ -6759,7 +6759,7 @@ fn assert_glass_kept_within(compositor: &Compositor, display: &Display, app_id: 
 
 #[test]
 fn glass_reaching_past_a_window_is_cut_to_it() {
-    let session = Session::start();
+    let session = Session::builder().glass().start();
     let compositor = session.compositor();
     crate::looping::on_loop(|| {
         let display = Display::from_socket(compositor.connect()).unwrap();

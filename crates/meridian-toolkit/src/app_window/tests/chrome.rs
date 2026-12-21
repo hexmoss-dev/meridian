@@ -1182,6 +1182,7 @@ fn window_buttons_over_under_toolbar_use_floating_circles() {
         let style = Style::new(Choices {
             scheme,
             app: true,
+            glass_apps: false,
             shadows: true,
             colored_window_buttons: false,
             ..Default::default()
@@ -1225,6 +1226,7 @@ fn window_buttons_over_under_toolbar_use_floating_circles() {
         let no_shadow = Style::new(Choices {
             scheme,
             app: true,
+            glass_apps: false,
             shadows: false,
             colored_window_buttons: false,
             ..Default::default()
@@ -1264,10 +1266,118 @@ fn window_buttons_over_under_toolbar_preserve_hover_and_close_destructive() {
     let active = crate::surface::WindowState::default().active(true);
 
     for scheme in [Scheme::Light, Scheme::Dark] {
+        for glass_apps in [false, true] {
+            let style = Style::new(Choices {
+                scheme,
+                app: true,
+                glass: true,
+                glass_apps,
+                shadows: true,
+                colored_window_buttons: false,
+                ..Default::default()
+            });
+            let (hover_share, pressed_share) =
+                crate::controls::app_glass_interaction_shares(scheme);
+            let (base_fg, base_fill) = if glass_apps {
+                let bar = style.app_glass_surface(meridian_style::Tier::Bar);
+                (bar.foreground, bar.fill)
+            } else {
+                (style.floating.foreground, style.floating.background)
+            };
+            let expected_hover_fill =
+                crate::controls::over_glass_fill(base_fill, base_fg, hover_share);
+            let expected_pressed_fill =
+                crate::controls::over_glass_fill(base_fill, base_fg, pressed_share);
+            let (expected_close_hover, expected_close_fg) = if glass_apps && scheme == Scheme::Dark
+            {
+                let destructive = style.app_glass_destructive();
+                (destructive.fill, destructive.foreground)
+            } else {
+                (style.destructive.background, style.destructive.foreground)
+            };
+            let expected_close_pressed = crate::controls::mixed(
+                expected_close_hover,
+                [0.0, 0.0, 0.0, 1.0],
+                crate::controls::SIGNAL_PRESSED,
+            );
+            let mut root = draw_window_buttons_root(
+                Page::new(empty().expand()).under_toolbar(),
+                &style,
+                active,
+                false,
+            );
+            let mut typesetter = meridian_text::Typesetter::default();
+            let mut ids = crate::draw::Ids::default();
+
+            for key_name in ["window-minimize-symbolic", "window-maximize-symbolic"] {
+                let key = Key::of(key_name);
+                let (rest, _, _) = find_key(&root, key).expect("rest neutral button");
+                assert!(color_close(button_rect(rest).color, base_fill));
+
+                mark_button_touched(&mut root, key, true, false);
+                crate::draw::unseen(&mut root, &mut typesetter, &mut ids);
+                let (hovered, _, _) = find_key(&root, key).expect("hovered neutral button");
+                assert!(color_close(button_icon_color(hovered), base_fg));
+                assert!(color_close(button_rect(hovered).color, expected_hover_fill));
+                assert!(!color_close(button_rect(hovered).color, base_fill));
+
+                mark_button_touched(&mut root, key, false, true);
+                crate::draw::unseen(&mut root, &mut typesetter, &mut ids);
+                let (pressed, _, _) = find_key(&root, key).expect("pressed neutral button");
+                assert!(color_close(
+                    button_rect(pressed).color,
+                    expected_pressed_fill
+                ));
+                assert!(!color_close(
+                    button_rect(pressed).color,
+                    expected_hover_fill
+                ));
+                mark_button_touched(&mut root, key, false, false);
+            }
+
+            mark_button_touched(&mut root, Key::of("window-close-symbolic"), true, false);
+            crate::draw::unseen(&mut root, &mut typesetter, &mut ids);
+            let (close_hovered, _, _) =
+                find_key(&root, Key::of("window-close-symbolic")).expect("hovered close");
+            assert!(color_close(
+                button_rect(close_hovered).color,
+                expected_close_hover
+            ));
+            assert!(color_close(
+                button_icon_color(close_hovered),
+                expected_close_fg
+            ));
+
+            mark_button_touched(&mut root, Key::of("window-close-symbolic"), false, true);
+            crate::draw::unseen(&mut root, &mut typesetter, &mut ids);
+            let (close_pressed, _, _) =
+                find_key(&root, Key::of("window-close-symbolic")).expect("pressed close");
+            assert!(color_close(
+                button_rect(close_pressed).color,
+                expected_close_pressed
+            ));
+            assert!(color_close(
+                button_icon_color(close_pressed),
+                expected_close_fg
+            ));
+        }
+    }
+}
+
+#[test]
+fn light_neutral_close_hover_keeps_wcag_aa_contrast_over_white() {
+    use meridian_style::{Choices, Scheme, Style};
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let active = crate::surface::WindowState::default().active(true);
+
+    for clarity in [0.0_f32, 0.25, 1.0] {
         let style = Style::new(Choices {
-            scheme,
+            scheme: Scheme::Light,
             app: true,
-            shadows: true,
+            glass: true,
+            glass_apps: true,
+            glass_apps_clarity: clarity,
             colored_window_buttons: false,
             ..Default::default()
         });
@@ -1279,45 +1389,23 @@ fn window_buttons_over_under_toolbar_preserve_hover_and_close_destructive() {
         );
         let mut typesetter = meridian_text::Typesetter::default();
         let mut ids = crate::draw::Ids::default();
-
-        mark_button_touched(&mut root, Key::of("window-minimize-symbolic"), true, false);
-        crate::draw::unseen(&mut root, &mut typesetter, &mut ids);
-        let (min_hovered, _, _) =
-            find_key(&root, Key::of("window-minimize-symbolic")).expect("hovered minimize");
-        assert!(color_close(
-            button_icon_color(min_hovered),
-            style.floating.foreground
-        ));
-        assert!(color_close(
-            button_rect(min_hovered).color,
-            style.floating.background
-        ));
-
         mark_button_touched(&mut root, Key::of("window-close-symbolic"), true, false);
         crate::draw::unseen(&mut root, &mut typesetter, &mut ids);
         let (close_hovered, _, _) =
             find_key(&root, Key::of("window-close-symbolic")).expect("hovered close");
-        assert!(color_close(
-            button_rect(close_hovered).color,
-            style.destructive.background
-        ));
-        assert!(color_close(
-            button_icon_color(close_hovered),
-            style.destructive.foreground
-        ));
-
-        mark_button_touched(&mut root, Key::of("window-close-symbolic"), false, true);
-        crate::draw::unseen(&mut root, &mut typesetter, &mut ids);
-        let (close_pressed, _, _) =
-            find_key(&root, Key::of("window-close-symbolic")).expect("pressed close");
-        assert!(color_close(
-            button_rect(close_pressed).color,
-            style.destructive.background
-        ));
-        assert!(color_close(
-            button_icon_color(close_pressed),
-            style.destructive.foreground
-        ));
+        let fill = button_rect(close_hovered).color;
+        let fg = button_icon_color(close_hovered);
+        let over_white = [
+            fill[0] * fill[3] + (1.0 - fill[3]),
+            fill[1] * fill[3] + (1.0 - fill[3]),
+            fill[2] * fill[3] + (1.0 - fill[3]),
+            1.0,
+        ];
+        let ratio = meridian_style::contrast_ratio(fg, over_white);
+        assert!(
+            ratio >= 4.5,
+            "light neutral Close hover at clarity={clarity} must keep >= 4.5:1 contrast over white, got {ratio:.2} (fill={fill:?})"
+        );
     }
 }
 
@@ -1439,6 +1527,7 @@ fn colored_window_buttons_render_active_hover_and_press_at_same_size() {
         ("window-close-symbolic", CLOSE),
     ];
 
+    assert!(!Choices::default().colored_window_buttons);
     for scheme in [Scheme::Light, Scheme::Dark] {
         let colored_glass = Style::new(Choices {
             scheme,
@@ -1446,6 +1535,7 @@ fn colored_window_buttons_render_active_hover_and_press_at_same_size() {
             glass: true,
             glass_apps: true,
             shadows: true,
+            colored_window_buttons: true,
             ..Default::default()
         });
         assert!(colored_glass.colored_window_buttons);
@@ -1523,6 +1613,7 @@ fn colored_window_buttons_mute_when_unfocused_and_keep_close_sink_neutral() {
             glass: true,
             glass_apps: true,
             shadows: true,
+            colored_window_buttons: true,
             ..Default::default()
         });
         let mut typesetter = meridian_text::Typesetter::default();
@@ -3832,7 +3923,8 @@ fn body_sidebar_search_mounts_soft_fade_on_scroll_in_glass_and_solid_modes() {
     assert!(!fade_glass.behind_window);
     assert!(matches!(
         fade_on.look.fill,
-        Some(crate::view::Fill::Gradient { top, bottom }) if top[3] < 1.0 && bottom[3] == 0.0
+        Some(crate::view::Fill::Gradient { top, bottom })
+            if (top[3] - glass_on.app_sidebar_glass().fill[3]).abs() < 1e-4 && bottom[3] == 0.0
     ));
 
     let scrolled_solid = draw_sidebar_search_window(&win, &run, &glass_off, "");
@@ -3856,6 +3948,57 @@ fn body_sidebar_search_mounts_soft_fade_on_scroll_in_glass_and_solid_modes() {
         panic!("expected scroll");
     };
     assert!(!scrolled_off.clip_top);
+}
+
+#[test]
+fn sidebar_search_fade_top_alpha_tracks_app_sidebar_glass_across_clarity() {
+    use meridian_style::{Choices, Style};
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let messages: Rc<RefCell<Vec<AppWindowMessage>>> = Rc::new(RefCell::new(Vec::new()));
+    let push = Rc::clone(&messages);
+    let run: Rc<dyn Fn(AppWindowMessage)> = Rc::new(move |msg| push.borrow_mut().push(msg));
+    let mut win = AppWindow::on_run(None, About::default(), &run);
+    win.update(AppWindowMessage::Sized(1100.0, 600.0));
+    win.update(AppWindowMessage::Layout(ButtonLayout::parse(
+        "appmenu:minimize,maximize,close",
+    )));
+    let base = Style::new(Choices {
+        app: true,
+        glass: true,
+        glass_apps: true,
+        ..Choices::default()
+    });
+    let mut at_top = draw_sidebar_search_window(&win, &run, &base, "");
+    find_scroll_by_key_mut(&mut at_top, Key::of("pages"))
+        .expect("pages scroll")
+        .offset = 36.0;
+    at_top.tell_scroll_past_top(&mut Vec::new());
+    for msg in messages.borrow_mut().drain(..) {
+        let _ = win.update_changed(msg);
+    }
+
+    for clarity in [0.0_f32, 0.25, 1.0] {
+        let style = Style::new(Choices {
+            app: true,
+            glass: true,
+            glass_apps: true,
+            glass_apps_clarity: clarity,
+            ..Choices::default()
+        });
+        let scrolled = draw_sidebar_search_window(&win, &run, &style, "");
+        let (fade, _, _) = find_key(&scrolled, Key::of("sidebar-search-fade")).expect("fade");
+        let expected_alpha = style.app_sidebar_glass().fill[3];
+        assert!(
+            matches!(
+                fade.look.fill,
+                Some(crate::view::Fill::Gradient { top, bottom })
+                    if (top[3] - expected_alpha).abs() < 1e-4 && bottom[3] == 0.0
+            ),
+            "clarity={clarity}: expected top alpha {expected_alpha}, got {:?}",
+            fade.look.fill
+        );
+    }
 }
 
 #[test]
@@ -3999,4 +4142,106 @@ fn body_sidebar_search_in_narrow_list_sits_below_narrow_list_top() {
         find_key(&list_root, Key::of("list-scroll")).expect("narrow list scroll");
     assert!((list_scroll_y - (ntop_y + narrow_top.place.height)).abs() < 0.5);
     assert!((list_pill_y - (list_scroll_y + TOOLBAR_SPACING)).abs() < 0.5);
+}
+
+#[test]
+fn escape_in_narrow_sidebar_drawer_clears_search_first_then_dismisses() {
+    use crate::preferences::{sidebar, sidebar_item, sidebar_title};
+    use crate::rows::search_entry;
+    use meridian_style::{Choices, Style};
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let style = Style::new(Choices {
+        app: true,
+        glass: true,
+        glass_apps: true,
+        ..Choices::default()
+    });
+
+    let press_escape = |query: &str,
+                        focus_search: bool,
+                        modifiers: Modifiers|
+     -> (Vec<String>, Vec<AppWindowMessage>) {
+        let win_msgs: Rc<RefCell<Vec<AppWindowMessage>>> = Rc::new(RefCell::new(Vec::new()));
+        let push = Rc::clone(&win_msgs);
+        let run: Rc<dyn Fn(AppWindowMessage)> = Rc::new(move |msg| push.borrow_mut().push(msg));
+        let mut narrow_win = AppWindow::on_run(None, About::default(), &run);
+        narrow_win.update(AppWindowMessage::Sized(420.0, 600.0));
+        narrow_win.update(AppWindowMessage::Sidebar);
+
+        let items = vec![sidebar_item(
+            "video-display-symbolic",
+            "Displays",
+            true,
+            "displays".to_owned(),
+        )];
+        let surface = narrow_win.managed_window(
+            Key::of("narrow-escape-search"),
+            WindowOptions::default(),
+            Body::sidebar(
+                sidebar([(sidebar_title("Devices"), items)]),
+                Page::new(empty::<String>().expand()).title("Displays"),
+            )
+            .sidebar_search(search_entry(query, "Search", |text| text)),
+            run,
+            Rc::new(|| {}),
+            style.corner_scale,
+        );
+        let mut root = crate::draw::drawn_in_style(surface.into_root(), &style, 420.0, 600.0);
+        let mut focus = crate::focus::Focus::default();
+        focus.keyboard(true);
+        if focus_search {
+            let (entry_node, _, _) =
+                find_key(&root, Key::of("field")).expect("sidebar search entry");
+            let entry_id = entry_node.sent.group.as_ref().expect("drawn entry").0;
+            focus.focus_on(entry_id);
+        }
+        let mut typesetter = meridian_text::Typesetter::default();
+        let escape = crate::Keystroke {
+            keysym: crate::view::Keysym::Escape,
+            plain: crate::view::Keysym::Escape,
+            text: String::new(),
+            modifiers,
+            pressed: true,
+            repeat: false,
+            keycode: 0,
+            latin_keysym: None,
+        };
+        let mut search_told = Vec::new();
+        focus.key(&mut root, &escape, &mut typesetter, &mut search_told);
+        let emitted_win = win_msgs.borrow().clone();
+        (search_told, emitted_win)
+    };
+
+    // Non-empty query: first plain Escape clears the search without dismissing
+    // the drawer, both when the search entry is focused and when unfocused.
+    for focus_search in [false, true] {
+        let (cleared, win_msgs) = press_escape("wifi", focus_search, Modifiers::default());
+        assert_eq!(cleared, vec![String::new()]);
+        assert!(
+            win_msgs.is_empty(),
+            "clearing non-empty sidebar search must not dismiss drawer (focused={focus_search}): {win_msgs:?}"
+        );
+    }
+
+    // Modified Ctrl+Escape does not clear the search query.
+    let (ctrl_cleared, _) = press_escape(
+        "wifi",
+        true,
+        Modifiers {
+            control: true,
+            ..Modifiers::default()
+        },
+    );
+    assert_eq!(ctrl_cleared, Vec::<String>::new());
+
+    // Empty query: plain Escape dismisses the drawer even while search is focused.
+    for focus_search in [false, true] {
+        let (empty_cleared, dismissed) = press_escape("", focus_search, Modifiers::default());
+        assert_eq!(empty_cleared, Vec::<String>::new());
+        assert!(
+            matches!(dismissed.as_slice(), [AppWindowMessage::SidebarAway]),
+            "expected SidebarAway on empty search Escape (focused={focus_search}), got {dismissed:?}"
+        );
+    }
 }

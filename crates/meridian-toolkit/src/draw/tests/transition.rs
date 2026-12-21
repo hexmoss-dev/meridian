@@ -707,3 +707,130 @@ fn cancel_transitions_detaches_leaving_child_of_clipped_stack() {
     assert_eq!(canvas.root.sent.cut_children, [active_id]);
     assert!(canvas.root.children[0].leaving.is_none());
 }
+
+#[test]
+fn lightbox_close_attaches_settle_cookie_to_slowest_fading_child() {
+    let scene = |open: bool| -> View<()> {
+        let mut layers: Vec<View<()>> = vec![empty().expand()];
+        if open {
+            layers.push(crate::lightbox(empty().min_size(80.0, 60.0), ()).into());
+        }
+        crate::overlay(layers).into()
+    };
+    let mut canvas = Canvas::new(scene(false));
+    canvas.width = 400.0;
+    let _ = canvas.draw(None);
+    let _ = canvas.draw(Some(scene(true)));
+
+    let outer = group_of(&canvas.root.children[1]);
+    let backdrop = group_of(&canvas.root.children[1].children[0]);
+    let stage = group_of(&canvas.root.children[1].children[1]);
+
+    let closing = canvas.draw(Some(scene(false)));
+    let opacity_anims: Vec<_> = animations(&closing)
+        .into_iter()
+        .filter(|anim| anim.channel == Channel::Opacity)
+        .collect();
+    let backdrop_anim = opacity_anims
+        .iter()
+        .find(|anim| anim.node == backdrop)
+        .expect("backdrop fades on Spring::QUICK");
+    let stage_anim = opacity_anims
+        .iter()
+        .find(|anim| anim.node == stage)
+        .expect("stage fades on Spring::SWIFT");
+    assert_eq!(
+        backdrop_anim.cookie, 0,
+        "faster Spring::QUICK backdrop must not carry the departure settle cookie"
+    );
+    assert_ne!(
+        stage_anim.cookie, 0,
+        "slower Spring::SWIFT stage must carry the departure settle cookie"
+    );
+
+    canvas.settle(stage_anim.cookie);
+    let settled = canvas.draw(None);
+    assert!(
+        settled
+            .iter()
+            .any(|edit| matches!(edit, Edit::Destroy(id) if *id == outer)),
+        "settling stage opacity destroys the departing lightbox wrapper"
+    );
+}
+
+#[test]
+fn transition_settling_window_scales_with_pace_and_skips_when_disabled() {
+    let view = |key: u32| -> View<()> {
+        View::from(crate::column![label("Alpha"), label("Beta")]).transition(Spring::QUICK, key)
+    };
+    let quick_1x = Spring::QUICK.settled_millis();
+    let quick_half = Spring::QUICK.at_speed(0.5).settled_millis();
+    let quick_double = Spring::QUICK.at_speed(2.0).settled_millis();
+    assert!(quick_double < quick_1x && quick_1x < quick_half);
+
+    // Slow pace (0.5x) keeps subtree dirty past 1.0x until the scaled window finishes.
+    let mut slow = Canvas::new(view(1));
+    slow.mode.pace.speed = 0.5;
+    let _ = slow.draw(None);
+    let _ = slow.draw(Some(view(2)));
+    slow.now += Duration::from_millis(quick_1x + 10);
+    let _ = slow.draw(None);
+    assert!(
+        !slow.root.sent.subtree_clean,
+        "0.5x pace transition must stay active past 1x settled_millis"
+    );
+    slow.now += Duration::from_millis(quick_half - quick_1x + 10);
+    let _ = slow.draw(None);
+    assert!(slow.root.sent.subtree_clean);
+
+    // Fast pace (2.0x) settles in half the time.
+    let mut fast = Canvas::new(view(1));
+    fast.mode.pace.speed = 2.0;
+    let _ = fast.draw(None);
+    let _ = fast.draw(Some(view(2)));
+    fast.now += Duration::from_millis(quick_double + 10);
+    let _ = fast.draw(None);
+    assert!(
+        fast.root.sent.subtree_clean,
+        "2.0x pace transition must settle at scaled window"
+    );
+
+    // Infinite pace and reduced_motion skip arming the settling window for both
+    // keyed transitions and fold transitions.
+    for pace in [
+        crate::draw::Pace {
+            speed: f64::INFINITY,
+            reduced: false,
+        },
+        crate::draw::Pace {
+            speed: 1.0,
+            reduced: true,
+        },
+    ] {
+        let mut keyed = Canvas::new(view(1));
+        keyed.mode.pace = pace;
+        let _ = keyed.draw(None);
+        let _ = keyed.draw(Some(view(2)));
+        assert!(keyed.root.sent.subtree_clean);
+
+        let mut folded = Canvas::new(crate::column![folding(1), folding(2)].into());
+        folded.mode.pace = pace;
+        let _ = folded.draw(None);
+        let _ = folded.draw(Some(crate::column![folding(1)].into()));
+        assert!(folded.root.sent.fold_transition.is_none());
+    }
+
+    // Fold transition window scales with pace too.
+    let mut slow_fold = Canvas::new(crate::column![folding(1), folding(2)].into());
+    slow_fold.mode.pace.speed = 0.5;
+    let _ = slow_fold.draw(None);
+    let _ = slow_fold.draw(Some(crate::column![folding(1)].into()));
+    let swift_1x = Spring::SWIFT.settled_millis();
+    let swift_half = Spring::SWIFT.at_speed(0.5).settled_millis();
+    slow_fold.now += Duration::from_millis(swift_1x + 10);
+    let _ = slow_fold.draw(None);
+    assert!(slow_fold.root.sent.fold_transition.is_some());
+    slow_fold.now += Duration::from_millis(swift_half - swift_1x + 10);
+    let _ = slow_fold.draw(None);
+    assert!(slow_fold.root.sent.fold_transition.is_none());
+}

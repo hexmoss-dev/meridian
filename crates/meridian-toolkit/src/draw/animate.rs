@@ -65,7 +65,11 @@ impl Drawing<'_> {
         spring: Option<Spring>,
         wants_cookies: bool,
     ) -> Vec<(Channel, u32)> {
-        if self.mode.reduced_motion || self.mode.snap_layout {
+        if self.mode.snap_layout || !self.mode.pace.effective_speed().is_finite() {
+            return Vec::new();
+        }
+        let reduced = self.mode.pace.reduced;
+        if reduced && arrival.opacity.is_none() {
             return Vec::new();
         }
         let (Some(target), Some(scale)) = (
@@ -74,31 +78,15 @@ impl Drawing<'_> {
         ) else {
             return Vec::new();
         };
-        let (translation, grown) = grown;
-        let mut away = group.clone();
-        away.set_channel(
-            Channel::Translation,
-            [
-                translation.x + arrival.from.x,
-                translation.y + arrival.from.y,
-                0.0,
-                0.0,
-            ],
-        );
-        away.set_channel(Channel::Scale, [grown.x, grown.y, 0.0, 0.0]);
         let turn = group.channel(Channel::Turn).unwrap_or_default();
-        away.set_channel(Channel::Turn, [0.0; 4]);
         let target_opacity = group.channel(Channel::Opacity);
-        if let Some(start_opacity) = arrival.opacity {
-            away.set_channel(Channel::Opacity, [start_opacity, 0.0, 0.0, 0.0]);
-        }
-        self.send(slot, away);
+        self.send(slot, arrival_start(group, arrival, grown, reduced));
         let along = curve(spring.unwrap_or(Spring::SWIFT));
         let mut cookies = Vec::new();
         let goals = [
-            (Channel::Translation, Some(target)),
-            (Channel::Scale, Some(scale)),
-            (Channel::Turn, Some(turn)),
+            (Channel::Translation, (!reduced).then_some(target)),
+            (Channel::Scale, (!reduced).then_some(scale)),
+            (Channel::Turn, (!reduced).then_some(turn)),
             (Channel::Opacity, arrival.opacity.and(target_opacity)),
         ];
         for (channel, goal) in goals {
@@ -342,14 +330,19 @@ impl Drawing<'_> {
             node.sent.fold_transition = None;
             return inherited;
         }
+        let pace = self.mode.pace.spatial_pace();
         if let Some((spring, key)) = node.look.transition {
-            let now = self.now;
-            let settling = Duration::from_millis(spring.settled_millis());
-            let began = match node.sent.transition {
-                Some((was, began)) if was == key => began,
-                _ => drawn.then_some(now),
+            let settling = Duration::from_millis(spring.at_speed(pace).settled_millis());
+            let active = if settling.is_zero() {
+                None
+            } else {
+                let now = self.now;
+                let began = match node.sent.transition {
+                    Some((was, began)) if was == key => began,
+                    _ => drawn.then_some(now),
+                };
+                began.filter(|began| now.duration_since(*began) < settling)
             };
-            let active = began.filter(|began| now.duration_since(*began) < settling);
             node.sent.transition = Some((key, active));
             if active.is_some() {
                 self.transition = Some(spring);
@@ -361,13 +354,14 @@ impl Drawing<'_> {
             node.sent.fold_transition = None;
             return inherited;
         }
-        if self.allows_leaving() && self.transition.is_none() {
+        if self.allows_leaving() && self.transition.is_none() && pace.is_finite() {
             let now = self.now;
             let active = if let Some(spring) = starting_fold_spring(node, drawn) {
                 Some((spring, now))
             } else {
                 node.sent.fold_transition.filter(|&(spring, began)| {
-                    now.duration_since(began) < Duration::from_millis(spring.settled_millis())
+                    let settling = Duration::from_millis(spring.at_speed(pace).settled_millis());
+                    now.duration_since(began) < settling
                 })
             };
             node.sent.fold_transition = active;
@@ -582,4 +576,30 @@ fn direct_starting_fold<M>(node: &Node<M>) -> Option<Spring> {
         }
     }
     None
+}
+
+fn arrival_start(
+    group: &NodeData,
+    arrival: Arrival,
+    (translation, grown): (Point, Point),
+    reduced: bool,
+) -> NodeData {
+    let mut away = group.clone();
+    if !reduced {
+        away.set_channel(
+            Channel::Translation,
+            [
+                translation.x + arrival.from.x,
+                translation.y + arrival.from.y,
+                0.0,
+                0.0,
+            ],
+        );
+        away.set_channel(Channel::Scale, [grown.x, grown.y, 0.0, 0.0]);
+        away.set_channel(Channel::Turn, [0.0; 4]);
+    }
+    if let Some(start_opacity) = arrival.opacity {
+        away.set_channel(Channel::Opacity, [start_opacity, 0.0, 0.0, 0.0]);
+    }
+    away
 }

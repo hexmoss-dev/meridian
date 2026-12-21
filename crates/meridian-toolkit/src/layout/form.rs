@@ -14,7 +14,11 @@ use crate::{
 
 pub(crate) const CONTROL_WIDTH: f32 = 280.0;
 pub(crate) const STACKED_GAP: f32 = 6.0;
-const TRAILING_LABEL_MIN: f32 = 120.0;
+const TRAILING_LABEL_MIN: f32 = 160.0;
+const SUBTITLE_LABEL_MIN: f32 = 220.0;
+// Switches and single icon buttons stay inline beside their label while the
+// longest title word fits.
+const COMPACT_CONTROL: f32 = meridian_style::Density::Comfortable.metrics().large_button;
 
 impl<M> Node<M> {
     pub(super) fn measure_form(
@@ -185,7 +189,7 @@ impl<M> Node<M> {
 
     /// Leaves `beside` false when a row in it, in `room` less the margins
     /// and padding round the row, has no room for a control that stretches
-    /// beside its title's longest word.
+    /// beside a readable title and subtitle column.
     fn weigh(&mut self, room: f32, beside: &mut bool, typesetter: &mut Typesetter) {
         let room =
             room - self.layout.margin.along(Axis::Across) - self.layout.padding.along(Axis::Across);
@@ -194,9 +198,9 @@ impl<M> Node<M> {
             Shown::Form(Fitted::Form { .. }) => {}
             Shown::Form(Fitted::Row { .. }) => {
                 if self.children[1].expands(Axis::Across) {
-                    let title = self.children[0].measure(Axis::Across, None, typesetter).0;
+                    let label = trailing_label_min(&mut self.children, typesetter);
                     let control = wanted(&mut self.children[1], typesetter).1;
-                    *beside &= title + ROW_SPACING + control <= room;
+                    *beside &= label + ROW_SPACING + control <= room;
                 }
             }
             _ => {
@@ -223,15 +227,7 @@ impl<M> Node<M> {
                 let how = if self.children[1].expands(Axis::Across) {
                     how
                 } else {
-                    let (title_least, title_natural) =
-                        self.children[0].measure(Axis::Across, None, typesetter);
-                    let title = title_least.max(title_natural.min(TRAILING_LABEL_MIN));
-                    let control = wanted(&mut self.children[1], typesetter).1;
-                    if title + ROW_SPACING + control <= room {
-                        How::Trailing
-                    } else {
-                        How::Stacked
-                    }
+                    fit_non_expanding(&mut self.children, room, typesetter)
                 };
                 let changed = *was != how;
                 *was = how;
@@ -250,6 +246,34 @@ impl<M> Node<M> {
         }
         changed
     }
+}
+
+fn fit_non_expanding<M>(children: &mut [Node<M>], room: f32, typesetter: &mut Typesetter) -> How {
+    let control = wanted(&mut children[1], typesetter).1;
+    let label = if control <= COMPACT_CONTROL {
+        children[0].measure(Axis::Across, None, typesetter).0
+    } else {
+        trailing_label_min(children, typesetter)
+    };
+    if label + ROW_SPACING + control <= room {
+        How::Trailing
+    } else {
+        How::Stacked
+    }
+}
+
+fn trailing_label_min<M>(children: &mut [Node<M>], typesetter: &mut Typesetter) -> f32 {
+    let (title_least, title_natural) = children[0].measure(Axis::Across, None, typesetter);
+    let mut min_width = title_least.max(title_natural.min(TRAILING_LABEL_MIN));
+    if let Some(subtitle) = children.get_mut(2) {
+        let (sub_least, sub_natural) = subtitle.measure(Axis::Across, None, typesetter);
+        if sub_natural > 0.0 {
+            min_width = min_width
+                .max(sub_least)
+                .max(sub_natural.min(SUBTITLE_LABEL_MIN));
+        }
+    }
+    min_width
 }
 
 /// The least width of a row's `control`, and the width it takes at the
@@ -597,5 +621,132 @@ mod tests {
                 "at {width} px short single-line title keeps suffix trailing: {narrow_short:?}"
             );
         }
+    }
+
+    #[test]
+    fn slider_row_with_title_and_subtitle_stacks_at_medium_pane_widths_and_trails_when_wide() {
+        let make = || {
+            sections([section("Glass").rows([list_row("App Glass Clarity")
+                .subtitle("Controls how frosted floating app surfaces appear over content")
+                .in_form()
+                .suffix(slider(0.25, |_, _| ()))])])
+        };
+
+        for medium in [460.0, 500.0] {
+            let mut found = Vec::new();
+            rows(&drawn(make(), medium, 400.0), 0.0, &mut found);
+            let [row] = found[..] else {
+                panic!("one row at {medium}: {found:?}");
+            };
+            assert_eq!(
+                row.1, row.0,
+                "at {medium} px slider row with subtitle must stack under full-width labels: {row:?}"
+            );
+            assert_eq!(row.2, row.3, "stacked slider spans full row width: {row:?}");
+        }
+
+        for wide in [650.0, 700.0] {
+            let mut found = Vec::new();
+            rows(&drawn(make(), wide, 400.0), 0.0, &mut found);
+            let [row] = found[..] else {
+                panic!("one row at {wide}: {found:?}");
+            };
+            assert!(
+                row.1 > row.0,
+                "at {wide} px slider row with subtitle stays trailing: {row:?}"
+            );
+            assert_eq!(row.2 - row.1, CONTROL_WIDTH, "{row:?}");
+        }
+    }
+
+    #[test]
+    fn short_title_slider_and_switch_stay_trailing_at_compact_widths() {
+        let short_slider = || {
+            sections([section("Motion")
+                .rows([list_row("Speed").in_form().suffix(slider(0.5, |_, _| ()))])])
+        };
+        let mut slider_rows = Vec::new();
+        rows(&drawn(short_slider(), 460.0, 400.0), 0.0, &mut slider_rows);
+        let [slider_row] = slider_rows[..] else {
+            panic!("one slider row: {slider_rows:?}");
+        };
+        assert!(
+            slider_row.1 > slider_row.0,
+            "short title without subtitle keeps slider trailing at 460 px: {slider_row:?}"
+        );
+
+        let switch_page = || {
+            sections([section("Glass").rows([switch_row("App Glass", true, ())
+                .subtitle("Apply frosted glass to floating app toolbars and controls")])])
+        };
+        for width in [340.0, 360.0] {
+            let mut switch_rows = Vec::new();
+            rows(&drawn(switch_page(), width, 400.0), 0.0, &mut switch_rows);
+            let [switch_row] = switch_rows[..] else {
+                panic!("one switch row at {width}: {switch_rows:?}");
+            };
+            assert!(
+                switch_row.1 > switch_row.0,
+                "switch row with subtitle stays trailing at {width} px: {switch_row:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_expanding_wide_suffix_and_combo_row_with_subtitle_stack_below_subtitle_min() {
+        use crate::rows::combo_row;
+
+        let make = || {
+            sections([section("Appearance").rows([
+                list_row("Theme")
+                    .subtitle(
+                        "Choose whether windows follow light mode, dark mode, or the system schedule",
+                    )
+                    .in_form()
+                    .suffix(empty().min_size(220.0, 32.0))
+                    .into(),
+                View::from(
+                    combo_row(
+                        "Schedule",
+                        ["Follow System Schedule", "Custom"],
+                        0,
+                        |_| (),
+                    )
+                    .subtitle(
+                        "Switch automatically between light and dark styles throughout the day",
+                    ),
+                ),
+            ])])
+        };
+
+        // At 460 px (inner room ~384 px), both rows need 220 + 12 + control > 384 -> stacked.
+        let mut medium = Vec::new();
+        rows(&drawn(make(), 460.0, 400.0), 0.0, &mut medium);
+        let [suffix_medium, combo_medium] = medium[..] else {
+            panic!("two rows at 460: {medium:?}");
+        };
+        assert_eq!(
+            suffix_medium.1, suffix_medium.0,
+            "at 460 px wide suffix with long subtitle must stack: {suffix_medium:?}"
+        );
+        assert_eq!(
+            combo_medium.1, combo_medium.0,
+            "at 460 px wide combo_row with long subtitle must stack: {combo_medium:?}"
+        );
+
+        // At 650 px (inner room ~574 px), both rows fit side-by-side -> trailing.
+        let mut wide = Vec::new();
+        rows(&drawn(make(), 650.0, 400.0), 0.0, &mut wide);
+        let [suffix_wide, combo_wide] = wide[..] else {
+            panic!("two rows at 650: {wide:?}");
+        };
+        assert!(
+            suffix_wide.1 > suffix_wide.0,
+            "at 650 px wide suffix with long subtitle stays trailing: {suffix_wide:?}"
+        );
+        assert!(
+            combo_wide.1 > combo_wide.0,
+            "at 650 px wide combo_row with long subtitle stays trailing: {combo_wide:?}"
+        );
     }
 }

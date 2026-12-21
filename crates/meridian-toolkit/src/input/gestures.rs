@@ -414,75 +414,116 @@ pub(super) fn ended<M: Clone>(
     root: &mut Node<M>,
     press: &Press,
     cancelled: bool,
-    (at, now): (Instant, Instant),
+    times: (Instant, Instant),
     pace: f64,
     told: &mut Vec<M>,
     felt: &mut Vec<Haptic>,
 ) -> Pressed {
     let mut pressed = Pressed::default();
-    if let Held::Thumb { scroll, axis, .. } = press.held {
-        if let Some(view) = hit::node_of(root, scroll) {
-            match &mut view.shown {
-                Shown::Scroll(scrolled) => {
-                    scrolled.bar.held = false;
-                    scrolled.bar.until = Some(now + BAR_REST);
-                }
-                Shown::CodeEditor(editor) => {
-                    if editor.set_bar_held(axis, false) {
-                        view.sent.subtree_clean = false;
-                    }
-                }
-                _ => {}
+    match &press.held {
+        Held::Thumb { scroll, axis, .. } => end_thumb_drag(root, *scroll, *axis, times.1),
+        Held::Band {
+            grid, from, drawn, ..
+        } => end_band_drag(root, *grid, *from, *drawn, press, told),
+        Held::CodeScroll { editor, recent, .. } => {
+            end_code_scroll(root, *editor, recent, cancelled, times, pace);
+        }
+        Held::Scroll { scroll, recent, .. } => {
+            end_scroll(root, *scroll, recent, cancelled, times, pace);
+        }
+        Held::Scrub { .. } => super::lens::scrub_ended(root, press, cancelled, told),
+        Held::InBarDrag { .. } => super::lens::end_in_bar_drag(root, press, cancelled, told),
+        Held::Touch { .. } | Held::Gesture { .. } => {
+            end_target_gesture(root, press, cancelled, times.0, told, felt, &mut pressed);
+        }
+        Held::Lifted(_, _) => {}
+    }
+    pressed
+}
+
+fn end_thumb_drag<M>(root: &mut Node<M>, scroll: NodeId, axis: crate::view::Axis, now: Instant) {
+    let Some(view) = hit::node_of(root, scroll) else {
+        return;
+    };
+    match &mut view.shown {
+        Shown::Scroll(scrolled) => {
+            scrolled.bar.held = false;
+            scrolled.bar.until = Some(now + BAR_REST);
+        }
+        Shown::CodeEditor(editor) => {
+            if editor.set_bar_held(axis, false) {
+                view.sent.subtree_clean = false;
             }
         }
-        return pressed;
+        _ => {}
     }
-    if let Held::Band {
-        grid, from, drawn, ..
-    } = &press.held
-    {
-        let cells = band(root, *grid, *from, press.at, false);
-        let cells = if *drawn { cells } else { Vec::new() };
-        banded(root, *grid, cells, press.keys, true, told);
-        return pressed;
-    }
-    if let Held::CodeScroll { editor, recent, .. } = &press.held {
-        let velocity = if cancelled {
-            (0.0, 0.0)
-        } else {
-            let (vx, vy) = drag_velocity(recent, at);
-            (-vx, -vy)
-        };
-        fling_code(root, *editor, velocity, now, pace);
-        return pressed;
-    }
-    if let Held::Scroll { scroll, recent, .. } = &press.held {
-        let speed = if cancelled { 0.0 } else { speed(recent, at) };
-        if scrolled(root, *scroll).is_some_and(|scrolled| scrolled.paged.is_some()) {
-            rest(root, *scroll, speed, now, pace);
-        } else {
-            fling(root, *scroll, speed, now, pace);
-        }
-        return pressed;
-    }
-    if matches!(press.held, Held::Scrub { .. }) {
-        super::lens::scrub_ended(root, press, cancelled, told);
-        return pressed;
-    }
-    if matches!(press.held, Held::InBarDrag { .. }) {
-        super::lens::end_in_bar_drag(root, press, cancelled, told);
-        return pressed;
-    }
-    let Some((node, frame)) = find(root, press.target, Frame::SURFACE) else {
-        return pressed;
+}
+
+fn end_band_drag<M>(
+    root: &mut Node<M>,
+    grid: NodeId,
+    from: (f32, f32),
+    drawn: bool,
+    press: &Press,
+    told: &mut Vec<M>,
+) {
+    let cells = band(root, grid, from, press.at, false);
+    let cells = if drawn { cells } else { Vec::new() };
+    banded(root, grid, cells, press.keys, true, told);
+}
+
+fn end_code_scroll<M>(
+    root: &mut Node<M>,
+    editor: NodeId,
+    recent: &[(Instant, (f32, f32))],
+    cancelled: bool,
+    (at, now): (Instant, Instant),
+    pace: f64,
+) {
+    let velocity = if cancelled {
+        (0.0, 0.0)
+    } else {
+        let (vx, vy) = drag_velocity(recent, at);
+        (-vx, -vy)
     };
-    match press.held {
+    fling_code(root, editor, velocity, now, pace);
+}
+
+fn end_scroll<M>(
+    root: &mut Node<M>,
+    scroll: NodeId,
+    recent: &[(Instant, f32)],
+    cancelled: bool,
+    (at, now): (Instant, Instant),
+    pace: f64,
+) {
+    let speed = if cancelled { 0.0 } else { speed(recent, at) };
+    if scrolled(root, scroll).is_some_and(|scrolled| scrolled.paged.is_some()) {
+        rest(root, scroll, speed, now, pace);
+    } else {
+        fling(root, scroll, speed, now, pace);
+    }
+}
+
+fn end_target_gesture<M: Clone>(
+    root: &mut Node<M>,
+    press: &Press,
+    cancelled: bool,
+    at: Instant,
+    told: &mut Vec<M>,
+    felt: &mut Vec<Haptic>,
+    pressed: &mut Pressed,
+) {
+    let Some((node, frame)) = find(root, press.target, Frame::SURFACE) else {
+        return;
+    };
+    match &press.held {
         Held::Touch { started, .. } => {
-            end_touch(root, press, started, cancelled, told, felt);
+            end_touch(root, press, *started, cancelled, told, felt);
         }
         Held::Gesture {
             dragging: true,
-            ref recent,
+            recent,
             ..
         } => {
             let velocity = if cancelled {
@@ -500,18 +541,10 @@ pub(super) fn ended<M: Clone>(
                     matches!(press.by, crate::view::Finger::Touch(_)),
                 ) =>
         {
-            activate_gesture_release(root, node, frame, press, told, felt, &mut pressed);
+            activate_gesture_release(root, node, frame, press, told, felt, pressed);
         }
-        Held::Gesture { .. }
-        | Held::Lifted(_, _)
-        | Held::Scrub { .. }
-        | Held::InBarDrag { .. }
-        | Held::Scroll { .. }
-        | Held::CodeScroll { .. }
-        | Held::Band { .. }
-        | Held::Thumb { .. } => {}
+        _ => {}
     }
-    pressed
 }
 
 fn activate_gesture_release<M: Clone>(
@@ -647,7 +680,7 @@ impl Fingers {
             .into_iter()
             .partition(|press| press.by == other);
         self.presses = kept;
-        let pace = self.motion_pace();
+        let pace = self.motion_pace().spatial_pace();
         for press in cancelled {
             ended(
                 root,
