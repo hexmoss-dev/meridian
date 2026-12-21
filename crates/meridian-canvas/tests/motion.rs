@@ -78,9 +78,11 @@ fn decay_keeps_physical_speed_across_pace_clamps_cleanly_at_edge_and_settles_by_
         Curve::Decay { rate: 4.0 },
     );
     let normal = Motion::new(&unclamped, [0.0; 4], [0.0; 4], now, 1.0);
-    let mobile = Motion::new(&unclamped, [0.0; 4], [0.0; 4], now, 4.0 / 3.0);
-    assert!((mobile.velocity(now)[0] - normal.velocity(now)[0]).abs() < 1e-3);
-    assert_eq!(mobile.ends(), normal.ends());
+    for pace in [0.5, 4.0 / 3.0, 2.0] {
+        let scaled = Motion::new(&unclamped, [0.0; 4], [0.0; 4], now, pace);
+        assert!((scaled.velocity(now)[0] - normal.velocity(now)[0]).abs() < 1e-3);
+        assert_eq!(scaled.ends(), normal.ends());
+    }
 
     // Short pixel nudges settle much earlier than 1.73 s (relative 0.001).
     let nudge = animation(
