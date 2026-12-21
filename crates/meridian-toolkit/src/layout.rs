@@ -483,6 +483,7 @@ impl<M> Node<M> {
                 axis: Axis::Down,
                 ..
             } | Shown::Overlay
+                | Shown::SidePanel(_)
                 | Shown::Stack { .. }
                 | Shown::Centred(_)
         )
@@ -611,6 +612,45 @@ impl<M> Node<M> {
         }
     }
 
+    fn allocate_side_panel(
+        &mut self,
+        panel: crate::tree::SidePanel,
+        whole: Place,
+        typesetter: &mut Typesetter,
+    ) {
+        let panel_w = panel.width_for(whole.width);
+        let inset = if panel.docked && panel.shown {
+            panel_w
+        } else {
+            0.0
+        };
+        let len = self.children.len();
+        for (index, child) in self.children.iter_mut().enumerate() {
+            let place = if index == 0 {
+                Place {
+                    x: if panel.start { inset } else { 0.0 },
+                    y: 0.0,
+                    width: (whole.width - inset).max(0.0),
+                    height: whole.height,
+                }
+            } else if index + 1 == len {
+                Place {
+                    x: if panel.start {
+                        0.0
+                    } else {
+                        (whole.width - panel_w).max(0.0)
+                    },
+                    y: 0.0,
+                    width: panel_w,
+                    height: whole.height,
+                }
+            } else {
+                whole
+            };
+            child.allocate(place, typesetter);
+        }
+    }
+
     fn allocate_inside(&mut self, typesetter: &mut Typesetter) {
         let Place { width, height, .. } = self.place;
         let whole = Place {
@@ -665,6 +705,7 @@ impl<M> Node<M> {
                 let _ = editor.sync_viewport(width, height, self.touched.typing, typesetter);
             }
             Shown::Overlay | Shown::Stack { .. } => self.allocate_layered(whole, typesetter),
+            &mut Shown::SidePanel(panel) => self.allocate_side_panel(panel, whole, typesetter),
             Shown::Centred(_) => self.allocate_centred(whole, typesetter),
             &mut Shown::Columns { count, spacing } => {
                 self.allocate_columns(width, count, spacing, typesetter);

@@ -288,7 +288,11 @@ impl<C: Component + 'static> Runtime<C> {
                 .leaving
                 .is_some_and(|cookie| settled.contains(&cookie));
             shown.ask_window(&self.display);
-            messages.extend(shown.window_told());
+            let (win_told, active_changed) = shown.window_told();
+            if active_changed && self.style.get().glass_apps_active_only {
+                state.described = false;
+            }
+            messages.extend(win_told);
         }
         leave(&mut state.shown, &mut messages);
         if let Some(taken) = taking {
@@ -321,11 +325,15 @@ impl<C: Component + 'static> Runtime<C> {
     ) -> bool {
         for shown in &mut state.shown {
             if !shown.drawn_once && !shown.surface.closed() {
-                initial.extend(shown.window_told());
+                let (win_told, active_changed) = shown.window_told();
+                if active_changed && self.style.get().glass_apps_active_only {
+                    state.described = false;
+                }
+                initial.extend(win_told);
                 initial.extend(shown.output_told(&self.display));
             }
         }
-        self.apply_initial_messages(state, initial)
+        self.apply_initial_messages(state, initial) || !state.described
     }
 
     fn settle_initial_configure(
@@ -386,6 +394,61 @@ impl<C: Component + 'static> Runtime<C> {
         listed
     }
 
+    fn style_described_surfaces(
+        shown: &[super::Shown<C::Message>],
+        style: &Style,
+        unfocused: Option<&Style>,
+        surfaces: &mut [super::Surface<C::Message>],
+    ) {
+        for surface in surfaces {
+            let use_unfocused = surface.style_override.is_none()
+                && matches!(surface.role, super::Role::Window(_))
+                && shown
+                    .iter()
+                    .find(|entry| entry.key == surface.key && entry.leaving.is_none())
+                    .and_then(super::Shown::window_active)
+                    == Some(false);
+            let effective = if use_unfocused {
+                unfocused.unwrap_or(style)
+            } else {
+                style
+            };
+            surface.in_style(effective);
+        }
+    }
+
+    fn bind_shown_handles(&self, shown: &super::Shown<C::Message>) {
+        if !shown.root.holds.handles {
+            return;
+        }
+        let pushed = Rc::clone(&shown.access_pushed);
+        let active = shown.access.as_ref().map(access::Window::active);
+        let rendering = Rc::clone(&self.rendering);
+        let sender = self.sender.clone();
+        let on_access: Rc<dyn Fn()> = Rc::new(move || {
+            if !active
+                .as_ref()
+                .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
+            {
+                return;
+            }
+            pushed.set(true);
+            if !rendering.get() {
+                sender.wake();
+            }
+        });
+        let handle_pushed = Rc::clone(&shown.handle_pushed);
+        let rendering = Rc::clone(&self.rendering);
+        let sender = self.sender.clone();
+        let on_widget: Rc<dyn Fn()> = Rc::new(move || {
+            handle_pushed.set(true);
+            if !rendering.get() {
+                sender.wake();
+            }
+        });
+        access::bind_handles(&shown.root, &on_access, &on_widget);
+    }
+
     fn describe_and_bind(
         &self,
         state: &mut State<C>,
@@ -394,11 +457,12 @@ impl<C: Component + 'static> Runtime<C> {
     ) -> (Vec<Subscription<C::Message>>, bool) {
         state.described = true;
         crate::density::describing(style);
-        let cx = Context::of(style).with_clock_24h(self.clock_24h.get());
+        let unfocused = super::unfocused_app_style(self.applied_choices.get());
+        let cx = Context::of(style)
+            .with_unfocused_style(unfocused.clone())
+            .with_clock_24h(self.clock_24h.get());
         let mut surfaces = state.component.view(&cx);
-        for surface in &mut surfaces {
-            surface.in_style(style);
-        }
+        Self::style_described_surfaces(&state.shown, style, unfocused.as_deref(), &mut surfaces);
         let made = describe(
             &self.display,
             &self.asked,
@@ -408,35 +472,7 @@ impl<C: Component + 'static> Runtime<C> {
             told,
         );
         for shown in &state.shown {
-            if !shown.root.holds.handles {
-                continue;
-            }
-            let pushed = Rc::clone(&shown.access_pushed);
-            let active = shown.access.as_ref().map(access::Window::active);
-            let rendering = Rc::clone(&self.rendering);
-            let sender = self.sender.clone();
-            let on_access: Rc<dyn Fn()> = Rc::new(move || {
-                if !active
-                    .as_ref()
-                    .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
-                {
-                    return;
-                }
-                pushed.set(true);
-                if !rendering.get() {
-                    sender.wake();
-                }
-            });
-            let handle_pushed = Rc::clone(&shown.handle_pushed);
-            let rendering = Rc::clone(&self.rendering);
-            let sender = self.sender.clone();
-            let on_widget: Rc<dyn Fn()> = Rc::new(move || {
-                handle_pushed.set(true);
-                if !rendering.get() {
-                    sender.wake();
-                }
-            });
-            access::bind_handles(&shown.root, &on_access, &on_widget);
+            self.bind_shown_handles(shown);
         }
         (state.component.subscriptions(&cx), made)
     }
@@ -533,6 +569,52 @@ impl<C: Component + 'static> Runtime<C> {
         needs_flush
     }
 
+    fn tell_shown_after_draw(
+        &self,
+        shown: &mut super::Shown<C::Message>,
+        typesetter: &mut meridian_text::Typesetter,
+        draws: bool,
+        told: &mut Vec<C::Message>,
+    ) -> (bool, bool) {
+        if shown.leaving.is_some() || shown.hidden {
+            return (false, false);
+        }
+        let mut again = false;
+        let mut needs_flush = false;
+        if draws {
+            again |= shown.drawn.tell_focus(&mut shown.root, told);
+            shown.root.tell_laid_out(told);
+            shown.drawn.tell_settled(&mut shown.root, told);
+        }
+        told.extend(shown.output_told(&self.display));
+        told.extend(shown.covered_told());
+        if draws {
+            shown.handle_pushed.set(false);
+            told.extend(shown.measured_told().into_iter().flatten());
+            if shown.access_pushed.replace(false) {
+                shown.access_stale = true;
+            }
+            shown.tell_access();
+            return (again, false);
+        }
+        if shown.handle_pushed.replace(false) {
+            shown
+                .surface
+                .showing()
+                .want_cursor(shown.drawn.fingers.cursor(&shown.root));
+            needs_flush |=
+                shown
+                    .drawn
+                    .text_input
+                    .tell(&mut shown.root, &shown.drawn.focus, typesetter);
+        }
+        if shown.access_pushed.replace(false) {
+            shown.access_stale = true;
+            shown.tell_access();
+        }
+        (again, needs_flush)
+    }
+
     /// Draws each surface the compositor showed what it last committed, the
     /// rest once it has, telling the component in `told` what came of it:
     /// whether input is to be taken again, the focus moved since it was
@@ -545,11 +627,18 @@ impl<C: Component + 'static> Runtime<C> {
     ) -> (bool, bool) {
         let mut again = false;
         let mut needs_flush = false;
+        let unfocused = super::unfocused_app_style(self.applied_choices.get());
         for shown in &mut state.shown {
             let held = shown.drawn.keys_held();
             let draws = shown.take_due();
             if draws {
-                shown.draw(&self.display, &mut state.typesetter, style);
+                let shown_style = match unfocused.as_deref() {
+                    Some(unfocused_style) if shown.window_active() == Some(false) => {
+                        unfocused_style
+                    }
+                    _ => style,
+                };
+                shown.draw(&self.display, &mut state.typesetter, shown_style);
                 again |= held && !shown.drawn.keys_held();
                 if !shown.drawn_once && shown.drawn.root.is_some() {
                     shown.drawn_once = true;
@@ -557,41 +646,10 @@ impl<C: Component + 'static> Runtime<C> {
                 }
             }
             told.extend(shown.copied(&self.display));
-            if shown.leaving.is_none() && !shown.hidden {
-                if draws {
-                    again |= shown.drawn.tell_focus(&mut shown.root, told);
-                    shown.root.tell_laid_out(told);
-                    shown.drawn.tell_settled(&mut shown.root, told);
-                }
-                told.extend(shown.output_told(&self.display));
-                told.extend(shown.covered_told());
-                if draws {
-                    shown.handle_pushed.set(false);
-                    told.extend(shown.measured_told().into_iter().flatten());
-                    if shown.access_pushed.replace(false) {
-                        shown.access_stale = true;
-                    }
-                    shown.tell_access();
-                } else {
-                    if shown.handle_pushed.replace(false) {
-                        shown
-                            .surface
-                            .showing()
-                            .want_cursor(shown.drawn.fingers.cursor(&shown.root));
-                        if shown.drawn.text_input.tell(
-                            &mut shown.root,
-                            &shown.drawn.focus,
-                            &mut state.typesetter,
-                        ) {
-                            needs_flush = true;
-                        }
-                    }
-                    if shown.access_pushed.replace(false) {
-                        shown.access_stale = true;
-                        shown.tell_access();
-                    }
-                }
-            }
+            let (surface_again, surface_flush) =
+                self.tell_shown_after_draw(shown, &mut state.typesetter, draws, told);
+            again |= surface_again;
+            needs_flush |= surface_flush;
         }
         (again, needs_flush)
     }

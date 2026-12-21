@@ -31,7 +31,7 @@ impl<M> Node<M> {
             return (0.0, 0.0);
         };
         match fitted {
-            Fitted::Form { most } if axis == Axis::Across => {
+            Fitted::Form { most, .. } if axis == Axis::Across => {
                 let least = (self.children.iter_mut())
                     .map(|child| child.measure(axis, None, typesetter).0)
                     .fold(0.0, f32::max);
@@ -172,7 +172,7 @@ impl<M> Node<M> {
     }
 
     fn fit_form(&mut self, width: f32, typesetter: &mut Typesetter) -> f32 {
-        let Shown::Form(Fitted::Form { most }) = self.shown else {
+        let Shown::Form(Fitted::Form { most, .. }) = self.shown else {
             return width;
         };
         let laid = width.min(most);
@@ -181,8 +181,13 @@ impl<M> Node<M> {
             child.weigh(laid, &mut beside, typesetter);
         }
         let how = if beside { How::Trailing } else { How::Stacked };
+        let mut rows_key = 0xcbf2_9ce4_8422_2325_u64;
+        mix_how(&mut rows_key, how);
         for child in &mut self.children {
-            child.fit(how, laid, typesetter);
+            child.fit(how, laid, &mut rows_key, typesetter);
+        }
+        if let Shown::Form(Fitted::Form { rows_key: slot, .. }) = &mut self.shown {
+            *slot = rows_key;
         }
         laid
     }
@@ -218,7 +223,13 @@ impl<M> Node<M> {
     /// non-expanding controls when their natural width leaves less than a
     /// readable label column beside them. True when that changed anything in
     /// it, which is then measured and laid out again.
-    fn fit(&mut self, how: How, room: f32, typesetter: &mut Typesetter) -> bool {
+    fn fit(
+        &mut self,
+        how: How,
+        room: f32,
+        rows_key: &mut u64,
+        typesetter: &mut Typesetter,
+    ) -> bool {
         let room =
             room - self.layout.margin.along(Axis::Across) - self.layout.padding.along(Axis::Across);
         let mut changed = match &mut self.shown {
@@ -229,6 +240,7 @@ impl<M> Node<M> {
                 } else {
                     fit_non_expanding(&mut self.children, room, typesetter)
                 };
+                mix_how(rows_key, how);
                 let changed = *was != how;
                 *was = how;
                 changed
@@ -237,7 +249,7 @@ impl<M> Node<M> {
         };
         if !matches!(self.shown, Shown::Form(Fitted::Row { .. })) {
             for child in &mut self.children {
-                changed |= child.fit(how, room, typesetter);
+                changed |= child.fit(how, room, rows_key, typesetter);
             }
         }
         if changed {
@@ -246,6 +258,14 @@ impl<M> Node<M> {
         }
         changed
     }
+}
+
+fn mix_how(hash: &mut u64, how: How) {
+    let tag = match how {
+        How::Trailing => 1_u64,
+        How::Stacked => 2_u64,
+    };
+    *hash = (*hash ^ tag).wrapping_mul(0x0100_0000_01b3);
 }
 
 fn fit_non_expanding<M>(children: &mut [Node<M>], room: f32, typesetter: &mut Typesetter) -> How {

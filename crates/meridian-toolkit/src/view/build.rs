@@ -85,6 +85,11 @@ pub(crate) fn form_row<M>(
     view(Kind::Form(FormPart::Row, parts.collect()))
 }
 
+#[track_caller]
+pub(crate) fn side_panel<M>(panel: crate::tree::SidePanel, children: Vec<View<M>>) -> View<M> {
+    view(Kind::SidePanel(Box::new((panel, children))))
+}
+
 /// `children` over each other, the last on top. [`crate::overlay!`] takes
 /// widgets of any kinds.
 #[doc(alias = "layers")]

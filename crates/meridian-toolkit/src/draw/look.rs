@@ -349,7 +349,11 @@ pub(super) fn steady<M>(node: &Node<M>) -> bool {
 }
 
 pub(super) fn transition_settled<M>(node: &Node<M>) -> bool {
-    let explicit = match (node.look.transition, node.sent.transition) {
+    let spec = node
+        .look
+        .transition
+        .or_else(|| super::animate::implicit_resize_transition(node));
+    let explicit = match (spec, node.sent.transition) {
         (None, None) => true,
         (Some((_, key)), Some((was, None))) => was == key,
         _ => false,

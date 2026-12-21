@@ -15,6 +15,8 @@ use super::{
     AppWindow, Dispatch, INFO_KEY, PANEL_TOP, Page, SIDEBAR_KEY, SLIDE, SWIPE_EDGE, SWIPE_FAR,
 };
 
+type ClearSearch<M> = Rc<dyn Fn(&str) -> M>;
+
 pub(super) struct Chrome<'a, M> {
     pub(super) window: &'a AppWindow,
     pub(super) told: Dispatch<M>,
@@ -303,7 +305,6 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         top: Option<View<M>>,
         mut content: View<M>,
         search: Option<View<M>>,
-        width: f32,
         floating: bool,
         start: bool,
     ) -> View<M> {
@@ -331,10 +332,41 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         } else {
             apply_panel_top_pad(content, PANEL_TOP + window_inset)
         };
-        build_panel_box(top, content, width, floating, start)
+        build_panel_box(top, content, floating, start)
             .styled(move |look, style| style_panel(look, style, floating, start))
             .input_region()
-            .align(if start { Align::Start } else { Align::End }, Align::Fill)
+            .align(Align::Fill, Align::Fill)
+    }
+
+    fn attach_floating_sidebar_controls(
+        &self,
+        panel: View<M>,
+        away: &Sink<M>,
+        clear_search: Option<ClearSearch<M>>,
+    ) -> View<M> {
+        let panel = match clear_search {
+            Some(clear_input) => panel.on_key(move |keystroke| {
+                let plain = !keystroke.modifiers.control
+                    && !keystroke.modifiers.alt
+                    && !keystroke.modifiers.logo
+                    && !keystroke.modifiers.shift;
+                (keystroke.pressed && keystroke.keysym == Keysym::Escape && plain)
+                    .then(|| clear_input(""))
+            }),
+            None => panel,
+        };
+        let panel = away.clone().attach_shortcut(panel, "Escape");
+        let panel = away.clone().attach_shortcut(panel, SIDEBAR_KEY);
+        let panel = if self.sidebars.1.is_some() {
+            self.info_toggle.clone().attach_shortcut(panel, INFO_KEY)
+        } else {
+            panel
+        };
+        away.clone()
+            .attach_swipe(panel, None, |drag| {
+                drag.finger != Finger::Pointer && drag.dx <= -SWIPE_FAR
+            })
+            .modal()
     }
 
     #[track_caller]
@@ -359,32 +391,10 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         } else {
             sidebar
         };
-        let panel = self.panel_of(top, rows, search, width, narrow, true);
+        let panel = self.panel_of(top, rows, search, narrow, true);
         let panel = slid(panel, docked || out, -width);
         let panel = if out {
-            let panel = match clear_search {
-                Some(clear_input) => panel.on_key(move |keystroke| {
-                    let plain = !keystroke.modifiers.control
-                        && !keystroke.modifiers.alt
-                        && !keystroke.modifiers.logo
-                        && !keystroke.modifiers.shift;
-                    (keystroke.pressed && keystroke.keysym == Keysym::Escape && plain)
-                        .then(|| clear_input(""))
-                }),
-                None => panel,
-            };
-            let panel = away.clone().attach_shortcut(panel, "Escape");
-            let panel = away.clone().attach_shortcut(panel, SIDEBAR_KEY);
-            let panel = if self.sidebars.1.is_some() {
-                self.info_toggle.clone().attach_shortcut(panel, INFO_KEY)
-            } else {
-                panel
-            };
-            away.clone()
-                .attach_swipe(panel, None, |drag| {
-                    drag.finger != Finger::Pointer && drag.dx <= -SWIPE_FAR
-                })
-                .modal()
+            self.attach_floating_sidebar_controls(panel, &away, clear_search)
         } else {
             panel
         };
@@ -400,17 +410,23 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         } else {
             page
         };
-        crate::overlay![
-            crate::overlay![page]
-                .margin(Insets {
-                    left: left_room,
-                    ..Insets::default()
-                })
-                .key("page"),
-            faded_shade(out, away).key("shade"),
-            panel.key("sidebar"),
-        ]
-        .into()
+        let (sb_min, sb_max) = self.window.sidebar_bounds_resolved();
+        crate::view::side_panel(
+            crate::tree::SidePanel {
+                share: super::SIDEBAR_SHARE,
+                min_width: sb_min,
+                max_width: sb_max,
+                floating_gap: super::state::MIN_SCRIM_GAP,
+                start: true,
+                docked,
+                shown: docked || out,
+            },
+            vec![
+                crate::overlay![page].key("page").into(),
+                faded_shade(out, away).key("shade"),
+                panel.key("sidebar"),
+            ],
+        )
     }
 
     #[track_caller]
@@ -500,18 +516,24 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             let detail = crossfade_keyed_page(detail, page_key, "detail-stack");
             (detail, list, search, top)
         };
-        let panel = self.panel_of(top, panel_content, panel_search, width, false, true);
+        let panel = self.panel_of(top, panel_content, panel_search, false, true);
         let panel = slid(panel, docked, -width);
-        crate::overlay![
-            crate::overlay![base]
-                .margin(Insets {
-                    left: left_room,
-                    ..Insets::default()
-                })
-                .key("page"),
-            panel.key("list-panel"),
-        ]
-        .into()
+        let (list_min, list_max) = self.window.list_bounds_resolved();
+        crate::view::side_panel(
+            crate::tree::SidePanel {
+                share: super::LIST_SHARE,
+                min_width: list_min,
+                max_width: list_max,
+                floating_gap: super::state::MIN_SCRIM_GAP,
+                start: true,
+                docked,
+                shown: docked,
+            },
+            vec![
+                crate::overlay![base].key("page").into(),
+                panel.key("list-panel"),
+            ],
+        )
     }
 
     #[track_caller]
@@ -565,14 +587,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         out: bool,
         away: Sink<M>,
     ) -> [View<M>; 2] {
-        let panel = self.panel_of(
-            self.info_top(!docked, &away),
-            info,
-            None,
-            width,
-            !docked,
-            false,
-        );
+        let panel = self.panel_of(self.info_top(!docked, &away), info, None, !docked, false);
         let panel = slid(panel, shown, width);
         let panel = if shown {
             panel.slide_fade_transition(SLIDE, width, 0.0)
@@ -1016,7 +1031,6 @@ fn sidebar_search_fade<M: 'static>(top_inset: f32, fade_height: f32, on_sidebar:
 fn build_panel_box<M>(
     top: Option<View<M>>,
     content: View<M>,
-    width: f32,
     floating: bool,
     start: bool,
 ) -> View<M> {
@@ -1031,8 +1045,7 @@ fn build_panel_box<M>(
         .hidden_from_access()
         .key("sidebar-divider");
     crate::overlay![crate::column![..top, content.expand()].expand(), divider]
-        .fixed_width(width)
-        .expand_height()
+        .expand()
         .clip()
         .into()
 }

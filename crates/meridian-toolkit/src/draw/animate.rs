@@ -325,13 +325,17 @@ impl Drawing<'_> {
         drawn: bool,
     ) -> Option<Spring> {
         let inherited = self.transition;
-        if self.mode.snap_layout && !node.look.transition_on_resize {
-            node.sent.transition = node.look.transition.map(|(_, key)| (key, None));
+        let spec = node
+            .look
+            .transition
+            .or_else(|| implicit_resize_transition(node));
+        if self.mode.snap_layout && resize_transition_spec(node).is_none() {
+            node.sent.transition = spec.map(|(_, key)| (key, None));
             node.sent.fold_transition = None;
             return inherited;
         }
         let pace = self.mode.pace.spatial_pace();
-        if let Some((spring, key)) = node.look.transition {
+        if let Some((spring, key)) = spec {
             let settling = Duration::from_millis(spring.at_speed(pace).settled_millis());
             let active = if settling.is_zero() {
                 None
@@ -532,6 +536,7 @@ pub(super) fn mark_starting_folds<M>(node: &mut Node<M>) -> Option<Spring> {
         node.shown,
         Shown::Boxed { .. }
             | Shown::Overlay
+            | Shown::SidePanel(_)
             | Shown::Centred(_)
             | Shown::Stack { .. }
             | Shown::Grid { .. }
@@ -541,6 +546,53 @@ pub(super) fn mark_starting_folds<M>(node: &mut Node<M>) -> Option<Spring> {
         None
     };
     reachable
+}
+
+pub(super) fn implicit_resize_transition<M>(node: &Node<M>) -> Option<(Spring, crate::view::Key)> {
+    match &node.shown {
+        Shown::LazyGrid(lazy) if lazy.fit.is_some() => Some((
+            Spring::QUICK,
+            crate::view::Key::of(("lazy-grid-cols", lazy.laid_columns)),
+        )),
+        Shown::Form(crate::tree::Fitted::Form { rows_key, .. }) => Some((
+            Spring::QUICK,
+            crate::view::Key::of(("form-rows", *rows_key)),
+        )),
+        _ => None,
+    }
+}
+
+fn resize_transition_spec<M>(node: &Node<M>) -> Option<(Spring, crate::view::Key)> {
+    match node.look.transition {
+        Some(spec) => node.look.transition_on_resize.then_some(spec),
+        None => implicit_resize_transition(node),
+    }
+}
+
+pub(super) fn has_resize_transition<M>(node: &Node<M>) -> bool {
+    resize_transition_spec(node).is_some()
+}
+
+pub(super) fn active_resize_transition<M>(
+    node: &Node<M>,
+    now: std::time::Instant,
+    pace: f64,
+) -> bool {
+    if !pace.is_finite() {
+        return false;
+    }
+    let Some((spring, key)) = resize_transition_spec(node) else {
+        return false;
+    };
+    let settling = Duration::from_millis(spring.at_speed(pace).settled_millis());
+    if settling.is_zero() {
+        return false;
+    }
+    match node.sent.transition {
+        Some((was, Some(began))) if was == key => now.duration_since(began) < settling,
+        Some((was, _)) if was != key => node.sent.group.is_some(),
+        _ => false,
+    }
 }
 
 fn direct_starting_fold<M>(node: &Node<M>) -> Option<Spring> {

@@ -168,12 +168,19 @@ impl<M: 'static> Shown<M> {
         self.told_scale.as_ref().map(|tell| tell(scale))
     }
 
-    pub(super) fn window_told(&mut self) -> Vec<M>
+    pub(super) fn window_active(&self) -> Option<bool> {
+        let Shell::Window { surface, .. } = &self.surface else {
+            return None;
+        };
+        Some(self.state.unwrap_or_else(|| surface.state()).active)
+    }
+
+    pub(super) fn window_told(&mut self) -> (Vec<M>, bool)
     where
         M: Clone,
     {
         let Shell::Window { surface, .. } = &self.surface else {
-            return Vec::new();
+            return (Vec::new(), false);
         };
         let mut told = Vec::new();
         surface.keep_shortcuts(self.told_shortcuts.is_some());
@@ -190,7 +197,9 @@ impl<M: 'static> Shown<M> {
             }
         }
         let state = surface.state();
+        let mut active_changed = false;
         if self.state != Some(state) {
+            active_changed = self.state.is_none_or(|was| was.active != state.active);
             self.state = Some(state);
             if let Some(changed) = &self.told_state {
                 told.push(changed(state));
@@ -199,7 +208,7 @@ impl<M: 'static> Shown<M> {
                 run(state);
             }
         }
-        told
+        (told, active_changed)
     }
 
     pub(super) fn ask_window(&mut self, display: &Display) {

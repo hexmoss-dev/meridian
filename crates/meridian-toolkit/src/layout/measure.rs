@@ -120,6 +120,63 @@ impl<M> Node<M> {
         (least + padding.along(axis), natural + padding.along(axis))
     }
 
+    fn measure_side_panel(
+        &mut self,
+        panel: crate::tree::SidePanel,
+        axis: Axis,
+        for_size: Option<f32>,
+        typesetter: &mut Typesetter,
+    ) -> (f32, f32) {
+        let len = self.children.len();
+        if len == 0 {
+            return (0.0, 0.0);
+        }
+        match axis {
+            Axis::Across => {
+                let (main_least, main_natural) =
+                    self.children[0].measure(Axis::Across, None, typesetter);
+                if len == 1 {
+                    return (main_least, main_natural);
+                }
+                let inset = if panel.docked && panel.shown {
+                    panel.min_width
+                } else {
+                    0.0
+                };
+                let least = if panel.docked {
+                    (main_least + inset).max(panel.min_width)
+                } else {
+                    main_least
+                };
+                let natural = (main_natural + inset).max(panel.min_width);
+                (least, natural)
+            }
+            Axis::Down => {
+                let panel_w = for_size.map_or(panel.min_width, |w| panel.width_for(w));
+                let inset = if panel.docked && panel.shown {
+                    panel_w
+                } else {
+                    0.0
+                };
+                let main_for = for_size.map(|w| (w - inset).max(0.0));
+                self.children
+                    .iter_mut()
+                    .enumerate()
+                    .map(|(index, child)| {
+                        let given = if index == 0 {
+                            main_for
+                        } else if index + 1 == len {
+                            Some(panel_w)
+                        } else {
+                            for_size
+                        };
+                        child.measure(Axis::Down, given, typesetter)
+                    })
+                    .fold((0.0, 0.0), largest)
+            }
+        }
+    }
+
     fn measure_layered(
         &mut self,
         axis: Axis,
@@ -216,6 +273,10 @@ impl<M> Node<M> {
             } => self.measure_keyed_child(shown, axis, for_size, typesetter),
             Shown::Overlay | Shown::Stack { .. } => {
                 self.measure_layered(axis, for_size, typesetter)
+            }
+            Shown::SidePanel(panel) => {
+                let panel = *panel;
+                self.measure_side_panel(panel, axis, for_size, typesetter)
             }
             Shown::Centred(_) => self.measure_centred(axis, for_size, typesetter),
             &mut Shown::Columns { count, spacing } => {
@@ -600,7 +661,9 @@ impl<M> Node<M> {
                 spacing,
                 homogeneous: false,
             } if along == axis => Some(spacing),
-            Shown::Boxed { .. } | Shown::Overlay | Shown::Stack { .. } => None,
+            Shown::Boxed { .. } | Shown::Overlay | Shown::SidePanel(_) | Shown::Stack { .. } => {
+                None
+            }
             _ => return None,
         };
         let around =

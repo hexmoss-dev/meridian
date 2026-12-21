@@ -14,7 +14,7 @@ use crate::{
     navigation::PillAction,
     rows::toggle_group,
     tree::Node,
-    view::{Axis, Key, label},
+    view::{Axis, Insets, Key, label},
 };
 
 fn noop_run() -> Rc<dyn Fn(AppWindowMessage)> {
@@ -380,7 +380,8 @@ fn resize_skips_rebuild_when_layout_facts_are_unchanged() {
     win.note_size_read(cx.size_read.get());
     assert!(win.update_changed(AppWindowMessage::Sized(525.0, 700.0)));
 
-    // Sidebar window rebuilds only when rounded sidebar width changes (or breakpoint crosses).
+    // Sidebar width is resolved in layout, so same-breakpoint resizes skip
+    // rebuilding the view tree while re-allocating updates the sidebar width.
     win.reset_size_read();
     let _: crate::surface::Surface<()> = win.managed_window(
         Key::of("sidebar"),
@@ -391,12 +392,52 @@ fn resize_skips_rebuild_when_layout_facts_are_unchanged() {
         1.0,
     );
     assert!(win.update_changed(AppWindowMessage::Sized(1200.0, 700.0)));
-    // Past 1120px, sidebar clamps at SIDEBAR_MOST (280px), so resize skips rebuild.
+    let surface: crate::surface::Surface<()> = win.managed_window(
+        Key::of("sidebar"),
+        WindowOptions::default(),
+        Body::sidebar(label("Nav"), Page::new(label("Main"))),
+        noop_run(),
+        Rc::new(|| {}),
+        1.0,
+    );
     assert!(!win.update_changed(AppWindowMessage::Sized(1250.0, 720.0)));
-    // Between 880..1120px, 1px resize keeps rounded width equal; 4px resize changes it.
-    assert!(win.update_changed(AppWindowMessage::Sized(1000.0, 720.0)));
+    assert!(!win.update_changed(AppWindowMessage::Sized(1000.0, 720.0)));
     assert!(!win.update_changed(AppWindowMessage::Sized(1001.0, 720.0)));
-    assert!(win.update_changed(AppWindowMessage::Sized(1004.0, 720.0)));
+    assert!(!win.update_changed(AppWindowMessage::Sized(1004.0, 720.0)));
+
+    let mut root = Node::new(surface.into_root());
+    let mut typesetter = meridian_text::Typesetter::default();
+    root.allocate(
+        crate::tree::Place {
+            x: 0.0,
+            y: 0.0,
+            width: 1000.0,
+            height: 720.0,
+        },
+        &mut typesetter,
+    );
+    let (sidebar_1000, _, _) = find_key(&root, Key::of("sidebar")).expect("sidebar at 1000");
+    assert!(
+        (sidebar_1000.place.width - 250.0).abs() < 0.5,
+        "expected sidebar width 250 at 1000, got {:?}",
+        sidebar_1000.place
+    );
+
+    root.allocate(
+        crate::tree::Place {
+            x: 0.0,
+            y: 0.0,
+            width: 1004.0,
+            height: 720.0,
+        },
+        &mut typesetter,
+    );
+    let (sidebar_1004, _, _) = find_key(&root, Key::of("sidebar")).expect("sidebar at 1004");
+    assert!(
+        (sidebar_1004.place.width - 251.0).abs() < 0.5,
+        "expected sidebar width 251 at 1004, got {:?}",
+        sidebar_1004.place
+    );
 }
 
 #[test]

@@ -171,20 +171,22 @@ const MARQUEE_FADE: f32 = 12.0;
 const BAR_FILL: f32 = 0.42;
 const SLIDE_WAIT: f32 = 2.0;
 
-const CHANNELS: [Channel; 6] = [
+const CHANNELS: [Channel; 7] = [
     Channel::Translation,
     Channel::Scale,
     Channel::Turn,
     Channel::Opacity,
     Channel::Bounds,
     Channel::Color,
+    Channel::Radii,
 ];
 
-const SNAP_LAYOUT_CHANNELS: [Channel; 4] = [
+const SNAP_LAYOUT_CHANNELS: [Channel; 5] = [
     Channel::Scale,
     Channel::Turn,
     Channel::Opacity,
     Channel::Color,
+    Channel::Radii,
 ];
 
 fn curve(spring: Spring) -> Curve {
@@ -235,6 +237,7 @@ const INSENSITIVE: f32 = 0.5;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Leaving {
     Allowed,
+    Resize,
     Canceled,
 }
 
@@ -288,6 +291,7 @@ pub(crate) struct DrawMode {
     pub(crate) track_arrivals: bool,
     pub(crate) snap_layout: bool,
     pub(crate) snap_color: bool,
+    pub(crate) corner_morph: Option<Spring>,
 }
 
 pub(crate) struct Drawing<'a> {
@@ -363,25 +367,38 @@ impl Drawing<'_> {
 
     pub(super) fn allows_leaving(&self) -> bool {
         self.leaving == Leaving::Allowed
+            || (self.leaving == Leaving::Resize && self.transition.is_some())
     }
 
     pub(crate) fn cancel_layout_transitions<M>(&mut self, node: &mut Node<M>) {
-        self.cancel_transitions_inner(node, false);
+        self.leaving = Leaving::Resize;
+        self.cancel_transitions_inner(node, false, false);
     }
 
     pub(crate) fn cancel_transitions<M>(&mut self, node: &mut Node<M>) {
-        self.cancel_transitions_inner(node, true);
+        self.leaving = Leaving::Canceled;
+        self.cancel_transitions_inner(node, true, false);
     }
 
-    fn cancel_transitions_inner<M>(&mut self, node: &mut Node<M>, clear_attention: bool) {
-        self.leaving = Leaving::Canceled;
-        if !clear_attention && node.sent.subtree_clean {
+    fn cancel_transitions_inner<M>(
+        &mut self,
+        node: &mut Node<M>,
+        clear_attention: bool,
+        in_resize_transition: bool,
+    ) {
+        let active_resize = !clear_attention
+            && (in_resize_transition
+                || animate::active_resize_transition(
+                    node,
+                    self.now,
+                    self.mode.pace.spatial_pace(),
+                ));
+        if !clear_attention && node.sent.subtree_clean && !active_resize {
             return;
         }
         node.sent.fold_transition = None;
-        if (clear_attention || !node.look.transition_on_resize)
-            && let Some((_, began)) = &mut node.sent.transition
-        {
+        let keep_resize_transition = !clear_attention && animate::has_resize_transition(node);
+        if !keep_resize_transition && let Some((_, began)) = &mut node.sent.transition {
             *began = None;
         }
         if clear_attention {
@@ -395,14 +412,16 @@ impl Drawing<'_> {
                 node.sent.subtree_clean = false;
             }
         }
-        for departing in node.departing.drain(..) {
-            self.forget(departing.node);
+        if !active_resize {
+            for departing in node.departing.drain(..) {
+                self.forget(departing.node);
+            }
         }
         for child in &mut node.children {
-            if !node.shown.shows(child) {
+            if !active_resize && !node.shown.shows(child) {
                 child.leaving = None;
             }
-            self.cancel_transitions_inner(child, clear_attention);
+            self.cancel_transitions_inner(child, clear_attention, active_resize);
         }
     }
 
@@ -475,6 +494,24 @@ impl Drawing<'_> {
             *slot = None;
             self.destroy(id);
         }
+        if let Some(spring) = self.mode.corner_morph
+            && let Some((id, sent)) = slot.as_mut()
+            && let (Some(was), Some(is)) =
+                (sent.channel(Channel::Radii), data.channel(Channel::Radii))
+            && was.map(f32::to_bits) != is.map(f32::to_bits)
+            && animatable_radii(was)
+            && animatable_radii(is)
+        {
+            self.push_animate(Animation {
+                node: *id,
+                channel: Channel::Radii,
+                target: is,
+                velocity: None,
+                curve: curve(spring),
+                cookie: 0,
+            });
+            sent.set_channel(Channel::Radii, is);
+        }
         match slot {
             Some((id, sent)) if *sent == data => *id,
             Some((id, sent)) => {
@@ -538,6 +575,9 @@ impl Drawing<'_> {
                 let (Some(was), Some(is)) = (sent.channel(channel), data.channel(channel)) else {
                     continue;
                 };
+                if channel == Channel::Radii && !(animatable_radii(was) && animatable_radii(is)) {
+                    continue;
+                }
                 if was.map(f32::to_bits) != is.map(f32::to_bits) {
                     let initial = if channel == Channel::Translation {
                         velocity.map(|v| [v.x, v.y, 0.0, 0.0])
@@ -646,6 +686,10 @@ impl Drawing<'_> {
             self.forget(child);
         }
     }
+}
+
+fn animatable_radii(values: [f32; 4]) -> bool {
+    values.iter().all(|v| v.is_finite() && *v >= 0.0)
 }
 
 #[cfg(test)]
