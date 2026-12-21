@@ -586,3 +586,54 @@ fn nothing_shows_between_a_round_corner_and_its_border() {
     assert!(across.first() == Some(&[0xFF, 0, 0]), "{across:?}");
     assert!(across.iter().all(|&[_, _, blue]| blue <= 2), "{across:?}");
 }
+
+#[test]
+fn covered_windows_do_not_stack_borders_or_shadows() {
+    let session = Session::configured(|config| {
+        config.desktop.behaviour.cascade_windows = false;
+        config.desktop.look.border = Some(WindowBorder {
+            width: 1,
+            colors: None,
+        });
+    });
+    let (_first_client, first) = open(&session, Decorations::Server);
+    session.move_window(first.id, 180, 120);
+    session.settle();
+    let first = session.window(first.id);
+    let single = session.screenshot();
+    let border_spot = (first.x + first.width / 2, first.y + first.height);
+    let shadow_spot = (first.x + first.width / 2, first.y + first.height + 10);
+    let single_border = single.pixel(border_spot.0, border_spot.1);
+    let single_shadow = single.pixel(shadow_spot.0, shadow_spot.1);
+
+    let mut stacked = Vec::new();
+    for i in 0..4 {
+        let name = format!("stacked-{i}");
+        let (client, win) = session.open_window(
+            Solid::new(&name, 0xFF0000)
+                .decorations(Decorations::Server)
+                .size(300, 200),
+        );
+        session.move_window(win.id, 180, 120);
+        stacked.push(client);
+    }
+    session.settle();
+    let five = session.screenshot();
+    let stacked_border = five.pixel(border_spot.0, border_spot.1);
+    let stacked_shadow = five.pixel(shadow_spot.0, shadow_spot.1);
+    assert!(
+        stacked_border
+            .iter()
+            .zip(single_border)
+            .all(|(&a, b)| a.abs_diff(b) <= 1),
+        "identical stacked windows must not darken neutral border: single={single_border:?} five={stacked_border:?}"
+    );
+    assert!(
+        stacked_shadow
+            .iter()
+            .zip(single_shadow)
+            .all(|(&a, b)| a.abs_diff(b) <= 1),
+        "identical stacked windows must not darken drop shadow: single={single_shadow:?} five={stacked_shadow:?}"
+    );
+    drop(stacked);
+}

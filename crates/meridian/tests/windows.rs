@@ -486,14 +486,95 @@ fn cascaded_a_window_opens_a_step_down_and_across_from_the_last() {
 }
 
 #[test]
-fn cascaded_a_window_past_the_edge_opens_in_the_middle() {
+fn cascaded_a_window_past_the_edge_wraps_inside_workarea() {
     let session = cascading();
     let (width, height) = session.size;
     let (_first_client, first) = session.open_window(Solid::new("red", 0xFF0000).size(300, 200));
     session.move_window(first.id, width - 320, height - 260);
     session.settle();
     let (_second_client, second) = session.open_window(Solid::new("blue", 0x0000FF).size(300, 200));
-    assert_eq!(middle(&second), (width / 2, height / 2));
+    assert!(
+        second.x >= 0
+            && second.y >= 0
+            && second.x + second.width <= width
+            && second.y + second.height <= height,
+        "wrapped window escaped output: {second:?}"
+    );
+    assert_ne!(
+        (second.x, second.y),
+        (width - 320, height - 260),
+        "wrapped window must not collide with the front window"
+    );
+}
+
+#[test]
+fn cascaded_ten_windows_respect_workarea_with_distinct_positions_and_modals_stay_on_parent() {
+    use support::solid::Layered;
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::Anchor,
+    };
+
+    let session = Session::start();
+    let (width, height) = session.size;
+    let bar = session.open(
+        Solid::new("bar", 0x20_2020)
+            .size(width, 36)
+            .layered(Layered {
+                layer: Layer::Top,
+                anchor: Anchor::Top | Anchor::Left | Anchor::Right,
+                zone: 36,
+                ..Layered::default()
+            }),
+    );
+    bar.heard()
+        .wait_for("top bar drawn", |heard| *heard == Heard::Drawn);
+    session.settle();
+
+    let mut clients = Vec::new();
+    let mut positions = Vec::new();
+    for i in 0..10 {
+        let name = format!("cascade-{i}");
+        let (client, win) = session.open_window(Solid::new(&name, 0x30_60C0).size(360, 220));
+        assert!(
+            win.x >= 0 && win.y >= 36 && win.x + win.width <= width && win.y + win.height <= height,
+            "window {i} at ({}, {}) {}x{} escaped workarea below 36px top bar",
+            win.x,
+            win.y,
+            win.width,
+            win.height
+        );
+        assert!(
+            !positions.contains(&(win.x, win.y)),
+            "window {i} collided at ({}, {}) with {positions:?}",
+            win.x,
+            win.y
+        );
+        positions.push((win.x, win.y));
+        clients.push(client);
+    }
+
+    let modal_client = session.open(
+        Solid::new("parent", 0xFF0000)
+            .size(400, 300)
+            .with_modal_child(),
+    );
+    session.wait_count(12);
+    session.settle();
+    let windows = session.windows();
+    let parent = windows
+        .iter()
+        .find(|w| w.app_id == "parent" && w.parent == 0)
+        .expect("parent window");
+    let dialog = windows
+        .iter()
+        .find(|w| w.parent == parent.id.0)
+        .expect("modal dialog");
+    assert_eq!(
+        middle(dialog),
+        middle(parent),
+        "modal dialog must open centered on its parent, not cascaded"
+    );
+    drop((bar, modal_client, clients));
 }
 
 #[test]

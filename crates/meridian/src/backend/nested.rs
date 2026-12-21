@@ -212,6 +212,10 @@ impl Nested {
         self.screens.iter_mut().map(|screen| &mut screen.panes)
     }
 
+    pub fn outputs(&self) -> impl Iterator<Item = &Output> {
+        self.screens.iter().map(|screen| &screen.output)
+    }
+
     /// Connects to the host compositor and draws with the first GPU, the
     /// host's events handled on `handle`.
     pub fn new(handle: &LoopHandle<'static, State>) -> anyhow::Result<Self> {

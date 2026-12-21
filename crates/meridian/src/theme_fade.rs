@@ -121,7 +121,6 @@ fn restyled(before: &Look, after: &Look) -> bool {
         || before.shell_is_dark() != after.shell_is_dark()
         || before.accent != after.accent
         || before.icon_theme != after.icon_theme
-        || before.corner_scale.to_bits() != after.corner_scale.to_bits()
         || before.simple_corners != after.simple_corners
         || (before.surface_tint > 0.0) != (after.surface_tint > 0.0)
         || (before.glass_tint > 0.0) != (after.glass_tint > 0.0)
@@ -365,6 +364,13 @@ mod tests {
             &look,
             &Look {
                 colored_window_buttons: true,
+                ..look.clone()
+            }
+        ));
+        assert!(!restyled(
+            &look,
+            &Look {
+                corner_scale: 2.0,
                 ..look.clone()
             }
         ));

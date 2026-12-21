@@ -65,6 +65,9 @@ pub struct Desktop {
     /// Floating app controls, scrolled headers, popovers, and interactive
     /// optical lenses use glass while `glass` is on.
     pub glass_apps: bool,
+    /// When true, only the active focused app window renders app glass;
+    /// unfocused app windows and their popups render without app glass.
+    pub glass_apps_active_only: bool,
     /// How clear shell glass is and how far its edges bend what is behind.
     pub shell_optics: Optics,
     /// How clear in-app glass is and how far its edges bend what is behind.
@@ -211,7 +214,7 @@ impl Default for Behaviour {
             resize_with_right_button: true,
             edge_tiling: true,
             tile_gaps: TileGaps { inner: 8, outer: 8 },
-            cascade_windows: false,
+            cascade_windows: true,
             swallow_terminals: false,
             screen_time: false,
             snap_layouts: true,

@@ -153,6 +153,11 @@ impl State {
         {
             tracing::warn!("{} did not leave the layout: {error}", output.name());
         }
+        crate::render::wallpaper::forget(output);
+        self.backend.gpu_mut().forget_output(&output.name());
+        if let Some(fade) = self.shell.theme_fade.as_mut() {
+            fade.pictures.retain(|picture| picture.output != *output);
+        }
         self.heads.retain(|head| head.output != *output);
         info!(name = output.name(), "output removed");
         self.restore_layout();

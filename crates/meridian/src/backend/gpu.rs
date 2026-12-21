@@ -2,6 +2,7 @@
 //! pictures of windows and the pixels of client buffers.
 
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
     collections::{HashMap, VecDeque},
     fs::{File, OpenOptions},
@@ -42,6 +43,9 @@ use crate::{
 
 /// How long an unused HDR output's SDR capture glass cache stays alive.
 const SDR_CAPTURE_PANES_IDLE: Duration = Duration::from_secs(30);
+/// Idle quiet period before draining deferred released dmabufs at once,
+/// keeping 1-per-frame msm `put_pages` pacing intact during active frames.
+const IDLE_DRAIN_AFTER: Duration = Duration::from_millis(50);
 
 pub struct Gpu {
     pub renderer: Renderer,
@@ -52,6 +56,7 @@ pub struct Gpu {
     /// Persistent SDR glass pane caches for HDR screencasts and color picking,
     /// keyed by output name so glass backdrops are not recreated every frame.
     sdr_capture_panes: HashMap<String, (Panes, Instant)>,
+    last_frame: Option<Instant>,
     #[cfg(test)]
     _test_lock: crate::renderer::TestVulkanGuard,
 }
@@ -261,6 +266,7 @@ impl Gpu {
             assets: Assets::default(),
             targets: HashMap::new(),
             sdr_capture_panes: HashMap::new(),
+            last_frame: None,
             #[cfg(test)]
             _test_lock: test_lock,
         })
@@ -345,13 +351,63 @@ impl Gpu {
         self.sdr_capture_panes.clear();
     }
 
+    /// Records when the compositor last rendered a frame so idle cleanup waits
+    /// until active frame pacing has settled.
+    pub(crate) fn note_frame(&mut self, now: Instant) {
+        self.last_frame = Some(now);
+    }
+
+    /// Whether enough idle time has elapsed since the last rendered frame to
+    /// drain all deferred released dmabufs without hitching active frames.
+    pub(crate) fn idle_for_drain(&self, now: Instant) -> bool {
+        self.last_frame
+            .is_none_or(|last| now.saturating_duration_since(last) >= IDLE_DRAIN_AFTER)
+    }
+
+    /// Earliest deadline for expiring SDR capture glass caches, Vulkan spares,
+    /// or draining in-flight GPU runs and released dmabufs at idle.
+    pub(crate) fn kept_until(&self, now: Instant) -> Option<Instant> {
+        let sdr_due = self
+            .sdr_capture_panes
+            .values()
+            .map(|(_, used)| *used + SDR_CAPTURE_PANES_IDLE)
+            .min();
+        let sdr_spare = self
+            .sdr_capture_panes
+            .values()
+            .filter_map(|(panes, _)| panes.spare_until())
+            .min();
+        let gpu_idle = (self.renderer.running() || self.renderer.has_released()).then(|| {
+            self.last_frame
+                .map(|last| last + IDLE_DRAIN_AFTER)
+                .filter(|&due| due > now)
+                .unwrap_or(now + IDLE_DRAIN_AFTER)
+        });
+        [sdr_due, sdr_spare, gpu_idle, self.renderer.spares_until()]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// Removes cached SDR capture glass panes for a disconnected output.
+    pub(crate) fn forget_output(&mut self, name: &str) {
+        self.sdr_capture_panes.remove(name);
+    }
+
     /// Lets go of what the GPU finished with, and of the clients' buffers
     /// that are gone.
     pub fn cleanup(&mut self) {
+        self.cleanup_at(Instant::now());
+    }
+
+    /// Same as [`Self::cleanup`] evaluated at `now`.
+    pub(crate) fn cleanup_at(&mut self, now: Instant) {
         self.targets.retain(|dmabuf, _| !dmabuf.is_gone());
-        let now = Instant::now();
         self.sdr_capture_panes
             .retain(|_, (_, used)| now.saturating_duration_since(*used) < SDR_CAPTURE_PANES_IDLE);
+        for (panes, _) in self.sdr_capture_panes.values_mut() {
+            panes.let_go_of_spare(now);
+        }
         self.renderer.cleanup();
     }
 
@@ -372,23 +428,52 @@ impl Gpu {
         .ok()
     }
 
-    /// As [`Gpu::snapshot`], its glass showing what the window draws under
-    /// it, for a picture shown bent, where no glass can be drawn under it.
+    /// As [`Gpu::snapshot`], its glass showing real blurred desktop behind
+    /// `behind_window` panes and internal content behind intra-window panes,
+    /// for a picture shown bent where no live glass can run under it.
     pub fn glazed_snapshot(&mut self, shell: &mut Shell, id: WindowId) -> Option<Snapshot> {
+        if !shell.desktop.glass {
+            return self.snapshot(shell, id);
+        }
         let blocked = shell.modal_child(id).is_some();
-        let scale = largest_scale(shell);
+        let output = window_output(shell, id);
+        let (backdrop, clear, scale) = match output {
+            Some(ref output) => {
+                snapshot::desktop_backdrop(&mut self.renderer, &self.assets, shell, id, output)
+            }
+            None => (Vec::new(), [0.0; 4], largest_scale(shell)),
+        };
+        let (glazed, canvases) = {
+            let (glazed, canvases) = glass_surfaces(shell);
+            (glazed.into_owned(), canvases.into_owned())
+        };
+        let optics = shell.desktop.app_optics;
         let window = shell.windows.iter_mut().find(|window| window.id == id)?;
-        Snapshot::alone(
-            &mut self.renderer,
-            &self.assets,
-            (&shell.desktop.look, &shell.typesetter),
-            window,
-            blocked,
-            scale,
-            (&shell.glazed, &shell.canvases, shell.desktop.app_optics),
-        )
-        .inspect_err(|error| warn_gpu("could not take a snapshot of a window", error))
-        .ok()
+        let built = if output.is_some() {
+            Snapshot::with_backdrop(
+                &mut self.renderer,
+                &self.assets,
+                (&shell.desktop.look, &shell.typesetter),
+                window,
+                blocked,
+                scale,
+                (&glazed, &canvases, optics),
+                (backdrop, clear),
+            )
+        } else {
+            Snapshot::alone(
+                &mut self.renderer,
+                &self.assets,
+                (&shell.desktop.look, &shell.typesetter),
+                window,
+                blocked,
+                scale,
+                (&glazed, &canvases, optics),
+            )
+        };
+        built
+            .inspect_err(|error| warn_gpu("could not take a snapshot of a window", error))
+            .ok()
     }
 
     /// A picture of a surface and what is on it, the surface at `origin` in
@@ -999,21 +1084,13 @@ impl Gpu {
             .is_none()
             .then(|| shell.loupe_view(output, now))
             .flatten();
-        let fading_behind: Vec<(&WlSurface, f32)> = shell
-            .windows
-            .iter()
-            .filter_map(|window| {
-                let opacity = window.behind_window_opacity(now);
-                (opacity < 1.0).then_some((window.wl_surface(), opacity))
-            })
-            .collect();
+        let (glazed, canvases) = glass_surfaces(shell);
         let before = painted.elements.len();
         glass::frost(
             &mut self.renderer,
             (output, target),
-            (&shell.glazed, &shell.canvases),
+            (&glazed, &canvases),
             &pictured,
-            &fading_behind,
             clear,
             glass::GlassOptics {
                 shell: shell.desktop.shell_optics,
@@ -1310,6 +1387,49 @@ pub fn captured_on(captured: &[(Output, bool)], output: &Output) -> Option<bool>
 fn image_size(image: &Texture, transform: Transform) -> Size<i32, Physical> {
     let (width, height) = image.size();
     transform.transform_size(Size::from((width.cast_signed(), height.cast_signed())))
+}
+
+fn window_output(shell: &Shell, id: WindowId) -> Option<Output> {
+    let window = shell.window(id)?;
+    let center = crate::window::center(window.frame());
+    shell
+        .outputs
+        .iter()
+        .find(|output| output_area(output).to_f64().contains(center))
+        .or_else(|| shell.outputs.first())
+        .cloned()
+}
+
+fn glass_surfaces(shell: &Shell) -> (Cow<'_, [WlSurface]>, Cow<'_, [WlSurface]>) {
+    if !shell.desktop.glass_apps_active_only {
+        return (Cow::Borrowed(&shell.glazed), Cow::Borrowed(&shell.canvases));
+    }
+    let keep = |surfaces: &[WlSurface]| {
+        Cow::Owned(
+            surfaces
+                .iter()
+                .filter(|surface| !app_glass_suppressed(shell, surface))
+                .cloned()
+                .collect(),
+        )
+    };
+    (keep(&shell.glazed), keep(&shell.canvases))
+}
+
+fn app_glass_suppressed(shell: &Shell, surface: &WlSurface) -> bool {
+    if !shell.desktop.glass_apps_active_only {
+        return false;
+    }
+    let mut root = surface.clone();
+    for _ in 0..64 {
+        let Some(parent) = crate::xdg::popup_of(&root).and_then(|popup| popup.parent()) else {
+            break;
+        };
+        root = parent;
+    }
+    shell
+        .window_by_surface(&root)
+        .is_some_and(|window| !window.activated)
 }
 
 fn largest_scale(shell: &Shell) -> f64 {
@@ -1628,6 +1748,8 @@ mod tests {
             glass: true,
             ..Desktop::default()
         };
+        // Full-res Gaussian clarity allocates a dynamic per-pane SDR capture backdrop.
+        desktop.shell_optics.clarity = 1.0;
         desktop.look.wallpaper.primary = [1.0, 1.0, 1.0, 1.0];
         let mut shell = Shell::new(desktop);
         shell.performance.shown = true;

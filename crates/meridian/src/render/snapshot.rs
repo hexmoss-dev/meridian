@@ -85,6 +85,56 @@ impl Snapshot {
         )
     }
 
+    /// As [`Snapshot::alone`], using `backdrop` (real desktop elements behind
+    /// the window shifted into snapshot-local coordinates) to glaze
+    /// `behind_window` panes while keeping pixels outside the window frame
+    /// transparent.
+    ///
+    /// # Errors
+    /// When the renderer cannot make or draw into the texture.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the renderer, assets, look, window, backdrop, and glass parameters"
+    )]
+    pub fn with_backdrop(
+        renderer: &mut Renderer,
+        assets: &Assets,
+        look: (&Look, &Typesetter),
+        window: &mut Window,
+        blocked: bool,
+        scale: f64,
+        glass: (&[WlSurface], &[WlSurface], Optics),
+        backdrop: (Vec<OutputElement>, [f32; 4]),
+    ) -> Result<Self, VulkanError> {
+        let (glazed, canvases, optics) = glass;
+        let (backdrop_elements, clear) = backdrop;
+        Self::glazed(
+            renderer,
+            assets,
+            look,
+            window,
+            blocked,
+            scale,
+            |renderer, size, elements| {
+                let window_len = elements.len();
+                let backdrop_len = backdrop_elements.len();
+                elements.extend(backdrop_elements);
+                super::glass::frost_with_backdrop(
+                    renderer,
+                    &Target::SDR,
+                    size,
+                    scale,
+                    (glazed, canvases),
+                    optics,
+                    clear,
+                    window_len,
+                    elements,
+                );
+                elements.truncate(elements.len().saturating_sub(backdrop_len));
+            },
+        )
+    }
+
     fn glazed(
         renderer: &mut Renderer,
         assets: &Assets,
@@ -329,6 +379,95 @@ pub fn workspace(
         CLEAR,
     )?;
     Ok(())
+}
+
+fn paint_windows_behind(
+    painter: &mut Painter<'_>,
+    windows: &mut [Window],
+    blocked: &[bool],
+    workspaces: &crate::workspaces::Workspaces,
+    skip: (WindowId, WorkspaceId),
+    clip: (Rectangle<i32, Logical>, Rectangle<i32, Logical>),
+) {
+    let (id, workspace) = skip;
+    let (area, output_rect) = clip;
+    for (window, &is_blocked) in windows.iter_mut().zip(blocked).rev() {
+        if window.id != id
+            && workspaces.holds(window, workspace)
+            && window.shown()
+            && window.frame().overlaps(area)
+            && window.frame().overlaps(output_rect)
+        {
+            let pose = window.rest_pose();
+            painter.window(window, pose, f32::from(u8::from(is_blocked)));
+        }
+    }
+}
+
+/// Desktop elements behind `id` on `output`, shifted into snapshot-local
+/// physical coordinates for `drawn_area(window)` at `output`'s scale.
+pub fn desktop_backdrop(
+    renderer: &mut Renderer,
+    assets: &Assets,
+    shell: &mut Shell,
+    id: WindowId,
+    output: &Output,
+) -> (Vec<OutputElement>, [f32; 4], f64) {
+    let scale = output.current_scale();
+    let clear = Target::SDR.color(shell.desktop.look.wallpaper.primary);
+    let Some(win_pos) = shell.windows.iter().position(|window| window.id == id) else {
+        return (Vec::new(), clear, scale);
+    };
+    let (workspace, area, unminimizing) = {
+        let window = &shell.windows[win_pos];
+        (window.workspace, drawn_area(window), window.minimized)
+    };
+    let output_rect = output_area(output);
+    let bounds = shell
+        .outputs
+        .iter()
+        .map(output_area)
+        .reduce(Rectangle::merge)
+        .unwrap_or_default();
+    let limit = if unminimizing {
+        shell.windows.len()
+    } else {
+        win_pos
+    };
+    let blocked: Vec<bool> = shell.windows[..limit]
+        .iter()
+        .map(|window| shell.modal_child(window.id).is_some())
+        .collect();
+    let look = (&shell.desktop.look, &shell.typesetter);
+    let mut painter = Painter::new(
+        renderer,
+        assets,
+        look,
+        &Target::SDR,
+        Place::of(output),
+        Instant::now(),
+    );
+    paint_windows_behind(
+        &mut painter,
+        &mut shell.windows[..limit],
+        &blocked,
+        &shell.workspaces,
+        (id, workspace),
+        (area, output_rect),
+    );
+    painter.layers(output, &crate::layers::BELOW, shell);
+    painter.wallpaper(output, shell, bounds);
+    let shift = Point::default()
+        - (area.loc - output_rect.loc)
+            .to_f64()
+            .to_physical(scale)
+            .to_i32_round();
+    let elements = painter
+        .finished()
+        .into_iter()
+        .map(|element| element.moved(shift))
+        .collect();
+    (elements, clear, scale)
 }
 
 fn drawn_area(window: &Window) -> Rectangle<i32, Logical> {

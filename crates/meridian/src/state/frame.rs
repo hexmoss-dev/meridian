@@ -428,6 +428,7 @@ impl State {
         later: &[Output],
     ) -> Vec<Output> {
         let started = Instant::now();
+        self.backend.gpu_mut().note_frame(started);
         self.backend.gpu_mut().cleanup();
         self.take_pending_reshapes();
         let captured = self.captured_outputs();

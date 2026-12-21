@@ -106,8 +106,8 @@ impl Switcher {
     }
 
     /// The glass under the panel, as under the shell's cards, in `look`.
-    pub fn glass(&self, look: &crate::settings::Look) -> Glass {
-        let radius = look.rounded(PANEL_RADIUS).round() as i32;
+    pub fn glass(&self, look: &crate::settings::Look, corner_scale: f32) -> Glass {
+        let radius = (PANEL_RADIUS * f64::from(corner_scale)).round() as i32;
         CardGlass::for_look(look).under(self.panel.size.to_i32_round(), radius)
     }
 

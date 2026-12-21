@@ -49,6 +49,7 @@ impl State {
         self.settings = Some(watcher);
         let num_lock = read.behaviour.num_lock_at_start;
         self.apply_desktop(read);
+        self.shell.corner_scale = None;
         if num_lock {
             self.set_locks(true, false);
         }
@@ -151,6 +152,21 @@ impl State {
         self.load_wallpaper();
         self.follow_accent();
         let corner_scale = self.shell.desktop.look.corner_scale;
+        if !self.shell.desktop.animations.enabled {
+            self.shell.corner_scale = None;
+        } else if previous.look.corner_scale.to_bits() != corner_scale.to_bits() {
+            let now = std::time::Instant::now();
+            let spring = self
+                .shell
+                .desktop
+                .animations
+                .spring(crate::animation::Spring::QUICK);
+            let current = self.shell.corner_scale.unwrap_or_else(|| {
+                crate::animation::Animated::at(f64::from(previous.look.corner_scale))
+            });
+            self.shell.corner_scale = Some(current.toward(f64::from(corner_scale), spring, now));
+            self.queue_frame();
+        }
         for window in &mut self.shell.windows {
             window.corner_scale = corner_scale;
         }

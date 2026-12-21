@@ -337,10 +337,20 @@ pub struct Slice {
     pub dest: Rectangle<i32, Logical>,
 }
 
+// Maximum baked shadow textures cached across window/card radii, scales, and
+// corner modes; evicts least-recently-used entries on overflow.
+const MAX_SHADOW_TEXTURES: usize = 32;
+
+#[derive(Debug, Default)]
+struct ShadowCache {
+    entries: HashMap<(Cast, i32, bool), (Texture, u64)>,
+    tick: u64,
+}
+
 /// The shadows of windows and cards, on the GPU.
 #[derive(Debug, Default)]
 pub struct Shadows {
-    textures: RefCell<HashMap<(Cast, i32, bool), Texture>>,
+    textures: RefCell<ShadowCache>,
 }
 
 /// The ids a shadow is drawn with, one for each piece, kept from frame to
@@ -359,17 +369,34 @@ impl Shadows {
         if renderer.device_lost() {
             return None;
         }
-        let mut textures = self.textures.borrow_mut();
+        let mut cache = self.textures.borrow_mut();
+        let tick = cache.tick.wrapping_add(1);
+        cache.tick = tick;
         let key = (cast, scale, renderer.simple_corners);
-        if let Some(texture) = textures.get(&key)
+        if let Some((texture, used)) = cache.entries.get_mut(&key)
             && texture.on(renderer.device())
         {
+            *used = tick;
             return Some(texture.clone());
         }
         let look = cast.look();
         match Baked::measure(&look).bake(renderer, &look, scale) {
             Ok(texture) => {
-                textures.insert(key, texture.clone());
+                cache
+                    .entries
+                    .retain(|_, (tex, _)| tex.on(renderer.device()));
+                while cache.entries.len() >= MAX_SHADOW_TEXTURES {
+                    let Some(&evict) = cache
+                        .entries
+                        .iter()
+                        .min_by_key(|(_, (_, used))| *used)
+                        .map(|(k, _)| k)
+                    else {
+                        break;
+                    };
+                    cache.entries.remove(&evict);
+                }
+                cache.entries.insert(key, (texture.clone(), tick));
                 Some(texture)
             }
             Err(error) => {
@@ -407,80 +434,44 @@ impl Shadows {
         let baked = Baked::measure(&look);
         let size = (frame.size.to_f64().downscale(scale)).to_i32_round();
         let tucked = look.tucked > 0.0;
-        let axis = |at: i32, far: i32, from: f64, span: f64, origin_axis: i32, out_scale: f64| {
-            let start = (from - f64::from(origin_axis)) * out_scale;
-            let end = (from + span - f64::from(origin_axis)) * out_scale;
-            let placed = if at == 0 {
-                start
-            } else if at == far {
-                end
-            } else if at > far / 2 {
-                end + f64::from(at - far) * scale * out_scale
-            } else {
-                start + f64::from(at) * scale * out_scale
-            };
-            let snapped = if tucked && at == 0 {
-                placed.ceil()
-            } else if tucked && at == far {
-                placed.floor()
-            } else {
-                placed.round()
-            };
-            snapped as i32
+        let x_axis = SliceAxis {
+            far: size.w,
+            from: frame.loc.x,
+            span: frame.size.w,
+            origin: origin.x,
+            scale,
+            out_scale: output_scale.x,
+            tucked,
+        };
+        let y_axis = SliceAxis {
+            far: size.h,
+            from: frame.loc.y,
+            span: frame.size.h,
+            origin: origin.y,
+            scale,
+            out_scale: output_scale.y,
+            tucked,
         };
         baked
             .slices(size.w, size.h)
             .into_iter()
             .zip(ids)
             .filter_map(|(slice, id)| {
-                // Opaque windows tuck edge slices a physical pixel inward so
-                // scaled windows never show a gap; translucent cards keep edge
-                // slices flush outside the card so shadows never paint over the rim.
-                let dest = slice.dest;
-                let left = axis(
-                    dest.loc.x,
-                    size.w,
-                    frame.loc.x,
-                    frame.size.w,
-                    origin.x,
-                    output_scale.x,
-                );
-                let top = axis(
-                    dest.loc.y,
-                    size.h,
-                    frame.loc.y,
-                    frame.size.h,
-                    origin.y,
-                    output_scale.y,
-                );
-                let right = axis(
-                    dest.loc.x + dest.size.w,
-                    size.w,
-                    frame.loc.x,
-                    frame.size.w,
-                    origin.x,
-                    output_scale.x,
-                );
-                let bottom = axis(
-                    dest.loc.y + dest.size.h,
-                    size.h,
-                    frame.loc.y,
-                    frame.size.h,
-                    origin.y,
-                    output_scale.y,
-                );
+                let left = x_axis.place(slice.dest.loc.x);
+                let top = y_axis.place(slice.dest.loc.y);
+                let right = x_axis.place(slice.dest.loc.x + slice.dest.size.w);
+                let bottom = y_axis.place(slice.dest.loc.y + slice.dest.size.h);
                 if right <= left || bottom <= top {
                     return None;
                 }
                 let start = Point::from((left, top));
                 let end = Point::from((right, bottom));
-                let source = slice.source.to_f64().upscale(f64::from(bake));
                 let mut element = Element::new(
                     *id,
                     Rectangle::new(start, (end - start).to_size()),
                     Draw::Texture(Sampled {
                         image: texture.clone(),
-                        src: source,
+                        src: slice.source.to_f64().upscale(f64::from(bake)),
                         transform: Transform::Normal,
                         content: None,
                     }),
@@ -489,6 +480,43 @@ impl Shadows {
                 Some(element)
             })
             .collect()
+    }
+}
+
+struct SliceAxis {
+    far: i32,
+    from: f64,
+    span: f64,
+    origin: i32,
+    scale: f64,
+    out_scale: f64,
+    tucked: bool,
+}
+
+impl SliceAxis {
+    fn place(&self, at: i32) -> i32 {
+        let start = (self.from - f64::from(self.origin)) * self.out_scale;
+        let end = (self.from + self.span - f64::from(self.origin)) * self.out_scale;
+        let placed = if at == 0 {
+            start
+        } else if at == self.far {
+            end
+        } else if at > self.far / 2 {
+            end + f64::from(at - self.far) * self.scale * self.out_scale
+        } else {
+            start + f64::from(at) * self.scale * self.out_scale
+        };
+        // Opaque windows tuck edge slices a physical pixel inward so scaled
+        // windows never show a gap; translucent cards keep edge slices flush
+        // outside the card so shadows never paint over the rim.
+        let snapped = if self.tucked && at == 0 {
+            placed.ceil()
+        } else if self.tucked && at == self.far {
+            placed.floor()
+        } else {
+            placed.round()
+        };
+        snapped as i32
     }
 }
 
@@ -773,6 +801,61 @@ mod tests {
                 [255, 255, 255, 255],
                 "scale={scale}: card shadow darkened bottom rim row of card: {bottom_rim:?}"
             );
+        }
+    }
+
+    #[test]
+    fn shadow_cache_evicts_least_recently_used_entry_at_cap() {
+        let mut gpu = crate::backend::gpu::Gpu::vulkan(None).expect("software Vulkan GPU");
+        let shadows = Shadows::default();
+        for radius in 0..i32::try_from(MAX_SHADOW_TEXTURES).expect("cap fits i32") {
+            assert!(
+                shadows
+                    .texture(&mut gpu.renderer, Cast::Card { radius }, 1)
+                    .is_some()
+            );
+        }
+        assert_eq!(shadows.textures.borrow().entries.len(), MAX_SHADOW_TEXTURES);
+
+        // Touch radius 0 so radius 1 becomes the least recently used entry.
+        assert!(
+            shadows
+                .texture(&mut gpu.renderer, Cast::Card { radius: 0 }, 1)
+                .is_some()
+        );
+        let overflow = i32::try_from(MAX_SHADOW_TEXTURES).expect("cap fits i32");
+        assert!(
+            shadows
+                .texture(&mut gpu.renderer, Cast::Card { radius: overflow }, 1)
+                .is_some()
+        );
+        {
+            let cache = shadows.textures.borrow();
+            assert_eq!(cache.entries.len(), MAX_SHADOW_TEXTURES);
+            assert!(
+                cache
+                    .entries
+                    .contains_key(&(Cast::Card { radius: 0 }, 1, false))
+            );
+            assert!(
+                !cache
+                    .entries
+                    .contains_key(&(Cast::Card { radius: 1 }, 1, false)),
+                "least recently used shadow entry must be evicted"
+            );
+            assert!(
+                cache
+                    .entries
+                    .contains_key(&(Cast::Card { radius: overflow }, 1, false))
+            );
+        }
+        for radius in (overflow + 1)..(overflow + 20) {
+            assert!(
+                shadows
+                    .texture(&mut gpu.renderer, Cast::Card { radius }, 1)
+                    .is_some()
+            );
+            assert!(shadows.textures.borrow().entries.len() <= MAX_SHADOW_TEXTURES);
         }
     }
 }

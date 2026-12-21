@@ -332,6 +332,7 @@ fn read_glass_and_surfaces(desktop: &mut Desktop, config: &meridian_config::Stor
     let glass = config.get::<meridian_config::groups::Glass>();
     desktop.glass = glass.enabled;
     desktop.glass_apps = glass.apps;
+    desktop.glass_apps_active_only = glass.apps_active_only;
     let bend = Bend::outward_if(glass.refraction_outward);
     desktop.shell_optics = Optics {
         clarity: glass.clarity,
@@ -876,5 +877,25 @@ mod tests {
                 ..crate::settings::WindowRule::default()
             }]
         );
+    }
+
+    #[test]
+    fn glass_apps_active_only_and_cascade_windows_defaults_follow_config() {
+        use meridian_config::groups::{Glass, Windows};
+
+        let defaults = read();
+        assert!(!defaults.glass_apps_active_only);
+        assert!(defaults.behaviour.cascade_windows);
+
+        let updated = read_configured(|config| {
+            config
+                .update(|glass: &mut Glass| glass.apps_active_only = true)
+                .expect("glass settings written");
+            config
+                .update(|windows: &mut Windows| windows.cascade_windows = false)
+                .expect("windows settings written");
+        });
+        assert!(updated.glass_apps_active_only);
+        assert!(!updated.behaviour.cascade_windows);
     }
 }

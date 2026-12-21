@@ -316,14 +316,17 @@ fn tagged_windows_of_one_app_keep_separate_sizes_across_restarts() {
     );
 
     let (_inspector, inspector) = open_next(&reloaded, kept().tagged("inspector"), &[main.id]);
-    assert_eq!(frame(&inspector), centred(&reloaded, (420, 310)));
+    assert_eq!((inspector.width, inspector.height), (420, 310));
+    assert_ne!((inspector.x, inspector.y), (80, 60));
 
     let (_palette, palette) = open_next(
         &reloaded,
         kept().tagged("palette"),
         &[main.id, inspector.id],
     );
-    assert_eq!(frame(&palette), centred(&reloaded, (360, 280)));
+    assert_eq!((palette.width, palette.height), (360, 280));
+    assert_ne!((palette.x, palette.y), (80, 60));
+    assert_ne!((palette.x, palette.y), (inspector.x, inspector.y));
 }
 
 #[test]

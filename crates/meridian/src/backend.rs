@@ -127,6 +127,18 @@ impl Backend {
     /// When the first of what is kept for reuse, the GPU's spares and the
     /// backdrops of glass gone, is let go of.
     pub fn kept_until(&self) -> Option<Instant> {
+        self.kept_until_at(Instant::now())
+    }
+
+    fn outputs(&self) -> Vec<&Output> {
+        match self {
+            Self::Headless(headless) => headless.outputs().collect(),
+            Self::Nested(nested) => nested.outputs().collect(),
+            Self::Tty(tty) => tty.outputs().collect(),
+        }
+    }
+
+    pub(crate) fn kept_until_at(&self, now: Instant) -> Option<Instant> {
         let panes: Vec<&crate::render::glass::Panes> = match self {
             Self::Headless(headless) => headless.panes().collect(),
             Self::Nested(nested) => nested.panes().collect(),
@@ -135,7 +147,12 @@ impl Backend {
         panes
             .into_iter()
             .filter_map(crate::render::glass::Panes::spare_until)
-            .chain(self.gpu().renderer.spares_until())
+            .chain(
+                self.outputs()
+                    .into_iter()
+                    .filter_map(crate::render::wallpaper::kept_until),
+            )
+            .chain(self.gpu().kept_until(now))
             .min()
     }
 
@@ -149,7 +166,15 @@ impl Backend {
         for panes in panes {
             panes.let_go_of_spare(now);
         }
-        self.gpu().renderer.let_go_of_spares(now);
+        for output in self.outputs() {
+            crate::render::wallpaper::let_go_of_kept(output, now);
+        }
+        let gpu = self.gpu_mut();
+        gpu.cleanup_at(now);
+        if gpu.idle_for_drain(now) {
+            gpu.renderer.flush_idle();
+        }
+        gpu.renderer.let_go_of_spares(now);
     }
 
     /// Lets go of all that is kept for reuse, for memory that runs short.
@@ -162,7 +187,12 @@ impl Backend {
         for panes in panes {
             panes.let_go_of_spare_at_once();
         }
-        self.gpu().renderer.let_go_of_all_spares();
+        for output in self.outputs() {
+            crate::render::wallpaper::let_go_of_all_kept(output);
+        }
+        let gpu = self.gpu_mut();
+        gpu.renderer.flush_idle();
+        gpu.renderer.let_go_of_all_spares();
     }
 
     /// Immediately drops every cached glass backdrop across all outputs and

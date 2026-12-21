@@ -368,6 +368,15 @@ fn up_and_down_go_between_rows() {
         .open_window(Solid::new("wide", 0x80_8080).size(600, 250));
     overview.session.settle();
     overview.open();
+    let initial = overview.shown(None).selected.expect("a window selected");
+    let places = overview.shown(None).places;
+    let initial_place = overview.place(initial);
+    let has_above = places
+        .iter()
+        .any(|place| place.y + place.height < initial_place.y);
+    if !has_above {
+        overview.key("Down");
+    }
     let selected = overview.shown(None).selected.expect("a window selected");
     overview.key("Up");
     let above = overview.shown(None).selected.expect("a window selected");
@@ -1633,6 +1642,7 @@ fn a_click_where_windows_still_overlap_as_it_opens_chooses_the_front_one() {
     let overview = Overview::configured(|config| {
         config.desktop.animations.enabled = true;
         config.desktop.animations.speed = 0.1;
+        config.desktop.behaviour.cascade_windows = false;
     });
     // Just below blue, the one in front and selected, where red and green
     // still overlap.
@@ -2206,11 +2216,14 @@ fn three_fingers_across_take_the_workspaces_with_them_and_settle_on_one() {
     wait_until(|| !overview.active(), "the overview shut");
     overview.session.settle();
     let pixel = |x, y| overview.session.screenshot().pixel(x, y);
+    let blue = overview.window("blue");
+    let blue_mid_x = (blue.x + 960 - 528 + 40).min(940);
+    let blue_mid_y = blue.y + blue.height / 2;
     // Blue, on the second workspace, comes in from the right.
     swiping(&overview, -528.0, 0.0);
     assert_eq!(workspaces(&overview.session), (3, 1), "nothing settled yet");
     assert!(
-        close_to(pixel(720, 350), rgb(WINDOWS[2].1)),
+        close_to(pixel(blue_mid_x, blue_mid_y), rgb(WINDOWS[2].1)),
         "blue not coming"
     );
     assert!(
@@ -3471,4 +3484,161 @@ fn selecting_a_window_with_behind_window_sidebar_glass_in_overview_does_not_shif
             "{label} sidebar pixel shifted when selected in Overview: unselected={before:?}, selected={after:?}"
         );
     }
+}
+
+#[test]
+fn overview_keeps_live_behind_window_glass_while_open_and_after_close() {
+    let session = Session::configured(|config| {
+        config.desktop.animations.enabled = false;
+        config.desktop.glass = true;
+        config.desktop.look.dark = true;
+        config.desktop.look.wallpaper.primary = [0.90, 0.10, 0.10, 1.0];
+    });
+    let (_sidebar_win, sidebar_info) = open_behind_window_sidebar(&session);
+    session.settle();
+
+    let desktop_px = session
+        .screenshot()
+        .pixel(sidebar_info.x + 40, sidebar_info.y + 180);
+
+    session.request(Request::Overview(Some(Switch::On)));
+    wait_until(
+        || {
+            matches!(
+                session.request(Request::Overview(None)),
+                Response::Overview { active: true, .. }
+            )
+        },
+        "overview open",
+    );
+    session.settle();
+    let Response::Overview { places, .. } = session.request(Request::Overview(None)) else {
+        panic!("expected overview state");
+    };
+    let place = *places
+        .iter()
+        .find(|p| p.id == sidebar_info.id)
+        .expect("sidebar window place");
+    let overview_px = session
+        .screenshot()
+        .pixel(place.x + 30, place.y + place.height / 2);
+    // Contrast::Dark behind_window glass stays live over the red Overview desktop card
+    // instead of snapping to flat translucent tint over unblurred bright red.
+    assert!(
+        overview_px[0] <= desktop_px[0].saturating_add(8),
+        "overview sidebar should keep live Contrast::Dark behind_window glass: overview={overview_px:?} desktop={desktop_px:?}"
+    );
+
+    session.request(Request::Overview(Some(Switch::Off)));
+    wait_until(
+        || {
+            matches!(
+                session.request(Request::Overview(None)),
+                Response::Overview { active: false, .. }
+            )
+        },
+        "overview closed",
+    );
+    session.settle();
+    let restored_px = session
+        .screenshot()
+        .pixel(sidebar_info.x + 40, sidebar_info.y + 180);
+    assert!(
+        restored_px
+            .iter()
+            .zip(desktop_px)
+            .all(|(&a, b)| a.abs_diff(b) <= 2),
+        "behind_window glass must stay intact after closing Overview: restored={restored_px:?} desktop={desktop_px:?}"
+    );
+}
+
+#[test]
+fn overview_title_pill_blurs_live_glass_during_enter_transition() {
+    let dir = tempfile::tempdir().unwrap();
+    let wall = dir.path().join("split.png");
+    support::write_png(&wall, 960, 600, |x, _| {
+        if x < 480 {
+            [0xFF, 0x10, 0x10, 0xFF]
+        } else {
+            [0x10, 0x10, 0xFF, 0xFF]
+        }
+    });
+    let session = Session::configured(|config| {
+        config.output_size = Some(meridian::geometry::Size::from((960, 600)));
+        config.desktop.glass = true;
+        config.desktop.look.dark = true;
+        config.desktop.look.wallpaper.picture = format!("file://{}", wall.display());
+        config.desktop.look.wallpaper.dark_picture = format!("file://{}", wall.display());
+    });
+    let (_client, window) =
+        session.open_window(Solid::new("A                  B", 0x20_8020).size(360, 220));
+    session.settle();
+
+    // Hold Overview halfway open via 3-finger swipe so progress ~= 0.5 and !open_still.
+    session.request(Request::Pointer(PointerAction::SwipeBegin { fingers: 3 }));
+    session.request(Request::Pointer(PointerAction::SwipeBy {
+        dx: 0.0,
+        dy: -150.0,
+    }));
+    wait_until(
+        || {
+            matches!(
+                session.request(Request::Overview(None)),
+                Response::Overview { active: true, .. }
+            )
+        },
+        "overview entered mid-swipe",
+    );
+    let Response::Overview { places, .. } = session.request(Request::Overview(None)) else {
+        panic!("expected overview state");
+    };
+    let place = *places
+        .iter()
+        .find(|p| p.id == window.id)
+        .expect("window place");
+    let shot = session.screenshot();
+    // Title pill sits centered under the card, straddling the x = 480 red/blue seam
+    // with empty space between 'A' and 'B' so (476, pill_y) samples bare pill fill + glass.
+    let pill_y = place.y + place.height + 24;
+    let pill_px = shot.pixel(476, pill_y);
+    let unblurred_px = shot.pixel(476, 560);
+    session.request(Request::Pointer(PointerAction::SwipeEnd {
+        cancelled: false,
+    }));
+    assert!(
+        pill_px[1] < 80,
+        "sampled a white glyph instead of bare title pill at (476, {pill_y}): {pill_px:?}"
+    );
+    assert!(
+        pill_px[2] >= unblurred_px[2].saturating_add(16),
+        "mid-enter Overview title pill must render live blurred glass across seam (not flat transition fill): pill={pill_px:?}, unblurred={unblurred_px:?}"
+    );
+
+    // Settle Overview open, then swipe halfway shut (active == true, !open_still)
+    // and verify the fading title pill keeps live blurred glass on exit too.
+    session.request(Request::Overview(Some(Switch::On)));
+    wait_until(
+        || {
+            matches!(
+                session.request(Request::Overview(None)),
+                Response::Overview { active: true, .. }
+            )
+        },
+        "overview settled open",
+    );
+    session.settle();
+    session.request(Request::Pointer(PointerAction::SwipeBegin { fingers: 3 }));
+    session.request(Request::Pointer(PointerAction::SwipeBy {
+        dx: 0.0,
+        dy: 150.0,
+    }));
+    let exit_shot = session.screenshot();
+    let exit_pill_px = exit_shot.pixel(476, pill_y);
+    session.request(Request::Pointer(PointerAction::SwipeEnd {
+        cancelled: false,
+    }));
+    assert!(
+        exit_pill_px[1] < 80 && exit_pill_px[2] >= unblurred_px[2].saturating_add(16),
+        "mid-exit Overview title pill must keep live blurred glass across seam: exit_pill={exit_pill_px:?}, unblurred={unblurred_px:?}"
+    );
 }

@@ -11,9 +11,6 @@ use crate::geometry::{Logical, Point, Rectangle};
 
 const DOCKED: f64 = 0.2;
 const DIALOG_ZOOM: f64 = 0.95;
-// Settles in 120 ms at 1x animation speed so behind_window glass glides smoothly
-// from solid to frosted as soon as an unminimized window resumes live rendering.
-const UNMINIMIZE_GLASS_SPRING: Spring = Spring::new(0.08);
 
 /// Where and how a window shows.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -169,8 +166,6 @@ pub struct Motion {
     shifting: Option<AnimatedRect>,
     calm: bool,
     spring: Spring,
-    glass_fade: Option<Animated>,
-    speed: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -179,32 +174,11 @@ struct Carried {
     drift: Animated,
 }
 
-fn unminimize_glass_fade(
-    kind: Kind,
-    along: Animated,
-    start: Instant,
-    speed: f64,
-) -> Option<Animated> {
-    let fade_start = match kind {
-        Kind::Unbend => along.ends(),
-        Kind::Restore => start,
-        _ => return None,
-    };
-    Some(Animated::let_go(
-        0.0,
-        0.0,
-        1.0,
-        UNMINIMIZE_GLASS_SPRING.at_speed(speed),
-        fade_start,
-    ))
-}
-
 impl Motion {
     /// Plays at `speed` times the usual pace.
     pub fn new(kind: Kind, from: Pose, to: Option<Pose>, start: Instant, speed: f64) -> Self {
         let spring = kind.spring().at_speed(speed);
         let along = Animated::let_go(0.0, 0.0, 1.0, spring, start);
-        let glass_fade = unminimize_glass_fade(kind, along, start, speed);
         Self {
             kind,
             from,
@@ -214,8 +188,6 @@ impl Motion {
             shifting: None,
             calm: false,
             spring,
-            glass_fade,
-            speed,
         }
     }
 
@@ -224,9 +196,6 @@ impl Motion {
     #[must_use]
     pub fn calmed(mut self, reduced: bool) -> Self {
         self.calm = reduced;
-        if reduced {
-            self.glass_fade = None;
-        }
         self
     }
 
@@ -255,13 +224,6 @@ impl Motion {
         self.along.done(now)
             && self.carried.is_none_or(|carried| carried.drift.done(now))
             && self.shifting.is_none_or(|shifting| shifting.done(now))
-            && self.glass_fade.is_none_or(|fade| fade.done(now))
-    }
-
-    /// Whether an unminimize bend has already handed off to live rendering and
-    /// only its `behind_window` glass fade-in tail remains.
-    pub fn in_unbend_glass_tail(&self, now: Instant) -> bool {
-        self.kind == Kind::Unbend && self.along.done(now) && !self.done(now)
     }
 
     /// Ends somewhere else, the end moving over to it on `spring`, so that
@@ -305,16 +267,12 @@ impl Motion {
             self.spring,
             now,
         );
-        let glass_fade = (!self.calm)
-            .then(|| unminimize_glass_fade(kind, along, now, self.speed))
-            .flatten();
         *self = Self {
             kind,
             from,
             to,
             along,
             shifting: None,
-            glass_fade,
             ..*self
         };
         true
@@ -336,16 +294,6 @@ impl Motion {
             Kind::Bend => Some(along),
             Kind::Unbend if !self.along.done(now) => Some(1.0 - along),
             _ => None,
-        }
-    }
-
-    /// Opacity multiplier in `0.0..=1.0` for `behind_window` glass panes while
-    /// an unminimized window fades smoothly from solid back to live desktop
-    /// glass.
-    pub fn behind_window_opacity(&self, now: Instant) -> f32 {
-        match self.glass_fade {
-            Some(fade) if !self.calm => fade.value(now).clamp(0.0, 1.0) as f32,
-            _ => 1.0,
         }
     }
 
@@ -751,71 +699,25 @@ mod tests {
     }
 
     #[test]
-    fn unbend_hands_off_to_live_and_fades_behind_window_over_120ms() {
+    fn unbend_completes_at_handoff_and_turn_back_reverses_mid_flight() {
         let start = Instant::now();
         let here = pose(100, 100, 500, 360);
         let icon = here.iconified(Rectangle::new((500, 760).into(), (40, 40).into()));
         let mut motion = Motion::new(Kind::Unbend, icon, None, start, 1.0);
         let handoff = motion.along.ends();
 
-        // While bending, Lamp owns rendering and behind_window opacity stays 0.
         assert!(motion.bent(start).is_some());
-        assert!(!motion.in_unbend_glass_tail(start));
-        assert_eq!(motion.behind_window_opacity(start), 0.0);
-
-        // At handoff, Lamp stops immediately so live rendering takes over at rest
-        // while behind_window fades smoothly from 0 -> 1 over 120 ms.
+        assert!(!motion.done(start));
         assert!(motion.bent(handoff).is_none());
-        assert!(motion.in_unbend_glass_tail(handoff));
         assert_eq!(motion.pose(handoff, here), here);
-        assert!(!motion.done(handoff));
-        assert_eq!(motion.behind_window_opacity(handoff), 0.0);
+        assert!(motion.done(handoff));
+        assert!(!motion.turn_back(here, handoff));
 
-        let mid = after(handoff, 40);
-        assert!(motion.in_unbend_glass_tail(mid));
-        let mid_opacity = motion.behind_window_opacity(mid);
-        assert!(
-            (0.5..0.95).contains(&mid_opacity),
-            "expected smooth ease-out mid-fade opacity, got {mid_opacity}"
-        );
-        assert!(!motion.done(mid));
-
-        // After unbend finishes, turn_back refuses so re-minimize starts fresh.
-        assert!(!motion.turn_back(here, mid));
-
-        let finished = after(handoff, 120);
-        assert!(motion.done(finished));
-        assert!(!motion.in_unbend_glass_tail(finished));
-        assert_eq!(motion.behind_window_opacity(finished), 1.0);
-    }
-
-    #[test]
-    fn restore_fades_behind_window_immediately_and_turn_back_tracks_direction() {
-        let start = Instant::now();
-        let here = pose(0, 0, 400, 300);
-        let icon = here.iconified(Rectangle::new((500, 760).into(), (40, 40).into()));
-
-        let restore = Motion::new(Kind::Restore, icon, None, start, 1.0);
-        assert_eq!(restore.behind_window_opacity(start), 0.0);
-        let mid = restore.behind_window_opacity(after(start, 40));
-        assert!((0.5..0.95).contains(&mid), "got {mid}");
-        assert_eq!(restore.behind_window_opacity(after(start, 120)), 1.0);
-
-        let calm_restore = Motion::new(Kind::Restore, icon, None, start, 1.0).calmed(true);
-        assert_eq!(calm_restore.behind_window_opacity(start), 1.0);
-
-        // Reversing Bend -> Unbend attaches glass fade; reversing back clears it.
         let mut bend = Motion::new(Kind::Bend, here, Some(icon), start, 1.0);
-        assert_eq!(bend.behind_window_opacity(start), 1.0);
         let turned = after(start, 120);
         assert!(bend.turn_back(here, turned));
         assert_eq!(bend.kind, Kind::Unbend);
-        let handoff = bend.along.ends();
-        assert!(!bend.done(handoff));
-        assert_eq!(bend.behind_window_opacity(handoff), 0.0);
-        assert!(bend.done(after(handoff, 120)));
         assert!(bend.turn_back(here, after(turned, 20)));
         assert_eq!(bend.kind, Kind::Bend);
-        assert_eq!(bend.behind_window_opacity(after(turned, 20)), 1.0);
     }
 }
