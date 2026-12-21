@@ -863,7 +863,7 @@ fn night_light_group(ui: &Ui) -> View<Shown> {
     let temperatures = groups::Displays::NIGHT_LIGHT_TEMPERATURES;
     // Warmer to the right.
     rows.push(
-        config::scale::<groups::Displays, _>(
+        config::live_scale::<groups::Displays, _>(
             ui,
             |displays| &mut displays.night_light_temperature,
             "night-light-temperature",
@@ -886,7 +886,7 @@ fn night_light_hour(
     on: bool,
 ) -> View<Shown> {
     let set = *field(&mut config::get::<groups::Displays>());
-    let locked = config::locked::<groups::Displays>(|displays| {
+    let locked = config::locked::<groups::Displays>(key, |displays| {
         *field(displays) = (set + 1) % (groups::Displays::LAST_HOUR + 1);
     });
     let picker = hour_picker(set, move |hour| {

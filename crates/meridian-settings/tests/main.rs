@@ -496,6 +496,7 @@ fn the_window_s_buttons_follow_the_session_button_layout() {
     let settings = Settings::start(
         Session::builder()
             .size(1600, 900)
+            .config::<groups::Appearance>(|appearance| appearance.colored_window_buttons = true)
             .config::<groups::Windows>(|windows| ":".clone_into(&mut windows.button_layout)),
     );
     let close_shows = || {

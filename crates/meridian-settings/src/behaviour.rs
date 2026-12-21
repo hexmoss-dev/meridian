@@ -6,9 +6,7 @@
 use std::collections::HashMap;
 
 use meridian_locale::tr;
-use meridian_toolkit::{
-    Sender, View, Widget, WidgetInput, WidgetLook, list_row, sections, style::DISABLED, switch_row,
-};
+use meridian_toolkit::{Sender, View, Widget, WidgetInput, list_row, sections, switch_row};
 use serde::Deserialize;
 use zbus::{proxy::MethodFlags, zvariant::OwnedValue};
 
@@ -291,11 +289,7 @@ impl Behaviour {
             tr!("icons-in-the-overview"),
             tr!("the-desktops-icons-stay-on-the-workspaces"),
         );
-        let overview_icons = if icons {
-            overview_icons
-        } else {
-            overview_icons.enabled(false).opacity(DISABLED)
-        };
+        let overview_icons = overview_icons.enabled(icons);
         group(
             tr!("desktop"),
             "",

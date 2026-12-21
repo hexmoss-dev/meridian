@@ -6,20 +6,20 @@ use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use meridian_modem::Modem;
 use meridian_pages::{Availability, Needs, Probe};
 use meridian_toolkit::{
     Align, Answer, App, Axis, Body, Context, Display, Insets, Keystroke, Keysym, Modifiers, Placed,
-    Role, Scroll, Secret, Sender, View, Widget, WidgetAccess, WidgetInput, WidgetLayout,
+    Role, Scroll, Secret, Sender, Timer, View, Widget, WidgetAccess, WidgetInput, WidgetLayout,
     WidgetLook, alert, column, empty, empty_state, label, overlay, paint, password_entry, scroll,
     search_entry, sidebar, sidebar_item, sidebar_title, surface::Output, toast,
 };
 
 use crate::{
-    about, appearance, applet_sources, applets, autostart, behaviour, bluetooth,
+    about, appearance, applet_sources, applets, autostart, behaviour, bluetooth, config,
     connection_details, control_center, date_time, default_apps, displays, dock, edge_style, fonts,
     keyboard, mobile_network, mouse, multitasking, network, notifications, panel, power, privacy,
     screen_time, search, shortcuts, sound, streaming, themes, users, wifi, window_rules,
@@ -547,6 +547,16 @@ pub enum Message {
     Refresh,
     /// A slider over a settings file's number held at a value, or let go.
     Sliding(&'static str, Option<f64>),
+    /// A live visual slider moved while held or let go; commits on pace and on release.
+    LiveSlide {
+        key: &'static str,
+        share: f64,
+        value: f64,
+        held: bool,
+        commit: Rc<dyn Fn(f64)>,
+    },
+    /// Flush deferred live visual slider commits once their pace window elapses.
+    FlushLiveSliders,
     Open(String),
     Dismiss,
     Draft(String, String),
@@ -659,6 +669,8 @@ pub struct Settings {
     asked_secret: Secret,
     toast: Option<(u64, Rc<Toast>)>,
     toasts: u64,
+    live_sliders: config::LiveSliders,
+    live_flush: Option<Timer>,
     search: String,
     search_focused: bool,
     narrow: Cell<bool>,
@@ -701,6 +713,8 @@ impl Settings {
             asked_secret: Secret::default(),
             toast: None,
             toasts: 0,
+            live_sliders: crate::config::LiveSliders::default(),
+            live_flush: None,
             search: String::new(),
             search_focused: false,
             narrow: Cell::new(false),
@@ -1135,6 +1149,48 @@ impl Settings {
         }
     }
 
+    fn set_sliding(&mut self, key: &'static str, value: Option<f64>) -> bool {
+        let next = value.map(|value| (key, value));
+        let same = match (self.ui.sliding, next) {
+            (Some((held, prev)), Some((now, cur))) => {
+                held == now && prev.to_bits() == cur.to_bits()
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return false;
+        }
+        self.ui.sliding = next;
+        true
+    }
+
+    fn live_slide(
+        &mut self,
+        key: &'static str,
+        share: f64,
+        value: f64,
+        held: bool,
+        commit: Rc<dyn Fn(f64)>,
+    ) -> bool {
+        let changed = self.set_sliding(key, held.then_some(value));
+        if let Some(after) =
+            self.live_sliders
+                .submit(key, share, value, held, commit, Instant::now())
+            && self.live_flush.is_none()
+        {
+            self.live_flush = Some(self.sender.after(after, Message::FlushLiveSliders));
+        }
+        changed || !held
+    }
+
+    fn flush_live_sliders(&mut self) {
+        self.live_flush = None;
+        if let Some(after) = self.live_sliders.flush_due(Instant::now()) {
+            self.live_flush = Some(self.sender.after(after, Message::FlushLiveSliders));
+        }
+    }
+
     fn active_page_name(&self) -> Option<&'static str> {
         in_order().nth(self.shown).map(|entry| entry.name)
     }
@@ -1203,6 +1259,18 @@ impl App for Settings {
                 self.update(Message::Availability(availability));
                 true
             }
+            Message::Sliding(key, value) => self.set_sliding(key, value),
+            Message::LiveSlide {
+                key,
+                share,
+                value,
+                held,
+                commit,
+            } => self.live_slide(key, share, value, held, commit),
+            Message::FlushLiveSliders => {
+                self.flush_live_sliders();
+                false
+            }
             Message::Both(messages) => {
                 let mut changed = false;
                 for message in messages.iter() {
@@ -1247,7 +1315,19 @@ impl App for Settings {
                 }
                 self.sender.close();
             }
-            Message::Sliding(key, value) => self.ui.sliding = value.map(|value| (key, value)),
+            Message::Sliding(key, value) => {
+                let _ = self.set_sliding(key, value);
+            }
+            Message::LiveSlide {
+                key,
+                share,
+                value,
+                held,
+                commit,
+            } => {
+                let _ = self.live_slide(key, share, value, held, commit);
+            }
+            Message::FlushLiveSliders => self.flush_live_sliders(),
             Message::Expand(id, open) => {
                 if open {
                     self.ui.expanded.insert(id);
@@ -1510,6 +1590,8 @@ mod tests {
                     asked_secret: super::Secret::default(),
                     toast: None,
                     toasts: 0,
+                    live_sliders: crate::config::LiveSliders::default(),
+                    live_flush: None,
                     search: String::new(),
                     search_focused: false,
                     narrow: Cell::new(false),
@@ -1561,6 +1643,8 @@ mod tests {
             asked_secret: super::Secret::default(),
             toast: None,
             toasts: 0,
+            live_sliders: crate::config::LiveSliders::default(),
+            live_flush: None,
             search: String::new(),
             search_focused: false,
             narrow: std::cell::Cell::new(false),
@@ -1577,6 +1661,8 @@ mod tests {
             asked_secret: super::Secret::default(),
             toast: None,
             toasts: 0,
+            live_sliders: crate::config::LiveSliders::default(),
+            live_flush: None,
             search: String::new(),
             search_focused: false,
             narrow: std::cell::Cell::new(false),
@@ -1957,5 +2043,57 @@ mod tests {
         let mut direct = super::Settings::with_local_probe(app.sender(), None, wired_probe);
         assert_eq!(direct.availability, expected);
         assert!(!direct.update_changed(super::Message::Availability(expected)));
+    }
+
+    #[test]
+    fn sliding_deduplicates_identical_values_and_live_slide_paces_commits() {
+        use std::{cell::RefCell, rc::Rc};
+
+        use meridian_toolkit::App;
+
+        let app = meridian_toolkit::testing::AppDriver::with_size(1200.0, 900.0, |sender| {
+            super::Settings::new(sender, None)
+        });
+        let mut settings = super::Settings::new(app.sender(), None);
+
+        assert!(settings.update_changed(super::Message::Sliding("speed", Some(1.25))));
+        assert!(!settings.update_changed(super::Message::Sliding("speed", Some(1.25))));
+        assert!(settings.update_changed(super::Message::Sliding("speed", Some(1.5))));
+        assert!(settings.update_changed(super::Message::Sliding("speed", None)));
+        assert!(!settings.update_changed(super::Message::Sliding("speed", None)));
+
+        let committed: Rc<RefCell<Vec<f64>>> = Rc::default();
+        let log = Rc::clone(&committed);
+        let commit: Rc<dyn Fn(f64)> = Rc::new(move |value| log.borrow_mut().push(value));
+
+        assert!(settings.update_changed(super::Message::LiveSlide {
+            key: "glass-clarity",
+            share: 0.2,
+            value: 0.2,
+            held: true,
+            commit: Rc::clone(&commit),
+        }));
+        assert_eq!(*committed.borrow(), vec![0.2]);
+
+        // Duplicate held tick skips both view rebuild and commit.
+        assert!(!settings.update_changed(super::Message::LiveSlide {
+            key: "glass-clarity",
+            share: 0.2,
+            value: 0.2,
+            held: true,
+            commit: Rc::clone(&commit),
+        }));
+        assert_eq!(*committed.borrow(), vec![0.2]);
+
+        // Release at a new value clears sliding state and flushes immediately.
+        assert!(settings.update_changed(super::Message::LiveSlide {
+            key: "glass-clarity",
+            share: 0.8,
+            value: 0.8,
+            held: false,
+            commit,
+        }));
+        assert_eq!(settings.ui.sliding("glass-clarity"), None);
+        assert_eq!(*committed.borrow(), vec![0.2, 0.8]);
     }
 }

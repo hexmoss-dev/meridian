@@ -9,8 +9,8 @@ use std::{cell::Cell, collections::HashMap, rc::Rc};
 use futures_util::StreamExt;
 use meridian_config::groups::Privacy as Kept;
 use meridian_toolkit::{
-    Answer, Sender, View, Widget, WidgetInput, WidgetLook, alert, card_list, desktop_icon, icon,
-    list_row, section, sections, style::DISABLED,
+    Answer, Sender, View, Widget, WidgetInput, alert, card_list, desktop_icon, icon, list_row,
+    section, sections,
 };
 
 use crate::{
@@ -292,11 +292,7 @@ impl Page for Privacy {
             delays,
             lock_delay,
         );
-        lock.push(if config::get::<Kept>().automatic_screen_lock {
-            delay
-        } else {
-            delay.enabled(false).opacity(DISABLED)
-        });
+        lock.push(delay.enabled(config::get::<Kept>().automatic_screen_lock));
         lock.push(config::switch::<Kept>(
             |kept| &mut kept.lock_on_switch_away,
             "lock-on-switch-away",

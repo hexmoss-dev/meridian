@@ -18,7 +18,7 @@ use meridian_toolkit::{
     canvas::Point,
     color_chooser, color_of, column, combo_row, empty, expander_row, hex, icon, label, list_row,
     overlay, paint, parse_hex, picture, row, section, sections, slider, spin_button,
-    style::{Choices, DISABLED, Scheme, Style},
+    style::{Choices, Scheme, Style},
     toolbar_height,
 };
 
@@ -458,8 +458,10 @@ impl Appearance {
         overlay(layers).clip().into()
     }
 
-    fn style_group(&self) -> View<Shown> {
+    fn style_group(&self, ui: &Ui) -> View<Shown> {
         let appearance = config::get::<groups::Appearance>();
+        let surfaces = config::get::<groups::Surfaces>();
+        let surface_tint = preview_surface_tint(&surfaces, ui.sliding("surface-tint-strength"));
         let dark_in_use = appearance.style == groups::Style::Dark;
         let (light, dark) = Self::set();
         let fill = parse_hex(&config::get::<groups::Wallpaper>().color).map(color_of);
@@ -475,15 +477,18 @@ impl Appearance {
             let style = Style::new(Choices {
                 scheme: if is_dark { Scheme::Dark } else { Scheme::Light },
                 accent,
+                surface_tint,
                 ..Choices::default()
             });
             let window = column![
                 empty()
                     .min_size(0.0, WINDOW_HEADER)
-                    .background(style.sidebar.background),
+                    .background(style.sidebar.background)
+                    .key(("style-preview-header", is_dark)),
                 empty()
                     .min_size(0.0, WINDOW.1 - WINDOW_HEADER)
-                    .background(style.dialog.background),
+                    .background(style.dialog.background)
+                    .key(("style-preview-body", is_dark)),
             ]
             .min_size(WINDOW.0, 0.0)
             .radius(6.0)
@@ -567,7 +572,7 @@ impl Appearance {
                 tr!("tint-surfaces"),
                 tr!("windows-sidebars-cards-and-menus-lean"),
             ),
-            config::scale::<groups::Surfaces, _>(
+            config::live_scale::<groups::Surfaces, _>(
                 ui,
                 |surfaces| &mut surfaces.tint_strength,
                 "surface-tint-strength",
@@ -575,8 +580,7 @@ impl Appearance {
                 tr!("from-just-seen-to-slight"),
                 (0.0, 1.0),
             )
-            .enabled(surfaces.tint)
-            .opacity(if surfaces.tint { 1.0 } else { DISABLED }),
+            .enabled(surfaces.tint),
             config::switch::<groups::Surfaces>(
                 |surfaces| &mut surfaces.shadows,
                 "surface-shadows",
@@ -831,11 +835,7 @@ impl Appearance {
             "",
             placements,
         );
-        let position = if light.is_empty() {
-            position.enabled(false).opacity(DISABLED)
-        } else {
-            position
-        };
+        let position = position.enabled(!light.is_empty());
         let color = parse_hex(&wallpaper.color);
         let swatch = empty()
             .min_size(SWATCH, SWATCH)
@@ -903,37 +903,44 @@ impl Appearance {
         )
     }
 
-    fn corners_group() -> View<Shown> {
+    fn corners_group(ui: &Ui) -> View<Shown> {
         const SIZE: &str = "corner-size";
         let corners = config::get::<groups::Appearance>().corners;
         let steps = groups::Corners::ALL;
         let last = steps.len() - 1;
-        let at = steps.iter().position(|&step| step == corners).unwrap_or(0);
+        let saved_at = steps.iter().position(|&step| step == corners).unwrap_or(0);
+        let at = ui
+            .sliding(SIZE)
+            .map_or(saved_at, |step| (step.round() as usize).min(last));
+        let shown = steps[at];
         let share = at as f32 / last as f32;
-        let name = match corners {
+        let name = match shown {
             groups::Corners::None => tr!("none"),
             groups::Corners::Small => tr!("small"),
             groups::Corners::Default => tr!("default"),
             groups::Corners::Large => tr!("large"),
             groups::Corners::Largest => tr!("largest"),
         };
-        let other = steps[usize::from(at == 0)];
-        let locked = config::locked::<groups::Appearance>(|appearance| appearance.corners = other);
+        let other = steps[usize::from(saved_at == 0)];
+        let locked =
+            config::locked::<groups::Appearance>(SIZE, |appearance| appearance.corners = other);
+        let commit: Rc<dyn Fn(f64)> = Rc::new(move |value| {
+            let step = steps[(value.round() as usize).min(last)];
+            config::change::<groups::Appearance>(move |appearance| appearance.corners = step);
+        });
         let rows = [
             list_row(tr!("corner-size"))
                 .in_form()
                 .subtitle(config::subtitle_of(locked, name))
-                .suffixes([slider(share, move |share, _| {
-                    // Written at each step while the slider is held, so the
-                    // desktop reshapes under the hand.
-                    let step =
-                        steps[((share.clamp(0.0, 1.0) * last as f32).round() as usize).min(last)];
-                    if step == corners {
-                        Shown::Both(Rc::from([]))
-                    } else {
-                        config::changing::<groups::Appearance>(move |appearance| {
-                            appearance.corners = step;
-                        })
+                .suffixes([slider(share, move |share, held| {
+                    let step_index =
+                        ((share.clamp(0.0, 1.0) * last as f32).round() as usize).min(last);
+                    Shown::LiveSlide {
+                        key: SIZE,
+                        share: step_index as f64 / last as f64,
+                        value: step_index as f64,
+                        held,
+                        commit: Rc::clone(&commit),
                     }
                 })])
                 .key(SIZE)
@@ -982,13 +989,6 @@ impl Appearance {
     }
 
     fn app_glass_rows(ui: &Ui, glass: &groups::Glass) -> Vec<View<Shown>> {
-        let dimmed = |row: View<Shown>, on: bool| {
-            if on {
-                row
-            } else {
-                row.enabled(false).opacity(DISABLED)
-            }
-        };
         vec![
             config::switch::<groups::Glass>(
                 |glass| &mut glass.apps,
@@ -996,39 +996,28 @@ impl Appearance {
                 tr!("app-glass"),
                 tr!("floating-controls-and-overlays-in-apps-use-glass"),
             ),
-            dimmed(
-                config::scale::<groups::Glass, _>(
-                    ui,
-                    |glass| &mut glass.apps_clarity,
-                    "glass-apps-clarity",
-                    tr!("app-clarity"),
-                    tr!("from-frosted-to-as-clear-as"),
-                    (0.0, 1.0),
-                ),
-                glass.apps,
-            ),
-            dimmed(
-                config::scale::<groups::Glass, _>(
-                    ui,
-                    |glass| &mut glass.apps_refraction,
-                    "glass-apps-refraction",
-                    tr!("app-refraction"),
-                    tr!("how-far-the-edges-of-glass"),
-                    (0.0, 1.0),
-                ),
-                glass.apps,
-            ),
+            config::live_scale::<groups::Glass, _>(
+                ui,
+                |glass| &mut glass.apps_clarity,
+                "glass-apps-clarity",
+                tr!("app-clarity"),
+                tr!("from-frosted-to-as-clear-as"),
+                (0.0, 1.0),
+            )
+            .enabled(glass.apps),
+            config::live_scale::<groups::Glass, _>(
+                ui,
+                |glass| &mut glass.apps_refraction,
+                "glass-apps-refraction",
+                tr!("app-refraction"),
+                tr!("how-far-the-edges-of-glass"),
+                (0.0, 1.0),
+            )
+            .enabled(glass.apps),
         ]
     }
 
     fn shell_group_for(ui: &Ui, glass: &groups::Glass) -> View<Shown> {
-        let dimmed = |row: View<Shown>, on: bool| {
-            if on {
-                row
-            } else {
-                row.enabled(false).opacity(DISABLED)
-            }
-        };
         let mut rows = vec![config::switch::<groups::Glass>(
             |glass| &mut glass.enabled,
             "glass",
@@ -1038,58 +1027,50 @@ impl Appearance {
         if glass.enabled {
             rows.extend(Self::app_glass_rows(ui, glass));
         }
+        let refraction_active = glass.enabled
+            && (glass.refraction > 0.0 || (glass.apps && glass.apps_refraction > 0.0));
         rows.extend([
-            dimmed(
-                config::scale::<groups::Glass, _>(
-                    ui,
-                    |glass| &mut glass.clarity,
-                    "glass-clarity",
-                    tr!("clarity"),
-                    tr!("from-frosted-to-as-clear-as"),
-                    (0.0, 1.0),
-                ),
-                glass.enabled,
-            ),
-            dimmed(
-                config::scale::<groups::Glass, _>(
-                    ui,
-                    |glass| &mut glass.refraction,
-                    "glass-refraction",
-                    tr!("refraction"),
-                    tr!("how-far-the-edges-of-glass"),
-                    (0.0, 1.0),
-                ),
-                glass.enabled,
-            ),
-            dimmed(
-                config::switch::<groups::Glass>(
-                    |glass| &mut glass.refraction_outward,
-                    "glass-refraction-outward",
-                    tr!("bend-outward"),
-                    tr!("the-edges-show-what-lies-just"),
-                ),
-                glass.enabled && glass.refraction > 0.0,
-            ),
-            dimmed(
-                config::switch::<groups::Glass>(
-                    |glass| &mut glass.tint,
-                    "glass-tint",
-                    tr!("tint-with-accent"),
-                    tr!("glass-leans-slightly-to-the-accent"),
-                ),
-                glass.enabled,
-            ),
-            dimmed(
-                config::scale::<groups::Glass, _>(
-                    ui,
-                    |glass| &mut glass.tint_strength,
-                    "glass-tint-strength",
-                    tr!("tint-strength"),
-                    tr!("from-just-seen-to-slight"),
-                    (0.0, 1.0),
-                ),
-                glass.enabled && glass.tint,
-            ),
+            config::live_scale::<groups::Glass, _>(
+                ui,
+                |glass| &mut glass.clarity,
+                "glass-clarity",
+                tr!("clarity"),
+                tr!("from-frosted-to-as-clear-as"),
+                (0.0, 1.0),
+            )
+            .enabled(glass.enabled),
+            config::live_scale::<groups::Glass, _>(
+                ui,
+                |glass| &mut glass.refraction,
+                "glass-refraction",
+                tr!("refraction"),
+                tr!("how-far-the-edges-of-glass"),
+                (0.0, 1.0),
+            )
+            .enabled(glass.enabled),
+            config::switch::<groups::Glass>(
+                |glass| &mut glass.refraction_outward,
+                "glass-refraction-outward",
+                tr!("bend-outward"),
+                tr!("the-edges-show-what-lies-just"),
+            )
+            .enabled(refraction_active),
+            config::switch::<groups::Glass>(
+                |glass| &mut glass.tint,
+                "glass-tint",
+                tr!("tint-with-accent"),
+                tr!("glass-leans-slightly-to-the-accent"),
+            )
+            .enabled(glass.enabled),
+            config::live_scale::<groups::Glass, _>(
+                ui,
+                |glass| &mut glass.tint_strength,
+                "glass-tint-strength",
+                tr!("tint-strength"),
+                tr!("from-just-seen-to-slight"),
+                (0.0, 1.0),
+            )
+            .enabled(glass.enabled && glass.tint),
             config::switch::<groups::Appearance>(
                 |appearance| &mut appearance.shell_dark,
                 "shell-dark",
@@ -1115,7 +1096,7 @@ impl Appearance {
         } else {
             usize::from(layout.contains("minimize"))
         };
-        let locked = config::locked::<groups::Windows>(|windows| {
+        let locked = config::locked::<groups::Windows>("button-layout", |windows| {
             windows.button_layout = if windows.button_layout == "close:" {
                 ":close".to_owned()
             } else {
@@ -1171,12 +1152,7 @@ impl Appearance {
             ]))
         };
         let colors = |others, title: String| {
-            let row = gradient_row(&borders, others, title);
-            if borders.default_colors {
-                row.enabled(false).opacity(DISABLED)
-            } else {
-                row
-            }
+            gradient_row(&borders, others, title).enabled(!borders.default_colors)
         };
         let (least, most) = groups::WindowBorders::WIDTH.into_inner();
         expander_row(
@@ -1207,18 +1183,19 @@ impl Appearance {
 
     fn motion_group(ui: &Ui) -> View<Shown> {
         let motion = config::get::<groups::Motion>();
-        let dimmed = |row: View<Shown>| {
-            if motion.animations {
-                row
-            } else {
-                row.enabled(false).opacity(DISABLED)
-            }
-        };
+        let dimmed = |row: View<Shown>| row.enabled(motion.animations);
         // On a scale of doublings: half the usual speed at one end, twice
         // it at the other, and the usual in the middle.
         let speed = ui.sliding(SPEED).unwrap_or(motion.speed);
         let doublings = speed.max(0.01).log2();
         let share = f64::midpoint(doublings, 1.0).clamp(0.0, 1.0) as f32;
+        let speed_locked = config::locked::<groups::Motion>(SPEED, |motion| {
+            motion.speed = if (motion.speed - 1.0).abs() < 0.01 {
+                2.0
+            } else {
+                1.0
+            };
+        });
         let rows = [
             config::switch::<groups::Motion>(
                 |motion| &mut motion.animations,
@@ -1226,27 +1203,29 @@ impl Appearance {
                 tr!("animations"),
                 tr!("windows-open-close-and-change-size"),
             ),
-            dimmed(
-                list_row(tr!("animation-speed"))
-                    .in_form()
-                    .subtitle(tr!("from-half-as-fast-to-twice"))
-                    .suffixes([slider(share, |share, held| {
-                        let speed = 2_f64.powf(f64::from(share) * 2.0 - 1.0);
-                        let speed = (speed * 100.0).round() / 100.0;
-                        if held {
-                            Shown::Sliding(SPEED, Some(speed))
-                        } else {
-                            Shown::Both(Rc::from([
-                                Shown::Sliding(SPEED, None),
-                                config::changing::<groups::Motion>(move |motion| {
-                                    motion.speed = speed;
-                                }),
-                            ]))
-                        }
-                    })])
-                    .key(SPEED)
-                    .into(),
-            ),
+            list_row(tr!("animation-speed"))
+                .in_form()
+                .subtitle(config::subtitle_of(
+                    speed_locked,
+                    tr!("from-half-as-fast-to-twice"),
+                ))
+                .suffixes([slider(share, |share, held| {
+                    let speed = 2_f64.powf(f64::from(share) * 2.0 - 1.0);
+                    let speed = (speed * 100.0).round() / 100.0;
+                    if held {
+                        Shown::Sliding(SPEED, Some(speed))
+                    } else {
+                        Shown::Both(Rc::from([
+                            Shown::Sliding(SPEED, None),
+                            config::changing::<groups::Motion>(move |motion| {
+                                motion.speed = speed;
+                            }),
+                        ]))
+                    }
+                })])
+                .key(SPEED)
+                .enabled(motion.animations && !speed_locked)
+                .into(),
             dimmed(config::choices::<groups::Motion, _>(
                 |motion| &mut motion.minimize_effect,
                 "minimize-effect",
@@ -1418,11 +1397,11 @@ impl Page for Appearance {
 
     fn view(&self, ui: &Ui) -> View<Shown> {
         let parts: Vec<View<_>> = vec![
-            column![self.style_group(), Self::schedule_and_accent(ui)]
+            column![self.style_group(ui), Self::schedule_and_accent(ui)]
                 .spacing(12.0)
                 .key("style-section")
                 .into(),
-            Self::corners_group(),
+            Self::corners_group(ui),
             Self::layout_group(),
             self.background_groups(),
             Self::shell_group(ui),
@@ -1542,6 +1521,14 @@ fn outlined(view: View<Shown>, radius: f32, offset: f32, chosen: bool) -> View<S
         .into()
 }
 
+fn preview_surface_tint(surfaces: &groups::Surfaces, sliding_strength: Option<f64>) -> f32 {
+    if !surfaces.tint {
+        return 0.0;
+    }
+    let strength = sliding_strength.unwrap_or(surfaces.tint_strength);
+    meridian_accent::surface_tint(strength)
+}
+
 fn is_picture(path: &std::path::Path, mime: &meridian_desktop::mime::Database) -> bool {
     let name = path.file_name().map(|name| name.to_string_lossy());
     mime.guess(name.as_deref(), None).starts_with("image/")
@@ -1653,30 +1640,45 @@ mod tests {
         );
     }
 
+    struct GlassHarness {
+        glass: meridian_config::groups::Glass,
+        ui: crate::window::Ui,
+    }
+
+    impl meridian_toolkit::App for GlassHarness {
+        type Message = meridian_config::groups::Glass;
+
+        fn update(&mut self, glass: meridian_config::groups::Glass) {
+            self.glass = glass;
+        }
+
+        fn body(&self, _: &meridian_toolkit::Context) -> meridian_toolkit::Body<Self::Message> {
+            use meridian_toolkit::{Body, Page, Widget};
+            Body::page(Page::new(
+                super::Appearance::shell_group_for(&self.ui, &self.glass)
+                    .map(|_| meridian_config::groups::Glass::default()),
+            ))
+        }
+    }
+
+    fn focusable_names(app: &mut AppDriver<GlassHarness>) -> Vec<String> {
+        let mut seen = Vec::new();
+        for _ in 0..25 {
+            app.shortcut("Tab");
+            let Some(name) = app.focused() else {
+                break;
+            };
+            if seen.contains(&name) {
+                break;
+            }
+            seen.push(name);
+        }
+        seen
+    }
+
     #[test]
     fn glass_section_gates_app_glass_and_hides_translucent_sidebars() {
         use meridian_config::groups;
-        use meridian_toolkit::{App, Body, Context, Page, Widget};
-
-        struct GlassHarness {
-            glass: groups::Glass,
-            ui: crate::window::Ui,
-        }
-
-        impl App for GlassHarness {
-            type Message = groups::Glass;
-
-            fn update(&mut self, glass: groups::Glass) {
-                self.glass = glass;
-            }
-
-            fn body(&self, _: &Context) -> Body<Self::Message> {
-                Body::page(Page::new(
-                    super::Appearance::shell_group_for(&self.ui, &self.glass)
-                        .map(|_| groups::Glass::default()),
-                ))
-            }
-        }
 
         let mut app = AppDriver::new(|_| GlassHarness {
             glass: groups::Glass::default(),
@@ -1707,5 +1709,144 @@ mod tests {
         assert!(!app.shows("App Clarity"));
         assert!(!app.shows("App Refraction"));
         assert!(!app.shows("Translucent Sidebars"));
+    }
+
+    #[test]
+    fn bend_outward_stays_enabled_when_only_app_refraction_is_active() {
+        use meridian_config::groups;
+
+        let mut app = AppDriver::new(|_| GlassHarness {
+            glass: groups::Glass {
+                enabled: true,
+                refraction: 0.0,
+                apps: false,
+                apps_refraction: 0.5,
+                ..groups::Glass::default()
+            },
+            ui: crate::window::Ui::default(),
+        });
+        assert!(
+            !focusable_names(&mut app)
+                .iter()
+                .any(|n| n == "Bend Outward")
+        );
+
+        app.send(groups::Glass {
+            enabled: true,
+            refraction: 0.0,
+            apps: true,
+            apps_refraction: 0.5,
+            ..groups::Glass::default()
+        });
+        assert!(
+            focusable_names(&mut app)
+                .iter()
+                .any(|n| n == "Bend Outward"),
+            "Bend Outward must be enabled when App Glass refraction is active"
+        );
+
+        app.send(groups::Glass {
+            enabled: true,
+            refraction: 0.0,
+            apps: true,
+            apps_refraction: 0.0,
+            ..groups::Glass::default()
+        });
+        assert!(
+            !focusable_names(&mut app)
+                .iter()
+                .any(|n| n == "Bend Outward")
+        );
+    }
+
+    #[test]
+    fn default_glass_enables_app_controls_and_gates_tint_strength_until_opted_in() {
+        use meridian_config::groups;
+
+        let mut app = AppDriver::new(|_| GlassHarness {
+            glass: groups::Glass::default(),
+            ui: crate::window::Ui::default(),
+        });
+        let defaults = focusable_names(&mut app);
+        assert!(defaults.iter().any(|n| n == "App Clarity"));
+        assert!(defaults.iter().any(|n| n == "App Refraction"));
+        assert!(
+            !defaults.iter().any(|n| n == "Tint Strength"),
+            "Tint Strength must be disabled by default while glass.tint is false"
+        );
+
+        app.send(groups::Glass {
+            tint: true,
+            ..groups::Glass::default()
+        });
+        assert!(
+            focusable_names(&mut app)
+                .iter()
+                .any(|n| n == "Tint Strength"),
+            "Tint Strength must enable when glass.tint is opted in"
+        );
+    }
+
+    #[test]
+    fn preview_surface_tint_tracks_toggle_and_live_slider_strength() {
+        use meridian_config::groups::Surfaces;
+
+        let untinted = Surfaces {
+            tint: false,
+            tint_strength: 0.8,
+            ..Surfaces::default()
+        };
+        assert_eq!(super::preview_surface_tint(&untinted, None), 0.0);
+        assert_eq!(super::preview_surface_tint(&untinted, Some(1.0)), 0.0);
+
+        let tinted = Surfaces {
+            tint: true,
+            tint_strength: 0.5,
+            ..Surfaces::default()
+        };
+        assert_eq!(
+            super::preview_surface_tint(&tinted, None),
+            meridian_accent::surface_tint(0.5)
+        );
+        assert_eq!(
+            super::preview_surface_tint(&tinted, Some(0.9)),
+            meridian_accent::surface_tint(0.9)
+        );
+    }
+
+    #[test]
+    fn admin_locked_custom_sliders_are_detected_by_config_cache() {
+        use std::fs;
+
+        use meridian_config::{
+            Group, Store,
+            groups::{Keyboard, Motion, Sound},
+        };
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Store::at(dir.path());
+        let locked_dir = dir.path().join("system/locked");
+        fs::create_dir_all(&locked_dir).expect("create locked dir");
+        fs::write(
+            locked_dir.join(format!("{}.toml", Motion::NAME)),
+            "speed = 1.0\n",
+        )
+        .expect("lock motion.speed");
+        fs::write(
+            locked_dir.join(format!("{}.toml", Sound::NAME)),
+            "alert-volume = 0.5\n",
+        )
+        .expect("lock sound.alert-volume");
+        fs::write(
+            locked_dir.join(format!("{}.toml", Keyboard::NAME)),
+            "key-sound-volume = 0.5\nrepeat-delay = 500\nrepeat-interval = 30\n",
+        )
+        .expect("lock keyboard sliders");
+
+        assert!(store.is_locked::<Motion>(|m| m.speed = 2.0));
+        assert!(store.is_locked::<Sound>(|s| s.alert_volume = 1.0));
+        assert!(store.is_locked::<Keyboard>(|k| k.key_sound_volume = 1.0));
+        assert!(store.is_locked::<Keyboard>(|k| k.repeat_delay = 100));
+        assert!(store.is_locked::<Keyboard>(|k| k.repeat_interval = 100));
     }
 }

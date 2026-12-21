@@ -128,7 +128,8 @@ impl Page for ScreenTime {
 
     fn view(&self, _: &Ui) -> View<Shown> {
         let kept = config::get::<Privacy>().screen_time;
-        let locked = config::locked::<Privacy>(|privacy| privacy.screen_time = !kept);
+        let locked =
+            config::locked::<Privacy>("screen-time", |privacy| privacy.screen_time = !kept);
         let mut groups: Vec<View<_>> = vec![
             section("")
                 .rows([switch_row(

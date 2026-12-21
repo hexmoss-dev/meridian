@@ -138,7 +138,7 @@ fn acceleration(
     } else {
         AccelProfile::Default
     };
-    let locked = config::locked::<Mouse>(|mouse| *field(mouse) = flipped);
+    let locked = config::locked::<Mouse>(key, |mouse| *field(mouse) = flipped);
     switch_row(
         title,
         on,
@@ -157,7 +157,8 @@ fn touchpad_used() -> View<Message> {
     } else {
         SendEvents::Enabled
     };
-    let locked = config::locked::<Mouse>(|mouse| mouse.touchpad_send_events = flipped);
+    let locked =
+        config::locked::<Mouse>("send-events", |mouse| mouse.touchpad_send_events = flipped);
     switch_row(
         tr!("touchpad"),
         on,

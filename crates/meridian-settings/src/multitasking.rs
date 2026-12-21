@@ -5,8 +5,7 @@ use std::rc::Rc;
 use meridian_config::groups::{self, Workspaces};
 use meridian_locale::tr;
 use meridian_toolkit::{
-    Steps, View, Widget, WidgetInput, WidgetLook, card_list, expander_row, section, sections,
-    spin_row, style::DISABLED,
+    Steps, View, Widget, WidgetInput, card_list, expander_row, section, sections, spin_row,
 };
 
 use crate::{
@@ -48,7 +47,7 @@ impl Page for Multitasking {
 fn workspaces_section() -> View<Shown> {
     let workspaces = config::get::<Workspaces>();
     let dynamic = workspaces.dynamic;
-    let count_locked = config::locked::<Workspaces>(|workspaces| {
+    let count_locked = config::locked::<Workspaces>("count", |workspaces| {
         workspaces.count = workspaces.count.wrapping_add(1);
     });
     let rows = [
@@ -70,7 +69,6 @@ fn workspaces_section() -> View<Shown> {
         )
         .subtitle(config::subtitle_of(count_locked, ""))
         .enabled(!dynamic && !count_locked)
-        .opacity(if dynamic { DISABLED } else { 1.0 })
         .key("count")
         .into(),
     ];

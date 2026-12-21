@@ -596,10 +596,7 @@ impl Shortcuts {
         let reset = if customized {
             reset.on_press(Shown::Shortcuts(Message::Reset))
         } else {
-            reset
-                .enabled(false)
-                .opacity(meridian_toolkit::style::DISABLED)
-                .role(meridian_toolkit::Role::Button)
+            reset.enabled(false).role(meridian_toolkit::Role::Button)
         };
         let mut buttons = vec![reset.key("reset")];
         if recording.taken.is_some() {

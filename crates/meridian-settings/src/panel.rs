@@ -52,7 +52,7 @@ impl Page for Panel {
         let (heights, widths) = (groups::Panel::HEIGHTS, groups::Panel::WIDTHS);
         let shown = self.style.shown();
         let mut rows = self.style.rows();
-        rows.push(config::scale::<groups::Panel, _>(
+        rows.push(config::live_scale::<groups::Panel, _>(
             ui,
             |panel| &mut panel.height,
             "height",
@@ -61,7 +61,7 @@ impl Page for Panel {
             (f64::from(*heights.start()), f64::from(*heights.end())),
         ));
         if ["floating", "floating-bar", "attached"].contains(&shown.as_str()) {
-            rows.push(config::scale::<groups::Panel, _>(
+            rows.push(config::live_scale::<groups::Panel, _>(
                 ui,
                 |panel| &mut panel.width,
                 "width",

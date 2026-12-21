@@ -24,8 +24,7 @@ use meridian_themes::{Theme, folders, sound_themes};
 use meridian_toolkit::{
     Align, Insets, MenuItem, Paint, Sender, Side, Steps, Timer, View, Widget, WidgetAccess,
     WidgetInput, WidgetLayout, WidgetLook, balance_slider, column, combo_row, desktop_icon, dialog,
-    empty, icon, label, list_row, menu, overlay, row, section, sections, slider,
-    style::{DIM, DISABLED},
+    empty, icon, label, list_row, menu, overlay, row, section, sections, slider, style::DIM,
     volume_slider,
 };
 
@@ -522,11 +521,7 @@ impl Sound {
         let sound = config::get::<groups::Sound>();
         let on = sound.event_sounds;
         let dimmed = |row: View<Shown>| {
-            if on {
-                row
-            } else {
-                row.enabled(false).opacity(DISABLED)
-            }
+            if on { row } else { row.enabled(false) }
         };
         rows.push(config::switch::<groups::Sound>(
             |sound| &mut sound.event_sounds,
@@ -548,11 +543,15 @@ impl Sound {
             "",
             themes,
         )));
-        let volume = (ui.sliding(ALERT_VOLUME))
-            .unwrap_or_else(|| config::get::<groups::Sound>().alert_volume);
-        rows.push(dimmed(
+        let alert_volume = config::get::<groups::Sound>().alert_volume;
+        let volume_locked = config::locked::<groups::Sound>(ALERT_VOLUME, |sound| {
+            sound.alert_volume = if alert_volume < 0.5 { 1.0 } else { 0.0 };
+        });
+        let volume = ui.sliding(ALERT_VOLUME).unwrap_or(alert_volume);
+        rows.push(
             list_row(tr!("alert-volume"))
                 .in_form()
+                .subtitle(config::subtitle_of(volume_locked, ""))
                 .suffix(slider(volume as f32, |share, held| {
                     let volume = f64::from(share);
                     if held {
@@ -565,8 +564,9 @@ impl Sound {
                     }
                 }))
                 .key(ALERT_VOLUME)
+                .enabled(sound.event_sounds && !volume_locked)
                 .into(),
-        ));
+        );
         rows.push(config::switch::<groups::Sound>(
             |sound| &mut sound.audible_bell,
             "audible-bell",
