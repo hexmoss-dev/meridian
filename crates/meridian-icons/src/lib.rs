@@ -4,6 +4,7 @@
 //! icons in `/usr/share/pixmaps`; and the widgets' own, drawn for Meridian
 //! ([`drawn`]), which are found before the theme's.
 
+mod cache;
 pub mod drawn;
 
 use std::{
@@ -79,15 +80,25 @@ impl Folder {
         }
     }
 
-    fn file(&self, icon: &str) -> Option<PathBuf> {
-        let entries = self.entries.get_or_init(|| {
+    fn populate_entries(&self) -> &HashSet<OsString> {
+        self.entries.get_or_init(|| {
             std::fs::read_dir(&self.path)
                 .into_iter()
                 .flatten()
                 .flatten()
                 .map(|entry| entry.file_name())
+                .filter(|name| {
+                    Path::new(name)
+                        .extension()
+                        .and_then(OsStr::to_str)
+                        .is_some_and(|ext| EXTENSIONS.contains(&ext))
+                })
                 .collect()
-        });
+        })
+    }
+
+    fn file(&self, icon: &str) -> Option<PathBuf> {
+        let entries = self.populate_entries();
         let mut name = String::with_capacity(icon.len() + 4);
         for extension in EXTENSIONS {
             name.clear();
@@ -108,7 +119,17 @@ impl Folder {
 impl IconTheme {
     /// The theme called `name`, read from where the session keeps themes.
     pub fn load(name: &str) -> Self {
-        Self::load_in(base_directories(), name)
+        Self::load_in_cached(base_directories(), name, &cache::default_dir())
+    }
+
+    fn load_in_cached(base_paths: Vec<PathBuf>, name: &str, cache_dir: &Path) -> Self {
+        let revision = Self::revision();
+        if let Some(cached) = cache::read(cache_dir, name, &base_paths, revision) {
+            return cached;
+        }
+        let loaded = Self::load_in(base_paths, name);
+        cache::write(cache_dir, name, &loaded);
+        loaded
     }
 
     /// The theme called `name`, reused across calls until the search paths
