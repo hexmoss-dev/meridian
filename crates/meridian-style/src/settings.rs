@@ -46,6 +46,8 @@ pub fn choices(
         surface_tint: surface_tint(surfaces.tint, surfaces.tint_strength),
         glass_clarity: glass.clarity as f32,
         glass_refraction: glass.refraction as f32,
+        glass_apps_clarity: glass.apps_clarity as f32,
+        glass_apps_refraction: glass.apps_refraction as f32,
         glass_refraction_outward: glass.refraction_outward,
         shell_dark: appearance.shell_dark,
         corner_scale: appearance.corners.scale(),
@@ -133,7 +135,7 @@ const MERIDIAN_GLASS: &str = "io.github.meridian_de.glass";
 const MERIDIAN_MOTION: &str = "io.github.meridian_de.motion";
 const MERIDIAN_PANEL: &str = "io.github.meridian_de.panel";
 const MERIDIAN_SURFACES: &str = "io.github.meridian_de.surfaces";
-const LOOK_KEYS: [&str; 25] = [
+const LOOK_KEYS: [&str; 27] = [
     "color-scheme",
     "accent-color",
     "font-name",
@@ -152,6 +154,8 @@ const LOOK_KEYS: [&str; 25] = [
     "colored-window-buttons",
     "enabled",
     "apps",
+    "apps-clarity",
+    "apps-refraction",
     "clarity",
     "refraction",
     "refraction-outward",
@@ -601,6 +605,8 @@ impl Portal {
             surface_tint,
             glass_clarity: glass.clarity as f32,
             glass_refraction: glass.refraction as f32,
+            glass_apps_clarity: glass.apps_clarity as f32,
+            glass_apps_refraction: glass.apps_refraction as f32,
             glass_refraction_outward: glass.refraction_outward,
             corner_scale,
             simple_corners,
@@ -695,22 +701,22 @@ impl Portal {
     }
 
     fn glass(&self, fallback: &Store) -> Glass {
+        let clamped = |key: &str| {
+            self.value(MERIDIAN_GLASS, key)
+                .and_then(|value| f64::try_from(value).ok())
+                .filter(|value| value.is_finite())
+                .map(|value| value.clamp(0.0, 1.0))
+        };
         let enabled = self
             .value(MERIDIAN_GLASS, "enabled")
             .and_then(|value| bool::try_from(value).ok());
         let apps = self
             .value(MERIDIAN_GLASS, "apps")
             .and_then(|value| bool::try_from(value).ok());
-        let clarity = self
-            .value(MERIDIAN_GLASS, "clarity")
-            .and_then(|value| f64::try_from(value).ok())
-            .filter(|value| value.is_finite())
-            .map(|value| value.clamp(0.0, 1.0));
-        let refraction = self
-            .value(MERIDIAN_GLASS, "refraction")
-            .and_then(|value| f64::try_from(value).ok())
-            .filter(|value| value.is_finite())
-            .map(|value| value.clamp(0.0, 1.0));
+        let apps_clarity = clamped("apps-clarity");
+        let apps_refraction = clamped("apps-refraction");
+        let clarity = clamped("clarity");
+        let refraction = clamped("refraction");
         let refraction_outward = self
             .value(MERIDIAN_GLASS, "refraction-outward")
             .and_then(|value| bool::try_from(value).ok());
@@ -723,6 +729,8 @@ impl Portal {
             .filter(|value| value.is_finite());
         if enabled.is_none()
             && apps.is_none()
+            && apps_clarity.is_none()
+            && apps_refraction.is_none()
             && clarity.is_none()
             && refraction.is_none()
             && refraction_outward.is_none()
@@ -735,6 +743,8 @@ impl Portal {
         Glass {
             enabled: enabled.unwrap_or(defaults.enabled),
             apps: apps.unwrap_or(defaults.apps),
+            apps_clarity: apps_clarity.unwrap_or(defaults.apps_clarity),
+            apps_refraction: apps_refraction.unwrap_or(defaults.apps_refraction),
             clarity: clarity.unwrap_or(defaults.clarity),
             refraction: refraction.unwrap_or(defaults.refraction),
             refraction_outward: refraction_outward.unwrap_or(defaults.refraction_outward),
@@ -1300,6 +1310,8 @@ mod tests {
         let glass = values(vec![
             ("enabled", false.into()),
             ("apps", true.into()),
+            ("apps-clarity", 0.15_f64.into()),
+            ("apps-refraction", 0.85_f64.into()),
             ("clarity", 0.25_f64.into()),
             ("refraction", 0.75_f64.into()),
             ("refraction-outward", true.into()),
@@ -1313,6 +1325,8 @@ mod tests {
             "portal io.github.meridian_de.glass enabled must apply"
         );
         assert!(chosen.glass_apps);
+        assert!((chosen.glass_apps_clarity - 0.15).abs() < 1e-6);
+        assert!((chosen.glass_apps_refraction - 0.85).abs() < 1e-6);
         assert!((chosen.glass_clarity - 0.25).abs() < 1e-6);
         assert!((chosen.glass_refraction - 0.75).abs() < 1e-6);
         assert!(chosen.glass_refraction_outward);
@@ -1343,6 +1357,8 @@ mod tests {
             .update::<Glass>(|glass| {
                 glass.enabled = false;
                 glass.apps = true;
+                glass.apps_clarity = 0.3;
+                glass.apps_refraction = 0.7;
                 glass.clarity = 0.2;
                 glass.refraction = 0.8;
                 glass.refraction_outward = true;
@@ -1356,6 +1372,8 @@ mod tests {
         assert!(!chosen.shadows);
         assert!(!chosen.glass);
         assert!(chosen.glass_apps);
+        assert!((chosen.glass_apps_clarity - 0.3).abs() < 1e-6);
+        assert!((chosen.glass_apps_refraction - 0.7).abs() < 1e-6);
         assert!((chosen.glass_clarity - 0.2).abs() < 1e-6);
         assert!((chosen.glass_refraction - 0.8).abs() < 1e-6);
         assert!(chosen.glass_refraction_outward);

@@ -76,6 +76,34 @@ fn the_look_is_read_and_followed_through_the_portal() {
     );
     running.turn_until(|| told.get() > before);
     assert!(session.choices().glass_apps);
+
+    let before = told.get();
+    portal.emit(
+        PORTAL_PATH,
+        SETTINGS,
+        "SettingChanged",
+        &(
+            "io.github.meridian_de.glass",
+            "apps-clarity",
+            value(0.25_f64),
+        ),
+    );
+    running.turn_until(|| told.get() > before);
+    assert!((session.choices().glass_apps_clarity - 0.25).abs() < 1e-6);
+
+    let before = told.get();
+    portal.emit(
+        PORTAL_PATH,
+        SETTINGS,
+        "SettingChanged",
+        &(
+            "io.github.meridian_de.glass",
+            "apps-refraction",
+            value(0.75_f64),
+        ),
+    );
+    running.turn_until(|| told.get() > before);
+    assert!((session.choices().glass_apps_refraction - 0.75).abs() < 1e-6);
 }
 
 #[test]

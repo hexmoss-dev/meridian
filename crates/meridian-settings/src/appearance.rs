@@ -981,6 +981,46 @@ impl Appearance {
         Self::shell_group_for(ui, &glass)
     }
 
+    fn app_glass_rows(ui: &Ui, glass: &groups::Glass) -> Vec<View<Shown>> {
+        let dimmed = |row: View<Shown>, on: bool| {
+            if on {
+                row
+            } else {
+                row.enabled(false).opacity(DISABLED)
+            }
+        };
+        vec![
+            config::switch::<groups::Glass>(
+                |glass| &mut glass.apps,
+                "glass-apps",
+                tr!("app-glass"),
+                tr!("floating-controls-and-overlays-in-apps-use-glass"),
+            ),
+            dimmed(
+                config::scale::<groups::Glass, _>(
+                    ui,
+                    |glass| &mut glass.apps_clarity,
+                    "glass-apps-clarity",
+                    tr!("app-clarity"),
+                    tr!("from-frosted-to-as-clear-as"),
+                    (0.0, 1.0),
+                ),
+                glass.apps,
+            ),
+            dimmed(
+                config::scale::<groups::Glass, _>(
+                    ui,
+                    |glass| &mut glass.apps_refraction,
+                    "glass-apps-refraction",
+                    tr!("app-refraction"),
+                    tr!("how-far-the-edges-of-glass"),
+                    (0.0, 1.0),
+                ),
+                glass.apps,
+            ),
+        ]
+    }
+
     fn shell_group_for(ui: &Ui, glass: &groups::Glass) -> View<Shown> {
         let dimmed = |row: View<Shown>, on: bool| {
             if on {
@@ -996,12 +1036,7 @@ impl Appearance {
             tr!("what-is-behind-the-dock-the"),
         )];
         if glass.enabled {
-            rows.push(config::switch::<groups::Glass>(
-                |glass| &mut glass.apps,
-                "glass-apps",
-                tr!("app-glass"),
-                tr!("floating-controls-and-overlays-in-apps-use-glass"),
-            ));
+            rows.extend(Self::app_glass_rows(ui, glass));
         }
         rows.extend([
             dimmed(
@@ -1649,6 +1684,8 @@ mod tests {
         });
         assert!(app.shows("Glass"));
         assert!(app.shows("App Glass"));
+        assert!(app.shows("App Clarity"));
+        assert!(app.shows("App Refraction"));
         assert!(!app.shows("Translucent Sidebars"));
 
         app.send(groups::Glass {
@@ -1657,6 +1694,8 @@ mod tests {
             ..groups::Glass::default()
         });
         assert!(app.shows("App Glass"));
+        assert!(app.shows("App Clarity"));
+        assert!(app.shows("App Refraction"));
         assert!(!app.shows("Translucent Sidebars"));
 
         app.send(groups::Glass {
@@ -1665,6 +1704,8 @@ mod tests {
             ..groups::Glass::default()
         });
         assert!(!app.shows("App Glass"));
+        assert!(!app.shows("App Clarity"));
+        assert!(!app.shows("App Refraction"));
         assert!(!app.shows("Translucent Sidebars"));
     }
 }
