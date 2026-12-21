@@ -17,17 +17,33 @@ use crate::{
 pub(super) const HALVED_FROM: u32 = 4;
 
 #[derive(Debug)]
+enum Storage {
+    Full {
+        damage: Box<Tracker<Texture>>,
+        behind: Texture,
+        chain: Option<Chain>,
+    },
+    Solid {
+        color: [u32; 4],
+        behind: Texture,
+        blurred: Texture,
+    },
+}
+
+#[derive(Debug)]
 pub struct Backdrop {
     /// Where on the output it is, in its pixels.
     pub area: Rectangle<i32, Physical>,
     /// How many times it is halved, and how far each pass spreads.
     pub halvings: u32,
     pub spread: f32,
-    damage: Tracker<Texture>,
-    behind: Texture,
+    storage: Storage,
     behind_history: Rc<History>,
     drawn: bool,
-    chain: Option<Chain>,
+    valid: Option<Rectangle<i32, Physical>>,
+    clean: Option<Rectangle<i32, Physical>>,
+    last_clear: Option<[u32; 4]>,
+    last_below: usize,
     /// Changes each time the blur does.
     pub history: Rc<History>,
 }
@@ -57,32 +73,134 @@ impl Backdrop {
         (halvings, spread): (u32, f32),
         fourcc: DrmFourcc,
     ) -> Result<Self, VulkanError> {
+        let behind = gpu::texture_of(
+            renderer,
+            "glass backdrop",
+            fourcc,
+            (area.size.w, area.size.h),
+        )?;
+        let chain = if halvings == 0 && spread <= 0.0 {
+            None
+        } else {
+            Some(Chain::new(
+                renderer,
+                area.size,
+                halvings,
+                spread,
+                halvings < HALVED_FROM,
+            )?)
+        };
         Ok(Self {
             area,
             halvings,
             spread,
-            damage: Tracker::default(),
-            behind: gpu::texture_of(
-                renderer,
-                "glass backdrop",
-                fourcc,
-                (area.size.w, area.size.h),
-            )?,
+            storage: Storage::Full {
+                damage: Box::default(),
+                behind,
+                chain,
+            },
             behind_history: Rc::new(History::default()),
             drawn: false,
-            chain: if halvings == 0 && spread <= 0.0 {
-                None
-            } else {
-                Some(Chain::new(
-                    renderer,
-                    area.size,
-                    halvings,
-                    spread,
-                    halvings < HALVED_FROM,
-                )?)
-            },
+            valid: None,
+            clean: None,
+            last_clear: None,
+            last_below: 0,
             history: Rc::new(History::default()),
         })
+    }
+
+    /// A uniform-solid backdrop backed by cached 1x1 textures with zero full-size
+    /// backdrop allocation and zero Kawase blur passes.
+    pub fn solid(
+        area: Rectangle<i32, Physical>,
+        (halvings, spread): (u32, f32),
+        color: [f32; 4],
+        behind: Texture,
+        blurred: Texture,
+    ) -> Self {
+        Self {
+            area,
+            halvings,
+            spread,
+            storage: Storage::Solid {
+                color: color.map(f32::to_bits),
+                behind,
+                blurred,
+            },
+            behind_history: Rc::new(History::default()),
+            drawn: true,
+            valid: None,
+            clean: None,
+            last_clear: None,
+            last_below: 0,
+            history: Rc::new(History::default()),
+        }
+    }
+
+    /// Whether this backdrop uses the 1x1 uniform-solid fast path.
+    pub fn is_solid(&self) -> bool {
+        matches!(self.storage, Storage::Solid { .. })
+    }
+
+    /// Whether this backdrop currently holds a completed draw/blur pass.
+    pub const fn is_drawn(&self) -> bool {
+        self.drawn
+    }
+
+    /// Output-space rectangle of pixels currently populated and blurred in this
+    /// backdrop (a subset of `self.area` when an oversized backdrop drew only
+    /// a smaller `within` region).
+    pub fn valid_area(&self) -> Rectangle<i32, Physical> {
+        match self.valid {
+            Some(valid) => Rectangle::new(self.area.loc + valid.loc, valid.size),
+            None => self.area,
+        }
+    }
+
+    /// Updates a uniform-solid backdrop's area and color in place without
+    /// running any render or blur pass; bumps history only when the color
+    /// changes.
+    pub fn update_solid(
+        &mut self,
+        area: Rectangle<i32, Physical>,
+        color: [f32; 4],
+        behind: Texture,
+        blurred: Texture,
+    ) -> bool {
+        self.area = area;
+        let bits = color.map(f32::to_bits);
+        if let Storage::Solid {
+            color: prev,
+            behind: prev_behind,
+            blurred: prev_blurred,
+        } = &mut self.storage
+        {
+            if *prev == bits {
+                return false;
+            }
+            *prev = bits;
+            *prev_behind = behind;
+            *prev_blurred = blurred;
+            self.behind_history
+                .changed(vec![Rectangle::from_size((1, 1).into())]);
+            self.history
+                .changed(vec![Rectangle::from_size((1, 1).into())]);
+            return true;
+        }
+        self.storage = Storage::Solid {
+            color: bits,
+            behind,
+            blurred,
+        };
+        self.drawn = true;
+        self.valid = None;
+        self.clean = None;
+        self.last_clear = None;
+        self.behind_history
+            .changed(vec![Rectangle::from_size((1, 1).into())]);
+        self.history
+            .changed(vec![Rectangle::from_size((1, 1).into())]);
+        true
     }
 
     /// The same, drawn into a texture `size` large and halved `halvings`
@@ -97,15 +215,23 @@ impl Backdrop {
         halvings: u32,
     ) -> Result<Self, VulkanError> {
         let size = Size::from((size.w.max(1), size.h.max(1)));
+        let behind = gpu::texture(renderer, "gauge backdrop", (size.w, size.h))?;
+        let chain = Some(Chain::halving(renderer, size, halvings)?);
         Ok(Self {
             area,
             halvings,
             spread: 0.0,
-            damage: Tracker::default(),
-            behind: gpu::texture(renderer, "gauge backdrop", (size.w, size.h))?,
+            storage: Storage::Full {
+                damage: Box::default(),
+                behind,
+                chain,
+            },
             behind_history: Rc::new(History::default()),
             drawn: false,
-            chain: Some(Chain::halving(renderer, size, halvings)?),
+            valid: None,
+            clean: None,
+            last_clear: None,
+            last_below: 0,
             history: Rc::new(History::default()),
         })
     }
@@ -115,8 +241,21 @@ impl Backdrop {
     pub fn move_to(&mut self, area: Rectangle<i32, Physical>) {
         debug_assert_eq!(area.size, self.area.size, "a backdrop keeps its size");
         self.area = area;
-        self.damage = Tracker::default();
-        self.drawn = false;
+        if let Storage::Full { damage, .. } = &mut self.storage {
+            **damage = Tracker::default();
+            self.drawn = false;
+            self.valid = None;
+            self.clean = None;
+            self.last_clear = None;
+        }
+    }
+
+    /// Shifts its output position by `delta` while preserving its rendered
+    /// backdrop, blur chain, and damage tracker. Valid when every element
+    /// behind this backdrop translated rigidly by `delta` (for example, an
+    /// intra-window glass pane on a moving window).
+    pub fn shift_by(&mut self, delta: Point<i32, Physical>) {
+        self.area.loc += delta;
     }
 
     /// Draws what changed of what is `below` the glass within `within`, and
@@ -131,28 +270,62 @@ impl Backdrop {
         within: Rectangle<i32, Physical>,
         clear: [f32; 4],
     ) -> Result<bool, VulkanError> {
+        let Storage::Full {
+            damage,
+            behind,
+            chain,
+        } = &mut self.storage
+        else {
+            return Ok(false);
+        };
         let area = self.area;
         let Some(within) = within.intersection(area) else {
             return Ok(false);
         };
         let offset = Point::from((-area.loc.x, -area.loc.y));
-        let below: Vec<OutputElement> = below
-            .iter()
-            .filter(|element| element.area().is_some_and(|bounds| bounds.overlaps(within)))
-            .map(|element| element.clone().clipped(within).moved(offset))
-            .collect();
+        let mut clipped = Vec::with_capacity(self.last_below);
+        for element in below {
+            if element.area().is_some_and(|bounds| bounds.overlaps(within)) {
+                clipped.push(element.clone().clipped(within).moved(offset));
+            }
+        }
+        self.last_below = clipped.len();
         let age = usize::from(self.drawn);
         self.drawn = false;
-        let drawn = self.damage.frame(below, self.area.size, age, clear);
+        let local_area = Rectangle::from_size(self.area.size);
+        let local_within = Rectangle::new(within.loc + offset, within.size);
+        let clear_bits = clear.map(f32::to_bits);
+        let guard = guard_rect(local_within, local_area, (self.halvings, self.spread));
+        let stale_border = guard_clear_rects(
+            local_within,
+            guard,
+            local_area,
+            age == 0 || self.last_clear != Some(clear_bits),
+            GuardHistory {
+                valid: self.valid,
+                clean: self.clean,
+            },
+        );
+        let mut drawn = damage.frame(clipped, self.area.size, age, clear);
+        let skipped_outside = restrict_drawn_to_within(&mut drawn, local_within, self.valid);
+        if !stale_border.is_empty() {
+            drawn.damage.extend(stale_border.iter().copied());
+            drawn.clear.extend(stale_border);
+        }
         if drawn.is_empty() {
             self.drawn = true;
+            if skipped_outside {
+                self.valid = Some(local_within);
+                self.clean = Some(guard);
+            }
+            self.last_clear = Some(clear_bits);
             return Ok(false);
         }
-        let mut frame = renderer.frame(&self.behind, self.behind.size())?;
+        let mut frame = renderer.frame(behind, behind.size())?;
         scene::draw(&mut frame, &drawn, self.area.size, Transform::Normal, clear)?;
         frame.record()?;
-        let blurred = if let Some(chain) = &mut self.chain {
-            let (bw, bh) = self.behind.size();
+        let blurred = if let Some(chain) = chain {
+            let (bw, bh) = behind.size();
             let behind_size = Size::from((bw.cast_signed(), bh.cast_signed()));
             let behind_damage: Vec<_> = drawn
                 .damage
@@ -161,11 +334,19 @@ impl Backdrop {
                     scene::scale_rect(rect, self.area.size, behind_size).map(|(scaled, _)| scaled)
                 })
                 .collect();
-            chain.blur(renderer, &self.behind, &behind_damage)?
+            chain.blur(renderer, behind, &behind_damage)?
         } else {
             drawn.damage.clone()
         };
         self.drawn = true;
+        self.last_clear = Some(clear_bits);
+        if local_within == local_area {
+            self.valid = None;
+            self.clean = None;
+        } else {
+            self.valid = Some(local_within);
+            self.clean = Some(guard);
+        }
         self.behind_history
             .changed(buffer_rects(drawn.damage.iter().copied()));
         self.history.changed(buffer_rects(blurred));
@@ -175,7 +356,10 @@ impl Backdrop {
     /// What is behind the glass before blurring, in physical pixels over
     /// `self.area`, and its change history.
     pub fn behind(&self) -> (&Texture, &Rc<History>) {
-        (&self.behind, &self.behind_history)
+        let behind = match &self.storage {
+            Storage::Full { behind, .. } | Storage::Solid { behind, .. } => behind,
+        };
+        (behind, &self.behind_history)
     }
 
     /// The blur, in light, as large as the area, or half as large from
@@ -183,14 +367,95 @@ impl Backdrop {
     /// and `spread <= 0.0`), returns the unblurred gamma-encoded backdrop
     /// directly without allocating a blur chain.
     pub fn blurred(&self) -> &Texture {
-        self.chain.as_ref().map_or(&self.behind, Chain::blurred)
+        match &self.storage {
+            Storage::Full { behind, chain, .. } => chain.as_ref().map_or(behind, Chain::blurred),
+            Storage::Solid { blurred, .. } => blurred,
+        }
     }
 
     /// Its smallest halving, in light, or the unblurred backdrop when no
     /// blur chain was allocated.
     pub fn smallest(&self) -> &Texture {
-        self.chain.as_ref().map_or(&self.behind, Chain::smallest)
+        match &self.storage {
+            Storage::Full { behind, chain, .. } => chain.as_ref().map_or(behind, Chain::smallest),
+            Storage::Solid { blurred, .. } => blurred,
+        }
     }
+}
+
+fn guard_rect(
+    local_within: Rectangle<i32, Physical>,
+    local_area: Rectangle<i32, Physical>,
+    (halvings, spread): (u32, f32),
+) -> Rectangle<i32, Physical> {
+    let reach = crate::glass::reach(halvings, spread);
+    if reach <= 0 {
+        return local_within;
+    }
+    crate::glass::grown(local_within, reach)
+        .intersection(local_area)
+        .unwrap_or(local_within)
+}
+
+#[derive(Clone, Copy)]
+struct GuardHistory {
+    valid: Option<Rectangle<i32, Physical>>,
+    clean: Option<Rectangle<i32, Physical>>,
+}
+
+fn guard_clear_rects(
+    local_within: Rectangle<i32, Physical>,
+    guard: Rectangle<i32, Physical>,
+    local_area: Rectangle<i32, Physical>,
+    reset: bool,
+    previous: GuardHistory,
+) -> Vec<Rectangle<i32, Physical>> {
+    let border = Rectangle::subtract_rects_many([guard], [local_within]);
+    if border.is_empty() || reset {
+        return border;
+    }
+    let valid_region = previous.valid.unwrap_or(local_area);
+    let clean_region = previous.clean.unwrap_or(local_area);
+    let already_clear = Rectangle::subtract_rects_many([clean_region], [valid_region]);
+    Rectangle::subtract_rects_many(border, already_clear)
+}
+
+fn clip_rects_to(rects: &mut Vec<Rectangle<i32, Physical>>, bounds: Rectangle<i32, Physical>) {
+    rects.retain_mut(|rect| match rect.intersection(bounds) {
+        Some(clipped) => {
+            *rect = clipped;
+            true
+        }
+        None => false,
+    });
+}
+
+fn restrict_drawn_to_within(
+    drawn: &mut scene::Drawn<'_, Texture>,
+    local_within: Rectangle<i32, Physical>,
+    prev_valid: Option<Rectangle<i32, Physical>>,
+) -> bool {
+    let skipped_outside = drawn
+        .damage
+        .iter()
+        .any(|rect| !local_within.contains_rect(*rect));
+    if skipped_outside {
+        clip_rects_to(&mut drawn.damage, local_within);
+        clip_rects_to(&mut drawn.clear, local_within);
+        for (_, rects) in &mut drawn.draws {
+            clip_rects_to(rects, local_within);
+        }
+        drawn.draws.retain(|(_, rects)| !rects.is_empty());
+    }
+    if let Some(prev) = prev_valid
+        && !prev.contains_rect(local_within)
+    {
+        let missing = Rectangle::subtract_rects_many([local_within], [prev]);
+        let unpainted = Rectangle::subtract_rects_many(missing, drawn.damage.iter().copied());
+        drawn.damage.extend(unpainted.iter().copied());
+        drawn.clear.extend(unpainted);
+    }
+    skipped_outside
 }
 
 fn buffer_rects(
@@ -385,6 +650,198 @@ mod tests {
             seam[4] < 15 && seam[6] > 240,
             "right pixel blurred across seam: {:?}",
             &seam[4..8]
+        );
+    }
+
+    #[test]
+    fn shift_by_preserves_backdrop_and_skips_reblur_on_rigid_translation() {
+        let mut gpu = Gpu::any().expect("a GPU");
+        let area = Rectangle::new((100, 80).into(), (128, 64).into());
+        let mut backdrop = Backdrop::new(&mut gpu.renderer, area, (2, 1.0)).expect("backdrop");
+        let id = Id::new();
+        let make = |dx: i32, dy: i32| {
+            vec![Element::new(
+                id,
+                Rectangle::new((100 + dx, 80 + dy).into(), (128, 64).into()),
+                Draw::Solid([0.2, 0.4, 0.6, 1.0]),
+            )]
+        };
+        assert!(
+            backdrop
+                .update(&mut gpu.renderer, &make(0, 0), area, [0.0; 4])
+                .expect("initial update")
+        );
+        let delta = Point::from((37, -19));
+        backdrop.shift_by(delta);
+        let shifted_area = Rectangle::new((137, 61).into(), (128, 64).into());
+        assert_eq!(backdrop.area, shifted_area);
+        assert!(
+            !backdrop
+                .update(&mut gpu.renderer, &make(37, -19), shifted_area, [0.0; 4])
+                .expect("rigid shift update"),
+            "rigidly translated elements must not re-draw or re-blur after shift_by"
+        );
+    }
+
+    #[test]
+    fn oversized_backdrop_clips_initial_draw_to_within_and_clears_growth_cleanly() {
+        let mut gpu = Gpu::any().expect("a GPU");
+        let area = Rectangle::new((0, 0).into(), (256, 256).into());
+        let mut backdrop = Backdrop::new(&mut gpu.renderer, area, (2, 1.0)).expect("backdrop");
+        // Pre-fill the full texture with bright magenta before moving it.
+        let magenta = Element::new(Id::new(), area, Draw::Solid([1.0, 0.0, 1.0, 1.0]));
+        assert!(
+            backdrop
+                .update(&mut gpu.renderer, &[magenta], area, [0.0; 4])
+                .expect("seed magenta")
+        );
+
+        // Move and redraw only a small 128x128 sub-region inside the 256x256 backdrop.
+        backdrop.move_to(area);
+        let small = Rectangle::new((0, 0).into(), (128, 128).into());
+        let green = Element::new(Id::new(), area, Draw::Solid([0.0, 1.0, 0.0, 1.0]));
+        assert!(
+            backdrop
+                .update(&mut gpu.renderer, &[green], small, [0.0; 4])
+                .expect("small update after move_to")
+        );
+        // Pixels outside `small` must not have been cleared/redrawn during the small pass.
+        let untouched = gpu
+            .renderer
+            .read(
+                backdrop.behind().0,
+                meridian_vulkan::Region {
+                    x: 200,
+                    y: 200,
+                    width: 1,
+                    height: 1,
+                },
+            )
+            .and_then(|rb| rb.rgba())
+            .expect("read untouched");
+        assert!(
+            untouched[0] > 240 && untouched[2] > 240,
+            "oversized backdrop initial pass should skip clearing/drawing outside within, got {untouched:?}"
+        );
+        // Inside `small` away from its blur-reach edge, old magenta must not bleed in.
+        let inner = gpu
+            .renderer
+            .read_halves(
+                backdrop.blurred(),
+                meridian_vulkan::Region {
+                    x: 40,
+                    y: 40,
+                    width: 1,
+                    height: 1,
+                },
+            )
+            .expect("read inner")
+            .halves()
+            .expect("halves")[0];
+        assert!(
+            inner[0] < 1e-3 && inner[1] > 0.9 && inner[2] < 1e-3,
+            "old pixels outside within bled into inner glass region: {inner:?}"
+        );
+
+        let grown = Rectangle::new((0, 0).into(), (224, 224).into());
+        let small_green = Element::new(Id::new(), small, Draw::Solid([0.0, 1.0, 0.0, 1.0]));
+        assert!(
+            backdrop
+                .update(&mut gpu.renderer, &[small_green], grown, [0.0; 4])
+                .expect("growth clears stale region")
+        );
+        let cleared = gpu
+            .renderer
+            .read(
+                backdrop.behind().0,
+                meridian_vulkan::Region {
+                    x: 200,
+                    y: 200,
+                    width: 1,
+                    height: 1,
+                },
+            )
+            .and_then(|rb| rb.rgba())
+            .expect("read cleared");
+        assert_eq!(
+            cleared,
+            [0, 0, 0, 0],
+            "growing within into previously skipped transparent area must clear stale pixels"
+        );
+    }
+
+    #[test]
+    fn guard_band_clears_stale_pixels_at_within_edge_on_move_and_shrink() {
+        let mut gpu = Gpu::any().expect("a GPU");
+        let area = Rectangle::new((0, 0).into(), (256, 256).into());
+        let mut backdrop = Backdrop::new(&mut gpu.renderer, area, (2, 1.0)).expect("backdrop");
+        let magenta = Element::new(Id::new(), area, Draw::Solid([1.0, 0.0, 1.0, 1.0]));
+        assert!(
+            backdrop
+                .update(&mut gpu.renderer, &[magenta], area, [0.0; 4])
+                .expect("seed full magenta")
+        );
+
+        // Move and update only a 128x128 sub-region touching x=128 with green:
+        // stale magenta just past x=128 must not bleed into blurred pixels at x=126.
+        backdrop.move_to(area);
+        let small = Rectangle::new((0, 0).into(), (128, 128).into());
+        let green = Element::new(Id::new(), small, Draw::Solid([0.0, 1.0, 0.0, 1.0]));
+        assert!(
+            backdrop
+                .update(&mut gpu.renderer, &[green], small, [0.0; 4])
+                .expect("small update after move_to")
+        );
+        let edge = gpu
+            .renderer
+            .read_halves(
+                backdrop.blurred(),
+                meridian_vulkan::Region {
+                    x: 126,
+                    y: 40,
+                    width: 1,
+                    height: 1,
+                },
+            )
+            .expect("read blurred edge")
+            .halves()
+            .expect("halves")[0];
+        assert!(
+            edge[0] < 1e-3 && edge[2] < 1e-3,
+            "stale magenta outside within bled into blurred edge after move_to: {edge:?}"
+        );
+
+        // Now draw full-area red, then shrink within to 128x128 with blue:
+        // stale red outside 128x128 must be cleared in the guard band so x=126 has zero red bleed.
+        let red = Element::new(Id::new(), area, Draw::Solid([1.0, 0.0, 0.0, 1.0]));
+        assert!(
+            backdrop
+                .update(&mut gpu.renderer, &[red], area, [0.0; 4])
+                .expect("full red")
+        );
+        let blue = Element::new(Id::new(), small, Draw::Solid([0.0, 0.0, 1.0, 1.0]));
+        assert!(
+            backdrop
+                .update(&mut gpu.renderer, &[blue], small, [0.0; 4])
+                .expect("shrink to blue")
+        );
+        let shrunk_edge = gpu
+            .renderer
+            .read_halves(
+                backdrop.blurred(),
+                meridian_vulkan::Region {
+                    x: 126,
+                    y: 40,
+                    width: 1,
+                    height: 1,
+                },
+            )
+            .expect("read shrunk blurred edge")
+            .halves()
+            .expect("halves")[0];
+        assert!(
+            shrunk_edge[0] < 1e-3,
+            "stale red outside within bled into blurred edge after shrink: {shrunk_edge:?}"
         );
     }
 }

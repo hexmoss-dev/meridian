@@ -22,7 +22,7 @@ use meridian_vulkan::Renderer;
 use self::{
     builder::built,
     model::{CachedElements, ElementsKey, Model, Resources, Sight},
-    surface::{cut_to, faded, stretched, whole},
+    surface::{cut_to, faded, round_stretched, stretched, whole},
     transform::Placing,
 };
 pub use self::{
@@ -156,6 +156,8 @@ pub fn elements(
     let Some(root) = canvas.tree.root() else {
         canvas.pictures.elements = None;
         canvas.pictures.last_elements_key = None;
+        canvas.content_stamp = None;
+        canvas.stretched = false;
         return Vec::new();
     };
     let own_scale = canvas.draw_for(Sight {
@@ -185,7 +187,8 @@ pub fn elements(
         .is_none_or(|area| surface.size.w <= area.size.w && surface.size.h <= area.size.h);
     let bounds = if fits { surface } else { shown };
     let stretching = painting.stretch != Scale::from(1.0);
-    let key = (!canvas.animating() && !stretching && !canvas.spinning).then(|| {
+    canvas.stretched = stretching;
+    let stamp_key = (!canvas.animating() && !canvas.spinning).then(|| {
         elements_key(
             canvas,
             resources,
@@ -194,6 +197,7 @@ pub fn elements(
             (bounds, surface),
         )
     });
+    let key = (!stretching).then_some(stamp_key).flatten();
     if let Some(key) = key
         && let Some((cached_elements, cached_glass, active_layers)) = canvas
             .pictures
@@ -209,6 +213,7 @@ pub fn elements(
             })
     {
         canvas.glass = cached_glass;
+        canvas.content_stamp = Some(content_stamp(&key, own_scale));
         refresh_marks(canvas, spot);
         canvas.pictures.layers.touch_active(
             &active_layers,
@@ -228,14 +233,16 @@ pub fn elements(
         (root, spot, own_scale, painting),
         (bounds, surface, stretching),
     );
-    if let Some(key) = key
-        && !canvas.animating()
-        && !canvas.spinning
-        && !renderer.device_lost()
-        && painting.glyphs.changes() == key.glyphs
-        && painting.icons.changes() == key.icons
-        && !drawn.iter().any(|element| element.held.is_some())
-    {
+    let stable_stamp = stamp_key.filter(|key| {
+        !canvas.animating()
+            && !canvas.spinning
+            && !renderer.device_lost()
+            && painting.glyphs.changes() == key.glyphs
+            && painting.icons.changes() == key.icons
+            && !drawn.iter().any(|element| element.held.is_some())
+    });
+    canvas.content_stamp = stable_stamp.map(|key| content_stamp(&key, own_scale));
+    if let Some(key) = stable_stamp.filter(|_| !stretching) {
         canvas.pictures.last_elements_key = Some(key);
         if promote {
             canvas.pictures.elements = Some(CachedElements {
@@ -270,7 +277,11 @@ fn render_elements(
         )
     };
     if let Some(shape) = painting.shape {
-        drawn = cut_to(canvas, renderer, drawn, (shape, spot), bounds);
+        drawn = if stretching {
+            round_stretched(canvas, renderer, drawn, (shape, spot))
+        } else {
+            cut_to(canvas, renderer, drawn, (shape, spot), bounds)
+        };
     } else {
         canvas.pictures.shaped.clear();
     }
@@ -347,6 +358,24 @@ fn elements_key(
         gauge: canvas.gauge.map(|marked| rect_bits(marked.rect)),
         tint: canvas.tint.map(|marked| rect_bits(marked.rect)),
     }
+}
+
+fn content_stamp(key: &ElementsKey, own_scale: Scale<f64>) -> u64 {
+    let mix = |acc: u64, value: u64| (acc ^ value).wrapping_mul(0x0000_0100_0000_01B3);
+    let mut hash = 0xCBF2_9CE4_8422_2325_u64;
+    hash = mix(hash, u64::from(key.root.0.get()));
+    hash = mix(hash, key.root_changed);
+    hash = mix(hash, key.resources);
+    hash = mix(hash, key.icons);
+    hash = mix(hash, key.glyphs);
+    hash = mix(hash, key.hinting as u64);
+    hash = mix(hash, own_scale.x.to_bits());
+    hash = mix(hash, own_scale.y.to_bits());
+    hash = mix(hash, u64::from(key.alpha));
+    hash = mix(hash, u64::from(key.display));
+    hash = mix(hash, u64::from(key.simple_corners));
+    hash = mix(hash, key.target.white().to_bits().into());
+    hash
 }
 
 fn premultiplied(color: [f32; 4], painting: Painting<'_>) -> [f32; 4] {

@@ -58,6 +58,7 @@ pub(super) fn built(
         clips: Vec::new(),
         stuck: Vec::new(),
         reach: Reach::new(canvas, painting.now),
+        in_tiles: false,
     };
     let whole = Placing {
         offset: (0.0, 0.0),
@@ -96,8 +97,17 @@ pub(super) fn built(
 struct Over {
     tiles: Option<(Point<i32, Physical>, Rectangle<i32, Physical>)>,
     source: Option<layer::Source>,
-    kept: Option<[f32; 4]>,
+    kept: Option<(Point<i32, Physical>, [f32; 4])>,
     within: Option<Rectangle<i32, Physical>>,
+    has_glass: bool,
+}
+
+#[derive(Clone, Copy)]
+struct GroupCutScope {
+    kept: Option<[f32; 4]>,
+    whole: bool,
+    within: Option<Rectangle<i32, Physical>>,
+    bounds: Rectangle<i32, Physical>,
 }
 
 struct GroupComposite {
@@ -106,6 +116,7 @@ struct GroupComposite {
     tiled: Option<(Point<i32, Physical>, Option<layer::Source>)>,
     moved: (Option<Resize>, Option<Turn>),
     opacity: f32,
+    has_glass: bool,
 }
 
 type Clipped = (f64, Rectangle<i32, Physical>);
@@ -126,6 +137,7 @@ pub(super) struct Building<'a, 'b> {
     pub(super) clips: Vec<Clipped>,
     pub(super) stuck: Vec<(Id, usize)>,
     pub(super) reach: Reach<'a>,
+    pub(super) in_tiles: bool,
 }
 
 impl Building<'_, '_> {
@@ -247,9 +259,10 @@ impl Building<'_, '_> {
             let within = self.kept_in_sight(placing.within(group), group.sticky, placing);
             // Direct GPU primitives translating in flight stay unsnapped so
             // left-edge rounding error is not injected into animated widths.
-            if self
-                .canvas
-                .channel_moving(id, Channel::Translation, self.painting.now)
+            if !self.in_tiles
+                && self
+                    .canvas
+                    .channel_moving(id, Channel::Translation, self.painting.now)
                 && !self.needs_resize_picture(id, group)
             {
                 (within, self.bounds)
@@ -450,7 +463,6 @@ impl Building<'_, '_> {
     ) -> bool {
         let clips = self.clips.len();
         self.clips.extend(clip);
-        let panes = self.glass.len();
         let spinning = std::mem::take(&mut self.spinning);
         let shown_bounds = self.bounds;
         // With nothing of it to draw, the sticky groups in it are drawn all
@@ -464,9 +476,36 @@ impl Building<'_, '_> {
         }
         self.bounds = shown_bounds;
         self.clips.truncate(clips);
-        let held = self.glass.len() == panes && !self.spinning;
+        let still = !self.spinning;
         self.spinning |= spinning;
-        held
+        still
+    }
+
+    fn tiles_changed(&self, node: &meridian_canvas::Node<super::model::Drawn>) -> u64 {
+        let &[child_id] = node.children() else {
+            return mix_u64(0, node.changed());
+        };
+        let Ok(child) = self.canvas.tree.get(child_id) else {
+            return mix_u64(0, node.changed());
+        };
+        let NodeData::Group(group) = &child.data else {
+            return mix_u64(0, node.changed());
+        };
+        if !is_plain_translation_group(group) {
+            return mix_u64(0, node.changed());
+        }
+        let mut hash = mix_u64(1, u64::from(child_id.0.get()));
+        hash = mix_u64(hash, child.children().len() as u64);
+        for &grand in child.children() {
+            hash = mix_u64(hash, u64::from(grand.0.get()));
+            let changed = self
+                .canvas
+                .tree
+                .get(grand)
+                .map_or(0, meridian_canvas::Node::changed);
+            hash = mix_u64(hash, changed);
+        }
+        hash
     }
 
     fn over(
@@ -492,19 +531,26 @@ impl Building<'_, '_> {
             .then(|| self.tiles_origin(node.children(), placed))
             .zip(cut)
             .map(|(origin, cut)| (origin.unwrap_or(cut.loc), cut));
+        let has_glass = tiles.is_some() && self.reach.has_glass(id);
         // Its tiles drawn from what it still is, what is in it is drawn only
         // where tiles come into sight, and fades as it did.
+        let tiles_still = self.reach.tiles_still(id, node.children());
         let source = tiles
-            .filter(|_| !self.reach.moves(id))
-            .map(|_| self.source(node.changed(), placed));
-        // Only a group without glass, pictured in one run, keeps its tiles.
-        let kept = source.zip(tiles).and_then(|(source, (origin, cut))| {
-            let layer = self.layers.get(id, 0)?;
-            Some((
-                layer.kept_from(&source)?,
-                layer.missing(origin, cut, bounds),
-            ))
-        });
+            .filter(|_| tiles_still)
+            .map(|_| self.source(self.tiles_changed(node), placed, None));
+        // Groups containing glass always walk `tiles_cover` so live glass panes
+        // emit every frame while each pane-bounded run still reuses cached tiles.
+        let kept = (!has_glass)
+            .then(|| {
+                source.zip(tiles).and_then(|(source, (origin, cut))| {
+                    let layer = self.layers.get(id, 0)?;
+                    Some((
+                        layer.kept_from(&source)?,
+                        layer.missing(origin, cut, bounds),
+                    ))
+                })
+            })
+            .flatten();
         // What its blur and shadows spread into sight is drawn too.
         let within = match &kept {
             Some((_, missing)) => missing.iter().copied().reduce(Rectangle::merge),
@@ -520,10 +566,11 @@ impl Building<'_, '_> {
             source,
             kept: kept.map(|(fade, _)| fade),
             within,
+            has_glass,
         }
     }
 
-    fn source(&self, changed: u64, placed: Placing) -> layer::Source {
+    fn source(&self, changed: u64, placed: Placing, run_tag: Option<u64>) -> layer::Source {
         let painting = self.painting;
         layer::Source {
             changed,
@@ -538,6 +585,7 @@ impl Building<'_, '_> {
             target: *painting.target,
             display: painting.display,
             simple_corners: self.renderer.simple_corners,
+            run_tag,
         }
     }
 
@@ -600,6 +648,7 @@ impl Building<'_, '_> {
             source,
             kept,
             within,
+            has_glass,
         } = self.over(
             id,
             group,
@@ -613,7 +662,10 @@ impl Building<'_, '_> {
         let (first, cuts) = (drawn.len(), self.cuts.len());
         let (stuck_before, clips) = (self.stuck.len(), self.clips.len());
         let clip = cut.map(|(clip, _)| (placed.rect(clip.rect).loc.y, bounds));
-        let held = self.children(node.children(), placed, (depth, within, clip), drawn);
+        let was_in_tiles = self.in_tiles;
+        self.in_tiles = tiles.is_some() && source.is_some();
+        let still = self.children(node.children(), placed, (depth, within, clip), drawn);
+        self.in_tiles = was_in_tiles;
         let cut_to = cut.map(|(_, cut)| cut);
         let stuck = self.take_stuck(drawn, (first, stuck_before, clips), cut_to, group.opacity);
         if let Some((_, resize)) = resize {
@@ -621,10 +673,22 @@ impl Building<'_, '_> {
                 resize.pane(pane);
             }
         }
+        let kept = self.live_kept_fade(
+            (id, node.children()),
+            placed,
+            kept,
+            tiles.map(|(origin, _)| origin),
+            cut,
+        );
         let (look, pictured) = self.group_look_and_cut(
             (group, placed),
             cut,
-            (kept, whole, within),
+            GroupCutScope {
+                kept,
+                whole,
+                within,
+                bounds,
+            },
             (first, cuts, panes_before),
             drawn,
         );
@@ -652,22 +716,64 @@ impl Building<'_, '_> {
             bounds,
             tiled: tiles
                 .filter(|_| pictured)
-                .map(|(origin, _)| (origin, source.filter(|_| held))),
+                .map(|(origin, _)| (origin, source.filter(|_| still))),
             moved: (resize.map(|(_, resize)| resize), turn),
             opacity: group.opacity,
+            has_glass: has_glass || self.glass.len() > panes_before,
         };
         let group_drawn = drawn.drain(first..).collect();
         self.composite_group(&composite, &look, group_drawn, stuck, drawn);
+    }
+
+    fn live_kept_fade(
+        &self,
+        (id, children): (NodeId, &[NodeId]),
+        placed: Placing,
+        kept: Option<(Point<i32, Physical>, [f32; 4])>,
+        origin: Option<Point<i32, Physical>>,
+        cut: Option<(meridian_canvas::Clip, Rectangle<i32, Physical>)>,
+    ) -> Option<[f32; 4]> {
+        let (kept_origin, kept_fade) = kept?;
+        let Some((clip_spec, cut_rect)) = cut else {
+            return Some(kept_fade);
+        };
+        // Recompute edge fade whenever a tiled scroll child translates away
+        // from the origin at which `kept_fade` was sampled (both during the
+        // glide and once settled on the same cached tile source).
+        let shifted = origin.is_some_and(|origin| origin != kept_origin);
+        if (!shifted && !self.reach.moves(id))
+            || (clip_spec.fade.x <= 0.0 && clip_spec.fade.y <= 0.0)
+        {
+            return Some(kept_fade);
+        }
+        let widths = (
+            f64::from(clip_spec.fade.x) * placed.scale.0 * self.spot.scale.x,
+            f64::from(clip_spec.fade.y) * placed.scale.1 * self.spot.scale.y,
+        );
+        let live = children
+            .first()
+            .and_then(|&child| self.reach.of(child))
+            .map_or(kept_fade, |reach| {
+                let extent = self.spot.physical(placed.rect(reach));
+                faded_extent(extent, cut_rect, widths)
+            });
+        Some(live)
     }
 
     fn group_look_and_cut(
         &mut self,
         (group, placed): (&Group, Placing),
         cut: Option<(meridian_canvas::Clip, Rectangle<i32, Physical>)>,
-        (kept, whole, within): (Option<[f32; 4]>, bool, Option<Rectangle<i32, Physical>>),
+        scope: GroupCutScope,
         (first, cuts, panes_before): (usize, usize, usize),
         drawn: &mut [OutputElement],
     ) -> (Look, bool) {
+        let GroupCutScope {
+            kept,
+            whole,
+            within,
+            bounds,
+        } = scope;
         let fade = kept.unwrap_or_else(|| match cut {
             Some((clip, cut)) => {
                 let widths = (
@@ -685,14 +791,17 @@ impl Building<'_, '_> {
             && fade.iter().all(|&width| width <= 0.0)
             && let Some((clip_rect, clip_radii)) = look.clip
             && let Some((_, cut_rect)) = cut
-            && within.is_some_and(|within| within.contains_rect(cut_rect))
-            && !self.touches_rounded_corners(
-                &drawn[first..],
-                panes_before,
-                cut_rect,
-                clip_rect,
-                clip_radii,
-            )
+            && let Some(within) = within
+            && cut_rect.intersection(bounds).is_none_or(|seen| {
+                within.contains_rect(seen)
+                    && !self.touches_rounded_corners(
+                        &drawn[first..],
+                        panes_before,
+                        seen,
+                        clip_rect,
+                        clip_radii,
+                    )
+            })
         {
             look.clip = None;
         }
@@ -726,18 +835,29 @@ impl Building<'_, '_> {
                 .to_i32_up()
                 .intersection(cut)
                 .is_some_and(|rect| {
-                    !crate::rounded::rect_uncut_by_rounded(rect, clip_rect, clip_radii, simple)
+                    if pane.placed.radii.iter().any(|&radius| radius < 0.0) {
+                        return !crate::rounded::rect_uncut_by_rounded(
+                            rect, clip_rect, clip_radii, simple,
+                        );
+                    }
+                    let pane_radii = crate::rounded::Radii {
+                        top_left: pane.placed.radii[0],
+                        top_right: pane.placed.radii[1],
+                        bottom_right: pane.placed.radii[2],
+                        bottom_left: pane.placed.radii[3],
+                    };
+                    !crate::rounded::rounded_shape_uncut_by_rounded(
+                        rect,
+                        (pane.placed.rect, pane_radii, pane.placed.opacity),
+                        (clip_rect, clip_radii),
+                        simple,
+                    )
                 })
         }) {
             return true;
         }
         elements.iter().any(|element| {
-            element
-                .area()
-                .and_then(|area| area.intersection(cut))
-                .is_some_and(|rect| {
-                    !crate::rounded::rect_uncut_by_rounded(rect, clip_rect, clip_radii, simple)
-                })
+            !crate::rounded::element_uncut_by_rounded(element, cut, clip_rect, clip_radii, simple)
         })
     }
 
@@ -758,8 +878,19 @@ impl Building<'_, '_> {
             self.glass.iter().any(|pane| pane.id == element.id)
         });
         let casting = runs.iter().position(|(inner, _)| !inner.is_empty());
+        let keyed_runs = composite.has_glass
+            || runs.len() > 1
+            || runs.first().is_some_and(|(_, pane)| pane.is_some());
         self.rasterize();
+        let mut prev_pane = None;
         for (run, (mut inner, pane)) in runs.into_iter().enumerate() {
+            let next_pane = pane.as_ref().map(|el| el.id);
+            let run_key = if keyed_runs {
+                glass_run_key(prev_pane, next_pane)
+            } else {
+                0
+            };
+            prev_pane = next_pane;
             inner.reverse();
             let run_look = if Some(run) == casting {
                 look.clone()
@@ -769,11 +900,18 @@ impl Building<'_, '_> {
                     ..look.clone()
                 }
             };
+            let run_tiled = composite.tiled.map(|(origin, source)| {
+                let tagged = source.map(|src| layer::Source {
+                    run_tag: keyed_runs.then_some(run_key),
+                    ..src
+                });
+                (origin, tagged)
+            });
             drawn.extend(self.picture(
-                (composite.id, run),
+                (composite.id, run_key),
                 inner,
                 &run_look,
-                composite.tiled.as_ref(),
+                run_tiled.as_ref(),
                 composite.bounds,
                 composite.moved,
             ));
@@ -945,7 +1083,7 @@ impl Building<'_, '_> {
 
     fn picture(
         &mut self,
-        (id, run): (NodeId, usize),
+        (id, run): (NodeId, u64),
         inner: Vec<OutputElement>,
         look: &Look,
         tiled: Option<&(Point<i32, Physical>, Option<layer::Source>)>,
@@ -989,6 +1127,27 @@ impl Building<'_, '_> {
     }
 }
 
+fn is_plain_translation_group(group: &Group) -> bool {
+    group.scale == meridian_canvas::Point { x: 1.0, y: 1.0 }
+        && group.turn == 0.0
+        && group.opacity >= 1.0
+        && group.clip.is_none()
+        && group.filter.is_none()
+        && group.shadows.is_empty()
+        && group.sticky.is_none()
+}
+
+fn mix_u64(acc: u64, value: u64) -> u64 {
+    (acc ^ value).wrapping_mul(0x0000_0100_0000_01B3)
+}
+
+fn glass_run_key(prev: Option<Id>, next: Option<Id>) -> u64 {
+    let mut hash = 0xCBF2_9CE4_8422_2325_u64;
+    hash = mix_u64(hash, prev.map_or(0, Id::raw));
+    hash = mix_u64(hash, next.map_or(0, Id::raw));
+    hash | 1
+}
+
 fn group_needs_layer(group: &Group) -> bool {
     group.turn != 0.0
         || group.filter.is_some_and(|filter| {
@@ -1023,6 +1182,24 @@ fn elements_overlap(elements: &[OutputElement]) -> bool {
     false
 }
 
+fn faded_extent(
+    extent: Rectangle<i32, Physical>,
+    cut: Rectangle<i32, Physical>,
+    (across, down): (f64, f64),
+) -> [f32; 4] {
+    // A pixel over is rounding, not something running on past the side.
+    let past = |beyond: i32, width: f64| (f64::from(beyond - 1)).clamp(0.0, width) as f32;
+    [
+        past(cut.loc.x - extent.loc.x, across),
+        past(
+            extent.loc.x + extent.size.w - cut.loc.x - cut.size.w,
+            across,
+        ),
+        past(cut.loc.y - extent.loc.y, down),
+        past(extent.loc.y + extent.size.h - cut.loc.y - cut.size.h, down),
+    ]
+}
+
 fn faded_sides(
     inner: &[OutputElement],
     cuts: &[Rectangle<i32, Physical>],
@@ -1038,17 +1215,7 @@ fn faded_sides(
     else {
         return [0.0; 4];
     };
-    // A pixel over is rounding, not something running on past the side.
-    let past = |beyond: i32, width: f64| (f64::from(beyond - 1)).clamp(0.0, width) as f32;
-    [
-        past(cut.loc.x - extent.loc.x, across),
-        past(
-            extent.loc.x + extent.size.w - cut.loc.x - cut.size.w,
-            across,
-        ),
-        past(cut.loc.y - extent.loc.y, down),
-        past(extent.loc.y + extent.size.h - cut.loc.y - cut.size.h, down),
-    ]
+    faded_extent(extent, cut, (across, down))
 }
 
 fn from_base(

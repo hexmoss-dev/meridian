@@ -80,6 +80,15 @@ impl Radii {
         }
     }
 
+    fn corner(&self, index: usize) -> f64 {
+        match index {
+            0 => self.top_left,
+            1 => self.top_right,
+            2 => self.bottom_right,
+            _ => self.bottom_left,
+        }
+    }
+
     fn span(&self, shorter: f64, radius: f64, simple_corners: bool) -> f64 {
         let radius = radius.min(shorter);
         if radius <= 0.0 {
@@ -153,10 +162,15 @@ pub fn shaped(
 }
 
 fn is_whole(shape: Rectangle<f64, Physical>) -> bool {
-    shape.loc.x.fract() == 0.0
-        && shape.loc.y.fract() == 0.0
-        && shape.size.w.fract() == 0.0
-        && shape.size.h.fract() == 0.0
+    let (whole_x, whole_y) = whole_axes(shape);
+    whole_x && whole_y
+}
+
+fn whole_axes(shape: Rectangle<f64, Physical>) -> (bool, bool) {
+    (
+        shape.loc.x.fract() == 0.0 && (shape.loc.x + shape.size.w).fract() == 0.0,
+        shape.loc.y.fract() == 0.0 && (shape.loc.y + shape.size.h).fract() == 0.0,
+    )
 }
 
 fn shape_corners(
@@ -241,7 +255,7 @@ pub(crate) fn rect_uncut_by_rounded(
     if shape.size.w <= 0.0 || shape.size.h <= 0.0 {
         return false;
     }
-    let whole = is_whole(shape);
+    let whole = whole_axes(shape);
     let x0 = f64::from(rect.loc.x) + 0.5;
     let x1 = f64::from(rect.loc.x + rect.size.w) - 0.5;
     let y0 = f64::from(rect.loc.y) + 0.5;
@@ -251,20 +265,105 @@ pub(crate) fn rect_uncut_by_rounded(
         .all(|(px, py)| point_uncut_by_rounded(px, py, shape, radii, simple_corners, whole))
 }
 
+pub(crate) fn rounded_shape_uncut_by_rounded(
+    drawn: Rectangle<i32, Physical>,
+    (elem_shape, elem_radii, max_alpha): (Rectangle<f64, Physical>, Radii, f32),
+    (clip_rect, clip_radii): (Rectangle<f64, Physical>, Radii),
+    simple_corners: bool,
+) -> bool {
+    // Rounded rects snap to integer physical pixels, which can sit up to
+    // 0.5 px outside a fractional logical clip edge at fractional scales.
+    const EDGE_TOL: f64 = 0.55;
+    const RADIUS_TOL: f64 = 0.05;
+    const SPAN_TOL: f64 = 1.5;
+    const LOW_ALPHA_MAX: f32 = 0.15;
+    const LOW_ALPHA_SPAN_SHARE: f64 = 0.8;
+    if drawn.is_empty() {
+        return true;
+    }
+    if clip_rect.size.w <= 0.0 || clip_rect.size.h <= 0.0 {
+        return false;
+    }
+    if rect_uncut_by_rounded(drawn, clip_rect, clip_radii, simple_corners) {
+        return true;
+    }
+    let inside_box = elem_shape.loc.x >= clip_rect.loc.x - EDGE_TOL
+        && elem_shape.loc.y >= clip_rect.loc.y - EDGE_TOL
+        && elem_shape.loc.x + elem_shape.size.w <= clip_rect.loc.x + clip_rect.size.w + EDGE_TOL
+        && elem_shape.loc.y + elem_shape.size.h <= clip_rect.loc.y + clip_rect.size.h + EDGE_TOL;
+    if !inside_box || elem_shape.size.w <= 0.0 || elem_shape.size.h <= 0.0 {
+        return false;
+    }
+    let whole = whole_axes(clip_rect);
+    let clip_shorter = clip_rect.size.w.min(clip_rect.size.h) * 0.5;
+    let elem_shorter = elem_shape.size.w.min(elem_shape.size.h) * 0.5;
+    let x0 = f64::from(drawn.loc.x) + 0.5;
+    let x1 = f64::from(drawn.loc.x + drawn.size.w) - 0.5;
+    let y0 = f64::from(drawn.loc.y) + 0.5;
+    let y1 = f64::from(drawn.loc.y + drawn.size.h) - 0.5;
+    [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        .into_iter()
+        .enumerate()
+        .all(|(corner, (px, py))| {
+            if point_uncut_by_rounded(px, py, clip_rect, clip_radii, simple_corners, whole) {
+                return true;
+            }
+            let clip_r = clip_radii.corner(corner).min(clip_shorter);
+            if clip_r <= 0.0 {
+                return true;
+            }
+            let elem_r = elem_radii.corner(corner).min(elem_shorter);
+            if elem_r < clip_r - RADIUS_TOL {
+                return false;
+            }
+            let clip_span = clip_radii.span(clip_shorter, clip_r, simple_corners);
+            let elem_span = elem_radii.span(elem_shorter, elem_r, simple_corners);
+            let min_span = if max_alpha <= LOW_ALPHA_MAX {
+                (clip_span - SPAN_TOL).min(clip_span * LOW_ALPHA_SPAN_SHARE)
+            } else {
+                clip_span - SPAN_TOL
+            };
+            elem_span >= min_span
+        })
+}
+
+pub(crate) fn element_uncut_by_rounded(
+    element: &OutputElement,
+    cut: Rectangle<i32, Physical>,
+    clip_rect: Rectangle<f64, Physical>,
+    clip_radii: Radii,
+    simple_corners: bool,
+) -> bool {
+    let Some(drawn) = element.area().and_then(|area| area.intersection(cut)) else {
+        return true;
+    };
+    if let Some((elem_radii, max_alpha)) = rounded_rect_params(&element.draw, element.alpha) {
+        return rounded_shape_uncut_by_rounded(
+            drawn,
+            (element.geometry.to_f64(), elem_radii, max_alpha),
+            (clip_rect, clip_radii),
+            simple_corners,
+        );
+    }
+    rect_uncut_by_rounded(drawn, clip_rect, clip_radii, simple_corners)
+}
+
 fn point_uncut_by_rounded(
     px: f64,
     py: f64,
     shape: Rectangle<f64, Physical>,
     radii: Radii,
     simple_corners: bool,
-    whole: bool,
+    (whole_x, whole_y): (bool, bool),
 ) -> bool {
     let half_w = shape.size.w * 0.5;
     let half_h = shape.size.h * 0.5;
     let shorter = half_w.min(half_h);
     let qx = (px - shape.loc.x) - half_w;
     let qy = (py - shape.loc.y) - half_h;
-    if whole && (qx.abs() > half_w - 0.5 + 1e-6 || qy.abs() > half_h - 0.5 + 1e-6) {
+    let tol_x = if whole_x { -0.5 + 1e-6 } else { -0.55 };
+    let tol_y = if whole_y { -0.5 + 1e-6 } else { -0.55 };
+    if qx.abs() - half_w > tol_x || qy.abs() - half_h > tol_y {
         return false;
     }
     let radius = match (qx < 0.0, qy < 0.0) {
@@ -277,7 +376,7 @@ fn point_uncut_by_rounded(
     let dist = if simple_corners || radius >= shorter - 0.01 {
         let dx = qx.abs() - half_w + radius;
         let dy = qy.abs() - half_h + radius;
-        if whole && !(dx > 0.0 && dy > 0.0) {
+        if !(dx > 0.0 && dy > 0.0) {
             return true;
         }
         dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - radius
@@ -285,7 +384,7 @@ fn point_uncut_by_rounded(
         let span = radii.span(shorter, radius, false);
         let dx = qx.abs() - half_w + span;
         let dy = qy.abs() - half_h + span;
-        if whole && !(dx > 0.0 && dy > 0.0) {
+        if !(dx > 0.0 && dy > 0.0) {
             return true;
         }
         let bx = dx.max(0.0);
@@ -411,6 +510,66 @@ pub fn rounded_surface(
         element.draw = shaped(sampled, element.geometry, Some((shape, radii)), conversion);
     }
     element
+}
+
+fn read_param_f32(params: &[u8], offset: usize) -> f32 {
+    f32::from_ne_bytes([
+        params[offset],
+        params[offset + 1],
+        params[offset + 2],
+        params[offset + 3],
+    ])
+}
+
+fn rounded_rect_params(draw: &Draw<Texture>, alpha: f32) -> Option<(Radii, f32)> {
+    let Draw::Effect { shader, params, .. } = draw else {
+        return None;
+    };
+    if shader.name != rounded_rect::SHADER.name || params.len() < 68 {
+        return None;
+    }
+    let radii = Radii::from_params([
+        read_param_f32(params, 48),
+        read_param_f32(params, 52),
+        read_param_f32(params, 56),
+        read_param_f32(params, 60),
+    ]);
+    let max_alpha = read_param_f32(params, 12).max(read_param_f32(params, 28)) * alpha;
+    Some((radii, max_alpha))
+}
+
+/// Returns `(color, is_square)` when `draw` is a solid, non-hollow, uniform
+/// `rounded_rect` fill whose top and bottom colors are equal.
+pub fn uniform_rounded_fill(draw: &Draw<Texture>) -> Option<([f32; 4], bool)> {
+    let Draw::Effect { shader, params, .. } = draw else {
+        return None;
+    };
+    if shader.name != rounded_rect::SHADER.name || params.len() < 68 {
+        return None;
+    }
+    let hollow = read_param_f32(params, 64);
+    if hollow != 0.0 {
+        return None;
+    }
+    let color = [
+        read_param_f32(params, 0),
+        read_param_f32(params, 4),
+        read_param_f32(params, 8),
+        read_param_f32(params, 12),
+    ];
+    let bottom = [
+        read_param_f32(params, 16),
+        read_param_f32(params, 20),
+        read_param_f32(params, 24),
+        read_param_f32(params, 28),
+    ];
+    if color.map(f32::to_bits) != bottom.map(f32::to_bits) {
+        return None;
+    }
+    let is_square = [48, 52, 56, 60]
+        .into_iter()
+        .all(|o| read_param_f32(params, o) <= 0.0);
+    Some((color, is_square))
 }
 
 /// A rectangle of one color, with rounded corners.
@@ -1047,5 +1206,67 @@ mod tests {
             &[0u8; 16],
             "elided shape on color-converted tile must zero fade"
         );
+    }
+
+    #[test]
+    fn mixed_whole_axis_straight_edges_and_self_rounded_shapes_avoid_false_corner_hits() {
+        let clip_rect = Rectangle::new((1080.0, 1072.0).into(), (1141.0, 260.75).into());
+        let clip_radii = Radii::all(31.5);
+        // Whole-X separator away from corners inside a fractional-height card stays uncut.
+        let separator = Rectangle::new((1080, 1158).into(), (1141, 2).into());
+        assert!(rect_uncut_by_rounded(
+            separator, clip_rect, clip_radii, false
+        ));
+        // A solid rect on the fractional bottom edge (0.25 px past clip) stays cut.
+        let bottom_bar = Rectangle::new((1150, 1332).into(), (200, 1).into());
+        assert!(!rect_uncut_by_rounded(
+            bottom_bar, clip_rect, clip_radii, false
+        ));
+
+        // Card's own rounded fill (snapped to 1141x261) matches clip corners.
+        let card_rect = Rectangle::new((1080, 1072).into(), (1141, 261).into());
+        assert!(rounded_shape_uncut_by_rounded(
+            card_rect,
+            (card_rect.to_f64(), clip_radii, 1.0),
+            (clip_rect, clip_radii),
+            false,
+        ));
+
+        // Short top-row hover wash (h=77, alpha=0.04) is accepted, while an opaque
+        // short rect with a noticeably tighter squircle span stays clipped.
+        let short_row = Rectangle::new((1080, 1072).into(), (1141, 77).into());
+        let top_radii = Radii {
+            top_left: 31.5,
+            top_right: 31.5,
+            bottom_right: 0.0,
+            bottom_left: 0.0,
+        };
+        assert!(rounded_shape_uncut_by_rounded(
+            short_row,
+            (short_row.to_f64(), top_radii, 0.04),
+            (clip_rect, clip_radii),
+            false,
+        ));
+        assert!(!rounded_shape_uncut_by_rounded(
+            short_row,
+            (short_row.to_f64(), top_radii, 1.0),
+            (clip_rect, clip_radii),
+            false,
+        ));
+
+        // A rounded rect extending past the clip edge or using smaller radii stays clipped.
+        let wider = Rectangle::new((1078.0, 1072.0).into(), (1145.0, 261.0).into());
+        assert!(!rounded_shape_uncut_by_rounded(
+            card_rect,
+            (wider, clip_radii, 1.0),
+            (clip_rect, clip_radii),
+            false,
+        ));
+        assert!(!rounded_shape_uncut_by_rounded(
+            card_rect,
+            (card_rect.to_f64(), Radii::all(12.0), 1.0),
+            (clip_rect, clip_radii),
+            false,
+        ));
     }
 }

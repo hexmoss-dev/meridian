@@ -579,6 +579,7 @@ fn zero_scale_ancestor_disables_resize_without_nan() {
         clips: Vec::new(),
         stuck: Vec::new(),
         reach: Reach::new(&model, later),
+        in_tiles: false,
     };
     for ancestor_scale in [(0.0, 1.0), (1.0, 0.0)] {
         let placing = Placing {
@@ -1858,5 +1859,809 @@ fn animating_glass_islands_keep_stationary_edges_and_gap_steady_while_resting_sn
     assert!(
         (resting_left - resting_left.round()).abs() < 1e-6,
         "resting glass island should snap to whole output pixels, got {resting_left}"
+    );
+}
+
+fn texture_content_counts(
+    elements: &[crate::OutputElement],
+) -> Vec<(crate::scene::Id, Option<u64>)> {
+    use crate::scene::{Draw, Input};
+    elements
+        .iter()
+        .filter_map(|el| match &el.draw {
+            Draw::Texture(s)
+            | Draw::Effect {
+                input: Input::Texture(s),
+                ..
+            } => Some((el.id, s.content.as_ref().map(|c| c.count))),
+            _ => None,
+        })
+        .collect()
+}
+
+fn tiled_scroll_model(start: Instant) -> Model {
+    use meridian_canvas::Clip;
+
+    let mut model = Model::default();
+    let clip_rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 400.0,
+        height: 400.0,
+    };
+    let card_rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 400.0,
+        height: 900.0,
+    };
+    apply_edits(
+        &mut model,
+        &[
+            meridian_canvas::Edit::Size {
+                width: 400,
+                height: 400,
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(1),
+                node: NodeData::Group(Group {
+                    clip: Some(Clip {
+                        rect: clip_rect,
+                        radii: [12.0; 4],
+                        fade: At { x: 0.0, y: 16.0 },
+                    }),
+                    ..Group::default()
+                }),
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(2),
+                node: NodeData::Group(Group::default()),
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(3),
+                node: NodeData::Rectangle(Filled {
+                    rect: card_rect,
+                    radii: [12.0; 4],
+                    color: [0.2, 0.3, 0.4, 1.0],
+                    bottom: None,
+                    border: None,
+                }),
+            },
+            meridian_canvas::Edit::Children {
+                group: node_id(2),
+                children: vec![node_id(3)],
+            },
+            meridian_canvas::Edit::Children {
+                group: node_id(1),
+                children: vec![node_id(2)],
+            },
+            meridian_canvas::Edit::Root(Some(node_id(1))),
+        ],
+        start,
+    );
+    model
+}
+
+fn glide_scroll_child(model: &mut Model, target_y: f32, at: Instant) {
+    apply_edits(
+        model,
+        &[meridian_canvas::Edit::Animate(meridian_canvas::Animation {
+            node: node_id(2),
+            channel: Channel::Translation,
+            target: [0.0, target_y, 0.0, 0.0],
+            velocity: None,
+            curve: meridian_canvas::Curve::Spring { response: 0.3 },
+            cookie: 0,
+        })],
+        at,
+    );
+}
+
+#[test]
+fn tiled_scroll_glide_reuses_cached_tiles_without_redrawing_every_frame() {
+    use std::time::Duration;
+
+    let mut gpu = Gpu::any().expect("a GPU");
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let resources = Resources::default();
+    let start = Instant::now();
+    let mut model = tiled_scroll_model(start);
+    let spot = at_one();
+
+    let first = elements(
+        &mut model,
+        &resources,
+        &mut gpu.renderer,
+        spot,
+        painting_at(start, &drawing),
+    );
+    let tile_count_before = texture_content_counts(&first);
+    assert!(!tile_count_before.is_empty(), "expected tiled scroll layer");
+
+    glide_scroll_child(&mut model, -80.0, start);
+    for step in 1..=5 {
+        let now = start + Duration::from_millis(step * 16);
+        let frame = elements(
+            &mut model,
+            &resources,
+            &mut gpu.renderer,
+            spot,
+            painting_at(now, &drawing),
+        );
+        assert_eq!(
+            texture_content_counts(&frame),
+            tile_count_before,
+            "step {step}: tiled scroll glide must reuse cached tiles without re-rasterizing"
+        );
+    }
+}
+
+#[test]
+fn tiled_scroll_glide_updates_edge_fade_across_glide_and_after_settling() {
+    use std::time::Duration;
+
+    let mut gpu = Gpu::any().expect("a GPU");
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let resources = Resources::default();
+    let start = Instant::now();
+    let mut model = tiled_scroll_model(start);
+    let spot = at_one();
+    let top_edge_alpha = |gpu: &mut Gpu, drawn: Vec<crate::OutputElement>| -> u8 {
+        let pixels = shown(gpu, drawn);
+        pixels[(2 * DISPLAY.0 as usize + 200) * 4 + 3]
+    };
+
+    let _ = elements(
+        &mut model,
+        &resources,
+        &mut gpu.renderer,
+        spot,
+        painting_at(start, &drawing),
+    );
+    glide_scroll_child(&mut model, -80.0, start);
+    let _ = elements(
+        &mut model,
+        &resources,
+        &mut gpu.renderer,
+        spot,
+        painting_at(start + Duration::from_millis(16), &drawing),
+    );
+    let settled_down = start + Duration::from_secs(2);
+    model.settle(settled_down, |_| {});
+    let at_bottom = elements(
+        &mut model,
+        &resources,
+        &mut gpu.renderer,
+        spot,
+        painting_at(settled_down, &drawing),
+    );
+    let down_alpha = top_edge_alpha(&mut gpu, at_bottom);
+    assert!(
+        down_alpha < 120,
+        "settled scrolled-down view must retain top edge fade, got alpha={down_alpha}"
+    );
+
+    glide_scroll_child(&mut model, 0.0, settled_down);
+    let _ = elements(
+        &mut model,
+        &resources,
+        &mut gpu.renderer,
+        spot,
+        painting_at(settled_down + Duration::from_millis(16), &drawing),
+    );
+    let settled_top = settled_down + Duration::from_secs(2);
+    model.settle(settled_top, |_| {});
+    let back_at_top = elements(
+        &mut model,
+        &resources,
+        &mut gpu.renderer,
+        spot,
+        painting_at(settled_top, &drawing),
+    );
+    let top_alpha = top_edge_alpha(&mut gpu, back_at_top);
+    assert!(
+        top_alpha >= 250,
+        "settled return to top must clear top edge fade instead of restoring stale mid-glide fade, got alpha={top_alpha}"
+    );
+}
+
+#[test]
+fn stretched_rounded_canvas_rounds_directly_without_corner_layers() {
+    use crate::scene::Draw;
+    let mut gpu = Gpu::any().expect("a GPU");
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let resources = Resources::default();
+    let mut model = Model::default();
+    let now = Instant::now();
+    apply_edits(
+        &mut model,
+        &[
+            meridian_canvas::Edit::Size {
+                width: 400,
+                height: 300,
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(1),
+                node: NodeData::Rectangle(Filled {
+                    rect: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 400.0,
+                        height: 300.0,
+                    },
+                    radii: [0.0; 4],
+                    color: [0.2, 0.4, 0.8, 1.0],
+                    bottom: None,
+                    border: None,
+                }),
+            },
+            meridian_canvas::Edit::Root(Some(node_id(1))),
+        ],
+        now,
+    );
+
+    for step in 0..5 {
+        let s = 0.85 - f64::from(step) * 0.05;
+        let spot = Spot {
+            origin: Point::from((50.0, 40.0)),
+            scale: Scale::from(s),
+            alpha: 1.0,
+        };
+        let shape = (
+            Rectangle::new((50.0, 40.0).into(), (400.0 * s, 300.0 * s).into()),
+            Radii::all(15.0 * s),
+        );
+        let painting = Painting {
+            shape: Some(shape),
+            stretch: Scale::from(s),
+            ..painting_at(now, &drawing)
+        };
+        let drawn = elements(&mut model, &resources, &mut gpu.renderer, spot, painting);
+        assert!(!drawn.is_empty());
+        assert!(
+            model.pictures.shaped.is_empty(),
+            "step {step}: stretched rounded canvas must not allocate corner layers"
+        );
+        assert!(
+            drawn
+                .iter()
+                .any(|el| matches!(el.draw, Draw::Effect { .. })),
+            "step {step}: stretched texture must carry rounded_texture shader directly"
+        );
+    }
+}
+
+fn tiled_glass_scroll_model(start: Instant) -> Model {
+    use meridian_canvas::{Clip, Contrast, Glass};
+
+    let mut model = Model::default();
+    let clip_rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 400.0,
+        height: 400.0,
+    };
+    let card = |y: f32, color: [f32; 4]| {
+        NodeData::Rectangle(Filled {
+            rect: Rect {
+                x: 16.0,
+                y,
+                width: 368.0,
+                height: 220.0,
+            },
+            radii: [12.0; 4],
+            color,
+            bottom: None,
+            border: None,
+        })
+    };
+    let glass_pill = |y: f32| {
+        NodeData::Glass(Glass {
+            rect: Rect {
+                x: 240.0,
+                y,
+                width: 120.0,
+                height: 36.0,
+            },
+            radii: [18.0; 4],
+            opacity: 1.0,
+            contrast: Contrast::Dark,
+            frost: 3,
+            fade: 0.0,
+            at_edge: [false; 4],
+            behind_window: false,
+        })
+    };
+    apply_edits(
+        &mut model,
+        &[
+            meridian_canvas::Edit::Size {
+                width: 400,
+                height: 400,
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(1),
+                node: NodeData::Group(Group {
+                    clip: Some(Clip {
+                        rect: clip_rect,
+                        radii: [12.0; 4],
+                        fade: At { x: 0.0, y: 16.0 },
+                    }),
+                    ..Group::default()
+                }),
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(2),
+                node: NodeData::Group(Group {
+                    translation: At { x: 0.0, y: -10.0 },
+                    ..Group::default()
+                }),
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(3),
+                node: card(18.0, [0.2, 0.3, 0.4, 1.0]),
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(4),
+                node: glass_pill(82.0),
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(5),
+                node: card(262.0, [0.3, 0.25, 0.45, 1.0]),
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(6),
+                node: glass_pill(702.0),
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(7),
+                node: card(742.0, [0.2, 0.4, 0.3, 1.0]),
+            },
+            meridian_canvas::Edit::Children {
+                group: node_id(2),
+                children: vec![node_id(3), node_id(4), node_id(5), node_id(6), node_id(7)],
+            },
+            meridian_canvas::Edit::Children {
+                group: node_id(1),
+                children: vec![node_id(2)],
+            },
+            meridian_canvas::Edit::Root(Some(node_id(1))),
+        ],
+        start,
+    );
+    model
+}
+
+fn set_scroll_y(model: &mut Model, y: f32, at: Instant) {
+    apply_edits(
+        model,
+        &[meridian_canvas::Edit::Node {
+            id: node_id(2),
+            node: NodeData::Group(Group {
+                translation: At { x: 0.0, y },
+                ..Group::default()
+            }),
+        }],
+        at,
+    );
+}
+
+#[test]
+fn tiled_scroll_with_glass_controls_reuses_cached_tiles_across_glide_and_scroll_edits() {
+    use std::time::Duration;
+
+    let mut gpu = Gpu::any().expect("a GPU");
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let resources = Resources::default();
+    let start = Instant::now();
+    let mut model = tiled_glass_scroll_model(start);
+    let spot = Spot {
+        origin: Point::from((0.0, 0.0)),
+        scale: Scale::from(1.75),
+        alpha: 1.0,
+    };
+
+    let first = elements(
+        &mut model,
+        &resources,
+        &mut gpu.renderer,
+        spot,
+        painting_at(start, &drawing),
+    );
+    let counts0 = texture_content_counts(&first);
+    assert!(!counts0.is_empty(), "expected tiled scroll runs");
+    assert_eq!(model.glass.len(), 1, "first tile should include top glass");
+    let glass_y0 = model.glass[0].placed.rect.loc.y;
+
+    glide_scroll_child(&mut model, -60.0, start);
+    for step in 1..=5 {
+        let now = start + Duration::from_millis(step * 16);
+        let frame = elements(
+            &mut model,
+            &resources,
+            &mut gpu.renderer,
+            spot,
+            painting_at(now, &drawing),
+        );
+        assert_eq!(
+            texture_content_counts(&frame),
+            counts0,
+            "glide step {step}: glass scroll view must reuse cached tiles"
+        );
+        assert_eq!(model.glass.len(), 1);
+        assert!(model.glass[0].placed.rect.loc.y < glass_y0);
+    }
+
+    let edited = start + Duration::from_secs(2);
+    model.settle(edited, |_| {});
+    set_scroll_y(&mut model, -40.0, edited);
+    let after_edit = elements(
+        &mut model,
+        &resources,
+        &mut gpu.renderer,
+        spot,
+        painting_at(edited, &drawing),
+    );
+    assert_eq!(
+        texture_content_counts(&after_edit),
+        counts0,
+        "translation-only scroll edit must reuse cached tiles"
+    );
+    assert!((model.glass[0].placed.rect.loc.y - (glass_y0 - 30.0 * 1.75)).abs() < 1.0);
+
+    let deep = edited + Duration::from_millis(50);
+    set_scroll_y(&mut model, -420.0, deep);
+    let entered = elements(
+        &mut model,
+        &resources,
+        &mut gpu.renderer,
+        spot,
+        painting_at(deep, &drawing),
+    );
+    let counts_deep = texture_content_counts(&entered);
+    assert!(
+        model
+            .glass
+            .iter()
+            .any(|pane| pane.placed.rect.loc.y > 200.0)
+    );
+    glide_scroll_child(&mut model, -460.0, deep);
+    for step in 1..=3 {
+        let now = deep + Duration::from_millis(step * 16);
+        let frame = elements(
+            &mut model,
+            &resources,
+            &mut gpu.renderer,
+            spot,
+            painting_at(now, &drawing),
+        );
+        assert_eq!(
+            texture_content_counts(&frame),
+            counts_deep,
+            "deep glide step {step}: lower tiles with second glass pill must stay cached"
+        );
+    }
+}
+
+fn spin_button_edits() -> [meridian_canvas::Edit; 4] {
+    use meridian_canvas::{Clip, Contrast, Edit, Glass};
+    let spin = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 64.0,
+        height: 28.0,
+    };
+    [
+        Edit::Node {
+            id: node_id(7),
+            node: NodeData::Group(Group {
+                translation: At { x: 502.0, y: 110.0 },
+                clip: Some(Clip {
+                    rect: spin,
+                    radii: [10.0; 4],
+                    fade: At { x: 0.0, y: 0.0 },
+                }),
+                ..Group::default()
+            }),
+        },
+        Edit::Node {
+            id: node_id(8),
+            node: NodeData::Rectangle(Filled {
+                rect: spin,
+                radii: [10.0; 4],
+                color: [0.0, 0.0, 0.0, 0.10],
+                bottom: None,
+                border: None,
+            }),
+        },
+        Edit::Node {
+            id: node_id(9),
+            node: NodeData::Glass(Glass {
+                rect: spin,
+                radii: [10.0; 4],
+                opacity: 1.0,
+                contrast: Contrast::Light,
+                frost: 2,
+                fade: 0.0,
+                at_edge: [false; 4],
+                behind_window: false,
+            }),
+        },
+        Edit::Children {
+            group: node_id(7),
+            children: vec![node_id(8), node_id(9)],
+        },
+    ]
+}
+
+fn settings_card_list_model(start: Instant, scroll_y: f32) -> Model {
+    use meridian_canvas::{Border, Clip, Edit};
+
+    let rect = |x, y, width, height| Rect {
+        x,
+        y,
+        width,
+        height,
+    };
+    let fill = |id, r, radii, color, border| Edit::Node {
+        id: node_id(id),
+        node: NodeData::Rectangle(Filled {
+            rect: r,
+            radii,
+            color,
+            bottom: None,
+            border,
+        }),
+    };
+    let group_node = |id, translation, clip_spec: Option<(Rect, [f32; 4])>| Edit::Node {
+        id: node_id(id),
+        node: NodeData::Group(Group {
+            translation,
+            clip: clip_spec.map(|(r, radii)| Clip {
+                rect: r,
+                radii,
+                fade: At { x: 0.0, y: 0.0 },
+            }),
+            ..Group::default()
+        }),
+    };
+    let card = rect(0.0, 0.0, 652.0, 149.0);
+    let mut edits = vec![
+        Edit::Size {
+            width: 1646,
+            height: 1029,
+        },
+        group_node(
+            1,
+            At { x: 0.0, y: 0.0 },
+            Some((rect(0.0, 0.0, 1646.0, 1029.0), [0.0; 4])),
+        ),
+        group_node(
+            2,
+            At {
+                x: 0.0,
+                y: scroll_y,
+            },
+            None,
+        ),
+        group_node(3, At { x: 617.0, y: 613.0 }, Some((card, [18.0; 4]))),
+        fill(
+            4,
+            card,
+            [18.0; 4],
+            [0.93, 0.95, 0.96, 1.0],
+            Some(Border {
+                width: 1.0,
+                color: [0.0, 0.0, 0.0, 0.12],
+            }),
+        ),
+        fill(
+            5,
+            rect(0.0, 0.0, card.width, 44.0),
+            [18.0, 18.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 0.04],
+            None,
+        ),
+        fill(
+            6,
+            rect(0.0, 49.0, card.width, 1.0),
+            [0.0; 4],
+            [0.0, 0.0, 0.0, 0.08],
+            None,
+        ),
+    ];
+    edits.extend(spin_button_edits());
+    edits.extend([
+        Edit::Children {
+            group: node_id(3),
+            children: vec![node_id(4), node_id(5), node_id(6), node_id(7)],
+        },
+        Edit::Children {
+            group: node_id(2),
+            children: vec![node_id(3)],
+        },
+        Edit::Children {
+            group: node_id(1),
+            children: vec![node_id(2)],
+        },
+        Edit::Root(Some(node_id(1))),
+    ]);
+    let mut model = Model::default();
+    apply_edits(&mut model, &edits, start);
+    model
+}
+
+#[test]
+fn self_rounded_card_list_and_spin_button_draw_directly_without_tiles_at_fractional_scale() {
+    use meridian_canvas::{Animation, Channel, Curve};
+    use std::time::Duration;
+
+    let mut gpu = Gpu::any().expect("a GPU");
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let resources = Resources::default();
+    let start = Instant::now();
+    let mut model = settings_card_list_model(start, 0.0);
+    let spot = Spot {
+        origin: Point::from((0.0, 0.0)),
+        scale: Scale::from(1.75),
+        alpha: 1.0,
+    };
+
+    // Animate top-row hover tint while scrolling (including partially off the top edge).
+    apply_edits(
+        &mut model,
+        &[meridian_canvas::Edit::Animate(Animation {
+            node: node_id(5),
+            channel: Channel::Color,
+            target: [0.0, 0.0, 0.0, 0.0],
+            velocity: None,
+            curve: Curve::Spring { response: 0.25 },
+            cookie: 1,
+        })],
+        start,
+    );
+    for (step, scroll_y) in [(0, 0.0_f32), (1, -640.0_f32)] {
+        if step > 0 {
+            set_scroll_y(&mut model, scroll_y, start + Duration::from_millis(16));
+        }
+        let drawn = elements(
+            &mut model,
+            &resources,
+            &mut gpu.renderer,
+            spot,
+            painting_at(start + Duration::from_millis(step * 16 + 8), &drawing),
+        );
+        assert!(
+            texture_content_counts(&drawn).is_empty(),
+            "step {step} (scroll_y={scroll_y}): self-rounded CardList and SpinButton must draw directly without offscreen tiles"
+        );
+        assert!(
+            model.pictures.layers.active_keys().is_empty(),
+            "step {step}: direct CardList and SpinButton must allocate zero group layers"
+        );
+    }
+
+    // Adding an opaque unrounded child touching a corner must still keep rounded clipping.
+    let square_at = start + Duration::from_millis(64);
+    apply_edits(
+        &mut model,
+        &[
+            meridian_canvas::Edit::Node {
+                id: node_id(10),
+                node: NodeData::Rectangle(Filled {
+                    rect: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 120.0,
+                        height: 60.0,
+                    },
+                    radii: [0.0; 4],
+                    color: [0.9, 0.2, 0.1, 1.0],
+                    bottom: None,
+                    border: None,
+                }),
+            },
+            meridian_canvas::Edit::Children {
+                group: node_id(3),
+                children: vec![node_id(4), node_id(10)],
+            },
+        ],
+        square_at,
+    );
+    set_scroll_y(&mut model, 0.0, square_at);
+    let clipped = elements(
+        &mut model,
+        &resources,
+        &mut gpu.renderer,
+        spot,
+        painting_at(square_at, &drawing),
+    );
+    assert!(
+        !texture_content_counts(&clipped).is_empty(),
+        "unrounded child touching CardList corner must still route through rounded clipping"
+    );
+}
+
+#[test]
+fn stretched_static_canvas_preserves_content_stamp_across_overview_scale() {
+    use meridian_canvas::Edit;
+
+    let mut gpu = Gpu::any().expect("a GPU");
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let resources = Resources::default();
+    let mut model = Model::default();
+    let now = Instant::now();
+    let box_node = |color| {
+        NodeData::Rectangle(Filled {
+            rect: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 400.0,
+                height: 300.0,
+            },
+            radii: [0.0; 4],
+            color,
+            bottom: None,
+            border: None,
+        })
+    };
+    apply_edits(
+        &mut model,
+        &[
+            Edit::Size {
+                width: 400,
+                height: 300,
+            },
+            Edit::Node {
+                id: node_id(1),
+                node: box_node([0.2, 0.4, 0.8, 1.0]),
+            },
+            Edit::Root(Some(node_id(1))),
+        ],
+        now,
+    );
+
+    let base_scale = 1.75;
+    let draw_at = |model: &mut Model, gpu: &mut Gpu, origin, s: f64| {
+        let spot = Spot {
+            origin,
+            scale: Scale::from(base_scale * s),
+            alpha: 1.0,
+        };
+        let painting = Painting {
+            stretch: Scale::from(s),
+            ..painting_at(now, &drawing)
+        };
+        let _ = elements(model, &resources, &mut gpu.renderer, spot, painting);
+    };
+    draw_at(&mut model, &mut gpu, Point::from((0.0, 0.0)), 1.0);
+    let stamp0 = model
+        .content_stamp
+        .expect("static canvas at rest must have a content_stamp");
+    assert!(!model.stretched);
+
+    for s in [0.85_f64, 0.42, 0.65] {
+        draw_at(&mut model, &mut gpu, Point::from((80.0, 60.0)), s);
+        assert!(model.stretched);
+        assert_eq!(
+            model.content_stamp,
+            Some(stamp0),
+            "stretched static canvas at scale {s} must keep the same content_stamp"
+        );
+    }
+
+    apply_edits(
+        &mut model,
+        &[Edit::Node {
+            id: node_id(1),
+            node: box_node([0.8, 0.2, 0.2, 1.0]),
+        }],
+        now,
+    );
+    draw_at(&mut model, &mut gpu, Point::from((80.0, 60.0)), 0.42);
+    assert_ne!(
+        model.content_stamp,
+        Some(stamp0),
+        "content edit while stretched must update content_stamp"
     );
 }

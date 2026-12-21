@@ -273,6 +273,9 @@ pub struct Drawn {
     /// Whether it is a sticky group or holds one, as worked out when the
     /// tree had taken that many edits.
     pub sticks: Cell<Option<(u64, bool)>>,
+    /// Whether it is a glass node or holds one, as worked out when the tree
+    /// had taken that many edits.
+    pub has_glass: Cell<Option<(u64, bool)>>,
 }
 
 /// A canvas' tree, the animations running on it, and what is kept from
@@ -302,6 +305,11 @@ pub struct Model {
     pub spinners: HashMap<NodeId, SpinnerClock>,
     /// Whether a visible spinner was drawn last time.
     pub spinning: bool,
+    /// Stable stamp of the canvas's non-animating content as last drawn;
+    /// `None` while any animation or spinner is active.
+    pub content_stamp: Option<u64>,
+    /// Whether the canvas was stretched on its last draw (e.g. Overview spread).
+    pub stretched: bool,
     /// The pace animations and spinners play at.
     pub pace: Pace,
 }
@@ -323,6 +331,8 @@ impl Default for Model {
             content_floor: Id::new(),
             spinners: HashMap::new(),
             spinning: false,
+            content_stamp: None,
+            stretched: false,
             pace: Pace::default(),
         }
     }
@@ -379,7 +389,7 @@ pub(super) struct CachedElements {
     pub key: ElementsKey,
     pub elements: Vec<OutputElement>,
     pub glass: Vec<GlassPane>,
-    pub active_layers: Vec<(NodeId, usize)>,
+    pub active_layers: Vec<(NodeId, u64)>,
 }
 
 /// The pictures and coverage kept from drawing a canvas for one sight.
@@ -494,6 +504,16 @@ impl Model {
     /// The nodes on their way somewhere.
     pub fn moving(&self) -> impl Iterator<Item = NodeId> + '_ {
         self.motions.keys().map(|&(id, _)| id)
+    }
+
+    /// Whether `id` itself has any active channel motion.
+    pub(super) fn node_moving(&self, id: NodeId) -> bool {
+        self.moving_channels.contains_key(&id)
+    }
+
+    /// Whether `id` itself is animating strictly along `Channel::Translation`.
+    pub(super) fn moving_only_translation(&self, id: NodeId) -> bool {
+        self.moving_channels.get(&id).copied() == Some(channel_bit(Channel::Translation))
     }
 
     /// Whether `channel` on `id` is still animating at `now`.

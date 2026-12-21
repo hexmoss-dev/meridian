@@ -141,13 +141,12 @@ float bevel_sharp_weight(float depth, float tap_step) {
         return 0.0;
     float c = clamp(clarity, 0.0, 1.0);
     float hi_r = smoothstep(0.5, 1.0, r);
-    float hi_c = smoothstep(0.5, 1.0, c);
     float t = clamp(depth / bezel, 0.0, 1.0);
     float edge_end = mix(0.70, 0.88, hi_r);
     float profile = smoothstep(edge_end, 0.0, t);
     float shaped = mix(profile * sqrt(profile), profile, 0.45 * hi_r);
     float r_gain = r * (1.80 - 0.80 * r) + 0.08 * hi_r;
-    float c_gain = mix(0.64, 0.95, c) + 0.05 * hi_c;
+    float c_gain = smoothstep(0.30, 1.0, c);
     // Attenuate 1x sharp mix where Snell curvature stretches source spacing
     // past 1 texel between adjacent taps so thin strokes glide without jumping.
     float stretch_aa = 1.0 / (1.0 + max(tap_step - 1.0, 0.0) * 0.55);

@@ -46,6 +46,29 @@ impl<'a> Reach<'a> {
         self.moving.contains(&id)
     }
 
+    /// Whether tiled content cached for `id` remains valid: either nothing
+    /// inside moves, or only its single direct child group translates
+    /// (already tracked by `tiles_origin`) while no descendant inside animates.
+    pub fn tiles_still(&self, id: NodeId, children: &[NodeId]) -> bool {
+        if !self.moves(id) {
+            return true;
+        }
+        if self.canvas.node_moving(id) {
+            return false;
+        }
+        let &[child] = children else {
+            return false;
+        };
+        if !self.canvas.moving_only_translation(child) {
+            return false;
+        }
+        let Ok(node) = self.canvas.tree.get(child) else {
+            return false;
+        };
+        matches!(node.data, NodeData::Group(_))
+            && node.children().iter().all(|&grand| !self.moves(grand))
+    }
+
     /// Whether `id` is a sticky group or holds one: drawn wherever the
     /// clip it keeps in sight in shows, whatever of it shows where it lies.
     pub fn sticks(&self, id: NodeId) -> bool {
@@ -65,6 +88,27 @@ impl<'a> Reach<'a> {
         };
         node.attached.sticks.set(Some((node.changed(), sticks)));
         sticks
+    }
+
+    /// Whether `id` is a glass node or holds one.
+    pub fn has_glass(&self, id: NodeId) -> bool {
+        let Ok(node) = self.canvas.tree.get(id) else {
+            return false;
+        };
+        if let Some((changed, kept)) = node.attached.has_glass.get()
+            && changed == node.changed()
+        {
+            return kept;
+        }
+        let has_glass = match &node.data {
+            NodeData::Glass(_) => true,
+            NodeData::Group(_) => node.children().iter().any(|&child| self.has_glass(child)),
+            _ => false,
+        };
+        node.attached
+            .has_glass
+            .set(Some((node.changed(), has_glass)));
+        has_glass
     }
 
     /// What `id` may draw over, in the coordinates of the group it is in;
