@@ -2,7 +2,8 @@
 
 The Settings app, `meridian-settings`, has a sidebar of pages in five sections.
 `meridian-settings PAGE` opens one directly, by the name given after each page
-below, as in `meridian-settings window-rules`. Search finds the pages too.
+below, as in `meridian-settings window-rules`. The always-visible search pill
+at the top of the sidebar finds pages and settings too.
 
 ## Devices
 
@@ -108,7 +109,7 @@ other defaults in `/etc/meridian/GROUP.toml` and fix values for everyone in
 
 The groups in files so far are `appearance` (the light or dark style and
 its schedule, the accent, the shell kept dark, corner size, simple corners,
-density, submenus, floating or docked panels and toolbars, and colored window
+density, submenus, and colored window
 buttons), `control-center` (the tiles and their
 sizes, rows a page, custom tiles), `device` (the kind of device,
 double tap to wake, the bottom edge's gestures, Num Lock at start),

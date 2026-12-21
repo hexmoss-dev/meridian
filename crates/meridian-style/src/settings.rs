@@ -41,7 +41,6 @@ pub fn choices(
         accent: meridian_accent::of(appearance, wallpaper),
         glass: glass.enabled,
         glass_apps: glass.apps,
-        glass_sidebar: glass.sidebar_glass,
         app: false,
         glass_tint: glass_tint(glass.tint, glass.tint_strength),
         surface_tint: surface_tint(surfaces.tint, surfaces.tint_strength),
@@ -54,7 +53,6 @@ pub fn choices(
         shadows: surfaces.shadows,
         density: density_of(appearance.density),
         inline_submenus: appearance.submenus == Submenus::Inline,
-        floating_sidebar: appearance.floating_sidebar,
         colored_window_buttons: appearance.colored_window_buttons,
     }
 }
@@ -135,7 +133,7 @@ const MERIDIAN_GLASS: &str = "io.github.meridian_de.glass";
 const MERIDIAN_MOTION: &str = "io.github.meridian_de.motion";
 const MERIDIAN_PANEL: &str = "io.github.meridian_de.panel";
 const MERIDIAN_SURFACES: &str = "io.github.meridian_de.surfaces";
-const LOOK_KEYS: [&str; 27] = [
+const LOOK_KEYS: [&str; 25] = [
     "color-scheme",
     "accent-color",
     "font-name",
@@ -151,11 +149,9 @@ const LOOK_KEYS: [&str; 27] = [
     "simple-corners",
     "density",
     "submenus",
-    "floating-sidebar",
     "colored-window-buttons",
     "enabled",
     "apps",
-    "sidebar-glass",
     "clarity",
     "refraction",
     "refraction-outward",
@@ -592,7 +588,7 @@ impl Portal {
                 byte(red) << 16 | byte(green) << 8 | byte(blue)
             });
         let (corner_scale, simple_corners) = self.corners(fallback);
-        let (density, inline_submenus, floating_sidebar) = self.layout();
+        let (density, inline_submenus) = self.layout();
         let colored_window_buttons = self.colored_window_buttons();
         let (surface_tint, shadows) = self.surfaces(fallback);
         let glass = self.glass(fallback);
@@ -601,7 +597,6 @@ impl Portal {
             accent,
             glass: glass.enabled,
             glass_apps: glass.apps,
-            glass_sidebar: glass.sidebar_glass,
             glass_tint: glass_tint(glass.tint, glass.tint_strength),
             surface_tint,
             glass_clarity: glass.clarity as f32,
@@ -612,7 +607,6 @@ impl Portal {
             shadows,
             density,
             inline_submenus,
-            floating_sidebar,
             colored_window_buttons,
             ..defaults
         }
@@ -624,9 +618,9 @@ impl Portal {
             .unwrap_or(Appearance::default().colored_window_buttons)
     }
 
-    fn layout(&self) -> (Density, bool, bool) {
+    fn layout(&self) -> (Density, bool) {
         if !self.has_meridian_appearance() {
-            return (Density::Default, false, true);
+            return (Density::Default, false);
         }
         let defaults = Appearance::default();
         let density = self
@@ -647,15 +641,7 @@ impl Portal {
                     .find(|submenus| submenus.name() == told)
             })
             .unwrap_or(defaults.submenus);
-        let floating_sidebar = self
-            .value(MERIDIAN_APPEARANCE, "floating-sidebar")
-            .and_then(|value| bool::try_from(value).ok())
-            .unwrap_or(defaults.floating_sidebar);
-        (
-            density_of(density),
-            submenus == Submenus::Inline,
-            floating_sidebar,
-        )
+        (density_of(density), submenus == Submenus::Inline)
     }
 
     fn corners(&self, fallback: &Store) -> (f32, bool) {
@@ -715,9 +701,6 @@ impl Portal {
         let apps = self
             .value(MERIDIAN_GLASS, "apps")
             .and_then(|value| bool::try_from(value).ok());
-        let sidebar_glass = self
-            .value(MERIDIAN_GLASS, "sidebar-glass")
-            .and_then(|value| bool::try_from(value).ok());
         let clarity = self
             .value(MERIDIAN_GLASS, "clarity")
             .and_then(|value| f64::try_from(value).ok())
@@ -740,7 +723,6 @@ impl Portal {
             .filter(|value| value.is_finite());
         if enabled.is_none()
             && apps.is_none()
-            && sidebar_glass.is_none()
             && clarity.is_none()
             && refraction.is_none()
             && refraction_outward.is_none()
@@ -753,7 +735,6 @@ impl Portal {
         Glass {
             enabled: enabled.unwrap_or(defaults.enabled),
             apps: apps.unwrap_or(defaults.apps),
-            sidebar_glass: sidebar_glass.unwrap_or(defaults.sidebar_glass),
             clarity: clarity.unwrap_or(defaults.clarity),
             refraction: refraction.unwrap_or(defaults.refraction),
             refraction_outward: refraction_outward.unwrap_or(defaults.refraction_outward),
@@ -994,7 +975,6 @@ mod tests {
             simple_corners: true,
             density: ConfigDensity::Compact,
             submenus: Submenus::Inline,
-            floating_sidebar: false,
             colored_window_buttons: false,
             ..Appearance::default()
         };
@@ -1004,7 +984,6 @@ mod tests {
         assert!(chosen.corner_scale.abs() < f32::EPSILON && chosen.simple_corners);
         assert_eq!(chosen.density, crate::Density::Compact);
         assert!(chosen.inline_submenus);
-        assert!(!chosen.floating_sidebar);
         assert!(!chosen.colored_window_buttons);
         assert!(chosen.glass);
         assert!((chosen.glass_tint - meridian_accent::glass_tint(0.5)).abs() < 1e-6);
@@ -1321,7 +1300,6 @@ mod tests {
         let glass = values(vec![
             ("enabled", false.into()),
             ("apps", true.into()),
-            ("sidebar-glass", true.into()),
             ("clarity", 0.25_f64.into()),
             ("refraction", 0.75_f64.into()),
             ("refraction-outward", true.into()),
@@ -1335,7 +1313,6 @@ mod tests {
             "portal io.github.meridian_de.glass enabled must apply"
         );
         assert!(chosen.glass_apps);
-        assert!(chosen.glass_sidebar);
         assert!((chosen.glass_clarity - 0.25).abs() < 1e-6);
         assert!((chosen.glass_refraction - 0.75).abs() < 1e-6);
         assert!(chosen.glass_refraction_outward);
@@ -1366,7 +1343,6 @@ mod tests {
             .update::<Glass>(|glass| {
                 glass.enabled = false;
                 glass.apps = true;
-                glass.sidebar_glass = true;
                 glass.clarity = 0.2;
                 glass.refraction = 0.8;
                 glass.refraction_outward = true;
@@ -1380,7 +1356,6 @@ mod tests {
         assert!(!chosen.shadows);
         assert!(!chosen.glass);
         assert!(chosen.glass_apps);
-        assert!(chosen.glass_sidebar);
         assert!((chosen.glass_clarity - 0.2).abs() < 1e-6);
         assert!((chosen.glass_refraction - 0.8).abs() < 1e-6);
         assert!(chosen.glass_refraction_outward);
@@ -1497,23 +1472,18 @@ mod tests {
             .choices_with(&store);
         assert!((chosen.corner_scale - 1.5).abs() < f32::EPSILON);
         assert!(!chosen.simple_corners);
-        assert!(chosen.floating_sidebar);
         assert!(chosen.colored_window_buttons);
 
-        let flush: HashMap<String, OwnedValue> = HashMap::from([
-            (
-                "floating-sidebar".to_owned(),
-                OwnedValue::try_from(Value::from(false)).expect("zvariant"),
-            ),
-            (
-                "colored-window-buttons".to_owned(),
-                OwnedValue::try_from(Value::from(false)).expect("zvariant"),
-            ),
-        ]);
-        let chosen_flush = Portal::of(HashMap::from([(MERIDIAN_APPEARANCE.to_owned(), flush)]))
-            .choices_with(&store);
-        assert!(!chosen_flush.floating_sidebar);
-        assert!(!chosen_flush.colored_window_buttons);
+        let neutral_buttons: HashMap<String, OwnedValue> = HashMap::from([(
+            "colored-window-buttons".to_owned(),
+            OwnedValue::try_from(Value::from(false)).expect("zvariant"),
+        )]);
+        let chosen_neutral = Portal::of(HashMap::from([(
+            MERIDIAN_APPEARANCE.to_owned(),
+            neutral_buttons,
+        )]))
+        .choices_with(&store);
+        assert!(!chosen_neutral.colored_window_buttons);
     }
 
     #[test]

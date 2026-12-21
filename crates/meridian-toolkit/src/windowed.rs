@@ -520,7 +520,6 @@ impl<A: App> Windowed<A> {
             });
             let q = Rc::clone(&self.chrome_queue);
             let w = Rc::clone(&self.wake);
-            win.set_floating_sidebar(cx.style.floating_sidebar);
             surfaces.push(
                 win.managed_window(key, options, body, run, close_extra, cx.style.corner_scale)
                     .on_made_run(move |surface| {
@@ -642,7 +641,6 @@ impl<A: App> Component for Windowed<A> {
     fn view(&self, cx: &Context) -> Vec<Surface<Self::Message>> {
         self.window.reset_size_read();
         self.window.set_fixed_size(self.options.is_fixed_size());
-        self.window.set_floating_sidebar(cx.style.floating_sidebar);
         let main_cx = self.window.context(cx);
         let main_key = Key::of("main");
         let mut surfaces = Vec::new();

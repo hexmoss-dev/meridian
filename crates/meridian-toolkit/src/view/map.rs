@@ -217,6 +217,7 @@ fn map_scroll<M: 'static, N: 'static>(
         covered: scroll.covered,
         covered_bottom: scroll.covered_bottom,
         glass_header: scroll.glass_header,
+        full_bleed_top: scroll.full_bleed_top,
         clip_top: scroll.clip_top,
         scroll_to: scroll.scroll_to,
         preserve_anchor: scroll.preserve_anchor,

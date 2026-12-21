@@ -609,13 +609,12 @@ impl Glass {
         Self::lens(contrast)
     }
 
-    /// Wide translucent sidebar glass sampling what lies behind the window,
-    /// with `at_edge` (`[top, right, bottom, left]`) marking flush docked
-    /// edges (`[true; 4]` docked, `[false; 4]` floating inset).
+    /// Subdued docked sidebar glass sampling what lies behind the window using
+    /// `style.app_sidebar_glass()`.
     #[must_use]
-    pub fn for_sidebar(style: &Style, tier: Tier, at_edge: [bool; 4]) -> Self {
-        Self::for_tier(style, tier)
-            .at_edge(at_edge)
+    pub fn for_sidebar(style: &Style) -> Self {
+        Self::frosted(style.app_sidebar_glass().frost, Contrast::None)
+            .at_edge([true; 4])
             .behind_window(true)
     }
 
@@ -1037,6 +1036,7 @@ pub(crate) struct Scroll<M> {
     pub(crate) covered: f32,
     pub(crate) covered_bottom: f32,
     pub(crate) glass_header: bool,
+    pub(crate) full_bleed_top: bool,
     pub(crate) clip_top: bool,
     pub(crate) scroll_to: Option<ScrollOffsetTarget>,
     pub(crate) preserve_anchor: bool,
@@ -1185,6 +1185,47 @@ impl<D: PartialEq + 'static, M: 'static> Making<M> for Kept<D, M> {
 
     fn make(self: Box<Self>) -> (View<M>, Box<dyn Any>) {
         ((self.build)(&self.of), self)
+    }
+}
+
+struct KeptWith<M, P> {
+    making: Box<dyn Making<M>>,
+    param: P,
+    apply: fn(View<M>, &P) -> View<M>,
+}
+
+struct KeptWithState<M, P> {
+    inner: Box<dyn Any>,
+    param: P,
+    apply: fn(View<M>, &P) -> View<M>,
+}
+
+impl<M: 'static, P: PartialEq + 'static> Making<M> for KeptWith<M, P> {
+    fn same(&self, kept: &dyn Any) -> bool {
+        kept.downcast_ref::<KeptWithState<M, P>>()
+            .is_some_and(|kept| {
+                std::ptr::fn_addr_eq(kept.apply, self.apply)
+                    && kept.param == self.param
+                    && self.making.same(&*kept.inner)
+            })
+    }
+
+    fn make(self: Box<Self>) -> (View<M>, Box<dyn Any>) {
+        let Self {
+            making,
+            param,
+            apply,
+        } = *self;
+        let (made, inner) = making.make();
+        let transformed = apply(made, &param);
+        (
+            transformed,
+            Box::new(KeptWithState {
+                inner,
+                param,
+                apply,
+            }),
+        )
     }
 }
 
@@ -1365,9 +1406,9 @@ impl<M: 'static> View<M> {
                     scroll.glass_header = true;
                 }
                 scroll.bar_ends.resolve(&style);
-                scroll.clip_top = !(scroll.glass_header
-                    && (style.floating_sidebar
-                        || crate::view::widget::material::app_glass_active(&style)));
+                scroll.clip_top = !(scroll.full_bleed_top
+                    || (scroll.glass_header
+                        && crate::view::widget::material::app_glass_active(&style)));
                 scroll.content.in_style_with(&style, under_glass_header);
                 if let Some(pinned) = &mut scroll.pinned {
                     pinned.in_style(&style);
@@ -2521,6 +2562,44 @@ impl<M> View<M> {
             scroll.glass_header = true;
         }
         self
+    }
+
+    pub(crate) fn wrap_kept<P: PartialEq + 'static>(
+        &mut self,
+        param: P,
+        apply: fn(Self, &P) -> Self,
+    ) -> bool
+    where
+        M: 'static,
+    {
+        let Kind::Kept(making) = &mut self.kind else {
+            return false;
+        };
+        let inner = std::mem::replace(
+            making,
+            Box::new(Kept {
+                of: (),
+                build: |()| empty(),
+            }),
+        );
+        *making = Box::new(KeptWith {
+            making: inner,
+            param,
+            apply,
+        });
+        true
+    }
+
+    pub(crate) fn wrap_styled<P: 'static>(&mut self, param: P, apply: fn(Self, &P) -> Self) -> bool
+    where
+        M: 'static,
+    {
+        let Kind::Styled(make) = &mut self.kind else {
+            return false;
+        };
+        let inner = std::mem::replace(make, Box::new(|_| empty()));
+        *make = Box::new(move |style| apply(inner(style), &param));
+        true
     }
 
     pub(crate) fn showing(mut self, index: usize) -> Self {

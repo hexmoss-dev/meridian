@@ -657,10 +657,8 @@ fn glass_clear_and_tinted() {
     settings.click_on(Role::ToggleButton, "Glass");
     wait_until("glass", || glass(&settings).enabled);
     assert!(!glass(&settings).apps);
-    assert!(!glass(&settings).sidebar_glass);
     settings.click_on(Role::ToggleButton, "App Glass");
     wait_until("app glass on", || glass(&settings).apps);
-    assert!(!glass(&settings).sidebar_glass);
     settings.click_on(Role::ToggleButton, "App Glass");
     wait_until("app glass off", || !glass(&settings).apps);
     let (x, y) = slider_end(&settings, "Clarity");
@@ -712,18 +710,6 @@ fn surfaces_shadows_can_be_turned_off() {
     wait_until("shadows on", || surfaces().shadows);
     settings.click_on(Role::ToggleButton, "Shadows");
     wait_until("shadows off", || !surfaces().shadows);
-}
-
-#[test]
-fn floating_sidebar_can_be_turned_off() {
-    let settings = settings();
-    assert!(appearance(&settings).floating_sidebar);
-    settings.click_on(Role::ToggleButton, "Floating Panels");
-    wait_until("flush sidebar", || !appearance(&settings).floating_sidebar);
-    settings.click_on(Role::ToggleButton, "Floating Panels");
-    wait_until("floating sidebar", || {
-        appearance(&settings).floating_sidebar
-    });
 }
 
 #[test]

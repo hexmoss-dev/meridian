@@ -17,17 +17,15 @@ use super::{
 
 const MIN_SCRIM_GAP: f32 = 48.0;
 
-impl AppWindow {
-    fn floating_panel_width(&self, panel: f32, width: f32, docked: bool) -> f32 {
-        if docked {
-            panel
-        } else {
-            panel
-                .min((width - 2.0 * self.panel_inset() - MIN_SCRIM_GAP).max(0.0))
-                .round()
-        }
+fn floating_panel_width(panel: f32, width: f32, docked: bool) -> f32 {
+    if docked {
+        panel
+    } else {
+        panel.min((width - MIN_SCRIM_GAP).max(0.0)).round()
     }
+}
 
+impl AppWindow {
     fn sidebar_width_for(&self, width: f32) -> f32 {
         let (sb_min, sb_max) = self
             .sidebar_bounds
@@ -58,15 +56,21 @@ impl AppWindow {
         }
     }
 
+    pub(super) fn docked_info_hidden(&self) -> bool {
+        match self.info_controlled.get() {
+            Some(open) => !open,
+            None => (!self.info_toggled && self.info_hidden_default.get()) || self.info_hidden,
+        }
+    }
+
     fn left_room_for(&self, width: f32) -> f32 {
         if self.narrow() || self.docked_sidebar_hidden() {
             return 0.0;
         }
-        let inset = self.panel_inset();
         if self.has_sidebar.get() {
-            self.sidebar_width_for(width) + inset
+            self.sidebar_width_for(width)
         } else if self.has_list.get() {
-            self.list_width_for(width) + inset
+            self.list_width_for(width)
         } else {
             0.0
         }
@@ -170,17 +174,16 @@ impl AppWindow {
         let was_narrow = self.narrow();
         let was_info_docks = self.info_docks();
         let was_sidebar =
-            was_width.map(|w| self.floating_panel_width(self.sidebar_width_for(w), w, !was_narrow));
+            was_width.map(|w| floating_panel_width(self.sidebar_width_for(w), w, !was_narrow));
         let was_list = was_width.map(|w| self.list_width_for(w));
         let was_info =
-            was_width.map(|w| self.floating_panel_width(self.info_width_for(w), w, was_info_docks));
+            was_width.map(|w| floating_panel_width(self.info_width_for(w), w, was_info_docks));
         self.width = Some(width);
         self.height = Some(height);
         let now_narrow = self.narrow();
         let now_info_docks = self.info_docks();
-        let now_sidebar =
-            self.floating_panel_width(self.sidebar_width_for(width), width, !now_narrow);
-        let now_info = self.floating_panel_width(self.info_width_for(width), width, now_info_docks);
+        let now_sidebar = floating_panel_width(self.sidebar_width_for(width), width, !now_narrow);
+        let now_info = floating_panel_width(self.info_width_for(width), width, now_info_docks);
         let mut changed = was_width.is_none()
             || self.size_read.get()
             || was_narrow != now_narrow
@@ -217,9 +220,14 @@ impl AppWindow {
     }
 
     fn toggle_info(&mut self) -> bool {
+        let was_hidden_default = !self.info_toggled && self.info_hidden_default.get();
         self.info_toggled = true;
         if self.info_docks() {
-            self.info_hidden = !self.info_hidden;
+            self.info_hidden = if was_hidden_default {
+                false
+            } else {
+                !self.info_hidden
+            };
             self.info_out = false;
         } else {
             self.info_out = !self.info_out;
@@ -320,9 +328,8 @@ impl AppWindow {
         info_hidden_default: bool,
         controlled_info: Option<bool>,
     ) -> Rooms {
-        let inset = self.panel_inset();
         let narrow = self.narrow();
-        let sidebar = self.floating_panel_width(self.sidebar_width_for(width), width, !narrow);
+        let sidebar = floating_panel_width(self.sidebar_width_for(width), width, !narrow);
         let list = self.list_width_for(width);
         let (sidebar_shown, sidebar_out) = if let Some(open) = controlled_sidebar {
             (open, narrow && open)
@@ -338,8 +345,8 @@ impl AppWindow {
         };
         let left = self.left_room_for(width);
         let info_base = self.info_width_for(width);
-        let info_docked = info_docks(width, left, info_base, inset);
-        let info = self.floating_panel_width(info_base, width, info_docked);
+        let info_docked = info_docks(width, left, info_base);
+        let info = floating_panel_width(info_base, width, info_docked);
         let (info_shown, info_out) = if let Some(open) = controlled_info {
             (open, !info_docked && open)
         } else {
@@ -352,9 +359,8 @@ impl AppWindow {
             let shown = if info_docked { !hidden } else { out };
             (shown, out)
         };
-        self.info_visible.set(info_shown);
         let right = if self.has_info.get() && info_docked && info_shown {
-            info + inset
+            info
         } else {
             0.0
         };
@@ -374,29 +380,12 @@ impl AppWindow {
 
     pub(super) fn info_docks(&self) -> bool {
         self.width.is_none_or(|width| {
-            info_docks(
-                width,
-                self.left_room_for(width),
-                self.info_width_for(width),
-                self.panel_inset(),
-            )
+            info_docks(width, self.left_room_for(width), self.info_width_for(width))
         })
     }
 
     pub(super) fn inset(&self) -> f32 {
         self.inset.get()
-    }
-
-    pub(super) fn floating_sidebar(&self) -> bool {
-        self.floating_sidebar.get()
-    }
-
-    pub(super) fn panel_inset(&self) -> f32 {
-        if self.floating_sidebar.get() {
-            self.inset()
-        } else {
-            0.0
-        }
     }
 
     pub(super) fn bottom_bar_inset(&self) -> f32 {
@@ -629,8 +618,8 @@ fn merge_shortcut_section_for(
     }
 }
 
-fn info_docks(width: f32, left_room: f32, info: f32, inset: f32) -> bool {
-    width - left_room - (info + inset) >= PAGE_LEAST
+fn info_docks(width: f32, left_room: f32, info: f32) -> bool {
+    width - left_room - info >= PAGE_LEAST
 }
 
 fn named(uri: &str) -> String {
@@ -769,8 +758,7 @@ mod tests {
             1.0,
         );
         let root = drawn(surface.into_root(), 240.0, 600.0);
-        let inset = win.inset();
-        let expected_max = (240.0 - 2.0 * inset - super::MIN_SCRIM_GAP).max(0.0);
+        let expected_max = (240.0 - super::MIN_SCRIM_GAP).max(0.0);
 
         let (sidebar, _) = find_key(&root, Key::of("sidebar")).expect("sidebar panel");
         let (info, _) = find_key(&root, Key::of("info")).expect("info panel");

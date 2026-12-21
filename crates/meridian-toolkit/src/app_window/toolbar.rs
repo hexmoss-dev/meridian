@@ -146,7 +146,6 @@ pub(super) const STACKED_BOTTOM_SPACING: f32 = 6.0;
 
 pub(super) struct PageToolbar<M> {
     pub(super) bar: Option<View<M>>,
-    pub(super) top_veil: Option<View<M>>,
     pub(super) clearance: f32,
     pub(super) stacked_bottom: bool,
     pub(super) key: String,
@@ -183,11 +182,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
 
     #[track_caller]
     pub(super) fn info_top(&self, floating: bool, away: &Sink<M>) -> Option<View<M>> {
-        let flush_inset = if self.window.floating_sidebar() {
-            0.0
-        } else {
-            self.window.inset()
-        };
+        let flush_inset = self.window.inset();
         let margins = Insets {
             top: flush_inset,
             right: PANEL_SIDES + flush_inset,
@@ -334,11 +329,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             .spacing(TOOLBAR_SPACING)
             .into(),
         };
-        let flush_inset = if self.window.floating_sidebar() {
-            0.0
-        } else {
-            self.window.inset()
-        };
+        let flush_inset = self.window.inset();
         Some(
             self.as_window_handle(
                 top.margin(Insets {
@@ -354,11 +345,15 @@ impl<M: Clone + 'static> Chrome<'_, M> {
     }
 
     #[track_caller]
-    pub(super) fn narrow_list_top(&self, scrolled: bool, overflow_key: String) -> View<M> {
+    pub(super) fn narrow_list_top(
+        &self,
+        scrolled: bool,
+        tight_bottom: bool,
+        overflow_key: String,
+    ) -> View<M> {
         let inset = self.window.inset();
         self.window.note_toolbar_key(&overflow_key);
-        let scrolled_header =
-            scrolled && !self.window.floating_sidebar() && self.window.page_scrolled(&overflow_key);
+        let scrolled_header = scrolled && self.window.page_scrolled(&overflow_key);
         let backdrop = Backdrop::Page(None);
         let start = self.start(backdrop);
         let left = if start.is_some() {
@@ -394,7 +389,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
                         .margin(Insets {
                             top: inset,
                             right,
-                            bottom: if scrolled { 0.0 } else { inset },
+                            bottom: if tight_bottom { 0.0 } else { inset },
                             left,
                         })
                         .min_size(0.0, navigation::capsule_height())
@@ -620,9 +615,8 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         let subtitle = page.subtitle.take();
         let bar_clearance = self.window.toolbar_height_for(&toolbar_key);
         let docked_start = !start;
-        let scrolled_header = (page.scrolled || page.under_toolbar)
-            && !self.window.floating_sidebar()
-            && self.window.page_scrolled(&toolbar_key);
+        let scrolled_header =
+            (page.scrolled || page.under_toolbar) && self.window.page_scrolled(&toolbar_key);
         let backdrop = if page.under_toolbar {
             Backdrop::Floating
         } else {
@@ -685,14 +679,8 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             Some(false) => Some(bar.animate(SLIDE)),
             Some(true) => None,
         };
-        let floating_veil = (page.scrolled || page.under_toolbar)
-            && page.toolbar_hidden != Some(true)
-            && self.window.floating_sidebar()
-            && self.window.page_scrolled(&toolbar_key);
-        let top_veil = floating_veil.then(|| top_scroll_veil(bar_clearance));
         PageToolbar {
             bar,
-            top_veil,
             clearance: bar_clearance,
             stacked_bottom,
             key: toolbar_key,
@@ -715,26 +703,6 @@ pub(super) fn page_toolbar_key<M>(page: &Page<M>) -> String {
         Some(key) => format!("\0key:{:016x}", key.raw()),
         None => page.title.clone().unwrap_or_default(),
     }
-}
-
-#[track_caller]
-pub(super) fn top_scroll_veil<M>(height: f32) -> View<M> {
-    empty()
-        .min_size(0.0, height)
-        .align(Align::Fill, Align::Start)
-        .styled(move |look, style| {
-            if crate::view::widget::material::app_glass_active(style) {
-                let frost = style.glass(Tier::Bar).frost;
-                look.glass = Some(
-                    crate::view::Glass::frosted(frost, meridian_canvas::Contrast::None)
-                        .fade(height)
-                        .at_edge([true; 4]),
-                );
-            }
-        })
-        .fade_transition(Spring::QUICK)
-        .hidden_from_access()
-        .key("top-scroll-veil")
 }
 
 #[track_caller]

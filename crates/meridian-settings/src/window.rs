@@ -12,10 +12,10 @@ use std::{
 use meridian_modem::Modem;
 use meridian_pages::{Availability, Needs, Probe};
 use meridian_toolkit::{
-    Align, Answer, App, Axis, Body, Context, Display, Insets, Keystroke, Keysym, Modifiers, Paint,
-    Placed, Role, Scroll, Secret, Sender, View, Widget, WidgetAccess, WidgetInput, WidgetLayout,
-    WidgetLook, alert, column, empty, empty_state, icon, label, overlay, paint, password_entry,
-    row, scroll, sidebar, sidebar_item, sidebar_title, surface::Output, toast,
+    Align, Answer, App, Axis, Body, Context, Display, Insets, Keystroke, Keysym, Modifiers, Placed,
+    Role, Scroll, Secret, Sender, View, Widget, WidgetAccess, WidgetInput, WidgetLayout,
+    WidgetLook, alert, column, empty, empty_state, label, overlay, paint, password_entry, scroll,
+    search_entry, sidebar, sidebar_item, sidebar_title, surface::Output, toast,
 };
 
 use crate::{
@@ -409,7 +409,6 @@ const SIDEBAR_SIDES: f32 = 6.0;
 const SEARCH_SIDES: f32 = 9.0;
 const SEARCH_SYMBOL_OPACITY: f32 = 0.55;
 const SEARCH_FIELD: &str = "search-field";
-const SEARCH_PULL: f32 = 40.0;
 const FOUND_INDENT: f32 = 42.0;
 
 fn follow_modems(sender: &Sender<Message>) {
@@ -532,8 +531,7 @@ pub enum Message {
     Pick(String),
     /// What is typed in the sidebar's search field.
     Search(String),
-    /// The search field shown and given the keyboard, by Ctrl+F or the
-    /// page list pulled down past its top.
+    /// The sidebar search field given the keyboard, by Ctrl+F.
     StartSearch,
     /// Text typed with nothing taking it, which the search field takes.
     TypedSearch(String),
@@ -662,7 +660,6 @@ pub struct Settings {
     toast: Option<(u64, Rc<Toast>)>,
     toasts: u64,
     search: String,
-    searching: bool,
     search_focused: bool,
     narrow: Cell<bool>,
     narrow_sidebar_open: Cell<bool>,
@@ -705,7 +702,6 @@ impl Settings {
             toast: None,
             toasts: 0,
             search: String::new(),
-            searching: false,
             search_focused: false,
             narrow: Cell::new(false),
             narrow_sidebar_open: Cell::new(false),
@@ -800,73 +796,47 @@ impl Settings {
     }
 
     fn sidebar(&self) -> View<Message> {
-        let list = if self.search.trim().is_empty() {
-            self.pages_list()
-                .on_pulled(SEARCH_PULL, Message::StartSearch)
-                .key("pages")
+        if self.search.trim().is_empty() {
+            self.pages_list().key("pages").into()
         } else {
-            self.found_list().key("found")
-        };
-        if self.searching {
-            column![self.search_field().key("search"), list.expand()].into()
-        } else {
-            list.into()
+            self.found_list().key("found").into()
         }
     }
 
+    fn sidebar_search(&self) -> View<Message> {
+        search_entry(&self.search, tr!("search-settings"), Message::Search)
+            .on_focus(Message::SearchFocused)
+            .key(SEARCH_FIELD)
+            .into()
+    }
+
     fn start_search(&mut self) {
-        self.searching = true;
         if self.narrow.get() {
             self.narrow_sidebar_open.set(true);
         }
         self.sender.focus_typing(SEARCH_FIELD);
     }
 
-    fn clear_search(&mut self) {
-        self.search.clear();
-        self.searching = false;
-        self.search_focused = false;
-        if !self.narrow.get() {
-            self.narrow_sidebar_open.set(false);
+    fn escape(&mut self) {
+        if self.asked.is_some() {
+            self.asked = None;
+            self.asked_secret = Secret::default();
+            return;
         }
-    }
-
-    fn search_field(&self) -> View<Message> {
-        let metrics = meridian_toolkit::density_metrics();
-        let field = overlay![
-            row![
-                icon("system-search-symbolic", 16.0)
-                    .opacity(SEARCH_SYMBOL_OPACITY)
-                    .align(Align::Center, Align::Center),
-                meridian_toolkit::entry(&self.search)
-                    .placeholder(tr!("search-settings"))
-                    .role(Role::SearchInput)
-                    .on_input(Message::Search)
-                    .on_focus(Message::SearchFocused)
-                    .expand_width()
-                    .align(Align::Fill, Align::Center)
-                    .key(SEARCH_FIELD),
-            ]
-            .spacing(6.0)
-            .margin(Insets {
-                top: 0.0,
-                right: SEARCH_SIDES,
-                bottom: 0.0,
-                left: SEARCH_SIDES,
-            })
-        ]
-        .min_size(0.0, metrics.regular_button)
-        .radius(metrics.regular_button_radius)
-        .background(Paint::Foreground(0.1))
-        .focus_within();
-        overlay![field]
-            .margin(Insets {
-                top: 0.0,
-                right: SIDEBAR_SIDES,
-                bottom: SIDEBAR_SIDES,
-                left: SIDEBAR_SIDES,
-            })
-            .into()
+        if self.search_focused {
+            self.search.clear();
+            return;
+        }
+        let page_dialog = self
+            .shown_available()
+            .then(|| self.pages[self.shown].as_ref())
+            .flatten()
+            .is_some_and(|page| page.dialog(&self.ui).is_some());
+        if !page_dialog && !self.search.is_empty() {
+            self.search.clear();
+            return;
+        }
+        let _ = self.forward_to_pages(&Message::Escape);
     }
 
     fn pages_list(&self) -> Scroll<Message> {
@@ -1197,11 +1167,8 @@ impl App for Settings {
                 .nth(self.shown)
                 .is_some_and(|entry| entry.name == "date-time"),
             Message::SearchFocused(focused) => {
-                if self.search_focused == focused && (focused || !self.searching) {
-                    return false;
-                }
-                self.update(Message::SearchFocused(focused));
-                true
+                self.search_focused = focused;
+                false
             }
             Message::Editing(id, true) => {
                 if self.ui.editing.as_ref() == Some(&id) {
@@ -1261,25 +1228,15 @@ impl App for Settings {
                 self.search.push_str(&text);
                 self.start_search();
             }
-            Message::SearchFocused(focused) => {
-                self.search_focused = focused;
-                if !focused && self.search.trim().is_empty() {
-                    self.searching = false;
-                    if !self.narrow.get() {
-                        self.narrow_sidebar_open.set(false);
-                    }
-                }
-            }
+            Message::SearchFocused(focused) => self.search_focused = focused,
             Message::ToggleNarrowSidebar => {
                 let open = !self.narrow_sidebar_open.get();
                 self.narrow_sidebar_open.set(open);
                 if !open {
-                    self.clear_search();
+                    self.search.clear();
                 }
             }
-            Message::Escape if self.search_focused => {
-                self.clear_search();
-            }
+            Message::Escape => self.escape(),
             Message::Found(name, key) => {
                 self.show_named(name, true);
                 self.sender.reveal(key);
@@ -1338,10 +1295,6 @@ impl App for Settings {
             }
             Message::AskedSecret(text) => self.asked_secret = text,
             Message::Answer(at) => self.answer_question(at),
-            Message::Escape if self.asked.is_some() => {
-                self.asked = None;
-                self.asked_secret = Secret::default();
-            }
             Message::Open(id) => self.ui.open = Some(id),
             Message::Dismiss => self.ui.open = None,
             message => {
@@ -1380,7 +1333,8 @@ impl App for Settings {
         if !narrow {
             self.narrow_sidebar_open.set(false);
         }
-        let body = Body::sidebar(self.sidebar(), self.page(cx.style().corner_scale));
+        let body = Body::sidebar(self.sidebar(), self.page(cx.style().corner_scale))
+            .sidebar_search(self.sidebar_search());
         let body = if narrow {
             body.sidebar_open(self.narrow_sidebar_open.get(), Message::ToggleNarrowSidebar)
         } else {
@@ -1557,7 +1511,6 @@ mod tests {
                     toast: None,
                     toasts: 0,
                     search: String::new(),
-                    searching: false,
                     search_focused: false,
                     narrow: Cell::new(false),
                     narrow_sidebar_open: Cell::new(false),
@@ -1609,7 +1562,6 @@ mod tests {
             toast: None,
             toasts: 0,
             search: String::new(),
-            searching: false,
             search_focused: false,
             narrow: std::cell::Cell::new(false),
             narrow_sidebar_open: std::cell::Cell::new(false),
@@ -1626,7 +1578,6 @@ mod tests {
             toast: None,
             toasts: 0,
             search: String::new(),
-            searching: false,
             search_focused: false,
             narrow: std::cell::Cell::new(false),
             narrow_sidebar_open: std::cell::Cell::new(false),
@@ -1685,31 +1636,105 @@ mod tests {
     }
 
     #[test]
-    fn narrow_search_opens_floating_sidebar_focuses_field_and_clears_on_dismiss() {
+    fn sidebar_search_is_always_visible_filters_clears_and_reveals_results() {
+        let mut app = meridian_toolkit::testing::AppDriver::with_size(1200.0, 900.0, |sender| {
+            test_settings(sender, super::Availability::all())
+        });
+        assert!(!app.with(|settings| settings.search_focused));
+        assert!(app.shows("About"));
+
+        // Search field is mounted on initial open without pressing Ctrl+F.
+        app.type_into_key(super::SEARCH_FIELD, "density");
+        assert_eq!(app.with(|settings| settings.search.clone()), "density");
+        assert!(app.shows("Appearance"));
+        assert!(!app.shows("About"));
+
+        // Picking a matched row switches to its page.
+        app.press_key(("appearance", "density"));
+        let appearance_at = in_order()
+            .position(|entry| entry.name == "appearance")
+            .expect("appearance entry");
+        assert_eq!(app.with(|settings| settings.shown), appearance_at);
+
+        // Clicking the inline clear button resets search and restores all pages.
+        app.press_key("clear");
+        assert!(app.with(|settings| settings.search.is_empty()));
+        assert!(app.shows("About"));
+    }
+
+    #[test]
+    fn keyboard_search_focuses_appends_and_clears_on_escape_respecting_modals() {
+        let mut app = meridian_toolkit::testing::AppDriver::with_size(1200.0, 900.0, |sender| {
+            test_settings(sender, super::Availability::all())
+        });
+
+        // Typing a printable character on a page appends to search and focuses the field.
+        app.shortcut("z");
+        assert!(app.with(|settings| settings.search == "z" && settings.search_focused));
+
+        // Escape while focused clears search cleanly.
+        app.shortcut("Escape");
+        assert!(app.with(|settings| settings.search.is_empty()));
+
+        // Ctrl+F focuses the always-visible sidebar search field.
+        let mut app = meridian_toolkit::testing::AppDriver::with_size(1200.0, 900.0, |sender| {
+            test_settings(sender, super::Availability::all())
+        });
+        app.shortcut("<Control>f");
+        assert!(app.with(|settings| settings.search_focused));
+        app.type_into_key(super::SEARCH_FIELD, "wifi");
+        assert!(app.shows("Wi-Fi"));
+        assert!(!app.shows("About"));
+
+        // Escape dismisses an open Asked modal before clearing non-empty search.
+        app.send(super::Message::Ask(std::rc::Rc::new(super::Asked::new(
+            "Confirm",
+            "Proceed?",
+            vec![super::Reply::close("Cancel")],
+        ))));
+        app.send(super::Message::Escape);
+        assert!(app.with(|settings| settings.asked.is_none() && settings.search == "wifi"));
+
+        // Escape with no dialog open clears non-empty search and restores the page list.
+        app.send(super::Message::Escape);
+        assert!(app.with(|settings| settings.search.is_empty()));
+        assert!(app.shows("About"));
+    }
+
+    #[test]
+    fn narrow_search_opens_sidebar_drawer_focuses_field_and_clears_on_dismiss() {
         let mut app = meridian_toolkit::testing::AppDriver::with_size(480.0, 600.0, |sender| {
             test_settings(sender, super::Availability::all())
         });
         assert!(!app.with(|settings| settings.narrow_sidebar_open.get()));
 
         app.shortcut("<Control>f");
-        assert!(app.with(|settings| settings.narrow_sidebar_open.get() && settings.searching));
+        assert!(app.with(|settings| settings.narrow_sidebar_open.get()));
         assert!(
             app.with(|settings| settings.search_focused),
-            "Ctrl+F in narrow mode must open the floating sidebar and focus the search field"
+            "Ctrl+F in narrow mode must open the sidebar drawer and focus the search field"
         );
 
+        // Clicking clear inside the narrow drawer clears text without dismissing the drawer.
+        app.type_into_key(super::SEARCH_FIELD, "appearance");
+        app.press_key("clear");
+        assert!(
+            app.with(|settings| {
+                settings.narrow_sidebar_open.get() && settings.search.is_empty()
+            })
+        );
+
+        // Closing the narrow drawer clears any active search query.
         app.send(super::Message::Search("appearance".to_owned()));
         app.send(super::Message::ToggleNarrowSidebar);
         assert!(app.with(|settings| {
-            !settings.narrow_sidebar_open.get() && !settings.searching && settings.search.is_empty()
+            !settings.narrow_sidebar_open.get() && settings.search.is_empty()
         }));
 
+        // Typing printable text re-opens the drawer, appends, and focuses the search field.
         app.send(super::Message::TypedSearch("d".to_owned()));
         assert!(app.with(|settings| {
-            settings.narrow_sidebar_open.get()
-                && settings.searching
-                && settings.search == "d"
-                && settings.search_focused
+            settings.narrow_sidebar_open.get() && settings.search == "d" && settings.search_focused
         }));
     }
 
@@ -1722,10 +1747,15 @@ mod tests {
         assert!(!app.with(|settings| settings.narrow_sidebar_open.get()));
 
         app.shortcut("<Control>f");
-        assert!(app.with(|settings| settings.searching && !settings.narrow_sidebar_open.get()));
+        assert!(
+            app.with(|settings| settings.search_focused && !settings.narrow_sidebar_open.get())
+        );
 
+        app.send(super::Message::Search("wifi".to_owned()));
         app.send(super::Message::Escape);
-        assert!(app.with(|settings| !settings.searching && !settings.narrow_sidebar_open.get()));
+        assert!(
+            app.with(|settings| settings.search.is_empty() && !settings.narrow_sidebar_open.get())
+        );
 
         app.resize(480.0, 600.0);
         assert!(app.with(|settings| settings.narrow.get() && !settings.narrow_sidebar_open.get()));

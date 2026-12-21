@@ -364,7 +364,6 @@ struct Sided {
     info: bool,
     corner_scale: f32,
     shadows: bool,
-    floating_sidebar: bool,
     scheme: meridian_toolkit::style::Scheme,
     open: bool,
     new: u32,
@@ -388,7 +387,6 @@ impl App for Sided {
             scheme: self.scheme,
             corner_scale: self.corner_scale,
             shadows: self.shadows,
-            floating_sidebar: self.floating_sidebar,
             ..session
         }
     }
@@ -420,7 +418,6 @@ struct SidedConfig {
     info: bool,
     corner_scale: f32,
     shadows: bool,
-    floating_sidebar: bool,
     scheme: meridian_toolkit::style::Scheme,
     touchscreen: bool,
 }
@@ -430,7 +427,17 @@ fn sided(
     info: bool,
     check: impl FnOnce(&meridian_testing::Compositor, &Running<Windowed<Sided>>),
 ) {
-    sided_rounded(list, info, 1.0, check);
+    sided_in(
+        SidedConfig {
+            list,
+            info,
+            corner_scale: 1.0,
+            shadows: false,
+            scheme: meridian_toolkit::style::Scheme::Light,
+            touchscreen: false,
+        },
+        check,
+    );
 }
 
 fn sided_touched(check: impl FnOnce(&meridian_testing::Compositor, &Running<Windowed<Sided>>)) {
@@ -440,44 +447,8 @@ fn sided_touched(check: impl FnOnce(&meridian_testing::Compositor, &Running<Wind
             info: false,
             corner_scale: 1.0,
             shadows: false,
-            floating_sidebar: true,
             scheme: meridian_toolkit::style::Scheme::Light,
             touchscreen: true,
-        },
-        check,
-    );
-}
-
-fn sided_rounded(
-    list: bool,
-    info: bool,
-    corner_scale: f32,
-    check: impl FnOnce(&meridian_testing::Compositor, &Running<Windowed<Sided>>),
-) {
-    sided_in(
-        SidedConfig {
-            list,
-            info,
-            corner_scale,
-            shadows: false,
-            floating_sidebar: true,
-            scheme: meridian_toolkit::style::Scheme::Light,
-            touchscreen: false,
-        },
-        check,
-    );
-}
-
-fn sided_shadowed(check: impl FnOnce(&meridian_testing::Compositor, &Running<Windowed<Sided>>)) {
-    sided_in(
-        SidedConfig {
-            list: false,
-            info: false,
-            corner_scale: 1.0,
-            shadows: true,
-            floating_sidebar: true,
-            scheme: meridian_toolkit::style::Scheme::Light,
-            touchscreen: false,
         },
         check,
     );
@@ -500,7 +471,6 @@ fn sided_in(
                 info: config.info,
                 corner_scale: config.corner_scale,
                 shadows: config.shadows,
-                floating_sidebar: config.floating_sidebar,
                 scheme: config.scheme,
                 open: true,
                 new: 0,
@@ -615,9 +585,9 @@ fn a_finger_swiped_in_from_a_narrow_window_s_start_brings_the_sidebar_and_swiped
             run_until("Ctrl+N", || app.with(|shown| shown.app().new) > new);
             compositor.settle();
         };
-        compositor.move_pointer(at.x + 200, row);
+        compositor.move_pointer(at.x + 190, row);
         compositor.settle();
-        compositor.drag((at.x + 200, row), (at.x + 20, row));
+        compositor.drag((at.x + 190, row), (at.x + 20, row));
         let pressed = app.with(|shown| shown.app().side_pressed);
         compositor.chord(&["Control_L", "m"]);
         run_until("Ctrl+M", || {
@@ -625,7 +595,7 @@ fn a_finger_swiped_in_from_a_narrow_window_s_start_brings_the_sidebar_and_swiped
         });
         compositor.settle();
         assert!(blue(side()), "the sidebar dragged across by the pointer");
-        compositor.touch_drag(&[((at.x + 200, row), (at.x + 20, row))], false);
+        compositor.touch_drag(&[((at.x + 190, row), (at.x + 20, row))], false);
         run_until("the sidebar swiped away", || !blue(side()));
 
         compositor.move_pointer(at.x + 300, row);
@@ -633,27 +603,6 @@ fn a_finger_swiped_in_from_a_narrow_window_s_start_brings_the_sidebar_and_swiped
         compositor.drag((at.x + 6, row), (at.x + 200, row));
         heard();
         assert!(!blue(side()), "a pointer drag from the edge");
-    });
-}
-
-#[test]
-fn a_docked_sidebar_casts_a_shadow_on_the_page_beside_it() {
-    sided_shadowed(|compositor, _| {
-        let at = compositor.window(compositor.windows()[0].id);
-        let y = at.y + 300;
-        run_until("the sidebar", || {
-            blue(compositor.screenshot().pixel(at.x + 100, y))
-        });
-        compositor.settle();
-        let image = compositor.screenshot();
-        let edge = (at.x + 100..at.x + at.width)
-            .find(|&x| !blue(image.pixel(x, y)))
-            .expect("the sidebar's end");
-        let light = |x: i32| image.pixel(x, y).iter().map(|&c| u32::from(c)).sum::<u32>();
-        assert!(
-            light(edge + 3) + 3 <= light(edge + 60),
-            "the page darker just beside the sidebar at {edge}"
-        );
     });
 }
 
@@ -683,21 +632,6 @@ fn the_window_menu_shows_the_sidebar_and_the_details_on_a_narrow_window() {
         compositor.tap("Return");
         run_until("the details over the page", || red(pixel(460)));
     });
-}
-
-#[test]
-fn the_side_panel_floats_as_far_in_as_the_corners_are_round() {
-    for (corner_scale, inset) in [(0.0, 3), (1.0, 5), (2.0, 10)] {
-        sided_rounded(false, false, corner_scale, |compositor, _| {
-            let at = compositor.window(compositor.windows()[0].id);
-            let side = |x| compositor.screenshot().pixel(at.x + x, at.y + 300);
-            run_until("the sidebar", || blue(side(inset + 1)));
-            assert!(
-                !blue(side(inset - 1)),
-                "the panel {inset} in at {corner_scale}"
-            );
-        });
-    }
 }
 
 fn red([red, green, blue]: [u8; 3]) -> bool {
@@ -975,7 +909,6 @@ fn a_page_keeps_a_view_pinned_under_its_toolbar_and_tells_where_its_scroll_is() 
 }
 
 struct Choosing {
-    floating_sidebar: bool,
     glass_apps: bool,
 }
 
@@ -986,7 +919,6 @@ impl App for Choosing {
 
     fn choices(&self, session: Choices) -> Choices {
         Choices {
-            floating_sidebar: self.floating_sidebar,
             glass_apps: self.glass_apps,
             ..session
         }
@@ -1013,10 +945,7 @@ fn the_end_of_a_page_scrolls_out_from_under_its_pill() {
             Display::from_socket(compositor.connect()).expect("a connection to the session");
         let _app = Program::new("org.example.Choosing")
             .size(500, 600)
-            .show_on(&display, |_, _| Choosing {
-                floating_sidebar: true,
-                glass_apps: false,
-            });
+            .show_on(&display, |_, _| Choosing { glass_apps: false });
         run_until("the window", || !compositor.windows().is_empty());
         let id = compositor.windows()[0].id;
         let pixel = |x: i32, y: i32| {
@@ -1037,10 +966,8 @@ fn the_end_of_a_page_scrolls_out_from_under_its_pill() {
 }
 
 #[test]
-fn a_page_scrolled_up_runs_full_bleed_in_floating_mode_and_shows_header_band_when_docked() {
-    for (floating_sidebar, glass_apps) in
-        [(true, false), (true, true), (false, true), (false, false)]
-    {
+fn a_page_scrolled_up_shows_docked_header_band_with_and_without_app_glass() {
+    for glass_apps in [true, false] {
         let session = Session::builder().size(1000, 800).start();
         let compositor = session.compositor();
         crate::looping::on_loop(|| {
@@ -1048,10 +975,7 @@ fn a_page_scrolled_up_runs_full_bleed_in_floating_mode_and_shows_header_band_whe
                 Display::from_socket(compositor.connect()).expect("a connection to the session");
             let _app = Program::new("org.example.Choosing")
                 .size(500, 600)
-                .show_on(&display, |_, _| Choosing {
-                    floating_sidebar,
-                    glass_apps,
-                });
+                .show_on(&display, |_, _| Choosing { glass_apps });
             run_until("the window", || !compositor.windows().is_empty());
             let id = compositor.windows()[0].id;
             let pixel = |x: i32, y: i32| {
@@ -1067,8 +991,8 @@ fn a_page_scrolled_up_runs_full_bleed_in_floating_mode_and_shows_header_band_whe
             let at = compositor.window(id);
             compositor.move_pointer(at.x + 250, at.y + 300);
             compositor.scroll(0.0, 3.0);
-            if floating_sidebar || glass_apps {
-                run_until("the page scrolled under the toolbar", || {
+            if glass_apps {
+                run_until("the page scrolled under the frosted header band", || {
                     pixel(100, 30) != at_top_header
                 });
             } else {
@@ -1087,26 +1011,10 @@ fn a_page_scrolled_up_runs_full_bleed_in_floating_mode_and_shows_header_band_whe
                 "zero scroll fade below the toolbar: {near_toolbar:?} vs {further_down:?}"
             );
             let under = pixel(100, 30);
-            if floating_sidebar {
-                if glass_apps {
-                    // Progressive top-edge blur stays pure blur (no opaque tint wash) and
-                    // fades to 0 by the bottom of the toolbar.
-                    assert!(
-                        green(under),
-                        "floating app-glass top blur must keep underlying hue without opaque wash: {under:?}"
-                    );
-                } else {
-                    assert_eq!(
-                        under, near_toolbar,
-                        "floating solid mode runs scrolled content sharp and full-bleed behind pills"
-                    );
-                }
-            } else {
-                assert_ne!(
-                    under, near_toolbar,
-                    "docked mode frosts or covers scrolled content behind the header band: {under:?}"
-                );
-            }
+            assert_ne!(
+                under, near_toolbar,
+                "docked mode frosts or covers scrolled content behind the header band: {under:?}"
+            );
         })
         .expect("the test's own loop");
     }
@@ -1675,7 +1583,6 @@ fn flush_sidebar_docks_edge_to_edge_without_shadow_and_floats_over_narrow_window
                 info: false,
                 corner_scale: 1.5,
                 shadows: true,
-                floating_sidebar: false,
                 scheme,
                 touchscreen: false,
             },

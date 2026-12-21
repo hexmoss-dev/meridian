@@ -2130,13 +2130,10 @@ pub struct Glass {
     /// What is behind shows through them blurred; otherwise they are
     /// solid.
     pub enabled: bool,
-    /// Floating controls, scrolled headers, drawers, popovers, and
-    /// interactive drag lenses inside toolkit apps use glass while glass is
-    /// enabled.
+    /// Floating controls, scrolled headers, wide sidebars, drawers, popovers,
+    /// and interactive drag lenses inside toolkit apps use glass while glass
+    /// is enabled.
     pub apps: bool,
-    /// Wide app sidebars blur the desktop behind the window while glass and
-    /// app glass are enabled.
-    pub sidebar_glass: bool,
     /// From 0, frosted, to 1, as clear as keeps text over glass readable:
     /// what is behind is blurred less, and dark glass darkens it less.
     #[key(range = 0.0..=1.0)]
@@ -2163,7 +2160,6 @@ impl Default for Glass {
         Self {
             enabled: true,
             apps: false,
-            sidebar_glass: false,
             clarity: 0.5,
             refraction: 0.5,
             refraction_outward: false,
@@ -2236,9 +2232,6 @@ pub struct Appearance {
     pub density: Density,
     /// How submenus open: cascading popups beside the parent or slide-in pages.
     pub submenus: Submenus,
-    /// Sidebars float inset from window edges with rounded corners; off docks
-    /// them flush full-height against the window edge.
-    pub floating_sidebar: bool,
     /// Window titlebar buttons use red, yellow, and green fills for close,
     /// minimize, and maximize; off keeps neutral circles.
     pub colored_window_buttons: bool,
@@ -2258,7 +2251,6 @@ impl Default for Appearance {
             simple_corners: false,
             density: Density::Default,
             submenus: Submenus::Cascading,
-            floating_sidebar: true,
             colored_window_buttons: true,
         }
     }

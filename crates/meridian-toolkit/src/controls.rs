@@ -2682,7 +2682,6 @@ mod tests {
             app: false,
             glass: true,
             glass_apps: true,
-            glass_sidebar: true,
             ..Choices::default()
         });
         let area = Place {

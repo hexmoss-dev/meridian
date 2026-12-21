@@ -30,8 +30,8 @@ enabled, so every control group reads as the same kind of thing. Back and
 Forward share one capsule, Up has its own beside them where the page has a
 parent (going up is not a step through history), a path bar or view switcher
 sits on its own capsule, the page's actions share one, and the window menu has
-its own. A static page title sits on its own pill in both Floating Panels and
-docked modes so titles match path bars and tool capsules across apps. The
+its own. A static page title sits on its own pill so titles match path bars and tool
+capsules across apps. The
 window's own buttons are small circles off any capsule (Close alone by default,
 with minimize and maximize optional in Settings). By default, Colored Window
 Buttons is on: active windows paint red, yellow, and green circles with 1 px
@@ -65,20 +65,15 @@ window is wide and has room. No pill is ever narrower than it is tall, as a
 pill holding one button is.
 
 A page that scrolls starts its content clear of the toolbar, with no header
-strip or divider line while it rests at its top. With Floating Panels on (the
-default), no full-width header strip or hairline appears as the page scrolls:
-content flows full-bleed up behind the floating toolbar pills (including the
-page title pill), with a progressive top-edge blur confined within the toolbar
-height when App Glass is on (and sharp full-bleed scrolling with zero gradient
-wash when App Glass is off). When Floating Panels is
-turned off in Settings, scrolling brings up a full-width docked top header
-band with a crisp 1 px bottom hairline: a calm window-matched frosted band
-blurring scrolled content behind it when App Glass is on (with toolbar pills
-staying lifted glass capsules over the shared backdrop blur), or an opaque
-window-surface strip when App Glass is off.
-Scrolled content clips crisply with no scroll-edge fade in either mode. A
-section's header can stay pinned under the toolbar while its rows are still in
-sight. Each page keeps where it was scrolled to.
+strip or divider line while it rests at its top (and toolbar pills float
+directly over un-scrolled `under_toolbar` media). Once the page scrolls past
+its top, a full-width docked top header band appears with a 1 px bottom
+hairline: a calm window-matched frosted band blurring scrolled content behind
+it when App Glass is on (with toolbar and title pills staying lifted glass
+capsules over the shared backdrop blur), or an opaque window-surface strip
+when App Glass is off. Scrolled content clips crisply with no scroll-edge
+fade. A section's header can stay pinned under the toolbar while its rows are
+still in sight. Each page keeps where it was scrolled to.
 
 A scrollbar lies over the content along its edge and takes no room from
 it. It shows while the content scrolls and while the pointer is near it,
@@ -110,13 +105,9 @@ again.
 An app with a few areas, as Settings has its pages, shows them in a
 **sidebar**. An app whose content is a list of things, as conversations or
 contacts, shows the list in a **list panel**, and what is open from it beside
-it. By default, either stands at the window's side as a solid panel
-{{#include values.txt:panel-radius}} round, floating
-{{#include values.txt:panel-inset}} in from the window's edges. When
-Floating Panels is turned off in Settings, panels dock flush full-height
-against the window edge with square inner corners and a 1 px hairline divider
-along the inner edge, and scrolled pages gain a docked top header band with a
-1 px bottom hairline. Wide panels stay solid neutral surfaces:
+it. On wide windows, either docks flush full-height against the window's side
+with a 1 px hairline divider along its inner edge, using subdued window-backed
+glass when App Glass is on and staying solid when App Glass is off:
 
 {{#include values.txt:panel-widths}}
 
@@ -139,9 +130,13 @@ the info sidebar is left out:
 <img src="images/turned-dark.png" alt="A wide, short window with its sidebar beside the page and an alert over it, in the dark style" width="49%">
 
 In a sidebar, the area shown is filled, its icon and name in the accent.
-Areas can be put in sections under short titles. The panel's top row holds
-the window's buttons and the panel's own leading controls, title, and
-actions, with {{#include values.txt:panel-row-sides}} at its ends; under
+Areas can be put in sections under short titles. A sidebar or list panel with
+search pins an always-visible search pill at its top (`Body::sidebar_search`,
+as in Settings), using lifted App Glass when enabled and solid sidebar surface
+with a 1 px rim when off; sidebar items scroll underneath the search pill with
+a soft top fade and no divider hairline once scrolled past the top. The panel's
+top row holds the window's buttons and the panel's own leading controls, title,
+and actions, with {{#include values.txt:panel-row-sides}} at its ends; under
 it, the sidebar is laid out as:
 
 {{#include values.txt:sidebar}}
@@ -160,20 +155,22 @@ window being resized past the width where the sidebar stops fitting beside
 the page or fits again. While a window is being resized, a sidebar already
 on its way keeps sliding to its new target instead of jumping there.
 
-A sidebar floating over the page shades the page under it, the shade fading
-with it, and uses frosted App Glass when App Glass is on. While floating, the
-panel is modal so clicks, tab focus, and keyboard shortcuts stay inside it
-instead of reaching the page underneath. A press on the shade, or Escape, puts
-the sidebar away.
+On a narrow window, a sidebar slides over the page flush to the window's edge
+over a scrim that fades with it, using frosted App Glass (`Tier::Card`) when
+App Glass is on and solid sidebar surface when off. While open over the page,
+the drawer is modal so clicks, tab focus, and keyboard shortcuts stay inside it
+and do not reach the page underneath. A press on the scrim, or Escape, puts
+the drawer away.
 
 ## The info sidebar
 
 Details of what the page shows, such as a file's properties or a contact's
-history, go into an info sidebar at the window's other side. It stands
-beside the page while the page keeps at least
-{{#include values.txt:page-least}}; narrower, it floats modally over the
-page from that edge with a close button at the end of its top row. F8 and
-Show Details in the window menu show and hide it.
+history, go into an info sidebar at the window's other side. While the page
+keeps at least {{#include values.txt:page-least}}, it docks flush full-height
+beside the page with a 1 px inner divider (using subdued window-backed glass
+when App Glass is on); narrower, it slides modally over the page flush to that
+edge over a scrim with a close button at the end of its top row. F8 and Show
+Details in the window menu show and hide it.
 
 ## Going back
 
@@ -202,7 +199,9 @@ Active toasts lift above it, and a selection action pill temporarily takes its
 place while items are selected.
 
 Documents open side by side are tabs along the top, each on a capsule of
-its own as tall as the path's, {{#include values.txt:tabs-spacing}} apart.
+its own as tall as the path's, {{#include values.txt:tabs-spacing}} apart,
+using frosted App Glass when enabled (coalesced across the tab strip into a
+single backdrop blur) and solid sidebar surface with a 1 px rim when off.
 A tab is as wide as its title, {{#include values.txt:tab-widths}}, and the
 tabs scroll across when they do not fit. A tab's close button, or the
 middle button of the pointer, closes it. The button for a new tab is on a
