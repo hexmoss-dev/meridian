@@ -447,18 +447,15 @@ impl<A: App> Windowed<A> {
         })
     }
 
-    fn build_extra_windows(
+    fn prune_extra_windows(
         &self,
-        cx: &Context,
+        active_keys: &HashSet<Key>,
         main_key: Key,
-        surfaces: &mut Vec<Surface<A::Message>>,
+        extras: &mut HashMap<Key, AppWindow>,
     ) {
-        let extra_specs = self.app.windows();
-        let active_keys: HashSet<Key> = extra_specs.iter().map(|spec| spec.key).collect();
         self.closed_extras
             .borrow_mut()
             .retain(|key| active_keys.contains(key));
-        let mut extras = self.extras.borrow_mut();
         extras.retain(|key, _| active_keys.contains(key));
         self.extra_window_changes
             .borrow_mut()
@@ -476,57 +473,108 @@ impl<A: App> Windowed<A> {
         for stale in stale_portal_keys {
             self.clear_portal_parent_for(stale, false);
         }
+    }
+
+    fn extra_window_hooks(&self, key: Key) -> (Rc<dyn Fn()>, impl Fn(WlSurface) + 'static) {
+        let q_close = Rc::clone(&self.chrome_queue);
+        let w_close = Rc::clone(&self.wake);
+        let close_extra: Rc<dyn Fn()> = Rc::new(move || {
+            q_close.borrow_mut().push(ChromeEvent::CloseExtra(key));
+            w_close();
+        });
+        let q_made = Rc::clone(&self.chrome_queue);
+        let w_made = Rc::clone(&self.wake);
+        let on_made = move |surface| {
+            q_made.borrow_mut().push(ChromeEvent::Made(key, surface));
+            w_made();
+        };
+        (close_extra, on_made)
+    }
+
+    fn build_extra_window(
+        &self,
+        cx: &Context,
+        main_key: Key,
+        spec: ExtraWindow<A::Message>,
+        extras: &mut HashMap<Key, AppWindow>,
+    ) -> Option<Surface<A::Message>> {
+        if self.closed_extras.borrow().contains(&spec.key) {
+            return None;
+        }
+        let key = spec.key;
+        let mut options = spec.options;
+        if options.app_id.is_empty() {
+            options.app_id.clone_from(&self.options.app_id);
+        }
+        if spec.parent_main && options.parent.is_none() && options.parent_window.is_none() {
+            options.parent_window = Some(main_key);
+        }
+        let run = Self::dispatch_extra(&self.chrome_queue, &self.wake, key);
+        let win = extras.entry(key).or_insert_with(|| {
+            AppWindow::on_run(self.display.as_ref(), self.about.clone(), &run)
+                .shortcuts(self.shortcuts.clone())
+        });
+        win.reset_size_read();
+        win.set_fixed_size(options.is_fixed_size());
+        let win_cx = win.context(cx);
+        let mut body = (spec.body)(&win_cx);
+        win.note_size_read(win_cx.size_read.get());
+        if let Some(show_menu) = spec.window_menu {
+            body = body.window_menu(show_menu);
+        }
+        self.sync_extra_window_change(key, win, body.window_change.take());
+        let (close_extra, on_made) = self.extra_window_hooks(key);
+        let mut surface = win
+            .managed_window(
+                key,
+                options,
+                body,
+                run,
+                close_extra,
+                win_cx.style.corner_scale,
+            )
+            .on_made_run(on_made);
+        if !win_cx.window_state().active
+            && let Some(unfocused) = &cx.unfocused_style
+        {
+            surface = surface.with_style_override(Rc::clone(unfocused));
+        }
+        Some(surface)
+    }
+
+    fn sync_extra_window_change(
+        &self,
+        key: Key,
+        win: &AppWindow,
+        handler: Option<OnWindowChange<A::Message>>,
+    ) {
+        match handler {
+            Some(handler) => {
+                self.extra_window_changes.borrow_mut().insert(key, handler);
+                if let Some(msg) = self.next_extra_geometry_message(key, win) {
+                    self.sender.send(msg);
+                }
+            }
+            None => {
+                self.extra_window_changes.borrow_mut().remove(&key);
+            }
+        }
+    }
+
+    fn build_extra_windows(
+        &self,
+        cx: &Context,
+        main_key: Key,
+        surfaces: &mut Vec<Surface<A::Message>>,
+    ) {
+        let extra_specs = self.app.windows();
+        let active_keys: HashSet<Key> = extra_specs.iter().map(|spec| spec.key).collect();
+        let mut extras = self.extras.borrow_mut();
+        self.prune_extra_windows(&active_keys, main_key, &mut extras);
         for spec in extra_specs {
-            if self.closed_extras.borrow().contains(&spec.key) {
-                continue;
+            if let Some(surface) = self.build_extra_window(cx, main_key, spec, &mut extras) {
+                surfaces.push(surface);
             }
-            let key = spec.key;
-            let mut options = spec.options;
-            if options.app_id.is_empty() {
-                options.app_id.clone_from(&self.options.app_id);
-            }
-            if spec.parent_main && options.parent.is_none() && options.parent_window.is_none() {
-                options.parent_window = Some(main_key);
-            }
-            let run = Self::dispatch_extra(&self.chrome_queue, &self.wake, key);
-            let win = extras.entry(key).or_insert_with(|| {
-                AppWindow::on_run(self.display.as_ref(), self.about.clone(), &run)
-                    .shortcuts(self.shortcuts.clone())
-            });
-            win.reset_size_read();
-            win.set_fixed_size(options.is_fixed_size());
-            let win_cx = win.context(cx);
-            let mut body = (spec.body)(&win_cx);
-            win.note_size_read(win_cx.size_read.get());
-            if let Some(show_menu) = spec.window_menu {
-                body = body.window_menu(show_menu);
-            }
-            match body.window_change.take() {
-                Some(handler) => {
-                    self.extra_window_changes.borrow_mut().insert(key, handler);
-                    if let Some(msg) = self.next_extra_geometry_message(key, win) {
-                        self.sender.send(msg);
-                    }
-                }
-                None => {
-                    self.extra_window_changes.borrow_mut().remove(&key);
-                }
-            }
-            let q = Rc::clone(&self.chrome_queue);
-            let w = Rc::clone(&self.wake);
-            let close_extra: Rc<dyn Fn()> = Rc::new(move || {
-                q.borrow_mut().push(ChromeEvent::CloseExtra(key));
-                w();
-            });
-            let q = Rc::clone(&self.chrome_queue);
-            let w = Rc::clone(&self.wake);
-            surfaces.push(
-                win.managed_window(key, options, body, run, close_extra, cx.style.corner_scale)
-                    .on_made_run(move |surface| {
-                        q.borrow_mut().push(ChromeEvent::Made(key, surface));
-                        w();
-                    }),
-            );
         }
     }
 }
@@ -660,21 +708,26 @@ impl<A: App> Component for Windowed<A> {
             });
             let q = Rc::clone(&self.chrome_queue);
             let w = Rc::clone(&self.wake);
-            surfaces.push(
-                self.window
-                    .managed_window(
-                        main_key,
-                        self.options.clone(),
-                        body,
-                        main_run,
-                        close_main,
-                        cx.style.corner_scale,
-                    )
-                    .on_made_run(move |surface| {
-                        q.borrow_mut().push(ChromeEvent::Made(main_key, surface));
-                        w();
-                    }),
-            );
+            let mut surface = self
+                .window
+                .managed_window(
+                    main_key,
+                    self.options.clone(),
+                    body,
+                    main_run,
+                    close_main,
+                    main_cx.style.corner_scale,
+                )
+                .on_made_run(move |surface| {
+                    q.borrow_mut().push(ChromeEvent::Made(main_key, surface));
+                    w();
+                });
+            if !main_cx.window_state().active
+                && let Some(unfocused) = &cx.unfocused_style
+            {
+                surface = surface.with_style_override(Rc::clone(unfocused));
+            }
+            surfaces.push(surface);
         } else {
             let was_shown = self.main_shown.replace(false);
             self.clear_portal_parent_for(main_key, was_shown);
@@ -1506,6 +1559,116 @@ mod tests {
             driver.with(|windowed| windowed.app().main_no_maximize.get()),
             Some(true)
         );
+        assert_eq!(extra_seen.get(), Some(true));
+    }
+
+    struct GlassFocusApp {
+        active_only: Cell<bool>,
+        main_glass: Cell<Option<bool>>,
+        extra_glass: Rc<Cell<Option<bool>>>,
+    }
+
+    impl App for GlassFocusApp {
+        type Message = bool;
+
+        fn choices(&self, choices: Choices) -> Choices {
+            Choices {
+                glass: true,
+                glass_apps: true,
+                glass_apps_active_only: self.active_only.get(),
+                ..choices
+            }
+        }
+
+        fn update(&mut self, active_only: bool) {
+            self.active_only.set(active_only);
+        }
+
+        fn body(&self, cx: &Context) -> Body<bool> {
+            use crate::{Widget, menu::menu_card};
+
+            self.main_glass.set(Some(cx.style().app_glass()));
+            Body::page(Page::new(menu_card(label("Main")).key("main-card")).title("Main"))
+        }
+
+        fn windows(&self) -> Vec<ExtraWindow<bool>> {
+            use crate::{Widget, menu::menu_card};
+
+            let extra_glass = Rc::clone(&self.extra_glass);
+            vec![
+                ExtraWindow::new("tool", "Tool", move |win_cx| {
+                    extra_glass.set(Some(win_cx.style().app_glass()));
+                    Body::page(Page::new(menu_card(label("Tool")).key("extra-card")).title("Tool"))
+                })
+                .size(320, 240),
+            ]
+        }
+    }
+
+    fn find_key_glass<M>(node: &crate::tree::Node<M>, target: Key) -> Option<bool> {
+        if node.key == Some(target) {
+            return Some(node.look.glass.is_some());
+        }
+        node.children
+            .iter()
+            .find_map(|child| find_key_glass(child, target))
+    }
+
+    #[test]
+    fn glass_apps_active_only_disables_app_glass_for_unfocused_window_and_restores_on_focus() {
+        use crate::surface::WindowState;
+
+        let extra_seen = Rc::new(Cell::new(None));
+        let extra_for_app = Rc::clone(&extra_seen);
+        let mut driver = Driver::new(move |sender| {
+            Windowed::new(
+                &sender,
+                None,
+                Made {
+                    options: WindowOptions::new().size(640, 480),
+                    about: About::default(),
+                    shortcuts: Vec::new(),
+                    keeps_running: false,
+                },
+                move |_| GlassFocusApp {
+                    active_only: Cell::new(true),
+                    main_glass: Cell::new(None),
+                    extra_glass: extra_for_app,
+                },
+            )
+        });
+        let card_glass = |driver: &Driver<Windowed<GlassFocusApp>>, surface: &str, card: &str| {
+            find_key_glass(
+                driver.root_of(Key::of(surface)).expect(surface),
+                Key::of(card),
+            )
+        };
+
+        assert_eq!(driver.with(|w| w.app().main_glass.get()), Some(false));
+        assert_eq!(extra_seen.get(), Some(false));
+        assert_eq!(card_glass(&driver, "main", "main-card"), Some(false));
+        assert_eq!(card_glass(&driver, "tool", "extra-card"), Some(false));
+
+        driver.with(|w| {
+            w.send_window_message(AppWindowMessage::State(WindowState::default().active(true)));
+        });
+        driver.settle();
+        assert_eq!(driver.with(|w| w.app().main_glass.get()), Some(true));
+        assert_eq!(extra_seen.get(), Some(false));
+        assert_eq!(card_glass(&driver, "main", "main-card"), Some(true));
+        assert_eq!(card_glass(&driver, "tool", "extra-card"), Some(false));
+
+        driver.with(|w| {
+            w.send_window_message(AppWindowMessage::State(
+                WindowState::default().active(false),
+            ));
+        });
+        driver.settle();
+        assert_eq!(driver.with(|w| w.app().main_glass.get()), Some(false));
+        assert_eq!(card_glass(&driver, "main", "main-card"), Some(false));
+
+        driver.send(false);
+        assert_eq!(driver.with(|w| w.app().main_glass.get()), Some(true));
         assert_eq!(extra_seen.get(), Some(true));
     }
 }

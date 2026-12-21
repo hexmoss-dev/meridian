@@ -43,6 +43,7 @@ impl<M> Node<M> {
             Shown::Levels(_) => 19,
             Shown::CodeEditor(_) => 20,
             Shown::RichText(_) => 21,
+            Shown::SidePanel(_) => 22,
         }
     }
 
@@ -693,6 +694,7 @@ fn sort<M>(kind: &Kind<M>) -> u8 {
         Kind::Levels(_) => 19,
         Kind::CodeEditor(_) => 20,
         Kind::RichText(_) => 21,
+        Kind::SidePanel(_) => 22,
     }
 }
 
@@ -1076,10 +1078,11 @@ fn split<M>(kind: Kind<M>) -> (Shown<M>, Vec<View<M>>) {
             boxed.children,
         ),
         Kind::Overlay(children) => (Shown::Overlay, children),
+        Kind::SidePanel(panel) => (Shown::SidePanel(panel.0), panel.1),
         Kind::Centred(children) => (Shown::Centred(CentredFit::default()), children),
         Kind::Form(part, children) => (
             Shown::Form(match part {
-                FormPart::Form { most } => Fitted::Form { most },
+                FormPart::Form { most } => Fitted::Form { most, rows_key: 0 },
                 FormPart::Row => Fitted::Row { how: How::Trailing },
             }),
             children,

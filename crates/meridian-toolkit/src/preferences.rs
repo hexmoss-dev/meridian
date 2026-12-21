@@ -558,6 +558,7 @@ fn view_matches<M>(view: &mut View<M>, needle: &str, style: &Style) -> bool {
         | Kind::Overlay(children)
         | Kind::Centred(children)
         | Kind::Form(_, children) => any(children),
+        Kind::SidePanel(side) => any(&mut side.1),
         Kind::Grid(grid) => any(&mut grid.children),
         Kind::Columns(columns) => any(&mut columns.children),
         Kind::Wrap(wrap) => any(&mut wrap.children),

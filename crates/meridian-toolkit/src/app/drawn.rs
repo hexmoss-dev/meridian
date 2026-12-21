@@ -960,6 +960,10 @@ impl Drawn {
             let prev_style = self.style.replace(*style);
             let scheme_changed = prev_style.is_some_and(|was| was.scheme != style.scheme);
             let style_changed = prev_style.is_some_and(|was| was != *style);
+            let corner_changed = prev_style
+                .is_some_and(|was| was.corner_scale.to_bits() != style.corner_scale.to_bits());
+            let corner_morph =
+                (corner_changed && !scheme_changed).then_some(meridian_motion::Spring::QUICK);
             let mut drawing = Drawing {
                 typesetter: &mut *typesetter,
                 fonts: &mut *fonts,
@@ -972,14 +976,16 @@ impl Drawn {
                 selection: style.selection(),
                 link: style.accent.color,
                 default_link: style.accent.color,
-                transition: None,
+                transition: corner_morph.filter(|_| !resized),
                 recolor: None,
                 parent_fade: None,
                 held: false,
                 hover_revealed: false,
                 afresh: prev_style != Some(*style),
-                leaving: if scheme_changed || resized {
+                leaving: if scheme_changed {
                     crate::draw::Leaving::Canceled
+                } else if resized {
+                    crate::draw::Leaving::Resize
                 } else {
                     crate::draw::Leaving::Allowed
                 },
@@ -988,6 +994,7 @@ impl Drawn {
                     track_arrivals: on.track_arrivals,
                     snap_layout: on.snap_layout || resized,
                     snap_color: style_changed,
+                    corner_morph,
                 },
                 scale: on.surface.scale(),
                 now: Instant::now(),
@@ -3818,5 +3825,413 @@ mod submenu_tests {
         drop(showing);
         drop(display);
         server.join().expect("server thread");
+    }
+
+    struct ViewDrawHarness {
+        drawn: crate::app::Drawn,
+        root: crate::tree::Node<()>,
+        gone: Vec<crate::tree::Node<()>>,
+        showing: RecordingShowing,
+        display: crate::display::Display,
+        typesetter: meridian_text::Typesetter,
+        server: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl ViewDrawHarness {
+        fn new(view: crate::View<()>, style: &meridian_style::Style) -> Self {
+            use crate::{display::Display, focus::touch_tests::spawn_loupe_stub_server};
+
+            let (client, _, server) =
+                spawn_loupe_stub_server(meridian_canvas::WIRE_PROTOCOL_VERSION);
+            let display = Display::from_socket(client).expect("display");
+            let showing = RecordingShowing::new(&display);
+            let root = crate::tree::Node::new(view.styled_in(style));
+            Self {
+                drawn: crate::app::Drawn::default(),
+                root,
+                gone: Vec::new(),
+                showing,
+                display,
+                typesetter: meridian_text::Typesetter::default(),
+                server: Some(server),
+            }
+        }
+
+        fn draw_at(
+            &mut self,
+            view: Option<crate::View<()>>,
+            size: (u32, u32),
+            style: &meridian_style::Style,
+        ) -> Vec<meridian_canvas::Edit> {
+            if let Some(view) = view {
+                self.root.update(view.styled_in(style), &mut self.gone);
+            }
+            self.showing.edits.borrow_mut().clear();
+            let on = crate::app::On {
+                surface: &self.showing,
+                parent: None,
+                size,
+                content: crate::tree::Place {
+                    x: 0.0,
+                    y: 0.0,
+                    width: size.0 as f32,
+                    height: size.1 as f32,
+                },
+                solid: None,
+                shows: true,
+                track_arrivals: false,
+                snap_layout: false,
+                snap_on_resize: true,
+            };
+            let _ = self.drawn.draw(
+                on,
+                &mut self.root,
+                &mut self.gone,
+                None,
+                &self.display,
+                &mut self.typesetter,
+                style,
+            );
+            std::mem::take(&mut *self.showing.edits.borrow_mut())
+        }
+
+        fn finish(mut self) {
+            let server = self.server.take();
+            drop(self);
+            if let Some(server) = server {
+                server.join().expect("server thread");
+            }
+        }
+    }
+
+    fn has_channel_animation(
+        edits: &[meridian_canvas::Edit],
+        channel: meridian_canvas::Channel,
+    ) -> bool {
+        edits.iter().any(
+            |edit| matches!(edit, meridian_canvas::Edit::Animate(anim) if anim.channel == channel),
+        )
+    }
+
+    #[test]
+    fn lazy_grid_column_reflow_animates_on_resize_while_same_column_resize_snaps() {
+        use meridian_canvas::Channel;
+        use meridian_style::{Choices, Style};
+
+        use crate::{Widget, WidgetLayout, empty, lazy_grid, scroll, view::Axis};
+
+        let _loop = meridian_loop::Loop::new().expect("loop");
+        let style = Style::new(Choices::default());
+        let make = || -> crate::View<()> {
+            scroll(
+                Axis::Down,
+                lazy_grid(4, 12, (140.0, 90.0), |index| {
+                    empty().min_size(140.0, 90.0).key(index)
+                })
+                .fit_columns(1, 6)
+                .spacing(12.0),
+            )
+            .expand()
+            .into()
+        };
+
+        let mut harness = ViewDrawHarness::new(make(), &style);
+        let _ = harness.draw_at(None, (640, 480), &style);
+
+        // 1px..20px resize keeping 4 columns must snap without layout animations.
+        let same_cols = harness.draw_at(Some(make()), (620, 480), &style);
+        assert!(
+            !has_channel_animation(&same_cols, Channel::Translation)
+                && !has_channel_animation(&same_cols, Channel::Bounds),
+            "same-column LazyGrid resize must snap: {same_cols:?}"
+        );
+
+        // Crossing from 4 -> 3 columns must smoothly animate kept cells' positions.
+        let reflow = harness.draw_at(Some(make()), (440, 480), &style);
+        assert!(
+            has_channel_animation(&reflow, Channel::Translation),
+            "column-count change on LazyGrid resize must animate Translation: {reflow:?}"
+        );
+
+        harness.finish();
+    }
+
+    #[test]
+    fn form_row_trailing_to_stacked_reflow_animates_on_resize_while_steady_resize_snaps() {
+        use meridian_canvas::Channel;
+        use meridian_style::{Choices, Style};
+
+        use crate::{WidgetLayout, list_row, section, sections, slider};
+
+        let _loop = meridian_loop::Loop::new().expect("loop");
+        let style = Style::new(Choices::default());
+        let make = || -> crate::View<()> {
+            sections([section("Glass").rows([list_row("App Glass Clarity")
+                .subtitle("Controls how frosted floating app surfaces appear over content")
+                .in_form()
+                .suffix(slider(0.25, |_, _| ()))])])
+            .expand()
+            .into()
+        };
+
+        let mut harness = ViewDrawHarness::new(make(), &style);
+        let _ = harness.draw_at(None, (640, 400), &style);
+
+        // Steady resize keeping Trailing layout must snap.
+        let steady = harness.draw_at(Some(make()), (620, 400), &style);
+        assert!(
+            !has_channel_animation(&steady, Channel::Translation)
+                && !has_channel_animation(&steady, Channel::Bounds),
+            "steady Fitted::Form resize within Trailing must snap: {steady:?}"
+        );
+
+        // Crossing into Stacked layout must animate the reflow.
+        let stacked = harness.draw_at(Some(make()), (340, 400), &style);
+        assert!(
+            has_channel_animation(&stacked, Channel::Translation)
+                || has_channel_animation(&stacked, Channel::Bounds),
+            "Trailing -> Stacked Fitted::Form resize must animate reflow: {stacked:?}"
+        );
+
+        harness.finish();
+    }
+
+    #[test]
+    fn transition_on_resize_allows_entering_and_leaving_fade_while_plain_resize_snaps() {
+        use meridian_canvas::{Channel, Edit};
+        use meridian_motion::Spring;
+        use meridian_style::{Choices, Style};
+
+        use crate::{Widget, WidgetLayout, WidgetMotion, column, empty, label, view::Key};
+
+        let _loop = meridian_loop::Loop::new().expect("loop");
+        let style = Style::new(Choices::default());
+        let make = |show_opt_in: bool, show_plain: bool| -> crate::View<()> {
+            let opted = column![
+                ..show_opt_in.then(|| label("Filter bar")
+                    .min_size(120.0, 32.0)
+                    .fade_transition(Spring::QUICK)
+                    .key("opt-in-banner")),
+                empty().min_size(120.0, 40.0).key("opt-in-body"),
+            ]
+            .transition_on_resize(Spring::QUICK, show_opt_in)
+            .key("opt-in-box");
+            let plain = column![
+                ..show_plain.then(|| label("Plain bar")
+                    .min_size(120.0, 32.0)
+                    .fade_transition(Spring::QUICK)
+                    .key("plain-banner")),
+                empty().min_size(120.0, 40.0).key("plain-body"),
+            ]
+            .key("plain-box");
+            column![opted, plain].spacing(8.0).expand().into()
+        };
+
+        let mut harness = ViewDrawHarness::new(make(false, true), &style);
+        let _ = harness.draw_at(None, (600, 300), &style);
+
+        // Same key on resize snaps with zero animations.
+        let same = harness.draw_at(Some(make(false, true)), (590, 300), &style);
+        assert!(
+            !has_channel_animation(&same, Channel::Translation)
+                && !has_channel_animation(&same, Channel::Opacity),
+            "unchanged transition_on_resize key on resize must snap: {same:?}"
+        );
+
+        // Key flip on resize fades in the opted-in banner and slides its sibling,
+        // while the plain sibling drops its banner immediately without fading out.
+        let plain_banner_id =
+            find_group_id_by_key(&harness.root, Key::of("plain-banner")).expect("plain banner id");
+        let enter = harness.draw_at(Some(make(true, false)), (520, 300), &style);
+        let opt_in_banner_id = find_group_id_by_key(&harness.root, Key::of("opt-in-banner"))
+            .expect("opt-in banner id");
+        assert!(
+            enter.iter().any(|edit| matches!(
+                edit,
+                Edit::Animate(anim)
+                    if anim.node == opt_in_banner_id
+                        && anim.channel == Channel::Opacity
+                        && (anim.target[0] - 1.0).abs() < 1e-4
+            )),
+            "entering child inside active transition_on_resize must fade in: {enter:?}"
+        );
+        assert!(
+            has_channel_animation(&enter, Channel::Translation),
+            "sibling inside active transition_on_resize must glide Translation: {enter:?}"
+        );
+        assert!(
+            !enter.iter().any(|edit| matches!(
+                edit,
+                Edit::Animate(anim)
+                    if anim.node == plain_banner_id && anim.channel == Channel::Opacity
+            )),
+            "leaving child outside transition_on_resize must cancel immediately: {enter:?}"
+        );
+
+        // Key flip back on resize fades out the opted-in banner cleanly.
+        let leave = harness.draw_at(Some(make(false, false)), (600, 300), &style);
+        assert!(
+            leave.iter().any(|edit| matches!(
+                edit,
+                Edit::Animate(anim)
+                    if anim.node == opt_in_banner_id
+                        && anim.channel == Channel::Opacity
+                        && anim.target[0].abs() < 1e-4
+            )),
+            "leaving child inside active transition_on_resize must fade out to 0: {leave:?}"
+        );
+
+        harness.finish();
+    }
+
+    fn build_corner_morph_view(
+        win: &crate::app_window::AppWindow,
+        noop: &std::rc::Rc<dyn Fn(crate::app_window::AppWindowMessage)>,
+        style: &meridian_style::Style,
+    ) -> crate::View<()> {
+        use meridian_canvas::Point;
+        use meridian_style::Tier;
+
+        use crate::{
+            Body, Page, Widget, WidgetLayout, WidgetLook, column, empty,
+            surface::WindowOptions,
+            view::{BoxShadow, Key, WidgetMaterial},
+        };
+
+        let content = column![
+            crate::overlay![crate::label("Card")]
+                .min_size(120.0, 40.0)
+                .background(style.card.background)
+                .box_shadow(BoxShadow {
+                    offset: Point { x: 0.0, y: 2.0 },
+                    blur: 8.0,
+                    spread: 0.0,
+                    color: [0.0, 0.0, 0.0, 0.25],
+                    inset: false,
+                })
+                .radius(12.0)
+                .clip()
+                .key("rounded-card"),
+            empty()
+                .min_size(120.0, 40.0)
+                .tier_glass(Tier::Card)
+                .radius(12.0)
+                .key("positive-glass"),
+            empty()
+                .min_size(120.0, 40.0)
+                .tier_glass(Tier::Card)
+                .radii([
+                    12.0 * style.corner_scale,
+                    -12.0,
+                    12.0 * style.corner_scale,
+                    12.0 * style.corner_scale,
+                ])
+                .key("flare-glass"),
+        ]
+        .spacing(8.0);
+        win.managed_window(
+            Key::of("corners-main"),
+            WindowOptions::default(),
+            Body::page(Page::new(content).title("Corners")),
+            std::rc::Rc::clone(noop),
+            std::rc::Rc::new(|| {}),
+            style.corner_scale,
+        )
+        .into_root()
+    }
+
+    #[test]
+    fn corner_scale_change_emits_radii_animations_for_rounded_nodes_and_glides_inset() {
+        use std::rc::Rc;
+
+        use meridian_canvas::{Channel, Edit, NodeData};
+        use meridian_style::{Choices, Style};
+
+        use crate::{
+            About,
+            app_window::{AppWindow, AppWindowMessage},
+        };
+
+        let _loop = meridian_loop::Loop::new().expect("loop");
+        let base_choices = Choices {
+            glass: true,
+            app: true,
+            glass_apps: true,
+            ..Choices::default()
+        };
+        let default_style = Style::new(Choices {
+            corner_scale: 1.0,
+            ..base_choices
+        });
+        let large_style = Style::new(Choices {
+            corner_scale: 1.5,
+            ..base_choices
+        });
+        let noop: Rc<dyn Fn(AppWindowMessage)> = Rc::new(|_| {});
+        let mut win = AppWindow::on_run(None, About::default(), &noop);
+        win.update_changed(AppWindowMessage::Sized(640.0, 480.0));
+
+        let mut harness = ViewDrawHarness::new(
+            build_corner_morph_view(&win, &noop, &default_style),
+            &default_style,
+        );
+        let initial = harness.draw_at(None, (640, 480), &default_style);
+
+        let kind_by_id: std::collections::HashMap<_, _> = initial
+            .iter()
+            .filter_map(|edit| match edit {
+                Edit::Node { id, node } => Some((
+                    *id,
+                    match node {
+                        NodeData::Group(_) => "group",
+                        NodeData::Rectangle(_) => "rect",
+                        NodeData::Shadow(_) => "shadow",
+                        NodeData::Glass(_) => "glass",
+                        _ => "other",
+                    },
+                )),
+                _ => None,
+            })
+            .collect();
+
+        let morph = harness.draw_at(
+            Some(build_corner_morph_view(&win, &noop, &large_style)),
+            (640, 480),
+            &large_style,
+        );
+        let radii_anims: Vec<_> = morph
+            .iter()
+            .filter_map(|edit| match edit {
+                Edit::Animate(anim) if anim.channel == Channel::Radii => Some(anim),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !radii_anims.is_empty(),
+            "corner_scale change must emit Channel::Radii animations"
+        );
+        assert!(
+            radii_anims
+                .iter()
+                .all(|anim| anim.target.iter().all(|&v| v >= 0.0)),
+            "Channel::Radii must skip negative glass flare radii: {radii_anims:?}"
+        );
+        let animated_kinds: std::collections::HashSet<&str> = radii_anims
+            .iter()
+            .filter_map(|anim| kind_by_id.get(&anim.node).copied())
+            .collect();
+        for expected in ["group", "rect", "shadow", "glass"] {
+            assert!(
+                animated_kinds.contains(expected),
+                "expected Channel::Radii animation on {expected} node, got {animated_kinds:?}"
+            );
+        }
+        assert!(
+            has_channel_animation(&morph, Channel::Translation)
+                || has_channel_animation(&morph, Channel::Bounds),
+            "corner_scale change must glide window_inset layout shifts: {morph:?}"
+        );
+
+        harness.finish();
     }
 }

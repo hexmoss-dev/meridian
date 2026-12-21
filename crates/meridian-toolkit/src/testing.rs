@@ -1147,6 +1147,14 @@ impl<C: Component + 'static> Driver<C> {
         &self.surfaces[0].root
     }
 
+    #[cfg(test)]
+    pub(crate) fn root_of(&self, key: Key) -> Option<&Node<C::Message>> {
+        self.surfaces
+            .iter()
+            .find(|laid| laid.key == key)
+            .map(|laid| &laid.root)
+    }
+
     fn dispatch_pointer(&mut self, input: &Input) {
         assert!(!self.surfaces.is_empty(), "pointer: no open surface");
         let now = Instant::now();
@@ -1474,8 +1482,11 @@ impl<C: Component + 'static> Driver<C> {
 
     fn describe(&mut self) {
         self.described = true;
-        self.style = Style::new(self.component.choices(Choices::default()));
-        let cx = Context::of(&self.style).with_clock_24h(self.clock_24h);
+        let choices = self.component.choices(Choices::default());
+        self.style = Style::new(choices);
+        let cx = Context::of(&self.style)
+            .with_unfocused_style(crate::app::unfocused_app_style(choices))
+            .with_clock_24h(self.clock_24h);
         let surfaces = crate::density::with_style(&self.style, || self.component.view(&cx));
         let mut laid_out = Vec::with_capacity(surfaces.len());
         for surface in surfaces {

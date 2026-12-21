@@ -32,7 +32,7 @@ use meridian_motion::Spring;
 #[cfg(test)]
 use crate::Sender;
 use crate::{
-    WidgetInput, WidgetLayout,
+    WidgetInput, WidgetLayout, WidgetMotion,
     about::About,
     app::{Surface, window_keyed},
     display::Display,
@@ -41,7 +41,7 @@ use crate::{
     sender::{NotOpened, ToastAsk},
     shortcuts::ShortcutSection,
     surface::{WindowOptions, WindowState},
-    view::{Insets, Key, Sink, View, Widget, empty},
+    view::{Key, Sink, View, Widget, empty},
 };
 
 use self::{
@@ -476,8 +476,16 @@ impl AppWindow {
     /// `cx` with this window's size and narrow state filled in.
     #[must_use]
     pub fn context(&self, cx: &crate::Context) -> crate::Context {
+        let style = if !self.effective_state().active
+            && let Some(unfocused) = &cx.unfocused_style
+        {
+            **unfocused
+        } else {
+            cx.style
+        };
         crate::Context {
-            style: cx.style,
+            style,
+            unfocused_style: cx.unfocused_style.clone(),
             clock_24h: cx.clock_24h,
             window: Some(self.facts()),
             size_read: Cell::new(false),
@@ -756,34 +764,50 @@ impl AppWindow {
             }
             Some(Panel::Pages { pages, back }) => chrome.with_pages(pages, &back),
         };
-        let main = main
-            .margin(Insets {
-                right: rooms.right,
-                ..Insets::default()
-            })
-            .key("main");
-        let info = info.map(|info| {
-            chrome.info_sidebar(
-                info,
-                rooms.info,
-                rooms.info_docked,
-                rooms.info_shown,
-                rooms.info_out,
-                info_away,
-            )
-        });
+        let main = main.key("main");
+        let (info_min, info_max) = self.info_bounds_resolved();
+        let (info_children, info_docked, info_shown) = match info {
+            Some(info) => {
+                let [shade, panel] = chrome.info_sidebar(
+                    info,
+                    rooms.info,
+                    rooms.info_docked,
+                    rooms.info_shown,
+                    rooms.info_out,
+                    info_away,
+                );
+                (
+                    vec![main, shade, panel],
+                    rooms.info_docked,
+                    rooms.info_shown,
+                )
+            }
+            None => (vec![main], false, false),
+        };
         // The sidebars slide and fade as they are put away and come back,
         // the page widening and narrowing with them.
-        let view = View::from(crate::overlay![main, ..info.into_iter().flatten()])
-            .transition_on_resize(
-                SLIDE,
-                (
-                    rooms.left > 0.0,
-                    sidebar_out,
-                    rooms.right > 0.0,
-                    rooms.info_out,
-                ),
-            );
+        let view = crate::view::side_panel(
+            crate::tree::SidePanel {
+                share: SIDEBAR_SHARE,
+                min_width: info_min,
+                max_width: info_max,
+                floating_gap: state::MIN_SCRIM_GAP,
+                start: false,
+                docked: info_docked,
+                shown: info_shown,
+            },
+            info_children,
+        )
+        .transition_on_resize(
+            SLIDE,
+            (
+                rooms.left > 0.0,
+                sidebar_out,
+                rooms.right > 0.0,
+                rooms.info_out,
+                self.inset().to_bits(),
+            ),
+        );
         self.prune_toolbar_maps();
         view
     }

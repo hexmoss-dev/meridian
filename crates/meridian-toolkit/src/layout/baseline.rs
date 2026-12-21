@@ -194,6 +194,10 @@ impl<M> Node<M> {
                 .iter_mut()
                 .filter(|child| child.layout.corner.is_none())
                 .find_map(|child| child.baseline_in(child_w, Some(inner_h), typesetter)),
+            Shown::SidePanel(_) => self
+                .children
+                .first_mut()
+                .and_then(|child| child.baseline_in(child_w, Some(inner_h), typesetter)),
             &mut Shown::Stack { shown, narrow, .. } => {
                 let active = narrow.map_or(shown, shown_by_width);
                 self.children

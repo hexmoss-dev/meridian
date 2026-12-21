@@ -121,6 +121,7 @@ fn kind<M: 'static, N: 'static>(kind: Kind<M>, told: &Told<M, N>, meta: MapperMe
             children: views(boxed.children, told, meta),
         }),
         Kind::Overlay(children) => Kind::Overlay(views(children, told, meta)),
+        Kind::SidePanel(panel) => Kind::SidePanel(Box::new((panel.0, views(panel.1, told, meta)))),
         Kind::Centred(children) => Kind::Centred(views(children, told, meta)),
         Kind::Form(part, children) => Kind::Form(part, views(children, told, meta)),
         Kind::Grid(grid) => Kind::Grid(Box::new(Grid {

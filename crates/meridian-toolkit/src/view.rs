@@ -8,7 +8,7 @@ mod map;
 pub(crate) mod widget;
 
 pub(crate) use build::{
-    NARROW, WIDE, form, form_row, owned_stack, owned_tabs_stack, view as view_of,
+    NARROW, WIDE, form, form_row, owned_stack, owned_tabs_stack, side_panel, view as view_of,
 };
 pub use build::{
     carousel, centered_row, column, columns, desktop_icon, empty, entry, first_fitting,
@@ -1050,6 +1050,7 @@ pub(crate) enum Kind<M> {
     Boxed(Boxed<M>),
     Form(FormPart, Vec<View<M>>),
     Overlay(Vec<View<M>>),
+    SidePanel(Box<(crate::tree::SidePanel, Vec<View<M>>)>),
     Centred(Vec<View<M>>),
     Grid(Box<Grid<M>>),
     Columns(Box<Columns<M>>),
@@ -1080,6 +1081,7 @@ impl<M> Kind<M> {
             | Self::Overlay(children)
             | Self::Centred(children)
             | Self::Form(_, children) => Some(children),
+            Self::SidePanel(panel) => Some(&panel.1),
             Self::Grid(grid) => Some(&grid.children),
             Self::Columns(columns) => Some(&columns.children),
             Self::Wrap(wrap) => Some(&wrap.children),
@@ -1094,6 +1096,7 @@ impl<M> Kind<M> {
             | Self::Overlay(children)
             | Self::Centred(children)
             | Self::Form(_, children) => Some(children),
+            Self::SidePanel(panel) => Some(&mut panel.1),
             Self::Grid(grid) => Some(&mut grid.children),
             Self::Columns(columns) => Some(&mut columns.children),
             Self::Wrap(wrap) => Some(&mut wrap.children),
@@ -1472,6 +1475,7 @@ impl<M: 'static> View<M> {
             Kind::Picture(_) | Kind::Spinner | Kind::Empty => {}
             Kind::Boxed(_)
             | Kind::Overlay(_)
+            | Kind::SidePanel(_)
             | Kind::Centred(_)
             | Kind::Form(_, _)
             | Kind::Grid(_)
@@ -2563,13 +2567,6 @@ impl<M> View<M> {
         if let Kind::Scroll(scroll) = &mut self.kind {
             scroll.glass_header = true;
         }
-        self
-    }
-
-    pub(crate) fn transition_on_resize(mut self, spring: Spring, transition: impl Hash) -> Self {
-        let look = self.look_mut();
-        look.transition = Some((spring, Key::of(transition)));
-        look.transition_on_resize = true;
         self
     }
 

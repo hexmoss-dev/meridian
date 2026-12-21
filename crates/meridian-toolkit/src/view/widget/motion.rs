@@ -36,6 +36,18 @@ pub trait WidgetMotion: Widget {
         })
     }
 
+    /// As [`WidgetMotion::transition`], while also gliding discrete layout
+    /// changes across surface resizes when `transition` changes.
+    #[must_use]
+    fn transition_on_resize(self, spring: Spring, transition: impl Hash) -> Self {
+        self.with_view(move |mut view| {
+            let look = view.look_mut();
+            look.transition = Some((spring, Key::of(transition)));
+            look.transition_on_resize = true;
+            view
+        })
+    }
+
     /// Has its fill go over to another color it is given on `spring`, as
     /// a tint does, while its size and place follow at once.
     #[must_use]

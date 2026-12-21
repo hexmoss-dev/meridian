@@ -907,7 +907,7 @@ impl Drawing<'_> {
         // Only a stack drawn before crossfades, and only a view
         // drawn before has what folds come into it: what first
         // shows is there at once.
-        let fade = if self.mode.snap_layout {
+        let fade = if self.mode.snap_layout && self.transition.is_none() {
             None
         } else {
             entering_fade(

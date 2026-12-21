@@ -84,6 +84,9 @@ const MAX_BUFFERS: usize = 3;
 /// Caps how long an `OwnDrawing` canvas waits for first-frame icons before
 /// attaching its initial buffer so slow storage never stalls window mapping.
 const FIRST_FRAME_ICON_HOLD: Duration = Duration::from_millis(150);
+/// Short idle tick while `OwnDrawing` waits for in-flight GPU work or queued
+/// `Released` dmabufs to complete after active rendering stops.
+const IDLE_CLEANUP_POLL: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Look {
@@ -197,6 +200,8 @@ pub(crate) struct OwnDrawing {
     icons: Icons,
     raster: RefCell<Rasterizer>,
     look: RefCell<Look>,
+    look_initialized: Cell<bool>,
+    corner_motion: Cell<meridian_motion::Animated>,
     bound: Bound,
     shareable: RefCell<Vec<u64>>,
     /// Explicit sync of the dmabufs, where the compositor and the kernel
@@ -205,6 +210,9 @@ pub(crate) struct OwnDrawing {
     handle: QueueHandle<Heard>,
     canvases: RefCell<Vec<Weak<OwnCanvas>>>,
     icon_wake: RefCell<Option<async_channel::Sender<()>>>,
+    idle_self: RefCell<Weak<Self>>,
+    idle_timer: RefCell<Option<meridian_loop::Source>>,
+    idle_at: Cell<Option<Instant>>,
 }
 
 fn clip_damage_regions(
@@ -284,13 +292,104 @@ impl OwnDrawing {
             icons: Icons::default(),
             raster: RefCell::default(),
             look: RefCell::default(),
+            look_initialized: Cell::new(false),
+            corner_motion: Cell::new(meridian_motion::Animated::at(f64::from(
+                Look::default().corner_scale,
+            ))),
             bound,
             shareable: RefCell::new(shareable),
             explicit: RefCell::new(explicit),
             handle,
             canvases: RefCell::default(),
             icon_wake: RefCell::default(),
+            idle_self: RefCell::default(),
+            idle_timer: RefCell::default(),
+            idle_at: Cell::new(None),
         })
+    }
+
+    pub(crate) fn enable_idle_cleanup(self: &Rc<Self>) {
+        self.idle_self.replace(Rc::downgrade(self));
+        self.arm_idle_cleanup(Instant::now());
+    }
+
+    pub(crate) fn idle_cleanup_at(&self, now: Instant) -> Option<Instant> {
+        let (poll, spares) = {
+            let renderer = self.renderer.borrow();
+            let poll =
+                (renderer.running() || renderer.has_released()).then_some(now + IDLE_CLEANUP_POLL);
+            (poll, renderer.spares_until())
+        };
+        let pictures = self
+            .canvases
+            .borrow()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .flat_map(|canvas| {
+                [
+                    canvas.model.borrow().pictures_until(),
+                    canvas.framing.borrow().model.pictures_until(),
+                ]
+            })
+            .flatten()
+            .min();
+        [poll, spares, pictures].into_iter().flatten().min()
+    }
+
+    pub(crate) fn run_idle_cleanup(&self, now: Instant) -> Option<Instant> {
+        let canvases: Vec<_> = {
+            let mut list = self.canvases.borrow_mut();
+            list.retain(|canvas| canvas.strong_count() > 0);
+            list.iter().filter_map(Weak::upgrade).collect()
+        };
+        for canvas in &canvases {
+            canvas.model.borrow_mut().let_go_of_pictures(now);
+            canvas.framing.borrow_mut().model.let_go_of_pictures(now);
+        }
+        {
+            let mut renderer = self.renderer.borrow_mut();
+            renderer.flush_idle();
+            renderer.let_go_of_spares(now);
+        }
+        self.idle_cleanup_at(now)
+    }
+
+    pub(crate) fn arm_idle_cleanup(&self, now: Instant) {
+        if self.idle_self.borrow().strong_count() == 0 {
+            return;
+        }
+        self.arm_idle_cleanup_at(now, self.idle_cleanup_at(now));
+    }
+
+    fn arm_idle_cleanup_at(&self, now: Instant, target: Option<Instant>) {
+        let Some(owner) = self.idle_self.borrow().upgrade() else {
+            return;
+        };
+        let Some(target) = target else {
+            self.idle_at.set(None);
+            self.idle_timer.replace(None);
+            return;
+        };
+        if self.idle_at.get().is_some_and(|armed| armed <= target) {
+            return;
+        }
+        let wait = target.saturating_duration_since(now);
+        let wait = Duration::from_millis(
+            u64::try_from(wait.as_micros().div_ceil(1000)).unwrap_or(u64::MAX),
+        );
+        let weak = Rc::downgrade(&owner);
+        let source = meridian_loop::after(wait, move || {
+            let Some(drawing) = weak.upgrade() else {
+                return;
+            };
+            drawing.idle_at.set(None);
+            drawing.idle_timer.replace(None);
+            let now = Instant::now();
+            let next = drawing.run_idle_cleanup(now);
+            drawing.arm_idle_cleanup_at(now, next);
+        });
+        self.idle_at.set(Some(target));
+        self.idle_timer.replace(Some(source));
     }
 
     pub(crate) fn wake_on_icons(&self, wake: impl Fn() + 'static) {
@@ -309,10 +408,14 @@ impl OwnDrawing {
 
     pub(crate) fn take_up_icons(&self) -> bool {
         let before = self.icons.changes();
-        let mut renderer = self.renderer.borrow_mut();
-        self.icons
-            .take_up(&mut renderer, &mut self.raster.borrow_mut());
-        let expired = self.has_expired_first_frame_hold(Instant::now());
+        {
+            let mut renderer = self.renderer.borrow_mut();
+            self.icons
+                .take_up(&mut renderer, &mut self.raster.borrow_mut());
+        }
+        let now = Instant::now();
+        self.arm_idle_cleanup(now);
+        let expired = self.has_expired_first_frame_hold(now);
         if self.icons.changes() != before || expired {
             self.all_due();
             return true;
@@ -329,12 +432,25 @@ impl OwnDrawing {
     }
 
     pub(crate) fn set_look(&self, look: Look) -> bool {
-        let same_corners = self.look.borrow().simple_corners == look.simple_corners;
-        if *self.look.borrow() == look {
+        let initialized = self.look_initialized.replace(true);
+        let prev = self.look.borrow().clone();
+        if prev == look {
             return false;
         }
+        let same_corners = prev.simple_corners == look.simple_corners;
         let pace = look.pace;
         let now = Instant::now();
+        if prev.corner_scale.to_bits() != look.corner_scale.to_bits() {
+            let next = if initialized && pace.speed.is_finite() {
+                let spring = meridian_motion::Spring::QUICK.at_speed(pace.speed);
+                self.corner_motion
+                    .get()
+                    .toward(f64::from(look.corner_scale), spring, now)
+            } else {
+                meridian_motion::Animated::at(f64::from(look.corner_scale))
+            };
+            self.corner_motion.set(next);
+        }
         self.look.replace(look);
         for canvas in self.canvases.borrow().iter().filter_map(Weak::upgrade) {
             canvas.model.borrow_mut().set_pace(pace, now);
@@ -344,6 +460,14 @@ impl OwnDrawing {
             canvas.due.set(true);
         }
         true
+    }
+
+    pub(crate) fn animated_corner_scale(&self, now: Instant) -> f32 {
+        (self.corner_motion.get().value(now) as f32).max(0.0)
+    }
+
+    pub(crate) fn corner_animating(&self, now: Instant) -> bool {
+        !self.corner_motion.get().done(now)
     }
 
     pub(crate) fn all_due(&self) {
@@ -404,6 +528,7 @@ impl OwnDrawing {
                 content: None,
             },
         );
+        self.arm_idle_cleanup(Instant::now());
         Ok(())
     }
 
@@ -417,11 +542,13 @@ impl OwnDrawing {
                 content: None,
             },
         );
+        self.arm_idle_cleanup(Instant::now());
         Ok(())
     }
 
     pub(crate) fn let_go_of_image(&self, id: u32) {
         self.resources.borrow_mut().remove_image(id);
+        self.arm_idle_cleanup(Instant::now());
     }
 
     pub(crate) fn device(&self) -> Arc<meridian_vulkan::Device> {
@@ -524,6 +651,7 @@ impl OwnDrawing {
         self.resources
             .borrow_mut()
             .update_slot_texture(slot, texture, held, damage);
+        self.arm_idle_cleanup(Instant::now());
     }
 
     pub(crate) fn upload_slot_pixels(
@@ -563,6 +691,7 @@ impl OwnDrawing {
             self.resources
                 .borrow_mut()
                 .update_slot_texture(slot, texture, None, buf_damage);
+            self.arm_idle_cleanup(Instant::now());
             return Ok(());
         }
         let texture = self.renderer.borrow_mut().import_memory(
@@ -575,6 +704,7 @@ impl OwnDrawing {
         self.resources
             .borrow_mut()
             .update_slot_texture(slot, texture, None, Vec::new());
+        self.arm_idle_cleanup(Instant::now());
         Ok(())
     }
 
@@ -662,6 +792,7 @@ impl OwnDrawing {
     }
 
     fn prepare(&self, renderer: &mut Renderer) {
+        renderer.cleanup();
         if tracing::enabled!(tracing::Level::TRACE) {
             trace_gpu_time(renderer);
         }
@@ -755,6 +886,11 @@ struct Framing {
     made_for: Option<(Frame, (u32, u32))>,
 }
 
+struct SubmittedFrame {
+    ended: Ended,
+    damage: Vec<Rectangle<i32, Physical>>,
+}
+
 impl OwnCanvas {
     pub(crate) fn apply(&self, bytes: &[u8], now: Instant) {
         let pace = self.drawing.look.borrow().pace;
@@ -805,6 +941,7 @@ impl OwnCanvas {
             tracing::warn!("cannot draw a canvas: {error}");
             self.tracker.borrow_mut().reset();
         }
+        self.drawing.arm_idle_cleanup(now);
         self.told().settled.extend(settled);
     }
 
@@ -817,7 +954,7 @@ impl OwnCanvas {
         }
         let rescaled = self.attached.get()
             && self.drawn.get().map(|(_, scale)| scale) != Some(self.wanted_scale());
-        let animating = self.model.borrow().animating();
+        let animating = self.model.borrow().animating() || self.drawing.corner_animating(now);
         if !(self.due.get() || animating || rescaled) {
             return false;
         }
@@ -925,39 +1062,32 @@ impl OwnCanvas {
         whole.max(1).unsigned_abs().saturating_mul(120)
     }
 
-    fn draw_shown(&self, now: Instant) -> Result<(), DrawError> {
-        let scale = self.wanted_scale();
-        let model = &mut *self.model.borrow_mut();
-        let (width, height) = model.tree.size();
-        if model.tree.root().is_none() || width == 0 || height == 0 {
-            return Ok(());
+    fn reset_drawn_size(
+        &self,
+        buffers: &mut [CanvasBuffer],
+        size: Size<i32, Physical>,
+        scale: u32,
+    ) {
+        if self.drawn.get() == Some((size, scale)) {
+            return;
         }
-        let too_large = || DrawError::TooLarge(width, height, scale);
-        // Rounded half away from zero, as a fractional scale has it.
-        let pixel = |side: u32| {
-            i32::try_from((u64::from(side) * u64::from(scale) + 60) / 120).map_err(|_| too_large())
-        };
-        let size = Size::<i32, Physical>::from((pixel(width)?, pixel(height)?));
-        let drawing = &*self.drawing;
-        let renderer = &mut *drawing.renderer.borrow_mut();
-        let mut buffers = self.buffers.borrow_mut();
-        if self.drawn.get() != Some((size, scale)) {
-            self.target.replace(None);
-            self.tracker.borrow_mut().reset();
-            self.history.replace(History::default());
-            // What they hold was drawn before the history began again.
-            for buffer in buffers.iter_mut() {
-                buffer.count = 0;
-            }
-            self.drawn.set(Some((size, scale)));
+        self.target.replace(None);
+        self.tracker.borrow_mut().reset();
+        self.history.replace(History::default());
+        // What they hold was drawn before the history began again.
+        for buffer in buffers {
+            buffer.count = 0;
         }
-        drawing.prepare(renderer);
-        if self.defer_for_first_frame_icons(model, scale, Instant::now()) {
-            return Ok(());
-        }
-        let elements = self.elements(model, renderer, size, scale, now);
-        let at = self.free_buffer(&mut buffers, renderer, (size.w, size.h))?;
-        let buffer = &mut buffers[at];
+        self.drawn.set(Some((size, scale)));
+    }
+
+    fn submit_buffer(
+        &self,
+        renderer: &mut Renderer,
+        buffer: &mut CanvasBuffer,
+        size: Size<i32, Physical>,
+        elements: Vec<meridian_renderer::OutputElement>,
+    ) -> Result<Option<SubmittedFrame>, DrawError> {
         let (into, age) = match &buffer.memory {
             Memory::Shared(texture) => {
                 let behind = self.history.borrow().count() + 1 - buffer.count;
@@ -969,7 +1099,8 @@ impl OwnCanvas {
         let mut tracker = self.tracker.borrow_mut();
         let drawn = tracker.changed_frame(elements, size, age, CLEAR);
         if drawn.is_empty() && self.attached.get() {
-            return Ok(());
+            renderer.flush()?;
+            return Ok(None);
         }
         let mut drawing_into = || -> Result<Ended, DrawError> {
             let mut frame =
@@ -991,6 +1122,56 @@ impl OwnCanvas {
         };
         let damage = tracker.last_damage().map(<[_]>::to_vec).unwrap_or_default();
         drop(tracker);
+        if let Memory::Shm(file) = &buffer.memory {
+            self.copy_behind(renderer, &into, file, buffer.count)?;
+        }
+        renderer.flush()?;
+        Ok(Some(SubmittedFrame { ended, damage }))
+    }
+
+    fn update_viewport(&self, (width, height): (u32, u32), scale: u32) -> Result<(), DrawError> {
+        match &self.scaled {
+            Some((_, viewport)) => viewport.set_destination(
+                i32::try_from(width).map_err(|_| DrawError::TooLarge(width, height, scale))?,
+                i32::try_from(height).map_err(|_| DrawError::TooLarge(width, height, scale))?,
+            ),
+            None if self.surface.version() >= 3 => {
+                self.surface.set_buffer_scale((scale / 120).cast_signed());
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
+    fn draw_shown(&self, now: Instant) -> Result<(), DrawError> {
+        let scale = self.wanted_scale();
+        let model = &mut *self.model.borrow_mut();
+        let (width, height) = model.tree.size();
+        if model.tree.root().is_none() || width == 0 || height == 0 {
+            return Ok(());
+        }
+        let too_large = || DrawError::TooLarge(width, height, scale);
+        // Rounded half away from zero, as a fractional scale has it.
+        let pixel = |side: u32| {
+            i32::try_from((u64::from(side) * u64::from(scale) + 60) / 120).map_err(|_| too_large())
+        };
+        let size = Size::<i32, Physical>::from((pixel(width)?, pixel(height)?));
+        let drawing = &*self.drawing;
+        let renderer = &mut *drawing.renderer.borrow_mut();
+        let mut buffers = self.buffers.borrow_mut();
+        self.reset_drawn_size(&mut buffers, size, scale);
+        drawing.prepare(renderer);
+        if self.defer_for_first_frame_icons(model, scale, Instant::now()) {
+            return Ok(());
+        }
+        let elements = self.elements(model, renderer, size, scale, now);
+        let at = self.free_buffer(&mut buffers, renderer, (size.w, size.h))?;
+        let buffer = &mut buffers[at];
+        let Some(SubmittedFrame { ended, damage }) =
+            self.submit_buffer(renderer, buffer, size, elements)?
+        else {
+            return Ok(());
+        };
         let count = self.history.borrow().changed(
             damage
                 .iter()
@@ -1002,22 +1183,9 @@ impl OwnCanvas {
                 })
                 .collect(),
         );
-        if let Memory::Shm(file) = &buffer.memory {
-            self.copy_behind(renderer, &into, file, buffer.count)?;
-        }
         buffer.count = count;
         self.attach(buffer, &damage, ended.sync_file());
-        match &self.scaled {
-            Some((_, viewport)) => viewport.set_destination(
-                i32::try_from(width).map_err(|_| too_large())?,
-                i32::try_from(height).map_err(|_| too_large())?,
-            ),
-            None if self.surface.version() >= 3 => {
-                self.surface.set_buffer_scale((scale / 120).cast_signed());
-            }
-            None => {}
-        }
-        Ok(())
+        self.update_viewport((width, height), scale)
     }
 
     fn elements(
@@ -1034,13 +1202,13 @@ impl OwnCanvas {
             scale: Scale::from(f64::from(scale) / 120.0),
             alpha: 1.0,
         };
-        let corner_scale = drawing.look.borrow().corner_scale;
+        let clip_corner_scale = drawing.animated_corner_scale(now);
         let frame = self.frame.get().map(|frame| Frame {
-            radius: frame.radius * corner_scale,
+            radius: frame.radius * clip_corner_scale,
             ..frame
         });
         // The window's edges sit on whole pixels, as its content does.
-        let shape = frame.map(|frame| {
+        let shape = self.frame.get().map(|frame| {
             let room = (f64::from(frame.room) * spot.scale.x).round();
             let rect = Rectangle::new(
                 Point::from((room, room)),
@@ -1049,7 +1217,10 @@ impl OwnCanvas {
                     f64::from(size.h) - 2.0 * room,
                 )),
             );
-            (rect, Radii::all(f64::from(frame.radius) * spot.scale.x))
+            (
+                rect,
+                Radii::all(f64::from(frame.radius * clip_corner_scale) * spot.scale.x),
+            )
         });
         let painting = Painting {
             now,
@@ -1093,22 +1264,12 @@ impl OwnCanvas {
         Ok(target.insert(made).clone())
     }
 
-    pub(crate) fn pixels(
+    fn render_copy_bytes(
         &self,
+        size: Size<i32, Physical>,
         scale: u32,
-        (width, height): (u32, u32),
-    ) -> Result<Pixels, DrawError> {
-        let too_large = || DrawError::TooLarge(width, height, scale);
-        let pixel = |side: u32| {
-            u32::try_from((u64::from(side) * u64::from(scale)).div_ceil(120).max(1))
-                .ok()
-                .and_then(|side| i32::try_from(side).ok())
-                .ok_or_else(too_large)
-        };
-        let size = Size::<i32, Physical>::from((pixel(width)?, pixel(height)?));
-        let now = Instant::now();
-        let settled = self.settle(now);
-        self.told().settled.extend(settled);
+        now: Instant,
+    ) -> Result<Vec<u8>, DrawError> {
         let drawing = &*self.drawing;
         let renderer = &mut *drawing.renderer.borrow_mut();
         let target = gpu::texture_of(renderer, "copy", DrmFourcc::Argb8888, (size.w, size.h))?;
@@ -1149,11 +1310,34 @@ impl OwnCanvas {
                 height: size.h.cast_unsigned(),
             },
         )?;
+        let bytes = readback.stored()?.to_vec();
+        renderer.flush()?;
+        Ok(bytes)
+    }
+
+    pub(crate) fn pixels(
+        &self,
+        scale: u32,
+        (width, height): (u32, u32),
+    ) -> Result<Pixels, DrawError> {
+        let too_large = || DrawError::TooLarge(width, height, scale);
+        let pixel = |side: u32| {
+            u32::try_from((u64::from(side) * u64::from(scale)).div_ceil(120).max(1))
+                .ok()
+                .and_then(|side| i32::try_from(side).ok())
+                .ok_or_else(too_large)
+        };
+        let size = Size::<i32, Physical>::from((pixel(width)?, pixel(height)?));
+        let now = Instant::now();
+        let settled = self.settle(now);
+        self.told().settled.extend(settled);
+        let bytes = self.render_copy_bytes(size, scale, now)?;
+        self.drawing.arm_idle_cleanup(now);
         Ok(Pixels {
             width: size.w.cast_unsigned(),
             height: size.h.cast_unsigned(),
             stride: size.w.cast_unsigned() * 4,
-            bytes: readback.stored()?.to_vec(),
+            bytes,
         })
     }
 }
@@ -1231,6 +1415,10 @@ fn framed(frame: Frame, (width, height): (u32, u32)) -> Vec<Edit> {
 
 impl Drop for OwnCanvas {
     fn drop(&mut self) {
+        self.buffers.get_mut().clear();
+        self.target.get_mut().take();
+        self.frosted.get_mut().clear();
+        self.drawing.arm_idle_cleanup(Instant::now());
         if let Some(effect) = self.effect.get_mut().take() {
             effect.destroy();
         }
@@ -1394,19 +1582,22 @@ mod tests {
             }
             if object == 1 && opcode == 1 && payload.len() >= 4 {
                 let reg = u32::from_ne_bytes([payload[0], payload[1], payload[2], payload[3]]);
-                let iface = "wl_compositor";
-                let str_len = iface.len() + 1;
-                let padded = (str_len + 3) & !3;
-                let msg_size = u32::try_from(8 + 4 + 4 + padded + 4).expect("global size");
-                let mut msg = Vec::with_capacity(msg_size as usize);
-                msg.extend_from_slice(&reg.to_ne_bytes());
-                msg.extend_from_slice(&(msg_size << 16).to_ne_bytes());
-                msg.extend_from_slice(&1_u32.to_ne_bytes());
-                msg.extend_from_slice(&u32::try_from(str_len).expect("str len").to_ne_bytes());
-                msg.extend_from_slice(iface.as_bytes());
-                msg.resize(msg.len() + (padded - iface.len()), 0);
-                msg.extend_from_slice(&4_u32.to_ne_bytes());
-                let _ = stream.write_all(&msg);
+                let mut send_global = |name: u32, iface: &str, version: u32| {
+                    let str_len = iface.len() + 1;
+                    let padded = (str_len + 3) & !3;
+                    let msg_size = u32::try_from(8 + 4 + 4 + padded + 4).expect("global size");
+                    let mut msg = Vec::with_capacity(msg_size as usize);
+                    msg.extend_from_slice(&reg.to_ne_bytes());
+                    msg.extend_from_slice(&(msg_size << 16).to_ne_bytes());
+                    msg.extend_from_slice(&name.to_ne_bytes());
+                    msg.extend_from_slice(&u32::try_from(str_len).expect("str len").to_ne_bytes());
+                    msg.extend_from_slice(iface.as_bytes());
+                    msg.resize(msg.len() + (padded - iface.len()), 0);
+                    msg.extend_from_slice(&version.to_ne_bytes());
+                    let _ = stream.write_all(&msg);
+                };
+                send_global(1, "wl_compositor", 4);
+                send_global(2, "wl_shm", 1);
             } else if object == 1 && opcode == 0 && payload.len() >= 4 {
                 let cb = u32::from_ne_bytes([payload[0], payload[1], payload[2], payload[3]]);
                 let mut reply = Vec::with_capacity(24);
@@ -1440,6 +1631,10 @@ mod tests {
 
     impl DrawingHarness {
         fn new() -> Self {
+            Self::open(None)
+        }
+
+        fn open(node: Option<u64>) -> Self {
             let (client, server_sock) =
                 std::os::unix::net::UnixStream::pair().expect("socket pair");
             let server = std::thread::spawn(move || run_compositor_stub(server_sock));
@@ -1451,9 +1646,10 @@ mod tests {
             let compositor: WlCompositor = globals
                 .bind(&handle, 4..=4, ())
                 .expect("wl_compositor global");
+            let shm: Option<WlShm> = globals.bind(&handle, 1..=1, ()).ok();
             let bound = Bound {
                 compositor,
-                shm: None,
+                shm,
                 dmabuf: None,
                 fractional: None,
                 viewporter: None,
@@ -1461,7 +1657,7 @@ mod tests {
                 syncobj: None,
                 presentation: None,
             };
-            let drawing = OwnDrawing::open(None, bound, &[], handle).expect("own drawing");
+            let drawing = OwnDrawing::open(node, bound, &[], handle).expect("own drawing");
             Self {
                 drawing,
                 _queue: queue,
@@ -1733,5 +1929,194 @@ mod tests {
         let app_off_look = Look::of(&rendering, [0.5; 4], &app_off);
         assert_eq!(app_off_look.clarity, 0.72);
         assert_eq!(app_off_look.refraction, 0.81);
+    }
+
+    #[test]
+    fn corner_motion_morphs_after_initial_look_and_snaps_when_animations_off() {
+        let harness = DrawingHarness::new();
+        let drawing = harness.drawing;
+        let look_at = |corner_scale: f32, animations: bool| Look {
+            corner_scale,
+            pace: Pace {
+                speed: if animations { 1.0 } else { f64::INFINITY },
+                reduced: false,
+            },
+            ..Look::default()
+        };
+
+        // Initial look snaps directly to the configured corner scale without a startup morph.
+        assert!(drawing.set_look(look_at(1.25, true)));
+        let now = Instant::now();
+        assert!(!drawing.corner_animating(now));
+        assert!((drawing.animated_corner_scale(now) - 1.25).abs() < 1e-4);
+
+        // Subsequent live corner changes animate smoothly over Spring::QUICK.
+        assert!(drawing.set_look(look_at(0.5, true)));
+        let start = Instant::now();
+        assert!(drawing.corner_animating(start));
+        let mid = drawing.animated_corner_scale(start + Duration::from_millis(40));
+        assert!(
+            mid > 0.52 && mid < 1.23,
+            "mid-flight animated_corner_scale should interpolate smoothly between 1.25 and 0.5, got {mid}"
+        );
+        let settled = start + Duration::from_secs(2);
+        assert!(!drawing.corner_animating(settled));
+        assert!((drawing.animated_corner_scale(settled) - 0.5).abs() < 1e-4);
+
+        // When animations are off, corner_scale snaps immediately.
+        assert!(drawing.set_look(look_at(1.5, false)));
+        let snapped_at = Instant::now();
+        assert!(!drawing.corner_animating(snapped_at));
+        assert!((drawing.animated_corner_scale(snapped_at) - 1.5).abs() < 1e-4);
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "exports test dmabufs to exercise Released drain"
+    )]
+    fn export_and_drop_dmabufs(drawing: &OwnDrawing, count: usize) -> Option<u64> {
+        let mut renderer = drawing.renderer.borrow_mut();
+        let modifiers: Vec<u64> = renderer
+            .dmabuf_formats(vk::ImageUsageFlags::COLOR_ATTACHMENT)
+            .into_iter()
+            .filter(|format| format.fourcc == DrmFourcc::Argb8888 as u32)
+            .map(|format| format.modifier)
+            .collect();
+        if modifiers.is_empty() {
+            return None;
+        }
+        let mut first_exported = None;
+        for _ in 0..count {
+            // SAFETY: no texture is reused.
+            let (texture, exported) = unsafe {
+                renderer
+                    .export_dmabuf(DrmFourcc::Argb8888 as u32, (64, 64), &modifiers, None)
+                    .expect("export test dmabuf")
+            };
+            if first_exported.is_none() {
+                first_exported = Some(exported.modifier);
+            }
+            drop(texture);
+        }
+        first_exported
+    }
+
+    fn render_node_id() -> Option<u64> {
+        use std::os::unix::fs::MetadataExt;
+
+        std::fs::read_dir("/dev/dri")
+            .ok()?
+            .filter_map(Result::ok)
+            .find(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.starts_with("renderD"))
+            })
+            .and_then(|entry| entry.metadata().ok())
+            .map(|meta| meta.rdev())
+    }
+
+    #[test]
+    fn own_drawing_flushes_released_dmabufs_on_draw_and_drains_when_idle() {
+        let mut running = meridian_loop::Loop::new().expect("event loop");
+        let harness = DrawingHarness::open(render_node_id());
+        let drawing = Rc::new(harness.drawing);
+        drawing.enable_idle_cleanup();
+
+        let surface = drawing
+            .bound
+            .compositor
+            .create_surface(&drawing.handle, crate::surface::Shared::default());
+        let canvas = drawing.canvas(&surface, crate::surface::Shared::default(), true);
+        let group = NodeId(NonZeroU32::new(1).expect("group id"));
+        let rect = NodeId(NonZeroU32::new(2).expect("rect id"));
+        let apply_color = |color: [f32; 4]| {
+            let mut bytes = Vec::new();
+            for edit in [
+                Edit::Size {
+                    width: 64,
+                    height: 64,
+                },
+                Edit::Node {
+                    id: group,
+                    node: NodeData::Group(Group {
+                        opacity: 0.5,
+                        ..Group::default()
+                    }),
+                },
+                Edit::Node {
+                    id: rect,
+                    node: NodeData::Rectangle(Filled {
+                        rect: Rect {
+                            x: 0.0,
+                            y: 0.0,
+                            width: 64.0,
+                            height: 64.0,
+                        },
+                        radii: [0.0; 4],
+                        color,
+                        bottom: None,
+                        border: None,
+                    }),
+                },
+                Edit::Children {
+                    group,
+                    children: vec![rect],
+                },
+                Edit::Root(Some(group)),
+            ] {
+                edit.write_within_limits(&mut bytes);
+            }
+            canvas.apply(&bytes, Instant::now());
+        };
+
+        let exported_dmabufs = export_and_drop_dmabufs(&drawing, 1).is_some();
+        if exported_dmabufs {
+            assert!(drawing.renderer.borrow().has_released());
+        }
+
+        // Active frame draws call renderer.cleanup() and renderer.flush(),
+        // retiring queued Released dmabufs and their kept fds without running idle cleanup.
+        for step in 0..3 {
+            let shade = 0.2 + 0.2 * step as f32;
+            apply_color([shade, 0.4, 0.8, 1.0]);
+            canvas.draw(Instant::now());
+        }
+        if exported_dmabufs {
+            assert!(
+                !drawing.renderer.borrow().has_released(),
+                "active OwnCanvas::draw turns must flush Released dmabufs via renderer.flush()"
+            );
+
+            // Queue multiple dmabufs while idle and trigger arm_idle_cleanup through
+            // let_go_of_image: the armed meridian_loop timer must drain them via flush_idle()
+            // without any additional draw.
+            assert!(export_and_drop_dmabufs(&drawing, 4).is_some());
+            drawing.let_go_of_image(999);
+            assert!(drawing.renderer.borrow().has_released());
+            assert!(
+                drawing.idle_timer.borrow().is_some(),
+                "OwnDrawing must arm idle cleanup timer when Released entries remain"
+            );
+
+            running.turn_until(|| !drawing.renderer.borrow().has_released());
+            assert!(
+                !drawing.renderer.borrow().has_released(),
+                "idle cleanup timer must drain all remaining Released dmabufs without another draw"
+            );
+        }
+
+        // Idle cleanup past TTL releases expired canvas pictures plus staging & heap spares.
+        assert!(canvas.model.borrow().pictures_until().is_some());
+        let future = Instant::now() + Duration::from_secs(60);
+        let _ = drawing.run_idle_cleanup(future);
+        assert!(canvas.model.borrow().pictures_until().is_none());
+
+        drop(canvas);
+        let next = drawing.run_idle_cleanup(future + Duration::from_secs(60));
+        assert!(next.is_none(), "no idle work should remain past spares TTL");
+        assert!(drawing.renderer.borrow().spares_until().is_none());
+        assert_eq!(drawing.renderer.borrow().gpu_memory().1, 0);
     }
 }

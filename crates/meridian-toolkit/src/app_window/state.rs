@@ -15,7 +15,7 @@ use super::{
     TOAST_FOR,
 };
 
-const MIN_SCRIM_GAP: f32 = 48.0;
+pub(super) const MIN_SCRIM_GAP: f32 = 48.0;
 
 fn floating_panel_width(panel: f32, width: f32, docked: bool) -> f32 {
     if docked {
@@ -26,24 +26,34 @@ fn floating_panel_width(panel: f32, width: f32, docked: bool) -> f32 {
 }
 
 impl AppWindow {
-    fn sidebar_width_for(&self, width: f32) -> f32 {
-        let (sb_min, sb_max) = self
-            .sidebar_bounds
+    pub(super) fn sidebar_bounds_resolved(&self) -> (f32, f32) {
+        self.sidebar_bounds
             .get()
-            .unwrap_or((SIDEBAR_LEAST, SIDEBAR_MOST));
+            .unwrap_or((SIDEBAR_LEAST, SIDEBAR_MOST))
+    }
+
+    pub(super) fn list_bounds_resolved(&self) -> (f32, f32) {
+        self.sidebar_bounds.get().unwrap_or((LIST_LEAST, LIST_MOST))
+    }
+
+    pub(super) fn info_bounds_resolved(&self) -> (f32, f32) {
+        self.info_bounds
+            .get()
+            .unwrap_or((SIDEBAR_LEAST, SIDEBAR_MOST))
+    }
+
+    fn sidebar_width_for(&self, width: f32) -> f32 {
+        let (sb_min, sb_max) = self.sidebar_bounds_resolved();
         (width * SIDEBAR_SHARE).clamp(sb_min, sb_max).round()
     }
 
     fn list_width_for(&self, width: f32) -> f32 {
-        let (list_min, list_max) = self.sidebar_bounds.get().unwrap_or((LIST_LEAST, LIST_MOST));
+        let (list_min, list_max) = self.list_bounds_resolved();
         (width * LIST_SHARE).clamp(list_min, list_max).round()
     }
 
     fn info_width_for(&self, width: f32) -> f32 {
-        let (info_min, info_max) = self
-            .info_bounds
-            .get()
-            .unwrap_or((SIDEBAR_LEAST, SIDEBAR_MOST));
+        let (info_min, info_max) = self.info_bounds_resolved();
         (width * SIDEBAR_SHARE).clamp(info_min, info_max).round()
     }
 
@@ -173,24 +183,14 @@ impl AppWindow {
         let was_width = self.width;
         let was_narrow = self.narrow();
         let was_info_docks = self.info_docks();
-        let was_sidebar =
-            was_width.map(|w| floating_panel_width(self.sidebar_width_for(w), w, !was_narrow));
-        let was_list = was_width.map(|w| self.list_width_for(w));
-        let was_info =
-            was_width.map(|w| floating_panel_width(self.info_width_for(w), w, was_info_docks));
         self.width = Some(width);
         self.height = Some(height);
         let now_narrow = self.narrow();
         let now_info_docks = self.info_docks();
-        let now_sidebar = floating_panel_width(self.sidebar_width_for(width), width, !now_narrow);
-        let now_info = floating_panel_width(self.info_width_for(width), width, now_info_docks);
         let mut changed = was_width.is_none()
             || self.size_read.get()
             || was_narrow != now_narrow
-            || was_info_docks != now_info_docks
-            || (self.has_sidebar.get() && was_sidebar != Some(now_sidebar))
-            || (self.has_list.get() && !now_narrow && was_list != Some(self.list_width_for(width)))
-            || (self.has_info.get() && was_info != Some(now_info));
+            || was_info_docks != now_info_docks;
         if !now_narrow && self.sidebar_out {
             self.sidebar_out = false;
             changed = true;
@@ -740,6 +740,21 @@ mod tests {
 
     #[test]
     fn floating_sidebar_and_info_widths_clamp_to_leave_visible_scrim_strip() {
+        fn find_side_panel<M>(
+            node: &crate::tree::Node<M>,
+            target: Key,
+        ) -> Option<&crate::tree::Node<M>> {
+            if matches!(node.shown, crate::tree::Shown::SidePanel(_))
+                && let Some(panel) = node.children.last()
+                && panel.key == Some(target)
+            {
+                return Some(panel);
+            }
+            node.children
+                .iter()
+                .find_map(|child| find_side_panel(child, target))
+        }
+
         let _loop = meridian_loop::Loop::new().expect("loop");
         let mut win = AppWindow::on_run(None, About::default(), &noop_run());
         win.update(AppWindowMessage::Sized(240.0, 600.0));
@@ -760,23 +775,47 @@ mod tests {
         let root = drawn(surface.into_root(), 240.0, 600.0);
         let expected_max = (240.0 - super::MIN_SCRIM_GAP).max(0.0);
 
-        let (sidebar, _) = find_key(&root, Key::of("sidebar")).expect("sidebar panel");
-        let (info, _) = find_key(&root, Key::of("info")).expect("info panel");
+        let sidebar = find_side_panel(&root, Key::of("sidebar")).expect("sidebar panel");
+        let info = find_side_panel(&root, Key::of("info")).expect("info panel");
         assert!(
-            sidebar.place.width <= expected_max + 0.5,
-            "floating sidebar width {} must clamp to <= {expected_max} to keep scrim strip visible",
+            (sidebar.place.width - expected_max).abs() < 0.5,
+            "floating sidebar width {} must clamp to {expected_max} to keep scrim strip visible",
             sidebar.place.width
         );
         assert!(
-            info.place.width <= expected_max + 0.5,
-            "floating info width {} must clamp to <= {expected_max} to keep scrim strip visible",
+            (info.place.width - expected_max).abs() < 0.5,
+            "floating info width {} must clamp to {expected_max} to keep scrim strip visible",
             info.place.width
         );
 
-        // Resizing while clamped must report changed so floating panel width updates.
+        // Floating panel width clamps directly in layout without forcing a view rebuild.
         assert!(
-            win.update_changed(AppWindowMessage::Sized(260.0, 600.0)),
-            "changing narrow width while floating panels are clamped must trigger redraw"
+            !win.update_changed(AppWindowMessage::Sized(260.0, 600.0)),
+            "same-breakpoint narrow resize updates floating panel width in layout without rebuild"
+        );
+        let mut root = root;
+        let mut typesetter = meridian_text::Typesetter::default();
+        root.allocate(
+            crate::tree::Place {
+                x: 0.0,
+                y: 0.0,
+                width: 260.0,
+                height: 600.0,
+            },
+            &mut typesetter,
+        );
+        let wider_max = (260.0 - super::MIN_SCRIM_GAP).max(0.0);
+        let sidebar = find_side_panel(&root, Key::of("sidebar")).expect("resized sidebar");
+        let info = find_side_panel(&root, Key::of("info")).expect("resized info");
+        assert!(
+            (sidebar.place.width - wider_max).abs() < 0.5,
+            "expected sidebar width {wider_max} at 260, got {:?}",
+            sidebar.place
+        );
+        assert!(
+            (info.place.width - wider_max).abs() < 0.5,
+            "expected info width {wider_max} at 260, got {:?}",
+            info.place
         );
 
         // Docked wide sidebar is not clamped by the floating scrim strip rule.
@@ -791,7 +830,7 @@ mod tests {
             1.0,
         );
         let wide_root = drawn(wide_surface.into_root(), 1100.0, 600.0);
-        let (wide_sidebar, _) = find_key(&wide_root, Key::of("sidebar")).expect("wide sidebar");
+        let wide_sidebar = find_side_panel(&wide_root, Key::of("sidebar")).expect("wide sidebar");
         assert!((wide_sidebar.place.width - 280.0).abs() < 0.5);
     }
 }

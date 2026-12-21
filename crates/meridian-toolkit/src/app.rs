@@ -100,6 +100,7 @@ pub trait Component {
 /// What a component's views are described in.
 pub struct Context {
     pub(crate) style: Style,
+    pub(crate) unfocused_style: Option<Rc<Style>>,
     pub(crate) clock_24h: bool,
     pub(crate) window: Option<WindowFacts>,
     pub(crate) size_read: Cell<bool>,
@@ -133,10 +134,16 @@ impl Context {
     pub(crate) const fn of(style: &Style) -> Self {
         Self {
             style: *style,
+            unfocused_style: None,
             clock_24h: true,
             window: None,
             size_read: Cell::new(false),
         }
+    }
+
+    pub(crate) fn with_unfocused_style(mut self, unfocused_style: Option<Rc<Style>>) -> Self {
+        self.unfocused_style = unfocused_style;
+        self
     }
 
     pub(crate) const fn with_clock_24h(mut self, clock_24h: bool) -> Self {
@@ -269,6 +276,7 @@ pub struct Surface<M> {
     shortcuts: Option<OnTakenBack<M>>,
     runs: SurfaceRuns,
     hidden: bool,
+    style_override: Option<Rc<Style>>,
 }
 
 type OnState<M> = Rc<dyn Fn(WindowState) -> M>;
@@ -433,6 +441,20 @@ impl<M> Surface<M> {
         self.runs.made = Some(Box::new(run));
         self
     }
+
+    pub(crate) fn with_style_override(mut self, style: Rc<Style>) -> Self {
+        self.style_override = Some(style);
+        self
+    }
+}
+
+pub(crate) fn unfocused_app_style(choices: Choices) -> Option<Rc<Style>> {
+    (choices.app && choices.glass_apps && choices.glass_apps_active_only).then(|| {
+        Rc::new(Style::new(Choices {
+            glass_apps: false,
+            ..choices
+        }))
+    })
 }
 
 enum Role {
@@ -467,6 +489,7 @@ pub fn layer<M>(key: impl Hash, options: LayerOptions, root: impl IntoView<M>) -
         shortcuts: None,
         runs: SurfaceRuns::default(),
         hidden: false,
+        style_override: None,
     }
 }
 
@@ -504,6 +527,7 @@ pub fn copy<M>(
         shortcuts: None,
         runs: SurfaceRuns::default(),
         hidden: false,
+        style_override: None,
     }
 }
 
@@ -535,6 +559,7 @@ impl<M: 'static> Surface<M> {
     }
 
     fn in_style(&mut self, style: &Style) {
+        let style = self.style_override.as_deref().unwrap_or(style);
         self.root.in_style(style);
         if let Role::Window(_) = self.role {
             let look = self.root.look_mut();
@@ -583,6 +608,7 @@ pub(crate) fn window_keyed<M>(
         shortcuts: None,
         runs: SurfaceRuns::default(),
         hidden: false,
+        style_override: None,
     }
 }
 
@@ -616,6 +642,7 @@ pub fn lock_surface<M>(
         shortcuts: None,
         runs: SurfaceRuns::default(),
         hidden: false,
+        style_override: None,
     }
 }
 

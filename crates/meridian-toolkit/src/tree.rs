@@ -66,6 +66,7 @@ pub(crate) enum Shown<M> {
         homogeneous: bool,
     },
     Overlay,
+    SidePanel(SidePanel),
     Centred(CentredFit),
     Grid {
         spacing: [f32; 2],
@@ -106,15 +107,41 @@ pub(crate) enum Shown<M> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SidePanel {
+    pub(crate) share: f32,
+    pub(crate) min_width: f32,
+    pub(crate) max_width: f32,
+    pub(crate) floating_gap: f32,
+    pub(crate) start: bool,
+    pub(crate) docked: bool,
+    pub(crate) shown: bool,
+}
+
+impl SidePanel {
+    pub(crate) fn width_for(self, total_width: f32) -> f32 {
+        let base = (total_width * self.share)
+            .clamp(self.min_width, self.max_width)
+            .round();
+        if self.docked {
+            base
+        } else {
+            base.min((total_width - self.floating_gap).max(0.0)).round()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Fitted {
-    Form { most: f32 },
+    Form { most: f32, rows_key: u64 },
     Row { how: How },
 }
 
 impl Fitted {
     pub(crate) fn same_part(self, other: Self) -> bool {
         match (self, other) {
-            (Self::Form { most }, Self::Form { most: other }) => most.to_bits() == other.to_bits(),
+            (Self::Form { most, .. }, Self::Form { most: other, .. }) => {
+                most.to_bits() == other.to_bits()
+            }
             (Self::Row { .. }, Self::Row { .. }) => true,
             _ => false,
         }
@@ -221,6 +248,15 @@ impl<M> Shown<M> {
             | (Self::Levels(_), Self::Levels(_))
             | (Self::CodeEditor(_), Self::CodeEditor(_))
             | (Self::Empty, Self::Empty) => true,
+            (Self::SidePanel(a), Self::SidePanel(b)) => {
+                a.share.to_bits() == b.share.to_bits()
+                    && a.min_width.to_bits() == b.min_width.to_bits()
+                    && a.max_width.to_bits() == b.max_width.to_bits()
+                    && a.floating_gap.to_bits() == b.floating_gap.to_bits()
+                    && a.start == b.start
+                    && a.docked == b.docked
+                    && a.shown == b.shown
+            }
             (Self::Picture(a), Self::Picture(b)) => a.intrinsic_size() == b.intrinsic_size(),
             (Self::Form(fitted), Self::Form(other)) => fitted.same_part(*other),
             _ => false,
@@ -231,6 +267,7 @@ impl<M> Shown<M> {
         match (self, other) {
             (Self::Boxed { .. }, Self::Boxed { .. })
             | (Self::Overlay, Self::Overlay)
+            | (Self::SidePanel(_), Self::SidePanel(_))
             | (Self::Centred(_), Self::Centred(_))
             | (Self::Grid { .. }, Self::Grid { .. })
             | (Self::Columns { .. }, Self::Columns { .. })

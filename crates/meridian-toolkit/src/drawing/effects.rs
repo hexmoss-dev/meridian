@@ -68,7 +68,7 @@ impl OwnCanvas {
             };
             let fits = frosted.get(&pane.id).is_some_and(|kept| {
                 let backdrop = &kept.backdrop;
-                (backdrop.halvings, backdrop.spread) == blur && backdrop.area.contains_rect(needed)
+                backdrop.can_serve_blur(blur) && backdrop.area.contains_rect(needed)
             });
             if !fits {
                 let area = grown(needed, SLACK).intersection(window).unwrap_or(needed);
@@ -88,6 +88,10 @@ impl OwnCanvas {
             let Some(kept) = frosted.get_mut(&pane.id) else {
                 continue;
             };
+            if let Err(error) = kept.backdrop.set_blur(renderer, blur) {
+                tracing::warn!("cannot update glass blur: {error}");
+                continue;
+            }
             if let Err(error) =
                 kept.backdrop
                     .update(renderer, &elements[index + 1..], needed, CLEAR)
