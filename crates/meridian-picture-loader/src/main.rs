@@ -41,6 +41,18 @@ const MAX_DRAWN: u32 = 16_384;
 /// The most bytes of frames a moving picture is read to, as scaled: the
 /// frames past it are left out.
 const MAX_FRAMES: usize = 256 << 20;
+/// Maximum encoded input accepted per request in `--batch` mode (4 MiB).
+const BATCH_MAX_INPUT: usize = 4 << 20;
+/// Maximum decoded RGBA bytes produced per request in `--batch` mode (16 MiB).
+const BATCH_MAX_DECODED: u64 = 16 << 20;
+/// Maximum requests served by one `--batch` process before exiting cleanly so
+/// CPU rlimit and allocator arenas stay bounded.
+const BATCH_MAX_JOBS: u32 = 128;
+/// Maximum UTF-8 error detail returned in a `--batch` error frame.
+const BATCH_MAX_ERROR_BYTES: usize = 512;
+const BATCH_STATUS_OK: u32 = 0;
+const BATCH_STATUS_ERROR: u32 = 1;
+const BATCH_STATUS_UNSUPPORTED: u32 = 2;
 
 /// A picture decoded: straight RGBA, row after row.
 pub struct Picture {
@@ -55,6 +67,7 @@ struct Asked {
     drawn: Option<u32>,
     cover: Option<(u32, u32)>,
     frames: bool,
+    batch: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -109,6 +122,9 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), LoaderError> {
     let asked = asked(std::env::args().skip(1))?;
+    if asked.batch {
+        return run_batch();
+    }
     sandbox::limit()?;
     let mut data = Vec::new();
     io::stdin()
@@ -172,6 +188,146 @@ fn run() -> Result<(), LoaderError> {
         .map_err(LoaderError::Output)
 }
 
+enum BatchReply {
+    Ok(Picture),
+    Error(String),
+    Unsupported,
+}
+
+fn read_batch_header(stdin: &mut impl Read, header: &mut [u8; 12]) -> Result<bool, LoaderError> {
+    let mut filled = 0;
+    while filled < header.len() {
+        match stdin.read(&mut header[filled..]) {
+            Ok(0) if filled == 0 => return Ok(false),
+            Ok(0) => {
+                return Err(LoaderError::Input(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "truncated batch request header",
+                )));
+            }
+            Ok(count) => filled += count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(LoaderError::Input(error)),
+        }
+    }
+    Ok(true)
+}
+
+fn run_batch() -> Result<(), LoaderError> {
+    sandbox::limit()?;
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    sandbox::enter()?;
+    let mut stdin = io::stdin().lock();
+    let mut stdout = io::stdout().lock();
+    let mut header = [0_u8; 12];
+    for _ in 0..BATCH_MAX_JOBS {
+        if !read_batch_header(&mut stdin, &mut header)? {
+            break;
+        }
+        let input_len = u32::from_le_bytes([header[0], header[1], header[2], header[3]]) as usize;
+        let largest = non_zero(u32::from_le_bytes([
+            header[4], header[5], header[6], header[7],
+        ]));
+        let drawn = non_zero(u32::from_le_bytes([
+            header[8], header[9], header[10], header[11],
+        ]));
+        if input_len == 0 || input_len > BATCH_MAX_INPUT {
+            return Err(LoaderError::Input(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("batch input length {input_len} out of bounds"),
+            )));
+        }
+        let mut data = vec![0_u8; input_len];
+        stdin.read_exact(&mut data).map_err(LoaderError::Input)?;
+        write_batch_response(
+            &mut stdout,
+            decode_batch_item(data, largest, drawn, threads),
+        )?;
+    }
+    Ok(())
+}
+
+const fn non_zero(value: u32) -> Option<u32> {
+    if value == 0 { None } else { Some(value) }
+}
+
+fn decode_batch_item(
+    data: Vec<u8>,
+    largest: Option<u32>,
+    drawn: Option<u32>,
+    threads: usize,
+) -> BatchReply {
+    let decoded = match kind(&data) {
+        Kind::Drawing | Kind::Heif => return BatchReply::Unsupported,
+        Kind::JpegXl => jpeg_xl_with_limit(&data, BATCH_MAX_DECODED),
+        Kind::Raster => raster_with_limit(data, BATCH_MAX_DECODED),
+    };
+    let picture = match decoded {
+        Ok(picture) => picture,
+        Err(LoaderError::TooManyPixels { .. }) => return BatchReply::Unsupported,
+        Err(error) => return BatchReply::Error(error.to_string()),
+    };
+    let picture = scaled(
+        picture,
+        &Asked {
+            largest,
+            drawn,
+            ..Asked::default()
+        },
+        threads,
+    );
+    if picture.pixels.len() as u64 > BATCH_MAX_DECODED {
+        return BatchReply::Unsupported;
+    }
+    BatchReply::Ok(picture)
+}
+
+fn write_batch_response(out: &mut impl Write, reply: BatchReply) -> Result<(), LoaderError> {
+    let (header, payload): ([u32; 5], Vec<u8>) = match reply {
+        BatchReply::Ok(picture) => (
+            [
+                BATCH_STATUS_OK,
+                picture.width,
+                picture.height,
+                0,
+                u32::try_from(picture.pixels.len()).unwrap_or(u32::MAX),
+            ],
+            picture.pixels,
+        ),
+        BatchReply::Error(message) => {
+            let trimmed = truncate_utf8(&message, BATCH_MAX_ERROR_BYTES);
+            (
+                [
+                    BATCH_STATUS_ERROR,
+                    0,
+                    0,
+                    0,
+                    u32::try_from(trimmed.len()).unwrap_or(u32::MAX),
+                ],
+                trimmed.as_bytes().to_vec(),
+            )
+        }
+        BatchReply::Unsupported => ([BATCH_STATUS_UNSUPPORTED, 0, 0, 0, 0], Vec::new()),
+    };
+    header
+        .iter()
+        .try_for_each(|word| out.write_all(&word.to_le_bytes()))
+        .and_then(|()| out.write_all(&payload))
+        .and_then(|()| out.flush())
+        .map_err(LoaderError::Output)
+}
+
+fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 fn scaled(mut picture: Picture, asked: &Asked, threads: usize) -> Picture {
     if let Some(size) = asked
         .cover
@@ -193,6 +349,10 @@ fn asked(mut arguments: impl Iterator<Item = String>) -> Result<Asked, ArgumentE
     while let Some(argument) = arguments.next() {
         if argument == "--frames" {
             asked.frames = true;
+            continue;
+        }
+        if argument == "--batch" {
+            asked.batch = true;
             continue;
         }
         if argument == "--cover" {
@@ -253,12 +413,25 @@ fn kind(data: &[u8]) -> Kind {
 }
 
 fn decoded_limits() -> image::Limits {
+    decoded_limits_for(MAX_DECODED)
+}
+
+fn decoded_limits_for(max_decoded: u64) -> image::Limits {
     let mut limits = image::Limits::default();
-    limits.max_alloc = Some(MAX_DECODED);
+    limits.max_alloc = Some(max_decoded);
     limits
 }
 
 fn checked_decoded_bytes(width: u32, height: u32, channels: u32) -> Result<usize, LoaderError> {
+    checked_decoded_bytes_for(width, height, channels, MAX_DECODED)
+}
+
+fn checked_decoded_bytes_for(
+    width: u32,
+    height: u32,
+    channels: u32,
+    max_decoded: u64,
+) -> Result<usize, LoaderError> {
     if !(1..=4).contains(&channels) {
         return Err(LoaderError::Channels(channels));
     }
@@ -268,7 +441,7 @@ fn checked_decoded_bytes(width: u32, height: u32, channels: u32) -> Result<usize
         .ok_or(LoaderError::TooManyPixels { width, height })?;
     let rgba_bytes = pixels
         .checked_mul(4)
-        .filter(|&bytes| bytes <= MAX_DECODED)
+        .filter(|&bytes| bytes <= max_decoded)
         .ok_or(LoaderError::TooManyPixels { width, height })?;
     let sample_bytes = pixels
         .checked_mul(u64::from(channels))
@@ -278,12 +451,18 @@ fn checked_decoded_bytes(width: u32, height: u32, channels: u32) -> Result<usize
 }
 
 fn raster(data: Vec<u8>) -> Result<Picture, LoaderError> {
+    raster_with_limit(data, MAX_DECODED)
+}
+
+fn raster_with_limit(data: Vec<u8>, max_decoded: u64) -> Result<Picture, LoaderError> {
     use image::ImageDecoder;
     let mut reader = image::ImageReader::new(io::Cursor::new(data))
         .with_guessed_format()
         .map_err(LoaderError::ReadIo)?;
-    reader.limits(decoded_limits());
+    reader.limits(decoded_limits_for(max_decoded));
     let mut decoder = reader.into_decoder()?;
+    let (width, height) = decoder.dimensions();
+    checked_decoded_bytes_for(width, height, 4, max_decoded)?;
     let orientation = decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);
@@ -392,8 +571,12 @@ fn moving(data: &[u8]) -> Result<Option<image::Frames<'_>>, LoaderError> {
 }
 
 fn jpeg_xl(data: &[u8]) -> Result<Picture, LoaderError> {
+    jpeg_xl_with_limit(data, MAX_DECODED)
+}
+
+fn jpeg_xl_with_limit(data: &[u8], max_decoded: u64) -> Result<Picture, LoaderError> {
     use jxl_oxide::{AllocTracker, EnumColourEncoding, JxlImage, JxlThreadPool, RenderingIntent};
-    let most = usize::try_from(MAX_DECODED).unwrap_or(usize::MAX);
+    let most = usize::try_from(max_decoded).unwrap_or(usize::MAX);
     let mut image = JxlImage::builder()
         .pool(JxlThreadPool::none())
         .alloc_tracker(AllocTracker::with_limit(most))
@@ -405,7 +588,7 @@ fn jpeg_xl(data: &[u8]) -> Result<Picture, LoaderError> {
         .map_err(|error| LoaderError::JpegXl(error.to_string()))?;
     let mut stream = render.stream();
     let (width, height, channels) = (stream.width(), stream.height(), stream.channels());
-    let sample_bytes = checked_decoded_bytes(width, height, channels)?;
+    let sample_bytes = checked_decoded_bytes_for(width, height, channels, max_decoded)?;
     let mut samples = vec![0_u8; sample_bytes];
     stream.write_to_buffer(&mut samples);
     let pixels = match channels {
@@ -552,6 +735,14 @@ mod tests {
                 drawn: Some(96),
                 cover: None,
                 frames: false,
+                batch: false,
+            })
+        );
+        assert_eq!(
+            given(&["--batch"]),
+            Ok(Asked {
+                batch: true,
+                ..Asked::default()
             })
         );
         assert_eq!(
@@ -766,5 +957,32 @@ mod tests {
             super::checked_decoded_bytes(16_384, 16_384, 4).expect("max rgba fits"),
             1_073_741_824
         );
+    }
+
+    #[test]
+    fn batch_mode_decodes_rasters_and_flags_svg_unsupported() {
+        use image::{ImageFormat, Rgba, RgbaImage};
+
+        let mut png = std::io::Cursor::new(Vec::new());
+        RgbaImage::from_pixel(16, 8, Rgba([10, 20, 30, 255]))
+            .write_to(&mut png, ImageFormat::Png)
+            .expect("png");
+        let reply = super::decode_batch_item(png.into_inner(), Some(8), None, 1);
+        match reply {
+            super::BatchReply::Ok(picture) => {
+                assert_eq!((picture.width, picture.height), (8, 4));
+                assert_eq!(picture.pixels.len(), 8 * 4 * 4);
+            }
+            _ => panic!("expected Ok batch reply for small PNG"),
+        }
+
+        assert!(matches!(
+            super::decode_batch_item(b"<svg width=\"16\" height=\"16\"/>".to_vec(), None, None, 1),
+            super::BatchReply::Unsupported
+        ));
+        assert!(matches!(
+            super::decode_batch_item(b"not-an-image".to_vec(), None, None, 1),
+            super::BatchReply::Error(_)
+        ));
     }
 }
