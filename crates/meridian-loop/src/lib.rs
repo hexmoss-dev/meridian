@@ -719,12 +719,20 @@ fn stop_following(number: u64) {
     }
 }
 
-type PendingGroups = HashMap<&'static str, (usize, Rc<dyn Any>)>;
+type FlushJob = Box<dyn FnOnce(&meridian_config::Writer)>;
 
-/// Writes settings groups on a worker thread, in order, keeping each group's
-/// pending value until its last queued write completes on disk.
+struct PendingGroup {
+    value: Rc<dyn Any>,
+    next: Option<FlushJob>,
+}
+
+type PendingGroups = HashMap<&'static str, PendingGroup>;
+
+/// Writes settings groups on a worker thread, coalescing pending updates per
+/// group so at most one write per group is in flight while keeping the latest
+/// pending value until the final write completes on disk.
 pub struct SettingsWriter {
-    writer: meridian_config::Writer,
+    writer: Rc<meridian_config::Writer>,
     made: async_channel::Sender<(&'static str, Option<String>)>,
     pending: Rc<RefCell<PendingGroups>>,
 }
@@ -737,29 +745,31 @@ impl SettingsWriter {
     /// # Errors
     /// Returns an error if the writer thread cannot be spawned.
     pub fn start(on_done: impl Fn(&'static str, bool) + 'static) -> io::Result<Self> {
-        let writer = meridian_config::Writer::start()?;
+        let writer = Rc::new(meridian_config::Writer::start()?);
         let (made, heard) = async_channel::unbounded::<(&'static str, Option<String>)>();
         let pending: Rc<RefCell<PendingGroups>> = Rc::default();
         let tracked = Rc::clone(&pending);
+        let flush_writer = Rc::clone(&writer);
         spawn(async move {
             while let Ok((name, failed)) = heard.recv().await {
                 if let Some(error) = failed {
                     tracing::warn!("{name} was not changed: {error}");
                 }
-                let last = {
+                let next = {
                     let mut map = tracked.borrow_mut();
-                    if let Some((count, _)) = map.get_mut(name) {
-                        *count = count.saturating_sub(1);
-                        if *count == 0 {
+                    match map.get_mut(name) {
+                        Some(group) if group.next.is_some() => group.next.take(),
+                        Some(_) => {
                             map.remove(name);
-                            true
-                        } else {
-                            false
+                            None
                         }
-                    } else {
-                        true
+                        None => None,
                     }
                 };
+                let last = next.is_none();
+                if let Some(job) = next {
+                    job(&flush_writer);
+                }
                 on_done(name, last);
             }
         });
@@ -778,7 +788,7 @@ impl SettingsWriter {
             .pending
             .borrow()
             .get(G::NAME)
-            .map(|(_, group)| Rc::clone(group))?;
+            .map(|group| Rc::clone(&group.value))?;
         group.downcast::<G>().ok().map(|group| G::clone(&group))
     }
 
@@ -788,8 +798,8 @@ impl SettingsWriter {
         self.pending.borrow().contains_key(name)
     }
 
-    /// Applies `change` to `current`; if the group changed, queues the write on
-    /// `store` and returns the updated value.
+    /// Applies `change` to `current`; if the group changed, queues or coalesces
+    /// the write on `store` and returns the updated value.
     pub fn change<G: meridian_config::Group + Send>(
         &self,
         store: meridian_config::Store,
@@ -801,17 +811,41 @@ impl SettingsWriter {
         if now == *current {
             return None;
         }
-        {
-            let mut pending = self.pending.borrow_mut();
-            let (count, group) = pending.entry(G::NAME).or_insert_with(|| (0, Rc::new(())));
-            *count += 1;
-            *group = Rc::new(now.clone());
-        }
         let made = self.made.clone();
-        self.writer
-            .update(store, change, move |written: Result<G, _>| {
-                let _ = made.send_blocking((G::NAME, written.err().map(|error| error.to_string())));
-            });
+        let queued = {
+            let mut pending = self.pending.borrow_mut();
+            if let Some(group) = pending.get_mut(G::NAME) {
+                group.value = Rc::new(now.clone());
+                let latest = now.clone();
+                group.next = Some(Box::new(move |writer| {
+                    writer.update(
+                        store,
+                        move |disk: &mut G| *disk = latest,
+                        move |written: Result<G, _>| {
+                            let _ =
+                                made.send_blocking((G::NAME, written.err().map(|e| e.to_string())));
+                        },
+                    );
+                }));
+                None
+            } else {
+                pending.insert(
+                    G::NAME,
+                    PendingGroup {
+                        value: Rc::new(now.clone()),
+                        next: None,
+                    },
+                );
+                Some((store, made))
+            }
+        };
+        if let Some((store, made)) = queued {
+            self.writer
+                .update(store, change, move |written: Result<G, _>| {
+                    let _ =
+                        made.send_blocking((G::NAME, written.err().map(|error| error.to_string())));
+                });
+        }
         Some(now)
     }
 }
@@ -1066,6 +1100,70 @@ mod tests {
         assert!(!writer.is_pending(Dock::NAME));
         assert!(writer.pending::<Dock>().is_none());
         assert_eq!(store.get::<Dock>().icon_size, 60);
+    }
+
+    #[test]
+    fn settings_writer_coalesces_rapid_updates_to_latest_value() {
+        use meridian_config::{
+            Group, Store,
+            groups::{Dock, Windows},
+        };
+        let root = tempfile::tempdir().expect("a temporary folder");
+        let store = Store::at(root.path());
+        let mut running = Loop::new().expect("a loop");
+        let done = Rc::new(RefCell::new(Vec::new()));
+        let recorded = Rc::clone(&done);
+        let writer = SettingsWriter::start(move |name, last| {
+            recorded.borrow_mut().push((name, last));
+        })
+        .expect("settings writer starts");
+        let mut dock: Dock = store.get();
+        for step in 0..20_u32 {
+            let size = 40 + step;
+            let magnify = step >= 10;
+            dock = writer
+                .change(store.clone(), &dock, move |d| {
+                    d.icon_size = size;
+                    if magnify {
+                        d.magnification = true;
+                    }
+                })
+                .expect("dock change queued");
+        }
+        let windows_before: Windows = store.get();
+        let windows_after = writer
+            .change(store.clone(), &windows_before, |w| {
+                w.edge_tiling = !w.edge_tiling;
+            })
+            .expect("windows change queued");
+        assert!(writer.is_pending(Dock::NAME));
+        assert!(writer.is_pending(Windows::NAME));
+        assert_eq!(
+            writer.pending::<Dock>().expect("pending dock").icon_size,
+            59
+        );
+        running.turn_until(|| !writer.is_pending(Dock::NAME) && !writer.is_pending(Windows::NAME));
+
+        let dock_done: Vec<bool> = done
+            .borrow()
+            .iter()
+            .filter(|&&(name, _)| name == Dock::NAME)
+            .map(|&(_, last)| last)
+            .collect();
+        assert!(
+            dock_done.len() <= 2,
+            "20 rapid updates should coalesce into at most 2 writes, got {dock_done:?}"
+        );
+        assert_eq!(dock_done.last(), Some(&true));
+        assert!(dock_done[..dock_done.len() - 1].iter().all(|&last| !last));
+
+        let saved_dock: Dock = store.get();
+        assert_eq!(saved_dock.icon_size, 59);
+        assert!(saved_dock.magnification);
+        assert_eq!(
+            store.get::<Windows>().edge_tiling,
+            windows_after.edge_tiling
+        );
     }
 
     #[test]
