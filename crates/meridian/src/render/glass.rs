@@ -35,7 +35,7 @@ use crate::{
     outputs::Output,
     renderer::{
         self,
-        programs::{box_shadow, glass, rounded_texture},
+        programs::{box_shadow, glass, rounded_rect, rounded_texture},
     },
     scene::{self, Content, Draw, History, Id, Sampled, View},
 };
@@ -923,6 +923,17 @@ fn is_cut_band_slice(
     (top || bottom) && (left || right)
 }
 
+fn is_translucent_band_fill(element: &OutputElement) -> bool {
+    if !element.opaque.is_empty() {
+        return false;
+    }
+    match &element.draw {
+        Draw::Solid(color) => color[3] * element.alpha < 1.0,
+        Draw::Effect { shader, .. } => shader.name == rounded_rect::SHADER.name,
+        Draw::Texture(_) => false,
+    }
+}
+
 fn element_on_backdrop_band(
     element_index: usize,
     element: &OutputElement,
@@ -931,12 +942,9 @@ fn element_on_backdrop_band(
     prepared: &[Prepared],
     elements: &[OutputElement],
 ) -> bool {
-    let translucent_solid = matches!(
-        element.draw,
-        Draw::Solid(color) if color[3] * element.alpha < 1.0
-    );
-    let pictured_band = !translucent_solid && is_pictured_band_layer(element);
-    if !translucent_solid && !pictured_band {
+    let translucent_fill = is_translucent_band_fill(element);
+    let pictured_band = !translucent_fill && is_pictured_band_layer(element);
+    if !translucent_fill && !pictured_band {
         return false;
     }
     members.iter().copied().any(|other| {
@@ -947,7 +955,7 @@ fn element_on_backdrop_band(
         let clip = elements[band.found.index].clip;
         band.extents.iter().any(|&extent| {
             let visible = clipped_extent(extent, clip).unwrap_or(extent);
-            is_cut_band_slice(area, visible, translucent_solid, members, prepared)
+            is_cut_band_slice(area, visible, translucent_fill, members, prepared)
         })
     })
 }
@@ -3450,6 +3458,246 @@ mod tests {
             blocked_panes.surfaces.len(),
             2,
             "unrelated translucent widget overlapping pill must block coalescing with header band"
+        );
+    }
+
+    fn gradient_band_element(
+        area: Rectangle<i32, Physical>,
+        top: [f32; 4],
+        bottom: [f32; 4],
+    ) -> OutputElement {
+        let params = rounded_rect::Params {
+            color: top,
+            bottom,
+            direction: [0.0, 1.0],
+            shape_size: [area.size.w as f32, area.size.h as f32],
+            radii: [0.0; 4],
+            hollow: 0.0,
+            inset: [0.0; 4],
+            inner_radii: [0.0; 4],
+        };
+        let mut el = OutputElement::new(
+            Id::new(),
+            area,
+            Draw::effect(
+                &rounded_rect::SHADER,
+                &params,
+                crate::scene::Input::Space {
+                    src: Rectangle::from_size((1.0, 1.0).into()),
+                    size: Size::from((1, 1)),
+                },
+            ),
+        );
+        if top[3] >= 1.0 && bottom[3] >= 1.0 {
+            el.opaque = vec![area];
+        }
+        el
+    }
+
+    struct SidebarSearchIds {
+        pill: Id,
+        fade: Id,
+        sb_glass: Id,
+        sb_fill: Id,
+        row: Id,
+        floor: Id,
+        wall: Id,
+    }
+
+    fn sidebar_search_frame(
+        ids: &SidebarSearchIds,
+        corner_el: &OutputElement,
+        row_y: i32,
+    ) -> (Vec<Found>, Vec<OutputElement>) {
+        let whole = Rectangle::from_size((1600, 900).into());
+        let win_rect = Rectangle::new((100, 100).into(), (1200, 700).into());
+        let sidebar_rect = Rectangle::new((100, 100).into(), (300, 700).into());
+        let fade_rect = Rectangle::new((100, 100).into(), (300, 44).into());
+        let pill_rect = Rectangle::new((108, 108).into(), (284, 34).into());
+        let top_strip = Rectangle::new((136, 100).into(), (264, 36).into());
+        let bottom_strip = Rectangle::new((100, 136).into(), (300, 8).into());
+
+        let marker = |id, loc| {
+            let mut el = OutputElement::new(
+                id,
+                Rectangle::new(loc, (0, 0).into()),
+                Draw::Solid([0.0; 4]),
+            );
+            el.clip = Some(sidebar_rect);
+            el
+        };
+        let mut pill_found = intra_window_found(0, 8, pill_rect, sidebar_rect, 1.0);
+        pill_found.within = Some(sidebar_rect);
+        let mut fade_found = intra_window_found(4, 8, fade_rect, sidebar_rect, 1.0);
+        fade_found.glass.contrast = Contrast::None;
+        fade_found.placed[0].fade = 44.0;
+        fade_found.placed[0].at_edge = [true; 4];
+        fade_found.within = Some(sidebar_rect);
+        let sb_found = Found {
+            index: 7,
+            behind: 9,
+            behind_end: None,
+            glass: Glass {
+                shapes: Vec::new(),
+                contrast: Contrast::None,
+                frost: 4,
+                bends: true,
+            },
+            placed: vec![Placed {
+                rect: sidebar_rect.to_f64(),
+                radii: [0.0; 4],
+                opacity: 1.0,
+                fade: 0.0,
+                scale: 1.0,
+                at_edge: [true; 4],
+            }],
+            room: None,
+            within: Some(sidebar_rect),
+            clip: None,
+        };
+        let elements = vec![
+            marker(ids.pill, pill_rect.loc),
+            gradient_band_element(
+                bottom_strip,
+                [0.15, 0.16, 0.18, 0.2],
+                [0.15, 0.16, 0.18, 0.0],
+            ),
+            gradient_band_element(top_strip, [0.15, 0.16, 0.18, 0.94], [0.15, 0.16, 0.18, 0.2]),
+            corner_el.clone(),
+            marker(ids.fade, fade_rect.loc),
+            OutputElement::new(
+                ids.row,
+                Rectangle::new((108, row_y).into(), (284, 36).into()),
+                Draw::Solid([0.85, 0.85, 0.9, 1.0]),
+            ),
+            OutputElement::new(
+                ids.sb_fill,
+                sidebar_rect,
+                Draw::Solid([0.16, 0.17, 0.19, 0.82]),
+            ),
+            marker(ids.sb_glass, sidebar_rect.loc),
+            OutputElement::new(ids.floor, win_rect, Draw::Solid([0.12, 0.13, 0.15, 1.0])),
+            OutputElement::new(ids.wall, whole, Draw::Solid([0.2, 0.4, 0.7, 1.0])),
+        ];
+        (vec![pill_found, fade_found, sb_found], elements)
+    }
+
+    #[test]
+    fn sidebar_search_pill_and_gradient_top_fade_coalesce_without_invalidating_behind_window() {
+        let mut renderer = renderer::open_test_software();
+        let whole = Rectangle::from_size((1600, 900).into());
+        let corner_tex = renderer::texture(&mut renderer, "sb-corner", (36, 36)).expect("corner");
+        let corner_el = OutputElement::new(
+            Id::new(),
+            Rectangle::new((100, 100).into(), (36, 36).into()),
+            Draw::effect(
+                &rounded_texture::SHADER,
+                &rounded_texture::Params {
+                    to_shape: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                    shape_size: [1200.0, 700.0],
+                    radii: [24.0; 4],
+                    fade: [0.0; 4],
+                },
+                crate::scene::Input::Texture(Sampled {
+                    image: corner_tex,
+                    src: Rectangle::from_size((36.0, 36.0).into()),
+                    transform: Transform::Normal,
+                    content: None,
+                }),
+            ),
+        );
+        let ids = SidebarSearchIds {
+            pill: Id::new(),
+            fade: Id::new(),
+            sb_glass: Id::new(),
+            sb_fill: Id::new(),
+            row: Id::new(),
+            floor: Id::new(),
+            wall: Id::new(),
+        };
+
+        let mut panes = Panes::default();
+        let (found1, mut elements1) = sidebar_search_frame(&ids, &corner_el, 118);
+        glaze_all(
+            &mut renderer,
+            (&Target::SDR, whole, 1.0),
+            found1,
+            ([0.0, 0.0, 0.0, 1.0], Optics::default()),
+            None,
+            &mut panes,
+            &mut elements1,
+        );
+        assert_eq!(
+            panes.surfaces.len(),
+            2,
+            "search pill + gradient top fade must share 1 intra-window backdrop alongside 1 behind_window sidebar backdrop"
+        );
+        let sb_history_1 = panes.surfaces[&ids.sb_glass].backdrop.history.count();
+        let search_anchor = *panes
+            .surfaces
+            .keys()
+            .find(|&&id| id != ids.sb_glass)
+            .expect("coalesced search backdrop");
+        assert!(panes.surfaces[&search_anchor].backdrop.area.size.h < 350);
+        let search_history_1 = panes.surfaces[&search_anchor].backdrop.history.count();
+
+        let (found2, mut elements2) = sidebar_search_frame(&ids, &corner_el, 110);
+        glaze_all(
+            &mut renderer,
+            (&Target::SDR, whole, 1.0),
+            found2,
+            ([0.0, 0.0, 0.0, 1.0], Optics::default()),
+            None,
+            &mut panes,
+            &mut elements2,
+        );
+        assert_eq!(panes.surfaces.len(), 2);
+        assert_eq!(
+            panes.surfaces[&ids.sb_glass].backdrop.history.count(),
+            sb_history_1,
+            "scrolling sidebar rows must not re-blur the behind_window sidebar backdrop"
+        );
+        assert!(
+            panes.surfaces[&search_anchor].backdrop.history.count() > search_history_1,
+            "scrolling sidebar rows under search pill must update the shared search backdrop"
+        );
+    }
+
+    #[test]
+    fn opaque_rounded_rect_between_pill_and_fade_blocks_coalescing() {
+        let mut renderer = renderer::open_test_software();
+        let whole = Rectangle::from_size((1600, 900).into());
+        let win_rect = Rectangle::new((100, 100).into(), (1200, 700).into());
+        let fade_rect = Rectangle::new((100, 100).into(), (300, 44).into());
+        let pill_rect = Rectangle::new((108, 108).into(), (284, 34).into());
+        let mut blocked_elements = vec![
+            glass_marker(pill_rect),
+            gradient_band_element(fade_rect, [0.15, 0.16, 0.18, 1.0], [0.15, 0.16, 0.18, 1.0]),
+            glass_marker(fade_rect),
+            OutputElement::new(Id::new(), win_rect, Draw::Solid([0.1, 0.2, 0.8, 1.0])),
+            OutputElement::new(Id::new(), win_rect, Draw::Solid([0.9, 0.9, 0.9, 1.0])),
+        ];
+        let mut fade_only = intra_window_found(2, 4, fade_rect, win_rect, 1.0);
+        fade_only.glass.contrast = Contrast::None;
+        fade_only.placed[0].fade = 44.0;
+        fade_only.placed[0].at_edge = [true; 4];
+        let mut blocked_panes = Panes::default();
+        glaze_all(
+            &mut renderer,
+            (&Target::SDR, whole, 1.0),
+            vec![
+                intra_window_found(0, 4, pill_rect, win_rect, 1.0),
+                fade_only,
+            ],
+            ([0.0, 0.0, 0.0, 1.0], Optics::default()),
+            None,
+            &mut blocked_panes,
+            &mut blocked_elements,
+        );
+        assert_eq!(
+            blocked_panes.surfaces.len(),
+            2,
+            "opaque rounded_rect between pill and fade must block coalescing"
         );
     }
 }
