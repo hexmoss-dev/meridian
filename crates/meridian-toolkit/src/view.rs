@@ -699,6 +699,7 @@ pub(crate) struct Look {
     pub(crate) spring: Option<Spring>,
     pub(crate) held_instant: bool,
     pub(crate) transition: Option<(Spring, Key)>,
+    pub(crate) transition_on_resize: bool,
     pub(crate) recolor: Option<Spring>,
     pub(crate) refusals: u32,
     pub(crate) leap: Option<Leap>,
@@ -769,6 +770,7 @@ impl Look {
         spring: None,
         held_instant: false,
         transition: None,
+        transition_on_resize: false,
         recolor: None,
         refusals: 0,
         leap: None,
@@ -2561,6 +2563,13 @@ impl<M> View<M> {
         if let Kind::Scroll(scroll) = &mut self.kind {
             scroll.glass_header = true;
         }
+        self
+    }
+
+    pub(crate) fn transition_on_resize(mut self, spring: Spring, transition: impl Hash) -> Self {
+        let look = self.look_mut();
+        look.transition = Some((spring, Key::of(transition)));
+        look.transition_on_resize = true;
         self
     }
 

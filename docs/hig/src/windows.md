@@ -150,10 +150,13 @@ slides in from that edge, fading in. Where it stood beside the page, the
 page widens into its room, or narrows to give it room, as it moves. Both go
 on {{#include values.txt:sidebar-slide}}.
 
-This holds however the sidebar comes or goes: the window menu, F9 or F8, picking a page from a sidebar floating over a narrow window, or the
-window being resized past the width where the sidebar stops fitting beside
-the page or fits again. While a window is being resized, a sidebar already
-on its way keeps sliding to its new target instead of jumping there.
+This holds however the sidebar comes or goes: the window menu, F9 or F8,
+picking a page from a sidebar sliding over a narrow window, or the window being
+resized across the width where the sidebar stops fitting beside the page or
+fits again (while resizes within the same breakpoint settle immediately without
+layout motion). While a window is being resized across that breakpoint, a
+sidebar already on its way keeps sliding to its new target instead of jumping
+there.
 
 On a narrow window, a sidebar slides over the page flush to the window's edge
 over a scrim that fades with it, using frosted App Glass (`Tier::Card`) when

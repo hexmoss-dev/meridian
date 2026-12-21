@@ -3326,26 +3326,10 @@ mod submenu_tests {
         win.update_changed(AppWindowMessage::Sized(900.0, 640.0));
         let _ = harness.update_and_draw(&win, &push, true, (900, 640));
 
-        win.update_changed(AppWindowMessage::Sidebar);
-        let toggle_edits = harness.update_and_draw(&win, &push, true, (900, 640));
-        assert!(
-            toggle_edits
-                .iter()
-                .any(|e| matches!(e, Edit::Animate(a) if a.channel == Channel::Translation)),
-            "non-resize sidebar toggle must animate Translation"
-        );
-
-        // Re-open sidebar so breakpoint resize crosses docked -> hidden -> docked.
-        win.update_changed(AppWindowMessage::Sidebar);
-        let _ = harness.update_and_draw(&win, &push, true, (900, 640));
-
-        // Remove banner so it enters departing, then resize across wide -> narrow -> wide.
-        for (idx, &(w, h)) in [(740, 620), (520, 580), (620, 600), (920, 660)]
-            .iter()
-            .enumerate()
-        {
+        // Same-breakpoint resizes cancel departing views and emit zero Translation/Bounds animations.
+        for (idx, &(w, h)) in [(740, 620), (820, 630), (920, 660)].iter().enumerate() {
             win.update_changed(AppWindowMessage::Sized(w as f32, h as f32));
-            let edits = harness.update_and_draw(&win, &push, idx == 2, (w, h));
+            let edits = harness.update_and_draw(&win, &push, idx == 1, (w, h));
             let layout_anims: Vec<_> = edits
                 .iter()
                 .filter(|e| {
@@ -3358,9 +3342,18 @@ mod submenu_tests {
                 .collect();
             assert!(
                 layout_anims.is_empty(),
-                "resize to {w}x{h} must emit zero Translation/Bounds animations, got {layout_anims:?}"
+                "same-breakpoint resize to {w}x{h} must emit zero Translation/Bounds animations, got {layout_anims:?}"
             );
         }
+
+        win.update_changed(AppWindowMessage::Sidebar);
+        let toggle_edits = harness.update_and_draw(&win, &push, false, (920, 660));
+        assert!(
+            toggle_edits
+                .iter()
+                .any(|e| matches!(e, Edit::Animate(a) if a.channel == Channel::Translation)),
+            "non-resize sidebar toggle must animate Translation"
+        );
 
         win.update_changed(AppWindowMessage::Sidebar);
         let post_resize_toggle = harness.update_and_draw(&win, &push, false, (920, 660));
@@ -3373,6 +3366,119 @@ mod submenu_tests {
 
         drop(harness);
         server.join().expect("server thread");
+    }
+
+    #[test]
+    fn sidebar_breakpoint_resize_animates_slide_while_same_breakpoint_resize_snaps() {
+        use std::{cell::RefCell, rc::Rc};
+
+        use meridian_canvas::{Channel, Edit};
+
+        use crate::{
+            About,
+            app_window::{AppWindow, AppWindowMessage},
+            display::Display,
+            focus::touch_tests::spawn_loupe_stub_server,
+            view::Key,
+        };
+
+        let _loop = meridian_loop::Loop::new().expect("loop");
+        let (client, _, server) = spawn_loupe_stub_server(meridian_canvas::WIRE_PROTOCOL_VERSION);
+        let display = Display::from_socket(client).expect("display");
+        let queue: Rc<RefCell<Vec<AppWindowMessage>>> = Rc::new(RefCell::new(Vec::new()));
+        let push: Rc<dyn Fn(AppWindowMessage)> = {
+            let q = Rc::clone(&queue);
+            Rc::new(move |msg: AppWindowMessage| q.borrow_mut().push(msg))
+        };
+        let mut win = AppWindow::on_run(None, About::default(), &push);
+        let mut harness = ResizeDrawHarness::new(display, &win, &push);
+
+        win.update_changed(AppWindowMessage::Sized(900.0, 640.0));
+        let _ = harness.update_and_draw(&win, &push, true, (900, 640));
+
+        // Same-breakpoint resize stays snapped with zero Translation/Bounds animations.
+        win.update_changed(AppWindowMessage::Sized(740.0, 620.0));
+        let same_edits = harness.update_and_draw(&win, &push, false, (740, 620));
+        let same_layout_anims: Vec<_> = same_edits
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    Edit::Animate(a)
+                        if matches!(a.channel, Channel::Translation | Channel::Bounds)
+                )
+            })
+            .collect();
+        assert!(
+            same_layout_anims.is_empty(),
+            "same-breakpoint resize must snap without Translation/Bounds animations: {same_layout_anims:?}"
+        );
+
+        let sidebar_id =
+            find_group_id_by_key(&harness.root, Key::of("sidebar")).expect("sidebar group id");
+
+        // Crossing wide -> narrow animates sidebar Translation (to -width) and Opacity (to 0).
+        win.update_changed(AppWindowMessage::Sized(520.0, 580.0));
+        let hide_edits = harness.update_and_draw(&win, &push, false, (520, 580));
+        assert!(
+            hide_edits.iter().any(|e| matches!(
+                e,
+                Edit::Animate(a)
+                    if a.node == sidebar_id
+                        && a.channel == Channel::Translation
+                        && a.target[0] < -100.0
+            )),
+            "wide -> narrow resize must animate sidebar Translation off-screen: {hide_edits:?}"
+        );
+        assert!(
+            hide_edits.iter().any(|e| matches!(
+                e,
+                Edit::Animate(a)
+                    if a.node == sidebar_id
+                        && a.channel == Channel::Opacity
+                        && a.target[0].abs() < 1e-4
+            )),
+            "wide -> narrow resize must animate sidebar Opacity to 0: {hide_edits:?}"
+        );
+
+        // Crossing narrow -> wide animates sidebar Translation back to 0 and Opacity back to 1.
+        win.update_changed(AppWindowMessage::Sized(660.0, 600.0));
+        let show_edits = harness.update_and_draw(&win, &push, false, (660, 600));
+        assert!(
+            show_edits.iter().any(|e| matches!(
+                e,
+                Edit::Animate(a)
+                    if a.node == sidebar_id
+                        && a.channel == Channel::Translation
+                        && a.target[0].abs() < 1e-4
+            )),
+            "narrow -> wide resize must animate sidebar Translation back to 0: {show_edits:?}"
+        );
+        assert!(
+            show_edits.iter().any(|e| matches!(
+                e,
+                Edit::Animate(a)
+                    if a.node == sidebar_id
+                        && a.channel == Channel::Opacity
+                        && (a.target[0] - 1.0).abs() < 1e-4
+            )),
+            "narrow -> wide resize must animate sidebar Opacity back to 1: {show_edits:?}"
+        );
+
+        drop(harness);
+        server.join().expect("server thread");
+    }
+
+    fn find_group_id_by_key<M>(
+        node: &crate::tree::Node<M>,
+        key: crate::view::Key,
+    ) -> Option<meridian_canvas::NodeId> {
+        if node.key == Some(key) {
+            return node.sent.group.as_ref().map(|(id, _)| *id);
+        }
+        node.children
+            .iter()
+            .find_map(|child| find_group_id_by_key(child, key))
     }
 
     #[test]

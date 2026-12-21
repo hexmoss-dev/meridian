@@ -46,6 +46,7 @@ pub struct Button<M> {
     kind: Kind,
     active: bool,
     on_glass: bool,
+    on_toolbar: bool,
     large: bool,
     small: bool,
     square: bool,
@@ -109,6 +110,7 @@ impl<M> Button<M> {
             kind: Kind::Plain,
             active: false,
             on_glass: false,
+            on_toolbar: false,
             large: false,
             small: false,
             square,
@@ -220,10 +222,11 @@ impl<M> Button<M> {
             self.ellipsize = false;
             self.rebuild_content();
         }
+        self.on_toolbar = true;
         let button = if self.kind == Kind::Plain {
             self.flat()
         } else {
-            self
+            self.restyled()
         };
         button.small().radius_within(
             crate::navigation::capsule_radius(),
@@ -252,16 +255,31 @@ impl<M> Button<M> {
     }
 
     fn restyled(mut self) -> Self {
-        let (kind, on_glass, active) = (self.kind, self.on_glass, self.active);
+        let (kind, on_glass, on_toolbar, active) =
+            (self.kind, self.on_glass, self.on_toolbar, self.active);
+        let lifted_app_glass = !on_glass && !on_toolbar;
         self.view.styling[0] = Box::new(move |_, look: &mut Look, style: &Style| {
             if active && matches!(kind, Kind::Plain | Kind::Flat) {
-                controls::active(look, style, on_glass);
+                if lifted_app_glass && kind == Kind::Plain && style.app_glass() {
+                    controls::app_glass_active_toggle(look, style);
+                } else {
+                    controls::active(look, style, on_glass);
+                }
                 return;
             }
             match kind {
+                Kind::Plain if lifted_app_glass && style.app_glass() => {
+                    controls::app_glass_interactive(look, style);
+                }
                 Kind::Plain => controls::control(look, style, on_glass),
                 Kind::Flat => controls::flat(look, style),
+                Kind::Suggested if lifted_app_glass && style.app_glass() => {
+                    controls::app_glass_toned(look, style.app_glass_suggested());
+                }
                 Kind::Suggested => controls::suggested(look, style, on_glass),
+                Kind::Destructive if lifted_app_glass && style.app_glass() => {
+                    controls::app_glass_toned(look, style.app_glass_destructive());
+                }
                 Kind::Destructive => controls::destructive(look, style, on_glass),
             }
         });
@@ -511,6 +529,126 @@ mod tests {
                     expected.small_button + 2.0 * crate::navigation::CAPSULE_ROOM
                 );
             });
+        }
+    }
+
+    #[test]
+    fn app_glass_lifts_plain_suggested_destructive_and_active_buttons_across_schemes() {
+        use meridian_canvas::Contrast;
+        use meridian_style::{Scheme, Tier};
+
+        for scheme in [Scheme::Light, Scheme::Dark] {
+            let app_on = Style::new(Choices {
+                scheme,
+                app: true,
+                glass: true,
+                glass_apps: true,
+                shadows: true,
+                ..Choices::default()
+            });
+            let app_off = Style::new(Choices {
+                scheme,
+                app: true,
+                glass: true,
+                glass_apps: false,
+                shadows: true,
+                ..Choices::default()
+            });
+            let shell = Style::new(Choices {
+                scheme,
+                app: false,
+                glass: true,
+                glass_apps: true,
+                shadows: true,
+                ..Choices::default()
+            });
+
+            let bar = app_on.app_glass_surface(Tier::Bar);
+            let plain = View::from(button::<()>("Cancel")).styled_in(&app_on).look;
+            let plain_glass = plain.glass.expect("plain button app glass");
+            assert_eq!(plain_glass.frost, bar.frost);
+            assert_eq!(
+                plain_glass.contrast,
+                if bar.dark_content {
+                    Contrast::Light
+                } else {
+                    Contrast::Dark
+                }
+            );
+            assert_eq!(plain.fill, Some(bar.fill.into()));
+            assert!(plain.hovered.is_some() && plain.hovered != plain.fill);
+            assert!(plain.pressed.is_some() && plain.pressed != plain.hovered);
+            assert!(plain.border.is_none() && plain.box_shadow.is_some());
+
+            let active = View::from(button::<()>("Filter").active(true))
+                .styled_in(&app_on)
+                .look;
+            assert!(active.glass.is_some());
+            assert_eq!(active.foreground, Some(app_on.accent.color.into()));
+            assert!(active.border.is_none() && active.box_shadow.is_some());
+
+            for (btn, token) in [
+                (
+                    button::<()>("Save").suggested(),
+                    app_on.app_glass_suggested(),
+                ),
+                (
+                    button::<()>("Delete").destructive(),
+                    app_on.app_glass_destructive(),
+                ),
+            ] {
+                let look = View::from(btn).styled_in(&app_on).look;
+                let glass = look.glass.expect("toned button app glass");
+                assert_eq!(glass.frost, token.frost);
+                assert_eq!(glass.contrast, Contrast::Dark);
+                assert_eq!(look.fill, Some(token.fill.into()));
+                assert_eq!(look.foreground, Some(token.foreground.into()));
+                assert!(look.hovered.is_some() && look.hovered != look.fill);
+                assert!(look.pressed.is_some() && look.pressed != look.hovered);
+                assert!(look.border.is_none() && look.box_shadow.is_some());
+            }
+
+            // App Glass OFF and shell surfaces keep non-glass button styling.
+            for other in [&app_off, &shell] {
+                for btn in [
+                    button::<()>("Cancel"),
+                    button("Save").suggested(),
+                    button("Delete").destructive(),
+                    button("Filter").active(true),
+                ] {
+                    assert!(View::from(btn).styled_in(other).look.glass.is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn flat_toolbar_and_on_glass_buttons_never_nest_app_glass() {
+        let app_on = Style::new(Choices {
+            app: true,
+            glass: true,
+            glass_apps: true,
+            shadows: true,
+            ..Choices::default()
+        });
+
+        for btn in [
+            button::<()>("Back").flat(),
+            button("Filter").flat().active(true),
+            button("Cancel").on_toolbar(),
+            button("Filter").active(true).on_toolbar(),
+            button("Save").suggested().on_toolbar(),
+            button("Delete").destructive().on_toolbar(),
+            button("Tab").on_glass(),
+            button("Save").suggested().on_glass(),
+            button("Delete").destructive().on_glass(),
+        ] {
+            let look = View::from(btn).styled_in(&app_on).look;
+            assert!(
+                look.glass.is_none(),
+                "flat/toolbar/on_glass button must not nest compositor glass"
+            );
+            assert!(look.box_shadow.is_none());
         }
     }
 }

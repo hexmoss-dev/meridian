@@ -85,11 +85,17 @@ Under Desktop Surfaces on the Appearance page:
   the style. Glass is also a control for the Control Center.
 - App Glass, off by default while Glass is enabled. Enables glass for floating
   controls, scrolled headers, docked sidebars, narrow drawers, popovers,
-  sidebar search pills, and interactive drag lenses inside toolkit apps.
-- Clarity, from frosted (0%) through a WCAG AA balanced default (50%) to
-  crystal clear (100%).
-- Tint with Accent, on by default at 50% strength. The tint stays slight
-  even at full strength, and rims and text stay neutral.
+  sidebar search pills, floating tabs, standalone buttons (including tinted
+  accent and destructive action buttons), search fields, dropdowns, spin
+  buttons, and interactive drag lenses inside toolkit apps. **App Clarity** and
+  **App Refraction** sit directly under App Glass so app glass can be tuned
+  independently of shell glass.
+- Clarity and Refraction, for shell glass, from frosted (0%) through a WCAG AA
+  balanced default (50%) to crystal clear (100%), with Bend Outward shared
+  between shell and app glass.
+- Tint with Accent, on by default at 50% strength and shared between shell and
+  app glass. The tint stays slight even at full strength, and rims and text
+  stay neutral.
 
 Under Surfaces on the Appearance page, opaque surfaces (windows, sidebars,
 cards and menus) are tinted slightly with the accent by default at 50%
