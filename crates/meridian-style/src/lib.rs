@@ -250,6 +250,12 @@ pub struct Choices {
     /// How far the edges of glass bend what is behind, from 0 for not at
     /// all to 1.
     pub glass_refraction: f32,
+    /// How clear app glass is, from 0, frosted, to 1, as clear as keeps what
+    /// is over it readable.
+    pub glass_apps_clarity: f32,
+    /// How far the edges of app glass bend what is behind, from 0 for not at
+    /// all to 1.
+    pub glass_apps_refraction: f32,
     /// The edges of glass show what lies just outside them, not what lies
     /// further in.
     pub glass_refraction_outward: bool,
@@ -316,6 +322,8 @@ impl Default for Choices {
             surface_tint: meridian_accent::surface_tint(0.5),
             glass_clarity: 0.5,
             glass_refraction: 0.5,
+            glass_apps_clarity: 0.5,
+            glass_apps_refraction: 0.5,
             glass_refraction_outward: false,
             shell_dark: false,
             corner_scale: 1.5,
@@ -711,6 +719,7 @@ pub struct Style {
     pub colored_window_buttons: bool,
     glass_apps: bool,
     glass_clarity: f32,
+    glass_apps_clarity: f32,
     glass_tint: f32,
 }
 
@@ -817,6 +826,7 @@ impl Style {
                 Readings::LIGHT
             },
             glass_clarity: choices.glass_clarity.clamp(0.0, 1.0),
+            glass_apps_clarity: choices.glass_apps_clarity.clamp(0.0, 1.0),
             glass_tint: choices.glass_tint,
             corner_scale: choices.corner_scale,
             simple_corners: choices.simple_corners,
@@ -987,7 +997,7 @@ impl Style {
             return glass;
         }
         let light = self.scheme == Scheme::Light;
-        let clarity = self.glass_clarity;
+        let clarity = self.glass_apps_clarity;
         let background = if light {
             rgb(0xfafbfd, 0.24 - 0.14 * clarity)
         } else {
@@ -1007,7 +1017,7 @@ impl Style {
     #[must_use]
     pub fn app_header_glass(&self) -> Glass {
         let light = self.scheme == Scheme::Light;
-        let clarity = self.glass_clarity;
+        let clarity = self.glass_apps_clarity;
         let (veil, opacity) = if light {
             (rgb(0xf5f7f8, 1.0), 0.68 - 0.16 * clarity)
         } else {
@@ -1030,7 +1040,7 @@ impl Style {
     #[must_use]
     pub fn app_sidebar_glass(&self) -> Glass {
         let light = self.scheme == Scheme::Light;
-        let opacity = 0.86 - 0.08 * self.glass_clarity;
+        let opacity = 0.86 - 0.08 * self.glass_apps_clarity;
         Glass {
             frost: 4,
             dark_content: light,
@@ -1040,6 +1050,42 @@ impl Style {
             accent: alpha(self.accent.background, 0.75),
             destructive: alpha(self.destructive.background, 0.75),
         }
+    }
+
+    /// Luminous tinted `Tier::Bar` glass tokens for confirmation or destructive
+    /// controls when app glass is enabled (`dark_content: false` with white
+    /// foreground so backdrops stay dark enough for WCAG AA contrast across
+    /// `glass_apps_clarity` `0.0..=1.0`).
+    #[must_use]
+    pub fn app_glass_toned(&self, signal: Signal) -> Glass {
+        let opacity = 0.84 - 0.08 * self.glass_apps_clarity;
+        let tone = rgb(
+            meridian_accent::under_white(pack_rgb(signal.button), 6.2),
+            1.0,
+        );
+        Glass {
+            frost: 3,
+            dark_content: false,
+            fill: alpha(tone, opacity),
+            foreground: WHITE,
+            depth: self.shadows_enabled.then_some(self.shadows.bar),
+            accent: alpha(self.accent.background, 0.75),
+            destructive: alpha(self.destructive.background, 0.75),
+        }
+    }
+
+    /// Luminous accent-tinted `Tier::Bar` glass tokens for suggested primary
+    /// actions when app glass is enabled.
+    #[must_use]
+    pub fn app_glass_suggested(&self) -> Glass {
+        self.app_glass_toned(self.accent)
+    }
+
+    /// Luminous red-tinted `Tier::Bar` glass tokens for destructive actions
+    /// when app glass is enabled.
+    #[must_use]
+    pub fn app_glass_destructive(&self) -> Glass {
+        self.app_glass_toned(self.destructive)
     }
 
     /// Shared optical tokens for a crystal-clear interactive drag lens.
@@ -1089,6 +1135,11 @@ fn within_glass(accent: Color, light: bool) -> Color {
     };
     let [red, green, blue] = linear.map(|channel| channel.powf(1.0 / 2.2));
     [red, green, blue, opacity]
+}
+
+fn pack_rgb(color: Color) -> u32 {
+    let byte = |channel: f32| (channel.clamp(0.0, 1.0) * 255.0).round() as u32;
+    byte(color[0]) << 16 | byte(color[1]) << 8 | byte(color[2])
 }
 
 fn mixed(base: Color, over: Color, amount: f32) -> Color {
@@ -1636,7 +1687,7 @@ mod tests {
                         scheme,
                         app: true,
                         glass_apps: true,
-                        glass_clarity: clarity,
+                        glass_apps_clarity: clarity,
                         glass_tint,
                         ..Choices::default()
                     });
@@ -1670,7 +1721,7 @@ mod tests {
                 scheme,
                 app: true,
                 glass_apps: true,
-                glass_clarity: clarity,
+                glass_apps_clarity: clarity,
                 surface_tint,
                 ..Choices::default()
             });
@@ -1706,6 +1757,76 @@ mod tests {
                 let alpha_at = tints.map(|tint| assert_contrast(scheme, clarity, tint))[0];
                 assert!(alpha_at < prev_alpha);
                 prev_alpha = alpha_at;
+            }
+        }
+    }
+
+    #[test]
+    fn shell_and_app_clarity_scale_independently() {
+        let base = Style::new(Choices {
+            app: true,
+            glass_apps: true,
+            glass_clarity: 0.0,
+            glass_apps_clarity: 1.0,
+            glass_tint: 0.0,
+            ..Choices::default()
+        });
+        let swapped = Style::new(Choices {
+            app: true,
+            glass_apps: true,
+            glass_clarity: 1.0,
+            glass_apps_clarity: 0.0,
+            glass_tint: 0.0,
+            ..Choices::default()
+        });
+        assert!(base.glass(Tier::Bar).fill[3] > swapped.glass(Tier::Bar).fill[3]);
+        assert!(
+            base.app_glass_surface(Tier::Bar).fill[3]
+                < swapped.app_glass_surface(Tier::Bar).fill[3]
+        );
+        assert!(base.app_header_glass().fill[3] < swapped.app_header_glass().fill[3]);
+        assert!(base.app_sidebar_glass().fill[3] < swapped.app_sidebar_glass().fill[3]);
+        assert!(base.app_glass_suggested().fill[3] < swapped.app_glass_suggested().fill[3]);
+    }
+
+    #[test]
+    fn app_glass_toned_keeps_aa_contrast_for_all_accents_and_destructive() {
+        let check = |glass: Glass, clarity: f32, ceiling: f32, label: &str| {
+            assert_eq!(glass.frost, 3);
+            assert!(!glass.dark_content);
+            assert_eq!(glass.foreground, WHITE);
+            assert!((glass.fill[3] - (0.84 - 0.08 * clarity)).abs() < 1e-6);
+            for backdrop in [[0.0, 0.0, 0.0, 1.0], [ceiling, ceiling, ceiling, 1.0]] {
+                let composited = composite_over(glass.fill, backdrop);
+                assert!(
+                    contrast_ratio(glass.foreground, composited) >= 4.5,
+                    "{label} cl={clarity} over {backdrop:?}: contrast {}",
+                    contrast_ratio(glass.foreground, composited)
+                );
+            }
+        };
+        for scheme in [Scheme::Dark, Scheme::Light] {
+            for (clarity, ceiling) in [(0.0_f32, 0.320_f32), (0.5, 0.388), (1.0, 0.680)] {
+                for named in meridian_accent::NAMED {
+                    let style = Style::new(Choices {
+                        scheme,
+                        accent: named.color,
+                        app: true,
+                        glass_apps: true,
+                        glass_apps_clarity: clarity,
+                        shadows: true,
+                        ..Choices::default()
+                    });
+                    let suggested = style.app_glass_suggested();
+                    assert_eq!(suggested.depth, Some(style.shadows.bar));
+                    check(suggested, clarity, ceiling, named.name);
+                    check(
+                        style.app_glass_destructive(),
+                        clarity,
+                        ceiling,
+                        "destructive",
+                    );
+                }
             }
         }
     }

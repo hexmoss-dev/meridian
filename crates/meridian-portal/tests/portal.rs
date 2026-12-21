@@ -332,6 +332,8 @@ mod settings {
         );
         let glass = &namespaces["io.github.meridian_de.glass"];
         assert_eq!(get::<bool>(&glass["apps"]), Some(false));
+        assert_eq!(get::<f64>(&glass["apps-clarity"]), Some(0.5));
+        assert_eq!(get::<f64>(&glass["apps-refraction"]), Some(0.5));
         assert_eq!(
             get::<bool>(&namespaces["io.github.meridian_de.surfaces"]["shadows"]),
             Some(false)
@@ -384,19 +386,39 @@ mod settings {
         (portal.session.config())
             .update::<meridian_config::groups::Glass>(|glass| {
                 glass.apps = true;
+                glass.apps_clarity = 0.25;
+                glass.apps_refraction = 0.75;
             })
             .expect("the glass written");
         wait_until("the glass keys signalled", || {
-            heard.snapshot().iter().any(|(_, message)| {
-                message
-                    .body()
-                    .deserialize::<(String, String, OwnedValue)>()
-                    .is_ok_and(|(namespace, key, val)| {
-                        namespace == "io.github.meridian_de.glass"
-                            && key == "apps"
-                            && get::<bool>(&val) == Some(true)
-                    })
-            })
+            let snapshot = heard.snapshot();
+            let has_bool = |wanted_key: &str, wanted: bool| {
+                snapshot.iter().any(|(_, message)| {
+                    message
+                        .body()
+                        .deserialize::<(String, String, OwnedValue)>()
+                        .is_ok_and(|(namespace, key, val)| {
+                            namespace == "io.github.meridian_de.glass"
+                                && key == wanted_key
+                                && get::<bool>(&val) == Some(wanted)
+                        })
+                })
+            };
+            let has_f64 = |wanted_key: &str, wanted: f64| {
+                snapshot.iter().any(|(_, message)| {
+                    message
+                        .body()
+                        .deserialize::<(String, String, OwnedValue)>()
+                        .is_ok_and(|(namespace, key, val)| {
+                            namespace == "io.github.meridian_de.glass"
+                                && key == wanted_key
+                                && get::<f64>(&val) == Some(wanted)
+                        })
+                })
+            };
+            has_bool("apps", true)
+                && has_f64("apps-clarity", 0.25)
+                && has_f64("apps-refraction", 0.75)
         });
         portal.appearance(|appearance| appearance.colored_window_buttons = false);
         wait_until("colored-window-buttons signalled", || {

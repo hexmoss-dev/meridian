@@ -236,6 +236,8 @@ pub const PAGES: &[Page] = &[
             row(tr_noop!("picture-position"), "picture-options"),
             row(tr_noop!("glass"), "glass"),
             row(tr_noop!("app-glass"), "glass-apps"),
+            row(tr_noop!("app-clarity"), "glass-apps-clarity"),
+            row(tr_noop!("app-refraction"), "glass-apps-refraction"),
             row(tr_noop!("tint-with-accent"), "glass-tint"),
             row(tr_noop!("always-dark"), "shell-dark"),
             row(tr_noop!("colored-window-buttons"), "colored-window-buttons"),
@@ -516,6 +518,16 @@ mod tests {
         assert!(pages("translucent").contains(&"appearance"));
         let app_glass_rows: Vec<&str> = appearance.rows_found("app glass").map(|r| r.key).collect();
         assert_eq!(app_glass_rows, ["glass-apps"]);
+        let app_clarity_rows: Vec<&str> = appearance
+            .rows_found("app clarity")
+            .map(|r| r.key)
+            .collect();
+        assert_eq!(app_clarity_rows, ["glass-apps-clarity"]);
+        let app_refraction_rows: Vec<&str> = appearance
+            .rows_found("app refraction")
+            .map(|r| r.key)
+            .collect();
+        assert_eq!(app_refraction_rows, ["glass-apps-refraction"]);
         let translucent_rows: Vec<&str> = appearance
             .rows_found("translucent")
             .map(|r| r.key)

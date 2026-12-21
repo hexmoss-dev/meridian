@@ -1223,3 +1223,35 @@ fn notifications_ignores_removed_dot_keys() {
     assert!(!read.value.on_lock_screen);
     assert_eq!(read.value.apps_without_sound, ["org.example.Mail"]);
 }
+
+#[test]
+fn glass_apps_clarity_and_refraction_round_trip_and_enforce_range() {
+    use crate::groups::Glass;
+
+    let (_root, store) = store();
+    let defaults = store.get::<Glass>();
+    assert!((defaults.apps_clarity - 0.5).abs() < f64::EPSILON);
+    assert!((defaults.apps_refraction - 0.5).abs() < f64::EPSILON);
+
+    store
+        .update::<Glass>(|glass| {
+            glass.apps_clarity = 0.25;
+            glass.apps_refraction = 0.75;
+        })
+        .expect("written");
+    let text = fs::read_to_string(store.file("glass")).expect("glass file");
+    assert!(text.contains("apps-clarity = 0.25"));
+    assert!(text.contains("apps-refraction = 0.75"));
+    let updated = store.get::<Glass>();
+    assert!((updated.apps_clarity - 0.25).abs() < f64::EPSILON);
+    assert!((updated.apps_refraction - 0.75).abs() < f64::EPSILON);
+
+    assert!(matches!(
+        store.update::<Glass>(|glass| glass.apps_clarity = 1.5),
+        Err(Error::Value { ref key, .. }) if key == "apps-clarity"
+    ));
+    assert!(matches!(
+        store.update::<Glass>(|glass| glass.apps_refraction = -0.1),
+        Err(Error::Value { ref key, .. }) if key == "apps-refraction"
+    ));
+}
