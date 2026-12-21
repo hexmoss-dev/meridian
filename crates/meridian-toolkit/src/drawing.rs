@@ -16,7 +16,7 @@ use std::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use drm_fourcc::DrmFourcc;
@@ -81,6 +81,9 @@ use crate::{
 const CLEAR: [f32; 4] = [0.0; 4];
 
 const MAX_BUFFERS: usize = 3;
+/// Caps how long an `OwnDrawing` canvas waits for first-frame icons before
+/// attaching its initial buffer so slow storage never stalls window mapping.
+const FIRST_FRAME_ICON_HOLD: Duration = Duration::from_millis(150);
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Look {
@@ -196,6 +199,7 @@ pub(crate) struct OwnDrawing {
     explicit: RefCell<Option<syncobj::Explicit>>,
     handle: QueueHandle<Heard>,
     canvases: RefCell<Vec<Weak<OwnCanvas>>>,
+    icon_wake: RefCell<Option<async_channel::Sender<()>>>,
 }
 
 fn clip_damage_regions(
@@ -280,11 +284,13 @@ impl OwnDrawing {
             explicit: RefCell::new(explicit),
             handle,
             canvases: RefCell::default(),
+            icon_wake: RefCell::default(),
         })
     }
 
     pub(crate) fn wake_on_icons(&self, wake: impl Fn() + 'static) {
         let (sender, receiver) = async_channel::bounded(1);
+        self.icon_wake.replace(Some(sender.clone()));
         self.icons.wake_with(Arc::new(move || {
             // One wake on its way covers every icon drawn before it is taken.
             let _ = sender.try_send(());
@@ -301,11 +307,20 @@ impl OwnDrawing {
         let mut renderer = self.renderer.borrow_mut();
         self.icons
             .take_up(&mut renderer, &mut self.raster.borrow_mut());
-        if self.icons.changes() != before {
+        let expired = self.has_expired_first_frame_hold(Instant::now());
+        if self.icons.changes() != before || expired {
             self.all_due();
             return true;
         }
         false
+    }
+
+    fn has_expired_first_frame_hold(&self, now: Instant) -> bool {
+        self.canvases
+            .borrow()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .any(|canvas| canvas.first_frame_hold_expired(now))
     }
 
     pub(crate) fn set_look(&self, look: Look) -> bool {
@@ -605,6 +620,8 @@ impl OwnDrawing {
             bases: RefCell::default(),
             frosted: RefCell::default(),
             pending_waits: RefCell::default(),
+            first_frame_hold: Cell::new(None),
+            hold_timer: RefCell::default(),
         });
         let mut canvases = self.canvases.borrow_mut();
         canvases.retain(|canvas| canvas.strong_count() > 0);
@@ -716,6 +733,8 @@ pub(crate) struct OwnCanvas {
     bases: RefCell<HashMap<Id, Id>>,
     frosted: RefCell<HashMap<Id, Frosted>>,
     pending_waits: RefCell<Vec<OwnedFd>>,
+    first_frame_hold: Cell<Option<Instant>>,
+    hold_timer: RefCell<Option<meridian_loop::Source>>,
 }
 
 struct Frosted {
@@ -799,9 +818,69 @@ impl OwnCanvas {
         }
         let before = self.told().settled.len();
         self.draw(now);
+        if !self.attached.get() {
+            return self.told().settled.len() > before;
+        }
         self.told().uncommitted = false;
         self.surface.commit();
         self.told().settled.len() > before
+    }
+
+    fn first_frame_hold_expired(&self, now: Instant) -> bool {
+        !self.attached.get()
+            && self
+                .first_frame_hold
+                .get()
+                .is_some_and(|deadline| now >= deadline)
+    }
+
+    fn defer_for_first_frame_icons(&self, model: &Model, scale: u32, now: Instant) -> bool {
+        if self.attached.get() {
+            return false;
+        }
+        if self
+            .first_frame_hold
+            .get()
+            .is_some_and(|deadline| now >= deadline)
+        {
+            self.hold_timer.replace(None);
+            return false;
+        }
+        let Some(sender) = self.drawing.icon_wake.borrow().clone() else {
+            return false;
+        };
+        let theme = self.drawing.look.borrow().icon_theme.clone();
+        let scale = Scale::from(f64::from(scale) / 120.0);
+        let mut pending = false;
+        for (_, node) in model.tree.nodes() {
+            let NodeData::Icon(icon) = &node.data else {
+                continue;
+            };
+            if icon.names.is_empty() || icon.rect.width <= 0.0 || icon.rect.height <= 0.0 {
+                continue;
+            }
+            let drawing = meridian_renderer::icon::scaled_icon_pixels(
+                Size::from((f64::from(icon.rect.width), f64::from(icon.rect.height))),
+                (1.0, 1.0),
+                scale,
+            );
+            if !self.drawing.icons.want(&theme, &icon.names, drawing) {
+                pending = true;
+            }
+        }
+        if !pending {
+            self.hold_timer.replace(None);
+            return false;
+        }
+        if self.first_frame_hold.get().is_none() {
+            self.first_frame_hold.set(Some(now + FIRST_FRAME_ICON_HOLD));
+            let timer = meridian_loop::after(FIRST_FRAME_ICON_HOLD, move || {
+                let _ = sender.try_send(());
+            });
+            self.hold_timer.replace(Some(timer));
+        }
+        self.due.set(true);
+        true
     }
 
     fn settle_unseen(&self, now: Instant) -> bool {
@@ -868,6 +947,9 @@ impl OwnCanvas {
             self.drawn.set(Some((size, scale)));
         }
         drawing.prepare(renderer);
+        if self.defer_for_first_frame_icons(model, scale, Instant::now()) {
+            return Ok(());
+        }
         let elements = self.elements(model, renderer, size, scale, now);
         let at = self.free_buffer(&mut buffers, renderer, (size.w, size.h))?;
         let buffer = &mut buffers[at];
@@ -1507,5 +1589,81 @@ mod tests {
         assert_eq!(pixel_at(&after_edge, 16, 15, 15), [15, 15, 0xCC, 0xFF]);
         assert_eq!(pixel_at(&after_edge, 16, 11, 14), sentinel);
         assert_eq!(pixel_at(&after_edge, 16, 12, 13), sentinel);
+    }
+
+    #[test]
+    fn first_frame_icons_defer_until_ready_or_deadline_expires() {
+        let mut running = meridian_loop::Loop::new().expect("event loop");
+        let harness = DrawingHarness::new();
+        let drawing = Rc::new(harness.drawing);
+        let woken = Rc::new(Cell::new(false));
+        let mark_woken = Rc::clone(&woken);
+        let taking = Rc::clone(&drawing);
+        drawing.wake_on_icons(move || {
+            if taking.take_up_icons() {
+                mark_woken.set(true);
+            }
+        });
+
+        let surface = drawing
+            .bound
+            .compositor
+            .create_surface(&drawing.handle, crate::surface::Shared::default());
+        let canvas = drawing.canvas(&surface, crate::surface::Shared::default(), true);
+        let icon_node = meridian_canvas::Icon {
+            rect: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 24.0,
+                height: 24.0,
+            },
+            names: vec!["meridian-test-missing-icon-first-frame".to_owned()],
+            palette: [[1.0; 4]; 4],
+        };
+        let mut bytes = Vec::new();
+        let id = NodeId(NonZeroU32::new(1).expect("node id"));
+        for edit in [
+            Edit::Size {
+                width: 64,
+                height: 64,
+            },
+            Edit::Node {
+                id,
+                node: NodeData::Icon(icon_node),
+            },
+            Edit::Root(Some(id)),
+        ] {
+            edit.write_within_limits(&mut bytes);
+        }
+        canvas.apply(&bytes, Instant::now());
+
+        let now = Instant::now();
+        {
+            let mut renderer = drawing.renderer.borrow_mut();
+            drawing.prepare(&mut renderer);
+        }
+        assert!(
+            canvas.defer_for_first_frame_icons(&canvas.model.borrow(), 120, now),
+            "first frame must defer while uncached icons are loading"
+        );
+        assert!(canvas.due.get());
+        assert!(canvas.first_frame_hold.get().is_some());
+        assert!(canvas.hold_timer.borrow().is_some());
+
+        running.turn_until(|| woken.get());
+        assert!(
+            !canvas.defer_for_first_frame_icons(&canvas.model.borrow(), 120, Instant::now()),
+            "once icons finish loading, first frame must proceed immediately"
+        );
+        assert!(canvas.hold_timer.borrow().is_none());
+
+        let deadline = Instant::now();
+        let after_deadline = deadline + Duration::from_millis(1);
+        canvas.first_frame_hold.set(Some(deadline));
+        assert!(drawing.has_expired_first_frame_hold(after_deadline));
+        assert!(
+            !canvas.defer_for_first_frame_icons(&canvas.model.borrow(), 120, after_deadline),
+            "expired hold deadline must release first frame without stalling"
+        );
     }
 }

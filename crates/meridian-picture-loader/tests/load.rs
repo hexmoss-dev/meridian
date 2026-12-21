@@ -304,3 +304,58 @@ fn a_heic_or_avif_of_ten_bits_a_sample_is_read() {
         assert!(near(found, [194, 46, 31]), "{name}: {found:?}");
     }
 }
+
+#[test]
+fn batch_loader_decodes_multiple_rasters_in_one_sandboxed_process() {
+    use std::io::{Read, Write};
+
+    let folder = tempfile::tempdir().expect("a folder");
+    let png_bytes = std::fs::read(png(folder.path(), 16, 8)).expect("png bytes");
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_meridian-picture-loader"))
+        .arg("--batch")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn batch loader");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = child.stdout.take().expect("stdout");
+
+    let mut send = |data: &[u8], largest: u32| -> (u32, u32, u32, Vec<u8>) {
+        let header = [u32::try_from(data.len()).unwrap(), largest, 0];
+        for word in header {
+            stdin.write_all(&word.to_le_bytes()).expect("write header");
+        }
+        stdin.write_all(data).expect("write body");
+        stdin.flush().expect("flush");
+        let mut reply = [0_u8; 20];
+        stdout.read_exact(&mut reply).expect("read reply");
+        let word = |at: usize| {
+            u32::from_le_bytes([reply[at], reply[at + 1], reply[at + 2], reply[at + 3]])
+        };
+        let mut payload = vec![0_u8; word(16) as usize];
+        stdout.read_exact(&mut payload).expect("read payload");
+        (word(0), word(4), word(8), payload)
+    };
+
+    let (status, width, height, pixels) = send(&png_bytes, 0);
+    assert_eq!(
+        (status, width, height, pixels.len()),
+        (0, 16, 8, 16 * 8 * 4)
+    );
+    assert_eq!(&pixels[..4], [255, 0, 0, 255]);
+
+    let (status, width, height, pixels) = send(&png_bytes, 8);
+    assert_eq!((status, width, height, pixels.len()), (0, 8, 4, 8 * 4 * 4));
+
+    let (status, _, _, payload) = send(b"<svg width=\"16\" height=\"16\"/>", 16);
+    assert_eq!((status, payload.len()), (2, 0));
+
+    let (status, _, _, detail) = send(b"not-an-image", 0);
+    assert_eq!(status, 1);
+    assert_ne!(detail, [] as [u8; 0]);
+
+    drop(stdin);
+    let output = child.wait_with_output().expect("wait batch loader");
+    assert!(output.status.success(), "{:?}", output.status);
+}

@@ -5,14 +5,17 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs::File,
-    io::{self, Write},
-    os::fd::AsFd,
+    io::{self, Read, Write},
+    num::NonZero,
+    os::{fd::AsFd, unix::fs::OpenOptionsExt},
     path::{Path, PathBuf},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     rc::{Rc, Weak},
     sync::{
-        Arc,
+        Arc, Mutex, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 fn warn_decode_error(context: &str, error: &meridian_picture::LoadError, quiet: bool) {
@@ -32,12 +35,32 @@ fn warn_decode_error(context: &str, error: &meridian_picture::LoadError, quiet: 
     }
 }
 
-const MAX_IN_FLIGHT_PICTURES: usize = 4;
+/// Maximum concurrent file picture decodes; lets small viewport thumbnail grids
+/// decode in parallel via the warm batch pool while large images still queue in
+/// `meridian-picture`.
+const MAX_IN_FLIGHT_PICTURES: usize = 8;
 const MAX_CACHED_PICTURES: usize = 64;
 /// Maximum decoded pixel bytes kept warm across unshown file pictures.
 const MAX_CACHED_PICTURES_MEMORY: usize = 64 * 1024 * 1024;
-const MAX_IN_FLIGHT_THUMBNAILS: usize = 4;
+/// Maximum concurrent thumbnail decodes across the warm batch worker pool.
+const MAX_IN_FLIGHT_THUMBNAILS: usize = 8;
 const MAX_CACHED_THUMBNAILS: usize = 128;
+/// Maximum requested side length routed to the warm sandboxed batch loader pool.
+const SMALL_PICTURE_MAX_SIDE: u32 = 512;
+/// Maximum encoded file size routed to the warm batch loader pool (4 MiB).
+const SMALL_PICTURE_MAX_FILE_BYTES: u64 = 4 << 20;
+/// Maximum decoded RGBA payload accepted from a warm batch worker (16 MiB).
+const SMALL_PICTURE_MAX_DECODED_BYTES: usize = 16 << 20;
+/// Maximum warm sandboxed batch loader processes kept per toolkit process.
+const MAX_SMALL_WORKERS: usize = 8;
+/// Matches the loader's per-worker request cap before recycling cleanly.
+const SMALL_WORKER_MAX_JOBS: u32 = 128;
+/// Idle warm batch workers are retired after this period without requests.
+const SMALL_WORKER_IDLE_TTL: Duration = Duration::from_secs(15);
+const BATCH_STATUS_OK: u32 = 0;
+const BATCH_STATUS_ERROR: u32 = 1;
+const BATCH_STATUS_UNSUPPORTED: u32 = 2;
+const BATCH_MAX_ERROR_BYTES: usize = 512;
 /// Maximum number of in-memory picture decoders running concurrently.
 const MAX_IN_FLIGHT_BYTES_PICTURES: usize = 4;
 /// Maximum number of unshown decoded in-memory pictures kept warm in LRU cache.
@@ -1278,8 +1301,289 @@ async fn decode(
     largest: Option<u32>,
     side: Option<u32>,
 ) -> Result<Pixels, meridian_picture::LoadError> {
+    if is_small_request(largest, side) {
+        match decode_small_pooled(path, largest, side).await {
+            BatchOutcome::Decoded(pixels) => return Ok(pixels),
+            BatchOutcome::Error(error) => return Err(error),
+            BatchOutcome::Fallback => {}
+        }
+    }
     let picture = meridian_picture::load_drawn(path, largest, side).await?;
     convert_decoded(picture).await
+}
+
+const fn is_small_request(largest: Option<u32>, side: Option<u32>) -> bool {
+    matches!(side, Some(side) if side <= SMALL_PICTURE_MAX_SIDE)
+        || matches!(largest, Some(largest) if largest <= SMALL_PICTURE_MAX_SIDE)
+}
+
+enum BatchOutcome {
+    Decoded(Pixels),
+    Error(meridian_picture::LoadError),
+    Fallback,
+}
+
+struct BatchWorker {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout: ChildStdout,
+    jobs: u32,
+    last_used: Instant,
+    broken: bool,
+}
+
+impl BatchWorker {
+    fn spawn() -> io::Result<Self> {
+        let mut child = Command::new(meridian_picture::loader())
+            .arg("--batch")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| io::Error::other("missing batch loader stdin"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::other("missing batch loader stdout"))?;
+        Ok(Self {
+            child,
+            stdin: Some(stdin),
+            stdout,
+            jobs: 0,
+            last_used: Instant::now(),
+            broken: false,
+        })
+    }
+
+    fn write_request(
+        &mut self,
+        data: &[u8],
+        largest: Option<u32>,
+        side: Option<u32>,
+    ) -> io::Result<()> {
+        let stdin = self
+            .stdin
+            .as_mut()
+            .ok_or_else(|| io::Error::other("batch loader stdin closed"))?;
+        let header = [
+            u32::try_from(data.len()).unwrap_or(u32::MAX),
+            largest.unwrap_or(0),
+            side.unwrap_or(0),
+        ];
+        for word in header {
+            stdin.write_all(&word.to_le_bytes())?;
+        }
+        stdin.write_all(data)?;
+        stdin.flush()
+    }
+
+    fn read_ok_payload(
+        &mut self,
+        width: u32,
+        height: u32,
+        drawing: u32,
+        payload_len: usize,
+    ) -> io::Result<BatchOutcome> {
+        let expected = u64::from(width)
+            .checked_mul(u64::from(height))
+            .and_then(|px| px.checked_mul(4))
+            .and_then(|bytes| usize::try_from(bytes).ok());
+        if width == 0
+            || height == 0
+            || expected != Some(payload_len)
+            || payload_len > SMALL_PICTURE_MAX_DECODED_BYTES
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid batch loader response geometry",
+            ));
+        }
+        let mut pixels = vec![0_u8; payload_len];
+        self.stdout.read_exact(&mut pixels)?;
+        let picture = meridian_picture::Picture {
+            width,
+            height,
+            pixels,
+            drawing: drawing == 1,
+        };
+        Ok(BatchOutcome::Decoded(in_shared_memory_order(picture)))
+    }
+
+    fn exchange(
+        &mut self,
+        data: &[u8],
+        largest: Option<u32>,
+        side: Option<u32>,
+    ) -> io::Result<BatchOutcome> {
+        self.write_request(data, largest, side)?;
+        let mut reply = [0_u8; 20];
+        self.stdout.read_exact(&mut reply)?;
+        let word = |at: usize| {
+            u32::from_le_bytes([reply[at], reply[at + 1], reply[at + 2], reply[at + 3]])
+        };
+        let (status, width, height, drawing, payload_len) =
+            (word(0), word(4), word(8), word(12), word(16) as usize);
+        self.jobs += 1;
+        self.last_used = Instant::now();
+        match status {
+            BATCH_STATUS_OK => self.read_ok_payload(width, height, drawing, payload_len),
+            BATCH_STATUS_ERROR => {
+                if payload_len > BATCH_MAX_ERROR_BYTES {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "oversized batch error detail",
+                    ));
+                }
+                let mut detail = vec![0_u8; payload_len];
+                self.stdout.read_exact(&mut detail)?;
+                Ok(BatchOutcome::Error(meridian_picture::LoadError::Refused(
+                    String::from_utf8_lossy(&detail).into_owned(),
+                )))
+            }
+            BATCH_STATUS_UNSUPPORTED if payload_len == 0 => Ok(BatchOutcome::Fallback),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unknown batch loader response status",
+            )),
+        }
+    }
+}
+
+impl Drop for BatchWorker {
+    fn drop(&mut self) {
+        self.stdin.take();
+        if self.broken {
+            let _ = self.child.kill();
+        }
+        let _ = self.child.wait();
+    }
+}
+
+struct BatchPool {
+    give_back: async_channel::Sender<()>,
+    wait: async_channel::Receiver<()>,
+    idle: Mutex<Vec<BatchWorker>>,
+    unsupported: AtomicBool,
+}
+
+struct BatchPermit(&'static BatchPool);
+
+impl Drop for BatchPermit {
+    fn drop(&mut self) {
+        let _ = self.0.give_back.try_send(());
+    }
+}
+
+impl BatchPool {
+    fn global() -> &'static Self {
+        static POOL: OnceLock<BatchPool> = OnceLock::new();
+        POOL.get_or_init(|| {
+            let workers = std::thread::available_parallelism()
+                .map_or(1, NonZero::get)
+                .min(MAX_SMALL_WORKERS);
+            let (give_back, wait) = async_channel::bounded(workers);
+            for _ in 0..workers {
+                let _ = give_back.try_send(());
+            }
+            Self {
+                give_back,
+                wait,
+                idle: Mutex::new(Vec::new()),
+                unsupported: AtomicBool::new(false),
+            }
+        })
+    }
+
+    async fn acquire(&'static self) -> BatchPermit {
+        let _ = self.wait.recv().await;
+        BatchPermit(self)
+    }
+
+    fn take_idle(&self) -> Option<BatchWorker> {
+        let now = Instant::now();
+        let mut idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
+        idle.retain(|worker| {
+            now.saturating_duration_since(worker.last_used) < SMALL_WORKER_IDLE_TTL
+        });
+        idle.pop()
+    }
+
+    fn put_idle(&self, worker: BatchWorker) {
+        if worker.jobs >= SMALL_WORKER_MAX_JOBS || worker.broken {
+            return;
+        }
+        let mut idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
+        if idle.len() < MAX_SMALL_WORKERS {
+            idle.push(worker);
+        }
+    }
+
+    fn decode_file(&self, path: &Path, largest: Option<u32>, side: Option<u32>) -> BatchOutcome {
+        if self.unsupported.load(Ordering::Relaxed) {
+            return BatchOutcome::Fallback;
+        }
+        let data = match read_small_regular_file(path) {
+            Ok(Some(data)) => data,
+            Ok(None) => return BatchOutcome::Fallback,
+            Err(error) => return BatchOutcome::Error(error),
+        };
+        if let Some(mut worker) = self.take_idle() {
+            if let Ok(outcome) = worker.exchange(&data, largest, side) {
+                self.put_idle(worker);
+                return outcome;
+            }
+            worker.broken = true;
+        }
+        let Ok(mut worker) = BatchWorker::spawn() else {
+            return BatchOutcome::Fallback;
+        };
+        if let Ok(outcome) = worker.exchange(&data, largest, side) {
+            self.put_idle(worker);
+            outcome
+        } else {
+            worker.broken = true;
+            if worker.jobs == 0 {
+                self.unsupported.store(true, Ordering::Relaxed);
+            }
+            BatchOutcome::Fallback
+        }
+    }
+}
+
+fn read_small_regular_file(path: &Path) -> Result<Option<Vec<u8>>, meridian_picture::LoadError> {
+    let file = File::options()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(meridian_picture::LoadError::NotFile);
+    }
+    if meta.len() == 0 || meta.len() > SMALL_PICTURE_MAX_FILE_BYTES {
+        return Ok(None);
+    }
+    let mut data = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+    file.take(SMALL_PICTURE_MAX_FILE_BYTES + 1)
+        .read_to_end(&mut data)?;
+    if data.is_empty() || data.len() as u64 > SMALL_PICTURE_MAX_FILE_BYTES {
+        return Ok(None);
+    }
+    Ok(Some(data))
+}
+
+async fn decode_small_pooled(path: &Path, largest: Option<u32>, side: Option<u32>) -> BatchOutcome {
+    let pool = BatchPool::global();
+    if pool.unsupported.load(Ordering::Relaxed) {
+        return BatchOutcome::Fallback;
+    }
+    let _permit = pool.acquire().await;
+    let path = path.to_path_buf();
+    meridian_loop::off_thread(move || pool.decode_file(&path, largest, side))
+        .await
+        .unwrap_or(BatchOutcome::Fallback)
 }
 
 async fn decode_bytes(
@@ -2049,6 +2353,33 @@ mod tests {
         let _ = pictures.request_picture(path, (128.0, 128.0), false);
         assert_eq!(pictures.pictures.entries[&id].side, Some(128));
         assert!(pictures.pictures.entries[&id].again.is_some());
+    }
+
+    #[test]
+    fn small_request_concurrency_and_batch_bounds_are_enforced() {
+        assert_eq!(MAX_IN_FLIGHT_PICTURES, 8);
+        assert_eq!(MAX_IN_FLIGHT_THUMBNAILS, 8);
+        assert!(is_small_request(Some(256), None));
+        assert!(is_small_request(None, Some(512)));
+        assert!(!is_small_request(None, None));
+        assert!(!is_small_request(Some(1024), Some(1024)));
+
+        let dir = tempfile::tempdir().unwrap();
+        let empty = dir.path().join("empty.png");
+        std::fs::write(&empty, []).unwrap();
+        assert!(read_small_regular_file(&empty).unwrap().is_none());
+
+        let pipe = dir.path().join("fifo.png");
+        rustix::fs::mkfifoat(
+            rustix::fs::CWD,
+            &pipe,
+            rustix::fs::Mode::from_raw_mode(0o600),
+        )
+        .unwrap();
+        assert!(matches!(
+            read_small_regular_file(&pipe),
+            Err(meridian_picture::LoadError::NotFile)
+        ));
     }
 }
 
