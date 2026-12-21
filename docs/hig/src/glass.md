@@ -7,22 +7,27 @@ over that and draws an optical rim along every free edge.
 
 Inside apps, glass is controlled by **App Glass** under Appearance (off by
 default, gated by the master Glass switch). When enabled, App Glass puts
-frosted glass behind floating controls and overlays: menus, dropdown popovers,
-tooltips, floating top and bottom toolbar capsules, floating window control
-circles, selection action pills, touch text-selection action bars, search bars,
-toasts, floating banners, narrow overlay drawers, and the docked top header
-band once a page scrolls with Floating Panels turned off. In the dark style,
-floating app glass uses a lifted cool-graphite translucent fill so pills and
-menus stand visibly lighter than the dark page canvas; docked scrolled header
-bands use a calm window-matched translucent frost behind lifted glass toolbar
-pills so scrolled controls glow softly underneath without double-blurring. While actively pressed
-or dragged, sliders, switches, segmented toggle groups, tab indicators and the
-touch text loupe lift into a clear refractive optical lens with zero blur cost
-at rest.
+frosted glass behind floating controls, overlays, and docked chrome: menus,
+dropdown popovers, tooltips, floating top and bottom toolbar capsules, floating
+document tabs, floating window control circles, selection action pills, touch
+text-selection action bars, search bars, always-visible sidebar search pills,
+toasts, floating banners, narrow slide-over drawers (`Tier::Card`), the docked
+top header band once a page scrolls, and wide docked sidebars, list panels, and
+info sidebars (using subdued window-backed glass on all windows, focused or
+unfocused). In
+the dark style, floating app glass uses a lifted cool-graphite translucent fill
+so pills and menus stand visibly lighter than the dark page canvas; docked
+scrolled header bands use a calm window-matched translucent frost behind lifted
+glass toolbar pills so scrolled content glows softly underneath without
+double-blurring; wide docked sidebars use a subdued window-backed frost derived
+from the sidebar surface tint (`frost` 4, opacity 86% to 78% across clarity)
+that keeps text at 4.5:1 or better over any wallpaper or window behind it.
+While actively pressed or dragged, sliders, switches, segmented toggle groups,
+tab indicators and the touch text loupe lift into a clear refractive optical
+lens with zero blur cost at rest.
 
-Static content inside an app stays opaque: page backgrounds, wide docked and
-floating sidebars ([Color](color.md)), cards and card lists, form lists,
-drag-and-drop preview pills, and modal dialogs. A question
+Static content inside an app stays opaque: page backgrounds, cards and card
+lists, form lists, drag-and-drop preview pills, and modal dialogs. A question
 asked on an app's behalf, such as whether it may use the camera or share the
 screen, belongs to that app and stays opaque as its dialogs are. The password
 asked for a system task belongs to the shell and stays on glass over the dimmed
@@ -97,13 +102,13 @@ any backdrop.
 
 Meridian casts only shadows that fall straight down, blurred, in black. Surface
 shadows are off by default and can be enabled in Settings. When enabled in an
-app, overlays and what floats over a page cast them: a dialog the dialogs'
-shadow; a menu, a popover, a tooltip, a toast, a pill or bar over a page and a
-floating sidebar docked beside it the bars'; and a sidebar floating over a
-narrow window the cards'. When Floating Panels is off, a docked sidebar sits
-flush against the window edge separated from the page by a 1 px hairline
-divider without a drop shadow, and still casts the cards' shadow when shown
-over a narrow window. The shell's glass casts the rest:
+app, overlays and what floats over a page cast them: a dialog casts the
+dialogs' shadow; a menu, a popover, a tooltip, a toast, a sidebar search pill,
+or a floating pill or bar over a page casts the bars' shadow; and a narrow
+slide-over drawer over a page casts the cards' shadow. A wide docked sidebar,
+list panel, or info sidebar sits flush against the window edge separated from
+the page by a 1 px hairline divider without a drop shadow. The shell's glass
+casts the rest:
 
 {{#include values.txt:shadows}}
 

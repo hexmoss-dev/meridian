@@ -101,6 +101,7 @@ pub struct Body<M> {
     pub(super) over: Vec<View<M>>,
     pub(super) list_leading: Vec<View<M>>,
     pub(super) list_title: Option<String>,
+    pub(super) sidebar_search: Option<View<M>>,
     pub(super) actions: Vec<View<M>>,
     pub(super) keys: Option<Keys<M>>,
     pub(super) shortcuts: Vec<(String, M)>,
@@ -137,6 +138,7 @@ impl<M> Body<M> {
             over: Vec::new(),
             list_leading: Vec::new(),
             list_title: None,
+            sidebar_search: None,
             actions: Vec::new(),
             keys: None,
             shortcuts: Vec::new(),
@@ -330,6 +332,13 @@ impl<M> Body<M> {
     /// layouts.
     pub fn list_title(mut self, title: impl Into<String>) -> Self {
         self.list_title = Some(title.into());
+        self
+    }
+
+    /// Pins `search` in a lifted capsule at the top of the leading sidebar or
+    /// list panel, with sidebar items scrolling cleanly underneath it.
+    pub fn sidebar_search(mut self, search: impl IntoView<M>) -> Self {
+        self.sidebar_search = Some(search.into());
         self
     }
 

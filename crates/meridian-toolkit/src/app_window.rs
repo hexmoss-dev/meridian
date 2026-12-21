@@ -1,8 +1,8 @@
-//! What every app's main window is: a panel floating inset at its side
-//! when it has a sidebar or a list, and one at its other side for details
-//! of what the page shows, its page under a toolbar on the window's ground,
-//! the window's own buttons, a window menu with the app's keyboard
-//! shortcuts and its about dialog, and the keys that close it.
+//! What every app's main window is: a panel docked at its side when it has a
+//! sidebar or a list, and one at its other side for details of what the page
+//! shows, its page under a toolbar on the window's ground, the window's own
+//! buttons, a window menu with the app's keyboard shortcuts and its about
+//! dialog, and the keys that close it.
 
 mod body;
 mod chrome;
@@ -180,7 +180,8 @@ pub struct AppWindow {
     info_hidden: bool,
     info_out: bool,
     info_toggled: bool,
-    info_visible: Cell<bool>,
+    info_hidden_default: Cell<bool>,
+    info_controlled: Cell<Option<bool>>,
     has_sidebar: Cell<bool>,
     has_list: Cell<bool>,
     has_info: Cell<bool>,
@@ -189,7 +190,6 @@ pub struct AppWindow {
     sidebar_bounds: Cell<Option<(f32, f32)>>,
     info_bounds: Cell<Option<(f32, f32)>>,
     inset: Cell<f32>,
-    floating_sidebar: Cell<bool>,
     bottom_clearance: Cell<f32>,
     shown: Option<Shown>,
     scale: f32,
@@ -419,7 +419,8 @@ impl AppWindow {
             info_hidden: false,
             info_out: false,
             info_toggled: false,
-            info_visible: Cell::new(false),
+            info_hidden_default: Cell::new(false),
+            info_controlled: Cell::new(None),
             has_sidebar: Cell::new(false),
             has_list: Cell::new(false),
             has_info: Cell::new(false),
@@ -428,7 +429,6 @@ impl AppWindow {
             sidebar_bounds: Cell::new(None),
             info_bounds: Cell::new(None),
             inset: Cell::new(INSET),
-            floating_sidebar: Cell::new(true),
             bottom_clearance: Cell::new(0.0),
             shown: None,
             scale: 1.0,
@@ -504,10 +504,6 @@ impl AppWindow {
         self.fixed_size.set(fixed);
     }
 
-    pub(crate) fn set_floating_sidebar(&self, floating: bool) {
-        self.floating_sidebar.set(floating);
-    }
-
     pub(crate) fn geometry(&self) -> Option<WindowGeometry> {
         let (width, height) = self.width.zip(self.height)?;
         Some(WindowGeometry {
@@ -522,12 +518,10 @@ impl AppWindow {
     pub(crate) fn facts(&self) -> crate::app::WindowFacts {
         let narrow = self.narrow();
         let info_docked = self.info_docks();
-        let info_open = if self.has_info.get() {
-            self.info_visible.get()
-        } else if info_docked {
-            !self.info_hidden
-        } else {
-            self.info_out
+        let info_open = match self.info_controlled.get() {
+            Some(open) => open,
+            None if info_docked => !self.docked_info_hidden(),
+            None => self.info_out,
         };
         let sidebar_open = match self.sidebar_controlled.get() {
             Some(open) => open,
@@ -603,68 +597,40 @@ impl AppWindow {
         self.bottom_clearance.set(0.0);
         self.fixed_size.set(options.is_fixed_size());
         let width = self.width.unwrap_or(options.size.0 as f32);
-        let Body {
-            mut panel,
-            mut page,
-            menu,
-            menu_footer,
-            mut over,
-            list_leading,
-            list_title,
-            actions,
-            keys,
-            shortcuts,
-            documented_shortcuts,
-            shortcut_sections,
-            info,
-            info_label,
-            sidebar_width,
-            info_width,
-            sidebar_hidden_default,
-            sidebar_open,
-            info_hidden_default,
-            info_open,
-            close: asked_first,
-            taken_back,
-            default_shortcuts,
-            window_title,
-            window_menu,
-            toast_bottom,
-            window_change: _,
-        } = body;
-        if let Some(title) = window_title {
+        let mut body = body;
+        if let Some(title) = body.window_title.take() {
             options.title = title;
         }
         self.record_body_shortcuts(
-            default_shortcuts,
-            shortcut_sections,
-            &shortcuts,
-            documented_shortcuts,
+            body.default_shortcuts,
+            body.shortcut_sections.take(),
+            &body.shortcuts,
+            std::mem::take(&mut body.documented_shortcuts),
         );
-        collect_page_overlays(&mut page, &mut panel, &mut over);
-        let close = asked_first.map_or(close, Sink::Tell);
+        collect_page_overlays(&mut body.page, &mut body.panel, &mut body.over);
+        let close = body.close.take().map_or(close, Sink::Tell);
         let (controlled_sidebar, sidebar_toggle, sidebar_away) = resolve_panel_controls(
-            sidebar_open,
+            body.sidebar_open.take(),
             &told,
             AppWindowMessage::Sidebar,
             AppWindowMessage::SidebarAway,
         );
         let (controlled_info, info_toggle, info_away) = resolve_panel_controls(
-            info_open,
+            body.info_open.take(),
             &told,
             AppWindowMessage::Info,
             AppWindowMessage::InfoAway,
         );
         let rooms = self.record_panel_rooms(
             width,
-            panel.as_ref(),
+            body.panel.as_ref(),
             PanelConfig {
-                has_info: info.is_some(),
-                sidebar_width,
-                info_width,
-                sidebar_hidden_default,
+                has_info: body.info.is_some(),
+                sidebar_width: body.sidebar_width,
+                info_width: body.info_width,
+                sidebar_hidden_default: body.sidebar_hidden_default,
                 controlled_sidebar,
-                info_hidden_default,
+                info_hidden_default: body.info_hidden_default,
                 controlled_info,
             },
         );
@@ -675,30 +641,44 @@ impl AppWindow {
             sidebar_toggle: sidebar_toggle.clone(),
             sidebar_away,
             info_toggle: info_toggle.clone(),
-            menu: RefCell::new(menu),
-            menu_footer: RefCell::new(menu_footer),
-            leading: RefCell::new(list_leading),
-            panel_title: RefCell::new(list_title),
-            actions: RefCell::new(actions),
+            menu: RefCell::new(std::mem::take(&mut body.menu)),
+            menu_footer: RefCell::new(std::mem::take(&mut body.menu_footer)),
+            leading: RefCell::new(std::mem::take(&mut body.list_leading)),
+            panel_title: RefCell::new(body.list_title.take()),
+            sidebar_search: RefCell::new(body.sidebar_search.take()),
+            actions: RefCell::new(std::mem::take(&mut body.actions)),
             end_on_info: rooms.right > 0.0,
-            sidebars: self.sidebar_visibility(panel.as_ref(), &rooms),
-            info_label,
-            show_window_menu: window_menu,
+            sidebars: self.sidebar_visibility(body.panel.as_ref(), &rooms),
+            info_label: body.info_label.take(),
+            show_window_menu: body.window_menu,
         };
-        let shown = self.compose_body(&chrome, panel, page, info, &rooms, info_away);
+        let shown = self.compose_body(
+            &chrome,
+            body.panel.take(),
+            body.page.take(),
+            body.info.take(),
+            &rooms,
+            info_away,
+        );
         let dialog = self.dialog(&told);
-        let active_toast = self.active_toast(&told, toast_bottom);
+        let active_toast = self.active_toast(&told, body.toast_bottom);
+        let over = std::mem::take(&mut body.over);
         let root =
             told.attach_sized(crate::overlay![shown, ..over, ..active_toast, ..dialog].into());
         let bindings = WindowBindings {
-            shortcuts,
-            default_shortcuts,
+            shortcuts: std::mem::take(&mut body.shortcuts),
+            default_shortcuts: body.default_shortcuts,
             sidebar_toggle,
             info_toggle,
-            keys,
+            keys: body.keys.take(),
         };
         let root = self.attach_window_shortcuts(root, bindings, &told, &close);
-        bind_window_surface(window_keyed(key, options, root), close, told, taken_back)
+        bind_window_surface(
+            window_keyed(key, options, root),
+            close,
+            told,
+            body.taken_back.take(),
+        )
     }
 
     fn record_panel_rooms<M>(
@@ -716,6 +696,8 @@ impl AppWindow {
         self.sidebar_hidden_default
             .set(config.sidebar_hidden_default);
         self.sidebar_controlled.set(config.controlled_sidebar);
+        self.info_hidden_default.set(config.info_hidden_default);
+        self.info_controlled.set(config.controlled_info);
         self.rooms(
             width,
             config.sidebar_hidden_default,

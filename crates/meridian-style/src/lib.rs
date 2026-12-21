@@ -232,11 +232,9 @@ pub struct Choices {
     /// Whether parts are glass, where the compositor draws it.
     pub glass: bool,
     /// Whether toolkit apps draw glass on floating controls, scrolled headers,
-    /// drawers, popovers, and interactive drag lenses while `glass` is on.
+    /// wide sidebars, drawers, popovers, and interactive drag lenses while
+    /// `glass` is on.
     pub glass_apps: bool,
-    /// Whether wide app sidebars blur what lies behind the window while both
-    /// `glass` and `glass_apps` are on.
-    pub glass_sidebar: bool,
     /// Whether it is an app's: shell glass is off, with what floats over its
     /// pages in its sidebar's shade when glass is disabled.
     pub app: bool,
@@ -269,9 +267,6 @@ pub struct Choices {
     pub density: Density,
     /// Whether submenus slide in inside the same menu card instead of cascading.
     pub inline_submenus: bool,
-    /// Whether sidebars float inset from window edges (`true`) or dock flush
-    /// full-height against the window edge (`false`).
-    pub floating_sidebar: bool,
     /// Whether window titlebar buttons use red, yellow, and green fills
     /// (`true`) or neutral circles (`false`).
     pub colored_window_buttons: bool,
@@ -303,7 +298,6 @@ impl Choices {
             simple_corners: false,
             density: Density::Default,
             inline_submenus: false,
-            floating_sidebar: true,
             colored_window_buttons: true,
             ..self
         }
@@ -317,7 +311,6 @@ impl Default for Choices {
             accent: meridian_accent::NAMED[0].color,
             glass: true,
             glass_apps: false,
-            glass_sidebar: false,
             app: false,
             glass_tint: meridian_accent::glass_tint(0.5),
             surface_tint: meridian_accent::surface_tint(0.5),
@@ -330,7 +323,6 @@ impl Default for Choices {
             shadows: false,
             density: Density::Default,
             inline_submenus: false,
-            floating_sidebar: true,
             colored_window_buttons: true,
         }
     }
@@ -714,14 +706,10 @@ pub struct Style {
     pub density: Density,
     /// Whether submenus slide in inside the same menu card instead of cascading.
     pub inline_submenus: bool,
-    /// Whether sidebars float inset from window edges (`true`) or dock flush
-    /// full-height against the window edge (`false`).
-    pub floating_sidebar: bool,
     /// Whether window titlebar buttons use red, yellow, and green fills
     /// (`true`) or neutral circles (`false`).
     pub colored_window_buttons: bool,
     glass_apps: bool,
-    glass_sidebar: bool,
     glass_clarity: f32,
     glass_tint: f32,
 }
@@ -787,7 +775,6 @@ impl Style {
             scheme,
             glass: choices.glass && !choices.app,
             glass_apps: app_glass,
-            glass_sidebar: app_glass && choices.glass_sidebar,
             floating: surface(if choices.app { sidebar } else { overlay }),
             card: surface(raised),
             dialog: surface(ground),
@@ -836,7 +823,6 @@ impl Style {
             shadows_enabled: choices.shadows,
             density: choices.density,
             inline_submenus: choices.inline_submenus,
-            floating_sidebar: choices.floating_sidebar,
             colored_window_buttons: choices.colored_window_buttons,
         }
     }
@@ -985,16 +971,11 @@ impl Style {
     }
 
     /// Whether glass is enabled inside toolkit apps (floating controls,
-    /// scrolled headers, drawers, popovers, and interactive drag lenses).
+    /// scrolled headers, wide sidebars, drawers, popovers, and interactive
+    /// drag lenses).
     #[must_use]
     pub const fn app_glass(&self) -> bool {
         self.glass_apps
-    }
-
-    /// Whether wide app sidebars blur what lies behind the window.
-    #[must_use]
-    pub const fn sidebar_glass(&self) -> bool {
-        self.glass_sidebar
     }
 
     /// Frosted glass tokens for floating controls, capsules, menus, popovers,
@@ -1037,6 +1018,23 @@ impl Style {
             frost: 3,
             dark_content: light,
             fill: alpha(base, opacity),
+            foreground: if light { rgb(0x101216, 1.0) } else { WHITE },
+            depth: None,
+            accent: alpha(self.accent.background, 0.75),
+            destructive: alpha(self.destructive.background, 0.75),
+        }
+    }
+
+    /// Subdued behind-window frosted glass tokens for wide docked app sidebars,
+    /// list panels, and info sidebars when app glass is enabled.
+    #[must_use]
+    pub fn app_sidebar_glass(&self) -> Glass {
+        let light = self.scheme == Scheme::Light;
+        let opacity = 0.86 - 0.08 * self.glass_clarity;
+        Glass {
+            frost: 4,
+            dark_content: light,
+            fill: alpha(self.sidebar.background, opacity),
             foreground: if light { rgb(0x101216, 1.0) } else { WHITE },
             depth: None,
             accent: alpha(self.accent.background, 0.75),
@@ -1520,14 +1518,13 @@ mod tests {
     }
 
     #[test]
-    fn app_and_sidebar_glass_gate_on_master_glass_and_expose_lens_tokens() {
+    fn app_glass_gates_on_master_glass_and_exposes_lens_tokens() {
         let app_default = Style::new(Choices {
             app: true,
             ..Choices::default()
         });
         assert!(!app_default.glass);
         assert!(!app_default.app_glass());
-        assert!(!app_default.sidebar_glass());
 
         let app_glass_on = Style::new(Choices {
             app: true,
@@ -1536,36 +1533,15 @@ mod tests {
         });
         assert!(!app_glass_on.glass);
         assert!(app_glass_on.app_glass());
-        assert!(!app_glass_on.sidebar_glass());
-
-        let with_sidebar = Style::new(Choices {
-            app: true,
-            glass_apps: true,
-            glass_sidebar: true,
-            ..Choices::default()
-        });
-        assert!(with_sidebar.app_glass());
-        assert!(with_sidebar.sidebar_glass());
-
-        let app_glass_off = Style::new(Choices {
-            app: true,
-            glass_apps: false,
-            glass_sidebar: true,
-            ..Choices::default()
-        });
-        assert!(!app_glass_off.app_glass());
-        assert!(!app_glass_off.sidebar_glass());
 
         let master_off = Style::new(Choices {
             app: true,
             glass: false,
             glass_apps: true,
-            glass_sidebar: true,
             ..Choices::default()
         });
         assert!(!master_off.glass);
         assert!(!master_off.app_glass());
-        assert!(!master_off.sidebar_glass());
 
         let light_lens = app_default.lens();
         assert_eq!(light_lens.frost, 0);
@@ -1581,18 +1557,16 @@ mod tests {
     }
 
     #[test]
-    fn shell_style_never_enables_app_or_sidebar_glass_even_when_glass_apps_on() {
+    fn shell_style_never_enables_app_glass_even_when_glass_apps_on() {
         assert!(!Choices::default().glass_apps);
         let shell = Style::new(Choices {
             app: false,
             glass: true,
             glass_apps: true,
-            glass_sidebar: true,
             ..Choices::default()
         });
         assert!(shell.glass);
         assert!(!shell.app_glass());
-        assert!(!shell.sidebar_glass());
     }
 
     fn composite_over(fg: Color, bg: Color) -> Color {
@@ -1685,6 +1659,53 @@ mod tests {
                         contrast_ratio(header.foreground, header_bg)
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn app_sidebar_glass_keeps_aa_contrast_over_extreme_backdrops() {
+        let assert_contrast = |scheme: Scheme, clarity: f32, surface_tint: f32| {
+            let style = Style::new(Choices {
+                scheme,
+                app: true,
+                glass_apps: true,
+                glass_clarity: clarity,
+                surface_tint,
+                ..Choices::default()
+            });
+            let sidebar = style.app_sidebar_glass();
+            assert_eq!(sidebar.frost, 4);
+            assert_eq!(sidebar.dark_content, scheme == Scheme::Light);
+            assert_eq!(sidebar.depth, None);
+            assert_eq!(sidebar.accent, alpha(style.accent.background, 0.75));
+            assert_eq!(
+                sidebar.destructive,
+                alpha(style.destructive.background, 0.75)
+            );
+            assert!((0.78..=0.86).contains(&sidebar.fill[3]));
+            assert!((sidebar.fill[3] - (0.86 - 0.08 * clarity)).abs() < 1e-6);
+            for backdrop in [WHITE, [0.0, 0.0, 0.0, 1.0]] {
+                let composited = composite_over(sidebar.fill, backdrop);
+                assert!(
+                    contrast_ratio(sidebar.foreground, composited) >= 4.5,
+                    "{scheme:?} cl={clarity} tint={surface_tint} over {backdrop:?}: contrast {}",
+                    contrast_ratio(sidebar.foreground, composited)
+                );
+            }
+            sidebar.fill[3]
+        };
+        let tints = [
+            0.0,
+            meridian_accent::surface_tint(0.5),
+            meridian_accent::surface_tint(1.0),
+        ];
+        for scheme in [Scheme::Dark, Scheme::Light] {
+            let mut prev_alpha = 1.0_f32;
+            for clarity in [0.0_f32, 0.5, 1.0] {
+                let alpha_at = tints.map(|tint| assert_contrast(scheme, clarity, tint))[0];
+                assert!(alpha_at < prev_alpha);
+                prev_alpha = alpha_at;
             }
         }
     }

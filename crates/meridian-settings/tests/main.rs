@@ -443,7 +443,7 @@ fn displays(settings: &Settings) -> meridian_config::groups::Displays {
 #[test]
 fn a_row_searched_for_opens_its_page_scrolled_to_it() {
     let settings = Settings::standard().at(Page::Sound);
-    // Typed with nothing else taking it, the text opens the hidden search
+    // Typed with nothing else taking it, the text focuses the sidebar search
     // field and goes into it.
     let compositor = settings.session.compositor();
     compositor.type_text("night light");
@@ -466,79 +466,57 @@ fn searching(settings: &Settings) -> bool {
 }
 
 #[test]
-fn the_search_field_shows_on_ctrl_f_and_goes_on_escape() {
+fn the_search_field_is_always_visible_focuses_on_ctrl_f_and_clears_on_escape() {
     let settings = Settings::standard();
-    assert!(!searching(&settings));
+    wait_until("the search field", || searching(&settings));
     let compositor = settings.session.compositor();
     compositor.chord(&["Control_L", "f"]);
-    wait_until("the search field", || searching(&settings));
-    compositor.tap("Escape");
-    wait_until("the search field gone", || !searching(&settings));
-}
-
-#[test]
-fn the_page_list_pulled_down_past_its_top_shows_the_search_field() {
-    let settings = Settings::standard();
-    let compositor = settings.session.compositor();
-    compositor.request(meridian_testing::Request::Fake(
-        meridian_testing::Fake::Touchscreen(true),
-    ));
-    let (x, y) = settings.view(&[], Role::PageTab, "Displays").middle();
-    compositor.touch_drag(&[((x, y), (x, y + 20))], false);
+    compositor.type_text("night light");
     compositor.settle();
-    assert!(!searching(&settings), "shown by a short pull");
-    compositor.touch_drag(&[((x, y), (x, y + 120))], false);
-    wait_until("the search field", || searching(&settings));
+    settings.view(&[], Role::PageTab, "Night Light");
+    assert!(
+        !settings
+            .access()
+            .views(APPLICATION)
+            .iter()
+            .any(|view| view.role == Role::PageTab as u32 && view.name == "About")
+    );
+    compositor.tap("Escape");
+    compositor.settle();
+    settings.view(&[], Role::PageTab, "About");
+    assert!(searching(&settings));
 }
 
-const PORTAL: &str = "org.freedesktop.portal.Desktop";
-const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
-const PORTAL_SETTINGS: &str = "org.freedesktop.portal.Settings";
-const PORTAL_SETTINGS_XML: &str = r#"<node><interface name="org.freedesktop.portal.Settings">
-  <method name="ReadOne">
-    <arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="v" direction="out"/>
-  </method>
-  <signal name="SettingChanged"><arg type="s"/><arg type="s"/><arg type="v"/></signal>
-</interface></node>"#;
-
 #[test]
-fn the_window_s_buttons_are_those_the_settings_portal_tells_of() {
+fn the_window_s_buttons_follow_the_session_button_layout() {
     // Where the close button sits at the end of the page's toolbar, after
-    // the window menu's button, and the share of the window's color its
-    // gray circle is drawn in, which the menu's dots are not.
-    const CLOSE: (std::ops::Range<i32>, std::ops::Range<i32>) = (928..943, 19..34);
-    const WM: &str = "org.gnome.desktop.wm.preferences";
-    let mut portal = None;
-    let settings = Settings::prepared(Session::builder().size(1600, 900), |session| {
-        portal = Some(
-            Service::builder(PORTAL)
-                .object(PORTAL_PATH, PORTAL_SETTINGS_XML, |call| {
-                    let asked = call.args::<(String, String)>();
-                    assert_eq!(asked, (WM.to_owned(), "button-layout".to_owned()));
-                    Ok(Reply::with((value(":"),)))
-                })
-                .start(session.session_bus().address()),
-        );
-    });
-    let portal = portal.expect("portal service");
+    // the window menu's button, and its red close dot when colored window
+    // buttons are active.
+    const CLOSE: (std::ops::Range<i32>, std::ops::Range<i32>) = (924..940, 18..34);
+    let settings = Settings::start(
+        Session::builder()
+            .size(1600, 900)
+            .config::<groups::Windows>(|windows| ":".clone_into(&mut windows.button_layout)),
+    );
     let close_shows = || {
         let shot = settings.session.compositor().screenshot();
         CLOSE
             .0
             .flat_map(|x| CLOSE.1.map(move |y| (x, y)))
-            .filter(|&(x, y)| (600..690).contains(&brightness(shot.pixel(x, y))))
+            .filter(|&(x, y)| {
+                let [r, g, b] = shot.pixel(x, y);
+                r > 200 && g < 130 && b < 130
+            })
             .count()
             > 60
     };
-    wait_until("the close button gone as the portal leaves it out", || {
-        !close_shows()
-    });
-    portal.emit(
-        PORTAL_PATH,
-        PORTAL_SETTINGS,
-        "SettingChanged",
-        &(WM, "button-layout", value("appmenu:close")),
+    wait_until(
+        "the close button gone when button_layout leaves it out",
+        || !close_shows(),
     );
+    (settings.session.config())
+        .update::<groups::Windows>(|windows| "appmenu:close".clone_into(&mut windows.button_layout))
+        .unwrap();
     wait_until("the close button", close_shows);
 }
 

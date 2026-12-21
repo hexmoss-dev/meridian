@@ -51,16 +51,16 @@ fn the_mark_is_drawn_the_same_in_the_light_style_and_the_dark() {
     compositor.move_window(window, 0, 0);
     let shows = |gap: [u8; 3]| {
         let image = compositor.screenshot();
-        near(image.pixel(NEAR.0, NEAR.1), [94, 100, 106])
-            && near(image.pixel(FAR.0, FAR.1), [143, 147, 151])
+        near(image.pixel(NEAR.0, NEAR.1), [78, 84, 91])
+            && near(image.pixel(FAR.0, FAR.1), [152, 157, 162])
             && near(image.pixel(GAP.0, GAP.1), gap)
     };
-    wait_until("the arches on the light page", || shows([244, 248, 248]));
+    wait_until("the arches on the light page", || shows([232, 243, 243]));
     (session.config())
         .update(|appearance: &mut meridian_config::groups::Appearance| {
             appearance.style = meridian_config::groups::Style::Dark;
         })
         .unwrap();
-    wait_until("the same arches on the dark page", || shows([19, 24, 24]));
+    wait_until("the same arches on the dark page", || shows([19, 30, 30]));
     std::fs::remove_dir_all(&installed).unwrap();
 }

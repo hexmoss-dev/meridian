@@ -826,15 +826,17 @@ fn glass_builders_forward_clear_lens_at_edge_and_behind_window_to_canvas_edits()
     assert_eq!(dark_lens.frost, 0);
     assert_eq!(dark_lens.contrast, Contrast::Dark);
 
-    let docked = glass_node(empty().glass(Glass::for_sidebar(&dark, Tier::Card, [true; 4])));
-    assert_eq!(docked.frost, dark.glass(Tier::Card).frost);
-    assert_eq!(docked.contrast, Contrast::Dark);
+    let docked = glass_node(empty().glass(Glass::for_sidebar(&dark)));
+    assert_eq!(docked.frost, dark.app_sidebar_glass().frost);
+    assert_eq!(docked.contrast, Contrast::None);
     assert_eq!(docked.at_edge, [true; 4]);
     assert!(docked.behind_window);
 
     let floating = glass_node(
         empty().glass(
-            Glass::for_sidebar(&light, Tier::Card, [false; 4])
+            Glass::for_tier(&light, Tier::Card)
+                .at_edge([false; 4])
+                .behind_window(true)
                 .opacity(0.85)
                 .fade(6.0),
         ),
@@ -858,7 +860,11 @@ fn rounded_clipped_glass_casts_glass_outside_cut_group_without_shadow() {
     let floating: View<()> = crate::column![label("Sidebar").key(1)]
         .radius(12.0)
         .clip()
-        .glass(Glass::for_sidebar(&style, Tier::Bar, [false; 4]))
+        .glass(
+            Glass::for_tier(&style, Tier::Bar)
+                .at_edge([false; 4])
+                .behind_window(true),
+        )
         .background([0.1, 0.1, 0.1, 0.2])
         .into();
     let mut canvas = Canvas::new(floating);
@@ -895,7 +901,7 @@ fn rounded_clipped_glass_casts_glass_outside_cut_group_without_shadow() {
     // Square clipped glass (docked sidebar) needs no separate cut group.
     let docked: View<()> = crate::column![label("Docked").key(1)]
         .clip()
-        .glass(Glass::for_sidebar(&style, Tier::Bar, [true; 4]))
+        .glass(Glass::for_sidebar(&style))
         .background([0.1, 0.1, 0.1, 0.2])
         .into();
     let mut docked_canvas = Canvas::new(docked);

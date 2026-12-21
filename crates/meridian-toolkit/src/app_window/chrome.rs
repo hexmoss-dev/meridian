@@ -26,6 +26,7 @@ pub(super) struct Chrome<'a, M> {
     pub(super) menu_footer: RefCell<Vec<MenuItem<M>>>,
     pub(super) leading: RefCell<Vec<View<M>>>,
     pub(super) panel_title: RefCell<Option<String>>,
+    pub(super) sidebar_search: RefCell<Option<View<M>>>,
     pub(super) actions: RefCell<Vec<View<M>>>,
     pub(super) end_on_info: bool,
     pub(super) sidebars: (Option<bool>, Option<bool>),
@@ -140,7 +141,6 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             self.overlay_page_body(
                 page,
                 toolbar.bar,
-                toolbar.top_veil,
                 toolbar.clearance,
                 toolbar.key,
                 bottom_overlay,
@@ -196,7 +196,6 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         &self,
         page: Page<M>,
         bar: Option<View<M>>,
-        top_veil: Option<View<M>>,
         bar_clearance: f32,
         toolbar_key: String,
         bottom_overlay: Option<View<M>>,
@@ -253,17 +252,49 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             };
             (add_vertical_margin(stacked, top, below), sticky_over)
         };
-        crate::overlay![
-            body.expand(),
-            ..top_veil,
-            ..pinned_over,
-            ..bar,
-            ..bottom_overlay
-        ]
-        .expand()
-        .clip()
-        .background(background)
-        .into()
+        crate::overlay![body.expand(), ..pinned_over, ..bar, ..bottom_overlay]
+            .expand()
+            .clip()
+            .background(background)
+            .into()
+    }
+
+    #[track_caller]
+    fn compose_sidebar_search(
+        &self,
+        mut content: View<M>,
+        search: View<M>,
+        top_inset: f32,
+        on_sidebar: bool,
+    ) -> View<M> {
+        let side_inset = self.window.inset().max(crate::preferences::SIDEBAR_SIDES);
+        let fade_height = top_inset + navigation::capsule_height();
+        let clearance = fade_height + super::TOOLBAR_SPACING;
+        self.window.note_toolbar_key(SIDEBAR_SEARCH_SCROLL_KEY);
+        content = apply_sidebar_search_clearance(content, clearance);
+        let body = self.told.attach_scrolled_past_top(
+            crate::overlay![content.expand()]
+                .expand()
+                .key("sidebar-search-body")
+                .into(),
+            SIDEBAR_SEARCH_SCROLL_KEY.to_owned(),
+        );
+        let fade = self
+            .window
+            .page_scrolled(SIDEBAR_SEARCH_SCROLL_KEY)
+            .then(|| sidebar_search_fade(top_inset, fade_height, on_sidebar));
+        let pill = sidebar_search_pill(search)
+            .align(Align::Fill, Align::Start)
+            .margin(Insets {
+                top: top_inset,
+                right: side_inset,
+                bottom: 0.0,
+                left: side_inset,
+            });
+        crate::overlay![body, ..fade, pill]
+            .expand()
+            .key("sidebar-search-area")
+            .into()
     }
 
     #[track_caller]
@@ -271,36 +302,38 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         &self,
         top: Option<View<M>>,
         mut content: View<M>,
+        search: Option<View<M>>,
         width: f32,
         floating: bool,
         start: bool,
     ) -> View<M> {
         let window_inset = self.window.inset();
-        let floating_sidebar = self.window.floating_sidebar();
-        let scroll_corner = if floating_sidebar {
-            crate::view::CornerClearance::Panel
-        } else if start {
+        let scroll_corner = if start {
             crate::view::CornerClearance::None
         } else {
             crate::view::CornerClearance::Scaled(meridian_style::WINDOW_RADIUS)
         };
-        clear_panel_scroll_corners(&mut content, top.is_none(), true, scroll_corner);
-        let content = if top.is_some() {
+        clear_panel_scroll_corners(
+            &mut content,
+            top.is_none() && search.is_none(),
+            true,
+            scroll_corner,
+        );
+        let content = if let Some(search) = search {
+            let top_inset = if top.is_some() {
+                super::TOOLBAR_SPACING
+            } else {
+                window_inset
+            };
+            self.compose_sidebar_search(content, search, top_inset, true)
+        } else if top.is_some() {
             content
         } else {
-            let top_pad = if floating_sidebar {
-                PANEL_TOP
-            } else {
-                PANEL_TOP + window_inset
-            };
-            apply_panel_top_pad(content, top_pad)
+            apply_panel_top_pad(content, PANEL_TOP + window_inset)
         };
-        let panel = build_panel_box(top, content, width, start, window_inset, floating_sidebar);
-        let margin = panel_margin(start, window_inset, floating_sidebar);
-        panel
-            .styled(move |look, style| style_panel(look, style, floating, floating_sidebar, start))
+        build_panel_box(top, content, width, floating, start)
+            .styled(move |look, style| style_panel(look, style, floating, start))
             .input_region()
-            .margin(margin)
             .align(if start { Align::Start } else { Align::End }, Align::Fill)
     }
 
@@ -317,14 +350,14 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         let docked = left_room > 0.0;
         let away = self.sidebar_away.clone();
         let top = self.panel_top();
+        let search = self.sidebar_search.take();
         let rows = if narrow {
             away.clone().attach_picked(sidebar)
         } else {
             sidebar
         };
-        let panel_inset = self.window.panel_inset();
-        let panel = self.panel_of(top, rows, width, narrow, true);
-        let panel = slid(panel, docked || out, -(width + panel_inset));
+        let panel = self.panel_of(top, rows, search, width, narrow, true);
+        let panel = slid(panel, docked || out, -width);
         let panel = if out {
             let panel = away.clone().attach_shortcut(panel, "Escape");
             let panel = away.clone().attach_shortcut(panel, SIDEBAR_KEY);
@@ -367,6 +400,63 @@ impl<M: Clone + 'static> Chrome<'_, M> {
     }
 
     #[track_caller]
+    fn narrow_list_page(
+        &self,
+        list: View<M>,
+        search: Option<View<M>>,
+        has_detail: bool,
+        detail: Option<View<M>>,
+        back: M,
+    ) -> View<M> {
+        let overflow_key = format!(
+            "\0list:{}",
+            self.panel_title.borrow().as_deref().unwrap_or_default()
+        );
+        let first: View<M> = if let Some(search) = search {
+            let top_bar = self.narrow_list_top(false, true, overflow_key);
+            let body = self.compose_sidebar_search(list, search, super::TOOLBAR_SPACING, false);
+            crate::column![top_bar, body]
+                .background(paint::WINDOW)
+                .key("list")
+                .into()
+        } else {
+            let mut list = list;
+            let scrolled = apply_narrow_list_scroll(
+                &mut list,
+                self.window.toolbar_height(),
+                &self.told,
+                overflow_key.clone(),
+            );
+            let top_bar = self.narrow_list_top(scrolled, scrolled, overflow_key);
+            if scrolled {
+                crate::overlay![list.expand(), top_bar]
+                    .background(paint::WINDOW)
+                    .key("list")
+                    .into()
+            } else {
+                crate::column![top_bar, list.expand()]
+                    .background(paint::WINDOW)
+                    .key("list")
+                    .into()
+            }
+        };
+        let first = if has_detail {
+            first.enabled(false).hidden_from_access()
+        } else {
+            first
+        };
+        let mut pages = vec![first];
+        if let Some(detail) = detail {
+            pages.push(detail);
+        }
+        let shown = usize::from(has_detail);
+        crate::carousel(Axis::Across, pages)
+            .page(shown)
+            .on_page_changed(move |_| back.clone())
+            .into()
+    }
+
+    #[track_caller]
     pub(super) fn with_list(
         &self,
         list: View<M>,
@@ -377,8 +467,8 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         left_room: f32,
     ) -> View<M> {
         let docked = !narrow && left_room > 0.0;
-        let panel_inset = self.window.panel_inset();
-        let (base, panel_content, top) = if narrow {
+        let search = self.sidebar_search.take();
+        let (base, panel_content, panel_search, top) = if narrow {
             let has_detail = page.is_some();
             // Build the visible detail page before the off-screen list header
             // so the visible page receives `menu` and `menu_footer`.
@@ -386,59 +476,18 @@ impl<M: Clone + 'static> Chrome<'_, M> {
                 self.page(page, true, Some(back.clone()), true, false)
                     .key("detail")
             });
-            let mut list = list;
-            let overflow_key = format!(
-                "\0list:{}",
-                self.panel_title.borrow().as_deref().unwrap_or_default()
-            );
-            let scrolled = apply_narrow_list_scroll(
-                &mut list,
-                self.window.toolbar_height(),
-                &self.told,
-                overflow_key.clone(),
-            );
-            let top_veil = (scrolled
-                && self.window.floating_sidebar()
-                && self.window.page_scrolled(&overflow_key))
-            .then(|| super::toolbar::top_scroll_veil(self.window.toolbar_height()));
-            let top_bar = self.narrow_list_top(scrolled, overflow_key);
-            let first: View<M> = if scrolled {
-                crate::overlay![list.expand(), ..top_veil, top_bar]
-                    .background(paint::WINDOW)
-                    .key("list")
-                    .into()
-            } else {
-                crate::column![top_bar, list.expand()]
-                    .background(paint::WINDOW)
-                    .key("list")
-                    .into()
-            };
-            let first = if has_detail {
-                first.enabled(false).hidden_from_access()
-            } else {
-                first
-            };
-            let mut pages = vec![first];
-            if let Some(detail) = detail {
-                pages.push(detail);
-            }
-            let shown = usize::from(has_detail);
-            let turned = back;
-            let carousel: View<M> = crate::carousel(Axis::Across, pages)
-                .page(shown)
-                .on_page_changed(move |_| turned.clone())
-                .into();
-            (carousel, empty(), None)
+            let carousel = self.narrow_list_page(list, search, has_detail, detail, back);
+            (carousel, empty(), None, None)
         } else {
             let top = self.panel_top();
             let detail = page.unwrap_or_else(|| Page::new(empty()));
             let page_key = detail.key;
             let detail = self.page(detail, !docked, None, true, false);
             let detail = crossfade_keyed_page(detail, page_key, "detail-stack");
-            (detail, list, top)
+            (detail, list, search, top)
         };
-        let panel = self.panel_of(top, panel_content, width, false, true);
-        let panel = slid(panel, docked, -(width + panel_inset));
+        let panel = self.panel_of(top, panel_content, panel_search, width, false, true);
+        let panel = slid(panel, docked, -width);
         crate::overlay![
             crate::overlay![base]
                 .margin(Insets {
@@ -502,11 +551,17 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         out: bool,
         away: Sink<M>,
     ) -> [View<M>; 2] {
-        let panel_inset = self.window.panel_inset();
-        let panel = self.panel_of(self.info_top(!docked, &away), info, width, !docked, false);
-        let panel = slid(panel, shown, width + panel_inset);
+        let panel = self.panel_of(
+            self.info_top(!docked, &away),
+            info,
+            None,
+            width,
+            !docked,
+            false,
+        );
+        let panel = slid(panel, shown, width);
         let panel = if shown {
-            panel.slide_fade_transition(SLIDE, width + panel_inset, 0.0)
+            panel.slide_fade_transition(SLIDE, width, 0.0)
         } else {
             panel
         };
@@ -656,18 +711,60 @@ fn apply_narrow_list_scroll<M: 'static>(
     true
 }
 
-fn apply_panel_top_pad<M>(mut content: View<M>, top_pad: f32) -> View<M> {
-    if content.layout.margin.top == 0.0
-        && let crate::view::Kind::Scroll(scroll) = &mut content.kind
-        && scroll.axis == Axis::Down
-    {
+fn is_flush_panel_wrapper<M>(view: &View<M>) -> bool {
+    view.layout.margin.top == 0.0
+        && view.look.fill.is_none()
+        && view.look.border.is_none()
+        && view.look.glass.is_none()
+        && view.look.box_shadow.is_none()
+        && view.styling.is_empty()
+}
+
+fn pad_top_scroll<M: 'static>(view: &mut View<M>, top_pad: f32) -> bool {
+    if view.layout.margin.top != 0.0 {
+        return false;
+    }
+    if let crate::view::Kind::Scroll(scroll) = &mut view.kind {
+        if scroll.axis != Axis::Down {
+            return false;
+        }
         scroll.content.layout.margin.top += top_pad;
         if let Some(alt) = &mut scroll.content.alternate {
             alt.layout.margin.top += top_pad;
         }
-        return content;
+        return true;
     }
-    add_vertical_margin(content, top_pad, 0.0)
+    if !is_flush_panel_wrapper(view) {
+        return false;
+    }
+    if view.wrap_kept(top_pad.to_bits(), |made, &bits| {
+        apply_panel_top_pad(made, f32::from_bits(bits))
+    }) || view.wrap_styled(top_pad, |made, &pad| apply_panel_top_pad(made, pad))
+    {
+        return true;
+    }
+    match &mut view.kind {
+        crate::view::Kind::Overlay(children) => {
+            let mut padded = false;
+            for child in children {
+                padded |= pad_top_scroll(child, top_pad);
+            }
+            padded
+        }
+        crate::view::Kind::Boxed(boxed) if boxed.axis == Axis::Down => boxed
+            .children
+            .first_mut()
+            .is_some_and(|first| pad_top_scroll(first, top_pad)),
+        _ => false,
+    }
+}
+
+fn apply_panel_top_pad<M: 'static>(mut content: View<M>, top_pad: f32) -> View<M> {
+    if pad_top_scroll(&mut content, top_pad) {
+        content
+    } else {
+        add_vertical_margin(content, top_pad, 0.0)
+    }
 }
 
 fn add_vertical_margin<M>(mut view: View<M>, top: f32, bottom: f32) -> View<M> {
@@ -680,12 +777,33 @@ fn add_vertical_margin<M>(mut view: View<M>, top: f32, bottom: f32) -> View<M> {
     view
 }
 
-fn clear_panel_scroll_corners<M>(
+#[derive(Clone, Copy, PartialEq)]
+struct PanelCornerClearance {
+    at_top: bool,
+    at_bottom: bool,
+    corner: crate::view::CornerClearance,
+}
+
+fn clear_panel_scroll_corners<M: 'static>(
     view: &mut View<M>,
     at_top: bool,
     at_bottom: bool,
     corner: crate::view::CornerClearance,
 ) {
+    let spec = PanelCornerClearance {
+        at_top,
+        at_bottom,
+        corner,
+    };
+    if view.wrap_kept(spec, |mut made, spec| {
+        clear_panel_scroll_corners(&mut made, spec.at_top, spec.at_bottom, spec.corner);
+        made
+    }) || view.wrap_styled(spec, |mut made, spec| {
+        clear_panel_scroll_corners(&mut made, spec.at_top, spec.at_bottom, spec.corner);
+        made
+    }) {
+        return;
+    }
     let is_panel_managed = |corner| {
         matches!(corner, crate::view::CornerClearance::Panel)
             || matches!(
@@ -727,27 +845,158 @@ fn clear_panel_scroll_corners<M>(
     }
 }
 
+const SIDEBAR_SEARCH_SCROLL_KEY: &str = "\0sidebar-search";
+// Top alpha of the soft scroll fade behind the sidebar search pill with app
+// glass enabled: stays translucent so the gradient remains a backdrop-band
+// slice coalescing with the search pill while hiding text slivers above it.
+const SIDEBAR_SEARCH_FADE_GLASS_ALPHA: f32 = 0.94;
+
+fn strip_search_surface<M>(view: &mut View<M>) {
+    if let Some(look) = view.look.get_mut() {
+        look.fill = None;
+        look.hovered = None;
+        look.pressed = None;
+        look.focused = None;
+        look.border = None;
+        look.box_shadow = None;
+        look.glass = None;
+        look.focus_within = false;
+        look.clip = false;
+    }
+    view.layout.least[1] = 0.0;
+}
+
+#[track_caller]
+fn sidebar_search_pill<M>(mut search: View<M>) -> View<M> {
+    let room = if matches!(search.kind, crate::view::Kind::Entry(_)) {
+        Insets::x(super::TITLE_SIDES)
+    } else {
+        Insets::default()
+    };
+    strip_search_surface(&mut search);
+    navigation::pill(
+        search.expand_width().align(Align::Fill, Align::Center),
+        room,
+    )
+    .expand_width()
+    .focus_within()
+    .input_region()
+    .key("sidebar-search")
+}
+
+fn apply_sidebar_search_clearance<M: 'static>(mut view: View<M>, clearance: f32) -> View<M> {
+    if prepare_sidebar_search_scroll(&mut view, clearance) {
+        view
+    } else {
+        add_vertical_margin(view, clearance, 0.0)
+    }
+}
+
+fn prepare_sidebar_search_scroll<M: 'static>(view: &mut View<M>, clearance: f32) -> bool {
+    if view.wrap_kept(clearance.to_bits(), |made, &bits| {
+        apply_sidebar_search_clearance(made, f32::from_bits(bits))
+    }) || view.wrap_styled(clearance, |made, &pad| {
+        apply_sidebar_search_clearance(made, pad)
+    }) {
+        return true;
+    }
+    match &mut view.kind {
+        crate::view::Kind::Scroll(scroll) if scroll.axis == Axis::Down => {
+            scroll.covered = scroll.covered.max(clearance);
+            scroll.full_bleed_top = true;
+            scroll.bar_ends.start = scroll.bar_ends.start.max(clearance);
+            scroll.bar_ends.start_corner = crate::view::CornerClearance::None;
+            scroll.content.layout.margin.top += clearance;
+            if let Some(alt) = &mut scroll.content.alternate {
+                alt.layout.margin.top += clearance;
+            }
+            true
+        }
+        crate::view::Kind::Overlay(children) => {
+            let mut found = false;
+            for child in children {
+                found |= prepare_sidebar_search_scroll(child, clearance);
+            }
+            found
+        }
+        crate::view::Kind::Boxed(boxed) if boxed.axis == Axis::Down => boxed
+            .children
+            .first_mut()
+            .is_some_and(|first| prepare_sidebar_search_scroll(first, clearance)),
+        _ => false,
+    }
+}
+
+#[track_caller]
+fn sidebar_search_fade<M: 'static>(top_inset: f32, fade_height: f32, on_sidebar: bool) -> View<M> {
+    let cap_height = top_inset.max(0.0);
+    let grad_height = (fade_height - cap_height).max(0.0);
+    crate::view::with_style(move |style| -> View<M> {
+        let ground = if on_sidebar {
+            style.sidebar.background
+        } else {
+            style.dialog.background
+        };
+        let bottom = meridian_style::alpha(ground, 0.0);
+        if crate::view::widget::material::app_glass_active(style) {
+            let frost = style.glass(Tier::Bar).frost;
+            let top = meridian_style::alpha(ground, SIDEBAR_SEARCH_FADE_GLASS_ALPHA);
+            empty()
+                .min_size(0.0, fade_height)
+                .align(Align::Fill, Align::Start)
+                .glass(
+                    crate::view::Glass::frosted(frost, meridian_canvas::Contrast::None)
+                        .fade(fade_height)
+                        .at_edge([true; 4]),
+                )
+                .background(crate::view::Fill::Gradient { top, bottom })
+                .input_region()
+                .hidden_from_access()
+                .key("sidebar-search-fade")
+        } else {
+            let cap = (cap_height > 0.0).then(|| {
+                empty()
+                    .min_size(0.0, cap_height)
+                    .align(Align::Fill, Align::Start)
+                    .background(ground)
+            });
+            let grad = empty()
+                .min_size(0.0, grad_height)
+                .align(Align::Fill, Align::Start)
+                .background(crate::view::Fill::Gradient {
+                    top: ground,
+                    bottom,
+                });
+            crate::column![..cap, grad]
+                .min_size(0.0, fade_height)
+                .align(Align::Fill, Align::Start)
+                .input_region()
+                .hidden_from_access()
+                .key("sidebar-search-fade")
+                .into()
+        }
+    })
+    .min_size(0.0, fade_height)
+    .align(Align::Fill, Align::Start)
+    .fade_transition(Spring::QUICK)
+    .hidden_from_access()
+    .key("sidebar-search-fade-wrap")
+}
+
 #[track_caller]
 fn build_panel_box<M>(
     top: Option<View<M>>,
     content: View<M>,
     width: f32,
+    floating: bool,
     start: bool,
-    window_inset: f32,
-    floating_sidebar: bool,
 ) -> View<M> {
-    if floating_sidebar {
-        return crate::column![..top, content.expand()]
-            .fixed_width(width)
-            .expand_height()
-            .radius_within(meridian_style::WINDOW_RADIUS, window_inset)
-            .clip()
-            .into();
-    }
     let divider = empty()
         .min_size(1.0, 0.0)
-        .styled(|look, style| {
-            look.fill = Some(style.sidebar.rim.into());
+        .styled(move |look, style| {
+            if !(floating && crate::view::widget::material::app_glass_active(style)) {
+                look.fill = Some(style.sidebar.rim.into());
+            }
         })
         .align(if start { Align::End } else { Align::Start }, Align::Fill)
         .hidden_from_access()
@@ -759,71 +1008,43 @@ fn build_panel_box<M>(
         .into()
 }
 
-fn panel_margin(start: bool, window_inset: f32, floating_sidebar: bool) -> Insets {
-    if !floating_sidebar {
-        return Insets::default();
-    }
-    Insets {
-        top: window_inset,
-        right: if start { 0.0 } else { window_inset },
-        bottom: window_inset,
-        left: if start { window_inset } else { 0.0 },
-    }
-}
-
 fn style_panel(
     look: &mut crate::view::Look,
     style: &meridian_style::Style,
     floating: bool,
-    floating_sidebar: bool,
     start: bool,
 ) {
     if floating {
         if crate::view::widget::material::app_glass_active(style) {
-            let at_edge = if floating_sidebar {
-                [false; 4]
-            } else {
-                [true, !start, true, start]
-            };
+            let at_edge = [true, !start, true, start];
             let glass = crate::view::widget::material::surface_glass(style, Tier::Card);
             look.glass = Some(crate::view::Glass::for_tier(style, Tier::Card).at_edge(at_edge));
             look.fill = Some(glass.fill.into());
             look.foreground = Some(glass.foreground.into());
-            look.border = None;
         } else {
             look.glass = None;
             look.fill = Some(style.sidebar.background.into());
             look.foreground = Some(style.sidebar.foreground.into());
-            look.border = floating_sidebar.then(|| (1.0, style.sidebar.rim.into()));
         }
+        look.border = None;
         look.box_shadow = style
             .shadows_enabled
             .then(|| controls::cast(style.shadows.card));
         return;
     }
 
-    if style.sidebar_glass() {
-        let at_edge = if floating_sidebar {
-            [false; 4]
-        } else {
-            [true; 4]
-        };
-        let glass = style.glass(Tier::Bar);
-        look.glass = Some(crate::view::Glass::for_sidebar(style, Tier::Bar, at_edge));
+    if crate::view::widget::material::app_glass_active(style) {
+        let glass = style.app_sidebar_glass();
+        look.glass = Some(crate::view::Glass::for_sidebar(style));
         look.fill = Some(glass.fill.into());
         look.foreground = Some(glass.foreground.into());
-        look.border = None;
-        look.box_shadow =
-            (floating_sidebar && style.shadows_enabled).then(|| controls::cast(style.shadows.bar));
-        return;
+    } else {
+        look.glass = None;
+        look.fill = Some(style.sidebar.background.into());
+        look.foreground = Some(style.sidebar.foreground.into());
     }
-
-    look.glass = None;
-    look.fill = Some(style.sidebar.background.into());
-    look.foreground = Some(style.sidebar.foreground.into());
-    look.border = floating_sidebar.then(|| (1.0, style.sidebar.rim.into()));
-    look.box_shadow =
-        (floating_sidebar && style.shadows_enabled).then(|| controls::cast(style.shadows.bar));
+    look.border = None;
+    look.box_shadow = None;
 }
 
 #[track_caller]

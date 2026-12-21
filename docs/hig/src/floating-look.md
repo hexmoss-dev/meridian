@@ -7,22 +7,22 @@ bottom, a back button in a corner.
 
 ## A page
 
-The toolbar is {{#include values.txt:toolbar}} tall, with no ground of its own:
-its controls float over the page on capsules backed by frosted App Glass when
-enabled (or the sidebar's shade when App Glass is off). With Floating Panels on
-(the default), the page title sits in its own floating pill and scrolled
-content runs full-bleed up behind the floating toolbar pills with a progressive
-toolbar-height top-edge blur when App Glass is on (no opaque gradient wash,
-header band, or hairline); turning Floating Panels off switches to docked
-sidebars, a plain centered heading title, and a full-width top header band with
-a 1 px bottom hairline once a page scrolls.
+The toolbar is {{#include values.txt:toolbar}} tall, with no ground of its own
+while a page sits at its top (or over un-scrolled `under_toolbar` media): its
+controls and the page title float over the page on capsules backed by frosted
+App Glass when enabled (or the sidebar's shade with a 1 px hairline when App
+Glass is off). Once a page scrolls past its top, a full-width docked top header
+band with a 1 px bottom hairline frames the toolbar behind those lifted pills
+(frosted when App Glass is on, opaque window ground when App Glass is off).
 Every capsule on the toolbar keeps the same single-line height
 ({{#include values.txt:capsule}}). A page's subtitle sits inline after the
 title with a dim separator on that single line. The page's actions sit at its
 end as plain round icons on a capsule, the window menu on the next, and a
-pushed page has its back button at its start. Scrolled content flows full-bleed
-behind floating bottom controls with crisp scroll edges and no fade while
-keeping bottom scroll clearance for the final item and keyboard focus.
+pushed page has its back button at its start. Bottom controls on narrow windows
+and page bottom bars or action pills always float without a bottom panel, and
+scrolled content flows full-bleed behind them with crisp scroll edges and no
+fade while keeping bottom scroll clearance for the final item and keyboard
+focus.
 
 A page the person went to from another one, a pushed page, has a back button
 at its top left. Where the page is about one thing, such as a contact, a
@@ -43,17 +43,19 @@ When a phone is turned on its side, a list and the page opened from it stand
 side by side, the title takes one line, and each pane keeps its own bottom
 controls at its own bottom.
 
-In a window on a desktop, a list or a sidebar is a panel at the window's
-side: inset from the window's edges, as round as the window, with the
-window's own buttons as small circles in its top row. The page opened from it
-keeps a readable width in the middle of the room that is left. [Sizes and
-layout](layout.md) gives the widths.
+In a window on a desktop, a wide sidebar, list panel, or info sidebar docks
+flush full-height against the window's side with a 1 px inner divider (using
+subdued window-backed glass when App Glass is on and staying solid when off),
+with the window's own buttons as small circles in its top row when placed on
+that side. A sidebar with search pins an always-visible search pill at its top,
+and sidebar items scroll underneath it with a soft top fade. The page opened
+from it keeps a readable width in the middle of the room that is left. [Sizes
+and layout](layout.md) gives the widths.
 
 ## Corners
 
 Floating pieces keep clear of the window's corners. In a window on a desktop,
-what floats in a corner, such as a back button or the window's own buttons,
-stands {{#include values.txt:corner-room}} from it, and the side panel, inset
-{{#include values.txt:panel-inset}} from the window's edges, is
-{{#include values.txt:panel-radius}} round to match a window's
-{{#include values.txt:window-radius}} corners.
+what floats in a corner, such as a back button, a sidebar search pill, or the
+window's own buttons, stands {{#include values.txt:corner-room}} from the
+window's {{#include values.txt:window-radius}} corners, while a docked sidebar
+or narrow slide-over drawer meets the window's outer edge flush.

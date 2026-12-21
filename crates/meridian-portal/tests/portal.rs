@@ -326,14 +326,12 @@ mod settings {
             Some("large")
         );
         assert_eq!(get::<bool>(&appearance["simple-corners"]), Some(false));
-        assert_eq!(get::<bool>(&appearance["floating-sidebar"]), Some(true));
         assert_eq!(
             get::<bool>(&appearance["colored-window-buttons"]),
             Some(true)
         );
         let glass = &namespaces["io.github.meridian_de.glass"];
         assert_eq!(get::<bool>(&glass["apps"]), Some(false));
-        assert_eq!(get::<bool>(&glass["sidebar-glass"]), Some(false));
         assert_eq!(
             get::<bool>(&namespaces["io.github.meridian_de.surfaces"]["shadows"]),
             Some(false)
@@ -386,24 +384,19 @@ mod settings {
         (portal.session.config())
             .update::<meridian_config::groups::Glass>(|glass| {
                 glass.apps = true;
-                glass.sidebar_glass = true;
             })
             .expect("the glass written");
         wait_until("the glass keys signalled", || {
-            let snapshot = heard.snapshot();
-            let has = |wanted_key: &str, wanted: bool| {
-                snapshot.iter().any(|(_, message)| {
-                    message
-                        .body()
-                        .deserialize::<(String, String, OwnedValue)>()
-                        .is_ok_and(|(namespace, key, val)| {
-                            namespace == "io.github.meridian_de.glass"
-                                && key == wanted_key
-                                && get::<bool>(&val) == Some(wanted)
-                        })
-                })
-            };
-            has("apps", true) && has("sidebar-glass", true)
+            heard.snapshot().iter().any(|(_, message)| {
+                message
+                    .body()
+                    .deserialize::<(String, String, OwnedValue)>()
+                    .is_ok_and(|(namespace, key, val)| {
+                        namespace == "io.github.meridian_de.glass"
+                            && key == "apps"
+                            && get::<bool>(&val) == Some(true)
+                    })
+            })
         });
         portal.appearance(|appearance| appearance.colored_window_buttons = false);
         wait_until("colored-window-buttons signalled", || {

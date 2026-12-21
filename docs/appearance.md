@@ -29,7 +29,7 @@ the sidebars, cards, menus and rows in them, and the panel, the dock and the
 Control Center. Its five steps go from None, square everywhere, through Small,
 Default and Large (the Meridian session default) to Largest, twice as round as
 Default. Controls, buttons,
-fields, switches, checks, slider knobs, avatars, swatches and floating panels
+fields, switches, checks, slider knobs, avatars, swatches and floating pills
 scale from square at None through continuous squircles up to full squircle span
 at Large and Largest (reaching circular ends under Simple Corners); semantic
 circles such as radio buttons, window buttons and small indicator dots stay
@@ -84,8 +84,8 @@ Under Desktop Surfaces on the Appearance page:
 - Glass on or off. Off, every surface takes an opaque look that follows
   the style. Glass is also a control for the Control Center.
 - App Glass, off by default while Glass is enabled. Enables glass for floating
-  controls, scrolled headers, drawers, popovers, and interactive drag lenses
-  inside toolkit apps. Wide sidebars stay solid tinted surfaces.
+  controls, scrolled headers, docked sidebars, narrow drawers, popovers,
+  sidebar search pills, and interactive drag lenses inside toolkit apps.
 - Clarity, from frosted (0%) through a WCAG AA balanced default (50%) to
   crystal clear (100%).
 - Tint with Accent, on by default at 50% strength. The tint stays slight
@@ -93,14 +93,7 @@ Under Desktop Surfaces on the Appearance page:
 
 Under Surfaces on the Appearance page, opaque surfaces (windows, sidebars,
 cards and menus) are tinted slightly with the accent by default at 50%
-strength, soft surface shadows are off by default, and **Floating Panels**
-(on by default) floats sidebars inset from window edges and keeps toolbar
-controls and page titles on floating pills over scrolling content (with a
-progressive toolbar-height top-edge blur when App Glass is on). Turning
-Floating Panels off docks sidebars flush full-height against the window edge
-with a 1 px inner divider, renders static page titles as plain centered text,
-and frames scrolled pages with a full-width top header band and 1 px bottom
-hairline.
+strength, and soft surface shadows are off by default.
 
 ## Windows
 

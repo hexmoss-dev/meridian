@@ -349,7 +349,7 @@ fn suspended_window_drops_and_restarts_subscriptions_and_exposes_context_facts()
     );
     assert_eq!(
         app.with(|a| a.last_facts.get()),
-        (false, true, true, false, false, true)
+        (false, true, true, false, true, false)
     );
     app.set_window_state(
         meridian_toolkit::WindowState::default()
@@ -364,7 +364,7 @@ fn suspended_window_drops_and_restarts_subscriptions_and_exposes_context_facts()
     assert_eq!(app.with(|a| a.ticks), paused);
     assert_eq!(
         app.with(|a| a.last_facts.get()),
-        (true, false, true, false, false, true)
+        (true, false, true, false, true, false)
     );
     app.resize(560.0, 600.0);
     assert_eq!(

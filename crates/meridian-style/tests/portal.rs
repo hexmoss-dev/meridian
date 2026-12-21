@@ -76,16 +76,6 @@ fn the_look_is_read_and_followed_through_the_portal() {
     );
     running.turn_until(|| told.get() > before);
     assert!(session.choices().glass_apps);
-
-    let before = told.get();
-    portal.emit(
-        PORTAL_PATH,
-        SETTINGS,
-        "SettingChanged",
-        &("io.github.meridian_de.glass", "sidebar-glass", value(true)),
-    );
-    running.turn_until(|| told.get() > before);
-    assert!(session.choices().glass_sidebar);
 }
 
 #[test]
