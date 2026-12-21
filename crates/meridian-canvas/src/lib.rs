@@ -27,7 +27,7 @@
 //! # Animations
 //!
 //! An animation takes a channel of a node (a group's translation, scale,
-//! turn or opacity, a shape's bounds, a color) from where it is shown to a target
+//! turn or opacity, a shape's bounds, radii or color) from where it is shown to a target
 //! along a curve: a spring as `meridian-motion` has them, critically damped
 //! and taking about its response to arrive, a decay, which goes to its
 //! target as a fling does, fastest at first and slowing by its rate each
@@ -75,14 +75,14 @@
 //! | 26 | glass pane | id, rectangle, radii, opacity, contrast `u8`, frost `u8` (0 for clear optical lens), fade `f32`, flags `u8` |
 //!
 //! A channel is 0 translation (two values), 1 scale (two), 2 opacity (one),
-//! 3 bounds (four) or 4 color (four); its target and velocity hold as many
-//! `f32`. A curve is a `u8`, 0 for a spring followed by its response in
-//! seconds, 1 for a decay followed by its rate, 2 for a shake followed by
-//! its swing, as many `f32` as the channel has, which keeps the target
-//! within the channel's bounds swung either way, or 3 for a leap followed by
-//! its height, as many `f32` as the channel has, which keeps the target
-//! within its bounds at the top of a leap, its period in seconds and the
-//! leaps it lands after as a `u32`; only a spring takes a velocity.
+//! 3 bounds (four), 4 color (four), 5 turn (one) or 6 radii (four); its target
+//! and velocity hold as many `f32`. A curve is a `u8`, 0 for a spring followed
+//! by its response in seconds, 1 for a decay followed by its rate, 2 for a shake
+//! followed by its swing, as many `f32` as the channel has, which keeps the
+//! target within the channel's bounds swung either way, or 3 for a leap followed
+//! by its height, as many `f32` as the channel has, which keeps the target
+//! within its bounds at the top of a leap, its period in seconds and the leaps
+//! it lands after as a `u32`; only a spring takes a velocity.
 //! A curve 4 is a sweep followed by its span, as many `f32` as the channel
 //! has, which keeps the target within its bounds at the far end, then the
 //! seconds it crosses in and waits at each end; 5 is a wave followed by
@@ -569,16 +569,20 @@ pub enum Channel {
     /// The color of a rectangle, shadow, text or spinner, or an icon's
     /// foreground.
     Color,
+    /// The corner radii of a rectangle, shadow, glass, image or a group's
+    /// clip: top left, top right, bottom right and bottom left.
+    Radii,
 }
 
 impl Channel {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Translation,
         Self::Scale,
         Self::Turn,
         Self::Opacity,
         Self::Bounds,
         Self::Color,
+        Self::Radii,
     ];
 
     /// How many values it has.
@@ -586,7 +590,7 @@ impl Channel {
         match self {
             Self::Translation | Self::Scale => 2,
             Self::Turn | Self::Opacity => 1,
-            Self::Bounds | Self::Color => 4,
+            Self::Bounds | Self::Color | Self::Radii => 4,
         }
     }
 }

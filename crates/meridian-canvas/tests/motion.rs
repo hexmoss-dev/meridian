@@ -379,3 +379,32 @@ fn a_finger_that_rests_leaves_its_channel_at_the_last_place() {
     assert!(drawn.iter().all(|value| *value <= 45.0 + 2.5), "{drawn:?}");
     assert_eq!(motion.velocity(end), [0.0, 625.0, 0.0, 0.0]);
 }
+
+#[test]
+fn radii_channel_interpolates_four_corners_and_clamps_negative_overshoot() {
+    let start = Instant::now();
+    let morph = Animation {
+        node: NodeId(std::num::NonZeroU32::MIN),
+        channel: Channel::Radii,
+        target: [0.0, 12.0, 18.0, 24.0],
+        velocity: Some([-400.0, 0.0, 0.0, 0.0]),
+        curve: Curve::Spring { response: 0.2 },
+        cookie: 0,
+    };
+    let motion = Motion::new(&morph, [8.0, 0.0, 6.0, 12.0], [0.0; 4], start, 1.0);
+    for ms in (0..=300).step_by(8) {
+        let value = motion.value(start + Duration::from_millis(ms));
+        for corner in value {
+            assert!(
+                corner >= 0.0,
+                "at {ms} ms corner radius dipped negative: {value:?}"
+            );
+        }
+    }
+    let mid = motion.value(start + Duration::from_millis(50));
+    assert!(mid[1] > 0.5 && mid[1] < 11.5, "mid corner 1: {mid:?}");
+    assert!(mid[2] > 6.5 && mid[2] < 17.5, "mid corner 2: {mid:?}");
+    assert!(mid[3] > 12.5 && mid[3] < 23.5, "mid corner 3: {mid:?}");
+    let end = motion.ends().expect("spring settles");
+    assert_eq!(motion.value(end), [0.0, 12.0, 18.0, 24.0]);
+}
