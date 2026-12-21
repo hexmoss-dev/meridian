@@ -33,7 +33,10 @@ use crate::{
     geometry::{Logical, Physical, Point, Rectangle, Scale, Size, Transform},
     glass::{CardGlass, Glass, glass_of},
     outputs::Output,
-    renderer::{self, programs::glass},
+    renderer::{
+        self,
+        programs::{box_shadow, glass, rounded_texture},
+    },
     scene::{self, Content, Draw, History, Id, Sampled, View},
 };
 
@@ -42,6 +45,8 @@ pub(super) const WALLPAPER_FROST: u32 = 5;
 // Pixel slack around a sibling glass pane's extent to accept its own
 // anti-aliased border, stroke, or icon glyph painted on top of it.
 const SIBLING_GLYPH_SLACK: i32 = 2;
+// Upper physical thickness for a 1 logical px header divider up to 4x scale.
+const BAND_HAIRLINE_MAX_PX: i32 = 4;
 // Maximum compatible intra-window panes considered in one pairwise
 // coalescing group, keeping worst-case clustering work bounded.
 const MAX_CLUSTER_CANDIDATES: usize = 32;
@@ -779,10 +784,14 @@ fn efficient_merge(a: Rectangle<i32, Physical>, b: Rectangle<i32, Physical>) -> 
     i64::from(merged.size.h) * 20 <= i64::from(max_h) * 27 && merged_px * 10 <= separate_px * 22
 }
 
-fn is_fading_backdrop_veil(item: &Prepared) -> bool {
+fn is_backdrop_band(item: &Prepared) -> bool {
     item.found.glass.contrast == Contrast::None
         && !item.found.placed.is_empty()
-        && item.found.placed.iter().all(|shape| shape.fade > 0.0)
+        && item
+            .found
+            .placed
+            .iter()
+            .all(|shape| shape.fade > 0.0 || shape.at_edge == [true; 4])
 }
 
 fn shapes_compatible(a: &[usize], b: &[usize], prepared: &[Prepared]) -> bool {
@@ -790,9 +799,9 @@ fn shapes_compatible(a: &[usize], b: &[usize], prepared: &[Prepared]) -> bool {
         for &ib in b {
             let pa = &prepared[ia];
             let pb = &prepared[ib];
-            let veil_under = (is_fading_backdrop_veil(pa) && pa.found.index > pb.found.index)
-                || (is_fading_backdrop_veil(pb) && pb.found.index > pa.found.index);
-            if veil_under {
+            let band_under = (is_backdrop_band(pa) && pa.found.index > pb.found.index)
+                || (is_backdrop_band(pb) && pb.found.index > pa.found.index);
+            if band_under {
                 continue;
             }
             for ea in &pa.extents {
@@ -817,7 +826,7 @@ fn element_on_sibling(
         .copied()
         .filter(|&other| {
             other != owner
-                && !is_fading_backdrop_veil(&prepared[other])
+                && !is_backdrop_band(&prepared[other])
                 && element_index < prepared[other].found.index
         })
         .any(|other| {
@@ -826,6 +835,121 @@ fn element_on_sibling(
                 .iter()
                 .any(|&extent| grown(extent, SIBLING_GLYPH_SLACK).contains_rect(area))
         })
+}
+
+fn is_member_shadow(
+    element_index: usize,
+    element: &OutputElement,
+    members: &[usize],
+    prepared: &[Prepared],
+) -> bool {
+    let Draw::Effect { shader, .. } = &element.draw else {
+        return false;
+    };
+    shader.name == box_shadow::SHADER.name
+        && members
+            .iter()
+            .any(|&member| element_index + 1 == prepared[member].found.index)
+}
+
+fn overlaps_foreground_member(
+    area: Rectangle<i32, Physical>,
+    members: &[usize],
+    prepared: &[Prepared],
+) -> bool {
+    members.iter().copied().any(|member| {
+        !is_backdrop_band(&prepared[member])
+            && prepared[member]
+                .extents
+                .iter()
+                .any(|&extent| extent.overlaps(area))
+    })
+}
+
+fn is_pictured_band_layer(element: &OutputElement) -> bool {
+    if !element.opaque.is_empty() {
+        return false;
+    }
+    match &element.draw {
+        Draw::Texture(_) => true,
+        Draw::Effect { shader, .. } => shader.name == rounded_texture::SHADER.name,
+        Draw::Solid(_) => false,
+    }
+}
+
+fn band_edge_flags(area: Rectangle<i32, Physical>, visible: Rectangle<i32, Physical>) -> [bool; 4] {
+    let slack = SIBLING_GLYPH_SLACK;
+    [
+        area.loc.y <= visible.loc.y + slack,
+        area.loc.x + area.size.w >= visible.loc.x + visible.size.w - slack,
+        area.loc.y + area.size.h >= visible.loc.y + visible.size.h - slack,
+        area.loc.x <= visible.loc.x + slack,
+    ]
+}
+
+fn is_cut_band_slice(
+    area: Rectangle<i32, Physical>,
+    visible: Rectangle<i32, Physical>,
+    translucent_solid: bool,
+    members: &[usize],
+    prepared: &[Prepared],
+) -> bool {
+    let slack = SIBLING_GLYPH_SLACK;
+    if !grown(visible, slack).contains_rect(area) {
+        return false;
+    }
+    let [top, right, bottom, left] = band_edge_flags(area, visible);
+    let full_width = area.size.w >= visible.size.w - slack;
+    let full_height = area.size.h >= visible.size.h - slack;
+    if full_width && full_height {
+        return true;
+    }
+    if translucent_solid {
+        if full_width {
+            return true;
+        }
+        let left_inset = area.loc.x - visible.loc.x;
+        let right_inset = (visible.loc.x + visible.size.w) - (area.loc.x + area.size.w);
+        let trimmed_strip =
+            (top || bottom) && (left || right || (left_inset - right_inset).abs() <= slack);
+        if trimmed_strip {
+            return true;
+        }
+        let hairline = area.size.h <= BAND_HAIRLINE_MAX_PX || area.size.w <= BAND_HAIRLINE_MAX_PX;
+        return hairline && !overlaps_foreground_member(area, members, prepared);
+    }
+    // Rounded window corner pictures cut from the band touch one horizontal
+    // and one vertical edge of the band's visible rectangle.
+    (top || bottom) && (left || right)
+}
+
+fn element_on_backdrop_band(
+    element_index: usize,
+    element: &OutputElement,
+    area: Rectangle<i32, Physical>,
+    members: &[usize],
+    prepared: &[Prepared],
+    elements: &[OutputElement],
+) -> bool {
+    let translucent_solid = matches!(
+        element.draw,
+        Draw::Solid(color) if color[3] * element.alpha < 1.0
+    );
+    let pictured_band = !translucent_solid && is_pictured_band_layer(element);
+    if !translucent_solid && !pictured_band {
+        return false;
+    }
+    members.iter().copied().any(|other| {
+        let band = &prepared[other];
+        if !is_backdrop_band(band) || element_index >= band.found.index {
+            return false;
+        }
+        let clip = elements[band.found.index].clip;
+        band.extents.iter().any(|&extent| {
+            let visible = clipped_extent(extent, clip).unwrap_or(extent);
+            is_cut_band_slice(area, visible, translucent_solid, members, prepared)
+        })
+    })
 }
 
 fn pane_intervening_clean(
@@ -846,7 +970,11 @@ fn pane_intervening_clean(
         let Some(area) = element.area() else {
             continue;
         };
-        if area.overlaps(needed) && !element_on_sibling(elem_idx, area, owner, members, prepared) {
+        if area.overlaps(needed)
+            && !element_on_sibling(elem_idx, area, owner, members, prepared)
+            && !is_member_shadow(elem_idx, element, members, prepared)
+            && !element_on_backdrop_band(elem_idx, element, area, members, prepared, elements)
+        {
             return false;
         }
     }
@@ -3125,6 +3253,203 @@ mod tests {
             blocked_panes.surfaces.len(),
             2,
             "opaque element between toolbar pill and fading veil must block coalescing"
+        );
+    }
+
+    fn docked_band_found(
+        index: usize,
+        behind_end: usize,
+        band_rect: Rectangle<i32, Physical>,
+        win_rect: Rectangle<i32, Physical>,
+        scale: f64,
+    ) -> Found {
+        let mut found = intra_window_found(index, behind_end, band_rect, win_rect, scale);
+        found.glass.contrast = Contrast::None;
+        found.placed[0].fade = 0.0;
+        found.placed[0].at_edge = [true; 4];
+        found
+    }
+
+    fn pill_drop_shadow(rect: Rectangle<i32, Physical>) -> OutputElement {
+        let params = box_shadow::Params {
+            color: [0.0, 0.0, 0.0, 0.11],
+            area: [100.0, 56.0],
+            shape_origin: [10.0, 10.0],
+            shape_size: [80.0, 36.0],
+            shape_radii: [18.0; 4],
+            cast_origin: [10.0, 12.0],
+            cast_size: [80.0, 36.0],
+            cast_radii: [18.0; 4],
+            deviation: [4.0, 4.0],
+            inset: 0.0,
+        };
+        OutputElement::new(
+            Id::new(),
+            grown(rect, 10),
+            Draw::effect(
+                &box_shadow::SHADER,
+                &params,
+                crate::scene::Input::Space {
+                    src: Rectangle::from_size((1.0, 1.0).into()),
+                    size: Size::from((1, 1)),
+                },
+            ),
+        )
+    }
+
+    fn glass_marker(rect: Rectangle<i32, Physical>) -> OutputElement {
+        OutputElement::new(
+            Id::new(),
+            Rectangle::new(rect.loc, (0, 0).into()),
+            Draw::Solid([0.0; 4]),
+        )
+    }
+
+    #[test]
+    fn docked_header_band_and_shadowed_toolbar_pills_coalesce_into_one_backdrop() {
+        let mut renderer = renderer::open_test_software();
+        let whole = Rectangle::from_size((1600, 900).into());
+        let win_rect = Rectangle::new((100, 100).into(), (1200, 700).into());
+        let band_rect = Rectangle::new((100, 100).into(), (1200, 56).into());
+        let hairline_rect = Rectangle::new((100, 155).into(), (1200, 1).into());
+        let left_pill = Rectangle::new((120, 110).into(), (80, 36).into());
+        let right_pill = Rectangle::new((1080, 110).into(), (100, 36).into());
+        let mut elements = vec![
+            pill_drop_shadow(right_pill),
+            glass_marker(right_pill),
+            pill_drop_shadow(left_pill),
+            glass_marker(left_pill),
+            OutputElement::new(Id::new(), hairline_rect, Draw::Solid([0.1, 0.1, 0.1, 0.12])),
+            OutputElement::new(Id::new(), band_rect, Draw::Solid([0.07, 0.08, 0.09, 0.62])),
+            glass_marker(band_rect),
+            OutputElement::new(Id::new(), win_rect, Draw::Solid([0.1, 0.2, 0.8, 1.0])),
+            OutputElement::new(Id::new(), win_rect, Draw::Solid([0.9, 0.9, 0.9, 1.0])),
+        ];
+        let mut panes = Panes::default();
+        glaze_all(
+            &mut renderer,
+            (&Target::SDR, whole, 1.0),
+            vec![
+                intra_window_found(1, 8, right_pill, win_rect, 1.0),
+                intra_window_found(3, 8, left_pill, win_rect, 1.0),
+                docked_band_found(6, 8, band_rect, win_rect, 1.0),
+            ],
+            ([0.0, 0.0, 0.0, 1.0], Optics::default()),
+            None,
+            &mut panes,
+            &mut elements,
+        );
+        assert_eq!(
+            panes.surfaces.len(),
+            1,
+            "docked header band, its translucent tint/hairline, and shadowed toolbar pills must share one backdrop"
+        );
+    }
+
+    #[test]
+    fn rounded_window_pictured_header_band_coalesces_with_toolbar_pills() {
+        let mut renderer = renderer::open_test_software();
+        let whole = Rectangle::from_size((1600, 900).into());
+        let win_rect = Rectangle::new((100, 100).into(), (1200, 700).into());
+        let band_rect = Rectangle::new((100, 100).into(), (1200, 98).into());
+        let left_pill = Rectangle::new((120, 118).into(), (80, 62).into());
+        let right_pill = Rectangle::new((1080, 118).into(), (100, 62).into());
+        let corner_rect = Rectangle::new((1243, 100).into(), (57, 57).into());
+        let top_strip = Rectangle::new((100, 100).into(), (1143, 57).into());
+        let bottom_strip = Rectangle::new((100, 157).into(), (1200, 41).into());
+        let hairline = Rectangle::new((100, 196).into(), (1200, 2).into());
+        let tex = renderer::texture(&mut renderer, "corner", (57, 57)).expect("corner tex");
+        let sampled = Sampled {
+            image: tex,
+            src: Rectangle::from_size((57.0, 57.0).into()),
+            transform: Transform::Normal,
+            content: None,
+        };
+        let corner_el = OutputElement::new(
+            Id::new(),
+            corner_rect,
+            Draw::effect(
+                &rounded_texture::SHADER,
+                &rounded_texture::Params {
+                    to_shape: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                    shape_size: [1200.0, 700.0],
+                    radii: [42.0; 4],
+                    fade: [0.0; 4],
+                },
+                crate::scene::Input::Texture(sampled),
+            ),
+        );
+        let mut elements = vec![
+            glass_marker(right_pill),
+            glass_marker(left_pill),
+            OutputElement::new(Id::new(), hairline, Draw::Solid([0.1, 0.1, 0.1, 0.12])),
+            OutputElement::new(
+                Id::new(),
+                bottom_strip,
+                Draw::Solid([0.07, 0.08, 0.09, 0.62]),
+            ),
+            OutputElement::new(Id::new(), top_strip, Draw::Solid([0.07, 0.08, 0.09, 0.62])),
+            corner_el,
+            glass_marker(band_rect),
+            OutputElement::new(Id::new(), win_rect, Draw::Solid([0.1, 0.2, 0.8, 1.0])),
+            OutputElement::new(Id::new(), win_rect, Draw::Solid([0.9, 0.9, 0.9, 1.0])),
+        ];
+        let mut panes = Panes::default();
+        glaze_all(
+            &mut renderer,
+            (&Target::SDR, whole, 1.0),
+            vec![
+                intra_window_found(0, 8, right_pill, win_rect, 1.0),
+                intra_window_found(1, 8, left_pill, win_rect, 1.0),
+                docked_band_found(6, 8, band_rect, win_rect, 1.0),
+            ],
+            ([0.0, 0.0, 0.0, 1.0], Optics::default()),
+            None,
+            &mut panes,
+            &mut elements,
+        );
+        assert_eq!(
+            panes.surfaces.len(),
+            1,
+            "cut_to corner picture and translucent band strips must coalesce with toolbar pills into one backdrop"
+        );
+    }
+
+    #[test]
+    fn mid_band_translucent_widget_blocks_header_band_coalescing() {
+        let mut renderer = renderer::open_test_software();
+        let whole = Rectangle::from_size((1600, 900).into());
+        let win_rect = Rectangle::new((100, 100).into(), (1200, 700).into());
+        let band_rect = Rectangle::new((100, 100).into(), (1200, 56).into());
+        let right_pill = Rectangle::new((1080, 110).into(), (100, 36).into());
+        let mut blocked = vec![
+            glass_marker(right_pill),
+            OutputElement::new(
+                Id::new(),
+                Rectangle::new((1070, 108).into(), (120, 40).into()),
+                Draw::Solid([0.5, 0.0, 0.0, 0.5]),
+            ),
+            glass_marker(band_rect),
+            OutputElement::new(Id::new(), win_rect, Draw::Solid([0.1, 0.2, 0.8, 1.0])),
+            OutputElement::new(Id::new(), win_rect, Draw::Solid([0.9, 0.9, 0.9, 1.0])),
+        ];
+        let mut blocked_panes = Panes::default();
+        glaze_all(
+            &mut renderer,
+            (&Target::SDR, whole, 1.0),
+            vec![
+                intra_window_found(0, 4, right_pill, win_rect, 1.0),
+                docked_band_found(2, 4, band_rect, win_rect, 1.0),
+            ],
+            ([0.0, 0.0, 0.0, 1.0], Optics::default()),
+            None,
+            &mut blocked_panes,
+            &mut blocked,
+        );
+        assert_eq!(
+            blocked_panes.surfaces.len(),
+            2,
+            "unrelated translucent widget overlapping pill must block coalescing with header band"
         );
     }
 }
