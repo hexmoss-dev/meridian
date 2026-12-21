@@ -41,6 +41,7 @@ pub fn choices(
         accent: meridian_accent::of(appearance, wallpaper),
         glass: glass.enabled,
         glass_apps: glass.apps,
+        glass_apps_active_only: glass.apps_active_only,
         app: false,
         glass_tint: glass_tint(glass.tint, glass.tint_strength),
         surface_tint: surface_tint(surfaces.tint, surfaces.tint_strength),
@@ -135,7 +136,7 @@ const MERIDIAN_GLASS: &str = "io.github.meridian_de.glass";
 const MERIDIAN_MOTION: &str = "io.github.meridian_de.motion";
 const MERIDIAN_PANEL: &str = "io.github.meridian_de.panel";
 const MERIDIAN_SURFACES: &str = "io.github.meridian_de.surfaces";
-const LOOK_KEYS: [&str; 27] = [
+const LOOK_KEYS: [&str; 28] = [
     "color-scheme",
     "accent-color",
     "font-name",
@@ -154,6 +155,7 @@ const LOOK_KEYS: [&str; 27] = [
     "colored-window-buttons",
     "enabled",
     "apps",
+    "apps-active-only",
     "apps-clarity",
     "apps-refraction",
     "clarity",
@@ -601,6 +603,7 @@ impl Portal {
             accent,
             glass: glass.enabled,
             glass_apps: glass.apps,
+            glass_apps_active_only: glass.apps_active_only,
             glass_tint: glass_tint(glass.tint, glass.tint_strength),
             surface_tint,
             glass_clarity: glass.clarity as f32,
@@ -713,6 +716,9 @@ impl Portal {
         let apps = self
             .value(MERIDIAN_GLASS, "apps")
             .and_then(|value| bool::try_from(value).ok());
+        let apps_active_only = self
+            .value(MERIDIAN_GLASS, "apps-active-only")
+            .and_then(|value| bool::try_from(value).ok());
         let apps_clarity = clamped("apps-clarity");
         let apps_refraction = clamped("apps-refraction");
         let clarity = clamped("clarity");
@@ -729,6 +735,7 @@ impl Portal {
             .filter(|value| value.is_finite());
         if enabled.is_none()
             && apps.is_none()
+            && apps_active_only.is_none()
             && apps_clarity.is_none()
             && apps_refraction.is_none()
             && clarity.is_none()
@@ -743,6 +750,7 @@ impl Portal {
         Glass {
             enabled: enabled.unwrap_or(defaults.enabled),
             apps: apps.unwrap_or(defaults.apps),
+            apps_active_only: apps_active_only.unwrap_or(defaults.apps_active_only),
             apps_clarity: apps_clarity.unwrap_or(defaults.apps_clarity),
             apps_refraction: apps_refraction.unwrap_or(defaults.apps_refraction),
             clarity: clarity.unwrap_or(defaults.clarity),
@@ -997,6 +1005,7 @@ mod tests {
         assert!(!chosen.colored_window_buttons);
         assert!(chosen.glass);
         assert!(chosen.glass_apps);
+        assert!(!chosen.glass_apps_active_only);
         assert!((chosen.glass_apps_clarity - 0.25).abs() < 1e-6);
         assert!(chosen.glass_tint.abs() < f32::EPSILON);
         assert!((chosen.surface_tint - meridian_accent::surface_tint(0.5)).abs() < 1e-6);
@@ -1312,6 +1321,7 @@ mod tests {
         let glass = values(vec![
             ("enabled", false.into()),
             ("apps", true.into()),
+            ("apps-active-only", true.into()),
             ("apps-clarity", 0.15_f64.into()),
             ("apps-refraction", 0.85_f64.into()),
             ("clarity", 0.25_f64.into()),
@@ -1327,6 +1337,7 @@ mod tests {
             "portal io.github.meridian_de.glass enabled must apply"
         );
         assert!(chosen.glass_apps);
+        assert!(chosen.glass_apps_active_only);
         assert!((chosen.glass_apps_clarity - 0.15).abs() < 1e-6);
         assert!((chosen.glass_apps_refraction - 0.85).abs() < 1e-6);
         assert!((chosen.glass_clarity - 0.25).abs() < 1e-6);
@@ -1359,6 +1370,7 @@ mod tests {
             .update::<Glass>(|glass| {
                 glass.enabled = false;
                 glass.apps = true;
+                glass.apps_active_only = true;
                 glass.apps_clarity = 0.3;
                 glass.apps_refraction = 0.7;
                 glass.clarity = 0.2;
@@ -1374,6 +1386,7 @@ mod tests {
         assert!(!chosen.shadows);
         assert!(!chosen.glass);
         assert!(chosen.glass_apps);
+        assert!(chosen.glass_apps_active_only);
         assert!((chosen.glass_apps_clarity - 0.3).abs() < 1e-6);
         assert!((chosen.glass_apps_refraction - 0.7).abs() < 1e-6);
         assert!((chosen.glass_clarity - 0.2).abs() < 1e-6);

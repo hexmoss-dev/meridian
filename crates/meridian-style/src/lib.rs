@@ -237,6 +237,9 @@ pub struct Choices {
     /// wide sidebars, drawers, popovers, and interactive drag lenses while
     /// `glass` is on.
     pub glass_apps: bool,
+    /// Whether app glass renders only on the focused window to reduce GPU and
+    /// memory usage on slower devices.
+    pub glass_apps_active_only: bool,
     /// Whether it is an app's: shell glass is off, with what floats over its
     /// pages in its sidebar's shade when glass is disabled.
     pub app: bool,
@@ -319,6 +322,7 @@ impl Default for Choices {
             accent: meridian_accent::NAMED[0].color,
             glass: true,
             glass_apps: true,
+            glass_apps_active_only: false,
             app: false,
             glass_tint: 0.0,
             surface_tint: meridian_accent::surface_tint(0.5),
@@ -719,6 +723,8 @@ pub struct Style {
     /// Whether window titlebar buttons use red, yellow, and green fills
     /// (`true`) or neutral circles (`false`).
     pub colored_window_buttons: bool,
+    /// Whether app glass renders only on the focused window.
+    pub glass_apps_active_only: bool,
     glass_apps: bool,
     glass_clarity: f32,
     glass_apps_clarity: f32,
@@ -853,6 +859,7 @@ impl Style {
             density: choices.density,
             inline_submenus: choices.inline_submenus,
             colored_window_buttons: choices.colored_window_buttons,
+            glass_apps_active_only: choices.glass_apps_active_only,
         }
     }
 
@@ -1673,6 +1680,7 @@ mod tests {
     fn app_glass_gates_on_master_glass_and_exposes_lens_tokens() {
         let defaults = Choices::default();
         assert!(defaults.glass_apps);
+        assert!(!defaults.glass_apps_active_only);
         assert_eq!(defaults.glass_apps_clarity, 0.25);
         assert_eq!(defaults.glass_apps_refraction, 0.5);
         assert_eq!(defaults.glass_tint, 0.0);
@@ -1685,6 +1693,15 @@ mod tests {
         });
         assert!(!app_default.glass);
         assert!(app_default.app_glass());
+        assert!(!app_default.glass_apps_active_only);
+
+        let app_active_only = Style::new(Choices {
+            app: true,
+            glass_apps_active_only: true,
+            ..Choices::default()
+        });
+        assert!(app_active_only.app_glass());
+        assert!(app_active_only.glass_apps_active_only);
 
         let app_glass_off = Style::new(Choices {
             app: true,
