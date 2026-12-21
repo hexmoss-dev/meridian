@@ -8,7 +8,7 @@ use std::hash::Hash;
 use std::rc::Rc;
 
 use meridian_motion::Spring;
-use meridian_style::{Color, DIM, Shadows};
+use meridian_style::{Color, DIM, Scheme, Shadows};
 use meridian_text::Font;
 
 use crate::{
@@ -18,11 +18,11 @@ use crate::{
     controls,
     i18n::tr,
     menu::MenuItem,
-    navigation::{CAPSULE_ROOM, capsule, capsule_height, capsule_radius},
+    navigation::{CAPSULE_ROOM, capsule, capsule_height, capsule_radius, pill},
     paint,
     view::{
-        Align, Axis, DragData, DragPhase, DropEvent, DropPhase, Insets, Key, Paint, View, Widget,
-        empty, icon, label, scroll,
+        Align, Axis, DragData, DragPhase, DropEvent, DropPhase, Insets, Key, Look, Paint, View,
+        Widget, empty, icon, label, scroll, widget::material::app_glass_active,
     },
 };
 
@@ -212,6 +212,7 @@ struct TabFaceSpec<'a, M> {
     close: Option<M>,
     chosen: bool,
     focusable: bool,
+    allow_glass: bool,
 }
 
 impl<M: Clone + 'static> TabBar<M> {
@@ -345,9 +346,8 @@ impl<M: Clone + 'static> TabBar<M> {
             close: closable.then_some(close.clone()),
             chosen,
             focusable: self.focusable,
+            allow_glass: true,
         })
-        .hover_background(Paint::Foreground(0.06))
-        .pressed_background(Paint::Foreground(0.12))
         .color_transition(Spring::QUICK)
         .on_press(show)
         .role(Role::Tab)
@@ -413,6 +413,7 @@ impl<M: Clone + 'static> TabBar<M> {
                             close: None,
                             chosen,
                             focusable: false,
+                            allow_glass: false,
                         }),
                         Insets::all(CAPSULE_ROOM),
                     )
@@ -529,7 +530,7 @@ fn solid_tab_pill<M>(content: impl IntoView<M>, room: impl Into<Insets>) -> View
 }
 
 fn interactive_tab_pill<M>(content: impl IntoView<M>, room: impl Into<Insets>) -> View<M> {
-    solid_tab_pill(content, room).styled(|look, style| {
+    pill(content, room).styled(|look, style| {
         look.held_lens = crate::lens::HeldLens::tab_capsule(style);
     })
 }
@@ -609,10 +610,32 @@ fn tab_face<M: Clone + 'static>(spec: TabFaceSpec<'_, M>) -> View<M> {
         .min_size(TAB_LEAST, tab_height)
         .max_width(TAB_MOST)
         .radius_within(capsule_radius(), CAPSULE_ROOM);
-    if spec.chosen {
-        tab.background(Paint::Foreground(0.1)).into()
+    let chosen = spec.chosen;
+    let allow_glass = spec.allow_glass;
+    View::from(tab).styled(move |look, style| style_tab_face(look, style, chosen, allow_glass))
+}
+
+fn style_tab_face(look: &mut Look, style: &meridian_style::Style, chosen: bool, allow_glass: bool) {
+    let on_glass = allow_glass && app_glass_active(style);
+    if chosen {
+        let (fill, hover, pressed) = if on_glass {
+            match style.scheme {
+                Scheme::Light => (0.12, 0.16, 0.20),
+                Scheme::Dark => (0.14, 0.18, 0.22),
+            }
+        } else {
+            (0.10, 0.14, 0.18)
+        };
+        look.fill = Some(Paint::Foreground(fill).into());
+        look.hovered = Some(Paint::Foreground(hover).into());
+        look.pressed = Some(Paint::Foreground(pressed).into());
+        look.border = on_glass.then(|| (1.0, style.inset().rim.into()));
     } else {
-        tab.into()
+        let (hover, pressed) = if on_glass { (0.08, 0.14) } else { (0.06, 0.12) };
+        look.fill = None;
+        look.hovered = Some(Paint::Foreground(hover).into());
+        look.pressed = Some(Paint::Foreground(pressed).into());
+        look.border = None;
     }
 }
 
@@ -1365,6 +1388,50 @@ mod tests {
         }
     }
 
+    fn assert_tab_bar_glass_count<M>(
+        root: &Node<M>,
+        styled: &meridian_style::Style,
+        expected: usize,
+        context: &str,
+    ) {
+        let mut sent_glass = Vec::new();
+        collect_tab_glass(root, &mut sent_glass);
+        assert_eq!(sent_glass.len(), expected, "{context}");
+        if expected > 0 {
+            let expected_frost = styled.glass(meridian_style::Tier::Bar).frost;
+            for glass in &sent_glass {
+                assert_eq!(glass.frost, expected_frost);
+                assert!(glass.frost > 0);
+                assert!(!glass.behind_window);
+            }
+        }
+    }
+
+    fn assert_dragged_tab_lens<M>(dragged_pill: &Node<M>, styled: &meridian_style::Style) {
+        let expected_shadow = crate::controls::cast(styled.lens().depth);
+        assert!(
+            matches!(
+                &dragged_pill.sent.shadow,
+                Some((_, meridian_canvas::NodeData::Shadow(shadow)))
+                    if (shadow.blur - expected_shadow.blur).abs() < 1e-4
+                        && shadow
+                            .color
+                            .iter()
+                            .zip(expected_shadow.color)
+                            .all(|(a, b)| (a - b).abs() < 1e-4)
+            ),
+            "in-bar dragged tab must lift into the drag lens shadow"
+        );
+        assert!(
+            matches!(
+                &dragged_pill.sent.group,
+                Some((_, meridian_canvas::NodeData::Group(group)))
+                    if group.scale.x > 1.0 && group.scale.y > 1.0
+            ),
+            "in-bar dragged tab must keep drag lens lift scale"
+        );
+    }
+
     fn assert_in_bar_tab_drag(app_glass: bool) {
         use std::time::{Duration, Instant};
 
@@ -1400,9 +1467,13 @@ mod tests {
         root.allocate(area, &mut typesetter);
         drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
 
-        let mut rest_glass = Vec::new();
-        collect_tab_glass(&root, &mut rest_glass);
-        assert_eq!(rest_glass.len(), 0, "tab_bar at rest must emit zero glass");
+        let expected_glass = if app_glass { 3 } else { 0 };
+        assert_tab_bar_glass_count(
+            &root,
+            &styled,
+            expected_glass,
+            "tab_bar at rest must emit Tier::Bar glass per tab iff app_glass is on",
+        );
 
         let mut tabs = Vec::new();
         find_tabs(&root, Frame::SURFACE, &mut tabs);
@@ -1449,20 +1520,17 @@ mod tests {
 
         let tab_row = &root.children[0].children[0].children[0];
         let dragged_slot = &tab_row.children[0];
-        let dragged_face = &dragged_slot.children[0].children[0];
+        let dragged_pill = &dragged_slot.children[0];
+        let dragged_face = &dragged_pill.children[0];
         let dragged_group = dragged_slot.sent.group.as_ref().map(|(id, _)| *id);
         assert_eq!(tab_row.sent.children.last().copied(), dragged_group);
         assert!((sent_opacity(dragged_slot) - 1.0).abs() < f32::EPSILON);
         assert!((sent_opacity(dragged_face) - 1.0).abs() < f32::EPSILON);
         assert!(group_x(dragged_slot) > initial_x + 40.0);
 
-        let mut active_glass = Vec::new();
-        collect_tab_glass(&root, &mut active_glass);
-        assert_eq!(active_glass.len(), usize::from(app_glass));
+        assert_tab_bar_glass_count(&root, &styled, expected_glass, "in-bar drag glass count");
         if app_glass {
-            let expected_frost = styled.glass(meridian_style::Tier::Bar).frost;
-            assert_eq!(active_glass[0].frost, expected_frost);
-            assert!(active_glass[0].frost > 0);
+            assert_dragged_tab_lens(dragged_pill, &styled);
         }
 
         assert_tab_tear_off_is_solid(&mut fingers, &mut root, &styled, start, t0);
@@ -1495,5 +1563,158 @@ mod tests {
     fn in_bar_tab_drag_translates_actual_tab_with_frosted_glass_and_solid_tear_off() {
         assert_in_bar_tab_drag(true);
         assert_in_bar_tab_drag(false);
+    }
+
+    fn assert_glass_tab_face(
+        face: &Node<usize>,
+        style: &meridian_style::Style,
+        scheme: meridian_style::Scheme,
+        chosen: bool,
+    ) {
+        use crate::view::Paint;
+        use meridian_style::Scheme;
+
+        if chosen {
+            let (fill, hover, pressed) = match scheme {
+                Scheme::Light => (0.12, 0.16, 0.20),
+                Scheme::Dark => (0.14, 0.18, 0.22),
+            };
+            assert_eq!(face.look.fill, Some(Paint::Foreground(fill).into()));
+            assert_eq!(face.look.hovered, Some(Paint::Foreground(hover).into()));
+            assert_eq!(face.look.pressed, Some(Paint::Foreground(pressed).into()));
+            assert_eq!(face.look.border, Some((1.0, style.inset().rim.into())));
+        } else {
+            assert_eq!(face.look.fill, None);
+            assert_eq!(face.look.hovered, Some(Paint::Foreground(0.08).into()));
+            assert_eq!(face.look.pressed, Some(Paint::Foreground(0.14).into()));
+            assert_eq!(face.look.border, None);
+        }
+    }
+
+    fn assert_glass_tab_bar(scheme: meridian_style::Scheme, shadows: bool) {
+        use crate::view::Glass;
+        use crate::view::widget::material::surface_glass;
+        use meridian_style::{Choices, Style, Tier};
+
+        let style = Style::new(Choices {
+            app: true,
+            scheme,
+            glass: true,
+            glass_apps: true,
+            shadows,
+            ..Choices::default()
+        });
+        let bar = View::from(
+            tab_bar(
+                ["Alpha", "Beta", "Gamma", "Delta", "Epsilon"],
+                1,
+                |i| i,
+                |i| 10 + i,
+            )
+            .on_new_tab(99),
+        )
+        .styled_in(&style);
+        let root = drawn(bar, 1100.0, 50.0);
+
+        let expected_glass = Glass::for_tier(&style, Tier::Bar);
+        let expected_tokens = surface_glass(&style, Tier::Bar);
+        let expected_shadow = shadows.then(|| crate::controls::cast(style.shadows.bar));
+
+        let tab_pills = &root.children[0].children[0].children[0].children;
+        assert_eq!(tab_pills.len(), 5);
+        for (index, pill) in tab_pills.iter().enumerate() {
+            assert_eq!(pill.look.glass, Some(expected_glass));
+            assert_eq!(pill.look.fill, Some(expected_tokens.fill.into()));
+            assert_eq!(
+                pill.look.foreground,
+                Some(expected_tokens.foreground.into())
+            );
+            assert_eq!(pill.look.border, None);
+            assert_eq!(pill.look.box_shadow, expected_shadow);
+            assert_eq!(
+                pill.look.held_lens,
+                crate::lens::HeldLens::tab_capsule(&style)
+            );
+            assert_glass_tab_face(&pill.children[0], &style, scheme, index == 1);
+        }
+
+        let new_tab = &root.children[1];
+        assert_eq!(new_tab.look.glass, Some(expected_glass));
+        assert_eq!(new_tab.look.fill, Some(expected_tokens.fill.into()));
+        assert_eq!(
+            new_tab.look.foreground,
+            Some(expected_tokens.foreground.into())
+        );
+        assert_eq!(new_tab.look.border, None);
+        assert_eq!(new_tab.look.box_shadow, expected_shadow);
+
+        assert_tab_bar_glass_count(&root, &style, 6, "5 tabs + new-tab button glass");
+    }
+
+    #[test]
+    fn floating_tabs_use_tier_bar_app_glass_in_dark_and_light_schemes_with_crisp_states() {
+        for scheme in [meridian_style::Scheme::Dark, meridian_style::Scheme::Light] {
+            for shadows in [true, false] {
+                assert_glass_tab_bar(scheme, shadows);
+            }
+        }
+    }
+
+    fn assert_solid_tab_bar(
+        scheme: meridian_style::Scheme,
+        glass: bool,
+        glass_apps: bool,
+        shadows: bool,
+    ) {
+        use crate::view::Paint;
+        use meridian_style::{Choices, Style};
+
+        let style = Style::new(Choices {
+            app: true,
+            scheme,
+            glass,
+            glass_apps,
+            shadows,
+            ..Choices::default()
+        });
+        let bar = View::from(tab_bar(["Alpha", "Beta"], 0, |i| i, |i| 10 + i).on_new_tab(99))
+            .styled_in(&style);
+        let root = drawn(bar, 600.0, 50.0);
+
+        let expected_shadow = shadows.then(|| crate::controls::cast(style.shadows.bar));
+        let tab_pills = &root.children[0].children[0].children[0].children;
+        assert_eq!(tab_pills.len(), 2);
+        for (index, pill) in tab_pills.iter().enumerate() {
+            assert_eq!(pill.look.glass, None);
+            assert_eq!(pill.look.fill, Some(style.sidebar.background.into()));
+            assert_eq!(pill.look.foreground, Some(style.sidebar.foreground.into()));
+            assert_eq!(pill.look.border, Some((1.0, style.sidebar.rim.into())));
+            assert_eq!(pill.look.box_shadow, expected_shadow);
+            assert_eq!(pill.look.held_lens, None);
+
+            let face = &pill.children[0];
+            let (fill, hover, pressed) = if index == 0 {
+                (Some(Paint::Foreground(0.10).into()), 0.14, 0.18)
+            } else {
+                (None, 0.06, 0.12)
+            };
+            assert_eq!(face.look.fill, fill);
+            assert_eq!(face.look.hovered, Some(Paint::Foreground(hover).into()));
+            assert_eq!(face.look.pressed, Some(Paint::Foreground(pressed).into()));
+            assert_eq!(face.look.border, None);
+        }
+
+        assert_tab_bar_glass_count(&root, &style, 0, "solid fallback emits zero glass");
+    }
+
+    #[test]
+    fn floating_tabs_fall_back_to_solid_surface_and_rim_when_app_glass_off() {
+        for scheme in [meridian_style::Scheme::Dark, meridian_style::Scheme::Light] {
+            for (glass, glass_apps) in [(true, false), (false, true)] {
+                for shadows in [true, false] {
+                    assert_solid_tab_bar(scheme, glass, glass_apps, shadows);
+                }
+            }
+        }
     }
 }
