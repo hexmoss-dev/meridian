@@ -972,7 +972,7 @@ impl State {
             Some(TouchGesture::Rising { dock: false, .. }) => {
                 self.shell_actions.activate("reveal-dock");
             }
-            Some(TouchGesture::Lowering { .. }) => self.let_go_of_bar(),
+            Some(TouchGesture::Lowering { .. }) => self.let_go_of_bar(false),
             Some(TouchGesture::Keys { .. }) => self.keys_pull_let_go(false),
             Some(TouchGesture::Standing { .. }) => {
                 if !self.swipe_home(time.instant()) {
@@ -1055,7 +1055,7 @@ impl State {
             Some(TouchGesture::Rising { dock: false, .. }) => {
                 self.shell_actions.activate("reveal-dock");
             }
-            Some(TouchGesture::Lowering { .. }) => self.let_go_of_bar(),
+            Some(TouchGesture::Lowering { .. }) => self.let_go_of_bar(true),
             Some(TouchGesture::Keys { .. }) => self.keys_pull_let_go(true),
             Some(TouchGesture::Standing { .. }) => {
                 self.swipe_end_on_screen(true, InputTime::now());

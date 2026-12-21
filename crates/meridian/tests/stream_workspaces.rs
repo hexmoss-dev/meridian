@@ -407,7 +407,7 @@ const CLOSE: [u8; 3] = [235, 235, 235];
 
 #[test]
 fn a_stream_s_button_ending_it_shows_while_the_pointer_is_over_its_picture() {
-    let session = Session::start();
+    let session = Session::configured(|config| config.desktop.look.dark = true);
     let _stream = stream(&session);
     session.chord(&["Super_L", "Insert"]);
     wait_until(|| overview_active(&session), "the overview open");
@@ -864,5 +864,61 @@ fn touchpad_three_finger_swipe_reaches_stream_after_touch_hides_pointer() {
     assert!(
         gestures.contains(&Gesturing::SwipeBegin { fingers: 3 }),
         "touchpad gesture dropped after touch hid pointer: {gestures:?}"
+    );
+}
+
+#[test]
+fn stream_overview_chip_and_close_button_use_glass_when_enabled() {
+    let run = |dark: bool, glass: bool| {
+        let session = Session::configured(|config| {
+            config.desktop.look.dark = dark;
+            config.desktop.glass = glass;
+        });
+        let _stream = stream(&session);
+        session.chord(&["Super_L", "Insert"]);
+        wait_until(|| overview_active(&session), "overview open");
+        session.settle();
+        let shot = session.screenshot();
+        let red: Vec<(i32, i32)> = (0..SIZE.0)
+            .flat_map(|x| (0..110).map(move |y| (x, y)))
+            .filter(|&(x, y)| shot.pixel(x, y) == RED)
+            .collect();
+        let right = red.iter().map(|&(x, _)| x).max().expect("strip thumb");
+        let top = red.iter().map(|&(_, y)| y).min().expect("strip thumb");
+        let (left, bottom) = (red[0].0, red.iter().map(|&(_, y)| y).max().unwrap());
+        session.request(Request::Pointer(PointerAction::MoveTo {
+            x: f64::from(i32::midpoint(left, right)),
+            y: f64::from(i32::midpoint(top, bottom)),
+        }));
+        session.settle();
+        let hovered = session.screenshot();
+        let close_px = hovered.pixel(right + 4, top + 3);
+        let chip_y = (SIZE.1 / 2..SIZE.1)
+            .find(|&y| hovered.pixel(SIZE.0 / 2, y) != RED)
+            .expect("below card")
+            + 24;
+        let chip_px = hovered.pixel(SIZE.0 / 2, chip_y.min(SIZE.1 - 1));
+        (close_px, chip_px)
+    };
+
+    let (plain_close, _) = run(true, false);
+    let (dark_glass_close, dark_glass_chip) = run(true, true);
+    let (light_glass_close, light_glass_chip) = run(false, true);
+
+    assert!(
+        close_to(plain_close, CLOSE),
+        "glass-off close stays solid gray: {plain_close:?}"
+    );
+    assert!(
+        !close_to(dark_glass_close, CLOSE),
+        "dark glass stream close button must replace solid gray: {dark_glass_close:?}"
+    );
+    assert!(
+        dark_glass_close[0] < light_glass_close[0],
+        "dark glass close button should be darker than light glass: dark={dark_glass_close:?}, light={light_glass_close:?}"
+    );
+    assert!(
+        dark_glass_chip != light_glass_chip,
+        "stream chip should adapt between dark and light glass: dark={dark_glass_chip:?}, light={light_glass_chip:?}"
     );
 }

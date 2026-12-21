@@ -87,14 +87,49 @@ fn the_close_button_turns_red_under_the_pointer_and_pressed() {
     point(PointerAction::Release(BTN_LEFT));
     assert!(!red(rest), "{rest:02x?} at rest");
     assert!(red(under), "{under:02x?} under the pointer");
-    assert_eq!(pressed, under, "pressed");
+    assert!(
+        red(pressed) && pressed[0] < under[0],
+        "{pressed:02x?} pressed vs {under:02x?} hover"
+    );
     assert_eq!(circle(), rest, "let go off the button");
     assert_eq!(session.windows().len(), 1, "and not closed");
 }
 
 #[test]
-fn colored_titlebar_buttons_deepen_on_press_and_mute_when_unfocused() {
+fn neutral_maximize_and_minimize_tint_circle_fill_on_hover_and_press() {
     let session = Session::start();
+    let (_client, window) = open(&session, Decorations::Server);
+    let point = |action| {
+        session.request(Request::Pointer(action));
+        session.settle();
+    };
+    for center in [-CLOSE - STEP, -CLOSE - 2 * STEP] {
+        let circle = || at(&session.screenshot(), &window, center - 5, TITLEBAR / 2);
+        let rest = circle();
+        point(PointerAction::MoveTo {
+            x: f64::from(window.x + window.width + center),
+            y: f64::from(window.y + TITLEBAR / 2),
+        });
+        let hover = circle();
+        point(PointerAction::Press(BTN_LEFT));
+        let pressed = circle();
+        point(PointerAction::MoveTo {
+            x: f64::from(window.x + window.width / 2),
+            y: f64::from(window.y + 120),
+        });
+        point(PointerAction::Release(BTN_LEFT));
+        assert!(
+            hover[0] < rest[0] && pressed[0] < hover[0],
+            "neutral circle at {center} must tint on hover and deepen on press: rest={rest:02x?} hover={hover:02x?} pressed={pressed:02x?}"
+        );
+    }
+}
+
+#[test]
+fn colored_titlebar_buttons_deepen_on_press_and_mute_when_unfocused() {
+    let session = Session::configured(|config| {
+        config.desktop.look.colored_window_buttons = true;
+    });
     let (_first_client, first) = open(&session, Decorations::Server);
     let (dx, dy) = (-CLOSE - 5, TITLEBAR / 2);
     let circle = |window: &WindowInfo| at(&session.screenshot(), window, dx, dy);
@@ -340,6 +375,7 @@ fn the_titlebar_shows_its_buttons_and_title() {
     type ColorCheck = fn([u8; 3]) -> bool;
     let session = Session::configured(|config| {
         config.desktop.look.buttons = ButtonLayout::parse("minimize:maximize,close");
+        config.desktop.look.colored_window_buttons = true;
     });
     let (_client, window) = open(&session, Decorations::Server);
     let image = session.screenshot();

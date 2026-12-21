@@ -4,7 +4,7 @@ use std::process::Command;
 
 use meridian_config::{
     Device, Store,
-    groups::{DeviceSettings, DeviceType, Dock, Panel},
+    groups::{DeviceSettings, DeviceType, Dock, Privacy},
 };
 
 const MERIDIAN: &str = env!("CARGO_BIN_EXE_meridian");
@@ -41,7 +41,7 @@ fn set_device(store: &Store, device_type: DeviceType) {
 fn a_key_not_set_reads_as_the_device_s_default() {
     let (home, store) = home();
     set_device(&store, DeviceType::Tablet);
-    assert_eq!(settings(&home, &["get", "panel", "height"]), "40\n");
+    assert_eq!(settings(&home, &["get", "privacy", "lock-delay"]), "5\n");
 }
 
 #[test]
@@ -64,7 +64,7 @@ fn diff_measures_against_the_device_s_defaults() {
     let (home, store) = home();
     set_device(&store, DeviceType::Tablet);
     (store.clone().on(Device::Tablet))
-        .update(|panel: &mut Panel| panel.height = 32)
-        .expect("the panel written");
-    assert_eq!(settings(&home, &["diff", "panel"]), "height = 32\n");
+        .update(|privacy: &mut Privacy| privacy.lock_delay = 0)
+        .expect("the privacy written");
+    assert_eq!(settings(&home, &["diff", "privacy"]), "lock-delay = 0\n");
 }

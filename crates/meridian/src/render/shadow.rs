@@ -403,40 +403,77 @@ impl Shadows {
         let Some(texture) = self.texture(renderer, cast, bake) else {
             return Vec::new();
         };
-        let baked = Baked::measure(&cast.look());
+        let look = cast.look();
+        let baked = Baked::measure(&look);
         let size = (frame.size.to_f64().downscale(scale)).to_i32_round();
-        let physical = |point: Point<i32, Logical>| {
-            (point - origin)
-                .to_f64()
-                .to_physical(output_scale)
-                .to_i32_round()
+        let tucked = look.tucked > 0.0;
+        let axis = |at: i32, far: i32, from: f64, span: f64, origin_axis: i32, out_scale: f64| {
+            let start = (from - f64::from(origin_axis)) * out_scale;
+            let end = (from + span - f64::from(origin_axis)) * out_scale;
+            let placed = if at == 0 {
+                start
+            } else if at == far {
+                end
+            } else if at > far / 2 {
+                end + f64::from(at - far) * scale * out_scale
+            } else {
+                start + f64::from(at) * scale * out_scale
+            };
+            let snapped = if tucked && at == 0 {
+                placed.ceil()
+            } else if tucked && at == far {
+                placed.floor()
+            } else {
+                placed.round()
+            };
+            snapped as i32
         };
         baked
             .slices(size.w, size.h)
             .into_iter()
             .zip(ids)
-            .map(|(slice, id)| {
-                // Places edges directly instead of scaling sizes, so adjacent pieces
-                // that meet still do; those along the frame's own edges are
-                // taken in under it, so that no line of what is behind shows
-                // between a window drawn scaled and its shadow.
-                let edge = |at: i32, from: f64, far: i32| {
-                    let placed = from + f64::from(at) * scale;
-                    (if at == 0 {
-                        placed.ceil()
-                    } else if at == far {
-                        placed.floor()
-                    } else {
-                        placed.round()
-                    }) as i32
-                };
+            .filter_map(|(slice, id)| {
+                // Opaque windows tuck edge slices a physical pixel inward so
+                // scaled windows never show a gap; translucent cards keep edge
+                // slices flush outside the card so shadows never paint over the rim.
                 let dest = slice.dest;
-                let left = edge(dest.loc.x, frame.loc.x, size.w);
-                let top = edge(dest.loc.y, frame.loc.y, size.h);
-                let right = edge(dest.loc.x + dest.size.w, frame.loc.x, size.w);
-                let bottom = edge(dest.loc.y + dest.size.h, frame.loc.y, size.h);
-                let start = physical(Point::from((left, top)));
-                let end = physical(Point::from((right, bottom)));
+                let left = axis(
+                    dest.loc.x,
+                    size.w,
+                    frame.loc.x,
+                    frame.size.w,
+                    origin.x,
+                    output_scale.x,
+                );
+                let top = axis(
+                    dest.loc.y,
+                    size.h,
+                    frame.loc.y,
+                    frame.size.h,
+                    origin.y,
+                    output_scale.y,
+                );
+                let right = axis(
+                    dest.loc.x + dest.size.w,
+                    size.w,
+                    frame.loc.x,
+                    frame.size.w,
+                    origin.x,
+                    output_scale.x,
+                );
+                let bottom = axis(
+                    dest.loc.y + dest.size.h,
+                    size.h,
+                    frame.loc.y,
+                    frame.size.h,
+                    origin.y,
+                    output_scale.y,
+                );
+                if right <= left || bottom <= top {
+                    return None;
+                }
+                let start = Point::from((left, top));
+                let end = Point::from((right, bottom));
                 let source = slice.source.to_f64().upscale(f64::from(bake));
                 let mut element = Element::new(
                     *id,
@@ -449,7 +486,7 @@ impl Shadows {
                     }),
                 );
                 element.alpha = alpha;
-                element
+                Some(element)
             })
             .collect()
     }
@@ -654,5 +691,88 @@ mod tests {
             "at (margin + 20, margin + 2): {}",
             alpha(baked.margin + 20, baked.margin + 2)
         );
+    }
+
+    #[test]
+    fn card_shadow_edge_slices_never_overlap_fractional_card_rim() {
+        let mut gpu = Gpu::any().expect("a GPU");
+        let shadows = Shadows::default();
+        let ids: SliceIds = std::array::from_fn(|_| Id::new());
+        let frame = Rectangle::new((123.7, 456.6).into(), (180.0, 34.0).into());
+        let cast = Cast::Card { radius: 17 };
+        for scale in [1.0, 1.75, 2.0] {
+            let output_scale = Scale::from(scale);
+            let card_dst = frame.to_physical_precise_round(output_scale);
+            let elements = shadows.elements(
+                &mut gpu.renderer,
+                &ids,
+                cast,
+                frame,
+                1.0,
+                (Point::default(), output_scale),
+                1.0,
+            );
+            // Edge slices (slices 4..8 when present, specifically the top/bottom straight strips)
+            // must sit flush outside the card without overlapping any pixel of card_dst.
+            let middle_x = card_dst.loc.x + card_dst.size.w / 2;
+            let middle_y = card_dst.loc.y + card_dst.size.h / 2;
+            for element in &elements {
+                let g = element.geometry;
+                let spans_center_x = g.loc.x <= middle_x && g.loc.x + g.size.w > middle_x;
+                let spans_center_y = g.loc.y <= middle_y && g.loc.y + g.size.h > middle_y;
+                if spans_center_x && !spans_center_y {
+                    assert!(
+                        g.intersection(card_dst).is_none(),
+                        "scale={scale}: horizontal shadow strip {g:?} overlaps card {card_dst:?}"
+                    );
+                }
+            }
+            // Render the shadow in front of a white card at the exact physical coords
+            // and verify the middle bottom rim row of the card stays pure white.
+            let target_size =
+                crate::geometry::Size::from((card_dst.size.w + 160, card_dst.size.h + 160));
+            let offset = Point::from((80 - card_dst.loc.x, 80 - card_dst.loc.y));
+            let mut scene_els: Vec<OutputElement> =
+                elements.into_iter().map(|el| el.moved(offset)).collect();
+            let card_local = Rectangle::new(card_dst.loc + offset, card_dst.size);
+            scene_els.push(Element::new(
+                Id::new(),
+                card_local,
+                Draw::Solid([1.0, 1.0, 1.0, 1.0]),
+            ));
+            let tex = renderer::texture(
+                &mut gpu.renderer,
+                "card shadow test",
+                (target_size.w, target_size.h),
+            )
+            .expect("target");
+            scene::draw_into(
+                &mut gpu.renderer,
+                &tex,
+                scene_els,
+                target_size,
+                Transform::Normal,
+                [1.0, 1.0, 1.0, 1.0],
+            )
+            .expect("draw");
+            let bottom_rim = gpu
+                .renderer
+                .read(
+                    &tex,
+                    meridian_vulkan::Region {
+                        x: (card_local.loc.x + card_local.size.w / 2).cast_unsigned(),
+                        y: (card_local.loc.y + card_local.size.h - 1).cast_unsigned(),
+                        width: 1,
+                        height: 1,
+                    },
+                )
+                .and_then(|rb| rb.rgba())
+                .expect("read bottom rim");
+            assert_eq!(
+                bottom_rim,
+                [255, 255, 255, 255],
+                "scale={scale}: card shadow darkened bottom rim row of card: {bottom_rim:?}"
+            );
+        }
     }
 }

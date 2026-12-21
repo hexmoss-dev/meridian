@@ -908,6 +908,7 @@ fn a_window_coming_back_out_of_its_icon_has_the_shadow_of_the_one_in_use() {
 #[test]
 fn a_window_coming_back_out_of_its_icon_shows_what_it_draws_under_its_glass_blurred() {
     let session = slowed(MinimizeEffect::MagicLamp);
+    session.change_settings(|desktop| desktop.glass = true);
     let dock = Dock::with_bar(session.connect());
     let mut painted = Painted::window(session.connect(), "iconic", 0);
     let id = |n: u32| NodeId(NonZeroU32::new(n).unwrap());

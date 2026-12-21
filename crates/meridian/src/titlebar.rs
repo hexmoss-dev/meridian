@@ -25,6 +25,10 @@ pub const SYMBOL: f64 = meridian_style::window_buttons::SYMBOL as f64;
 const BUTTONS_IN: f64 = 18.0;
 const SIDES: f64 = 12.0;
 const TITLE_SPACING: f64 = 8.0;
+const NEUTRAL_HOVER_FILL: f32 = FILL + 0.04;
+const NEUTRAL_PRESS_FILL: f32 = FILL + 0.12;
+const NEUTRAL_PRESS_RIM: f32 = RIM + 0.05;
+const CLOSE_PRESS_DIM: f32 = 0.85;
 
 /// What the bar shows.
 #[derive(Debug, Clone, PartialEq)]
@@ -247,16 +251,40 @@ fn neutral_button_paint(
     destructive: meridian_style::Signal,
 ) -> [[f32; 4]; 3] {
     let hovered = answers.clamp(0.0, 1.0);
+    let pressed = (answers - 1.0).clamp(0.0, 1.0);
     let symbol = alpha(window_foreground, at_rest + (1.0 - at_rest) * hovered);
-    let mut drawn = [symbol, alpha(symbol, FILL), alpha(symbol, RIM)].map(premultiplied);
+    let rest_fill = at_rest * FILL;
+    let fill_alpha = rest_fill
+        + (NEUTRAL_HOVER_FILL - rest_fill) * hovered
+        + (NEUTRAL_PRESS_FILL - NEUTRAL_HOVER_FILL) * pressed;
+    let rest_rim = at_rest * RIM;
+    let rim_alpha = rest_rim + (RIM - rest_rim) * hovered + (NEUTRAL_PRESS_RIM - RIM) * pressed;
+    let mut drawn = [
+        symbol,
+        alpha(window_foreground, fill_alpha),
+        alpha(window_foreground, rim_alpha),
+    ]
+    .map(premultiplied);
     if index == 0 {
+        let [r, g, b, a] = destructive.background;
+        let pressed_red = [
+            r * CLOSE_PRESS_DIM,
+            g * CLOSE_PRESS_DIM,
+            b * CLOSE_PRESS_DIM,
+            a,
+        ];
+        let on_red_fill = mix(
+            premultiplied(destructive.background),
+            premultiplied(pressed_red),
+            pressed,
+        );
         let on_red = [
-            destructive.foreground,
-            destructive.background,
-            alpha(destructive.foreground, RIM),
+            premultiplied(destructive.foreground),
+            on_red_fill,
+            premultiplied(alpha(destructive.foreground, RIM)),
         ];
         for (drawn, on_red) in drawn.iter_mut().zip(on_red) {
-            *drawn = mix(*drawn, premultiplied(on_red), hovered);
+            *drawn = mix(*drawn, on_red, hovered);
         }
     }
     drawn
@@ -390,7 +418,7 @@ mod tests {
     #[test]
     fn close_turns_red_under_the_pointer_and_pressed() {
         let look = Look {
-            buttons: ButtonLayout::parse(":maximize,close"),
+            buttons: ButtonLayout::parse(":minimize,maximize,close"),
             colored_window_buttons: false,
             ..Look::default()
         };
@@ -404,24 +432,40 @@ mod tests {
         let red = Style::new(Choices::default()).destructive;
         let (rest, under, pressed) = (
             painted([0.0; 3]),
-            painted([1.0, 1.0, 0.0]),
-            painted([2.0, 2.0, 0.0]),
+            painted([1.0, 1.0, 1.0]),
+            painted([2.0, 2.0, 2.0]),
         );
         assert!(grey(rest.fills[0]), "{:?}", rest.fills[0]);
         assert!(same(under.fills[0], premultiplied(red.background)));
         assert!(same(under.symbols[0], premultiplied(red.foreground)));
-        assert_eq!(pressed, under);
         assert!(
-            under.symbols[1][3] > rest.symbols[1][3],
-            "maximize brightens"
+            pressed.fills[0][0] < under.fills[0][0],
+            "close deepens when pressed"
         );
-        assert!(grey(under.fills[1]), "maximize stays grey");
+        assert!(same(pressed.symbols[0], premultiplied(red.foreground)));
+        for index in [1, 2] {
+            assert!(
+                under.symbols[index][3] > rest.symbols[index][3],
+                "button {index} symbol brightens on hover"
+            );
+            assert!(
+                under.fills[index][3] > rest.fills[index][3],
+                "button {index} circle fill tints on hover"
+            );
+            assert!(
+                pressed.fills[index][3] > under.fills[index][3],
+                "button {index} circle fill deepens on press"
+            );
+            assert!(grey(under.fills[index]), "button {index} stays neutral");
+            assert!(grey(pressed.fills[index]), "button {index} stays neutral");
+        }
     }
 
     #[test]
     fn colored_buttons_paint_active_hover_press_and_mute_when_unfocused() {
         let look = Look {
             buttons: ButtonLayout::parse(":minimize,maximize,close"),
+            colored_window_buttons: true,
             ..Look::default()
         };
         assert!(look.colored_window_buttons);

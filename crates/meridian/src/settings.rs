@@ -274,6 +274,8 @@ pub struct Look {
     pub accent: u32,
     /// How far glass' tints are mixed with the accent, 0 for not at all.
     pub glass_tint: f32,
+    /// How clear shell glass is, from 0 (frosted) to 1 (clear).
+    pub glass_clarity: f32,
     /// How far plain surfaces are mixed with the accent, 0 for not at all.
     pub surface_tint: f32,
     /// What every radius is multiplied by.
@@ -319,12 +321,13 @@ impl Default for Look {
             dark: false,
             shell_dark: false,
             buttons: ButtonLayout::default(),
-            colored_window_buttons: true,
+            colored_window_buttons: false,
             title_font: Font::HEADING,
             monospace_font: String::new(),
             icon_theme: "Adwaita".to_owned(),
             accent: meridian_accent::NAMED[0].color,
-            glass_tint: meridian_accent::glass_tint(0.5),
+            glass_tint: 0.0,
+            glass_clarity: meridian_style::Choices::default().glass_clarity,
             surface_tint: meridian_accent::surface_tint(0.5),
             corner_scale: 1.5,
             simple_corners: false,
@@ -489,7 +492,7 @@ impl Default for Animations {
         Self {
             enabled: true,
             speed: 1.0,
-            minimize: MinimizeEffect::MagicLamp,
+            minimize: MinimizeEffect::Scale,
             reduced: false,
         }
     }
@@ -513,7 +516,11 @@ impl Default for ButtonLayout {
     fn default() -> Self {
         Self {
             left: Vec::new(),
-            right: vec![WindowButton::Close],
+            right: vec![
+                WindowButton::Close,
+                WindowButton::Maximize,
+                WindowButton::Minimize,
+            ],
         }
     }
 }
@@ -675,6 +682,10 @@ mod tests {
         let layout = ButtonLayout::parse("appmenu,minimize:maximize,close");
         assert_eq!(layout.left, [WindowButton::Minimize]);
         assert_eq!(layout.right, [WindowButton::Close, WindowButton::Maximize]);
+        assert_eq!(
+            ButtonLayout::default(),
+            ButtonLayout::parse("appmenu:minimize,maximize,close")
+        );
     }
 
     #[test]

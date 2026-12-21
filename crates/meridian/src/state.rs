@@ -326,6 +326,7 @@ pub struct Shell {
     /// The bar brought in over a fullscreen window, while it shows.
     pub bar_reveal: Option<crate::bar_reveal::BarReveal>,
     pub text_loupe: crate::text_loupe::TextLoupe,
+    pub color_loupe: crate::render::CardIds,
     pub screen_loupe: crate::screen_loupe::ScreenLoupe,
     /// The arrow a finger going back from a side draws.
     /// The outputs as they were before the look changed, fading away.

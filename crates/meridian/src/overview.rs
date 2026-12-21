@@ -36,22 +36,30 @@ use crate::{
 use self::layout::{CARD_RADIUS, card, inside, lay_out, lift, placed_pose, strip};
 pub use self::row::CardShown;
 use self::row::View;
-pub(crate) use self::title::{DARK_INK, WHITE_INK, set_title};
-pub use self::title::{TITLE_BELOW, TITLE_PAD_X, TITLE_PAD_Y, TITLE_PILL, Title};
+pub(crate) use self::title::{DARK_INK, WHITE_INK, set_title, title_pill_rect};
+pub use self::title::{TITLE_MAX_WIDTH, TITLE_PAD_X, TITLE_PAD_Y, TITLE_PILL, Title};
 use meridian_vulkan::Texture;
 
 /// How far the highlight reaches out around the selected window.
 pub const HIGHLIGHT: f64 = 5.0;
+/// Width of the crisp specular catchlight rim around the glass highlight halo.
+pub const HIGHLIGHT_RIM: f64 = 1.5;
 /// Premultiplied: white, faint.
 pub const HIGHLIGHT_COLOR: [f32; 4] = [0.3, 0.3, 0.3, 0.3];
 /// Premultiplied: subtle dark halo for light mode.
 pub const LIGHT_HIGHLIGHT_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 0.22];
+const DARK_GLASS_HIGHLIGHT: [f32; 4] = [0.22, 0.23, 0.26, 0.28];
+const LIGHT_GLASS_HIGHLIGHT: [f32; 4] = [0.10, 0.12, 0.16, 0.14];
+const DARK_GLASS_HIGHLIGHT_RIM: [f32; 4] = [0.76, 0.78, 0.82, 0.82];
+const LIGHT_GLASS_HIGHLIGHT_RIM: [f32; 4] = [0.10, 0.12, 0.16, 0.42];
+const DARK_GLASS_TITLE_TRANSITION: [f32; 4] = [0.08, 0.08, 0.10, 0.72];
+const LIGHT_GLASS_TITLE_TRANSITION: [f32; 4] = [0.84, 0.85, 0.88, 0.86];
 /// Premultiplied black over the wallpaper blurred behind the cards.
 pub const DIM_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 0.4];
 /// Premultiplied cool light frost over the blurred wallpaper in light mode.
 pub const LIGHT_DIM_COLOR: [f32; 4] = [0.33, 0.335, 0.345, 0.36];
 /// Opaque soft neutral backdrop behind the cards when glass is off in light mode.
-pub const LIGHT_BACKDROP: [f32; 4] = [0.93, 0.94, 0.96, 1.0];
+pub const LIGHT_BACKDROP: [f32; 4] = [0.933, 0.933, 0.933, 1.0];
 
 pub const fn backdrop_color(dark: bool, frosted: bool) -> [f32; 4] {
     match (dark, frosted) {
@@ -69,6 +77,30 @@ pub const fn highlight_color(dark: bool) -> [f32; 4] {
         LIGHT_HIGHLIGHT_COLOR
     }
 }
+
+pub const fn glass_highlight_fill(dark: bool) -> [f32; 4] {
+    if dark {
+        DARK_GLASS_HIGHLIGHT
+    } else {
+        LIGHT_GLASS_HIGHLIGHT
+    }
+}
+
+pub const fn glass_highlight_rim(dark: bool) -> [f32; 4] {
+    if dark {
+        DARK_GLASS_HIGHLIGHT_RIM
+    } else {
+        LIGHT_GLASS_HIGHLIGHT_RIM
+    }
+}
+
+pub const fn glass_title_transition_fill(dark: bool) -> [f32; 4] {
+    if dark {
+        DARK_GLASS_TITLE_TRANSITION
+    } else {
+        LIGHT_GLASS_TITLE_TRANSITION
+    }
+}
 /// How far the ring reaches out around the workspace shown, and the one a
 /// window would be dropped on.
 pub const WORKSPACE_RING: f64 = 3.0;
@@ -79,6 +111,8 @@ pub const ATTENTION_INSET: f64 = 6.0;
 /// The button closing the window the pointer is over, on its top right
 /// corner: how wide, and its color, premultiplied.
 pub const CLOSE_SIZE: f64 = 28.0;
+const CLOSE_HOVER_GROW: f64 = 2.0;
+const CLOSE_PRESS_SHRINK: f64 = 1.0;
 pub const CLOSE_COLOR: [f32; 4] = [0.08, 0.08, 0.08, 0.85];
 /// Pointer distance threshold that starts a window drag instead of a click.
 const MIN_DRAG: f64 = 8.0;
@@ -110,12 +144,18 @@ pub struct Overview {
     /// How far the dim, the highlight, the title and the strip are shown.
     pub shown: Animated,
     pub title: Option<Title>,
+    title_window: Option<WindowId>,
+    pub title_pill: Id,
+    pub title_shadow: crate::render::shadow::SliceIds,
     pub dim: Id,
     pub highlight: Id,
+    pub highlight_rim: Id,
     closer: Option<WindowId>,
+    close_hovered: bool,
     stream_closer: Option<WorkspaceId>,
     pub close_button: Id,
     pub close_icon: Id,
+    pub close_shadow: crate::render::shadow::SliceIds,
     rim: Animated,
     pub close_rim: Id,
     closing: Option<(WindowId, Instant)>,
@@ -169,6 +209,37 @@ struct Thrown {
 }
 
 impl Thrown {
+    fn new(
+        workspace: WorkspaceId,
+        (down, velocity): (f64, f64),
+        (away, asks): (Option<f64>, bool),
+        (down_speed, fade_speed): (f64, f64),
+        now: Instant,
+    ) -> Self {
+        let down_spring = Spring::SMOOTH.at_speed(down_speed);
+        let fade_spring = Spring::SMOOTH.at_speed(fade_speed);
+        let asked = Animated::at(0.0);
+        Self {
+            workspace,
+            down: Animated::let_go(down, velocity, away.unwrap_or(0.0), down_spring, now),
+            up: down < 0.0 || away.is_some_and(|away| away < 0.0),
+            asked: if away.is_some() && asks {
+                asked.toward(1.0, fade_spring, now)
+            } else {
+                asked
+            },
+        }
+    }
+
+    fn answer(&mut self, answer: Answer, (down_speed, fade_speed): (f64, f64), now: Instant) {
+        let down_spring = Spring::SMOOTH.at_speed(down_speed);
+        let fade_spring = Spring::SMOOTH.at_speed(fade_speed);
+        self.asked = self.asked.toward(0.0, fade_spring, now);
+        if answer == Answer::Keep {
+            self.down = self.down.toward(0.0, down_spring, now);
+        }
+    }
+
     fn on_its_side(&self, distance: f64) -> f64 {
         if self.up {
             distance.min(0.0)
@@ -233,6 +304,7 @@ pub struct WorkspaceThumbnail {
     /// New with each picture, for the output to see it changed.
     pub element: Id,
     pub ring: Id,
+    pub ring_rim: Id,
     /// The dot of a workspace with a window wanting attention.
     pub mark: Id,
     drawn: Option<u64>,
@@ -478,31 +550,21 @@ impl Overview {
         workspace: WorkspaceId,
         (down, velocity): (f64, f64),
         (away, asks): (Option<f64>, bool),
-        speed: f64,
+        speeds: (f64, f64),
         now: Instant,
     ) {
-        let spring = Spring::SMOOTH.at_speed(speed);
-        let asked = Animated::at(0.0);
-        self.thrown = Some(Thrown {
+        self.thrown = Some(Thrown::new(
             workspace,
-            down: Animated::let_go(down, velocity, away.unwrap_or(0.0), spring, now),
-            up: down < 0.0 || away.is_some_and(|away| away < 0.0),
-            asked: if away.is_some() && asks {
-                asked.toward(1.0, spring, now)
-            } else {
-                asked
-            },
-        });
+            (down, velocity),
+            (away, asks),
+            speeds,
+            now,
+        ));
     }
 
-    fn answered(&mut self, answer: Answer, speed: f64, now: Instant) {
-        let Some(thrown) = self.thrown.as_mut() else {
-            return;
-        };
-        let spring = Spring::SMOOTH.at_speed(speed);
-        thrown.asked = thrown.asked.toward(0.0, spring, now);
-        if answer == Answer::Keep {
-            thrown.down = thrown.down.toward(0.0, spring, now);
+    fn answered(&mut self, answer: Answer, speeds: (f64, f64), now: Instant) {
+        if let Some(thrown) = self.thrown.as_mut() {
+            thrown.answer(answer, speeds, now);
         }
     }
 
@@ -592,8 +654,28 @@ impl Overview {
             || self.landing(now) == Some(id)
     }
 
-    fn open_still(&self, now: Instant) -> bool {
+    pub fn open_still(&self, now: Instant) -> bool {
         self.active && self.held.is_none() && self.shown.done(now)
+    }
+
+    /// Resting frame of `id` in the spread (with selection lift when selected).
+    pub fn resting_frame(&self, id: WindowId) -> Option<Rectangle<f64, Logical>> {
+        let place = self.places.iter().find(|place| place.id == id)?;
+        let frame = place.frame.to_f64();
+        Some(if self.selected == Some(id) {
+            lift(frame)
+        } else {
+            frame
+        })
+    }
+
+    pub fn close_hovered(&self) -> bool {
+        self.close_hovered && self.closer().is_some()
+    }
+
+    pub fn close_pressed(&self) -> bool {
+        self.pressed
+            .is_some_and(|press| press.closing.is_some() && self.closer() == press.closing)
     }
 
     fn landing(&self, now: Instant) -> Option<WindowId> {
@@ -606,6 +688,20 @@ impl Overview {
 
     pub fn selected(&self) -> Option<WindowId> {
         self.selected.filter(|_| self.active)
+    }
+
+    /// The window whose title pill is shown: the active selection (hidden
+    /// while dragging a window), or the last selected window fading out as
+    /// the overview closes.
+    pub fn title_window(&self) -> Option<WindowId> {
+        if self.dragged().is_some() {
+            return None;
+        }
+        if self.active {
+            self.selected
+        } else {
+            self.title_window
+        }
     }
 
     /// Drops cached GPU thumbnails so they are redrawn on a recreated device.
@@ -940,12 +1036,18 @@ impl State {
             pressed: None,
             shown,
             title: None,
+            title_window: None,
+            title_pill: Id::new(),
+            title_shadow: Default::default(),
             dim: Id::new(),
             highlight: Id::new(),
+            highlight_rim: Id::new(),
             closer: None,
+            close_hovered: false,
             stream_closer: None,
             close_button: Id::new(),
             close_icon: Id::new(),
+            close_shadow: Default::default(),
             rim: Animated::at(0.0),
             close_rim: Id::new(),
             closing: None,
@@ -992,10 +1094,10 @@ impl State {
             overview.shown = Animated::at(held);
         }
         overview.active = false;
+        overview.title_window = overview.selected;
         overview.selected = None;
         overview.pressed = None;
         overview.stream_closer = None;
-        overview.title = None;
         overview.flights.clear();
         overview.waiting = None;
         overview.riding = None;
@@ -1032,6 +1134,10 @@ impl State {
         overview.places.retain(|place| place.id != id);
         overview.flights.retain(|flight| flight.id != id);
         overview.closer.take_if(|&mut closer| closer == id);
+        if overview.title_window == Some(id) {
+            overview.title = None;
+            overview.title_window = None;
+        }
         if overview
             .closing
             .take_if(|&mut (closing, _)| closing == id)
@@ -1279,6 +1385,7 @@ impl State {
         // picked out and lifted as they pass under the pointer.
         if !overview.open_still(now) {
             overview.closer = None;
+            overview.close_hovered = false;
             overview.under_pointer = None;
             return;
         }
@@ -1292,21 +1399,37 @@ impl State {
         });
         // A stream is ended from its picture in the strip, not over it.
         let streams = &self.shell.streams;
-        overview.closer = kept
+        let next_closer = kept
             .or(hovered)
             .filter(|&id| streams.of_window(&self.shell.windows, id).is_none());
+        let close_hovered = next_closer.is_some_and(|id| {
+            self.shell
+                .windows
+                .iter()
+                .find(|window| window.id == id)
+                .is_some_and(|window| overview.on_close_button(id, window.pose(now), now, point))
+        });
+        let closer_changed = std::mem::replace(&mut overview.closer, next_closer) != next_closer;
+        let hover_changed =
+            std::mem::replace(&mut overview.close_hovered, close_hovered) != close_hovered;
         if std::mem::replace(&mut overview.under_pointer, hovered) != hovered
             && let Some(hovered) = hovered
         {
             self.select(Some(hovered));
+        } else if closer_changed || hover_changed {
+            self.queue_frame();
         }
     }
 
     pub(crate) fn overview_pointer_away(&mut self) {
         if let Some(overview) = self.shell.overview.as_mut() {
-            overview.closer = None;
-            overview.stream_closer = None;
+            let changed = overview.closer.take().is_some()
+                || std::mem::take(&mut overview.close_hovered)
+                || overview.stream_closer.take().is_some();
             overview.under_pointer = None;
+            if changed {
+                self.queue_frame();
+            }
         }
     }
 
@@ -1363,6 +1486,7 @@ impl State {
     fn withdraw_overview_drag(&mut self, press: Press, point: Point<f64, Logical>) {
         let now = Instant::now();
         let speed = self.overview_speed();
+        let spread_speed = self.spread_speed();
         let Some(overview) = self.shell.overview.as_mut() else {
             return;
         };
@@ -1377,7 +1501,13 @@ impl State {
         if let Some(workspace) = press.card {
             let reach = overview.card_reach(workspace, now);
             let (down, _) = resisted(press.pulled(point), reach);
-            overview.throw(workspace, (down, 0.0), (None, false), speed, now);
+            overview.throw(
+                workspace,
+                (down, 0.0),
+                (None, false),
+                (spread_speed, speed),
+                now,
+            );
             return;
         }
         let Some(id) = press.window else {
@@ -1438,6 +1568,8 @@ impl State {
         if let Some(id) = press.closing {
             if on_close_button(overview, id) {
                 self.close(id);
+            } else {
+                self.queue_frame();
             }
             return;
         }
@@ -1489,7 +1621,11 @@ impl State {
             closing,
         );
         press.line = line;
+        let pressed_close = press.closing.is_some();
         overview.pressed = Some(press);
+        if pressed_close {
+            self.queue_frame();
+        }
     }
 
     fn stream_let_go(
@@ -1500,6 +1636,7 @@ impl State {
     ) -> bool {
         let now = Instant::now();
         let speed = self.overview_speed();
+        let spread_speed = self.spread_speed();
         let streams = &self.shell.streams;
         let Some(overview) = self.shell.overview.as_mut() else {
             return false;
@@ -1521,7 +1658,7 @@ impl State {
                 {
                     stream.end();
                 }
-                overview.answered(answer, speed, now);
+                overview.answered(answer, (spread_speed, speed), now);
             }
             return true;
         }
@@ -1540,7 +1677,13 @@ impl State {
             let (down, follows) = resisted(press.pulled(point), reach);
             let velocity = press.velocity.y * follows;
             let asks = stream.is_some();
-            overview.throw(workspace, (down, velocity), (away, asks), speed, now);
+            overview.throw(
+                workspace,
+                (down, velocity),
+                (away, asks),
+                (spread_speed, speed),
+                now,
+            );
             return true;
         }
         let Some((id, stream)) = press
@@ -1679,6 +1822,7 @@ impl State {
 
     fn back_from_closing(&mut self, now: Instant) {
         let speed = self.overview_speed();
+        let spread_speed = self.spread_speed();
         let Some(overview) = self.shell.overview.as_mut() else {
             return;
         };
@@ -1701,7 +1845,7 @@ impl State {
             .as_ref()
             .is_some_and(|thrown| Some(thrown.workspace) == workspace)
         {
-            overview.answered(Answer::Keep, speed, now);
+            overview.answered(Answer::Keep, (spread_speed, speed), now);
         }
         // Laid out again, it goes to its place from where it is held.
         for flight in &mut overview.flights {
@@ -1924,6 +2068,7 @@ impl State {
                         texture: None,
                         element: Id::new(),
                         ring: Id::new(),
+                        ring_rim: Id::new(),
                         mark: Id::new(),
                         drawn: None,
                     },
@@ -2213,11 +2358,36 @@ impl State {
             };
             place.motion = Motion::new(Kind::Spread, from, Some(placed_pose(frame)), now, speed);
         }
+        overview.title_window = id;
         overview.title = id
             .and_then(|id| self.shell.windows.iter().find(|window| window.id == id))
             .map(Window::title)
             .filter(|title| !title.is_empty())
             .map(|title| set_title(&self.shell.typesetter, &title, &look.title_font, WHITE_INK));
+    }
+
+    /// Rebuilds the selected overview window's title pill after a window title
+    /// or title font change.
+    pub(crate) fn refresh_overview_title(&mut self, changed: Option<WindowId>) {
+        let selected = match self.shell.overview.as_ref().filter(|o| o.active) {
+            Some(overview) => overview.selected,
+            None => return,
+        };
+        let Some(id) = selected.filter(|&id| changed.is_none_or(|c| c == id)) else {
+            return;
+        };
+        let font = self.shell.desktop.look.title_font.clone();
+        let title = self
+            .shell
+            .windows
+            .iter()
+            .find(|window| window.id == id)
+            .map(Window::title)
+            .filter(|title| !title.is_empty())
+            .map(|title| set_title(&self.shell.typesetter, &title, &font, WHITE_INK));
+        if let Some(overview) = self.shell.overview.as_mut() {
+            overview.title = title;
+        }
     }
 }
 
@@ -2266,6 +2436,47 @@ fn resisted(raw: f64, reach: f64) -> (f64, f64) {
     (raw * follows, follows * follows)
 }
 
+fn hash_wallpaper_and_look(shell: &Shell, hasher: &mut DefaultHasher) {
+    let wallpaper = &shell.wallpaper;
+    for rgba in [wallpaper.look.primary, wallpaper.look.secondary] {
+        rgba.map(f32::to_bits).hash(hasher);
+    }
+    std::mem::discriminant(&wallpaper.look.shading).hash(hasher);
+    std::mem::discriminant(&wallpaper.look.placement).hash(hasher);
+    wallpaper.uri.hash(hasher);
+    wallpaper
+        .picture
+        .as_ref()
+        .map(|picture| std::sync::Arc::as_ptr(picture) as usize)
+        .hash(hasher);
+    let look = &shell.desktop.look;
+    (
+        look.dark,
+        look.accent,
+        look.corner_scale.to_bits(),
+        look.simple_corners,
+        look.colored_window_buttons,
+        look.surface_tint.to_bits(),
+    )
+        .hash(hasher);
+    look.border
+        .map(|border| {
+            (
+                border.width,
+                border.colors.map(|pair| {
+                    pair.map(|grad| {
+                        (
+                            grad.start.map(f32::to_bits),
+                            grad.end.map(f32::to_bits),
+                            grad.angle.to_bits(),
+                        )
+                    })
+                }),
+            )
+        })
+        .hash(hasher);
+}
+
 fn workspace_stamp(
     shell: &Shell,
     thumbnail: &WorkspaceThumbnail,
@@ -2276,6 +2487,7 @@ fn workspace_stamp(
     let size = thumbnail.frame.size;
     let scale = thumbnail.output.current_scale();
     (size.w.to_bits(), size.h.to_bits(), scale.to_bits(), icons).hash(&mut hasher);
+    hash_wallpaper_and_look(shell, &mut hasher);
     for window in shell.windows.iter().filter(|window| {
         shell.workspaces.holds(window, thumbnail.workspace)
             && window.shown()
@@ -2308,10 +2520,27 @@ fn toward_close(
 }
 
 pub fn close_button(frame: Rectangle<f64, Logical>) -> Rectangle<f64, Logical> {
+    close_button_area(frame, false, false)
+}
+
+/// Close button circle centered on the top-right corner of `frame`, lifting
+/// slightly on hover and settling subtly when pressed.
+pub fn close_button_area(
+    frame: Rectangle<f64, Logical>,
+    hovered: bool,
+    pressed: bool,
+) -> Rectangle<f64, Logical> {
+    let size = if pressed {
+        CLOSE_SIZE - CLOSE_PRESS_SHRINK
+    } else if hovered {
+        CLOSE_SIZE + CLOSE_HOVER_GROW
+    } else {
+        CLOSE_SIZE
+    };
     let middle = Point::from((frame.loc.x + frame.size.w, frame.loc.y));
     Rectangle::new(
-        middle - Point::from((CLOSE_SIZE / 2.0, CLOSE_SIZE / 2.0)),
-        (CLOSE_SIZE, CLOSE_SIZE).into(),
+        middle - Point::from((size / 2.0, size / 2.0)),
+        (size, size).into(),
     )
 }
 
@@ -2461,6 +2690,210 @@ mod tests {
         assert_eq!(
             bits(highlight_color(dark.shell_is_dark())),
             bits(HIGHLIGHT_COLOR)
+        );
+    }
+
+    #[test]
+    fn thrown_card_snaps_slide_under_reduced_motion_while_fading_prompt() {
+        let start = Instant::now();
+        let mut thrown = Thrown::new(
+            crate::workspaces::SCRATCHPAD,
+            (120.0, 500.0),
+            (Some(400.0), true),
+            (f64::INFINITY, 1.0),
+            start,
+        );
+        assert!(thrown.down.done(start));
+        assert_eq!(thrown.down.value(start), 400.0);
+        assert!(!thrown.asked.done(start));
+
+        let mid = start + Duration::from_millis(80);
+        assert!(thrown.asked.value(mid) > 0.1 && thrown.asked.value(mid) < 1.0);
+        thrown.answer(Answer::Keep, (f64::INFINITY, 1.0), mid);
+        assert!(thrown.down.done(mid));
+        assert_eq!(thrown.down.value(mid), 0.0);
+        assert!(!thrown.asked.done(mid));
+    }
+
+    #[test]
+    fn glass_close_button_lifts_on_hover_and_highlight_tokens_adapt_to_scheme() {
+        let frame = Rectangle::new((100.0, 80.0).into(), (400.0, 260.0).into());
+        let rest = close_button_area(frame, false, false);
+        let hovered = close_button_area(frame, true, false);
+        let pressed = close_button_area(frame, true, true);
+        assert_eq!(rest, close_button(frame));
+        assert!(hovered.size.w > rest.size.w && hovered.size.h > rest.size.h);
+        assert!(pressed.size.w < rest.size.w && pressed.size.h < rest.size.h);
+        // All three states stay centered on the window's top-right corner.
+        for rect in [rest, hovered, pressed] {
+            let cx = rect.loc.x + rect.size.w / 2.0;
+            let cy = rect.loc.y + rect.size.h / 2.0;
+            assert!((cx - (frame.loc.x + frame.size.w)).abs() < 1e-6);
+            assert!((cy - frame.loc.y).abs() < 1e-6);
+        }
+        let dark_rim = glass_highlight_rim(true);
+        let light_rim = glass_highlight_rim(false);
+        assert!(dark_rim[0] > 0.6 && dark_rim[3] > 0.7);
+        assert!(light_rim[0] < 0.2 && light_rim[3] > 0.3);
+        assert_ne!(
+            glass_highlight_fill(true).map(f32::to_bits),
+            glass_highlight_fill(false).map(f32::to_bits)
+        );
+    }
+
+    #[test]
+    fn light_backdrop_is_pure_neutral_without_blue_cast() {
+        assert_eq!(
+            LIGHT_BACKDROP.map(f32::to_bits),
+            [0.933_f32, 0.933, 0.933, 1.0].map(f32::to_bits)
+        );
+    }
+
+    #[test]
+    fn workspace_stamp_changes_on_wallpaper_and_look_updates() {
+        use std::sync::Arc;
+
+        use crate::outputs::{Mode, PhysicalProperties, Subpixel};
+
+        let output = Output::new(
+            "DP-1".to_owned(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: String::new(),
+                model: String::new(),
+                serial_number: String::new(),
+            },
+        );
+        let mode = Mode {
+            size: (1920, 1080).into(),
+            refresh: 60_000,
+        };
+        output.change_current_state(Some(mode), None, Some(1.0), None);
+        let thumbnail = WorkspaceThumbnail {
+            output,
+            workspace: crate::workspaces::SCRATCHPAD,
+            frame: Rectangle::new((0.0, 0.0).into(), (128.0, 72.0).into()),
+            texture: None,
+            element: Id::new(),
+            ring: Id::new(),
+            ring_rim: Id::new(),
+            mark: Id::new(),
+            drawn: None,
+        };
+        let mut shell = Shell::default();
+        let base = workspace_stamp(&shell, &thumbnail, &[], 0);
+
+        shell.wallpaper.look.primary = [0.2, 0.3, 0.4, 1.0];
+        let after_color = workspace_stamp(&shell, &thumbnail, &[], 0);
+        assert_ne!(
+            after_color, base,
+            "wallpaper primary change must bust stamp"
+        );
+
+        shell.wallpaper.uri = Some("file:///tmp/light.png".to_owned());
+        let after_uri = workspace_stamp(&shell, &thumbnail, &[], 0);
+        assert_ne!(
+            after_uri, after_color,
+            "wallpaper uri change must bust stamp"
+        );
+
+        shell.wallpaper.picture = Some(Arc::new(crate::wallpaper::Picture::new(
+            1,
+            1,
+            vec![255, 255, 255, 255],
+        )));
+        let after_pic = workspace_stamp(&shell, &thumbnail, &[], 0);
+        assert_ne!(after_pic, after_uri, "decoded picture swap must bust stamp");
+
+        shell.desktop.look.dark = true;
+        let after_dark = workspace_stamp(&shell, &thumbnail, &[], 0);
+        assert_ne!(after_dark, after_pic, "dark toggle must bust stamp");
+
+        shell.desktop.look.accent = 0xff0000;
+        let after_accent = workspace_stamp(&shell, &thumbnail, &[], 0);
+        assert_ne!(after_accent, after_dark, "accent change must bust stamp");
+
+        shell.desktop.look.corner_scale = 2.0;
+        let after_corner = workspace_stamp(&shell, &thumbnail, &[], 0);
+        assert_ne!(
+            after_corner, after_accent,
+            "corner_scale change must bust stamp"
+        );
+
+        shell.desktop.look.simple_corners = true;
+        let after_simple = workspace_stamp(&shell, &thumbnail, &[], 0);
+        assert_ne!(
+            after_simple, after_corner,
+            "simple_corners toggle must bust stamp"
+        );
+    }
+
+    #[test]
+    fn title_window_hides_while_dragging_and_persists_during_close_fade() {
+        let mut overview = Overview {
+            active: true,
+            places: Vec::new(),
+            selected: Some(WindowId(7)),
+            pressed: None,
+            shown: Animated::at(1.0),
+            title: None,
+            title_window: Some(WindowId(7)),
+            title_pill: Id::new(),
+            title_shadow: Default::default(),
+            dim: Id::new(),
+            highlight: Id::new(),
+            highlight_rim: Id::new(),
+            closer: None,
+            close_hovered: false,
+            stream_closer: None,
+            close_button: Id::new(),
+            close_icon: Id::new(),
+            close_shadow: Default::default(),
+            rim: Animated::at(0.0),
+            close_rim: Id::new(),
+            closing: None,
+            thrown: None,
+            views: Vec::new(),
+            strip: Vec::new(),
+            flights: Vec::new(),
+            landing: None,
+            under_pointer: None,
+            hold: None,
+            held: None,
+            waiting: None,
+            riding: None,
+            reduced: false,
+            laid: true,
+        };
+        assert_eq!(overview.title_window(), Some(WindowId(7)));
+
+        overview.pressed = Some(Press {
+            at: Point::default(),
+            window: Some(WindowId(7)),
+            from: None,
+            dragged: Some(Point::from((40.0, 20.0))),
+            closing: None,
+            velocity: Point::default(),
+            moved: Instant::now(),
+            line: None,
+            card: None,
+            beside: false,
+            row: None,
+        });
+        assert_eq!(
+            overview.title_window(),
+            None,
+            "title pill must hide while dragging a window"
+        );
+
+        overview.pressed = None;
+        overview.active = false;
+        overview.selected = None;
+        assert_eq!(
+            overview.title_window(),
+            Some(WindowId(7)),
+            "title pill must remain available to fade out during close"
         );
     }
 }

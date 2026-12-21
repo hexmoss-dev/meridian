@@ -948,7 +948,7 @@ fn switching_floating_keyboard_to_docked_hides_dock_immediately() {
 
 #[test]
 fn shrunk_docked_glass_keyboard_does_not_bleed_wallpaper_clear_color() {
-    let session = Session::start();
+    let session = Session::configured(|config| config.desktop.glass = true);
     let (_blue_client, blue) = session.open_window(
         Solid::new("blue", 0x10_2080)
             .decorations(Decorations::Client)

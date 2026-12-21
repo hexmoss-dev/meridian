@@ -44,6 +44,9 @@ pub struct CardGlass {
     pub plain_rim: [f32; 4],
     /// Premultiplied: the tint of glass across all of an output.
     pub backdrop: [f32; 4],
+    /// Premultiplied: destructive hover and pressed washes on lifted glass buttons.
+    pub destructive: [f32; 4],
+    pub destructive_pressed: [f32; 4],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,6 +54,7 @@ struct CardGlassKey {
     dark: bool,
     accent: u32,
     glass_tint: u32,
+    glass_clarity: u32,
     surface_tint: u32,
 }
 
@@ -59,32 +63,41 @@ thread_local! {
 }
 
 impl CardGlass {
+    #[cfg(test)]
     pub fn of(dark: bool) -> Self {
         let defaults = Choices::default();
         Self::cached(
             dark,
             defaults.accent,
             defaults.glass_tint,
+            defaults.glass_clarity,
             defaults.surface_tint,
         )
     }
 
-    /// As [`CardGlass::of`] the look's style, its tints mixed with the
-    /// accent as far as the look has them.
+    /// The card look for `look`'s style, clarity, and accent tints.
     pub fn for_look(look: &crate::settings::Look) -> Self {
         Self::cached(
             look.shell_is_dark(),
             look.accent,
             look.glass_tint,
+            look.glass_clarity,
             look.surface_tint,
         )
     }
 
-    fn cached(dark: bool, accent: u32, glass_tint: f32, surface_tint: f32) -> Self {
+    fn cached(
+        dark: bool,
+        accent: u32,
+        glass_tint: f32,
+        glass_clarity: f32,
+        surface_tint: f32,
+    ) -> Self {
         let key = CardGlassKey {
             dark,
             accent,
             glass_tint: glass_tint.to_bits(),
+            glass_clarity: glass_clarity.to_bits(),
             surface_tint: surface_tint.to_bits(),
         };
         CARD_GLASS_CACHE.with(|cache| {
@@ -97,6 +110,7 @@ impl CardGlass {
                 scheme: if dark { Scheme::Dark } else { Scheme::Light },
                 accent,
                 glass_tint,
+                glass_clarity,
                 surface_tint,
                 ..Choices::default()
             }));
@@ -120,6 +134,11 @@ impl CardGlass {
             plain: style.overlay.background,
             plain_rim: style.overlay.rim,
             backdrop: premultiplied(style.glass(Tier::Backdrop).fill),
+            destructive: premultiplied(card.destructive),
+            destructive_pressed: premultiplied(meridian_style::alpha(
+                style.destructive.background,
+                0.9,
+            )),
         }
     }
 
@@ -128,6 +147,14 @@ impl CardGlass {
         Glass {
             frost: MAX_FROST,
             ..self.under(size, 0)
+        }
+    }
+
+    /// The glass under a lifted bar or pill of `size` rounded by `radius`.
+    pub fn bar(&self, size: Size<i32, Logical>, radius: i32) -> Glass {
+        Glass {
+            frost: 3,
+            ..self.under(size, radius)
         }
     }
 
@@ -345,6 +372,33 @@ mod tests {
             reaccented.plain.map(f32::to_bits)
         );
         assert_eq!(CardGlass::for_look(&look), surface_tinted);
+
+        look.glass_clarity = 0.0;
+        let frosted = CardGlass::for_look(&look);
+        look.glass_clarity = 1.0;
+        let clear = CardGlass::for_look(&look);
+        assert!(
+            frosted.tint[3] > clear.tint[3],
+            "lower clarity must produce heavier card glass veil: frosted={:?} clear={:?}",
+            frosted.tint,
+            clear.tint
+        );
+        let expected_clear = premultiplied(
+            Style::new(Choices {
+                scheme: Scheme::Dark,
+                accent: look.accent,
+                glass_tint: look.glass_tint,
+                glass_clarity: 1.0,
+                surface_tint: look.surface_tint,
+                ..Choices::default()
+            })
+            .glass(Tier::Card)
+            .fill,
+        );
+        assert_eq!(
+            clear.tint.map(f32::to_bits),
+            expected_clear.map(f32::to_bits)
+        );
     }
 
     #[test]

@@ -479,7 +479,7 @@ impl State {
             return false;
         }
         let out_x = f64::from(if left { -place.size.w } else { area.w });
-        let spring = self.shell.desktop.animations.spring(Spring::SWIFT);
+        let spring = self.shell.desktop.animations.travel(Spring::SWIFT);
         self.shell.on_screen_keyboard.pull = Some(Pull {
             output,
             from_left: left,
@@ -542,8 +542,8 @@ impl State {
 
     pub(crate) fn keys_pull_let_go(&mut self, cancelled: bool) {
         let layer = self.keyboard_layer();
-        let settle_spring = self.shell.desktop.animations.spring(Spring::QUICK);
-        let dismiss_spring = self.shell.desktop.animations.spring(Spring::SWIFT);
+        let settle_spring = self.shell.desktop.animations.travel(Spring::QUICK);
+        let dismiss_spring = self.shell.desktop.animations.travel(Spring::SWIFT);
         let Some(pull) = self.shell.on_screen_keyboard.pull.as_mut() else {
             return;
         };
@@ -1065,5 +1065,40 @@ mod tests {
             actual_step > raw_vel_step + 4.0,
             "dismiss spring should carry drawn velocity, not raw finger velocity: actual={actual_step}, raw={raw_vel_step}"
         );
+    }
+
+    #[test]
+    fn edge_pull_release_snaps_under_reduced_motion() {
+        let reduced = crate::settings::Animations {
+            reduced: true,
+            ..crate::settings::Animations::default()
+        };
+        let output = test_output(1200, 800);
+        let area = output_area(&output).size;
+        let size = Size::from((300, 160));
+        let place = Rectangle::new(Point::from((450, 580)), size);
+        let mut pull = Pull {
+            output,
+            from_left: true,
+            phase: PullPhase::Held {
+                at: Point::from((60.0, 220.0)),
+                last: None,
+                velocity: Point::from((-400.0, 0.0)),
+            },
+            floated: true,
+            placed: None,
+            committed_placed: false,
+        };
+        pull.release(
+            place,
+            area,
+            false,
+            reduced.travel(Spring::QUICK),
+            reduced.travel(Spring::SWIFT),
+        );
+        let PullPhase::SlidingOut { x, .. } = &pull.phase else {
+            panic!("expected SlidingOut");
+        };
+        assert!(x.done(Instant::now()));
     }
 }

@@ -348,6 +348,7 @@ fn read_glass_and_surfaces(desktop: &mut Desktop, config: &meridian_config::Stor
     } else {
         0.0
     };
+    desktop.look.glass_clarity = glass.clarity as f32;
     let surfaces = config.get::<meridian_config::groups::Surfaces>();
     desktop.look.surface_tint = if surfaces.tint {
         meridian_accent::surface_tint(surfaces.tint_strength)
@@ -558,13 +559,13 @@ mod tests {
     fn colored_window_buttons_follows_the_appearance_file() {
         use meridian_config::groups::Appearance;
         let default = read_configured(|_| {});
-        assert!(default.look.colored_window_buttons);
-        let opted_out = read_configured(|config| {
+        assert!(!default.look.colored_window_buttons);
+        let opted_in = read_configured(|config| {
             config
-                .update(|appearance: &mut Appearance| appearance.colored_window_buttons = false)
+                .update(|appearance: &mut Appearance| appearance.colored_window_buttons = true)
                 .expect("appearance written");
         });
-        assert!(!opted_out.look.colored_window_buttons);
+        assert!(opted_in.look.colored_window_buttons);
     }
 
     #[test]
@@ -578,10 +579,7 @@ mod tests {
             meridian_style::Choices::default().glass_clarity.to_bits(),
             (defaults.clarity as f32).to_bits()
         );
-        assert_eq!(
-            Optics::default().clarity.to_bits(),
-            defaults.apps_clarity.to_bits()
-        );
+        assert_eq!(defaults.apps_clarity.to_bits(), 0.25_f64.to_bits());
         assert_eq!(
             meridian_style::Choices::default()
                 .glass_apps_clarity
@@ -627,35 +625,43 @@ mod tests {
             });
             (
                 desktop.glass,
+                desktop.glass_apps,
                 desktop.shell_optics,
                 desktop.app_optics,
                 desktop.look.glass_tint.to_bits(),
             )
         };
+        let default_app_optics = Optics {
+            clarity: 0.25,
+            ..Optics::default()
+        };
         assert_eq!(
             glass(|_| ()),
             (
                 true,
-                Optics::default(),
-                Optics::default(),
-                meridian_accent::glass_tint(0.5).to_bits()
-            )
-        );
-        assert_eq!(
-            glass(|glass| {
-                glass.tint = false;
-                glass.tint_strength = 1.0;
-            }),
-            (
                 true,
                 Optics::default(),
-                Optics::default(),
+                default_app_optics,
                 0.0_f32.to_bits()
             )
         );
         assert_eq!(
             glass(|glass| {
+                glass.tint = true;
+                glass.tint_strength = 0.5;
+            }),
+            (
+                true,
+                true,
+                Optics::default(),
+                default_app_optics,
+                meridian_accent::glass_tint(0.5).to_bits()
+            )
+        );
+        assert_eq!(
+            glass(|glass| {
                 glass.enabled = false;
+                glass.apps = false;
                 glass.clarity = 1.0;
                 glass.refraction = 0.2;
                 glass.apps_clarity = 0.1;
@@ -665,6 +671,7 @@ mod tests {
                 glass.tint_strength = 1.0;
             }),
             (
+                false,
                 false,
                 Optics {
                     clarity: 1.0,

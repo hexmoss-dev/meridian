@@ -169,12 +169,14 @@ impl State {
                 self.power_pressed(code);
             }
             Taken::Shortcut(action, held) => {
-                if let Action::Shell(action) = action
-                    && action.repeats()
-                {
-                    self.repeat_shell_action(action);
-                }
+                let repeating = match action {
+                    Action::Shell(shell) if shell.repeats() => Some(shell),
+                    _ => None,
+                };
                 self.run_action(action, held);
+                if let Some(shell) = repeating {
+                    self.repeat_shell_action(shell);
+                }
             }
             Taken::Global(shortcut) => {
                 self.global_shortcuts.press(code, shortcut, time.millis());

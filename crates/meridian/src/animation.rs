@@ -258,6 +258,12 @@ impl Motion {
             && self.glass_fade.is_none_or(|fade| fade.done(now))
     }
 
+    /// Whether an unminimize bend has already handed off to live rendering and
+    /// only its `behind_window` glass fade-in tail remains.
+    pub fn in_unbend_glass_tail(&self, now: Instant) -> bool {
+        self.kind == Kind::Unbend && self.along.done(now) && !self.done(now)
+    }
+
     /// Ends somewhere else, the end moving over to it on `spring`, so that
     /// the window does not jump as far along as it is. The end keeps the
     /// speed it has, and so keeps up with one told to be elsewhere again
@@ -754,16 +760,19 @@ mod tests {
 
         // While bending, Lamp owns rendering and behind_window opacity stays 0.
         assert!(motion.bent(start).is_some());
+        assert!(!motion.in_unbend_glass_tail(start));
         assert_eq!(motion.behind_window_opacity(start), 0.0);
 
         // At handoff, Lamp stops immediately so live rendering takes over at rest
         // while behind_window fades smoothly from 0 -> 1 over 120 ms.
         assert!(motion.bent(handoff).is_none());
+        assert!(motion.in_unbend_glass_tail(handoff));
         assert_eq!(motion.pose(handoff, here), here);
         assert!(!motion.done(handoff));
         assert_eq!(motion.behind_window_opacity(handoff), 0.0);
 
         let mid = after(handoff, 40);
+        assert!(motion.in_unbend_glass_tail(mid));
         let mid_opacity = motion.behind_window_opacity(mid);
         assert!(
             (0.5..0.95).contains(&mid_opacity),
@@ -776,6 +785,7 @@ mod tests {
 
         let finished = after(handoff, 120);
         assert!(motion.done(finished));
+        assert!(!motion.in_unbend_glass_tail(finished));
         assert_eq!(motion.behind_window_opacity(finished), 1.0);
     }
 

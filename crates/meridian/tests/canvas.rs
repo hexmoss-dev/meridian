@@ -272,7 +272,15 @@ fn a_rectangle_with_a_bottom_colour_shades_into_it_straight_down() {
             shot.pixel(10, y)
         );
     }
-    assert_eq!(shot.pixel(10, 50), shot.pixel(90, 50), "the same across");
+    assert!(
+        shot.pixel(10, 50)
+            .iter()
+            .zip(shot.pixel(90, 50))
+            .all(|(&a, b)| a.abs_diff(b) <= 1),
+        "the same across within 1-LSB gradient dither: left={:?}, right={:?}",
+        shot.pixel(10, 50),
+        shot.pixel(90, 50)
+    );
 }
 
 #[test]
@@ -1185,7 +1193,7 @@ fn a_rounded_group_moved_by_parts_of_a_pixel_is_not_drawn_again() {
             .lines()
             .filter(|line| line.starts_with("gpu "))
             .flat_map(|line| line.split(" passes=").nth(1).unwrap_or("").split(','))
-            .filter(|pass| pass.starts_with("150x"))
+            .filter(|pass| pass.starts_with("256x128"))
             .count()
     };
     let before = drawn();
@@ -1439,7 +1447,10 @@ fn nothing_shows_past_the_canvas_size() {
 }
 
 fn over_red_and_blue(nodes: Vec<(u32, NodeData)>, root: u32) -> (Session, Vec<Running>, Painted) {
-    let session = Session::configured(|config| config.output_size = Some(Size::from((800, 500))));
+    let session = Session::configured(|config| {
+        config.output_size = Some(Size::from((800, 500)));
+        config.desktop.glass = true;
+    });
     let mut clients = Vec::new();
     for (name, color, x) in [("red", 0xE0_2020, 0), ("blue", 0x20_40E0, 400)] {
         let (client, window) = session.open_window(

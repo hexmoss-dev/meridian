@@ -165,6 +165,20 @@ impl Backend {
         self.gpu().renderer.let_go_of_all_spares();
     }
 
+    /// Immediately drops every cached glass backdrop across all outputs and
+    /// SDR capture caches while preserving luminance gauges and tint samplers.
+    pub fn clear_glass_backdrops(&mut self) {
+        let panes: Vec<&mut crate::render::glass::Panes> = match self {
+            Self::Headless(headless) => headless.panes_mut().collect(),
+            Self::Nested(nested) => nested.panes_mut().collect(),
+            Self::Tty(tty) => tty.panes_mut().collect(),
+        };
+        for panes in panes {
+            panes.clear_backdrops();
+        }
+        self.gpu_mut().clear_capture_glass_backdrops();
+    }
+
     pub fn gpu_mut(&mut self) -> &mut Gpu {
         match self {
             Self::Headless(headless) => &mut headless.gpu,

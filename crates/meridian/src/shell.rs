@@ -1024,8 +1024,11 @@ impl State {
         }
         let window = self.shell.window(id)?;
         let icon = self.icon_box(window)?;
-        if window.motion.is_some() || window.fullscreen() || !Lamp::bends_into(window.frame(), icon)
-        {
+        let now = Instant::now();
+        let busy = window
+            .motion
+            .is_some_and(|motion| !motion.done(now) && !motion.in_unbend_glass_tail(now));
+        if busy || window.fullscreen() || !Lamp::bends_into(window.frame(), icon) {
             return None;
         }
         let target = window.rest_pose().iconified(icon).frame;

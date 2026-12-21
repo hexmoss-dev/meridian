@@ -850,6 +850,9 @@ impl State {
         if title_changed && self.shell.window(id).is_some_and(|window| window.mapped) {
             self.notify(WindowChange::Title, id);
         }
+        if title_changed {
+            self.refresh_overview_title(Some(id));
+        }
         if title_changed || class_changed {
             self.sync_window_refresh_cap(id);
         }

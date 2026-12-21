@@ -62,6 +62,7 @@ impl State {
         if self.shell.window(id).is_some_and(|window| window.mapped) {
             self.notify(WindowChange::Title, id);
         }
+        self.refresh_overview_title(Some(id));
         self.sync_window_refresh_cap(id);
     }
 

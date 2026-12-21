@@ -78,25 +78,7 @@ impl State {
         }
         self.fade_restyle(&desktop.look);
         let previous = std::mem::replace(&mut self.shell.desktop, desktop);
-        self.load_wallpaper();
-        self.follow_accent();
-        let corner_scale = self.shell.desktop.look.corner_scale;
-        for window in &mut self.shell.windows {
-            window.corner_scale = corner_scale;
-        }
-        if previous.look.simple_corners != self.shell.desktop.look.simple_corners {
-            self.backend.forget_contents();
-        }
-        if previous.animations != self.shell.desktop.animations {
-            self.set_canvas_pace(std::time::Instant::now());
-        }
-        let look = &self.shell.desktop.look;
-        self.shell.typesetter.follow_monospace(&look.monospace_font);
-        self.shell
-            .cursor
-            .set_theme(&look.cursor_theme, look.cursor_size);
-        self.name_cursor();
-        self.tell_x11_look();
+        self.apply_desktop_look(&previous);
         if previous.layouts != self.shell.desktop.layouts {
             self.restore_layout();
             self.rehome_layers();
@@ -163,6 +145,43 @@ impl State {
         if previous.input.mouse != input.mouse {
             self.backend.configure_devices(&input);
         }
+    }
+
+    fn apply_desktop_look(&mut self, previous: &Desktop) {
+        self.load_wallpaper();
+        self.follow_accent();
+        let corner_scale = self.shell.desktop.look.corner_scale;
+        for window in &mut self.shell.windows {
+            window.corner_scale = corner_scale;
+        }
+        if previous.look.simple_corners != self.shell.desktop.look.simple_corners {
+            self.backend.forget_contents();
+        }
+        if previous.glass && !self.shell.desktop.glass {
+            self.release_disabled_glass();
+        }
+        if previous.animations != self.shell.desktop.animations {
+            self.set_canvas_pace(std::time::Instant::now());
+        }
+        let look = &self.shell.desktop.look;
+        self.shell.typesetter.follow_monospace(&look.monospace_font);
+        if previous.look.title_font != look.title_font {
+            self.refresh_overview_title(None);
+        }
+        let look = &self.shell.desktop.look;
+        self.shell
+            .cursor
+            .set_theme(&look.cursor_theme, look.cursor_size);
+        self.name_cursor();
+        self.tell_x11_look();
+    }
+
+    fn release_disabled_glass(&mut self) {
+        for output in &self.shell.outputs {
+            crate::render::wallpaper::clear_frosted(output);
+        }
+        self.backend.clear_glass_backdrops();
+        self.backend.let_go_of_all_kept();
     }
 
     fn name_cursor(&mut self) {
