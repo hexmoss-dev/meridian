@@ -1,4 +1,4 @@
-// Compiled from src/shaders by tests/programs.rs, fingerprint 40a775b40dea1ba5.
+// Compiled from src/shaders by tests/programs.rs, fingerprint e5c71c6183363281.
 
 pub mod rounded_texture {
     pub const SHADER: meridian_vulkan::Shader = meridian_vulkan::Shader {
@@ -635,23 +635,39 @@ pub mod gaussian {
         spirv: include_bytes!("gaussian.frag.spv"),
         sampled: true,
         second: false,
-        params: 32,
+        params: 224,
     };
 
-    #[derive(Debug, Clone, Copy, Default, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
     pub struct Params {
         pub texel: [f32; 2],
         pub axis: [f32; 2],
-        pub deviation: f32,
+        pub center_weight: f32,
+        pub pair_count: f32,
+        pub taps: [[f32; 4]; 12],
+    }
+
+    impl Default for Params {
+        fn default() -> Self {
+            Self {
+                texel: [0.0; 2],
+                axis: [0.0; 2],
+                center_weight: 0.0,
+                pair_count: 0.0,
+                taps: [[0.0; 4]; 12],
+            }
+        }
     }
 
     impl meridian_vulkan::Params for Params {
-        const SIZE: usize = 32;
+        const SIZE: usize = 224;
 
         fn write(&self, block: &mut [u8]) {
             meridian_vulkan::put(block, 0, &self.texel);
             meridian_vulkan::put(block, 8, &self.axis);
-            meridian_vulkan::put(block, 16, &[self.deviation]);
+            meridian_vulkan::put(block, 16, &[self.center_weight]);
+            meridian_vulkan::put(block, 20, &[self.pair_count]);
+            for (at, value) in self.taps.iter().enumerate() { meridian_vulkan::put(block, 32 + at * 16, value); }
         }
     }
 }
@@ -662,7 +678,7 @@ pub mod gaussian_first {
         spirv: include_bytes!("gaussian_first.frag.spv"),
         sampled: true,
         second: false,
-        params: 32,
+        params: 224,
     };
 
 }

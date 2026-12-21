@@ -47,14 +47,18 @@ impl<'a> Reach<'a> {
     }
 
     /// Whether tiled content cached for `id` remains valid: either nothing
-    /// inside moves, or only its single direct child group translates
+    /// inside moves, only `id` itself morphs `Channel::Radii` (applied per
+    /// tile at display time), or only its single direct child group translates
     /// (already tracked by `tiles_origin`) while no descendant inside animates.
     pub fn tiles_still(&self, id: NodeId, children: &[NodeId]) -> bool {
         if !self.moves(id) {
             return true;
         }
-        if self.canvas.node_moving(id) {
+        if self.canvas.node_moving(id) && !self.canvas.moving_only_radii(id) {
             return false;
+        }
+        if children.iter().all(|&child| !self.moves(child)) {
+            return true;
         }
         let &[child] = children else {
             return false;

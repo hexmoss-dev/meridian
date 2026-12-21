@@ -2665,3 +2665,479 @@ fn stretched_static_canvas_preserves_content_stamp_across_overview_scale() {
         "content edit while stretched must update content_stamp"
     );
 }
+
+fn radii_morph_edits() -> Vec<meridian_canvas::Edit> {
+    use meridian_canvas::{Animation, Clip, Contrast, Curve, Edit, Glass, Image, Shadow};
+
+    let rect = Rect {
+        x: 20.0,
+        y: 20.0,
+        width: 80.0,
+        height: 80.0,
+    };
+    let animate = |id: u32, target: [f32; 4]| {
+        Edit::Animate(Animation {
+            node: node_id(id),
+            channel: Channel::Radii,
+            target,
+            velocity: None,
+            curve: Curve::Spring { response: 0.25 },
+            cookie: 0,
+        })
+    };
+    vec![
+        Edit::Size {
+            width: 240,
+            height: 240,
+        },
+        Edit::Node {
+            id: node_id(1),
+            node: NodeData::Group(Group {
+                clip: Some(Clip {
+                    rect: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 240.0,
+                        height: 240.0,
+                    },
+                    radii: [0.0; 4],
+                    fade: At::default(),
+                }),
+                ..Group::default()
+            }),
+        },
+        Edit::Node {
+            id: node_id(2),
+            node: NodeData::Rectangle(Filled {
+                rect,
+                radii: [0.0; 4],
+                color: [0.0, 1.0, 0.0, 1.0],
+                bottom: None,
+                border: None,
+            }),
+        },
+        Edit::Node {
+            id: node_id(3),
+            node: NodeData::Shadow(Shadow {
+                rect,
+                radii: [0.0; 4],
+                offset: At::default(),
+                blur: 4.0,
+                spread: 0.0,
+                color: [0.0, 0.0, 0.0, 0.5],
+                inset: false,
+            }),
+        },
+        Edit::Node {
+            id: node_id(4),
+            node: NodeData::Glass(Glass {
+                rect,
+                radii: [0.0; 4],
+                opacity: 1.0,
+                contrast: Contrast::None,
+                frost: 2,
+                fade: 0.0,
+                at_edge: [false; 4],
+                behind_window: false,
+            }),
+        },
+        Edit::Node {
+            id: node_id(5),
+            node: NodeData::Image(Image {
+                rect,
+                image: meridian_canvas::ImageId(1),
+                source: None,
+                radii: [0.0; 4],
+                blocks: 0,
+                transform: meridian_canvas::Transform::Normal,
+            }),
+        },
+        Edit::Children {
+            group: node_id(1),
+            children: vec![node_id(3), node_id(2), node_id(4), node_id(5)],
+        },
+        Edit::Root(Some(node_id(1))),
+        animate(1, [20.0; 4]),
+        animate(2, [32.0; 4]),
+        animate(3, [24.0; 4]),
+        animate(4, [24.0; 4]),
+        animate(5, [28.0; 4]),
+    ]
+}
+
+#[test]
+fn radii_channel_smoothly_morphs_rectangle_shadow_glass_image_and_group_clip() {
+    use std::time::Duration;
+
+    let mut gpu = Gpu::any().expect("a GPU");
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let mut resources = Resources::default();
+    let tex = crate::gpu::texture(&mut gpu.renderer, "img", (64, 64)).expect("texture");
+    resources.set_image(
+        1,
+        crate::canvas::model::Image {
+            texture: tex,
+            held: None,
+            content: None,
+        },
+    );
+    let mut model = Model::default();
+    let start = Instant::now();
+    apply_edits(&mut model, &radii_morph_edits(), start);
+
+    let mid = start + Duration::from_millis(60);
+    let end = start + Duration::from_secs(2);
+    for (id, target) in [(1, 20.0), (2, 32.0), (3, 24.0), (4, 24.0), (5, 28.0)] {
+        let node = model.tree.get(node_id(id)).expect("node");
+        let mid_radii = model
+            .shown(node_id(id), &node.data, mid)
+            .channel(Channel::Radii)
+            .expect("radii");
+        assert!(
+            mid_radii[0] > 1.0 && mid_radii[0] < target - 1.0,
+            "node {id} mid radii should interpolate smoothly: {mid_radii:?}"
+        );
+        let end_radii = model
+            .shown(node_id(id), &node.data, end)
+            .channel(Channel::Radii)
+            .expect("radii");
+        assert_eq!(end_radii, [target; 4]);
+    }
+
+    let _ = elements(
+        &mut model,
+        &resources,
+        &mut gpu.renderer,
+        at_one(),
+        painting_at(mid, &drawing),
+    );
+    let mid_glass_r = model.glass[0].placed.radii[0];
+    assert!(
+        mid_glass_r > 1.0 && mid_glass_r < 23.0,
+        "glass pane radii must animate mid-flight: {mid_glass_r}"
+    );
+    let _ = elements(
+        &mut model,
+        &resources,
+        &mut gpu.renderer,
+        at_one(),
+        painting_at(end, &drawing),
+    );
+    assert!((model.glass[0].placed.radii[0] - 24.0).abs() < 1e-3);
+}
+
+fn stretched_box_node(color: [f32; 4]) -> NodeData {
+    NodeData::Rectangle(Filled {
+        rect: Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 400.0,
+            height: 300.0,
+        },
+        radii: [0.0; 4],
+        color,
+        bottom: None,
+        border: None,
+    })
+}
+
+fn stretched_cache_edits(color: [f32; 4]) -> Vec<meridian_canvas::Edit> {
+    use meridian_canvas::{Contrast, Edit, Glass};
+
+    vec![
+        Edit::Size {
+            width: 400,
+            height: 300,
+        },
+        Edit::Node {
+            id: node_id(1),
+            node: NodeData::Group(Group::default()),
+        },
+        Edit::Node {
+            id: node_id(2),
+            node: stretched_box_node(color),
+        },
+        Edit::Node {
+            id: node_id(3),
+            node: NodeData::Glass(Glass {
+                rect: Rect {
+                    x: 20.0,
+                    y: 10.0,
+                    width: 200.0,
+                    height: 40.0,
+                },
+                radii: [12.0; 4],
+                opacity: 1.0,
+                contrast: Contrast::Dark,
+                frost: 3,
+                fade: 0.0,
+                at_edge: [false; 4],
+                behind_window: false,
+            }),
+        },
+        Edit::Children {
+            group: node_id(1),
+            children: vec![node_id(2), node_id(3)],
+        },
+        Edit::Root(Some(node_id(1))),
+    ]
+}
+
+#[test]
+fn stretched_canvas_caches_runs_across_overview_scales_and_invalidates_on_edit() {
+    use meridian_canvas::Edit;
+
+    let mut gpu = Gpu::any().expect("a GPU");
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let resources = Resources::default();
+    let mut model = Model::default();
+    let now = Instant::now();
+    apply_edits(
+        &mut model,
+        &stretched_cache_edits([0.2, 0.4, 0.8, 1.0]),
+        now,
+    );
+
+    let draw_stretched = |model: &mut Model, gpu: &mut Gpu, origin: (f64, f64), s: f64| {
+        let spot = Spot {
+            origin: Point::from(origin),
+            scale: Scale::from(2.0 * s),
+            alpha: 1.0,
+        };
+        let painting = Painting {
+            stretch: Scale::from(s),
+            ..painting_at(now, &drawing)
+        };
+        elements(model, &resources, &mut gpu.renderer, spot, painting)
+    };
+
+    let els1 = draw_stretched(&mut model, &mut gpu, (40.0, 20.0), 0.5);
+    let stamp1 = model
+        .pictures
+        .stretched_cache
+        .as_ref()
+        .expect("stretched cache populated")
+        .stamp;
+    assert_eq!(model.glass.len(), 1);
+    assert!((model.glass[0].placed.rect.loc.x - 60.0).abs() < 1e-3);
+    assert!((model.glass[0].placed.rect.size.w - 200.0).abs() < 1e-3);
+
+    let els2 = draw_stretched(&mut model, &mut gpu, (120.0, 80.0), 0.75);
+    assert_eq!(
+        model.pictures.stretched_cache.as_ref().map(|c| c.stamp),
+        Some(stamp1)
+    );
+    assert_eq!(els1.len(), els2.len());
+    assert!((model.glass[0].placed.rect.loc.x - 150.0).abs() < 1e-3);
+    assert!((model.glass[0].placed.rect.size.w - 300.0).abs() < 1e-3);
+
+    apply_edits(
+        &mut model,
+        &[Edit::Node {
+            id: node_id(2),
+            node: stretched_box_node([0.8, 0.2, 0.2, 1.0]),
+        }],
+        now,
+    );
+    assert!(model.pictures.stretched_cache.is_none());
+    let _ = draw_stretched(&mut model, &mut gpu, (120.0, 80.0), 0.75);
+    let stamp2 = model
+        .pictures
+        .stretched_cache
+        .as_ref()
+        .expect("rebuilt stretched cache")
+        .stamp;
+    assert_ne!(stamp1, stamp2);
+}
+
+fn glass_pill_pair(
+    first_id: u32,
+    rect: Rect,
+    color: [f32; 4],
+    behind_window: bool,
+) -> [meridian_canvas::Edit; 2] {
+    use meridian_canvas::{Contrast, Edit, Glass};
+    [
+        Edit::Node {
+            id: node_id(first_id),
+            node: NodeData::Glass(Glass {
+                rect,
+                radii: [8.0; 4],
+                opacity: 1.0,
+                contrast: Contrast::Dark,
+                frost: 3,
+                fade: 0.0,
+                at_edge: [false; 4],
+                behind_window,
+            }),
+        },
+        Edit::Node {
+            id: node_id(first_id + 1),
+            node: NodeData::Rectangle(Filled {
+                rect,
+                radii: [8.0; 4],
+                color,
+                bottom: None,
+                border: None,
+            }),
+        },
+    ]
+}
+
+fn disjoint_sibling_pills_model(now: Instant) -> Model {
+    use meridian_canvas::Edit;
+    let mut edits = vec![
+        Edit::Size {
+            width: 600,
+            height: 300,
+        },
+        Edit::Node {
+            id: node_id(1),
+            node: NodeData::Group(Group::default()),
+        },
+        Edit::Node {
+            id: node_id(2),
+            node: NodeData::Rectangle(Filled {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 600.0,
+                    height: 300.0,
+                },
+                radii: [0.0; 4],
+                color: [0.12, 0.14, 0.18, 1.0],
+                bottom: None,
+                border: None,
+            }),
+        },
+    ];
+    let mut children = vec![node_id(2)];
+    for i in 0..6u32 {
+        let base = 10 + i * 2;
+        let rect = Rect {
+            x: 16.0 + i as f32 * 92.0,
+            y: 12.0,
+            width: 76.0,
+            height: 36.0,
+        };
+        edits.extend(glass_pill_pair(base, rect, [0.4, 0.4, 0.4, 0.35], false));
+        children.push(node_id(base));
+        children.push(node_id(base + 1));
+    }
+    edits.push(Edit::Children {
+        group: node_id(1),
+        children,
+    });
+    edits.push(Edit::Root(Some(node_id(1))));
+    let mut model = Model::default();
+    apply_edits(&mut model, &edits, now);
+    model
+}
+
+fn stacked_glass_model(now: Instant) -> Model {
+    use meridian_canvas::Edit;
+    let band = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 400.0,
+        height: 56.0,
+    };
+    let pill = Rect {
+        x: 20.0,
+        y: 10.0,
+        width: 120.0,
+        height: 36.0,
+    };
+    let mut edits = vec![
+        Edit::Size {
+            width: 400,
+            height: 300,
+        },
+        Edit::Node {
+            id: node_id(1),
+            node: NodeData::Group(Group::default()),
+        },
+        Edit::Node {
+            id: node_id(2),
+            node: stretched_box_node([0.14, 0.16, 0.20, 1.0]),
+        },
+    ];
+    edits.extend(glass_pill_pair(3, band, [0.2, 0.2, 0.2, 0.4], false));
+    edits.extend(glass_pill_pair(5, pill, [0.8, 0.2, 0.2, 0.5], false));
+    edits.push(Edit::Children {
+        group: node_id(1),
+        children: (2..=6).map(node_id).collect(),
+    });
+    edits.push(Edit::Root(Some(node_id(1))));
+    let mut model = Model::default();
+    apply_edits(&mut model, &edits, now);
+    model
+}
+
+#[test]
+fn stretched_disjoint_sibling_glass_pills_group_into_two_layers_while_stacked_panes_separate() {
+    let mut gpu = Gpu::any().expect("a GPU");
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let resources = Resources::default();
+    let now = Instant::now();
+    let spot = Spot {
+        origin: Point::from((40.0, 20.0)),
+        scale: Scale::from(1.0),
+        alpha: 1.0,
+    };
+    let painting = Painting {
+        stretch: Scale::from(0.5),
+        ..painting_at(now, &drawing)
+    };
+
+    let mut disjoint = disjoint_sibling_pills_model(now);
+    let drawn_disjoint = elements(&mut disjoint, &resources, &mut gpu.renderer, spot, painting);
+    assert_eq!(disjoint.glass.len(), 6);
+    let textured_disjoint = disjoint
+        .pictures
+        .stretched
+        .iter()
+        .filter(|layer| layer.bytes() > 0)
+        .count();
+    assert_eq!(
+        textured_disjoint, 1,
+        "6 disjoint sibling glass pills over a single opaque solid background must keep the solid raw and allocate only 1 textured layer for above"
+    );
+    assert!(
+        drawn_disjoint
+            .iter()
+            .any(|el| matches!(el.draw, crate::scene::Draw::Solid(_))),
+        "single opaque solid stretched run must emit raw Draw::Solid so uniform_solid_below hits"
+    );
+    assert!(
+        disjoint
+            .glass
+            .iter()
+            .all(|pane| drawn_disjoint.iter().any(|el| el.id == pane.id)),
+        "all 6 live glass markers must remain present in the scene list"
+    );
+
+    let mut stacked = stacked_glass_model(now);
+    let drawn_stacked = elements(&mut stacked, &resources, &mut gpu.renderer, spot, painting);
+    assert_eq!(stacked.glass.len(), 2);
+    let textured_stacked = stacked
+        .pictures
+        .stretched
+        .iter()
+        .filter(|layer| layer.bytes() > 0)
+        .count();
+    assert_eq!(
+        textured_stacked, 2,
+        "overlapping stacked glass panes over a single opaque solid background must separate into 2 textured foreground layers plus raw solid"
+    );
+    let pos = |id| {
+        drawn_stacked
+            .iter()
+            .position(|el| el.id == id)
+            .expect("pos")
+    };
+    assert!(
+        pos(stacked.glass[1].id) < pos(stacked.glass[0].id),
+        "upper pill marker must remain ahead of lower header band marker"
+    );
+}

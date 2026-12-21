@@ -199,39 +199,25 @@ pub fn elements(
     });
     let key = (!stretching).then_some(stamp_key).flatten();
     if let Some(key) = key
-        && let Some((cached_elements, cached_glass, active_layers)) = canvas
-            .pictures
-            .elements
-            .as_ref()
-            .filter(|cached| cached.key == key)
-            .map(|cached| {
-                (
-                    cached.elements.clone(),
-                    cached.glass.clone(),
-                    cached.active_layers.clone(),
-                )
-            })
+        && let Some(cached) = cached_elements_hit(canvas, &key, spot, own_scale, painting.now)
     {
-        canvas.glass = cached_glass;
-        canvas.content_stamp = Some(content_stamp(&key, own_scale));
-        refresh_marks(canvas, spot);
-        canvas.pictures.layers.touch_active(
-            &active_layers,
-            painting.now,
-            model::PICTURES_KEPT_FOR,
-            layer::MAX_INACTIVE_LAYER_BYTES,
-        );
-        return cached_elements;
+        return cached;
     }
     let promote = key.is_some() && canvas.pictures.last_elements_key == key;
     canvas.pictures.elements = None;
     canvas.pictures.last_elements_key = None;
+    let stretched_key = stretching
+        .then(|| {
+            (!canvas.animating() && !canvas.spinning && !renderer.device_lost())
+                .then(|| stretched_stamp(canvas, resources, renderer, (root, own_scale, painting)))
+        })
+        .flatten();
     let drawn = render_elements(
         canvas,
         resources,
         renderer,
         (root, spot, own_scale, painting),
-        (bounds, surface, stretching),
+        (bounds, surface, stretching, stretched_key),
     );
     let stable_stamp = stamp_key.filter(|key| {
         !canvas.animating()
@@ -256,15 +242,57 @@ pub fn elements(
     drawn
 }
 
+fn cached_elements_hit(
+    canvas: &mut Model,
+    key: &ElementsKey,
+    spot: Spot,
+    own_scale: Scale<f64>,
+    now: Instant,
+) -> Option<Vec<OutputElement>> {
+    let (cached_elements, cached_glass, active_layers) = canvas
+        .pictures
+        .elements
+        .as_ref()
+        .filter(|cached| &cached.key == key)
+        .map(|cached| {
+            (
+                cached.elements.clone(),
+                cached.glass.clone(),
+                cached.active_layers.clone(),
+            )
+        })?;
+    canvas.glass = cached_glass;
+    canvas.content_stamp = Some(content_stamp(key, own_scale));
+    refresh_marks(canvas, spot);
+    canvas.pictures.layers.touch_active(
+        &active_layers,
+        now,
+        model::PICTURES_KEPT_FOR,
+        layer::MAX_INACTIVE_LAYER_BYTES,
+    );
+    Some(cached_elements)
+}
+
 fn render_elements(
     canvas: &mut Model,
     resources: &Resources,
     renderer: &mut Renderer,
     (root, spot, own_scale, painting): (NodeId, Spot, Scale<f64>, Painting<'_>),
-    (bounds, surface, stretching): (Rectangle<i32, Physical>, Rectangle<i32, Physical>, bool),
+    (bounds, surface, stretching, stretched_key): (
+        Rectangle<i32, Physical>,
+        Rectangle<i32, Physical>,
+        bool,
+        Option<u64>,
+    ),
 ) -> Vec<OutputElement> {
     let mut drawn = if stretching {
-        stretched(canvas, resources, renderer, root, spot, own_scale, painting)
+        stretched(
+            canvas,
+            resources,
+            renderer,
+            (root, spot, own_scale, painting),
+            stretched_key,
+        )
     } else {
         built(
             canvas,
@@ -295,7 +323,7 @@ fn render_elements(
     drawn
 }
 
-fn refresh_marks(canvas: &mut Model, spot: Spot) {
+pub(super) fn refresh_marks(canvas: &mut Model, spot: Spot) {
     if let Some(gauge) = canvas.gauge.as_mut() {
         gauge.placed = Some(spot.exact(gauge.rect));
     }
@@ -358,6 +386,35 @@ fn elements_key(
         gauge: canvas.gauge.map(|marked| rect_bits(marked.rect)),
         tint: canvas.tint.map(|marked| rect_bits(marked.rect)),
     }
+}
+
+fn stretched_stamp(
+    canvas: &Model,
+    resources: &Resources,
+    renderer: &Renderer,
+    (root, own_scale, painting): (NodeId, Scale<f64>, Painting<'_>),
+) -> u64 {
+    let root_changed = canvas
+        .tree
+        .get(root)
+        .map_or(0, meridian_canvas::Node::changed);
+    let (width, height) = canvas.tree.size();
+    let mix = |acc: u64, value: u64| (acc ^ value).wrapping_mul(0x0000_0100_0000_01B3);
+    let mut hash = 0xCBF2_9CE4_8422_2325_u64;
+    hash = mix(hash, u64::from(root.0.get()));
+    hash = mix(hash, root_changed);
+    hash = mix(hash, u64::from(width));
+    hash = mix(hash, u64::from(height));
+    hash = mix(hash, resources.changes());
+    hash = mix(hash, painting.icons.changes());
+    hash = mix(hash, painting.glyphs.changes());
+    hash = mix(hash, painting.glyphs.hinting() as u64);
+    hash = mix(hash, own_scale.x.to_bits());
+    hash = mix(hash, own_scale.y.to_bits());
+    hash = mix(hash, u64::from(painting.display));
+    hash = mix(hash, u64::from(renderer.simple_corners));
+    hash = mix(hash, painting.target.white().to_bits().into());
+    hash
 }
 
 fn content_stamp(key: &ElementsKey, own_scale: Scale<f64>) -> u64 {

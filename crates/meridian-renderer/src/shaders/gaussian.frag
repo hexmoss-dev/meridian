@@ -2,17 +2,17 @@
 
 //_LIGHT_
 
-//_ERFC_
-
 // One texel of the texture read, in its coordinates, and the way across it
 // this pass blurs.
 uniform vec2 texel;
 uniform vec2 axis;
-// The blur's standard deviation, in texels, at most a third of MAX_TAPS.
-uniform float deviation;
-
-// Texels either side of a pixel the blur takes in at most.
-const int MAX_TAPS = 24;
+// Normalized center tap weight and count of symmetric offset/weight pairs.
+uniform float center_weight;
+uniform float pair_count;
+// Precomputed symmetric tap pairs packed as (offset0, weight0, offset1, weight1).
+// Pass 1 uses integer offsets for nonlinear to_light(); pass 2 pairs adjacent
+// linear FP16 taps via hardware bilinear sampling.
+uniform vec4 taps[12];
 
 vec4 at(vec2 coords) {
     vec4 color = texture2D(tex, coords);
@@ -22,26 +22,21 @@ vec4 at(vec2 coords) {
     return color;
 }
 
-// One direction of a Gaussian blur: each texel weighed by the Gaussian's
-// share between its edges, the shares of the texels it reaches making up
-// all of it, so that what is the same all round stays as it is. A first
-// pass takes the picture as drawn into light. What lies past the
-// texture's edge is its edge, which is clear.
 void main() {
-    float reach = min(ceil(3.0 * deviation), float(MAX_TAPS));
-    float across = deviation * 1.41421356;
-    float near = erfc((reach + 0.5) / across);
-    vec4 sum = vec4(0.0);
-    float total = 0.0;
-    for (int i = 0; i <= 2 * MAX_TAPS; i++) {
-        float along = float(i) - reach;
-        if (along > reach)
+    vec2 step_uv = axis * texel;
+    vec4 sum = center_weight * at(v_coords);
+    int count = int(pair_count + 0.5);
+    for (int i = 0; i < 12; i++) {
+        int base = i * 2;
+        if (base >= count)
             break;
-        float far = erfc(-(along + 0.5) / across);
-        float share = 0.5 * (far - near);
-        sum += share * at(v_coords + axis * texel * along);
-        total += share;
-        near = far;
+        vec4 p = taps[i];
+        vec2 off0 = step_uv * p.x;
+        sum += p.y * (at(v_coords + off0) + at(v_coords - off0));
+        if (base + 1 < count) {
+            vec2 off1 = step_uv * p.z;
+            sum += p.w * (at(v_coords + off1) + at(v_coords - off1));
+        }
     }
-    gl_FragColor = sum / total * alpha;
+    gl_FragColor = sum * alpha;
 }

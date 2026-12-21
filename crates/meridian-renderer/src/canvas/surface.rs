@@ -7,10 +7,11 @@ use meridian_canvas::NodeId;
 use meridian_vulkan::Renderer;
 
 use super::{
-    Painting, Spot,
+    GlassPane, Painting, Spot,
     builder::built,
-    layer::{Layer, Look},
-    model::{Model, Resources},
+    layer::{self, Layer, Look},
+    model::{self, Model, Resources, StretchedCache, StretchedRun},
+    refresh_marks,
     transform::Resize,
 };
 use crate::{
@@ -25,19 +26,212 @@ pub(super) fn whole(canvas: &Model) -> Rectangle<f64, Logical> {
     Rectangle::from_size((f64::from(width), f64::from(height)).into())
 }
 
-pub(super) fn stretched(
+fn resize_glass(glass: &mut [GlassPane], resize: Resize, stretch: Scale<f64>) {
+    let least = stretch.x.min(stretch.y);
+    for pane in glass {
+        pane.placed.rect = resize.exact(pane.placed.rect);
+        pane.placed.radii = pane.placed.radii.map(|radius| radius * least);
+        pane.placed.fade *= stretch.y;
+        pane.placed.scale *= least;
+    }
+}
+
+fn scale_mark(mark: &OutputElement, resize: Resize, alpha: f32) -> OutputElement {
+    let mut scaled = mark.clone();
+    scaled.geometry = resize.physical(scaled.geometry);
+    scaled.clip = scaled.clip.map(|clip| resize.physical(clip));
+    scaled.alpha *= alpha;
+    if alpha < 1.0 {
+        scaled.opaque.clear();
+    }
+    scaled
+}
+
+fn emit_stretched_runs(
+    runs: &[StretchedRun],
+    resize: Resize,
+    margin: (f64, f64),
+    alpha: f32,
+) -> Vec<OutputElement> {
+    let mut kept = Vec::new();
+    for run in runs {
+        let opaque: Vec<_> = run
+            .opaque
+            .iter()
+            .filter(|_| alpha >= 1.0)
+            .filter_map(|&rect| crate::scene::opaque_within(resize.exact(rect.to_f64()), margin))
+            .collect();
+        for element in &run.elements {
+            let mut scaled = element.clone();
+            scaled.geometry = resize.physical(scaled.geometry);
+            scaled.clip = scaled.clip.map(|clip| resize.physical(clip));
+            scaled.alpha *= alpha;
+            scaled.opaque = opaque
+                .iter()
+                .filter_map(|rect| rect.intersection(scaled.geometry))
+                .collect();
+            kept.push(scaled);
+        }
+        kept.extend(run.marks.iter().map(|mark| scale_mark(mark, resize, alpha)));
+    }
+    kept
+}
+
+fn single_opaque_solid(inner: &[OutputElement]) -> Option<OutputElement> {
+    let [element] = inner else {
+        return None;
+    };
+    if element.alpha < 1.0 || element.opaque.is_empty() || element.hole.is_some() {
+        return None;
+    }
+    match &element.draw {
+        Draw::Solid(color) if color[3] >= 1.0 => Some(element.clone()),
+        _ => {
+            let (color, is_square) = crate::rounded::uniform_rounded_fill(&element.draw)?;
+            (is_square && color[3] >= 1.0).then(|| {
+                let mut plain = element.clone();
+                plain.draw = Draw::Solid(color);
+                plain
+            })
+        }
+    }
+}
+
+fn bake_stretched_run(
+    renderer: &mut Renderer,
+    (mut inner, marks): (Vec<OutputElement>, Vec<OutputElement>),
+    layer: &mut Layer,
+    look: &Look,
+    all: Rectangle<i32, Physical>,
+) -> (StretchedRun, bool) {
+    let opaque: Vec<_> = inner
+        .iter()
+        .flat_map(|element| element.opaque.iter().copied())
+        .collect();
+    if let Some(solid) = single_opaque_solid(&inner) {
+        *layer = Layer::default();
+        return (
+            StretchedRun {
+                elements: vec![solid],
+                opaque,
+                marks,
+            },
+            false,
+        );
+    }
+    inner.reverse();
+    let (elements, has_held) =
+        match layer.elements(renderer, inner, look, (all, true), "stretched canvas") {
+            Ok(mut elements) => {
+                elements.reverse();
+                let held = elements.iter().any(|element| element.held.is_some());
+                (elements, held)
+            }
+            Err(error) => {
+                tracing::warn!("cannot draw a canvas stretched as one picture: {error}");
+                (Vec::new(), false)
+            }
+        };
+    (
+        StretchedRun {
+            elements,
+            opaque,
+            marks,
+        },
+        has_held,
+    )
+}
+
+fn flush_barrier(
+    runs: &mut Vec<(Vec<OutputElement>, Vec<OutputElement>)>,
+    below: &mut Vec<OutputElement>,
+    marks: &mut Vec<OutputElement>,
+    mark_rects: &mut Vec<Rectangle<i32, Physical>>,
+    above: &mut Vec<OutputElement>,
+    glass: &[GlassPane],
+) {
+    if marks.is_empty() {
+        return;
+    }
+    // Keep behind_window markers at the end of a shared disjoint barrier so
+    // intra-window markers stay contiguous in the reversed scene list.
+    marks.sort_by_key(|mark| {
+        glass
+            .iter()
+            .any(|pane| pane.id == mark.id && pane.behind_window)
+    });
+    runs.push((std::mem::take(below), std::mem::take(marks)));
+    mark_rects.clear();
+    *below = std::mem::take(above);
+}
+
+fn stretched_runs(
+    drawn: Vec<OutputElement>,
+    floor: Id,
+    glass: &[GlassPane],
+) -> Vec<(Vec<OutputElement>, Vec<OutputElement>)> {
+    let mut grouped = Vec::new();
+    let mut below = Vec::new();
+    let mut marks = Vec::new();
+    let mut mark_rects: Vec<Rectangle<i32, Physical>> = Vec::new();
+    let mut above: Vec<OutputElement> = Vec::new();
+    for element in drawn {
+        if element.id == floor {
+            flush_barrier(
+                &mut grouped,
+                &mut below,
+                &mut marks,
+                &mut mark_rects,
+                &mut above,
+                glass,
+            );
+            grouped.push((std::mem::take(&mut below), vec![element]));
+            continue;
+        }
+        if let Some(pane) = glass.iter().find(|pane| pane.id == element.id) {
+            let rect = pane.placed.rect.to_i32_up();
+            let conflicts = mark_rects.iter().any(|r| r.overlaps(rect))
+                || above
+                    .iter()
+                    .any(|el| el.area().is_some_and(|area| area.overlaps(rect)));
+            if conflicts {
+                flush_barrier(
+                    &mut grouped,
+                    &mut below,
+                    &mut marks,
+                    &mut mark_rects,
+                    &mut above,
+                    glass,
+                );
+            }
+            marks.push(element);
+            mark_rects.push(rect);
+            continue;
+        }
+        if marks.is_empty() {
+            below.push(element);
+        } else {
+            above.push(element);
+        }
+    }
+    flush_barrier(
+        &mut grouped,
+        &mut below,
+        &mut marks,
+        &mut mark_rects,
+        &mut above,
+        glass,
+    );
+    grouped.push((below, Vec::new()));
+    grouped
+}
+
+fn build_stretched_runs(
     canvas: &mut Model,
     resources: &Resources,
     renderer: &mut Renderer,
-    root: NodeId,
-    spot: Spot,
-    own_scale: Scale<f64>,
-    painting: Painting<'_>,
-) -> Vec<OutputElement> {
-    let stretch = painting.stretch;
-    // Drawn from the picture's own top left, for the picture to stay as it
-    // is while it moves, at the canonical unstretched scale so tile cache
-    // keys do not drift by floating-point rounding across stretch values.
+    (root, own_scale, painting): (NodeId, Scale<f64>, Painting<'_>),
+) -> (Vec<StretchedRun>, bool) {
     let own = Spot {
         origin: Point::default(),
         scale: own_scale,
@@ -59,23 +253,7 @@ pub(super) fn stretched(
         unstretched,
         (all, all),
     );
-    let floor = canvas.floor;
-    let runs = runs(drawn, |element| {
-        element.id == floor || canvas.glass.iter().any(|pane| pane.id == element.id)
-    });
-    let resize = Resize {
-        times: (stretch.x, stretch.y),
-        by: (spot.origin.x, spot.origin.y),
-        logical: (0.0, 0.0),
-    };
-    let least = stretch.x.min(stretch.y);
-    for pane in &mut canvas.glass {
-        pane.placed.rect = resize.exact(pane.placed.rect);
-        pane.placed.radii = pane.placed.radii.map(|radius| radius * least);
-        pane.placed.fade *= stretch.y;
-        pane.placed.scale *= least;
-    }
-    let margin = crate::scene::texel_margin((stretch.x, stretch.y));
+    let split = stretched_runs(drawn, canvas.floor, &canvas.glass);
     let look = Look {
         clip: None,
         blur: (0.0, 0.0),
@@ -85,49 +263,99 @@ pub(super) fn stretched(
         fade: [0.0; 4],
         opacity: 1.0,
     };
-    canvas.pictures.stretched_used = Some(painting.now);
     canvas
         .pictures
         .stretched
-        .resize_with(runs.len(), Layer::default);
-    let mut kept = Vec::new();
-    for ((mut inner, mark), layer) in runs.into_iter().zip(&mut canvas.pictures.stretched) {
-        let opaque: Vec<_> = inner
-            .iter()
-            .flat_map(|element| element.opaque.iter())
-            .filter(|_| spot.alpha >= 1.0)
-            .filter_map(|&rect| crate::scene::opaque_within(resize.exact(rect.to_f64()), margin))
-            .collect();
-        inner.reverse();
-        match layer.elements(renderer, inner, &look, (all, true), "stretched canvas") {
-            Ok(mut elements) => {
-                elements.reverse();
-                for element in &mut elements {
-                    element.geometry = resize.physical(element.geometry);
-                    element.clip = element.clip.map(|clip| resize.physical(clip));
-                    element.alpha *= spot.alpha;
-                    element.opaque = opaque
-                        .iter()
-                        .filter_map(|rect| rect.intersection(element.geometry))
-                        .collect();
-                }
-                kept.extend(elements);
-            }
-            Err(error) => {
-                tracing::warn!("cannot draw a canvas stretched as one picture: {error}");
-            }
-        }
-        if let Some(mut mark) = mark {
-            // Cut as the group it is in was, where it is drawn unstretched.
-            mark.geometry = resize.physical(mark.geometry);
-            mark.clip = mark.clip.map(|clip| resize.physical(clip));
-            mark.alpha *= spot.alpha;
-            if spot.alpha < 1.0 {
-                mark.opaque.clear();
-            }
-            kept.push(mark);
-        }
+        .resize_with(split.len(), Layer::default);
+    let mut cached_runs = Vec::with_capacity(split.len());
+    let mut has_held = false;
+    for (run, layer) in split.into_iter().zip(&mut canvas.pictures.stretched) {
+        let (built_run, held) = bake_stretched_run(renderer, run, layer, &look, all);
+        has_held |= held;
+        cached_runs.push(built_run);
     }
+    (cached_runs, has_held)
+}
+
+fn stretched_cache_hit(
+    canvas: &mut Model,
+    stamp: u64,
+    (resize, margin, stretch, spot, now): (
+        Resize,
+        (f64, f64),
+        Scale<f64>,
+        Spot,
+        std::time::Instant,
+    ),
+) -> Option<Vec<OutputElement>> {
+    let (glass, kept) = {
+        let cache = canvas
+            .pictures
+            .stretched_cache
+            .as_ref()
+            .filter(|cached| cached.stamp == stamp)?;
+        canvas.pictures.layers.touch_active(
+            &cache.active_layers,
+            now,
+            model::PICTURES_KEPT_FOR,
+            layer::MAX_INACTIVE_LAYER_BYTES,
+        );
+        (
+            cache.glass.clone(),
+            emit_stretched_runs(&cache.runs, resize, margin, spot.alpha),
+        )
+    };
+    canvas.glass = glass;
+    resize_glass(&mut canvas.glass, resize, stretch);
+    refresh_marks(canvas, spot);
+    Some(kept)
+}
+
+pub(super) fn stretched(
+    canvas: &mut Model,
+    resources: &Resources,
+    renderer: &mut Renderer,
+    (root, spot, own_scale, painting): (NodeId, Spot, Scale<f64>, Painting<'_>),
+    cache_stamp: Option<u64>,
+) -> Vec<OutputElement> {
+    let stretch = painting.stretch;
+    let resize = Resize {
+        times: (stretch.x, stretch.y),
+        by: (spot.origin.x, spot.origin.y),
+        logical: (0.0, 0.0),
+    };
+    let margin = crate::scene::texel_margin((stretch.x, stretch.y));
+    canvas.pictures.stretched_used = Some(painting.now);
+    if let Some(stamp) = cache_stamp
+        && let Some(kept) =
+            stretched_cache_hit(canvas, stamp, (resize, margin, stretch, spot, painting.now))
+    {
+        return kept;
+    }
+    canvas.pictures.stretched_cache = None;
+    let glyphs_before = painting.glyphs.changes();
+    let icons_before = painting.icons.changes();
+    let (cached_runs, has_held) =
+        build_stretched_runs(canvas, resources, renderer, (root, own_scale, painting));
+    let kept = emit_stretched_runs(&cached_runs, resize, margin, spot.alpha);
+    let cacheable = cache_stamp.filter(|_| {
+        !canvas.animating()
+            && !canvas.spinning
+            && !renderer.device_lost()
+            && !has_held
+            && painting.glyphs.changes() == glyphs_before
+            && painting.icons.changes() == icons_before
+    });
+    if let Some(stamp) = cacheable {
+        canvas.pictures.stretched_cache = Some(StretchedCache {
+            stamp,
+            runs: cached_runs,
+            glass: canvas.glass.clone(),
+            active_layers: canvas.pictures.layers.active_keys(),
+        });
+    }
+    resize_glass(&mut canvas.glass, resize, stretch);
+    refresh_marks(canvas, spot);
     kept
 }
 
