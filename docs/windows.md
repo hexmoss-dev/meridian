@@ -2,9 +2,10 @@
 
 ## Where a window opens
 
-A new window opens in the middle of its display. On the Behavior page it can
-cascade instead, down and across from the window in use; a cascaded window that
-would cross the display's edge opens in the middle after all.
+A new window cascades down and across from the previous one by default,
+wrapping across columns inside the display's usable area while modal dialogs
+stay centered on their parent window. Turning cascading off on the Behavior
+page opens new windows in the middle of the display instead.
 
 Meridian remembers each app's last window size, and whether it was maximized,
 across openings and restarts; windows that set an `xdg-toplevel-tag` keep their
@@ -112,8 +113,8 @@ are square.
 Apps that ask for a server-side titlebar get Meridian's own header bar, drawn
 as the toolbar of Meridian's own apps: in the window color of the style, with
 the same small round buttons, dimmer while the window is not in use, and the
-title at its start. Its buttons show only Close at the right by default; their set and side are
-chosen in Settings > Appearance.
+title at its start. Its buttons show Minimize, Maximize, and Close at the right
+by default; their set and side are chosen in Settings > Appearance.
 
 ## Window rules
 

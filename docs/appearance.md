@@ -26,7 +26,8 @@ the accent: violet is told as purple and amber as yellow.
 
 Corner size, on the Appearance page, rounds every corner more or less: windows,
 the sidebars, cards, menus and rows in them, and the panel, the dock and the
-Control Center. Its five steps go from None, square everywhere, through Small,
+Control Center. Changing Corner size morphs corners smoothly on the GPU without
+freezing the screen. Its five steps go from None, square everywhere, through Small,
 Default and Large (the Meridian session default) to Largest, twice as round as
 Default. Controls, buttons,
 fields, switches, checks, slider knobs, avatars, swatches and floating pills
@@ -98,9 +99,11 @@ Desktop Surfaces on the Appearance page:
   controls, scrolled headers, docked sidebars, narrow drawers, popovers,
   sidebar search pills, floating tabs, standalone buttons (including tinted
   accent and destructive action buttons), search fields, dropdowns, spin
-  buttons, and interactive drag lenses inside toolkit apps. **App Clarity**
-  (default 25%) and **App Refraction** (default 50%) sit directly under App
-  Glass so app glass can be tuned independently of shell glass.
+  buttons, and interactive drag lenses inside toolkit apps. **Active Window
+  Only** (off by default) restricts app glass to the focused window to save GPU
+  work on slower devices, and **App Clarity** (default 25%) and **App
+  Refraction** (default 50%) sit directly under App Glass so app glass can be
+  tuned independently of shell glass.
 - Clarity and Refraction, for shell glass, from frosted (0%) through a WCAG AA
   balanced default (50%) to crystal clear (100%), with Bend Outward shared
   between shell and app glass.

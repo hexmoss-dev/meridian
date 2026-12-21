@@ -21,7 +21,10 @@ A menu or a popover shows at once and fades away on the quick spring. A card or 
 fades in and out as one. A window opens at once and fades as it closes. A
 sidebar slides and fades off the window's edge and back, the page widening
 and narrowing with it, as told in
-[Windows and pages](windows.md#putting-sidebars-away).
+[Windows and pages](windows.md#putting-sidebars-away). Corner-size changes
+morph smoothly on the GPU without freezing the screen, and grid or form-row
+reflows glide on springs across discrete resizes while continuous pointer
+resize drags stay snapped.
 
 Motion follows a finger: what is dragged moves with it, and when it is let
 go, it goes on with the finger's speed to wherever it was headed.

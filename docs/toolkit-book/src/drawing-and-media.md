@@ -27,6 +27,11 @@ Use constants from `meridian_toolkit::paint` (`paint::CARD`, `paint::CARD_RIM`, 
 ```
 
 - `.animate(spring)` glides size, position, and opacity changes.
+- `.transition_on_resize(spring, key)` lets discrete layout transitions (such
+  as crossing a sidebar breakpoint) animate smoothly during a window resize
+  while continuous 1 px resize drags stay snapped. `LazyGrid` and `Fitted::Form`
+  apply implicit resize reflow springs automatically for grid column changes
+  and narrow form stacking.
 - `.color_transition(spring)` smoothly blends background and hover fill changes.
 - `.fade_transition(spring)` and `.collapse_transition()` animate keyed views entering and leaving a container.
 - `.press_scale()` gives tiles and icon buttons subtle press feedback.
