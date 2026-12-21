@@ -612,6 +612,13 @@ impl Window {
         }
     }
 
+    /// Opacity multiplier in `0.0..=1.0` for `behind_window` glass panes while
+    /// transitioning from unminimize back to live rendering.
+    pub fn behind_window_opacity(&self, now: Instant) -> f32 {
+        self.motion
+            .map_or(1.0, |motion| motion.behind_window_opacity(now))
+    }
+
     /// Sets out on `motion` at the speed it shows going at, when it is on
     /// its way already.
     pub fn set_out(&mut self, motion: Option<&Motion>) {

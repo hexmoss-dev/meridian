@@ -332,10 +332,16 @@ fn read_glass_and_surfaces(desktop: &mut Desktop, config: &meridian_config::Stor
     let glass = config.get::<meridian_config::groups::Glass>();
     desktop.glass = glass.enabled;
     desktop.glass_apps = glass.apps;
-    desktop.glass_optics = Optics {
+    let bend = Bend::outward_if(glass.refraction_outward);
+    desktop.shell_optics = Optics {
         clarity: glass.clarity,
         refraction: glass.refraction,
-        bend: Bend::outward_if(glass.refraction_outward),
+        bend,
+    };
+    desktop.app_optics = Optics {
+        clarity: glass.apps_clarity,
+        refraction: glass.apps_refraction,
+        bend,
     };
     desktop.look.glass_tint = if glass.tint {
         meridian_accent::glass_tint(glass.tint_strength)
@@ -563,22 +569,47 @@ mod tests {
 
     #[test]
     fn glass_bends_as_far_and_the_same_way_by_default_wherever_it_is_drawn() {
-        let clarity = meridian_config::groups::Glass::default().clarity;
-        assert_eq!(Optics::default().clarity.to_bits(), clarity.to_bits());
+        let defaults = meridian_config::groups::Glass::default();
+        assert_eq!(
+            Optics::default().clarity.to_bits(),
+            defaults.clarity.to_bits()
+        );
         assert_eq!(
             meridian_style::Choices::default().glass_clarity.to_bits(),
-            (clarity as f32).to_bits()
+            (defaults.clarity as f32).to_bits()
         );
-        let file = meridian_config::groups::Glass::default().refraction;
-        assert_eq!(Optics::default().refraction.to_bits(), file.to_bits());
+        assert_eq!(
+            Optics::default().clarity.to_bits(),
+            defaults.apps_clarity.to_bits()
+        );
+        assert_eq!(
+            meridian_style::Choices::default()
+                .glass_apps_clarity
+                .to_bits(),
+            (defaults.apps_clarity as f32).to_bits()
+        );
+        assert_eq!(
+            Optics::default().refraction.to_bits(),
+            defaults.refraction.to_bits()
+        );
         assert_eq!(
             meridian_style::Choices::default()
                 .glass_refraction
                 .to_bits(),
-            (file as f32).to_bits()
+            (defaults.refraction as f32).to_bits()
+        );
+        assert_eq!(
+            Optics::default().refraction.to_bits(),
+            defaults.apps_refraction.to_bits()
+        );
+        assert_eq!(
+            meridian_style::Choices::default()
+                .glass_apps_refraction
+                .to_bits(),
+            (defaults.apps_refraction as f32).to_bits()
         );
         // Inward, everywhere.
-        let outward = meridian_config::groups::Glass::default().refraction_outward;
+        let outward = defaults.refraction_outward;
         assert!(!outward);
         assert_eq!(Optics::default().bend, Bend::Inward);
         assert_eq!(
@@ -596,29 +627,57 @@ mod tests {
             });
             (
                 desktop.glass,
-                desktop.glass_optics.clarity,
+                desktop.shell_optics,
+                desktop.app_optics,
                 desktop.look.glass_tint.to_bits(),
             )
         };
         assert_eq!(
             glass(|_| ()),
-            (true, 0.5, meridian_accent::glass_tint(0.5).to_bits())
+            (
+                true,
+                Optics::default(),
+                Optics::default(),
+                meridian_accent::glass_tint(0.5).to_bits()
+            )
         );
         assert_eq!(
             glass(|glass| {
                 glass.tint = false;
                 glass.tint_strength = 1.0;
             }),
-            (true, 0.5, 0.0_f32.to_bits())
+            (
+                true,
+                Optics::default(),
+                Optics::default(),
+                0.0_f32.to_bits()
+            )
         );
         assert_eq!(
             glass(|glass| {
                 glass.enabled = false;
                 glass.clarity = 1.0;
+                glass.refraction = 0.2;
+                glass.apps_clarity = 0.1;
+                glass.apps_refraction = 0.9;
+                glass.refraction_outward = true;
                 glass.tint = true;
                 glass.tint_strength = 1.0;
             }),
-            (false, 1.0, meridian_accent::glass_tint(1.0).to_bits())
+            (
+                false,
+                Optics {
+                    clarity: 1.0,
+                    refraction: 0.2,
+                    bend: Bend::Outward,
+                },
+                Optics {
+                    clarity: 0.1,
+                    refraction: 0.9,
+                    bend: Bend::Outward,
+                },
+                meridian_accent::glass_tint(1.0).to_bits()
+            )
         );
     }
 
