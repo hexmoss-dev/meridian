@@ -298,6 +298,51 @@ fn parse_uniform(
     Ok(uniform)
 }
 
+fn emit_header(uniforms: &[Uniform]) -> String {
+    let mut source = format!("#version 450\n{FRAGMENT_INTERFACE}");
+    if !uniforms.is_empty() {
+        let _ = writeln!(
+            source,
+            "layout(std140, set = 0, binding = {PARAMS_BINDING}) uniform Params {{"
+        );
+        for uniform in uniforms {
+            let length = uniform
+                .length
+                .map_or_else(String::new, |length| format!("[{length}]"));
+            let _ = writeln!(
+                source,
+                "    layout(offset = {}) {} {}{length};",
+                uniform.offset,
+                uniform.ty.glsl(),
+                uniform.name
+            );
+        }
+        source.push_str("};\n");
+    }
+    source
+}
+
+fn translate_sampler(
+    name: &str,
+    binding: u32,
+    seen: &mut bool,
+    line: &str,
+    body: &mut String,
+) -> Result<(), ShaderError> {
+    if *seen {
+        return Err(ShaderError::NotCarried {
+            what: "a sampler declared more than once",
+            line: line.to_owned(),
+        });
+    }
+    *seen = true;
+    let _ = writeln!(
+        body,
+        "layout(set = 0, binding = {binding}) uniform sampler2D {name};"
+    );
+    Ok(())
+}
+
 /// A preprocessed GLES 100 fragment shader as a Vulkan one: the texture at
 /// `TEXTURE_BINDING`, alpha and tint from the push constants, every other
 /// uniform in a std140 block at `PARAMS_BINDING`.
@@ -338,14 +383,7 @@ pub fn translate(preprocessed: &str) -> Result<Translated, ShaderError> {
                 continue;
             }
             ["uniform", "sampler2D", "second"] => {
-                if second {
-                    return Err(refused("a second texture declared more than once", line));
-                }
-                second = true;
-                let _ = writeln!(
-                    body,
-                    "layout(set = 0, binding = {SECOND_BINDING}) uniform sampler2D second;"
-                );
+                translate_sampler("second", SECOND_BINDING, &mut second, line, &mut body)?;
                 continue;
             }
             ["uniform", ty, declared] if line.trim().ends_with(';') => {
@@ -365,26 +403,7 @@ pub fn translate(preprocessed: &str) -> Result<Translated, ShaderError> {
         }));
         body.push('\n');
     }
-    let mut source = format!("#version 450\n{FRAGMENT_INTERFACE}");
-    if !uniforms.is_empty() {
-        let _ = writeln!(
-            source,
-            "layout(std140, set = 0, binding = {PARAMS_BINDING}) uniform Params {{"
-        );
-        for uniform in &uniforms {
-            let length = uniform
-                .length
-                .map_or_else(String::new, |length| format!("[{length}]"));
-            let _ = writeln!(
-                source,
-                "    layout(offset = {}) {} {}{length};",
-                uniform.offset,
-                uniform.ty.glsl(),
-                uniform.name
-            );
-        }
-        source.push_str("};\n");
-    }
+    let mut source = emit_header(&uniforms);
     source.push_str(&body);
     Ok(Translated {
         source,

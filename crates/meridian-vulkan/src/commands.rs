@@ -119,16 +119,38 @@ impl Semaphore {
 impl Drop for Semaphore {
     fn drop(&mut self) {
         if self.spare {
-            self.device
+            let mut spares = self
+                .device
                 .spare_semaphores
                 .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(self.semaphore);
-            return;
+                .unwrap_or_else(PoisonError::into_inner);
+            if spares.len() < crate::device::MAX_SPARE_SEMAPHORES {
+                spares.push(self.semaphore);
+                return;
+            }
         }
         // SAFETY: no run that uses it is still running: runs keep what they
         // use until they end.
         unsafe { self.device.device.destroy_semaphore(self.semaphore, None) };
+    }
+}
+
+#[cfg(test)]
+impl Semaphore {
+    fn new_spare(device: &Arc<Device>) -> Result<Self, VulkanError> {
+        device.ensure_alive("making a semaphore")?;
+        // SAFETY: the info is valid for the call.
+        let semaphore = unsafe {
+            device
+                .device
+                .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
+        }
+        .called_on(device, "making a semaphore")?;
+        Ok(Self {
+            device: Arc::clone(device),
+            semaphore,
+            spare: true,
+        })
     }
 }
 
@@ -170,6 +192,10 @@ impl Timeline {
         let _ =
             self.last
                 .compare_exchange(ticket, ticket - 1, Ordering::Release, Ordering::Relaxed);
+    }
+
+    pub(crate) fn last(&self) -> u64 {
+        self.last.load(Ordering::Acquire)
     }
 
     pub(crate) fn upcoming(&self) -> u64 {
@@ -745,6 +771,25 @@ mod tests {
         assert!(concurrent_err.is_err());
         assert_eq!(timeline.upcoming(), 3);
         assert!(commands.ticket().is_none());
+        assert_eq!(device.validation_errors(), 0);
+    }
+
+    #[test]
+    fn spare_semaphores_are_capped_and_excess_are_destroyed() {
+        let _lock = crate::device::test_lock();
+        let device =
+            super::Device::open(None, crate::Priority::Normal, true).expect("a Vulkan device");
+        let cap = crate::device::MAX_SPARE_SEMAPHORES;
+        let semaphores: Vec<_> = (0..cap + 10)
+            .map(|_| super::Semaphore::new_spare(&device).expect("spare semaphore"))
+            .collect();
+        drop(semaphores);
+        let pooled = device
+            .spare_semaphores
+            .lock()
+            .expect("spare semaphores lock")
+            .len();
+        assert_eq!(pooled, cap);
         assert_eq!(device.validation_errors(), 0);
     }
 }
