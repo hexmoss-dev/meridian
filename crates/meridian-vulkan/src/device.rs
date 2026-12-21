@@ -252,16 +252,20 @@ fn lacks(
         .map(|missing| VulkanError::Missing(missing.to_str().unwrap_or("an extension")))
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+struct EntryLoadError(#[from] ash::LoadingError);
+
 fn vulkan_entry() -> Result<ash::Entry, VulkanError> {
-    static ENTRY: OnceLock<Result<ash::Entry, String>> = OnceLock::new();
-    ENTRY
-        .get_or_init(|| {
-            // SAFETY: keeps libvulkan loaded for the process lifetime so
-            // concurrent device opens and drops never race on dlopen/dlclose.
-            unsafe { ash::Entry::load() }.map_err(|error| error.to_string())
-        })
-        .clone()
-        .map_err(VulkanError::NoVulkan)
+    static ENTRY: OnceLock<Result<ash::Entry, EntryLoadError>> = OnceLock::new();
+    match ENTRY.get_or_init(|| {
+        // SAFETY: keeps libvulkan loaded for the process lifetime so
+        // concurrent device opens and drops never race on dlopen/dlclose.
+        unsafe { ash::Entry::load() }.map_err(EntryLoadError::from)
+    }) {
+        Ok(entry) => Ok(entry.clone()),
+        Err(error) => Err(VulkanError::NoVulkan(error.to_string())),
+    }
 }
 
 fn lifecycle_lock() -> MutexGuard<'static, ()> {
