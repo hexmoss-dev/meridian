@@ -200,7 +200,7 @@ impl Placed {
     pub fn bend_reach(&self, refraction: f32, bend: Bend) -> i32 {
         let (_, bend) = self.bevel(refraction, bend);
         if bend > 0.0 {
-            (bend * 1.07).ceil() as i32 + 1
+            (bend * 1.07).ceil() as i32 + 2
         } else {
             0
         }
@@ -2413,6 +2413,95 @@ mod tests {
         assert!(
             max_diff <= 1,
             "glass_sharp must match glass_inside seamlessly at depth == bezel: max diff {max_diff}"
+        );
+    }
+
+    #[test]
+    fn sharp_bevel_glides_smoothly_over_thin_scrolling_strokes_without_lip_jumps() {
+        use crate::glass::chain::Chain;
+
+        const SIZE: u32 = 128;
+        let mut renderer = renderer();
+        let extent = (SIZE.cast_signed(), SIZE.cast_signed());
+        let whole = Rectangle::from_size(extent.into());
+        let dim = f64::from(SIZE);
+        let (bezel, bend) = placed(dim, 0.0, 1.0).bevel(0.8, Bend::Inward);
+        let params = glass::Params {
+            bezel: bezel as f32,
+            bend: bend as f32,
+            rimmed: 0.0,
+            refraction: 0.8,
+            ..pane_params(
+                (dim, dim).into(),
+                (0.0, 0.0),
+                (dim, dim),
+                ([0.0; 4], 0.0),
+                Contrast::Dark,
+                0.5,
+                1.0,
+            )
+        };
+        let target = crate::gpu::texture(&mut renderer, "bevel_scroll", extent).expect("target");
+        let band_h = bezel.ceil() as u32;
+        let mut prev_col: Option<Vec<u8>> = None;
+        let mut max_step = 0u8;
+        for row_y in 20..56u32 {
+            let mut bytes = vec![0u8; (SIZE * SIZE * 4) as usize];
+            for px in bytes.as_chunks_mut::<4>().0 {
+                px[0] = 16;
+                px[1] = 18;
+                px[2] = 24;
+                px[3] = 255;
+            }
+            // 2 px bright horizontal text stroke scrolling 1 px per frame across the top bevel.
+            for y in row_y..row_y + 2 {
+                for x in 0..SIZE {
+                    let at = ((y * SIZE + x) * 4) as usize;
+                    bytes[at..at + 4].copy_from_slice(&[255, 255, 255, 255]);
+                }
+            }
+            let sharp = renderer
+                .import_memory(
+                    &bytes,
+                    u32::from_le_bytes(*b"AB24"),
+                    (SIZE, SIZE),
+                    SIZE as usize * 4,
+                    false,
+                )
+                .expect("stroke uploads");
+            let mut chain = Chain::new(&mut renderer, whole.size, 3, 0.656, true).expect("chain");
+            chain.blur(&mut renderer, &sharp, &[whole]).expect("blur");
+            crate::scene::pass_dual(
+                &mut renderer,
+                &glass_sharp::SHADER,
+                &params,
+                chain.blurred(),
+                &sharp,
+                &target,
+            )
+            .expect("glass_sharp pass");
+            let col = renderer
+                .read(
+                    &target,
+                    Region {
+                        x: SIZE / 2,
+                        y: 1,
+                        width: 1,
+                        height: band_h - 1,
+                    },
+                )
+                .and_then(|r| r.rgba())
+                .expect("read bevel column");
+            if let Some(prev) = &prev_col {
+                for (a, b) in col.as_chunks::<4>().0.iter().zip(prev.as_chunks::<4>().0) {
+                    max_step = max_step.max(a[1].abs_diff(b[1]));
+                }
+            }
+            prev_col = Some(col);
+        }
+        assert!(
+            max_step <= 32,
+            "thin 2 px stroke jumped by {max_step}/255 in a single 1 px scroll step across glass_sharp bevel"
         );
     }
 }

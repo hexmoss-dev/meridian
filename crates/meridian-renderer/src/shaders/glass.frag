@@ -133,7 +133,7 @@ vec4 sharp_at(vec2 pixel) {
 // Smooth optical bevel sharpness weight: peaks along the curved outer Snell
 // lip and falls with zero slope to 0 before depth == bezel so glass_sharp
 // matches glass_inside seamlessly at the split boundary.
-float bevel_sharp_weight(float depth) {
+float bevel_sharp_weight(float depth, float tap_step) {
     if (lens > 0.5 || bend <= 0.0 || bezel <= 0.0)
         return 0.0;
     float r = clamp(refraction, 0.0, 1.0);
@@ -148,7 +148,10 @@ float bevel_sharp_weight(float depth) {
     float shaped = mix(profile * sqrt(profile), profile, 0.45 * hi_r);
     float r_gain = r * (1.80 - 0.80 * r) + 0.08 * hi_r;
     float c_gain = mix(0.64, 0.95, c) + 0.05 * hi_c;
-    return clamp(shaped * r_gain * c_gain, 0.0, 0.99);
+    // Attenuate 1x sharp mix where Snell curvature stretches source spacing
+    // past 1 texel between adjacent taps so thin strokes glide without jumping.
+    float stretch_aa = 1.0 / (1.0 + max(tap_step - 1.0, 0.0) * 0.55);
+    return clamp(shaped * r_gain * c_gain * stretch_aa, 0.0, 0.86);
 }
 
 vec4 sharp_ray(vec2 pixel, vec2 shift, float shift_mag) {
@@ -301,7 +304,7 @@ vec2 outward(vec2 p, vec2 size, vec4 corners) {
     return dir * vec2(q.x < 0.0 ? -1.0 : 1.0, q.y < 0.0 ? -1.0 : 1.0);
 }
 
-vec4 refracted_ray(vec2 pixel, float depth, vec2 normal, float dir) {
+vec4 blur_ray(vec2 pixel, float depth, vec2 normal, float dir) {
     float shift_mag = dir * bend * turned(depth / bezel);
     vec2 shift = normal * shift_mag;
     vec4 green = at(pixel + shift);
@@ -312,44 +315,81 @@ vec4 refracted_ray(vec2 pixel, float depth, vec2 normal, float dir) {
     );
     float disp = lens > 0.5 ? LENS_DISPERSION : blur_disp;
     float disp_min = lens > 0.5 ? 0.15 : 0.25;
-    vec4 blur_color = green;
-    if (disp * abs(shift_mag) >= disp_min) {
-        vec4 red = at(pixel + shift * (1.0 + disp));
-        vec4 blue = at(pixel + shift * (1.0 - disp));
-        blur_color = vec4(red.r, green.g, blue.b, max(max(red.a, green.a), blue.a));
-    }
-#if defined(SHARP)
-    float sharp_w = bevel_sharp_weight(depth);
-    if (sharp_w > 0.001) {
-        vec4 sharp_color = sharp_ray(pixel, shift, shift_mag);
-        // Weight by sharp alpha so transparent pixels outside a rounded
-        // intra-window clip fall back to blur instead of darkening the bevel.
-        return mix(blur_color, sharp_color, sharp_w * sharp_color.a);
-    }
-#endif
-    return blur_color;
+    if (disp * abs(shift_mag) < disp_min)
+        return green;
+    vec4 red = at(pixel + shift * (1.0 + disp));
+    vec4 blue = at(pixel + shift * (1.0 - disp));
+    return vec4(red.r, green.g, blue.b, max(max(red.a, green.a), blue.a));
 }
 
-// 4-tap rotated-grid supersampling across the bevel lip so sharp backdrops
-// refract without shimmering along the curved edge.
+#if defined(SHARP)
+vec4 sharp_bevel(vec2 pixel, float depth, vec2 normal, float dir, vec4 blur_color) {
+    float t = clamp(depth / bezel, 0.0, 1.0);
+    float foot = min(mix(0.65, 0.95, 1.0 - t), max(bezel * 0.25, 0.5));
+    vec2 tangent = vec2(-normal.y, normal.x);
+    float r0 = -1.25 * foot;
+    float r1 = -0.75 * foot;
+    float r2 = -0.25 * foot;
+    float r3 = 0.25 * foot;
+    float r4 = 0.75 * foot;
+    float r5 = 1.25 * foot;
+    float s0 = dir * bend * turned(clamp(depth - r0, 0.0, bezel) / bezel);
+    float s1 = dir * bend * turned(clamp(depth - r1, 0.0, bezel) / bezel);
+    float s2 = dir * bend * turned(clamp(depth - r2, 0.0, bezel) / bezel);
+    float s3 = dir * bend * turned(clamp(depth - r3, 0.0, bezel) / bezel);
+    float s4 = dir * bend * turned(clamp(depth - r4, 0.0, bezel) / bezel);
+    float s5 = dir * bend * turned(clamp(depth - r5, 0.0, bezel) / bezel);
+    float tap_step = max(abs((r5 + s5) - (r0 + s0)) * 0.2, abs((r3 + s3) - (r2 + s2)));
+    float sharp_w = bevel_sharp_weight(depth, tap_step);
+    if (sharp_w <= 0.001)
+        return blur_color;
+    // Six-tap radial tent with gentle tangential stagger keeps thin strokes
+    // gliding smoothly across Snell compression while weighting each tap by
+    // sharp alpha so transparent pixels outside a clip fall back to blur.
+    vec4 t0 = sharp_ray(pixel + normal * r0 - tangent * (0.25 * foot), normal * s0, s0);
+    vec4 t1 = sharp_ray(pixel + normal * r1 + tangent * (0.30 * foot), normal * s1, s1);
+    vec4 t2 = sharp_ray(pixel + normal * r2 - tangent * (0.35 * foot), normal * s2, s2);
+    vec4 t3 = sharp_ray(pixel + normal * r3 + tangent * (0.35 * foot), normal * s3, s3);
+    vec4 t4 = sharp_ray(pixel + normal * r4 - tangent * (0.30 * foot), normal * s4, s4);
+    vec4 t5 = sharp_ray(pixel + normal * r5 + tangent * (0.25 * foot), normal * s5, s5);
+    vec4 sum =
+        1.0 * mix(blur_color, t0, sharp_w * t0.a) +
+        2.0 * mix(blur_color, t1, sharp_w * t1.a) +
+        3.0 * mix(blur_color, t2, sharp_w * t2.a) +
+        3.0 * mix(blur_color, t3, sharp_w * t3.a) +
+        2.0 * mix(blur_color, t4, sharp_w * t4.a) +
+        1.0 * mix(blur_color, t5, sharp_w * t5.a);
+    return sum / 12.0;
+}
+#endif
+
 vec4 refracted_at(vec2 pixel, float depth, vec2 normal) {
     if (bend <= 0.0 || bezel <= 0.0 || depth >= bezel || depth < -1.0)
         return at(pixel);
     float dir = bends_outward > 0.5 ? 1.0 : -1.0;
-    float foot = mix(0.75, 2.0, clamp(1.0 - depth / bezel, 0.0, 1.0));
-    vec2 o0 = vec2(0.375, -0.125) * foot;
-    vec2 o1 = vec2(0.125, 0.375) * foot;
-    vec2 o2 = vec2(-0.375, 0.125) * foot;
-    vec2 o3 = vec2(-0.125, -0.375) * foot;
-    float d0 = clamp(depth - dot(o0, normal), 0.0, bezel);
-    float d1 = clamp(depth - dot(o1, normal), 0.0, bezel);
-    float d2 = clamp(depth - dot(o2, normal), 0.0, bezel);
-    float d3 = clamp(depth - dot(o3, normal), 0.0, bezel);
-    return 0.25 * (
-        refracted_ray(pixel + o0, d0, normal, dir) +
-        refracted_ray(pixel + o1, d1, normal, dir) +
-        refracted_ray(pixel + o2, d2, normal, dir) +
-        refracted_ray(pixel + o3, d3, normal, dir));
+    if (lens > 0.5) {
+        float foot = mix(0.75, 2.0, clamp(1.0 - depth / bezel, 0.0, 1.0));
+        vec2 o0 = vec2(0.375, -0.125) * foot;
+        vec2 o1 = vec2(0.125, 0.375) * foot;
+        vec2 o2 = vec2(-0.375, 0.125) * foot;
+        vec2 o3 = vec2(-0.125, -0.375) * foot;
+        float d0 = clamp(depth - dot(o0, normal), 0.0, bezel);
+        float d1 = clamp(depth - dot(o1, normal), 0.0, bezel);
+        float d2 = clamp(depth - dot(o2, normal), 0.0, bezel);
+        float d3 = clamp(depth - dot(o3, normal), 0.0, bezel);
+        return 0.25 * (
+            blur_ray(pixel + o0, d0, normal, dir) +
+            blur_ray(pixel + o1, d1, normal, dir) +
+            blur_ray(pixel + o2, d2, normal, dir) +
+            blur_ray(pixel + o3, d3, normal, dir));
+    }
+    float clamped = clamp(depth, 0.0, bezel);
+    vec4 blur_color = blur_ray(pixel, clamped, normal, dir);
+#if defined(SHARP)
+    if (bevel_sharp_weight(clamped, 0.0) > 0.001)
+        return sharp_bevel(pixel, clamped, normal, dir, blur_color);
+#endif
+    return blur_color;
 }
 
 // Directional Fresnel bevel catchlight peaking along top-left and

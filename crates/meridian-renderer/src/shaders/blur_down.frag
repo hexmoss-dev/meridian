@@ -21,13 +21,21 @@ vec4 at(vec2 coords) {
     return color;
 }
 
-// Half of each pixel is the point under it, the rest four points each
-// between four texels, one along each diagonal.
+// Nine-tap 3x3 tent prefilter across the halved footprint so thin strokes
+// and icons downsample without shimmer; zero spread takes the center box tap.
 void main() {
+    if (spread <= 0.0) {
+        gl_FragColor = at(v_coords) * alpha;
+        return;
+    }
     vec2 apart = texel * spread;
     vec2 across = vec2(apart.x, -apart.y);
+    vec2 right = vec2(apart.x, 0.0);
+    vec2 down = vec2(0.0, apart.y);
     vec4 sum = 4.0 * at(v_coords)
+        + 2.0 * (at(v_coords - right) + at(v_coords + right)
+            + at(v_coords - down) + at(v_coords + down))
         + at(v_coords - apart) + at(v_coords + apart)
         + at(v_coords - across) + at(v_coords + across);
-    gl_FragColor = sum / 8.0 * alpha;
+    gl_FragColor = sum / 16.0 * alpha;
 }
