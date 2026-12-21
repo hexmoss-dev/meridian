@@ -18,8 +18,7 @@ use meridian_services::secret::{
 };
 use meridian_toolkit::{
     Align, Sender, View, Widget, WidgetInput, WidgetLayout, WidgetLook, card_list, dialog, icon,
-    label, list_row, section, sections,
-    style::{DIM, DISABLED},
+    label, list_row, section, sections, style::DIM,
 };
 
 use serde::Serialize;
@@ -445,7 +444,7 @@ fn saved_summary_row(locked: bool, saved: Option<&[Saved]>) -> View<Shown> {
     if openable {
         row.on_press(Shown::Privacy(Message::OpenSaved)).into()
     } else {
-        row.enabled(false).opacity(DISABLED).into()
+        row.enabled(false).into()
     }
 }
 

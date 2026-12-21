@@ -183,11 +183,6 @@ impl DateTime {
                 .subtitle(now())
                 .on_press_maybe((!ntp).then_some(Shown::DateTime(Message::SetTime)))
                 .enabled(!ntp)
-                .opacity(if ntp {
-                    meridian_toolkit::style::DISABLED
-                } else {
-                    1.0
-                })
                 .key("now")
                 .into(),
         );

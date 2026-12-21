@@ -1024,7 +1024,7 @@ impl Applets {
                 self.told(Message::Step(instance.to_owned(), false)),
             )
         } else {
-            row.enabled(false).opacity(DISABLED)
+            row.enabled(false)
         };
         row.key(instance.to_owned()).into()
     }

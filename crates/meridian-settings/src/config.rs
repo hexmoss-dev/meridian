@@ -10,10 +10,12 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     rc::Rc,
+    time::{Duration, Instant},
 };
 
 use meridian_config::{Device, Group, Store, Written, groups::DeviceSettings};
 use meridian_loop::SettingsWriter;
+use meridian_services::audio::{PaceAction, SliderPace};
 use meridian_toolkit::{
     Sender, Steps, View, Widget, WidgetInput, combo_row, list_row, slider, spin_row, switch_row,
 };
@@ -23,8 +25,7 @@ use crate::window::{Message, Ui};
 #[derive(Default)]
 struct ConfigCache {
     groups: HashMap<&'static str, Rc<dyn Any>>,
-    fields: HashMap<&'static str, Rc<serde_json::Map<String, serde_json::Value>>>,
-    locked: HashMap<(&'static str, Vec<String>), bool>,
+    locked: HashMap<(&'static str, &'static str), bool>,
 }
 
 impl ConfigCache {
@@ -41,34 +42,24 @@ impl ConfigCache {
         group
     }
 
-    fn fields_of<G: Group>(&mut self, group: &G) -> Rc<serde_json::Map<String, serde_json::Value>> {
-        if let Some(fields) = self.fields.get(G::NAME) {
-            return Rc::clone(fields);
-        }
-        let fields = Rc::new(serialized_fields(group));
-        self.fields.insert(G::NAME, Rc::clone(&fields));
-        fields
-    }
-
-    fn is_locked<G: Group>(&mut self, store: &Store, change: impl FnOnce(&mut G)) -> bool {
+    fn is_locked<G: Group>(
+        &mut self,
+        store: &Store,
+        key: &'static str,
+        change: impl FnOnce(&mut G),
+    ) -> bool {
         if G::STATE {
             return false;
+        }
+        let cache_key = (G::NAME, key);
+        if let Some(&locked) = self.locked.get(&cache_key) {
+            return locked;
         }
         let was = self.get::<G>(store);
         let mut now = was.clone();
         change(&mut now);
         if now == was {
             return false;
-        }
-        let was_fields = self.fields_of(&was);
-        let now_fields = serialized_fields(&now);
-        let keys = changed_field_names(&was_fields, &now_fields);
-        if keys.is_empty() {
-            return false;
-        }
-        let cache_key = (G::NAME, keys);
-        if let Some(&locked) = self.locked.get(&cache_key) {
-            return locked;
         }
         let locked = store.is_locked(|group| *group = now);
         self.locked.insert(cache_key, locked);
@@ -77,13 +68,11 @@ impl ConfigCache {
 
     fn invalidate_group(&mut self, name: &str) {
         self.groups.remove(name);
-        self.fields.remove(name);
         self.locked.retain(|(group, _), _| *group != name);
     }
 
     fn invalidate_all(&mut self) {
         self.groups.clear();
-        self.fields.clear();
         self.locked.clear();
     }
 
@@ -99,29 +88,54 @@ impl ConfigCache {
     }
 }
 
-fn serialized_fields<G: Group>(group: &G) -> serde_json::Map<String, serde_json::Value> {
-    match serde_json::to_value(group) {
-        Ok(serde_json::Value::Object(map)) => map,
-        _ => serde_json::Map::new(),
-    }
+type LiveCommit = Rc<dyn Fn(f64)>;
+
+/// Paces live visual slider commits while dragged and flushes the exact value
+/// once released or when the pace window elapses.
+#[derive(Default)]
+pub struct LiveSliders {
+    pace: SliderPace<&'static str>,
+    commits: HashMap<&'static str, (f64, LiveCommit)>,
 }
 
-fn changed_field_names(
-    was: &serde_json::Map<String, serde_json::Value>,
-    now: &serde_json::Map<String, serde_json::Value>,
-) -> Vec<String> {
-    let mut keys: Vec<String> = was
-        .iter()
-        .filter(|(key, value)| now.get(*key) != Some(*value))
-        .map(|(key, _)| key.clone())
-        .collect();
-    for key in now.keys() {
-        if !was.contains_key(key) {
-            keys.push(key.clone());
+impl LiveSliders {
+    pub fn submit(
+        &mut self,
+        key: &'static str,
+        share: f64,
+        value: f64,
+        held: bool,
+        commit: Rc<dyn Fn(f64)>,
+        now: Instant,
+    ) -> Option<Duration> {
+        match self.pace.submit(key, share, held, now) {
+            PaceAction::SendNow(_) => {
+                self.commits.remove(&key);
+                commit(value);
+                None
+            }
+            PaceAction::Defer(after) => {
+                self.commits.insert(key, (value, commit));
+                Some(after)
+            }
+            PaceAction::Skip => {
+                if !held {
+                    self.commits.remove(&key);
+                }
+                None
+            }
         }
     }
-    keys.sort();
-    keys
+
+    pub fn flush_due(&mut self, now: Instant) -> Option<Duration> {
+        let (ready, next) = self.pace.flush_due(now);
+        for (key, _) in ready {
+            if let Some((value, commit)) = self.commits.remove(&key) {
+                commit(value);
+            }
+        }
+        next
+    }
 }
 
 thread_local! {
@@ -194,9 +208,10 @@ pub fn change<G: Group + Send>(change: impl FnOnce(&mut G) + Clone + Send + 'sta
         let writer = match slot.as_ref() {
             Some(writer) => writer,
             None => match SettingsWriter::start(|name, last| {
-                if last {
-                    invalidate_group(name);
+                if !last {
+                    return;
                 }
+                invalidate_group(name);
                 REFRESH.with_borrow(|refresh| {
                     if let Some(refresh) = refresh {
                         refresh.send(Message::Refresh);
@@ -222,11 +237,11 @@ pub fn changing<G: Group + Send>(change: impl Fn(&mut G) + Clone + Send + 'stati
     Message::Choose(Rc::new(move || self::change::<G>(change.clone())))
 }
 
-/// Whether the administrator locked what `change` changes in group `G`, so
-/// that a row over it cannot change it.
-pub fn locked<G: Group>(change: impl FnOnce(&mut G)) -> bool {
+/// Whether the administrator locked what `change` changes for `key` in group
+/// `G`, so that a row over it cannot change it.
+pub fn locked<G: Group>(key: &'static str, change: impl FnOnce(&mut G)) -> bool {
     let store = store();
-    CACHE.with_borrow_mut(|cache| cache.is_locked::<G>(&store, change))
+    CACHE.with_borrow_mut(|cache| cache.is_locked::<G>(&store, key, change))
 }
 
 /// A row's `subtitle`, or, while it is `locked`, why it cannot be changed.
@@ -247,7 +262,7 @@ pub fn switch<G: Group + Send>(
     subtitle: impl Into<String>,
 ) -> View<Message> {
     let on = *field(&mut get::<G>());
-    let locked = locked::<G>(|group| *field(group) = !on);
+    let locked = locked::<G>(key, |group| *field(group) = !on);
     switch_row(title, on, changing::<G>(move |group| *field(group) = !on))
         .subtitle(subtitle_of(locked, subtitle))
         .key(key)
@@ -264,7 +279,7 @@ pub fn spin<G: Group + Send>(
     steps: Steps,
 ) -> View<Message> {
     let set = *field(&mut get::<G>());
-    let locked = locked::<G>(|group| *field(group) = set.wrapping_add(1));
+    let locked = locked::<G>(key, |group| *field(group) = set.wrapping_add(1));
     spin_row(title, f64::from(set), steps, move |value| {
         let value = value.round().max(0.0) as u32;
         changing::<G>(move |group| *field(group) = value)
@@ -310,22 +325,63 @@ pub fn scale<G: Group + Send, T: Number>(
     key: &'static str,
     title: impl Into<String>,
     subtitle: impl Into<String>,
+    bounds: (f64, f64),
+) -> View<Message> {
+    scale_row(ui, field, key, title, subtitle, bounds, false)
+}
+
+/// Like [`scale`], pacing live commits while the slider is dragged so visual
+/// changes respond under the hand without queuing redundant disk syncs.
+pub fn live_scale<G: Group + Send, T: Number>(
+    ui: &Ui,
+    field: fn(&mut G) -> &mut T,
+    key: &'static str,
+    title: impl Into<String>,
+    subtitle: impl Into<String>,
+    bounds: (f64, f64),
+) -> View<Message> {
+    scale_row(ui, field, key, title, subtitle, bounds, true)
+}
+
+fn scale_row<G: Group + Send, T: Number>(
+    ui: &Ui,
+    field: fn(&mut G) -> &mut T,
+    key: &'static str,
+    title: impl Into<String>,
+    subtitle: impl Into<String>,
     (lower, upper): (f64, f64),
+    live: bool,
 ) -> View<Message> {
     let set = field(&mut get::<G>()).to_f64();
     // The farther end, which is never the value set.
-    let other = T::from_f64(if set - lower < upper - set {
+    let other = T::from_f64(if (set - lower).abs() < (upper - set).abs() {
         upper
     } else {
         lower
     });
-    let locked = locked::<G>(|group| *field(group) = other);
+    let locked = locked::<G>(key, |group| *field(group) = other);
     let value = (ui.sliding(key)).unwrap_or(set);
     let share = ((value - lower) / (upper - lower)) as f32;
+    let commit: Option<Rc<dyn Fn(f64)>> = live.then(|| {
+        Rc::new(move |value| {
+            let typed = T::from_f64(value);
+            change::<G>(move |group| *field(group) = typed);
+        }) as Rc<dyn Fn(f64)>
+    });
     list_row(title)
         .in_form()
         .suffixes([slider(share, move |share, held| {
-            let value = lower + f64::from(share) * (upper - lower);
+            let share = f64::from(share);
+            let value = lower + share * (upper - lower);
+            if let Some(commit) = &commit {
+                return Message::LiveSlide {
+                    key,
+                    share,
+                    value,
+                    held,
+                    commit: Rc::clone(commit),
+                };
+            }
             if held {
                 Message::Sliding(key, Some(value))
             } else {
@@ -376,7 +432,7 @@ pub fn choices<G: Group + Send, T: PartialEq + Clone + Send + 'static>(
     let chosen = field(&mut get::<G>()).clone();
     let (values, labels): (Vec<T>, Vec<String>) = choices.into_iter().unzip();
     let locked = (values.iter().find(|value| **value != chosen).cloned())
-        .is_some_and(|other| locked::<G>(|group| *field(group) = other));
+        .is_some_and(|other| locked::<G>(key, |group| *field(group) = other));
     let at = values
         .iter()
         .position(|value| *value == chosen)
@@ -446,14 +502,93 @@ mod tests {
         fs::write(&locked_file, "event-sounds = false\n").expect("write locked file");
 
         let mut cache = ConfigCache::default();
-        assert!(cache.is_locked::<Sound>(&store, |sound| sound.event_sounds = true));
-        assert!(!cache.is_locked::<Sound>(&store, |sound| sound.alert_volume = 0.2));
+        assert!(
+            cache.is_locked::<Sound>(&store, "event-sounds", |sound| sound.event_sounds = true)
+        );
+        assert!(
+            !cache.is_locked::<Sound>(&store, "alert-volume", |sound| sound.alert_volume = 0.2)
+        );
+
+        // Cache hit skips the closure completely until invalidated.
+        let mut probed = false;
+        assert!(cache.is_locked::<Sound>(&store, "event-sounds", |sound| {
+            probed = true;
+            sound.event_sounds = true;
+        }));
+        assert!(!probed, "cached lock check must not rerun change closure");
 
         // Removing the lock file does not take effect until the group is invalidated.
         fs::remove_file(&locked_file).expect("remove locked file");
-        assert!(cache.is_locked::<Sound>(&store, |sound| sound.event_sounds = true));
+        assert!(
+            cache.is_locked::<Sound>(&store, "event-sounds", |sound| sound.event_sounds = true)
+        );
 
         cache.invalidate_group(Sound::NAME);
-        assert!(!cache.is_locked::<Sound>(&store, |sound| sound.event_sounds = true));
+        assert!(
+            !cache.is_locked::<Sound>(&store, "event-sounds", |sound| sound.event_sounds = true)
+        );
+    }
+
+    #[test]
+    fn live_sliders_pace_held_commits_and_flush_exact_release_value() {
+        use std::{
+            cell::RefCell,
+            rc::Rc,
+            time::{Duration, Instant},
+        };
+
+        use super::LiveSliders;
+
+        let mut live = LiveSliders::default();
+        let written: Rc<RefCell<Vec<f64>>> = Rc::default();
+        let log = Rc::clone(&written);
+        let commit: Rc<dyn Fn(f64)> = Rc::new(move |value| log.borrow_mut().push(value));
+        let t0 = Instant::now();
+
+        // First drag step dispatches immediately.
+        assert_eq!(
+            live.submit("clarity", 0.2, 0.2, true, Rc::clone(&commit), t0),
+            None
+        );
+        assert_eq!(*written.borrow(), vec![0.2]);
+
+        // Rapid drag within the pace window defers and coalesces to the latest value.
+        let wait = live.submit(
+            "clarity",
+            0.5,
+            0.5,
+            true,
+            Rc::clone(&commit),
+            t0 + Duration::from_millis(5),
+        );
+        assert!(wait.is_some());
+        let wait2 = live.submit(
+            "clarity",
+            0.7,
+            0.7,
+            true,
+            Rc::clone(&commit),
+            t0 + Duration::from_millis(10),
+        );
+        assert!(wait2.is_some());
+        assert_eq!(*written.borrow(), vec![0.2]);
+
+        // Flushing once the pace window elapses commits only the latest value (0.7).
+        assert_eq!(live.flush_due(t0 + Duration::from_millis(40)), None);
+        assert_eq!(*written.borrow(), vec![0.2, 0.7]);
+
+        // Releasing at a distinct final value commits immediately.
+        assert_eq!(
+            live.submit(
+                "clarity",
+                0.75,
+                0.75,
+                false,
+                Rc::clone(&commit),
+                t0 + Duration::from_millis(45),
+            ),
+            None
+        );
+        assert_eq!(*written.borrow(), vec![0.2, 0.7, 0.75]);
     }
 }

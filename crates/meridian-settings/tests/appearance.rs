@@ -656,9 +656,7 @@ fn glass_clear_and_tinted() {
     let settings = settings();
     settings.click_on(Role::ToggleButton, "Glass");
     wait_until("glass", || glass(&settings).enabled);
-    assert!(!glass(&settings).apps);
-    settings.click_on(Role::ToggleButton, "App Glass");
-    wait_until("app glass on", || glass(&settings).apps);
+    assert!(glass(&settings).apps);
     let (x, y) = slider_end(&settings, "App Clarity");
     settings.click(x, y);
     wait_until("clear app glass", || glass(&settings).apps_clarity > 0.9);
@@ -671,6 +669,8 @@ fn glass_clear_and_tinted() {
     assert!(glass(&settings).refraction < 0.6);
     settings.click_on(Role::ToggleButton, "App Glass");
     wait_until("app glass off", || !glass(&settings).apps);
+    settings.click_on(Role::ToggleButton, "App Glass");
+    wait_until("app glass on", || glass(&settings).apps);
     let (x, y) = slider_end(&settings, "Clarity");
     settings.click(x, y);
     wait_until("clear glass", || glass(&settings).clarity > 0.9);
@@ -684,9 +684,7 @@ fn glass_clear_and_tinted() {
     wait_until("glass bending outward", || {
         glass(&settings).refraction_outward
     });
-    assert!(glass(&settings).tint);
-    settings.click_on(Role::ToggleButton, "Tint with Accent");
-    wait_until("untinted glass", || !glass(&settings).tint);
+    assert!(!glass(&settings).tint);
     settings.click_on(Role::ToggleButton, "Tint with Accent");
     wait_until("tinted glass", || glass(&settings).tint);
     let (x, y) = slider_end(&settings, "Tint Strength");
@@ -694,6 +692,8 @@ fn glass_clear_and_tinted() {
     wait_until("strongly tinted glass", || {
         glass(&settings).tint_strength > 0.9
     });
+    settings.click_on(Role::ToggleButton, "Tint with Accent");
+    wait_until("untinted glass", || !glass(&settings).tint);
 }
 
 #[test]
@@ -701,6 +701,7 @@ fn surfaces_tinted_apart_from_glass() {
     let settings = settings();
     let surfaces = || settings.session.config().get::<groups::Surfaces>();
     assert!(surfaces().tint);
+    assert!(!glass(&settings).tint);
     let (x, y) = slider_end(&settings, "Surface Tint Strength");
     settings.click(x, y);
     wait_until("strongly tinted surfaces", || {
@@ -708,7 +709,7 @@ fn surfaces_tinted_apart_from_glass() {
     });
     settings.click_on(Role::ToggleButton, "Tint Surfaces with Accent");
     wait_until("untinted surfaces", || !surfaces().tint);
-    assert!(glass(&settings).tint);
+    assert!(!glass(&settings).tint);
 }
 
 #[test]
@@ -842,13 +843,13 @@ fn minimize_effect() {
     settings.click_on(Role::ToggleButton, "Animations");
     wait_until("animations", || motion(&settings).animations);
     let effect = || motion(&settings).minimize_effect;
-    assert_eq!(effect(), groups::MinimizeEffect::MagicLamp);
-    settings.choose("Minimize Effect", &["Home"]);
-    wait_until("scaling", || effect() == groups::MinimizeEffect::Scale);
+    assert_eq!(effect(), groups::MinimizeEffect::Scale);
     settings.choose("Minimize Effect", &["End"]);
     wait_until("the magic lamp", || {
         effect() == groups::MinimizeEffect::MagicLamp
     });
+    settings.choose("Minimize Effect", &["Home"]);
+    wait_until("scaling", || effect() == groups::MinimizeEffect::Scale);
 }
 
 #[test]

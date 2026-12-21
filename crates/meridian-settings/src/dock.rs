@@ -4,9 +4,7 @@
 use meridian_applets::Lane;
 use meridian_config::groups::{self, DockEdge, DockVisibility};
 use meridian_locale::{tr, tr_noop};
-use meridian_toolkit::{
-    Sender, View, Widget, WidgetInput, WidgetLook, list_row, section, sections, style::DISABLED,
-};
+use meridian_toolkit::{Sender, View, Widget, WidgetInput, list_row, section, sections};
 
 use crate::{
     applets::{Applets, Owner},
@@ -78,7 +76,7 @@ impl Dock {
             .map(|(_, _, meaning)| tr!(*meaning))
             .unwrap_or_default();
         let scales = groups::Dock::MAGNIFICATION_SCALES;
-        let magnification_size = config::scale::<groups::Dock, _>(
+        let magnification_size = config::live_scale::<groups::Dock, _>(
             ui,
             |dock| &mut dock.magnification_scale,
             "magnification-scale",
@@ -86,11 +84,7 @@ impl Dock {
             "",
             (*scales.start(), *scales.end()),
         );
-        let magnification_size = if dock.magnification {
-            magnification_size
-        } else {
-            magnification_size.enabled(false).opacity(DISABLED)
-        };
+        let magnification_size = magnification_size.enabled(dock.magnification);
         let edges = || {
             vec![
                 (DockEdge::Bottom, tr!("bottom")),
@@ -135,7 +129,7 @@ impl Dock {
                     .map(|&(value, label, _)| (value, tr!(label)))
                     .collect(),
             ),
-            config::scale::<groups::Dock, _>(
+            config::live_scale::<groups::Dock, _>(
                 ui,
                 |dock| &mut dock.icon_size,
                 "icon-size",

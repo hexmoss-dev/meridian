@@ -8,7 +8,6 @@ use meridian_themes::{Theme, cursor_themes, folders, gtk_themes, icon_themes};
 use meridian_toolkit::{
     Align, Image, Insets, Paint, Sender, View, Widget, WidgetAccess, WidgetInput, WidgetLayout,
     WidgetLook, column, image, label, lazy_grid, overlay, paint, row, section, sections,
-    style::DISABLED,
 };
 
 use crate::{
@@ -185,7 +184,7 @@ impl Themes {
             if found.is_some() {
                 row
             } else {
-                row.enabled(false).opacity(DISABLED)
+                row.enabled(false)
             }
         };
         section("")

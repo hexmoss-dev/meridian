@@ -323,7 +323,9 @@ fn picked_by_key(keystroke: &Keystroke, found: &[String], at: Option<usize>) -> 
 
 fn scaling(steps: Steps) -> View<Shown> {
     let set = config::get::<Kept>().text_scaling;
-    let locked = config::locked::<Kept>(|fonts| fonts.text_scaling = set + 1.0);
+    let locked = config::locked::<Kept>("text-scaling-factor", |fonts| {
+        fonts.text_scaling = set + 1.0;
+    });
     spin_row(tr!("scaling-factor"), set, steps, |value| {
         config::changing::<Kept>(move |fonts| fonts.text_scaling = value)
     })

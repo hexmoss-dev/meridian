@@ -342,12 +342,20 @@ fn key_sound_row(ui: &Ui) -> View<Shown> {
     } else {
         Shown::Both(Rc::from([flip, Shown::Expand(KEY_SOUND.to_owned(), true)]))
     };
+    let volume_locked = config::locked::<groups::Keyboard>(KEY_SOUND_VOLUME, |keyboard| {
+        keyboard.key_sound_volume = if keyboard.key_sound_volume < 0.5 {
+            1.0
+        } else {
+            0.0
+        };
+    });
     let volume = ui
         .sliding(KEY_SOUND_VOLUME)
         .unwrap_or(keyboard.key_sound_volume)
         .clamp(0.0, 1.0);
     let volume_row: View<Shown> = list_row(tr!("volume"))
         .in_form()
+        .subtitle(config::subtitle_of(volume_locked, ""))
         .suffix(slider(volume as f32, |share, held| {
             let volume = f64::from(share).clamp(0.0, 1.0);
             if held {
@@ -360,6 +368,7 @@ fn key_sound_row(ui: &Ui) -> View<Shown> {
             }
         }))
         .key(KEY_SOUND_VOLUME)
+        .enabled(!volume_locked)
         .into();
     expander_row(tr!("key-press-sound"), [volume_row])
         .on_expand(expanded, Shown::Expand(KEY_SOUND.to_owned(), !expanded))
@@ -417,13 +426,22 @@ fn milliseconds(
     (lower, upper): (f64, f64),
     inverted: bool,
 ) -> View<Shown> {
-    let set = f64::from(*field(&mut config::get::<groups::Keyboard>()));
+    let saved = *field(&mut config::get::<groups::Keyboard>());
+    let set = f64::from(saved);
+    let other = if (set - lower).abs() < (upper - set).abs() {
+        upper
+    } else {
+        lower
+    }
+    .round() as u32;
+    let locked = config::locked::<groups::Keyboard>(key, |keyboard| *field(keyboard) = other);
     let value = ui.sliding(key).unwrap_or(set);
     let share = (value - lower) / (upper - lower);
     let share = if inverted { 1.0 - share } else { share };
     let share = share.clamp(0.0, 1.0) as f32;
     list_row(title)
         .in_form()
+        .subtitle(config::subtitle_of(locked, ""))
         .suffix(slider(share, move |share, held| {
             let share = f64::from(share);
             let share = if inverted { 1.0 - share } else { share };
@@ -440,6 +458,7 @@ fn milliseconds(
             ]))
         }))
         .key(key)
+        .enabled(!locked)
         .into()
 }
 
