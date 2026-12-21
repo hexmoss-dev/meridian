@@ -46,7 +46,16 @@ Turning off Glass in Settings reverts every shell and app surface to a solid
 card of the same shape with no GPU blur passes, immediately releases cached
 glass GPU memory, and skips client glass allocations. Turning off App Glass
 alone keeps the shell on glass while making app floating chrome and overlays
-solid.
+solid. Enabling **Active Window Only** under App Glass (off by default) keeps
+app glass on the focused window and renders unfocused windows solid to save GPU
+work on slower devices. Covered desktop windows cull their glass backdrops,
+borders, and shadows, while Overview keeps live glass on every visible window
+card and on its selection rings, title pills, close buttons, workspace strip
+ring, and remote stream chips from the first frame, and Magic Lamp preserves
+frosted desktop glass inside sidebars throughout minimize, dock preview, and
+unminimize. Panes over pure wallpaper sample a cached pre-blurred wallpaper
+texture (cleared immediately when Glass turns off) and switch automatically to
+live dynamic blur whenever another window or icon moves underneath.
 
 ## Tiers
 
