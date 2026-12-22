@@ -504,6 +504,10 @@ impl CodeEditorHandle {
         self.0.borrow_mut().on_widget = Some(notify);
     }
 
+    pub(crate) fn identity(&self) -> usize {
+        Rc::as_ptr(&self.0).addr()
+    }
+
     pub(crate) fn borrow(&self) -> Ref<'_, CodeEditorState> {
         self.0.borrow()
     }
@@ -863,12 +867,14 @@ impl<M> CodeEditorNode<M> {
             || self.spec.font_size.to_bits() != new_spec.font_size.to_bits();
         let wrap_changed = self.spec.word_wrap != new_spec.word_wrap;
         let gutter_changed = self.spec.show_line_numbers != new_spec.show_line_numbers;
+        let tab_width_changed = self.spec.tab_width != new_spec.tab_width;
         let same_highlighter = match (&self.spec.highlighter, &new_spec.highlighter) {
             (Some(old), Some(new)) => Rc::ptr_eq(old, new),
             (None, None) => true,
             _ => false,
         };
-        let layout_changed = font_changed || wrap_changed || gutter_changed || !same_handle;
+        let layout_changed =
+            font_changed || wrap_changed || gutter_changed || tab_width_changed || !same_handle;
         let look_changed = layout_changed
             || !same_highlighter
             || self.spec.shade_alternate_lines != new_spec.shade_alternate_lines
@@ -877,7 +883,6 @@ impl<M> CodeEditorNode<M> {
             || self.spec.active_match != new_spec.active_match
             || self.spec.color != new_spec.color
             || self.spec.read_only != new_spec.read_only
-            || self.spec.tab_width != new_spec.tab_width
             || self.spec.dark_mode != new_spec.dark_mode
             || self.spec.accent_color.map(f32::to_bits) != new_spec.accent_color.map(f32::to_bits)
             || self.spec.warning_color.map(f32::to_bits)
@@ -897,7 +902,7 @@ impl<M> CodeEditorNode<M> {
             self.told_version = state.buffer.version();
             self.told_cursor = state.buffer.cursor();
             self.told_scroll = (state.scroll_x.to_bits(), state.scroll_y.to_bits());
-        } else if font_changed || wrap_changed {
+        } else if font_changed || wrap_changed || tab_width_changed {
             self.layout.clear();
             self.glide = None;
             self.preferred_visual_x = None;
