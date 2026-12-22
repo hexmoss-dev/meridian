@@ -128,7 +128,7 @@ impl Prompter {
             .await
             .map_err(|_| PrompterError::Missing)?;
         let prompter = owner.to_string();
-        let path = format!("/io/github/meridian_de/keyring/prompt/p{number}");
+        let path = format!("/org/hexmoss/meridian/keyring/prompt/p{number}");
         let (sender, events) = mpsc::unbounded();
         let events_tx = sender.clone();
         let cancel_tx = sender.clone();

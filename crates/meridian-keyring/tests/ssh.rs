@@ -192,7 +192,7 @@ fn a_kept_passphrase_unlocks_the_key_without_asking() {
         &[
             "search",
             "xdg:schema",
-            "io.github.meridian_de.keyring.SshKey",
+            "org.hexmoss.meridian.keyring.SshKey",
         ],
         "",
     );

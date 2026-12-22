@@ -30,8 +30,8 @@ const SYSTEMD: &str = "org.freedesktop.systemd1";
 const SYSTEMD_PATH: &str = "/org/freedesktop/systemd1";
 const SYSTEMD_MANAGER: &str = "org.freedesktop.systemd1.Manager";
 const DIALOG_WIDTH: f32 = 420.0;
-const SHELL: &str = "io.github.meridian_de.Shell";
-const SHELL_PATH: &str = "/io/github/meridian_de/Shell";
+const SHELL: &str = "org.hexmoss.meridian.Shell";
+const SHELL_PATH: &str = "/org/hexmoss/meridian/Shell";
 const USUAL_RATES: [u32; 7] = [120_000, 90_000, 75_000, 60_000, 50_000, 45_000, 30_000];
 // Caps a pairing handshake so unreachable hosts do not leave pair-enter wedged.
 const PAIR_TIMEOUT: Duration = Duration::from_secs(30);

@@ -1,6 +1,6 @@
 # Contributing
 
-Bugs and ideas go to the [issue tracker](https://github.com/meridian-de/meridian/issues);
+Bugs and ideas go to the [issue tracker](https://github.com/hexmoss-dev/meridian/issues);
 security problems do not, see [SECURITY.md](SECURITY.md).
 
 Before a change goes in:

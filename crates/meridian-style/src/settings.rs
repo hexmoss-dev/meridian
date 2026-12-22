@@ -81,7 +81,7 @@ fn surface_tint(tint: bool, strength: f64) -> f32 {
 /// portal, which an app reads them through in a sandbox or under another
 /// compositor.
 ///
-/// When the portal does not serve `io.github.meridian_de.appearance` (on another
+/// When the portal does not serve `org.hexmoss.meridian.appearance` (on another
 /// compositor), corner shape comes from
 /// `$XDG_CONFIG_HOME/meridian/standalone-appearance.toml` (or
 /// `~/.config/meridian/standalone-appearance.toml`), defaulting to
@@ -131,11 +131,11 @@ pub struct Rendering {
 
 const INTERFACE: &str = "org.gnome.desktop.interface";
 const APPEARANCE: &str = "org.freedesktop.appearance";
-const MERIDIAN_APPEARANCE: &str = "io.github.meridian_de.appearance";
-const MERIDIAN_GLASS: &str = "io.github.meridian_de.glass";
-const MERIDIAN_MOTION: &str = "io.github.meridian_de.motion";
-const MERIDIAN_PANEL: &str = "io.github.meridian_de.panel";
-const MERIDIAN_SURFACES: &str = "io.github.meridian_de.surfaces";
+const MERIDIAN_APPEARANCE: &str = "org.hexmoss.meridian.appearance";
+const MERIDIAN_GLASS: &str = "org.hexmoss.meridian.glass";
+const MERIDIAN_MOTION: &str = "org.hexmoss.meridian.motion";
+const MERIDIAN_PANEL: &str = "org.hexmoss.meridian.panel";
+const MERIDIAN_SURFACES: &str = "org.hexmoss.meridian.surfaces";
 const LOOK_KEYS: [&str; 28] = [
     "color-scheme",
     "accent-color",
@@ -895,9 +895,9 @@ mod tests {
         let reply = HashMap::from([
             ("org.freedesktop.appearance".to_owned(), appearance),
             ("org.gnome.desktop.interface".to_owned(), interface),
-            ("io.github.meridian_de.appearance".to_owned(), meridian),
-            ("io.github.meridian_de.motion".to_owned(), motion),
-            ("io.github.meridian_de.surfaces".to_owned(), surfaces),
+            ("org.hexmoss.meridian.appearance".to_owned(), meridian),
+            ("org.hexmoss.meridian.motion".to_owned(), motion),
+            ("org.hexmoss.meridian.surfaces".to_owned(), surfaces),
         ]);
         let session = Session(Source::Portal(Rc::new(Portal::of(reply))));
         let chosen = session.choices();
@@ -945,12 +945,12 @@ mod tests {
         };
 
         assert!(make_portal(vec![]).clock_24h());
-        assert!(!make_portal(vec![("io.github.meridian_de.panel", "12h")]).clock_24h());
-        assert!(make_portal(vec![("io.github.meridian_de.panel", "24h")]).clock_24h());
+        assert!(!make_portal(vec![("org.hexmoss.meridian.panel", "12h")]).clock_24h());
+        assert!(make_portal(vec![("org.hexmoss.meridian.panel", "24h")]).clock_24h());
         assert!(!make_portal(vec![("org.gnome.desktop.interface", "12h")]).clock_24h());
         assert!(
             make_portal(vec![
-                ("io.github.meridian_de.panel", "24h"),
+                ("org.hexmoss.meridian.panel", "24h"),
                 ("org.gnome.desktop.interface", "12h"),
             ])
             .clock_24h()
@@ -1330,11 +1330,11 @@ mod tests {
             ("tint", true.into()),
             ("tint-strength", 1.0_f64.into()),
         ]);
-        let reply = HashMap::from([("io.github.meridian_de.glass".to_owned(), glass)]);
+        let reply = HashMap::from([("org.hexmoss.meridian.glass".to_owned(), glass)]);
         let chosen = Portal::of(reply).choices();
         assert!(
             !chosen.glass,
-            "portal io.github.meridian_de.glass enabled must apply"
+            "portal org.hexmoss.meridian.glass enabled must apply"
         );
         assert!(chosen.glass_apps);
         assert!(chosen.glass_apps_active_only);

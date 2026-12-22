@@ -2,7 +2,7 @@
 
 Formats localized dates, times, and first-weekday lookups backed by a compiled postcard locale data blob loaded via `MERIDIAN_LOCALE_DATA` or XDG data directories.
 
-Part of the [Meridian](https://github.com/meridian-de/meridian) workspace.
+Part of the [Meridian](https://github.com/hexmoss-dev/meridian) workspace.
 
 ## License
 

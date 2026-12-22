@@ -4,9 +4,9 @@ use zbus::message::Flags;
 
 use crate::layout::Action;
 
-const DAEMON: &str = "io.github.meridian_de.Daemon";
-const AUDIO_PATH: &str = "/io/github/meridian_de/Audio";
-const AUDIO: &str = "io.github.meridian_de.Audio";
+const DAEMON: &str = "org.hexmoss.meridian.Daemon";
+const AUDIO_PATH: &str = "/org/hexmoss/meridian/Audio";
+const AUDIO: &str = "org.hexmoss.meridian.Audio";
 
 pub const PRESS: &str = "keyboard-key-press";
 pub const ACTION: &str = "keyboard-key-action";
@@ -93,7 +93,7 @@ mod tests {
         );
         assert_eq!(
             header.interface().map(zbus::names::InterfaceName::as_str),
-            Some("io.github.meridian_de.Audio")
+            Some("org.hexmoss.meridian.Audio")
         );
         let body: (String, f64) = message.body().deserialize().expect("body deserializes");
         assert_eq!(body.0, PRESS);

@@ -450,17 +450,17 @@ fn connect(sender: &Sender<Message>) -> Vec<meridian_loop::Task> {
         (
             Service::Privacy,
             bus::Bus::Session,
-            "io.github.meridian_de.Daemon",
-            "/io/github/meridian_de/Privacy",
-            "io.github.meridian_de.Privacy",
+            "org.hexmoss.meridian.Daemon",
+            "/org/hexmoss/meridian/Privacy",
+            "org.hexmoss.meridian.Privacy",
             true,
         ),
         (
             Service::Backlight,
             bus::Bus::Session,
-            "io.github.meridian_de.Daemon",
-            "/io/github/meridian_de/Brightness",
-            "io.github.meridian_de.Brightness",
+            "org.hexmoss.meridian.Daemon",
+            "/org/hexmoss/meridian/Brightness",
+            "org.hexmoss.meridian.Brightness",
             true,
         ),
         (

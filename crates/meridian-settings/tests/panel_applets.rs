@@ -780,7 +780,7 @@ fn a_secret_setting_is_kept_in_the_keyring() {
             .expect("its attributes");
     assert_eq!(attributes["instance"], "someone/weather");
     assert_eq!(attributes["key"], "token");
-    assert_eq!(attributes["xdg:schema"], "io.github.meridian_de.Applet");
+    assert_eq!(attributes["xdg:schema"], "org.hexmoss.meridian.Applet");
     assert_eq!(secret, b"s3cret");
     let token = || {
         let mut kept = panel(&settings).applet_settings;

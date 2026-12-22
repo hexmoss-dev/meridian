@@ -37,8 +37,8 @@ use crate::{
 const DIALOG_WIDTH: f32 = 460.0;
 const LOGIN: &str = "/org/freedesktop/secrets/collection/login";
 const SESSION: &str = "/org/freedesktop/secrets/collection/session";
-const KEYRING_PATH: &str = "/io/github/meridian_de/Keyring";
-const KEYRING: &str = "io.github.meridian_de.Keyring1";
+const KEYRING_PATH: &str = "/org/hexmoss/meridian/Keyring";
+const KEYRING: &str = "org.hexmoss.meridian.Keyring1";
 const APP_SECRET: &str = "org.freedesktop.impl.portal.Secret";
 
 #[derive(Debug, Clone)]
@@ -547,7 +547,7 @@ fn app_of(
     ssh_label: &str,
 ) -> String {
     match attributes.get("xdg:schema").map(String::as_str) {
-        Some("io.github.meridian_de.keyring.SshKey") => ssh_label.to_owned(),
+        Some("org.hexmoss.meridian.keyring.SshKey") => ssh_label.to_owned(),
         Some(APP_SECRET) => attributes
             .get("app_id")
             .map(|app_id| {
@@ -596,7 +596,7 @@ mod tests {
       <method name="Prompt"><arg type="s" direction="in"/></method>
       <signal name="Completed"><arg type="b"/><arg type="v"/></signal>
     </interface></node>"#;
-    const KEYRING_XML: &str = r#"<node><interface name="io.github.meridian_de.Keyring1">
+    const KEYRING_XML: &str = r#"<node><interface name="org.hexmoss.meridian.Keyring1">
       <method name="SshKeys"><arg type="a(ssb)" direction="out"/></method>
     </interface></node>"#;
     const PROMPT_PATH: &str = "/org/freedesktop/secrets/prompt/1";

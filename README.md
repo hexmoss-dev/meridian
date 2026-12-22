@@ -119,15 +119,15 @@ without setup.
 
 | App | |
 | --- | --- |
-| [Spiral](https://github.com/meridian-de/spiral) | File manager and file chooser portal |
-| [Frame](https://github.com/meridian-de/frame) | Picture viewer |
-| [Caret](https://github.com/meridian-de/caret) | GPU-rendered terminal emulator |
-| [Chord](https://github.com/meridian-de/chord) | Text editor |
-| [Blink](https://github.com/meridian-de/blink) | Markdown editor with live preview |
-| [Locus](https://github.com/meridian-de/locus) | System monitor for processes, services, startup apps, CPU, memory, disks, network, and GPU |
-| [Reel](https://github.com/meridian-de/reel) | Video player |
-| [Pulse](https://github.com/meridian-de/pulse) | Audio player |
-| [Agora](https://github.com/meridian-de/agora) | Software manager |
+| [Spiral](https://github.com/hexmoss-dev/spiral) | File manager and file chooser portal |
+| [Frame](https://github.com/hexmoss-dev/frame) | Picture viewer |
+| [Caret](https://github.com/hexmoss-dev/caret) | GPU-rendered terminal emulator |
+| [Chord](https://github.com/hexmoss-dev/chord) | Text editor |
+| [Blink](https://github.com/hexmoss-dev/blink) | Markdown editor with live preview |
+| [Locus](https://github.com/hexmoss-dev/locus) | System monitor for processes, services, startup apps, CPU, memory, disks, network, and GPU |
+| [Reel](https://github.com/hexmoss-dev/reel) | Video player |
+| [Pulse](https://github.com/hexmoss-dev/pulse) | Audio player |
+| [Agora](https://github.com/hexmoss-dev/agora) | Software manager |
 
 ## Building
 
@@ -170,7 +170,7 @@ Everything above is covered in more depth in the [documentation](docs/README.md)
 including installation, settings, shortcuts, and writing applets. For working on
 Meridian itself, see [CONTRIBUTING.md](CONTRIBUTING.md); report security problems
 as [SECURITY.md](SECURITY.md) explains instead of in the
-[issue tracker](https://github.com/meridian-de/meridian/issues).
+[issue tracker](https://github.com/hexmoss-dev/meridian/issues).
 
 ## Credits
 

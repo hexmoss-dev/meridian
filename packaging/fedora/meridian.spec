@@ -17,7 +17,7 @@ Summary:        Wayland desktop environment and compositor
 # Own crates: GPL-3.0-or-later and (Apache-2.0 OR MIT).
 # Statically linked dependency breakdown is installed in LICENSE.dependencies.
 License:        (0BSD OR Apache-2.0 OR MIT) AND Apache-2.0 AND (Apache-2.0 OR Apache-2.0 WITH LLVM-exception OR MIT) AND (Apache-2.0 OR GPL-2.0-only) AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR MIT) AND (Apache-2.0 OR MIT OR Zlib) AND BSD-2-Clause AND BSD-3-Clause AND GPL-3.0-or-later AND ISC AND MIT AND (MIT OR Unlicense) AND Unicode-3.0 AND Zlib
-URL:            https://github.com/meridian-de/meridian
+URL:            https://github.com/hexmoss-dev/meridian
 Source0:        %{url}/archive/refs/tags/v%{version}.tar.gz#/%{name}-%{version}.tar.gz
 # Offline vendored crate sources produced for each tagged release.
 Source1:        %{url}/releases/download/v%{version}/%{name}-%{version}-vendor.tar.xz
@@ -426,8 +426,8 @@ install -Dpm 0644 %{SOURCE5} %{buildroot}%{_userpresetdir}/90-meridian-stream.pr
 
 render_template data/meridian.desktop.in \
   %{buildroot}%{_datadir}/wayland-sessions/meridian.desktop
-render_template data/io.github.meridian_de.settings.desktop.in \
-  %{buildroot}%{_datadir}/applications/io.github.meridian_de.settings.desktop
+render_template data/org.hexmoss.meridian.Settings.desktop.in \
+  %{buildroot}%{_datadir}/applications/org.hexmoss.meridian.Settings.desktop
 install -Dpm 0644 data/meridian-mimeapps.list \
   %{buildroot}%{_datadir}/applications/meridian-mimeapps.list
 install -Dpm 0644 data/meridian-xdg-terminals.list \
@@ -469,8 +469,8 @@ install -dpm 0755 %{buildroot}%{_datadir}/sounds
 cp -a target/rpm/sounds/. %{buildroot}%{_datadir}/sounds/
 chmod -R u=rwX,go=rX %{buildroot}%{_datadir}/sounds/Meridian
 
-render_template data/io.github.meridian_de.Daemon.service.in \
-  %{buildroot}%{_datadir}/dbus-1/services/io.github.meridian_de.Daemon.service
+render_template data/org.hexmoss.meridian.Daemon.service.in \
+  %{buildroot}%{_datadir}/dbus-1/services/org.hexmoss.meridian.Daemon.service
 render_template data/org.freedesktop.impl.portal.desktop.meridian.service.in \
   %{buildroot}%{_datadir}/dbus-1/services/org.freedesktop.impl.portal.desktop.meridian.service
 
@@ -488,7 +488,7 @@ sort -u -o meridian-data.lang meridian-data.lang
 find %{buildroot} -type d ! -path '%{buildroot}%{_sharedstatedir}/meridian-*' -exec chmod 00755 {} +
 
 %check
-desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.meridian_de.settings.desktop
+desktop-file-validate %{buildroot}%{_datadir}/applications/org.hexmoss.meridian.Settings.desktop
 test -s %{buildroot}%{_datadir}/wayland-sessions/meridian.desktop
 test -s %{buildroot}%{_datadir}/spiral/desktop-menu/meridian-background.desktop
 test -s %{buildroot}%{_datadir}/spiral/desktop-menu/meridian-displays.desktop
@@ -563,11 +563,11 @@ test -s %{buildroot}%{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 %{_presetdir}/90-meridian.preset
 %endif
 %{_datadir}/wayland-sessions/meridian.desktop
-%{_datadir}/applications/io.github.meridian_de.settings.desktop
+%{_datadir}/applications/org.hexmoss.meridian.Settings.desktop
 %{_datadir}/applications/meridian-mimeapps.list
 %dir %{_datadir}/xdg-terminal-exec
 %{_datadir}/xdg-terminal-exec/meridian-xdg-terminals.list
-%{_datadir}/dbus-1/services/io.github.meridian_de.Daemon.service
+%{_datadir}/dbus-1/services/org.hexmoss.meridian.Daemon.service
 
 %files dm
 %license LICENSE
@@ -648,10 +648,10 @@ test -s %{buildroot}%{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 %{_datadir}/icons/hicolor/scalable/actions/system-monitor-symbolic.svg
 %{_datadir}/icons/hicolor/scalable/actions/torch-symbolic.svg
 %{_datadir}/icons/hicolor/scalable/apps/meridian.svg
-%{_datadir}/icons/hicolor/scalable/apps/io.github.meridian_de.settings.svg
+%{_datadir}/icons/hicolor/scalable/apps/org.hexmoss.meridian.Settings.svg
 %{_datadir}/icons/hicolor/scalable/apps/screen-time-symbolic.svg
 %{_datadir}/icons/hicolor/symbolic/apps/meridian-symbolic.svg
-%{_datadir}/icons/hicolor/symbolic/apps/io.github.meridian_de.settings-symbolic.svg
+%{_datadir}/icons/hicolor/symbolic/apps/org.hexmoss.meridian.Settings-symbolic.svg
 %{_datadir}/icons/Meridian/
 %exclude %{_datadir}/icons/Meridian/cursors
 %ghost %attr(0644,root,root) %{_datadir}/icons/Meridian/icon-theme.cache

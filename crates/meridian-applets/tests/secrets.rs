@@ -87,7 +87,7 @@ fn fake_keyring(address: &str, prompt_on_create: bool) -> Service {
                 value(HashMap::from([
                     ("key", "token"),
                     ("instance", "someone/x#1"),
-                    ("xdg:schema", "io.github.meridian_de.Applet"),
+                    ("xdg:schema", "org.hexmoss.meridian.Applet"),
                 ])),
             )],
             |_, _| Ok(Reply::with((path("/"),))),
@@ -171,7 +171,7 @@ fn secrets_are_read_through_the_unlock_prompt_and_stored() {
             ("instance".to_owned(), "someone/x#1".to_owned()),
             (
                 "xdg:schema".to_owned(),
-                "io.github.meridian_de.Applet".to_owned()
+                "org.hexmoss.meridian.Applet".to_owned()
             ),
         ])
     );
@@ -213,7 +213,7 @@ fn secrets_are_read_through_the_unlock_prompt_and_stored() {
             ("instance".to_owned(), "someone/x#1".to_owned()),
             (
                 "xdg:schema".to_owned(),
-                "io.github.meridian_de.Applet".to_owned()
+                "org.hexmoss.meridian.Applet".to_owned()
             ),
         ]))
     );

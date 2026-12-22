@@ -614,8 +614,8 @@ impl WithShell {
     fn configured(change: impl FnOnce(&mut Config)) -> Self {
         let directory = tempfile::tempdir().expect("a directory for the bus");
         let bus = support::bus::Bus::start(directory.path());
-        let shell = meridian_testing::Service::builder("io.github.meridian_de.Shell")
-            .object("/io/github/meridian_de/Shell", SHELL_XML, |_| {
+        let shell = meridian_testing::Service::builder("org.hexmoss.meridian.Shell")
+            .object("/org/hexmoss/meridian/Shell", SHELL_XML, |_| {
                 Ok(Reply::empty())
             })
             .start(&bus.address);

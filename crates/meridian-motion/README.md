@@ -2,7 +2,7 @@
 
 Implements damped spring curves and shared motion timing constants used to animate surfaces and toolkit controls.
 
-Part of the [Meridian](https://github.com/meridian-de/meridian) workspace.
+Part of the [Meridian](https://github.com/hexmoss-dev/meridian) workspace.
 
 ## License
 

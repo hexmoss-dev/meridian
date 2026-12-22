@@ -2,7 +2,7 @@
 
 Runs the single-threaded session event loop on top of `calloop`, exposing async task spawning, blocking off-thread jobs, D-Bus helpers, and `SettingsWriter`.
 
-Part of the [Meridian](https://github.com/meridian-de/meridian) workspace.
+Part of the [Meridian](https://github.com/hexmoss-dev/meridian) workspace.
 
 ## License
 

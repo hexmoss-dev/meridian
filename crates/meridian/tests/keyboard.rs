@@ -816,8 +816,8 @@ const SHELL_XML: &str = r#"<node><interface name="org.gtk.Actions">
 fn a_handheld_s_power_button_held_opens_the_power_menu() {
     let directory = tempfile::tempdir().expect("a directory");
     let bus = Bus::start(directory.path());
-    let shell = Service::builder("io.github.meridian_de.Shell")
-        .object("/io/github/meridian_de/Shell", SHELL_XML, |_| {
+    let shell = Service::builder("org.hexmoss.meridian.Shell")
+        .object("/org/hexmoss/meridian/Shell", SHELL_XML, |_| {
             Ok(Reply::empty())
         })
         .start(&bus.address);
@@ -875,8 +875,8 @@ fn a_suspend_logind_refuses_leaves_the_displays_dark() {
 fn locked_handheld_power_button_acts_on_release_and_skips_power_menu() {
     let directory = tempfile::tempdir().expect("a directory");
     let bus = Bus::start(directory.path());
-    let shell = Service::builder("io.github.meridian_de.Shell")
-        .object("/io/github/meridian_de/Shell", SHELL_XML, |_| {
+    let shell = Service::builder("org.hexmoss.meridian.Shell")
+        .object("/org/hexmoss/meridian/Shell", SHELL_XML, |_| {
             Ok(Reply::empty())
         })
         .start(&bus.address);
@@ -925,8 +925,8 @@ fn the_sleep_key_held_from_logind_suspends() {
 fn the_sleep_key_in_a_session_activates_suspend_key_action() {
     let directory = tempfile::tempdir().expect("a directory");
     let bus = Bus::start(directory.path());
-    let shell = Service::builder("io.github.meridian_de.Shell")
-        .object("/io/github/meridian_de/Shell", SHELL_XML, |_| {
+    let shell = Service::builder("org.hexmoss.meridian.Shell")
+        .object("/org/hexmoss/meridian/Shell", SHELL_XML, |_| {
             Ok(Reply::empty())
         })
         .start(&bus.address);

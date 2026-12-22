@@ -8,7 +8,7 @@ use meridian_toolkit::{
 
 const AS_PROGRAM: &str = "MERIDIAN_TOOLKIT_PROGRAM";
 
-const ID: &str = "io.github.meridian_de.ToolkitTest";
+const ID: &str = "org.hexmoss.meridian.ToolkitTest";
 
 #[derive(Clone, Debug)]
 enum Told {
@@ -130,7 +130,7 @@ fn a_program_is_told_the_actions_asked_of_it() {
     let ask = |action: &str| {
         bus.call_method(
             Some(ID),
-            "/io/github/meridian_de/ToolkitTest",
+            "/org/hexmoss/meridian/ToolkitTest",
             Some("org.freedesktop.Application"),
             "ActivateAction",
             &(
@@ -189,8 +189,8 @@ fn a_program_maps_its_window_without_a_session_bus() {
     assert!(app.wait().success(), "{:?}", app.heard());
 }
 
-const OPENER_ID: &str = "io.github.meridian_de.ToolkitOpenTest";
-const OPENER_PATH: &str = "/io/github/meridian_de/ToolkitOpenTest";
+const OPENER_ID: &str = "org.hexmoss.meridian.ToolkitOpenTest";
+const OPENER_PATH: &str = "/org/hexmoss/meridian/ToolkitOpenTest";
 
 #[derive(Clone)]
 enum OpenerMsg {

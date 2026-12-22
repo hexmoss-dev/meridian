@@ -2,7 +2,7 @@
 
 Parses freedesktop desktop entries and MIME associations, launches applications, checks caller sandbox state, and wraps Linux session socket helpers.
 
-Part of the [Meridian](https://github.com/meridian-de/meridian) workspace.
+Part of the [Meridian](https://github.com/hexmoss-dev/meridian) workspace.
 
 ## License
 

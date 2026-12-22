@@ -23,11 +23,11 @@ use zbus::{
     zvariant::{DynamicType, OwnedValue},
 };
 
-const NAME: &str = "io.github.meridian_de.Daemon";
-const PATH: &str = "/io/github/meridian_de/Audio";
-const INTERFACE: &str = "io.github.meridian_de.Audio";
-const PRIVACY_PATH: &str = "/io/github/meridian_de/Privacy";
-const PRIVACY: &str = "io.github.meridian_de.Privacy";
+const NAME: &str = "org.hexmoss.meridian.Daemon";
+const PATH: &str = "/org/hexmoss/meridian/Audio";
+const INTERFACE: &str = "org.hexmoss.meridian.Audio";
+const PRIVACY_PATH: &str = "/org/hexmoss/meridian/Privacy";
+const PRIVACY: &str = "org.hexmoss.meridian.Privacy";
 const BOXED_APP: &str = "org.example.Boxed";
 
 struct Killed(Child);

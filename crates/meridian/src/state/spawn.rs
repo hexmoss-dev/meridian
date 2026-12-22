@@ -19,7 +19,7 @@ use crate::{
 const CONFIG_DIRS_DEFAULT: &str = "/etc/xdg";
 
 const FALLBACK_TERMINAL_ENTRIES: [&str; 8] = [
-    "io.github.meridian_de.caret.desktop",
+    "org.hexmoss.Caret.desktop",
     "org.gnome.Ptyxis.desktop",
     "org.gnome.Console.desktop",
     "foot.desktop",
@@ -568,7 +568,7 @@ mod tests {
         write_executable(&bin.join("foot"), "#!/bin/sh\n");
 
         fs::write(
-            system_apps.join("io.github.meridian_de.caret.desktop"),
+            system_apps.join("org.hexmoss.Caret.desktop"),
             "[Desktop Entry]\nType=Application\nName=Caret\nExec=caret\n\
              Categories=System;TerminalEmulator;\n",
         )
@@ -587,7 +587,7 @@ mod tests {
         .expect("missing entry");
         fs::write(
             system_lists.join("meridian-xdg-terminals.list"),
-            "io.github.meridian_de.caret.desktop\n",
+            "org.hexmoss.Caret.desktop\n",
         )
         .expect("shipped list");
 
@@ -595,7 +595,7 @@ mod tests {
         assert_eq!(
             resolve_terminal(&env),
             Some(TerminalLaunch::Commands {
-                id: "io.github.meridian_de.caret".to_owned(),
+                id: "org.hexmoss.Caret".to_owned(),
                 description: Some("Caret".to_owned()),
                 commands: vec![vec!["caret".to_owned()]],
             })
@@ -604,7 +604,7 @@ mod tests {
         // User list skips broken missing.desktop and excludes Caret, falling back to Foot.
         fs::write(
             config.join("xdg-terminals.list"),
-            "missing.desktop\n-io.github.meridian_de.caret.desktop\n",
+            "missing.desktop\n-org.hexmoss.Caret.desktop\n",
         )
         .expect("user exclusion list");
         assert_eq!(
@@ -619,7 +619,7 @@ mod tests {
         // Excluding every installed desktop entry falls through to PATH program fallback.
         fs::write(
             config.join("xdg-terminals.list"),
-            "-io.github.meridian_de.caret.desktop\n-foot.desktop\n",
+            "-org.hexmoss.Caret.desktop\n-foot.desktop\n",
         )
         .expect("exclude all desktop entries");
         assert_eq!(

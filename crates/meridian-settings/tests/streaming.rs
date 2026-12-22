@@ -231,8 +231,8 @@ fn what_a_pc_is_shown_at_is_kept_in_its_file() {
 
 fn asked_of_the_shell(press: impl FnOnce(&Settings)) -> (String, Vec<String>) {
     let (settings, _systemd) = open();
-    let shell = Service::builder("io.github.meridian_de.Shell")
-        .object("/io/github/meridian_de/Shell", ACTIONS_XML, |_| {
+    let shell = Service::builder("org.hexmoss.meridian.Shell")
+        .object("/org/hexmoss/meridian/Shell", ACTIONS_XML, |_| {
             Ok(Reply::empty())
         })
         .start(settings.session.session_bus().address());

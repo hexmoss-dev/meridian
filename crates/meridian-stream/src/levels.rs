@@ -24,11 +24,11 @@ use crate::{
     net::wire::{Level, Message},
 };
 
-const DAEMON: &str = "io.github.meridian_de.Daemon";
-const AUDIO_PATH: &str = "/io/github/meridian_de/Audio";
-const AUDIO: &str = "io.github.meridian_de.Audio";
-const BRIGHTNESS_PATH: &str = "/io/github/meridian_de/Brightness";
-const BRIGHTNESS: &str = "io.github.meridian_de.Brightness";
+const DAEMON: &str = "org.hexmoss.meridian.Daemon";
+const AUDIO_PATH: &str = "/org/hexmoss/meridian/Audio";
+const AUDIO: &str = "org.hexmoss.meridian.Audio";
+const BRIGHTNESS_PATH: &str = "/org/hexmoss/meridian/Brightness";
+const BRIGHTNESS: &str = "org.hexmoss.meridian.Brightness";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const BUS_TIMEOUT: Duration = Duration::from_secs(2);
 const SAME_LEVEL: f64 = 0.005;

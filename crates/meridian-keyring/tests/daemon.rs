@@ -485,7 +485,7 @@ fn sandboxed_callers_are_refused_on_keyring1_and_scoped_on_secret_service() {
     )
     .unwrap();
 
-    // App A: refused on io.github.meridian_de.Keyring1, can create and read its own
+    // App A: refused on org.hexmoss.meridian.Keyring1, can create and read its own
     // secret (even if it tries to spoof App B's app_id), and cannot see or
     // read the host's secret.
     let script_a = format!(
@@ -498,9 +498,9 @@ bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
 def call(path, iface, method, params=None):
     return bus.call_sync('org.freedesktop.secrets', path, iface, method, params, None, Gio.DBusCallFlags.NONE, 5000, None)
 
-# 1. io.github.meridian_de.Keyring1 must refuse sandboxed callers.
+# 1. org.hexmoss.meridian.Keyring1 must refuse sandboxed callers.
 try:
-    call('/io/github/meridian_de/Keyring', 'io.github.meridian_de.Keyring1', 'SshKeys')
+    call('/org/hexmoss/meridian/Keyring', 'org.hexmoss.meridian.Keyring1', 'SshKeys')
     sys.exit('Keyring1 unexpectedly succeeded')
 except GLib.Error as e:
     assert 'AccessDenied' in e.message, e.message
@@ -510,7 +510,7 @@ _, sess_path = call('/org/freedesktop/secrets', 'org.freedesktop.Secret.Service'
     GLib.Variant('(sv)', ('plain', GLib.Variant('s', '')))).unpack()
 props = {{
     'org.freedesktop.Secret.Item.Label': GLib.Variant('s', 'AppA Secret'),
-    'org.freedesktop.Secret.Item.Attributes': GLib.Variant('a{{ss}}', {{'kind': 'app', 'io.github.meridian_de.app_id': 'org.example.AppB'}}),
+    'org.freedesktop.Secret.Item.Attributes': GLib.Variant('a{{ss}}', {{'kind': 'app', 'org.hexmoss.meridian.app_id': 'org.example.AppB'}}),
 }}
 secret = (sess_path, b'', b'app-a-secret', 'text/plain')
 item_path, _ = call('/org/freedesktop/secrets/collection/login', 'org.freedesktop.Secret.Collection', 'CreateItem',
@@ -530,7 +530,7 @@ got = call(item_path, 'org.freedesktop.Secret.Item', 'GetSecret', GLib.Variant('
 assert bytes(got[2]) == b'app-a-secret', got
 attrs = call(item_path, 'org.freedesktop.DBus.Properties', 'Get',
     GLib.Variant('(ss)', ('org.freedesktop.Secret.Item', 'Attributes'))).unpack()[0]
-assert attrs['io.github.meridian_de.app_id'] == 'org.example.AppA', attrs
+assert attrs['org.hexmoss.meridian.app_id'] == 'org.example.AppA', attrs
 
 # 5. Accessing host item directly is refused.
 host_path = {host_item:?}

@@ -1,4 +1,4 @@
-//! `io.github.meridian_de.Brightness`: the brightness of every display, from 0 to 1,
+//! `org.hexmoss.meridian.Brightness`: the brightness of every display, from 0 to 1,
 //! for the top bar, the brightness keys and `meridian output brightness`. A
 //! built-in display's backlight is read from sysfs and set through logind,
 //! which lets the session's user set it; displays plugged in by cable are
@@ -42,8 +42,8 @@ use crate::{
     streamed::Streamed,
 };
 
-const PATH: &str = "/io/github/meridian_de/Brightness";
-const INTERFACE: &str = "io.github.meridian_de.Brightness";
+const PATH: &str = "/org/hexmoss/meridian/Brightness";
+const INTERFACE: &str = "org.hexmoss.meridian.Brightness";
 const SCAN_INTERVAL: Duration = Duration::from_secs(3);
 const BUILT_IN: &str = "built-in";
 /// How many looks a display plugged in is asked at before it is taken to
@@ -77,7 +77,7 @@ impl Served {
     }
 }
 
-#[zbus::interface(name = "io.github.meridian_de.Brightness")]
+#[zbus::interface(name = "org.hexmoss.meridian.Brightness")]
 impl Served {
     async fn set_brightness(&self, brightness: f64) -> fdo::Result<()> {
         let brightness = finite(brightness)?;

@@ -9,7 +9,7 @@ use meridian_services::secret::{self, SecretError};
 use zeroize::Zeroizing;
 
 /// The schema the applets' secrets are kept under in the keyring.
-pub const SCHEMA: &str = "io.github.meridian_de.Applet";
+pub const SCHEMA: &str = "org.hexmoss.meridian.Applet";
 const INSTANCE: &str = "instance";
 const KEY: &str = "key";
 

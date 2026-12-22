@@ -2,7 +2,7 @@
 
 Defines the scene-graph nodes, edit stream codec, motion descriptors, and retained tree used by `meridian-canvas-v1` surfaces.
 
-Part of the [Meridian](https://github.com/meridian-de/meridian) workspace.
+Part of the [Meridian](https://github.com/hexmoss-dev/meridian) workspace.
 
 ## License
 

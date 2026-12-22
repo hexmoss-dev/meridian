@@ -410,8 +410,8 @@ const SHELL_XML: &str = r#"<node><interface name="org.gtk.Actions">
 fn under_the_lock_only_the_media_keys_and_the_power_button_reach_the_shell() {
     let directory = tempfile::tempdir().unwrap();
     let bus = support::bus::Bus::start(directory.path());
-    let shell = meridian_testing::Service::builder("io.github.meridian_de.Shell")
-        .object("/io/github/meridian_de/Shell", SHELL_XML, |_| {
+    let shell = meridian_testing::Service::builder("org.hexmoss.meridian.Shell")
+        .object("/org/hexmoss/meridian/Shell", SHELL_XML, |_| {
             Ok(meridian_testing::Reply::empty())
         })
         .start(&bus.address);

@@ -21,8 +21,8 @@ use crate::{
 use meridian_toolkit::files::{self, Asked};
 
 const DESKTOP_ICONS_PROGRAM: &str = "spiral-desktop";
-const DESKTOP_ICONS_ENTRY: &str = "io.github.meridian_de.spiral.Desktop.desktop";
-const DESKTOP_ICONS_APP_ID: &str = "io.github.meridian_de.spiral.Desktop";
+const DESKTOP_ICONS_ENTRY: &str = "org.hexmoss.Spiral.Desktop.desktop";
+const DESKTOP_ICONS_APP_ID: &str = "org.hexmoss.Spiral.Desktop";
 const DESKTOP_ICONS_FALLBACK: &str = "\
 [Desktop Entry]
 Type=Application
@@ -30,7 +30,7 @@ Name=Desktop Icons
 Comment=Show the files of the desktop folder on the wallpaper
 Exec=spiral-desktop
 TryExec=spiral-desktop
-Icon=io.github.meridian_de.spiral
+Icon=org.hexmoss.Spiral
 Terminal=false
 OnlyShowIn=meridian;
 ";

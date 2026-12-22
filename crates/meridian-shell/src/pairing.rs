@@ -19,7 +19,7 @@ use crate::{
 };
 
 const SERVICE: &str = "org.bluez";
-const PATH: &str = "/io/github/meridian_de/Shell/BluetoothAgent";
+const PATH: &str = "/org/hexmoss/meridian/Shell/BluetoothAgent";
 const AGENT_MANAGER: &str = "org.bluez.AgentManager1";
 const DEVICE: &str = "org.bluez.Device1";
 const INTROSPECTION: &str = r#"<node><interface name="org.bluez.Agent1">

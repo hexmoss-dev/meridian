@@ -54,8 +54,8 @@ const EMPTY_OPACITY: f32 = 0.7;
 const EMPTY_ENDS: f32 = 24.0;
 const DOT: f32 = 16.0;
 const DOT_GAP: f32 = 12.0;
-const PATH: &str = "/io/github/meridian_de/Shell/ClipboardHistory";
-const READER: &str = "io.github.meridian_de.Keyboard";
+const PATH: &str = "/org/hexmoss/meridian/Shell/ClipboardHistory";
+const READER: &str = "org.hexmoss.meridian.Keyboard";
 const KEYBOARD_NAME: &str = "meridian-keyboard";
 const LIBEXECDIR: &str = match option_env!("LIBEXECDIR") {
     Some(directory) => directory,
@@ -64,9 +64,9 @@ const LIBEXECDIR: &str = match option_env!("LIBEXECDIR") {
 /// Names the keyboard executable for integration tests; whoever can set the
 /// shell's environment can already replace the shell.
 const KEYBOARD_EXE_ENV: &str = "MERIDIAN_KEYBOARD_EXE";
-const INTERFACE: &str = "io.github.meridian_de.ClipboardHistory";
+const INTERFACE: &str = "org.hexmoss.meridian.ClipboardHistory";
 const INTROSPECTION: &str = r#"<node>
-  <interface name="io.github.meridian_de.ClipboardHistory">
+  <interface name="org.hexmoss.meridian.ClipboardHistory">
     <method name="Entries"><arg type="as" direction="out"/></method>
     <method name="Clear"/>
     <signal name="Changed"/>

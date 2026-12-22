@@ -36,7 +36,7 @@ const MPRIS_PREFIX: &str = "org.mpris.MediaPlayer2.";
 pub struct MprisIdentity {
     /// Human-readable application name shown by session media controls.
     pub name: String,
-    /// Desktop entry basename without `.desktop` (for example `"io.github.meridian_de.reel"`).
+    /// Desktop entry basename without `.desktop` (for example `"org.hexmoss.Reel"`).
     pub desktop_entry: String,
 }
 
@@ -536,7 +536,7 @@ impl MprisHandle {
         let seq = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let bus_name = identity.bus_name(seq);
         let track_id =
-            OwnedObjectPath::try_from(format!("/io/github/meridian_de/video/track/{seq}"))
+            OwnedObjectPath::try_from(format!("/org/hexmoss/meridian/video/track/{seq}"))
                 .expect("static MPRIS track path format is always valid");
         let state = Arc::new(MprisState {
             context,
@@ -695,9 +695,9 @@ mod tests {
 
     #[test]
     fn bus_name_sanitizes_desktop_entry_and_name() {
-        let id = MprisIdentity::new("Reel Player", "io.github.meridian_de.reel");
+        let id = MprisIdentity::new("Reel Player", "org.hexmoss.Reel");
         let name = id.bus_name(3);
-        assert!(name.starts_with("org.mpris.MediaPlayer2.io_github_meridian_de_reel.instance"));
+        assert!(name.starts_with("org.mpris.MediaPlayer2.org_hexmoss_Reel.instance"));
         assert!(name.ends_with("_3"));
         assert!(zbus::names::WellKnownName::try_from(name.as_str()).is_ok());
 
@@ -747,7 +747,7 @@ mod tests {
         };
         let (handle, bus_name) = MprisHandle::start(
             context,
-            MprisIdentity::new("Test", "io.github.meridian_de.test"),
+            MprisIdentity::new("Test", "org.hexmoss.meridian.test"),
             Some(conn.clone()),
         );
 
@@ -820,8 +820,8 @@ mod tests {
                 on_raise: Arc::new(Mutex::new(None)),
                 media_name: "Live".to_owned(),
             },
-            identity: MprisIdentity::new("Test", "io.github.meridian_de.test"),
-            track_id: OwnedObjectPath::try_from("/io/github/meridian_de/video/track/1")
+            identity: MprisIdentity::new("Test", "org.hexmoss.meridian.test"),
+            track_id: OwnedObjectPath::try_from("/org/hexmoss/meridian/video/track/1")
                 .expect("track path"),
         };
 

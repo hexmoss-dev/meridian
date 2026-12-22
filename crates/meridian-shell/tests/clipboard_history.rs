@@ -28,7 +28,7 @@ impl History {
         let bus = session.session_bus();
         let connection = bus.connect();
         wait_until("the shell on the bus", || {
-            bus.has_owner(&connection, "io.github.meridian_de.Shell")
+            bus.has_owner(&connection, "org.hexmoss.meridian.Shell")
         });
         let copier = Copier::new(session.compositor());
         Self {
@@ -100,7 +100,7 @@ fn entries(session: &Session) -> Vec<String> {
             "/org/freedesktop/DBus",
             Some("org.freedesktop.DBus"),
             "RequestName",
-            &("io.github.meridian_de.Keyboard", 3_u32),
+            &("org.hexmoss.meridian.Keyboard", 3_u32),
         )
         .expect("the keyboard's name");
     read_entries(&keyboard).expect("the entries")
@@ -108,9 +108,9 @@ fn entries(session: &Session) -> Vec<String> {
 
 fn read_entries(connection: &zbus::blocking::Connection) -> Result<Vec<String>, zbus::Error> {
     let reply = connection.call_method(
-        Some("io.github.meridian_de.Shell"),
-        "/io/github/meridian_de/Shell/ClipboardHistory",
-        Some("io.github.meridian_de.ClipboardHistory"),
+        Some("org.hexmoss.meridian.Shell"),
+        "/org/hexmoss/meridian/Shell/ClipboardHistory",
+        Some("org.hexmoss.meridian.ClipboardHistory"),
         "Entries",
         &(),
     )?;
@@ -141,7 +141,7 @@ fn a_non_keyboard_process_claiming_the_bus_name_is_refused() {
     let bus = session.session_bus();
     let connection = bus.connect();
     wait_until("the shell on the bus", || {
-        bus.has_owner(&connection, "io.github.meridian_de.Shell")
+        bus.has_owner(&connection, "org.hexmoss.meridian.Shell")
     });
     let squatter = bus.connect();
     squatter
@@ -150,7 +150,7 @@ fn a_non_keyboard_process_claiming_the_bus_name_is_refused() {
             "/org/freedesktop/DBus",
             Some("org.freedesktop.DBus"),
             "RequestName",
-            &("io.github.meridian_de.Keyboard", 3_u32),
+            &("org.hexmoss.meridian.Keyboard", 3_u32),
         )
         .expect("squatter claimed keyboard name");
     let refused_entries = read_entries(&squatter).expect_err("squatter read clipboard history");
@@ -164,9 +164,9 @@ fn a_non_keyboard_process_claiming_the_bus_name_is_refused() {
     );
     let refused_clear = squatter
         .call_method(
-            Some("io.github.meridian_de.Shell"),
-            "/io/github/meridian_de/Shell/ClipboardHistory",
-            Some("io.github.meridian_de.ClipboardHistory"),
+            Some("org.hexmoss.meridian.Shell"),
+            "/org/hexmoss/meridian/Shell/ClipboardHistory",
+            Some("org.hexmoss.meridian.ClipboardHistory"),
             "Clear",
             &(),
         )

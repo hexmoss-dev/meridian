@@ -14,10 +14,10 @@ use meridian_toolkit::{
 
 use crate::keys::{KEY_MARGIN, KEY_RADIUS, Message, font};
 
-const SHELL: &str = "io.github.meridian_de.Shell";
-const PATH: &str = "/io/github/meridian_de/Shell/ClipboardHistory";
-const NAME: &str = "io.github.meridian_de.Keyboard";
-const INTERFACE: &str = "io.github.meridian_de.ClipboardHistory";
+const SHELL: &str = "org.hexmoss.meridian.Shell";
+const PATH: &str = "/org/hexmoss/meridian/Shell/ClipboardHistory";
+const NAME: &str = "org.hexmoss.meridian.Keyboard";
+const INTERFACE: &str = "org.hexmoss.meridian.ClipboardHistory";
 const SHOWN_CHARS: usize = 300;
 const SHOWN_LINES: usize = 2;
 const ENTRY_HEIGHT: f32 = 44.0;

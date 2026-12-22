@@ -2,7 +2,7 @@
 
 Provides user-facing Linux file utilities, including directory change watching, thumbnail helpers, and freedesktop trash support.
 
-Part of the [Meridian](https://github.com/meridian-de/meridian) workspace.
+Part of the [Meridian](https://github.com/hexmoss-dev/meridian) workspace.
 
 ## License
 

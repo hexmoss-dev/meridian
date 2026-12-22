@@ -15,7 +15,7 @@ Software codec paths are never linked at compile time; each library is probed at
 | `libdav1d.so.7`, `libdav1d.so.6` | CPU AV1 decoding | BSD-2-Clause with AOMedia Patent License 1.0 |
 | `libvpx.so.12` through `libvpx.so.7` | CPU VP8 and VP9 encode and decode | BSD-3-Clause |
 
-Part of the [Meridian](https://github.com/meridian-de/meridian) workspace.
+Part of the [Meridian](https://github.com/hexmoss-dev/meridian) workspace.
 
 ## License
 

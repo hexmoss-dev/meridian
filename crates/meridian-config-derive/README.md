@@ -2,7 +2,7 @@
 
 Procedural macro companion crate for `meridian-config` deriving group metadata, key descriptors, limits, and choice lists.
 
-Part of the [Meridian](https://github.com/meridian-de/meridian) workspace.
+Part of the [Meridian](https://github.com/hexmoss-dev/meridian) workspace.
 
 ## License
 

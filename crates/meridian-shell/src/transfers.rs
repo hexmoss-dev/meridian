@@ -1,5 +1,5 @@
 //! Active file transfers reported over the session bus at
-//! `io.github.meridian_de.Transfers`, shown by the dock's Transfers applet.
+//! `org.hexmoss.meridian.Transfers`, shown by the dock's Transfers applet.
 
 use std::{
     cell::{Cell, RefCell},
@@ -22,8 +22,8 @@ use zbus::{MatchRule, MessageStream, message::Message};
 
 use crate::{actions::Actions, config};
 
-pub const PATH: &str = "/io/github/meridian_de/Transfers";
-pub const INTERFACE: &str = "io.github.meridian_de.Transfers";
+pub const PATH: &str = "/org/hexmoss/meridian/Transfers";
+pub const INTERFACE: &str = "org.hexmoss.meridian.Transfers";
 pub const APPLET_ID: &str = "transfers";
 
 /// Caps one transfer identifier; sufficient for UUIDs or decimal counters without
@@ -65,7 +65,7 @@ const BADGE_PADDING: Insets = Insets {
 const TILE_ACCENT: Paint = Paint::styled(|style| Paint::Color(style.accent.button));
 const TILE_ON_ACCENT: Paint = Paint::Color([1.0; 4]);
 
-const INTROSPECTION: &str = r#"<node><interface name="io.github.meridian_de.Transfers">
+const INTROSPECTION: &str = r#"<node><interface name="org.hexmoss.meridian.Transfers">
   <method name="Report">
     <arg name="id" type="s" direction="in"/>
     <arg name="info" type="a{sv}" direction="in"/>

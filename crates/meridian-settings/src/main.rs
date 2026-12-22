@@ -72,12 +72,12 @@ fn main() -> ExitCode {
         ));
     }
     let about = About::default()
-        .icon("io.github.meridian_de.settings")
+        .icon("org.hexmoss.meridian.Settings")
         .name(tr!("settings-2"))
         .version(env!("CARGO_PKG_VERSION"))
         .developer("Meridian")
         .license(env!("CARGO_PKG_LICENSE"));
-    let ran = Program::new("io.github.meridian_de.settings")
+    let ran = Program::new("org.hexmoss.meridian.Settings")
         .name(tr!("settings-2"))
         .size(960, 680)
         .min_size(360, 294)

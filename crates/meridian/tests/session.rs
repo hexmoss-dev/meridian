@@ -264,10 +264,9 @@ fn what_the_bus_starts_finds_the_session() {
     let (tx, rx) = mpsc::channel();
     let desktop = Desktop::start(&[], |root, bus| {
         fs::write(
-            bus.services
-                .join("io.github.meridian_de.test.Probe.service"),
+            bus.services.join("org.hexmoss.meridian.test.Probe.service"),
             format!(
-                "[D-BUS Service]\nName=io.github.meridian_de.test.Probe\n\
+                "[D-BUS Service]\nName=org.hexmoss.meridian.test.Probe\n\
                  Exec=/bin/sh -c 'echo $WAYLAND_DISPLAY $XDG_CURRENT_DESKTOP \
                  $DESKTOP_SESSION $XCURSOR_SIZE > {}'\n",
                 root.join("found").display()
@@ -287,7 +286,7 @@ fn what_the_bus_starts_finds_the_session() {
             "--dest=org.freedesktop.DBus",
             "/org/freedesktop/DBus",
             "org.freedesktop.DBus.StartServiceByName",
-            "string:io.github.meridian_de.test.Probe",
+            "string:org.hexmoss.meridian.test.Probe",
             "uint32:0",
         ])
         .stdout(Stdio::null())

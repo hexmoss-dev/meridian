@@ -91,7 +91,7 @@ fn a_shortcut_meridian_takes_is_recorded_and_moved_on_replace() {
     assert!(
         windows
             .iter()
-            .any(|window| window.app_id == "io.github.meridian_de.settings")
+            .any(|window| window.app_id == "org.hexmoss.meridian.Settings")
     );
     // Close Window has it, until Replace.
     assert_eq!(of(&settings, "minimize"), ["<Super>h"]);

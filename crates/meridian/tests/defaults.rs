@@ -8,13 +8,13 @@
 
 use std::{fs, path::Path, process::Command};
 
-const SPIRAL: &str = "io.github.meridian_de.spiral.desktop";
-const FRAME: &str = "io.github.meridian_de.frame.desktop";
-const PULSE: &str = "io.github.meridian_de.pulse.desktop";
-const REEL: &str = "io.github.meridian_de.reel.desktop";
-const CHORD: &str = "io.github.meridian_de.chord.desktop";
-const BLINK: &str = "io.github.meridian_de.blink.desktop";
-const CARET: &str = "io.github.meridian_de.caret.desktop";
+const SPIRAL: &str = "org.hexmoss.Spiral.desktop";
+const FRAME: &str = "org.hexmoss.Frame.desktop";
+const PULSE: &str = "org.hexmoss.Pulse.desktop";
+const REEL: &str = "org.hexmoss.Reel.desktop";
+const CHORD: &str = "org.hexmoss.Chord.desktop";
+const BLINK: &str = "org.hexmoss.Blink.desktop";
+const CARET: &str = "org.hexmoss.Caret.desktop";
 const OTHER: &str = "org.example.Other.desktop";
 const OTHER_TERMINAL: &str = "org.example.Terminal.desktop";
 

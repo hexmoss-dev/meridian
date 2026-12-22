@@ -6,7 +6,7 @@ Decodes raster, SVG, HEIC, and AVIF images out of process by delegating untruste
 
 Install `meridian-picture-loader` on `PATH`, beside the calling executable, in `LIBEXECDIR`, or point `MERIDIAN_PICTURE_LOADER` at it directly.
 
-Part of the [Meridian](https://github.com/meridian-de/meridian) workspace.
+Part of the [Meridian](https://github.com/hexmoss-dev/meridian) workspace.
 
 ## License
 

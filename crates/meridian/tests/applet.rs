@@ -141,8 +141,8 @@ fn an_instance_placed_is_started_again_through_the_shell() {
             panel.layouts = groups::Panel::laid_out(&[("start", "someone/x#2"), ("end", "clock")]);
         })
         .start();
-    let shell = Service::builder("io.github.meridian_de.Shell")
-        .object("/io/github/meridian_de/Shell", SHELL_XML, |_| {
+    let shell = Service::builder("org.hexmoss.meridian.Shell")
+        .object("/org/hexmoss/meridian/Shell", SHELL_XML, |_| {
             Ok(meridian_testing::Reply::empty())
         })
         .start(session.session_bus().address());

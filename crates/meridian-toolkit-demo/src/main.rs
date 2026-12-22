@@ -8,7 +8,7 @@ use std::io::{self, IsTerminal as _};
 use meridian_toolkit::{prelude::*, style};
 use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 
-const ID: &str = "io.github.meridian_de.toolkit_demo";
+const ID: &str = "org.hexmoss.meridian.ToolkitDemo";
 const SIDES: f32 = 16.0;
 const PARTS: [DemoPage; 4] = [
     DemoPage::Buttons,

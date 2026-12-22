@@ -149,7 +149,7 @@ fn a_table_told_from_elsewhere_reads_as_a_file_does() {
         .parse()
         .expect("a table");
     let read =
-        super::read_table::<Dock>(table, "io.github.meridian_de.dock", super::Device::Desktop);
+        super::read_table::<Dock>(table, "org.hexmoss.meridian.dock", super::Device::Desktop);
     assert_eq!(read.value.icon_size, 64);
     assert!(!read.value.autohide);
     assert_eq!(read.value.pinned, ["files"]);
@@ -159,7 +159,7 @@ fn a_table_told_from_elsewhere_reads_as_a_file_does() {
     assert_eq!(fault.key.as_deref(), Some("autohide"));
     assert_eq!(
         fault.path,
-        std::path::Path::new("io.github.meridian_de.dock")
+        std::path::Path::new("org.hexmoss.meridian.dock")
     );
 }
 

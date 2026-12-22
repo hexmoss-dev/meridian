@@ -6,7 +6,7 @@
 //! told, and toolkits take defaults of their own for them.
 //!
 //! The groups of Meridian's settings a sandboxed app may read are told
-//! whole besides, each under `io.github.meridian_de.GROUP`, every key as its file
+//! whole besides, each under `org.hexmoss.meridian.GROUP`, every key as its file
 //! names it, read on the defaults of the kind of device. Nothing of the
 //! panel but its clock is told: its applets' settings and sources are
 //! theirs alone.
