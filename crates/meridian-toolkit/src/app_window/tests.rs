@@ -1,5 +1,6 @@
 mod chrome;
 mod shortcuts;
+mod sidebar_width;
 mod toolbar_relocation;
 
 use std::{
@@ -388,7 +389,7 @@ fn resize_skips_rebuild_when_layout_facts_are_unchanged() {
     let _: crate::surface::Surface<()> = win.managed_window(
         Key::of("sidebar"),
         WindowOptions::default(),
-        Body::sidebar(label("Nav"), Page::new(label("Main"))),
+        Body::sidebar(label("Nav"), Page::new(label("Main"))).sidebar_proportional(),
         noop_run(),
         Rc::new(|| {}),
         1.0,
@@ -397,7 +398,7 @@ fn resize_skips_rebuild_when_layout_facts_are_unchanged() {
     let surface: crate::surface::Surface<()> = win.managed_window(
         Key::of("sidebar"),
         WindowOptions::default(),
-        Body::sidebar(label("Nav"), Page::new(label("Main"))),
+        Body::sidebar(label("Nav"), Page::new(label("Main"))).sidebar_proportional(),
         noop_run(),
         Rc::new(|| {}),
         1.0,

@@ -25,6 +25,7 @@ pub(crate) const EMPTY_STATE_ICON: f32 = 64.0;
 pub(crate) const EMPTY_STATE_SPACING: f32 = 12.0;
 pub(crate) const EMPTY_STATE_SIDES: f32 = 24.0;
 pub(crate) const EMPTY_STATE_WIDTH: f32 = 360.0;
+pub(crate) const EMPTY_STATE_MARKER: &str = "\0empty-state-icon";
 pub(crate) const CAPSULE_ROOM: f32 = 3.0;
 pub(crate) const CAPSULE: f32 = crate::button::SMALL + 2.0 * CAPSULE_ROOM;
 #[cfg(all(feature = "testing", feature = "own-drawing"))]
@@ -159,7 +160,8 @@ impl<M> From<EmptyState<M>> for View<M> {
         let parts = crate::column![
             icon(&icon_name, EMPTY_STATE_ICON)
                 .opacity(0.5)
-                .align(Align::Center, Align::Start),
+                .align(Align::Center, Align::Start)
+                .key(EMPTY_STATE_MARKER),
             label(title)
                 .font(Font::TITLE)
                 .wrap()

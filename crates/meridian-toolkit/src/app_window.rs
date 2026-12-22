@@ -224,8 +224,6 @@ pub struct AppWindow {
 }
 
 struct Rooms {
-    sidebar: f32,
-    list: f32,
     info: f32,
     left: f32,
     right: f32,
@@ -568,6 +566,7 @@ impl AppWindow {
             body.info.take(),
             &rooms,
             info_away,
+            body.sidebar_proportional,
         );
         let dialog = self.dialog(&told);
         let active_toast = self.active_toast(&told, body.toast_bottom);
@@ -636,6 +635,10 @@ impl AppWindow {
         (leading, self.has_info.get().then_some(rooms.info_shown))
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal window composition helper wiring resolved panel chrome"
+    )]
     fn compose_body<M: Clone + 'static>(
         &self,
         chrome: &Chrome<'_, M>,
@@ -644,6 +647,7 @@ impl AppWindow {
         info: Option<View<M>>,
         rooms: &Rooms,
         info_away: Sink<M>,
+        sidebar_proportional: bool,
     ) -> View<M> {
         let narrow = self.narrow();
         let sidebar_out = rooms.sidebar_out;
@@ -660,19 +664,19 @@ impl AppWindow {
                 chrome.with_sidebar(
                     sidebar,
                     page,
-                    rooms.sidebar,
                     rooms.left,
                     narrow,
                     sidebar_out,
+                    sidebar_proportional,
                 )
             }
             Some(Panel::List { list, back }) => {
-                chrome.with_list(list, page, back, narrow, rooms.list, rooms.left)
+                chrome.with_list(list, page, back, narrow, rooms.left)
             }
             Some(Panel::Pages { pages, back }) => chrome.with_pages(pages, &back),
         };
         let main = main.key("main");
-        let (info_min, info_max) = self.info_bounds_resolved();
+        let info_bounds = self.info_bounds_resolved();
         let (info_children, info_docked, info_shown) = match info {
             Some(info) => {
                 let [shade, panel] = chrome.info_sidebar(
@@ -694,15 +698,14 @@ impl AppWindow {
         // The sidebars slide and fade as they are put away and come back,
         // the page widening and narrowing with them.
         let view = crate::view::side_panel(
-            crate::tree::SidePanel {
-                share: SIDEBAR_SHARE,
-                min_width: info_min,
-                max_width: info_max,
-                floating_gap: state::MIN_SCRIM_GAP,
-                start: false,
-                docked: info_docked,
-                shown: info_shown,
-            },
+            crate::tree::SidePanel::new(
+                SIDEBAR_SHARE,
+                info_bounds,
+                state::MIN_SCRIM_GAP,
+                false,
+                info_docked,
+                info_shown,
+            ),
             info_children,
         )
         .transition_on_resize(

@@ -448,8 +448,6 @@ impl AppWindow {
         controlled_info: Option<bool>,
     ) -> Rooms {
         let narrow = self.narrow();
-        let sidebar = floating_panel_width(self.sidebar_width_for(width), width, !narrow);
-        let list = self.list_width_for(width);
         let (sidebar_shown, sidebar_out) = if let Some(open) = controlled_sidebar {
             (open, narrow && open)
         } else {
@@ -484,8 +482,6 @@ impl AppWindow {
             0.0
         };
         Rooms {
-            sidebar,
-            list,
             info,
             left,
             right,

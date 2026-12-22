@@ -319,12 +319,12 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         &self,
         sidebar: View<M>,
         page: Page<M>,
-        width: f32,
         left_room: f32,
         narrow: bool,
         out: bool,
+        proportional: bool,
     ) -> View<M> {
-        let docked = left_room > 0.0;
+        let docked_shown = left_room > 0.0;
         let away = self.sidebar_away.clone();
         let top = self.panel_top();
         let search = self.sidebar_search.take();
@@ -337,14 +337,14 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             sidebar
         };
         let panel = self.panel_of(top, rows, search, narrow, true);
-        let panel = slid(panel, docked || out, -width);
+        let panel = slid(panel, docked_shown || out);
         let panel = if out {
             self.attach_floating_sidebar_controls(panel, &away, clear_search)
         } else {
             panel
         };
         let page_key = page.key;
-        let page = self.page(page, !docked, None, true, narrow);
+        let page = self.page(page, !docked_shown, None, true, narrow);
         let page = crossfade_keyed_page(page, page_key, "sidebar-page-stack");
         let page = if narrow && !out {
             self.sidebar_toggle
@@ -355,17 +355,17 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         } else {
             page
         };
-        let (sb_min, sb_max) = self.window.sidebar_bounds_resolved();
+        let bounds = self.window.sidebar_bounds_resolved();
         crate::view::side_panel(
-            crate::tree::SidePanel {
-                share: super::SIDEBAR_SHARE,
-                min_width: sb_min,
-                max_width: sb_max,
-                floating_gap: super::state::MIN_SCRIM_GAP,
-                start: true,
-                docked,
-                shown: docked || out,
-            },
+            crate::tree::SidePanel::new(
+                super::SIDEBAR_SHARE,
+                bounds,
+                super::state::MIN_SCRIM_GAP,
+                true,
+                !narrow,
+                docked_shown || out,
+            )
+            .fit_content(!proportional),
             vec![
                 crate::overlay![page].key("page").into(),
                 faded_shade(out, away).key("shade"),
@@ -438,7 +438,6 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         page: Option<Page<M>>,
         back: M,
         narrow: bool,
-        width: f32,
         left_room: f32,
     ) -> View<M> {
         let docked = !narrow && left_room > 0.0;
@@ -462,18 +461,17 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             (detail, list, search, top)
         };
         let panel = self.panel_of(top, panel_content, panel_search, false, true);
-        let panel = slid(panel, docked, -width);
-        let (list_min, list_max) = self.window.list_bounds_resolved();
+        let panel = slid(panel, docked);
+        let bounds = self.window.list_bounds_resolved();
         crate::view::side_panel(
-            crate::tree::SidePanel {
-                share: super::LIST_SHARE,
-                min_width: list_min,
-                max_width: list_max,
-                floating_gap: super::state::MIN_SCRIM_GAP,
-                start: true,
+            crate::tree::SidePanel::new(
+                super::LIST_SHARE,
+                bounds,
+                super::state::MIN_SCRIM_GAP,
+                true,
+                !narrow,
                 docked,
-                shown: docked,
-            },
+            ),
             vec![
                 crate::overlay![base].key("page").into(),
                 panel.key("list-panel"),
@@ -533,7 +531,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         away: Sink<M>,
     ) -> [View<M>; 2] {
         let panel = self.panel_of(self.info_top(!docked, &away), info, None, !docked, false);
-        let panel = slid(panel, shown, width);
+        let panel = slid(panel, shown);
         let panel = if shown {
             panel.slide_fade_transition(SLIDE, width, 0.0)
         } else {
@@ -845,15 +843,11 @@ fn style_panel(
 }
 
 #[track_caller]
-fn slid<M>(panel: View<M>, shown: bool, away: f32) -> View<M> {
+fn slid<M>(panel: View<M>, shown: bool) -> View<M> {
     if shown {
         return panel;
     }
-    panel
-        .offset(away, 0.0)
-        .opacity(0.0)
-        .enabled(false)
-        .hidden_from_access()
+    panel.opacity(0.0).enabled(false).hidden_from_access()
 }
 
 #[track_caller]
