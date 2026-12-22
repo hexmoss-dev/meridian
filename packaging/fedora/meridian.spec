@@ -10,7 +10,7 @@
 %global rustflags_debuginfo 1
 
 Name:           meridian
-Version:        0.6.1
+Version:        0.7.0
 Release:        1%{?dist}
 Summary:        Wayland desktop environment and compositor
 
@@ -691,6 +691,14 @@ test -s %{buildroot}%{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 %{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 
 %changelog
+* Tue Dec 22 2026 sachesi <xsachesi@pm.me> - 0.7.0-1
+- Switch application chrome to full-height docked sidebars, frosted toolbar pills and titles over scrolled header bands, floating glass tabs, and optical press lenses across meridian-toolkit and meridian-style, with independent App Glass clarity and refraction controls and opt-in Active Window Only gating in Settings
+- Enable App Glass by default, calibrate cool-neutral untinted grounds and Oklab surface tinting at 50% strength, make glass tinting, surface shadows, colored window buttons, and Magic Lamp minimize opt-in, default window controls to right-side minimize, maximize, and close, and cascade opening windows by default
+- Add compositor screen loupe zoom on Super+Ctrl+Scroll, click-to-kill mode and meridian window kill, glass framing for overview chrome and lock and greeter surfaces, GPU corner-radius morphing, idle glass VRAM release, and coalesced glass backdrop draws
+- Flatten the app launcher grid with usage sorting, replace the tablet power overlay with a glass popup card, exit overview directly into the floating search card, add opt-in Force Quit to the dock Apps applet, smooth dock magnification and drag targeting, and match floating keyboard edge-dismiss pacing to compositor pull
+- Upgrade the Meridian icon theme to tiered sculpted satin tones without ground shadows, cache the icon theme index on disk, batch small picture loads in meridian-picture-loader, and preserve CodeEditor and variable-height lazy-list layouts across interactive resizes
+- Resolve MPRIS player identities through desktop entries with bounded D-Bus calls, upgrade optional symphonia media decoding to 0.6.1, classify detachable SMBIOS devices as tablets, limit window rule refresh caps to seamless rates, and add the documentation guide book with Timer and Notes toolkit tutorials
+
 * Fri Dec 18 2026 sachesi <xsachesi@pm.me> - 0.6.1-1
 - Add Page::bottom_bar and move the narrow toolbar view switcher into a floating bottom bar in meridian-toolkit
 - Keep login and lock screen password and PIN fields interactive during verification and refusal motion, queueing fast re-submissions
