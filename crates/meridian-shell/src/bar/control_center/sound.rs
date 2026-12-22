@@ -343,16 +343,15 @@ impl Bars {
         }
     }
 
-    pub(super) fn slide(&mut self, slider: Slider, value: f64, held: bool) -> bool {
+    pub(super) fn slide(&mut self, slider: Slider, value: f64, held: bool) {
         let now = Instant::now();
-        let sent = match self
+        match self
             .center
             .slider_pace
             .submit(slider.clone(), value, held, now)
         {
             PaceAction::SendNow(sent) => {
                 self.set_slider(&slider, sent);
-                true
             }
             PaceAction::Defer(after) => {
                 if self.center.slider_flush.is_none() {
@@ -361,16 +360,14 @@ impl Bars {
                             .after(after, Message::Center(Event::SliderFlush)),
                     );
                 }
-                false
             }
-            PaceAction::Skip => false,
-        };
+            PaceAction::Skip => {}
+        }
         self.center.held = Some(HeldSlider::new(slider, value, held, now));
         self.center.held_settle = (!held).then(|| {
             self.sender
                 .after(SLID_KEPT, Message::Center(Event::SliderSettled))
         });
-        sent
     }
 
     pub(super) fn flush_sliders(&mut self) {
@@ -414,10 +411,7 @@ impl Bars {
     pub(super) fn osd_slid(&mut self, sets: Sets, value: f64, held: bool) {
         match sets {
             Sets::Volume => {
-                let sent = self.slide(Slider::Volume, value, held);
-                if sent && value > 0.0 && bus::flag(self.center.services.audio.as_ref(), "Muted") {
-                    self.call_audio("SetMuted", (false,));
-                }
+                self.slide(Slider::Volume, value, held);
                 self.center
                     .osd
                     .set_icon(Sets::Volume, volume_icon(value, value <= 0.0));

@@ -487,6 +487,25 @@ impl VolumePacer {
         }
     }
 
+    fn drop_output_for_switch(&mut self) -> bool {
+        self.drop_target(VolumeTarget::Output);
+        self.drop_target(VolumeTarget::Balance);
+        let save = std::mem::take(&mut self.save_output);
+        if !self.save_input {
+            self.save_timer = None;
+        }
+        save
+    }
+
+    fn drop_input_for_switch(&mut self) -> bool {
+        self.drop_target(VolumeTarget::Input);
+        let save = std::mem::take(&mut self.save_input);
+        if !self.save_output {
+            self.save_timer = None;
+        }
+        save
+    }
+
     fn clear_all(&mut self) {
         self.entries.clear();
         self.flush_timer = None;
@@ -708,27 +727,11 @@ impl Shared {
         let Some(mixer) = mixer.as_ref() else {
             return;
         };
-        let sound = self.sound.borrow();
         match target {
-            VolumeTarget::Output => {
-                // Turning it up unmutes it.
-                mixer.set_volume(value, sound.muted && value <= 0.0, save);
-            }
+            VolumeTarget::Output => mixer.set_volume(value, save),
             VolumeTarget::Balance => mixer.set_balance(value, save),
-            VolumeTarget::Input => mixer.set_input_volume(
-                value,
-                sound.input_muted.unwrap_or(false) && value <= 0.0,
-                save,
-            ),
-            VolumeTarget::Stream(id) => {
-                let muted = sound
-                    .streams
-                    .iter()
-                    .chain(&sound.recording_streams)
-                    .find(|stream| stream.id == id)
-                    .is_some_and(|stream| stream.muted);
-                mixer.set_stream_volume(id, Some(value), muted && value <= 0.0);
-            }
+            VolumeTarget::Input => mixer.set_input_volume(value, save),
+            VolumeTarget::Stream(id) => mixer.set_stream_volume(id, value),
         }
     }
 
@@ -820,16 +823,17 @@ impl Shared {
     }
 
     fn drop_output_pending(&self) {
-        let mut pacer = self.volumes.borrow_mut();
-        pacer.drop_target(VolumeTarget::Output);
-        pacer.drop_target(VolumeTarget::Balance);
-        pacer.save_output = false;
+        let save = self.volumes.borrow_mut().drop_output_for_switch();
+        if save && let Some(mixer) = self.mixer.borrow().as_ref() {
+            mixer.save_output_route();
+        }
     }
 
     fn drop_input_pending(&self) {
-        let mut pacer = self.volumes.borrow_mut();
-        pacer.drop_target(VolumeTarget::Input);
-        pacer.save_input = false;
+        let save = self.volumes.borrow_mut().drop_input_for_switch();
+        if save && let Some(mixer) = self.mixer.borrow().as_ref() {
+            mixer.save_input_route();
+        }
     }
 
     fn call(self: &Rc<Self>, call: Set) {
@@ -862,7 +866,7 @@ impl Shared {
             Set::StreamMuted(id, muted) => {
                 self.flush_pending_target(VolumeTarget::Stream(id));
                 if let Some(mixer) = self.mixer.borrow().as_ref() {
-                    mixer.set_stream_volume(id, None, muted);
+                    mixer.set_stream_muted(id, muted);
                 }
             }
             Set::OutputProfile(index) => {
@@ -1187,5 +1191,35 @@ mod tests {
                 save: true,
             }
         );
+    }
+
+    #[test]
+    fn volume_pacer_flushes_unsaved_route_before_switching_device_or_profile() {
+        let mut pacer = VolumePacer::default();
+        assert_eq!(
+            pacer.submit(VolumeTarget::Output, 0.40, at(1_000)),
+            VolumeAction::ApplyNow {
+                value: 0.40,
+                save: true,
+            }
+        );
+        assert_eq!(
+            pacer.submit(
+                VolumeTarget::Output,
+                0.65,
+                at(1_000) + VOLUME_PACE + Duration::from_millis(10)
+            ),
+            VolumeAction::ApplyNow {
+                value: 0.65,
+                save: false,
+            }
+        );
+        assert!(pacer.mark_unsaved(VolumeTarget::Output));
+        assert!(pacer.drop_output_for_switch());
+        assert!(!pacer.drop_output_for_switch());
+
+        assert!(pacer.mark_unsaved(VolumeTarget::Input));
+        assert!(pacer.drop_input_for_switch());
+        assert!(!pacer.drop_input_for_switch());
     }
 }

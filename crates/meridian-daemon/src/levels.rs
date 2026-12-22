@@ -7,6 +7,7 @@ use std::{cell::Cell, rc::Rc};
 
 use pipewire::{
     keys,
+    properties::PropertiesBox,
     spa::{pod::Pod, sys as spa_sys, utils::Direction},
     stream::{StreamFlags, StreamListener, StreamRc},
 };
@@ -63,13 +64,20 @@ fn accumulate_chunk(heard: (f64, u32), bytes: &[u8], offset: u32, size: u32) -> 
     })
 }
 
-fn meter(core: &Core, output: bool) -> Result<Meter, pipewire::Error> {
+fn meter_properties(output: bool) -> PropertiesBox {
     let mut properties =
         meridian_pipewire::capture_properties(NODE_NAME, "Level", "1024/48000", output);
+    // Marking the meter as a monitor stream keeps WirePlumber from switching
+    // Bluetooth headsets from A2DP to HFP when Settings opens the Sound page.
+    properties.insert(*keys::STREAM_MONITOR, "true");
     if output {
         properties.insert(*keys::NODE_PASSIVE, "true");
     }
-    let stream = core.stream(NODE_NAME, properties)?;
+    properties
+}
+
+fn meter(core: &Core, output: bool) -> Result<Meter, pipewire::Error> {
+    let stream = core.stream(NODE_NAME, meter_properties(output))?;
     let heard: Heard = Rc::new(Cell::new((0.0, 0)));
     let listener = stream
         .add_local_listener_with_user_data(Rc::clone(&heard))
@@ -105,7 +113,20 @@ fn meter(core: &Core, output: bool) -> Result<Meter, pipewire::Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{accumulate_chunk, level};
+    use pipewire::keys;
+
+    use super::{accumulate_chunk, level, meter_properties};
+
+    #[test]
+    fn meter_properties_marks_streams_as_monitors() {
+        let output = meter_properties(true);
+        assert_eq!(output.get(*keys::STREAM_MONITOR), Some("true"));
+        assert_eq!(output.get(*keys::NODE_PASSIVE), Some("true"));
+
+        let input = meter_properties(false);
+        assert_eq!(input.get(*keys::STREAM_MONITOR), Some("true"));
+        assert_eq!(input.get(*keys::NODE_PASSIVE), None);
+    }
 
     #[test]
     fn levels_go_by_decibels() {
