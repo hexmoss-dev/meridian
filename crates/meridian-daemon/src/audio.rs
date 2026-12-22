@@ -23,14 +23,15 @@ use pipewire::{context::ContextRc, loop_::LoopRc, loop_::Timeout};
 use zbus::{Connection, fdo, message::Header, object_server::SignalEmitter, zvariant::Value};
 
 use crate::{
+    call_focus::{CallFocus, FocusEffects},
     levels::Meters,
-    mixer::{Mixer, POSITIONS, Sound, Stream, Watched},
+    mixer::{CallSnapshot, Mixer, POSITIONS, Sound, Stream, Watched},
     sounds::{self, Sounds},
 };
 
 const PATH: &str = "/org/hexmoss/meridian/Audio";
 const INTERFACE: &str = "org.hexmoss.meridian.Audio";
-const PROPERTY_NAMES: [&str; 19] = [
+const PROPERTY_NAMES: [&str; 20] = [
     "Available",
     "Active",
     "Volume",
@@ -50,6 +51,7 @@ const PROPERTY_NAMES: [&str; 19] = [
     "OutputProfile",
     "InputProfiles",
     "InputProfile",
+    "SuppressAvrcpPlay",
 ];
 const PRIVACY_PATH: &str = "/org/hexmoss/meridian/Privacy";
 const PRIVACY: &str = "org.hexmoss.meridian.Privacy";
@@ -78,9 +80,15 @@ enum Set {
     StreamTarget(u32, String),
 }
 
+#[derive(Clone, Default)]
+struct AudioState {
+    sound: Sound,
+    suppress_avrcp_play: bool,
+}
+
 struct Served {
     calls: Calls<Shared>,
-    told: Arc<Mutex<Sound>>,
+    told: Arc<Mutex<AudioState>>,
 }
 
 impl Served {
@@ -323,6 +331,11 @@ impl Served {
     fn input_profile(&self) -> fdo::Result<i32> {
         self.get("InputProfile")
     }
+
+    #[zbus(property)]
+    fn suppress_avrcp_play(&self) -> fdo::Result<bool> {
+        self.get("SuppressAvrcpPlay")
+    }
 }
 
 type StreamValue = (u32, String, String, String, f64, bool, String);
@@ -518,14 +531,18 @@ impl VolumePacer {
 struct Shared {
     connection: Connection,
     outbox: Outbox,
-    sound: RefCell<Sound>,
+    state: RefCell<AudioState>,
     watched: RefCell<Watched>,
-    told_sound: Arc<Mutex<Sound>>,
+    told_state: Arc<Mutex<AudioState>>,
     told_watched: Arc<Mutex<Watched>>,
     mixer: RefCell<Option<Mixer>>,
     volumes: RefCell<VolumePacer>,
     sounds: Sounds,
     levels: RefCell<Levels>,
+    players: RefCell<Option<Rc<meridian_mpris::Players>>>,
+    call_snapshot: RefCell<CallSnapshot>,
+    call_focus: RefCell<CallFocus>,
+    focus_timer: RefCell<Option<Source>>,
     context: ContextRc,
     _loop: LoopRc,
     _watch: Source,
@@ -548,14 +565,18 @@ impl Audio {
         let shared = Rc::new(Shared {
             connection: session.clone(),
             outbox: Outbox::new(session),
-            sound: RefCell::default(),
+            state: RefCell::default(),
             watched: RefCell::default(),
-            told_sound: Arc::default(),
+            told_state: Arc::default(),
             told_watched: Arc::default(),
             mixer: RefCell::default(),
             volumes: RefCell::default(),
             sounds: Sounds::watching(),
             levels: RefCell::default(),
+            players: RefCell::default(),
+            call_snapshot: RefCell::default(),
+            call_focus: RefCell::default(),
+            focus_timer: RefCell::default(),
             context,
             _loop: pipewire_loop,
             _watch: watch,
@@ -566,7 +587,7 @@ impl Audio {
                 PATH,
                 Served {
                     calls: Calls::serve(Rc::downgrade(&shared)),
-                    told: Arc::clone(&shared.told_sound),
+                    told: Arc::clone(&shared.told_state),
                 },
             )
             .await?;
@@ -578,6 +599,7 @@ impl Audio {
                 },
             )
             .await?;
+        start_call_focus(&shared);
         connect(&shared);
         Ok(Self { _shared: shared })
     }
@@ -648,7 +670,7 @@ impl Shared {
     }
 
     fn output_audible(&self) -> bool {
-        output_audible(&self.sound.borrow())
+        output_audible(&self.state.borrow().sound)
     }
 
     fn play_key(self: &Rc<Self>, name: String, volume: f64) {
@@ -955,21 +977,114 @@ impl Shared {
     }
 
     fn apply(&self, sound: Sound, watched: Watched) {
-        self.told_sound
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone_from(&sound);
-        let before = self.sound.replace(sound);
+        let before = {
+            let mut state = self.state.borrow_mut();
+            let before = state.clone();
+            state.sound = sound;
+            self.told_state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone_from(&state);
+            before
+        };
         if !self.output_audible() {
             self.sounds.stop_key_stream();
         }
         self.announce(PATH, INTERFACE, &PROPERTY_NAMES, |name| {
             (
                 value_of(&before, name),
-                value_of(&self.sound.borrow(), name),
+                value_of(&self.state.borrow(), name),
             )
         });
         self.apply_watched(watched);
+    }
+
+    fn update_call_focus_pipewire(self: &Rc<Self>, snapshot: CallSnapshot) {
+        self.call_snapshot.replace(snapshot);
+        let players = self.player_snapshots();
+        let snapshot = self.call_snapshot.borrow().clone();
+        let effects = self
+            .call_focus
+            .borrow_mut()
+            .on_pipewire(&snapshot, &players, Instant::now());
+        self.apply_focus_effects(&effects);
+    }
+
+    fn update_call_focus_players(self: &Rc<Self>) {
+        let players = self.player_snapshots();
+        let effects = self
+            .call_focus
+            .borrow_mut()
+            .on_players(&players, Instant::now());
+        self.apply_focus_effects(&effects);
+    }
+
+    fn tick_call_focus(self: &Rc<Self>) {
+        self.focus_timer.replace(None);
+        let players = self.player_snapshots();
+        let snapshot = self.call_snapshot.borrow().clone();
+        let effects = self
+            .call_focus
+            .borrow_mut()
+            .on_timer(&snapshot, &players, Instant::now());
+        self.apply_focus_effects(&effects);
+    }
+
+    fn reset_call_focus(self: &Rc<Self>) {
+        self.focus_timer.replace(None);
+        self.call_snapshot.replace(CallSnapshot::default());
+        let effects = self.call_focus.borrow_mut().on_pipewire_lost();
+        self.apply_focus_effects(&effects);
+    }
+
+    fn player_snapshots(&self) -> Vec<meridian_mpris::PlayerSnapshot> {
+        self.players
+            .borrow()
+            .as_deref()
+            .map_or_else(Vec::new, meridian_mpris::Players::snapshots)
+    }
+
+    fn apply_focus_effects(self: &Rc<Self>, effects: &FocusEffects) {
+        if let Some(players) = self.players.borrow().as_ref() {
+            for name in &effects.pause {
+                players.pause_player(name);
+            }
+            for name in &effects.play {
+                players.play_player(name);
+            }
+        }
+        if let Some(deadline) = effects.next_deadline {
+            let delay = deadline.saturating_duration_since(Instant::now());
+            let weak = Rc::downgrade(self);
+            self.focus_timer
+                .replace(Some(meridian_loop::after(delay, move || {
+                    if let Some(shared) = weak.upgrade() {
+                        shared.tick_call_focus();
+                    }
+                })));
+        } else {
+            self.focus_timer.replace(None);
+        }
+        let changed = {
+            let mut state = self.state.borrow_mut();
+            if state.suppress_avrcp_play == effects.suppress_avrcp_play {
+                false
+            } else {
+                state.suppress_avrcp_play = effects.suppress_avrcp_play;
+                self.told_state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .suppress_avrcp_play = effects.suppress_avrcp_play;
+                true
+            }
+        };
+        if changed {
+            let values = HashMap::from([(
+                "SuppressAvrcpPlay",
+                Value::from(effects.suppress_avrcp_play),
+            )]);
+            self.outbox.properties_changed(PATH, INTERFACE, &values);
+        }
     }
 
     fn apply_watched(&self, watched: Watched) {
@@ -1004,6 +1119,16 @@ impl Shared {
     }
 }
 
+fn start_call_focus(shared: &Rc<Shared>) {
+    let weak = Rc::downgrade(shared);
+    let players = meridian_mpris::Players::watch_without_apps(move || {
+        if let Some(shared) = weak.upgrade() {
+            shared.update_call_focus_players();
+        }
+    });
+    shared.players.replace(Some(players));
+}
+
 fn connect(shared: &Rc<Shared>) {
     let changed = Rc::downgrade(shared);
     let lost = Rc::downgrade(shared);
@@ -1015,9 +1140,10 @@ fn connect(shared: &Rc<Shared>) {
                     .mixer
                     .borrow()
                     .as_ref()
-                    .map(|mixer| (mixer.sound(), mixer.watched()));
-                let (sound, watched) = told.unwrap_or_default();
+                    .map(|mixer| (mixer.sound(), mixer.watched(), mixer.call_snapshot()));
+                let (sound, watched, call) = told.unwrap_or_default();
                 shared.apply(sound, watched);
+                shared.update_call_focus_pipewire(call);
             }
         },
         move || {
@@ -1027,6 +1153,7 @@ fn connect(shared: &Rc<Shared>) {
                 shared.sounds.clear_playing();
                 shared.sounds.stop_key_stream();
                 shared.mixer.replace(None);
+                shared.reset_call_focus();
                 // Gone with PipeWire, as far as anyone watching can tell.
                 shared.apply(Sound::default(), Watched::default());
                 retry(Rc::downgrade(&shared));
@@ -1054,7 +1181,8 @@ fn retry(shared: Weak<Shared>) {
     .keep();
 }
 
-fn value_of(sound: &Sound, name: &str) -> Value<'static> {
+fn value_of(state: &AudioState, name: &str) -> Value<'static> {
+    let sound = &state.sound;
     let named = |devices: &[crate::mixer::Output]| {
         devices
             .iter()
@@ -1083,6 +1211,7 @@ fn value_of(sound: &Sound, name: &str) -> Value<'static> {
         "OutputProfile" => sound.output_profiles.current.unwrap_or(-1).into(),
         "InputProfiles" => sound.input_profiles.choices.clone().into(),
         "InputProfile" => sound.input_profiles.current.unwrap_or(-1).into(),
+        "SuppressAvrcpPlay" => state.suppress_avrcp_play.into(),
         _ => unreachable!("only {INTERFACE}'s own properties are asked for, not {name}"),
     }
 }

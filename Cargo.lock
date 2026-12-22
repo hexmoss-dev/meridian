@@ -2924,6 +2924,7 @@ dependencies = [
  "meridian-log",
  "meridian-loop",
  "meridian-malloc",
+ "meridian-mpris",
  "meridian-pipewire",
  "meridian-testing",
  "meridian-watchdog",

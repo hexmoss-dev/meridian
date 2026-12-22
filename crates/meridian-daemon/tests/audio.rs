@@ -11,7 +11,10 @@ use std::{
     io::{BufRead, BufReader},
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -20,6 +23,7 @@ use serde::Serialize;
 use tempfile::TempDir;
 use zbus::{
     blocking::{Connection, Proxy, connection},
+    object_server::SignalEmitter,
     zvariant::{DynamicType, OwnedValue},
 };
 
@@ -1561,4 +1565,192 @@ fn setting_zero_volume_immediately_after_mute_keeps_output_muted() {
             "SetVolume(0.0) immediately after SetMuted(true) must preserve mute"
         );
     }
+}
+
+struct MockMprisApp {
+    identity: String,
+    desktop_entry: String,
+}
+
+#[zbus::interface(name = "org.mpris.MediaPlayer2")]
+impl MockMprisApp {
+    #[zbus(property)]
+    fn identity(&self) -> &str {
+        &self.identity
+    }
+
+    #[zbus(property)]
+    fn desktop_entry(&self) -> &str {
+        &self.desktop_entry
+    }
+}
+
+struct MockMprisPlayer {
+    status: Arc<Mutex<&'static str>>,
+    calls: Arc<Mutex<Vec<String>>>,
+    probed: Arc<AtomicBool>,
+    can_control: bool,
+}
+
+#[zbus::interface(name = "org.mpris.MediaPlayer2.Player")]
+impl MockMprisPlayer {
+    async fn play(&self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) {
+        self.calls.lock().unwrap().push("Play".to_owned());
+        *self.status.lock().unwrap() = "Playing";
+        self.playback_status_changed(&emitter).await.unwrap();
+    }
+
+    async fn pause(&self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) {
+        self.calls.lock().unwrap().push("Pause".to_owned());
+        *self.status.lock().unwrap() = "Paused";
+        self.playback_status_changed(&emitter).await.unwrap();
+    }
+
+    fn play_pause(&self) {
+        self.calls.lock().unwrap().push("PlayPause".to_owned());
+    }
+
+    async fn stop(&self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) {
+        self.calls.lock().unwrap().push("Stop".to_owned());
+        *self.status.lock().unwrap() = "Stopped";
+        self.playback_status_changed(&emitter).await.unwrap();
+    }
+
+    #[zbus(property)]
+    fn playback_status(&self) -> String {
+        self.probed.store(true, Ordering::Release);
+        (*self.status.lock().unwrap()).to_owned()
+    }
+
+    #[zbus(property)]
+    fn can_control(&self) -> bool {
+        self.can_control
+    }
+
+    #[zbus(property)]
+    fn can_play(&self) -> bool {
+        self.can_control
+    }
+
+    #[zbus(property)]
+    fn can_pause(&self) -> bool {
+        self.can_control
+    }
+}
+
+struct RunningMprisPlayer {
+    calls: Arc<Mutex<Vec<String>>>,
+    probed: Arc<AtomicBool>,
+    _connection: Connection,
+}
+
+impl RunningMprisPlayer {
+    fn probed(&self) -> bool {
+        self.probed.load(Ordering::Acquire)
+    }
+
+    fn calls_to(&self, method: &str) -> usize {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|called| called.as_str() == method)
+            .count()
+    }
+}
+
+fn start_mpris_player(
+    address: &str,
+    name: &str,
+    initial_status: &'static str,
+) -> RunningMprisPlayer {
+    const MPRIS_PATH: &str = "/org/mpris/MediaPlayer2";
+    let status = Arc::new(Mutex::new(initial_status));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let probed = Arc::new(AtomicBool::new(false));
+    let connection = connection::Builder::address(address)
+        .unwrap()
+        .name(name)
+        .unwrap()
+        .serve_at(
+            MPRIS_PATH,
+            MockMprisApp {
+                identity: name.to_owned(),
+                desktop_entry: String::new(),
+            },
+        )
+        .unwrap()
+        .serve_at(
+            MPRIS_PATH,
+            MockMprisPlayer {
+                status,
+                calls: Arc::clone(&calls),
+                probed: Arc::clone(&probed),
+                can_control: true,
+            },
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+    RunningMprisPlayer {
+        calls,
+        probed,
+        _connection: connection,
+    }
+}
+
+#[test]
+fn call_audio_focus_pauses_playing_player_and_resumes_after_call_without_touching_paused_player() {
+    let mut session = Session::with_sound();
+    assert!(!session.get::<bool>("SuppressAvrcpPlay"));
+
+    let playing = start_mpris_player(
+        &session.address,
+        "org.mpris.MediaPlayer2.playing",
+        "Playing",
+    );
+    let already_paused = start_mpris_player(
+        &session.address,
+        "org.mpris.MediaPlayer2.already_paused",
+        "Paused",
+    );
+    wait_until("daemon probed both MPRIS players", || {
+        playing.probed() && already_paused.probed()
+    });
+
+    let file = session.directory.path().join("call.wav");
+    fs::write(&file, silence(60)).unwrap();
+    let child = session
+        .command("pw-play")
+        .args([
+            "-P",
+            "{ application.name=CallApp media.role=Communication }",
+        ])
+        .arg(&file)
+        .spawn()
+        .expect("pw-play runs");
+    session.processes.push(Killed(child));
+
+    wait_until("playing player paused by call focus", || {
+        playing.calls_to("Pause") > 0
+    });
+    wait_until("AVRCP play suppressed during call", || {
+        session.get::<bool>("SuppressAvrcpPlay")
+    });
+    assert_eq!(playing.calls_to("PlayPause"), 0);
+    assert_eq!(already_paused.calls_to("Play"), 0);
+    assert_eq!(already_paused.calls_to("Pause"), 0);
+    assert_eq!(already_paused.calls_to("PlayPause"), 0);
+
+    session.processes.pop();
+    wait_until("playing player resumed after call settle", || {
+        playing.calls_to("Play") > 0
+    });
+    wait_until("AVRCP play suppression cleared", || {
+        !session.get::<bool>("SuppressAvrcpPlay")
+    });
+    assert_eq!(playing.calls_to("PlayPause"), 0);
+    assert_eq!(already_paused.calls_to("Play"), 0);
+    assert_eq!(already_paused.calls_to("Pause"), 0);
+    assert_eq!(already_paused.calls_to("PlayPause"), 0);
 }

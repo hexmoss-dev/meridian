@@ -3,6 +3,7 @@
 //! what it is asked.
 
 pub mod cover;
+mod follow;
 pub mod identity;
 
 use std::{
@@ -76,6 +77,26 @@ impl Playing {
     }
 }
 
+/// A player's reported MPRIS playback state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaybackStatus {
+    Playing,
+    Paused,
+    Stopped,
+}
+
+/// Snapshot of a tracked MPRIS player for policy controllers such as call audio focus.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayerSnapshot {
+    pub player: String,
+    pub status: PlaybackStatus,
+    pub can_pause: bool,
+    pub can_play: bool,
+    pub pid: Option<u32>,
+    pub flatpak_id: Option<String>,
+    pub desktop_entry: String,
+}
+
 /// A player on the bus, to choose among them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listed {
@@ -98,8 +119,16 @@ struct Player {
 }
 
 impl Player {
+    fn playback_status(&self) -> PlaybackStatus {
+        match bus::get::<String>(&self.player, "PlaybackStatus").as_deref() {
+            Some("Playing") => PlaybackStatus::Playing,
+            Some("Paused") => PlaybackStatus::Paused,
+            _ => PlaybackStatus::Stopped,
+        }
+    }
+
     fn playing(&self) -> bool {
-        bus::get::<String>(&self.player, "PlaybackStatus").as_deref() == Some("Playing")
+        self.playback_status() == PlaybackStatus::Playing
     }
 
     fn told(&mut self, player: Properties) {
@@ -161,9 +190,10 @@ impl Player {
             }),
             "Play" => self.flag("CanPlay"),
             "Pause" => self.flag("CanPause"),
+            "Stop" => self.can_control(),
             "Next" => self.flag("CanGoNext"),
             "Previous" => self.flag("CanGoPrevious"),
-            _ => self.can_control(),
+            _ => false,
         }
     }
 }
@@ -202,6 +232,7 @@ pub struct Players {
     chosen: RefCell<Option<String>>,
     jumps: Cell<u64>,
     apps: RefCell<Rc<[DesktopEntry]>>,
+    load_apps: bool,
     apps_loading: Cell<bool>,
     apps_loaded_at: Cell<Option<Instant>>,
     bus: OnceCell<Connection>,
@@ -211,6 +242,15 @@ pub struct Players {
 impl Players {
     /// Follows the players; `changed` runs whenever what is shown may have.
     pub fn watch(changed: impl Fn() + 'static) -> Rc<Self> {
+        Self::watch_with_apps(changed, true)
+    }
+
+    /// Follows the players without scanning desktop entries from disk.
+    pub fn watch_without_apps(changed: impl Fn() + 'static) -> Rc<Self> {
+        Self::watch_with_apps(changed, false)
+    }
+
+    fn watch_with_apps(changed: impl Fn() + 'static, load_apps: bool) -> Rc<Self> {
         let players = Rc::new(Self {
             players: RefCell::default(),
             followers: RefCell::new(vec![(0, Rc::new(changed))]),
@@ -218,12 +258,13 @@ impl Players {
             chosen: RefCell::default(),
             jumps: Cell::new(0),
             apps: RefCell::new(Rc::from([])),
+            load_apps,
             apps_loading: Cell::new(false),
             apps_loaded_at: Cell::new(None),
             bus: OnceCell::new(),
             watching: RefCell::default(),
         });
-        let watching = meridian_loop::Task::start(Self::find(Rc::downgrade(&players)));
+        let watching = meridian_loop::Task::start(Self::find(Rc::downgrade(&players), load_apps));
         players.watching.replace(Some(watching));
         players
     }
@@ -302,6 +343,26 @@ impl Players {
         for changed in followers {
             changed();
         }
+    }
+
+    /// Every tracked player on the bus, including stopped players without metadata.
+    pub fn snapshots(&self) -> Vec<PlayerSnapshot> {
+        let players = self.players.borrow();
+        players
+            .iter()
+            .map(|player| {
+                let resolved = self.resolve_player(player);
+                PlayerSnapshot {
+                    player: player.name.clone(),
+                    status: player.playback_status(),
+                    can_pause: player.can_call("Pause"),
+                    can_play: player.can_call("Play"),
+                    pid: player.peer.pid,
+                    flatpak_id: player.peer.flatpak_id.clone(),
+                    desktop_entry: resolved.desktop_entry,
+                }
+            })
+            .collect()
     }
 
     /// Every player there is, the one shown first.
@@ -489,7 +550,7 @@ impl Players {
     }
 
     /// Asks the player shown to do what `method` of its player interface
-    /// does: `PlayPause`, `Next`, `Previous`.
+    /// does: `Play`, `Pause`, `PlayPause`, `Stop`, `Next`, `Previous`.
     pub fn call(&self, method: &str) {
         let allowed = {
             let players = self.players.borrow();
@@ -502,6 +563,31 @@ impl Players {
         self.ask(PLAYER, method, ());
     }
 
+    /// Asks the tracked player with bus name `name` to pause when `CanPause` holds.
+    pub fn pause_player(&self, name: &str) -> bool {
+        self.call_player(name, "Pause")
+    }
+
+    /// Asks the tracked player with bus name `name` to play when `CanPlay` holds.
+    pub fn play_player(&self, name: &str) -> bool {
+        self.call_player(name, "Play")
+    }
+
+    fn call_player(&self, name: &str, method: &str) -> bool {
+        let allowed = {
+            let players = self.players.borrow();
+            players
+                .iter()
+                .find(|player| player.name == name)
+                .is_some_and(|player| player.can_call(method))
+        };
+        if !allowed {
+            return false;
+        }
+        self.ask_on(name, PLAYER, method, ());
+        true
+    }
+
     fn ask<B>(&self, interface: &'static str, method: &str, body: B)
     where
         B: serde::Serialize + zbus::zvariant::DynamicType + 'static,
@@ -510,9 +596,19 @@ impl Players {
             let players = self.players.borrow();
             self.front(&players).map(|player| player.name.clone())
         };
-        let (Some(bus), Some(name)) = (self.bus.get().cloned(), name) else {
+        if let Some(name) = name {
+            self.ask_on(&name, interface, method, body);
+        }
+    }
+
+    fn ask_on<B>(&self, name: &str, interface: &'static str, method: &str, body: B)
+    where
+        B: serde::Serialize + zbus::zvariant::DynamicType + 'static,
+    {
+        let Some(bus) = self.bus.get().cloned() else {
             return;
         };
+        let name = name.to_owned();
         let method = method.to_owned();
         meridian_loop::spawn(async move {
             let call = bus.call_method(
@@ -541,15 +637,20 @@ impl Players {
             .or_else(|| with_tracks.max_by_key(|player| (player.playing(), player.last_played)))
     }
 
-    async fn find(weak: Weak<Self>) {
-        let (bus_res, apps_res) = futures_util::future::join(
-            bus::session(),
-            meridian_loop::off_thread(meridian_desktop::apps::all),
-        )
-        .await;
-        if let (Some(players), Ok(entries)) = (weak.upgrade(), apps_res) {
-            players.set_apps(entries);
-        }
+    async fn find(weak: Weak<Self>, load_apps: bool) {
+        let bus_res = if load_apps {
+            let (bus_res, apps_res) = futures_util::future::join(
+                bus::session(),
+                meridian_loop::off_thread(meridian_desktop::apps::all),
+            )
+            .await;
+            if let (Some(players), Ok(entries)) = (weak.upgrade(), apps_res) {
+                players.set_apps(entries);
+            }
+            bus_res
+        } else {
+            bus::session().await
+        };
         let bus = match bus_res {
             Ok(bus) => bus,
             Err(error) => {
@@ -636,8 +737,11 @@ impl Players {
             tracing::debug!("{name} is not followed: {MAX_PLAYERS} players are");
             return;
         }
-        let following =
-            meridian_loop::Task::start(follow(Rc::downgrade(self), bus.clone(), name.clone()));
+        let following = meridian_loop::Task::start(follow::follow(
+            Rc::downgrade(self),
+            bus.clone(),
+            name.clone(),
+        ));
         self.players.borrow_mut().push(Player {
             name,
             player: Properties::new(),
@@ -652,6 +756,9 @@ impl Players {
     }
 
     fn maybe_refresh_apps(self: &Rc<Self>, player_name: &str) {
+        if !self.load_apps {
+            return;
+        }
         let stale = self
             .apps_loaded_at
             .get()
@@ -736,187 +843,4 @@ fn is_player(name: &str) -> bool {
 fn cut(mut text: String) -> String {
     text.truncate(text.floor_char_boundary(MAX_TEXT_BYTES));
     text
-}
-
-struct InitialState {
-    application: Properties,
-    player: Properties,
-    application_cut: bus::Cut,
-    player_cut: bus::Cut,
-    jumps: u64,
-    seeked: Option<(i64, Instant)>,
-}
-
-async fn load_initial_properties(
-    bus: &Connection,
-    name: &str,
-    said: &mut (impl futures_util::Stream<Item = zbus::Message> + Unpin),
-) -> InitialState {
-    let (application_cut, player_cut) = (bus::Cut::default(), bus::Cut::default());
-    let mut jumps = 0;
-    let mut seeked = None;
-    let mut application = Properties::new();
-    if let Some(answer) = bus::draining(
-        meridian_loop::within(DBUS_CALL_TIMEOUT, bus::get_all(bus, name, PATH, PREFIX)),
-        said,
-        |signal| {
-            if let Some(Event::Seeked(pos)) = heard(&signal) {
-                jumps += 1;
-                if let Some(pos) = pos {
-                    seeked = Some((pos, Instant::now()));
-                }
-            }
-        },
-    )
-    .await
-    {
-        application_cut.answered(&answer);
-        application = bus::properties_in(answer, name, PATH, PREFIX);
-    } else {
-        tracing::debug!("{name} {PREFIX} GetAll timed out");
-    }
-    let player = if let Some(answer) = bus::draining(
-        meridian_loop::within(DBUS_CALL_TIMEOUT, bus::get_all(bus, name, PATH, PLAYER)),
-        said,
-        |signal| match heard(&signal) {
-            Some(Event::Changed(of, changed, invalidated))
-                if of == PREFIX && application_cut.passes(&signal) =>
-            {
-                take_in(&mut application, changed, &invalidated);
-            }
-            Some(Event::Seeked(pos)) => {
-                jumps += 1;
-                if let Some(pos) = pos {
-                    seeked = Some((pos, Instant::now()));
-                }
-            }
-            _ => {}
-        },
-    )
-    .await
-    {
-        player_cut.answered(&answer);
-        bus::properties_in(answer, name, PATH, PLAYER)
-    } else {
-        tracing::debug!("{name} {PLAYER} GetAll timed out");
-        Properties::new()
-    };
-    InitialState {
-        application,
-        player,
-        application_cut,
-        player_cut,
-        jumps,
-        seeked,
-    }
-}
-
-async fn follow(players: Weak<Players>, bus: Connection, name: String) {
-    let mut said = match bus::signals_of(&bus, &name).await {
-        Ok(said) => Box::pin(said),
-        Err(error) => {
-            tracing::debug!("{name} is not followed: {error}");
-            return;
-        }
-    };
-    let initial = load_initial_properties(&bus, &name, &mut said).await;
-    let peer = lookup_peer(&bus, &name).await;
-    let Some(followed) = players.upgrade() else {
-        return;
-    };
-    followed.jumps.set(followed.jumps.get() + initial.jumps);
-    followed.update(&name, |followed| {
-        followed.application = initial.application;
-        followed.peer = peer;
-        followed.told(initial.player);
-        if initial.seeked.is_some() {
-            followed.seeked_position = initial.seeked;
-        }
-        if followed.playing() {
-            followed.last_played = Some(Instant::now());
-        }
-    });
-    followed.maybe_refresh_apps(&name);
-    drop(followed);
-    while let Some(signal) = said.next().await {
-        let Some(told) = heard(&signal) else {
-            continue;
-        };
-        let Some(players) = players.upgrade() else {
-            return;
-        };
-        match told {
-            Event::Changed(of, changed, invalidated) => {
-                let cut = match of.as_str() {
-                    PLAYER => &initial.player_cut,
-                    PREFIX => &initial.application_cut,
-                    _ => continue,
-                };
-                if !cut.passes(&signal) {
-                    continue;
-                }
-                players.update(&name, |player| {
-                    if of == PLAYER {
-                        let mut now = std::mem::take(&mut player.player);
-                        take_in(&mut now, changed, &invalidated);
-                        player.told(now);
-                    } else {
-                        take_in(&mut player.application, changed, &invalidated);
-                    }
-                });
-            }
-            Event::Seeked(position) => {
-                players.jumps.set(players.jumps.get() + 1);
-                players.update(&name, |player| {
-                    if let Some(pos) = position {
-                        player.seeked_position = Some((pos, Instant::now()));
-                    }
-                });
-            }
-        }
-    }
-}
-
-async fn lookup_peer(bus: &Connection, name: &str) -> identity::PeerInfo {
-    let pid_lookup = async {
-        let bus_name = zbus::names::BusName::try_from(name).ok()?;
-        let proxy = zbus::fdo::DBusProxy::new(bus).await.ok()?;
-        proxy.get_connection_unix_process_id(bus_name).await.ok()
-    };
-    let Some(Some(pid)) = meridian_loop::within(DBUS_CALL_TIMEOUT, pid_lookup).await else {
-        return identity::PeerInfo::default();
-    };
-    meridian_loop::off_thread(move || identity::inspect_pid(pid))
-        .await
-        .unwrap_or_default()
-}
-
-enum Event {
-    Changed(String, Properties, Vec<String>),
-    Seeked(Option<i64>),
-}
-
-fn heard(signal: &zbus::Message) -> Option<Event> {
-    let header = signal.header();
-    if header.path()?.as_str() != PATH {
-        return None;
-    }
-    match (header.interface()?.as_str(), header.member()?.as_str()) {
-        (bus::PROPERTIES, "PropertiesChanged") => {
-            let (of, changed, invalidated) = bus::body(signal)?;
-            Some(Event::Changed(of, changed, invalidated))
-        }
-        (PLAYER, "Seeked") => {
-            let position = bus::body::<(i64,)>(signal).map(|(pos,)| pos.max(0));
-            Some(Event::Seeked(position))
-        }
-        _ => None,
-    }
-}
-
-fn take_in(now: &mut Properties, changed: Properties, invalidated: &[String]) {
-    for gone in invalidated {
-        now.remove(gone);
-    }
-    now.extend(changed);
 }

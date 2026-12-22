@@ -6,7 +6,7 @@ use std::{
 };
 
 use meridian_loop::Loop;
-use meridian_mpris::Players;
+use meridian_mpris::{PlaybackStatus, Players};
 use meridian_testing::{Bus, Reply, Service, value};
 use zbus::zvariant::OwnedObjectPath;
 
@@ -18,7 +18,10 @@ const APPLICATION_XML: &str = r#"<node><interface name="org.mpris.MediaPlayer2">
   <property name="DesktopEntry" type="s" access="read"/>
 </interface></node>"#;
 const PLAYER_XML: &str = r#"<node><interface name="org.mpris.MediaPlayer2.Player">
+  <method name="Play"/>
+  <method name="Pause"/>
   <method name="PlayPause"/>
+  <method name="Stop"/>
   <method name="Next"/>
   <method name="Previous"/>
   <method name="SetPosition"><arg type="o" direction="in"/><arg type="x" direction="in"/></method>
@@ -117,6 +120,7 @@ fn the_player_shown_is_followed_and_asked() {
     follows_and_controls_primary_player(&mut running, &bus, &players);
     resolves_player_identities(&mut running, &bus, &players);
     gates_capabilities(&mut running, &bus, &players);
+    controls_specific_players_and_snapshots(&mut running, &bus);
     resets_vanished_choice(&mut running, &bus, &players);
     tolerates_hung_player_without_blocking_others(&mut running, &bus, &players);
 }
@@ -379,6 +383,114 @@ fn gates_capabilities(running: &mut Loop, bus: &Bus, players: &Players) {
     );
     drop(locked);
     wait(running, "locked player gone", || players.shown().is_none());
+}
+
+fn start_controllable_player(
+    bus: &Bus,
+    bus_name: &str,
+    identity: &str,
+    status: &str,
+    can_play_and_pause: bool,
+) -> Service {
+    Service::builder(bus_name)
+        .object_with_properties(
+            PATH,
+            APPLICATION_XML,
+            [("Identity", value(identity)), ("DesktopEntry", value(""))],
+            |_, _| Ok(Reply::empty()),
+        )
+        .object_with_properties(
+            PATH,
+            PLAYER_XML,
+            [
+                ("PlaybackStatus", value(status)),
+                ("CanControl", value(true)),
+                ("CanPlay", value(can_play_and_pause)),
+                ("CanPause", value(can_play_and_pause)),
+            ],
+            |_, _| Ok(Reply::empty()),
+        )
+        .start(bus.address())
+}
+
+fn controls_specific_players_and_snapshots(running: &mut Loop, bus: &Bus) {
+    let players = Players::watch_without_apps(|| ());
+    let first = start_controllable_player(
+        bus,
+        "org.mpris.MediaPlayer2.first",
+        "First",
+        "Playing",
+        true,
+    );
+    let second = start_controllable_player(
+        bus,
+        "org.mpris.MediaPlayer2.second",
+        "Second",
+        "Paused",
+        true,
+    );
+    let stopped = start_controllable_player(
+        bus,
+        "org.mpris.MediaPlayer2.stopped",
+        "Stopped",
+        "Stopped",
+        false,
+    );
+
+    wait(running, "all three snapshots with pids", || {
+        let snaps = players.snapshots();
+        snaps.len() == 3 && snaps.iter().all(|snap| snap.pid.is_some())
+    });
+    let snaps = players.snapshots();
+    let own_pid = Some(std::process::id());
+    let snap_of = |name: &str| {
+        snaps
+            .iter()
+            .find(|snap| snap.player == name)
+            .expect("tracked player snapshot")
+    };
+    let first_snap = snap_of("org.mpris.MediaPlayer2.first");
+    assert_eq!(first_snap.status, PlaybackStatus::Playing);
+    assert!(first_snap.can_pause && first_snap.can_play);
+    assert_eq!(first_snap.pid, own_pid);
+
+    let second_snap = snap_of("org.mpris.MediaPlayer2.second");
+    assert_eq!(second_snap.status, PlaybackStatus::Paused);
+    assert_eq!(second_snap.pid, own_pid);
+
+    let stopped_snap = snap_of("org.mpris.MediaPlayer2.stopped");
+    assert_eq!(stopped_snap.status, PlaybackStatus::Stopped);
+    assert!(!stopped_snap.can_pause && !stopped_snap.can_play);
+
+    assert!(players.pause_player("org.mpris.MediaPlayer2.first"));
+    assert!(!players.pause_player("org.mpris.MediaPlayer2.stopped"));
+    assert!(!players.pause_player("org.mpris.MediaPlayer2.missing"));
+    wait(running, "Pause delivered to first", || {
+        !first.calls_to("Pause").is_empty()
+    });
+    idle(running);
+    assert_eq!(first.calls_to("PlayPause").len(), 0);
+    assert_eq!(second.calls_to("Pause").len(), 0);
+    assert_eq!(second.calls_to("PlayPause").len(), 0);
+
+    assert!(players.play_player("org.mpris.MediaPlayer2.first"));
+    wait(running, "Play delivered to first", || {
+        !first.calls_to("Play").is_empty()
+    });
+    idle(running);
+    assert_eq!(second.calls_to("Play").len(), 0);
+
+    players.call("Stop");
+    wait(running, "Stop delivered to front player", || {
+        !first.calls_to("Stop").is_empty()
+    });
+
+    drop(stopped);
+    drop(second);
+    drop(first);
+    wait(running, "snapshot test players gone", || {
+        players.snapshots().is_empty()
+    });
 }
 
 fn resets_vanished_choice(running: &mut Loop, bus: &Bus, players: &Players) {

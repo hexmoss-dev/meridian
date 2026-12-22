@@ -72,9 +72,17 @@ types in your layout.
 
 ## Media keys
 
-The volume, microphone mute, brightness, play and pause, next and previous keys
-do what they say. With Louder Than 100% turned on in Settings > Sound, the
+The volume, microphone mute, brightness, and media keys work both unlocked and
+on the lock screen. With Louder Than 100% turned on in Settings > Sound, the
 volume keys go up to 150%.
+
+| Key | Action | Does |
+| --- | --- | --- |
+| `XF86AudioPlay` | `play-pause` | Toggle playback |
+| `XF86AudioPause` | `media-pause` | Pause playback without resuming |
+| `XF86AudioStop` | `media-stop` | Stop playback |
+| `XF86AudioNext` | `next-track` | Next track |
+| `XF86AudioPrev` | `previous-track` | Previous track |
 
 ## The pointer
 

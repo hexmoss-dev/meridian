@@ -4,6 +4,7 @@
 
 mod audio;
 mod brightness;
+mod call_focus;
 mod ddc;
 mod external;
 mod levels;

@@ -7,10 +7,18 @@
 //! the device, otherwise on the node itself, and on a cubic scale, so that
 //! the middle of a slider sounds half as loud.
 
+mod call;
+
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     rc::{Rc, Weak},
+};
+
+pub use self::call::{CallClient, CallSnapshot};
+use self::call::{
+    call_clients_in, hfp_devices_with_recording, is_audio_input, is_bluez_headset_profile_name,
+    is_bluez_internal_capture, update_preexisting_hfp_in,
 };
 
 use meridian_pipewire::{Profile, object_of, property, readable, with_pod};
@@ -202,6 +210,10 @@ impl Mixer {
 
     pub fn watched(&self) -> Watched {
         self.graph.borrow().watched()
+    }
+
+    pub fn call_snapshot(&self) -> CallSnapshot {
+        self.graph.borrow_mut().call_snapshot()
     }
 
     /// The connection, for streams of the daemon's own.
@@ -670,12 +682,26 @@ impl DeviceParams {
 struct DeviceEntry {
     proxy: Device,
     _listener: DeviceListener,
+    device_api: Option<String>,
     params: DeviceParams,
 }
 
 impl DeviceEntry {
     fn profiles(&self) -> Profiles {
         offered(&self.params.profiles, self.params.profile)
+    }
+
+    fn active_profile_name(&self) -> Option<&str> {
+        let current = self.params.profile?;
+        self.params
+            .profiles
+            .iter()
+            .find(|profile| profile.index == current)
+            .map(|profile| profile.name.as_str())
+    }
+
+    fn is_bluez_headset_profile(&self) -> bool {
+        is_bluez_headset_profile_name(self.device_api.as_deref(), self.active_profile_name())
     }
 }
 
@@ -718,6 +744,8 @@ struct Graph {
     default_sink: Option<String>,
     default_source: Option<String>,
     targets: HashMap<u32, String>,
+    preexisting_hfp: HashSet<u32>,
+    prev_hfp: HashSet<u32>,
     changed: Notice,
 }
 
@@ -741,6 +769,8 @@ impl Graph {
             });
         }
         if removed_device {
+            self.preexisting_hfp.remove(&id);
+            self.prev_hfp.remove(&id);
             self.pending_syncs.retain(
                 |(_, sync)| !matches!(sync, PendingSync::DeviceEnum(device, ..) if *device == id),
             );
@@ -1054,6 +1084,71 @@ impl Graph {
         }
     }
 
+    fn call_snapshot(&mut self) -> CallSnapshot {
+        let links: Vec<(u32, u32)> = self.links.values().copied().collect();
+        let mut bluez_devices: Vec<u32> = self
+            .devices
+            .iter()
+            .filter_map(|(&id, device)| {
+                (device.device_api.as_deref() == Some("bluez5")).then_some(id)
+            })
+            .collect();
+        bluez_devices.sort_unstable();
+
+        let hfp_now: HashSet<u32> = self
+            .devices
+            .iter()
+            .filter_map(|(&id, device)| device.is_bluez_headset_profile().then_some(id))
+            .collect();
+        let mut bluez_hfp_devices: Vec<u32> = hfp_now.iter().copied().collect();
+        bluez_hfp_devices.sort_unstable();
+
+        let node_list: Vec<(u32, bool)> = self.nodes.keys().map(|&id| (id, self.own(id))).collect();
+        let lookup_node = |id: u32| {
+            self.nodes
+                .get(&id)
+                .map(|entry| (&entry.facts, entry.running))
+        };
+        let devices_with_recording =
+            hfp_devices_with_recording(&node_list, &links, &lookup_node, &hfp_now);
+        update_preexisting_hfp_in(
+            &mut self.prev_hfp,
+            &mut self.preexisting_hfp,
+            &hfp_now,
+            &devices_with_recording,
+        );
+
+        let call_clients = call_clients_in(
+            &node_list,
+            &links,
+            &lookup_node,
+            |client_id| {
+                self.clients.get(&client_id).map(|client| {
+                    (
+                        client.pid,
+                        client.sandboxed.as_deref(),
+                        client.app_id.as_deref(),
+                    )
+                })
+            },
+            &hfp_now,
+            &self.preexisting_hfp,
+        );
+
+        let default_sink = self.default_node(SINK);
+        let default_output_device = default_sink
+            .and_then(|id| self.nodes.get(&id))
+            .and_then(|node| node.facts.device);
+
+        CallSnapshot {
+            call_clients,
+            bluez_hfp_devices,
+            bluez_devices,
+            default_output_device,
+            default_output_ready: default_sink.is_some(),
+        }
+    }
+
     fn set_volume(&mut self, id: u32, level: Option<f64>, muted: Option<bool>, save: bool) {
         let current_muted = self.effective_volume(id).is_some_and(|volume| volume.muted);
         let next_muted = resolve_volume_mute(level, muted, current_muted);
@@ -1176,15 +1271,6 @@ fn resolve_volume_mute(
     }
 }
 
-fn is_bluez_internal_capture(facts: &NodeFacts) -> bool {
-    facts.media_class == "Stream/Input/Audio/Internal"
-        && (facts.bluez5_loopback
-            || facts
-                .name
-                .as_deref()
-                .is_some_and(|name| name.starts_with("bluez_capture_internal.")))
-}
-
 fn channels_differ(current: &[f32], next: &[f32]) -> bool {
     current.len() != next.len()
         || current
@@ -1205,10 +1291,6 @@ fn send_route_props(device: &Device, route: &Route, props: Object, save: bool) {
         ],
     };
     with_pod(route, |pod| device.set_param(ParamType::Route, 0, pod));
-}
-
-fn is_audio_input(media_class: &str) -> bool {
-    media_class.starts_with(SOURCE) || media_class.starts_with(DUPLEX)
 }
 
 fn is_event_role(role: Option<&str>) -> bool {
@@ -1374,6 +1456,7 @@ fn adopt(graph: &Rc<RefCell<Graph>>, registry: &RegistryRc, global: &GlobalObjec
                 DeviceEntry {
                     proxy,
                     _listener: listener,
+                    device_api: prop(props, "device.api").map(str::to_owned),
                     params: DeviceParams::default(),
                 },
             );
@@ -1522,13 +1605,27 @@ fn follow_device(proxy: &Device, id: u32, graph: Weak<RefCell<Graph>>) -> Device
     proxy
         .add_listener_local()
         .info(move |info| {
-            if !info.change_mask().contains(DeviceChangeMask::PARAMS) {
+            let mask = info.change_mask();
+            if !mask.contains(DeviceChangeMask::PARAMS) && !mask.contains(DeviceChangeMask::PROPS) {
                 return;
             }
             let Some(graph) = informed.upgrade() else {
                 return;
             };
             let mut graph = graph.borrow_mut();
+            let graph = &mut *graph;
+            if mask.contains(DeviceChangeMask::PROPS)
+                && let Some(device) = graph.devices.get_mut(&id)
+            {
+                let api = prop(info.props(), "device.api").map(str::to_owned);
+                if device.device_api != api {
+                    device.device_api = api;
+                    graph.changed.post();
+                }
+            }
+            if !mask.contains(DeviceChangeMask::PARAMS) {
+                return;
+            }
             let Some(device) = graph.devices.get(&id) else {
                 return;
             };
@@ -1544,7 +1641,6 @@ fn follow_device(proxy: &Device, id: u32, graph: Weak<RefCell<Graph>>) -> Device
                     }
                 }
             }
-            let graph = &mut *graph;
             if (enum_routes || enum_profiles)
                 && let Some(core) = graph.core.clone()
                 && let Ok(sync) = core.sync(0)
