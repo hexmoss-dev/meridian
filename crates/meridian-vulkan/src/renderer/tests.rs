@@ -1,0 +1,513 @@
+use std::{
+    cell::Cell,
+    rc::Rc,
+    sync::{Arc, Weak},
+};
+
+use super::{Device, Released, Renderer};
+use crate::Priority;
+
+const ABGR: u32 = u32::from_le_bytes(*b"AB24");
+
+struct DropProbe {
+    device: Weak<Device>,
+    released: Weak<Released>,
+    seen: Rc<Cell<Option<(usize, usize)>>>,
+}
+
+impl Drop for DropProbe {
+    fn drop(&mut self) {
+        self.seen.set(Some((
+            self.device.strong_count(),
+            self.released.strong_count(),
+        )));
+    }
+}
+
+fn drop_counts(device: &Arc<Device>, submit: bool) -> (usize, usize, usize) {
+    let seen = Rc::new(Cell::new(None));
+    let mut renderer = Renderer::new(device).expect("a renderer");
+    let released = Arc::clone(&renderer.released);
+    let target = renderer
+        .create_texture(ABGR, (8, 8), "drop-order")
+        .expect("a target");
+    let mut frame = renderer.frame(&target, (8, 8)).expect("a frame");
+    frame.solid(
+        [[1.0, 0.0], [0.0, 1.0], [0.0, 0.0]],
+        &[[0.0, 0.0, 8.0, 8.0]],
+        [1.0; 4],
+        false,
+    );
+    frame.keep(DropProbe {
+        device: Arc::downgrade(device),
+        released: Arc::downgrade(&released),
+        seen: Rc::clone(&seen),
+    });
+    if submit {
+        frame.finish().expect("frame submitted");
+        renderer.flush().expect("frame flushed");
+    } else {
+        frame.record().expect("frame recorded");
+    }
+    let before = Arc::strong_count(device);
+    drop(renderer);
+    let (device_count, released_count) = seen.get().expect("probe dropped");
+    (before, device_count, released_count)
+}
+
+#[test]
+fn renderer_drops_open_and_runs_before_pipelines_and_released() {
+    let _lock = crate::device::test_lock();
+    let device = Device::open(None, Priority::Normal, true).expect("a Vulkan device");
+    for (label, submit) in [("runs", true), ("open", false)] {
+        let (before, device_count, released_count) = drop_counts(&device, submit);
+        assert!(
+            released_count >= 2,
+            "renderer.released dropped before renderer.{label} (strong_count={released_count})"
+        );
+        assert!(
+            device_count >= before - 1,
+            "pipelines/device dropped before renderer.{label} ({device_count} vs before {before})"
+        );
+    }
+}
+
+#[test]
+fn ycbcr_conversion_outlives_pipelines_while_held() {
+    let _lock = crate::device::test_lock();
+    let device = Device::open(None, Priority::Normal, true).expect("a Vulkan device");
+    if !device.ycbcr {
+        return;
+    }
+    let renderer = Renderer::new(&device).expect("a renderer");
+    let ycbcr = crate::image::Ycbcr {
+        format: ash::vk::Format::G8_B8R8_2PLANE_420_UNORM,
+        encoding: crate::Encoding::default(),
+        linear: false,
+        midpoint: false,
+    };
+    let conversion = renderer
+        .pipelines
+        .conversion(ycbcr)
+        .expect("a YCbCr conversion");
+    let weak = Arc::downgrade(&conversion);
+    drop(renderer);
+    assert!(
+        weak.upgrade().is_some(),
+        "conversion must stay alive while held outside Pipelines"
+    );
+    drop(conversion);
+    assert!(
+        weak.upgrade().is_none(),
+        "conversion must drop once the last reference is released"
+    );
+    assert_eq!(device.validation_errors(), 0);
+}
+
+#[test]
+fn abandon_rolls_back_own_layouts_and_resets_command_buffer() {
+    let _lock = crate::device::test_lock();
+    let device = Device::open(None, Priority::Normal, true).expect("a Vulkan device");
+    let mut renderer = Renderer::new(&device).expect("a renderer");
+    let target = renderer
+        .create_texture(ABGR, (8, 8), "abandon-target")
+        .expect("a target");
+
+    let mut frame = renderer.frame(&target, (8, 8)).expect("a frame");
+    frame.solid(
+        [[1.0, 0.0], [0.0, 1.0], [0.0, 0.0]],
+        &[[0.0, 0.0, 8.0, 8.0]],
+        [1.0, 0.0, 0.0, 1.0],
+        false,
+    );
+    frame.record().expect("frame recorded");
+
+    let super::Storage::Own(image) = &target.0.storage else {
+        panic!("expected owned image");
+    };
+    assert_eq!(
+        image.layout.get(),
+        ash::vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
+    );
+
+    let recording = renderer.open.take().expect("open recording");
+    renderer.abandon(recording);
+    assert_eq!(image.layout.get(), ash::vk::ImageLayout::UNDEFINED);
+
+    let mut next = renderer.frame(&target, (8, 8)).expect("next frame");
+    next.solid(
+        [[1.0, 0.0], [0.0, 1.0], [0.0, 0.0]],
+        &[[0.0, 0.0, 8.0, 8.0]],
+        [0.0, 0.0, 1.0, 1.0],
+        false,
+    );
+    next.finish().expect("next frame finished");
+    renderer.flush().expect("flushed cleanly");
+    assert_eq!(device.validation_errors(), 0);
+}
+
+fn shared_texture_with_fd(renderer: &mut Renderer, flags: rustix::fs::OFlags) -> super::Texture {
+    // SAFETY: no texture is reused.
+    let (mut shared, _exported) = unsafe {
+        renderer
+            .export_dmabuf(ABGR, (8, 8), &[super::LINEAR], None)
+            .expect("exported dmabuf")
+    };
+    let fd = rustix::fs::open("/dev/null", flags, rustix::fs::Mode::empty()).expect("open fd");
+    let super::Storage::Shared { image } =
+        &mut Arc::get_mut(&mut shared.0).expect("unique texture").storage
+    else {
+        panic!("expected shared storage");
+    };
+    image.files = vec![fd];
+    shared
+}
+
+#[test]
+fn transient_export_sync_file_error_keeps_implicit_sync_enabled() {
+    let Some(device) = crate::commands::open_gpu_device() else {
+        return;
+    };
+    let mut renderer = Renderer::new(&device).expect("a renderer");
+    assert!(renderer.implicit_sync);
+
+    let shared_bad = shared_texture_with_fd(
+        &mut renderer,
+        rustix::fs::OFlags::PATH | rustix::fs::OFlags::CLOEXEC,
+    );
+    let mut recording = renderer.begin().expect("begin");
+    recording.shared.push((shared_bad, super::Access::Read));
+    let ended = renderer.submit(recording, false).expect("submit");
+    assert!(
+        renderer.implicit_sync,
+        "EBADF on a single fd must not permanently disable implicit_sync"
+    );
+    ended.wait(None).expect("wait");
+
+    let shared_enotty = shared_texture_with_fd(
+        &mut renderer,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC,
+    );
+    let mut recording = renderer.begin().expect("begin");
+    recording.shared.push((shared_enotty, super::Access::Read));
+    let ended = renderer.submit(recording, false).expect("submit");
+    assert!(!renderer.implicit_sync, "ENOTTY must disable implicit_sync");
+    ended.wait(None).expect("wait");
+    drop(renderer);
+    assert_eq!(device.validation_errors(), 0);
+}
+
+#[test]
+fn failed_export_retires_signaled_done_semaphore() {
+    let _lock = crate::device::test_lock();
+    let device = Device::open(None, Priority::Normal, true).expect("a Vulkan device");
+    let mut renderer = Renderer::new(&device).expect("a renderer");
+    let recording = renderer.begin().expect("begin");
+    let slot = recording.run;
+    let before = renderer.runs[slot]
+        .done
+        .as_ref()
+        .expect("done semaphore")
+        .semaphore;
+    let signal = [renderer.runs[slot]
+        .done
+        .as_ref()
+        .expect("done semaphore")
+        .wait_info(ash::vk::PipelineStageFlags2::ALL_COMMANDS)];
+    renderer.runs[slot]
+        .commands
+        .submit(&[], &signal)
+        .expect("submit");
+    let failed = renderer.runs[slot].finish_export(
+        &device,
+        Err(crate::VulkanError::Call(
+            "handing out a sync file",
+            ash::vk::Result::ERROR_TOO_MANY_OBJECTS,
+        )),
+    );
+    assert!(failed.is_err());
+    let after = renderer.runs[slot]
+        .done
+        .as_ref()
+        .expect("replacement done semaphore")
+        .semaphore;
+    assert_ne!(
+        after, before,
+        "failed export must retire the signaled done semaphore"
+    );
+    renderer.runs[slot].commands.wait(None).expect("first wait");
+
+    let reused = renderer.begin().expect("reused begin");
+    assert_eq!(reused.run, slot);
+    let ended = renderer.submit(reused, true).expect("reused submit");
+    ended.wait(None).expect("reused wait");
+    drop(renderer);
+    assert_eq!(device.validation_errors(), 0);
+}
+
+#[test]
+fn implicit_sync_unsupported_error_classification() {
+    use rustix::io::Errno;
+
+    assert!(super::is_implicit_sync_unsupported(&Errno::NOTTY.into()));
+    assert!(super::is_implicit_sync_unsupported(
+        &Errno::OPNOTSUPP.into()
+    ));
+    assert!(!super::is_implicit_sync_unsupported(&Errno::MFILE.into()));
+    assert!(!super::is_implicit_sync_unsupported(&Errno::NOMEM.into()));
+    assert!(!super::is_implicit_sync_unsupported(&Errno::BADF.into()));
+}
+
+#[test]
+fn flush_idle_drains_released_dmabufs_without_another_frame() {
+    use std::{io::Read, os::fd::OwnedFd, os::unix::net::UnixStream, time::Duration};
+
+    let _lock = crate::device::test_lock();
+    let device = Device::open(None, Priority::Normal, true).expect("a Vulkan device");
+    let mut renderer = Renderer::new(&device).expect("a renderer");
+    assert!(!renderer.has_released());
+
+    let target = renderer
+        .create_texture(ABGR, (8, 8), "idle-drain")
+        .expect("a target");
+    let mut frame = renderer.frame(&target, (8, 8)).expect("a frame");
+    frame.solid(
+        [[1.0, 0.0], [0.0, 1.0], [0.0, 0.0]],
+        &[[0.0, 0.0, 8.0, 8.0]],
+        [1.0; 4],
+        false,
+    );
+    let ended = frame.finish().expect("frame submitted");
+
+    let mut readers = Vec::new();
+    for _ in 0..4 {
+        let (reader, writer) = UnixStream::pair().expect("socket pair");
+        reader
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("read timeout");
+        readers.push(reader);
+        drop(crate::image::test_released_placeholder(
+            &device,
+            &renderer.released,
+            OwnedFd::from(writer),
+        ));
+    }
+
+    renderer.flush().expect("active flush");
+    assert!(renderer.has_released());
+
+    ended.wait(None).expect("frame finished");
+    renderer.flush_idle();
+    assert!(!renderer.has_released());
+    assert!(!renderer.running());
+
+    for mut reader in readers {
+        let mut buf = [0u8; 1];
+        assert_eq!(reader.read(&mut buf).expect("read eof"), 0);
+    }
+    drop(renderer);
+    assert_eq!(device.validation_errors(), 0);
+}
+
+#[test]
+fn own_render_and_sample_barriers_use_narrow_stages_and_skip_redundant_reads() {
+    use ash::vk;
+
+    let _lock = crate::device::test_lock();
+    let device = Device::open(None, Priority::Normal, true).expect("a Vulkan device");
+    let mut renderer = Renderer::new(&device).expect("a renderer");
+    let texture = renderer
+        .create_texture(ABGR, (16, 16), "narrow-barrier")
+        .expect("a texture");
+    let mut recording = renderer.begin().expect("recording");
+
+    let to_target = super::before(&mut recording, &texture, super::Use::Target)
+        .expect("undefined -> target barrier");
+    assert_eq!(to_target.old_layout, vk::ImageLayout::UNDEFINED);
+    assert_eq!(
+        to_target.new_layout,
+        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
+    );
+    assert_eq!(to_target.src_stage_mask, vk::PipelineStageFlags2::NONE);
+    assert_eq!(to_target.src_access_mask, vk::AccessFlags2::NONE);
+    assert_eq!(
+        to_target.dst_stage_mask,
+        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
+    );
+    assert_eq!(
+        to_target.dst_access_mask,
+        vk::AccessFlags2::COLOR_ATTACHMENT_READ | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE
+    );
+
+    let to_sampled = super::before(&mut recording, &texture, super::Use::Sampled)
+        .expect("target -> sampled barrier");
+    assert_eq!(
+        to_sampled.old_layout,
+        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
+    );
+    assert_eq!(
+        to_sampled.new_layout,
+        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
+    );
+    assert_eq!(
+        to_sampled.src_stage_mask,
+        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
+    );
+    assert_eq!(
+        to_sampled.src_access_mask,
+        vk::AccessFlags2::COLOR_ATTACHMENT_WRITE
+    );
+    assert_eq!(
+        to_sampled.dst_stage_mask,
+        vk::PipelineStageFlags2::FRAGMENT_SHADER
+    );
+    assert_eq!(
+        to_sampled.dst_access_mask,
+        vk::AccessFlags2::SHADER_SAMPLED_READ
+    );
+
+    assert!(
+        super::before(&mut recording, &texture, super::Use::Sampled).is_none(),
+        "Sampled -> Sampled must not emit a redundant barrier"
+    );
+
+    let war_target = super::before(&mut recording, &texture, super::Use::Target)
+        .expect("sampled -> target barrier");
+    assert_eq!(
+        war_target.old_layout,
+        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
+    );
+    assert_eq!(
+        war_target.src_stage_mask,
+        vk::PipelineStageFlags2::FRAGMENT_SHADER
+    );
+    assert_eq!(war_target.src_access_mask, vk::AccessFlags2::NONE);
+
+    let _ = super::before(&mut recording, &texture, super::Use::Sampled);
+    let discard = super::before(&mut recording, &texture, super::Use::TargetDiscard)
+        .expect("sampled -> target discard barrier");
+    assert_eq!(discard.old_layout, vk::ImageLayout::UNDEFINED);
+    assert_eq!(
+        discard.src_stage_mask,
+        vk::PipelineStageFlags2::FRAGMENT_SHADER
+    );
+    assert_eq!(discard.src_access_mask, vk::AccessFlags2::NONE);
+    assert_eq!(
+        discard.dst_access_mask,
+        vk::AccessFlags2::COLOR_ATTACHMENT_WRITE
+    );
+
+    renderer.abandon(recording);
+    let super::Storage::Own(image) = &texture.0.storage else {
+        panic!("expected owned image");
+    };
+    assert_eq!(image.layout.state(), super::ImageState::Undefined);
+    drop(renderer);
+    assert_eq!(device.validation_errors(), 0);
+}
+
+#[test]
+fn own_transfer_barriers_use_narrow_stages_and_skip_redundant_reads() {
+    use ash::vk;
+
+    let _lock = crate::device::test_lock();
+    let device = Device::open(None, Priority::Normal, true).expect("a Vulkan device");
+    let mut renderer = Renderer::new(&device).expect("a renderer");
+    let texture = renderer
+        .create_texture(ABGR, (16, 16), "narrow-transfer")
+        .expect("a texture");
+    let mut recording = renderer.begin().expect("recording");
+
+    let _ = super::before(&mut recording, &texture, super::Use::Target);
+    let to_src = super::before(&mut recording, &texture, super::Use::CopySource)
+        .expect("target -> copy source barrier");
+    assert_eq!(
+        to_src.src_stage_mask,
+        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
+    );
+    assert_eq!(
+        to_src.src_access_mask,
+        vk::AccessFlags2::COLOR_ATTACHMENT_WRITE
+    );
+    assert_eq!(to_src.dst_stage_mask, vk::PipelineStageFlags2::ALL_TRANSFER);
+    assert_eq!(to_src.dst_access_mask, vk::AccessFlags2::TRANSFER_READ);
+    assert!(
+        super::before(&mut recording, &texture, super::Use::CopySource).is_none(),
+        "CopySource -> CopySource must not emit a redundant barrier"
+    );
+
+    let to_dst = super::before(&mut recording, &texture, super::Use::CopyTarget)
+        .expect("copy source -> copy target barrier");
+    assert_eq!(to_dst.src_stage_mask, vk::PipelineStageFlags2::ALL_TRANSFER);
+    assert_eq!(to_dst.src_access_mask, vk::AccessFlags2::NONE);
+    assert_eq!(to_dst.dst_access_mask, vk::AccessFlags2::TRANSFER_WRITE);
+
+    let dst_waw = super::before(&mut recording, &texture, super::Use::CopyTarget)
+        .expect("copy target -> copy target WAW barrier");
+    assert_eq!(dst_waw.src_access_mask, vk::AccessFlags2::TRANSFER_WRITE);
+    assert_eq!(dst_waw.dst_access_mask, vk::AccessFlags2::TRANSFER_WRITE);
+
+    let upload_to_sampled = super::before(&mut recording, &texture, super::Use::Sampled)
+        .expect("copy target -> sampled barrier");
+    assert_eq!(
+        upload_to_sampled.src_stage_mask,
+        vk::PipelineStageFlags2::ALL_TRANSFER
+    );
+    assert_eq!(
+        upload_to_sampled.src_access_mask,
+        vk::AccessFlags2::TRANSFER_WRITE
+    );
+    assert_eq!(
+        upload_to_sampled.dst_stage_mask,
+        vk::PipelineStageFlags2::FRAGMENT_SHADER
+    );
+
+    renderer.abandon(recording);
+    drop(renderer);
+    assert_eq!(device.validation_errors(), 0);
+}
+
+#[test]
+fn shared_dmabuf_always_emits_acquire_and_release_barriers() {
+    use std::{os::fd::OwnedFd, os::unix::net::UnixStream};
+
+    use ash::vk;
+
+    let _lock = crate::device::test_lock();
+    let device = Device::open(None, Priority::Normal, true).expect("a Vulkan device");
+    let mut renderer = Renderer::new(&device).expect("a renderer");
+    let (_reader, writer) = UnixStream::pair().expect("socket pair");
+    let image =
+        crate::image::test_released_placeholder(&device, &renderer.released, OwnedFd::from(writer));
+    let shared = super::Texture(Arc::new(super::TextureInner {
+        counted: renderer.held.count("shared test", 0),
+        storage: super::Storage::Shared { image },
+        y_inverted: false,
+    }));
+    let mut recording = renderer.begin().expect("recording");
+
+    let first =
+        super::before(&mut recording, &shared, super::Use::Sampled).expect("first shared acquire");
+    assert_eq!(first.src_stage_mask, vk::PipelineStageFlags2::ALL_COMMANDS);
+    assert_eq!(
+        first.dst_stage_mask,
+        vk::PipelineStageFlags2::FRAGMENT_SHADER
+    );
+    assert_eq!(first.old_layout, vk::ImageLayout::GENERAL);
+    assert_eq!(first.src_queue_family_index, vk::QUEUE_FAMILY_FOREIGN_EXT);
+
+    let second = super::before(&mut recording, &shared, super::Use::Sampled)
+        .expect("subsequent shared acquire must not be skipped");
+    assert_eq!(second.old_layout, vk::ImageLayout::GENERAL);
+    assert_eq!(second.src_queue_family_index, vk::QUEUE_FAMILY_FOREIGN_EXT);
+
+    let release = super::after(&shared, super::Use::Sampled).expect("shared release");
+    assert_eq!(release.new_layout, vk::ImageLayout::GENERAL);
+    assert_eq!(release.dst_queue_family_index, vk::QUEUE_FAMILY_FOREIGN_EXT);
+
+    renderer.abandon(recording);
+    drop(shared);
+    renderer.flush_idle();
+    drop(renderer);
+    assert_eq!(device.validation_errors(), 0);
+}
