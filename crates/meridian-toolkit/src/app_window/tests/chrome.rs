@@ -4245,3 +4245,191 @@ fn escape_in_narrow_sidebar_drawer_clears_search_first_then_dismisses() {
         );
     }
 }
+
+#[test]
+fn scrolled_header_band_tints_from_page_background_and_adapts_hairline() {
+    use meridian_style::{Choices, Scheme, Style};
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let run = noop_run();
+    let mut win = AppWindow::on_run(None, About::default(), &run);
+    win.update(AppWindowMessage::Sized(700.0, 600.0));
+
+    let draw_with = |win: &AppWindow, style: &Style, bg: [f32; 4]| {
+        let surface = win.managed_window(
+            Key::of("custom-bg-header"),
+            WindowOptions::default(),
+            Body::page(
+                Page::scrolled(empty::<()>().min_size(0.0, 1400.0))
+                    .title("Terminal")
+                    .background(bg),
+            ),
+            Rc::clone(&run),
+            Rc::new(|| {}),
+            style.corner_scale,
+        );
+        crate::draw::drawn_in_style(surface.into_root(), style, 700.0, 600.0)
+    };
+
+    let light_glass = Style::new(Choices {
+        scheme: Scheme::Light,
+        app: true,
+        glass: true,
+        glass_apps: true,
+        glass_apps_clarity: 0.25,
+        ..Choices::default()
+    });
+    let dark_bg = [0.1, 0.11, 0.13, 1.0];
+    let _ = draw_with(&win, &light_glass, dark_bg);
+    assert!(win.update_changed(AppWindowMessage::PageScrolled("Terminal".to_owned(), true)));
+
+    let root_glass = draw_with(&win, &light_glass, dark_bg);
+    let (band, _, _) = find_key(&root_glass, Key::of("scrolled-header-band")).expect("header band");
+    assert!(band.look.glass.is_some());
+    let expected_fill = meridian_style::alpha(dark_bg, light_glass.app_header_glass().fill[3]);
+    assert_eq!(band.look.fill, Some(expected_fill.into()));
+
+    let (hairline, _, _) = find_key(band, Key::of("header-hairline")).expect("header hairline");
+    let expected_ink =
+        crate::window_buttons::contrast_ink_on(dark_bg, &light_glass).expect("contrasting ink");
+    let expected_rim = meridian_style::alpha(expected_ink, meridian_style::LINE);
+    assert_eq!(hairline.look.fill, Some(expected_rim.into()));
+
+    let translucent_dark = [0.1, 0.11, 0.13, 0.8];
+    let root_translucent = draw_with(&win, &light_glass, translucent_dark);
+    let (band_translucent, _, _) =
+        find_key(&root_translucent, Key::of("scrolled-header-band")).expect("translucent band");
+    let expected_translucent =
+        meridian_style::alpha(translucent_dark, light_glass.app_header_glass().fill[3]);
+    assert_eq!(
+        band_translucent.look.fill,
+        Some(expected_translucent.into())
+    );
+
+    let light_solid = Style::new(Choices {
+        scheme: Scheme::Light,
+        app: true,
+        glass: true,
+        glass_apps: false,
+        ..Choices::default()
+    });
+    let root_solid = draw_with(&win, &light_solid, translucent_dark);
+    let (band_solid, _, _) =
+        find_key(&root_solid, Key::of("scrolled-header-band")).expect("solid band");
+    assert!(band_solid.look.glass.is_none());
+    assert_eq!(band_solid.look.fill, Some(translucent_dark.into()));
+
+    let dark_glass = Style::new(Choices {
+        scheme: Scheme::Dark,
+        app: true,
+        glass: true,
+        glass_apps: true,
+        ..Choices::default()
+    });
+    let root_same_polarity = draw_with(&win, &dark_glass, dark_bg);
+    let (band_dark, _, _) =
+        find_key(&root_same_polarity, Key::of("scrolled-header-band")).expect("dark band");
+    let (hairline_dark, _, _) =
+        find_key(band_dark, Key::of("header-hairline")).expect("dark hairline");
+    assert_eq!(hairline_dark.look.fill, Some(dark_glass.sidebar.rim.into()));
+}
+
+#[test]
+fn under_toolbar_toolbar_hidden_collapses_pinned_and_sticky_clearance() {
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let win = AppWindow::on_run(None, About::default(), &noop_run());
+
+    let build = |hidden: bool| {
+        let page = Page::new(empty::<()>().expand().key("content"))
+            .under_toolbar()
+            .toolbar_hidden(hidden)
+            .pinned(empty().min_size(0.0, 40.0).key("pinned"))
+            .sticky_overlay(empty().min_size(0.0, 24.0).key("sticky"));
+        let surface = win.managed_window(
+            Key::of("under-hidden"),
+            WindowOptions::default(),
+            Body::page(page),
+            noop_run(),
+            Rc::new(|| {}),
+            1.0,
+        );
+        drawn(surface.into_root(), 800.0, 600.0)
+    };
+
+    let hidden_root = build(true);
+    let (_, _, pinned_y) = find_key(&hidden_root, Key::of("pinned")).expect("hidden pinned");
+    let (_, _, sticky_y) = find_key(&hidden_root, Key::of("sticky")).expect("hidden sticky");
+    assert!(
+        pinned_y.abs() < 0.5,
+        "under_toolbar with toolbar_hidden(true) must place pinned at y=0, got {pinned_y}"
+    );
+    assert!(
+        sticky_y.abs() < 0.5,
+        "under_toolbar with toolbar_hidden(true) must place sticky_overlay at y=0, got {sticky_y}"
+    );
+
+    let shown_root = build(false);
+    let expected_top = toolbar_height(1.0);
+    let (_, _, shown_pinned_y) = find_key(&shown_root, Key::of("pinned")).expect("shown pinned");
+    let (_, _, shown_sticky_y) = find_key(&shown_root, Key::of("sticky")).expect("shown sticky");
+    assert!(
+        (shown_pinned_y - expected_top).abs() < 0.5,
+        "visible toolbar must keep pinned below toolbar: {shown_pinned_y}"
+    );
+    assert!(
+        (shown_sticky_y - expected_top).abs() < 0.5,
+        "visible toolbar must keep sticky_overlay below toolbar: {shown_sticky_y}"
+    );
+}
+
+#[test]
+fn under_toolbar_scrolled_past_top_drives_header_band_and_survives_map() {
+    use meridian_style::{Choices, Style};
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let run = noop_run();
+    let mut win = AppWindow::on_run(None, About::default(), &run);
+    win.update(AppWindowMessage::Sized(700.0, 600.0));
+    let style = Style::new(Choices {
+        app: true,
+        glass: true,
+        glass_apps: true,
+        ..Choices::default()
+    });
+
+    let draw_override = |win: &AppWindow, past_top: bool| {
+        let page = Page::new(empty::<u8>().expand())
+            .under_toolbar()
+            .title("Terminal")
+            .scrolled_past_top(past_top)
+            .map(|_| ());
+        let surface = win.managed_window(
+            Key::of("under-toolbar-override"),
+            WindowOptions::default(),
+            Body::page(page),
+            Rc::clone(&run),
+            Rc::new(|| {}),
+            style.corner_scale,
+        );
+        crate::draw::drawn_in_style(surface.into_root(), &style, 700.0, 600.0)
+    };
+
+    let at_top = draw_override(&win, false);
+    assert!(
+        find_key(&at_top, Key::of("scrolled-header-band")).is_none(),
+        "scrolled_past_top(false) must keep header band unmounted"
+    );
+
+    let past_top = draw_override(&win, true);
+    let (band, _, _) = find_key(&past_top, Key::of("scrolled-header-band"))
+        .expect("scrolled_past_top(true) must mount header band without a Scroll child");
+    assert!(band.look.glass.is_some());
+
+    // Explicit false overrides any recorded PageScrolled state.
+    assert!(win.update_changed(AppWindowMessage::PageScrolled("Terminal".to_owned(), true)));
+    let suppressed = draw_override(&win, false);
+    assert!(
+        find_key(&suppressed, Key::of("scrolled-header-band")).is_none(),
+        "scrolled_past_top(false) must override stored PageScrolled(true)"
+    );
+}

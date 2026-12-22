@@ -20,6 +20,7 @@ pub struct Page<M> {
     pub(super) content: View<M>,
     pub(super) scrolled: bool,
     pub(super) under_toolbar: bool,
+    pub(super) scrolled_past_top: Option<bool>,
     pub(super) toolbar_hidden: Option<bool>,
     pub(super) title: Option<String>,
     pub(super) subtitle: Option<String>,
@@ -54,6 +55,7 @@ impl<M> Page<M> {
             content: content.into(),
             scrolled: false,
             under_toolbar: false,
+            scrolled_past_top: None,
             toolbar_hidden: None,
             title: None,
             subtitle: None,
@@ -100,6 +102,14 @@ impl<M> Page<M> {
     /// backing so they stay legible over variable-luminance content.
     pub fn under_toolbar(mut self) -> Self {
         self.under_toolbar = true;
+        self
+    }
+
+    /// Explicitly tells the toolbar whether content has scrolled past the top
+    /// behind it, driving the docked scrolled header band for custom-rendered
+    /// [`Page::under_toolbar`] surfaces without a toolkit [`crate::Scroll`].
+    pub fn scrolled_past_top(mut self, past_top: bool) -> Self {
+        self.scrolled_past_top = Some(past_top);
         self
     }
 
@@ -291,6 +301,7 @@ impl<M: 'static> Page<M> {
             key: self.key,
             scrolled: self.scrolled,
             under_toolbar: self.under_toolbar,
+            scrolled_past_top: self.scrolled_past_top,
             toolbar_hidden: self.toolbar_hidden,
             background: self.background,
             title: self.title,
