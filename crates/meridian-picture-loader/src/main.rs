@@ -27,7 +27,9 @@ mod shrink;
 use std::{
     io::{self, Read, Write},
     process::ExitCode,
-    sync::Arc,
+    sync::{Arc, Condvar, Mutex, PoisonError},
+    thread::JoinHandle,
+    time::{Duration, Instant},
 };
 
 use resvg::{tiny_skia, usvg};
@@ -53,6 +55,18 @@ const BATCH_MAX_ERROR_BYTES: usize = 512;
 const BATCH_STATUS_OK: u32 = 0;
 const BATCH_STATUS_ERROR: u32 = 1;
 const BATCH_STATUS_UNSUPPORTED: u32 = 2;
+/// Exit status for unknown or invalid CLI flags so callers can distinguish
+/// unsupported options from runtime decode or sandbox errors.
+const EXIT_BAD_ARGUMENT: u8 = 2;
+/// Startup handshake written on stdout in `--batch --ready` mode once the
+/// sandbox is active and the worker is accepting requests.
+const BATCH_READY_MAGIC: [u8; 4] = *b"MBL1";
+/// Default idle lifetime for a `--batch` worker waiting on stdin (30 s,
+/// exceeding the toolkit pool's 15 s TTL so the pool reaps cleanly first).
+const BATCH_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Bounds for `--idle-ms` so batch idle timeouts remain finite and non-zero.
+const MIN_BATCH_IDLE_MS: u64 = 10;
+const MAX_BATCH_IDLE_MS: u64 = 300_000;
 
 /// A picture decoded: straight RGBA, row after row.
 pub struct Picture {
@@ -68,6 +82,8 @@ struct Asked {
     cover: Option<(u32, u32)>,
     frames: bool,
     batch: bool,
+    ready: bool,
+    idle_ms: Option<u64>,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -78,6 +94,8 @@ enum ArgumentError {
     Unknown(String),
     #[error("{argument} takes a number of pixels, not {value}")]
     PixelCount { argument: String, value: String },
+    #[error("--idle-ms takes milliseconds in {min}..={max}, not {value}")]
+    IdleTimeout { value: String, min: u64, max: u64 },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -110,12 +128,19 @@ enum LoaderError {
     Pixmap { width: u32, height: u32 },
 }
 
+fn exit_code_for_error(error: &LoaderError) -> ExitCode {
+    match error {
+        LoaderError::Argument(_) => ExitCode::from(EXIT_BAD_ARGUMENT),
+        _ => ExitCode::FAILURE,
+    }
+}
+
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
-            ExitCode::FAILURE
+            exit_code_for_error(&error)
         }
     }
 }
@@ -123,7 +148,10 @@ fn main() -> ExitCode {
 fn run() -> Result<(), LoaderError> {
     let asked = asked(std::env::args().skip(1))?;
     if asked.batch {
-        return run_batch();
+        let idle_timeout = asked
+            .idle_ms
+            .map_or(BATCH_IDLE_TIMEOUT, Duration::from_millis);
+        return run_batch(asked.ready, idle_timeout);
     }
     sandbox::limit()?;
     let mut data = Vec::new();
@@ -213,15 +241,123 @@ fn read_batch_header(stdin: &mut impl Read, header: &mut [u8; 12]) -> Result<boo
     Ok(true)
 }
 
-fn run_batch() -> Result<(), LoaderError> {
+struct BatchIdleState {
+    idle_since: Option<Instant>,
+    finished: bool,
+}
+
+struct BatchIdleGuard {
+    shared: Arc<(Mutex<BatchIdleState>, Condvar)>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl BatchIdleGuard {
+    fn start(timeout: Duration) -> Self {
+        let shared = Arc::new((
+            Mutex::new(BatchIdleState {
+                idle_since: None,
+                finished: false,
+            }),
+            Condvar::new(),
+        ));
+        let watch = Arc::clone(&shared);
+        // Uses only futex, clock_gettime, and exit_group, all kept by the seccomp filter.
+        let handle = std::thread::spawn(move || {
+            let (lock, condvar) = &*watch;
+            let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            loop {
+                if state.finished {
+                    return;
+                }
+                if let Some(since) = state.idle_since {
+                    match timeout.checked_sub(since.elapsed()) {
+                        Some(remaining) if !remaining.is_zero() => {
+                            state = condvar
+                                .wait_timeout(state, remaining)
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .0;
+                        }
+                        _ => std::process::exit(0),
+                    }
+                } else {
+                    state = condvar.wait(state).unwrap_or_else(PoisonError::into_inner);
+                }
+            }
+        });
+        Self {
+            shared,
+            handle: Some(handle),
+        }
+    }
+
+    fn mark_idle(&self) {
+        let (lock, condvar) = &*self.shared;
+        let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        state.idle_since = Some(Instant::now());
+        condvar.notify_one();
+    }
+
+    fn mark_busy(&self) {
+        let (lock, condvar) = &*self.shared;
+        let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        state.idle_since = None;
+        condvar.notify_one();
+    }
+}
+
+impl Drop for BatchIdleGuard {
+    fn drop(&mut self) {
+        let (lock, condvar) = &*self.shared;
+        {
+            let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            state.finished = true;
+            condvar.notify_one();
+        }
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn run_batch(announce_ready: bool, idle_timeout: Duration) -> Result<(), LoaderError> {
     sandbox::limit()?;
     let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     sandbox::enter()?;
+    if announce_ready {
+        let mut out = io::stdout().lock();
+        out.write_all(&BATCH_READY_MAGIC)
+            .and_then(|()| out.flush())
+            .map_err(LoaderError::Output)?;
+    }
+    let idle_guard = BatchIdleGuard::start(idle_timeout);
     let mut stdin = io::stdin().lock();
-    let mut stdout = io::stdout().lock();
+    run_batch_loop(
+        &mut stdin,
+        |reply| {
+            let mut stdout = io::stdout().lock();
+            write_batch_response(&mut stdout, reply)
+        },
+        threads,
+        Some(&idle_guard),
+    )
+}
+
+fn run_batch_loop<R: Read>(
+    stdin: &mut R,
+    mut respond: impl FnMut(BatchReply) -> Result<(), LoaderError>,
+    threads: usize,
+    idle_guard: Option<&BatchIdleGuard>,
+) -> Result<(), LoaderError> {
     let mut header = [0_u8; 12];
     for _ in 0..BATCH_MAX_JOBS {
-        if !read_batch_header(&mut stdin, &mut header)? {
+        if let Some(guard) = idle_guard {
+            guard.mark_idle();
+        }
+        let has_next = read_batch_header(stdin, &mut header)?;
+        if let Some(guard) = idle_guard {
+            guard.mark_busy();
+        }
+        if !has_next {
             break;
         }
         let input_len = u32::from_le_bytes([header[0], header[1], header[2], header[3]]) as usize;
@@ -239,10 +375,7 @@ fn run_batch() -> Result<(), LoaderError> {
         }
         let mut data = vec![0_u8; input_len];
         stdin.read_exact(&mut data).map_err(LoaderError::Input)?;
-        write_batch_response(
-            &mut stdout,
-            decode_batch_item(data, largest, drawn, threads),
-        )?;
+        respond(decode_batch_item(data, largest, drawn, threads))?;
     }
     Ok(())
 }
@@ -353,6 +486,24 @@ fn asked(mut arguments: impl Iterator<Item = String>) -> Result<Asked, ArgumentE
         }
         if argument == "--batch" {
             asked.batch = true;
+            continue;
+        }
+        if argument == "--ready" {
+            asked.ready = true;
+            continue;
+        }
+        if argument == "--idle-ms" {
+            let value = arguments.next().unwrap_or_default();
+            let ms = value
+                .parse::<u64>()
+                .ok()
+                .filter(|ms| (MIN_BATCH_IDLE_MS..=MAX_BATCH_IDLE_MS).contains(ms))
+                .ok_or(ArgumentError::IdleTimeout {
+                    value,
+                    min: MIN_BATCH_IDLE_MS,
+                    max: MAX_BATCH_IDLE_MS,
+                })?;
+            asked.idle_ms = Some(ms);
             continue;
         }
         if argument == "--cover" {
@@ -736,6 +887,8 @@ mod tests {
                 cover: None,
                 frames: false,
                 batch: false,
+                ready: false,
+                idle_ms: None,
             })
         );
         assert_eq!(
@@ -745,6 +898,18 @@ mod tests {
                 ..Asked::default()
             })
         );
+        assert_eq!(
+            given(&["--batch", "--ready", "--idle-ms", "150"]),
+            Ok(Asked {
+                batch: true,
+                ready: true,
+                idle_ms: Some(150),
+                ..Asked::default()
+            })
+        );
+        assert!(given(&["--idle-ms", "0"]).is_err());
+        assert!(given(&["--idle-ms", "999999"]).is_err());
+        assert!(given(&["--idle-ms", "abc"]).is_err());
         assert_eq!(
             given(&["--cover", "2880x1800"]),
             Ok(Asked {
@@ -984,5 +1149,117 @@ mod tests {
             super::decode_batch_item(b"not-an-image".to_vec(), None, None, 1),
             super::BatchReply::Error(_)
         ));
+    }
+
+    #[test]
+    fn argument_errors_use_distinct_exit_code() {
+        assert_eq!(
+            super::exit_code_for_error(&super::LoaderError::Argument(
+                super::ArgumentError::Unknown("--batch".to_owned()),
+            )),
+            std::process::ExitCode::from(super::EXIT_BAD_ARGUMENT)
+        );
+        assert_eq!(
+            super::exit_code_for_error(&super::LoaderError::NoFrames),
+            std::process::ExitCode::FAILURE
+        );
+    }
+
+    #[test]
+    fn batch_loop_decodes_request_stream_without_hanging() {
+        use image::{ImageFormat, Rgba, RgbaImage};
+
+        let mut png = std::io::Cursor::new(Vec::new());
+        RgbaImage::from_pixel(4, 2, Rgba([1, 2, 3, 255]))
+            .write_to(&mut png, ImageFormat::Png)
+            .expect("png");
+        let png = png.into_inner();
+
+        let mut input = Vec::new();
+        for word in [u32::try_from(png.len()).expect("len"), 0_u32, 0_u32] {
+            input.extend_from_slice(&word.to_le_bytes());
+        }
+        input.extend_from_slice(&png);
+
+        let mut output = Vec::new();
+        super::run_batch_loop(
+            &mut std::io::Cursor::new(input),
+            |reply| super::write_batch_response(&mut output, reply),
+            1,
+            None,
+        )
+        .expect("batch loop");
+        assert_eq!(output.len(), 20 + 4 * 2 * 4);
+        assert_eq!(
+            u32::from_le_bytes(output[0..4].try_into().expect("status")),
+            0
+        );
+        assert_eq!(
+            u32::from_le_bytes(output[4..8].try_into().expect("width")),
+            4
+        );
+        assert_eq!(
+            u32::from_le_bytes(output[8..12].try_into().expect("height")),
+            2
+        );
+    }
+
+    #[test]
+    #[cfg(any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "riscv64"
+    ))]
+    fn batch_worker_announces_ready_and_exits_after_idle_timeout() {
+        use std::{
+            io::Read,
+            process::{Command, Stdio},
+            time::{Duration, Instant},
+        };
+
+        const ENV_KEY: &str = "MERIDIAN_PICTURE_LOADER_TEST_BATCH_IDLE";
+        if std::env::var_os(ENV_KEY).is_some() {
+            super::run_batch(true, Duration::from_millis(80)).expect("batch run");
+            return;
+        }
+        let mut child = Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "tests::batch_worker_announces_ready_and_exits_after_idle_timeout",
+                "--test-threads",
+                "1",
+                "--nocapture",
+            ])
+            .env(ENV_KEY, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn child");
+        // Hold stdin open so only the idle timeout can terminate the worker.
+        let _keep_stdin_open = child.stdin.take().expect("stdin");
+        let mut stdout = child.stdout.take().expect("stdout");
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("poll child") {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("sandboxed batch worker did not exit after idle timeout");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(status.success(), "expected clean idle exit, got {status}");
+        let mut output = Vec::new();
+        stdout.read_to_end(&mut output).expect("read stdout");
+        assert!(
+            output
+                .windows(super::BATCH_READY_MAGIC.len())
+                .any(|window| window == super::BATCH_READY_MAGIC),
+            "expected startup ready handshake in stdout"
+        );
     }
 }
