@@ -1035,16 +1035,14 @@ impl<'a> Painter<'a> {
         {
             return;
         }
-        let content = edges(self.place.physical_rect(framing.content));
-        if content.is_empty() {
-            return;
-        }
-        let opaque_bounds = self.elements[surfaces_start..]
-            .iter()
-            .filter(|element| element.alpha >= 1.0)
-            .flat_map(|element| element.opaque.iter().copied())
-            .reduce(Rectangle::merge);
-        if opaque_bounds.is_some_and(|bounds| covers_most(bounds, content)) {
+        let content = self.place.physical_rect(framing.content);
+        let radius = framing.radius() * self.place.scale.x;
+        if window_covers_interior(
+            content,
+            radius,
+            self.look.simple_corners,
+            &self.elements[surfaces_start..],
+        ) {
             self.covered_frames
                 .push((framing.pose.frame, framing.radius()));
         }
@@ -2409,6 +2407,30 @@ fn within_corners(
     .collect()
 }
 
+fn window_covers_interior(
+    content: Rectangle<f64, Physical>,
+    radius: f64,
+    simple_corners: bool,
+    elements: &[OutputElement],
+) -> bool {
+    let uncut = within_corners(content, radius, simple_corners);
+    if uncut.is_empty() {
+        return false;
+    }
+    let opaque = elements
+        .iter()
+        .filter(|element| element.alpha >= 1.0 && element.hole.is_none())
+        .flat_map(|element| {
+            element.area().into_iter().flat_map(move |area| {
+                element
+                    .opaque
+                    .iter()
+                    .filter_map(move |&rect| rect.intersection(area))
+            })
+        });
+    Rectangle::subtract_rects_many(uncut, opaque).is_empty()
+}
+
 fn frame_covered_by(
     lower: Rectangle<f64, Logical>,
     lower_radius: f64,
@@ -2672,5 +2694,56 @@ mod tests {
         // Inset square window clearing the upper window's rounded corners is covered.
         let inset = Rectangle::new((130.0, 130.0).into(), (740.0, 540.0).into());
         assert!(frame_covered_by(inset, 0.0, &[(same, 24.0)]));
+    }
+
+    #[test]
+    fn window_covers_interior_requires_full_uncut_opaque_coverage() {
+        let content = Rectangle::new((200.0, 100.0).into(), (500.0, 300.0).into());
+        let opaque_el = |rect: Rectangle<i32, Physical>| {
+            let mut el = Element::new(Id::new(), rect, Draw::Solid([0.2, 0.2, 0.2, 1.0]));
+            el.opaque = vec![rect];
+            el
+        };
+
+        // Full opaque window (with rounded corners excluded) covers its uncut interior.
+        let mut full = Element::new(
+            Id::new(),
+            Rectangle::new((200, 100).into(), (500, 300).into()),
+            Draw::Solid([0.2, 0.2, 0.2, 1.0]),
+        );
+        full.opaque = within_corners(content, 18.0, false);
+        assert!(window_covers_interior(content, 18.0, false, &[full]));
+
+        // Split opaque regions tiling the whole interior cover it.
+        let left_half = opaque_el(Rectangle::new((200, 100).into(), (220, 300).into()));
+        let right_half = opaque_el(Rectangle::new((420, 100).into(), (280, 300).into()));
+        assert!(window_covers_interior(
+            content,
+            18.0,
+            false,
+            &[left_half, right_half.clone()],
+        ));
+
+        // Translucent App Glass sidebar leaving 44% uncovered fails even though body is 56%.
+        assert!(!window_covers_interior(content, 18.0, false, &[right_half]));
+
+        // Disjoint top and bottom strips leaving a transparent gap are not merged.
+        let top_strip = opaque_el(Rectangle::new((200, 100).into(), (500, 120).into()));
+        let bottom_strip = opaque_el(Rectangle::new((200, 280).into(), (500, 120).into()));
+        assert!(!window_covers_interior(
+            content,
+            18.0,
+            false,
+            &[top_strip, bottom_strip],
+        ));
+
+        // Clipped element whose opaque rect exceeds its clip only covers the clipped area.
+        let mut clipped = opaque_el(Rectangle::new((200, 100).into(), (500, 300).into()));
+        clipped.clip = Some(Rectangle::new((420, 100).into(), (280, 300).into()));
+        assert!(!window_covers_interior(content, 18.0, false, &[clipped]));
+
+        // Degenerate content with empty uncut interior does not vacuously cover.
+        let tiny = Rectangle::new((0.0, 0.0).into(), (2.0, 2.0).into());
+        assert!(!window_covers_interior(tiny, 0.0, false, &[]));
     }
 }

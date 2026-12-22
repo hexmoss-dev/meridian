@@ -2134,3 +2134,103 @@ fn behind_window_sidebar_over_wallpaper_uses_live_blur_and_switches_to_lower_win
         "re-enabling glass must restore wallpaper glass: before={wp_px:?} after={reenabled:?}"
     );
 }
+
+#[test]
+fn lower_window_behind_translucent_app_glass_sidebar_keeps_border_and_shadow() {
+    use meridian::settings::{BorderGradient, WindowBorder};
+
+    let plain = |color: [f32; 4]| BorderGradient {
+        start: color,
+        end: color,
+        angle: 0.0,
+    };
+    let session = Session::configured(|config| {
+        config.output_size = Some(Size::from((800, 500)));
+        config.desktop.glass = true;
+        config.desktop.behaviour.cascade_windows = false;
+        config.desktop.look.border = Some(WindowBorder {
+            width: 3,
+            colors: Some([plain([0.0, 1.0, 0.0, 1.0]), plain([0.0, 0.0, 1.0, 1.0])]),
+        });
+    });
+
+    let (_backdrop_client, backdrop) = session.open_window(
+        Solid::new("backdrop", 0xFF_FFFF)
+            .decorations(Decorations::Client)
+            .size(800, 500),
+    );
+    session.move_window(backdrop.id, 0, 0);
+
+    let (_lower_client, lower) = session.open_window(
+        Solid::new("lower", 0xFF_FFFF)
+            .decorations(Decorations::Client)
+            .size(120, 100),
+    );
+    session.move_window(lower.id, 230, 170);
+
+    let mut upper = Painted::window(session.connect(), "app-glass-sidebar", 0);
+    upper.edit(&[
+        Edit::Size {
+            width: 500,
+            height: 300,
+        },
+        Edit::Node {
+            id: node_id(1),
+            node: NodeData::Group(meridian_canvas::Group::default()),
+        },
+        Edit::Node {
+            id: node_id(2),
+            node: rect_node(220.0, 0.0, 280.0, 300.0, [0.1, 0.95, 0.1, 1.0]),
+        },
+        Edit::Node {
+            id: node_id(3),
+            node: NodeData::Glass(Glass {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 220.0,
+                    height: 300.0,
+                },
+                radii: [0.0; 4],
+                opacity: 1.0,
+                contrast: Contrast::None,
+                frost: 0,
+                fade: 0.0,
+                at_edge: [true; 4],
+                behind_window: true,
+            }),
+        },
+        Edit::Children {
+            group: node_id(1),
+            children: vec![node_id(2), node_id(3)],
+        },
+        Edit::Root(Some(node_id(1))),
+    ]);
+    let upper_info = session
+        .windows()
+        .into_iter()
+        .find(|w| w.app_id == "app-glass-sidebar")
+        .unwrap();
+    session.move_window(upper_info.id, 200, 100);
+    session.focus(upper_info.id);
+    session.settle();
+
+    let shot = session.screenshot();
+    // Lower window spans (230..350, 170..270) completely within upper's (200..700, 100..400),
+    // visible through upper's translucent 220 px left sidebar while upper's opaque body is 56%.
+    let border_px = shot.pixel(290, 271);
+    assert!(
+        border_px[2] > border_px[0].saturating_add(0x80)
+            && border_px[2] > border_px[1].saturating_add(0x80),
+        "lower window behind translucent App Glass sidebar must keep its border: {border_px:02x?}"
+    );
+    let shadow_px = shot.pixel(290, 274);
+    let clean_px = shot.pixel(290, 375);
+    assert!(
+        shadow_px[0].saturating_add(4) < clean_px[0]
+            && shadow_px[1].saturating_add(4) < clean_px[1]
+            && shadow_px[2].saturating_add(4) < clean_px[2],
+        "lower window behind translucent App Glass sidebar must keep its drop shadow: shadow={shadow_px:02x?} clean={clean_px:02x?}"
+    );
+    drop(upper);
+}
