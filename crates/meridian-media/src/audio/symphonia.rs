@@ -7,14 +7,19 @@ use std::{
 };
 
 use symphonia::core::{
-    audio::{AudioBufferRef, Channels, SampleBuffer, SignalSpec},
-    codecs::{self, CodecParameters, CodecType, Decoder, DecoderOptions},
+    audio::{Channels, GenericAudioBufferRef},
+    codecs::{
+        CodecParameters,
+        audio::{
+            AudioCodecId, AudioCodecParameters, AudioDecoder, AudioDecoderOptions, well_known,
+        },
+    },
     errors::Error,
-    formats::{FormatOptions, FormatReader, Packet, SeekMode, SeekTo, Track},
+    formats::{FormatOptions, FormatReader, SeekMode, SeekTo, Track, probe::Hint},
     io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions},
     meta::MetadataOptions,
-    probe::Hint,
-    units::{Time, TimeBase},
+    packet::PacketRef,
+    units::{Duration as SymphoniaDuration, Time, TimeBase, Timestamp},
 };
 
 use super::{AudioError, OUTPUT_MAX_CHANNELS, append_downmixed};
@@ -22,8 +27,8 @@ use crate::mp4::{AudioCodec, AudioTrack};
 
 /// Decodes one container track's packets.
 pub(super) struct PacketDecoder {
-    decoder: Box<dyn Decoder>,
-    samples: Option<SampleBuffer<f32>>,
+    decoder: Box<dyn AudioDecoder>,
+    samples: Vec<f32>,
     sample_rate: u32,
     channels: usize,
 }
@@ -31,15 +36,17 @@ pub(super) struct PacketDecoder {
 impl PacketDecoder {
     pub(super) fn open(track: &AudioTrack) -> Result<Self, AudioError> {
         let params = codec_parameters(track).ok_or(AudioError::Unsupported(track.codec.name()))?;
-        let decoder = symphonia::default::get_codecs().make(&params, &DecoderOptions::default())?;
+        let decoder = symphonia::default::get_codecs()
+            .make_audio_decoder(&params, &AudioDecoderOptions::default())?;
         let opened = decoder.codec_params();
         Ok(Self {
             sample_rate: opened.sample_rate.unwrap_or(track.sample_rate),
             channels: opened
                 .channels
+                .as_ref()
                 .map_or(usize::from(track.channels), Channels::count),
             decoder,
-            samples: None,
+            samples: Vec::new(),
         })
     }
 
@@ -52,11 +59,11 @@ impl PacketDecoder {
     }
 
     pub(super) fn decode(&mut self, packet: &[u8], out: &mut Vec<f32>) -> Result<(), AudioError> {
-        let packet = Packet::new_from_slice(0, 0, 0, packet);
-        let decoded = self.decoder.decode(&packet)?;
-        let spec = append_decoded(decoded, &mut self.samples, out);
-        self.sample_rate = spec.rate;
-        self.channels = spec.channels.count();
+        let packet = PacketRef::new(0, Timestamp::ZERO, SymphoniaDuration::ZERO, packet);
+        let decoded = self.decoder.decode_ref(&packet)?;
+        let (rate, channels) = append_decoded(&decoded, &mut self.samples, out);
+        self.sample_rate = rate;
+        self.channels = channels;
         Ok(())
     }
 
@@ -66,46 +73,42 @@ impl PacketDecoder {
 }
 
 /// Appends `decoded` to `out` as interleaved samples of at most two
-/// channels, returning its signal layout.
+/// channels, returning its sample rate and channel count.
 fn append_decoded(
-    decoded: AudioBufferRef<'_>,
-    samples: &mut Option<SampleBuffer<f32>>,
+    decoded: &GenericAudioBufferRef<'_>,
+    samples: &mut Vec<f32>,
     out: &mut Vec<f32>,
-) -> SignalSpec {
-    let spec = *decoded.spec();
-    let channels = spec.channels.count();
-    let needed = decoded.capacity() * channels;
-    let buffer = match samples {
-        Some(buffer) if buffer.capacity() >= needed => buffer,
-        _ => samples.insert(SampleBuffer::new(decoded.capacity() as u64, spec)),
-    };
-    buffer.copy_interleaved_ref(decoded);
-    append_downmixed(buffer.samples(), channels, out, |sample| sample);
-    spec
+) -> (u32, usize) {
+    let spec = decoded.spec();
+    let rate = spec.rate();
+    let channels = spec.channels().count();
+    decoded.copy_to_vec_interleaved(samples);
+    append_downmixed(samples, channels, out, |sample| sample);
+    (rate, channels)
 }
 
-fn codec_parameters(track: &AudioTrack) -> Option<CodecParameters> {
-    let mut params = CodecParameters::new();
+fn codec_parameters(track: &AudioTrack) -> Option<AudioCodecParameters> {
+    let mut params = AudioCodecParameters::new();
     params
         .with_sample_rate(track.sample_rate)
-        .with_channels(channel_mask(usize::from(track.channels)));
+        .with_channels(Channels::Discrete(u16::from(track.channels.max(1))));
     match &track.codec {
         AudioCodec::Aac { config } => {
             params
-                .for_codec(codecs::CODEC_TYPE_AAC)
+                .for_codec(well_known::CODEC_ID_AAC)
                 .with_extra_data(config.clone().into_boxed_slice());
         }
         AudioCodec::Mp3 => {
-            params.for_codec(codecs::CODEC_TYPE_MP3);
+            params.for_codec(well_known::CODEC_ID_MP3);
         }
         AudioCodec::Flac { stream_info } => {
             params
-                .for_codec(codecs::CODEC_TYPE_FLAC)
+                .for_codec(well_known::CODEC_ID_FLAC)
                 .with_extra_data(stream_info.clone().into_boxed_slice());
         }
         AudioCodec::Alac { config } => {
             params
-                .for_codec(codecs::CODEC_TYPE_ALAC)
+                .for_codec(well_known::CODEC_ID_ALAC)
                 .with_extra_data(config.clone().into_boxed_slice());
         }
         &AudioCodec::Pcm {
@@ -134,28 +137,22 @@ fn codec_parameters(track: &AudioTrack) -> Option<CodecParameters> {
     Some(params)
 }
 
-fn pcm_codec(bits: u8, float: bool, big_endian: bool) -> Option<CodecType> {
+fn pcm_codec(bits: u8, float: bool, big_endian: bool) -> Option<AudioCodecId> {
     Some(match (bits, float, big_endian) {
         // Matroska stores 8-bit integer PCM unsigned.
-        (8, false, _) => codecs::CODEC_TYPE_PCM_U8,
-        (16, false, false) => codecs::CODEC_TYPE_PCM_S16LE,
-        (16, false, true) => codecs::CODEC_TYPE_PCM_S16BE,
-        (24, false, false) => codecs::CODEC_TYPE_PCM_S24LE,
-        (24, false, true) => codecs::CODEC_TYPE_PCM_S24BE,
-        (32, false, false) => codecs::CODEC_TYPE_PCM_S32LE,
-        (32, false, true) => codecs::CODEC_TYPE_PCM_S32BE,
-        (32, true, false) => codecs::CODEC_TYPE_PCM_F32LE,
-        (32, true, true) => codecs::CODEC_TYPE_PCM_F32BE,
-        (64, true, false) => codecs::CODEC_TYPE_PCM_F64LE,
-        (64, true, true) => codecs::CODEC_TYPE_PCM_F64BE,
+        (8, false, _) => well_known::CODEC_ID_PCM_U8,
+        (16, false, false) => well_known::CODEC_ID_PCM_S16LE,
+        (16, false, true) => well_known::CODEC_ID_PCM_S16BE,
+        (24, false, false) => well_known::CODEC_ID_PCM_S24LE,
+        (24, false, true) => well_known::CODEC_ID_PCM_S24BE,
+        (32, false, false) => well_known::CODEC_ID_PCM_S32LE,
+        (32, false, true) => well_known::CODEC_ID_PCM_S32BE,
+        (32, true, false) => well_known::CODEC_ID_PCM_F32LE,
+        (32, true, true) => well_known::CODEC_ID_PCM_F32BE,
+        (64, true, false) => well_known::CODEC_ID_PCM_F64LE,
+        (64, true, true) => well_known::CODEC_ID_PCM_F64BE,
         _ => return None,
     })
-}
-
-/// The first `count` channel positions, for a container that gives only a count.
-fn channel_mask(count: usize) -> Channels {
-    let bits = u32::try_from((1u64 << count.clamp(1, 32)) - 1).unwrap_or(u32::MAX);
-    Channels::from_bits_truncate(bits)
 }
 
 /// One decodable audio track of an [`AudioFile`].
@@ -177,8 +174,8 @@ pub struct AudioFile {
     format: Box<dyn FormatReader>,
     tracks: Vec<FileTrack>,
     track: usize,
-    decoder: Box<dyn Decoder>,
-    samples: Option<SampleBuffer<f32>>,
+    decoder: Box<dyn AudioDecoder>,
+    samples: Vec<f32>,
     sample_rate: u32,
     channels: usize,
     /// Where the last seek asked to land, until a packet reaches past it.
@@ -202,17 +199,12 @@ impl AudioFile {
         if let Some(extension) = extension {
             hint.with_extension(extension);
         }
-        let options = FormatOptions {
-            enable_gapless: true,
-            ..FormatOptions::default()
-        };
-        let probed = symphonia::default::get_probe().format(
+        let format = symphonia::default::get_probe().probe(
             &hint,
             stream,
-            &options,
-            &MetadataOptions::default(),
+            FormatOptions::default(),
+            MetadataOptions::default(),
         )?;
-        let format = probed.format;
         let tracks = file_tracks(format.tracks());
         let first = tracks.first().ok_or(AudioError::NoTrack(0))?;
         let decoder = open_decoder(format.tracks(), first.id)?;
@@ -221,7 +213,7 @@ impl AudioFile {
             tracks,
             track: 0,
             decoder,
-            samples: None,
+            samples: Vec::new(),
             sample_rate: 0,
             channels: 0,
             seek_target: None,
@@ -248,7 +240,7 @@ impl AudioFile {
         let id = self.tracks.get(index).ok_or(AudioError::NoTrack(index))?.id;
         self.decoder = open_decoder(self.format.tracks(), id)?;
         self.track = index;
-        self.samples = None;
+        self.samples.clear();
         self.refresh_format();
         Ok(())
     }
@@ -276,7 +268,8 @@ impl AudioFile {
     /// When the stream cannot seek there.
     pub fn seek(&mut self, position: Duration) -> Result<Duration, AudioError> {
         let id = self.tracks[self.track].id;
-        let time = Time::new(position.as_secs(), f64::from(position.subsec_nanos()) / 1e9);
+        let seconds = i64::try_from(position.as_secs()).unwrap_or(i64::MAX);
+        let time = Time::try_new(seconds, position.subsec_nanos()).unwrap_or(Time::MAX);
         let seeked = self.format.seek(
             SeekMode::Accurate,
             SeekTo::Time {
@@ -300,7 +293,11 @@ impl AudioFile {
     pub fn decode_next(&mut self, out: &mut Vec<f32>) -> Result<Option<Duration>, AudioError> {
         loop {
             let packet = match self.format.next_packet() {
-                Ok(packet) => packet,
+                Ok(Some(packet)) => packet,
+                Ok(None) => {
+                    self.seek_target = None;
+                    return Ok(None);
+                }
                 Err(Error::IoError(err)) if err.kind() == io::ErrorKind::UnexpectedEof => {
                     self.seek_target = None;
                     return Ok(None);
@@ -311,18 +308,18 @@ impl AudioFile {
                 }
                 Err(err) => return Err(err.into()),
             };
-            if packet.track_id() != self.tracks[self.track].id {
+            if packet.track_id != self.tracks[self.track].id {
                 continue;
             }
             let decoded = self.decoder.decode(&packet)?;
             let start = out.len();
-            let spec = append_decoded(decoded, &mut self.samples, out);
-            self.sample_rate = spec.rate;
-            self.channels = spec.channels.count();
+            let (rate, channels) = append_decoded(&decoded, &mut self.samples, out);
+            self.sample_rate = rate;
+            self.channels = channels;
             if out.len() == start {
                 continue;
             }
-            let pts = self.timestamp(packet.ts());
+            let pts = self.timestamp(packet.pts);
             if let Some(kept) = self.trim_to_seek_target(pts, start, out) {
                 return Ok(Some(kept));
             }
@@ -359,7 +356,7 @@ impl AudioFile {
         self.track = 0;
         let first = self.tracks.first().ok_or(AudioError::NoTrack(0))?;
         self.decoder = open_decoder(self.format.tracks(), first.id)?;
-        self.samples = None;
+        self.samples.clear();
         self.refresh_format();
         Ok(())
     }
@@ -367,27 +364,35 @@ impl AudioFile {
     fn refresh_format(&mut self) {
         let params = self.decoder.codec_params();
         self.sample_rate = params.sample_rate.unwrap_or(self.sample_rate);
-        self.channels = params.channels.map_or(self.channels, Channels::count);
+        self.channels = params
+            .channels
+            .as_ref()
+            .map_or(self.channels, Channels::count);
     }
 
     /// `ts` of the selected track as a time; audio tracks without a stated
     /// time base count timestamps in sample frames.
-    fn timestamp(&self, ts: u64) -> Duration {
+    fn timestamp(&self, ts: Timestamp) -> Duration {
         let id = self.tracks[self.track].id;
         let time_base = self
             .format
             .tracks()
             .iter()
             .find(|track| track.id == id)
-            .and_then(|track| track.codec_params.time_base)
-            .unwrap_or_else(|| TimeBase::new(1, self.sample_rate.max(1)));
-        time_to_duration(time_base, ts)
+            .and_then(|track| track.time_base)
+            .unwrap_or_else(|| {
+                TimeBase::try_from_recip(self.sample_rate.max(1)).expect("sample rate is non-zero")
+            });
+        time_to_duration(time_base.calc_time_saturating(ts))
     }
 }
 
-fn time_to_duration(time_base: TimeBase, ts: u64) -> Duration {
-    let time = time_base.calc_time(ts);
-    Duration::from_secs(time.seconds).saturating_add(Duration::from_secs_f64(time.frac))
+fn time_to_duration(time: Time) -> Duration {
+    if time <= Time::ZERO {
+        return Duration::ZERO;
+    }
+    let (seconds, nanos) = time.parts();
+    Duration::new(seconds as u64, nanos)
 }
 
 fn file_tracks(tracks: &[Track]) -> Vec<FileTrack> {
@@ -395,29 +400,37 @@ fn file_tracks(tracks: &[Track]) -> Vec<FileTrack> {
     tracks
         .iter()
         .filter_map(|track| {
-            let params = &track.codec_params;
-            let descriptor = registry.get_codec(params.codec)?;
+            let Some(CodecParameters::Audio(params)) = track.codec_params.as_ref() else {
+                return None;
+            };
+            let registered = registry.get_audio_decoder(params.codec)?;
+            let duration = track
+                .time_base
+                .zip(track.duration)
+                .and_then(|(time_base, dur)| time_base.calc_duration(dur))
+                .map(time_to_duration);
             Some(FileTrack {
                 id: track.id,
-                codec: descriptor.short_name,
+                codec: registered.codec.info.short_name,
                 language: track.language.clone().filter(|tag| tag != "und"),
                 sample_rate: params.sample_rate,
-                channels: params.channels.map(Channels::count),
-                duration: params
-                    .time_base
-                    .zip(params.n_frames)
-                    .map(|(time_base, frames)| time_to_duration(time_base, frames)),
+                channels: params.channels.as_ref().map(Channels::count),
+                duration,
             })
         })
         .collect()
 }
 
-fn open_decoder(tracks: &[Track], id: u32) -> Result<Box<dyn Decoder>, AudioError> {
+fn open_decoder(tracks: &[Track], id: u32) -> Result<Box<dyn AudioDecoder>, AudioError> {
     let track = tracks
         .iter()
         .find(|track| track.id == id)
         .ok_or(AudioError::NoTrack(id as usize))?;
-    Ok(symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default())?)
+    let Some(CodecParameters::Audio(params)) = track.codec_params.as_ref() else {
+        return Err(AudioError::NoTrack(id as usize));
+    };
+    Ok(symphonia::default::get_codecs()
+        .make_audio_decoder(params, &AudioDecoderOptions::default())?)
 }
 
 /// Any seekable reader as a symphonia source; its length is known when the
@@ -762,5 +775,35 @@ mod tests {
         assert_eq!(file.decode_next(&mut pcm).expect("reaches eof"), None);
         assert_eq!(pcm, [] as [f32; 0]);
         assert_eq!(file.seek_target, None);
+    }
+
+    #[test]
+    fn id3v2_prefixed_mp3_probes_and_decodes() {
+        let mut bytes = b"ID3\x03\x00\x00\x00\x00\x00\x10".to_vec();
+        bytes.extend_from_slice(&[0u8; 16]);
+        bytes.extend(mp3_frame().repeat(3));
+
+        let mut file = AudioFile::open(Cursor::new(bytes), None).expect("probes past ID3v2");
+        let mut pcm = Vec::new();
+        let mut packets = 0;
+        while file.decode_next(&mut pcm).expect("decodes").is_some() {
+            packets += 1;
+        }
+        assert_eq!(file.sample_rate(), 44_100);
+        assert!(packets >= 2, "{packets} MP3 frames");
+    }
+
+    #[test]
+    fn time_to_duration_clamps_negative_times_to_zero() {
+        let subsecond_negative = Time::try_new(-1, 500_000_000).expect("valid nanos");
+        assert_eq!(time_to_duration(subsecond_negative), Duration::ZERO);
+
+        let whole_negative = Time::try_new(-2, 0).expect("valid nanos");
+        assert_eq!(time_to_duration(whole_negative), Duration::ZERO);
+
+        assert_eq!(time_to_duration(Time::ZERO), Duration::ZERO);
+
+        let positive = Time::try_new(2, 250_000_000).expect("valid nanos");
+        assert_eq!(time_to_duration(positive), Duration::new(2, 250_000_000));
     }
 }
