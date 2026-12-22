@@ -55,6 +55,8 @@ enum Taken {
 pub enum KeyOrigin {
     /// A keyboard on the seat, the control socket or the host compositor.
     Local,
+    /// A Bluetooth AVRCP virtual media-key device (`... (AVRCP)`).
+    BluetoothAvrcp,
     /// Remote control over EIS. It never switches virtual terminals.
     Remote,
 }
@@ -83,12 +85,10 @@ impl State {
             return;
         }
         if self.stream_session.is_some() {
-            if origin == KeyOrigin::Local {
-                if self.key_at_pc(code, state, time) {
-                    return;
-                }
-            } else {
+            if origin == KeyOrigin::Remote {
                 self.key_from_stream();
+            } else if self.key_at_pc(code, state, time) {
+                return;
             }
         }
         let pressed = state == KeyState::Pressed;
@@ -263,7 +263,7 @@ impl State {
         } else if self.is_loupe_reset(held, &modified) {
             Some(Taken::ResetLoupe)
         } else {
-            self.take_shortcut_or_modal(code, held, syms)
+            self.take_shortcut_or_modal(code, held, syms, origin)
         };
         if taken.is_some() {
             self.taken_keys.insert(code);
@@ -276,6 +276,7 @@ impl State {
         code: Keycode,
         held: Modifiers,
         syms: &KeySyms,
+        origin: KeyOrigin,
     ) -> Option<Taken> {
         // Shift turns Tab into ISO_Left_Tab and top-row digits into symbols,
         // so shortcuts also match against the unshifted level and Latin fallback.
@@ -297,7 +298,7 @@ impl State {
                     .iter()
                     .find(|shortcut| shortcut.modifiers == held && shortcut.keysym == sym)
             })
-            .map(|shortcut| self.resolve_shortcut_action(shortcut))
+            .map(|shortcut| self.resolve_shortcut_action(shortcut, code, origin))
             .find(|action| {
                 (!locked || matches!(action, Action::Shell(shell) if shell.works_locked()))
                     && (!inhibited || *action == Action::RestoreShortcuts)
@@ -350,7 +351,12 @@ impl State {
                 .any(|&sym| sym == Keysym::_0 || sym == Keysym::KP_0)
     }
 
-    fn resolve_shortcut_action(&self, shortcut: &crate::settings::Shortcut) -> Action {
+    fn resolve_shortcut_action(
+        &self,
+        shortcut: &crate::settings::Shortcut,
+        code: Keycode,
+        origin: KeyOrigin,
+    ) -> Action {
         if shortcut.action == Action::RestoreShortcuts
             && shortcut.keysym == Keysym::Escape
             && !self.has_stream_for_restore()
@@ -358,7 +364,7 @@ impl State {
         {
             Action::KillWindow
         } else {
-            shortcut.action.clone()
+            apply_avrcp_origin(shortcut.action.clone(), code, origin)
         }
     }
 
@@ -675,6 +681,17 @@ impl State {
     }
 }
 
+fn apply_avrcp_origin(action: Action, code: Keycode, origin: KeyOrigin) -> Action {
+    if origin == KeyOrigin::BluetoothAvrcp
+        && code.raw() == PLAY_CD
+        && action == Action::Shell(ShellAction::PlayPause)
+    {
+        Action::Shell(ShellAction::AvrcpPlay)
+    } else {
+        action
+    }
+}
+
 fn sound_key(code: Keycode) -> bool {
     let raw = code.raw();
     (MUTE..POWER).contains(&raw)
@@ -828,5 +845,63 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn media_keys_split_pause_stop_and_guard_avrcp_play_cd() {
+        let shortcuts = default_shortcuts();
+        let mut keyboard = Keyboard::new(
+            XkbConfig {
+                layout: "us",
+                variant: "",
+                options: None,
+            },
+            25,
+            600,
+        )
+        .expect("keymap");
+
+        let mut resolve = |raw_code: u32, origin: KeyOrigin| -> Option<Action> {
+            let code = Keycode::new(raw_code);
+            keyboard.update_key_for_test(code, KeyState::Pressed);
+            let syms = keyboard.key_syms(code);
+            let action = shortcut_candidates(code, &syms)
+                .into_iter()
+                .find_map(|sym| {
+                    shortcuts
+                        .iter()
+                        .find(|shortcut| {
+                            shortcut.modifiers == Modifiers::default() && shortcut.keysym == sym
+                        })
+                        .map(|shortcut| apply_avrcp_origin(shortcut.action.clone(), code, origin))
+                });
+            keyboard.update_key_for_test(code, KeyState::Released);
+            action
+        };
+
+        assert_eq!(
+            resolve(PAUSE_CD, KeyOrigin::BluetoothAvrcp),
+            Some(Action::Shell(ShellAction::MediaPause))
+        );
+        assert_eq!(
+            resolve(STOP_CD, KeyOrigin::BluetoothAvrcp),
+            Some(Action::Shell(ShellAction::MediaStop))
+        );
+        assert_eq!(
+            resolve(PLAY_PAUSE, KeyOrigin::Local),
+            Some(Action::Shell(ShellAction::PlayPause))
+        );
+        assert_eq!(
+            resolve(PLAY_CD, KeyOrigin::Local),
+            Some(Action::Shell(ShellAction::PlayPause))
+        );
+        assert_eq!(
+            resolve(PLAY_CD, KeyOrigin::BluetoothAvrcp),
+            Some(Action::Shell(ShellAction::AvrcpPlay))
+        );
+        assert!(sound_key(Keycode::new(PLAY_CD)));
+        assert!(sound_key(Keycode::new(PAUSE_CD)));
+        assert!(sound_key(Keycode::new(STOP_CD)));
+        assert!(sound_key(Keycode::new(PLAY_PAUSE)));
     }
 }

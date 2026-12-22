@@ -31,7 +31,7 @@ const fn action(key: &'static str, title: &'static str, group: &'static str) -> 
     }
 }
 
-const ACTIONS: [Action; 68] = [
+const ACTIONS: [Action; 70] = [
     action("close", tr_noop!("close-window"), "windows"),
     action("switch-applications", tr_noop!("switch-windows"), "windows"),
     action(
@@ -270,6 +270,8 @@ const ACTIONS: [Action; 68] = [
     action("volume-mute", tr_noop!("mute"), "media"),
     action("mic-mute", tr_noop!("mute-microphone"), "media"),
     action("play-pause", tr_noop!("play-or-pause"), "media"),
+    action("media-pause", tr_noop!("pause-playback"), "media"),
+    action("media-stop", tr_noop!("stop-playback"), "media"),
     action("next-track", tr_noop!("next-track"), "media"),
     action("previous-track", tr_noop!("previous-track"), "media"),
     action("brightness-up", tr_noop!("brightness-up"), "media"),

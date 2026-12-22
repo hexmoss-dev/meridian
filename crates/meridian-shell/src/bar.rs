@@ -61,6 +61,9 @@ const ACTIONS: &[&str] = &[
     "brightness-up",
     "brightness-down",
     "play-pause",
+    "avrcp-play",
+    "media-pause",
+    "media-stop",
     "next-track",
     "previous-track",
 ];

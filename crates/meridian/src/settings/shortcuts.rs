@@ -111,7 +111,7 @@ impl Action {
 }
 
 /// What `meridian action` runs, each with the word it takes, if any.
-pub const ACTION_NAMES: [&str; 41] = [
+pub const ACTION_NAMES: [&str; 43] = [
     "close",
     "kill-window",
     "minimize",
@@ -141,6 +141,8 @@ pub const ACTION_NAMES: [&str; 41] = [
     "brightness-up",
     "brightness-down",
     "play-pause",
+    "media-pause",
+    "media-stop",
     "next-track",
     "previous-track",
     "show-apps",
@@ -251,6 +253,9 @@ pub enum ShellAction {
     BrightnessUp,
     BrightnessDown,
     PlayPause,
+    AvrcpPlay,
+    MediaPause,
+    MediaStop,
     NextTrack,
     PreviousTrack,
     ShowApps,
@@ -273,7 +278,7 @@ pub enum ShellAction {
 }
 
 impl ShellAction {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 25] = [
         Self::VolumeUp,
         Self::VolumeDown,
         Self::VolumeMute,
@@ -281,6 +286,9 @@ impl ShellAction {
         Self::BrightnessUp,
         Self::BrightnessDown,
         Self::PlayPause,
+        Self::AvrcpPlay,
+        Self::MediaPause,
+        Self::MediaStop,
         Self::NextTrack,
         Self::PreviousTrack,
         Self::ShowApps,
@@ -307,6 +315,9 @@ impl ShellAction {
             Self::BrightnessUp => "brightness-up",
             Self::BrightnessDown => "brightness-down",
             Self::PlayPause => "play-pause",
+            Self::AvrcpPlay => "avrcp-play",
+            Self::MediaPause => "media-pause",
+            Self::MediaStop => "media-stop",
             Self::NextTrack => "next-track",
             Self::PreviousTrack => "previous-track",
             Self::ShowApps => "show-apps",
@@ -345,6 +356,9 @@ impl ShellAction {
                 | Self::BrightnessUp
                 | Self::BrightnessDown
                 | Self::PlayPause
+                | Self::AvrcpPlay
+                | Self::MediaPause
+                | Self::MediaStop
                 | Self::NextTrack
                 | Self::PreviousTrack
                 | Self::PowerButton
@@ -580,6 +594,8 @@ pub fn meridian_bindings() -> Vec<Binding> {
         shell_binding(ShellAction::BrightnessUp),
         shell_binding(ShellAction::BrightnessDown),
         shell_binding(ShellAction::PlayPause),
+        shell_binding(ShellAction::MediaPause),
+        shell_binding(ShellAction::MediaStop),
         shell_binding(ShellAction::NextTrack),
         shell_binding(ShellAction::PreviousTrack),
     ]
@@ -736,5 +752,33 @@ mod tests {
         assert!(Action::LockScreen.works_held(None));
         assert!(!Action::Overview.works_held(Some("search")));
         assert!(!Action::SwitchWorkspace(WorkspaceTarget::Right).works_held(None));
+    }
+
+    #[test]
+    fn xf86_audio_pause_and_stop_have_dedicated_non_toggle_defaults() {
+        let shortcuts = default_shortcuts();
+        let action_for = |sym| {
+            shortcuts
+                .iter()
+                .find(|shortcut| {
+                    shortcut.modifiers == Modifiers::default() && shortcut.keysym == sym
+                })
+                .map(|shortcut| shortcut.action.clone())
+        };
+        assert_eq!(
+            action_for(Keysym::XF86_AudioPlay),
+            Some(Action::Shell(ShellAction::PlayPause))
+        );
+        assert_eq!(
+            action_for(Keysym::XF86_AudioPause),
+            Some(Action::Shell(ShellAction::MediaPause))
+        );
+        assert_eq!(
+            action_for(Keysym::XF86_AudioStop),
+            Some(Action::Shell(ShellAction::MediaStop))
+        );
+        assert!(ShellAction::MediaPause.works_locked());
+        assert!(ShellAction::MediaStop.works_locked());
+        assert!(ShellAction::AvrcpPlay.works_locked());
     }
 }

@@ -63,12 +63,13 @@ impl State {
                     LibinputKey::Pressed => KeyState::Pressed,
                     LibinputKey::Released => KeyState::Released,
                 };
+                let origin = keyboard_origin(&event.device().name());
                 // evdev codes are XKB's less 8.
                 self.key(
                     (event.key() + 8).into(),
                     state,
                     InputTime::from_micros(event.time_usec()),
-                    KeyOrigin::Local,
+                    origin,
                 );
             }
             Event::Pointer(event) => self.pointer_input(event),
@@ -315,6 +316,14 @@ pub(crate) fn tablet_of(device: &Device) -> Tablet {
     }
 }
 
+fn keyboard_origin(device_name: &str) -> KeyOrigin {
+    if device_name.ends_with(" (AVRCP)") {
+        KeyOrigin::BluetoothAvrcp
+    } else {
+        KeyOrigin::Local
+    }
+}
+
 fn axis_frame<E: PointerScrollEvent + PointerEventTrait + EventTrait>(
     event: &E,
     source: AxisSource,
@@ -426,5 +435,18 @@ mod tests {
                 .awake(),
             "lid open should wake PC lock during stream"
         );
+    }
+
+    #[test]
+    fn keyboard_origin_tags_bluez_avrcp_devices() {
+        assert_eq!(
+            keyboard_origin("Headset (AVRCP)"),
+            KeyOrigin::BluetoothAvrcp
+        );
+        assert_eq!(
+            keyboard_origin("AT Translated Set 2 keyboard"),
+            KeyOrigin::Local
+        );
+        assert_eq!(keyboard_origin("AVRCP"), KeyOrigin::Local);
     }
 }

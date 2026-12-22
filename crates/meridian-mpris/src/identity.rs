@@ -32,6 +32,7 @@ const GENERIC_LEAVES: [&str; 9] = [
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PeerInfo {
+    pub pid: Option<u32>,
     pub flatpak_id: Option<String>,
     pub snap_id: Option<String>,
     pub scope_app_id: Option<String>,
@@ -66,6 +67,7 @@ fn inspect_proc(process: &Path, pid: u32) -> PeerInfo {
     let scope_app_id = cgroup.as_deref().and_then(scope_app_id_in);
     let exe_name = (!sandboxed).then(|| process_program(process)).flatten();
     PeerInfo {
+        pid: Some(pid),
         flatpak_id,
         snap_id,
         scope_app_id,

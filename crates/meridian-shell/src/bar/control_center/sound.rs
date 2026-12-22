@@ -545,6 +545,13 @@ impl Bars {
     }
 
     pub(in crate::bar) fn run_key(&mut self, action: &str) {
+        if let Some(method) = media_method_for_key(
+            action,
+            bus::flag(self.center.services.audio.as_ref(), "SuppressAvrcpPlay"),
+        ) {
+            self.shell.media.call(method);
+            return;
+        }
         match action {
             "volume-up" => self.step_volume(Self::key_volume_step()),
             "volume-down" => self.step_volume(-Self::key_volume_step()),
@@ -552,9 +559,6 @@ impl Bars {
             "mic-mute" => self.key_input_mute(),
             "brightness-up" => self.step_brightness(STEP),
             "brightness-down" => self.step_brightness(-STEP),
-            "play-pause" => self.shell.media.call("PlayPause"),
-            "next-track" => self.shell.media.call("Next"),
-            "previous-track" => self.shell.media.call("Previous"),
             _ => {}
         }
     }
@@ -654,6 +658,18 @@ impl Bars {
                 Err(error) => tracing::warn!("the brightness was not stepped: {error}"),
             }
         });
+    }
+}
+
+fn media_method_for_key(action: &str, suppress_avrcp_play: bool) -> Option<&'static str> {
+    match action {
+        "play-pause" => Some("PlayPause"),
+        "avrcp-play" => (!suppress_avrcp_play).then_some("PlayPause"),
+        "media-pause" => Some("Pause"),
+        "media-stop" => Some("Stop"),
+        "next-track" => Some("Next"),
+        "previous-track" => Some("Previous"),
+        _ => None,
     }
 }
 
@@ -775,5 +791,46 @@ mod tests {
         assert_eq!(rows.len(), 1);
         let empty = super::brightness_rows(None, true, |_, level| level, str::to_owned);
         assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn media_key_dispatch_splits_pause_stop_and_suppresses_avrcp_play() {
+        assert_eq!(
+            super::media_method_for_key("play-pause", false),
+            Some("PlayPause")
+        );
+        assert_eq!(
+            super::media_method_for_key("play-pause", true),
+            Some("PlayPause")
+        );
+        assert_eq!(
+            super::media_method_for_key("avrcp-play", false),
+            Some("PlayPause")
+        );
+        assert_eq!(super::media_method_for_key("avrcp-play", true), None);
+        assert_eq!(
+            super::media_method_for_key("media-pause", false),
+            Some("Pause")
+        );
+        assert_eq!(
+            super::media_method_for_key("media-pause", true),
+            Some("Pause")
+        );
+        assert_eq!(
+            super::media_method_for_key("media-stop", false),
+            Some("Stop")
+        );
+        assert_eq!(
+            super::media_method_for_key("media-stop", true),
+            Some("Stop")
+        );
+        assert_eq!(
+            super::media_method_for_key("next-track", true),
+            Some("Next")
+        );
+        assert_eq!(
+            super::media_method_for_key("previous-track", true),
+            Some("Previous")
+        );
     }
 }
