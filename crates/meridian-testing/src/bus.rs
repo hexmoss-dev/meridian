@@ -20,13 +20,19 @@ pub struct Bus {
 impl Bus {
     /// Starts one listening in `directory`, where it keeps its files.
     pub fn start(directory: &Path) -> Self {
+        Self::start_typed(directory, "session")
+    }
+
+    /// Starts a bus of `bus_type` (for example `"session"` or `"accessibility"`)
+    /// listening in `directory`, where it keeps its files.
+    pub fn start_typed(directory: &Path, bus_type: &str) -> Self {
         let services = directory.join("services");
         fs::create_dir_all(&services).expect("a directory for the bus's services");
         let config = directory.join("bus.conf");
         fs::write(
             &config,
             format!(
-                "<busconfig>\n<type>session</type>\n<listen>unix:dir={}</listen>\n\
+                "<busconfig>\n<type>{bus_type}</type>\n<listen>unix:dir={}</listen>\n\
                  <servicedir>{}</servicedir>\n<auth>EXTERNAL</auth>\n\
                  <policy context=\"default\">\
                  <allow send_destination=\"*\" eavesdrop=\"true\"/>\

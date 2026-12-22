@@ -14,10 +14,10 @@ use meridian_dmem::Places;
 use tempfile::TempDir;
 
 use crate::{
-    Access, Bus, Client, Compositor, Killed,
+    Access, Bus, Client, Compositor, Killed, Reply, Service,
     font::{register_font, write_font_config},
     socket::WaylandSocket,
-    wait_until,
+    value, wait_until,
 };
 
 const WORDS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/words");
@@ -26,7 +26,18 @@ const LOCALE_DATA: &str = concat!(
     "/../../data/locale-data.postcard"
 );
 
-const ACCESSIBILITY_BUS: &str = "/usr/share/dbus-1/services/org.a11y.Bus.service";
+const ACCESSIBILITY_REGISTRY: &str =
+    "/usr/share/dbus-1/accessibility-services/org.a11y.atspi.Registry.service";
+const A11Y_BUS_NAME: &str = "org.a11y.Bus";
+const A11Y_BUS_PATH: &str = "/org/a11y/bus";
+const A11Y_REGISTRY_NAME: &str = "org.a11y.atspi.Registry";
+const A11Y_BUS_XML: &str = "<node><interface name='org.a11y.Bus'>\
+                            <method name='GetAddress'><arg type='s' direction='out'/></method>\
+                            </interface></node>";
+const A11Y_STATUS_XML: &str = "<node><interface name='org.a11y.Status'>\
+                               <property name='IsEnabled' type='b' access='readwrite'/>\
+                               <property name='ScreenReaderEnabled' type='b' access='readwrite'/>\
+                               </interface></node>";
 
 const WAYLAND_DISPLAY: &str = "wayland-0";
 const CONTROL_SOCKET: &str = "meridian.sock";
@@ -40,6 +51,7 @@ pub struct Session {
     _wayland_socket: WaylandSocket,
     compositor: Arc<Compositor>,
     access: Option<Access>,
+    _accessibility: Option<AccessibilityBus>,
     session_bus: Bus,
     system_bus: Option<Bus>,
     directory: TempDir,
@@ -230,10 +242,13 @@ impl SessionBuilder {
         let session_bus = Bus::start(&root.join("session-bus"));
         // On before any app starts: one that finds it off may miss it
         // being turned on while it starts up, and then never tell.
-        let access = self.accessible.then(|| {
-            write_accessibility_service(root);
-            Access::connect(&session_bus)
-        });
+        let (accessibility, access) = if self.accessible {
+            let accessibility = AccessibilityBus::start(root, &session_bus);
+            let access = Access::connect(&session_bus);
+            (Some(accessibility), Some(access))
+        } else {
+            (None, None)
+        };
         let system_bus = self
             .system_bus
             .then(|| Bus::start(&root.join("system-bus")));
@@ -261,6 +276,7 @@ impl SessionBuilder {
             ),
             compositor,
             access,
+            _accessibility: accessibility,
             session_bus,
             system_bus,
             directory,
@@ -272,20 +288,75 @@ impl SessionBuilder {
     }
 }
 
-fn write_accessibility_service(root: &Path) {
-    let service = fs::read_to_string(ACCESSIBILITY_BUS).expect("at-spi2-core installed");
-    let launcher = service
+struct AccessibilityBus {
+    // Dropped in this order: clients of the buses before the bus daemons.
+    _service: Service,
+    _registry: Killed,
+    _bus: Bus,
+}
+
+impl AccessibilityBus {
+    fn start(root: &Path, session_bus: &Bus) -> Self {
+        let bus = Bus::start_typed(&root.join("a11y-bus"), "accessibility");
+        let address = bus.address().to_owned();
+        let registry = spawn_accessibility_registry(root, &address);
+        let connection = bus.connect();
+        wait_until("the accessibility registry", || {
+            bus.has_owner(&connection, A11Y_REGISTRY_NAME)
+        });
+        let service = Service::builder(A11Y_BUS_NAME)
+            .object(A11Y_BUS_PATH, A11Y_BUS_XML, move |call| {
+                if call.method == "GetAddress" {
+                    Ok(Reply::with((address.clone(),)))
+                } else {
+                    Err((
+                        meridian_loop::bus::error::UNKNOWN_METHOD.to_owned(),
+                        format!("no method {}", call.method),
+                    ))
+                }
+            })
+            .properties(
+                A11Y_BUS_PATH,
+                A11Y_STATUS_XML,
+                [
+                    ("IsEnabled", value(false)),
+                    ("ScreenReaderEnabled", value(false)),
+                ],
+            )
+            .start(session_bus.address());
+        Self {
+            _service: service,
+            _registry: registry,
+            _bus: bus,
+        }
+    }
+}
+
+fn spawn_accessibility_registry(root: &Path, address: &str) -> Killed {
+    let service = fs::read_to_string(ACCESSIBILITY_REGISTRY).expect("at-spi2-core installed");
+    let program = service
         .lines()
         .find_map(|line| line.strip_prefix("Exec="))
-        .expect("the program it runs");
-    fs::write(
-        root.join("session-bus/services/org.a11y.Bus.service"),
-        format!(
-            "[D-BUS Service]\nName=org.a11y.Bus\nExec=/usr/bin/env XDG_RUNTIME_DIR={} {launcher}\n",
-            root.join("runtime").display()
-        ),
-    )
-    .expect("the accessibility bus's service written");
+        .and_then(|exec| exec.split_whitespace().next())
+        .expect("the accessibility registry program named");
+    let mut command = Command::new(program);
+    command
+        .arg(format!("--dbus-name={A11Y_REGISTRY_NAME}"))
+        .env_clear()
+        .env("HOME", root)
+        .env("XDG_RUNTIME_DIR", root.join("runtime"))
+        .env("DBUS_SESSION_BUS_ADDRESS", address)
+        .env("AT_SPI_BUS_ADDRESS", address)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Ok(path) = std::env::var("PATH") {
+        command.env("PATH", path);
+    }
+    let child = command
+        .spawn()
+        .unwrap_or_else(|error| panic!("{program} does not run: {error}"));
+    Killed(child)
 }
 
 impl Session {
