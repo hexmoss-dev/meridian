@@ -146,6 +146,11 @@ fn layout(cited: &mut Cited) {
         px(window::BOTTOM_BAR_INSET),
     );
     cited.value(
+        "toolbar-relocation-hysteresis",
+        "Extra width a toolbar needs before a relocated control returns to the top",
+        px(window::RELOCATION_HYSTERESIS),
+    );
+    cited.value(
         "split-width",
         "From how wide a window shows its panel beside its page",
         px(window::SPLIT_WIDTH),
@@ -284,6 +289,11 @@ fn sidebar(cited: &mut Cited) {
         "sidebar-slide",
         "The spring the sidebars slide and fade on",
         spring_named(window::SLIDE),
+    );
+    cited.value(
+        "sidebar-shrink-deadband",
+        "Width drop needed before a content-fitted sidebar springs back on item removal",
+        px(crate::tree::SIDEBAR_SHRINK_DEADBAND),
     );
 }
 

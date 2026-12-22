@@ -27,6 +27,7 @@ Meridian's widgets are drawn with, so the two never differ.
 | `toolbar-spacing` | 8 px | Room between what is on the toolbar |
 | `toolbar-middle-least` | 240 px | How wide a toolbar's title or path stays while actions can still leave it |
 | `bottom-bar-inset` | 12 px | How far a floating bottom navigation bar sits above a window's bottom |
+| `toolbar-relocation-hysteresis` | 28 px | Extra width a toolbar needs before a relocated control returns to the top |
 | `split-width` | 600 px | From how wide a window shows its panel beside its page |
 | `page-least` | 400 px | How wide a page stays beside a docked info sidebar |
 | `corner-room` | 5 px | How far what floats in a window's corner is from it |
@@ -43,6 +44,7 @@ Meridian's widgets are drawn with, so the two never differ.
 | `scrollbar-thumb` | 32 px to 64 px | How long a scrollbar's thumb is |
 | `panel-row-sides` | 13 px | Room at the ends of the side panel's top row |
 | `sidebar-slide` | the quick spring, 200 ms | The spring the sidebars slide and fade on |
+| `sidebar-shrink-deadband` | 16 px | Width drop needed before a content-fitted sidebar springs back on item removal |
 | `corner-span` | 1.4 times | How far along each side a corner bends, of its radius |
 | `button-sides` | 10 px | Room beside a button's words |
 | `button-symbol` | 16 px | A button's symbol |

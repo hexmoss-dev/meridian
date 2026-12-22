@@ -148,6 +148,9 @@ ANCHOR_END: toolbar-middle-least
 ANCHOR: bottom-bar-inset
 12 px
 ANCHOR_END: bottom-bar-inset
+ANCHOR: toolbar-relocation-hysteresis
+28 px
+ANCHOR_END: toolbar-relocation-hysteresis
 ANCHOR: split-width
 600 px
 ANCHOR_END: split-width
@@ -215,6 +218,9 @@ ANCHOR_END: panel-row-sides
 ANCHOR: sidebar-slide
 the quick spring, 200 ms
 ANCHOR_END: sidebar-slide
+ANCHOR: sidebar-shrink-deadband
+16 px
+ANCHOR_END: sidebar-shrink-deadband
 ANCHOR: radii
 | Part | Corners |
 | --- | --- |
