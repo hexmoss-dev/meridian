@@ -1,4 +1,4 @@
-//! `io.github.meridian_de.Sharing`: whether an app controls input through a remote
+//! `org.hexmoss.meridian.Sharing`: whether an app controls input through a remote
 //! desktop session, for the panel, which can also end every session from
 //! here.
 
@@ -11,10 +11,10 @@ use crate::{
     session::Sessions,
 };
 
-pub const PATH: &str = "/io/github/meridian_de/Sharing";
-const NAME: &str = "io.github.meridian_de.Sharing";
+pub const PATH: &str = "/org/hexmoss/meridian/Sharing";
+const NAME: &str = "org.hexmoss.meridian.Sharing";
 const INTERFACE: &str = r#"<node>
-  <interface name="io.github.meridian_de.Sharing">
+  <interface name="org.hexmoss.meridian.Sharing">
     <method name="Stop"/>
     <property name="Controlled" type="b" access="read"/>
   </interface>

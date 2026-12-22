@@ -7,7 +7,7 @@
 //! schedule. Each app's
 //! own settings can keep its notifications out, or out of the banners, or
 //! quiet. The lock screen is told how many wait from each app, of those it
-//! may show, over `io.github.meridian_de.Notifications`.
+//! may show, over `org.hexmoss.meridian.Notifications`.
 
 use meridian_locale::tr;
 use std::{
@@ -40,7 +40,7 @@ use meridian_toolkit::Haptic;
 
 const PATH: &str = "/org/freedesktop/Notifications";
 const INTERFACE: &str = "org.freedesktop.Notifications";
-const LOCK_SCREEN: &str = "io.github.meridian_de.Notifications";
+const LOCK_SCREEN: &str = "org.hexmoss.meridian.Notifications";
 const INTROSPECTION: &str = r#"<node>
   <interface name="org.freedesktop.Notifications">
     <method name="GetCapabilities"><arg type="as" direction="out"/></method>
@@ -60,7 +60,7 @@ const INTROSPECTION: &str = r#"<node>
     <signal name="ActionInvoked"><arg type="u"/><arg type="s"/></signal>
     <signal name="ActivationToken"><arg type="u"/><arg type="s"/></signal>
   </interface>
-  <interface name="io.github.meridian_de.Notifications">
+  <interface name="org.hexmoss.meridian.Notifications">
     <method name="LockScreen"><arg type="a(ssu)" direction="out"/></method>
     <signal name="Changed"/>
   </interface>
@@ -1819,7 +1819,7 @@ mod tests {
     fn a_sandboxed_app_goes_by_its_own_entry_and_changes_only_its_own() {
         let app = Poster::App(Some("org.example.App".to_owned()));
         assert_eq!(
-            app.entry("io.github.meridian_de.settings".to_owned(), "Settings"),
+            app.entry("org.hexmoss.meridian.Settings".to_owned(), "Settings"),
             "org.example.App"
         );
         assert_eq!(
@@ -1833,13 +1833,13 @@ mod tests {
         assert_eq!(app.entry(String::new(), "Settings"), "org.example.App");
         let unnamed = Poster::App(None);
         assert_eq!(
-            unnamed.entry("io.github.meridian_de.settings".to_owned(), "Settings"),
+            unnamed.entry("org.hexmoss.meridian.Settings".to_owned(), "Settings"),
             ""
         );
         assert!(app.may_change(&app) && Poster::Session.may_change(&Poster::Session));
         assert!(!app.may_change(&Poster::Session) && !Poster::Session.may_change(&app));
         assert!(!unnamed.may_change(&unnamed));
-        assert_eq!(unnamed.settings("", "io.github.meridian_de.settings"), "");
+        assert_eq!(unnamed.settings("", "org.hexmoss.meridian.Settings"), "");
         assert_eq!(
             app.settings("org.example.App", "Settings"),
             "org-example-app"

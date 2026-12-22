@@ -2,7 +2,7 @@
 
 Reads, validates, atomically writes, and watches typed TOML settings groups with layered system defaults and administrator locks.
 
-Part of the [Meridian](https://github.com/meridian-de/meridian) workspace.
+Part of the [Meridian](https://github.com/hexmoss-dev/meridian) workspace.
 
 ## License
 

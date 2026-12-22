@@ -13,9 +13,9 @@ use crate::{control_center::bus, drives::Drives};
 
 use meridian_services::{nm::SERVICE as NETWORK_MANAGER, upower::SERVICE as UPOWER};
 
-const DAEMON: &str = "io.github.meridian_de.Daemon";
-const AUDIO_PATH: &str = "/io/github/meridian_de/Audio";
-const AUDIO: &str = "io.github.meridian_de.Audio";
+const DAEMON: &str = "org.hexmoss.meridian.Daemon";
+const AUDIO_PATH: &str = "/org/hexmoss/meridian/Audio";
+const AUDIO: &str = "org.hexmoss.meridian.Audio";
 
 const NM_ASLEEP: u32 = 10;
 const NM_DISCONNECTED: u32 = 20;

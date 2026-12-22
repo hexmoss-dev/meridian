@@ -2,7 +2,7 @@
 
 Looks up icons across freedesktop icon themes with scale and fallback handling, alongside built-in geometric widget icon outlines (`drawn`).
 
-Part of the [Meridian](https://github.com/meridian-de/meridian) workspace.
+Part of the [Meridian](https://github.com/hexmoss-dev/meridian) workspace.
 
 ## License
 

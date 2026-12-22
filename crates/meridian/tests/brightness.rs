@@ -19,7 +19,7 @@ use std::{
 use meridian_testing::{Reply, Service, value};
 use zbus::zvariant::OwnedValue;
 
-const DAEMON_XML: &str = r#"<node><interface name="io.github.meridian_de.Brightness">
+const DAEMON_XML: &str = r#"<node><interface name="org.hexmoss.meridian.Brightness">
   <method name="SetDisplayBrightness">
     <arg type="s" direction="in"/><arg type="d" direction="in"/>
   </method>
@@ -81,9 +81,9 @@ fn bus(directory: &Path) -> (Killed, String) {
 }
 
 fn stand_ins(address: &str) -> (Service, Service) {
-    let daemon = Service::builder("io.github.meridian_de.Daemon")
+    let daemon = Service::builder("org.hexmoss.meridian.Daemon")
         .object_with_properties(
-            "/io/github/meridian_de/Brightness",
+            "/org/hexmoss/meridian/Brightness",
             DAEMON_XML,
             [(
                 "Displays",
@@ -99,8 +99,8 @@ fn stand_ins(address: &str) -> (Service, Service) {
             },
         )
         .start(address);
-    let shell = Service::builder("io.github.meridian_de.Shell")
-        .object("/io/github/meridian_de/Shell", SHELL_XML, |_| {
+    let shell = Service::builder("org.hexmoss.meridian.Shell")
+        .object("/org/hexmoss/meridian/Shell", SHELL_XML, |_| {
             Ok(Reply::empty())
         })
         .start(address);

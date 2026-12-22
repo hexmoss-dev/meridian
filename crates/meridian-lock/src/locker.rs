@@ -46,9 +46,9 @@ const SLEEP_RETRY_MAX: Duration = Duration::from_mins(15);
 /// sleep delay lock, staying well under logind's 5 s `InhibitDelayMaxSec`.
 const SLEEP_BLANK_WAIT: Duration = Duration::from_secs(2);
 
-const DAEMON_SERVICE: &str = "io.github.meridian_de.Daemon";
-const AUDIO_PATH: &str = "/io/github/meridian_de/Audio";
-const AUDIO_INTERFACE: &str = "io.github.meridian_de.Audio";
+const DAEMON_SERVICE: &str = "org.hexmoss.meridian.Daemon";
+const AUDIO_PATH: &str = "/org/hexmoss/meridian/Audio";
+const AUDIO_INTERFACE: &str = "org.hexmoss.meridian.Audio";
 
 #[derive(Default)]
 struct SleepPrep {

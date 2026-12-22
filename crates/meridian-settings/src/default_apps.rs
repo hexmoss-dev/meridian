@@ -427,7 +427,7 @@ mod tests {
     #[test]
     fn apps_includes_current_default_absent_from_candidates() {
         let other = app_entry("org.example.Other.desktop", "Other Player", "video/mp4;");
-        let reel = app_entry("io.github.meridian_de.reel.desktop", "Reel", REEL_MIME);
+        let reel = app_entry("org.hexmoss.Reel.desktop", "Reel", REEL_MIME);
 
         let listed = apps(&[&other], Some(&reel)).expect("row present");
         let chosen = listed.chosen.expect("row must have a selected app");
@@ -452,7 +452,7 @@ mod tests {
         let associations = shipped_associations();
         let video = kind_by_title("video");
 
-        let reel = app_entry("io.github.meridian_de.reel.desktop", "Reel", REEL_MIME);
+        let reel = app_entry("org.hexmoss.Reel.desktop", "Reel", REEL_MIME);
         let ogg_handler = app_entry("org.example.Ogg.desktop", "Ogg Handler", "video/ogg;");
         let other_player = app_entry(
             "org.example.Player.desktop",
@@ -483,7 +483,7 @@ mod tests {
         let associations = shipped_associations();
         let music = kind_by_title("music");
 
-        let pulse = app_entry("io.github.meridian_de.pulse.desktop", "Pulse", PULSE_MIME);
+        let pulse = app_entry("org.hexmoss.Pulse.desktop", "Pulse", PULSE_MIME);
         let mp3_player = app_entry("org.example.Mp3.desktop", "MP3 Player", "audio/mpeg;");
         let ogg_tool = app_entry(
             "org.example.OggTool.desktop",
@@ -510,11 +510,7 @@ mod tests {
         let associations = Associations::load_from(std::slice::from_ref(&shipped));
         let calendar = kind_by_title("calendar");
 
-        let chord = app_entry(
-            "io.github.meridian_de.chord.desktop",
-            "Chord",
-            "text/plain;",
-        );
+        let chord = app_entry("org.hexmoss.Chord.desktop", "Chord", "text/plain;");
         let calendar_app = app_entry("org.example.Calendar.desktop", "Alpha", "text/calendar;");
         let events_app = app_entry("org.example.Events.desktop", "Beta", "application/ics;");
 

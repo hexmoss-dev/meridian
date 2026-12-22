@@ -59,9 +59,9 @@ pub trait Group:
 }
 
 /// The Settings portal's namespace group `name` is told under, its keys
-/// those of the group's file: `io.github.meridian_de.appearance`.
+/// those of the group's file: `org.hexmoss.meridian.appearance`.
 pub fn portal_namespace(name: &str) -> String {
-    format!("io.github.meridian_de.{name}")
+    format!("org.hexmoss.meridian.{name}")
 }
 
 /// Group `G` as `table` has it over its defaults on `device`, the keys it

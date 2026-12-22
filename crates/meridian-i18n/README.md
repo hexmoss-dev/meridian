@@ -2,7 +2,7 @@
 
 Loads Fluent message catalogs with POSIX locale negotiation, English fallback, and the `tr!` lookup macro.
 
-Part of the [Meridian](https://github.com/meridian-de/meridian) workspace.
+Part of the [Meridian](https://github.com/hexmoss-dev/meridian) workspace.
 
 ## License
 

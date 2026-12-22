@@ -31,9 +31,9 @@ const INTERVAL: (f64, f64) = (10.0, 110.0);
 const REPEAT: &str = "repeat-keys";
 const KEY_SOUND: &str = "key-sound";
 const KEY_SOUND_VOLUME: &str = "key-sound-volume";
-const DAEMON: &str = "io.github.meridian_de.Daemon";
-const AUDIO_PATH: &str = "/io/github/meridian_de/Audio";
-const AUDIO: &str = "io.github.meridian_de.Audio";
+const DAEMON: &str = "org.hexmoss.meridian.Daemon";
+const AUDIO_PATH: &str = "/org/hexmoss/meridian/Audio";
+const AUDIO: &str = "org.hexmoss.meridian.Audio";
 const KEY_SOUND_PREVIEW: &str = "keyboard-key-press";
 
 type Edit = Rc<dyn Fn(&mut Vec<String>)>;

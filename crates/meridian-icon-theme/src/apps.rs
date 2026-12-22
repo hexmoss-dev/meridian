@@ -127,7 +127,7 @@ fn all_links() -> Vec<AliasGroup> {
 pub fn write(theme: &Theme, apps: &Path) -> io::Result<()> {
     fs::write(apps.join("meridian.svg"), svg(&mark(), 64))?;
     fs::write(
-        apps.join("io.github.meridian_de.settings.svg"),
+        apps.join("org.hexmoss.meridian.Settings.svg"),
         svg(&settings(), 64),
     )?;
 

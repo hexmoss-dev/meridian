@@ -1573,8 +1573,8 @@ fn a_cover_at_a_plain_web_address_is_not_fetched() {
 
 const NOTIFICATIONS_NAME: &str = "org.freedesktop.Notifications";
 const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
-const NOTIFICATIONS: &str = "io.github.meridian_de.Notifications";
-const NOTIFICATIONS_XML: &str = r#"<node><interface name="io.github.meridian_de.Notifications">
+const NOTIFICATIONS: &str = "org.hexmoss.meridian.Notifications";
+const NOTIFICATIONS_XML: &str = r#"<node><interface name="org.hexmoss.meridian.Notifications">
   <method name="LockScreen"><arg type="a(ssu)" direction="out"/></method>
   <signal name="Changed"/>
 </interface></node>"#;
@@ -2203,7 +2203,7 @@ fn stale_fingerprint_match_does_not_unlock_next_lock() {
     }
 }
 
-const DAEMON_AUDIO_XML: &str = r#"<node><interface name="io.github.meridian_de.Audio">
+const DAEMON_AUDIO_XML: &str = r#"<node><interface name="org.hexmoss.meridian.Audio">
   <property name="Active" type="b" access="read"/>
 </interface></node>"#;
 
@@ -2238,9 +2238,9 @@ fn active_daemon_audio_holds_suspend_off_until_quiet() {
     let Some(daemon) = Daemon::start(60, 0) else {
         return;
     };
-    let audio = Service::builder("io.github.meridian_de.Daemon")
+    let audio = Service::builder("org.hexmoss.meridian.Daemon")
         .object_with_properties(
-            "/io/github/meridian_de/Audio",
+            "/org/hexmoss/meridian/Audio",
             DAEMON_AUDIO_XML,
             [("Active", value(true))],
             |_, _| Ok(Reply::empty()),
@@ -2256,7 +2256,7 @@ fn active_daemon_audio_holds_suspend_off_until_quiet() {
     assert_eq!(suspends(), 0, "active daemon audio held suspend off");
 
     audio
-        .properties("/io/github/meridian_de/Audio")
+        .properties("/org/hexmoss/meridian/Audio")
         .set("Active", value(false));
     wait_until("suspend retried once audio became quiet", || {
         suspends() == 1

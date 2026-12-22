@@ -25,9 +25,9 @@ const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const LOGIND: &str = "org.freedesktop.login1";
 const LOGIND_PATH: &str = "/org/freedesktop/login1";
 const LOGIND_MANAGER: &str = "org.freedesktop.login1.Manager";
-const DAEMON: &str = "io.github.meridian_de.Daemon";
-const BRIGHTNESS_PATH: &str = "/io/github/meridian_de/Brightness";
-const BRIGHTNESS: &str = "io.github.meridian_de.Brightness";
+const DAEMON: &str = "org.hexmoss.meridian.Daemon";
+const BRIGHTNESS_PATH: &str = "/org/hexmoss/meridian/Brightness";
+const BRIGHTNESS: &str = "org.hexmoss.meridian.Brightness";
 
 /// Sensor state kept by the compositor across ambient light, rotation, and
 /// proximity.

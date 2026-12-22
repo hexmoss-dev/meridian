@@ -2,7 +2,7 @@
 
 Tracks host route reachability through Linux netlink sockets, with optional HTTPS client utilities behind the `http` feature.
 
-Part of the [Meridian](https://github.com/meridian-de/meridian) workspace.
+Part of the [Meridian](https://github.com/hexmoss-dev/meridian) workspace.
 
 ## License
 

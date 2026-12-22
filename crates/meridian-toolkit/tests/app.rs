@@ -7234,7 +7234,7 @@ fn the_desktop_s_settings_are_read_and_followed_through_the_portal() {
                 ("height", value(4000u32)),
             ]);
             Ok(Reply::with((HashMap::from([(
-                "io.github.meridian_de.panel",
+                "org.hexmoss.meridian.panel",
                 panel,
             )]),)))
         })
@@ -7272,7 +7272,7 @@ fn the_desktop_s_settings_are_read_and_followed_through_the_portal() {
             PORTAL_PATH,
             "org.freedesktop.portal.Settings",
             "SettingChanged",
-            &("io.github.meridian_de.panel", "clock-seconds", value(false)),
+            &("org.hexmoss.meridian.panel", "clock-seconds", value(false)),
         );
         run_until("told the change", || {
             app.with(|reader| !reader.panel.clock_seconds && reader.panel.world_clocks.len() == 1)
@@ -7316,7 +7316,7 @@ fn changes_the_portal_says_before_answering_a_read_do_not_stall_it() {
             // More than a stream left unread holds, the last what it answers.
             for said in 0..100 {
                 let change = (
-                    "io.github.meridian_de.panel",
+                    "org.hexmoss.meridian.panel",
                     "clock-seconds",
                     value(said % 2 == 1),
                 );
@@ -7332,7 +7332,7 @@ fn changes_the_portal_says_before_answering_a_read_do_not_stall_it() {
             }
             let panel: HashMap<&str, OwnedValue> = HashMap::from([("clock-seconds", value(true))]);
             Ok(Reply::with((HashMap::from([(
-                "io.github.meridian_de.panel",
+                "org.hexmoss.meridian.panel",
                 panel,
             )]),)))
         })
@@ -7397,7 +7397,7 @@ fn portal_settings_do_not_block_ui_thread_while_portal_is_slow() {
             std::thread::sleep(Duration::from_millis(600));
             let panel: HashMap<&str, OwnedValue> = HashMap::from([("clock-seconds", value(true))]);
             Ok(Reply::with((HashMap::from([(
-                "io.github.meridian_de.panel",
+                "org.hexmoss.meridian.panel",
                 panel,
             )]),)))
         })

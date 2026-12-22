@@ -11,7 +11,7 @@ imports nothing from another keyring and relies on no other desktop's daemons.
   alias is the login keyring. Sandboxed apps granted direct bus access to
   `org.freedesktop.secrets` are scoped to items tagged with their own app id,
   so they cannot read or delete other apps' secrets, and they are refused on
-  `io.github.meridian_de.Keyring1`.
+  `org.hexmoss.meridian.Keyring1`.
 - **The Secret portal**, through `xdg-desktop-portal-meridian`, for sandboxed
   apps: each gets a secret of its own, kept in the default keyring, without
   any access to the bus.
@@ -96,7 +96,7 @@ readable by you alone.
 It protects secrets from other users of the computer, from sandboxed apps
 (which reach secrets through the portal, or, when granted direct access to
 `org.freedesktop.secrets`, only items tagged with their own app id, while
-`io.github.meridian_de.Keyring1` refuses sandboxed callers outright), from someone with
+`org.hexmoss.meridian.Keyring1` refuses sandboxed callers outright), from someone with
 your disk but not your password, and from a program trying to fake a prompt:
 the prompt is drawn by the session over everything, where an app cannot draw or
 grab, and is black in every screen capture. Wrong passwords at a prompt slow

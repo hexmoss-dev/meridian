@@ -80,9 +80,9 @@ For fire-and-forget launches that show a toast if nothing handles the URI, call 
 
 ## Appearance on another compositor
 
-Toolkit apps read light/dark style and accent color through the Settings portal (`org.freedesktop.appearance`). Inside a Meridian session, the portal also exposes `io.github.meridian_de.appearance`, `io.github.meridian_de.glass`, `io.github.meridian_de.motion`, and `io.github.meridian_de.surfaces`.
+Toolkit apps read light/dark style and accent color through the Settings portal (`org.freedesktop.appearance`). Inside a Meridian session, the portal also exposes `org.hexmoss.meridian.appearance`, `org.hexmoss.meridian.glass`, `org.hexmoss.meridian.motion`, and `org.hexmoss.meridian.surfaces`.
 
-When an app runs under another compositor whose portal does not serve `io.github.meridian_de.appearance`, it keeps the portal's color scheme and accent color while using standalone corner defaults: `corners = "default"` (15 px window corners) and `simple-corners = true` (circular arcs). It does not read Meridian's `appearance.toml`, so dual-session machines keep independent corner settings. Users can override standalone corners by creating `$XDG_CONFIG_HOME/meridian/standalone-appearance.toml` (or `~/.config/meridian/standalone-appearance.toml`):
+When an app runs under another compositor whose portal does not serve `org.hexmoss.meridian.appearance`, it keeps the portal's color scheme and accent color while using standalone corner defaults: `corners = "default"` (15 px window corners) and `simple-corners = true` (circular arcs). It does not read Meridian's `appearance.toml`, so dual-session machines keep independent corner settings. Users can override standalone corners by creating `$XDG_CONFIG_HOME/meridian/standalone-appearance.toml` (or `~/.config/meridian/standalone-appearance.toml`):
 
 ```toml
 # ~/.config/meridian/standalone-appearance.toml

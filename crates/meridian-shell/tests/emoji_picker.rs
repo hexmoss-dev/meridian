@@ -49,7 +49,7 @@ impl Picker {
         let bus = session.session_bus();
         let connection = bus.connect();
         wait_until("the shell on the bus", || {
-            bus.has_owner(&connection, "io.github.meridian_de.Shell")
+            bus.has_owner(&connection, "org.hexmoss.meridian.Shell")
         });
         let typed = session.directory().join("typed");
         let reading = format!("stty raw -echo; exec cat > {}", typed.display());

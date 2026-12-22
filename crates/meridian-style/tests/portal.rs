@@ -62,7 +62,7 @@ fn the_look_is_read_and_followed_through_the_portal() {
         PORTAL_PATH,
         SETTINGS,
         "SettingChanged",
-        &("io.github.meridian_de.glass", "enabled", value(false)),
+        &("org.hexmoss.meridian.glass", "enabled", value(false)),
     );
     running.turn_until(|| told.get() > before);
     assert!(!session.choices().glass);
@@ -72,7 +72,7 @@ fn the_look_is_read_and_followed_through_the_portal() {
         PORTAL_PATH,
         SETTINGS,
         "SettingChanged",
-        &("io.github.meridian_de.glass", "apps", value(true)),
+        &("org.hexmoss.meridian.glass", "apps", value(true)),
     );
     running.turn_until(|| told.get() > before);
     assert!(session.choices().glass_apps);
@@ -83,7 +83,7 @@ fn the_look_is_read_and_followed_through_the_portal() {
         SETTINGS,
         "SettingChanged",
         &(
-            "io.github.meridian_de.glass",
+            "org.hexmoss.meridian.glass",
             "apps-active-only",
             value(true),
         ),
@@ -97,7 +97,7 @@ fn the_look_is_read_and_followed_through_the_portal() {
         SETTINGS,
         "SettingChanged",
         &(
-            "io.github.meridian_de.glass",
+            "org.hexmoss.meridian.glass",
             "apps-clarity",
             value(0.25_f64),
         ),
@@ -111,7 +111,7 @@ fn the_look_is_read_and_followed_through_the_portal() {
         SETTINGS,
         "SettingChanged",
         &(
-            "io.github.meridian_de.glass",
+            "org.hexmoss.meridian.glass",
             "apps-refraction",
             value(0.75_f64),
         ),

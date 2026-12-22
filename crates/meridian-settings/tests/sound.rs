@@ -6,9 +6,9 @@ fn sound(settings: &Settings) -> groups::Sound {
     settings.session.config().get()
 }
 
-const DAEMON: &str = "io.github.meridian_de.Daemon";
-const AUDIO_PATH: &str = "/io/github/meridian_de/Audio";
-const AUDIO_XML: &str = r#"<node><interface name="io.github.meridian_de.Audio">
+const DAEMON: &str = "org.hexmoss.meridian.Daemon";
+const AUDIO_PATH: &str = "/org/hexmoss/meridian/Audio";
+const AUDIO_XML: &str = r#"<node><interface name="org.hexmoss.meridian.Audio">
   <method name="SetVolume"><arg type="d" direction="in"/></method>
   <method name="SetMuted"><arg type="b" direction="in"/></method>
   <method name="SetDefaultOutput"><arg type="s" direction="in"/></method>
@@ -350,7 +350,7 @@ fn the_level_is_watched_and_shown() {
     wait_until("the level shown", || {
         daemon.emit(
             AUDIO_PATH,
-            "io.github.meridian_de.Audio",
+            "org.hexmoss.meridian.Audio",
             "Levels",
             &(1.0_f64, 0.0_f64),
         );
@@ -372,7 +372,7 @@ fn the_level_goes_as_far_as_the_volume_lets_it() {
     wait_until("the level shown", || {
         daemon.emit(
             AUDIO_PATH,
-            "io.github.meridian_de.Audio",
+            "org.hexmoss.meridian.Audio",
             "Levels",
             &(0.5_f64, 0.0_f64),
         );

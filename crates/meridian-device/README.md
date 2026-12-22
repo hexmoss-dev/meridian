@@ -2,7 +2,7 @@
 
 Detects the host form factor (such as desktop, laptop, tablet, or phone) from local Linux hardware metadata and configuration overrides.
 
-Part of the [Meridian](https://github.com/meridian-de/meridian) workspace.
+Part of the [Meridian](https://github.com/hexmoss-dev/meridian) workspace.
 
 ## License
 

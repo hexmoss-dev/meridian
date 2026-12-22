@@ -11,7 +11,7 @@ fn the_shell_ends_with_status_1_once_the_compositor_is_gone() {
     let bus = session.session_bus();
     let connection = bus.connect();
     wait_until("the shell on the bus", || {
-        bus.has_owner(&connection, "io.github.meridian_de.Shell")
+        bus.has_owner(&connection, "org.hexmoss.meridian.Shell")
     });
     session.compositor().quit();
     assert_eq!(shell.wait().code(), Some(1), "it said {:?}", shell.heard());

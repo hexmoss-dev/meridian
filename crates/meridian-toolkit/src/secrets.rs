@@ -60,7 +60,7 @@ const COLLECTION_IFACE: &str = "org.freedesktop.Secret.Collection";
 const ITEM_IFACE: &str = "org.freedesktop.Secret.Item";
 const PROMPT_IFACE: &str = "org.freedesktop.Secret.Prompt";
 
-const APP_SECRET_SCHEMA: &str = "io.github.meridian_de.AppSecret";
+const APP_SECRET_SCHEMA: &str = "org.hexmoss.meridian.AppSecret";
 const APP_MASTER_KEY: &str = "app-secret";
 /// Length in bytes of a newly generated per-app master secret on the
 /// unsandboxed Secret Service route (matches `meridian-portal`'s Secret backend).

@@ -2,7 +2,7 @@
 
 Vulkan canvas and scene renderer drawing rounded rectangles, continuous corners, gradients, glyph runs, vector icons, images, shadows, and blurred glass.
 
-Part of the [Meridian](https://github.com/meridian-de/meridian) workspace.
+Part of the [Meridian](https://github.com/hexmoss-dev/meridian) workspace.
 
 ## License
 

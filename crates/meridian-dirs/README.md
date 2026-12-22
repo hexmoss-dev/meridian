@@ -2,7 +2,7 @@
 
 Resolves user and system configuration, data, cache, state, and runtime paths following the XDG base directory specification.
 
-Part of the [Meridian](https://github.com/meridian-de/meridian) workspace.
+Part of the [Meridian](https://github.com/hexmoss-dev/meridian) workspace.
 
 ## License
 

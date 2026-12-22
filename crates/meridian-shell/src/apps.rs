@@ -428,7 +428,7 @@ pub fn opens_more_windows(app: &DesktopEntry) -> bool {
     new_window_action(app).is_some() || !app.dbus_activatable()
 }
 
-const SETTINGS: &str = "io.github.meridian_de.settings.desktop";
+const SETTINGS: &str = "org.hexmoss.meridian.Settings.desktop";
 
 fn with_settings(open: impl FnOnce(DesktopEntry) + 'static) {
     resolve_fresh(
@@ -501,7 +501,7 @@ enum Start {
 }
 
 const TERMINALS: [&str; 8] = [
-    "io.github.meridian_de.caret.desktop",
+    "org.hexmoss.Caret.desktop",
     "org.gnome.Ptyxis.desktop",
     "org.gnome.Console.desktop",
     "foot.desktop",
@@ -1163,7 +1163,7 @@ mod tests {
         for (id, name) in [
             ("org.gnome.Ptyxis.desktop", "Ptyxis"),
             ("foot.desktop", "Foot"),
-            ("io.github.meridian_de.caret.desktop", "Caret"),
+            ("org.hexmoss.Caret.desktop", "Caret"),
         ] {
             fs::write(
                 dir.path().join(id),
@@ -1177,12 +1177,12 @@ mod tests {
         let entries = meridian_desktop::apps::all_in(&[dir.path().to_path_buf()]);
         assert_eq!(
             terminal::preferred_in(&[], &entries, &TERMINALS).map(DesktopEntry::id),
-            Some("io.github.meridian_de.caret.desktop")
+            Some("org.hexmoss.Caret.desktop")
         );
 
         let without_caret: Vec<DesktopEntry> = entries
             .into_iter()
-            .filter(|entry| entry.id() != "io.github.meridian_de.caret.desktop")
+            .filter(|entry| entry.id() != "org.hexmoss.Caret.desktop")
             .collect();
         assert_eq!(
             terminal::preferred_in(&[], &without_caret, &TERMINALS).map(DesktopEntry::id),

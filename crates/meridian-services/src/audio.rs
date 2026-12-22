@@ -1,4 +1,4 @@
-//! Shared `io.github.meridian_de.Audio` D-Bus client helpers, volume bounds,
+//! Shared `org.hexmoss.meridian.Audio` D-Bus client helpers, volume bounds,
 //! and slider-hold state while daemon updates catch up.
 
 use std::{
@@ -15,9 +15,9 @@ use meridian_loop::bus;
 use serde::Serialize;
 use zbus::{Connection, Message, zvariant::DynamicType};
 
-pub const DAEMON: &str = "io.github.meridian_de.Daemon";
-pub const PATH: &str = "/io/github/meridian_de/Audio";
-pub const INTERFACE: &str = "io.github.meridian_de.Audio";
+pub const DAEMON: &str = "org.hexmoss.meridian.Daemon";
+pub const PATH: &str = "/org/hexmoss/meridian/Audio";
+pub const INTERFACE: &str = "org.hexmoss.meridian.Audio";
 
 /// Over-amplified ceiling when louder-than-100% is enabled.
 pub const LOUDER: f64 = 1.5;
@@ -36,7 +36,7 @@ pub const SLIDER_DEADBAND: f64 = 0.002;
 /// Minimum spacing between volume-key feedback clicks during continuous hold.
 pub const KEY_SOUND_COOLDOWN: Duration = Duration::from_millis(150);
 
-/// An application audio stream reported by `io.github.meridian_de.Audio`:
+/// An application audio stream reported by `org.hexmoss.meridian.Audio`:
 /// `(id, name, icon_name, app_id, volume, muted, target)`.
 pub type Stream = (u32, String, String, String, f64, bool, String);
 
@@ -237,7 +237,7 @@ struct QueueState {
     running: bool,
 }
 
-/// Serializes `io.github.meridian_de.Audio` D-Bus calls in strict FIFO order so
+/// Serializes `org.hexmoss.meridian.Audio` D-Bus calls in strict FIFO order so
 /// concurrent tasks cannot reorder volume updates or sound feedback.
 #[derive(Clone, Default)]
 pub struct CallQueue(Rc<RefCell<QueueState>>);
@@ -314,7 +314,7 @@ async fn drain_queue(state: Rc<RefCell<QueueState>>) {
     }
 }
 
-/// Calls `method` on `io.github.meridian_de.Audio` over the session bus.
+/// Calls `method` on `org.hexmoss.meridian.Audio` over the session bus.
 pub fn call(method: &'static str, body: impl Serialize + DynamicType + 'static) {
     meridian_loop::spawn(async move {
         let called = async {
@@ -329,7 +329,7 @@ pub fn call(method: &'static str, body: impl Serialize + DynamicType + 'static) 
     });
 }
 
-/// Extracts `(output, input)` peak levels from an `io.github.meridian_de.Audio.Levels` signal.
+/// Extracts `(output, input)` peak levels from an `org.hexmoss.meridian.Audio.Levels` signal.
 pub fn levels_from_signal(signal: &Message) -> Option<(f64, f64)> {
     let header = signal.header();
     let is_levels = header.path().is_some_and(|path| path.as_str() == PATH)

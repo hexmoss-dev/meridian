@@ -1,4 +1,4 @@
 [D-BUS Service]
-Name=io.github.meridian_de.Daemon
+Name=org.hexmoss.meridian.Daemon
 Exec=@libexecdir@/meridian-daemon
 SystemdService=meridian-daemon.service

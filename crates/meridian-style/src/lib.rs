@@ -9,7 +9,7 @@
 //! surfaces at `0.5` strength, neutral window buttons, and surface shadows
 //! off. Under another
 //! compositor where the Settings portal does not serve
-//! `io.github.meridian_de.appearance`, `Session::portal` and
+//! `org.hexmoss.meridian.appearance`, `Session::portal` and
 //! `Session::portal_session` (with the `settings` feature) default to `1.0`
 //! (`Default`) circular corners and read optional
 //! `$XDG_CONFIG_HOME/meridian/standalone-appearance.toml` (falling back to

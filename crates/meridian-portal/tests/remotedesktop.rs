@@ -25,7 +25,7 @@ const POINTER: u32 = 2;
 const TOUCHSCREEN: u32 = 4;
 const SCREEN: (u32, u32) = (960, 640);
 const TEXT: &str = "text/plain;charset=utf-8";
-const SHARING: &str = "/io/github/meridian_de/Sharing";
+const SHARING: &str = "/org/hexmoss/meridian/Sharing";
 const KEY_A: u32 = 30;
 const KEY_B: u32 = 48;
 const KEY_LEFTSHIFT: u32 = 42;
@@ -217,7 +217,7 @@ impl Remote {
                 SHARING,
                 Some("org.freedesktop.DBus.Properties"),
                 "Get",
-                &("io.github.meridian_de.Sharing", "Controlled"),
+                &("org.hexmoss.meridian.Sharing", "Controlled"),
             )
             .expect("the property read")
             .body()
@@ -232,7 +232,7 @@ impl Remote {
             .call_method(
                 Some(BACKEND),
                 SHARING,
-                Some("io.github.meridian_de.Sharing"),
+                Some("org.hexmoss.meridian.Sharing"),
                 "Stop",
                 &(),
             )

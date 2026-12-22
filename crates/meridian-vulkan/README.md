@@ -2,7 +2,7 @@
 
 Vulkan 1.3 device, command timeline, DMA-BUF import/export, texture pool, readback, and 2D quad pipeline wrapper targeting Linux.
 
-Part of the [Meridian](https://github.com/meridian-de/meridian) workspace.
+Part of the [Meridian](https://github.com/hexmoss-dev/meridian) workspace.
 
 ## License
 

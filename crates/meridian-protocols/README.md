@@ -2,7 +2,7 @@
 
 Generated Rust `wayland-client` and `wayland-server` bindings for Meridian's Wayland protocol extensions. Enable the `client` feature, the `server` feature, or both.
 
-Part of the [Meridian](https://github.com/meridian-de/meridian) workspace.
+Part of the [Meridian](https://github.com/hexmoss-dev/meridian) workspace.
 
 ## License
 

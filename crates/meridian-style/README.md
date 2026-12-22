@@ -2,7 +2,7 @@
 
 Typed color, surface, glass, shadow, spacing, and typography tokens for light and dark schemes, with optional settings watching behind the `settings` feature.
 
-Part of the [Meridian](https://github.com/meridian-de/meridian) workspace.
+Part of the [Meridian](https://github.com/hexmoss-dev/meridian) workspace.
 
 ## License
 

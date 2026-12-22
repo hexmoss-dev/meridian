@@ -6,7 +6,7 @@ Sandboxed single-image decoder helper executed by `meridian-picture`. It closes 
 
 Linux with `seccomp` system-call filtering is required (`x86_64`, `aarch64`, and `riscv64`). The binary refuses to decode on architectures where the `seccomp` filter is unavailable.
 
-Part of the [Meridian](https://github.com/meridian-de/meridian) workspace.
+Part of the [Meridian](https://github.com/hexmoss-dev/meridian) workspace.
 
 ## License
 

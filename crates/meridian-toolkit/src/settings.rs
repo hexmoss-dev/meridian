@@ -42,7 +42,7 @@
 //! the kind of device, as its own parts read them. A sandboxed app, or one
 //! on a desktop whose files are not there, reads them through the Settings
 //! portal instead, which tells the groups apps may read under
-//! `io.github.meridian_de.GROUP`; there they are read only.
+//! `org.hexmoss.meridian.GROUP`; there they are read only.
 
 use std::{
     any::Any,
@@ -79,7 +79,7 @@ pub enum SettingsError {
     Interrupted,
 }
 
-const NAMESPACES: &str = "io.github.meridian_de.*";
+const NAMESPACES: &str = "org.hexmoss.meridian.*";
 
 /// The preferences of one app, by its id, or the desktop's own settings.
 #[derive(Clone, PartialEq, Eq)]

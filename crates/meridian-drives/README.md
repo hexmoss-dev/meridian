@@ -2,7 +2,7 @@
 
 Shared `UDisks2` external and internal volume discovery, classification, naming, icon selection, mounting, safe removal, and `/proc` busy-holder inspection.
 
-Part of the [Meridian](https://github.com/meridian-de/meridian) workspace.
+Part of the [Meridian](https://github.com/hexmoss-dev/meridian) workspace.
 
 ## License
 

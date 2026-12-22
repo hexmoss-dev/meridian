@@ -1,5 +1,5 @@
 //! Optional MTP removable device watcher backed by the
-//! `io.github.meridian_de.Spiral.Vfs1` session service, allowing plugged-in
+//! `org.hexmoss.Spiral.Vfs1` session service, allowing plugged-in
 //! phones, tablets, and cameras to appear in the dock alongside `UDisks2`
 //! drives.
 
@@ -17,10 +17,10 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zbus::zvariant::{ObjectPath, Type};
 
-pub const BUS_NAME: &str = "io.github.meridian_de.Spiral.Vfs1";
-pub const OBJECT_PATH: &str = "/io/github/meridian_de/Spiral/Vfs1";
-pub const MANAGER_INTERFACE: &str = "io.github.meridian_de.Spiral.Vfs1.Manager";
-pub const DEVICE_BUSY_ERROR: &str = "io.github.meridian_de.Spiral.Vfs1.Error.DeviceBusy";
+pub const BUS_NAME: &str = "org.hexmoss.Spiral.Vfs1";
+pub const OBJECT_PATH: &str = "/org/hexmoss/Spiral/Vfs1";
+pub const MANAGER_INTERFACE: &str = "org.hexmoss.Spiral.Vfs1.Manager";
+pub const DEVICE_BUSY_ERROR: &str = "org.hexmoss.Spiral.Vfs1.Error.DeviceBusy";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct MountInfo {
@@ -232,7 +232,7 @@ pub fn merge_devices(mounts: &[MountInfo], discovered: &[DiscoveredEntry]) -> Ve
 
 type Changed = Rc<dyn Fn()>;
 
-/// Live MTP devices reported by `io.github.meridian_de.Spiral.Vfs1` when present.
+/// Live MTP devices reported by `org.hexmoss.Spiral.Vfs1` when present.
 pub struct Mtp {
     devices: RefCell<Vec<MtpDevice>>,
     followers: RefCell<Vec<(u64, Changed)>>,
@@ -593,7 +593,7 @@ mod tests {
 
     #[test]
     fn mtp_error_matches_explicit_device_busy_names_before_message_fallback() {
-        let dummy_msg = zbus::Message::method_call("/io/github/meridian_de/Spiral/Vfs1", "Unmount")
+        let dummy_msg = zbus::Message::method_call("/org/hexmoss/Spiral/Vfs1", "Unmount")
             .expect("method call builder")
             .build(&())
             .expect("build dummy message");

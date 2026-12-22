@@ -1366,7 +1366,7 @@ fn the_overview_keeps_its_card_above_the_dock_that_comes_out_for_it() {
     );
 }
 
-const SPIRAL: &str = "io.github.meridian_de.spiral";
+const SPIRAL: &str = "org.hexmoss.Spiral";
 
 /// How wide the plate is with `pinned`, or the pins the schema gives, Alpha
 /// being the default browser and Beta the default terminal; the default file
@@ -4348,9 +4348,9 @@ fn transfers_applet_hides_when_idle_shows_on_report_and_cleans_up_on_disconnect(
                 ("can-open", zbus::zvariant::Value::from(true)),
             ]);
             conn.call_method(
-                Some("io.github.meridian_de.Shell"),
-                "/io/github/meridian_de/Transfers",
-                Some("io.github.meridian_de.Transfers"),
+                Some("org.hexmoss.meridian.Shell"),
+                "/org/hexmoss/meridian/Transfers",
+                Some("org.hexmoss.meridian.Transfers"),
                 "Report",
                 &(id, info),
             )
@@ -4372,9 +4372,9 @@ fn transfers_applet_hides_when_idle_shows_on_report_and_cleans_up_on_disconnect(
     // Caller isolation: client_b cannot remove client_a's transfer with the same id.
     client_b
         .call_method(
-            Some("io.github.meridian_de.Shell"),
-            "/io/github/meridian_de/Transfers",
-            Some("io.github.meridian_de.Transfers"),
+            Some("org.hexmoss.meridian.Shell"),
+            "/org/hexmoss/meridian/Transfers",
+            Some("org.hexmoss.meridian.Transfers"),
             "Remove",
             &("1",),
         )
@@ -4407,11 +4407,11 @@ fn listen_transfer_signals(
 ) -> Arc<Mutex<Vec<(String, String)>>> {
     let rule = zbus::MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
-        .sender("io.github.meridian_de.Shell")
+        .sender("org.hexmoss.meridian.Shell")
         .expect("sender")
-        .interface("io.github.meridian_de.Transfers")
+        .interface("org.hexmoss.meridian.Transfers")
         .expect("interface")
-        .path("/io/github/meridian_de/Transfers")
+        .path("/org/hexmoss/meridian/Transfers")
         .expect("path")
         .build();
     let signals = zbus::blocking::MessageIterator::for_match_rule(rule, client, None)
@@ -4447,9 +4447,9 @@ fn report_pausable_transfer(client: &zbus::blocking::Connection, id: &str, state
     ]);
     let shown: bool = client
         .call_method(
-            Some("io.github.meridian_de.Shell"),
-            "/io/github/meridian_de/Transfers",
-            Some("io.github.meridian_de.Transfers"),
+            Some("org.hexmoss.meridian.Shell"),
+            "/org/hexmoss/meridian/Transfers",
+            Some("org.hexmoss.meridian.Transfers"),
             "Report",
             &(id, info),
         )

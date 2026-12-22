@@ -159,8 +159,8 @@ fn restart(instance: &str) -> Result<ExitCode, Failure> {
     );
     let shell = zbus::blocking::Connection::session().and_then(|bus| {
         zbus::blocking::proxy::Builder::<zbus::blocking::Proxy<'_>>::new(&bus)
-            .destination("io.github.meridian_de.Shell")?
-            .path("/io/github/meridian_de/Shell")?
+            .destination("org.hexmoss.meridian.Shell")?
+            .path("/org/hexmoss/meridian/Shell")?
             .interface("org.gtk.Actions")?
             .cache_properties(zbus::proxy::CacheProperties::No)
             .build()

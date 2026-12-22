@@ -307,23 +307,23 @@ mod settings {
     #[test]
     fn the_groups_apps_may_read_are_told_under_meridian_s_namespaces() {
         let portal = Portal::start();
-        let namespaces = portal.read_all(&["io.github.meridian_de.*"]);
+        let namespaces = portal.read_all(&["org.hexmoss.meridian.*"]);
         let mut names: Vec<&str> = namespaces.keys().map(String::as_str).collect();
         names.sort_unstable();
         assert_eq!(
             names,
             [
-                "io.github.meridian_de.appearance",
-                "io.github.meridian_de.fonts",
-                "io.github.meridian_de.glass",
-                "io.github.meridian_de.motion",
-                "io.github.meridian_de.panel",
-                "io.github.meridian_de.surfaces",
-                "io.github.meridian_de.themes",
-                "io.github.meridian_de.wallpaper-accent",
+                "org.hexmoss.meridian.appearance",
+                "org.hexmoss.meridian.fonts",
+                "org.hexmoss.meridian.glass",
+                "org.hexmoss.meridian.motion",
+                "org.hexmoss.meridian.panel",
+                "org.hexmoss.meridian.surfaces",
+                "org.hexmoss.meridian.themes",
+                "org.hexmoss.meridian.wallpaper-accent",
             ]
         );
-        let appearance = &namespaces["io.github.meridian_de.appearance"];
+        let appearance = &namespaces["org.hexmoss.meridian.appearance"];
         assert_eq!(
             get::<String>(&appearance["style"]).as_deref(),
             Some("light")
@@ -338,18 +338,18 @@ mod settings {
             get::<bool>(&appearance["colored-window-buttons"]),
             Some(false)
         );
-        let glass = &namespaces["io.github.meridian_de.glass"];
+        let glass = &namespaces["org.hexmoss.meridian.glass"];
         assert_eq!(get::<bool>(&glass["apps"]), Some(true));
         assert_eq!(get::<bool>(&glass["apps-active-only"]), Some(false));
         assert_eq!(get::<f64>(&glass["apps-clarity"]), Some(0.25));
         assert_eq!(get::<f64>(&glass["apps-refraction"]), Some(0.5));
         assert_eq!(get::<bool>(&glass["tint"]), Some(false));
         assert_eq!(
-            get::<bool>(&namespaces["io.github.meridian_de.surfaces"]["shadows"]),
+            get::<bool>(&namespaces["org.hexmoss.meridian.surfaces"]["shadows"]),
             Some(false)
         );
-        assert!(get::<f64>(&namespaces["io.github.meridian_de.motion"]["speed"]).is_some());
-        let mut panel: Vec<&str> = namespaces["io.github.meridian_de.panel"]
+        assert!(get::<f64>(&namespaces["org.hexmoss.meridian.motion"]["speed"]).is_some());
+        let mut panel: Vec<&str> = namespaces["org.hexmoss.meridian.panel"]
             .keys()
             .map(String::as_str)
             .collect();
@@ -387,7 +387,7 @@ mod settings {
                     .body()
                     .deserialize::<(String, String, OwnedValue)>()
                     .is_ok_and(|(namespace, key, val)| {
-                        namespace == "io.github.meridian_de.motion"
+                        namespace == "org.hexmoss.meridian.motion"
                             && key == "speed"
                             && get::<f64>(&val) == Some(2.0)
                     })
@@ -409,7 +409,7 @@ mod settings {
                         .body()
                         .deserialize::<(String, String, OwnedValue)>()
                         .is_ok_and(|(namespace, key, val)| {
-                            namespace == "io.github.meridian_de.glass"
+                            namespace == "org.hexmoss.meridian.glass"
                                 && key == wanted_key
                                 && get::<bool>(&val) == Some(wanted)
                         })
@@ -421,7 +421,7 @@ mod settings {
                         .body()
                         .deserialize::<(String, String, OwnedValue)>()
                         .is_ok_and(|(namespace, key, val)| {
-                            namespace == "io.github.meridian_de.glass"
+                            namespace == "org.hexmoss.meridian.glass"
                                 && key == wanted_key
                                 && get::<f64>(&val) == Some(wanted)
                         })
@@ -439,7 +439,7 @@ mod settings {
                     .body()
                     .deserialize::<(String, String, OwnedValue)>()
                     .is_ok_and(|(namespace, key, val)| {
-                        namespace == "io.github.meridian_de.appearance"
+                        namespace == "org.hexmoss.meridian.appearance"
                             && key == "colored-window-buttons"
                             && get::<bool>(&val) == Some(true)
                     })
@@ -1352,10 +1352,10 @@ mod authorization {
 
         let controlled = call_raw(
             &other,
-            "/io/github/meridian_de/Sharing",
+            "/org/hexmoss/meridian/Sharing",
             "org.freedesktop.DBus.Properties",
             "Get",
-            &("io.github.meridian_de.Sharing", "Controlled"),
+            &("org.hexmoss.meridian.Sharing", "Controlled"),
         );
         assert!(
             controlled.is_ok(),
@@ -1363,8 +1363,8 @@ mod authorization {
         );
         let stopped = call_raw(
             &other,
-            "/io/github/meridian_de/Sharing",
-            "io.github.meridian_de.Sharing",
+            "/org/hexmoss/meridian/Sharing",
+            "org.hexmoss.meridian.Sharing",
             "Stop",
             &(),
         );
@@ -1430,12 +1430,12 @@ def expect_denied(path, iface, method, params=None):
     except GLib.Error as err:
         assert 'AccessDenied' in err.message, f'{iface}.{method}: {err.message}'
 
-expect_denied('/io/github/meridian_de/Sharing', 'io.github.meridian_de.Sharing', 'Stop')
+expect_denied('/org/hexmoss/meridian/Sharing', 'org.hexmoss.meridian.Sharing', 'Stop')
 expect_denied(
-    '/io/github/meridian_de/Sharing',
+    '/org/hexmoss/meridian/Sharing',
     'org.freedesktop.DBus.Properties',
     'Get',
-    GLib.Variant('(ss)', ('io.github.meridian_de.Sharing', 'Controlled')),
+    GLib.Variant('(ss)', ('org.hexmoss.meridian.Sharing', 'Controlled')),
 )
 expect_denied(
     '/org/freedesktop/portal/desktop',
