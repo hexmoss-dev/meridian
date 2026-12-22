@@ -11,13 +11,15 @@ use crate::{
     menu::{MenuItem, menu, submenu},
     navigation,
     preferences::WindowButton,
-    view::{Align, Boxed, Insets, Kind, Side, Sink, View, Widget, empty, label},
+    view::{Align, Insets, Side, Sink, View, Widget, empty, label},
     window_buttons::{Backdrop, window_buttons_sink},
 };
 
 use super::{
     AppWindowMessage, MIDDLE_LEAST, PANEL_SIDES, Page, SLIDE, TITLE_SIDES, TOOLBAR_SPACING,
-    chrome::Chrome, page::Submenu,
+    chrome::Chrome,
+    page::Submenu,
+    relocation::{RelocatedControls, ToolbarCapabilities, item_of, merge_relocated_bottom},
 };
 
 /// A widget that can sit in a page's toolbar ([`Page::leading`],
@@ -114,41 +116,24 @@ impl<M: 'static> ToolbarItem<M> for crate::rows::SpinButton<M> {
     }
 }
 
-fn item_of<M: Clone>(button: &View<M>) -> Option<MenuItem<M>> {
-    let handlers = button.handlers.get()?;
-    if handlers.opens_popover {
-        return None;
-    }
-    let pressed = handlers.press.clone()?;
-    let name = handlers
-        .access
-        .as_ref()
-        .and_then(|access| access.name.clone())
-        .or_else(|| first_label(button))?;
-    Some(MenuItem::new(name, pressed).enabled(!handlers.insensitive))
-}
-
-fn first_label<M>(view: &View<M>) -> Option<String> {
-    match &view.kind {
-        Kind::Label(text) if !text.text.is_empty() => Some(text.text.clone()),
-        Kind::Boxed(Boxed { children, .. })
-        | Kind::Overlay(children)
-        | Kind::Centred(children)
-        | Kind::Form(_, children) => children.iter().find_map(first_label),
-        Kind::Stack(stack) => stack.children.iter().find_map(first_label),
-        Kind::Grid(grid) => grid.children.iter().find_map(first_label),
-        Kind::Columns(columns) => columns.children.iter().find_map(first_label),
-        _ => None,
-    }
-}
-
 pub(super) const STACKED_BOTTOM_SPACING: f32 = 6.0;
+const TOP_PILL_ENTER_SCALE: f32 = 0.85;
 
 pub(super) struct PageToolbar<M> {
     pub(super) bar: Option<View<M>>,
     pub(super) clearance: f32,
     pub(super) stacked_bottom: bool,
     pub(super) key: String,
+    pub(super) bottom_relocation_key: (bool, bool, bool),
+}
+
+struct PartitionedToolbar<M> {
+    top_actions: Vec<View<M>>,
+    top_leading: Vec<View<M>>,
+    top_up: Option<View<M>>,
+    caps: ToolbarCapabilities,
+    stacked_bottom: bool,
+    reloc_mask: (bool, bool, bool),
 }
 
 impl<M: Clone + 'static> Chrome<'_, M> {
@@ -370,11 +355,11 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         let leading = self.leading.take();
         let leading = (!leading.is_empty()).then(|| navigation::capsule(leading));
         let title = self.panel_title.take();
-        let [actions, menu] =
+        let (actions, actions_key, menu) =
             self.trailing(overflow_key, self.actions.take(), (Vec::new(), None), true);
         let leading_lane = Self::lane(vec![(start, "start"), (leading, "leading")], Align::Start);
         let trailing_lane = Self::lane(
-            vec![(actions, "actions"), (menu, "trailing"), (end, "end")],
+            vec![(actions, actions_key), (menu, "trailing"), (end, "end")],
             Align::End,
         );
         let middle = Self::title(title, None)
@@ -453,7 +438,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         actions: Vec<View<M>>,
         (items, submenu): (Vec<MenuItem<M>>, Option<Submenu<M>>),
         menu: bool,
-    ) -> [Option<View<M>>; 2] {
+    ) -> (Option<View<M>>, &'static str, Option<View<M>>) {
         let left_out = self
             .window
             .left_out
@@ -462,27 +447,45 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             .cloned()
             .unwrap_or_default();
         let mut moved = Vec::new();
+        let mut visible_count = 0usize;
         let count = actions.len();
         let actions: Vec<View<M>> = (actions.into_iter().enumerate())
-            .map(
-                |(at, action)| match menu.then(|| item_of(&action)).flatten() {
-                    Some(item) => {
-                        if left_out.contains(&at) {
-                            moved.push(item);
-                        }
-                        action.overflow_priority(u32::try_from(count - 1 - at).unwrap_or(u32::MAX))
+            .map(|(at, action)| {
+                if let Some(item) = menu.then(|| item_of(&action)).flatten() {
+                    if left_out.contains(&at) {
+                        moved.push(item);
+                    } else {
+                        visible_count += 1;
                     }
-                    None => action,
-                },
-            )
+                    action.overflow_priority(u32::try_from(count - 1 - at).unwrap_or(u32::MAX))
+                } else {
+                    visible_count += 1;
+                    action
+                }
+            })
             .collect();
         let items: Vec<MenuItem<M>> = moved.into_iter().chain(items).collect();
+        let all_left_out = !actions.is_empty() && visible_count == 0;
+        // Distinct empty key unmounts the drawn capsule so it cannot keep a
+        // stale group across collapse, while keeping the overflow row in layout
+        // so widening still detects room returning.
+        let actions_key = if all_left_out {
+            "actions-empty"
+        } else {
+            "actions"
+        };
         let actions = (!actions.is_empty()).then(|| {
             let row = self.told.attach_overflow(
                 crate::row(actions).spacing(navigation::CAPSULE_ROOM).into(),
                 title,
             );
-            navigation::pill(row, Insets::all(navigation::CAPSULE_ROOM)).collapse_when_empty()
+            let pill =
+                navigation::pill(row, Insets::all(navigation::CAPSULE_ROOM)).collapse_when_empty();
+            if all_left_out {
+                pill
+            } else {
+                pill.fade_scaled(Spring::QUICK, TOP_PILL_ENTER_SCALE)
+            }
         });
         let show_menu = menu
             && (self.show_window_menu
@@ -491,7 +494,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
                 || submenu.is_some());
         let window_menu =
             show_menu.then(|| navigation::capsule([self.menu_button(items, submenu)]));
-        [actions, window_menu]
+        (actions, actions_key, window_menu)
     }
 
     #[track_caller]
@@ -538,13 +541,37 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         middle: Option<View<M>>,
         title: Option<String>,
         subtitle: Option<String>,
+        has_switcher: bool,
     ) -> View<M> {
+        let is_switcher = middle.as_ref().is_some_and(|view| view.layout.is_switcher);
+        let has_content = middle.is_some() || title.is_some();
+        if !has_content {
+            return empty()
+                .min_size(TOOLBAR_SPACING, 0.0)
+                .align(Align::Center, Align::Center)
+                .key("title");
+        }
         let title = Self::title(title, subtitle);
         let middle = middle.unwrap_or(title);
-        // One the page keyed keeps its key, which it may focus it by.
+        // One the page keyed keeps its key, which it may focus it by; give an
+        // unkeyed view switcher a distinct key from the fallback title so top
+        // relocation crossfades instead of updating in place.
         let middle = match middle.key {
             Some(_) => middle,
+            None if is_switcher => middle.key("switcher"),
             None => middle.key("title"),
+        };
+        let middle = if is_switcher || has_switcher {
+            middle.fade_scaled(Spring::QUICK, TOP_PILL_ENTER_SCALE)
+        } else {
+            middle
+        };
+        // Overflowable actions always leave for the window menu before a view
+        // switcher relocates to the bottom bar.
+        let shrink_limit = if is_switcher {
+            f32::INFINITY
+        } else {
+            MIDDLE_LEAST
         };
         // The middle keeps the lanes' spacing from them, however short of
         // room the toolbar is.
@@ -554,46 +581,79 @@ impl<M: Clone + 'static> Chrome<'_, M> {
                 right: TOOLBAR_SPACING,
                 ..Insets::default()
             })
-            .shrink_limit(MIDDLE_LEAST)
+            .shrink_limit(shrink_limit)
     }
 
     #[track_caller]
-    fn drop_cramped_switcher(&self, page: &mut Page<M>, toolbar_key: &str) -> (bool, bool) {
-        let has_switcher = page.toolbar_hidden != Some(true)
-            && page.middle.as_ref().is_some_and(|v| v.layout.is_switcher);
-        let relocate = self.window.narrow()
-            || self
-                .window
-                .switcher_dropped
-                .borrow()
-                .contains_key(toolbar_key);
-        let mut stacked_bottom = false;
-        if has_switcher && relocate {
-            let switcher = page.middle.take().expect("checked above");
-            let switcher = switcher.align(Align::Center, Align::End);
-            page.bottom_bar = Some(match page.bottom_bar.take() {
-                Some(existing) => {
-                    stacked_bottom = true;
-                    let fills = super::chrome::expands_across(&existing);
-                    let (existing, align_across) = if fills {
-                        (existing, Align::Fill)
-                    } else {
-                        (existing.align(Align::Center, Align::End), Align::Center)
-                    };
-                    let column = crate::column![switcher, existing]
-                        .spacing(STACKED_BOTTOM_SPACING)
-                        .align(align_across, Align::End)
-                        .key("bottom-switcher");
-                    if fills {
-                        column.expand_width().into()
-                    } else {
-                        column.into()
-                    }
-                }
-                None => switcher.key("bottom-switcher"),
-            });
+    fn partition_relocated(
+        &self,
+        page: &mut Page<M>,
+        toolbar_key: &str,
+        has_back: bool,
+        menu: bool,
+    ) -> PartitionedToolbar<M> {
+        let hidden = page.toolbar_hidden == Some(true);
+        let has_switcher = !hidden && page.middle.as_ref().is_some_and(|v| v.layout.is_switcher);
+        let has_middle_content =
+            page.title.is_some() || page.middle.as_ref().is_some_and(|v| !v.layout.is_switcher);
+        let raw_actions = std::mem::take(&mut page.actions);
+        let overflowable: Vec<bool> = raw_actions
+            .iter()
+            .map(|action| menu && item_of(action).is_some())
+            .collect();
+        let has_popovers = !hidden && overflowable.iter().any(|&fits_menu| !fits_menu);
+        let raw_leading = std::mem::take(&mut page.leading);
+        let raw_up = page.up.take();
+        let has_sec_leading = !hidden && (!raw_leading.is_empty() || raw_up.is_some());
+        let caps = ToolbarCapabilities {
+            has_switcher,
+            has_popovers,
+            has_sec_leading,
+            has_back,
+            has_middle_content,
+        };
+        self.window.record_toolbar_caps(toolbar_key, caps);
+
+        let reloc = self.window.relocation_for(toolbar_key);
+        let mut relocated = RelocatedControls {
+            leading: Vec::new(),
+            switcher: None,
+            popovers: Vec::new(),
+        };
+        if has_switcher && reloc.switcher_needed.is_some() {
+            relocated.switcher = page.middle.take();
         }
-        (has_switcher, stacked_bottom)
+        let top_actions = if has_popovers && reloc.popovers_dropped {
+            let mut kept = Vec::with_capacity(raw_actions.len());
+            for (action, fits_menu) in raw_actions.into_iter().zip(overflowable) {
+                if fits_menu {
+                    kept.push(action);
+                } else {
+                    relocated.popovers.push(action);
+                }
+            }
+            kept
+        } else {
+            raw_actions
+        };
+        let (top_leading, top_up) = if has_sec_leading && reloc.leading_dropped {
+            relocated.leading.extend(raw_leading);
+            if let Some(up) = raw_up {
+                relocated.leading.push(up);
+            }
+            (Vec::new(), None)
+        } else {
+            (raw_leading, raw_up)
+        };
+        let stacked_bottom = merge_relocated_bottom(page, relocated, &self.told, toolbar_key);
+        PartitionedToolbar {
+            top_actions,
+            top_leading,
+            top_up,
+            caps,
+            stacked_bottom,
+            reloc_mask: reloc.mask(),
+        }
     }
 
     #[track_caller]
@@ -611,7 +671,9 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         let toolbar = self.window.toolbar_height();
         let toolbar_key = page_toolbar_key(page);
         self.window.note_toolbar_key(&toolbar_key);
-        let (has_switcher, stacked_bottom) = self.drop_cramped_switcher(page, &toolbar_key);
+
+        let part = self.partition_relocated(page, &toolbar_key, back.is_some(), menu);
+
         let subtitle = page.subtitle.take();
         let bar_clearance = self.window.toolbar_height_for(&toolbar_key);
         let docked_start = !start;
@@ -627,15 +689,18 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         let left = Self::edge_margin(start.is_some(), docked_start, inset);
         let end = self.end(backdrop);
         let right = Self::edge_margin(end.is_some(), self.end_on_info, inset);
-        let leading = Self::leading_buttons(back, std::mem::take(&mut page.leading));
-        let [actions, window_menu] = self.trailing(
+        let leading = Self::leading_buttons(back, part.top_leading);
+        let (actions, actions_key, window_menu) = self.trailing(
             toolbar_key.clone(),
-            std::mem::take(&mut page.actions),
+            part.top_actions,
             (std::mem::take(&mut page.menu), page.submenu.take()),
             menu,
         );
-        let leading_capsule = (!leading.is_empty()).then(|| navigation::capsule(leading));
-        let up = page.up.take().map(|up| navigation::capsule([up]));
+        let leading_capsule = (!leading.is_empty())
+            .then(|| navigation::capsule(leading).fade_scaled(Spring::QUICK, TOP_PILL_ENTER_SCALE));
+        let up = part
+            .top_up
+            .map(|up| navigation::capsule([up]).fade_scaled(Spring::QUICK, TOP_PILL_ENTER_SCALE));
         let sidebar = shows_sidebar.then(|| self.sidebar_button());
         let leading_lane = Self::lane(
             vec![
@@ -648,20 +713,25 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         );
         let trailing_lane = Self::lane(
             vec![
-                (actions, "actions"),
+                (actions, actions_key),
                 (window_menu, "trailing"),
                 (end, "end"),
             ],
             Align::End,
         );
-        let middle = Self::page_middle(page.middle.take(), page.title.clone(), subtitle);
+        let middle = Self::page_middle(
+            page.middle.take(),
+            page.title.clone(),
+            subtitle,
+            part.caps.has_switcher,
+        );
         let mut content = crate::centered_row(leading_lane, middle, trailing_lane).margin(Insets {
             top: inset,
             right,
             bottom: inset,
             left,
         });
-        if has_switcher && !self.window.narrow() {
+        if part.caps.has_switcher || part.caps.has_popovers || part.caps.has_sec_leading {
             content = self.told.attach_middle_fit(content, toolbar_key.clone());
         }
         let page_background = page.background;
@@ -687,8 +757,9 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         PageToolbar {
             bar,
             clearance: bar_clearance,
-            stacked_bottom,
+            stacked_bottom: part.stacked_bottom,
             key: toolbar_key,
+            bottom_relocation_key: part.reloc_mask,
         }
     }
 

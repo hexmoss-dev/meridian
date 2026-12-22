@@ -312,6 +312,7 @@ pub fn pill<M>(content: impl IntoView<M>, room: impl Into<Insets>) -> View<M> {
         .min_size(size, size)
         .max_height(size)
         .visible_height(size)
+        .clip()
 }
 
 /// An action on what is chosen in a list, on its [`action_pill`].

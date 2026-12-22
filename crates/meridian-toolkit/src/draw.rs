@@ -819,7 +819,19 @@ pub(crate) fn drawn_with<M>(
     ids: &mut Ids,
     edits: &mut Vec<Edit>,
 ) {
-    Drawing {
+    drawn_with_mode(node, typesetter, ids, edits, DrawMode::default(), false);
+}
+
+#[cfg(any(test, feature = "testing"))]
+pub(crate) fn drawn_with_mode<M>(
+    node: &mut Node<M>,
+    typesetter: &mut Typesetter,
+    ids: &mut Ids,
+    edits: &mut Vec<Edit>,
+    mode: DrawMode,
+    cancel_resize: bool,
+) {
+    let mut drawing = Drawing {
         typesetter,
         fonts: &mut Unnamed,
         pictures: &mut Framed,
@@ -838,13 +850,16 @@ pub(crate) fn drawn_with<M>(
         hover_revealed: false,
         afresh: false,
         leaving: Leaving::Allowed,
-        mode: DrawMode::default(),
+        mode,
         scale: 1.0,
         now: Instant::now(),
         blinks_until: None,
         surface: None,
+    };
+    if cancel_resize {
+        drawing.cancel_layout_transitions(node);
     }
-    .root(node, None);
+    let _ = drawing.root(node, None);
 }
 
 #[cfg(test)]

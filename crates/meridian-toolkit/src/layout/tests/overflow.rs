@@ -322,3 +322,115 @@ fn collapsed_empty_pill_leaves_no_phantom_width_for_centered_middle() {
     assert_eq!(node.children[1].place.width, 100.0);
     assert_eq!(node.children[1].place.x, 40.0);
 }
+
+#[test]
+fn emptied_action_pill_frees_padding_and_lane_gap_without_dropping_other_lane() {
+    // End lane mirrors a 1-button actions pill (28 + 2*3 = 34 px) + 8 px gap + 34 px menu = 76 px.
+    // Dropping that single action collapses the pill and frees 42 px (not 28 + 3 = 31 px).
+    let action_pill = crate::overlay![
+        crate::row![empty::<()>().min_size(28.0, 28.0).overflow_priority(0)]
+            .spacing(3.0)
+            .margin(Insets::all(3.0))
+    ]
+    .min_size(34.0, 34.0)
+    .collapse_when_empty();
+    let end = crate::row![action_pill, empty().min_size(34.0, 34.0)]
+        .spacing(8.0)
+        .align(Align::End, Align::Center);
+    // Middle has a lower-priority edit button (priority 1) that must stay visible
+    // once collapsing the actions pill frees 42 px.
+    let middle = crate::row![
+        empty::<()>().min_size(120.0, 34.0),
+        empty().min_size(28.0, 34.0).overflow_priority(1),
+    ]
+    .spacing(3.0)
+    .align(Align::Center, Align::Center);
+    let start = empty::<()>()
+        .min_size(34.0, 34.0)
+        .align(Align::Start, Align::Center);
+
+    // Before overflow: 34 + 151 + 76 = 261 px.
+    // After collapsing action_pill alone: 34 + 151 + 34 = 219 px (fits in 222 px!).
+    // With the old 31 px underestimate, 261 - 31 = 230 > 222 would have dropped priority 1 too.
+    let node = laid_out(centered_row(start, middle, end), 222.0, 34.0);
+    assert!(
+        node.children[2].children[0].left_out,
+        "emptied actions pill must collapse"
+    );
+    assert!(
+        !node.children[1].children[1].left_out,
+        "lower-priority middle item must stay visible once pill collapse frees 42 px"
+    );
+}
+
+#[test]
+fn centred_row_hides_middle_pill_rather_than_squeezing_below_minimum_width() {
+    let start = empty::<()>()
+        .min_size(100.0, 34.0)
+        .align(Align::Start, Align::Center);
+    let middle = empty::<()>()
+        .min_size(34.0, 34.0)
+        .align(Align::Center, Align::Center)
+        .margin(Insets::x(8.0));
+    let end = empty::<()>()
+        .min_size(100.0, 34.0)
+        .align(Align::End, Align::Center);
+
+    // Remaining width = 240 - 200 = 40 < 34 + 16 = 50 -> hide middle cleanly.
+    let mut node = laid_out(centered_row(start, middle, end), 240.0, 34.0);
+    assert!(
+        node.children[1].left_out,
+        "middle pill must hide rather than compress below min_size + margins"
+    );
+    assert_eq!(node.children[1].place.width, 0.0);
+
+    // Widening to 260 leaves 60 >= 50 -> middle reappears at >= 34 px.
+    let mut typesetter = Typesetter::default();
+    node.allocate(
+        Place {
+            width: 260.0,
+            ..node.place
+        },
+        &mut typesetter,
+    );
+    assert!(!node.children[1].left_out);
+    assert!(node.children[1].place.width >= 34.0);
+}
+
+#[test]
+fn centred_row_reports_middle_available_after_all_overflow() {
+    use crate::tree::Shown;
+
+    let action_pill = crate::overlay![
+        crate::row![empty::<()>().min_size(60.0, 28.0).overflow_priority(0)]
+            .spacing(3.0)
+            .margin(Insets::all(3.0))
+    ]
+    .min_size(34.0, 34.0)
+    .collapse_when_empty();
+    let end = crate::row![action_pill, empty().min_size(34.0, 34.0)]
+        .spacing(8.0)
+        .align(Align::End, Align::Center);
+    let start = empty::<()>()
+        .min_size(34.0, 34.0)
+        .align(Align::Start, Align::Center);
+    // Short title fits beside the action pill, so the action stays visible.
+    let middle = empty::<()>()
+        .min_size(80.0, 34.0)
+        .align(Align::Center, Align::Center);
+
+    // Total width 300: start=34, end without overflow=108 (66 + 8 + 34), end after overflow=34.
+    let node = laid_out(centered_row(start, middle, end), 300.0, 34.0);
+    assert!(
+        !node.children[2].children[0].left_out,
+        "action stays visible beside short title"
+    );
+    let Shown::Centred(fit) = &node.shown else {
+        panic!("expected centred row");
+    };
+    assert_eq!(
+        fit.middle_available,
+        300.0 - 34.0 - 34.0,
+        "middle_available must exclude overflowable actions so returning actions cannot trap a switcher"
+    );
+}
