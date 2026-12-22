@@ -12,7 +12,7 @@ use std::{
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     rc::{Rc, Weak},
     sync::{
-        Arc, Mutex, OnceLock, PoisonError,
+        Arc, Condvar, Mutex, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -61,6 +61,8 @@ const BATCH_STATUS_OK: u32 = 0;
 const BATCH_STATUS_ERROR: u32 = 1;
 const BATCH_STATUS_UNSUPPORTED: u32 = 2;
 const BATCH_MAX_ERROR_BYTES: usize = 512;
+const BATCH_READY_MAGIC: [u8; 4] = *b"MBL1";
+const EXIT_BAD_ARGUMENT: i32 = 2;
 /// Maximum number of in-memory picture decoders running concurrently.
 const MAX_IN_FLIGHT_BYTES_PICTURES: usize = 4;
 /// Maximum number of unshown decoded in-memory pictures kept warm in LRU cache.
@@ -1332,30 +1334,55 @@ struct BatchWorker {
     broken: bool,
 }
 
+enum SpawnError {
+    Unsupported,
+    Failed,
+}
+
 impl BatchWorker {
-    fn spawn() -> io::Result<Self> {
-        let mut child = Command::new(meridian_picture::loader())
-            .arg("--batch")
+    fn spawn(loader: &Path) -> Result<Self, SpawnError> {
+        let mut child = Command::new(loader)
+            .args(["--batch", "--ready"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .spawn()?;
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| io::Error::other("missing batch loader stdin"))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| io::Error::other("missing batch loader stdout"))?;
-        Ok(Self {
-            child,
-            stdin: Some(stdin),
-            stdout,
-            jobs: 0,
-            last_used: Instant::now(),
-            broken: false,
-        })
+            .spawn()
+            .map_err(|_| SpawnError::Failed)?;
+        let stdin = child.stdin.take().ok_or(SpawnError::Failed)?;
+        let mut stdout = child.stdout.take().ok_or(SpawnError::Failed)?;
+        let mut magic = [0_u8; 4];
+        match stdout.read_exact(&mut magic) {
+            Ok(()) if magic == BATCH_READY_MAGIC => Ok(Self {
+                child,
+                stdin: Some(stdin),
+                stdout,
+                jobs: 0,
+                last_used: Instant::now(),
+                broken: false,
+            }),
+            Ok(()) => {
+                drop(stdin);
+                drop(stdout);
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(SpawnError::Unsupported)
+            }
+            Err(_) => {
+                drop(stdin);
+                drop(stdout);
+                // Exit code 2 marks unknown/invalid CLI flags; exit code 1 covers
+                // older loader binaries that predate --batch/--ready.
+                let unsupported = matches!(
+                    child.wait().ok().and_then(|status| status.code()),
+                    Some(EXIT_BAD_ARGUMENT | 1)
+                );
+                Err(if unsupported {
+                    SpawnError::Unsupported
+                } else {
+                    SpawnError::Failed
+                })
+            }
+        }
     }
 
     fn write_request(
@@ -1462,10 +1489,23 @@ impl Drop for BatchWorker {
     }
 }
 
+struct IdleWorkers {
+    workers: Vec<BatchWorker>,
+    reaper_active: bool,
+    shutdown: bool,
+}
+
+struct IdleState {
+    inner: Mutex<IdleWorkers>,
+    wake: Condvar,
+    idle_ttl: Duration,
+}
+
 struct BatchPool {
+    loader: PathBuf,
     give_back: async_channel::Sender<()>,
     wait: async_channel::Receiver<()>,
-    idle: Mutex<Vec<BatchWorker>>,
+    idle: Arc<IdleState>,
     unsupported: AtomicBool,
 }
 
@@ -1477,24 +1517,99 @@ impl Drop for BatchPermit {
     }
 }
 
+impl Drop for BatchPool {
+    fn drop(&mut self) {
+        let remaining = {
+            let mut guard = self
+                .idle
+                .inner
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            guard.shutdown = true;
+            self.idle.wake.notify_all();
+            std::mem::take(&mut guard.workers)
+        };
+        drop(remaining);
+    }
+}
+
+fn reap_idle_workers(state: &IdleState) {
+    let mut guard = state.inner.lock().unwrap_or_else(PoisonError::into_inner);
+    loop {
+        if guard.shutdown || guard.workers.is_empty() {
+            guard.reaper_active = false;
+            return;
+        }
+        let now = Instant::now();
+        let expired: Vec<BatchWorker> = guard
+            .workers
+            .extract_if(.., |worker| {
+                now.saturating_duration_since(worker.last_used) >= state.idle_ttl
+            })
+            .collect();
+        if !expired.is_empty() {
+            drop(guard);
+            drop(expired);
+            guard = state.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            continue;
+        }
+        let next_wait = guard
+            .workers
+            .iter()
+            .map(|worker| {
+                state
+                    .idle_ttl
+                    .saturating_sub(now.saturating_duration_since(worker.last_used))
+            })
+            .min()
+            .unwrap_or(state.idle_ttl);
+        guard = state
+            .wake
+            .wait_timeout(guard, next_wait)
+            .unwrap_or_else(PoisonError::into_inner)
+            .0;
+    }
+}
+
 impl BatchPool {
+    fn new(loader: PathBuf, idle_ttl: Duration) -> Self {
+        let workers = std::thread::available_parallelism()
+            .map_or(1, NonZero::get)
+            .min(MAX_SMALL_WORKERS);
+        let (give_back, wait) = async_channel::bounded(workers);
+        for _ in 0..workers {
+            let _ = give_back.try_send(());
+        }
+        Self {
+            loader,
+            give_back,
+            wait,
+            idle: Arc::new(IdleState {
+                inner: Mutex::new(IdleWorkers {
+                    workers: Vec::new(),
+                    reaper_active: false,
+                    shutdown: false,
+                }),
+                wake: Condvar::new(),
+                idle_ttl,
+            }),
+            unsupported: AtomicBool::new(false),
+        }
+    }
+
     fn global() -> &'static Self {
         static POOL: OnceLock<BatchPool> = OnceLock::new();
-        POOL.get_or_init(|| {
-            let workers = std::thread::available_parallelism()
-                .map_or(1, NonZero::get)
-                .min(MAX_SMALL_WORKERS);
-            let (give_back, wait) = async_channel::bounded(workers);
-            for _ in 0..workers {
-                let _ = give_back.try_send(());
-            }
-            Self {
-                give_back,
-                wait,
-                idle: Mutex::new(Vec::new()),
-                unsupported: AtomicBool::new(false),
-            }
-        })
+        POOL.get_or_init(|| Self::new(meridian_picture::loader().clone(), SMALL_WORKER_IDLE_TTL))
+    }
+
+    #[cfg(test)]
+    fn idle_count(&self) -> usize {
+        self.idle
+            .inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .workers
+            .len()
     }
 
     async fn acquire(&'static self) -> BatchPermit {
@@ -1504,20 +1619,63 @@ impl BatchPool {
 
     fn take_idle(&self) -> Option<BatchWorker> {
         let now = Instant::now();
-        let mut idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
-        idle.retain(|worker| {
-            now.saturating_duration_since(worker.last_used) < SMALL_WORKER_IDLE_TTL
-        });
-        idle.pop()
+        let (worker, expired) = {
+            let mut guard = self
+                .idle
+                .inner
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let expired: Vec<BatchWorker> = guard
+                .workers
+                .extract_if(.., |worker| {
+                    now.saturating_duration_since(worker.last_used) >= self.idle.idle_ttl
+                })
+                .collect();
+            let worker = guard.workers.pop();
+            if guard.workers.is_empty() {
+                self.idle.wake.notify_one();
+            }
+            (worker, expired)
+        };
+        drop(expired);
+        worker
     }
 
     fn put_idle(&self, worker: BatchWorker) {
         if worker.jobs >= SMALL_WORKER_MAX_JOBS || worker.broken {
             return;
         }
-        let mut idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
-        if idle.len() < MAX_SMALL_WORKERS {
-            idle.push(worker);
+        let should_spawn = {
+            let mut guard = self
+                .idle
+                .inner
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if guard.shutdown || guard.workers.len() >= MAX_SMALL_WORKERS {
+                return;
+            }
+            guard.workers.push(worker);
+            let spawn = !guard.reaper_active;
+            if spawn {
+                guard.reaper_active = true;
+            }
+            self.idle.wake.notify_one();
+            spawn
+        };
+        if should_spawn {
+            let state = Arc::clone(&self.idle);
+            if std::thread::Builder::new()
+                .name("picture-batch-reaper".to_owned())
+                .spawn(move || reap_idle_workers(&state))
+                .is_err()
+            {
+                let mut guard = self
+                    .idle
+                    .inner
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                guard.reaper_active = false;
+            }
         }
     }
 
@@ -1537,17 +1695,19 @@ impl BatchPool {
             }
             worker.broken = true;
         }
-        let Ok(mut worker) = BatchWorker::spawn() else {
-            return BatchOutcome::Fallback;
+        let mut worker = match BatchWorker::spawn(&self.loader) {
+            Ok(worker) => worker,
+            Err(SpawnError::Unsupported) => {
+                self.unsupported.store(true, Ordering::Relaxed);
+                return BatchOutcome::Fallback;
+            }
+            Err(SpawnError::Failed) => return BatchOutcome::Fallback,
         };
         if let Ok(outcome) = worker.exchange(&data, largest, side) {
             self.put_idle(worker);
             outcome
         } else {
             worker.broken = true;
-            if worker.jobs == 0 {
-                self.unsupported.store(true, Ordering::Relaxed);
-            }
             BatchOutcome::Fallback
         }
     }
@@ -2380,6 +2540,166 @@ mod tests {
             read_small_regular_file(&pipe),
             Err(meridian_picture::LoadError::NotFile)
         ));
+    }
+
+    fn write_mock_loader(dir: &Path, name: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = dir.join(name);
+        std::fs::write(&path, body).expect("write mock loader");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
+            .expect("chmod mock loader");
+        path
+    }
+
+    const MOCK_CRASHABLE_LOADER: &str = r#"#!/bin/sh
+echo "$$" >> "$(dirname "$0")/pids.log"
+ready=0
+for arg in "$@"; do
+    [ "$arg" = "--ready" ] && ready=1
+done
+[ "$ready" = 1 ] && printf 'MBL1'
+while true; do
+    hdr=$(dd bs=1 count=12 2>/dev/null | wc -c)
+    [ "$hdr" -eq 0 ] && exit 0
+    [ "$hdr" -eq 12 ] || exit 1
+    body=$(dd bs=1 count=5 2>/dev/null)
+    [ "$body" = "GOOD!" ] || exit 1
+    printf '\000\000\000\000\001\000\000\000\001\000\000\000\000\000\000\000\004\000\000\000\012\024\036\377'
+done
+"#;
+
+    #[test]
+    fn batch_pool_survives_worker_crash_without_disabling_pool() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let loader = write_mock_loader(dir.path(), "mock-loader", MOCK_CRASHABLE_LOADER);
+        let poison = dir.path().join("poison.img");
+        let good = dir.path().join("good.img");
+        std::fs::write(&poison, b"CRASH").expect("write poison");
+        std::fs::write(&good, b"GOOD!").expect("write good");
+
+        let pool = BatchPool::new(loader, SMALL_WORKER_IDLE_TTL);
+
+        // Even a crash on the very first job must not permanently disable the pool.
+        assert!(matches!(
+            pool.decode_file(&poison, Some(64), None),
+            BatchOutcome::Fallback
+        ));
+        assert!(
+            !pool.unsupported.load(Ordering::Relaxed),
+            "worker crash on a poison image must not mark batch mode unsupported"
+        );
+        assert!(matches!(
+            pool.decode_file(&good, Some(64), None),
+            BatchOutcome::Decoded(Pixels {
+                width: 1,
+                height: 1,
+                ..
+            })
+        ));
+
+        // A warm idle worker crashing on a poison image + retry worker crashing must still leave the pool usable.
+        assert!(matches!(
+            pool.decode_file(&poison, Some(64), None),
+            BatchOutcome::Fallback
+        ));
+        assert!(!pool.unsupported.load(Ordering::Relaxed));
+        assert!(matches!(
+            pool.decode_file(&good, Some(64), None),
+            BatchOutcome::Decoded(Pixels {
+                width: 1,
+                height: 1,
+                ..
+            })
+        ));
+
+        // A worker killed by a signal before completing the handshake is a transient failure,
+        // not a permanent unsupported-loader condition.
+        let sigkill_loader =
+            write_mock_loader(dir.path(), "sigkill-loader", "#!/bin/sh\nkill -9 $$\n");
+        let transient_pool = BatchPool::new(sigkill_loader, SMALL_WORKER_IDLE_TTL);
+        assert!(matches!(
+            transient_pool.decode_file(&good, Some(64), None),
+            BatchOutcome::Fallback
+        ));
+        assert!(
+            !transient_pool.unsupported.load(Ordering::Relaxed),
+            "signal kill before handshake must not mark batch mode unsupported"
+        );
+    }
+
+    #[test]
+    fn batch_pool_reaps_idle_workers_without_subsequent_decode() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let loader = write_mock_loader(dir.path(), "mock-loader", MOCK_CRASHABLE_LOADER);
+        let good = dir.path().join("good.img");
+        std::fs::write(&good, b"GOOD!").expect("write good");
+
+        let pool = BatchPool::new(loader, Duration::from_millis(80));
+        assert!(matches!(
+            pool.decode_file(&good, Some(64), None),
+            BatchOutcome::Decoded(Pixels {
+                width: 1,
+                height: 1,
+                ..
+            })
+        ));
+        assert_eq!(pool.idle_count(), 1);
+        let pid: u32 = std::fs::read_to_string(dir.path().join("pids.log"))
+            .expect("pids.log")
+            .trim()
+            .parse()
+            .expect("worker pid");
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let proc_dir = PathBuf::from(format!("/proc/{pid}"));
+        while (pool.idle_count() > 0 || proc_dir.exists()) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            pool.idle_count(),
+            0,
+            "idle batch worker must be removed after idle TTL without another decode"
+        );
+        assert!(
+            !proc_dir.exists(),
+            "expired idle worker process {pid} must exit and be reaped (no zombie)"
+        );
+    }
+
+    #[test]
+    fn batch_pool_marks_unsupported_on_legacy_loader_without_retrying() {
+        for exit_code in [1, 2] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let script = format!(
+                "#!/bin/sh\necho \"$$\" >> \"$(dirname \"$0\")/pids.log\"\necho \"unknown argument $1\" >&2\nexit {exit_code}\n"
+            );
+            let loader = write_mock_loader(dir.path(), "legacy-loader", &script);
+            let good = dir.path().join("good.img");
+            std::fs::write(&good, b"GOOD!").expect("write good");
+
+            let pool = BatchPool::new(loader, SMALL_WORKER_IDLE_TTL);
+            assert!(matches!(
+                pool.decode_file(&good, Some(64), None),
+                BatchOutcome::Fallback
+            ));
+            assert!(
+                pool.unsupported.load(Ordering::Relaxed),
+                "legacy loader exiting {exit_code} without handshake must mark batch unsupported"
+            );
+            assert!(matches!(
+                pool.decode_file(&good, Some(64), None),
+                BatchOutcome::Fallback
+            ));
+            let spawns = std::fs::read_to_string(dir.path().join("pids.log"))
+                .expect("pids.log")
+                .lines()
+                .count();
+            assert_eq!(
+                spawns, 1,
+                "unsupported batch pool must not respawn loader on subsequent calls"
+            );
+        }
     }
 }
 
