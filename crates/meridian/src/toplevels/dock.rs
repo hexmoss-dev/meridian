@@ -18,11 +18,11 @@ use super::{
     management::window_of,
 };
 use crate::{
-    compositor::{client_scale_of, from_client_rect},
     control::Image,
     dispatch::{Binds, Requests},
     dmabuf::Dmabuf,
     geometry::{Logical, Rectangle, Size},
+    layers::{BELOW, layer_location, map_of, stacked},
     protocols::{
         window_boxes::{
             meridian_window_box_v1::{self, MeridianWindowBoxV1},
@@ -33,7 +33,7 @@ use crate::{
             meridian_window_icons_v1::{self, MeridianWindowIconsV1},
         },
     },
-    scene,
+    render::popup_bounds,
     security::unsandboxed,
     state::State,
     tiling::Fit,
@@ -250,33 +250,56 @@ impl State {
     }
 
     fn active_window_popup_box(&self) -> Rectangle<i32, Logical> {
+        if self.shell.overview.is_some() {
+            return Rectangle::default();
+        }
         let mut union: Option<Rectangle<i32, Logical>> = None;
-        if let Some(menus) = self.open_menus()
-            && let Some(window) = self.shell.window_by_surface(menus.root())
-        {
+        let mut include = |rect: Rectangle<i32, Logical>| {
+            union = Some(union.map_or(rect, |acc| acc.merge(rect)));
+        };
+        for window in &self.shell.windows {
+            if !self.shell.shows(window) || self.shell.modal_child(window.id).is_some() {
+                continue;
+            }
             let origin = window.content_origin();
             for (popup, offset) in popups_of(window.wl_surface()) {
-                if popup.dismissed() || !scene::is_mapped(popup.wl_surface()) {
-                    continue;
+                if let Some(rect) = popup_bounds(&popup, origin, offset) {
+                    include(rect);
                 }
-                let scale = client_scale_of(popup.wl_surface());
-                let geom = from_client_rect(popup.window_geometry(), scale);
-                if geom.size.w <= 0 || geom.size.h <= 0 {
-                    continue;
-                }
-                let rect = Rectangle::new(origin + offset + geom.loc, geom.size);
-                union = Some(union.map_or(rect, |acc| acc.merge(rect)));
             }
         }
-        if self.shell.overview.is_none() {
-            for menu in &self.shell.x11_menus {
-                if menu.wl_surface().is_none() {
+        for output in &self.shell.outputs {
+            if !self.shell.desktop_shows(output) {
+                continue;
+            }
+            let surfaces: Vec<_> = {
+                let map = map_of(output);
+                BELOW
+                    .iter()
+                    .flat_map(|&layer| stacked(&map, layer))
+                    .collect()
+            };
+            for surface in surfaces {
+                if self.shell.layer_hidden(surface.namespace(), output) {
                     continue;
                 }
-                let rect = menu.last_configure();
-                if rect.size.w > 0 && rect.size.h > 0 {
-                    union = Some(union.map_or(rect, |acc| acc.merge(rect)));
+                let Some(origin) = layer_location(output, &surface) else {
+                    continue;
+                };
+                for (popup, offset) in popups_of(surface.wl_surface()) {
+                    if let Some(rect) = popup_bounds(&popup, origin, offset) {
+                        include(rect);
+                    }
                 }
+            }
+        }
+        for menu in &self.shell.x11_menus {
+            if menu.wl_surface().is_none() {
+                continue;
+            }
+            let rect = menu.last_configure();
+            if rect.size.w > 0 && rect.size.h > 0 {
+                include(rect);
             }
         }
         union.unwrap_or_default()
@@ -675,5 +698,57 @@ mod tests {
             received = Some((width, height, stride));
         });
         assert_eq!(received, Some((1, 1, 4)));
+    }
+
+    #[test]
+    fn resolve_popup_rect_avoids_double_scaling_and_falls_back_when_window_geometry_is_empty() {
+        use crate::{
+            geometry::{Point, Rectangle, Size},
+            render::resolve_popup_rect,
+        };
+
+        let origin = Point::from((100, 100));
+        let offset = Point::from((20, 30));
+
+        // window_geometry() already carries logical coordinates from geometry_of();
+        // client_scale = 2.0 must not scale it a second time.
+        let logical_geom = Rectangle::new((4, 6).into(), (120, 80).into());
+        assert_eq!(
+            resolve_popup_rect(origin, offset, logical_geom, None, None, 2.0),
+            Some(Rectangle::new((124, 136).into(), (120, 80).into()))
+        );
+
+        // Omitted set_window_geometry falls back to surface view bounds.
+        let empty = Rectangle::default();
+        assert_eq!(
+            resolve_popup_rect(
+                origin,
+                offset,
+                empty,
+                Some((Point::from((2, 4)), Size::from((100, 60)))),
+                None,
+                2.0,
+            ),
+            Some(Rectangle::new((122, 134).into(), (100, 60).into()))
+        );
+
+        // When both window_geometry and view are absent, committed configured geometry
+        // converts from client coordinates once.
+        assert_eq!(
+            resolve_popup_rect(
+                origin,
+                offset,
+                empty,
+                None,
+                Some(Rectangle::new((0, 0).into(), (200, 140).into())),
+                2.0,
+            ),
+            Some(Rectangle::new((120, 130).into(), (100, 70).into()))
+        );
+
+        assert_eq!(
+            resolve_popup_rect(origin, offset, empty, None, None, 2.0),
+            None
+        );
     }
 }

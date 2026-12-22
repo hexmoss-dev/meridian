@@ -26,7 +26,7 @@ use self::{
 use crate::{
     animation::Pose,
     color::{Conversion, management::SurfaceColor},
-    compositor::{TraversalAction, with_surface_tree_downward},
+    compositor::{TraversalAction, client_scale_of, from_client_rect, with_surface_tree_downward},
     cursor::{self, Cursor},
     curtain::Curtain,
     geometry::{Logical, Physical, Point, Rectangle, Scale, Size, Transform},
@@ -51,7 +51,7 @@ use crate::{
     typeset::{Text, Typesetter},
     window::{CORNER_RADIUS, Window, WindowId},
     workspaces::{Row, SCRATCHPAD, WorkspaceId},
-    xdg::popups_of,
+    xdg::{Popup, popups_of},
 };
 
 const DIM: f32 = 0.3;
@@ -350,7 +350,19 @@ impl Painter<'_> {
             self.desktop_menus(output, shell);
         }
         self.rotate_button(output, shell);
-        self.layers(output, shell.layers_above(output), shell);
+        let above = shell.layers_above(output);
+        if above.contains(&Layer::Overlay) {
+            self.layers(output, &[Layer::Overlay], shell);
+        }
+        if above.contains(&Layer::Top) {
+            self.layers_parts(output, &[Layer::Top], shell, LayerParts::PopupsOnly);
+        }
+        if shell.overview.is_none() {
+            self.window_menus(output, shell);
+        }
+        if above.contains(&Layer::Top) {
+            self.layers_parts(output, &[Layer::Top], shell, LayerParts::SurfacesOnly);
+        }
         // Under the scratchpad's glass, out of reach while it is called up.
         let before = self.elements.len();
         self.layers(output, shell.layers_under_scratchpad(output), shell);
@@ -633,6 +645,14 @@ struct Painter<'a> {
     corner_scale: f32,
     live_corner_scale: Option<f32>,
     covered_frames: Vec<(Rectangle<f64, Logical>, f64)>,
+    promoted_popups: Vec<WlSurface>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LayerParts {
+    All,
+    PopupsOnly,
+    SurfacesOnly,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -740,6 +760,7 @@ impl<'a> Painter<'a> {
             corner_scale: look.corner_scale,
             live_corner_scale: None,
             covered_frames: Vec::new(),
+            promoted_popups: Vec::new(),
         }
     }
 
@@ -1942,6 +1963,16 @@ impl<'a> Painter<'a> {
     }
 
     fn layers(&mut self, output: &Output, layers: &[Layer], shell: &Shell) {
+        self.layers_parts(output, layers, shell, LayerParts::All);
+    }
+
+    fn layers_parts(
+        &mut self,
+        output: &Output,
+        layers: &[Layer],
+        shell: &Shell,
+        parts: LayerParts,
+    ) {
         // Over a fullscreen window the top layer shows faded in with the
         // overview, as far down as the bar is brought in, or whole while a
         // menu of it is open.
@@ -1966,7 +1997,7 @@ impl<'a> Painter<'a> {
                 let Some(posing) = self.keys_posing(surface, output, shell) else {
                     continue;
                 };
-                self.layer_surface(surface, layer, alpha, raised, posing);
+                self.layer_surface(surface, layer, alpha, raised, posing, parts);
             }
         }
     }
@@ -1982,7 +2013,7 @@ impl<'a> Painter<'a> {
         {
             let alpha = shell.layer_shown(surface.namespace(), output, self.now);
             if let Some(posing) = self.keys_posing(surface, output, shell) {
-                self.layer_surface(surface, Layer::Overlay, alpha, 0, posing);
+                self.layer_surface(surface, Layer::Overlay, alpha, 0, posing, LayerParts::All);
             }
         }
     }
@@ -2010,30 +2041,83 @@ impl<'a> Painter<'a> {
         alpha: f32,
         raised: i32,
         posing: Posing,
+        parts: LayerParts,
     ) {
         let Some(geometry) = layer_geometry(surface).filter(|_| alpha > 0.0) else {
             return;
         };
         if self.blackout.is_some() && surface.prompt() {
-            self.shape(RoundedRect::new(
-                scene::surface_id(surface.wl_surface()),
-                geometry.to_f64(),
-                BLACK,
-                Radii::default(),
-                alpha,
-            ));
+            if parts != LayerParts::PopupsOnly {
+                self.shape(RoundedRect::new(
+                    scene::surface_id(surface.wl_surface()),
+                    geometry.to_f64(),
+                    BLACK,
+                    Radii::default(),
+                    alpha,
+                ));
+            }
             return;
         }
         let origin = geometry.loc - Point::from((0, raised));
         let scale = self.place.scale;
         let physical = |at: Point<i32, Logical>| at.to_physical_precise_round(scale).to_f64();
-        if !BELOW.contains(&layer) {
+        if parts != LayerParts::SurfacesOnly && !BELOW.contains(&layer) {
             for (popup, offset) in popups_of(surface.wl_surface()) {
                 let at = physical(origin + offset);
                 self.posed_surface_tree(popup.wl_surface(), at, alpha, posing);
             }
         }
-        self.posed_surface_tree(surface.wl_surface(), physical(origin), alpha, posing);
+        if parts != LayerParts::PopupsOnly {
+            self.posed_surface_tree(surface.wl_surface(), physical(origin), alpha, posing);
+        }
+    }
+
+    fn window_menus(&mut self, output: &Output, shell: &Shell) {
+        let scratchpad_over = shell.scratchpad_over(output);
+        let mut higher_frames: Vec<Rectangle<i32, Logical>> = Vec::new();
+        for window in shell.windows.iter().rev() {
+            if !shell.shows(window) || (scratchpad_over && window.workspace != SCRATCHPAD) {
+                continue;
+            }
+            let Some(offset) = shell.workspaces.window_offset(window, output, self.now) else {
+                continue;
+            };
+            let bent = window.lamp.is_some()
+                && window
+                    .motion
+                    .and_then(|motion| motion.bent(self.now))
+                    .is_some();
+            let eligible = offset == 0.0
+                && shell.workspaces.window_opacity(window, self.now) >= 1.0
+                && self.blackout.is_none_or(|out| !out.contains(&window.id))
+                && !bent
+                && shell.modal_child(window.id).is_none();
+            if eligible {
+                let popups = popups_of(window.wl_surface());
+                if !popups.is_empty() {
+                    let mut pose = window.pose(self.now);
+                    pose.alpha *= window.opacity;
+                    let framing = Framing::new(window, pose, self.live_corner_scale);
+                    let posing = window_posing(self.place, &framing);
+                    let origin = window.content_origin();
+                    for (popup, popup_offset) in popups {
+                        let covered_by_higher = popup_bounds(&popup, origin, popup_offset)
+                            .is_some_and(|rect| {
+                                higher_frames.iter().any(|frame| frame.overlaps(rect))
+                            });
+                        if covered_by_higher {
+                            continue;
+                        }
+                        let at = (framing.real_content.loc - self.place.origin + popup_offset)
+                            .to_physical_precise_round(self.place.scale)
+                            .to_f64();
+                        self.posed_surface_tree(popup.wl_surface(), at, framing.pose.alpha, posing);
+                        self.promoted_popups.push(popup.wl_surface().clone());
+                    }
+                }
+            }
+            higher_frames.push(window.frame());
+        }
     }
 
     fn card_layers(&mut self, output: &Output, shell: &Shell, card: &CardShown, cover: f32) {
@@ -2170,20 +2254,7 @@ impl<'a> Painter<'a> {
     fn surfaces(&mut self, window: &mut Window, framing: &Framing) {
         let place = self.place;
         let alpha = framing.pose.alpha;
-        // Surfaces are drawn where the window really is, then moved and
-        // stretched to where it shows.
-        let real_origin = place
-            .physical(framing.real_content.loc.to_f64())
-            .to_i32_round();
-        let size = framing.real_content.size;
-        let posing = Posing {
-            origin: real_origin.to_f64(),
-            stretch: Scale::from((
-                framing.content.size.w / f64::from(size.w.max(1)),
-                framing.content.size.h / f64::from(size.h.max(1)),
-            )),
-            moved: (place.physical(framing.content.loc).to_i32_round() - real_origin).to_f64(),
-        };
+        let posing = window_posing(place, framing);
         let surface_origin = |offset: Point<i32, Logical>| {
             (framing.real_content.loc - place.origin + offset)
                 .to_physical_precise_round(place.scale)
@@ -2191,6 +2262,9 @@ impl<'a> Painter<'a> {
         };
 
         for (popup, offset) in popups_of(window.wl_surface()) {
+            if self.promoted_popups.contains(popup.wl_surface()) {
+                continue;
+            }
             let origin = surface_origin(offset);
             self.posed_surface_tree(popup.wl_surface(), origin, alpha, posing);
         }
@@ -2479,12 +2553,82 @@ fn lies_within(surface: Rectangle<i32, Physical>, content: Rectangle<i32, Physic
     .contains_rect(surface)
 }
 
+fn window_posing(place: Place, framing: &Framing) -> Posing {
+    let real_origin = place
+        .physical(framing.real_content.loc.to_f64())
+        .to_i32_round();
+    let size = framing.real_content.size;
+    Posing {
+        origin: real_origin.to_f64(),
+        stretch: Scale::from((
+            framing.content.size.w / f64::from(size.w.max(1)),
+            framing.content.size.h / f64::from(size.h.max(1)),
+        )),
+        moved: (place.physical(framing.content.loc).to_i32_round() - real_origin).to_f64(),
+    }
+}
+
+pub(crate) fn resolve_popup_rect(
+    origin: Point<i32, Logical>,
+    offset: Point<i32, Logical>,
+    window_geometry: Rectangle<i32, Logical>,
+    view: Option<(Point<i32, Logical>, Size<i32, Logical>)>,
+    committed_client_geometry: Option<Rectangle<i32, Logical>>,
+    client_scale: f64,
+) -> Option<Rectangle<i32, Logical>> {
+    if window_geometry.size.w > 0 && window_geometry.size.h > 0 {
+        return Some(Rectangle::new(
+            origin + offset + window_geometry.loc,
+            window_geometry.size,
+        ));
+    }
+    if let Some((view_offset, dst)) = view
+        && dst.w > 0
+        && dst.h > 0
+    {
+        return Some(Rectangle::new(origin + offset + view_offset, dst));
+    }
+    let configured = from_client_rect(committed_client_geometry?, client_scale);
+    (configured.size.w > 0 && configured.size.h > 0)
+        .then_some(Rectangle::new(origin + offset, configured.size))
+}
+
+pub(crate) fn popup_bounds(
+    popup: &Popup,
+    origin: Point<i32, Logical>,
+    offset: Point<i32, Logical>,
+) -> Option<Rectangle<i32, Logical>> {
+    if popup.dismissed() || !scene::is_mapped(popup.wl_surface()) {
+        return None;
+    }
+    resolve_popup_rect(
+        origin,
+        offset,
+        popup.window_geometry(),
+        scene::view(popup.wl_surface()).map(|view| (view.offset, view.dst)),
+        popup.committed().map(|state| state.geometry),
+        client_scale_of(popup.wl_surface()),
+    )
+}
+
 /// A surface and where its origin is in the layout.
 pub type SurfaceHit = (WlSurface, Point<f64, Logical>);
+
+/// Whether a point in the layout falls on one of the window's popups.
+pub fn popup_under(window: &Window, point: Point<f64, Logical>) -> Option<SurfaceHit> {
+    let geometry = window.geometry();
+    let origin = (window.content_origin() - geometry.loc).to_f64();
+    let within = point - origin;
+    tree_under(window.wl_surface(), within, geometry.loc, false)
+        .map(|(surface, location)| (surface, origin + location.to_f64()))
+}
 
 /// Whether a point in the layout falls on one of the window's surfaces, and
 /// where in it.
 pub fn surface_under(window: &Window, point: Point<f64, Logical>) -> Option<SurfaceHit> {
+    if let Some(hit) = popup_under(window, point) {
+        return Some(hit);
+    }
     let geometry = window.geometry();
     let origin = (window.content_origin() - geometry.loc).to_f64();
     let within = point - origin;
@@ -2498,7 +2642,10 @@ pub fn surface_under(window: &Window, point: Point<f64, Logical>) -> Option<Surf
     // What its rounding cuts away is not the client's, but its popups may
     // reach over it.
     let rounded_away = window.frame().to_f64().contains(point) && !window.holds(point);
-    tree_under(window.wl_surface(), within, geometry.loc, !rounded_away)
+    if rounded_away {
+        return None;
+    }
+    scene::under(window.wl_surface(), within, Point::default())
         .map(|(surface, location)| (surface, origin + location.to_f64()))
 }
 

@@ -56,7 +56,7 @@ mod protocols {
 use protocols::{
     window_boxes::{
         meridian_window_box_v1::{self, MeridianWindowBoxV1},
-        meridian_window_boxes_v1::MeridianWindowBoxesV1,
+        meridian_window_boxes_v1::{self, MeridianWindowBoxesV1},
     },
     window_icons::{
         meridian_window_icon_v1::{self, MeridianWindowIconV1},
@@ -262,6 +262,8 @@ pub enum Told {
         picture: Picture,
         buffer: u32,
     },
+    /// Bounding box in layout coordinates of the open popup reported to the dock.
+    Popup((i32, i32, i32, i32)),
 }
 
 /// A picture handed over: its size, and the ARGB of its middle pixel.
@@ -352,7 +354,7 @@ impl Dock {
                 .bind(handle, 1..=3, ())
                 .expect("zwlr_foreign_toplevel_manager_v1");
             seat = Some(globals.bind(handle, 1..=9, ()).expect("wl_seat"));
-            boxes = globals.bind(handle, 1..=5, ()).ok();
+            boxes = globals.bind(handle, 1..=6, ()).ok();
             icons = globals.bind(handle, 1..=4, ()).ok();
             if bar {
                 let compositor: WlCompositor =
@@ -609,13 +611,22 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Docked {
 
 impl Dispatch<MeridianWindowBoxesV1, ()> for Docked {
     fn event(
-        _: &mut Self,
+        docked: &mut Self,
         _: &MeridianWindowBoxesV1,
-        _: <MeridianWindowBoxesV1 as Proxy>::Event,
+        event: meridian_window_boxes_v1::Event,
         (): &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        if let meridian_window_boxes_v1::Event::Popup {
+            x,
+            y,
+            width,
+            height,
+        } = event
+        {
+            let _ = docked.heard.send(Told::Popup((x, y, width, height)));
+        }
     }
 }
 

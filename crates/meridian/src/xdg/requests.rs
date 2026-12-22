@@ -13,9 +13,9 @@ use super::{Popup, Toplevel, popup_of, popups_of};
 use crate::{
     compositor::{client_scale_of, from_client_rect, to_client_rect},
     control::WindowChange,
-    geometry::{Logical, Point},
+    geometry::{Logical, Point, Rectangle},
     grabs::FingerGrab,
-    layers::{layer_location, usable_area},
+    layers::{Layer, LayerSurface, layer_location, usable_area},
     outputs::Output,
     scene,
     seat::{events::InputTime, menus::Menus},
@@ -288,26 +288,37 @@ impl State {
                     + anchor_rect.loc
                     + Point::from((anchor_rect.size.w / 2, anchor_rect.size.h / 2));
                 let full = window.fullscreen() || window.covering.is_some();
-                self.output_at(anchor_center.to_f64())
-                    .map(|output| (output, origin, full))
+                self.output_at(anchor_center.to_f64()).map(|output| {
+                    let area = if full {
+                        output_area(&output)
+                    } else {
+                        usable_area(&output)
+                    };
+                    (origin, area)
+                })
             }
             None => self.layer_of(&root).and_then(|(output, layer)| {
                 let origin = layer_location(&output, &layer)?;
-                Some((output, origin, true))
+                let area = layer_popup_area(&output, &layer);
+                Some((origin, area))
             }),
         };
-        let Some((output, origin, full_output)) = placed else {
+        let Some((origin, mut area)) = placed else {
             popup.place(positioner.geometry());
             return;
-        };
-        let mut area = if full_output {
-            output_area(&output)
-        } else {
-            usable_area(&output)
         };
         area.loc -= parent_offset;
         area.loc -= origin;
         // The positioner is in its client's units.
         popup.place(positioner.within(to_client_rect(area, scale)));
+    }
+}
+
+fn layer_popup_area(output: &Output, layer: &LayerSurface) -> Rectangle<i32, Logical> {
+    let asked = layer.asked();
+    if asked.layer == Layer::Overlay || (asked.layer == Layer::Top && asked.exclusive_zone < 0) {
+        output_area(output)
+    } else {
+        usable_area(output)
     }
 }
