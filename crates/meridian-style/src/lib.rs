@@ -84,7 +84,7 @@ const WHITE: Color = [1.0; 4];
 
 /// The flat color behind the login screen and the lock, and behind the
 /// overview's cards without glass.
-pub const LOGIN_BACKDROP: Color = rgb(0x1b1b1b, 1.0);
+pub const LOGIN_BACKDROP: Color = rgb(0x1a1b1e, 1.0);
 
 /// How much of its color text that matters less is drawn in.
 pub const DIM: f32 = 0.62;
@@ -731,6 +731,15 @@ pub struct Style {
     glass_tint: f32,
 }
 
+const NEUTRAL_SURFACE_HUE: f64 = 263.0;
+
+fn oklab_rgb(lightness: f32, a: f32, b: f32) -> Color {
+    let [red, green, blue] =
+        meridian_accent::oklab_to_srgb([f64::from(lightness), f64::from(a), f64::from(b)]);
+    let byte = |channel: f64| (channel.clamp(0.0, 1.0) * 255.0).round() as f32 / 255.0;
+    [byte(red), byte(green), byte(blue), 1.0]
+}
+
 fn surface_palette(accent: u32, dark: bool, surface_tint: f32) -> (Color, [Color; 6]) {
     let max_tint = meridian_accent::surface_tint(1.0);
     let tint_scale = if surface_tint.is_finite() && surface_tint > 0.0 {
@@ -739,7 +748,7 @@ fn surface_palette(accent: u32, dark: bool, surface_tint: f32) -> (Color, [Color
         0.0
     };
     let [red, green, blue, _] = rgb(accent, 1.0);
-    let (_, accent_chroma, _) =
+    let (_, accent_chroma, accent_hue_deg) =
         meridian_accent::srgb_to_oklch([f64::from(red), f64::from(green), f64::from(blue)]);
     let accent_factor = if accent_chroma > 1e-4 {
         ((accent_chroma as f32) / 0.13).powf(0.55).min(1.0)
@@ -747,34 +756,40 @@ fn surface_palette(accent: u32, dark: bool, surface_tint: f32) -> (Color, [Color
         0.0
     };
     let weight = tint_scale * accent_factor;
-    let tone = |lightness: f32, max_chroma: f32| {
-        rgb(
-            meridian_accent::grey(accent, lightness, max_chroma * weight),
-            1.0,
-        )
+    let neutral_rad = NEUTRAL_SURFACE_HUE.to_radians();
+    let (neutral_sin, neutral_cos) = (neutral_rad.sin() as f32, neutral_rad.cos() as f32);
+    let accent_rad = accent_hue_deg.to_radians();
+    let (accent_sin, accent_cos) = (accent_rad.sin() as f32, accent_rad.cos() as f32);
+    let tone = |lightness: f32, lift: f32, neutral_chroma: f32, max_chroma: f32| {
+        let a = neutral_chroma * neutral_cos * (1.0 - weight) + max_chroma * accent_cos * weight;
+        let b = neutral_chroma * neutral_sin * (1.0 - weight) + max_chroma * accent_sin * weight;
+        oklab_rgb(lightness + lift * weight, a, b)
     };
     if dark {
-        let ink = tone(0.966, 0.005);
+        let ink = tone(0.966, 0.0, 0.0020, 0.006);
         let surfaces = [
-            tone(0.215, 0.015),
-            tone(0.242, 0.017),
-            tone(0.242, 0.017),
-            tone(0.276, 0.018),
-            tone(0.312, 0.018),
-            tone(0.358, 0.019),
+            tone(0.208, 0.024, 0.0036, 0.025),
+            tone(0.238, 0.022, 0.0040, 0.028),
+            tone(0.238, 0.022, 0.0040, 0.028),
+            tone(0.273, 0.020, 0.0040, 0.029),
+            tone(0.309, 0.018, 0.0040, 0.029),
+            tone(0.355, 0.016, 0.0042, 0.030),
         ];
         (ink, surfaces)
     } else {
-        let ink = tone(0.199, 0.010);
+        let ink = tone(0.199, 0.0, 0.0040, 0.012);
         let elevated = if weight == 0.0 {
             WHITE
         } else {
-            tone(1.0 - 0.004 * weight, 0.003)
+            rgb(
+                meridian_accent::grey(accent, 1.0 - 0.004 * weight, 0.004 * weight),
+                1.0,
+            )
         };
         let surfaces = [
-            tone(0.976, 0.010),
-            tone(0.950, 0.015),
-            tone(0.963, 0.012),
+            tone(0.976, -0.012, 0.0020, 0.017),
+            tone(0.950, -0.014, 0.0030, 0.022),
+            tone(0.963, -0.013, 0.0025, 0.019),
             elevated,
             elevated,
             elevated,
@@ -823,12 +838,12 @@ impl Style {
             },
             backdrop: if dark {
                 Backdrop {
-                    background: rgb(0x121212, 1.0),
+                    background: rgb(0x111214, 1.0),
                     text_shadow: Some(shadow(1.0, 3.0, black(0.5))),
                 }
             } else {
                 Backdrop {
-                    background: rgb(0xf7f7f7, 1.0),
+                    background: rgb(0xf8f9fb, 1.0),
                     text_shadow: None,
                 }
             },
@@ -913,7 +928,7 @@ impl Style {
     pub fn knob(&self) -> Color {
         match self.scheme {
             Scheme::Light => WHITE,
-            Scheme::Dark => [0.824, 0.824, 0.824, 1.0],
+            Scheme::Dark => rgb(0xd1d2d4, 1.0),
         }
     }
 
@@ -940,7 +955,7 @@ impl Style {
     pub fn lit(&self) -> (TileOn, Color) {
         let on = match self.scheme {
             Scheme::Light => WHITE,
-            Scheme::Dark => rgb(0x171717, 1.0),
+            Scheme::Dark => rgb(0x18191b, 1.0),
         };
         let shade = |shown: f32| alpha(self.accent.color, shown);
         (
@@ -971,12 +986,12 @@ impl Style {
         let u = ((clarity - 0.5) * 2.0).clamp(0.0, 1.0);
         let crystal = u * u * (3.0 - 2.0 * u);
         let background = match (tier, light) {
-            (Tier::Dialog, false) => rgb(0x242424, 0.52),
-            (Tier::Dialog, true) => rgb(0xfafafa, 0.7),
-            (Tier::Backdrop, false) => rgb(0x181818, 0.22),
-            (Tier::Backdrop, true) => rgb(0xfafafa, 0.08),
-            (_, false) => rgb(0x0c0c0c, 0.16 - 0.12 * clarity - 0.015 * crystal),
-            (_, true) => rgb(0xfafafa, 0.16 - 0.13 * clarity - 0.01 * crystal),
+            (Tier::Dialog, false) => rgb(0x232427, 0.52),
+            (Tier::Dialog, true) => rgb(0xf9fafc, 0.7),
+            (Tier::Backdrop, false) => rgb(0x17181b, 0.22),
+            (Tier::Backdrop, true) => rgb(0xf9fafc, 0.08),
+            (_, false) => rgb(0x0c0d10, 0.16 - 0.12 * clarity - 0.015 * crystal),
+            (_, true) => rgb(0xf9fafc, 0.16 - 0.13 * clarity - 0.01 * crystal),
         };
         Glass {
             frost: match tier {
@@ -990,7 +1005,7 @@ impl Style {
                 within_glass(self.accent.background, light),
                 self.glass_tint,
             ),
-            foreground: if light { rgb(0x121212, 1.0) } else { WHITE },
+            foreground: if light { rgb(0x101114, 1.0) } else { WHITE },
             depth: if self.shadows_enabled {
                 match tier {
                     Tier::Bar | Tier::Menu => Some(self.shadows.bar),
@@ -1025,9 +1040,9 @@ impl Style {
         let light = self.scheme == Scheme::Light;
         let clarity = self.glass_apps_clarity;
         let background = if light {
-            rgb(0xfafafa, 0.24 - 0.14 * clarity)
+            rgb(0xf9fafc, 0.24 - 0.14 * clarity)
         } else {
-            rgb(0x505050, 0.32 - 0.12 * clarity)
+            rgb(0x4e5055, 0.32 - 0.12 * clarity)
         };
         glass.fill = mixed(
             background,
@@ -1053,7 +1068,7 @@ impl Style {
             frost: 3,
             dark_content: light,
             fill: alpha(self.dialog.background, opacity),
-            foreground: if light { rgb(0x121212, 1.0) } else { WHITE },
+            foreground: if light { rgb(0x101114, 1.0) } else { WHITE },
             depth: None,
             accent: alpha(self.accent.background, 0.75),
             destructive: alpha(self.destructive.background, 0.75),
@@ -1070,7 +1085,7 @@ impl Style {
             frost: 4,
             dark_content: light,
             fill: alpha(self.sidebar.background, opacity),
-            foreground: if light { rgb(0x121212, 1.0) } else { WHITE },
+            foreground: if light { rgb(0x101114, 1.0) } else { WHITE },
             depth: None,
             accent: alpha(self.accent.background, 0.75),
             destructive: alpha(self.destructive.background, 0.75),
@@ -1223,39 +1238,53 @@ mod tests {
 
     #[test]
     fn surfaces_are_neutral_when_untinted_and_tinted_perceptually_at_default() {
+        let assert_cool_graphite = |color: Color, max_cool: f32| {
+            let spread = (color[2] - color[0]) * 255.0;
+            assert!(
+                color[2] >= color[1] && color[1] >= color[0] && spread <= max_cool + 0.05,
+                "expected cool-neutral graphite (spread <= {max_cool}), got {:06x} ({color:?})",
+                hex(color)
+            );
+        };
         let light = Style::new(untinted(Scheme::Light));
         for (color, wanted) in [
-            (light.dialog.background, 0xf7f7f7),
-            (light.sidebar.background, 0xeeeeee),
+            (light.dialog.background, 0xf6f7f8),
+            (light.sidebar.background, 0xedeef0),
             (light.card.background, 0xffffff),
             (light.overlay.background, 0xffffff),
-            (light.dialog.foreground, 0x161616),
+            (light.dialog.foreground, 0x151618),
         ] {
             assert!(
                 near_hex(color, wanted),
                 "{:06x} for {wanted:06x}",
                 hex(color)
             );
-            assert_eq!(color[0], color[1]);
-            assert_eq!(color[1], color[2]);
+            assert_cool_graphite(color, 4.0);
         }
         let dark = dark();
         for (color, wanted) in [
-            (dark.dialog.background, 0x1a1a1a),
-            (dark.sidebar.background, 0x202020),
-            (dark.card.background, 0x282828),
-            (dark.overlay.background, 0x313131),
-            (dark.thumb, 0x3c3c3c),
-            (dark.dialog.foreground, 0xf4f4f4),
+            (dark.dialog.background, 0x17181a),
+            (dark.sidebar.background, 0x1e1f21),
+            (dark.card.background, 0x262729),
+            (dark.overlay.background, 0x2f3032),
+            (dark.thumb, 0x3b3c3e),
+            (dark.dialog.foreground, 0xf3f4f5),
         ] {
             assert!(
                 near_hex(color, wanted),
                 "{:06x} for {wanted:06x}",
                 hex(color)
             );
-            assert_eq!(color[0], color[1]);
-            assert_eq!(color[1], color[2]);
+            assert_cool_graphite(color, 4.0);
         }
+        // Untinted grounds are accent-independent across warm and cool accents.
+        let warm_untinted = Style::new(Choices {
+            accent: 0xff7800,
+            ..untinted(Scheme::Dark)
+        });
+        assert_eq!(warm_untinted.dialog.background, dark.dialog.background);
+        assert_eq!(warm_untinted.sidebar.background, dark.sidebar.background);
+        assert_eq!(warm_untinted.card.background, dark.card.background);
         assert_eq!(light.overlay.rim, alpha(light.overlay.foreground, LINE));
 
         let dark_teal = Style::new(Choices {
@@ -1263,12 +1292,12 @@ mod tests {
             ..Choices::default()
         });
         for (color, wanted) in [
-            (dark_teal.dialog.background, 0x151b1b),
-            (dark_teal.sidebar.background, 0x1b2121),
-            (dark_teal.card.background, 0x222929),
-            (dark_teal.overlay.background, 0x2b3232),
-            (dark_teal.thumb, 0x373f3f),
-            (dark_teal.dialog.foreground, 0xf2f4f4),
+            (dark_teal.dialog.background, 0x131d1e),
+            (dark_teal.sidebar.background, 0x192424),
+            (dark_teal.card.background, 0x212c2d),
+            (dark_teal.overlay.background, 0x2a3536),
+            (dark_teal.thumb, 0x354142),
+            (dark_teal.dialog.foreground, 0xf1f5f5),
         ] {
             assert!(
                 near_hex(color, wanted),
@@ -1299,7 +1328,7 @@ mod tests {
     #[test]
     fn glass_is_tinted_with_the_accent_as_far_as_chosen() {
         let plain = Style::new(untinted(Scheme::Light)).glass(Tier::Card);
-        assert!(near(plain.fill, rgb(0xfafafa, 0.095)));
+        assert!(near(plain.fill, rgb(0xf9fafc, 0.095)));
         assert!(plain.dark_content);
         assert_eq!(plain.depth, Some(shadow(4.0, 16.0, black(0.2))));
         let default_card = Style::new(Choices::default()).glass(Tier::Card);
@@ -1312,14 +1341,20 @@ mod tests {
             ..Choices::default()
         })
         .glass(Tier::Bar);
-        // Half of #0c0c0c at 0.16 and half of red, premultiplied, the red
+        // Half of #0c0d10 at 0.16 and half of red, premultiplied, the red
         // darkened as far as dark glass darkens what is behind it.
         let alpha = 0.58;
-        let dim = 0x0c as f32 / 255.0 * 0.16 * 0.5;
+        let base = rgb(0x0c0d10, 1.0);
+        let dim = |ch: f32| ch * 0.16 * 0.5;
         let red = (0.44_f32.powf(2.2) / 0.2126).powf(1.0 / 2.2);
         assert!(near(
             tinted.fill,
-            [(dim + 0.5 * red) / alpha, dim / alpha, dim / alpha, alpha]
+            [
+                (dim(base[0]) + 0.5 * red) / alpha,
+                dim(base[1]) / alpha,
+                dim(base[2]) / alpha,
+                alpha,
+            ]
         ));
         assert_eq!(tinted.frost, 3);
         assert!(!tinted.dark_content);
@@ -1473,45 +1508,63 @@ mod tests {
         assert!(oklab_l(tinted.card.background) > oklab_l(tinted.dialog.background) + 0.018);
         assert_eq!(tinted.glass(Tier::Card).fill, plain.glass(Tier::Card).fill);
 
-        // Perceptual lightness stays invariant across accents (Amber vs Slate vs Teal vs Pink)
-        // and ink stays WCAG AAA >= 7:1 on every opaque surface tier.
+        // Perceptual chroma scales cleanly across 0%, 50%, and 100% strength,
+        // tier lightness stays ordered, and ink stays WCAG AAA >= 7:1 across
+        // every opaque surface tier and accent.
+        let oklab_c = |color: Color| {
+            let [_, a, b] = meridian_accent::srgb_to_oklab([
+                f64::from(color[0]),
+                f64::from(color[1]),
+                f64::from(color[2]),
+            ]);
+            a.hypot(b) as f32
+        };
         for scheme in [Scheme::Light, Scheme::Dark] {
-            for strength in [0.0_f64, 0.5, 1.0] {
-                let surface_tint = if strength == 0.0 {
-                    0.0
-                } else {
-                    meridian_accent::surface_tint(strength)
-                };
-                for preset in meridian_accent::NAMED {
-                    let style = Style::new(Choices {
+            for preset in meridian_accent::NAMED {
+                let make = |surface_tint| {
+                    Style::new(Choices {
                         scheme,
                         accent: preset.color,
                         surface_tint,
                         ..Choices::default()
-                    });
+                    })
+                };
+                let [s0, s50, s100] = [
+                    make(0.0),
+                    make(meridian_accent::surface_tint(0.5)),
+                    make(meridian_accent::surface_tint(1.0)),
+                ];
+                let (c0, c50, c100) = (
+                    oklab_c(s0.dialog.background),
+                    oklab_c(s50.dialog.background),
+                    oklab_c(s100.dialog.background),
+                );
+                assert!(
+                    c100 > c50 && c50 > c0,
+                    "{scheme:?} {}: chroma must increase 0% < 50% < 100% ({c0}, {c50}, {c100})",
+                    preset.name
+                );
+                if preset.name != "slate" {
+                    let min_c100 = if scheme == Scheme::Dark { 0.018 } else { 0.012 };
+                    assert!(
+                        c100 >= min_c100,
+                        "{scheme:?} {}: 100% ground chroma {c100} below {min_c100}",
+                        preset.name
+                    );
+                }
+                for style in [&s0, &s50, &s100] {
                     if scheme == Scheme::Dark {
-                        for (surface, target_l) in [
-                            (style.dialog.background, 0.215_f32),
-                            (style.sidebar.background, 0.242),
-                            (style.list.background, 0.242),
-                            (style.card.background, 0.276),
-                            (style.overlay.background, 0.312),
-                            (style.thumb, 0.358),
-                        ] {
-                            assert!(
-                                (oklab_l(surface) - target_l).abs() < 0.006,
-                                "dark {} strength={strength}: L={} expected {target_l}",
-                                preset.name,
-                                oklab_l(surface)
-                            );
-                        }
+                        assert!(
+                            oklab_l(style.dialog.background) < oklab_l(style.sidebar.background)
+                        );
+                        assert!(oklab_l(style.sidebar.background) < oklab_l(style.card.background));
+                        assert!(oklab_l(style.card.background) < oklab_l(style.overlay.background));
+                        assert!(oklab_l(style.overlay.background) < oklab_l(style.thumb));
                     } else {
-                        assert!((oklab_l(style.dialog.background) - 0.976).abs() < 0.005);
-                        assert!((oklab_l(style.sidebar.background) - 0.950).abs() < 0.005);
-                        assert!((oklab_l(style.list.background) - 0.963).abs() < 0.005);
+                        assert!(oklab_l(style.sidebar.background) < oklab_l(style.list.background));
+                        assert!(oklab_l(style.list.background) < oklab_l(style.dialog.background));
+                        assert!(oklab_l(style.dialog.background) < oklab_l(style.card.background));
                         assert!(oklab_l(style.card.background) >= 0.994);
-                        assert!(oklab_l(style.overlay.background) >= 0.994);
-                        assert!(oklab_l(style.thumb) >= 0.994);
                     }
                     for surface in [
                         style.dialog.background,
@@ -1521,7 +1574,7 @@ mod tests {
                     ] {
                         assert!(
                             contrast_ratio(style.dialog.foreground, surface) >= 7.0,
-                            "{scheme:?} {} strength={strength}: AAA contrast {}",
+                            "{scheme:?} {}: AAA contrast {}",
                             preset.name,
                             contrast_ratio(style.dialog.foreground, surface)
                         );
@@ -1796,8 +1849,8 @@ mod tests {
                     ..Choices::default()
                 });
                 let pill = style.app_glass_surface(Tier::Bar);
-                assert_eq!(pill.fill[0], pill.fill[1]);
-                assert_eq!(pill.fill[1], pill.fill[2]);
+                assert!(pill.fill[2] >= pill.fill[1] && pill.fill[1] >= pill.fill[0]);
+                assert!((pill.fill[2] - pill.fill[0]) * 255.0 <= 7.5);
 
                 let header = style.app_header_glass();
                 assert_eq!(header.fill[0], style.dialog.background[0]);
@@ -1986,17 +2039,21 @@ mod tests {
     }
 
     #[test]
-    fn untinted_tokens_are_achromatic_and_opaque_app_floating_elevates_above_cards() {
-        let assert_neutral = |name: &str, color: Color| {
-            assert_eq!(color[0], color[1], "{name} has chroma: {color:?}");
-            assert_eq!(color[1], color[2], "{name} has chroma: {color:?}");
+    fn untinted_tokens_are_cool_graphite_and_opaque_app_floating_elevates_above_cards() {
+        let assert_cool_neutral = |name: &str, color: Color| {
+            let spread = (color[2] - color[0]) * 255.0;
+            assert!(
+                color[2] >= color[1] && color[1] >= color[0] && spread <= 5.05,
+                "{name} is not cool-neutral graphite: {:06x} ({color:?})",
+                hex(color)
+            );
         };
-        assert_neutral("LOGIN_BACKDROP", LOGIN_BACKDROP);
+        assert_cool_neutral("LOGIN_BACKDROP", LOGIN_BACKDROP);
         for scheme in [Scheme::Light, Scheme::Dark] {
             let style = Style::new(untinted(scheme));
-            assert_neutral("backdrop", style.backdrop.background);
-            assert_neutral("knob", style.knob());
-            assert_neutral("lit.on", style.lit().1);
+            assert_cool_neutral("backdrop", style.backdrop.background);
+            assert_cool_neutral("knob", style.knob());
+            assert_cool_neutral("lit.on", style.lit().1);
             for tier in [
                 Tier::Bar,
                 Tier::Card,
@@ -2005,11 +2062,11 @@ mod tests {
                 Tier::Backdrop,
             ] {
                 let glass = style.glass(tier);
-                assert_neutral("glass.fill", glass.fill);
-                assert_neutral("glass.foreground", glass.foreground);
+                assert_cool_neutral("glass.fill", glass.fill);
+                assert_cool_neutral("glass.foreground", glass.foreground);
             }
-            assert_neutral("app_header_glass.fg", style.app_header_glass().foreground);
-            assert_neutral("app_sidebar_glass.fg", style.app_sidebar_glass().foreground);
+            assert_cool_neutral("app_header_glass.fg", style.app_header_glass().foreground);
+            assert_cool_neutral("app_sidebar_glass.fg", style.app_sidebar_glass().foreground);
 
             let app_opaque = Style::new(Choices {
                 app: true,
