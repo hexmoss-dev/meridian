@@ -1,7 +1,7 @@
 //! Nodes made from views, and matched with the views of the next describe.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     panic::Location,
     time::Instant,
 };
@@ -597,6 +597,7 @@ impl<M> Node<M> {
             .map(Some)
             .collect();
         let mut changed = kept.len() != views.len();
+        let mut mounted_keys = Vec::new();
         for ((at, view), found) in views.into_iter().enumerate().zip(matched) {
             let found = found.and_then(|found| {
                 changed |= found != at;
@@ -609,22 +610,16 @@ impl<M> Node<M> {
                 changed = true;
                 let mut node = Self::new(view);
                 node.arrived();
+                if !self.departing.is_empty()
+                    && let Some(key) = node.key
+                {
+                    mounted_keys.push(key);
+                }
                 node
             };
             self.children.push(child);
         }
-        if slide_out {
-            // Sliding-out pages at slots occupied by live pages would overlap them.
-            let live = self.children.len();
-            let mut idx = 0;
-            while idx < self.departing.len() {
-                if self.departing[idx].slide_out && self.departing[idx].at < live {
-                    gone.push(self.departing.remove(idx).node);
-                } else {
-                    idx += 1;
-                }
-            }
-        }
+        self.prune_departing(slide_out, &mounted_keys, gone);
         // A crossfading stack fades out a view taken off it as it would
         // one it hid.
         let crossfade = match self.shown {
@@ -665,6 +660,35 @@ impl<M> Node<M> {
             }
         }
         changed
+    }
+
+    fn prune_departing(
+        &mut self,
+        slide_out: bool,
+        mounted_keys: &[crate::view::Key],
+        gone: &mut Vec<Self>,
+    ) {
+        if self.departing.is_empty() || (!slide_out && mounted_keys.is_empty()) {
+            return;
+        }
+        // Sliding-out pages at occupied slots and fading nodes whose key just
+        // remounted would overlap the live replacement.
+        let live = self.children.len();
+        let key_set: Option<HashSet<crate::view::Key>> =
+            (mounted_keys.len() > 8).then(|| mounted_keys.iter().copied().collect());
+        let matches_mounted = |key: Option<crate::view::Key>| {
+            key.is_some_and(|key| match &key_set {
+                Some(set) => set.contains(&key),
+                None => mounted_keys.contains(&key),
+            })
+        };
+        gone.extend(
+            self.departing
+                .extract_if(.., |dep| {
+                    (slide_out && dep.slide_out && dep.at < live) || matches_mounted(dep.node.key)
+                })
+                .map(|dep| dep.node),
+        );
     }
 }
 
@@ -1465,6 +1489,73 @@ mod tests {
             lazy.recompute_calls,
             calls_before + 1,
             "shrinking lazy list past measured rows must recompute known heights"
+        );
+    }
+
+    #[test]
+    fn remounting_keyed_fade_child_prunes_departing_entry_and_avoids_duplicate_group() {
+        use crate::{
+            Widget,
+            draw::{Ids, redraw_in_style},
+            tree::{Node, Place},
+            view::Key,
+        };
+
+        let style = Style::new(Choices::default());
+        let place = Place {
+            x: 0.0,
+            y: 0.0,
+            width: 240.0,
+            height: 40.0,
+        };
+        let make_row = |show_clear: bool, show_other: bool| -> View<()> {
+            let clear = show_clear.then(|| label("x").fade_transition(Spring::QUICK).key("clear"));
+            let other = show_other.then(|| label("o").fade_transition(Spring::QUICK).key("other"));
+            crate::row![label("field").key("field"), ..clear, ..other].into()
+        };
+
+        let mut typesetter = Typesetter::default();
+        let mut ids = Ids::default();
+        let mut root = Node::new(make_row(true, true).styled_in(&style));
+        root.allocate(place, &mut typesetter);
+        redraw_in_style(&mut root, &style, &mut typesetter, &mut ids);
+        assert_eq!(root.children.len(), 3);
+        assert!(root.departing.is_empty());
+        assert_eq!(root.sent.children.len(), 3);
+
+        // Unmount both keyed fade children so both enter `departing`.
+        let mut gone = Vec::new();
+        root.update(make_row(false, false).styled_in(&style), &mut gone);
+        assert!(gone.is_empty());
+        assert_eq!(root.children.len(), 1);
+        assert_eq!(root.departing.len(), 2);
+
+        // Remount "clear" before Spring::QUICK finishes; only "clear" is pruned to `gone`.
+        root.update(make_row(true, false).styled_in(&style), &mut gone);
+        assert_eq!(root.children.len(), 2);
+        assert!(
+            !root
+                .departing
+                .iter()
+                .any(|dep| dep.node.key == Some(Key::of("clear"))),
+            "remounting keyed child must prune matching departing entry"
+        );
+        assert_eq!(
+            root.departing.len(),
+            1,
+            "unrelated departing sibling must continue fading out"
+        );
+        assert_eq!(root.departing[0].node.key, Some(Key::of("other")));
+        assert_eq!(gone.len(), 1);
+        assert_eq!(gone[0].key, Some(Key::of("clear")));
+
+        // Canvas must emit only the 2 live children + 1 unrelated departing sibling (no duplicate "clear").
+        root.allocate(place, &mut typesetter);
+        redraw_in_style(&mut root, &style, &mut typesetter, &mut ids);
+        assert_eq!(
+            root.sent.children.len(),
+            3,
+            "canvas must not emit a duplicate group for remounted keyed child"
         );
     }
 }
