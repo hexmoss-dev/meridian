@@ -606,13 +606,35 @@ impl UnwrappedWidths {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct VbarScope {
+    buffer_version: u64,
+    tab_width: usize,
+    width_bits: u32,
+    height_bits: u32,
+    gutter_width_bits: u32,
+    word_wrap: bool,
+}
+
+impl VbarScope {
+    const UNSET: Self = Self {
+        buffer_version: u64::MAX,
+        tab_width: 0,
+        width_bits: 0,
+        height_bits: 0,
+        gutter_width_bits: 0,
+        word_wrap: false,
+    };
+}
+
 pub(crate) struct LineLayoutCache {
+    generation: u64,
     font: Font,
     line_height: f32,
     char_advance: f32,
     wrap_width: Option<f32>,
     vbar_reserved: bool,
-    vbar_scope: (u64, u32, u32, u32, bool),
+    vbar_scope: VbarScope,
     lines: HashMap<usize, ShapedLine>,
     wrapped: WrappedHeights,
     wrapped_unreserved: WrappedHeights,
@@ -627,12 +649,13 @@ pub(crate) struct LineLayoutCache {
 impl Default for LineLayoutCache {
     fn default() -> Self {
         Self {
+            generation: 0,
             font: Font::MONOSPACE,
             line_height: 18.0,
             char_advance: 8.0,
             wrap_width: None,
             vbar_reserved: false,
-            vbar_scope: (u64::MAX, 0, 0, 0, false),
+            vbar_scope: VbarScope::UNSET,
             lines: HashMap::new(),
             wrapped: WrappedHeights::default(),
             wrapped_unreserved: WrappedHeights::default(),
@@ -647,12 +670,17 @@ impl Default for LineLayoutCache {
 }
 
 impl LineLayoutCache {
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
     pub(crate) fn clear(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
         self.lines.clear();
         self.metrics_ready = false;
         self.unwrapped.clear();
         self.vbar_reserved = false;
-        self.vbar_scope = (u64::MAX, 0, 0, 0, false);
+        self.vbar_scope = VbarScope::UNSET;
         self.wrapped_unreserved = WrappedHeights::default();
         self.cached_gutter_width = None;
         self.gutter_digits = CachedGutterDigits::Unchecked;
@@ -686,6 +714,7 @@ impl LineLayoutCache {
         if self.font == *font && self.metrics_ready {
             return;
         }
+        self.generation = self.generation.wrapping_add(1);
         self.font = font.clone();
         let sample_space = typesetter.set(" ", &self.font, None);
         let sample_digit = typesetter.set("0", &self.font, None);
@@ -695,7 +724,7 @@ impl LineLayoutCache {
         self.lines.clear();
         self.unwrapped.clear();
         self.vbar_reserved = false;
-        self.vbar_scope = (u64::MAX, 0, 0, 0, false);
+        self.vbar_scope = VbarScope::UNSET;
         self.wrapped_unreserved = WrappedHeights::default();
         self.cached_gutter_width = None;
         self.gutter_digits = CachedGutterDigits::Unchecked;
@@ -722,13 +751,14 @@ impl LineLayoutCache {
         let gutter_width = self.gutter_width(show_line_numbers, buffer.line_count(), typesetter);
         self.last_gutter_width = gutter_width;
         let text_x = gutter_width + TEXT_PAD_LEFT;
-        let scope = (
-            buffer.version(),
-            width.to_bits(),
-            height.to_bits(),
-            gutter_width.to_bits(),
+        let scope = VbarScope {
+            buffer_version: buffer.version(),
+            tab_width: buffer.tab_width(),
+            width_bits: width.to_bits(),
+            height_bits: height.to_bits(),
+            gutter_width_bits: gutter_width.to_bits(),
             word_wrap,
-        );
+        };
         if word_wrap {
             if self.vbar_scope != scope {
                 let min_height = PAD_Y * 2.0 + buffer.line_count() as f32 * self.line_height;
@@ -774,13 +804,14 @@ impl LineLayoutCache {
         let gutter_width = self.gutter_width(show_line_numbers, buffer.line_count(), typesetter);
         self.last_gutter_width = gutter_width;
         self.vbar_reserved = reserved;
-        self.vbar_scope = (
-            buffer.version(),
-            width.to_bits(),
-            height.to_bits(),
-            gutter_width.to_bits(),
-            true,
-        );
+        self.vbar_scope = VbarScope {
+            buffer_version: buffer.version(),
+            tab_width: buffer.tab_width(),
+            width_bits: width.to_bits(),
+            height_bits: height.to_bits(),
+            gutter_width_bits: gutter_width.to_bits(),
+            word_wrap: true,
+        };
         let wrap_w = text_width_for(width, gutter_width + TEXT_PAD_LEFT, true, reserved);
         self.sync_wrap_width(Some(wrap_w));
         self.metrics_with_gutter(buffer, (width, height), gutter_width, true)
@@ -1790,5 +1821,99 @@ mod tests {
         assert_eq!(estimate_wrapped_rows(line, 14, 4), 8);
         assert_eq!(estimate_wrapped_rows(line, 20, 4), 4);
         assert_eq!(estimate_wrapped_rows("", 20, 4), 1);
+    }
+
+    #[test]
+    fn tab_width_change_updates_vbar_reservation_and_update_spec_layout_changed() {
+        let doc = (0..6)
+            .map(|i| format!("\t\t\tline_{i} alpha beta gamma delta"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut buffer = CodeBuffer::from_str(&doc);
+        let font = Font::MONOSPACE;
+        let mut typesetter = Typesetter::default();
+        let width = 240.0;
+
+        buffer.set_tab_width(2);
+        let mut probe_small = LineLayoutCache::default();
+        let h_small = probe_small
+            .sync_font_and_viewport(&font, &buffer, (width, 1000.0), true, true, &mut typesetter)
+            .total_height;
+
+        buffer.set_tab_width(8);
+        let mut probe_large = LineLayoutCache::default();
+        let h_large = probe_large
+            .sync_font_and_viewport(&font, &buffer, (width, 1000.0), true, true, &mut typesetter)
+            .total_height;
+        assert!(
+            h_large > h_small + 4.0,
+            "wider tab_width must increase wrapped height: small={h_small}, large={h_large}"
+        );
+
+        let viewport_h = f32::midpoint(h_small, h_large).floor();
+        buffer.set_tab_width(2);
+        let mut cache = LineLayoutCache::default();
+        let m_small = cache.sync_font_and_viewport(
+            &font,
+            &buffer,
+            (width, viewport_h),
+            true,
+            true,
+            &mut typesetter,
+        );
+        assert!(!cache.vbar_reserved());
+
+        buffer.set_tab_width(8);
+        let m_large = cache.sync_font_and_viewport(
+            &font,
+            &buffer,
+            (width, viewport_h),
+            true,
+            true,
+            &mut typesetter,
+        );
+        assert!(
+            cache.vbar_reserved(),
+            "increasing tab_width under word_wrap must re-evaluate vbar_reserved"
+        );
+        assert!(
+            m_large.text_width < m_small.text_width,
+            "reserving vertical scrollbar must narrow wrap text_width"
+        );
+
+        buffer.set_tab_width(2);
+        let m_restored = cache.sync_font_and_viewport(
+            &font,
+            &buffer,
+            (width, viewport_h),
+            true,
+            true,
+            &mut typesetter,
+        );
+        assert!(
+            !cache.vbar_reserved(),
+            "decreasing tab_width under word_wrap must release vbar_reserved"
+        );
+        assert!((m_restored.text_width - m_small.text_width).abs() < 1e-3);
+
+        let handle = crate::code_editor::CodeEditorHandle::from_str(&doc);
+        let style = meridian_style::Style::new(meridian_style::Choices::default());
+        let build_spec = |tw: usize| {
+            let mut view: crate::view::View<()> = crate::code_editor::code_editor(&handle)
+                .word_wrap(true)
+                .tab_width(tw)
+                .into();
+            view.in_style(&style);
+            match view.kind {
+                crate::view::Kind::CodeEditor(spec) => *spec,
+                _ => panic!("expected CodeEditor"),
+            }
+        };
+        let mut editor = crate::code_editor::CodeEditorNode::new(build_spec(2));
+        assert_eq!(
+            editor.update_spec(build_spec(8)),
+            (true, true),
+            "changing tab_width must mark layout_changed"
+        );
     }
 }

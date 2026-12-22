@@ -93,6 +93,8 @@ impl SentCodeEditor {
 
 #[derive(Clone, PartialEq, Eq)]
 struct LinePaintKey {
+    handle_id: usize,
+    layout_generation: u64,
     line_version: u64,
     highlight_scope: (usize, u64, u64, bool),
     tab_width: usize,
@@ -113,13 +115,34 @@ struct LinePaintKey {
     clip_x: Option<(u32, u32)>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct GutterLineKey {
+    layout_generation: u64,
     top: u32,
     line_height: u32,
     rule_x: u32,
     color: [u32; 4],
-    font_sig: (u32, u32, u32, u32),
+    font_sig: GutterFontSig,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum GutterFontSig {
+    Digits {
+        blob_id: u64,
+        face_index: u32,
+        coords: Vec<i16>,
+        size: u32,
+        skew: u32,
+        embolden: bool,
+        digit_advance: u32,
+        height: u32,
+        zero_glyph: u32,
+    },
+    Fallback {
+        font_family: Option<String>,
+        font_size: u32,
+        line_height: u32,
+    },
 }
 
 struct LineMatch {
@@ -332,7 +355,11 @@ fn sync_keyed_line<K: PartialEq>(
     out_children: &mut Vec<NodeId>,
 ) {
     let (_, nodes) = match lines.entry(line_idx) {
-        std::collections::hash_map::Entry::Occupied(occ) if occ.get().0 == key => occ.into_mut(),
+        std::collections::hash_map::Entry::Occupied(occ)
+            if !drawing.afresh && occ.get().0 == key =>
+        {
+            occ.into_mut()
+        }
         std::collections::hash_map::Entry::Occupied(occ) => {
             let entry = occ.into_mut();
             let next = build(drawing);
@@ -561,6 +588,8 @@ fn build_line_paint_key<M>(
     (text_color, fg_color, selection_color): (Color, Color, Color),
 ) -> LinePaintKey {
     LinePaintKey {
+        handle_id: editor.spec.handle.identity(),
+        layout_generation: editor.layout.generation(),
         line_version: buffer.line_version(line_idx).unwrap_or(0),
         highlight_scope: editor.highlights.scope_generation(),
         tab_width: buffer.tab_width(),
@@ -757,24 +786,25 @@ fn gutter_font_sig<M>(
     editor: &mut CodeEditorNode<M>,
     metrics: ViewportMetrics,
     typesetter: &mut meridian_text::Typesetter,
-) -> (u32, u32, u32, u32) {
+) -> GutterFontSig {
     if let Some(digits) = editor.layout.gutter_digits(typesetter) {
-        return (
-            digits.size.to_bits(),
-            digits.digit_advance.to_bits(),
-            digits.height.to_bits(),
-            digits.glyph_ids[0],
-        );
+        return GutterFontSig::Digits {
+            blob_id: digits.font.data.id(),
+            face_index: digits.font.index,
+            coords: digits.coords.clone(),
+            size: digits.size.to_bits(),
+            skew: digits.skew.to_bits(),
+            embolden: digits.embolden,
+            digit_advance: digits.digit_advance.to_bits(),
+            height: digits.height.to_bits(),
+            zero_glyph: digits.glyph_ids[0],
+        };
     }
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    editor.spec.font_family.hash(&mut hasher);
-    let family_hash = hasher.finish();
-    (
-        editor.spec.font_size.to_bits(),
-        family_hash as u32,
-        metrics.line_height.to_bits(),
-        (family_hash >> 32) as u32,
-    )
+    GutterFontSig::Fallback {
+        font_family: editor.spec.font_family.clone(),
+        font_size: editor.spec.font_size.to_bits(),
+        line_height: metrics.line_height.to_bits(),
+    }
 }
 
 fn send_gutter_chrome(
@@ -830,6 +860,7 @@ fn sync_gutter_layer<M>(
     retain_visible_lines(drawing, &mut sent.gutter_lines, &visible);
     let dim_color = alpha(text_color, GUTTER_DIM_ALPHA);
     let font_sig = gutter_font_sig(editor, metrics, drawing.typesetter);
+    let layout_generation = editor.layout.generation();
     let mut gutter_children = Vec::with_capacity(prepared.tops.len());
     for &(line_idx, top, _) in &prepared.tops {
         let color = if line_idx == prepared.cursor.line {
@@ -838,11 +869,12 @@ fn sync_gutter_layer<M>(
             dim_color
         };
         let key = GutterLineKey {
+            layout_generation,
             top: top.to_bits(),
             line_height: metrics.line_height.to_bits(),
             rule_x: rule_x.to_bits(),
             color: color_bits(color),
-            font_sig,
+            font_sig: font_sig.clone(),
         };
         sync_keyed_line(
             drawing,
@@ -1626,4 +1658,240 @@ fn scrollbar_nodes(
         )
     });
     (vbar, hbar)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, time::Instant};
+
+    use meridian_canvas::{Edit, FontId, NodeData};
+    use meridian_style::{Choices, Style};
+    use meridian_text::{FontData, Typesetter};
+
+    use crate::{
+        code_editor::{CodeEditorHandle, code_editor},
+        draw::{DrawMode, Drawing, Fonts, Ids, Leaving, Pictures},
+        tree::{Node, Place},
+        view::View,
+    };
+
+    struct GenerationalFonts {
+        next_id: Cell<u32>,
+        calls: Cell<usize>,
+    }
+
+    impl Fonts for GenerationalFonts {
+        fn font(&mut self, _: &mut Typesetter, _: &FontData, _: &[i16]) -> Option<FontId> {
+            self.calls.set(self.calls.get() + 1);
+            Some(FontId(self.next_id.get()))
+        }
+    }
+
+    struct EmptyPictures;
+
+    impl Pictures for EmptyPictures {
+        fn picture(
+            &mut self,
+            _: &std::path::Path,
+            _: (f32, f32),
+            _: bool,
+        ) -> Option<(meridian_canvas::ImageId, (u32, u32))> {
+            None
+        }
+    }
+
+    fn draw_code_editor(
+        root: &mut Node<()>,
+        style: &Style,
+        ids: &mut Ids,
+        typesetter: &mut Typesetter,
+        fonts: &mut GenerationalFonts,
+        afresh: bool,
+    ) -> Vec<Edit> {
+        let mut edits = Vec::new();
+        let mut pictures = EmptyPictures;
+        let mut drawing = Drawing {
+            typesetter,
+            fonts,
+            pictures: &mut pictures,
+            ids,
+            edits: &mut edits,
+            signals: [style.success.color, style.warning.color, style.error.color],
+            foreground: style.dialog.foreground,
+            focus_ring: style.focus_ring(),
+            selection: style.selection(),
+            link: style.accent.color,
+            default_link: style.accent.color,
+            transition: None,
+            recolor: None,
+            parent_fade: None,
+            held: false,
+            hover_revealed: false,
+            afresh,
+            leaving: Leaving::Allowed,
+            mode: DrawMode::default(),
+            scale: 1.0,
+            now: Instant::now(),
+            blinks_until: None,
+            surface: None,
+        };
+        let _ = drawing.node(root, None);
+        edits
+    }
+
+    fn text_edits(edits: &[Edit]) -> Vec<&meridian_canvas::Text> {
+        edits
+            .iter()
+            .filter_map(|edit| match edit {
+                Edit::Node {
+                    node: NodeData::Text(text),
+                    ..
+                } => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn editor_view(
+        handle: &CodeEditorHandle,
+        line_numbers: bool,
+        family: Option<&str>,
+        style: &Style,
+    ) -> View<()> {
+        let mut view: View<()> = code_editor(handle)
+            .show_line_numbers(line_numbers)
+            .font_family(family.map(ToOwned::to_owned))
+            .into();
+        view.in_style(style);
+        view
+    }
+
+    #[test]
+    fn swapping_handle_on_reused_node_invalidates_cached_line_paint_key() {
+        let handle_a = CodeEditorHandle::from_str("alpha line zero\nalpha line one");
+        let handle_b = CodeEditorHandle::from_str("beta! line zero\nbeta! line one");
+        let style = Style::new(Choices::default());
+        let (mut typesetter, mut ids) = (Typesetter::default(), Ids::default());
+        let mut fonts = GenerationalFonts {
+            next_id: Cell::new(1),
+            calls: Cell::new(0),
+        };
+        let place = Place {
+            x: 0.0,
+            y: 0.0,
+            width: 400.0,
+            height: 200.0,
+        };
+
+        let mut root = Node::new(editor_view(&handle_a, false, None, &style));
+        root.allocate(place, &mut typesetter);
+        let initial = draw_code_editor(
+            &mut root,
+            &style,
+            &mut ids,
+            &mut typesetter,
+            &mut fonts,
+            false,
+        );
+        assert_ne!(text_edits(&initial).len(), 0);
+
+        let mut gone = Vec::new();
+        root.update(editor_view(&handle_b, false, None, &style), &mut gone);
+        root.allocate(place, &mut typesetter);
+        let swapped = draw_code_editor(
+            &mut root,
+            &style,
+            &mut ids,
+            &mut typesetter,
+            &mut fonts,
+            false,
+        );
+        assert!(
+            text_edits(&swapped).len() >= 2,
+            "swapping handle must re-emit visible lines, got {} text edits",
+            text_edits(&swapped).len()
+        );
+    }
+
+    #[test]
+    fn font_change_retypeset_and_afresh_invalidate_cached_lines_and_gutter() {
+        let handle = CodeEditorHandle::from_str("fn demo() {}\nlet value = 42;");
+        let style = Style::new(Choices::default());
+        let (mut typesetter, mut ids) = (Typesetter::default(), Ids::default());
+        let mut fonts = GenerationalFonts {
+            next_id: Cell::new(1),
+            calls: Cell::new(0),
+        };
+        let place = Place {
+            x: 0.0,
+            y: 0.0,
+            width: 400.0,
+            height: 200.0,
+        };
+
+        let mut root = Node::new(editor_view(&handle, true, None, &style));
+        root.allocate(place, &mut typesetter);
+        let _ = draw_code_editor(
+            &mut root,
+            &style,
+            &mut ids,
+            &mut typesetter,
+            &mut fonts,
+            false,
+        );
+
+        fonts.next_id.set(2);
+        let mut gone = Vec::new();
+        root.update(
+            editor_view(&handle, true, Some("monospace"), &style),
+            &mut gone,
+        );
+        root.allocate(place, &mut typesetter);
+        let after_font = draw_code_editor(
+            &mut root,
+            &style,
+            &mut ids,
+            &mut typesetter,
+            &mut fonts,
+            false,
+        );
+        let font_texts = text_edits(&after_font);
+        assert!(
+            font_texts.len() >= 4 && font_texts.iter().all(|t| t.font == FontId(2)),
+            "font_family change must re-emit text and gutter lines (got {})",
+            font_texts.len()
+        );
+
+        fonts.next_id.set(3);
+        root.retypeset();
+        root.allocate(place, &mut typesetter);
+        let after_retypeset = draw_code_editor(
+            &mut root,
+            &style,
+            &mut ids,
+            &mut typesetter,
+            &mut fonts,
+            false,
+        );
+        let retypeset_texts = text_edits(&after_retypeset);
+        assert!(
+            retypeset_texts.len() >= 4 && retypeset_texts.iter().all(|t| t.font == FontId(3)),
+            "retypeset() must re-emit text and gutter lines (got {})",
+            retypeset_texts.len()
+        );
+
+        let calls_before = fonts.calls.get();
+        let _ = draw_code_editor(
+            &mut root,
+            &style,
+            &mut ids,
+            &mut typesetter,
+            &mut fonts,
+            true,
+        );
+        assert!(
+            fonts.calls.get() > calls_before,
+            "drawing.afresh must re-evaluate cached editor line builders"
+        );
+    }
 }
