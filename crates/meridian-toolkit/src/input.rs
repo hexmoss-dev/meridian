@@ -21,6 +21,8 @@ use std::{
 
 use meridian_canvas::NodeId;
 
+#[cfg(test)]
+pub(crate) use self::hit::keyed_center;
 pub(crate) use self::{
     fingers::Taken,
     gestures::picked_within,

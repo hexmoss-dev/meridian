@@ -1568,8 +1568,33 @@ impl<M> Node<M> {
             }
             flipped
         }
+        fn flip_stack<M>(node: &mut Node<M>) -> bool {
+            let mut flipped = false;
+            if let Shown::Stack {
+                owned: true, shown, ..
+            } = &mut node.shown
+            {
+                *shown = if *shown == Key::of(false) {
+                    Key::of(true)
+                } else {
+                    Key::of(false)
+                };
+                flipped = true;
+            }
+            for child in &mut node.children {
+                flipped |= flip_stack(child);
+            }
+            if flipped {
+                node.measured.clear();
+                node.laid_in = None;
+                node.sent.subtree_clean = false;
+                node.sum();
+            }
+            flipped
+        }
         fn walk<M>(node: &mut Node<M>, target: NodeId) -> Found {
             if crate::input::id_of(node) == Some(target) {
+                flip_stack(node);
                 return Found::Toggle;
             }
             if let Some(popover) = &mut node.popover
@@ -1581,21 +1606,6 @@ impl<M> Node<M> {
                 match walk(&mut node.children[at], target) {
                     Found::No => {}
                     Found::Toggle => {
-                        if let Shown::Stack {
-                            owned: true, shown, ..
-                        } = &mut node.shown
-                        {
-                            *shown = if *shown == Key::of(false) {
-                                Key::of(true)
-                            } else {
-                                Key::of(false)
-                            };
-                            node.measured.clear();
-                            node.laid_in = None;
-                            node.sent.subtree_clean = false;
-                            node.sum();
-                            return Found::Toggle;
-                        }
                         if node
                             .children
                             .iter_mut()

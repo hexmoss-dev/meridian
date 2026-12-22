@@ -194,6 +194,8 @@ pub(super) fn moved<M: Clone>(
     if scrolls(root, press, at, told) {
         return None;
     }
+    let target_pressable =
+        find(root, press.target, Frame::SURFACE).is_some_and(|(node, _)| node.handlers.pressable());
     if far
         && matches!(
             press.held,
@@ -209,8 +211,8 @@ pub(super) fn moved<M: Clone>(
             press.target,
             handle_under(root, press.from),
             press.by,
-            press.from,
-            press.at,
+            (press.from, press.at),
+            !target_pressable,
         )
     {
         press.target = outer;
@@ -235,8 +237,11 @@ pub(super) fn moved<M: Clone>(
     // scrolls before that, as the pointer does at once.
     let handlers = node.handlers.get();
     let moves_window = handlers.is_some_and(|h| {
-        h.moves_window
-            || (h.backdrop && !takes_text_pointer(node) && !matches!(node.shown, Shown::Scroll(_)))
+        (h.moves_window && !h.pressable())
+            || (h.backdrop
+                && !h.pressable()
+                && !takes_text_pointer(node)
+                && !matches!(node.shown, Shown::Scroll(_)))
     });
     let carries = handlers.and_then(|h| h.carries.as_ref());
     let draggable = if carries.is_some() {
@@ -541,21 +546,23 @@ fn end_target_gesture<M: Clone>(
                     matches!(press.by, crate::view::Finger::Touch(_)),
                 ) =>
         {
-            activate_gesture_release(root, node, frame, press, told, felt, pressed);
+            activate_gesture_release(root, press, told, felt, pressed);
         }
         _ => {}
     }
 }
 
 fn activate_gesture_release<M: Clone>(
-    root: &Node<M>,
-    node: &Node<M>,
-    frame: Frame,
+    root: &mut Node<M>,
     press: &Press,
     told: &mut Vec<M>,
     felt: &mut Vec<Haptic>,
     pressed: &mut Pressed,
 ) {
+    let step_msg = crate::focus::activate_step_read(root, press.target);
+    let Some((node, frame)) = find(root, press.target, Frame::SURFACE) else {
+        return;
+    };
     let near = f32::hypot(press.at.0 - press.from.0, press.at.1 - press.from.1) <= NEAR;
     if let Shown::RichText(rich) = &node.shown
         && near
@@ -571,7 +578,7 @@ fn activate_gesture_release<M: Clone>(
     };
     let telling = told.len();
     told.extend(handlers.tap.as_ref().filter(|_| near).cloned());
-    let ran = fire_gesture_action(node, frame, press, handlers, told);
+    let ran = fire_gesture_action(node, frame, press, handlers, step_msg, told);
     if handlers.opens_popover {
         pressed.opened.push(press.target);
     }
@@ -598,8 +605,13 @@ fn fire_gesture_action<M: Clone>(
     frame: Frame,
     press: &Press,
     handlers: &Handlers<M>,
+    step_msg: Option<M>,
     told: &mut Vec<M>,
 ) -> bool {
+    if let Some(message) = step_msg {
+        told.push(message);
+        return false;
+    }
     let by_finger = handlers
         .finger_press
         .as_ref()
@@ -756,5 +768,108 @@ impl Fingers {
         {
             told.push(pinched(Pinch { phase, ..last }));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use crate::{
+        Finger, Modifiers, Widget, WidgetInput, WidgetLayout,
+        draw::drawn,
+        input::{Fingers, Frame, WindowAsk, keyed_center},
+        seat::Input,
+        view::Key,
+    };
+
+    #[test]
+    fn dragging_pressable_control_inside_window_handle_does_not_move_window() {
+        let bar = crate::row![
+            crate::button("Clear").on_press(()).key("btn"),
+            crate::empty().min_size(80.0, 40.0).key("bg"),
+        ]
+        .spacing(8.0)
+        .window_handle();
+        let mut root = drawn(bar, 300.0, 50.0);
+        let btn_pt = keyed_center(&root, Frame::SURFACE, Key::of("btn")).expect("button center");
+        let bg_pt = keyed_center(&root, Frame::SURFACE, Key::of("bg")).expect("bg center");
+
+        let mut fingers = Fingers::default();
+        let now = Instant::now();
+        let mut told = Vec::new();
+        let mut lifts = Vec::new();
+
+        let _ = fingers.take(
+            &mut root,
+            &Input::Down {
+                by: Finger::Pointer,
+                x: btn_pt.0,
+                y: btn_pt.1,
+                keys: Modifiers::default(),
+            },
+            now,
+            now,
+            &mut told,
+            &mut lifts,
+        );
+        let _ = fingers.take(
+            &mut root,
+            &Input::Moved {
+                by: Finger::Pointer,
+                x: btn_pt.0 + 12.0,
+                y: btn_pt.1,
+            },
+            now,
+            now,
+            &mut told,
+            &mut lifts,
+        );
+        assert_eq!(
+            fingers.asks,
+            [],
+            "dragging past NEAR on a pressable control inside window_handle must not start WindowAsk::Move"
+        );
+        let _ = fingers.take(
+            &mut root,
+            &Input::Up {
+                by: Finger::Pointer,
+            },
+            now,
+            now,
+            &mut told,
+            &mut lifts,
+        );
+
+        let _ = fingers.take(
+            &mut root,
+            &Input::Down {
+                by: Finger::Pointer,
+                x: bg_pt.0,
+                y: bg_pt.1,
+                keys: Modifiers::default(),
+            },
+            now,
+            now,
+            &mut told,
+            &mut lifts,
+        );
+        let _ = fingers.take(
+            &mut root,
+            &Input::Moved {
+                by: Finger::Pointer,
+                x: bg_pt.0 + 12.0,
+                y: bg_pt.1,
+            },
+            now,
+            now,
+            &mut told,
+            &mut lifts,
+        );
+        assert_eq!(
+            fingers.asks,
+            vec![WindowAsk::Move],
+            "dragging empty space inside window_handle must still start WindowAsk::Move"
+        );
     }
 }

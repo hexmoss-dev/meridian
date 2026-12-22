@@ -752,7 +752,7 @@ impl<C: Component + 'static> Runtime<C> {
             else {
                 return;
             };
-            match access::act(&shown.root, &request) {
+            match access::act(&mut shown.root, &request) {
                 Some(Asked::Told(messages)) => self.inbox.borrow_mut().extend(messages),
                 Some(Asked::Ran) => {}
                 Some(Asked::PickedRan(anchor)) => {

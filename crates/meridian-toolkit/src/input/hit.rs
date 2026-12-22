@@ -154,6 +154,36 @@ pub(crate) fn id_of<M>(node: &Node<M>) -> Option<NodeId> {
     node.sent.group.as_ref().map(|(id, _)| *id)
 }
 
+#[cfg(test)]
+fn keyed_frame<M>(
+    node: &Node<M>,
+    parent: Frame,
+    target: crate::view::Key,
+) -> Option<(&Node<M>, Frame)> {
+    let frame = parent.of(node);
+    if node.key == Some(target) {
+        return Some((node, frame));
+    }
+    node.children
+        .iter()
+        .enumerate()
+        .filter(|(_, child)| node.shown.shows(child))
+        .find_map(|(idx, child)| keyed_frame(child, frame.within_child(node, idx), target))
+}
+
+#[cfg(test)]
+pub(crate) fn keyed_center<M>(
+    node: &Node<M>,
+    parent: Frame,
+    target: crate::view::Key,
+) -> Option<(f32, f32)> {
+    let (node, frame) = keyed_frame(node, parent, target)?;
+    Some((
+        frame.x + node.place.width * frame.scale / 2.0,
+        frame.y + node.place.height * frame.scale / 2.0,
+    ))
+}
+
 pub(crate) fn find<M>(node: &Node<M>, id: NodeId, parent: Frame) -> Option<(&Node<M>, Frame)> {
     if let Some(index) = node.sent.index.as_deref().filter(|index| index.valid) {
         let steps = index.path(id)?;
@@ -437,42 +467,36 @@ pub(super) fn drag_matches<M>(
     })
 }
 
-pub(super) fn dragger<M>(
-    node: &Node<M>,
+#[derive(Clone, Copy)]
+struct DragQuery {
     id: NodeId,
     handle: Option<NodeId>,
     by: Finger,
     from: (f32, f32),
     to: (f32, f32),
+    allow_window_move: bool,
+}
+
+pub(super) fn dragger<M>(
+    node: &Node<M>,
+    id: NodeId,
+    handle: Option<NodeId>,
+    by: Finger,
+    (from, to): ((f32, f32), (f32, f32)),
+    allow_window_move: bool,
 ) -> Option<NodeId> {
-    fn walk<M>(
-        node: &Node<M>,
-        parent: Frame,
-        id: NodeId,
-        handle: Option<NodeId>,
-        by: Finger,
-        from: (f32, f32),
-        to: (f32, f32),
-    ) -> (bool, bool, Option<NodeId>) {
+    fn walk<M>(node: &Node<M>, parent: Frame, query: DragQuery) -> (bool, bool, Option<NodeId>) {
         let frame = parent.of(node);
-        let mut holds_id = id_of(node) == Some(id);
-        let mut holds_handle = handle.is_some() && id_of(node) == handle;
+        let mut holds_id = id_of(node) == Some(query.id);
+        let mut holds_handle = query.handle.is_some() && id_of(node) == query.handle;
         for (idx, child) in node.children.iter().enumerate() {
-            let (child_id, child_handle, found) = walk(
-                child,
-                frame.within_child(node, idx),
-                id,
-                handle,
-                by,
-                from,
-                to,
-            );
+            let (child_id, child_handle, found) = walk(child, frame.within_child(node, idx), query);
             if found.is_some() {
                 return (true, true, found);
             }
             holds_id |= child_id;
             holds_handle |= child_handle;
-            if holds_id && (handle.is_none() || holds_handle) {
+            if holds_id && (query.handle.is_none() || holds_handle) {
                 break;
             }
         }
@@ -483,14 +507,22 @@ pub(super) fn dragger<M>(
             node.handlers.get().is_some_and(|h| {
                 ((h.drag.is_some() || h.run.as_deref().is_some_and(|r| r.drag.is_some()))
                     && (!h.dragged_by_handle || holds_handle)
-                    && drag_matches(h, frame, by, from, to))
+                    && drag_matches(h, frame, query.by, query.from, query.to))
                     || h.carries.is_some()
-                    || h.moves_window
+                    || (query.allow_window_move && h.moves_window)
             })
         });
         (true, holds_handle, own)
     }
-    walk(node, Frame::SURFACE, id, handle, by, from, to).2
+    let query = DragQuery {
+        id,
+        handle,
+        by,
+        from,
+        to,
+        allow_window_move,
+    };
+    walk(node, Frame::SURFACE, query).2
 }
 
 fn edge_dragger<M>(root: &Node<M>, at: (f32, f32)) -> Option<NodeId> {

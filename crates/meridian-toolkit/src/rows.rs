@@ -1300,14 +1300,25 @@ impl<M: 'static> Number<M> {
         } else {
             self.steps.can_raise(self.value)
         };
-        crate::overlay![icon(name, 16.0).align(Align::Center, Align::Center)]
-            .accessible_name(step_name(name))
-            .on_press((self.set)(
-                self.steps.within(self.value + by * self.steps.step),
-            ))
-            .enabled(can)
-            .key(name.to_owned())
-            .into()
+        let (value, steps, set) = (self.value, self.steps, Rc::clone(&self.set));
+        let mut button: View<M> = View::from(
+            crate::overlay![icon(name, 16.0).align(Align::Center, Align::Center)]
+                .accessible_name(step_name(name))
+                .on_press(set(steps.within(value + by * steps.step)))
+                .enabled(can)
+                .key(name.to_owned()),
+        )
+        .on_read(move |typed| {
+            let base = typed
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite())
+                .map_or(value, |parsed| steps.within(parsed));
+            Some(set(steps.within(base + by * steps.step)))
+        });
+        button.handlers_mut().keeps_popover = true;
+        button
     }
 }
 
@@ -2129,7 +2140,7 @@ impl<M: 'static> From<SearchEntry<M>> for View<M> {
         });
         let mut pill = size_control_pill(pill, small, on_toolbar);
         let inline_cap = (metrics.small_button - 4.0).max(16.0);
-        let clear = (!text.is_empty()).then(|| {
+        let clear = (enabled && !text.is_empty()).then(|| {
             let mut button =
                 crate::widgets::inline_icon_button("edit-clear-symbolic", tr!("clear"))
                     .on_press(edited(String::new()))
@@ -3798,5 +3809,533 @@ mod tests {
         assert!(!less.handlers.insensitive());
         assert!(more.handlers.insensitive());
         assert_eq!(more.look.opacity, 1.0);
+    }
+
+    use crate::input::keyed_center;
+
+    fn click_point<M: Clone>(
+        root: &mut Node<M>,
+        focus: &mut crate::focus::Focus,
+        fingers: &mut crate::input::Fingers,
+        typesetter: &mut meridian_text::Typesetter,
+        at: (f32, f32),
+        told: &mut Vec<M>,
+    ) {
+        let now = std::time::Instant::now();
+        let down = crate::seat::Input::Down {
+            by: crate::Finger::Pointer,
+            x: at.0,
+            y: at.1,
+            keys: crate::Modifiers::default(),
+        };
+        focus.pressed(root, at, true, false, now, typesetter);
+        let mut lifts = Vec::new();
+        let _ = fingers.take(root, &down, now, now, told, &mut lifts);
+        focus.tell(root, told);
+        focus.mark(root);
+        let up = crate::seat::Input::Up {
+            by: crate::Finger::Pointer,
+        };
+        focus.let_go();
+        let _ = fingers.take(root, &up, now, now, told, &mut lifts);
+        focus.tell(root, told);
+        focus.mark(root);
+    }
+
+    #[derive(Clone, Debug)]
+    enum SearchClearMsg {
+        Grid,
+        Search(String),
+        Focus(bool),
+        ResetFocusLog,
+    }
+
+    struct SearchClearApp {
+        query: String,
+        focus_events: Vec<bool>,
+    }
+
+    impl crate::surface::Component for SearchClearApp {
+        type Message = SearchClearMsg;
+
+        fn update(&mut self, msg: SearchClearMsg) {
+            match msg {
+                SearchClearMsg::Grid => {}
+                SearchClearMsg::Search(text) => self.query = text,
+                SearchClearMsg::Focus(on) => self.focus_events.push(on),
+                SearchClearMsg::ResetFocusLog => self.focus_events.clear(),
+            }
+        }
+
+        fn view(&self, _: &crate::Context) -> Vec<crate::surface::Surface<SearchClearMsg>> {
+            use crate::{Widget, WidgetInput};
+            let body = crate::column![
+                crate::button("Grid")
+                    .on_press(SearchClearMsg::Grid)
+                    .autofocus()
+                    .key("grid"),
+                super::search_entry(&self.query, "Find", SearchClearMsg::Search)
+                    .on_focus(SearchClearMsg::Focus)
+                    .key("search"),
+            ]
+            .spacing(8.0)
+            .min_size(320.0, 120.0);
+            vec![crate::surface::layer(
+                "win",
+                crate::surface::LayerOptions::default(),
+                body,
+            )]
+        }
+    }
+
+    #[test]
+    fn search_entry_clear_keeps_focus_without_blur_and_survives_earlier_autofocus() {
+        let mut driver = crate::testing::Driver::with_size(400.0, 200.0, |_| SearchClearApp {
+            query: "report".to_owned(),
+            focus_events: Vec::new(),
+        });
+        let field_pt = keyed_center(
+            driver.primary_root(),
+            crate::input::Frame::SURFACE,
+            Key::of("field"),
+        )
+        .expect("search field center");
+        driver.click_at(field_pt.0, field_pt.1);
+        assert_eq!(driver.focused().as_deref(), Some("Find"));
+
+        driver.send(SearchClearMsg::ResetFocusLog);
+        let clear_pt = keyed_center(
+            driver.primary_root(),
+            crate::input::Frame::SURFACE,
+            Key::of("clear"),
+        )
+        .expect("clear button center");
+        driver.pointer_down(clear_pt.0, clear_pt.1);
+        driver.pointer_up();
+        assert_eq!(driver.with(|app| app.query.clone()), "");
+        assert!(!driver.with(|app| app.focus_events.contains(&false)));
+        assert_eq!(driver.focused().as_deref(), Some("Find"));
+
+        driver.type_into("Find", "touch");
+        driver.click_at(field_pt.0, field_pt.1);
+        driver.send(SearchClearMsg::ResetFocusLog);
+        let clear_pt = keyed_center(
+            driver.primary_root(),
+            crate::input::Frame::SURFACE,
+            Key::of("clear"),
+        )
+        .expect("clear button center for touch");
+        let t0 = std::time::Instant::now();
+        driver.touch_down(1, clear_pt.0, clear_pt.1, t0);
+        driver.touch_up(1, t0 + std::time::Duration::from_millis(20));
+        assert_eq!(driver.with(|app| app.query.clone()), "");
+        assert!(!driver.with(|app| app.focus_events.contains(&false)));
+        assert_eq!(driver.focused().as_deref(), Some("Find"));
+
+        driver.type_into("Find", "a11y");
+        driver.press("Clear");
+        assert_eq!(driver.with(|app| app.query.clone()), "");
+    }
+
+    #[test]
+    fn search_entry_disabled_omits_or_disables_clear_button() {
+        let disabled = super::search_entry("hi", "Find", |_| 0u8).enabled(false);
+        let node = drawn(disabled, 300.0, 60.0);
+        assert!(
+            keyed(&node, Key::of("clear")).is_none_or(|clear| clear.handlers.insensitive()),
+            "disabled search_entry must not carry an enabled Clear button"
+        );
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum ComboClearMsg {
+        Search(String),
+        Pick(usize),
+    }
+
+    struct ComboClearApp {
+        search: String,
+        chosen: Option<usize>,
+    }
+
+    impl crate::surface::Component for ComboClearApp {
+        type Message = ComboClearMsg;
+
+        fn update(&mut self, msg: ComboClearMsg) {
+            match msg {
+                ComboClearMsg::Search(text) => self.search = text,
+                ComboClearMsg::Pick(at) => self.chosen = Some(at),
+            }
+        }
+
+        fn view(&self, _: &crate::Context) -> Vec<crate::surface::Surface<ComboClearMsg>> {
+            let row = super::search_combo_row(
+                "City",
+                &[super::Choice::new("Kyiv"), super::Choice::new("Lviv")],
+                self.chosen,
+                &self.search,
+                ComboClearMsg::Search,
+                ComboClearMsg::Pick,
+            );
+            vec![crate::surface::layer(
+                "win",
+                crate::surface::LayerOptions::default(),
+                crate::card_list([row]).min_size(400.0, 0.0),
+            )]
+        }
+    }
+
+    #[test]
+    fn search_combo_row_clear_keeps_popover_open_and_field_focused() {
+        let combo: crate::View<ComboClearMsg> = super::search_combo_row(
+            "City",
+            &[super::Choice::new("Kyiv"), super::Choice::new("Lviv")],
+            Some(0),
+            "ky",
+            ComboClearMsg::Search,
+            ComboClearMsg::Pick,
+        )
+        .into();
+        let popup = take_popover(combo).expect("search combo popover");
+        let mut root = drawn(popup, 320.0, 300.0);
+        let field_id = keyed(&root, Key::of("field"))
+            .and_then(crate::input::id_of)
+            .expect("combo search field id");
+        let clear_pt = keyed_center(&root, crate::input::Frame::SURFACE, Key::of("clear"))
+            .expect("combo clear button center");
+        let mut focus = crate::focus::Focus::default();
+        let mut fingers = crate::input::Fingers::default();
+        let mut typesetter = meridian_text::Typesetter::default();
+        focus.keyboard(true);
+        focus.mark(&mut root);
+        assert_eq!(focus.focused(), Some(field_id));
+
+        let mut told = Vec::new();
+        click_point(
+            &mut root,
+            &mut focus,
+            &mut fingers,
+            &mut typesetter,
+            clear_pt,
+            &mut told,
+        );
+        assert_eq!(told, vec![ComboClearMsg::Search(String::new())]);
+        assert!(!fingers.pressed.picked);
+        assert_eq!(focus.focused(), Some(field_id));
+
+        let mut driver = crate::testing::Driver::new(|_| ComboClearApp {
+            search: String::new(),
+            chosen: Some(0),
+        });
+        driver.press("City");
+        driver.type_into("Search", "ky");
+        assert!(driver.shows("Kyiv"));
+        assert!(!driver.shows("Lviv"));
+        driver.press("Clear");
+        assert_eq!(driver.with(|app| app.search.clone()), "");
+        assert!(driver.shows("Lviv"));
+    }
+
+    #[test]
+    fn spin_button_step_commits_uncommitted_text_and_keeps_popover() {
+        let steps = Steps::new(0.0, 10.0, 1.0);
+        let mut root = drawn(super::spin_button(3.0, steps, |n| n), 240.0, 60.0);
+        let field_id = keyed(&root, Key::of("field"))
+            .and_then(crate::input::id_of)
+            .expect("spin field id");
+        let field_pt = keyed_center(&root, crate::input::Frame::SURFACE, Key::of("field"))
+            .expect("spin field center");
+        let plus_pt = keyed_center(
+            &root,
+            crate::input::Frame::SURFACE,
+            Key::of("list-add-symbolic"),
+        )
+        .expect("spin plus center");
+
+        let mut focus = crate::focus::Focus::default();
+        let mut fingers = crate::input::Fingers::default();
+        let mut typesetter = meridian_text::Typesetter::default();
+        focus.keyboard(true);
+        let mut told = Vec::new();
+        click_point(
+            &mut root,
+            &mut focus,
+            &mut fingers,
+            &mut typesetter,
+            field_pt,
+            &mut told,
+        );
+        assert_eq!(focus.focused(), Some(field_id));
+
+        let key = |keysym, text: &str| crate::Keystroke {
+            keysym,
+            plain: keysym,
+            latin_keysym: Some(keysym),
+            keycode: 0,
+            pressed: true,
+            repeat: false,
+            modifiers: crate::Modifiers::default(),
+            text: text.to_owned(),
+        };
+        focus.key(
+            &mut root,
+            &key(crate::Keysym::BackSpace, ""),
+            &mut typesetter,
+            &mut told,
+        );
+        focus.key(
+            &mut root,
+            &key(crate::Keysym::_7, "7"),
+            &mut typesetter,
+            &mut told,
+        );
+        assert_eq!(told, [] as [f64; 0]);
+
+        click_point(
+            &mut root,
+            &mut focus,
+            &mut fingers,
+            &mut typesetter,
+            plus_pt,
+            &mut told,
+        );
+        assert_eq!(
+            told,
+            vec![8.0],
+            "stepping + after typing 7 must step from typed 7 to 8 instead of stale 3 to 4"
+        );
+        assert_eq!(focus.focused(), Some(field_id));
+        assert!(
+            !fingers.pressed.picked,
+            "SpinButton step buttons must keep popovers open"
+        );
+    }
+
+    fn relayout_spin(
+        node: &mut Node<f64>,
+        value: f64,
+        steps: Steps,
+        focus: &mut crate::focus::Focus,
+        typesetter: &mut meridian_text::Typesetter,
+        ids: &mut crate::draw::Ids,
+        told: &mut Vec<f64>,
+    ) {
+        node.update(
+            super::spin_button(value, steps, |n| n).into(),
+            &mut Vec::new(),
+        );
+        focus.allocate(
+            node,
+            crate::tree::Place {
+                x: 0.0,
+                y: 0.0,
+                width: 240.0,
+                height: 60.0,
+            },
+            typesetter,
+        );
+        crate::draw::unseen(node, typesetter, ids);
+        focus.tell(node, told);
+    }
+
+    #[test]
+    fn spin_button_keeps_focus_at_upper_bound_for_pointer() {
+        let steps = Steps::new(0.0, 10.0, 1.0);
+        let mut typesetter = meridian_text::Typesetter::default();
+        let mut ids = crate::draw::Ids::default();
+        let mut at_nine = drawn(super::spin_button(9.0, steps, |n| n), 240.0, 60.0);
+        let field_id = keyed(&at_nine, Key::of("field"))
+            .and_then(crate::input::id_of)
+            .expect("field id");
+        let field_pt = keyed_center(&at_nine, crate::input::Frame::SURFACE, Key::of("field"))
+            .expect("field center");
+        let plus_pt = keyed_center(
+            &at_nine,
+            crate::input::Frame::SURFACE,
+            Key::of("list-add-symbolic"),
+        )
+        .expect("plus center");
+        let mut focus = crate::focus::Focus::default();
+        let mut fingers = crate::input::Fingers::default();
+        focus.keyboard(true);
+        let mut told = Vec::new();
+        click_point(
+            &mut at_nine,
+            &mut focus,
+            &mut fingers,
+            &mut typesetter,
+            field_pt,
+            &mut told,
+        );
+        click_point(
+            &mut at_nine,
+            &mut focus,
+            &mut fingers,
+            &mut typesetter,
+            plus_pt,
+            &mut told,
+        );
+        assert_eq!(told, vec![10.0]);
+        relayout_spin(
+            &mut at_nine,
+            10.0,
+            steps,
+            &mut focus,
+            &mut typesetter,
+            &mut ids,
+            &mut told,
+        );
+        assert_eq!(focus.focused(), Some(field_id));
+    }
+
+    #[test]
+    fn spin_button_keeps_focus_at_upper_bound_for_keyboard() {
+        let steps = Steps::new(0.0, 10.0, 1.0);
+        let mut typesetter = meridian_text::Typesetter::default();
+        let mut ids = crate::draw::Ids::default();
+        let mut kb_nine = drawn(super::spin_button(9.0, steps, |n| n), 240.0, 60.0);
+        let field_id = keyed(&kb_nine, Key::of("field"))
+            .and_then(crate::input::id_of)
+            .expect("kb field id");
+        let mut focus = crate::focus::Focus::default();
+        focus.keyboard(true);
+        let mut told = Vec::new();
+        let key = |keysym, pressed| crate::Keystroke {
+            keysym,
+            plain: keysym,
+            latin_keysym: Some(keysym),
+            keycode: 0,
+            pressed,
+            repeat: false,
+            modifiers: crate::Modifiers::default(),
+            text: String::new(),
+        };
+        for _ in 0..3 {
+            focus.key(
+                &mut kb_nine,
+                &key(crate::Keysym::Tab, true),
+                &mut typesetter,
+                &mut told,
+            );
+        }
+        focus.key(
+            &mut kb_nine,
+            &key(crate::Keysym::space, true),
+            &mut typesetter,
+            &mut told,
+        );
+        focus.key(
+            &mut kb_nine,
+            &key(crate::Keysym::space, false),
+            &mut typesetter,
+            &mut told,
+        );
+        assert_eq!(told, vec![10.0]);
+        relayout_spin(
+            &mut kb_nine,
+            10.0,
+            steps,
+            &mut focus,
+            &mut typesetter,
+            &mut ids,
+            &mut told,
+        );
+        assert_eq!(focus.focused(), Some(field_id));
+    }
+
+    #[test]
+    fn spin_button_access_click_resets_clamped_out_of_range_text() {
+        use accesskit::{Action, ActionRequest, Role as AccessRole, TreeId};
+
+        let steps = Steps::new(0.0, 10.0, 1.0);
+        let mut typesetter = meridian_text::Typesetter::default();
+        let mut ids = crate::draw::Ids::default();
+        let mut root = drawn(super::spin_button(9.0, steps, |n| n), 240.0, 60.0);
+        let field_pt = keyed_center(&root, crate::input::Frame::SURFACE, Key::of("field"))
+            .expect("spin field center");
+
+        let mut focus = crate::focus::Focus::default();
+        let mut fingers = crate::input::Fingers::default();
+        focus.keyboard(true);
+        let mut told = Vec::new();
+        click_point(
+            &mut root,
+            &mut focus,
+            &mut fingers,
+            &mut typesetter,
+            field_pt,
+            &mut told,
+        );
+
+        let key = |keysym, text: &str| crate::Keystroke {
+            keysym,
+            plain: keysym,
+            latin_keysym: Some(keysym),
+            keycode: 0,
+            pressed: true,
+            repeat: false,
+            modifiers: crate::Modifiers::default(),
+            text: text.to_owned(),
+        };
+        focus.key(
+            &mut root,
+            &key(crate::Keysym::BackSpace, ""),
+            &mut typesetter,
+            &mut told,
+        );
+        focus.key(
+            &mut root,
+            &key(crate::Keysym::_9, "9"),
+            &mut typesetter,
+            &mut told,
+        );
+        focus.key(
+            &mut root,
+            &key(crate::Keysym::_9, "9"),
+            &mut typesetter,
+            &mut told,
+        );
+        assert_eq!(told, [] as [f64; 0]);
+
+        let update = crate::access::tree(&root, (crate::Role::Window, ""), None, &[]);
+        let decrease_label = crate::i18n::tr!("decrease");
+        let decrease = update
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == AccessRole::Button && node.label() == Some(decrease_label.as_str())
+            })
+            .map(|(id, _)| *id)
+            .expect("decrease button access node");
+        let request = ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: decrease,
+            data: None,
+        };
+        let Some(crate::access::Asked::Told(messages)) = crate::access::act(&mut root, &request)
+        else {
+            panic!("AT-SPI click on Decrease must produce stepped value");
+        };
+        assert_eq!(messages, vec![9.0]);
+
+        relayout_spin(
+            &mut root,
+            9.0,
+            steps,
+            &mut focus,
+            &mut typesetter,
+            &mut ids,
+            &mut told,
+        );
+        let field = keyed(&root, Key::of("field")).expect("spin field");
+        let crate::tree::Shown::Entry(field) = &field.shown else {
+            panic!("spin field is not an entry");
+        };
+        assert_eq!(
+            field.text.as_str(),
+            "9",
+            "AT-SPI step clamping back to the current value must reset uncommitted field text"
+        );
     }
 }
