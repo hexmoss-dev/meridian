@@ -313,6 +313,15 @@ pub(super) fn scroller<M>(node: &Node<M>, id: NodeId) -> Option<(NodeId, Axis)> 
     scroller_dfs(node, id).1
 }
 
+pub(super) fn scrollable_vertical_ancestor<M>(root: &Node<M>, id: NodeId) -> bool {
+    scroller(root, id).is_some_and(|(scroll_id, axis)| {
+        axis == Axis::Down
+            && find(root, scroll_id, Frame::SURFACE).is_some_and(
+                |(node, _)| matches!(&node.shown, Shown::Scroll(scrolled) if scrolled.most > 0.0),
+            )
+    })
+}
+
 fn scroller_on_path<M>(
     root: &Node<M>,
     steps: &[usize],
