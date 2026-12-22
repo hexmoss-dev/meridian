@@ -35,11 +35,11 @@ ANCHOR_END: surface-tint
 ANCHOR: surfaces
 | Surface | Light | Dark |
 | --- | --- | --- |
-| Window's ground | `#f7f7f7`, text `#161616` | `#191919`, text `#f4f4f4` |
-| Sidebar | `#eeeeee`, text `#161616` | `#202020`, text `#f4f4f4` |
-| Raised | `#ffffff`, text `#161616` | `#282828`, text `#f4f4f4` |
-| Overlay | `#ffffff`, text `#161616` | `#313131`, text `#f4f4f4` |
-| Segmented control's thumb | `#ffffff` | `#3c3c3c` |
+| Window's ground | `#f6f7f8`, text `#151618` | `#17181a`, text `#f3f4f5` |
+| Sidebar | `#edeef0`, text `#151618` | `#1e1f21`, text `#f3f4f5` |
+| Raised | `#ffffff`, text `#151618` | `#262729`, text `#f3f4f5` |
+| Overlay | `#ffffff`, text `#151618` | `#2f3032`, text `#f3f4f5` |
+| Segmented control's thumb | `#ffffff` | `#3b3c3e` |
 ANCHOR_END: surfaces
 ANCHOR: dim
 62%
@@ -75,11 +75,11 @@ ANCHOR_END: avatar-colours
 ANCHOR: glass-tiers
 | Tier | Frost | Light fill | Dark fill |
 | --- | --- | --- | --- |
-| Bar, dock, pill | 3 | `#fafafa` at 9.5% | `#0c0c0c` at 10% |
-| Card | 4 | `#fafafa` at 9.5% | `#0c0c0c` at 10% |
-| Menu, tooltip | 4 | `#fafafa` at 9.5% | `#0c0c0c` at 10% |
-| Dialog | 4 | `#fafafa` at 70% | `#242424` at 52% |
-| All of the screen | 6 | `#fafafa` at 8% | `#181818` at 22% |
+| Bar, dock, pill | 3 | `#f9fafc` at 9.5% | `#0c0d10` at 10% |
+| Card | 4 | `#f9fafc` at 9.5% | `#0c0d10` at 10% |
+| Menu, tooltip | 4 | `#f9fafc` at 9.5% | `#0c0d10` at 10% |
+| Dialog | 4 | `#f9fafc` at 70% | `#232427` at 52% |
+| All of the screen | 6 | `#f9fafc` at 8% | `#17181b` at 22% |
 ANCHOR_END: glass-tiers
 ANCHOR: glass-chosen
 75%
