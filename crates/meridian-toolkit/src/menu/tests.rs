@@ -1,0 +1,577 @@
+use super::{CHECK, ITEM_SIDES, MenuItem, PADDING, SPACING, SWATCH, fitted, menu, submenu};
+use crate::{WidgetLayout, draw::drawn, view::Align};
+
+#[test]
+fn a_menu_fitted_to_a_width_is_no_wider_whatever_its_items() {
+    let long = "An item whose label goes on much further than a menu is wide";
+    let width = |sections: Vec<Vec<MenuItem<i32>>>| {
+        let menu = menu(fitted(260.0, sections)).align(Align::Start, Align::Start);
+        drawn(menu, 1000.0, 200.0).place.width
+    };
+    assert_eq!(width(vec![vec![MenuItem::new(long, 0)]]), 260.0);
+    assert_eq!(
+        width(vec![
+            vec![MenuItem::new(long, 0).checked(true)],
+            vec![MenuItem::new(long, 1).opens_submenu()],
+        ]),
+        260.0
+    );
+    assert_eq!(
+        width(vec![vec![
+            MenuItem::new(long, 0)
+                .swatch([1.0, 0.0, 0.0, 1.0])
+                .checked(true),
+        ]]),
+        260.0
+    );
+}
+
+#[test]
+fn unchecked_items_do_not_indent_labels() {
+    let node = drawn(
+        menu([
+            vec![MenuItem::new("Open", 0)],
+            vec![MenuItem::new("Show Hidden Places", 1).checked(false)],
+        ]),
+        240.0,
+        200.0,
+    );
+    let column = &node.children[0].children[0];
+    for item in [&column.children[0], &column.children[2]] {
+        let row = &item.children[0];
+        assert_eq!(row.children.len(), 1, "no check slot when nothing is on");
+        assert_eq!(row.children[0].place.x, 0.0);
+    }
+}
+
+#[test]
+fn swatched_items_keep_labels_aligned_with_and_without_checks() {
+    let red = [0.9, 0.1, 0.1, 1.0];
+    let unchecked = drawn(
+        menu([
+            vec![MenuItem::new("Red", 0).swatch(red).checked(false)],
+            vec![MenuItem::new("Custom", 1).checked(false)],
+        ]),
+        240.0,
+        200.0,
+    );
+    let column = &unchecked.children[0].children[0];
+    for item in [&column.children[0], &column.children[2]] {
+        let label = &item.children[0].children[1];
+        assert_eq!(label.place.x, SWATCH + SPACING);
+    }
+
+    let checked = drawn(
+        menu([
+            vec![MenuItem::new("Red", 0).swatch(red).checked(true)],
+            vec![MenuItem::new("Custom", 1).checked(false)],
+        ]),
+        240.0,
+        200.0,
+    );
+    let column = &checked.children[0].children[0];
+    for item in [&column.children[0], &column.children[2]] {
+        let label = &item.children[0].children[2];
+        assert_eq!(label.place.x, CHECK + SPACING + SWATCH + SPACING);
+    }
+}
+
+#[test]
+fn an_item_cut_short_keeps_its_label_to_its_width() {
+    let long = "A window whose title goes on and on, much further than a menu is wide";
+    let width = |item: MenuItem<i32>| {
+        let menu = menu([vec![item]]).align(Align::Start, Align::Start);
+        drawn(menu, 1000.0, 200.0).place.width
+    };
+    let whole = width(MenuItem::new(long, 0));
+    let cut = width(MenuItem::new(long, 0).cut_short(200.0));
+    assert!(whole > 400.0, "{whole}");
+    assert_eq!(cut, 200.0 + 2.0 * (ITEM_SIDES + PADDING));
+}
+
+#[test]
+fn sections_are_parted_by_lines_and_every_label_makes_room_for_a_check() {
+    let node = drawn(
+        menu([
+            vec![MenuItem::new("Minimize", 0)],
+            Vec::new(),
+            vec![MenuItem::new("Always on Top", 1).checked(true)],
+        ]),
+        200.0,
+        200.0,
+    );
+    let column = &node.children[0].children[0];
+    assert_eq!(column.children.len(), 3, "an item, a line and an item");
+    let item_height = column.children[0].place.height;
+    assert_eq!(item_height, 32.0);
+    assert_eq!(column.children[1].place.height, 1.0);
+    for item in [&column.children[0], &column.children[2]] {
+        let label = &item.children[0].children[1];
+        assert_eq!(label.place.x, 22.0, "the label after the room for a check");
+    }
+}
+
+#[test]
+fn a_submenu_heads_its_items_with_a_way_back_and_marks_those_opening_more() {
+    let node = drawn(
+        submenu(
+            "More",
+            0,
+            [vec![
+                MenuItem::new("Even more", 1).opens_submenu(),
+                MenuItem::new("Refresh", 2),
+            ]],
+        ),
+        300.0,
+        300.0,
+    );
+    let column = &node.children[0].children[0];
+    assert_eq!(column.children.len(), 4, "the title, a line and two items");
+    assert_eq!(column.children[1].place.height, 1.0);
+    let title = &column.children[0].children[0];
+    let (back, words) = (&title.children[0], &title.children[1]);
+    assert_eq!(back.place.x, 0.0, "the arrow back at the start");
+    let middle = words.place.x + words.place.width / 2.0;
+    assert!((middle - title.place.width / 2.0).abs() <= 0.5, "{middle}");
+    let opening = &column.children[2];
+    let arrow = &opening.children[0].children[1];
+    let inner = opening.place.width - 2.0 * ITEM_SIDES;
+    assert_eq!(
+        arrow.place.x + arrow.place.width,
+        inner,
+        "its arrow at the end"
+    );
+    assert_eq!(arrow.place.width, CHECK);
+    assert_eq!(column.children[3].children[0].children.len(), 1, "no arrow");
+}
+
+#[test]
+fn menu_item_leading_renders_before_label() {
+    use crate::Widget;
+    let node = drawn(
+        menu([vec![MenuItem::new("Profile", 1).leading(
+            crate::view::empty().min_size(12.0, 12.0).key("lead"),
+        )]]),
+        200.0,
+        100.0,
+    );
+    let column = &node.children[0].children[0];
+    let row = &column.children[0].children[0];
+    assert_eq!(row.children.len(), 2);
+    assert_eq!(row.children[0].key, Some(crate::view::Key::of("lead")));
+}
+
+#[test]
+fn menu_item_heading_is_non_interactive_and_autofocus_lands_on_first_item() {
+    let node = drawn(
+        menu([vec![
+            MenuItem::heading("Recent"),
+            MenuItem::new("Open", 1),
+            MenuItem::new("Save", 2),
+        ]]),
+        200.0,
+        150.0,
+    );
+    let column = &node.children[0].children[0];
+    assert_eq!(column.children.len(), 3);
+    let heading = &column.children[0];
+    let open = &column.children[1];
+    assert!(!heading.handlers.pressable());
+    assert!(!heading.handlers.autofocus());
+    assert!(open.handlers.pressable());
+    assert!(open.handlers.autofocus());
+}
+
+#[test]
+fn menu_autofocus_skips_disabled_leading_items() {
+    let node = drawn(
+        menu([vec![
+            MenuItem::heading("Edit"),
+            MenuItem::new("Undo", 1).enabled(false),
+            MenuItem::new("Redo", 2),
+        ]]),
+        200.0,
+        150.0,
+    );
+    let column = &node.children[0].children[0];
+    assert!(!column.children[1].handlers.autofocus());
+    assert!(column.children[2].handlers.autofocus());
+}
+
+#[test]
+fn menu_item_hover_stays_squircle_and_concentric_at_large_and_largest() {
+    use meridian_style::{CONTINUOUS, Choices, Style};
+
+    let radii = |corner_scale, simple_corners| {
+        let style = Style::new(Choices {
+            corner_scale,
+            simple_corners,
+            ..Choices::default()
+        });
+        (super::card_radius(&style), super::item_radius(&style))
+    };
+
+    let half = super::ITEM / 2.0;
+    for scale in [1.5, 2.0] {
+        let (card, item) = radii(scale, false);
+        assert!(
+            item < half - 0.01,
+            "at scale {scale}, item radius {item} must stay below circular threshold {half}"
+        );
+        assert!((item * CONTINUOUS - half).abs() < 1e-4);
+        assert!((card * CONTINUOUS - (item * CONTINUOUS + PADDING)).abs() < 1e-4);
+    }
+
+    let (simple_card, simple_item) = radii(2.0, true);
+    assert!((simple_item - half).abs() < 1e-4);
+    assert!((simple_card - (half + PADDING)).abs() < 1e-4);
+}
+
+#[test]
+fn menu_scrollbar_clears_inner_corner_radius_across_corner_presets() {
+    use meridian_style::{Choices, Style};
+
+    for simple in [false, true] {
+        for scale in [0.0, 0.5, 1.0, 1.5, 2.0] {
+            let style = Style::new(Choices {
+                corner_scale: scale,
+                simple_corners: simple,
+                ..Choices::default()
+            });
+            let view =
+                menu([vec![MenuItem::new("Open", 0), MenuItem::new("Save", 1)]]).styled_in(&style);
+            let node = drawn(view, 220.0, 200.0);
+            let scroll = crate::draw::find_scroll(&node).expect("menu scroll");
+            let expected = super::item_radius(&style);
+            assert!(
+                (scroll.bar_ends.0 - expected).abs() < 1e-4
+                    && (scroll.bar_ends.1 - expected).abs() < 1e-4,
+                "scale={scale} simple={simple}: bar_ends {:?} expected {expected}",
+                scroll.bar_ends
+            );
+        }
+    }
+}
+
+#[test]
+fn destructive_item_uses_destructive_color_and_strip_lays_out_horizontally() {
+    use crate::tree::{Node, Shown};
+    use meridian_style::{Choices, Style};
+
+    fn first_label_color<M>(node: &Node<M>) -> Option<crate::view::Paint> {
+        if let Shown::Label(lbl) = &node.shown {
+            return lbl.label.color;
+        }
+        node.children.iter().find_map(first_label_color)
+    }
+
+    let style = Style::new(Choices::default());
+    let view = menu([
+        vec![MenuItem::strip([
+            MenuItem::new("👍", 1),
+            MenuItem::new("❤️", 2),
+            MenuItem::new("🔥", 3),
+        ])],
+        vec![MenuItem::new("Delete", 4).destructive()],
+    ])
+    .styled_in(&style);
+    let node = drawn(view, 260.0, 200.0);
+    let column = &node.children[0].children[0];
+    let strip = &column.children[0];
+    assert_eq!(strip.children.len(), 3);
+    assert!(strip.children[0].handlers.autofocus());
+    assert_eq!(strip.children[0].place.y, strip.children[1].place.y);
+    assert!(strip.children[1].place.x > strip.children[0].place.x);
+    assert!(strip.children[2].place.x > strip.children[1].place.x);
+
+    let destructive_row = &column.children[2];
+    let paint = first_label_color(destructive_row).expect("destructive label paint");
+    assert_eq!(
+        paint,
+        crate::view::Paint::Color(style.destructive.color),
+        "destructive menu item must resolve to style.destructive.color"
+    );
+
+    let empty_strip_menu = menu([vec![
+        MenuItem::strip(std::iter::empty::<MenuItem<i32>>()),
+        MenuItem::new("Only", 1),
+    ]])
+    .styled_in(&style);
+    let empty_node = drawn(empty_strip_menu, 260.0, 200.0);
+    let empty_col = &empty_node.children[0].children[0];
+    assert_eq!(
+        empty_col.children.len(),
+        1,
+        "empty MenuItem::strip must not emit a blank menu row"
+    );
+    assert!(empty_col.children[0].handlers.autofocus());
+}
+
+fn tap_key<M: Clone>(
+    focus: &mut crate::focus::Focus,
+    root: &mut crate::tree::Node<M>,
+    keysym: xkbcommon::xkb::Keysym,
+    typesetter: &mut meridian_text::Typesetter,
+) -> Vec<M> {
+    let strike = |pressed| crate::Keystroke {
+        keysym,
+        plain: keysym,
+        text: String::new(),
+        modifiers: crate::Modifiers::default(),
+        pressed,
+        repeat: false,
+        keycode: 0,
+        latin_keysym: None,
+    };
+    let mut told = Vec::new();
+    focus.key(root, &strike(true), typesetter, &mut told);
+    focus.key(root, &strike(false), typesetter, &mut told);
+    told
+}
+
+fn layout_unseen<M>(
+    root: &mut crate::tree::Node<M>,
+    typesetter: &mut meridian_text::Typesetter,
+    ids: &mut crate::draw::Ids,
+) {
+    root.allocate_root(
+        crate::tree::Place {
+            x: 0.0,
+            y: 0.0,
+            width: 240.0,
+            height: 240.0,
+        },
+        typesetter,
+    );
+    crate::draw::unseen(root, typesetter, ids);
+}
+
+#[test]
+fn submenu_autofocuses_back_row() {
+    let sub_node = drawn(
+        submenu("Back", 0, [vec![MenuItem::new("Item", 1)]]),
+        240.0,
+        200.0,
+    );
+    let sub_col = &sub_node.children[0].children[0];
+    assert!(
+        sub_col.children[0].handlers.autofocus(),
+        "focusable submenu back row keeps autofocus"
+    );
+    assert!(!sub_col.children[2].handlers.autofocus());
+}
+
+fn assert_submenu_inline_preference_and_density() {
+    let cascading_view = crate::density::with_inline_submenus(false, || {
+        submenu(
+            "Parent",
+            0,
+            [vec![MenuItem::submenu(
+                "More",
+                [vec![MenuItem::new("Deep", 2)]],
+            )]],
+        )
+    });
+    let cascading_node = drawn(cascading_view, 240.0, 240.0);
+    let cascading_trigger = &cascading_node.children[0].children[0].children[2];
+    assert!(
+        cascading_trigger
+            .handlers
+            .get()
+            .and_then(|h| h.switch_page)
+            .is_none(),
+        "cascading submenus preference keeps popover submenus"
+    );
+
+    let inline_view = crate::density::with_inline_submenus(true, || {
+        submenu(
+            "Parent",
+            0,
+            [vec![MenuItem::submenu(
+                "More",
+                [vec![MenuItem::new("Deep", 2)]],
+            )]],
+        )
+    });
+    let inline_node = drawn(inline_view, 240.0, 240.0);
+    let trigger = &inline_node.children[0].children[0].children[0].children[2];
+    assert!(
+        trigger.handlers.get().and_then(|h| h.switch_page).is_some(),
+        "inline submenus preference switches nested submenus in place"
+    );
+    assert!(trigger.popover.is_none());
+
+    for tier in meridian_style::Density::ALL {
+        crate::density::with_density(tier, || {
+            assert_eq!(super::item_height(), tier.metrics().menu_item);
+        });
+    }
+}
+
+#[test]
+fn submenu_follows_inline_submenus_preference_and_item_density() {
+    let mut typesetter = meridian_text::Typesetter::default();
+    let mut ids = crate::draw::Ids::default();
+    let mut root = crate::tree::Node::new(submenu(
+        "Parent",
+        0,
+        [vec![
+            MenuItem::inline_submenu("More", [vec![MenuItem::new("Deep", 2)]]),
+            MenuItem::new("Stay", 1),
+        ]],
+    ));
+    layout_unseen(&mut root, &mut typesetter, &mut ids);
+
+    let mut focus = crate::focus::Focus::default();
+    focus.keyboard(true);
+    focus.mark(&mut root);
+    assert_eq!(
+        tap_key(
+            &mut focus,
+            &mut root,
+            xkbcommon::xkb::Keysym::Left,
+            &mut typesetter
+        ),
+        [0],
+        "Left on the root submenu page emits back"
+    );
+
+    let _ = tap_key(
+        &mut focus,
+        &mut root,
+        xkbcommon::xkb::Keysym::Down,
+        &mut typesetter,
+    );
+    let told = tap_key(
+        &mut focus,
+        &mut root,
+        xkbcommon::xkb::Keysym::Right,
+        &mut typesetter,
+    );
+    assert_eq!(told, [0; 0]);
+    assert_eq!(
+        focus.pressed.switches.len(),
+        1,
+        "Right on inline submenu inside submenu() must switch page in place"
+    );
+    let (switch_id, page) = focus.pressed.switches.remove(0);
+    assert!(root.switch_stack(switch_id, page));
+    layout_unseen(&mut root, &mut typesetter, &mut ids);
+    focus.mark(&mut root);
+
+    let back_told = tap_key(
+        &mut focus,
+        &mut root,
+        xkbcommon::xkb::Keysym::Left,
+        &mut typesetter,
+    );
+    assert!(
+        back_told.is_empty(),
+        "Left on nested inline page must not emit outer submenu back message"
+    );
+    assert_eq!(focus.pressed.switches.len(), 1);
+    let (back_id, parent) = focus.pressed.switches.remove(0);
+    assert!(root.switch_stack(back_id, parent));
+    layout_unseen(&mut root, &mut typesetter, &mut ids);
+    focus.mark(&mut root);
+    assert_eq!(
+        tap_key(
+            &mut focus,
+            &mut root,
+            xkbcommon::xkb::Keysym::Left,
+            &mut typesetter
+        ),
+        [0],
+        "Left on root submenu page emits back after returning from nested page"
+    );
+
+    assert_submenu_inline_preference_and_density();
+}
+
+#[test]
+fn submenu_back_rows_expose_accessible_names() {
+    use crate::access::{self, Role};
+
+    let sub_root = drawn(
+        submenu("More", 0, [vec![MenuItem::new("Item", 1)]]),
+        240.0,
+        200.0,
+    );
+    let sub_tree = access::tree(&sub_root, (Role::Window, ""), None, &[]);
+    let sub_names: Vec<Option<&str>> = sub_tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == accesskit::Role::MenuItem)
+        .map(|(_, node)| node.label())
+        .collect();
+    assert_eq!(
+        sub_names,
+        [Some("More"), Some("Item")],
+        "submenu title_row must expose accessible_name"
+    );
+
+    let mut typesetter = meridian_text::Typesetter::default();
+    let mut ids = crate::draw::Ids::default();
+    let mut inline_root = crate::tree::Node::new(menu([vec![MenuItem::inline_submenu(
+        "More",
+        [vec![MenuItem::new("Deep", 2)]],
+    )]]));
+    layout_unseen(&mut inline_root, &mut typesetter, &mut ids);
+    let mut focus = crate::focus::Focus::default();
+    focus.keyboard(true);
+    focus.mark(&mut inline_root);
+    let _ = tap_key(
+        &mut focus,
+        &mut inline_root,
+        xkbcommon::xkb::Keysym::Right,
+        &mut typesetter,
+    );
+    let (switch_id, page) = focus.pressed.switches.remove(0);
+    assert!(inline_root.switch_stack(switch_id, page));
+    layout_unseen(&mut inline_root, &mut typesetter, &mut ids);
+    let inline_tree = access::tree(&inline_root, (Role::Window, ""), None, &[]);
+    let inline_names: Vec<Option<&str>> = inline_tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == accesskit::Role::MenuItem)
+        .map(|(_, node)| node.label())
+        .collect();
+    assert_eq!(
+        inline_names,
+        [Some("More"), Some("Deep")],
+        "inline submenu title_row_switch must expose accessible_name"
+    );
+}
+
+#[test]
+fn menu_gives_duplicate_label_items_distinct_sibling_keys() {
+    use std::collections::HashSet;
+
+    fn menu_column<M>(node: &crate::tree::Node<M>) -> Option<&crate::tree::Node<M>> {
+        if node
+            .handlers
+            .get()
+            .and_then(|h| h.access.as_deref())
+            .and_then(|a| a.role)
+            == Some(crate::access::Role::Menu)
+        {
+            return Some(node);
+        }
+        node.children.iter().find_map(menu_column)
+    }
+
+    let root = crate::tree::Node::new(menu([
+        vec![MenuItem::new("Delete", 1), MenuItem::new("Delete", 2)],
+        vec![MenuItem::new("Delete", 3)],
+    ]));
+    let column = menu_column(&root).expect("menu column");
+    let mut seen = HashSet::new();
+    for child in &column.children {
+        if let Some(key) = child.key {
+            assert!(
+                seen.insert(key),
+                "duplicate sibling key {key:?} among menu rows"
+            );
+        }
+    }
+}
