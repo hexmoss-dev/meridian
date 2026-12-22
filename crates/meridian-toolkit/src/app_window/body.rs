@@ -110,6 +110,7 @@ pub struct Body<M> {
     pub(super) info: Option<View<M>>,
     pub(super) info_label: Option<String>,
     pub(super) sidebar_width: Option<(f32, f32)>,
+    pub(super) sidebar_proportional: bool,
     pub(super) info_width: Option<(f32, f32)>,
     pub(super) sidebar_hidden_default: bool,
     pub(super) sidebar_open: Option<(bool, M)>,
@@ -147,6 +148,7 @@ impl<M> Body<M> {
             info: None,
             info_label: None,
             sidebar_width: None,
+            sidebar_proportional: false,
             info_width: None,
             sidebar_hidden_default: false,
             sidebar_open: None,
@@ -248,6 +250,14 @@ impl<M> Body<M> {
         let min = min.into().0;
         let max = max.into().0;
         self.sidebar_width = Some((min.min(max), max.max(min)));
+        self
+    }
+
+    /// Sizes a [`Body::sidebar`] panel strictly proportionally to window width
+    /// instead of fitting its content width, for sidebars with live-updating
+    /// telemetry or sparklines.
+    pub fn sidebar_proportional(mut self) -> Self {
+        self.sidebar_proportional = true;
         self
     }
 

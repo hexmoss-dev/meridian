@@ -301,7 +301,8 @@ impl<M> Node<M> {
                 | Shown::CodeEditor(_)
                 | Shown::LazyGrid(_)
                 | Shown::LazyList(_)
-        ) || self.children.iter().any(|child| child.restless);
+        ) || matches!(self.shown, Shown::SidePanel(panel) if panel.fit_content)
+            || self.children.iter().any(|child| child.restless);
         // The cells a lazy grid made, and what a scroll view brought into
         // sight.
         self.sum();
@@ -329,11 +330,7 @@ impl<M> Node<M> {
                     if scrolled.grows.is_some() {
                         return Restless::Relayout;
                     }
-                    self.allocate_content(typesetter);
-                    self.sent.subtree_clean = false;
-                    self.restless = true;
-                    self.sum();
-                    return Restless::Updated;
+                    return self.relayout_restless_in_place(typesetter);
                 }
                 None
             }
@@ -358,11 +355,7 @@ impl<M> Node<M> {
                     || lazy.laid_window != win_bits
                     || lazy.laid_raised != lazy.raised
                 {
-                    self.allocate_content(typesetter);
-                    self.sent.subtree_clean = false;
-                    self.restless = true;
-                    self.sum();
-                    return Restless::Updated;
+                    return self.relayout_restless_in_place(typesetter);
                 }
                 None
             }
@@ -372,6 +365,12 @@ impl<M> Node<M> {
                     || lazy.laid_window != win_bits
                 {
                     return Restless::Relayout;
+                }
+                None
+            }
+            Shown::SidePanel(panel) => {
+                if panel.needs_relayout(&self.children, typesetter) {
+                    return self.relayout_restless_in_place(typesetter);
                 }
                 None
             }
@@ -407,6 +406,14 @@ impl<M> Node<M> {
             self.sum();
         }
         result
+    }
+
+    fn relayout_restless_in_place(&mut self, typesetter: &mut Typesetter) -> Restless {
+        self.allocate_content(typesetter);
+        self.sent.subtree_clean = false;
+        self.restless = true;
+        self.sum();
+        Restless::Updated
     }
 
     fn lay_out_restless_code_editor(
@@ -614,17 +621,24 @@ impl<M> Node<M> {
 
     fn allocate_side_panel(
         &mut self,
-        panel: crate::tree::SidePanel,
+        panel: &mut crate::tree::SidePanel,
         whole: Place,
         typesetter: &mut Typesetter,
     ) {
-        let panel_w = panel.width_for(whole.width);
+        let len = self.children.len();
+        let (panel_w, spring_back) = if panel.fit_content && len >= 2 {
+            panel.resolve_width(&mut self.children[len - 1], whole.width, typesetter)
+        } else {
+            (panel.width_for(whole.width), false)
+        };
+        if spring_back {
+            self.sent.subtree_clean = false;
+        }
         let inset = if panel.docked && panel.shown {
             panel_w
         } else {
             0.0
         };
-        let len = self.children.len();
         for (index, child) in self.children.iter_mut().enumerate() {
             let place = if index == 0 {
                 Place {
@@ -634,6 +648,17 @@ impl<M> Node<M> {
                     height: whole.height,
                 }
             } else if index + 1 == len {
+                let target_offset_x = if panel.shown {
+                    0.0
+                } else if panel.start {
+                    -panel_w
+                } else {
+                    panel_w
+                };
+                if (child.look.offset.x - target_offset_x).abs() > 1e-3 {
+                    child.look.offset.x = target_offset_x;
+                    child.sent.subtree_clean = false;
+                }
                 Place {
                     x: if panel.start {
                         0.0
@@ -705,7 +730,12 @@ impl<M> Node<M> {
                 let _ = editor.sync_viewport(width, height, self.touched.typing, typesetter);
             }
             Shown::Overlay | Shown::Stack { .. } => self.allocate_layered(whole, typesetter),
-            &mut Shown::SidePanel(panel) => self.allocate_side_panel(panel, whole, typesetter),
+            &mut Shown::SidePanel(mut panel) => {
+                self.allocate_side_panel(&mut panel, whole, typesetter);
+                if let Shown::SidePanel(slot) = &mut self.shown {
+                    *slot = panel;
+                }
+            }
             Shown::Centred(_) => self.allocate_centred(whole, typesetter),
             &mut Shown::Columns { count, spacing } => {
                 self.allocate_columns(width, count, spacing, typesetter);

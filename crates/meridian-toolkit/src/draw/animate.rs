@@ -332,7 +332,8 @@ impl Drawing<'_> {
         let spec = node
             .look
             .transition
-            .or_else(|| implicit_resize_transition(node));
+            .or_else(|| implicit_resize_transition(node))
+            .or_else(|| implicit_panel_transition(node));
         if self.mode.snap_layout && resize_transition_spec(node).is_none() {
             node.sent.transition = spec.map(|(_, key)| (key, None));
             node.sent.fold_transition = None;
@@ -561,6 +562,16 @@ pub(super) fn implicit_resize_transition<M>(node: &Node<M>) -> Option<(Spring, c
         Shown::Form(crate::tree::Fitted::Form { rows_key, .. }) => Some((
             Spring::QUICK,
             crate::view::Key::of(("form-rows", *rows_key)),
+        )),
+        _ => None,
+    }
+}
+
+fn implicit_panel_transition<M>(node: &Node<M>) -> Option<(Spring, crate::view::Key)> {
+    match &node.shown {
+        Shown::SidePanel(panel) if panel.fit_content => Some((
+            Spring::SWIFT,
+            crate::view::Key::of(("sidebar-spring-back", panel.spring_back_gen)),
         )),
         _ => None,
     }

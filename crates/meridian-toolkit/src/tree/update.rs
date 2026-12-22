@@ -517,6 +517,11 @@ impl<M> Node<M> {
             (Shown::Picture(old), Shown::Picture(new)) => {
                 update_picture(self.layout.aspect_fit.is_some(), old, new)
             }
+            (Shown::SidePanel(old), Shown::SidePanel(new)) => {
+                let changed = !old.lays_out_as(new);
+                old.update_from(new);
+                (changed, false)
+            }
             (Shown::Centred(_), Shown::Centred(_)) => (false, false),
             (shown, new) => {
                 let changed = !shown.lays_out_as(&new);

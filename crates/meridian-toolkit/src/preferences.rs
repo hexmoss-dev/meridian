@@ -231,11 +231,9 @@ pub fn sidebar_title<M>(title: impl Into<String>) -> View<M> {
     crate::overlay![
         label(title)
             .font(Font::HEADING)
+            .ellipsize()
             .align(Align::Start, Align::Center)
-            .margin(Insets {
-                left: SIDEBAR_ITEM_SIDES,
-                ..Insets::default()
-            })
+            .margin(Insets::x(SIDEBAR_ITEM_SIDES))
     ]
     .min_size(0.0, SIDEBAR_TITLE)
     .into()
