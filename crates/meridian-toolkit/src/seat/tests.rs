@@ -1,0 +1,396 @@
+use super::*;
+
+#[test]
+fn events_stamped_in_one_millisecond_are_timed_apart_by_their_nanoseconds() {
+    let now = clock_gettime(ClockId::Monotonic);
+    let now = Duration::new(
+        now.tv_sec.cast_unsigned(),
+        now.tv_nsec.cast_unsigned() as u32,
+    );
+    let first = now.saturating_sub(Duration::from_millis(5));
+    let millis = first.as_millis() as u32;
+    let apart =
+        happened(millis, Some(first + Duration::from_micros(300))) - happened(millis, Some(first));
+    assert!(
+        apart.abs_diff(Duration::from_micros(300)) < Duration::from_micros(100),
+        "{apart:?} apart"
+    );
+}
+
+#[test]
+fn compose_locale_skips_empty_env_vars() {
+    use std::ffi::OsString;
+    assert_eq!(
+        compose_locale_from(
+            Some(OsString::from("")),
+            Some(OsString::from("")),
+            Some(OsString::from("en_US.UTF-8")),
+        ),
+        OsString::from("en_US.UTF-8")
+    );
+    assert_eq!(
+        compose_locale_from(Some(OsString::from("")), None, None),
+        OsString::from("C")
+    );
+}
+
+#[test]
+fn latin_keysym_finds_latin_layout_when_group0_is_non_latin() {
+    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+    let Some(keymap) = xkb::Keymap::new_from_names(
+        &context,
+        "",
+        "",
+        "ru,us",
+        "",
+        None,
+        xkb::KEYMAP_COMPILE_NO_FLAGS,
+    ) else {
+        return;
+    };
+    // Evdev KEY_C (46) + 8 = 54 -> Cyrillic_es in group 0, 'c' in group 1.
+    let code = xkb::Keycode::new(46 + 8);
+    assert_eq!(latin_keysym_of(&keymap, code), Some(xkb::Keysym::c));
+}
+
+fn write_wl_global(
+    stream: &mut std::os::unix::net::UnixStream,
+    registry: u32,
+    name: u32,
+    interface: &str,
+    version: u32,
+) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let str_len = interface.len() + 1;
+    let padded = (str_len + 3) & !3;
+    let size = u32::try_from(8 + 4 + 4 + padded + 4).expect("global size");
+    let mut msg = Vec::with_capacity(size as usize);
+    msg.extend_from_slice(&registry.to_ne_bytes());
+    msg.extend_from_slice(&(size << 16).to_ne_bytes());
+    msg.extend_from_slice(&name.to_ne_bytes());
+    msg.extend_from_slice(&u32::try_from(str_len).expect("str len").to_ne_bytes());
+    msg.extend_from_slice(interface.as_bytes());
+    msg.resize(msg.len() + (padded - interface.len()), 0);
+    msg.extend_from_slice(&version.to_ne_bytes());
+    stream.write_all(&msg)
+}
+
+fn run_seat_stub_server(mut stream: std::os::unix::net::UnixStream) {
+    use std::io::{Read, Write};
+
+    let mut header = [0_u8; 8];
+    let mut payload = Vec::new();
+    while stream.read_exact(&mut header).is_ok() {
+        let object = u32::from_ne_bytes([header[0], header[1], header[2], header[3]]);
+        let word = u32::from_ne_bytes([header[4], header[5], header[6], header[7]]);
+        let size = (word >> 16) as usize;
+        let opcode = word & 0xFFFF;
+        if size < 8 {
+            break;
+        }
+        payload.resize(size - 8, 0);
+        if stream.read_exact(&mut payload).is_err() {
+            break;
+        }
+        if object == 1 && opcode == 1 && payload.len() >= 4 {
+            let reg = u32::from_ne_bytes([payload[0], payload[1], payload[2], payload[3]]);
+            let _ = write_wl_global(&mut stream, reg, 1, "wl_compositor", 4);
+            let _ = write_wl_global(&mut stream, reg, 2, "wl_seat", 5);
+            let _ = write_wl_global(&mut stream, reg, 3, "wl_seat", 5);
+            let _ = write_wl_global(&mut stream, reg, 4, "wl_data_device_manager", 3);
+        } else if object == 1 && opcode == 0 && payload.len() >= 4 {
+            let cb = u32::from_ne_bytes([payload[0], payload[1], payload[2], payload[3]]);
+            let mut reply = Vec::with_capacity(24);
+            reply.extend_from_slice(&cb.to_ne_bytes());
+            reply.extend_from_slice(&(12_u32 << 16).to_ne_bytes());
+            reply.extend_from_slice(&0_u32.to_ne_bytes());
+            reply.extend_from_slice(&1_u32.to_ne_bytes());
+            reply.extend_from_slice(&((12_u32 << 16) | 1).to_ne_bytes());
+            reply.extend_from_slice(&cb.to_ne_bytes());
+            let _ = stream.write_all(&reply);
+        }
+    }
+}
+
+struct JoinOnDrop(Option<std::thread::JoinHandle<()>>);
+
+impl Drop for JoinOnDrop {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+struct SeatHarness {
+    heard: Heard,
+    surface: WlSurface,
+    told: Shared,
+    globals: wayland_client::globals::GlobalList,
+    queue: wayland_client::EventQueue<Heard>,
+    connection: Connection,
+    _server: JoinOnDrop,
+}
+
+impl SeatHarness {
+    fn new() -> Self {
+        use std::sync::Arc;
+        use wayland_client::{
+            globals::registry_queue_init,
+            protocol::{wl_compositor::WlCompositor, wl_data_device_manager::WlDataDeviceManager},
+        };
+
+        let (client, server_sock) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+        let server = std::thread::spawn(move || run_seat_stub_server(server_sock));
+        let connection = Connection::from_socket(client).expect("wayland connection");
+        let (globals, queue) = registry_queue_init::<Heard>(&connection).expect("registry init");
+        let handle = queue.handle();
+        let compositor: WlCompositor = globals
+            .bind(&handle, 4..=4, ())
+            .expect("wl_compositor global");
+        let told = Shared::default();
+        let surface = compositor.create_surface(&handle, Arc::clone(&told));
+        let mut heard = Heard::default();
+        heard.clipboard.manager = globals
+            .bind::<WlDataDeviceManager, _, _>(&handle, 3..=3, ())
+            .ok();
+        Self {
+            heard,
+            surface,
+            told,
+            globals,
+            queue,
+            connection,
+            _server: JoinOnDrop(Some(server)),
+        }
+    }
+
+    fn add_seat(&mut self, name: u32) -> WlSeat {
+        use wayland_client::{
+            globals::GlobalListContents,
+            protocol::wl_registry::{self, WlRegistry},
+        };
+
+        let handle = self.queue.handle();
+        <Heard as Dispatch<WlRegistry, GlobalListContents>>::event(
+            &mut self.heard,
+            self.globals.registry(),
+            wl_registry::Event::Global {
+                name,
+                interface: WlSeat::interface().name.to_owned(),
+                version: 5,
+            },
+            self.globals.contents(),
+            &self.connection,
+            &handle,
+        );
+        self.heard.seats.last().expect("bound seat").clone()
+    }
+
+    fn remove_global(&mut self, name: u32) {
+        use wayland_client::{
+            globals::GlobalListContents,
+            protocol::wl_registry::{self, WlRegistry},
+        };
+
+        let handle = self.queue.handle();
+        <Heard as Dispatch<WlRegistry, GlobalListContents>>::event(
+            &mut self.heard,
+            self.globals.registry(),
+            wl_registry::Event::GlobalRemove { name },
+            self.globals.contents(),
+            &self.connection,
+            &handle,
+        );
+    }
+
+    fn dispatch_capabilities(&mut self, seat: &WlSeat, capabilities: Capability) {
+        let handle = self.queue.handle();
+        let devices = seat.data::<Mutex<Devices>>().expect("seat devices");
+        <Heard as Dispatch<WlSeat, Mutex<Devices>>>::event(
+            &mut self.heard,
+            seat,
+            wl_seat::Event::Capabilities {
+                capabilities: WEnum::Value(capabilities),
+            },
+            devices,
+            &self.connection,
+            &handle,
+        );
+    }
+
+    fn activate_seat_inputs(&mut self, seat: &WlSeat) -> (WlPointer, WlTouch, WlKeyboard) {
+        let handle = self.queue.handle();
+        let (pointer, touch, keyboard) = {
+            let guard = seat
+                .data::<Mutex<Devices>>()
+                .expect("seat devices")
+                .lock()
+                .expect("devices");
+            (
+                guard.pointer.clone().expect("pointer"),
+                guard.touch.clone().expect("touch"),
+                guard.keyboard.clone().expect("keyboard"),
+            )
+        };
+        <Heard as Dispatch<WlPointer, Mutex<Pointing>>>::event(
+            &mut self.heard,
+            &pointer,
+            wl_pointer::Event::Enter {
+                serial: 1,
+                surface: self.surface.clone(),
+                surface_x: 10.0,
+                surface_y: 10.0,
+            },
+            pointer.data::<Mutex<Pointing>>().expect("pointing"),
+            &self.connection,
+            &handle,
+        );
+        <Heard as Dispatch<WlTouch, Mutex<Touching>>>::event(
+            &mut self.heard,
+            &touch,
+            wl_touch::Event::Down {
+                serial: 2,
+                time: 10,
+                surface: self.surface.clone(),
+                id: 7,
+                x: 20.0,
+                y: 20.0,
+            },
+            touch.data::<Mutex<Touching>>().expect("touching"),
+            &self.connection,
+            &handle,
+        );
+        <Heard as Dispatch<WlKeyboard, ()>>::event(
+            &mut self.heard,
+            &keyboard,
+            wl_keyboard::Event::Enter {
+                serial: 3,
+                surface: self.surface.clone(),
+                keys: Vec::new(),
+            },
+            &(),
+            &self.connection,
+            &handle,
+        );
+        self.heard.keys.repeating = Some(Repeating {
+            surface: self.surface.clone(),
+            keystroke: Keystroke {
+                keysym: xkb::Keysym::a,
+                plain: xkb::Keysym::a,
+                text: "a".to_owned(),
+                modifiers: Modifiers::default(),
+                pressed: true,
+                repeat: true,
+                keycode: 30,
+                latin_keysym: Some(xkb::Keysym::a),
+            },
+            code: xkb::Keycode::new(38),
+            delay: Duration::from_millis(400),
+            every: Duration::from_millis(40),
+        });
+        let _ = self.inputs();
+        (pointer, touch, keyboard)
+    }
+
+    fn inputs(&self) -> Vec<Input> {
+        self.told
+            .lock()
+            .expect("surface told")
+            .input
+            .drain(..)
+            .map(|(input, _)| input)
+            .collect()
+    }
+}
+
+#[test]
+fn seat_capability_loss_stops_repeat_and_emits_leave_cancel_unfocus() {
+    let mut harness = SeatHarness::new();
+    let seat = harness.add_seat(2);
+    harness.dispatch_capabilities(
+        &seat,
+        Capability::Pointer | Capability::Touch | Capability::Keyboard,
+    );
+    let (pointer, touch, keyboard) = harness.activate_seat_inputs(&seat);
+
+    harness.dispatch_capabilities(&seat, Capability::empty());
+
+    let emitted = harness.inputs();
+    assert!(
+        emitted.iter().any(|input| matches!(input, Input::Left)),
+        "losing pointer capability must emit Input::Left: {emitted:?}"
+    );
+    assert!(
+        emitted
+            .iter()
+            .any(|input| matches!(input, Input::Cancelled)),
+        "losing touch capability must emit Input::Cancelled: {emitted:?}"
+    );
+    assert!(
+        emitted
+            .iter()
+            .any(|input| matches!(input, Input::Focused(false))),
+        "losing keyboard capability must emit Input::Focused(false): {emitted:?}"
+    );
+    assert!(harness.heard.keys.focus.is_none());
+    assert!(harness.heard.keys.repeating.is_none() && harness.heard.keys.rearm);
+    assert!(!pointer.is_alive());
+    assert!(!touch.is_alive());
+    assert!(!keyboard.is_alive());
+}
+
+#[test]
+fn seat_global_remove_cleans_up_seat_touchscreen_and_data_devices() {
+    let mut harness = SeatHarness::new();
+    let seat_one = harness.add_seat(2);
+    let dev_one = harness
+        .heard
+        .clipboard
+        .device
+        .clone()
+        .expect("seat 1 data device");
+    harness.dispatch_capabilities(&seat_one, Capability::Touch);
+    assert_eq!(harness.heard.touchscreens.len(), 1);
+
+    let _seat_two = harness.add_seat(3);
+    assert_eq!(harness.heard.seats.len(), 2);
+    assert!(dev_one.is_alive());
+
+    harness.remove_global(2);
+
+    assert_eq!(
+        harness.heard.seats.len(),
+        1,
+        "GlobalRemove must remove the gone seat"
+    );
+    assert!(
+        !seat_one.is_alive(),
+        "GlobalRemove must release the gone seat"
+    );
+    assert!(
+        harness.heard.touchscreens.is_empty(),
+        "GlobalRemove must clear touchscreens for the gone seat"
+    );
+    assert!(
+        !dev_one.is_alive(),
+        "seat 1 data device must be released when its seat is removed"
+    );
+    let dev_two = harness
+        .heard
+        .clipboard
+        .device
+        .clone()
+        .expect("seat 2 data device must remain active");
+    assert!(dev_two.is_alive());
+}
+
+#[test]
+fn elapsed_millis_handles_wraparound_and_clamps_future_timestamps() {
+    assert_eq!(elapsed_millis(1_000, 995), Some(5));
+    assert_eq!(elapsed_millis(5, u32::MAX - 4), Some(10));
+    assert_eq!(elapsed_millis(1_000, 1_001), None);
+    assert_eq!(elapsed_millis(0, 1), None);
+    assert_eq!(elapsed_millis(u32::MAX, 0), None);
+}
