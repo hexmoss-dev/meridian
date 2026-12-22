@@ -30,7 +30,7 @@ use wayland_client::{
 };
 use wayland_protocols::xdg::shell::client::{
     xdg_popup::{self, XdgPopup},
-    xdg_positioner::XdgPositioner,
+    xdg_positioner::{Anchor as PopupAnchor, ConstraintAdjustment, Gravity, XdgPositioner},
     xdg_surface::{self, XdgSurface},
     xdg_wm_base::XdgWmBase,
 };
@@ -329,14 +329,36 @@ impl Placed {
     }
 
     pub fn popup(&mut self, size: (i32, i32)) -> LayerPopup {
-        self.open_popup(None, size)
+        self.open_popup(None, (0, 0, 10, 10), size, ConstraintAdjustment::empty())
+            .0
+    }
+
+    pub fn popup_at(
+        &mut self,
+        anchor: (i32, i32, i32, i32),
+        size: (i32, i32),
+        adjustment: ConstraintAdjustment,
+    ) -> (LayerPopup, (i32, i32, i32, i32)) {
+        self.open_popup(None, anchor, size, adjustment)
     }
 
     pub fn child_popup(&mut self, parent: &LayerPopup, size: (i32, i32)) -> LayerPopup {
-        self.open_popup(Some(&parent.xdg), size)
+        self.open_popup(
+            Some(&parent.xdg),
+            (0, 0, 10, 10),
+            size,
+            ConstraintAdjustment::empty(),
+        )
+        .0
     }
 
-    fn open_popup(&mut self, parent: Option<&XdgSurface>, size: (i32, i32)) -> LayerPopup {
+    fn open_popup(
+        &mut self,
+        parent: Option<&XdgSurface>,
+        anchor: (i32, i32, i32, i32),
+        size: (i32, i32),
+        adjustment: ConstraintAdjustment,
+    ) -> (LayerPopup, (i32, i32, i32, i32)) {
         let surface = self
             .client
             .compositor
@@ -350,16 +372,22 @@ impl Placed {
             .wm_base
             .create_positioner(&self.client.handle, ());
         positioner.set_size(size.0, size.1);
-        positioner.set_anchor_rect(0, 0, 10, 10);
+        positioner.set_anchor_rect(anchor.0, anchor.1, anchor.2, anchor.3);
+        positioner.set_anchor(PopupAnchor::TopRight);
+        positioner.set_gravity(Gravity::BottomRight);
+        positioner.set_constraint_adjustment(adjustment);
         let popup = xdg.get_popup(parent, &positioner, &self.client.handle, ());
         positioner.destroy();
         if parent.is_none() {
             self.object.get_popup(&popup);
         }
         surface.commit();
-        while !self.client.told.xdg_configured.contains_key(&xdg.id()) {
+        while !self.client.told.xdg_configured.contains_key(&xdg.id())
+            || !self.client.told.popup_configured.contains_key(&popup.id())
+        {
             self.client.roundtrip();
         }
+        let configured = self.client.told.popup_configured[&popup.id()];
         let serial = self
             .client
             .told
@@ -371,7 +399,7 @@ impl Placed {
         surface.attach(Some(&buffer), 0, 0);
         surface.commit();
         self.client.roundtrip();
-        LayerPopup { xdg, popup }
+        (LayerPopup { xdg, popup }, configured)
     }
 
     pub fn unmap(&mut self) {
@@ -408,6 +436,7 @@ struct Client {
 struct Told {
     configured: Option<(u32, (u32, u32))>,
     xdg_configured: HashMap<ObjectId, u32>,
+    popup_configured: HashMap<ObjectId, (i32, i32, i32, i32)>,
     popups_done: Vec<ObjectId>,
 }
 
@@ -510,8 +539,18 @@ impl Dispatch<XdgPopup, ()> for Told {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if matches!(event, xdg_popup::Event::PopupDone) {
-            told.popups_done.push(popup.id());
+        match event {
+            xdg_popup::Event::Configure {
+                x,
+                y,
+                width,
+                height,
+            } => {
+                told.popup_configured
+                    .insert(popup.id(), (x, y, width, height));
+            }
+            xdg_popup::Event::PopupDone => told.popups_done.push(popup.id()),
+            _ => {}
         }
     }
 }

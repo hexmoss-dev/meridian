@@ -596,6 +596,47 @@ impl Window {
         popup
     }
 
+    /// A popup with explicit color (XRGB8888 BGRX bytes), optional grab
+    /// serial, and optional `xdg_surface.set_window_geometry`.
+    pub fn popup_colored(
+        &mut self,
+        anchor: (i32, i32, i32, i32),
+        size: (i32, i32),
+        adjustment: ConstraintAdjustment,
+        color: [u8; 4],
+        grab: Option<u32>,
+        window_geometry: Option<(i32, i32, i32, i32)>,
+    ) -> Popup {
+        let positioner = self.client.positioner_at(anchor, size, adjustment);
+        let (surface, xdg, popup) = self.client.popup_with_grab(&self.xdg, &positioner, grab);
+        let mut popup = Popup {
+            surface,
+            xdg,
+            popup,
+        };
+        self.client
+            .draw_colored(&popup.surface, &popup.xdg, size, color, window_geometry);
+        popup.told(self);
+        popup
+    }
+
+    pub fn close_popup(&mut self, popup: &Popup) {
+        popup.popup.destroy();
+        popup.xdg.destroy();
+        popup.surface.destroy();
+        self.client.roundtrip();
+    }
+
+    pub fn popup_presses(&mut self, popup: &Popup) -> usize {
+        self.client.roundtrip();
+        self.client
+            .told
+            .surface_presses
+            .get(&popup.surface.id())
+            .copied()
+            .unwrap_or(0)
+    }
+
     /// A popup open from `parent`, as [`Window::popup`].
     pub fn nested_popup(
         &mut self,
@@ -711,6 +752,8 @@ struct Told {
     dismissed: Vec<ObjectId>,
     modes: HashMap<ObjectId, Vec<Mode>>,
     entered: HashMap<ObjectId, usize>,
+    pointer_surface: Option<ObjectId>,
+    surface_presses: HashMap<ObjectId, usize>,
     press_serial: Option<u32>,
     button_releases: usize,
 }
@@ -786,31 +829,61 @@ impl Client {
         parent: &XdgSurface,
         positioner: &XdgPositioner,
     ) -> (WlSurface, XdgSurface, XdgPopup) {
+        self.popup_with_grab(parent, positioner, None)
+    }
+
+    fn popup_with_grab(
+        &mut self,
+        parent: &XdgSurface,
+        positioner: &XdgPositioner,
+        grab: Option<u32>,
+    ) -> (WlSurface, XdgSurface, XdgPopup) {
         let surface = self.compositor.create_surface(&self.handle, ());
         let xdg = self.wm_base.get_xdg_surface(&surface, &self.handle, ());
         let popup = xdg.get_popup(Some(parent), positioner, &self.handle, ());
         positioner.destroy();
+        if let Some(serial) = grab {
+            popup.grab(&self.seat, serial);
+        }
         surface.commit();
         self.roundtrip();
         (surface, xdg, popup)
     }
 
     fn draw(&mut self, surface: &WlSurface, xdg: &XdgSurface, size: (i32, i32)) {
+        self.draw_colored(surface, xdg, size, [0x80; 4], None);
+    }
+
+    fn draw_colored(
+        &mut self,
+        surface: &WlSurface,
+        xdg: &XdgSurface,
+        size: (i32, i32),
+        color: [u8; 4],
+        window_geometry: Option<(i32, i32, i32, i32)>,
+    ) {
         while self.told.configured(xdg).is_none() {
             self.roundtrip();
         }
         let serial = self.told.configured(xdg).expect("a configure");
         xdg.ack_configure(serial);
-        let buffer = self.buffer(size);
+        if let Some((x, y, w, h)) = window_geometry {
+            xdg.set_window_geometry(x, y, w, h);
+        }
+        let buffer = self.buffer_colored(size, color);
         surface.attach(Some(&buffer), 0, 0);
         surface.commit();
         self.roundtrip();
     }
 
-    fn buffer(&self, (width, height): (i32, i32)) -> WlBuffer {
+    fn buffer(&self, size: (i32, i32)) -> WlBuffer {
+        self.buffer_colored(size, [0x80; 4])
+    }
+
+    fn buffer_colored(&self, (width, height): (i32, i32), color: [u8; 4]) -> WlBuffer {
         let length = width * height * 4;
         let mut file = tempfile::tempfile().expect("a file for the pool");
-        file.write_all(&[0x80; 4].repeat(usize::try_from(width * height).expect("a size")))
+        file.write_all(&color.repeat(usize::try_from(width * height).expect("a size")))
             .expect("room for the pool");
         let pool = self.shm.create_pool(file.as_fd(), length, &self.handle, ());
         let buffer = pool.create_buffer(
@@ -970,16 +1043,26 @@ impl Dispatch<WlPointer, ()> for Told {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_pointer::Event::Button { serial, state, .. } = event {
-            match state {
+        match event {
+            wl_pointer::Event::Enter { surface, .. } => {
+                told.pointer_surface = Some(surface.id());
+            }
+            wl_pointer::Event::Leave { .. } => {
+                told.pointer_surface = None;
+            }
+            wl_pointer::Event::Button { serial, state, .. } => match state {
                 wayland_client::WEnum::Value(ButtonState::Pressed) => {
                     told.press_serial = Some(serial);
+                    if let Some(surface) = told.pointer_surface.clone() {
+                        *told.surface_presses.entry(surface).or_default() += 1;
+                    }
                 }
                 wayland_client::WEnum::Value(ButtonState::Released) => {
                     told.button_releases += 1;
                 }
                 _ => {}
-            }
+            },
+            _ => {}
         }
     }
 }

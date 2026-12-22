@@ -1156,3 +1156,86 @@ fn a_window_coming_back_out_of_its_icon_follows_a_drag_at_once() {
         "not drawn where it was dragged"
     );
 }
+
+#[test]
+fn dock_receives_popup_box_for_ungrabbed_and_unset_geometry_popups() {
+    use wayland_protocols::xdg::shell::client::xdg_positioner::ConstraintAdjustment;
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::Anchor,
+    };
+
+    let session = Session::start();
+    let dock = Dock::new(session.connect());
+
+    let mut win = support::xdg::Window::new(session.connect(), "popup-app", (400, 300), false);
+    win.listen_pointer();
+    wait_until(|| dock.knows("popup-app"), "dock knows popup-app");
+    let info = session
+        .windows()
+        .into_iter()
+        .find(|w| w.app_id == "popup-app")
+        .expect("popup-app window");
+    session.move_window(info.id, 100, 100);
+    session.settle();
+
+    // Ungrabbed popup with no set_window_geometry must still report its logical bounds.
+    let ungrabbed = win.popup_colored(
+        (20, 20, 10, 10),
+        (120, 80),
+        ConstraintAdjustment::empty(),
+        [0x80; 4],
+        None,
+        None,
+    );
+    session.settle();
+    dock.heard().wait_for("ungrabbed popup box", |told| {
+        matches!(told, Told::Popup((130, 120, 120, 80)))
+    });
+    win.close_popup(&ungrabbed);
+    session.settle();
+    dock.heard().wait_for("cleared popup box", |told| {
+        matches!(told, Told::Popup((0, 0, 0, 0)))
+    });
+
+    // Grabbed popup omitting set_window_geometry must fall back to buffer size instead of 0x0.
+    session.click(150, 150);
+    session.settle();
+    let serial = win.last_press_serial().expect("press serial");
+    let grabbed = win.popup_colored(
+        (30, 30, 10, 10),
+        (100, 60),
+        ConstraintAdjustment::empty(),
+        [0x80; 4],
+        Some(serial),
+        None,
+    );
+    session.settle();
+    dock.heard()
+        .wait_for("grabbed popup box without geometry", |told| {
+            matches!(told, Told::Popup((140, 130, 100, 60)))
+        });
+    win.close_popup(&grabbed);
+    session.settle();
+    dock.heard().wait_for("cleared grabbed popup box", |told| {
+        matches!(told, Told::Popup((0, 0, 0, 0)))
+    });
+
+    // Layer::Bottom popup (desktop context menu) must also report its bounds to the dock.
+    let mut desktop = support::layer_shell::Placed::new(
+        session.connect(),
+        "desktop",
+        Layer::Bottom,
+        support::layer_shell::Asked {
+            anchor: Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right,
+            ..support::layer_shell::Asked::default()
+        },
+    );
+    desktop.draw(session.size);
+    let (_desktop_popup, _) =
+        desktop.popup_at((40, 50, 10, 10), (110, 70), ConstraintAdjustment::empty());
+    session.settle();
+    dock.heard()
+        .wait_for("desktop Layer::Bottom popup box", |told| {
+            matches!(told, Told::Popup((50, 50, 110, 70)))
+        });
+}

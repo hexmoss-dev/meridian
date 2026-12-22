@@ -97,9 +97,12 @@ impl Row {
         moving_spring(self.zooming.is_some(), self.tracking_magnify())
     }
 
-    pub(super) fn plate_ends(&self, laid: &Laid) -> (f32, f32) {
-        let pieces = self.pieces();
-        self.plate_ends_of(&pieces, laid)
+    pub(super) fn resting_plate_ends(&self, laid: &Laid) -> (f32, f32) {
+        if self.whole_edge() {
+            return self.whole_ends();
+        }
+        let pieces = self.pieces_with(true);
+        plate_bounds(&pieces, laid, self.length(), false)
     }
 
     fn plate_ends_of(&self, pieces: &[layout::Piece], laid: &Laid) -> (f32, f32) {
@@ -297,7 +300,7 @@ impl Row {
     /// Where the dock takes the pointer: as wide as the plate gets while
     /// icons grow under it, otherwise the plate down to the bottom edge, of
     /// which a hidden dock leaves the bottom row of the display for the
-    /// pointer to find.
+    /// pointer to find, except while yielding to an overlapping popup.
     fn input_area_of(
         &self,
         pieces: &[layout::Piece],
@@ -305,20 +308,25 @@ impl Row {
         height: f32,
     ) -> (f32, f32, f32, f32) {
         let width = self.length();
-        if self.pointer_inside || self.dragging() {
-            if self.whole_edge() {
-                let (left, right) = self.plate_ends_of(pieces, laid);
-                return (left, 0.0, right - left, height);
-            }
+        let active = self.pointer_inside || self.dragging();
+        let active_span = if self.whole_edge() {
+            let (left, right) = self.plate_ends_of(pieces, laid);
+            (left, right - left)
+        } else {
             let span = layout::wanted_width_of(laid, &self.sizing()).min(width);
-            return ((width - span) / 2.0, 0.0, span, height);
-        }
-        let (left, right) = self.plate_ends_of(pieces, laid);
+            ((width - span) / 2.0, span)
+        };
+        let resting_ends = self.plate_ends_of(pieces, laid);
         let plate_top = height - self.row_below() - laid.rest_height - 2.0 * PLATE_PADDING;
-        let top = (plate_top + self.sunk)
-            .floor()
-            .clamp(0.0, (height - 1.0).max(0.0));
-        (left, top, right - left, height - top)
+        compute_input_area(
+            self.under_popup,
+            active,
+            active_span,
+            resting_ends,
+            height,
+            plate_top,
+            self.sunk,
+        )
     }
 
     fn item_view(
@@ -583,6 +591,28 @@ fn foreground(look: Look) -> Option<Paint> {
         Look::Scheme | Look::Attached => Some(ON_BAR),
         Look::FloatingBar | Look::Floating | Look::Transparent | Look::AppColor => None,
     }
+}
+
+fn compute_input_area(
+    under_popup: bool,
+    active: bool,
+    active_span: (f32, f32),
+    resting_ends: (f32, f32),
+    height: f32,
+    plate_top: f32,
+    sunk: f32,
+) -> (f32, f32, f32, f32) {
+    if under_popup {
+        return (0.0, 0.0, 0.0, 0.0);
+    }
+    if active {
+        return (active_span.0, 0.0, active_span.1, height);
+    }
+    let (left, right) = resting_ends;
+    let top = (plate_top + sunk)
+        .floor()
+        .clamp(0.0, (height - 1.0).max(0.0));
+    (left, top, right - left, height - top)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1147,5 +1177,26 @@ mod tests {
             driver.send(0.0);
             assert_eq!(driver.focused().as_deref(), Some("DockItem"));
         }
+    }
+
+    #[test]
+    fn input_area_is_empty_while_under_popup_with_no_edge_reveal_strip() {
+        let bits = |(x, y, w, h): (f32, f32, f32, f32)| [x, y, w, h].map(f32::to_bits);
+        let height = 92.0;
+        let plate_top = 24.0;
+        let ends = (500.0, 940.0);
+        let span = (480.0, 480.0);
+
+        // Hidden normally keeps a 1 px reveal strip at the screen edge.
+        let hidden = compute_input_area(false, false, span, ends, height, plate_top, height);
+        assert_eq!(bits(hidden), bits((500.0, 91.0, 440.0, 1.0)));
+
+        // While yielding to an overlapping popup, the dock drops its input region
+        // completely (0x0) whether hidden or active.
+        let hidden_under_popup =
+            compute_input_area(true, false, span, ends, height, plate_top, height);
+        assert_eq!(bits(hidden_under_popup), bits((0.0, 0.0, 0.0, 0.0)));
+        let active_under_popup = compute_input_area(true, true, span, ends, height, plate_top, 0.0);
+        assert_eq!(bits(active_under_popup), bits((0.0, 0.0, 0.0, 0.0)));
     }
 }

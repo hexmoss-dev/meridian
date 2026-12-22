@@ -66,13 +66,13 @@ impl Row {
         match self.visibility {
             Visibility::Dodge if !self.covered() && !self.under_popup => self.reveal(true),
             Visibility::Always => {}
-            _ => self.hide_soon(),
+            _ if self.revealed => self.hide_soon(),
+            _ => {}
         }
     }
 
     pub(super) fn give_way_to_popup(&mut self) {
-        let under_popup = self.visibility == Visibility::Dodge
-            && self.menu.is_none()
+        let under_popup = self.menu.is_none()
             && !self.in_overview
             && !self.over_apps
             && self.display().is_some_and(|display| {
@@ -92,11 +92,12 @@ impl Row {
         }
         if under_popup {
             self.reveal(false);
-        } else if self.visibility == Visibility::Always
-            || self.in_overview
-            || self.over_apps
-            || (self.visibility == Visibility::Dodge && !self.covered())
-        {
+        } else if should_restore_after_popup(
+            self.visibility,
+            self.in_overview,
+            self.over_apps,
+            self.covered(),
+        ) {
             self.reveal(true);
         }
     }
@@ -124,27 +125,19 @@ impl Row {
     }
 
     fn plate_on_display(&self, display: &Output) -> Rect {
-        let laid = self.laid();
+        let laid = self.resting_laid();
         let height = self.height(&laid);
-        let (left, right) = self.plate_ends(&laid);
+        let (left, right) = self.resting_plate_ends(&laid);
         let plate_height = laid.rest_height + 2.0 * PLATE_PADDING;
-        let top = height - self.row_below() - plate_height;
-        let on = self.on_surface(height);
-        let ((x, y), (width, tall)) = on.box_of((left, top), (right - left, plate_height));
-        // The surface's corner on the display: at its foot, or on a side
-        // as far down as it is long from the foot.
-        let (display_width, display_height) = (display.width as f32, display.height as f32);
-        let (from_x, from_y) = match on.edge {
-            Edge::Left => (0.0, display_height - self.length()),
-            Edge::Right => (display_width - height, display_height - self.length()),
-            Edge::Top | Edge::Bottom => (0.0, display_height - height),
-        };
-        Rect {
-            x: (from_x + x) as i32,
-            y: (from_y + y) as i32,
-            width: width as i32,
-            height: tall as i32,
-        }
+        plate_footprint(
+            self.edge(),
+            (display.width as f32, display.height as f32),
+            self.length(),
+            height,
+            (left, right),
+            plate_height,
+            self.row_below(),
+        )
     }
 
     fn covered(&self) -> bool {
@@ -209,5 +202,172 @@ impl Row {
             let laid = self.laid();
             self.height(&laid)
         };
+    }
+}
+
+fn should_restore_after_popup(
+    visibility: Visibility,
+    in_overview: bool,
+    over_apps: bool,
+    covered: bool,
+) -> bool {
+    visibility == Visibility::Always
+        || in_overview
+        || over_apps
+        || (visibility == Visibility::Dodge && !covered)
+}
+
+fn plate_footprint(
+    edge: Edge,
+    (display_width, display_height): (f32, f32),
+    length: f32,
+    height: f32,
+    (left, right): (f32, f32),
+    plate_height: f32,
+    edge_gap: f32,
+) -> Rect {
+    let surface_deep = height.ceil();
+    let top = height - edge_gap - plate_height;
+    let footprint = (surface_deep - top).max(0.0);
+    let (x, y, width, tall) = match edge {
+        Edge::Left => (
+            0.0,
+            display_height - length + left,
+            plate_height + edge_gap,
+            right - left,
+        ),
+        Edge::Right => (
+            display_width - surface_deep + top,
+            display_height - length + left,
+            footprint,
+            right - left,
+        ),
+        Edge::Top | Edge::Bottom => (
+            left,
+            display_height - surface_deep + top,
+            right - left,
+            footprint,
+        ),
+    };
+    let x0 = x.floor() as i32;
+    let y0 = y.floor() as i32;
+    let x1 = (x + width).ceil() as i32;
+    let y1 = (y + tall).ceil() as i32;
+    Rect {
+        x: x0,
+        y: y0,
+        width: (x1 - x0).max(0),
+        height: (y1 - y0).max(0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plate_footprint_covers_plate_and_edge_gap_across_edges_and_fractional_height() {
+        // Fractional height 92.5 -> surface_deep 93.0; plate 60.0 + edge gap 8.0.
+        let bottom = plate_footprint(
+            Edge::Bottom,
+            (1440.0, 900.0),
+            1440.0,
+            92.5,
+            (500.0, 940.0),
+            60.0,
+            8.0,
+        );
+        assert_eq!(
+            bottom,
+            Rect {
+                x: 500,
+                y: 831,
+                width: 440,
+                height: 69,
+            }
+        );
+        assert_eq!(bottom.y + bottom.height, 900);
+
+        // Edge::Right must align to display_width - height.ceil() with zero 1 px mismatch.
+        let right = plate_footprint(
+            Edge::Right,
+            (1440.0, 900.0),
+            868.0,
+            92.5,
+            (200.0, 668.0),
+            60.0,
+            8.0,
+        );
+        assert_eq!(
+            right,
+            Rect {
+                x: 1371,
+                y: 232,
+                width: 69,
+                height: 468,
+            }
+        );
+        assert_eq!(right.x + right.width, 1440);
+
+        // Edge::Left starts flush at x = 0 covering the edge gap and plate.
+        let left = plate_footprint(
+            Edge::Left,
+            (1440.0, 900.0),
+            868.0,
+            92.5,
+            (200.0, 668.0),
+            60.0,
+            8.0,
+        );
+        assert_eq!(
+            left,
+            Rect {
+                x: 0,
+                y: 232,
+                width: 68,
+                height: 468,
+            }
+        );
+    }
+
+    #[test]
+    fn restore_after_popup_matches_visibility_and_cover_state() {
+        // Always restores even if covered; Dodge restores only when uncovered; Autohide stays hidden.
+        assert!(should_restore_after_popup(
+            Visibility::Always,
+            false,
+            false,
+            true
+        ));
+        assert!(should_restore_after_popup(
+            Visibility::Dodge,
+            false,
+            false,
+            false
+        ));
+        assert!(!should_restore_after_popup(
+            Visibility::Dodge,
+            false,
+            false,
+            true
+        ));
+        assert!(!should_restore_after_popup(
+            Visibility::Autohide,
+            false,
+            false,
+            false
+        ));
+        assert!(should_restore_after_popup(
+            Visibility::Autohide,
+            true,
+            false,
+            true
+        ));
+        assert!(should_restore_after_popup(
+            Visibility::Autohide,
+            false,
+            true,
+            true
+        ));
     }
 }

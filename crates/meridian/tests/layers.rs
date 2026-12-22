@@ -1081,3 +1081,397 @@ fn floating_keyboard_anchors_to_full_output_despite_bottom_dock_zone() {
     assert_eq!(placed.x, margin_left);
     assert_eq!(placed.y, height - margin_bottom - key_h);
 }
+
+struct PopupDockCase {
+    name: &'static str,
+    dock_anchor: Anchor,
+    dock_size: (i32, i32),
+    overlay_anchor: Anchor,
+    overlay_size: (i32, i32),
+    window_pos: (i32, i32),
+    window_click: (i32, i32),
+    popup_anchor: (i32, i32, i32, i32),
+    popup_size: (i32, i32),
+    dock_overlap: (i32, i32),
+    overlay_overlap: (i32, i32),
+}
+
+fn assert_window_popup_over_dock(case: &PopupDockCase, grabbed: bool) {
+    use meridian::geometry::Size;
+    use wayland_protocols::xdg::shell::client::xdg_positioner::ConstraintAdjustment;
+
+    let session = Session::configured(|config| {
+        config.output_size = Some(Size::from((800, 600)));
+    });
+    let dock = session.open(
+        Solid::new("dock", 0x20_40E0)
+            .size(case.dock_size.0, case.dock_size.1)
+            .with_input()
+            .layered(Layered {
+                layer: Layer::Top,
+                anchor: case.dock_anchor,
+                zone: 0,
+                ..Layered::default()
+            }),
+    );
+    dock.heard()
+        .wait_for("dock drawn", |heard| *heard == Heard::Drawn);
+    let overlay = session.open(
+        Solid::new("overlay", 0xE0_2020)
+            .size(case.overlay_size.0, case.overlay_size.1)
+            .layered(Layered {
+                layer: Layer::Overlay,
+                anchor: case.overlay_anchor,
+                zone: -1,
+                ..Layered::default()
+            }),
+    );
+    overlay
+        .heard()
+        .wait_for("overlay drawn", |heard| *heard == Heard::Drawn);
+
+    let mut win = support::xdg::Window::new(session.connect(), "app", (400, 300), false);
+    win.listen_pointer();
+    let info = session
+        .windows()
+        .into_iter()
+        .find(|w| w.app_id == "app")
+        .expect("app window");
+    session.move_window(info.id, case.window_pos.0, case.window_pos.1);
+    session.settle();
+    session.click(case.window_click.0, case.window_click.1);
+    session.settle();
+    let serial = grabbed.then(|| win.last_press_serial().expect("press serial"));
+
+    let popup = win.popup_colored(
+        case.popup_anchor,
+        case.popup_size,
+        ConstraintAdjustment::empty(),
+        [0x40, 0xE0, 0x20, 0xFF],
+        serial,
+        Some((0, 0, case.popup_size.0, case.popup_size.1)),
+    );
+    session.settle();
+
+    let shot = session.screenshot();
+    let over_dock = shot.pixel(case.dock_overlap.0, case.dock_overlap.1);
+    assert!(
+        over_dock[1] > 0xC0 && over_dock[2] < 0x80,
+        "edge={} grabbed={grabbed}: popup must paint above Layer::Top dock, got {over_dock:02x?}",
+        case.name
+    );
+    let over_overlay = shot.pixel(case.overlay_overlap.0, case.overlay_overlap.1);
+    assert!(
+        over_overlay[0] > 0xC0 && over_overlay[1] < 0x60,
+        "edge={} grabbed={grabbed}: Layer::Overlay must paint above popup, got {over_overlay:02x?}",
+        case.name
+    );
+
+    let dock_mark = dock.heard().mark();
+    session.click(case.dock_overlap.0, case.dock_overlap.1);
+    session.settle();
+    assert_eq!(
+        win.popup_presses(&popup),
+        1,
+        "edge={} grabbed={grabbed}: click on popup over dock must reach popup",
+        case.name
+    );
+    assert!(
+        !win.dismissed(&popup),
+        "edge={} grabbed={grabbed}: click on popup over dock must not dismiss menu",
+        case.name
+    );
+    let dock_pressed = dock
+        .heard()
+        .heard()
+        .into_iter()
+        .skip(dock_mark)
+        .any(|heard| matches!(heard, Heard::Pressed { .. }));
+    assert!(
+        !dock_pressed,
+        "edge={} grabbed={grabbed}: dock must not receive click under popup",
+        case.name
+    );
+    win.close_popup(&popup);
+}
+
+#[test]
+fn window_popup_paints_and_receives_clicks_above_top_layer_dock_and_below_overlay() {
+    let cases = [
+        PopupDockCase {
+            name: "bottom",
+            dock_anchor: Anchor::Bottom | Anchor::Left | Anchor::Right,
+            dock_size: (800, 60),
+            overlay_anchor: Anchor::Bottom | Anchor::Right,
+            overlay_size: (120, 60),
+            window_pos: (320, 220),
+            window_click: (360, 260),
+            popup_anchor: (180, 280, 10, 10),
+            popup_size: (240, 90),
+            dock_overlap: (560, 565),
+            overlay_overlap: (710, 565),
+        },
+        PopupDockCase {
+            name: "left",
+            dock_anchor: Anchor::Left | Anchor::Top | Anchor::Bottom,
+            dock_size: (60, 600),
+            overlay_anchor: Anchor::Left | Anchor::Bottom,
+            overlay_size: (60, 120),
+            window_pos: (20, 200),
+            window_click: (200, 300),
+            popup_anchor: (0, 200, 10, 10),
+            popup_size: (120, 140),
+            dock_overlap: (45, 430),
+            overlay_overlap: (45, 510),
+        },
+        PopupDockCase {
+            name: "right",
+            dock_anchor: Anchor::Right | Anchor::Top | Anchor::Bottom,
+            dock_size: (60, 600),
+            overlay_anchor: Anchor::Right | Anchor::Bottom,
+            overlay_size: (60, 120),
+            window_pos: (300, 200),
+            window_click: (400, 300),
+            popup_anchor: (360, 200, 10, 10),
+            popup_size: (120, 140),
+            dock_overlap: (765, 430),
+            overlay_overlap: (765, 510),
+        },
+    ];
+
+    for case in &cases {
+        for grabbed in [true, false] {
+            assert_window_popup_over_dock(case, grabbed);
+        }
+    }
+}
+
+#[test]
+fn lower_window_popup_overlapped_by_higher_window_stays_below_top_layer() {
+    use meridian::geometry::Size;
+    use wayland_protocols::xdg::shell::client::xdg_positioner::ConstraintAdjustment;
+
+    let session = Session::configured(|config| {
+        config.output_size = Some(Size::from((800, 600)));
+    });
+    let dock = session.open(
+        Solid::new("dock", 0x20_40E0)
+            .size(800, 60)
+            .with_input()
+            .layered(Layered {
+                layer: Layer::Top,
+                anchor: Anchor::Bottom | Anchor::Left | Anchor::Right,
+                zone: 0,
+                ..Layered::default()
+            }),
+    );
+    dock.heard()
+        .wait_for("dock drawn", |heard| *heard == Heard::Drawn);
+
+    let mut lower = support::xdg::Window::new(session.connect(), "lower", (400, 300), false);
+    lower.listen_pointer();
+    let lower_id = session
+        .windows()
+        .into_iter()
+        .find(|w| w.app_id == "lower")
+        .expect("lower window")
+        .id;
+    session.move_window(lower_id, 100, 220);
+
+    let _higher = support::xdg::Window::new(session.connect(), "higher", (300, 340), false);
+    let higher_id = session
+        .windows()
+        .into_iter()
+        .find(|w| w.app_id == "higher")
+        .expect("higher window")
+        .id;
+    session.move_window(higher_id, 200, 180);
+    session.settle();
+    session.click(350, 250);
+    session.settle();
+
+    // Popup spans (290..530, 500..590): overlaps higher (200..500, 180..520)
+    // and bottom dock (0..800, 540..600).
+    let popup = lower.popup_colored(
+        (180, 280, 10, 10),
+        (240, 90),
+        ConstraintAdjustment::empty(),
+        [0x40, 0xE0, 0x20, 0xFF],
+        None,
+        Some((0, 0, 240, 90)),
+    );
+    session.settle();
+
+    let shot = session.screenshot();
+    let over_dock = shot.pixel(400, 565);
+    assert!(
+        over_dock[2] > 0xC0 && over_dock[1] < 0x80,
+        "dock must paint above unpromoted lower-window popup, got {over_dock:02x?}"
+    );
+    let exposed_popup = shot.pixel(400, 530);
+    assert!(
+        exposed_popup[1] > 0xC0 && exposed_popup[2] < 0x80,
+        "exposed lower-window popup strip must remain visible above dock, got {exposed_popup:02x?}"
+    );
+
+    let dock_mark = dock.heard().mark();
+    session.click(400, 565);
+    session.settle();
+    assert_eq!(
+        lower.popup_presses(&popup),
+        0,
+        "click on dock over unpromoted popup must not reach lower-window popup"
+    );
+    let dock_pressed = dock
+        .heard()
+        .heard()
+        .into_iter()
+        .skip(dock_mark)
+        .any(|heard| matches!(heard, Heard::Pressed { .. }));
+    assert!(
+        dock_pressed,
+        "click on dock over unpromoted popup must reach dock"
+    );
+
+    session.click(400, 530);
+    session.settle();
+    assert_eq!(
+        lower.popup_presses(&popup),
+        1,
+        "click on exposed lower-window popup strip must still reach popup"
+    );
+    lower.close_popup(&popup);
+}
+
+#[test]
+fn layer_popups_clamp_to_usable_area_and_other_top_layer_zones() {
+    use meridian::geometry::Size;
+    use wayland_protocols::xdg::shell::client::xdg_positioner::ConstraintAdjustment;
+
+    let session = Session::configured(|config| {
+        config.output_size = Some(Size::from((800, 500)));
+    });
+    let _bar = layer(
+        &session,
+        "bar",
+        32,
+        Layered {
+            layer: Layer::Top,
+            anchor: Anchor::Top | Anchor::Left | Anchor::Right,
+            zone: 32,
+            ..Layered::default()
+        },
+    );
+    let mut dock = Placed::new(
+        session.connect(),
+        "dock",
+        Layer::Top,
+        Asked {
+            size: (0, 48),
+            anchor: Anchor::Bottom | Anchor::Left | Anchor::Right,
+            zone: 48,
+            ..Asked::default()
+        },
+    );
+    dock.draw((800, 48));
+    wait_usable(&session, (0, 32, 800, 420));
+
+    // A Layer::Bottom desktop surface spanning the full output must still clamp its
+    // popups to usable_area (between top bar y=32 and bottom dock y=452).
+    let mut desktop = Placed::new(
+        session.connect(),
+        "desktop",
+        Layer::Bottom,
+        Asked {
+            anchor: Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right,
+            zone: -1,
+            ..Asked::default()
+        },
+    );
+    desktop.draw((800, 500));
+    session.settle();
+    let (_desktop_popup, (_dx, dy, _dw, dh)) = desktop.popup_at(
+        (100, 430, 10, 10),
+        (140, 120),
+        ConstraintAdjustment::SlideY | ConstraintAdjustment::ResizeY,
+    );
+    assert!(
+        dy >= 32 && dy + dh <= 452,
+        "Layer::Bottom popup must clamp inside usable_area [32..452], got y={dy} h={dh}"
+    );
+
+    // A tall Layer::Top dock popup must clamp below the top bar's exclusive zone (y >= 32).
+    let dock_top = 500 - 48;
+    let (_dock_popup, (_tx, ty, _tw, th)) = dock.popup_at(
+        (100, 0, 10, 10),
+        (160, 490),
+        ConstraintAdjustment::SlideY | ConstraintAdjustment::ResizeY,
+    );
+    let screen_top = dock_top + ty;
+    assert!(
+        screen_top >= 32,
+        "Layer::Top dock popup must not overlap top bar (y < 32), got screen_top={screen_top} (ty={ty}, th={th})"
+    );
+}
+
+#[test]
+fn top_bar_popup_clamps_to_usable_area_without_overlapping_panel_or_dock() {
+    use meridian::geometry::Size;
+    use wayland_protocols::xdg::shell::client::xdg_positioner::ConstraintAdjustment;
+
+    let session = Session::configured(|config| {
+        config.output_size = Some(Size::from((800, 500)));
+    });
+    let mut bar = Placed::new(
+        session.connect(),
+        "bar",
+        Layer::Top,
+        Asked {
+            size: (0, 32),
+            anchor: Anchor::Top | Anchor::Left | Anchor::Right,
+            zone: 32,
+            ..Asked::default()
+        },
+    );
+    bar.draw((800, 32));
+    let mut dock = Placed::new(
+        session.connect(),
+        "dock",
+        Layer::Top,
+        Asked {
+            size: (0, 48),
+            anchor: Anchor::Bottom | Anchor::Left | Anchor::Right,
+            zone: 48,
+            ..Asked::default()
+        },
+    );
+    dock.draw((800, 48));
+    let bar_height = 32;
+    let dock_top = 500 - 48;
+    wait_usable(&session, (0, bar_height, 800, dock_top - bar_height));
+
+    // A tall top-bar popup (such as Control Center sized to the full height
+    // below the bar) must resize to usable_area instead of sliding over the bar.
+    let (_bar_popup, (_bx, by, _bw, bh)) = bar.popup_at(
+        (600, bar_height, 10, 1),
+        (180, 500 - bar_height),
+        ConstraintAdjustment::FlipY | ConstraintAdjustment::SlideY | ConstraintAdjustment::ResizeY,
+    );
+    assert!(
+        by >= bar_height && by + bh <= dock_top,
+        "Layer::Top bar popup must stay inside usable_area [{bar_height}..{dock_top}], got y={by} h={bh}"
+    );
+
+    // A tall bottom-dock popup must stay inside usable_area without overlapping
+    // either the top bar or the dock's own exclusive zone.
+    let (_dock_popup, (_dx, dy, _dw, dh)) = dock.popup_at(
+        (100, 0, 10, 1),
+        (160, 490),
+        ConstraintAdjustment::FlipY | ConstraintAdjustment::SlideY | ConstraintAdjustment::ResizeY,
+    );
+    let dock_popup_top = dock_top + dy;
+    assert!(
+        dock_popup_top >= bar_height && dock_popup_top + dh <= dock_top,
+        "Layer::Top dock popup must stay inside usable_area [{bar_height}..{dock_top}], got y={dock_popup_top} h={dh}"
+    );
+}

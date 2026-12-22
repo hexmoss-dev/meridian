@@ -1,17 +1,22 @@
 //! What the pointer does: moving over windows, pressing on them, and taking
 //! hold of their frames and titlebars.
 
-use std::time::{Duration, Instant};
+use std::{
+    cell::Cell,
+    time::{Duration, Instant},
+};
 
 use wayland_protocols::xdg::shell::server::xdg_toplevel::State as XdgState;
-use wayland_server::Resource;
+use wayland_server::{Resource, protocol::wl_surface::WlSurface};
 
 use crate::{
     animation::Spring,
+    compositor::{TraversalAction, with_surface_tree_downward},
     geometry::{Logical, Point, Rectangle},
     grabs::{Edges, Following, MoveGrab, ResizeGrab},
     held_pointer::Hold,
     keyboard::SuperTap,
+    layers::{Layer, LayerSurface},
     outputs::Output,
     render::SurfaceHit,
     seat::{
@@ -27,6 +32,44 @@ use crate::{
     titlebar::Titlebar,
     window::{Window, WindowId},
 };
+
+fn surface_in_tree(root: &WlSurface, target: &WlSurface) -> bool {
+    let found = Cell::new(false);
+    with_surface_tree_downward(
+        root,
+        &(),
+        |_, _, ()| TraversalAction::DoChildren(()),
+        |surface, _, ()| {
+            if surface == target {
+                found.set(true);
+            }
+        },
+        |_, _, ()| !found.get(),
+    );
+    found.get()
+}
+
+fn promoted_popup_under(
+    window: &Window,
+    point: Point<f64, Logical>,
+    higher_frames: &[Rectangle<i32, Logical>],
+) -> Option<SurfaceHit> {
+    let geometry = window.geometry();
+    let content_origin = window.content_origin();
+    let origin = (content_origin - geometry.loc).to_f64();
+    let within = point - origin;
+    crate::xdg::popups_of(window.wl_surface())
+        .into_iter()
+        .find_map(|(popup, offset)| {
+            let covered = crate::render::popup_bounds(&popup, content_origin, offset)
+                .is_some_and(|rect| higher_frames.iter().any(|frame| frame.overlaps(rect)));
+            if covered {
+                return None;
+            }
+            crate::scene::under(popup.wl_surface(), within, geometry.loc + offset)
+                .map(|(surface, location)| (surface, origin + location.to_f64()))
+        })
+}
 
 pub const BTN_LEFT: u32 = 0x110;
 pub const BTN_RIGHT: u32 = 0x111;
@@ -489,6 +532,52 @@ impl State {
         self.seat.keyboard.modifier_state().logo
     }
 
+    fn layer_above_over_popups(
+        &self,
+        point: Point<f64, Logical>,
+    ) -> Option<(LayerSurface, SurfaceHit)> {
+        let (layer, hit) = self.layer_above(point)?;
+        let over_popups =
+            layer.layer() != Layer::Top || !surface_in_tree(layer.wl_surface(), &hit.0);
+        over_popups.then_some((layer, hit))
+    }
+
+    fn window_popup_under(&self, point: Point<f64, Logical>) -> Option<(WindowId, SurfaceHit)> {
+        if self.overview_active() {
+            return None;
+        }
+        let carried = self.carried_window();
+        let glass = self.scratchpad_glass_at(point);
+        let mut higher_frames: Vec<Rectangle<i32, Logical>> = Vec::new();
+        for window in self.shell.windows.iter().rev() {
+            if !self.shell.shows(window)
+                || Some(window.id) == carried
+                || (glass && window.workspace != crate::workspaces::SCRATCHPAD)
+            {
+                continue;
+            }
+            if self.shell.modal_child(window.id).is_none()
+                && let Some(hit) = promoted_popup_under(window, point, &higher_frames)
+            {
+                return Some((window.id, hit));
+            }
+            if crate::render::surface_under(window, point).is_some()
+                || (window.titlebar_height() > 0
+                    && window.holds(point)
+                    && Rectangle::new(
+                        window.location,
+                        (window.frame().size.w, window.titlebar_height()).into(),
+                    )
+                    .to_f64()
+                    .contains(point))
+            {
+                return None;
+            }
+            higher_frames.push(window.frame());
+        }
+        None
+    }
+
     pub(crate) fn surface_under(&self, point: Point<f64, Logical>) -> Option<SurfaceHit> {
         if self.locked() {
             return self.lock_surface_under(point);
@@ -505,6 +594,12 @@ impl State {
         }
         if self.switcher_shown() || self.snap_layouts_under(point) {
             return None;
+        }
+        if let Some((_, hit)) = self.layer_above_over_popups(point) {
+            return Some(hit);
+        }
+        if let Some((_, hit)) = self.window_popup_under(point) {
+            return Some(hit);
         }
         if let Some((_, hit)) = self.layer_above(point) {
             return Some(hit);
@@ -533,6 +628,14 @@ impl State {
         }
         if self.snap_layouts_press(point) {
             return true;
+        }
+        if let Some((layer, _)) = self.layer_above_over_popups(point) {
+            self.press_layer(&layer);
+            return false;
+        }
+        if let Some((id, _)) = self.window_popup_under(point) {
+            self.focus(Some(id));
+            return false;
         }
         if let Some((layer, _)) = self.layer_above(point) {
             self.press_layer(&layer);
@@ -648,6 +751,7 @@ impl State {
             || self.shell.method_popup_under(point).is_some()
             || self.shell.x11_menu_under(point).is_some()
             || self.snap_layouts_under(point)
+            || self.window_popup_under(point).is_some()
             || self.layer_above(point).is_some();
         if taken {
             return None;
