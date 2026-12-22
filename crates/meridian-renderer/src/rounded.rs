@@ -555,10 +555,11 @@ pub fn rounded_surface(
         Draw::Texture(sampled) => {
             element.draw = shaped(sampled, element.geometry, Some((shape, radii)), conversion);
         }
-        Draw::Solid(color) if conversion.is_none() => {
+        Draw::Solid(color) => {
+            let color = conversion.map_or(color, |convert| convert.apply(color));
             element.draw = shaped_solid(color, element.geometry, shape, radii);
         }
-        _ => {}
+        Draw::Effect { .. } => {}
     }
     element
 }
@@ -1319,5 +1320,57 @@ mod tests {
             (clip_rect, clip_radii),
             false,
         ));
+    }
+
+    #[test]
+    fn rounded_surface_clips_and_converts_solid_elements_on_hdr_output() {
+        let hdr = crate::color::Description::hdr(0.005, 1000.0, 203.0);
+        let conversion =
+            Conversion::between(&crate::color::OUTPUT, &hdr).expect("HDR conversion exists");
+        let source_color = [1.0, 0.5, 0.25, 1.0];
+        let expected_color = conversion.apply(source_color);
+
+        let whole = Rectangle::from_size((100, 80).into());
+        let mut cornered = OutputElement::new(Id::new(), whole, Draw::Solid(source_color));
+        cornered.opaque = vec![whole];
+        let cut = rounded_surface(
+            cornered,
+            whole.to_f64(),
+            Radii::all(16.0),
+            false,
+            false,
+            Some(conversion),
+        );
+        let Draw::Effect { shader, .. } = &cut.draw else {
+            panic!("solid element touching rounded corners must use rounded_rect shader on HDR");
+        };
+        assert_eq!(shader.name, rounded_rect::SHADER.name);
+        let (drawn_color, is_square) =
+            uniform_rounded_fill(&cut.draw).expect("uniform rounded fill");
+        assert!(!is_square);
+        assert_eq!(
+            drawn_color.map(f32::to_bits),
+            expected_color.map(f32::to_bits)
+        );
+
+        let interior = Rectangle::new((30, 30).into(), (40, 20).into());
+        let mut inner_element = OutputElement::new(Id::new(), interior, Draw::Solid(source_color));
+        inner_element.opaque = vec![interior];
+        let interior_cut = rounded_surface(
+            inner_element,
+            whole.to_f64(),
+            Radii::all(10.0),
+            false,
+            false,
+            Some(conversion),
+        );
+        assert!(
+            matches!(
+                interior_cut.draw,
+                Draw::Solid(color)
+                    if color.map(f32::to_bits) == expected_color.map(f32::to_bits)
+            ),
+            "interior solid element must stay Draw::Solid with converted HDR color"
+        );
     }
 }
