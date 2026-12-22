@@ -9,7 +9,7 @@ at the top of the sidebar finds pages and settings too.
 
 | Page | Argument | Summary |
 | --- | --- | --- |
-| Displays | `displays` | Resolution, refresh rate, scale, orientation, arrangement, VRR, night light, and brightness. See [displays](displays.md). |
+| Displays | `displays` | Resolution, refresh rate, scale, orientation, arrangement, VRR, HDR, night light, and brightness. See [displays](displays.md). |
 | Wi-Fi | `wifi` | The switch, networks in reach, known networks, Other Network to join a hidden one, and per-network details (address, router, DNS, signal, band, auto-join, metered, private address, password, and a QR code to join from a phone). |
 | Mobile Network | `mobile-network` | Listed while ModemManager reports a mobile modem. Mobile Data and Data While Roaming (off until switched on); network type (the newest of 5G, LTE, 3G, and 2G the modem uses, with older fallbacks); operator (automatic or picked from a scan); access points from `mobile-broadband-provider-info` or added by hand; SIM slot picker on dual-SIM modems; SIM PIN lock, PIN changes, and PIN or PUK unlock; plus phone number, operator, signal, and IMEI. |
 | Network | `network` | Airplane Mode (switches Wi-Fi, Bluetooth, and mobile modems off together and restores those that were on); wired connections, tethered phones, and VPNs with details; Tailscale status, exit node, tailnet address, and online peers; and read-only libvirt virtual networks. Meridian keeps no proxy setting: apps read `http_proxy`, `https_proxy`, and `no_proxy`. |

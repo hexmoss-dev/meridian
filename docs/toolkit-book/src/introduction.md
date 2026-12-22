@@ -1,7 +1,8 @@
 # Introduction
 
 `meridian-toolkit` is the Rust GUI library behind Meridian's panel, dock,
-Settings, on-screen keyboard, and desktop apps (Spiral, Caret, Chord, Blink).
+Settings, on-screen keyboard, and desktop apps such as Spiral, Caret, Chord,
+and Blink.
 Inside Meridian, the compositor draws app windows on its own canvas. Outside
 Meridian or inside a sandbox, the toolkit draws them with the same Vulkan
 renderer.
@@ -20,7 +21,7 @@ An app stores its state in a struct and implements `App`:
 
 After each `update`, the toolkit calls `body`, diffs the tree, and redraws the
 changed regions. Apps keep state, never widget handles. Window frames,
-floating sidebars, toolbar pills, and window menus come from the toolkit.
+docked sidebars, toolbar pills, and window menus come from the toolkit.
 
 Shell surfaces such as panels and docks use the same model via `Component`,
 whose `view` returns layer surfaces.

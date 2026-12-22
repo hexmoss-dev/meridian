@@ -23,7 +23,7 @@ the password alone; a PIN and a finger only unlock the lock screen.
   With more than one, a small pill beside the password field switches them.
 - The desktop chooser shows only when a desktop other than Meridian is
   installed. mdm remembers each person's last pick and preselects it.
-- The power menu has Suspend, Restart and Power Off.
+- The power menu has Sleep, Restart and Power Off.
 
 The login screen stays neutral: the same dark style, slate accent and flat
 backdrop for everyone, at any hour. Nothing of any user's look, settings or
@@ -68,7 +68,7 @@ While locked:
   opens only with the password;
 - Escape turns the displays off until the next input. With a menu open,
   Escape closes it; with text typed, the first Escape clears it;
-- the power menu has Suspend only, and a refusal shows on the line under
+- the power menu has Sleep only, and a refusal shows on the line under
   the password, as nothing can show over the lock;
 - shortcuts do not work, Ctrl+Alt+Backspace does not end the session, and
   only switching virtual terminals works;

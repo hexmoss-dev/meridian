@@ -182,6 +182,11 @@ offset.
 - Super+. opens the emoji picker at the pointer. A click or Enter types the
   emoji into the window in use.
 
+## Display zoom
+
+Hold Super+Ctrl and scroll to zoom the display smoothly around the pointer (up
+to 8x) and pan as the pointer moves. Press Super+Ctrl+0 to reset the zoom.
+
 ## What holds the desktop
 
 While Search, the Control Center, the calendar or any menu is

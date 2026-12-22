@@ -70,7 +70,7 @@ Use `.track_color(...)` or `.no_track()` to style the silent bar background, `.p
 
 ## Optional audio, camera, and video features
 
-Five optional Cargo features layer media pipelines onto `FrameSink` and `Subscription`:
+Four optional Cargo features layer media pipelines onto `FrameSink` and `Subscription`:
 
 | Feature | Implies | Purpose |
 | --- | --- | --- |

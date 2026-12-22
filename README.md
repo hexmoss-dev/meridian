@@ -40,7 +40,8 @@ for work, with frame pacing and variable refresh rate handled in the compositor.
   islands, and a dock that stays, dodges windows or hides. Everything on both
   is an applet you can move, remove or place twice, with a layout per display.
 - [Search](docs/getting-around.md#search) for apps, open windows, Settings
-  pages, calculations and session actions, and every app in sections on the same card.
+  pages, calculations and session actions, and a flat grid of apps with
+  category filter chips on the same card.
 - A [Control Center](docs/getting-around.md#the-control-center) you rearrange in
   place, with custom tiles that run commands, and notifications with
   inline replies, clickable links and one-tap copying of codes.
@@ -109,6 +110,25 @@ session uses both by default.
 - Settings are TOML files in `~/.config/meridian`, followed live, and
   `meridian settings` reads and writes them from a terminal.
 
+## Apps made alongside it
+
+Meridian has a family of desktop apps written in Rust with `meridian-toolkit`,
+each in its own repository. They run on other Wayland desktops too, and in a
+Meridian session they share the desktop's glass, corners, accent, and portals
+without setup.
+
+| App | |
+| --- | --- |
+| [Spiral](https://github.com/meridian-de/spiral) | File manager and file chooser portal |
+| [Frame](https://github.com/meridian-de/frame) | Picture viewer |
+| [Caret](https://github.com/meridian-de/caret) | GPU-rendered terminal emulator |
+| [Chord](https://github.com/meridian-de/chord) | Text editor |
+| [Blink](https://github.com/meridian-de/blink) | Markdown editor with live preview |
+| [Locus](https://github.com/meridian-de/locus) | System monitor for processes, services, startup apps, CPU, memory, disks, network, and GPU |
+| [Reel](https://github.com/meridian-de/reel) | Video player |
+| [Pulse](https://github.com/meridian-de/pulse) | Audio player |
+| [Agora](https://github.com/meridian-de/agora) | Software manager |
+
 ## Building
 
 You need Rust 1.92 or newer, [`just`](https://github.com/casey/just), clang,
@@ -163,8 +183,9 @@ Meridian is free software under the GNU General Public License, version 3 or
 later; see [LICENSE](LICENSE). The toolkit, its example crates, and the crates
 an app built on it needs (meridian-toolkit, -toolkit-book, -toolkit-demo,
 -canvas, -motion, -style, -accent, -text, -i18n, -icons, -vulkan, -renderer,
--config, -config-derive, -desktop, -dirs, -files, -loop, -device, -network,
--picture, -picture-loader, -pipewire, and -time) are under the MIT license or
+-config, -config-derive, -desktop, -dirs, -drives, -files, -loop, -device,
+-network, -picture, -picture-loader, -pipewire, and -time) are under the MIT
+license or
 the Apache License 2.0, at your option, in each crate's LICENSE-MIT and
 LICENSE-APACHE, so apps under any license can use them, as is meridian-media,
 which encodes, decodes, and streams video and audio. The protocol definitions in

@@ -17,8 +17,8 @@ action pills, touch text-selection action bars, search bars, always-visible
 sidebar search pills, toasts, floating banners, narrow slide-over drawers
 (`Tier::Card`), the docked top header band once a page scrolls, wide docked
 sidebars, list panels, and info sidebars (using subdued window-backed glass on
-all windows, focused or unfocused), and standalone buttons, search fields,
-dropdowns, and spin buttons. Suggested and destructive buttons use luminous
+all windows by default, or on the focused window alone when Active Window Only
+is enabled), and standalone buttons, search fields, dropdowns, and spin buttons. Suggested and destructive buttons use luminous
 accent-tinted and red-tinted glass tones that keep white text at 4.5:1 or
 better in both light and dark styles (including action buttons inside alerts
 and dialogs, while the dialog sheets stay solid). Flat buttons and controls

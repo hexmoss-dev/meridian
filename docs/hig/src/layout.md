@@ -15,8 +15,8 @@ wider for a list than for a sidebar:
 {{#include values.txt:panel-widths}}
 
 A page keeps at least {{#include values.txt:page-least}} beside an info
-sidebar at the window's other end; narrower, the info sidebar floats over the
-page instead of standing beside it.
+sidebar at the window's other end; narrower, the info sidebar slides modally
+over the page flush to that edge.
 
 ## A page's column
 
