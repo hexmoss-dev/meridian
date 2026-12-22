@@ -9,7 +9,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     rc::{Rc, Weak},
 };
 
@@ -220,11 +220,12 @@ impl Mixer {
         })
     }
 
-    /// Sets the default output's volume and whether it is muted.
-    pub fn set_volume(&self, volume: f64, muted: bool, save: bool) {
+    /// Sets the default output's volume, unmuting when turning it up and
+    /// keeping its current or staged mute state at zero.
+    pub fn set_volume(&self, volume: f64, save: bool) {
         let mut graph = self.graph.borrow_mut();
         if let Some(id) = graph.default_node(SINK) {
-            graph.set_volume(id, Some(volume), muted, save);
+            graph.set_volume(id, Some(volume), None, save);
         }
     }
 
@@ -233,7 +234,7 @@ impl Mixer {
     pub fn set_muted(&self, muted: bool) {
         let mut graph = self.graph.borrow_mut();
         if let Some(id) = graph.default_node(SINK) {
-            graph.set_volume(id, None, muted, true);
+            graph.set_volume(id, None, Some(muted), true);
         }
     }
 
@@ -272,24 +273,33 @@ impl Mixer {
     pub fn set_input_muted(&self, muted: bool) {
         let mut graph = self.graph.borrow_mut();
         if let Some(id) = graph.default_node(SOURCE) {
-            graph.set_volume(id, None, muted, true);
+            graph.set_volume(id, None, Some(muted), true);
         }
     }
 
-    /// Sets the default input's volume and whether it is muted.
-    pub fn set_input_volume(&self, volume: f64, muted: bool, save: bool) {
+    /// Sets the default input's volume, unmuting when turning it up and
+    /// keeping its current or staged mute state at zero.
+    pub fn set_input_volume(&self, volume: f64, save: bool) {
         let mut graph = self.graph.borrow_mut();
         if let Some(id) = graph.default_node(SOURCE) {
-            graph.set_volume(id, Some(volume), muted, save);
+            graph.set_volume(id, Some(volume), None, save);
         }
     }
 
-    /// Sets the volume of the stream with the node `id`, and whether it is
-    /// muted, leaving the volume be for none.
-    pub fn set_stream_volume(&self, id: u32, volume: Option<f64>, muted: bool) {
+    /// Sets the volume of the stream with the node `id`, unmuting when turning
+    /// it up and keeping its current or staged mute state at zero.
+    pub fn set_stream_volume(&self, id: u32, volume: f64) {
         let mut graph = self.graph.borrow_mut();
         if graph.stream_class(id).is_some() {
-            graph.set_volume(id, volume, muted, true);
+            graph.set_volume(id, Some(volume), None, true);
+        }
+    }
+
+    /// Mutes or unmutes the stream with the node `id`, leaving its volume as is.
+    pub fn set_stream_muted(&self, id: u32, muted: bool) {
+        let mut graph = self.graph.borrow_mut();
+        if graph.stream_class(id).is_some() {
+            graph.set_volume(id, None, Some(muted), true);
         }
     }
 
@@ -577,6 +587,7 @@ struct NodeFacts {
     client: Option<u32>,
     device_api: Option<String>,
     link_group: Option<String>,
+    bluez5_loopback: bool,
 }
 
 struct NodeEntry {
@@ -599,41 +610,26 @@ struct ClientEntry {
 struct DeviceParams {
     routes: Vec<Route>,
     pending_routes: Vec<Route>,
-    route_seq: Option<i32>,
+    route_syncs: VecDeque<AsyncSeq>,
     profiles: Vec<Profile>,
     pending_profiles: Vec<Profile>,
-    profile_seq: Option<i32>,
+    profile_syncs: VecDeque<AsyncSeq>,
     profile: Option<i32>,
-    next_seq: i32,
 }
 
 impl DeviceParams {
-    fn next_seq(&mut self) -> i32 {
-        self.next_seq = self.next_seq.wrapping_add(1);
-        if self.next_seq == 0 {
-            self.next_seq = 1;
-        }
-        self.next_seq
-    }
-
-    fn prepare_enum(&mut self, kind: ParamType) -> i32 {
-        let seq = self.next_seq();
+    // PipeWire discards the caller's enum_params seq and replies with its wire
+    // async seq, so batch boundaries follow FIFO core.sync barriers instead.
+    fn queue_enum(&mut self, kind: ParamType, sync: AsyncSeq) {
         match kind {
-            ParamType::Route => {
-                self.pending_routes.clear();
-                self.route_seq = Some(seq);
-            }
-            ParamType::EnumProfile => {
-                self.pending_profiles.clear();
-                self.profile_seq = Some(seq);
-            }
+            ParamType::Route => self.route_syncs.push_back(sync),
+            ParamType::EnumProfile => self.profile_syncs.push_back(sync),
             _ => {}
         }
-        seq
     }
 
-    fn apply_route(&mut self, seq: i32, route: Route) {
-        if self.route_seq != Some(seq) {
+    fn apply_route(&mut self, route: Route) {
+        if self.route_syncs.is_empty() {
             return;
         }
         self.pending_routes
@@ -641,8 +637,8 @@ impl DeviceParams {
         self.pending_routes.push(route);
     }
 
-    fn apply_profile_choice(&mut self, seq: i32, profile: Profile) {
-        if self.profile_seq != Some(seq) {
+    fn apply_profile_choice(&mut self, profile: Profile) {
+        if self.profile_syncs.is_empty() {
             return;
         }
         self.pending_profiles
@@ -650,17 +646,17 @@ impl DeviceParams {
         self.pending_profiles.push(profile);
     }
 
-    fn finish_enum(&mut self, kind: ParamType, seq: i32) -> bool {
+    fn finish_enum(&mut self, kind: ParamType, sync: AsyncSeq) -> bool {
         match kind {
-            ParamType::Route if self.route_seq == Some(seq) => {
-                self.route_seq = None;
+            ParamType::Route if self.route_syncs.front() == Some(&sync) => {
+                self.route_syncs.pop_front();
                 let next = std::mem::take(&mut self.pending_routes);
                 let changed = self.routes != next;
                 self.routes = next;
                 changed
             }
-            ParamType::EnumProfile if self.profile_seq == Some(seq) => {
-                self.profile_seq = None;
+            ParamType::EnumProfile if self.profile_syncs.front() == Some(&sync) => {
+                self.profile_syncs.pop_front();
                 let next = std::mem::take(&mut self.pending_profiles);
                 let changed = self.profiles != next;
                 self.profiles = next;
@@ -701,7 +697,7 @@ fn offered(profiles: &[Profile], current: Option<i32>) -> Profiles {
 }
 
 enum PendingSync {
-    DeviceEnum(u32, ParamType, i32),
+    DeviceEnum(u32, ParamType),
     VolumeSet(u32, u64),
     VolumeConfirmed(u32, u64),
 }
@@ -772,9 +768,9 @@ impl Graph {
         while i < self.pending_syncs.len() {
             if self.pending_syncs[i].0 == seq {
                 match self.pending_syncs.swap_remove(i).1 {
-                    PendingSync::DeviceEnum(device_id, kind, enum_seq) => {
+                    PendingSync::DeviceEnum(device_id, kind) => {
                         if let Some(device) = self.devices.get_mut(&device_id) {
-                            changed |= device.params.finish_enum(kind, enum_seq);
+                            changed |= device.params.finish_enum(kind, seq);
                         }
                     }
                     PendingSync::VolumeSet(node_id, stage) => {
@@ -916,7 +912,10 @@ impl Graph {
         let mut streams: Vec<Stream> = self
             .nodes
             .iter()
-            .filter(|&(&id, _)| self.stream_class(id) == Some(class))
+            .filter(|&(&id, node)| {
+                self.stream_class(id) == Some(class)
+                    && !(class == RECORDING && is_bluez_internal_capture(&node.facts))
+            })
             .filter_map(|(&id, node)| {
                 let (_, volume) = self.volume(id)?;
                 let client = node
@@ -1055,11 +1054,13 @@ impl Graph {
         }
     }
 
-    fn set_volume(&mut self, id: u32, level: Option<f64>, muted: bool, save: bool) {
+    fn set_volume(&mut self, id: u32, level: Option<f64>, muted: Option<bool>, save: bool) {
+        let current_muted = self.effective_volume(id).is_some_and(|volume| volume.muted);
+        let next_muted = resolve_volume_mute(level, muted, current_muted);
         self.set_channels(
             id,
             |volume| level.map(|level| volume.at_level(level)),
-            muted,
+            next_muted,
             save,
         );
     }
@@ -1152,16 +1153,36 @@ impl Graph {
             channels: next_channels.unwrap_or(volume.channels),
             positions: volume.positions,
         };
-        self.next_stage = self.next_stage.wrapping_add(1);
-        let stage = self.next_stage;
-        self.staged_volumes.insert(id, (stage, staged));
         if let Some(core) = self.core.clone()
             && let Ok(sync) = core.sync(0)
         {
+            self.next_stage = self.next_stage.wrapping_add(1);
+            let stage = self.next_stage;
+            self.staged_volumes.insert(id, (stage, staged));
             self.pending_syncs
                 .push((sync, PendingSync::VolumeSet(id, stage)));
         }
     }
+}
+
+fn resolve_volume_mute(
+    level: Option<f64>,
+    explicit_muted: Option<bool>,
+    current_muted: bool,
+) -> bool {
+    match explicit_muted {
+        Some(muted) => muted,
+        None => current_muted && level.is_none_or(|value| value <= 0.0),
+    }
+}
+
+fn is_bluez_internal_capture(facts: &NodeFacts) -> bool {
+    facts.media_class == "Stream/Input/Audio/Internal"
+        && (facts.bluez5_loopback
+            || facts
+                .name
+                .as_deref()
+                .is_some_and(|name| name.starts_with("bluez_capture_internal.")))
 }
 
 fn channels_differ(current: &[f32], next: &[f32]) -> bool {
@@ -1442,6 +1463,7 @@ fn follow_node(proxy: &Node, id: u32, graph: Weak<RefCell<Graph>>) -> NodeListen
                 client: prop(props, "client.id").and_then(|id| id.parse().ok()),
                 device_api: prop(props, "device.api").map(str::to_owned),
                 link_group: prop(props, "node.link-group").map(str::to_owned),
+                bluez5_loopback: prop(props, "bluez5.loopback") == Some("true"),
             };
             node.facts = facts;
             graph.changed.post();
@@ -1507,30 +1529,42 @@ fn follow_device(proxy: &Device, id: u32, graph: Weak<RefCell<Graph>>) -> Device
                 return;
             };
             let mut graph = graph.borrow_mut();
-            let Some(device) = graph.devices.get_mut(&id) else {
+            let Some(device) = graph.devices.get(&id) else {
                 return;
             };
-            let mut syncs = Vec::new();
+            let mut enum_routes = false;
+            let mut enum_profiles = false;
             for kind in [ParamType::Route, ParamType::EnumProfile, ParamType::Profile] {
                 if readable(info.params(), kind) {
-                    let seq = device.params.prepare_enum(kind);
-                    device.proxy.enum_params(seq, Some(kind), 0, u32::MAX);
-                    if matches!(kind, ParamType::Route | ParamType::EnumProfile) {
-                        syncs.push((kind, seq));
+                    device.proxy.enum_params(0, Some(kind), 0, u32::MAX);
+                    match kind {
+                        ParamType::Route => enum_routes = true,
+                        ParamType::EnumProfile => enum_profiles = true,
+                        _ => {}
                     }
                 }
             }
-            if let Some(core) = graph.core.clone() {
-                for (kind, seq) in syncs {
-                    if let Ok(sync) = core.sync(0) {
-                        graph
-                            .pending_syncs
-                            .push((sync, PendingSync::DeviceEnum(id, kind, seq)));
-                    }
+            let graph = &mut *graph;
+            if (enum_routes || enum_profiles)
+                && let Some(core) = graph.core.clone()
+                && let Ok(sync) = core.sync(0)
+                && let Some(device) = graph.devices.get_mut(&id)
+            {
+                if enum_routes {
+                    device.params.queue_enum(ParamType::Route, sync);
+                    graph
+                        .pending_syncs
+                        .push((sync, PendingSync::DeviceEnum(id, ParamType::Route)));
+                }
+                if enum_profiles {
+                    device.params.queue_enum(ParamType::EnumProfile, sync);
+                    graph
+                        .pending_syncs
+                        .push((sync, PendingSync::DeviceEnum(id, ParamType::EnumProfile)));
                 }
             }
         })
-        .param(move |seq, kind, _index, _next, pod| {
+        .param(move |_seq, kind, _index, _next, pod| {
             let Some(object) = object_of(pod) else {
                 return;
             };
@@ -1544,12 +1578,12 @@ fn follow_device(proxy: &Device, id: u32, graph: Weak<RefCell<Graph>>) -> Device
             match kind {
                 ParamType::Route => {
                     if let Some(route) = Route::from_param(&object) {
-                        device.params.apply_route(seq, route);
+                        device.params.apply_route(route);
                     }
                 }
                 ParamType::EnumProfile => {
                     if let Some(profile) = Profile::from_param(&object) {
-                        device.params.apply_profile_choice(seq, profile);
+                        device.params.apply_profile_choice(profile);
                     }
                 }
                 ParamType::Profile => {
@@ -1701,10 +1735,11 @@ mod tests {
     #[test]
     fn device_routes_stay_intact_during_reenumeration_and_drop_stale_entries_on_finish() {
         let mut params = DeviceParams::default();
-        let seq1 = params.prepare_enum(ParamType::Route);
-        params.apply_route(seq1, test_route(0, 0));
-        params.apply_route(seq1, test_route(1, 1));
-        assert!(params.finish_enum(ParamType::Route, seq1));
+        let sync1 = AsyncSeq::from_seq(1);
+        params.queue_enum(ParamType::Route, sync1);
+        params.apply_route(test_route(0, 0));
+        params.apply_route(test_route(1, 1));
+        assert!(params.finish_enum(ParamType::Route, sync1));
         assert_eq!(
             params.routes.iter().map(|r| r.device).collect::<Vec<_>>(),
             [0, 1]
@@ -1712,35 +1747,114 @@ mod tests {
 
         // Re-enumeration keeps previous routes live until sync completes so
         // mid-drag volume writes never fall back to node software volume.
-        let seq2 = params.prepare_enum(ParamType::Route);
+        let sync2 = AsyncSeq::from_seq(2);
+        params.queue_enum(ParamType::Route, sync2);
         assert_eq!(
             params.routes.iter().map(|r| r.device).collect::<Vec<_>>(),
             [0, 1]
         );
-        params.apply_route(seq2, test_route(2, 2));
-        assert!(params.finish_enum(ParamType::Route, seq2));
+        params.apply_route(test_route(2, 2));
+        assert!(params.finish_enum(ParamType::Route, sync2));
         assert_eq!(
             params.routes.iter().map(|r| r.device).collect::<Vec<_>>(),
             [2]
         );
 
-        // Overlapping enumerations drop stale items from earlier sequences.
-        let seq3 = params.prepare_enum(ParamType::Route);
-        let seq4 = params.prepare_enum(ParamType::Route);
-        assert_ne!(seq3, seq4);
-        params.apply_route(seq3, test_route(2, 2));
-        params.apply_route(seq4, test_route(3, 3));
-        assert!(!params.finish_enum(ParamType::Route, seq3));
-        assert!(params.finish_enum(ParamType::Route, seq4));
+        // Overlapping enumerations commit strictly in FIFO barrier order without
+        // leaking batch 1 entries into batch 2.
+        let sync3 = AsyncSeq::from_seq(3);
+        let sync4 = AsyncSeq::from_seq(4);
+        params.queue_enum(ParamType::Route, sync3);
+        params.queue_enum(ParamType::Route, sync4);
+        params.apply_route(test_route(2, 2));
+        assert!(!params.finish_enum(ParamType::Route, sync4));
+        assert!(!params.finish_enum(ParamType::Route, sync3));
+        assert_eq!(
+            params.routes.iter().map(|r| r.device).collect::<Vec<_>>(),
+            [2]
+        );
+        params.apply_route(test_route(3, 3));
+        assert!(params.finish_enum(ParamType::Route, sync4));
         assert_eq!(
             params.routes.iter().map(|r| r.device).collect::<Vec<_>>(),
             [3]
         );
 
         // An empty re-enumeration (e.g. profile switched off) clears stale routes on finish.
-        let seq5 = params.prepare_enum(ParamType::Route);
-        assert!(params.finish_enum(ParamType::Route, seq5));
+        let sync5 = AsyncSeq::from_seq(5);
+        params.queue_enum(ParamType::Route, sync5);
+        assert!(params.finish_enum(ParamType::Route, sync5));
         assert_eq!(params.routes, []);
+    }
+
+    #[test]
+    fn device_params_commits_routes_and_profiles_on_fifo_sync_barriers() {
+        let mut params = DeviceParams::default();
+        // Params arriving with no barrier queued are ignored.
+        params.apply_route(test_route(0, 0));
+        assert_eq!(params.pending_routes, []);
+
+        let sync = AsyncSeq::from_seq(0x17);
+        params.queue_enum(ParamType::Route, sync);
+        params.queue_enum(ParamType::EnumProfile, sync);
+        params.apply_route(test_route(0, 0));
+        params.apply_profile_choice(
+            Profile::from_param(&profile(1, "a2dp", 1000, spa::SPA_PARAM_AVAILABILITY_yes))
+                .expect("profile"),
+        );
+        assert!(params.finish_enum(ParamType::Route, sync));
+        assert!(params.finish_enum(ParamType::EnumProfile, sync));
+        assert_eq!(params.routes.len(), 1);
+        assert_eq!(params.profiles.len(), 1);
+    }
+
+    #[test]
+    fn staged_mute_is_preserved_for_zero_volume_and_cleared_when_turning_up() {
+        let mut graph = Graph::default();
+        graph.staged_volumes.insert(
+            7,
+            (
+                1,
+                Volume {
+                    muted: true,
+                    channels: vec![0.25],
+                    positions: Vec::new(),
+                },
+            ),
+        );
+        let staged_muted = graph.effective_volume(7).is_some_and(|volume| volume.muted);
+        assert!(staged_muted);
+        assert!(resolve_volume_mute(Some(0.0), None, staged_muted));
+        assert!(!resolve_volume_mute(Some(0.1), None, staged_muted));
+        assert!(resolve_volume_mute(None, Some(true), false));
+        assert!(!resolve_volume_mute(None, Some(false), true));
+    }
+
+    #[test]
+    fn bluez_internal_capture_filter_matches_wireplumber_loopback_only() {
+        let loopback = NodeFacts {
+            name: Some("bluez_capture_internal.AA_BB_CC".to_owned()),
+            media_class: "Stream/Input/Audio/Internal".to_owned(),
+            bluez5_loopback: true,
+            ..NodeFacts::default()
+        };
+        assert!(is_bluez_internal_capture(&loopback));
+
+        let spy = NodeFacts {
+            name: Some("InternalSpy".to_owned()),
+            media_class: "Stream/Input/Audio/Internal".to_owned(),
+            bluez5_loopback: false,
+            ..NodeFacts::default()
+        };
+        assert!(!is_bluez_internal_capture(&spy));
+
+        let regular = NodeFacts {
+            name: Some("bluez_capture_internal.spoof".to_owned()),
+            media_class: RECORDING.to_owned(),
+            bluez5_loopback: true,
+            ..NodeFacts::default()
+        };
+        assert!(!is_bluez_internal_capture(&regular));
     }
 
     #[test]

@@ -1379,3 +1379,186 @@ fn non_finite_audio_values_are_rejected_without_changing_state() {
 
     assert!(state_intact());
 }
+
+#[test]
+fn device_profiles_route_volume_and_switch_save_work_through_pipewire() {
+    let session = Session::with_sound();
+    let device = crate::mock_device::MockDevice::start(&session.runtime().join("pipewire-0"));
+    let device_id = device.device_id();
+    session.run(
+        "pw-cli",
+        &[
+            "create-node",
+            "adapter",
+            &format!(
+                "{{ factory.name=support.null-audio-sink node.name=bt_sink \
+                 node.description=Mock-Headset media.class=Audio/Sink \
+                 object.linger=true audio.position=[FL FR] \
+                 device.id={device_id} card.profile.device=0 }}"
+            ),
+        ],
+    );
+    wait_until("mock headset output listed", || {
+        session
+            .get::<Vec<(String, String)>>("Outputs")
+            .iter()
+            .any(|(name, _)| name == "bt_sink")
+    });
+    session.call("SetDefaultOutput", &("bt_sink",));
+    wait_until("mock headset chosen", || {
+        session.get::<String>("DefaultOutput") == "bt_sink"
+    });
+    wait_until("device profiles enumerated", || {
+        session.get::<Vec<(i32, String)>>("OutputProfiles")
+            == vec![
+                (1, "A2DP Sink".to_owned()),
+                (2, "Headset Head Unit".to_owned()),
+            ]
+    });
+    assert_eq!(session.get::<i32>("OutputProfile"), 1);
+    wait_until("route hardware volume reported instead of node 1.0", || {
+        close(session.volume(), 0.33)
+    });
+
+    session.call("SetVolume", &(0.5_f64,));
+    wait_until("route volume updated to 0.5", || {
+        close(session.volume(), 0.5)
+    });
+    let node_channels = session.channel_volumes("bt_sink");
+    assert!(
+        close(node_channels[0], 1.0) && close(node_channels[1], 1.0),
+        "route volume write must leave node Props untouched: {node_channels:?}"
+    );
+    assert!(
+        device
+            .route_writes()
+            .iter()
+            .any(|write| close(f64::from(write.channels[0]).cbrt(), 0.5) && write.save),
+        "expected saved route write at 0.5: {:?}",
+        device.route_writes()
+    );
+
+    // A second write past VOLUME_PACE (33 ms) but inside ROUTE_SAVE_DELAY (300 ms)
+    // is applied with save=false and must be flushed with save=true before switching profiles.
+    session.call("SetVolume", &(0.55_f64,));
+    thread::sleep(Duration::from_millis(45));
+    session.call("SetVolume", &(0.65_f64,));
+    wait_until("unsaved burst volume applied", || {
+        close(session.volume(), 0.65)
+    });
+    assert!(
+        device
+            .route_writes()
+            .iter()
+            .any(|write| close(f64::from(write.channels[0]).cbrt(), 0.65) && !write.save),
+        "expected unsaved burst route write at 0.65 before switch: {:?}",
+        device.route_writes()
+    );
+    session.call("SetOutputProfile", &(2_i32,));
+    wait_until("profile switched", || {
+        session.get::<i32>("OutputProfile") == 2
+    });
+    assert!(
+        device
+            .route_writes()
+            .iter()
+            .any(|write| close(f64::from(write.channels[0]).cbrt(), 0.65) && write.save),
+        "switching profile inside ROUTE_SAVE_DELAY must persist unsaved route volume: {:?}",
+        device.route_writes()
+    );
+    assert_eq!(device.profile_writes(), vec![2]);
+}
+
+#[test]
+fn level_meters_mark_streams_as_monitors() {
+    let session = Session::with_sound();
+    session.call("WatchLevels", &());
+    wait_until("both level meters present", || session.meters() == 2);
+    let meters: Vec<serde_json::Value> = session
+        .nodes()
+        .into_iter()
+        .filter(|(_, props)| props["node.name"] == "meridian-level")
+        .map(|(_, props)| props)
+        .collect();
+    assert_eq!(meters.len(), 2);
+    for props in &meters {
+        assert!(
+            props["stream.monitor"] == serde_json::json!(true)
+                || props["stream.monitor"] == serde_json::json!("true"),
+            "level meter must set stream.monitor=true: {props}"
+        );
+    }
+}
+
+#[test]
+fn bluez_internal_loopback_capture_is_hidden_from_recording_streams() {
+    let mut session = Session::with_sound();
+    let mut loopback = session.command("pw-loopback");
+    loopback.args([
+        "--capture-props",
+        "node.name=bluez_capture_internal.AA_BB_CC \
+         media.class=Stream/Input/Audio/Internal \
+         bluez5.loopback=true node.passive=true target.object=microphone",
+        "--playback-props",
+        "node.name=bluez_input.AA_BB_CC \
+         media.class=Audio/Source bluez5.loopback=true",
+    ]);
+    let child = loopback.spawn().expect("pw-loopback runs");
+    session.processes.push(Killed(child));
+
+    wait_until("bluez loopback capture linked to microphone", || {
+        let dump: Vec<serde_json::Value> =
+            serde_json::from_str(&session.run("pw-dump", &[])).unwrap();
+        let capture_id = dump.iter().find_map(|object| {
+            (object["type"] == "PipeWire:Interface:Node"
+                && object["info"]["props"]["node.name"] == "bluez_capture_internal.AA_BB_CC")
+                .then(|| object["id"].as_u64())
+                .flatten()
+        });
+        capture_id.is_some_and(|id| {
+            dump.iter().any(|object| {
+                object["type"] == "PipeWire:Interface:Link"
+                    && object["info"]["input-node-id"].as_u64() == Some(id)
+            })
+        })
+    });
+    thread::sleep(Duration::from_millis(250));
+
+    let recording: Streams = session.get("RecordingStreams");
+    assert!(
+        recording.is_empty(),
+        "WirePlumber Bluetooth internal capture must not leak into RecordingStreams: {recording:?}"
+    );
+    assert_eq!(
+        session.privacy::<Vec<String>>("Recording"),
+        Vec::<String>::new()
+    );
+
+    session.record("Recorder", "bluez_input.AA_BB_CC");
+    wait_until("real recorder reported on bluez loopback source", || {
+        session.privacy::<Vec<String>>("Recording") == ["Recorder"]
+            && session
+                .get::<Streams>("RecordingStreams")
+                .iter()
+                .any(|stream| stream.1 == "Recorder")
+    });
+}
+
+#[test]
+fn setting_zero_volume_immediately_after_mute_keeps_output_muted() {
+    let session = Session::with_sound();
+    for _ in 0..5 {
+        session.call("SetVolume", &(0.4_f64,));
+        wait_until("volume 0.4 unmuted", || {
+            close(session.volume(), 0.4) && !session.get::<bool>("Muted")
+        });
+        thread::sleep(Duration::from_millis(45));
+        session.call("SetMuted", &(true,));
+        session.call("SetVolume", &(0.0_f64,));
+        wait_until("volume 0.0 applied", || close(session.volume(), 0.0));
+        assert!(
+            session.get::<bool>("Muted"),
+            "SetVolume(0.0) immediately after SetMuted(true) must preserve mute"
+        );
+    }
+}
