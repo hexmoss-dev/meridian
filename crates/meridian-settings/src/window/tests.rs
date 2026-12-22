@@ -1,0 +1,643 @@
+use std::{fs, path::Path};
+
+use super::in_order;
+
+fn sources(folder: &Path, text: &mut String) {
+    for entry in fs::read_dir(folder).expect("the sources can be listed") {
+        let path = entry.expect("a source").path();
+        if path.is_dir() {
+            sources(&path, text);
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            text.push_str(&fs::read_to_string(&path).expect("a source can be read"));
+        }
+    }
+}
+
+#[test]
+fn the_search_knows_every_page_and_the_rows_on_it_are_there() {
+    let mut text = String::new();
+    sources(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut text,
+    );
+    for entry in in_order() {
+        let page = meridian_pages::page(entry.name)
+            .unwrap_or_else(|| panic!("{} is not searched", entry.name));
+        assert_eq!(page.title, entry.title, "{}", entry.name);
+        for row in page.rows {
+            for word in [row.title, row.key] {
+                assert!(
+                    text.contains(&format!("\"{word}\"")),
+                    "{} has no {word}",
+                    entry.name
+                );
+            }
+        }
+    }
+}
+
+fn test_settings(
+    sender: super::Sender<super::Message>,
+    availability: super::Availability,
+) -> super::Settings {
+    let mut settings = super::Settings::without_watchers(sender, None, availability);
+    settings.show(0);
+    settings
+}
+
+#[test]
+fn network_pages_share_one_network_manager_watcher() {
+    let mut app = meridian_toolkit::testing::AppDriver::new(|sender| {
+        test_settings(sender, super::Availability::all())
+    });
+    app.send(super::Message::Show("wifi".to_owned()));
+    let first = app.with(|settings| {
+        settings
+            .nm
+            .as_ref()
+            .map(std::rc::Rc::clone)
+            .expect("wifi page initializes shared Nm")
+    });
+    app.send(super::Message::Show("network".to_owned()));
+    app.send(super::Message::Show(super::mobile_network::NAME.to_owned()));
+    let after = app.with(|settings| {
+        settings
+            .nm
+            .as_ref()
+            .map(std::rc::Rc::clone)
+            .expect("shared Nm remains initialized")
+    });
+    assert!(std::rc::Rc::ptr_eq(&first, &after));
+    drop(after);
+    assert_eq!(
+        std::rc::Rc::strong_count(&first),
+        5,
+        "Settings + 3 network pages + test handle share one Nm"
+    );
+}
+
+#[test]
+fn needing_text_answer_is_disabled_when_empty_or_whitespace() {
+    let cancel = super::Reply::close("Cancel");
+    let submit = super::Reply::with_text("Save", meridian_toolkit::Answer::Suggested, |_| {
+        super::Message::Refresh
+    });
+    let plain = super::Asked::new("Name", "", vec![]);
+    let mut secret = super::Asked::new("Password", "", vec![]);
+    secret.secret = true;
+
+    assert!(!super::asked_has_text(&plain, None, ""));
+    assert!(!super::asked_has_text(&plain, Some("   "), ""));
+    assert!(super::asked_has_text(&plain, Some("ada"), ""));
+
+    assert!(!super::asked_has_text(&secret, Some("ignored"), ""));
+    assert!(!super::asked_has_text(&secret, Some("ignored"), "  "));
+    assert!(super::asked_has_text(&secret, None, "s3cr3t"));
+
+    assert!(super::asked_answer_enabled(&cancel, false));
+    assert!(!super::asked_answer_enabled(&submit, false));
+    assert!(super::asked_answer_enabled(&submit, true));
+}
+
+#[test]
+fn sidebar_pick_does_not_scroll_while_external_show_reveals_sidebar() {
+    use std::{cell::Cell, rc::Rc};
+
+    use meridian_toolkit::{App, Body, Context, Page, View, Widget, empty};
+
+    struct SidebarHarness {
+        settings: super::Settings,
+        scrolled: Rc<Cell<f32>>,
+    }
+
+    impl App for SidebarHarness {
+        type Message = super::Message;
+
+        fn update(&mut self, message: Self::Message) {
+            self.settings.update(message);
+        }
+
+        fn body(&self, _cx: &Context) -> Body<Self::Message> {
+            let scrolled = Rc::clone(&self.scrolled);
+            let list: View<super::Message> = self
+                .settings
+                .pages_list()
+                .on_scrolled(move |offset| {
+                    scrolled.set(offset);
+                    super::Message::Refresh
+                })
+                .key("pages")
+                .into();
+            Body::sidebar(list, Page::new(empty()))
+        }
+    }
+
+    let scrolled = Rc::new(Cell::new(0.0));
+    let scrolled_in_harness = Rc::clone(&scrolled);
+    let mut app =
+        meridian_toolkit::testing::AppDriver::with_size(800.0, 240.0, |sender| SidebarHarness {
+            settings: super::Settings {
+                pages: in_order().map(|_| None).collect(),
+                nm: None,
+                sender,
+                shown: 0,
+                ui: super::Ui::default(),
+                asked: None,
+                asked_secret: super::Secret::default(),
+                toast: None,
+                toasts: 0,
+                live_sliders: crate::config::LiveSliders::default(),
+                live_flush: None,
+                search: String::new(),
+                search_focused: false,
+                narrow: Cell::new(false),
+                narrow_sidebar_open: Cell::new(false),
+                availability: super::Availability::all(),
+            },
+            scrolled: scrolled_in_harness,
+        });
+
+    let about_at = in_order()
+        .position(|entry| entry.name == "about")
+        .expect("about page exists");
+
+    // Direct sidebar click switches pages without scrolling the sidebar.
+    app.resize(800.0, 0.0);
+    app.press_key(("sidebar", "about"));
+    app.resize(800.0, 240.0);
+    assert_eq!(app.with(|harness| harness.settings.shown), about_at);
+    assert!(
+        scrolled.get().abs() < f32::EPSILON,
+        "direct sidebar click scrolled sidebar to {}",
+        scrolled.get()
+    );
+
+    // External Show switches pages and reveals the active sidebar row.
+    app.resize(800.0, 0.0);
+    app.send(super::Message::Show("about".to_owned()));
+    app.resize(800.0, 240.0);
+    assert_eq!(app.with(|harness| harness.settings.shown), about_at);
+    assert!(
+        scrolled.get() > 0.0,
+        "external Message::Show did not scroll sidebar to about (offset {})",
+        scrolled.get()
+    );
+}
+
+#[test]
+fn unchanged_sound_levels_and_inactive_page_updates_skip_redraws() {
+    use meridian_toolkit::App;
+
+    let driver = meridian_toolkit::testing::AppDriver::new(|sender| super::Settings {
+        pages: in_order().map(|_| None).collect(),
+        nm: None,
+        sender,
+        shown: 0,
+        ui: super::Ui::default(),
+        asked: None,
+        asked_secret: super::Secret::default(),
+        toast: None,
+        toasts: 0,
+        live_sliders: crate::config::LiveSliders::default(),
+        live_flush: None,
+        search: String::new(),
+        search_focused: false,
+        narrow: std::cell::Cell::new(false),
+        narrow_sidebar_open: std::cell::Cell::new(false),
+        availability: super::Availability::all(),
+    });
+    let mut settings = super::Settings {
+        pages: in_order().map(|_| None).collect(),
+        nm: None,
+        sender: driver.sender(),
+        shown: 0,
+        ui: super::Ui::default(),
+        asked: None,
+        asked_secret: super::Secret::default(),
+        toast: None,
+        toasts: 0,
+        live_sliders: crate::config::LiveSliders::default(),
+        live_flush: None,
+        search: String::new(),
+        search_focused: false,
+        narrow: std::cell::Cell::new(false),
+        narrow_sidebar_open: std::cell::Cell::new(false),
+        availability: super::Availability::all(),
+    };
+
+    assert!(settings.update_changed(super::Message::Pick("sound".to_owned())));
+    assert!(
+        !settings.update_changed(super::Message::Sound(super::sound::Message::Levels(
+            0.0, 0.0
+        )))
+    );
+    assert!(
+        settings.update_changed(super::Message::Sound(super::sound::Message::Levels(
+            0.4, 0.0
+        )))
+    );
+    assert!(
+        !settings.update_changed(super::Message::Sound(super::sound::Message::Levels(
+            0.4, 0.0
+        )))
+    );
+    assert!(
+        settings.update_changed(super::Message::Sound(super::sound::Message::Levels(
+            0.0, 0.0
+        )))
+    );
+    assert!(
+        !settings.update_changed(super::Message::Sound(super::sound::Message::Levels(
+            0.0, 0.0
+        )))
+    );
+
+    // Background updates for inactive pages do not schedule a redraw.
+    assert!(
+        !settings.update_changed(super::Message::Power(super::power::Message::OnBattery(
+            true
+        )))
+    );
+    assert!(!settings.update_changed(super::Message::Power(super::power::Message::Battery(None))));
+    assert!(!settings.update_changed(super::Message::Bluetooth(
+        super::bluetooth::Message::CloseDetails
+    )));
+
+    assert!(settings.update_changed(super::Message::Pick("about".to_owned())));
+    assert!(
+        !settings.update_changed(super::Message::Sound(super::sound::Message::Levels(
+            0.75, 0.25
+        )))
+    );
+    assert!(!settings.update_changed(super::Message::Power(super::power::Message::Battery(None))));
+}
+
+#[test]
+fn sidebar_search_is_always_visible_filters_clears_and_reveals_results() {
+    let mut app = meridian_toolkit::testing::AppDriver::with_size(1200.0, 900.0, |sender| {
+        test_settings(sender, super::Availability::all())
+    });
+    assert!(!app.with(|settings| settings.search_focused));
+    assert!(app.shows("About"));
+
+    // Search field is mounted on initial open without pressing Ctrl+F.
+    app.type_into_key(super::SEARCH_FIELD, "density");
+    assert_eq!(app.with(|settings| settings.search.clone()), "density");
+    assert!(app.shows("Appearance"));
+    assert!(!app.shows("About"));
+
+    // Picking a matched row switches to its page.
+    app.press_key(("appearance", "density"));
+    let appearance_at = in_order()
+        .position(|entry| entry.name == "appearance")
+        .expect("appearance entry");
+    assert_eq!(app.with(|settings| settings.shown), appearance_at);
+
+    // Clicking the inline clear button resets search and restores all pages.
+    app.press_key("clear");
+    assert!(app.with(|settings| settings.search.is_empty()));
+    assert!(app.shows("About"));
+}
+
+#[test]
+fn keyboard_search_focuses_appends_and_clears_on_escape_respecting_modals() {
+    let mut app = meridian_toolkit::testing::AppDriver::with_size(1200.0, 900.0, |sender| {
+        test_settings(sender, super::Availability::all())
+    });
+
+    // Typing a printable character on a page appends to search and focuses the field.
+    app.shortcut("z");
+    assert!(app.with(|settings| settings.search == "z" && settings.search_focused));
+
+    // Escape while focused clears search cleanly.
+    app.shortcut("Escape");
+    assert!(app.with(|settings| settings.search.is_empty()));
+
+    // Ctrl+F focuses the always-visible sidebar search field.
+    let mut app = meridian_toolkit::testing::AppDriver::with_size(1200.0, 900.0, |sender| {
+        test_settings(sender, super::Availability::all())
+    });
+    app.shortcut("<Control>f");
+    assert!(app.with(|settings| settings.search_focused));
+    app.type_into_key(super::SEARCH_FIELD, "wifi");
+    assert!(app.shows("Wi-Fi"));
+    assert!(!app.shows("About"));
+
+    // Escape dismisses an open Asked modal before clearing non-empty search.
+    app.send(super::Message::Ask(std::rc::Rc::new(super::Asked::new(
+        "Confirm",
+        "Proceed?",
+        vec![super::Reply::close("Cancel")],
+    ))));
+    app.send(super::Message::Escape);
+    assert!(app.with(|settings| settings.asked.is_none() && settings.search == "wifi"));
+
+    // Escape with no dialog open clears non-empty search and restores the page list.
+    app.send(super::Message::Escape);
+    assert!(app.with(|settings| settings.search.is_empty()));
+    assert!(app.shows("About"));
+}
+
+#[test]
+fn narrow_search_opens_sidebar_drawer_focuses_field_and_clears_on_dismiss() {
+    let mut app = meridian_toolkit::testing::AppDriver::with_size(480.0, 600.0, |sender| {
+        test_settings(sender, super::Availability::all())
+    });
+    assert!(!app.with(|settings| settings.narrow_sidebar_open.get()));
+
+    app.shortcut("<Control>f");
+    assert!(app.with(|settings| settings.narrow_sidebar_open.get()));
+    assert!(
+        app.with(|settings| settings.search_focused),
+        "Ctrl+F in narrow mode must open the sidebar drawer and focus the search field"
+    );
+
+    // Clicking clear inside the narrow drawer clears text without dismissing the drawer.
+    app.type_into_key(super::SEARCH_FIELD, "appearance");
+    app.press_key("clear");
+    assert!(
+        app.with(|settings| { settings.narrow_sidebar_open.get() && settings.search.is_empty() })
+    );
+
+    // Closing the narrow drawer clears any active search query.
+    app.send(super::Message::Search("appearance".to_owned()));
+    app.send(super::Message::ToggleNarrowSidebar);
+    assert!(
+        app.with(|settings| { !settings.narrow_sidebar_open.get() && settings.search.is_empty() })
+    );
+
+    // Typing printable text re-opens the drawer, appends, and focuses the search field.
+    app.send(super::Message::TypedSearch("d".to_owned()));
+    assert!(app.with(|settings| {
+        settings.narrow_sidebar_open.get() && settings.search == "d" && settings.search_focused
+    }));
+}
+
+#[test]
+fn wide_search_does_not_leave_narrow_sidebar_open_after_resize() {
+    let mut app = meridian_toolkit::testing::AppDriver::with_size(1200.0, 900.0, |sender| {
+        test_settings(sender, super::Availability::all())
+    });
+    assert!(!app.with(|settings| settings.narrow.get()));
+    assert!(!app.with(|settings| settings.narrow_sidebar_open.get()));
+
+    app.shortcut("<Control>f");
+    assert!(app.with(|settings| settings.search_focused && !settings.narrow_sidebar_open.get()));
+
+    app.send(super::Message::Search("wifi".to_owned()));
+    app.send(super::Message::Escape);
+    assert!(app.with(|settings| settings.search.is_empty() && !settings.narrow_sidebar_open.get()));
+
+    app.resize(480.0, 600.0);
+    assert!(app.with(|settings| settings.narrow.get() && !settings.narrow_sidebar_open.get()));
+
+    // Opening the narrow sidebar then resizing wide resets narrow_sidebar_open.
+    app.shortcut("<Control>f");
+    assert!(app.with(|settings| settings.narrow_sidebar_open.get()));
+    app.resize(1200.0, 900.0);
+    assert!(app.with(|settings| !settings.narrow.get() && !settings.narrow_sidebar_open.get()));
+    app.resize(480.0, 600.0);
+    assert!(app.with(|settings| settings.narrow.get() && !settings.narrow_sidebar_open.get()));
+}
+
+#[test]
+fn unavailable_wifi_deep_link_does_not_instantiate_page_or_start_nm() {
+    let mut app = meridian_toolkit::testing::AppDriver::with_size(1200.0, 900.0, |sender| {
+        test_settings(sender, super::Availability::none())
+    });
+    app.send(super::Message::Show("wifi".to_owned()));
+
+    let wifi_at = in_order()
+        .position(|entry| entry.name == "wifi")
+        .expect("wifi entry");
+    assert!(app.shows("Wi-Fi Is Not Available"));
+    assert!(app.with(|settings| settings.nm.is_none()));
+    assert!(app.with(|settings| settings.pages[wifi_at].is_none()));
+
+    app.send(super::Message::Availability(super::Availability::all()));
+    assert!(app.with(|settings| settings.nm.is_some()));
+    assert!(app.with(|settings| settings.pages[wifi_at].is_some()));
+}
+
+#[test]
+fn uninstalled_optional_pages_hide_from_sidebar_and_search_and_show_empty_state_on_deep_link() {
+    let mut app = meridian_toolkit::testing::AppDriver::with_size(1200.0, 900.0, |sender| {
+        test_settings(sender, super::Availability::none())
+    });
+
+    // Optional pages are omitted from the sidebar when uninstalled.
+    assert!(!app.shows("Streaming"));
+    assert!(!app.shows("Bluetooth"));
+    assert!(!app.shows("Wi-Fi"));
+    assert!(app.shows("Displays"));
+
+    // Settings search also excludes uninstalled pages and their rows.
+    app.send(super::Message::StartSearch);
+    app.send(super::Message::Search("streaming".to_owned()));
+    assert!(app.shows("No Results"));
+    app.send(super::Message::Search("bluetooth".to_owned()));
+    assert!(app.shows("No Results"));
+    app.send(super::Message::Search("wifi".to_owned()));
+    assert!(app.shows("No Results"));
+    app.send(super::Message::Search(String::new()));
+
+    // Direct deep-link shows a localized empty state with zero interactive controls,
+    // and keeps the open entry visible in the sidebar (`wanted || place == self.shown`).
+    app.send(super::Message::Show("streaming".to_owned()));
+    assert!(app.shows("Streaming Is Not Installed"));
+    assert!(!app.shows("Allow Connections"));
+    assert!(!app.shows("Ask Here Each Time"));
+    assert!(!app.shows("Live Previews"));
+    assert!(app.with(|settings| {
+        let place = in_order()
+            .position(|entry| entry.name == "streaming")
+            .expect("streaming entry");
+        let entry = in_order().nth(place).expect("streaming entry");
+        settings.lists(entry, place)
+    }));
+
+    app.send(super::Message::Show("bluetooth".to_owned()));
+    assert!(app.shows("Bluetooth Is Not Available"));
+    app.send(super::Message::Show("wifi".to_owned()));
+    assert!(app.shows("Wi-Fi Is Not Available"));
+
+    // Becoming available restores sidebar visibility and normal search matches.
+    app.send(super::Message::Availability(super::Availability::all()));
+    app.send(super::Message::Pick("displays".to_owned()));
+    assert!(app.shows("Streaming"));
+    assert!(app.shows("Bluetooth"));
+    assert!(app.shows("Wi-Fi"));
+}
+
+#[test]
+fn initial_sidebar_matches_local_availability_without_post_open_shift() {
+    let local = super::Availability::local();
+    let initial_availability = std::rc::Rc::new(std::cell::Cell::new(None));
+    let initial_listed = std::rc::Rc::new(std::cell::Cell::new((false, false, false)));
+    let capture_availability = std::rc::Rc::clone(&initial_availability);
+    let capture_listed = std::rc::Rc::clone(&initial_listed);
+    let lists_by_name = |settings: &super::Settings, name: &str| {
+        let place = in_order()
+            .position(|entry| entry.name == name)
+            .expect("optional entry exists");
+        let entry = in_order().nth(place).expect("optional entry exists");
+        settings.lists(entry, place)
+    };
+    let mut app = meridian_toolkit::testing::AppDriver::with_size(1200.0, 900.0, |sender| {
+        let settings = super::Settings::new(sender, None);
+        capture_availability.set(Some(settings.availability));
+        capture_listed.set((
+            lists_by_name(&settings, "streaming"),
+            lists_by_name(&settings, "bluetooth"),
+            lists_by_name(&settings, "wifi"),
+        ));
+        settings
+    });
+    assert_eq!(
+        initial_availability.get(),
+        Some(local),
+        "Settings::new must seed availability synchronously before first frame"
+    );
+    assert_eq!(
+        initial_listed.get(),
+        (local.streaming, local.bluetooth, local.wifi),
+        "first-frame sidebar entries must match local availability before async probes settle"
+    );
+    let settled_texts = app.texts();
+    assert_eq!(app.shows("Streaming"), local.streaming);
+    assert_eq!(app.shows("Bluetooth"), local.bluetooth);
+    assert_eq!(app.shows("Wi-Fi"), local.wifi);
+
+    app.send(super::Message::Availability(local));
+    assert_eq!(
+        app.texts(),
+        settled_texts,
+        "sidebar labels must not shift when the matching availability probe arrives"
+    );
+}
+
+#[test]
+fn local_probe_populates_first_frame_sidebar_and_skips_redundant_redraw() {
+    use meridian_toolkit::App;
+
+    let full_probe = super::Probe {
+        stream_binary: true,
+        bluez_unit: true,
+        bluetooth_adapter: true,
+        nm_unit: true,
+        wireless_interface: true,
+        ..super::Probe::default()
+    };
+    let initial = std::rc::Rc::new(std::cell::Cell::new(None));
+    let capture = std::rc::Rc::clone(&initial);
+    let mut app = meridian_toolkit::testing::AppDriver::with_size(1200.0, 900.0, |sender| {
+        let settings = super::Settings::with_local_probe(sender, None, full_probe.clone());
+        capture.set(Some(settings.availability));
+        settings
+    });
+    assert_eq!(initial.get(), Some(super::Availability::all()));
+
+    let labels = app.texts();
+    let pos = |text: &str| {
+        labels
+            .iter()
+            .position(|shown| shown == text)
+            .unwrap_or_else(|| panic!("{text} missing from initial sidebar"))
+    };
+    assert!(pos("Displays") < pos("Wi-Fi"));
+    assert!(pos("Wi-Fi") < pos("Network"));
+    assert!(pos("Network") < pos("Bluetooth"));
+    assert!(pos("Bluetooth") < pos("Sound"));
+    assert!(pos("Streaming") < pos("Date & Time"));
+
+    // Deep-linking opens directly instead of flashing an unavailable empty state.
+    app.send(super::Message::Show("wifi".to_owned()));
+    assert!(!app.shows("Wi-Fi Is Not Available"));
+    let wifi_at = in_order()
+        .position(|entry| entry.name == "wifi")
+        .expect("wifi entry");
+    assert!(app.with(|settings| settings.pages[wifi_at].is_some()));
+
+    let mut direct = super::Settings::with_local_probe(app.sender(), None, full_probe);
+    assert!(!direct.update_changed(super::Message::Availability(super::Availability::all())));
+}
+
+#[test]
+fn partial_local_probe_hides_missing_pages_and_skips_matching_redraw() {
+    use meridian_toolkit::App;
+
+    let wired_probe = super::Probe {
+        stream_unit: true,
+        bluez_bus_activatable: true,
+        bluetooth_adapter: true,
+        nm_unit: true,
+        ..super::Probe::default()
+    };
+    let expected = super::Availability {
+        streaming: true,
+        bluetooth: true,
+        wifi: false,
+    };
+    let app = meridian_toolkit::testing::AppDriver::with_size(1200.0, 900.0, |sender| {
+        super::Settings::with_local_probe(sender, None, wired_probe.clone())
+    });
+    assert!(app.shows("Streaming"));
+    assert!(app.shows("Bluetooth"));
+    assert!(!app.shows("Wi-Fi"));
+
+    let mut direct = super::Settings::with_local_probe(app.sender(), None, wired_probe);
+    assert_eq!(direct.availability, expected);
+    assert!(!direct.update_changed(super::Message::Availability(expected)));
+}
+
+#[test]
+fn sliding_deduplicates_identical_values_and_live_slide_paces_commits() {
+    use std::{cell::RefCell, rc::Rc};
+
+    use meridian_toolkit::App;
+
+    let app = meridian_toolkit::testing::AppDriver::with_size(1200.0, 900.0, |sender| {
+        super::Settings::new(sender, None)
+    });
+    let mut settings = super::Settings::new(app.sender(), None);
+
+    assert!(settings.update_changed(super::Message::Sliding("speed", Some(1.25))));
+    assert!(!settings.update_changed(super::Message::Sliding("speed", Some(1.25))));
+    assert!(settings.update_changed(super::Message::Sliding("speed", Some(1.5))));
+    assert!(settings.update_changed(super::Message::Sliding("speed", None)));
+    assert!(!settings.update_changed(super::Message::Sliding("speed", None)));
+
+    let committed: Rc<RefCell<Vec<f64>>> = Rc::default();
+    let log = Rc::clone(&committed);
+    let commit: Rc<dyn Fn(f64)> = Rc::new(move |value| log.borrow_mut().push(value));
+
+    assert!(settings.update_changed(super::Message::LiveSlide {
+        key: "glass-clarity",
+        share: 0.2,
+        value: 0.2,
+        held: true,
+        commit: Rc::clone(&commit),
+    }));
+    assert_eq!(*committed.borrow(), vec![0.2]);
+
+    // Duplicate held tick skips both view rebuild and commit.
+    assert!(!settings.update_changed(super::Message::LiveSlide {
+        key: "glass-clarity",
+        share: 0.2,
+        value: 0.2,
+        held: true,
+        commit: Rc::clone(&commit),
+    }));
+    assert_eq!(*committed.borrow(), vec![0.2]);
+
+    // Release at a new value clears sliding state and flushes immediately.
+    assert!(settings.update_changed(super::Message::LiveSlide {
+        key: "glass-clarity",
+        share: 0.8,
+        value: 0.8,
+        held: false,
+        commit,
+    }));
+    assert_eq!(settings.ui.sliding("glass-clarity"), None);
+    assert_eq!(*committed.borrow(), vec![0.2, 0.8]);
+}
