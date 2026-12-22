@@ -92,13 +92,25 @@ impl Access {
         call::<()>(&session, BUS, BUS_PATH, PROPERTIES, "Set", &enabled)
             .expect("the accessibility bus turned on");
         let bus = connect_with_timeout(&address.expect("waited for"));
+        let has_registry = call::<bool>(
+            &bus,
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "NameHasOwner",
+            &(REGISTRY,),
+        ) == Some(true);
+        assert!(
+            has_registry,
+            "{REGISTRY} has no owner on the accessibility bus"
+        );
         Self { bus }
     }
 
     /// The views of the app called `application` with a place in its window.
     pub fn views(&self, application: &str) -> Vec<View> {
         let mut found = Vec::new();
-        for (name, path) in self.children(REGISTRY, ROOT) {
+        for (name, path) in self.registry_children() {
             if self.name(&name, &path).as_deref() == Some(application) {
                 for (name, path) in self.children(&name, &path) {
                     self.walk(&name, &path, &mut found);
@@ -223,6 +235,22 @@ impl Access {
         String::try_from(name).ok()
     }
 
+    fn registry_children(&self) -> Vec<(String, String)> {
+        let children: Vec<(String, OwnedObjectPath)> = self
+            .bus
+            .call_method(Some(REGISTRY), ROOT, Some(ACCESSIBLE), "GetChildren", &())
+            .unwrap_or_else(|error| {
+                panic!("{REGISTRY} at {ROOT} did not answer GetChildren: {error}")
+            })
+            .body()
+            .deserialize()
+            .expect("valid GetChildren reply from accessibility registry");
+        children
+            .into_iter()
+            .map(|(name, path)| (name, path.as_str().to_owned()))
+            .collect()
+    }
+
     fn children(&self, bus_name: &str, path: &str) -> Vec<(String, String)> {
         let children: Vec<(String, OwnedObjectPath)> =
             call(&self.bus, bus_name, path, ACCESSIBLE, "GetChildren", &()).unwrap_or_default();
@@ -254,4 +282,36 @@ fn call<R: DeserializeOwned + Type>(
         .body()
         .deserialize()
         .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Reply, Service, value};
+
+    #[test]
+    #[should_panic(expected = "org.a11y.atspi.Registry has no owner on the accessibility bus")]
+    fn connect_fails_fast_when_registry_has_no_owner() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let session_bus = Bus::start(&dir.path().join("session"));
+        let a11y_bus = Bus::start_typed(&dir.path().join("a11y"), "accessibility");
+        let address = a11y_bus.address().to_owned();
+        let _service = Service::builder(BUS)
+            .object(
+                BUS_PATH,
+                "<node><interface name='org.a11y.Bus'>\
+                 <method name='GetAddress'><arg type='s' direction='out'/></method>\
+                 </interface></node>",
+                move |_| Ok(Reply::with((address.clone(),))),
+            )
+            .properties(
+                BUS_PATH,
+                "<node><interface name='org.a11y.Status'>\
+                 <property name='IsEnabled' type='b' access='readwrite'/>\
+                 </interface></node>",
+                [("IsEnabled", value(false))],
+            )
+            .start(session_bus.address());
+        let _access = Access::connect(&session_bus);
+    }
 }

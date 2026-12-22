@@ -35,31 +35,9 @@ fn the_app_read() {
     running.run().unwrap();
 }
 
-struct BusLauncher(meridian_testing::Client);
-
-impl Drop for BusLauncher {
-    fn drop(&mut self) {
-        let pid = rustix::process::Pid::from_raw(self.0.id().cast_signed());
-        if let Some(pid) = pid {
-            let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
-        }
-        let _ = self.0.wait();
-    }
-}
-
-fn bus_launcher() -> String {
-    let service = std::fs::read_to_string("/usr/share/dbus-1/services/org.a11y.Bus.service")
-        .expect("at-spi2-core installed");
-    service
-        .lines()
-        .find_map(|line| line.strip_prefix("Exec="))
-        .expect("the program it runs")
-        .to_owned()
-}
-
 #[test]
 fn the_views_of_an_app_are_listed_and_one_is_activated_by_name() {
-    let session = Session::start();
+    let session = Session::builder().accessible().start();
     let meridian = |words: &[&str]| -> Output {
         session
             .command(env!("CARGO_BIN_EXE_meridian"))
@@ -67,10 +45,6 @@ fn the_views_of_an_app_are_listed_and_one_is_activated_by_name() {
             .output()
             .unwrap()
     };
-    let _bus = BusLauncher(session.program(session.command(bus_launcher())));
-    wait_until("the accessibility bus", || {
-        meridian(&["test", "ui"]).status.success()
-    });
 
     let mut app = session.command(std::env::current_exe().unwrap());
     app.args([

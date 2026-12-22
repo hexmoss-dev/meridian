@@ -470,7 +470,9 @@ fn dispatch_properties(
                 .map_err(|err| invalid_args(&err))?;
             let object = find_interface(objects, path, &iface)?;
             let recorded_val = clone_value(&val);
-            object.properties.set(&prop, val);
+            if object.properties.get(&prop).as_ref() != Some(&val) {
+                object.properties.set(&prop, val);
+            }
             let synthetic = Message::method_call(path, "Set")
                 .and_then(|builder| builder.build(&(prop.as_str(), &recorded_val)))
                 .expect("synthetic Set call");
@@ -824,5 +826,50 @@ mod tests {
         assert!(bus.has_owner(&cloned_conn, NAME));
         drop(service);
         assert!(cloned_conn.is_closed());
+    }
+
+    #[test]
+    fn setting_unchanged_property_skips_properties_changed() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let bus = Bus::start(directory.path());
+        let service = Service::builder(NAME)
+            .properties(PATH, XML, [("Shown", value(false))])
+            .start(bus.address());
+        let client = bus.connect();
+
+        let rule = zbus::MatchRule::builder()
+            .msg_type(message::Type::Signal)
+            .interface(PROPERTIES)
+            .expect("iface")
+            .member("PropertiesChanged")
+            .expect("member")
+            .build();
+        let mut signals = MessageIterator::for_match_rule(rule, &client, None).expect("rule");
+
+        for val in [true, true, false] {
+            client
+                .call_method(
+                    Some(NAME),
+                    PATH,
+                    Some(PROPERTIES),
+                    "Set",
+                    &(NAME, "Shown", Value::from(val)),
+                )
+                .expect("Set Shown");
+        }
+        assert_eq!(service.calls_to("Set").len(), 3);
+
+        let first = signals.next().expect("first signal").expect("valid signal");
+        let (_, changed, _): (String, HashMap<String, OwnedValue>, Vec<String>) =
+            first.body().deserialize().expect("first body");
+        assert_eq!(changed.get("Shown"), Some(&value(true)));
+
+        let second = signals
+            .next()
+            .expect("second signal")
+            .expect("valid signal");
+        let (_, changed, _): (String, HashMap<String, OwnedValue>, Vec<String>) =
+            second.body().deserialize().expect("second body");
+        assert_eq!(changed.get("Shown"), Some(&value(false)));
     }
 }
