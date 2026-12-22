@@ -719,11 +719,59 @@ fn stop_following(number: u64) {
     }
 }
 
-type FlushJob = Box<dyn FnOnce(&meridian_config::Writer)>;
+type GroupChange<G> = Box<dyn FnOnce(&mut G) + Send>;
+
+trait PendingFlush {
+    fn as_any_mut(&mut self) -> &mut dyn Any;
+    fn flush(
+        self: Box<Self>,
+        writer: &meridian_config::Writer,
+        made: async_channel::Sender<(&'static str, Option<String>)>,
+    );
+}
+
+struct PendingBatch<G: meridian_config::Group + Send> {
+    store: meridian_config::Store,
+    changes: Vec<GroupChange<G>>,
+}
+
+impl<G: meridian_config::Group + Send> PendingFlush for PendingBatch<G> {
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+
+    fn flush(
+        self: Box<Self>,
+        writer: &meridian_config::Writer,
+        made: async_channel::Sender<(&'static str, Option<String>)>,
+    ) {
+        let Self { store, changes } = *self;
+        writer.update(
+            store,
+            move |disk: &mut G| {
+                for change in changes {
+                    change(disk);
+                }
+            },
+            move |written: Result<G, _>| report_write(&made, G::NAME, written),
+        );
+    }
+}
+
+fn report_write<G>(
+    made: &async_channel::Sender<(&'static str, Option<String>)>,
+    name: &'static str,
+    written: Result<G, meridian_config::Error>,
+) {
+    let error = written.err().map(|error| error.to_string());
+    if let Err(async_channel::SendError((_, Some(error)))) = made.send_blocking((name, error)) {
+        tracing::warn!("{name} was not changed: {error}");
+    }
+}
 
 struct PendingGroup {
     value: Rc<dyn Any>,
-    next: Option<FlushJob>,
+    next: Option<Box<dyn PendingFlush>>,
 }
 
 type PendingGroups = HashMap<&'static str, PendingGroup>;
@@ -732,7 +780,7 @@ type PendingGroups = HashMap<&'static str, PendingGroup>;
 /// group so at most one write per group is in flight while keeping the latest
 /// pending value until the final write completes on disk.
 pub struct SettingsWriter {
-    writer: Rc<meridian_config::Writer>,
+    writer: Rc<RefCell<Option<meridian_config::Writer>>>,
     made: async_channel::Sender<(&'static str, Option<String>)>,
     pending: Rc<RefCell<PendingGroups>>,
 }
@@ -745,13 +793,17 @@ impl SettingsWriter {
     /// # Errors
     /// Returns an error if the writer thread cannot be spawned.
     pub fn start(on_done: impl Fn(&'static str, bool) + 'static) -> io::Result<Self> {
-        let writer = Rc::new(meridian_config::Writer::start()?);
+        let writer = Rc::new(RefCell::new(Some(meridian_config::Writer::start()?)));
         let (made, heard) = async_channel::unbounded::<(&'static str, Option<String>)>();
         let pending: Rc<RefCell<PendingGroups>> = Rc::default();
         let tracked = Rc::clone(&pending);
         let flush_writer = Rc::clone(&writer);
+        let flush_made = made.clone();
         spawn(async move {
             while let Ok((name, failed)) = heard.recv().await {
+                if flush_writer.borrow().is_none() {
+                    break;
+                }
                 if let Some(error) = failed {
                     tracing::warn!("{name} was not changed: {error}");
                 }
@@ -767,8 +819,10 @@ impl SettingsWriter {
                     }
                 };
                 let last = next.is_none();
-                if let Some(job) = next {
-                    job(&flush_writer);
+                if let Some(batch) = next
+                    && let Some(writer) = flush_writer.borrow().as_ref()
+                {
+                    batch.flush(writer, flush_made.clone());
                 }
                 on_done(name, last);
             }
@@ -811,22 +865,23 @@ impl SettingsWriter {
         if now == *current {
             return None;
         }
-        let made = self.made.clone();
         let queued = {
             let mut pending = self.pending.borrow_mut();
             if let Some(group) = pending.get_mut(G::NAME) {
                 group.value = Rc::new(now.clone());
-                let latest = now.clone();
-                group.next = Some(Box::new(move |writer| {
-                    writer.update(
+                if let Some(batch) = group
+                    .next
+                    .as_mut()
+                    .and_then(|next| next.as_any_mut().downcast_mut::<PendingBatch<G>>())
+                {
+                    batch.store = store;
+                    batch.changes.push(Box::new(change));
+                } else {
+                    group.next = Some(Box::new(PendingBatch {
                         store,
-                        move |disk: &mut G| *disk = latest,
-                        move |written: Result<G, _>| {
-                            let _ =
-                                made.send_blocking((G::NAME, written.err().map(|e| e.to_string())));
-                        },
-                    );
-                }));
+                        changes: vec![Box::new(change)],
+                    }));
+                }
                 None
             } else {
                 pending.insert(
@@ -836,17 +891,36 @@ impl SettingsWriter {
                         next: None,
                     },
                 );
-                Some((store, made))
+                Some((store, change))
             }
         };
-        if let Some((store, made)) = queued {
-            self.writer
-                .update(store, change, move |written: Result<G, _>| {
-                    let _ =
-                        made.send_blocking((G::NAME, written.err().map(|error| error.to_string())));
-                });
+        if let Some((store, change)) = queued
+            && let Some(writer) = self.writer.borrow().as_ref()
+        {
+            let made = self.made.clone();
+            writer.update(store, change, move |written: Result<G, _>| {
+                report_write(&made, G::NAME, written);
+            });
         }
         Some(now)
+    }
+}
+
+impl Drop for SettingsWriter {
+    fn drop(&mut self) {
+        let pending: Vec<Box<dyn PendingFlush>> = self
+            .pending
+            .borrow_mut()
+            .drain()
+            .filter_map(|(_, group)| group.next)
+            .collect();
+        let writer = self.writer.borrow_mut().take();
+        self.made.close();
+        if let Some(writer) = writer {
+            for batch in pending {
+                batch.flush(&writer, self.made.clone());
+            }
+        }
     }
 }
 
@@ -1163,6 +1237,67 @@ mod tests {
         assert_eq!(
             store.get::<Windows>().edge_tiling,
             windows_after.edge_tiling
+        );
+    }
+
+    #[test]
+    fn settings_writer_drop_flushes_coalesced_updates_before_returning() {
+        use meridian_config::{Store, groups::Dock};
+        let root = tempfile::tempdir().expect("a temporary folder");
+        let store = Store::at(root.path());
+        let _running = Loop::new().expect("a loop");
+        let writer = SettingsWriter::start(|_, _| {}).expect("settings writer starts");
+        let initial: Dock = store.get();
+        let first = writer
+            .change(store.clone(), &initial, |dock| dock.icon_size = 52)
+            .expect("first change queued");
+        let second = writer
+            .change(store.clone(), &first, |dock| dock.icon_size = 60)
+            .expect("second change coalesced");
+        let _third = writer
+            .change(store.clone(), &second, |dock| dock.magnification = true)
+            .expect("third change coalesced");
+        drop(writer);
+        let saved: Dock = store.get();
+        assert_eq!(saved.icon_size, 60);
+        assert!(saved.magnification);
+    }
+
+    #[test]
+    fn settings_writer_coalescing_preserves_concurrent_sibling_key_edits() {
+        use meridian_config::{Group, Store, groups::Dock};
+        let root = tempfile::tempdir().expect("a temporary folder");
+        let store = Store::at(root.path());
+        let mut running = Loop::new().expect("a loop");
+        let writer = SettingsWriter::start(|_, _| {}).expect("settings writer starts");
+        let initial: Dock = store.get();
+        assert!(!initial.magnification);
+        let first = writer
+            .change(store.clone(), &initial, |dock| dock.icon_size = 52)
+            .expect("first change queued");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while store.get::<Dock>().icon_size != 52 {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for first write"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        store
+            .update::<Dock>(|dock| dock.magnification = true)
+            .expect("external sibling edit written");
+        let second = writer
+            .change(store.clone(), &first, |dock| dock.icon_size = 60)
+            .expect("second change coalesced");
+        let _third = writer
+            .change(store.clone(), &second, |dock| dock.icon_size = 64)
+            .expect("third change coalesced");
+        running.turn_until(|| !writer.is_pending(Dock::NAME));
+        let saved: Dock = store.get();
+        assert_eq!(saved.icon_size, 64);
+        assert!(
+            saved.magnification,
+            "coalesced write overwrote concurrent external edit to sibling key"
         );
     }
 
