@@ -34,7 +34,7 @@ brings in the everyday widgets, traits, `column()`, and the `col![]` macro
 `std::column!`). An app that keeps preferences or files of its own adds `serde`
 for its preferences' types, as the Notes app does later in the book.
 
-Five Cargo features control optional dependency boundaries:
+Seven Cargo features control optional dependency boundaries:
 
 - `own-drawing` (enabled by default): builds the Vulkan canvas renderer
   (`meridian_toolkit::vulkan`) used when an app runs sandboxed or on another
@@ -49,6 +49,11 @@ Five Cargo features control optional dependency boundaries:
   (`meridian_toolkit::camera`), and realtime video codecs
   (`video::LiveVideoEncoder`, `video::LiveVideoDecoder`) backed by
   `meridian-media` and PipeWire.
+- `streaming` (opt-in, implies `video`): enables HTTP(S) range MP4/MKV and
+  unencrypted HLS (`.m3u8`) playback, remote subtitle fetching, mirror
+  failover, and quality switching while staying strictly `MIT OR Apache-2.0`.
+- `symphonia` (opt-in): adds software audio decoding for MP3, FLAC, ALAC,
+  Vorbis, PCM, and additional container codecs (`MPL-2.0` dependency).
 - `testing` (opt-in, for `[dev-dependencies]`): exposes
   `meridian_toolkit::testing` (`AppDriver` and `Driver`) for headless tests
   without a compositor or GPU.

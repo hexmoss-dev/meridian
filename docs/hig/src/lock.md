@@ -30,8 +30,8 @@ goes back to the password.
 ## Menus and keys
 
 The power and layout menus show at once and fade away, as every menu does.
-The lock's power menu has Suspend alone; restarting and powering off are
-for the login screen.
+The lock's power menu has Sleep alone; Restart and Power Off are for the login
+screen.
 
 Escape on the lock turns the displays off until the next input. With a menu
 open it closes the menu, and with text typed the first Escape clears it. Two

@@ -1,9 +1,9 @@
 # The floating look
 
-An app's window has no bars across it. The content fills the window from edge
-to edge, and the controls sit on separate raised pieces that float over it:
-a capsule of actions at the top, tabs on a pill or a search field at the
-bottom, a back button in a corner.
+At the top of a page, an app's window has no top or bottom bar across its
+content. The content fills its pane from edge to edge, and the controls sit on
+separate raised pieces that float over it: a capsule of actions at the top,
+tabs on a pill or a search field at the bottom, a back button in a corner.
 
 ## A page
 

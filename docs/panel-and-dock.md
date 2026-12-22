@@ -11,7 +11,8 @@ once, each with settings of its own, such as a second clock for another city.
 Settings > Panel has these looks; Floating Bar is the one a panel starts
 with:
 
-- Full Bar follows the light or dark style, edge to edge.
+- Full Bar sits flush along the top screen edge, edge to edge, following the
+  light or dark style and using shell glass when Glass is enabled.
 - Solid is one color, black to begin with, picked with the color button
   shown while Solid is chosen; its text is white or black, whichever reads.
   It is the one style that never takes glass.

@@ -11,8 +11,9 @@ keyboard as well.
 
 The panel takes one of these looks, Floating Bar unless another is chosen:
 
-- Bar: a bar across the display in the window color of the light
-  or dark style.
+- Full Bar: a flush bar across the full width of the display, on shell glass
+  while Glass is on and in the window color of the light or dark style with a
+  1 px bottom hairline while Glass is off.
 - Solid: a bar in one color of its own, black to begin with, its text
   white or black by contrast. Solid is never glass.
 - Floating Bar: a bar that floats clear of the display's edges.
@@ -28,7 +29,7 @@ The panel takes one of these looks, Floating Bar unless another is chosen:
 Whatever its look, a press on the panel where no applet is opens the
 Control Center.
 
-Bar, Floating Bar, Floating Islands and Attached are glass while glass
+Full Bar, Floating Bar, Floating Islands and Attached are glass while Glass
 is on, and the window color of the style in use while it is off.
 
 ## Size

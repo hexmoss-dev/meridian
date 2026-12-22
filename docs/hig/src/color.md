@@ -55,16 +55,14 @@ against the window's edge with a 1 px inner divider, using subdued
 window-backed glass when App Glass is on and staying solid when App Glass is
 off; sliding over a narrow window as a drawer, it uses frosted App Glass when
 enabled.
-The grays carry a trace of the accent's hue, so they lean its way.
-
-These surfaces are tinted with the accent by default at 50% strength
+By default, these grays carry a trace of the accent's hue at 50% strength
 (configurable or turned off in Settings, apart from the glass's own tint) using
-perceptual Oklab toning at fixed per-tier lightness: the window's ground, the
-sidebar, raised parts, and overlays carry balanced chroma while cards stay
+perceptual Oklab toning with calibrated per-tier lightness: the window's ground,
+the sidebar, raised parts, and overlays carry balanced chroma while cards stay
 crisp in the light style and elevation steps stay uniform across accents in the
-dark style. Turning surface tint off yields clean neutral grays, while text and
-hairlines always keep their colors. An app names its surfaces by their part and
-gets the tint with them.
+dark style. Turning surface tint off yields cool-neutral graphite grays, while
+text and hairlines always keep their colors. An app names its surfaces by their
+part and gets the tint with them.
 
 A hairline, between groups and round an overlay, is
 {{#include values.txt:line}} of the text's color.

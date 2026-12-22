@@ -3,9 +3,10 @@
 ## Content first
 
 What a person came for, their messages, contacts, files or the page they are
-reading, takes the whole window. The toolbar over it has no ground of its own:
-the few controls the page needs float over the content as pills, and the
-content scrolls on under them.
+reading, takes the whole window. The toolbar over it has no ground of its own
+while a page sits at its top: the few controls the page needs float over the
+content as pills, and a calm docked top band frames them once the page scrolls
+underneath.
 
 ## One app at every size
 

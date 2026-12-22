@@ -143,9 +143,8 @@ it, the sidebar is laid out as:
 ## Putting sidebars away
 
 A sidebar comes and goes by sliding and fading, never by showing or vanishing
-at once. Put away, it slides off the window's edge it stands at, as far as
-it is wide and the room round it, fading out as it goes; brought back, it
-slides in from that edge, fading in. Where it stood beside the page, the
+at once. Put away, it slides off the window's edge it stands at, as far as it is wide,
+fading out as it goes; brought back, it slides in from that edge, fading in. Where it stood beside the page, the
 page widens into its room, or narrows to give it room, as it moves. Both go
 on {{#include values.txt:sidebar-slide}}.
 

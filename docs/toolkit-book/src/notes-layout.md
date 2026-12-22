@@ -1,7 +1,8 @@
 # Notes: sidebar and layout
 
-`Body::sidebar` places a docked sidebar beside a scrolled page (or a floating
-drawer on narrow windows). This chapter starts a Notes app using that layout.
+`Body::sidebar` places a docked sidebar beside a scrolled page (or a
+slide-over drawer on narrow windows). This chapter starts a Notes app using
+that layout.
 
 <img src="images/notes-1-light.png" alt="Notes window with sidebar and editor in light style" width="49%">
 <img src="images/notes-1-dark.png" alt="Notes window in dark style" width="49%">
