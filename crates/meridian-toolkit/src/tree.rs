@@ -6,7 +6,7 @@ mod scrolled;
 mod side_panel;
 mod update;
 
-#[cfg(test)]
+#[cfg(any(test, all(feature = "testing", feature = "own-drawing")))]
 pub(crate) use self::side_panel::SIDEBAR_SHRINK_DEADBAND;
 pub(crate) use self::side_panel::SidePanel;
 

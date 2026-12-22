@@ -23,9 +23,9 @@ cargo run -p meridian-toolkit-book --bin guide-windows
   capsules that stay seamless at the top of a page (and float over un-scrolled
   `Page::under_toolbar()` content) and sit over a full-width docked scrolled
   header band with a 1 px bottom hairline once the page scrolls.
-- Bottom controls (`Page::bottom_bar`, `Page::action_pill`, and narrow view
-  switchers) always float without a docked bottom panel while scrolled content
-  flows full-bleed behind them.
+- Bottom controls (`Page::bottom_bar`, `Page::action_pill`, and relocated view
+  switchers or toolbar capsules) float without a docked bottom panel while
+  scrolled content flows full-bleed behind them.
 - Attach `Body::sidebar_search(...)` on a `Body::sidebar` or `Body::list` window
   to pin an always-visible glass search pill at the top of the panel while
   sidebar items scroll underneath with a soft top fade.

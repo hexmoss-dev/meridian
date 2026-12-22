@@ -7,16 +7,26 @@ scale 2.5 as it is to the pointer on a desktop at scale 1.
 ## Narrow and wide
 
 A window narrower than {{#include values.txt:split-width}} is laid out as a
-phone: one page at a time, a list's page pushed over the list. From that
-width on, the list or the sidebar stands beside the page as a panel at the
-window's side. The panel takes a share of the window's width within bounds,
-wider for a list than for a sidebar:
+phone: one page at a time, a list's page pushed over the list, and a sidebar
+opening as a fixed-width modal drawer over the page. From that width on, the
+list or the sidebar stands beside the page as a docked panel at the window's
+side:
 
 {{#include values.txt:panel-widths}}
 
+A list panel takes its proportional share of the window width within its bounds.
+A navigation sidebar fits its content between its minimum width and its window
+cap (the share and bounds above) using expansion-only sizing: it settles on
+startup and environment changes, stays steady on dynamic additions while the
+window width is stationary, grows 1:1 with user widening, and springs back on
+dynamic removals that drop needed width past
+{{#include values.txt:sidebar-shrink-deadband}}. Sidebars with live telemetry
+can opt into proportional sizing.
+
 A page keeps at least {{#include values.txt:page-least}} beside an info
-sidebar at the window's other end; narrower, the info sidebar slides modally
-over the page flush to that edge.
+sidebar at the window's other end, checked conservatively against the sidebar's
+window cap; narrower, the info sidebar slides modally over the page flush to
+that edge.
 
 ## A page's column
 
@@ -76,14 +86,22 @@ buttons, a switch track round its thumb.
 ## The toolbar
 
 The toolbar over a page is {{#include values.txt:toolbar}} tall at the default
-corner size, growing and shrinking with the configured corner inset so its
-pills align with the side panel at every corner size. Its pills are
-{{#include values.txt:capsule}} tall, {{#include values.txt:toolbar-sides}} in
-from the window's edges at the default corner size, and
-{{#include values.txt:toolbar-spacing}} apart. A capsule, on the toolbar or
-elsewhere, keeps {{#include values.txt:capsule-room}} round its small buttons
-and between them, so a button lit under the pointer stays clear of a chosen
-one beside it.
+corner size, growing and shrinking with the configured corner inset and density
+tier so its pills align with the side panel at every corner size. Its pills are
+{{#include values.txt:capsule}} tall at default density,
+{{#include values.txt:toolbar-sides}} in from the window's edges at the default
+corner size, and {{#include values.txt:toolbar-spacing}} apart. Both
+{{#include values.txt:toolbar-spacing}} between pills and
+{{#include values.txt:capsule-room}} inside a capsule around and between its
+small buttons stay fixed across all three density tiers, so a button lit under
+the pointer stays clear of a chosen one beside it and adjacent capsules stay
+separated. Every toolbar pill stays at least as wide as its height and clips its
+interior. When horizontal room runs out at any window width, overflowable
+actions move into the window menu first, followed by fit-driven bottom
+relocation of view switchers and any remaining non-menu popovers or excess
+secondary leading controls, requiring
+{{#include values.txt:toolbar-relocation-hysteresis}} of extra space before a
+relocated control returns to the top.
 
 ## Touch
 

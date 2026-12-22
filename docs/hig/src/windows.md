@@ -45,23 +45,48 @@ A plain button on a capsule is a flat round icon, small; a suggested or
 destructive one keeps its fill. The toolbar can hold a view switcher in its
 middle, in the title's place.
 
-As the window narrows, the toolbar gives way in a set order instead of
-squeezing its pills together. The title or path in the middle keeps its
-own width, or {{#include values.txt:toolbar-middle-least}} where that is
-less, while anything can still leave the toolbar, and stays
-{{#include values.txt:toolbar-spacing}} clear of the pills beside it. The
-page's actions leave first, the last of them first, and each is then an
-item of the window menu named as its button is. The window menu's button
-and the window's own buttons never leave. Once nothing more can, the middle narrows past that width: a
-title is cut short, a view switcher moves to a floating bottom bar
-{{#include values.txt:bottom-bar-inset}} above the window's bottom so its tab
-labels stay whole (showing the page's title in the top toolbar when one is
-set), and a path gives way as described under
-[Views and tabs](#views-and-tabs). A view switcher in the toolbar's middle
-also moves to that floating bottom bar whenever the window is narrower than
-{{#include values.txt:split-width}}, returning to the top toolbar once the
-window is wide and has room. No pill is ever narrower than it is tall, as a
-pill holding one button is.
+As top toolbar space runs short at any window width, the toolbar sheds controls
+in a fixed order so capsules stay clear of each other. Every capsule keeps
+{{#include values.txt:capsule-room}} inside its ends and
+{{#include values.txt:toolbar-spacing}} from neighboring capsules across all
+three density tiers, stays at least as wide as {{#include values.txt:capsule}},
+and clips its interior so labels or badges stay inside their pill. The title or
+path in the middle keeps its natural width, or
+{{#include values.txt:toolbar-middle-least}} where that is less, while actions
+can still leave the toolbar:
+
+1. Overflowable page actions leave the trailing capsule first, from last to
+   first, and appear at the top of the window menu in their toolbar order.
+   Menu-backed dropdowns and choice pickers convert into submenus inside the
+   window menu so every choice stays reachable there.
+2. Once overflowable actions have moved into the window menu, a view switcher
+   in the toolbar's middle relocates to a floating bottom bar
+   {{#include values.txt:bottom-bar-inset}} above the window's bottom whenever
+   the remaining top space cannot hold it, revealing the page's title in the
+   top toolbar when one is set. Relocation depends on available toolbar width
+   at every window size: a compact switcher stays at the top on narrow windows
+   when it fits, and a wide switcher moves to the bottom on wider windows when
+   the toolbar is crowded.
+3. If top space still runs out after overflowable actions and the view switcher
+   have moved, actions backed by custom popovers and excess secondary leading
+   controls relocate to the floating bottom bar as well, wrapping into stacked
+   floating rows when needed.
+
+The window's own buttons, the window menu button, the sidebar toggle, and the
+back button stay in the top toolbar. A relocated control returns to the top
+toolbar once the space between non-overflowable top controls exceeds what it
+needs by {{#include values.txt:toolbar-relocation-hysteresis}}, preventing
+back-and-forth flicker during resize and keeping returning actions from trapping
+a view switcher at the bottom. Controls returning to the top toolbar materialize
+in place with a brief scaled fade on the quick spring while edge-anchored
+capsules stay pinned to the window edges during resizes, and the floating bottom
+bar enters and leaves from the bottom edge with a short vertical slide and fade
+on the swift spring; under reduced motion, both crossfade in place without
+spatial travel. Pages that draw under the toolbar
+read the live bottom clearance measured from the floating bottom bar so media
+and custom canvases clear relocated controls. Once nothing more can leave the
+top toolbar, a title ellipsizes and a path folds as described under
+[Views and tabs](#views-and-tabs).
 
 A page that scrolls starts its content clear of the toolbar, with no header
 strip or divider line while it rests at its top (and toolbar pills float
@@ -110,12 +135,35 @@ glass when App Glass is on and staying solid when App Glass is off:
 
 {{#include values.txt:panel-widths}}
 
+A docked list panel takes its proportional share of the window width within
+those bounds. A docked navigation sidebar uses expansion-only content-fitted
+sizing between its minimum width and its window cap (the share and bounds
+above):
+
+- On startup (first populated layout), font-scale changes, density changes, or
+  structural content switches, the sidebar settles directly to its widest item
+  clamped to its minimum and window cap.
+- Dynamic item additions at a stationary window width keep the sidebar steady
+  so the page beside it does not shift. Actively widening the window grows the
+  sidebar pixel-for-pixel with the extra width up to what its items need, and
+  narrowing clamps smoothly to the window cap without widening.
+- Dynamic removals whose needed width drops by more than
+  {{#include values.txt:sidebar-shrink-deadband}} glide the sidebar narrower on
+  the swift spring (snapping immediately under reduced motion); smaller swaps
+  inside that deadband leave the width steady.
+- Virtualized lists (`LazyList` and `LazyGrid`) use the window cap directly,
+  empty-state placeholders do not inflate or shrink the sidebar, and an active
+  or non-empty `Body::sidebar_search` freezes the sidebar width while filtering.
+- Sidebars with rapidly changing live values can opt into proportional sizing
+  with `Body::sidebar_proportional()`.
+
 A window narrower than {{#include values.txt:split-width}} has no room for
 the panel:
 
 - A sidebar is hidden, and a button at the start of the toolbar shows it
-  over the page, as Show Sidebar in the window menu and F9 do; picking a
-  page puts it away again.
+  over the page at a fixed floating width (capped to leave a scrim strip,
+  without dynamic content fitting), as Show Sidebar in the window menu and F9
+  do; picking a page puts it away again.
 - A list becomes the window's first page, and what is opened from it is
   pushed over it with a back button.
 
@@ -129,7 +177,8 @@ the info sidebar is left out:
 <img src="images/turned-dark.png" alt="A wide, short window with its sidebar beside the page and an alert over it, in the dark style" width="49%">
 
 In a sidebar, the area shown is filled, its icon and name in the accent.
-Areas can be put in sections under short titles. A sidebar or list panel with
+Areas can be put in sections under short titles (`sidebar_title`), which use
+symmetric 14 px horizontal padding and ellipsize when constrained. A sidebar or list panel with
 search pins an always-visible search pill at its top (`Body::sidebar_search`,
 as in Settings), using lifted App Glass when enabled and solid sidebar surface
 with a 1 px rim when off; sidebar items scroll underneath the search pill with
@@ -167,11 +216,14 @@ the drawer away.
 
 Details of what the page shows, such as a file's properties or a contact's
 history, go into an info sidebar at the window's other side. While the page
-keeps at least {{#include values.txt:page-least}}, it docks flush full-height
-beside the page with a 1 px inner divider (using subdued window-backed glass
-when App Glass is on); narrower, it slides modally over the page flush to that
-edge over a scrim with a close button at the end of its top row. F8 and Show
-Details in the window menu show and hide it.
+keeps at least {{#include values.txt:page-least}} measured conservatively
+against the navigation sidebar's window cap, the info sidebar docks flush
+full-height beside the page with a 1 px inner divider (using subdued
+window-backed glass when App Glass is on); narrower, it slides modally over the
+page flush to that edge over a scrim with a close button at the end of its top
+row. Using the window cap keeps sidebar content changes from flipping the info
+panel between docked and modal states. F8 and Show Details in the window menu
+show and hide it.
 
 ## Going back
 
@@ -188,16 +240,15 @@ other toolbar pills, with the active view marked. A window or dialog
 switching views this way keeps its size: it is as large as its largest
 view, and a smaller one sits at the top of that room.
 
-In narrow windows (below {{#include values.txt:split-width}}) or whenever a
-toolbar view switcher runs out of room, primary navigation moves to the bottom
-of the page as floating pills {{#include values.txt:bottom-bar-inset}} above
-the bottom edge. Apps may use a single centered floating capsule, separate
-floating pills for distinct roles, or a hybrid pairing a navigation capsule
-with a detached search or action pill. Scrolled content flows full-bleed behind
-the floating bottom controls with crisp scroll edges while keeping enough
-bottom scroll clearance for the last item and keyboard focus to clear the bar.
-Active toasts lift above it, and a selection action pill temporarily takes its
-place while items are selected.
+Whenever a toolbar view switcher runs out of room in the top toolbar at any
+window width, primary navigation moves to the bottom of the page as floating
+pills {{#include values.txt:bottom-bar-inset}} above the bottom edge. Apps may
+use a single centered floating capsule, separate floating pills for distinct
+roles, or a hybrid pairing a navigation capsule with a detached search or action
+pill. Scrolled content flows full-bleed behind the floating bottom controls with
+crisp scroll edges while keeping enough bottom scroll clearance for the last
+item and keyboard focus to clear the bar. Active toasts lift above it, and a
+selection action pill temporarily takes its place while items are selected.
 
 Documents open side by side are tabs along the top, each on a capsule of
 its own as tall as the path's, {{#include values.txt:tabs-spacing}} apart,

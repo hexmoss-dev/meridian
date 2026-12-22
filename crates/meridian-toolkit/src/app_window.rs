@@ -15,7 +15,7 @@ mod state;
 mod tests;
 mod toolbar;
 
-#[cfg(test)]
+#[cfg(any(test, all(feature = "testing", feature = "own-drawing")))]
 pub(crate) use self::relocation::RELOCATION_HYSTERESIS;
 pub use self::{
     body::{Body, WindowGeometry},
