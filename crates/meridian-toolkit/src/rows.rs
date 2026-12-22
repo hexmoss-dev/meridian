@@ -2140,23 +2140,29 @@ impl<M: 'static> From<SearchEntry<M>> for View<M> {
         });
         let mut pill = size_control_pill(pill, small, on_toolbar);
         let inline_cap = (metrics.small_button - 4.0).max(16.0);
+        let clear_size = if small {
+            inline_cap
+        } else {
+            metrics.small_button
+        };
+        let side_margin = if small { 10.0 } else { SPIN_BUTTON_TEXT };
+        let trailing_margin = if small { 2.0 } else { 3.0 };
         let clear = (enabled && !text.is_empty()).then(|| {
             let mut button =
                 crate::widgets::inline_icon_button("edit-clear-symbolic", tr!("clear"))
                     .on_press(edited(String::new()))
-                    .fade_transition(Spring::QUICK)
+                    .fade_scaled(Spring::QUICK, 0.75)
+                    .align(Align::End, Align::Center)
                     .key("clear");
             if small {
-                button.layout.least = [inline_cap, inline_cap];
+                button.layout.least = [clear_size, clear_size];
             }
             button
         });
-        let has_trailing = clear.is_some() || !suffixes.is_empty();
-        let on_input = Rc::clone(&edited);
         let mut field = entry(&text)
             .placeholder(placeholder)
             .role(Role::SearchInput)
-            .on_input(move |typed| on_input(typed))
+            .on_input(move |typed| edited(typed))
             .expand_width()
             .align(Align::Fill, Align::Center)
             .key("field");
@@ -2176,24 +2182,21 @@ impl<M: 'static> From<SearchEntry<M>> for View<M> {
         if let Some(submitted) = on_submit {
             field = field.on_submit(submitted);
         }
+        let empty_right = if suffixes.is_empty() {
+            side_margin - trailing_margin
+        } else {
+            0.0
+        };
+        let field_slot = search_field_slot(field.into(), clear, clear_size, empty_right);
         let trailing: Vec<View<M>> = suffixes
             .into_iter()
             .map(|view| compact_search_suffix(view, small, inline_cap))
             .collect();
-        let side_margin = if small { 10.0 } else { SPIN_BUTTON_TEXT };
-        let trailing_margin = if !has_trailing {
-            side_margin
-        } else if small {
-            2.0
-        } else {
-            3.0
-        };
         let inner = crate::row![
             icon("system-search-symbolic", 16.0)
                 .opacity(DIM)
                 .align(Align::Center, Align::Center),
-            field,
-            ..clear,
+            field_slot,
             ..trailing,
         ]
         .spacing(6.0)
@@ -2206,6 +2209,38 @@ impl<M: 'static> From<SearchEntry<M>> for View<M> {
         pill.kind = Kind::Overlay(vec![inner.into()]);
         pill
     }
+}
+
+#[track_caller]
+fn search_field_slot<M>(
+    field: View<M>,
+    clear: Option<View<M>>,
+    clear_size: f32,
+    empty_right: f32,
+) -> View<M> {
+    let clear_clearance = clear_size + 6.0;
+    let field_right = if clear.is_some() {
+        clear_clearance
+    } else {
+        empty_right
+    };
+    let field = field.margin(Insets {
+        right: field_right,
+        ..Insets::default()
+    });
+    let (field_least, field_natural) = crate::entry::WIDTH;
+    // Keeps the overlay's minimum and natural width constant across empty and
+    // non-empty states while letting empty placeholders span the trailing room.
+    let field_sizer = crate::first_fitting([
+        empty().min_size(field_natural + clear_clearance, clear_size),
+        empty().min_size(field_least + clear_clearance, clear_size),
+    ])
+    .key("field-sizer");
+    crate::overlay![field_sizer, field, ..clear]
+        .expand_width()
+        .align(Align::Fill, Align::Center)
+        .key("clear-slot")
+        .into()
 }
 
 fn compact_search_suffix<M>(view: View<M>, small: bool, inline_cap: f32) -> View<M> {
@@ -3945,6 +3980,394 @@ mod tests {
             keyed(&node, Key::of("clear")).is_none_or(|clear| clear.handlers.insensitive()),
             "disabled search_entry must not carry an enabled Clear button"
         );
+    }
+
+    type RectTuple = (f32, f32, f32, f32);
+
+    fn keyed_node_frame<M>(
+        node: &Node<M>,
+        parent: crate::input::Frame,
+        target: Key,
+    ) -> Option<(&Node<M>, crate::input::Frame)> {
+        let frame = parent.of(node);
+        if node.key == Some(target) {
+            return Some((node, frame));
+        }
+        node.children
+            .iter()
+            .enumerate()
+            .filter(|(_, child)| node.shown.shows(child))
+            .find_map(|(idx, child)| keyed_node_frame(child, frame.within_child(node, idx), target))
+    }
+
+    fn node_rect<M>(node: &Node<M>, frame: crate::input::Frame) -> RectTuple {
+        (
+            frame.x,
+            frame.y,
+            node.place.width * frame.scale,
+            node.place.height * frame.scale,
+        )
+    }
+
+    fn search_child_rect<M>(root: &Node<M>, pill_key: &str, child_key: &str) -> Option<RectTuple> {
+        let (pill, pill_frame) =
+            keyed_node_frame(root, crate::input::Frame::SURFACE, Key::of(pill_key))
+                .expect("search pill");
+        pill.children
+            .iter()
+            .enumerate()
+            .filter(|(_, child)| pill.shown.shows(child))
+            .find_map(|(idx, child)| {
+                keyed_node_frame(
+                    child,
+                    pill_frame.within_child(pill, idx),
+                    Key::of(child_key),
+                )
+            })
+            .map(|(node, frame)| node_rect(node, frame))
+    }
+
+    fn search_pill_and_field_rects<M>(root: &Node<M>, pill_key: &str) -> (RectTuple, RectTuple) {
+        let (pill, pill_frame) =
+            keyed_node_frame(root, crate::input::Frame::SURFACE, Key::of(pill_key))
+                .expect("search pill");
+        let field = search_child_rect(root, pill_key, "field").expect("search field");
+        (node_rect(pill, pill_frame), field)
+    }
+
+    struct SearchSlotApp {
+        query: String,
+    }
+
+    impl crate::surface::Component for SearchSlotApp {
+        type Message = String;
+
+        fn update(&mut self, query: String) {
+            self.query = query;
+        }
+
+        fn view(&self, _: &crate::Context) -> Vec<crate::surface::Surface<String>> {
+            use crate::{Align, Widget};
+            let body = crate::column![
+                super::search_entry(&self.query, "Intrinsic", std::convert::identity)
+                    .align(Align::Start, Align::Start)
+                    .key("intrinsic"),
+                super::search_entry(&self.query, "Expanded", std::convert::identity)
+                    .expand_width()
+                    .key("expanded"),
+                super::search_entry(&self.query, "Suffix", std::convert::identity)
+                    .suffix(crate::label("1/3").key("matches"))
+                    .align(Align::Start, Align::Start)
+                    .key("with-suffix"),
+                super::search_entry(&self.query, "Small", std::convert::identity)
+                    .small()
+                    .align(Align::Start, Align::Start)
+                    .key("small"),
+                super::search_entry(&self.query, "Disabled", std::convert::identity)
+                    .enabled(false)
+                    .align(Align::Start, Align::Start)
+                    .key("disabled"),
+            ]
+            .spacing(8.0)
+            .min_size(360.0, 260.0);
+            vec![crate::surface::layer(
+                "win",
+                crate::surface::LayerOptions::default(),
+                body,
+            )]
+        }
+    }
+
+    fn assert_typed_search_slot_layout<M>(
+        root: &Node<M>,
+        keys: &[&str],
+        empty_rects: &[(RectTuple, RectTuple)],
+        empty_suffix: RectTuple,
+    ) {
+        for (idx, &key) in keys.iter().enumerate() {
+            let (pill, field) = search_pill_and_field_rects(root, key);
+            assert_eq!(
+                pill, empty_rects[idx].0,
+                "{key}: typing first character must not shift outer pill rect"
+            );
+            if key == "disabled" {
+                assert_eq!(
+                    field, empty_rects[idx].1,
+                    "disabled entry must not reserve clear button clearance"
+                );
+                continue;
+            }
+            let clear = search_child_rect(root, key, "clear").expect("clear button rect");
+            assert!(
+                empty_rects[idx].1.2 > field.2 + 16.0,
+                "{key}: empty entry ({}) must be wider than non-empty entry ({}) with Clear",
+                empty_rects[idx].1.2,
+                field.2
+            );
+            let clear_gap = clear.0 - (field.0 + field.2);
+            assert!(
+                (clear_gap - 6.0).abs() < 0.5,
+                "{key}: non-empty entry must reserve 6 px clearance before Clear, got {clear_gap}"
+            );
+            if key == "with-suffix" {
+                let typed_suffix = search_child_rect(root, "with-suffix", "matches")
+                    .expect("matches suffix while typed");
+                assert_eq!(
+                    typed_suffix, empty_suffix,
+                    "with-suffix: suffix must not shift when Clear appears"
+                );
+                assert!(
+                    clear.0 + clear.2 <= typed_suffix.0 - 5.5,
+                    "with-suffix: Clear must stay to the left of suffixes"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn search_entry_keeps_pill_rect_fixed_and_reclaims_clear_space_when_empty() {
+        let mut driver = crate::testing::Driver::with_size(400.0, 320.0, |_| SearchSlotApp {
+            query: String::new(),
+        });
+        let keys = ["intrinsic", "expanded", "with-suffix", "small", "disabled"];
+        let empty_rects: Vec<_> = keys
+            .iter()
+            .map(|key| search_pill_and_field_rects(driver.primary_root(), key))
+            .collect();
+        let empty_suffix = search_child_rect(driver.primary_root(), "with-suffix", "matches")
+            .expect("matches suffix");
+        let dims = |(pill, field): (RectTuple, RectTuple)| {
+            (pill.2, pill.3, field.0 - pill.0, field.2, field.3)
+        };
+        assert_eq!(
+            dims(empty_rects[0]),
+            dims(empty_rects[4]),
+            "disabled search_entry must keep the same pill and empty field dimensions as enabled"
+        );
+        // Empty entry reclaims clear button width up to symmetric side padding
+        // (or 6 px before suffixes) instead of reserving the 28 px Clear slot.
+        for (key, expected_right_inset) in [
+            ("intrinsic", super::SPIN_BUTTON_TEXT),
+            ("expanded", super::SPIN_BUTTON_TEXT),
+            ("small", 10.0),
+            ("disabled", super::SPIN_BUTTON_TEXT),
+        ] {
+            let (pill, field) = search_pill_and_field_rects(driver.primary_root(), key);
+            let right_inset = (pill.0 + pill.2) - (field.0 + field.2);
+            assert!(
+                (right_inset - expected_right_inset).abs() < 0.5,
+                "{key}: empty entry must span to {expected_right_inset} px from pill end, got {right_inset}"
+            );
+        }
+        let (_, suffix_empty_field) =
+            search_pill_and_field_rects(driver.primary_root(), "with-suffix");
+        let gap_to_suffix = empty_suffix.0 - (suffix_empty_field.0 + suffix_empty_field.2);
+        assert!(
+            (gap_to_suffix - 6.0).abs() < 0.5,
+            "with-suffix: empty entry must span up to 6 px before suffix, got gap {gap_to_suffix}"
+        );
+
+        driver.type_into("Intrinsic", "a");
+        assert_eq!(driver.with(|app| app.query.clone()), "a");
+        assert_typed_search_slot_layout(driver.primary_root(), &keys, &empty_rects, empty_suffix);
+        let disabled_pill = keyed(driver.primary_root(), Key::of("disabled")).expect("disabled");
+        assert!(
+            keyed(disabled_pill, Key::of("clear")).is_none(),
+            "disabled search_entry must omit clear button"
+        );
+
+        let clear_rect =
+            search_child_rect(driver.primary_root(), "intrinsic", "clear").expect("clear rect");
+        driver.click_at(
+            clear_rect.0 + clear_rect.2 / 2.0,
+            clear_rect.1 + clear_rect.3 / 2.0,
+        );
+        assert_eq!(driver.with(|app| app.query.clone()), "");
+        for (idx, key) in keys.iter().enumerate() {
+            assert_eq!(
+                search_pill_and_field_rects(driver.primary_root(), key),
+                empty_rects[idx],
+                "{key}: clicking clear must keep pill rect fixed and restore full empty entry width"
+            );
+        }
+    }
+
+    fn assert_clear_enter_edits(
+        edits: &[meridian_canvas::Edit],
+        clear_id: meridian_canvas::NodeId,
+        expected_curve: meridian_canvas::Curve,
+        reduced: bool,
+    ) {
+        use meridian_canvas::{Channel, Edit};
+
+        let initial_scale = edits.iter().find_map(|edit| match edit {
+            Edit::Node { id, node } if *id == clear_id => node.channel(Channel::Scale),
+            _ => None,
+        });
+        let enter_opacity = edits.iter().any(|edit| {
+            matches!(
+                edit,
+                Edit::Animate(anim)
+                    if anim.node == clear_id
+                        && anim.channel == Channel::Opacity
+                        && (anim.target[0] - 1.0).abs() < 1e-4
+                        && anim.curve == expected_curve
+            )
+        });
+        let enter_scale = edits.iter().any(|edit| {
+            matches!(
+                edit,
+                Edit::Animate(anim)
+                    if anim.node == clear_id
+                        && anim.channel == Channel::Scale
+                        && (anim.target[0] - 1.0).abs() < 1e-4
+                        && anim.curve == expected_curve
+            )
+        });
+        assert!(
+            enter_opacity,
+            "reduced={reduced}: clear must fade in on Spring::QUICK"
+        );
+        if reduced {
+            assert!(
+                !enter_scale,
+                "reduced motion must not animate scale on clear enter"
+            );
+            assert!(
+                initial_scale.is_none_or(|s| (s[0] - 1.0).abs() < 1e-4),
+                "reduced motion must start clear at scale 1.0, got {initial_scale:?}"
+            );
+        } else {
+            assert!(
+                initial_scale.is_some_and(|s| s[0] < 1.0 && (s[0] - 0.75).abs() < 1e-4),
+                "normal motion must start clear scaled down to 0.75, got {initial_scale:?}"
+            );
+            assert!(
+                enter_scale,
+                "normal motion must animate clear scale to 1.0 on Spring::QUICK"
+            );
+        }
+    }
+
+    fn assert_clear_exit_edits(
+        edits: &[meridian_canvas::Edit],
+        clear_id: meridian_canvas::NodeId,
+        expected_curve: meridian_canvas::Curve,
+        reduced: bool,
+    ) {
+        use meridian_canvas::{Channel, Edit};
+
+        let exit_opacity = edits.iter().any(|edit| {
+            matches!(
+                edit,
+                Edit::Animate(anim)
+                    if anim.node == clear_id
+                        && anim.channel == Channel::Opacity
+                        && anim.target[0].abs() < 1e-4
+                        && anim.cookie != 0
+                        && anim.curve == expected_curve
+            )
+        });
+        let exit_scale = edits.iter().find_map(|edit| match edit {
+            Edit::Animate(anim)
+                if anim.node == clear_id
+                    && anim.channel == Channel::Scale
+                    && anim.curve == expected_curve =>
+            {
+                Some(anim.target[0])
+            }
+            _ => None,
+        });
+        assert!(
+            exit_opacity,
+            "reduced={reduced}: clear must fade out on Spring::QUICK"
+        );
+        if reduced {
+            assert!(
+                exit_scale.is_none(),
+                "reduced motion must not animate scale on clear exit, got {exit_scale:?}"
+            );
+        } else {
+            assert!(
+                exit_scale.is_some_and(|s| s < 1.0 && (s - 0.75).abs() < 1e-4),
+                "normal motion must shrink clear to 0.75 on exit, got {exit_scale:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn search_entry_clear_animates_with_scaled_fade_and_degrades_under_reduced_motion() {
+        use crate::draw::{DrawMode, Ids, Pace, drawn_with_mode};
+        use meridian_canvas::Curve;
+        use meridian_motion::Spring;
+        use meridian_style::{Choices, Style};
+
+        let style = Style::new(Choices::default());
+        let expected_curve = Curve::Spring {
+            response: Spring::QUICK.response as f32,
+        };
+        let place = crate::tree::Place {
+            x: 0.0,
+            y: 0.0,
+            width: 300.0,
+            height: 60.0,
+        };
+        let view = |text: &str| {
+            crate::View::from(super::search_entry(text, "Find", |_| ())).styled_in(&style)
+        };
+
+        for reduced in [false, true] {
+            let mode = DrawMode {
+                pace: Pace {
+                    speed: 1.0,
+                    reduced,
+                },
+                ..DrawMode::default()
+            };
+            let mut typesetter = meridian_text::Typesetter::default();
+            let mut ids = Ids::default();
+            let mut root = Node::new(view(""));
+            root.allocate_root(place, &mut typesetter);
+            drawn_with_mode(
+                &mut root,
+                &mut typesetter,
+                &mut ids,
+                &mut Vec::new(),
+                mode,
+                false,
+            );
+
+            let mut gone = Vec::new();
+            root.update(view("a"), &mut gone);
+            root.allocate_root(place, &mut typesetter);
+            let mut enter_edits = Vec::new();
+            drawn_with_mode(
+                &mut root,
+                &mut typesetter,
+                &mut ids,
+                &mut enter_edits,
+                mode,
+                false,
+            );
+            let clear_id = keyed(&root, Key::of("clear"))
+                .and_then(|node| node.sent.group.as_ref())
+                .map(|(id, _)| *id)
+                .expect("mounted clear group");
+            assert_clear_enter_edits(&enter_edits, clear_id, expected_curve, reduced);
+
+            root.update(view(""), &mut gone);
+            root.allocate_root(place, &mut typesetter);
+            let mut exit_edits = Vec::new();
+            drawn_with_mode(
+                &mut root,
+                &mut typesetter,
+                &mut ids,
+                &mut exit_edits,
+                mode,
+                false,
+            );
+            assert_clear_exit_edits(&exit_edits, clear_id, expected_curve, reduced);
+        }
     }
 
     #[derive(Clone, Debug, PartialEq, Eq)]
