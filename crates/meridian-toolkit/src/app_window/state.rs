@@ -11,8 +11,9 @@ use crate::{
 
 use super::{
     ActiveToast, AppWindow, AppWindowMessage, Dispatch, INFO_KEY, LIST_LEAST, LIST_MOST,
-    LIST_SHARE, PAGE_LEAST, Rooms, SIDEBAR_KEY, SIDEBAR_LEAST, SIDEBAR_MOST, SIDEBAR_SHARE, Shown,
-    TOAST_FOR,
+    LIST_SHARE, PAGE_LEAST, RelocatedPart, Rooms, SIDEBAR_KEY, SIDEBAR_LEAST, SIDEBAR_MOST,
+    SIDEBAR_SHARE, Shown, TOAST_FOR,
+    relocation::{ToolbarCapabilities, ToolbarRelocation, evaluate_relocation, top_toolbar_cost},
 };
 
 pub(super) const MIN_SCRIM_GAP: f32 = 48.0;
@@ -152,8 +153,15 @@ impl AppWindow {
                 }
             }
             AppWindowMessage::ToolbarSized(title, height) => self.apply_toolbar_size(title, height),
+            AppWindowMessage::BottomBarSized(title, height) => {
+                self.apply_bottom_bar_size(title, height)
+            }
+            AppWindowMessage::RelocatedSized(title, part, width) => {
+                self.apply_relocated_size(&title, part, width)
+            }
+            AppWindowMessage::BottomClearanceChanged => true,
             AppWindowMessage::ToolbarMiddleFit(title, available, natural) => {
-                self.apply_middle_fit(title, available, natural)
+                self.apply_middle_fit(&title, available, natural)
             }
             AppWindowMessage::PageScrolled(title, past_top) => {
                 self.apply_page_scrolled(title, past_top)
@@ -255,22 +263,124 @@ impl AppWindow {
         true
     }
 
-    fn apply_middle_fit(&mut self, title: String, available: f32, natural: f32) -> bool {
-        if !available.is_finite() || !natural.is_finite() || !self.toolbar_key_active(&title) {
+    fn apply_bottom_bar_size(&mut self, title: String, height: f32) -> bool {
+        if !height.is_finite() || height <= 0.0 || !self.toolbar_key_active(&title) {
             return false;
         }
-        let mut dropped = self.switcher_dropped.borrow_mut();
-        match dropped.get(&title).copied() {
-            None if natural > available + 0.5 => {
-                dropped.insert(title, natural);
-                true
-            }
-            Some(needed) if available >= needed + 1.0 => {
-                dropped.remove(&title);
-                true
-            }
-            _ => false,
+        let effective = height.ceil();
+        let mut heights = self.bottom_bar_heights.borrow_mut();
+        let previous = heights
+            .get(&title)
+            .copied()
+            .or_else(|| self.bottom_bar_estimates.borrow().get(&title).copied());
+        heights.insert(title, effective);
+        previous.is_some_and(|prev| (effective - prev).abs() >= 0.5)
+    }
+
+    fn apply_relocated_size(&mut self, title: &str, part: RelocatedPart, width: f32) -> bool {
+        if !width.is_finite() || width <= 0.0 || !self.toolbar_key_active(title) {
+            return false;
         }
+        let caps = self
+            .toolbar_caps
+            .borrow()
+            .get(title)
+            .copied()
+            .unwrap_or_default();
+        let cost = top_toolbar_cost(part, width, caps);
+        let cap_h = navigation::capsule_height();
+        let (changed, popovers_toggled) = {
+            let mut relocations = self.relocations.borrow_mut();
+            let Some(reloc) = relocations.get_mut(title) else {
+                return false;
+            };
+            let slot = match part {
+                RelocatedPart::Popovers => &mut reloc.popovers_width,
+                RelocatedPart::Leading => &mut reloc.leading_width,
+            };
+            let was_zero = *slot == 0.0;
+            if (*slot - cost).abs() >= 0.5 {
+                *slot = cost;
+            }
+            if was_zero
+                && *slot > 0.0
+                && let Some((available, natural)) = reloc.last_fit
+            {
+                let outcome = evaluate_relocation(reloc, caps, available, natural, cap_h);
+                if reloc.is_empty() {
+                    relocations.remove(title);
+                }
+                outcome
+            } else {
+                (false, false)
+            }
+        };
+        if popovers_toggled {
+            self.left_out.borrow_mut().remove(title);
+        }
+        changed
+    }
+
+    fn apply_middle_fit(&mut self, title: &str, available: f32, natural: f32) -> bool {
+        if !available.is_finite() || !natural.is_finite() || !self.toolbar_key_active(title) {
+            return false;
+        }
+        let caps = self
+            .toolbar_caps
+            .borrow()
+            .get(title)
+            .copied()
+            .unwrap_or_default();
+        let cap_h = navigation::capsule_height();
+        let (changed, popovers_toggled) = {
+            let mut relocations = self.relocations.borrow_mut();
+            let entry = relocations.entry(title.to_owned()).or_default();
+            let result = evaluate_relocation(entry, caps, available, natural, cap_h);
+            if entry.is_empty() {
+                relocations.remove(title);
+            }
+            result
+        };
+        if popovers_toggled {
+            self.left_out.borrow_mut().remove(title);
+        }
+        changed
+    }
+
+    pub(super) fn record_toolbar_caps(&self, key: &str, caps: ToolbarCapabilities) {
+        self.toolbar_caps.borrow_mut().insert(key.to_owned(), caps);
+    }
+
+    pub(super) fn relocation_for(&self, key: &str) -> ToolbarRelocation {
+        self.relocations
+            .borrow()
+            .get(key)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub(super) fn bottom_bar_height_for(&self, key: &str, fallback: f32) -> f32 {
+        self.bottom_bar_estimates
+            .borrow_mut()
+            .insert(key.to_owned(), fallback);
+        self.bottom_bar_heights
+            .borrow()
+            .get(key)
+            .copied()
+            .unwrap_or(fallback)
+    }
+
+    pub(super) fn clear_bottom_bar_height(&self, key: &str) {
+        self.bottom_bar_heights.borrow_mut().remove(key);
+        self.bottom_bar_estimates.borrow_mut().remove(key);
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_switcher_dropped(&self, key: &str) -> bool {
+        self.relocations
+            .borrow()
+            .get(key)
+            .is_some_and(|reloc| reloc.switcher_needed.is_some())
     }
 
     fn apply_page_scrolled(&mut self, title: String, past_top: bool) -> bool {
@@ -301,7 +411,16 @@ impl AppWindow {
         self.toolbar_heights
             .borrow_mut()
             .retain(|key, _| active.contains(key));
-        self.switcher_dropped
+        self.bottom_bar_heights
+            .borrow_mut()
+            .retain(|key, _| active.contains(key));
+        self.bottom_bar_estimates
+            .borrow_mut()
+            .retain(|key, _| active.contains(key));
+        self.relocations
+            .borrow_mut()
+            .retain(|key, _| active.contains(key));
+        self.toolbar_caps
             .borrow_mut()
             .retain(|key, _| active.contains(key));
         self.scrolled_pages

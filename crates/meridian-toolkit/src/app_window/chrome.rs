@@ -7,12 +7,13 @@ use crate::{
     WidgetAccess, WidgetInput, WidgetLayout, WidgetLook, WidgetMotion, controls,
     dialog::scrim_sink,
     menu::MenuItem,
-    navigation, paint,
+    paint,
     view::{Align, Axis, Finger, Insets, Keysym, Sink, View, Widget, empty, scroll},
 };
 
 use super::{
     AppWindow, Dispatch, INFO_KEY, PANEL_TOP, Page, SIDEBAR_KEY, SLIDE, SWIPE_EDGE, SWIPE_FAR,
+    sidebar_search::sidebar_search_clear,
 };
 
 type ClearSearch<M> = Rc<dyn Fn(&str) -> M>;
@@ -81,45 +82,6 @@ impl<M: Clone + 'static> Chrome<'_, M> {
     }
 
     #[track_caller]
-    fn resolve_bottom_overlay(
-        &self,
-        page: &mut Page<M>,
-        stacked_bottom: bool,
-        active: bool,
-    ) -> (Option<View<M>>, f32, bool) {
-        let bottom_inset = self.window.bottom_bar_inset();
-        if let Some(pill) = page.pill.take() {
-            let below = navigation::PILL + navigation::PILL_BOTTOM;
-            if active {
-                let toast_clearance = below + bottom_inset;
-                self.window
-                    .bottom_clearance
-                    .set(self.window.bottom_clearance.get().max(toast_clearance));
-            }
-            return (Some(pill), below, false);
-        }
-        let Some(bottom_bar) = page.bottom_bar.take() else {
-            return (None, 0.0, false);
-        };
-        let bar_height = if stacked_bottom {
-            2.0 * navigation::capsule_height() + super::toolbar::STACKED_BOTTOM_SPACING
-        } else {
-            navigation::capsule_height()
-        };
-        let clearance = bar_height + 2.0 * bottom_inset;
-        if active {
-            self.window
-                .bottom_clearance
-                .set(self.window.bottom_clearance.get().max(clearance));
-        }
-        (
-            Some(floating_bottom_bar(bottom_bar, bottom_inset)),
-            clearance,
-            true,
-        )
-    }
-
-    #[track_caller]
     fn page_in_mode(
         &self,
         mut page: Page<M>,
@@ -131,14 +93,26 @@ impl<M: Clone + 'static> Chrome<'_, M> {
     ) -> View<M> {
         let back = page.back.take().or(back);
         let toolbar = self.page_toolbar(&mut page, start, back.clone(), menu, shows_sidebar);
-        let (bottom_overlay, below, bottom_fade) =
-            self.resolve_bottom_overlay(&mut page, toolbar.stacked_bottom, mode.is_active());
+        let (bottom_overlay, below, bottom_fade) = self.resolve_bottom_overlay(
+            &mut page,
+            &toolbar.key,
+            toolbar.stacked_bottom,
+            mode.is_active(),
+        );
+        let bottom_relocation_key = (toolbar.bottom_relocation_key, bottom_overlay.is_some());
         let background = page
             .background
             .map_or(paint::WINDOW, crate::view::Paint::Color);
         let shown = if !page.scrolled && !page.under_toolbar && page.toolbar_hidden.is_none() {
             let bar = toolbar.bar.expect("static visible toolbar");
-            Self::static_page_body(page, bar, bottom_overlay, below, background)
+            Self::static_page_body(
+                page,
+                bar,
+                bottom_overlay,
+                below,
+                background,
+                bottom_relocation_key,
+            )
         } else {
             self.overlay_page_body(
                 page,
@@ -149,6 +123,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
                 below,
                 bottom_fade,
                 background,
+                bottom_relocation_key,
             )
         };
         match back.filter(|_| mode.binds_back_shortcuts()) {
@@ -166,6 +141,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         bottom_overlay: Option<View<M>>,
         below: f32,
         background: crate::view::Paint,
+        bottom_relocation_key: ((bool, bool, bool), bool),
     ) -> View<M> {
         let content = match page.placed {
             Some(placed) => page.content.on_placed(move |at| placed(at)),
@@ -179,14 +155,14 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             }
             None => stacked,
         };
-        crate::overlay![
-            crate::column![bar, below_bar.expand()].expand(),
-            ..bottom_overlay
-        ]
-        .expand()
-        .clip()
-        .background(background)
-        .into()
+        let body_area = crate::overlay![below_bar.expand(), ..bottom_overlay]
+            .expand()
+            .transition_on_resize(Spring::SWIFT, bottom_relocation_key);
+        crate::column![bar, body_area]
+            .expand()
+            .clip()
+            .background(background)
+            .into()
     }
 
     #[track_caller]
@@ -204,6 +180,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         below: f32,
         bottom_bar_end: bool,
         background: crate::view::Paint,
+        bottom_relocation_key: ((bool, bool, bool), bool),
     ) -> View<M> {
         let bottom_corner = if self.end_on_info {
             crate::view::CornerClearance::None
@@ -257,48 +234,13 @@ impl<M: Clone + 'static> Chrome<'_, M> {
                 sticky_over,
             )
         };
-        crate::overlay![body.expand(), ..pinned_over, ..bar, ..bottom_overlay]
+        let body_area = crate::overlay![body.expand(), ..pinned_over, ..bottom_overlay]
+            .expand()
+            .transition_on_resize(Spring::SWIFT, bottom_relocation_key);
+        crate::overlay![body_area, ..bar]
             .expand()
             .clip()
             .background(background)
-            .into()
-    }
-
-    #[track_caller]
-    fn compose_sidebar_search(
-        &self,
-        mut content: View<M>,
-        search: View<M>,
-        top_inset: f32,
-        on_sidebar: bool,
-    ) -> View<M> {
-        let side_inset = self.window.inset().max(crate::preferences::SIDEBAR_SIDES);
-        let fade_height = top_inset + navigation::capsule_height();
-        let clearance = fade_height + super::TOOLBAR_SPACING;
-        self.window.note_toolbar_key(SIDEBAR_SEARCH_SCROLL_KEY);
-        content = apply_sidebar_search_clearance(content, clearance);
-        let body = self.told.attach_scrolled_past_top(
-            crate::overlay![content.expand()]
-                .expand()
-                .key("sidebar-search-body")
-                .into(),
-            SIDEBAR_SEARCH_SCROLL_KEY.to_owned(),
-        );
-        let fade = self
-            .window
-            .page_scrolled(SIDEBAR_SEARCH_SCROLL_KEY)
-            .then(|| sidebar_search_fade(top_inset, fade_height, on_sidebar));
-        let pill = sidebar_search_pill(search)
-            .align(Align::Fill, Align::Start)
-            .margin(Insets {
-                top: top_inset,
-                right: side_inset,
-                bottom: 0.0,
-                left: side_inset,
-            });
-        crate::overlay![body, ..fade, pill]
-            .expand()
-            .key("sidebar-search-area")
             .into()
     }
 
@@ -673,43 +615,6 @@ impl<M: Clone + 'static> Chrome<'_, M> {
     }
 }
 
-pub(super) fn expands_across<M>(view: &View<M>) -> bool {
-    if view.layout.fixed_width || view.layout.most[0].is_some() || view.layout.clamp.is_some() {
-        return false;
-    }
-    match view.layout.expand[0] {
-        Some(expands) => expands,
-        None => match &view.kind {
-            crate::view::Kind::Scroll(scroll) => expands_across(&scroll.content),
-            kind => kind
-                .children()
-                .is_some_and(|children| children.iter().any(expands_across)),
-        },
-    }
-}
-
-fn floating_bottom_bar<M>(mut view: View<M>, bottom_inset: f32) -> View<M> {
-    if view.key.is_none() {
-        view = view.key("bottom-bar");
-    }
-    let horizontal = if expands_across(&view) {
-        Align::Fill
-    } else {
-        Align::Center
-    };
-    view.layout.align = [horizontal, Align::End];
-    if let Some(alt) = &mut view.alternate {
-        alt.layout.align = [horizontal, Align::End];
-    }
-    view.margin(Insets {
-        top: 0.0,
-        right: super::TOOLBAR_SPACING,
-        bottom: bottom_inset,
-        left: super::TOOLBAR_SPACING,
-    })
-    .slide_fade_transition(meridian_motion::Spring::SWIFT, 0.0, 16.0)
-}
-
 fn align_pinned<M>(mut view: View<M>) -> View<M> {
     view.layout.align[1] = Align::Start;
     if let Some(alt) = &mut view.alternate {
@@ -799,7 +704,7 @@ fn apply_panel_top_pad<M: 'static>(mut content: View<M>, top_pad: f32) -> View<M
     }
 }
 
-fn add_vertical_margin<M>(mut view: View<M>, top: f32, bottom: f32) -> View<M> {
+pub(super) fn add_vertical_margin<M>(mut view: View<M>, top: f32, bottom: f32) -> View<M> {
     view.layout.margin.top += top;
     view.layout.margin.bottom += bottom;
     if let Some(alt) = &mut view.alternate {
@@ -875,159 +780,6 @@ fn clear_panel_scroll_corners<M: 'static>(
         }
         _ => {}
     }
-}
-
-const SIDEBAR_SEARCH_SCROLL_KEY: &str = "\0sidebar-search";
-// Top alpha of the soft scroll fade behind the sidebar search pill with app
-// glass enabled: stays translucent so the gradient remains a backdrop-band
-// slice coalescing with the search pill while hiding text slivers above it.
-const SIDEBAR_SEARCH_FADE_GLASS_ALPHA: f32 = 0.94;
-
-fn sidebar_search_clear<M>(view: &View<M>) -> Option<crate::view::Edited<M>> {
-    if let crate::view::Kind::Entry(field) = &view.kind {
-        return (!field.text.as_str().is_empty())
-            .then(|| view.handlers.get()?.input.as_ref().map(Rc::clone))
-            .flatten();
-    }
-    if let Some(children) = view.kind.children() {
-        return children.iter().find_map(sidebar_search_clear);
-    }
-    match &view.kind {
-        crate::view::Kind::Scroll(scroll) => sidebar_search_clear(&scroll.content),
-        crate::view::Kind::Marquee(child, _) => sidebar_search_clear(child),
-        _ => None,
-    }
-}
-
-fn strip_search_surface<M>(view: &mut View<M>) {
-    if let Some(look) = view.look.get_mut() {
-        controls::strip_glass_surface(look);
-    }
-    view.styling
-        .push(Box::new(|_, look, _| controls::strip_glass_surface(look)));
-    view.layout.least[1] = 0.0;
-}
-
-#[track_caller]
-fn sidebar_search_pill<M>(mut search: View<M>) -> View<M> {
-    let room = if matches!(search.kind, crate::view::Kind::Entry(_)) {
-        Insets::x(super::TITLE_SIDES)
-    } else {
-        Insets::default()
-    };
-    strip_search_surface(&mut search);
-    navigation::pill(
-        search.expand_width().align(Align::Fill, Align::Center),
-        room,
-    )
-    .expand_width()
-    .focus_within()
-    .input_region()
-    .key("sidebar-search")
-}
-
-fn apply_sidebar_search_clearance<M: 'static>(mut view: View<M>, clearance: f32) -> View<M> {
-    if prepare_sidebar_search_scroll(&mut view, clearance) {
-        view
-    } else {
-        add_vertical_margin(view, clearance, 0.0)
-    }
-}
-
-fn prepare_sidebar_search_scroll<M: 'static>(view: &mut View<M>, clearance: f32) -> bool {
-    if view.wrap_kept(clearance.to_bits(), |made, &bits| {
-        apply_sidebar_search_clearance(made, f32::from_bits(bits))
-    }) || view.wrap_styled(clearance, |made, &pad| {
-        apply_sidebar_search_clearance(made, pad)
-    }) {
-        return true;
-    }
-    match &mut view.kind {
-        crate::view::Kind::Scroll(scroll) if scroll.axis == Axis::Down => {
-            scroll.covered = scroll.covered.max(clearance);
-            scroll.full_bleed_top = true;
-            scroll.bar_ends.start = scroll.bar_ends.start.max(clearance);
-            scroll.bar_ends.start_corner = crate::view::CornerClearance::None;
-            scroll.content.layout.margin.top += clearance;
-            if let Some(alt) = &mut scroll.content.alternate {
-                alt.layout.margin.top += clearance;
-            }
-            true
-        }
-        crate::view::Kind::Overlay(children) => {
-            let mut found = false;
-            for child in children {
-                found |= prepare_sidebar_search_scroll(child, clearance);
-            }
-            found
-        }
-        crate::view::Kind::Boxed(boxed) if boxed.axis == Axis::Down => boxed
-            .children
-            .first_mut()
-            .is_some_and(|first| prepare_sidebar_search_scroll(first, clearance)),
-        _ => false,
-    }
-}
-
-#[track_caller]
-fn sidebar_search_fade<M: 'static>(top_inset: f32, fade_height: f32, on_sidebar: bool) -> View<M> {
-    let cap_height = top_inset.max(0.0);
-    let grad_height = (fade_height - cap_height).max(0.0);
-    crate::view::with_style(move |style| -> View<M> {
-        let ground = if on_sidebar {
-            style.sidebar.background
-        } else {
-            style.dialog.background
-        };
-        let bottom = meridian_style::alpha(ground, 0.0);
-        if crate::view::widget::material::app_glass_active(style) {
-            let frost = style.glass(Tier::Bar).frost;
-            let top_alpha = if on_sidebar && style.app_glass() {
-                SIDEBAR_SEARCH_FADE_GLASS_ALPHA.min(style.app_sidebar_glass().fill[3])
-            } else {
-                SIDEBAR_SEARCH_FADE_GLASS_ALPHA
-            };
-            let top = meridian_style::alpha(ground, top_alpha);
-            empty()
-                .min_size(0.0, fade_height)
-                .align(Align::Fill, Align::Start)
-                .glass(
-                    crate::view::Glass::frosted(frost, meridian_canvas::Contrast::None)
-                        .fade(fade_height)
-                        .at_edge([true; 4]),
-                )
-                .background(crate::view::Fill::Gradient { top, bottom })
-                .input_region()
-                .hidden_from_access()
-                .key("sidebar-search-fade")
-        } else {
-            let cap = (cap_height > 0.0).then(|| {
-                empty()
-                    .min_size(0.0, cap_height)
-                    .align(Align::Fill, Align::Start)
-                    .background(ground)
-            });
-            let grad = empty()
-                .min_size(0.0, grad_height)
-                .align(Align::Fill, Align::Start)
-                .background(crate::view::Fill::Gradient {
-                    top: ground,
-                    bottom,
-                });
-            crate::column![..cap, grad]
-                .min_size(0.0, fade_height)
-                .align(Align::Fill, Align::Start)
-                .input_region()
-                .hidden_from_access()
-                .key("sidebar-search-fade")
-                .into()
-        }
-    })
-    .min_size(0.0, fade_height)
-    .align(Align::Fill, Align::Start)
-    .fade_transition(Spring::QUICK)
-    .hidden_from_access()
-    .key("sidebar-search-fade-wrap")
 }
 
 #[track_caller]
@@ -1115,7 +867,7 @@ fn faded_shade<M: Clone>(shown: bool, away: Sink<M>) -> View<M> {
 mod tests {
     use super::*;
     use crate::{
-        About, Body, app_window::AppWindowMessage, draw::drawn, navigation::PillAction,
+        About, Body, app_window::AppWindowMessage, draw::drawn, navigation, navigation::PillAction,
         surface::WindowOptions, tree::Node, view::Key,
     };
 

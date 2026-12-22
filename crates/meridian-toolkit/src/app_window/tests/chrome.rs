@@ -1762,15 +1762,25 @@ fn cramped_or_narrow_view_switcher_moves_to_bottom_bar_and_returns_when_wide() {
     assert!(restored.y < crate::app_window::TOOLBAR);
     assert!(!driver.shows("Overview"));
 
-    // Even a short 2-tab switcher moves to the bottom floating bar at narrow width (< SPLIT_WIDTH).
+    // A short 2-tab switcher fits cleanly at 360 px and stays in the top toolbar
+    // under pure fit-driven relocation, moving to the bottom bar only when cramped.
     let mut short = switcher_driver(&["Day", "Week"], false, false);
     short.resize(360.0, 600.0);
-    let short_narrow = short
+    let short_360 = short
         .with(|app| app.switcher)
-        .expect("short switcher placed");
+        .expect("short switcher placed at 360");
     assert!(
-        short_narrow.y > 500.0,
-        "short switcher at narrow width must float at the bottom: {short_narrow:?}"
+        short_360.y < crate::app_window::TOOLBAR,
+        "short 2-tab switcher that fits at 360 px must stay in the top toolbar: {short_360:?}"
+    );
+    assert!(!short.shows("Overview"));
+    short.resize(200.0, 600.0);
+    let short_cramped = short
+        .with(|app| app.switcher)
+        .expect("short switcher placed when cramped");
+    assert!(
+        short_cramped.y > 500.0,
+        "cramped short switcher must float at the bottom: {short_cramped:?}"
     );
     assert!(short.shows("Overview"));
 
@@ -1870,6 +1880,37 @@ fn bottom_bar_adds_scroll_fade_lifts_toasts_and_yields_to_action_pill() {
     );
 }
 
+fn draw_relocated_switcher(
+    win: &mut AppWindow,
+    key: &'static str,
+    title: &str,
+    build: impl Fn() -> Body<()>,
+    (width, height): (f32, f32),
+) -> crate::tree::Node<()> {
+    let _ = win.managed_window(
+        Key::of(key),
+        WindowOptions::default(),
+        build(),
+        noop_run(),
+        Rc::new(|| {}),
+        1.0,
+    );
+    win.update(AppWindowMessage::ToolbarMiddleFit(
+        title.to_owned(),
+        80.0,
+        220.0,
+    ));
+    let surface = win.managed_window(
+        Key::of(key),
+        WindowOptions::default(),
+        build(),
+        noop_run(),
+        Rc::new(|| {}),
+        1.0,
+    );
+    drawn(surface.into_root(), width, height)
+}
+
 #[test]
 fn multi_pill_bottom_bar_and_stacked_switcher_fill_width_and_clear_both_rows() {
     let _loop = meridian_loop::Loop::new().expect("loop");
@@ -1909,33 +1950,36 @@ fn multi_pill_bottom_bar_and_stacked_switcher_fill_width_and_clear_both_rows() {
         right_x + right_node.place.width
     );
 
-    let stacked_surface = win.managed_window(
-        Key::of("stacked"),
-        WindowOptions::default(),
-        Body::page(
-            Page::scrolled(empty::<()>().min_size(0.0, 900.0))
-                .title("Explore")
-                .middle(crate::navigation::view_switcher(
-                    ["All", "Saved"],
-                    0,
-                    |_| (),
-                ))
-                .bottom_bar(crate::row![
-                    crate::navigation::capsule([crate::icon_button("go-home-symbolic", "Home")])
+    let stacked_root = draw_relocated_switcher(
+        &mut win,
+        "stacked",
+        "Explore",
+        || {
+            Body::page(
+                Page::scrolled(empty::<()>().min_size(0.0, 900.0))
+                    .title("Explore")
+                    .middle(crate::navigation::view_switcher(
+                        ["All", "Saved"],
+                        0,
+                        |_| (),
+                    ))
+                    .bottom_bar(crate::row![
+                        crate::navigation::capsule([crate::icon_button(
+                            "go-home-symbolic",
+                            "Home",
+                        )])
                         .key("left-pill"),
-                    empty::<()>().expand_width(),
-                    crate::navigation::capsule([crate::icon_button(
-                        "system-search-symbolic",
-                        "Search",
-                    )])
-                    .key("right-pill"),
-                ]),
-        ),
-        noop_run(),
-        Rc::new(|| {}),
-        1.0,
+                        empty::<()>().expand_width(),
+                        crate::navigation::capsule([crate::icon_button(
+                            "system-search-symbolic",
+                            "Search",
+                        )])
+                        .key("right-pill"),
+                    ]),
+            )
+        },
+        (480.0, 600.0),
     );
-    let stacked_root = drawn(stacked_surface.into_root(), 480.0, 600.0);
     let (_, stacked_left_x, _) = find_key(&stacked_root, Key::of("left-pill")).expect("left pill");
     let (stacked_right_node, stacked_right_x, _) =
         find_key(&stacked_root, Key::of("right-pill")).expect("right pill");
@@ -2062,30 +2106,30 @@ fn width_bounded_bottom_search_and_stacked_narrow_capsule_stay_centered() {
         hybrid_node.place.width
     );
 
-    let stacked_surface = win.managed_window(
-        Key::of("stacked-narrow-capsule"),
-        WindowOptions::default(),
-        Body::page(
-            Page::new(empty::<()>())
-                .title("Library")
-                .middle(crate::navigation::view_switcher(
-                    ["Library", "Explore", "Queue"],
-                    0,
-                    |_| (),
-                ))
-                .bottom_bar(
-                    crate::navigation::capsule([crate::icon_button(
-                        "media-playback-start-symbolic",
-                        "Play",
-                    )])
-                    .key("compact-capsule"),
-                ),
-        ),
-        noop_run(),
-        Rc::new(|| {}),
-        1.0,
+    let stacked_root = draw_relocated_switcher(
+        &mut win,
+        "stacked-narrow-capsule",
+        "Library",
+        || {
+            Body::page(
+                Page::new(empty::<()>())
+                    .title("Library")
+                    .middle(crate::navigation::view_switcher(
+                        ["Library", "Explore", "Queue"],
+                        0,
+                        |_| (),
+                    ))
+                    .bottom_bar(
+                        crate::navigation::capsule([crate::icon_button(
+                            "media-playback-start-symbolic",
+                            "Play",
+                        )])
+                        .key("compact-capsule"),
+                    ),
+            )
+        },
+        (480.0, 600.0),
     );
-    let stacked_root = drawn(stacked_surface.into_root(), 480.0, 600.0);
     let (capsule_node, capsule_x, _) =
         find_key(&stacked_root, Key::of("compact-capsule")).expect("compact capsule");
     let expected_side = crate::navigation::capsule_height();

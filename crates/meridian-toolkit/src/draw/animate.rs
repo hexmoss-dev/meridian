@@ -270,12 +270,16 @@ impl Drawing<'_> {
                 translation[3],
             ]
         };
-        let zoomed = zoomed.map(|(translation, scale)| {
-            (
-                [translation.x, translation.y, 0.0, 0.0],
-                [scale.x, scale.y, 0.0, 0.0],
-            )
-        });
+        let zoomed = if self.mode.pace.reduced {
+            None
+        } else {
+            zoomed.map(|(translation, scale)| {
+                (
+                    [translation.x, translation.y, 0.0, 0.0],
+                    [scale.x, scale.y, 0.0, 0.0],
+                )
+            })
+        };
         match fade {
             Fade::In(spring, _, _) => self.fade_in_group(slot, group, drawn, spring, zoomed),
             Fade::Unfold(spring, shift) => {

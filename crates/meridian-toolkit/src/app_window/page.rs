@@ -167,9 +167,9 @@ impl<M> Page<M> {
 
     /// `view` in the middle of the toolbar in the title's place, as a view
     /// switcher. When a [`crate::view_switcher`] does not fit beside the
-    /// toolbar's other controls or the window is narrow, it moves to a
-    /// floating bottom bar over the page and reveals the page's title if one
-    /// was set.
+    /// toolbar's non-overflowing controls after overflowable actions move to
+    /// the window menu, it relocates to a floating bottom bar over the page
+    /// and reveals the page's title if one was set.
     pub fn middle(mut self, view: impl IntoView<M>) -> Self {
         self.middle = Some(view.into());
         self
@@ -201,8 +201,10 @@ impl<M> Page<M> {
     /// window menu; a button is flat unless it is suggested or destructive.
     /// Short of room, actions leave for the window menu as items named as
     /// their buttons are, the last first: ranked 0, 1 and on from the last
-    /// for views of the page's middle given an `overflow_priority`. The info
-    /// sidebar's button leaves after all of them.
+    /// for views of the page's middle given an `overflow_priority`.
+    /// Menu-backed controls such as [`Dropdown`](crate::Dropdown) convert into
+    /// submenus inside the window menu; arbitrary custom popovers relocate to
+    /// the floating bottom bar only if top toolbar space still runs out.
     pub fn action(mut self, item: impl ToolbarItem<M>) -> Self {
         self.actions.push(item.into_toolbar_item());
         self

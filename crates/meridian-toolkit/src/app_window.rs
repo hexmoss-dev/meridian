@@ -6,15 +6,21 @@
 
 mod body;
 mod chrome;
+mod dispatch;
 mod page;
+mod relocation;
+mod sidebar_search;
 mod state;
 #[cfg(test)]
 mod tests;
 mod toolbar;
 
+#[cfg(test)]
+pub(crate) use self::relocation::RELOCATION_HYSTERESIS;
 pub use self::{
     body::{Body, WindowGeometry},
     page::Page,
+    relocation::RelocatedPart,
     toolbar::ToolbarItem,
 };
 
@@ -32,7 +38,7 @@ use meridian_motion::Spring;
 #[cfg(test)]
 use crate::Sender;
 use crate::{
-    WidgetInput, WidgetLayout, WidgetMotion,
+    WidgetInput, WidgetMotion,
     about::About,
     app::{Surface, window_keyed},
     display::Display,
@@ -45,8 +51,9 @@ use crate::{
 };
 
 use self::{
-    body::{Keys, Panel, TakenBack},
+    body::{Keys, Panel},
     chrome::{Chrome, crossfade_keyed_page},
+    dispatch::{Dispatch, bind_window_surface},
 };
 
 /// How tall the toolbar over a page is at the default corner size.
@@ -137,6 +144,13 @@ pub enum AppWindowMessage {
     ActionsLeftOut(String, Vec<usize>),
     /// The toolbar of the page of this title measured this tall.
     ToolbarSized(String, f32),
+    /// The floating bottom bar of the page of this title measured this tall.
+    BottomBarSized(String, f32),
+    /// A relocated toolbar capsule at the bottom of the page of this title
+    /// measured this wide.
+    RelocatedSized(String, RelocatedPart, f32),
+    /// Active bottom clearance changed after a page read [`crate::Context::bottom_clearance`].
+    BottomClearanceChanged,
     /// The toolbar of the page of this title had `available` width for its
     /// middle view, whose natural width measured `natural`.
     ToolbarMiddleFit(String, f32, f32),
@@ -191,12 +205,16 @@ pub struct AppWindow {
     info_bounds: Cell<Option<(f32, f32)>>,
     inset: Cell<f32>,
     bottom_clearance: Cell<f32>,
+    bottom_clearance_read: Rc<Cell<bool>>,
     shown: Option<Shown>,
     scale: f32,
     output: Option<crate::surface::Output>,
     left_out: RefCell<HashMap<String, Vec<usize>>>,
     toolbar_heights: RefCell<HashMap<String, f32>>,
-    switcher_dropped: RefCell<HashMap<String, f32>>,
+    bottom_bar_heights: RefCell<HashMap<String, f32>>,
+    bottom_bar_estimates: RefCell<HashMap<String, f32>>,
+    relocations: RefCell<HashMap<String, relocation::ToolbarRelocation>>,
+    toolbar_caps: RefCell<HashMap<String, relocation::ToolbarCapabilities>>,
     scrolled_pages: RefCell<HashSet<String>>,
     active_toolbar_keys: RefCell<HashSet<String>>,
     toast: Option<ActiveToast>,
@@ -216,130 +234,6 @@ struct Rooms {
     info_docked: bool,
     info_shown: bool,
     info_out: bool,
-}
-
-enum Dispatch<M> {
-    Tell(Rc<dyn Fn(AppWindowMessage) -> M>),
-    Run(Rc<dyn Fn(AppWindowMessage)>),
-}
-
-impl<M> Clone for Dispatch<M> {
-    fn clone(&self) -> Self {
-        match self {
-            Self::Tell(told) => Self::Tell(Rc::clone(told)),
-            Self::Run(run) => Self::Run(Rc::clone(run)),
-        }
-    }
-}
-
-impl<M: 'static> Dispatch<M> {
-    fn sink(&self, message: AppWindowMessage) -> Sink<M> {
-        match self {
-            Self::Tell(told) => Sink::Tell(told(message)),
-            Self::Run(run) => {
-                let run = Rc::clone(run);
-                Sink::Run(Rc::new(move || run(message.clone())))
-            }
-        }
-    }
-
-    fn attach_overflow(&self, mut view: View<M>, title: String) -> View<M> {
-        match self {
-            Self::Tell(told) => {
-                let told = Rc::clone(told);
-                view.on_overflow(move |left| {
-                    told(AppWindowMessage::ActionsLeftOut(title.clone(), left))
-                })
-            }
-            Self::Run(run) => {
-                let run = Rc::clone(run);
-                view.run_mut().left_out = Some(Rc::new(move |left| {
-                    run(AppWindowMessage::ActionsLeftOut(title.clone(), left));
-                }));
-                view
-            }
-        }
-    }
-
-    fn attach_sized(&self, mut view: View<M>) -> View<M> {
-        match self {
-            Self::Tell(told) => {
-                let told = Rc::clone(told);
-                view.on_sized(move |width, height| told(AppWindowMessage::Sized(width, height)))
-            }
-            Self::Run(run) => {
-                let run = Rc::clone(run);
-                view.run_mut().sized = Some(Rc::new(move |width, height| {
-                    run(AppWindowMessage::Sized(width, height));
-                }));
-                view
-            }
-        }
-    }
-
-    fn attach_toolbar_size(&self, mut view: View<M>, title: String) -> View<M> {
-        match self {
-            Self::Tell(told) => {
-                let told = Rc::clone(told);
-                view.on_sized(move |_, height| {
-                    told(AppWindowMessage::ToolbarSized(title.clone(), height))
-                })
-            }
-            Self::Run(run) => {
-                let run = Rc::clone(run);
-                view.run_mut().sized = Some(Rc::new(move |_, height| {
-                    run(AppWindowMessage::ToolbarSized(title.clone(), height));
-                }));
-                view
-            }
-        }
-    }
-
-    fn attach_middle_fit(&self, mut view: View<M>, title: String) -> View<M> {
-        match self {
-            Self::Tell(told) => {
-                let told = Rc::clone(told);
-                view.handlers_mut().middle_fit = Some(Rc::new(move |available, natural| {
-                    told(AppWindowMessage::ToolbarMiddleFit(
-                        title.clone(),
-                        available,
-                        natural,
-                    ))
-                }));
-                view
-            }
-            Self::Run(run) => {
-                let run = Rc::clone(run);
-                view.run_mut().middle_fit = Some(Rc::new(move |available, natural| {
-                    run(AppWindowMessage::ToolbarMiddleFit(
-                        title.clone(),
-                        available,
-                        natural,
-                    ));
-                }));
-                view
-            }
-        }
-    }
-
-    fn attach_scrolled_past_top(&self, mut view: View<M>, title: String) -> View<M> {
-        match self {
-            Self::Tell(told) => {
-                let told = Rc::clone(told);
-                view.handlers_mut().scrolled_past_top = Some(Rc::new(move |past_top| {
-                    told(AppWindowMessage::PageScrolled(title.clone(), past_top))
-                }));
-                view
-            }
-            Self::Run(run) => {
-                let run = Rc::clone(run);
-                view.run_mut().scrolled_past_top = Some(Rc::new(move |past_top| {
-                    run(AppWindowMessage::PageScrolled(title.clone(), past_top));
-                }));
-                view
-            }
-        }
-    }
 }
 
 struct WindowBindings<M> {
@@ -430,12 +324,16 @@ impl AppWindow {
             info_bounds: Cell::new(None),
             inset: Cell::new(INSET),
             bottom_clearance: Cell::new(0.0),
+            bottom_clearance_read: Rc::new(Cell::new(false)),
             shown: None,
             scale: 1.0,
             output: None,
             left_out: RefCell::new(HashMap::new()),
             toolbar_heights: RefCell::new(HashMap::new()),
-            switcher_dropped: RefCell::new(HashMap::new()),
+            bottom_bar_heights: RefCell::new(HashMap::new()),
+            bottom_bar_estimates: RefCell::new(HashMap::new()),
+            relocations: RefCell::new(HashMap::new()),
+            toolbar_caps: RefCell::new(HashMap::new()),
             scrolled_pages: RefCell::new(HashSet::new()),
             active_toolbar_keys: RefCell::new(HashSet::new()),
             toast: None,
@@ -524,6 +422,7 @@ impl AppWindow {
     }
 
     pub(crate) fn facts(&self) -> crate::app::WindowFacts {
+        self.bottom_clearance_read.set(false);
         let narrow = self.narrow();
         let info_docked = self.info_docks();
         let info_open = match self.info_controlled.get() {
@@ -546,6 +445,8 @@ impl AppWindow {
             sidebar_floating: narrow,
             info_open,
             info_floating: !info_docked,
+            bottom_clearance: self.bottom_clearance.get(),
+            bottom_clearance_read: Some(Rc::clone(&self.bottom_clearance_read)),
         }
     }
 
@@ -602,7 +503,7 @@ impl AppWindow {
         corner_scale: f32,
     ) -> Surface<M> {
         self.inset.set(window_inset(corner_scale));
-        self.bottom_clearance.set(0.0);
+        let previous_bottom_clearance = self.bottom_clearance.replace(0.0);
         self.fixed_size.set(options.is_fixed_size());
         let width = self.width.unwrap_or(options.size.0 as f32);
         let mut body = body;
@@ -670,6 +571,12 @@ impl AppWindow {
         );
         let dialog = self.dialog(&told);
         let active_toast = self.active_toast(&told, body.toast_bottom);
+        if self.bottom_clearance_read.get()
+            && (self.bottom_clearance.get() - previous_bottom_clearance).abs() >= 0.5
+            && let Dispatch::Run(run) = &told
+        {
+            run(AppWindowMessage::BottomClearanceChanged);
+        }
         let over = std::mem::take(&mut body.over);
         let root =
             told.attach_sized(crate::overlay![shown, ..over, ..active_toast, ..dialog].into());
@@ -893,39 +800,5 @@ fn collect_page_overlays<M>(
         && let Some(top) = pages.last_mut()
     {
         over.splice(0..0, std::mem::take(&mut top.over));
-    }
-}
-
-fn bind_window_surface<M: 'static>(
-    window: Surface<M>,
-    close: Sink<M>,
-    told: Dispatch<M>,
-    taken_back: Option<TakenBack<M>>,
-) -> Surface<M> {
-    let window = match close {
-        Sink::Tell(close) => window.on_close(close),
-        Sink::Run(close) => window.on_close_run(close),
-    };
-    let window = match told {
-        Dispatch::Tell(told) => {
-            let state = Rc::clone(&told);
-            let output = Rc::clone(&told);
-            window
-                .on_window_state(move |changed| state(AppWindowMessage::State(changed)))
-                .on_output_info(move |info| output(AppWindowMessage::Output(info)))
-                .on_scale(move |scale| told(AppWindowMessage::Scale(scale)))
-        }
-        Dispatch::Run(run) => {
-            let state = Rc::clone(&run);
-            let output = Rc::clone(&run);
-            window
-                .on_window_state_run(move |changed| state(AppWindowMessage::State(changed)))
-                .on_output_info_run(move |info| output(AppWindowMessage::Output(info)))
-                .on_scale_run(move |scale| run(AppWindowMessage::Scale(scale)))
-        }
-    };
-    match taken_back {
-        Some(taken_back) => window.keeps_shortcuts(move |held| taken_back(held)),
-        None => window,
     }
 }

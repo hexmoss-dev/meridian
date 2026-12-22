@@ -1,5 +1,6 @@
 mod chrome;
 mod shortcuts;
+mod toolbar_relocation;
 
 use std::{
     cell::{Cell, RefCell},
@@ -8,6 +9,7 @@ use std::{
 
 use super::*;
 use crate::{
+    WidgetLayout,
     button::button,
     draw::drawn,
     i18n::tr,
@@ -858,11 +860,7 @@ fn scroll_offset_survives_cramped_switcher_and_split_width_resizes() {
             offset: 0.0,
         });
     assert!(
-        !driver.with(|host| host
-            .window
-            .switcher_dropped
-            .borrow()
-            .contains_key("Library")),
+        !driver.with(|host| host.window.is_switcher_dropped("Library")),
         "switcher must fit in toolbar at 1000 px"
     );
 
@@ -888,11 +886,7 @@ fn scroll_offset_survives_cramped_switcher_and_split_width_resizes() {
         );
         if !expect_narrow {
             assert_eq!(
-                driver.with(|host| host
-                    .window
-                    .switcher_dropped
-                    .borrow()
-                    .contains_key("Library")),
+                driver.with(|host| host.window.is_switcher_dropped("Library")),
                 expect_dropped,
                 "{stage}"
             );
@@ -926,7 +920,8 @@ fn toolbar_maps_key_by_page_key_and_evict_stale_entries() {
             &win,
             Page::new(label("Track"))
                 .key("now-playing")
-                .title(format!("Track {track}")),
+                .title(format!("Track {track}"))
+                .middle(navigation::view_switcher(["A", "B"], 0, |_| ())),
         );
         if track == 0 {
             assert!(win.update_changed(AppWindowMessage::ToolbarSized(keyed_id.clone(), 60.0)));
@@ -942,13 +937,18 @@ fn toolbar_maps_key_by_page_key_and_evict_stale_entries() {
         assert_eq!(win.toolbar_height_for(&keyed_id), 60.0);
         assert_eq!(win.toolbar_heights.borrow().len(), 1);
         assert_eq!(win.left_out.borrow().len(), 1);
-        assert_eq!(win.switcher_dropped.borrow().len(), 1);
+        assert_eq!(win.relocations.borrow().len(), 1);
     }
 
     // Switching to unkeyed dynamic titles evicts previous entries immediately on build.
     for track in 0..20 {
         let title = format!("Dynamic {track}");
-        build(&win, Page::new(label("Track")).title(title.clone()));
+        build(
+            &win,
+            Page::new(label("Track"))
+                .title(title.clone())
+                .middle(navigation::view_switcher(["A", "B"], 0, |_| ())),
+        );
         assert!(win.update_changed(AppWindowMessage::ToolbarSized(title.clone(), 58.0)));
         assert!(win.update_changed(AppWindowMessage::ActionsLeftOut(title.clone(), vec![1])));
         assert!(win.update_changed(AppWindowMessage::ToolbarMiddleFit(
@@ -958,7 +958,7 @@ fn toolbar_maps_key_by_page_key_and_evict_stale_entries() {
         )));
         assert_eq!(win.toolbar_heights.borrow().len(), 1);
         assert_eq!(win.left_out.borrow().len(), 1);
-        assert_eq!(win.switcher_dropped.borrow().len(), 1);
+        assert_eq!(win.relocations.borrow().len(), 1);
     }
 
     // Stale message for an evicted title is ignored and empty overflow removes the entry.
