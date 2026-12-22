@@ -13,8 +13,8 @@ use super::{
     gestures::{ended, felt_touch, moved, set_share, touched},
     hit::{
         band_under, bar_at_axis, carries_target, cursor, deepest, drawn_over, edge_in, find,
-        finger_menu, gesture, holder, reading_fingers, scroll_at_edge, scroll_taker, scrolled,
-        scroller, take_thumb, takes_text_pointer, turned, zoomed,
+        finger_menu, gesture, holder, reading_fingers, scroll_at_edge, scroll_taker,
+        scrollable_vertical_ancestor, scrolled, take_thumb, takes_text_pointer, turned, zoomed,
     },
     hover::{Resting, left_tooltips, mark, pointed, pointed_with, rested, rested_long, resting_in},
     scroll::{rest, rest_bars, speed, step_code_glides, stop_glides, wheel},
@@ -24,7 +24,7 @@ use crate::{
     seat::Input,
     tree::Node,
     view::{
-        Axis, Carry, Cursor, DropAction, DropEvent, DropPhase, Finger, Modifiers, Phase, Placed,
+        Carry, Cursor, DropAction, DropEvent, DropPhase, Finger, Modifiers, Phase, Placed,
         PointerButton, ScrollDelta, ScrollSource, WindowControl,
     },
 };
@@ -416,12 +416,11 @@ impl Fingers {
             .flatten()
             .or_else(|| {
                 reading_fingers(root, (x, y), touch).map(|target| {
-                    let in_vertical_scroll =
-                        touch && scroller(root, target).is_some_and(|(_, axis)| axis == Axis::Down);
+                    let defer_touch = touch && scrollable_vertical_ancestor(root, target);
                     (
                         target,
                         Held::Touch {
-                            started: !in_vertical_scroll,
+                            started: !defer_touch,
                             dragging: false,
                         },
                     )
