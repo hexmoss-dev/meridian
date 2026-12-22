@@ -406,7 +406,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             })
             .min_size(0.0, navigation::capsule_height());
         self.as_window_handle(
-            crate::overlay![scrolled_header_band(), content]
+            crate::overlay![scrolled_header_band(None), content]
                 .min_size(0.0, self.window.toolbar_height()),
         )
         .input_region()
@@ -615,8 +615,9 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         let subtitle = page.subtitle.take();
         let bar_clearance = self.window.toolbar_height_for(&toolbar_key);
         let docked_start = !start;
-        let scrolled_header =
-            (page.scrolled || page.under_toolbar) && self.window.page_scrolled(&toolbar_key);
+        let scrolled_header = page.scrolled_past_top.unwrap_or_else(|| {
+            (page.scrolled || page.under_toolbar) && self.window.page_scrolled(&toolbar_key)
+        });
         let backdrop = if page.under_toolbar {
             Backdrop::Floating
         } else {
@@ -663,10 +664,14 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         if has_switcher && !self.window.narrow() {
             content = self.told.attach_middle_fit(content, toolbar_key.clone());
         }
+        let page_background = page.background;
         let mut bar = self
             .as_window_handle(
-                crate::overlay![..scrolled_header.then(scrolled_header_band), content]
-                    .min_size(0.0, toolbar),
+                crate::overlay![
+                    ..scrolled_header.then(|| scrolled_header_band(page_background)),
+                    content
+                ]
+                .min_size(0.0, toolbar),
             )
             .align(Align::Fill, Align::Start)
             .key("toolbar");
@@ -706,17 +711,22 @@ pub(super) fn page_toolbar_key<M>(page: &Page<M>) -> String {
 }
 
 #[track_caller]
-fn scrolled_header_band<M>() -> View<M> {
+fn scrolled_header_band<M>(background: Option<meridian_style::Color>) -> View<M> {
     let hairline = empty()
         .min_size(0.0, 1.0)
         .align(Align::Fill, Align::End)
-        .styled(|look, style| {
-            look.fill = Some(style.sidebar.rim.into());
+        .styled(move |look, style| {
+            let rim = background
+                .and_then(|bg| crate::window_buttons::contrast_ink_on(bg, style))
+                .map_or(style.sidebar.rim, |ink| {
+                    meridian_style::alpha(ink, meridian_style::LINE)
+                });
+            look.fill = Some(rim.into());
         })
         .hidden_from_access()
         .key("header-hairline");
     View::from(crate::overlay![hairline].expand())
-        .styled(|look, style| {
+        .styled(move |look, style| {
             if crate::view::widget::material::app_glass_active(style) {
                 let glass = if style.app_glass() && !style.glass {
                     style.app_header_glass()
@@ -727,10 +737,12 @@ fn scrolled_header_band<M>() -> View<M> {
                     crate::view::Glass::frosted(glass.frost, meridian_canvas::Contrast::None)
                         .at_edge([true; 4]),
                 );
-                look.fill = Some(glass.fill.into());
+                let fill =
+                    background.map_or(glass.fill, |bg| meridian_style::alpha(bg, glass.fill[3]));
+                look.fill = Some(fill.into());
             } else {
                 look.glass = None;
-                look.fill = Some(style.dialog.background.into());
+                look.fill = Some(background.unwrap_or(style.dialog.background).into());
             }
         })
         .fade_transition(Spring::QUICK)

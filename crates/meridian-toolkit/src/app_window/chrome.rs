@@ -214,8 +214,13 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             Some(placed) => view.on_placed(move |at| placed(at)),
             None => view,
         };
+        let top_clearance = if page.toolbar_hidden == Some(true) {
+            0.0
+        } else {
+            bar_clearance
+        };
         let sticky_over = page.sticky_overlay.map(|sticky| {
-            add_vertical_margin(sticky.align(Align::Fill, Align::Start), bar_clearance, 0.0)
+            add_vertical_margin(sticky.align(Align::Fill, Align::Start), top_clearance, 0.0)
         });
         let (body, pinned_over) = if page.scrolled {
             let content = placed(self.scrolled(
@@ -232,7 +237,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         } else if page.under_toolbar {
             let pinned_view = page
                 .pinned
-                .map(|pinned| add_vertical_margin(align_pinned(pinned), bar_clearance, 0.0));
+                .map(|pinned| add_vertical_margin(align_pinned(pinned), top_clearance, 0.0));
             let pinned = match (pinned_view, sticky_over) {
                 (Some(p), Some(s)) => Some(crate::overlay![p, s].into()),
                 (p, s) => p.or(s),
@@ -247,12 +252,10 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             (body, pinned)
         } else {
             let stacked = Self::stack_with_pinned(page.pinned, placed(page.content));
-            let top = if page.toolbar_hidden == Some(true) {
-                0.0
-            } else {
-                bar_clearance
-            };
-            (add_vertical_margin(stacked, top, below), sticky_over)
+            (
+                add_vertical_margin(stacked, top_clearance, below),
+                sticky_over,
+            )
         };
         crate::overlay![body.expand(), ..pinned_over, ..bar, ..bottom_overlay]
             .expand()
