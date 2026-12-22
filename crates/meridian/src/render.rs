@@ -2065,10 +2065,14 @@ impl<'a> Painter<'a> {
                     .to_physical_precise_round(self.place.scale)
                     .to_f64();
                 let elements = self.tree(surface.wl_surface(), origin, alpha, posing);
-                let sdr = self.target.sdr;
+                let surface_conversions = conversions(surface.wl_surface(), self.target);
                 let simple_corners = self.look.simple_corners;
                 self.elements.extend(elements.into_iter().map(|element| {
-                    rounded_surface(element, shape, radii, in_place, simple_corners, sdr)
+                    let conversion = surface_conversions
+                        .iter()
+                        .find(|(id, _)| *id == element.id)
+                        .map(|&(_, found)| found);
+                    rounded_surface(element, shape, radii, in_place, simple_corners, conversion)
                 }));
             }
         }
