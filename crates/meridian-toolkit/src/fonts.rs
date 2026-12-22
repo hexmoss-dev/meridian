@@ -629,4 +629,84 @@ mod tests {
             "font picker search entry inside glass popover must not nest glass or drop shadow"
         );
     }
+
+    #[test]
+    fn font_picker_clear_keeps_popover_open_and_clears_search() {
+        let mut driver = Driver::new(|_| FontPrefs {
+            selected: None,
+            search: String::new(),
+            monospace_only: true,
+            preview_text: None,
+            catalog: sample_catalog(),
+        });
+
+        driver.press("Editor Font");
+        driver.type_into("Search fonts", "jet");
+        assert!(driver.shows("JetBrains Mono"));
+        assert!(!driver.shows("DejaVu Sans Mono"));
+
+        driver.press("Clear");
+        assert_eq!(driver.with(|state| state.search.clone()), "");
+        assert!(
+            driver.shows("DejaVu Sans Mono"),
+            "clicking Clear inside FontPickerRow must keep the popover open"
+        );
+
+        let picker = font_picker_row(
+            "Editor Font",
+            None,
+            "jet",
+            PickerMsg::Search,
+            PickerMsg::Select,
+        )
+        .families(sample_catalog());
+        let popup = super::build_popover(&picker, "Use System Default");
+        let mut root = crate::draw::drawn(popup, 320.0, 400.0);
+        let clear_pt = crate::input::keyed_center(
+            &root,
+            crate::input::Frame::SURFACE,
+            crate::view::Key::of("clear"),
+        )
+        .expect("font picker clear center");
+        let mut focus = crate::focus::Focus::default();
+        let mut fingers = crate::input::Fingers::default();
+        let mut typesetter = meridian_text::Typesetter::default();
+        focus.keyboard(true);
+        focus.mark(&mut root);
+        let before = focus.focused();
+        let now = std::time::Instant::now();
+        let mut told = Vec::new();
+        let mut lifts = Vec::new();
+        focus.pressed(&mut root, clear_pt, true, false, now, &mut typesetter);
+        let _ = fingers.take(
+            &mut root,
+            &crate::seat::Input::Down {
+                by: crate::Finger::Pointer,
+                x: clear_pt.0,
+                y: clear_pt.1,
+                keys: crate::Modifiers::default(),
+            },
+            now,
+            now,
+            &mut told,
+            &mut lifts,
+        );
+        focus.let_go();
+        let _ = fingers.take(
+            &mut root,
+            &crate::seat::Input::Up {
+                by: crate::Finger::Pointer,
+            },
+            now,
+            now,
+            &mut told,
+            &mut lifts,
+        );
+        focus.tell(&mut root, &mut told);
+        assert!(
+            !fingers.pressed.picked,
+            "pointer Clear inside FontPickerRow popover must not dismiss the popover"
+        );
+        assert_eq!(focus.focused(), before);
+    }
 }

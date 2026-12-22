@@ -1434,7 +1434,7 @@ impl<C: Component + 'static> Driver<C> {
         let style = self.style;
         let laid = &mut self.surfaces[at];
         let mut told = Vec::new();
-        match access::act(&laid.root, &request) {
+        match access::act(&mut laid.root, &request) {
             Some(Asked::Told(messages)) => told.extend(messages),
             Some(Asked::Ran) => self.described = false,
             Some(Asked::PickedRan(anchor)) => {

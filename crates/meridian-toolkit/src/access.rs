@@ -351,6 +351,36 @@ fn name_of<M>(node: &Node<M>) -> Option<&str> {
         .as_ref()
         .and_then(|access| access.name.as_deref())
         .or(handlers.tooltip.as_deref())
+        .or_else(|| {
+            handlers
+                .toggle_reveal
+                .then(|| reveal_active_child(node).and_then(name_of))
+                .flatten()
+        })
+}
+
+fn reveal_active_child<M>(node: &Node<M>) -> Option<&Node<M>> {
+    if let Shown::Stack {
+        owned: true, shown, ..
+    } = &node.shown
+    {
+        return node.children.iter().find(|child| child.key == Some(*shown));
+    }
+    node.children.iter().find_map(reveal_active_child)
+}
+
+fn reveal_toggled<M>(node: &Node<M>) -> Option<Toggled> {
+    if let Shown::Stack {
+        owned: true, shown, ..
+    } = &node.shown
+    {
+        return Some(if *shown == crate::view::Key::of(true) {
+            Toggled::True
+        } else {
+            Toggled::False
+        });
+    }
+    node.children.iter().find_map(reveal_toggled)
 }
 
 pub(crate) fn focus_of(
@@ -740,7 +770,12 @@ fn describe<M>(node: &Node<M>, described: &mut Described, insensitive: bool) {
     if let Some(shows) = access.and_then(|access| access.shows.as_deref()) {
         described.set_value(shows);
     }
-    if let Some(state) = access.and_then(|access| access.toggled) {
+    if let Some(state) = access.and_then(|access| access.toggled).or_else(|| {
+        node.handlers
+            .get()
+            .filter(|h| h.toggle_reveal)
+            .and_then(|_| reveal_toggled(node))
+    }) {
         described.set_toggled(state);
     }
     if let Some(selected) = access.and_then(|access| access.selected) {
@@ -844,25 +879,31 @@ fn act_click<M: Clone>(
     scope: &Node<M>,
     node: &Node<M>,
     anchor: Option<NodeId>,
-) -> Option<Asked<M>> {
+) -> Option<(Asked<M>, Option<NodeId>)> {
     let handlers = node.handlers.get()?;
     if let Some(asked) = toggle_action(node, handlers) {
-        return Some(asked);
+        return Some((asked, None));
     }
-    let pressed = handlers.press.clone();
+    let (awaits_field, step_msg) = crate::focus::read_step_target(scope, node).unzip();
+    let pressed = step_msg.or_else(|| handlers.press.clone());
     let run = handlers.run.as_deref().and_then(|r| r.press.as_ref());
     if handlers.opens_popover {
         if let Some(run) = run {
             run();
         }
-        return id_of(node).map(|id| Asked::Open(id, pressed));
+        return id_of(node).map(|id| (Asked::Open(id, pressed), awaits_field));
     }
     let outcome = press_outcome(pressed, run)?;
-    if let Some(anchor) = anchor {
-        return Some(match outcome {
-            PressOutcome::Told(msg) => Asked::Picked(msg, anchor),
-            PressOutcome::Ran => Asked::PickedRan(anchor),
-        });
+    if !handlers.keeps_popover
+        && let Some(anchor) = anchor
+    {
+        return Some((
+            match outcome {
+                PressOutcome::Told(msg) => Asked::Picked(msg, anchor),
+                PressOutcome::Ran => Asked::PickedRan(anchor),
+            },
+            awaits_field,
+        ));
     }
     let mut messages = match outcome {
         PressOutcome::Told(msg) => vec![msg],
@@ -871,11 +912,14 @@ fn act_click<M: Clone>(
     if !handlers.keeps_popover {
         crate::input::picked_within(scope, node, &mut messages);
     }
-    Some(if messages.is_empty() {
-        Asked::Ran
-    } else {
-        Asked::Told(messages)
-    })
+    Some((
+        if messages.is_empty() {
+            Asked::Ran
+        } else {
+            Asked::Told(messages)
+        },
+        awaits_field,
+    ))
 }
 
 fn expanded_state<M>(node: &Node<M>) -> Option<bool> {
@@ -896,24 +940,35 @@ fn act_expand_collapse<M: Clone>(
     node: &Node<M>,
     anchor: Option<NodeId>,
     want_expanded: bool,
-) -> Option<Asked<M>> {
+) -> Option<(Asked<M>, Option<NodeId>)> {
     let expanded = expanded_state(node)?;
     if expanded == want_expanded {
         return None;
     }
     if !want_expanded && node.handlers.opens_popover() {
-        return node.popover_anchor_within().map(Asked::PickedRan);
+        return node
+            .popover_anchor_within()
+            .map(|id| (Asked::PickedRan(id), None));
     }
     act_click(scope, node, anchor)
 }
 
-pub(crate) fn act<M: Clone>(root: &Node<M>, request: &ActionRequest) -> Option<Asked<M>> {
+fn resolve_action<M: Clone>(
+    root: &Node<M>,
+    request: &ActionRequest,
+) -> Option<(Asked<M>, Option<NodeId>)> {
     let (scope, insensitive) = modal_framed(root, Frame::SURFACE, false)
         .map_or((root, false), |(node, _, ins)| (node, ins));
     if insensitive {
         return None;
     }
-    let (node, space, anchor, insensitive) = find(scope, 0, request.target_node, None, false)?;
+    let Found {
+        scope: tree_scope,
+        node,
+        space,
+        anchor,
+        insensitive,
+    } = find(scope, scope, 0, request.target_node, None, false)?;
     if insensitive {
         return None;
     }
@@ -922,63 +977,91 @@ pub(crate) fn act<M: Clone>(root: &Node<M>, request: &ActionRequest) -> Option<A
         .and_then(|h| h.access.as_ref())
         .and_then(|access| access.value.as_ref());
     match (request.action, &request.data) {
-        (Action::Click, _) => act_click(scope, node, anchor),
-        (Action::Expand, _) => act_expand_collapse(scope, node, anchor, true),
-        (Action::Collapse, _) => act_expand_collapse(scope, node, anchor, false),
+        (Action::Click, _) => act_click(tree_scope, node, anchor),
+        (Action::Expand, _) => act_expand_collapse(tree_scope, node, anchor, true),
+        (Action::Collapse, _) => act_expand_collapse(tree_scope, node, anchor, false),
         // The focus on a popup is its own.
-        (Action::Focus, _) => id_of(node).filter(|_| space == 0).map(Asked::Focus),
+        (Action::Focus, _) => id_of(node)
+            .filter(|_| space == 0)
+            .map(|id| (Asked::Focus(id), None)),
         (Action::SetValue, Some(ActionData::Value(text))) => {
             if let Shown::CodeEditor(editor) = &node.shown {
                 if editor.spec.read_only {
                     return None;
                 }
                 let messages = editor.set_accessible_value(text);
-                return Some(if messages.is_empty() {
-                    Asked::Ran
-                } else {
-                    Asked::Told(messages)
-                });
+                return Some((
+                    if messages.is_empty() {
+                        Asked::Ran
+                    } else {
+                        Asked::Told(messages)
+                    },
+                    None,
+                ));
             }
             if matches!(&node.shown, Shown::Entry(field) if field.read_only) {
                 return None;
             }
             handlers
                 .and_then(|h| h.input.as_ref())
-                .map(|edited| Asked::Told(vec![edited(text)]))
+                .map(|edited| (Asked::Told(vec![edited(text)]), None))
         }
         (Action::SetValue, Some(ActionData::NumericValue(number))) => {
-            value.map(|value| Asked::Told(vec![value.set(*number)]))
+            value.map(|value| (Asked::Told(vec![value.set(*number)]), None))
         }
-        (Action::Increment, _) => value.map(|value| Asked::Told(vec![value.stepped(1.0)])),
-        (Action::Decrement, _) => value.map(|value| Asked::Told(vec![value.stepped(-1.0)])),
+        (Action::Increment, _) => value.map(|value| (Asked::Told(vec![value.stepped(1.0)]), None)),
+        (Action::Decrement, _) => value.map(|value| (Asked::Told(vec![value.stepped(-1.0)]), None)),
         _ => None,
     }
+}
+
+pub(crate) fn act<M: Clone>(root: &mut Node<M>, request: &ActionRequest) -> Option<Asked<M>> {
+    let (asked, awaits_field) = resolve_action(root, request)?;
+    if let Some(field_id) = awaits_field {
+        crate::focus::mark_entry_awaits(root, field_id);
+    }
+    Some(asked)
 }
 
 #[cfg(any(test, feature = "testing"))]
 pub(crate) fn view_of<M>(root: &Node<M>, id: AccessId) -> Option<&Node<M>> {
     let scope = modal_framed(root, Frame::SURFACE, false).map_or(root, |(node, ..)| node);
-    find(scope, 0, id, None, false).map(|(node, ..)| node)
+    find(scope, scope, 0, id, None, false).map(|found| found.node)
 }
 
-fn find<M>(
-    node: &Node<M>,
+struct Found<'a, M> {
+    scope: &'a Node<M>,
+    node: &'a Node<M>,
+    space: u32,
+    anchor: Option<NodeId>,
+    insensitive: bool,
+}
+
+fn find<'a, M>(
+    tree_scope: &'a Node<M>,
+    node: &'a Node<M>,
     space: u32,
     id: AccessId,
     anchor: Option<NodeId>,
     insensitive: bool,
-) -> Option<(&Node<M>, u32, Option<NodeId>, bool)> {
+) -> Option<Found<'a, M>> {
     if skipped(node) {
         return None;
     }
     let insensitive = insensitive || node.handlers.insensitive();
     if access_id(node, space) == Some(id) {
-        return Some((node, space, anchor, insensitive));
+        return Some(Found {
+            scope: tree_scope,
+            node,
+            space,
+            anchor,
+            insensitive,
+        });
     }
     node.children
         .iter()
         .filter(|child| node.shown.shows(child))
-        .find_map(|child| find(child, space, id, anchor, insensitive))
+        .find_map(|child| find(tree_scope, child, space, id, anchor, insensitive))
         .or_else(|| {
             let popover = node.popover.as_ref()?;
             let at = id_of(node);
@@ -988,6 +1071,7 @@ fn find<M>(
                 at.or(anchor)
             };
             find(
+                &popover.root,
                 &popover.root,
                 popup_space(space, at),
                 id,
@@ -1119,7 +1203,7 @@ mod tests {
     }
 
     fn asked(
-        root: &Node<Told>,
+        root: &mut Node<Told>,
         kind: Kind,
         action: Action,
         data: Option<ActionData>,
@@ -1150,7 +1234,7 @@ mod tests {
         let row =
             View::from(switch_row("Wi-Fi", true, Told::Flipped).subtitle("Connect to networks"))
                 .styled_in(&style());
-        let (root, nodes) = described(row);
+        let (mut root, nodes) = described(row);
         let switches = with(&nodes, Kind::Switch);
         assert_eq!(switches.len(), 1);
         assert_eq!(switches[0].label(), Some("Wi-Fi"));
@@ -1158,7 +1242,7 @@ mod tests {
         assert_eq!(switches[0].toggled(), Some(Toggled::True));
         assert!(switches[0].supports_action(Action::Click));
         assert_eq!(
-            asked(&root, Kind::Switch, Action::Click, None),
+            asked(&mut root, Kind::Switch, Action::Click, None),
             Some(Told::Flipped)
         );
     }
@@ -1187,13 +1271,13 @@ mod tests {
             .accessible_name("Documents")
             .on_press(Told::Flipped)
             .styled_in(&style());
-        let (root, nodes) = described(standalone);
+        let (mut root, nodes) = described(standalone);
         let boxes = with(&nodes, Kind::CheckBox);
         assert_eq!(boxes.len(), 1);
         assert_eq!(boxes[0].label(), Some("Documents"));
         assert_eq!(boxes[0].toggled(), Some(Toggled::Mixed));
         assert_eq!(
-            asked(&root, Kind::CheckBox, Action::Click, None),
+            asked(&mut root, Kind::CheckBox, Action::Click, None),
             Some(Told::Flipped)
         );
 
@@ -1203,13 +1287,13 @@ mod tests {
                 .on_press(Told::Flipped),
         )
         .styled_in(&style());
-        let (row_root, row_nodes) = described(row);
+        let (mut row_root, row_nodes) = described(row);
         let row_boxes = with(&row_nodes, Kind::CheckBox);
         assert_eq!(row_boxes.len(), 1);
         assert_eq!(row_boxes[0].label(), Some("Media"));
         assert_eq!(row_boxes[0].toggled(), Some(Toggled::Mixed));
         assert_eq!(
-            asked(&row_root, Kind::CheckBox, Action::Click, None),
+            asked(&mut row_root, Kind::CheckBox, Action::Click, None),
             Some(Told::Flipped)
         );
     }
@@ -1227,18 +1311,18 @@ mod tests {
 
     #[test]
     fn a_slider_tells_its_value_and_is_set_and_stepped() {
-        let (root, nodes) =
+        let (mut root, nodes) =
             described(slider(0.5, |value, _| Told::Slid(value)).styled_in(&style()));
         let sliders = with(&nodes, Kind::Slider);
         assert_eq!(sliders.len(), 1);
         assert_eq!(sliders[0].numeric_value(), Some(50.0));
         assert_eq!(
-            asked(&root, Kind::Slider, Action::Increment, None),
+            asked(&mut root, Kind::Slider, Action::Increment, None),
             Some(Told::Slid(0.55))
         );
         assert_eq!(
             asked(
-                &root,
+                &mut root,
                 Kind::Slider,
                 Action::SetValue,
                 Some(ActionData::NumericValue(140.0))
@@ -1285,7 +1369,7 @@ mod tests {
             target_node: *target,
             data: None,
         };
-        let Some(Asked::Open(row, told)) = act(&root, &request) else {
+        let Some(Asked::Open(row, told)) = act(&mut root, &request) else {
             panic!("expanding it opens its menu");
         };
         assert_eq!(told, Some(Told::Opened));
@@ -1462,7 +1546,7 @@ mod tests {
             scrim(Some(Told::Closed)).styled_in(&style()),
             dialog,
         ];
-        let (modal_root, modal_nodes) = described(with_modal);
+        let (mut modal_root, modal_nodes) = described(with_modal);
         let buttons = with(&modal_nodes, Kind::Button);
         let names: Vec<_> = buttons.iter().filter_map(|b| b.label()).collect();
         assert_eq!(
@@ -1485,7 +1569,7 @@ mod tests {
             data: None,
         };
         assert!(
-            act(&modal_root, &stale_request).is_none(),
+            act(&mut modal_root, &stale_request).is_none(),
             "stale action targeting a background node behind an active modal must be ignored"
         );
     }
@@ -1500,7 +1584,7 @@ mod tests {
             .on_pick_within(Told::Closed)
             .modal()
             .into();
-        let (root, _) = described(panel.styled_in(&style()));
+        let (mut root, _) = described(panel.styled_in(&style()));
         let update = tree(&root, (Role::Window, ""), None, &[]);
         let target_of = |name: &str| {
             update
@@ -1516,11 +1600,11 @@ mod tests {
             target_node: target,
             data: None,
         };
-        let Some(Asked::Told(picked)) = act(&root, &click(target_of("Pick"))) else {
+        let Some(Asked::Told(picked)) = act(&mut root, &click(target_of("Pick"))) else {
             panic!("clicking Pick should deliver its message and ancestor picked");
         };
         assert_eq!(picked, vec![Told::Opened, Told::Closed]);
-        let Some(Asked::Told(kept)) = act(&root, &click(target_of("Keep"))) else {
+        let Some(Asked::Told(kept)) = act(&mut root, &click(target_of("Keep"))) else {
             panic!("clicking Keep should deliver only its own message");
         };
         assert_eq!(kept, vec![Told::Flipped]);
@@ -1654,31 +1738,31 @@ mod tests {
         let disabled: View<Told> = crate::column![button("Go").on_press(Told::Opened)]
             .enabled(false)
             .into();
-        let (disabled_root, disabled_nodes) = described(disabled.styled_in(&style()));
+        let (mut disabled_root, disabled_nodes) = described(disabled.styled_in(&style()));
         let buttons = with(&disabled_nodes, Kind::Button);
         assert_eq!(buttons.len(), 1);
         assert!(buttons[0].is_disabled());
         assert!(!buttons[0].supports_action(Action::Click));
         assert_eq!(
-            asked(&disabled_root, Kind::Button, Action::Click, None),
+            asked(&mut disabled_root, Kind::Button, Action::Click, None),
             None
         );
 
         let active: View<Told> = crate::column![button("Go").on_press(Told::Opened)].into();
         let (mut leaving_root, _) = described(active.styled_in(&style()));
         let leaving_target = pressable_access_id(&leaving_root).expect("active button id");
-        assert!(act(&leaving_root, &click(leaving_target)).is_some());
+        assert!(act(&mut leaving_root, &click(leaving_target)).is_some());
         leaving_root.leaving = Some(1);
-        assert!(act(&leaving_root, &click(leaving_target)).is_none());
+        assert!(act(&mut leaving_root, &click(leaving_target)).is_none());
         assert!(super::view_of(&leaving_root, leaving_target).is_none());
 
         let hidden: View<Told> = crate::column![button("Go").on_press(Told::Opened)]
             .hidden_from_access()
             .into();
-        let (hidden_root, hidden_nodes) = described(hidden.styled_in(&style()));
+        let (mut hidden_root, hidden_nodes) = described(hidden.styled_in(&style()));
         assert_eq!(with(&hidden_nodes, Kind::Button), [] as [&Described; 0]);
         let hidden_target = pressable_access_id(&hidden_root).expect("hidden button id");
-        assert!(act(&hidden_root, &click(hidden_target)).is_none());
+        assert!(act(&mut hidden_root, &click(hidden_target)).is_none());
         assert!(super::view_of(&hidden_root, hidden_target).is_none());
     }
 
@@ -1687,14 +1771,14 @@ mod tests {
         let locked = entry::<Told>("fixed")
             .read_only()
             .on_input(|_| Told::Opened);
-        let (locked_root, locked_nodes) = described(locked);
+        let (mut locked_root, locked_nodes) = described(locked);
         let inputs = with(&locked_nodes, Kind::TextInput);
         assert_eq!(inputs.len(), 1);
         assert!(!inputs[0].supports_action(Action::SetValue));
         assert!(inputs[0].supports_action(Action::Focus));
         assert_eq!(
             asked(
-                &locked_root,
+                &mut locked_root,
                 Kind::TextInput,
                 Action::SetValue,
                 Some(ActionData::Value("changed".into())),
@@ -1706,13 +1790,13 @@ mod tests {
             .multiline()
             .read_only()
             .on_input(|_| Told::Opened);
-        let (multiline_root, multiline_nodes) = described(multiline);
+        let (mut multiline_root, multiline_nodes) = described(multiline);
         let areas = with(&multiline_nodes, Kind::TextInput);
         assert_eq!(areas.len(), 1);
         assert!(!areas[0].supports_action(Action::SetValue));
         assert_eq!(
             asked(
-                &multiline_root,
+                &mut multiline_root,
                 Kind::TextInput,
                 Action::SetValue,
                 Some(ActionData::Value("changed".into())),
@@ -1721,13 +1805,13 @@ mod tests {
         );
 
         let editable = entry::<Told>("edit").on_input(|_| Told::Opened);
-        let (editable_root, editable_nodes) = described(editable);
+        let (mut editable_root, editable_nodes) = described(editable);
         let inputs = with(&editable_nodes, Kind::TextInput);
         assert_eq!(inputs.len(), 1);
         assert!(inputs[0].supports_action(Action::SetValue));
         assert_eq!(
             asked(
-                &editable_root,
+                &mut editable_root,
                 Kind::TextInput,
                 Action::SetValue,
                 Some(ActionData::Value("changed".into())),
@@ -1759,11 +1843,11 @@ mod tests {
 
         let (target, _) = target_of(&root);
         assert!(
-            act(&root, &req(target, Action::Collapse)).is_none(),
+            act(&mut root, &req(target, Action::Collapse)).is_none(),
             "collapsing a closed popover must be a no-op"
         );
 
-        let Some(Asked::Open(row_id, told)) = act(&root, &req(target, Action::Expand)) else {
+        let Some(Asked::Open(row_id, told)) = act(&mut root, &req(target, Action::Expand)) else {
             panic!("expanding a closed popover must open it");
         };
         assert_eq!(told, Some(Told::Opened));
@@ -1773,11 +1857,11 @@ mod tests {
         let (target, node) = target_of(&root);
         assert_eq!(node.is_expanded(), Some(true));
         assert!(
-            act(&root, &req(target, Action::Expand)).is_none(),
+            act(&mut root, &req(target, Action::Expand)).is_none(),
             "expanding an already open popover must not re-fire on_open"
         );
 
-        let Some(Asked::PickedRan(anchor)) = act(&root, &req(target, Action::Collapse)) else {
+        let Some(Asked::PickedRan(anchor)) = act(&mut root, &req(target, Action::Collapse)) else {
             panic!("collapsing an open popover must close it without re-firing on_open");
         };
         let mut dismissed = Vec::new();
@@ -1810,17 +1894,17 @@ mod tests {
         let (mut root, _) = described(uncontrolled);
         let (target, node) = header_of(&root);
         assert_eq!(node.is_expanded(), Some(false));
-        assert!(act(&root, &req(target, Action::Collapse)).is_none());
+        assert!(act(&mut root, &req(target, Action::Collapse)).is_none());
 
-        let Some(Asked::ToggleExpand(id)) = act(&root, &req(target, Action::Expand)) else {
+        let Some(Asked::ToggleExpand(id)) = act(&mut root, &req(target, Action::Expand)) else {
             panic!("expanding a collapsed expander row must toggle it");
         };
         assert!(root.toggle_expand(id));
         let (target, node) = header_of(&root);
         assert_eq!(node.is_expanded(), Some(true));
-        assert!(act(&root, &req(target, Action::Expand)).is_none());
+        assert!(act(&mut root, &req(target, Action::Expand)).is_none());
 
-        let Some(Asked::ToggleExpand(id)) = act(&root, &req(target, Action::Collapse)) else {
+        let Some(Asked::ToggleExpand(id)) = act(&mut root, &req(target, Action::Collapse)) else {
             panic!("collapsing an expanded expander row must toggle it");
         };
         assert!(root.toggle_expand(id));
@@ -1829,22 +1913,22 @@ mod tests {
         let open_ctrl =
             View::from(expander_row("Proxy", [list_row("Host")]).on_expand(true, Told::Flipped))
                 .styled_in(&style());
-        let (open_root, _) = described(open_ctrl);
+        let (mut open_root, _) = described(open_ctrl);
         let (open_target, _) = header_of(&open_root);
-        assert!(act(&open_root, &req(open_target, Action::Expand)).is_none());
+        assert!(act(&mut open_root, &req(open_target, Action::Expand)).is_none());
         assert!(matches!(
-            act(&open_root, &req(open_target, Action::Collapse)),
+            act(&mut open_root, &req(open_target, Action::Collapse)),
             Some(Asked::Told(ref msgs)) if msgs == &[Told::Flipped]
         ));
 
         let closed_ctrl =
             View::from(expander_row("Proxy", [list_row("Host")]).on_expand(false, Told::Flipped))
                 .styled_in(&style());
-        let (closed_root, _) = described(closed_ctrl);
+        let (mut closed_root, _) = described(closed_ctrl);
         let (closed_target, _) = header_of(&closed_root);
-        assert!(act(&closed_root, &req(closed_target, Action::Collapse)).is_none());
+        assert!(act(&mut closed_root, &req(closed_target, Action::Collapse)).is_none());
         assert!(matches!(
-            act(&closed_root, &req(closed_target, Action::Expand)),
+            act(&mut closed_root, &req(closed_target, Action::Expand)),
             Some(Asked::Told(ref msgs)) if msgs == &[Told::Flipped]
         ));
     }

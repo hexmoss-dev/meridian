@@ -58,6 +58,7 @@ pub(crate) struct Focus {
     revealing: bool,
     in_modal: bool,
     outside: Option<NodeId>,
+    fallback_field: Option<NodeId>,
     touch: touch::TouchSelection,
     pub(crate) pressed: Pressed,
 }
@@ -86,6 +87,7 @@ impl Focus {
 
     pub(crate) fn focus_on(&mut self, id: NodeId) {
         self.node = Some(id);
+        self.fallback_field = None;
         self.visible = true;
         self.revealing = true;
     }
@@ -137,7 +139,16 @@ impl Focus {
             }
         }
         let focusable = deepest(root, Frame::SURFACE, at, &|node| node.focusable());
-        let id = match (framed_field(root, at, focusable), focusable) {
+        let accessory_field = focusable
+            .filter(|&id| {
+                find(root, id, Frame::SURFACE)
+                    .is_some_and(|(node, _)| is_inline_field_control(node))
+            })
+            .and_then(|id| sibling_entry_of(root, id));
+        let id = match (
+            accessory_field.or_else(|| framed_field(root, at, focusable)),
+            focusable,
+        ) {
             (Some(field), _) => field,
             (None, Some(id)) => {
                 let declined = deepest(root, Frame::SURFACE, at, &|node| {
@@ -163,8 +174,13 @@ impl Focus {
         text::clear_read_only_selections(root, Some(id));
         let extend = extend && self.node == Some(id);
         self.node = Some(id);
+        self.fallback_field = None;
         self.visible = false;
         if text::text_capabilities(root, id).is_some() {
+            if pressable_control_at(root, at, id) {
+                self.selecting = None;
+                return false;
+            }
             let clicks = next_click_count(&mut self.clicked, id, extend, selects, time, at);
             let granularity = text::granularity_for_clicks(clicks, extend);
             return self.select_at(root, id, at, granularity, (extend, selects), typesetter);
@@ -367,7 +383,7 @@ impl Focus {
             }
             (Keysym::Return | Keysym::KP_Enter | Keysym::ISO_Enter, true) if alone => {
                 if activates {
-                    self.activate_action(action, told);
+                    self.activate_action(root, action, told);
                 } else {
                     self.fire_shortcut(root, keystroke, told);
                 }
@@ -407,13 +423,26 @@ impl Focus {
                     .take()
                     .is_some_and(|spaced| Some(spaced) == self.node) =>
             {
-                self.activate_action(action, told);
+                self.activate_action(root, action, told);
             }
             _ => self.fire_shortcut(root, keystroke, told),
         }
     }
 
-    fn activate_action<M: Clone>(&mut self, action: FocusedAction<M>, told: &mut Vec<M>) {
+    fn activate_action<M: Clone>(
+        &mut self,
+        root: &mut Node<M>,
+        mut action: FocusedAction<M>,
+        told: &mut Vec<M>,
+    ) {
+        if let Some(id) = self.node {
+            self.fallback_field = find(root, id, Frame::SURFACE)
+                .filter(|(node, _)| is_inline_field_control(node))
+                .and_then(|_| sibling_entry_of(root, id));
+            if let Some(step) = activate_step_read(root, id) {
+                action.pressing = Some(crate::view::Sink::Tell(step));
+            }
+        }
         self.press(
             action.pressing,
             action.opens,
@@ -777,12 +806,25 @@ impl Focus {
         }
         self.in_modal = modal;
         let scope = scope(root);
-        if self.node.is_some_and(|id| {
+        if let Some(id) = self.node {
             let mut path = Vec::new();
-            !holding(scope, id, &mut path) || path.iter().any(|node| node.handlers.insensitive())
-        }) {
-            self.node = None;
-            self.spaced = None;
+            let held = holding(scope, id, &mut path);
+            let blocked = !held || path.iter().any(|node| node.handlers.insensitive());
+            if blocked {
+                let fallback = held
+                    .then(|| sibling_entry_of(scope, id))
+                    .flatten()
+                    .or_else(|| self.fallback_field.take())
+                    .filter(|&field| {
+                        let mut field_path = Vec::new();
+                        holding(scope, field, &mut field_path)
+                            && !field_path.iter().any(|node| node.handlers.insensitive())
+                    });
+                self.node = fallback;
+                self.spaced = None;
+            } else {
+                self.fallback_field = None;
+            }
         }
         if self.node.is_none() {
             self.node = autofocused(scope).or_else(|| take_focused(scope));
@@ -839,7 +881,9 @@ impl Focus {
         }
         for node in path {
             let handlers = node.handlers.get();
-            let reads = handlers.is_some_and(|h| h.focus.is_some() || h.read.is_some());
+            let reads = handlers.is_some_and(|h| {
+                h.focus.is_some() || (h.read.is_some() && matches!(node.shown, Shown::Entry(_)))
+            });
             if let Some(id) = id_of(node).filter(|_| reads) {
                 within.push(id);
                 if !self.within.contains(&id) {
@@ -1516,6 +1560,103 @@ fn fields_in<M>(node: &Node<M>, fields: &mut Vec<NodeId>) {
     for child in &node.children {
         fields_in(child, fields);
     }
+}
+
+fn is_inline_field_control<M>(node: &Node<M>) -> bool {
+    !matches!(node.shown, Shown::Entry(_) | Shown::CodeEditor(_))
+        && node
+            .handlers
+            .get()
+            .is_some_and(|h| h.toggle_reveal || h.read.is_some() || h.keeps_popover)
+}
+
+fn pressable_control_at<M>(root: &Node<M>, at: (f32, f32), field: NodeId) -> bool {
+    let Some(hit) = deepest(root, Frame::SURFACE, at, &|node| node.handlers.pressable()) else {
+        return false;
+    };
+    if hit == field {
+        return false;
+    }
+    find(root, hit, Frame::SURFACE).is_none_or(|(node, frame)| find(node, field, frame).is_none())
+}
+
+pub(crate) fn sibling_entry_of<M>(root: &Node<M>, target: NodeId) -> Option<NodeId> {
+    let mut path = Vec::new();
+    if !holding(root, target, &mut path) {
+        return None;
+    }
+    let ancestors = path.get(..path.len().saturating_sub(1))?;
+    for ancestor in ancestors.iter().rev() {
+        if ancestor.look.focus_within {
+            let mut fields = Vec::new();
+            fields_in(ancestor, &mut fields);
+            if let [field] = fields[..]
+                && field != target
+            {
+                return Some(field);
+            }
+            return None;
+        }
+    }
+    let is_reveal = path
+        .last()
+        .is_some_and(|node| node.handlers.get().is_some_and(|h| h.toggle_reveal));
+    if is_reveal && let Some(parent) = ancestors.last() {
+        let mut fields = Vec::new();
+        fields_in(parent, &mut fields);
+        if let [field] = fields[..]
+            && field != target
+        {
+            return Some(field);
+        }
+    }
+    None
+}
+
+pub(crate) fn read_step_target<M>(root: &Node<M>, node: &Node<M>) -> Option<(NodeId, M)> {
+    if matches!(node.shown, Shown::Entry(_)) {
+        return None;
+    }
+    let read = node.handlers.get()?.read.as_ref()?;
+    let target = id_of(node)?;
+    let field_id = sibling_entry_of(root, target)?;
+    let (field_node, _) = find(root, field_id, Frame::SURFACE)?;
+    let Shown::Entry(field) = &field_node.shown else {
+        return None;
+    };
+    Some((field_id, read(field.text.as_str())?))
+}
+
+fn mark_entry_awaits_in_popovers<M>(node: &mut Node<M>, field_id: NodeId) -> bool {
+    if let Some(popover) = &mut node.popover {
+        if let Some((field, _)) = entry(&mut popover.root, field_id) {
+            field.awaits = true;
+            return true;
+        }
+        if mark_entry_awaits_in_popovers(&mut popover.root, field_id) {
+            return true;
+        }
+    }
+    node.children
+        .iter_mut()
+        .any(|child| mark_entry_awaits_in_popovers(child, field_id))
+}
+
+pub(crate) fn mark_entry_awaits<M>(root: &mut Node<M>, field_id: NodeId) {
+    if let Some((field, _)) = entry(root, field_id) {
+        field.awaits = true;
+        return;
+    }
+    mark_entry_awaits_in_popovers(root, field_id);
+}
+
+pub(crate) fn activate_step_read<M>(root: &mut Node<M>, target: NodeId) -> Option<M> {
+    let (field_id, message) = {
+        let (node, _) = find(root, target, Frame::SURFACE)?;
+        read_step_target(root, node)?
+    };
+    mark_entry_awaits(root, field_id);
+    Some(message)
 }
 
 pub(crate) fn code_editor<M>(
@@ -3197,6 +3338,53 @@ mod tests {
         assert!(
             !super::awaits_drawing(&root),
             "budget-skipped focusable children must not leave awaits_drawing permanently true"
+        );
+    }
+
+    #[test]
+    fn framed_field_does_not_move_caret_when_clicking_non_focusable_inline_button() {
+        let view: View<Told> = crate::row![
+            crate::entry("hello").expand_width().key("field"),
+            empty()
+                .min_size(24.0, 24.0)
+                .on_press(Told::Pressed(1))
+                .focusable(false)
+                .key("clear"),
+        ]
+        .focus_within()
+        .min_size(200.0, 36.0)
+        .into();
+        let mut root = drawn(view, 200.0, 36.0);
+        let field_id = root.children.first().and_then(id_of).expect("entry id");
+        let clear = root.children.get(1).expect("clear node");
+        let clear_pt = (
+            clear.place.x + clear.place.width / 2.0,
+            clear.place.y + clear.place.height / 2.0,
+        );
+
+        let mut focus = Focus::default();
+        let mut typesetter = Typesetter::default();
+        focus.keyboard(true);
+        focus.focus_on(field_id);
+        let (field, _) = super::entry(&mut root, field_id).expect("entry");
+        field.set_selection(2, 2);
+
+        let pressed_text = focus.pressed(
+            &mut root,
+            clear_pt,
+            true,
+            false,
+            Instant::now(),
+            &mut typesetter,
+        );
+        assert!(!pressed_text);
+        assert_eq!(focus.focused(), Some(field_id));
+        assert!(focus.selecting.is_none());
+        let (field, _) = super::entry(&mut root, field_id).expect("entry");
+        assert_eq!(
+            field.selection(),
+            2..2,
+            "clicking a non-focusable inline button must not move the entry caret"
         );
     }
 }
