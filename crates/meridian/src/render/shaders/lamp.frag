@@ -4,6 +4,11 @@
 //_COLOR_
 #endif
 
+#if defined(BACKDROP)
+uniform sampler2D second;
+//_LIGHT_
+#endif
+
 // Where it is drawn, the window's frame and the icon it goes into, in the
 // output's pixels.
 uniform vec2 bounds_origin;
@@ -23,6 +28,26 @@ uniform float along;
 // what part of the window's height shows at each.
 uniform vec2 band_rows;
 uniform vec2 band_downs;
+
+#if defined(BACKDROP)
+// Where the live blurred screen-space backdrop lies in output physical pixels,
+// and one texel of `second` in normalized UV coordinates.
+uniform vec2 backdrop_origin;
+uniform vec2 backdrop_size;
+uniform vec2 backdrop_texel;
+// Enclosing rounded window clip in frame-relative physical pixels.
+uniform vec4 clip_rect;
+uniform vec4 clip_radii;
+// Up to 4 behind-window glass panes in frame-relative physical pixels:
+// rect = (x, y, width, height), radii = (tl, tr, br, bl), meta = (opacity, contrast, 0, 0).
+uniform float pane_count;
+uniform vec4 pane_rects[4];
+uniform vec4 pane_radii[4];
+uniform vec4 pane_meta[4];
+// App clarity (0..1) and SDR white (negative selects BT.2020 luma).
+uniform float backdrop_clarity;
+uniform float backdrop_white;
+#endif
 
 //_COVERAGE_
 
@@ -52,6 +77,124 @@ vec2 sides_at(float row, float funnel) {
         mix(frame_origin.x, icon_origin.x, narrowed),
         mix(frame_origin.x + frame_size.x, icon_origin.x + icon_size.x, narrowed));
 }
+
+#if defined(BACKDROP)
+vec3 contrast_light(vec3 lin, vec3 luma) {
+    vec3 enc = pow(clamp(lin, 0.0, 1.0), vec3(1.0 / 2.2));
+    float el = dot(enc, luma);
+    float c = clamp(backdrop_clarity, 0.0, 1.0);
+    float hi_c = smoothstep(0.5, 1.0, c);
+    float floor_l = mix(0.80, 0.225, c);
+    float bright_veil = mix(0.06, 0.01, c * (0.28 + 0.72 * c)) + (0.005 - 0.01) * hi_c;
+    float floor_curve = floor_l + 0.10 * el;
+    float bright_curve = mix(el, 1.0, bright_veil);
+    float h = max(0.10 - abs(floor_curve - bright_curve), 0.0) / 0.10;
+    float target_l = min(max(floor_curve, bright_curve) + 0.025 * h * h, 1.0);
+    float veil = el < 0.9999
+        ? clamp((target_l - el) / (1.0 - el), bright_veil, 1.0)
+        : bright_veil;
+    float lift = clamp((veil - bright_veil) / max(floor_l - bright_veil, 1e-4), 0.0, 1.0);
+    vec3 pearl = vec3(0.992, 0.996, 1.0) / dot(vec3(0.992, 0.996, 1.0), luma);
+    vec3 base = mix(vec3(target_l), min(vec3(target_l) * pearl, 1.0), veil);
+    float gain = mix(mix(1.16, 1.08, c) * (1.0 - bright_veil), mix(1.14, 1.24, c), lift);
+    float least = min(min(enc.r, enc.g), enc.b);
+    if (least < el) {
+        gain = min(gain, max(1.0, (el - 0.5 * least) / (el - least)));
+    }
+    vec3 raw = base + gain * (enc - el);
+    float excess = max(max(max(raw.r, raw.g), raw.b) - 1.0, 0.0);
+    return clamp(raw - vec3(min(0.30 * excess, mix(0.08, 0.0, c))), 0.0, 1.0);
+}
+
+vec3 contrast_dark(vec3 lin, vec3 luma) {
+    float c = clamp(backdrop_clarity, 0.0, 1.0);
+    float hi_c = smoothstep(0.5, 1.0, c);
+    float grey = dot(lin, luma);
+    float sat = mix(1.28, 1.12, c);
+    float least = min(min(lin.r, lin.g), lin.b);
+    if (least < grey) {
+        sat = min(sat, max(1.0, (grey - 0.5 * least) / (grey - least)));
+    }
+    lin = max(grey + sat * (lin - grey), 0.0);
+    float lum = max(dot(lin, luma), 0.0);
+    float ceil_lin = pow(mix(0.32, 0.58, c) + 0.20 * hi_c, 2.2);
+    float floor_lin = pow(mix(0.050, 0.010, c) - 0.005 * hi_c, 2.2);
+    float clamped_lum = min(lum, 1.0);
+    float scaled = clamped_lum * mix(1.04, 1.14, c);
+    float ratio = scaled / max(ceil_lin, 1e-4);
+    float toned = scaled * pow(1.0 + ratio * ratio * ratio, -1.0 / 3.0);
+    float target = floor_lin + toned * (1.0 - floor_lin / max(ceil_lin, 1e-4));
+    if (lum > 1e-6) {
+        lin *= target / lum;
+        float compress = clamp(1.0 - target / max(clamped_lum, 1e-6), 0.0, 1.0);
+        float t_lum = max(dot(lin, luma), 0.0);
+        float boost = 1.0 + 0.35 * compress * (1.0 - 0.35 * c);
+        float t_least = min(min(lin.r, lin.g), lin.b);
+        if (t_least < t_lum) {
+            boost = min(boost, max(1.0, (t_lum - 0.45 * t_least) / (t_lum - t_least)));
+        }
+        lin = max(t_lum + boost * (lin - t_lum), 0.0);
+        float rel_warm = (lin.r - lin.b) / max(t_lum, 1e-4);
+        float warm = smoothstep(0.0, 1.2, rel_warm) * smoothstep(0.75, 0.97, clamped_lum);
+        float cool_tame = mix(0.18, 0.0, c) * warm;
+        lin = mix(lin, vec3(0.96, 0.98, 1.04) * t_lum, cool_tame);
+    } else {
+        lin = vec3(0.96, 0.98, 1.04) * target;
+    }
+    return clamp(lin, 0.0, 1.0);
+}
+
+vec4 backdrop_color(vec4 raw_bg, float contrast) {
+    if (raw_bg.a <= 0.0) {
+        return vec4(0.0);
+    }
+    if (contrast < 0.5) {
+        return to_encoded(raw_bg);
+    }
+    vec3 luma = backdrop_white < 0.0
+        ? vec3(0.2627, 0.6780, 0.0593)
+        : vec3(0.2126, 0.7152, 0.0722);
+    float sdr_white = max(abs(backdrop_white), 1e-6);
+    vec3 lin = max(raw_bg.rgb / (raw_bg.a * sdr_white), 0.0);
+    if (contrast > 1.5) {
+        float white_enc = abs(backdrop_white) == 1.0 ? 1.0 : pow(sdr_white, 1.0 / 2.2);
+        return vec4(contrast_light(lin, luma) * white_enc * raw_bg.a, raw_bg.a);
+    }
+    return to_encoded(vec4(contrast_dark(lin, luma) * sdr_white * raw_bg.a, raw_bg.a));
+}
+
+vec3 backdrop_mask(vec2 frame_p, float squeeze) {
+    float clip_cov = 1.0;
+    if (clip_rect.z > 0.0 && clip_rect.w > 0.0) {
+        clip_cov = coverage(
+            (frame_p - clip_rect.xy) * squeeze,
+            clip_rect.zw * squeeze,
+            clip_radii * squeeze
+        );
+    }
+    if (clip_cov <= 0.0) {
+        return vec3(0.0);
+    }
+    float pane_cov = 0.0;
+    float pane_contrast = 0.0;
+    for (int i = 0; i < 4; i++) {
+        if (float(i) >= pane_count) {
+            break;
+        }
+        vec4 rect = pane_rects[i];
+        float cov = coverage(
+            (frame_p - rect.xy) * squeeze,
+            rect.zw * squeeze,
+            pane_radii[i] * squeeze
+        ) * pane_meta[i].x;
+        if (cov > pane_cov) {
+            pane_cov = cov;
+            pane_contrast = pane_meta[i].y;
+        }
+    }
+    return vec3(clip_cov, pane_cov, pane_contrast);
+}
+#endif
 
 void main() {
     vec2 at = bounds_origin + v_coords * bounds_size;
@@ -98,6 +241,19 @@ void main() {
     vec4 color = texture2D(tex, coords);
 #if defined(CONVERT)
     color = convert(color);
+#endif
+#if defined(BACKDROP)
+    vec3 mask = backdrop_mask(vec2(x, y), squeeze);
+    float behind = min(max(mask.x - color.a, 0.0), mask.y);
+    if (behind > 0.0) {
+        vec2 bg_uv = clamp(
+            (at - backdrop_origin) / max(backdrop_size, vec2(1.0)),
+            backdrop_texel * 0.5,
+            1.0 - backdrop_texel * 0.5
+        );
+        vec4 bg = backdrop_color(texture2D(second, bg_uv), mask.z);
+        color = vec4(color.rgb + bg.rgb * behind, color.a + bg.a * behind);
+    }
 #endif
     color = color * alpha * covered;
 

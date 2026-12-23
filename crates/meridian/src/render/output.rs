@@ -118,10 +118,60 @@ pub fn output_elements(
     }
     let wallpaper = painter.elements.len();
     painter.wallpaper(output, shell, bounds);
+    let pending_lamps = std::mem::take(&mut painter.pending_lamps);
+    let mut elements = painter.finished();
+    resolve_lamp_backdrops(
+        renderer,
+        output,
+        target,
+        place,
+        shell,
+        now,
+        pending_lamps,
+        &mut elements,
+    );
     Painted {
-        elements: painter.finished(),
+        elements,
         cursor,
         wallpaper,
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "resolves live screen-space blurred backdrops for warping lamp windows after painting the scene below"
+)]
+fn resolve_lamp_backdrops(
+    renderer: &mut Renderer,
+    output: &Output,
+    target: &Target,
+    place: Place,
+    shell: &mut Shell,
+    now: Instant,
+    pending_lamps: Vec<super::PendingLamp>,
+    elements: &mut [OutputElement],
+) {
+    if pending_lamps.is_empty() {
+        return;
+    }
+    let clear = target.color(shell.desktop.look.wallpaper.primary);
+    let optics = shell.desktop.app_optics;
+    let glass = shell.desktop.glass;
+    for entry in pending_lamps.into_iter().rev() {
+        if let Some(window) = shell.windows.iter_mut().find(|w| w.id == entry.window)
+            && let Some(lamp) = window.lamp.as_mut()
+        {
+            lamp.resolve_live_backdrop(
+                renderer,
+                output,
+                target,
+                place,
+                (entry.along, now),
+                (optics, clear, glass),
+                entry.range,
+                elements,
+            );
+        }
     }
 }
 
