@@ -11,14 +11,14 @@
 //! The widgets' own icons are drawn for Meridian: found before the theme's,
 //! their strokes worked out at once and drawn on the GPU as the rest.
 
+mod raster;
 mod watch;
+mod worker;
 
 use std::{
     cell::RefCell,
     collections::{HashSet, hash_map::Entry},
-    fmt::Write as _,
-    os::unix::fs::MetadataExt as _,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         Arc, Condvar, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -28,26 +28,31 @@ use std::{
     time::SystemTime,
 };
 
-use foldhash::{HashMap, HashMapExt};
+#[cfg(test)]
+use std::path::Path;
 
 use drm_fourcc::DrmFourcc;
+use foldhash::{HashMap, HashMapExt};
+use meridian_icons::IconTheme;
 use meridian_vulkan::{Renderer, Texture};
-use resvg::{
-    tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform},
-    usvg,
-};
+use resvg::tiny_skia::Pixmap;
+#[cfg(test)]
+use resvg::{tiny_skia::Transform, usvg};
 use tracing::warn;
 
-use meridian_icons::IconTheme;
-
+pub use self::raster::accent_sheet;
+use self::worker::{draw_wanted, notify_wake};
+#[cfg(test)]
+use self::{
+    raster::{SYMBOLIC, drawn},
+    worker::{deliver_drawn, next_job, resolve_file},
+};
 use super::{
     color_glyphs::{self, Job, Painted},
     raster::Rasterizer,
     svg,
 };
 use crate::geometry::{Logical, Physical, Point, Scale, Size};
-
-const NICE: i32 = 10;
 
 /// The most bytes of icons kept on the GPU while none of them was drawn in
 /// the last two frames.
@@ -62,61 +67,6 @@ const ICON_BUCKET_MAX: f64 = 1.25;
 /// Cap on distinct missing icon lookups remembered for one-time debug warnings.
 #[cfg(debug_assertions)]
 const MAX_WARNED_MISSING_ICONS: usize = 256;
-
-/// How symbolic icons are colored as they are drawn: each part by the
-/// class symbolic icons mark it with, the rest as foreground as far as it
-/// is filled or stroked at all, over any color the icon gives. Rules are
-/// sorted by specificity and usvg keeps the first important declaration
-/// it meets, so those that must win come first, and the shapes' own rule
-/// is made more specific with an attribute every shape drawn has.
-const SYMBOLIC: &str = r#"
-.success, .success-fill { fill: #ff0000 !important; }
-.warning, .warning-fill { fill: #00ff00 !important; }
-.error, .error-fill { fill: #0000ff !important; }
-.success-stroke { stroke: #ff0000 !important; }
-.warning-stroke { stroke: #00ff00 !important; }
-.error-stroke { stroke: #0000ff !important; }
-.foreground-fill { fill: #000000 !important; }
-.foreground-stroke { stroke: #000000 !important; }
-[fill="none"] { fill: none !important; }
-[stroke="none"] { stroke: none !important; }
-[stroke] { stroke: #000000 !important; }
-rect[width], circle[r], ellipse[rx], path[d], polygon[points], polyline[points] {
-    fill: #000000 !important;
-}
-"#;
-
-/// How the parts of a full-color icon marked as the accent's are drawn,
-/// over the color the file gives them: `accent` for the front of a body,
-/// `accent-deep` and the other tones of the accent's hue for the rest, each
-/// with `-stroke` for lines and `-stop` for gradient stops.
-pub fn accent_sheet(accent: u32) -> String {
-    let tones = meridian_accent::icon_tones(accent);
-    [
-        ("accent", tones.base),
-        ("accent-deep", tones.deep),
-        ("accent-light", tones.light),
-        ("accent-page", tones.page),
-        ("accent-fold", tones.fold),
-        ("accent-pale", tones.pale),
-        ("accent-ink", tones.ink),
-    ]
-    .iter()
-    .fold(String::new(), |mut sheet, (class, tone)| {
-        let _ = writeln!(
-            sheet,
-            ".{class} {{ fill: #{tone:06x} !important; }}\n\
-             .{class}-stroke {{ stroke: #{tone:06x} !important; }}\n\
-             .{class}-stop {{ stop-color: #{tone:06x} !important; }}"
-        );
-        sheet
-    })
-}
-
-fn marks_accent(data: &[u8]) -> bool {
-    const MARK: &[u8] = b"class=\"accent";
-    data.windows(MARK.len()).any(|window| window == MARK)
-}
 
 /// An icon on the GPU, premultiplied.
 #[derive(Debug, Clone)]
@@ -776,350 +726,6 @@ impl Kept {
         }
         self.drawing
     }
-}
-
-fn file_stamp(path: &Path) -> Option<FileStamp> {
-    let meta = std::fs::metadata(path).ok()?;
-    Some(FileStamp {
-        len: meta.len(),
-        modified: meta.modified().ok(),
-        dev: meta.dev(),
-        ino: meta.ino(),
-    })
-}
-
-fn content_hash(data: &[u8]) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for &byte in data {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    hash
-}
-
-fn next_job(wanted: &Wanted) -> Option<JobRequest> {
-    let mut asked = wanted.asked.lock().unwrap_or_else(PoisonError::into_inner);
-    loop {
-        if asked.closed {
-            return None;
-        }
-        if let Some(key) = asked.sizes.keys().next().cloned()
-            && let Some(drawing) = asked.sizes.remove(&key)
-        {
-            return Some(JobRequest {
-                theme: key.0,
-                key: (key.1, drawing),
-                accent: asked.accent,
-                previous: None,
-            });
-        }
-        if let Some(key) = asked.revalidate.keys().next().cloned()
-            && let Some(previous) = asked.revalidate.remove(&key)
-        {
-            asked.revalidating_in_flight += 1;
-            return Some(JobRequest {
-                theme: key.0,
-                key: key.1,
-                accent: asked.accent,
-                previous: Some(previous),
-            });
-        }
-        asked = wanted
-            .changed
-            .wait(asked)
-            .unwrap_or_else(PoisonError::into_inner);
-    }
-}
-
-fn previous_file(
-    previous: Option<&Revalidate>,
-) -> Option<(&Path, bool, &Option<FileStamp>, usize, u64)> {
-    match previous.filter(|prev| prev.has_icon)?.source.as_ref()? {
-        Source::File {
-            path,
-            symbolic,
-            stamp,
-            content_len,
-            content_hash,
-        } => Some((
-            path.as_path(),
-            *symbolic,
-            stamp,
-            *content_len,
-            *content_hash,
-        )),
-        Source::Widget | Source::FallbackWidget => None,
-    }
-}
-
-fn resolve_file(
-    file: &Path,
-    symbolic: bool,
-    drawing: Drawing,
-    accent: u32,
-    previous: Option<&Revalidate>,
-) -> Option<(Outcome, Option<u32>)> {
-    let stamp = file_stamp(file);
-    let had_icon = previous.is_some_and(|prev| prev.has_icon);
-    let prev_file = previous_file(previous);
-    if let Some((prev_path, prev_sym, prev_stamp, _, _)) = prev_file
-        && prev_path == file
-        && prev_sym == symbolic
-        && stamp.is_some()
-        && *prev_stamp == stamp
-    {
-        let source = previous.and_then(|prev| prev.source.clone());
-        return Some((Outcome::Unchanged { source }, None));
-    }
-    let data = match std::fs::read(file) {
-        Ok(data) => data,
-        Err(error) => {
-            warn!("icon {}: {error}", file.display());
-            return had_icon.then_some((Outcome::KeepPrevious, None));
-        }
-    };
-    let hash = content_hash(&data);
-    let source = Some(Source::File {
-        path: file.to_path_buf(),
-        symbolic,
-        stamp,
-        content_len: data.len(),
-        content_hash: hash,
-    });
-    if let Some((_, prev_sym, _, prev_len, prev_hash)) = prev_file
-        && prev_sym == symbolic
-        && prev_len == data.len()
-        && prev_hash == hash
-    {
-        return Some((Outcome::Unchanged { source }, None));
-    }
-    match drawn_bytes(file, &data, drawing.pixels, symbolic, accent) {
-        Ok((picture, accented)) => Some((
-            Outcome::Loaded {
-                picture,
-                symbolic,
-                source,
-            },
-            accented.then_some(accent),
-        )),
-        Err(error) => {
-            warn!("icon {}: {error}", file.display());
-            had_icon.then_some((Outcome::KeepPrevious, None))
-        }
-    }
-}
-
-fn resolve_icon(
-    icons: &IconTheme,
-    names: &[String],
-    drawing: Drawing,
-    accent: u32,
-    previous: Option<&Revalidate>,
-) -> (Outcome, Option<u32>) {
-    let widget = names
-        .iter()
-        .enumerate()
-        .find_map(|(index, name)| Some((index, meridian_icons::drawn::strokes(name)?)));
-    let search = widget.map_or(names, |(index, _)| &names[..index]);
-    if let Some((name, file)) = icons.find_first(search, drawing.size(), drawing.scale) {
-        let symbolic = name.ends_with("-symbolic");
-        if let Some(resolved) = resolve_file(&file, symbolic, drawing, accent, previous) {
-            return resolved;
-        }
-    }
-    if let Some((_, strokes)) = widget {
-        if previous.is_some_and(|prev| prev.has_icon && prev.source == Some(Source::FallbackWidget))
-        {
-            return (
-                Outcome::Unchanged {
-                    source: Some(Source::FallbackWidget),
-                },
-                None,
-            );
-        }
-        if let Some(painted) = svg::stroked(
-            strokes,
-            drawing.pixels,
-            meridian_icons::drawn::width(drawing.size()),
-        ) {
-            return (
-                Outcome::Loaded {
-                    picture: Picture::Painted(painted),
-                    symbolic: true,
-                    source: Some(Source::FallbackWidget),
-                },
-                None,
-            );
-        }
-    }
-    if previous.is_some_and(|prev| !prev.has_icon) {
-        (Outcome::Unchanged { source: None }, None)
-    } else {
-        (Outcome::Missing, None)
-    }
-}
-
-fn notify_wake(wanted: &Wanted, wake: Option<&Wake>) {
-    let Some(wake) = wake else {
-        return;
-    };
-    if !wanted.wake_pending.swap(true, Ordering::SeqCst) {
-        wake();
-    }
-}
-
-fn deliver_drawn(
-    wanted: &Wanted,
-    sender: &mpsc::Sender<Drawn>,
-    wake: Option<&Wake>,
-    drawn: Drawn,
-    is_revalidation: bool,
-) -> bool {
-    let changed = matches!(drawn.outcome, Outcome::Loaded { .. } | Outcome::Missing);
-    let sent = sender.send(drawn).is_ok();
-    let batch_done = if is_revalidation {
-        let mut asked = wanted.asked.lock().unwrap_or_else(PoisonError::into_inner);
-        asked.revalidating_in_flight = asked.revalidating_in_flight.saturating_sub(1);
-        asked.revalidate.is_empty() && asked.revalidating_in_flight == 0
-    } else {
-        true
-    };
-    if !sent {
-        return false;
-    }
-    if changed || batch_done {
-        notify_wake(wanted, wake);
-    }
-    true
-}
-
-fn draw_wanted(wanted: &Wanted, sender: &mpsc::Sender<Drawn>, wake: Option<&Wake>) {
-    // Below what is on screen, which a burst of icons on every core would
-    // otherwise hold up, though never left without a share, as a canvas
-    // may wait to show until they are drawn.
-    if let Err(error) = rustix::process::setpriority_process(None, NICE) {
-        warn!("an icon thread keeps its priority: {error}");
-    }
-    while let Some(job) = next_job(wanted) {
-        let icons = if watch::active() {
-            IconTheme::cached_trusted(&job.theme)
-        } else {
-            IconTheme::cached(&job.theme)
-        };
-        watch::follow(&job.theme, &icons, wake);
-        let revision = icons.loaded_revision();
-        let is_revalidation = job.previous.is_some();
-        let (outcome, accent) = resolve_icon(
-            &icons,
-            &job.key.0,
-            job.key.1,
-            job.accent,
-            job.previous.as_ref(),
-        );
-        let drawn = Drawn {
-            outcome,
-            accent,
-            theme: job.theme,
-            revision,
-            key: job.key,
-        };
-        if !deliver_drawn(wanted, sender, wake, drawn, is_revalidation) {
-            return;
-        }
-    }
-}
-
-#[derive(Debug, thiserror::Error)]
-enum DrawError {
-    #[error("unread: {0}")]
-    Unread(#[from] std::io::Error),
-    #[error("no pixels to draw it in at {0}x{1}")]
-    NoPixels(u32, u32),
-    #[error("not an SVG: {0}")]
-    Svg(#[from] usvg::Error),
-    #[error("not a PNG: {0}")]
-    Png(#[from] png::DecodingError),
-}
-
-#[cfg(test)]
-fn drawn(
-    file: &Path,
-    pixels: (u32, u32),
-    symbolic: bool,
-    accent: u32,
-) -> Result<(Picture, bool), DrawError> {
-    let data = std::fs::read(file)?;
-    drawn_bytes(file, &data, pixels, symbolic, accent)
-}
-
-fn drawn_svg(
-    data: &[u8],
-    (width, height): (u32, u32),
-    symbolic: bool,
-    accent: u32,
-) -> Result<(Picture, bool), DrawError> {
-    let accented = !symbolic && marks_accent(data);
-    let style_sheet = if symbolic {
-        Some(SYMBOLIC.to_owned())
-    } else {
-        accented.then(|| accent_sheet(accent))
-    };
-    let options = usvg::Options {
-        style_sheet,
-        // An icon is drawn from itself alone, never from other files.
-        image_href_resolver: usvg::ImageHrefResolver {
-            resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
-            resolve_string: Box::new(|_, _| None),
-        },
-        ..usvg::Options::default()
-    };
-    let tree = usvg::Tree::from_data(data, &options)?;
-    if let Ok(painted) = svg::painted(&tree, (width, height)) {
-        return Ok((Picture::Painted(painted), accented));
-    }
-    let mut pixmap = Pixmap::new(width, height).ok_or(DrawError::NoPixels(width, height))?;
-    let size = tree.size();
-    let scale = Transform::from_scale(width as f32 / size.width(), height as f32 / size.height());
-    resvg::render(&tree, scale, &mut pixmap.as_mut());
-    Ok((Picture::Pixels(pixmap), accented))
-}
-
-fn drawn_bytes(
-    file: &Path,
-    data: &[u8],
-    (width, height): (u32, u32),
-    symbolic: bool,
-    accent: u32,
-) -> Result<(Picture, bool), DrawError> {
-    if width == 0 || height == 0 {
-        return Err(DrawError::NoPixels(width, height));
-    }
-    if file.extension().is_some_and(|extension| extension == "svg") {
-        return drawn_svg(data, (width, height), symbolic, accent);
-    }
-    let mut pixmap = Pixmap::new(width, height).ok_or(DrawError::NoPixels(width, height))?;
-    let image = Pixmap::decode_png(data)?;
-    pixmap.draw_pixmap(
-        0,
-        0,
-        image.as_ref(),
-        &PixmapPaint {
-            quality: FilterQuality::Bicubic,
-            ..PixmapPaint::default()
-        },
-        Transform::from_scale(
-            width as f32 / image.width() as f32,
-            height as f32 / image.height() as f32,
-        ),
-        None,
-    );
-    if symbolic {
-        // A symbolic picture is all foreground, as far as it covers.
-        for pixel in pixmap.data_mut().as_chunks_mut::<4>().0 {
-            pixel[..3].fill(0);
-        }
-    }
-    Ok((Picture::Pixels(pixmap), false))
 }
 
 /// How an icon `size` large is drawn on an output at `scale`.
