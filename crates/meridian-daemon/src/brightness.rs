@@ -14,14 +14,14 @@
 //! step, which is why steps are asked of the daemon and not worked out by
 //! its callers, and after HDR is switched on it.
 
+mod backlight;
+mod bus;
+
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
-    env,
-    fs::{self, File},
-    io::{self, Read, Seek},
-    os::fd::AsFd,
-    path::{Path, PathBuf},
+    io,
+    path::PathBuf,
     rc::Rc,
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
@@ -32,9 +32,12 @@ use meridian_loop::{
     Source,
     bus::{Answer, Calls, Outbox},
 };
-use rustix::event::epoll;
 use zbus::{Connection, fdo, zvariant::Value};
 
+use self::{
+    backlight::{Backlight, devices, number, sysfs, watch},
+    bus::{INTERFACE, PATH, ReportedState, Served, no_display},
+};
 use crate::{
     ddc::{self, Found},
     external::External,
@@ -42,10 +45,7 @@ use crate::{
     streamed::Streamed,
 };
 
-const PATH: &str = "/org/hexmoss/meridian/Brightness";
-const INTERFACE: &str = "org.hexmoss.meridian.Brightness";
 const SCAN_INTERVAL: Duration = Duration::from_secs(3);
-const BUILT_IN: &str = "built-in";
 /// How many looks a display plugged in is asked at before it is taken to
 /// have no brightness to set.
 const PROBES: u32 = 3;
@@ -57,191 +57,6 @@ const ASK_AGAIN: Duration = Duration::from_mins(1);
 /// a level it says twice running: it may answer late or with the mode's
 /// old level while it switches.
 const SWITCH_LOOKS: u32 = 10;
-
-#[derive(Default)]
-struct ReportedState {
-    available: bool,
-    brightness: f64,
-    displays: Vec<(String, f64, bool)>,
-    set_by_hand: (u32, f64),
-}
-
-struct Served {
-    calls: Calls<Shared>,
-    told: Arc<Mutex<ReportedState>>,
-}
-
-impl Served {
-    fn told<T>(&self, read: impl FnOnce(&ReportedState) -> T) -> T {
-        read(&self.told.lock().unwrap_or_else(PoisonError::into_inner))
-    }
-}
-
-#[zbus::interface(name = "org.hexmoss.meridian.Brightness")]
-impl Served {
-    async fn set_brightness(&self, brightness: f64) -> fdo::Result<()> {
-        let brightness = finite(brightness)?;
-        self.calls
-            .run(move |shared| {
-                shared.set(Target::Main, brightness, true);
-            })
-            .await
-    }
-
-    /// A level by the light, and how many times the caller knew the
-    /// brightness was set by hand.
-    async fn set_automatic_brightness(
-        &self,
-        brightness: f64,
-        times_set_by_hand: u32,
-    ) -> fdo::Result<()> {
-        let brightness = finite(brightness)?;
-        self.calls
-            .run(move |shared| {
-                // Set by hand since it went out, it comes too late.
-                if times_set_by_hand == shared.set_by_hand.get().0 {
-                    shared.set(Target::Main, brightness, false);
-                }
-            })
-            .await
-    }
-
-    async fn set_display_brightness(&self, display: String, brightness: f64) -> fdo::Result<()> {
-        let brightness = finite(brightness)?;
-        self.calls
-            .ask(move |shared, answer| {
-                let target = match display.as_str() {
-                    "" | "*" | "all" => Target::All,
-                    name => Target::Named(name),
-                };
-                answer.give(if shared.set(target, brightness, true) {
-                    Ok(())
-                } else {
-                    Err(no_display(&display))
-                });
-            })
-            .await?
-    }
-
-    /// By a step from where the main display is.
-    async fn step_brightness(&self, step: f64) -> fdo::Result<f64> {
-        let step = finite(step)?;
-        self.calls
-            .ask(move |shared, answer| shared.step(None, step, answer))
-            .await?
-    }
-
-    /// By a step from where that display is.
-    async fn step_display_brightness(&self, display: String, step: f64) -> fdo::Result<f64> {
-        let step = finite(step)?;
-        self.calls
-            .ask(move |shared, answer| shared.step(Some(display), step, answer))
-            .await?
-    }
-
-    #[zbus(property)]
-    fn available(&self) -> bool {
-        self.told(|told| told.available)
-    }
-
-    #[zbus(property)]
-    fn brightness(&self) -> f64 {
-        self.told(|told| told.brightness)
-    }
-
-    #[zbus(property)]
-    fn displays(&self) -> Vec<(String, f64, bool)> {
-        self.told(|told| told.displays.clone())
-    }
-
-    #[zbus(property)]
-    fn set_by_hand(&self) -> (u32, f64) {
-        self.told(|told| told.set_by_hand)
-    }
-}
-
-fn sysfs() -> PathBuf {
-    env::var_os("MERIDIAN_SYSFS").map_or_else(|| PathBuf::from("/sys"), PathBuf::from)
-}
-
-fn devices() -> PathBuf {
-    env::var_os("MERIDIAN_DEV").map_or_else(|| PathBuf::from("/dev"), PathBuf::from)
-}
-
-struct Backlight {
-    name: String,
-    max: u32,
-    connector: String,
-}
-
-impl Backlight {
-    fn find(sysfs: &Path) -> Option<Self> {
-        const TYPES: [&str; 3] = ["firmware", "platform", "raw"];
-        let backlights = sysfs.join("class/backlight");
-        let name = fs::read_dir(&backlights)
-            .ok()?
-            .filter_map(Result::ok)
-            .filter_map(|entry| {
-                let kind = read(&entry.path().join("type"))?;
-                let rank = TYPES.iter().position(|known| *known == kind)?;
-                Some((rank, entry.file_name().into_string().ok()?))
-            })
-            .min()?
-            .1;
-        let max = number(&backlights.join(&name).join("max_brightness"))?;
-        (max > 0).then(|| Self {
-            name,
-            max,
-            connector: built_in_connector(sysfs).unwrap_or_else(|| BUILT_IN.to_owned()),
-        })
-    }
-
-    fn actual(&self, sysfs: &Path) -> PathBuf {
-        sysfs
-            .join("class/backlight")
-            .join(&self.name)
-            .join("actual_brightness")
-    }
-
-    fn bl_power(&self, sysfs: &Path) -> PathBuf {
-        sysfs
-            .join("class/backlight")
-            .join(&self.name)
-            .join("bl_power")
-    }
-
-    /// Reads `actual_brightness` only while the backlight is powered on,
-    /// ignoring blanking transitions that report `0` or non-zero `bl_power`.
-    fn lit_actual(&self, sysfs: &Path) -> Option<u32> {
-        if number(&self.bl_power(sysfs)).is_some_and(|power| power != 0) {
-            return None;
-        }
-        number(&self.actual(sysfs)).filter(|&value| value > 0)
-    }
-}
-
-fn built_in_connector(sysfs: &Path) -> Option<String> {
-    let mut connectors: Vec<String> = fs::read_dir(sysfs.join("class/drm"))
-        .ok()?
-        .filter_map(Result::ok)
-        .filter(|entry| read(&entry.path().join("status")).as_deref() == Some("connected"))
-        .filter_map(|entry| {
-            let name = entry.file_name().into_string().ok()?;
-            let (_, connector) = name.split_once('-')?;
-            meridian_displays::is_built_in(connector).then(|| connector.to_owned())
-        })
-        .collect();
-    connectors.sort();
-    connectors.into_iter().next()
-}
-
-fn read(path: &Path) -> Option<String> {
-    Some(fs::read_to_string(path).ok()?.trim().to_owned())
-}
-
-fn number(path: &Path) -> Option<u32> {
-    read(path)?.parse().ok()
-}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Rules {
@@ -384,10 +199,10 @@ impl Brightness {
             .object_server()
             .at(
                 PATH,
-                Served {
-                    calls: Calls::serve(Rc::downgrade(&shared)),
-                    told: Arc::clone(&shared.told),
-                },
+                Served::new(
+                    Calls::serve(Rc::downgrade(&shared)),
+                    Arc::clone(&shared.told),
+                ),
             )
             .await?;
         Ok(Self { _shared: shared })
@@ -933,70 +748,12 @@ impl Shared {
     }
 }
 
-fn no_display(name: &str) -> fdo::Error {
-    fdo::Error::InvalidArgs(format!("no display {name}"))
-}
-
-fn finite(value: f64) -> fdo::Result<f64> {
-    if value.is_finite() {
-        Ok(value)
-    } else {
-        Err(fdo::Error::InvalidArgs(format!("{value} is no level")))
-    }
-}
-
 fn due(given_up: &HashMap<String, Instant>, now: Instant) -> Vec<String> {
     given_up
         .iter()
         .filter(|&(_, &at)| now.duration_since(at) >= ASK_AGAIN)
         .map(|(connector, _)| connector.clone())
         .collect()
-}
-
-/// Watches `actual_brightness`, whose pollers the kernel wakes with a
-/// priority event when the firmware changes it. The loop waits only for
-/// files to read, so it waits for this one through an epoll of its own,
-/// readable while the event is there.
-fn watch(shared: &Rc<Shared>) -> Option<Source> {
-    let mut file = File::open(shared.backlight.as_ref()?.actual(&shared.sysfs)).ok()?;
-    // Read once, so that only a change wakes the watch.
-    let mut contents = Vec::new();
-    file.read_to_end(&mut contents).ok()?;
-    let poller = epoll::create(epoll::CreateFlags::CLOEXEC).ok()?;
-    epoll::add(
-        &poller,
-        &file,
-        epoll::EventData::new_u64(0),
-        epoll::EventFlags::PRI | epoll::EventFlags::ERR,
-    )
-    .ok()?;
-    let readable = poller.as_fd().try_clone_to_owned().ok()?;
-    let shared = Rc::downgrade(shared);
-    let watching = meridian_loop::readable(readable, move || {
-        let mut events = Vec::with_capacity(1);
-        let _ = epoll::wait(
-            &poller,
-            rustix::buffer::spare_capacity(&mut events),
-            Some(&rustix::time::Timespec::default()),
-        );
-        contents.clear();
-        let _ = file.rewind().and_then(|()| file.read_to_end(&mut contents));
-        if let Some(shared) = shared.upgrade() {
-            // With no level on its way, it was not set from here: the
-            // firmware's own keys, or another program.
-            let elsewhere = shared.setting.get() == 0;
-            if shared.refresh()
-                && elsewhere
-                && let Some(backlight) = shared.backlight()
-            {
-                shared.tell_set_by_hand(shared.backlight_level(backlight));
-            }
-        }
-        true
-    });
-    watching
-        .inspect_err(|error| tracing::warn!("the backlight is not followed: {error}"))
-        .ok()
 }
 
 #[cfg(test)]
