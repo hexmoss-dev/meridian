@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use meridian_text::Typesetter;
 
 use super::*;

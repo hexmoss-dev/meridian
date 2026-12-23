@@ -1,32 +1,28 @@
 //! The fingers and the pointer on a surface, followed from press to release.
 
+mod carry;
+mod scroll;
+
 use std::time::Instant;
 
-use meridian_canvas::NodeId;
-use meridian_motion::SPRING_LOADING;
-
+pub(crate) use self::carry::Taken;
 use super::{
-    Away, ContextMenuOpen, DOUBLE_CLICK, DOUBLE_TAP_REACH, Edging, Fingers, Frame, Held,
-    LONG_PRESS, Lift, NEAR, NOTCH, Press, RECENT, Springing, TOOLTIP_BROWSING, TOOLTIP_WAIT,
-    WindowAsk,
-    band::{EDGE_TICK, band_at_edge, drag_at_edge, scroll_on},
+    Away, ContextMenuOpen, DOUBLE_CLICK, DOUBLE_TAP_REACH, Fingers, Frame, Held, LONG_PRESS, Lift,
+    NEAR, Press, TOOLTIP_BROWSING, TOOLTIP_WAIT, WindowAsk,
+    band::{band_at_edge, drag_at_edge},
     gestures::{ended, felt_touch, moved, set_share, touched},
     hit::{
-        band_under, bar_at_axis, carries_target, cursor, deepest, drawn_over, edge_in, find,
-        finger_menu, gesture, holder, reading_fingers, scroll_at_edge, scroll_taker,
-        scrollable_vertical_ancestor, scrolled, take_thumb, takes_text_pointer, turned, zoomed,
+        band_under, carries_target, cursor, deepest, find, finger_menu, gesture, holder,
+        reading_fingers, scrollable_vertical_ancestor, take_thumb, takes_text_pointer,
     },
     hover::{Resting, left_tooltips, mark, pointed, pointed_with, rested, rested_long, resting_in},
-    scroll::{rest, rest_bars, speed, step_code_glides, stop_glides, wheel},
+    scroll::{step_code_glides, stop_glides},
 };
 use crate::{
     haptics::Haptic,
     seat::Input,
     tree::Node,
-    view::{
-        Carry, Cursor, DropAction, DropEvent, DropPhase, Finger, Modifiers, Phase, Placed,
-        PointerButton, ScrollDelta, ScrollSource, WindowControl,
-    },
+    view::{Cursor, Finger, Modifiers, Phase, PointerButton, WindowControl},
 };
 
 impl Fingers {
@@ -622,232 +618,6 @@ impl Fingers {
         }
     }
 
-    pub(crate) fn carried<M>(
-        &mut self,
-        root: &Node<M>,
-        carry: &Carry,
-        now: Instant,
-        told: &mut Vec<M>,
-    ) -> Taken {
-        let resting = match carry.phase {
-            DropPhase::Over => deepest(root, Frame::SURFACE, (carry.x, carry.y), &|node| {
-                node.handlers
-                    .get()
-                    .is_some_and(|h| h.spring_loaded.is_some())
-            }),
-            DropPhase::Left | DropPhase::Dropped(_) => None,
-        };
-        let edged = match carry.phase {
-            DropPhase::Over => scroll_at_edge(root, Frame::SURFACE, (carry.x, carry.y)),
-            DropPhase::Left | DropPhase::Dropped(_) => None,
-        };
-        let since = self
-            .edging
-            .take()
-            .filter(|edging| edged.is_some_and(|(scroll, _)| scroll == edging.scroll))
-            .and_then(|edging| edging.since);
-        self.edging = edged.map(|(scroll, _)| Edging {
-            scroll,
-            carry: carry.clone(),
-            since,
-        });
-        self.springing = resting.map(|view| match self.springing.take() {
-            Some(springing) if springing.view == view => Springing {
-                carried: carry.carried.clone(),
-                ..springing
-            },
-            _ => Springing {
-                view,
-                opens: Some(now + SPRING_LOADING),
-                carried: carry.carried.clone(),
-            },
-        });
-        let under = deepest(root, Frame::SURFACE, (carry.x, carry.y), &|node| {
-            node.handlers.get().is_some_and(|h| h.carried.is_some())
-        });
-        let tell = |id: NodeId, phase: DropPhase| {
-            let (node, frame) = find(root, id, Frame::SURFACE)?;
-            let [x, y, width, height] = drawn_over(node, frame);
-            node.handlers
-                .get()
-                .and_then(|h| h.carried.as_ref())
-                .and_then(|carried| {
-                    carried(DropEvent {
-                        carried: carry.carried.clone(),
-                        phase,
-                        action: carry.action,
-                        x: carry.x,
-                        y: carry.y,
-                        place: Placed {
-                            x,
-                            y,
-                            width,
-                            height,
-                        },
-                    })
-                })
-        };
-        let taking = self.taking.take();
-        let stays = taking.filter(|&taking| Some(taking) == under);
-        let left = match carry.phase {
-            DropPhase::Over | DropPhase::Dropped(_) => taking.filter(|_| stays.is_none()),
-            DropPhase::Left => taking,
-        };
-        if let Some(left) = left {
-            told.extend(tell(left, DropPhase::Left));
-        }
-        match &carry.phase {
-            DropPhase::Over => {
-                let taken = under.and_then(|id| tell(id, DropPhase::Over).map(|told| (id, told)));
-                self.taking = taken.as_ref().map(|(id, _)| *id);
-                self.carried_at = self.taking.map(|_| (carry.x, carry.y));
-                told.extend(taken.map(|(_, taken)| taken));
-            }
-            // Only where it was taken.
-            DropPhase::Dropped(text) => {
-                self.carried_at = None;
-                told.extend(stays.and_then(|id| tell(id, DropPhase::Dropped(text.clone()))));
-            }
-            DropPhase::Left => {
-                self.carried_at = None;
-            }
-        }
-        Taken {
-            taken: self.taking.is_some(),
-            prefers: self
-                .taking
-                .and_then(|id| find(root, id, Frame::SURFACE))
-                .and_then(|(node, _)| node.handlers.get()?.drop_action),
-        }
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "scroll event dispatch takes coordinates, source, modifiers, and timestamps"
-    )]
-    fn scroll<M>(
-        &mut self,
-        root: &mut Node<M>,
-        (dx, dy): (f32, f32),
-        notches: bool,
-        keys: Modifiers,
-        source: ScrollSource,
-        (at, now): (Instant, Instant),
-        told: &mut Vec<M>,
-    ) {
-        let Some(pointer) = self.pointer else {
-            return;
-        };
-        if Self::direct_scroll(root, pointer, (dx, dy), notches, keys, source) {
-            return;
-        }
-        if let Some(scrolled) = scroll_taker(root, pointer) {
-            told.push(scrolled(ScrollDelta {
-                dx,
-                dy,
-                notches,
-                keys,
-                x: pointer.0,
-                y: pointer.1,
-                source,
-            }));
-            return;
-        }
-        if keys.control
-            && let Some(zoomed) = zoomed(root, pointer)
-        {
-            let (_, dy) = self.whole_notches((dx, dy), notches);
-            if dy != 0.0 {
-                told.push(zoomed(-dy));
-            }
-            return;
-        }
-        if let Some(turned) = turned(root, pointer) {
-            let (dx, dy) = self.whole_notches((dx, dy), notches);
-            if dx != 0.0 || dy != 0.0 {
-                told.push(turned(dx, dy));
-            }
-            return;
-        }
-        if let Some(target) = deepest(root, Frame::SURFACE, pointer, &|node| {
-            matches!(node.shown, crate::tree::Shown::CodeEditor(_))
-        }) && let Some((node, _)) = super::hit::find_mut(root, target, Frame::SURFACE)
-        {
-            let place = node.place;
-            if let crate::tree::Shown::CodeEditor(editor) = &mut node.shown
-                && editor.handle_wheel((dx, dy), notches, keys, place, told)
-            {
-                return;
-            }
-        }
-        // Shift turns a wheel turning up and down into one turning across.
-        let (dx, dy, across) = if keys.shift && dx == 0.0 {
-            (dy, 0.0, true)
-        } else {
-            (dx, dy, false)
-        };
-        if notches {
-            self.let_go_of_pages(root, at, now);
-        }
-        let paged = wheel(
-            root,
-            pointer,
-            (dx, dy),
-            notches,
-            across,
-            now,
-            self.motion_pace().spatial_pace(),
-        );
-        self.track_wheeled_pages(root, paged, at, now);
-    }
-
-    fn track_wheeled_pages<M>(
-        &mut self,
-        root: &mut Node<M>,
-        paged: Option<(NodeId, f32)>,
-        at: Instant,
-        now: Instant,
-    ) {
-        let Some((id, offset)) = paged else {
-            self.let_go_of_pages(root, at, now);
-            return;
-        };
-        if self
-            .wheeled
-            .as_ref()
-            .is_some_and(|(previous, _)| *previous != id)
-        {
-            self.let_go_of_pages(root, at, now);
-        }
-        let (_, recent) = self.wheeled.get_or_insert_with(|| (id, Vec::new()));
-        recent.retain(|(when, _)| at.saturating_duration_since(*when) <= RECENT);
-        // As a finger moving the other way.
-        recent.push((at, -offset));
-    }
-
-    fn whole_notches(&mut self, (dx, dy): (f32, f32), notches: bool) -> (f32, f32) {
-        if notches {
-            return (dx, dy);
-        }
-        self.notched.0 += dx / NOTCH;
-        self.notched.1 += dy / NOTCH;
-        let whole = (self.notched.0.trunc(), self.notched.1.trunc());
-        self.notched = (self.notched.0 - whole.0, self.notched.1 - whole.1);
-        whole
-    }
-
-    fn let_go_of_pages<M>(&mut self, root: &mut Node<M>, at: Instant, now: Instant) {
-        if let Some((id, recent)) = self.wheeled.take() {
-            rest(
-                root,
-                id,
-                speed(&recent, at),
-                now,
-                self.motion_pace().spatial_pace(),
-            );
-        }
-    }
-
     pub(crate) fn tick<M: Clone>(
         &mut self,
         root: &mut Node<M>,
@@ -953,45 +723,6 @@ impl Fingers {
             .min()
     }
 
-    /// Scrolls the view what a drag carries rests near an end of on, as
-    /// far as the time since it last did at `now` takes it, and tells the
-    /// views under it again, as what is under it moved: when to again,
-    /// none once nothing is left to scroll that way.
-    fn carried_at_edge<M>(
-        &mut self,
-        root: &mut Node<M>,
-        now: Instant,
-        told: &mut Vec<M>,
-    ) -> Option<Instant> {
-        let edging = self.edging.as_mut()?;
-        let at = (edging.carry.x, edging.carry.y);
-        let depth = find(root, edging.scroll, Frame::SURFACE)
-            .and_then(|(node, frame)| edge_in(node, frame, at));
-        let Some(depth) = depth else {
-            self.edging = None;
-            return None;
-        };
-        let since = edging.since.replace(now).unwrap_or(now);
-        let carry = edging.carry.clone();
-        if let Some(scrolled) = scrolled(root, edging.scroll) {
-            scroll_on(scrolled, depth, since, now);
-        }
-        self.carried(root, &carry, now, told);
-        Some(now + EDGE_TICK)
-    }
-
-    #[cfg(any(test, feature = "testing"))]
-    pub(crate) fn sync_bars<M>(&self, root: &mut Node<M>, now: Instant) -> Option<Instant> {
-        self.bars(root, now)
-    }
-
-    fn bars<M>(&self, root: &mut Node<M>, now: Instant) -> Option<Instant> {
-        let over = self
-            .pointer
-            .and_then(|pointer| bar_at_axis(root, pointer, false));
-        rest_bars(root, over, now)
-    }
-
     pub(crate) fn mark<M>(&self, root: &mut Node<M>) {
         let taking = self.taking.zip(self.carried_at);
         mark(
@@ -1003,10 +734,4 @@ impl Fingers {
             taking,
         );
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Taken {
-    pub(crate) taken: bool,
-    pub(crate) prefers: Option<DropAction>,
 }

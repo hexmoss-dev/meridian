@@ -1,3 +1,5 @@
+use meridian_media::container::MediaAudioIndex;
+
 use super::*;
 
 #[test]

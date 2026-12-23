@@ -1,5 +1,6 @@
-use std::time::Instant;
+use std::{sync::mpsc, thread, time::Instant};
 
+use meridian_media::container::MediaIndex;
 use meridian_style::{Choices, Style};
 
 use super::*;
@@ -7,7 +8,7 @@ use crate::{
     App, Body, Context, Page, button,
     input::Fingers,
     testing::AppDriver,
-    view::{Finger, Key, Modifiers},
+    view::{Finger, Key, Modifiers, WidgetInput},
 };
 
 const SHORT_HIDE_DELAY: Duration = Duration::from_millis(30);
