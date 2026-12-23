@@ -6,7 +6,7 @@
 //! can be.
 
 use meridian_locale::tr;
-use std::rc::Rc;
+use std::{collections::HashMap, rc::Rc};
 
 use meridian_desktop::DesktopEntry;
 use meridian_toolkit::{
@@ -15,6 +15,7 @@ use meridian_toolkit::{
     style::{Style, Tier},
     surface::WidgetMaterial,
 };
+use zbus::zvariant::Value;
 
 use crate::{
     Shell, apps,
@@ -86,25 +87,96 @@ pub struct Shown<'a> {
 
 fn resolve_activated(all: &[DesktopEntry], target: &Activated) -> Option<DesktopEntry> {
     match target {
-        Activated::Entry(entry) => apps::find_in(all, entry),
+        Activated::Entry(entry) | Activated::EntryAction { entry, .. } => apps::find_in(all, entry),
         Activated::App(app) => alerts::entry_named_in(all, app).cloned(),
     }
 }
 
+fn action_of(target: &Activated) -> Option<&str> {
+    match target {
+        Activated::EntryAction { action, .. } => Some(action.as_str()),
+        Activated::Entry(_) | Activated::App(_) => None,
+    }
+}
+
+async fn activate_dbus_action(
+    bus: &zbus::Connection,
+    app: &DesktopEntry,
+    action: &str,
+    token: Option<&str>,
+) -> bool {
+    let mut data: HashMap<&str, Value<'_>> = HashMap::new();
+    if let Some(token) = token {
+        data.insert("activation-token", Value::from(token));
+        data.insert("desktop-startup-id", Value::from(token));
+    }
+    let name = app.app_id();
+    let path = meridian_desktop::launch::object_path(name);
+    let body = (action, Vec::<Value<'_>>::new(), data);
+    bus.call_method(
+        Some(name),
+        path.as_str(),
+        Some("org.freedesktop.Application"),
+        "ActivateAction",
+        &body,
+    )
+    .await
+    .inspect_err(|error| {
+        tracing::debug!(
+            "notification ActivateAction({action}) on {} failed: {error}",
+            app.id()
+        );
+    })
+    .is_ok()
+}
+
+fn run_activated(shell: Rc<Shell>, app: DesktopEntry, action: Option<String>) {
+    let Some(action) = action else {
+        apps::bring_up(&shell, &app);
+        return;
+    };
+    if !app.dbus_activatable() {
+        if app.actions().iter().any(|offered| offered.id == action) {
+            apps::run_action(&app, &action);
+        } else {
+            apps::bring_up(&shell, &app);
+        }
+        return;
+    }
+    let token = shell.display.activation_token(Some(app.app_id()));
+    meridian_loop::spawn(async move {
+        let activated = match meridian_loop::bus::session().await {
+            Ok(bus) => activate_dbus_action(&bus, &app, &action, token.as_deref()).await,
+            Err(error) => {
+                tracing::debug!(
+                    "no session bus for notification ActivateAction({action}) on {}: {error}",
+                    app.id()
+                );
+                false
+            }
+        };
+        if !activated {
+            apps::bring_up(&shell, &app);
+        }
+    });
+}
+
 /// Does what a press on the notification `id` asks: what it offers as
-/// `action`, "default" for a press on it. One that offers nothing for a
-/// press brings up the app it names, starting it if needed.
+/// `action`, "default" for a press on it. When no live poster handles the
+/// action, runs the app's matching action or brings up the app it names,
+/// starting it if needed.
 pub fn activate(shell: &Rc<Shell>, id: u32, action: &str) {
     let token = shell.display.activation_token(None);
     let Some(target) = shell.notifications.activate(id, action, token) else {
         return;
     };
+    let action = action_of(&target).map(str::to_owned);
     let shell = Rc::clone(shell);
     apps::resolve_fresh(
         move |all| resolve_activated(all, &target),
         move |app| {
             if let Some(app) = app {
-                apps::bring_up(&shell, &app);
+                run_activated(shell, app, action);
             }
         },
     );
@@ -347,7 +419,12 @@ fn app_icon<M>(notice: &Notice, size: f32) -> View<M> {
 
 #[cfg(test)]
 mod tests {
-    use super::thrown;
+    use std::path::Path;
+
+    use meridian_desktop::{DesktopEntry, KeyFile};
+
+    use super::{action_of, resolve_activated, thrown};
+    use crate::notifications::Activated;
 
     #[test]
     fn thrown_accepts_fast_flicks_and_rejects_reversed_drag() {
@@ -360,5 +437,29 @@ mod tests {
         assert!(thrown(40.0, 800.0, width));
         // Reversing direction mid-drag does not throw via velocity.
         assert!(!thrown(80.0, -1000.0, width));
+    }
+
+    #[test]
+    fn resolve_activated_matches_entry_and_entry_action() {
+        let entry = DesktopEntry::of(
+            "org.example.Updates.desktop",
+            Path::new("/tmp/org.example.Updates.desktop"),
+            KeyFile::parse(
+                "[Desktop Entry]\nType=Application\nName=Updates\nDBusActivatable=true\nExec=updates\n",
+            ),
+        )
+        .expect("desktop entry");
+        let all = [entry.clone()];
+
+        let action_target = Activated::EntryAction {
+            entry: "org.example.Updates".to_owned(),
+            action: "show-updates".to_owned(),
+        };
+        assert_eq!(resolve_activated(&all, &action_target), Some(entry.clone()));
+        assert_eq!(action_of(&action_target), Some("show-updates"));
+
+        let entry_target = Activated::Entry("org.example.Updates".to_owned());
+        assert_eq!(resolve_activated(&all, &entry_target), Some(entry));
+        assert_eq!(action_of(&entry_target), None);
     }
 }
