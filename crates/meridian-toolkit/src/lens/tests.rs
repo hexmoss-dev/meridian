@@ -41,7 +41,7 @@ fn lens_motion_damps_velocity_stretch_and_relaxes_when_pointer_stops() {
 }
 
 #[test]
-fn held_lens_constructors_respect_app_glass_flag() {
+fn held_lens_constructors_respect_app_glass_and_shell_slider_flags() {
     let on = Style::new(Choices {
         app: true,
         glass: true,
@@ -63,6 +63,12 @@ fn held_lens_constructors_respect_app_glass_flag() {
     let shell_on = Style::new(Choices {
         app: false,
         glass: true,
+        glass_apps: false,
+        ..Choices::default()
+    });
+    let shell_off = Style::new(Choices {
+        app: false,
+        glass: false,
         glass_apps: true,
         ..Choices::default()
     });
@@ -70,8 +76,17 @@ fn held_lens_constructors_respect_app_glass_flag() {
     let slider_lens = HeldLens::slider_thumb(&on).expect("slider lens when app_glass on");
     assert_eq!(slider_lens.glass.frost, 0);
     assert!(!slider_lens.glass.behind_window);
+    assert!(
+        slider_lens.lift_scale.0 > slider_lens.lift_scale.1 + 0.25,
+        "held slider thumb lens should form an elongated horizontal capsule: {:?}",
+        slider_lens.lift_scale
+    );
     let level_lens = HeldLens::level_pill(&on).expect("level lens when app_glass on");
     assert_eq!(level_lens.glass.frost, 0);
+    let shell_level_lens =
+        HeldLens::shell_level_pill(&shell_on).expect("shell level slider lens when glass enabled");
+    assert_eq!(shell_level_lens.glass.frost, 0);
+    assert!(HeldLens::slider_thumb(&shell_on).is_some());
     let switch_lens = HeldLens::switch_thumb(&on, true).expect("switch lens when app_glass on");
     assert_eq!(switch_lens.glass.frost, 0);
     let toggle_lens = HeldLens::toggle_pill(&on, 1).expect("toggle lens when app_glass on");
@@ -83,9 +98,15 @@ fn held_lens_constructors_respect_app_glass_flag() {
     assert_eq!(tab_lens.fill, bar_glass.fill);
     assert!(!tab_lens.glass.behind_window);
 
-    for disabled in [&off, &master_off, &shell_on] {
+    assert!(HeldLens::level_pill(&shell_on).is_none());
+    assert!(HeldLens::switch_thumb(&shell_on, true).is_none());
+    assert!(HeldLens::toggle_pill(&shell_on, 1).is_none());
+    assert!(HeldLens::tab_capsule(&shell_on).is_none());
+
+    for disabled in [&off, &master_off, &shell_off] {
         assert!(HeldLens::slider_thumb(disabled).is_none());
         assert!(HeldLens::level_pill(disabled).is_none());
+        assert!(HeldLens::shell_level_pill(disabled).is_none());
         assert!(HeldLens::switch_thumb(disabled, true).is_none());
         assert!(HeldLens::toggle_pill(disabled, 1).is_none());
         assert!(HeldLens::tab_capsule(disabled).is_none());

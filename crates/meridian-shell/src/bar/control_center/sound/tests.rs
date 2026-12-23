@@ -102,3 +102,52 @@ fn media_key_dispatch_splits_pause_stop_and_suppresses_avrcp_play() {
         Some("Previous")
     );
 }
+
+#[test]
+fn control_center_level_slider_updates_value_under_shell_glass() {
+    use meridian_toolkit::{
+        Context, empty,
+        surface::{Component, Surface, WindowOptions, window},
+        testing::Driver,
+    };
+
+    use crate::bar::{Bars, Message, control_center::Event};
+
+    struct LevelHost {
+        value: f64,
+        events: Vec<(f64, bool)>,
+    }
+
+    impl Component for LevelHost {
+        type Message = Message;
+
+        fn update(&mut self, message: Message) {
+            if let Message::Center(Event::Slide(Slider::Volume, value, held)) = message {
+                self.value = value;
+                self.events.push((value, held));
+            }
+        }
+
+        fn view(&self, _: &Context) -> Vec<Surface<Message>> {
+            vec![window(
+                "level-host",
+                WindowOptions::new().title("Level Host"),
+                Bars::level(
+                    Slider::Volume,
+                    (empty(), "Volume".to_owned()),
+                    None,
+                    (self.value, 1.0),
+                ),
+            )]
+        }
+    }
+
+    let mut driver = Driver::with_size(240.0, 52.0, |_| LevelHost {
+        value: 0.4,
+        events: Vec::new(),
+    });
+    assert!((driver.numeric_value_of("Volume").expect("volume slider") - 40.0).abs() < 1e-3);
+    driver.set_value("Volume", 75.0);
+    assert!((driver.numeric_value_of("Volume").expect("updated slider") - 75.0).abs() < 1e-3);
+    assert!(driver.with(|host| { host.events.iter().any(|&(v, _)| (v - 0.75).abs() < 1e-3) }));
+}

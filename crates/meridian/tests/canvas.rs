@@ -1518,9 +1518,9 @@ fn glass_blurs_what_the_canvas_draws_under_it_with_what_is_behind() {
     // it spread out past where it is drawn.
     let middle = shot.pixel(400, 200);
     assert!(mixed(middle), "{middle:?}");
-    let green = shot.pixel(310, 200);
-    assert!(green[1] < 0x80, "{green:?}");
-    let spread = shot.pixel(340, 200);
+    let under_green = shot.pixel(310, 200);
+    assert!(under_green[1] < 0x88, "{under_green:?}");
+    let spread = shot.pixel(330, 200);
     assert!(spread[1] > 0x28, "{spread:?}");
     assert_eq!(shot.pixel(100, 200), [0xE0, 0x20, 0x20]);
     // Drawn after it, the green goes over the glass as it is.
@@ -1530,9 +1530,12 @@ fn glass_blurs_what_the_canvas_draws_under_it_with_what_is_behind() {
     }]);
     session.settle();
     let shot = session.screenshot();
-    let green = shot.pixel(310, 200);
-    assert!(green[1] > 0x80, "{green:?}");
-    let beside = shot.pixel(340, 200);
+    let over_green = shot.pixel(310, 200);
+    assert!(
+        over_green[1] > 0x88 && over_green[1] > under_green[1].saturating_add(10),
+        "under={under_green:?}, over={over_green:?}"
+    );
+    let beside = shot.pixel(330, 200);
     assert!(
         beside[1] < 0x28 && spread[1] > beside[1] + 6,
         "spread={spread:?}, beside={beside:?}"

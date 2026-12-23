@@ -268,8 +268,10 @@ fn slider_emits_clear_optical_lens_only_while_held_with_app_glass() {
             let mut scales = Vec::new();
             collect_scales(&root, &mut scales);
             assert!(
-                scales.iter().any(|&(sx, sy)| sx > sy + 0.02),
-                "fast horizontal slider drag must stretch lens horizontally: {scales:?}"
+                scales
+                    .iter()
+                    .any(|&(sx, sy)| sx > 1.55 && sy > 1.0 && sx > sy + 0.3),
+                "held slider lens must widen into an elongated horizontal capsule: {scales:?}"
             );
         } else {
             assert_eq!(

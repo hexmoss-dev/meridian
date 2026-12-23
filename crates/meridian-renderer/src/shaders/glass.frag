@@ -1,9 +1,5 @@
 //_SAMPLED_
 
-#if defined(SHARP)
-uniform sampler2D second;
-#endif
-
 //_LIGHT_
 
 //_COVERAGE_
@@ -74,14 +70,14 @@ const float LIGHT_CHROMA_CLEAR = 1.24;
 const float BEVEL_SATURATION = 1.48;
 // Dark glass attenuates smoothly like luminous optical glass and rolls off
 // bright highlights along a clarity-weighted ceiling: 0% keeps primary and
-// muted text above 4.5:1, 50% balances airy transmission with strict WCAG AA
-// (>= 4.5:1) over pure white, and 50% -> 100% opens smoothly toward clear
-// crystal glass so bright highlights and vivid blues glow cleanly through.
+// muted text above 4.5:1, 50% transmits luminous midtones while keeping strict
+// WCAG AA (>= 4.5:1) over pure white, and 50% -> 100% opens smoothly toward
+// clear crystal glass.
 const float BRIGHTEST_UNDER_DARK = 0.32;
-const float BRIGHTEST_UNDER_MID_DARK = 0.455;
-const float BRIGHTEST_UNDER_CLEAR_DARK = 0.68;
+const float BRIGHTEST_UNDER_MID_DARK = 0.58;
+const float BRIGHTEST_UNDER_CLEAR_DARK = 0.78;
 const float DARK_GAIN = 1.04;
-const float DARK_MID_GAIN = 1.10;
+const float DARK_MID_GAIN = 1.14;
 const float DARK_CLEAR_GAIN = 1.14;
 const float DARKEST_UNDER_DARK = 0.050;
 const float DARKEST_UNDER_MID_DARK = 0.010;
@@ -91,24 +87,28 @@ const float DARKEST_UNDER_CLEAR_DARK = 0.005;
 // WCAG AA >= 4.5:1 over pure black) and opens smoothly from 50% -> 100% into
 // clear crystal glass while staying virtually clear on bright backdrops.
 const float LIGHT_DARK_VEIL = 0.80;
-const float LIGHT_DARK_MID_VEIL = 0.53;
-const float LIGHT_DARK_CLEAR_VEIL = 0.35;
+const float LIGHT_DARK_MID_VEIL = 0.24;
+const float LIGHT_DARK_CLEAR_VEIL = 0.24;
 const float LIGHT_BRIGHT_VEIL = 0.10;
 const float LIGHT_BRIGHT_MID_VEIL = 0.01;
 const float LIGHT_BRIGHT_CLEAR_VEIL = 0.005;
 const float LIGHT_FLOOR_SLOPE = 0.10;
 const float LIGHT_KNEE = 0.10;
-// Smooth superellipse bevel h(t) = (1 - (1 - t)^2.5)^(1/2.5), avoiding a
-// harsh edge fold while bending highlights smoothly around the perimeter.
+// Steep meniscus superellipse bevel h(t) = (1 - (1 - t)^5)^(1/5) weighted by
+// (1 - t)^1.15 so refraction concentrates along the outer rim while leaving
+// the interior calm and clean.
 const float INDEX = 1.65;
-const float INV_TURN_SCALE = 0.7619393177;
+const float INV_TURN_SCALE = 0.7619393178;
 const float STEEPNESS = 1.8;
-// Subtle red/blue prism split along the curved lip, widening past 50% refraction.
-const float DISPERSION = 0.030;
-const float DISPERSION_HIGH = 0.048;
-const float SHARP_DISPERSION = 0.040;
-const float SHARP_DISPERSION_HIGH = 0.058;
-const float LENS_DISPERSION = 0.055;
+// Normal physical dispersion (blue bends more than red) along the curved lip,
+// widening past 50% refraction.
+const float DISPERSION = 0.10;
+const float DISPERSION_HIGH = 0.18;
+const float LENS_DISPERSION = 0.16;
+// Global interior slab magnification, matching glass and glass_inside cleanly.
+const float GLASS_MAGNIFICATION = 0.045;
+const float LENS_MAGNIFICATION = 0.20;
+const float HIGHLIGHT_CHROMA_GAIN = 1.22;
 // Overhead light angled toward top-left (3-4-5 unit vector): top-left and
 // bottom-right curved bevel arcs catch bright opposing crystal highlights
 // while top-right and bottom-left stay quiet.
@@ -124,52 +124,18 @@ vec4 at(vec2 pixel) {
     return lens > 0.5 ? to_light(color) : color;
 }
 
-#if defined(SHARP)
-vec4 sharp_at(vec2 pixel) {
-    vec2 texel = 1.0 / blur_size;
-    return to_light(texture2D(second, clamp(pixel * texel, texel * 0.5, 1.0 - texel * 0.5)));
-}
-
-// Smooth optical bevel sharpness weight: peaks along the curved outer Snell
-// lip and falls with zero slope to 0 before depth == bezel so glass_sharp
-// matches glass_inside seamlessly at the split boundary.
-float bevel_sharp_weight(float depth, float tap_step) {
-    if (lens > 0.5 || bend <= 0.0 || bezel <= 0.0)
-        return 0.0;
+vec2 magnify_pixel(vec2 pixel) {
     float r = clamp(refraction, 0.0, 1.0);
-    if (r <= 0.0)
-        return 0.0;
-    float c = clamp(clarity, 0.0, 1.0);
-    float hi_r = smoothstep(0.5, 1.0, r);
-    float t = clamp(depth / bezel, 0.0, 1.0);
-    float edge_end = mix(0.40, 0.55, hi_r);
-    float profile = 1.0 - smoothstep(0.0, edge_end, t);
-    float shaped = mix(profile * sqrt(profile), profile, 0.45 * hi_r);
-    float r_gain = r * (1.80 - 0.80 * r) + 0.08 * hi_r;
-    float c_gain = smoothstep(0.60, 1.0, c);
-    // Attenuate 1x sharp mix where Snell curvature stretches source spacing
-    // past 1 texel between adjacent taps so thin strokes glide without jumping.
-    float stretch_aa = 1.0 / (1.0 + max(tap_step - 1.0, 0.0) * 0.55);
-    return clamp(shaped * r_gain * c_gain * stretch_aa * 0.40, 0.0, 0.35);
-}
-
-vec4 sharp_ray(vec2 pixel, vec2 shift, float shift_mag) {
-    vec4 green = sharp_at(pixel + shift);
-    float disp = mix(
-        SHARP_DISPERSION,
-        SHARP_DISPERSION_HIGH,
-        smoothstep(0.5, 1.0, clamp(refraction, 0.0, 1.0))
+    float mag_k = lens > 0.5 ? LENS_MAGNIFICATION * max(r, 0.5) : GLASS_MAGNIFICATION * r;
+    if (mag_k <= 0.0)
+        return pixel;
+    vec2 free_axes = vec2(
+        runs_on.w < 0.5 && runs_on.y < 0.5 ? 1.0 : 0.0,
+        runs_on.x < 0.5 && runs_on.z < 0.5 ? 1.0 : 0.0
     );
-    if (disp * abs(shift_mag) < 0.15)
-        return green;
-    vec4 red = sharp_at(pixel + shift * (1.0 + disp));
-    vec4 blue = sharp_at(pixel + shift * (1.0 - disp));
-    float alpha_min = min(min(red.a, green.a), blue.a);
-    if (alpha_min < 0.99)
-        return green;
-    return vec4(red.r, green.g, blue.b, alpha_min);
+    vec2 local = (pixel - shape_origin) - shape_size * 0.5;
+    return pixel - local * (mag_k * free_axes);
 }
-#endif
 
 // Perceptual adaptive pearl frost for light glass: returns gamma-2.2 encoded
 // SDR color directly so callers avoid a linear round-trip.
@@ -262,20 +228,25 @@ vec3 through_dark_glass(vec3 color, float bevel_edge, vec3 luma) {
 
 // How far aside light through the bevel at t is turned, from 0 where the
 // band ends inside (t = 1) to 1 at the edge (t = 0): Snell tangent along the
-// superellipse bevel h(t) = (1 - (1 - t)^2.5)^(1/2.5).
+// steep superellipse bevel h(t) = (1 - (1 - t)^5)^(1/5) weighted by (1 - t)^1.15.
 float turned(float t) {
     float u = 1.0 - clamp(t, 0.0, 1.0);
-    float u_pow = u * sqrt(u);
-    float rise = STEEPNESS * u_pow;
-    float run = pow(max(1.0 - u_pow * u, 0.0), 0.6);
+    if (u <= 0.0)
+        return 0.0;
+    float u2 = u * u;
+    float u4 = u2 * u2;
+    float u5 = u4 * u;
+    float rise = STEEPNESS * u4;
+    float run_base = max(1.0 - u5, 0.0);
+    float run = run_base > 0.0 ? pow(run_base, 0.8) : 0.0;
     float hypotenuse = inversesqrt(rise * rise + run * run);
     float sine = rise * hypotenuse;
     float cosine = run * hypotenuse;
     float refracted_sine = sine / INDEX;
-    float refracted_cosine = sqrt(1.0 - refracted_sine * refracted_sine);
+    float refracted_cosine = sqrt(max(1.0 - refracted_sine * refracted_sine, 0.0));
     float tangent = (sine * refracted_cosine - cosine * refracted_sine)
         / (cosine * refracted_cosine + sine * refracted_sine);
-    return tangent * INV_TURN_SCALE;
+    return tangent * INV_TURN_SCALE * pow(u, 1.15);
 }
 
 // Out of the shape from its nearest edge, along the normal of edge_distance
@@ -303,10 +274,17 @@ vec2 outward(vec2 p, vec2 size, vec4 corners) {
     return dir * vec2(q.x < 0.0 ? -1.0 : 1.0, q.y < 0.0 ? -1.0 : 1.0);
 }
 
+vec4 sample_dispersed(vec2 base, vec2 shift, float shift_mag, float disp, float disp_min) {
+    vec4 green = at(base + shift);
+    if (disp * abs(shift_mag) < disp_min)
+        return green;
+    vec4 red = at(base + shift * (1.0 - disp));
+    vec4 blue = at(base + shift * (1.0 + disp));
+    return vec4(red.r, green.g, blue.b, max(max(red.a, green.a), blue.a));
+}
+
 vec4 blur_ray(vec2 pixel, float depth, vec2 normal, float dir) {
     float shift_mag = dir * bend * turned(depth / bezel);
-    vec2 shift = normal * shift_mag;
-    vec4 green = at(pixel + shift);
     float blur_disp = mix(
         DISPERSION,
         DISPERSION_HIGH,
@@ -314,53 +292,20 @@ vec4 blur_ray(vec2 pixel, float depth, vec2 normal, float dir) {
     );
     float disp = lens > 0.5 ? LENS_DISPERSION : blur_disp;
     float disp_min = lens > 0.5 ? 0.15 : 0.25;
-    if (disp * abs(shift_mag) < disp_min)
-        return green;
-    vec4 red = at(pixel + shift * (1.0 + disp));
-    vec4 blue = at(pixel + shift * (1.0 - disp));
-    return vec4(red.r, green.g, blue.b, max(max(red.a, green.a), blue.a));
+    float px = max(scale, 1.0);
+    if (lens <= 0.5 && depth < 4.0 * px && abs(shift_mag) > 6.0 * px) {
+        float step_r = min(0.5 * px, max(bezel * 0.15, 0.25));
+        float s0 = dir * bend * turned(clamp(depth - step_r, 0.0, bezel) / bezel);
+        float s1 = dir * bend * turned(clamp(depth + step_r, 0.0, bezel) / bezel);
+        // Clamp radial AA tap spacing so steep meniscus slopes prefilter
+        // smoothly without double-imaging thin strokes.
+        float half_span = clamp(abs(s0 - s1) * 0.25, 1.0 * px, 2.0 * px);
+        vec4 c0 = sample_dispersed(pixel - normal * half_span, normal * shift_mag, shift_mag, disp, disp_min);
+        vec4 c1 = sample_dispersed(pixel + normal * half_span, normal * shift_mag, shift_mag, disp, disp_min);
+        return 0.5 * (c0 + c1);
+    }
+    return sample_dispersed(pixel, normal * shift_mag, shift_mag, disp, disp_min);
 }
-
-#if defined(SHARP)
-vec4 sharp_bevel(vec2 pixel, float depth, vec2 normal, float dir, vec4 blur_color) {
-    float t = clamp(depth / bezel, 0.0, 1.0);
-    float foot = min(mix(0.65, 0.95, 1.0 - t), max(bezel * 0.25, 0.5));
-    vec2 tangent = vec2(-normal.y, normal.x);
-    float r0 = -1.25 * foot;
-    float r1 = -0.75 * foot;
-    float r2 = -0.25 * foot;
-    float r3 = 0.25 * foot;
-    float r4 = 0.75 * foot;
-    float r5 = 1.25 * foot;
-    float s0 = dir * bend * turned(clamp(depth - r0, 0.0, bezel) / bezel);
-    float s1 = dir * bend * turned(clamp(depth - r1, 0.0, bezel) / bezel);
-    float s2 = dir * bend * turned(clamp(depth - r2, 0.0, bezel) / bezel);
-    float s3 = dir * bend * turned(clamp(depth - r3, 0.0, bezel) / bezel);
-    float s4 = dir * bend * turned(clamp(depth - r4, 0.0, bezel) / bezel);
-    float s5 = dir * bend * turned(clamp(depth - r5, 0.0, bezel) / bezel);
-    float tap_step = max(abs((r5 + s5) - (r0 + s0)) * 0.2, abs((r3 + s3) - (r2 + s2)));
-    float sharp_w = bevel_sharp_weight(depth, tap_step);
-    if (sharp_w <= 0.001)
-        return blur_color;
-    // Six-tap radial tent with gentle tangential stagger keeps thin strokes
-    // gliding smoothly across Snell compression while weighting each tap by
-    // sharp alpha so transparent pixels outside a clip fall back to blur.
-    vec4 t0 = sharp_ray(pixel + normal * r0 - tangent * (0.25 * foot), normal * s0, s0);
-    vec4 t1 = sharp_ray(pixel + normal * r1 + tangent * (0.30 * foot), normal * s1, s1);
-    vec4 t2 = sharp_ray(pixel + normal * r2 - tangent * (0.35 * foot), normal * s2, s2);
-    vec4 t3 = sharp_ray(pixel + normal * r3 + tangent * (0.35 * foot), normal * s3, s3);
-    vec4 t4 = sharp_ray(pixel + normal * r4 - tangent * (0.30 * foot), normal * s4, s4);
-    vec4 t5 = sharp_ray(pixel + normal * r5 + tangent * (0.25 * foot), normal * s5, s5);
-    vec4 sum =
-        1.0 * mix(blur_color, t0, sharp_w * t0.a) +
-        2.0 * mix(blur_color, t1, sharp_w * t1.a) +
-        3.0 * mix(blur_color, t2, sharp_w * t2.a) +
-        3.0 * mix(blur_color, t3, sharp_w * t3.a) +
-        2.0 * mix(blur_color, t4, sharp_w * t4.a) +
-        1.0 * mix(blur_color, t5, sharp_w * t5.a);
-    return sum / 12.0;
-}
-#endif
 
 vec4 refracted_at(vec2 pixel, float depth, vec2 normal) {
     if (bend <= 0.0 || bezel <= 0.0 || depth >= bezel || depth < -1.0)
@@ -383,23 +328,97 @@ vec4 refracted_at(vec2 pixel, float depth, vec2 normal) {
             blur_ray(pixel + o3, d3, normal, dir));
     }
     float clamped = clamp(depth, 0.0, bezel);
-    vec4 blur_color = blur_ray(pixel, clamped, normal, dir);
-#if defined(SHARP)
-    if (bevel_sharp_weight(clamped, 0.0) > 0.001)
-        return sharp_bevel(pixel, clamped, normal, dir, blur_color);
-#endif
-    return blur_color;
+    return blur_ray(pixel, clamped, normal, dir);
+}
+
+float cbrt_pos(float v) {
+    return v > 1e-12 ? pow(v, 1.0 / 3.0) : 0.0;
+}
+
+vec3 srgb_to_oklab(vec3 srgb) {
+    vec3 lin = pow(clamp(srgb, 0.0, 1.0), vec3(2.2));
+    float l = 0.4122214708 * lin.r + 0.5363325363 * lin.g + 0.0514459929 * lin.b;
+    float m = 0.2119034982 * lin.r + 0.6806995451 * lin.g + 0.1073969566 * lin.b;
+    float s = 0.0883024619 * lin.r + 0.2817188376 * lin.g + 0.6299787005 * lin.b;
+    float l_ = cbrt_pos(l);
+    float m_ = cbrt_pos(m);
+    float s_ = cbrt_pos(s);
+    return vec3(
+        0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_,
+        1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_,
+        0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_
+    );
+}
+
+vec3 oklab_to_linear(vec3 lab) {
+    float l_ = max(lab.x + 0.3963377774 * lab.y + 0.2158037573 * lab.z, 0.0);
+    float m_ = max(lab.x - 0.1055613458 * lab.y - 0.0638541728 * lab.z, 0.0);
+    float s_ = max(lab.x - 0.0894841775 * lab.y - 1.2914855480 * lab.z, 0.0);
+    float l = l_ * l_ * l_;
+    float m = m_ * m_ * m_;
+    float s = s_ * s_ * s_;
+    return vec3(
+         4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+        -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s
+    );
+}
+
+// Screen-blends rim specular while preserving 1.22x backdrop Oklab chroma
+// clamped safely along a linear ray inside the sRGB gamut.
+vec3 backdrop_highlight(vec3 base_srgb, float spec) {
+    if (spec <= 1e-4)
+        return base_srgb;
+    vec3 lit_srgb = 1.0 - (1.0 - base_srgb) * (1.0 - vec3(spec));
+    vec3 anchor_lin = pow(clamp(lit_srgb, 0.0, 1.0), vec3(2.2));
+    vec3 base_lab = srgb_to_oklab(base_srgb);
+    vec3 lit_lab = srgb_to_oklab(lit_srgb);
+    float blend = clamp(spec * 3.5, 0.0, 1.0);
+    vec2 chroma = mix(lit_lab.yz, base_lab.yz * HIGHLIGHT_CHROMA_GAIN, blend);
+    vec3 target_lin = oklab_to_linear(vec3(lit_lab.x, chroma));
+    vec3 delta = target_lin - anchor_lin;
+    float t = 1.0;
+    if (target_lin.r < 0.0) t = min(t, anchor_lin.r / max(-delta.r, 1e-6));
+    if (target_lin.g < 0.0) t = min(t, anchor_lin.g / max(-delta.g, 1e-6));
+    if (target_lin.b < 0.0) t = min(t, anchor_lin.b / max(-delta.b, 1e-6));
+    if (target_lin.r > 1.0) t = min(t, (1.0 - anchor_lin.r) / max(delta.r, 1e-6));
+    if (target_lin.g > 1.0) t = min(t, (1.0 - anchor_lin.g) / max(delta.g, 1e-6));
+    if (target_lin.b > 1.0) t = min(t, (1.0 - anchor_lin.b) / max(delta.b, 1e-6));
+    vec3 clamped_lin = clamp(anchor_lin + delta * clamp(t, 0.0, 1.0), 0.0, 1.0);
+    return pow(clamped_lin, vec3(1.0 / 2.2));
+}
+
+float lens_meniscus(float p_y, vec2 rel, float px) {
+    float h = max(shape_size.y, 1.0);
+    float yn = clamp(p_y / h, 0.0, 1.0);
+    float band_h = min(0.18, bezel > 0.0 ? bezel / h : 0.18);
+    float inset_y = clamp(1.1 * px / h, 0.0, band_h * 0.5);
+    float ax = abs(rel.x);
+    float x_arc = ax > 0.0 ? max(1.0 - pow(ax, 2.4), 0.0) : 1.0;
+    float span = max(band_h - inset_y, 1e-4);
+    float top_t = clamp((yn - inset_y) / span, 0.0, 1.0);
+    float bot_t = clamp(((1.0 - yn) - inset_y) / span, 0.0, 1.0);
+    float top_band = (1.0 - top_t) * (1.0 - top_t)
+        * smoothstep(inset_y * 0.5, inset_y, yn)
+        * (1.0 - runs_on.x)
+        * 0.48;
+    float bot_band = (1.0 - bot_t) * (1.0 - bot_t)
+        * smoothstep(inset_y * 0.5, inset_y, 1.0 - yn)
+        * (1.0 - runs_on.z)
+        * 0.45;
+    return (top_band + bot_band) * x_arc;
 }
 
 // Directional Fresnel bevel catchlight peaking along top-left and
-// bottom-right curved arcs, tapering along straight edges, with rim width,
-// outer cut-edge weight, and corner glint spread scaled dynamically from
-// compact pills/lenses up to large sheets by the shape's logical minor size.
+// bottom-right curved arcs with variable-width corner taper, horizontal edge
+// catchlights, Oklab backdrop-colored specular, outer refraction cut, and
+// subtle directional inner AO (plus dual meniscus bands for clear lenses).
 vec3 optical_rim(
     vec3 rgb,
     float depth,
     vec2 normal,
     vec2 rel,
+    float p_y,
     bool light,
     float bg_lum,
     bool is_lens
@@ -418,38 +437,52 @@ vec3 optical_rim(
     float dir_weight = facing >= 0.0 ? 1.0 : mix(0.85, 0.94, hi_r);
     float directional = pow(abs(facing), 2.3) * dir_weight;
     float corner_curve = 2.0 * abs(normal.x * normal.y);
+    float tl_dist = length(rel + vec2(1.0, 1.0));
+    float br_dist = length(rel - vec2(1.0, 1.0));
+    float corner_taper = max(exp(-tl_dist / 0.85), 0.72 * exp(-br_dist / 0.85));
+    float horiz_catch = 0.35 + 0.65 * abs(normal.y);
     float rim_base = (light ? 0.08 : 0.07) + 0.04 * crystal_rim;
-    float flat_lit = 0.42 + 0.30 * directional;
+    float flat_lit = (0.46 + 0.34 * directional) * mix(0.75, 1.0, horiz_catch);
     float curved_lit = clamp(
-        (rim_base + (1.0 - rim_base) * directional)
-            * (1.0 + mix(0.28, 0.50, hi_r) * corner_curve),
+        (rim_base + (1.0 - rim_base)
+            * (0.78 * directional + 0.22 * directional * horiz_catch
+                + 0.14 * horiz_catch * (1.0 - corner_curve)))
+            * (1.0 + mix(0.30, 0.55, hi_r) * corner_curve),
         0.0,
         1.0
     );
     float lit = mix(flat_lit, curved_lit, r);
 
-    // Outer cut-edge separation scales gently with backdrop brightness, pane
-    // minor size, and clarity/refraction so glass never looks heavily outlined.
-    float shade_w = clamp(mix(0.52, 0.85, size_t) * px, 0.68, 1.85);
-    float outer_mask = 1.0 - smoothstep(shade_w - 0.35, shade_w + 0.4, depth);
     float bright_bg = smoothstep(0.24, 0.82, bg_lum);
     float very_bright = smoothstep(0.72, 0.96, bg_lum);
-    float side_weight = 0.75 + 0.25 * (normal.x * normal.x);
-    float size_cut = mix(0.84, 1.08, size_t);
-    float edge_mod = mix(0.82, 1.0, 0.5 * c + 0.5 * r);
-    float dark_k = ((light
-        ? mix(0.05, 0.15, bright_bg) * side_weight * size_cut
-        : mix(0.025, 0.13, bright_bg) * side_weight * size_cut
-            * (1.0 - 0.50 * directional * (1.0 - 0.7 * very_bright))) * edge_mod)
-        + 0.03 * bright_bg * crystal_rim;
+    float size_cut = mix(0.88, 1.08, size_t);
+    float shade_w = is_lens
+        ? 1.3 * px
+        : clamp(mix(0.8, 1.2, size_t) * px, 0.8, 2.6);
+    float outer_mask = 1.0 - smoothstep(shade_w - 0.35, shade_w + 0.4, depth);
+    float dark_k = is_lens
+        ? mix(0.35, 0.45, bright_bg)
+        : (light ? mix(0.12, 0.26, bright_bg) : mix(0.10, 0.24, bright_bg))
+            * size_cut
+            * (1.0 - 0.55 * directional)
+            + 0.03 * bright_bg * crystal_rim;
     rgb = max(mix(rgb, rgb * (1.0 - dark_k) - vec3(0.012 * dark_k), outer_mask), 0.0);
 
-    // Specular hairline, curved bevel Fresnel roll-off, and corner bevel glint
-    // scale from compact pills up to large cards with clarity and refraction.
-    float lit_start = light
-        ? max(shade_w, mix(0.78, 1.05, size_t) * px)
-        : mix(0.18, 0.62, very_bright) * px;
-    float lit_w = clamp(mix(0.82, 1.38, size_t) * px, 0.85, 3.0);
+    if (!is_lens) {
+        float ao_t = clamp(depth / (5.0 * px), 0.0, 1.0);
+        float ao_mask = (1.0 - ao_t) * (1.0 - ao_t);
+        float ao_k = ao_mask * mix(0.08, 0.16, r) * (1.0 - 0.70 * directional);
+        rgb *= 1.0 - ao_k;
+    }
+
+    float lit_start = is_lens
+        ? 1.0 * px
+        : (light
+            ? max(shade_w * 0.85, mix(0.78, 1.05, size_t) * px)
+            : mix(0.18, 0.62, very_bright) * px);
+    float base_w = mix(0.85, 1.25, size_t);
+    float taper_w = mix(base_w, mix(1.45, 2.55, size_t), corner_taper * (0.45 + 0.55 * r));
+    float lit_w = clamp(taper_w * px, 0.85, 3.0 * px);
     float hairline = clamp(
         min(depth + 0.5, lit_start + lit_w) - max(depth - 0.5, lit_start),
         0.0,
@@ -471,16 +504,17 @@ vec3 optical_rim(
     float rim_profile = (mix(0.88, 0.68, r) + 0.18 * crystal_rim) * hairline
         + r * (is_lens ? 0.44 : mix(0.28, 0.52, c) + 0.22 * crystal_rim) * bevel_fresnel;
     float glint_spread = mix(0.70, 2.10, size_t) * px;
+    float glint_end = min(lit_start + lit_w + glint_spread, 4.95 * px);
     float glint_strength = mix(0.07, 0.15, size_t)
         * r
         * (is_lens ? 1.0 : mix(0.55, 1.15, c))
         * (1.0 + 1.50 * crystal_rim);
-    float corner_glint = smoothstep(lit_start + lit_w + glint_spread, lit_start, depth)
+    float corner_glint = smoothstep(glint_end, lit_start, depth)
         * corner_curve
         * directional
         * directional
         * glint_strength;
-    float clarity_mod = mix(0.58, 1.34, c) + 0.08 * hi_c;
+    float clarity_mod = mix(0.48, 1.72, c) + 0.20 * hi_c;
     float refract_mod = mix(0.68, 1.24, r) + 0.18 * hi_r;
     float spec_strength = is_lens
         ? (light ? mix(0.52, 0.42, bright_bg) : mix(0.48, 0.54, bright_bg))
@@ -491,13 +525,11 @@ vec3 optical_rim(
             * refract_mod;
     float spec_cap = mix(0.70, 0.90, crystal_rim);
     float spec = clamp(lit * spec_strength * rim_profile + corner_glint, 0.0, spec_cap);
-    vec3 rim_rgb = mix(
-        vec3(1.0),
-        clamp(rgb * 1.35 + vec3(0.32), 0.0, 1.0),
-        mix(0.40, 0.18, crystal_rim)
-    );
-    rgb = 1.0 - (1.0 - rgb) * (1.0 - rim_rgb * spec);
-    return clamp(rgb, 0.0, 1.0);
+    if (is_lens) {
+        float meniscus = lens_meniscus(p_y, rel, px);
+        spec = clamp(1.0 - (1.0 - spec) * (1.0 - meniscus), 0.0, 0.90);
+    }
+    return clamp(backdrop_highlight(rgb, spec), 0.0, 1.0);
 }
 
 // Coverage of the flare at corner, for a negative radius: outward points
@@ -532,17 +564,18 @@ float shape_coverage(vec2 p) {
 
 void main() {
     vec2 pixel = v_coords * blur_size;
+    vec2 sample_px = magnify_pixel(pixel);
     vec3 luma = white < 0.0 ? BT2020_LUMINANCE : REC709_LUMINANCE;
     float sdr_white = abs(white);
 #if defined(INSIDE)
     vec4 color;
     if (lens > 0.5) {
-        vec4 raw = raw_at(pixel);
+        vec4 raw = raw_at(sample_px);
         if (normalize_alpha > 0.5 && raw.a > 1e-4)
             raw = vec4(raw.rgb / raw.a, 1.0);
         color = raw * alpha;
     } else {
-        color = at(pixel);
+        color = at(sample_px);
         float out_a = normalize_alpha > 0.5 ? (color.a > 1e-4 ? 1.0 : 0.0) : color.a;
         if (contrast > 1.5 && color.a > 0.0) {
             vec3 sdr = through_light_glass(color.rgb / (color.a * sdr_white), 0.0, luma);
@@ -570,8 +603,11 @@ void main() {
     }
     float px = max(scale, 1.0);
     float rim_band = 5.0 * px;
-    float band = max(bend > 0.0 ? bezel : 0.0, rimmed > 0.5 ? rim_band : 0.0);
-    float beyond = max(bezel, rim_band) + max(0.0, -min(min(radii.x, radii.y), min(radii.z, radii.w))) + 1.0;
+    float lens_rim_band = lens > 0.5 && bend > 0.0 && bezel > 0.0
+        ? max(rim_band, min(shape_size.y * 0.18, bezel))
+        : rim_band;
+    float band = max(bend > 0.0 ? bezel : 0.0, rimmed > 0.5 ? lens_rim_band : 0.0);
+    float beyond = max(bezel, lens_rim_band) + max(0.0, -min(min(radii.x, radii.y), min(radii.z, radii.w))) + 1.0;
     vec4 out_by = runs_on * beyond;
     vec2 q = p + vec2(out_by.w, out_by.x);
     vec2 expanded = shape_size + vec2(out_by.y + out_by.w, out_by.x + out_by.z);
@@ -580,7 +616,7 @@ void main() {
     vec2 normal = (depth < band && depth >= -1.0)
         ? outward(q, expanded, corners)
         : vec2(0.0, -1.0);
-    vec4 color = refracted_at(pixel, depth, normal);
+    vec4 color = refracted_at(sample_px, depth, normal);
     if (rimmed > 0.5 && bend > 0.0 && bezel > 0.0 && depth >= -1.0 && depth < bezel && color.a > 0.0) {
         vec4 outside = at(pixel + normal * (depth + 4.0 * px));
         if (outside.a > 1e-4) {
@@ -588,11 +624,15 @@ void main() {
             float r = clamp(refraction, 0.0, 1.0);
             float spill_k = mix(0.055, 0.12, 0.5 * c + 0.5 * r)
                 + 0.04 * smoothstep(0.5, 1.0, c) * smoothstep(0.5, 1.0, r);
-            float spill = spill_k * exp(-max(depth, 0.0) / max(bezel * 0.35, 1.0)) * outside.a;
+            float d = max(depth, 0.0);
+            float spill = spill_k
+                * exp(-d / max(bezel * 0.35, 1.0))
+                * smoothstep(bezel, bezel * 0.65, d)
+                * outside.a;
             color.rgb = mix(color.rgb, outside.rgb * (color.a / outside.a), spill);
         }
     }
-    bool draw_rim = rimmed > 0.5 && depth >= -1.0 && depth < rim_band && color.a > 0.0;
+    bool draw_rim = rimmed > 0.5 && depth >= -1.0 && depth < lens_rim_band && color.a > 0.0;
     vec2 half_sz = max(shape_size * 0.5, vec2(1.0));
     vec2 rel = clamp((p - half_sz) / half_sz, -1.0, 1.0);
     float weight = alpha * cov * faded;
@@ -602,7 +642,7 @@ void main() {
             float white_enc = sdr_white == 1.0 ? 1.0 : pow(max(sdr_white, 1e-6), 1.0 / 2.2);
             vec3 sdr = pow(max(color.rgb / (color.a * sdr_white), 0.0), vec3(1.0 / 2.2));
             bool is_light = contrast > 1.5;
-            sdr = optical_rim(sdr, max(depth, 0.0), normal, rel, is_light, dot(sdr, luma), true);
+            sdr = optical_rim(sdr, max(depth, 0.0), normal, rel, p.y, is_light, dot(sdr, luma), true);
             color = vec4(sdr * white_enc * out_a, out_a) * weight;
         } else {
             vec4 norm = normalize_alpha > 0.5 && color.a > 1e-4
@@ -621,14 +661,14 @@ void main() {
             : pow(through_dark_glass(raw_linear, bevel_edge, luma), vec3(1.0 / 2.2));
         if (draw_rim) {
             float bg_lum = dot(pow(clamp(raw_linear, 0.0, 1.0), vec3(1.0 / 2.2)), luma);
-            sdr = optical_rim(sdr, max(depth, 0.0), normal, rel, is_light, bg_lum, false);
+            sdr = optical_rim(sdr, max(depth, 0.0), normal, rel, p.y, is_light, bg_lum, false);
         }
         float white_enc = sdr_white == 1.0 ? 1.0 : pow(max(sdr_white, 1e-6), 1.0 / 2.2);
         color = vec4(sdr * white_enc * out_a, out_a) * weight;
     } else if (draw_rim) {
         float white_enc = sdr_white == 1.0 ? 1.0 : pow(max(sdr_white, 1e-6), 1.0 / 2.2);
         vec3 sdr = pow(max(color.rgb / (color.a * sdr_white), 0.0), vec3(1.0 / 2.2));
-        sdr = optical_rim(sdr, max(depth, 0.0), normal, rel, false, dot(sdr, luma), false);
+        sdr = optical_rim(sdr, max(depth, 0.0), normal, rel, p.y, false, dot(sdr, luma), false);
         color = vec4(sdr * white_enc * out_a, out_a) * weight;
     } else {
         vec4 norm = normalize_alpha > 0.5 && color.a > 1e-4

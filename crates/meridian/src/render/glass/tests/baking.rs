@@ -176,7 +176,7 @@ fn magnified_view_culls_off_viewport_glass_and_caches_baked_pane_texture() {
 }
 
 #[test]
-fn build_pane_attaches_sharp_backdrop_for_frosted_glass_and_tracks_behind_in_bake_key() {
+fn build_pane_emits_single_texture_glass_and_tracks_blur_in_bake_key() {
     let mut renderer = renderer::open_test_software();
     let area = Rectangle::from_size((128, 128).into());
     let frosted_backdrop = Backdrop::new(&mut renderer, area, (3, 1.0)).expect("frosted");
@@ -208,7 +208,7 @@ fn build_pane_attaches_sharp_backdrop_for_frosted_glass_and_tracks_behind_in_bak
     let frosted_view =
         BackdropView::from_backdrop(Id::new(), &frosted_backdrop, frosted_backdrop.area);
     let lens_view = BackdropView::from_backdrop(Id::new(), &lens_backdrop, lens_backdrop.area);
-    let is_dual = |view: &BackdropView<'_>, glass: &Glass, with_optics: Optics| {
+    let is_single_texture = |view: &BackdropView<'_>, glass: &Glass, with_optics: Optics| {
         let els = build_pane(
             view,
             (Id::new(), Id::new()),
@@ -219,18 +219,17 @@ fn build_pane_attaches_sharp_backdrop_for_frosted_glass_and_tracks_behind_in_bak
             1.0,
             None,
         )
-        .elements_for_sharp(&Target::SDR, sharp_backdrop(view, glass.frost));
+        .elements_for(&Target::SDR);
         matches!(
             els[0].draw,
             Draw::Effect {
-                input: crate::scene::Input::DualTexture { .. },
+                input: crate::scene::Input::Texture(_),
                 ..
             }
         )
     };
-    assert!(sharp_backdrop(&frosted_view, frosted_glass.frost).is_some());
-    assert!(!is_dual(&frosted_view, &frosted_glass, optics));
-    assert!(is_dual(
+    assert!(is_single_texture(&frosted_view, &frosted_glass, optics));
+    assert!(is_single_texture(
         &frosted_view,
         &frosted_glass,
         Optics {
@@ -238,14 +237,13 @@ fn build_pane_attaches_sharp_backdrop_for_frosted_glass_and_tracks_behind_in_bak
             ..optics
         },
     ));
-    assert!(sharp_backdrop(&lens_view, lens_glass.frost).is_none());
-    assert!(!is_dual(&lens_view, &lens_glass, optics));
+    assert!(is_single_texture(&lens_view, &lens_glass, optics));
 
     let backdrop_id = Id::new();
-    let key_for = |behind_rev| {
+    let key_for = |blur_rev| {
         BakeKey::of(
             area,
-            (backdrop_id, area, 1, behind_rev),
+            (backdrop_id, area, blur_rev),
             DrmFourcc::Abgr8888,
             &shape,
             &frosted_glass,
@@ -258,7 +256,7 @@ fn build_pane_attaches_sharp_backdrop_for_frosted_glass_and_tracks_behind_in_bak
     assert_ne!(
         key_for(1),
         key_for(2),
-        "baked pane cache key must invalidate when behind_history advances"
+        "baked pane cache key must invalidate when blur history advances"
     );
 }
 
@@ -307,13 +305,7 @@ fn render_full_blur_pill_rgba(
         normalize_alpha: true,
         behind: None,
     }
-    .elements_for_sharp(
-        &Target::SDR,
-        sharp_backdrop(
-            &BackdropView::from_backdrop(Id::new(), &full_backdrop, full_backdrop.area),
-            3,
-        ),
-    );
+    .elements_for(&Target::SDR);
     full_scene.push(OutputElement::new(
         Id::new(),
         card_rect,

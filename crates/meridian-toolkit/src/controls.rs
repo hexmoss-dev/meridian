@@ -16,11 +16,10 @@ use indicators::{BATTERY_BODY, BATTERY_INSET, BATTERY_UNDER_WRITING, BATTERY_WRI
 pub use indicators::{
     BadgeKind, Charge, LevelBar, Tint, badge, battery, count_badge, level_bar, progress,
 };
-pub(crate) use slider::HELD_KNOB;
+#[cfg(all(feature = "testing", feature = "own-drawing"))]
+pub(crate) use slider::{HELD_KNOB, LEVEL_RADIUS, SLIDER_TRACK};
 #[cfg(test)]
 use slider::{LEVEL_LIGHT, PARK, share_at};
-#[cfg(all(feature = "testing", feature = "own-drawing"))]
-pub(crate) use slider::{LEVEL_RADIUS, SLIDER_TRACK};
 #[cfg(any(test, all(feature = "testing", feature = "own-drawing")))]
 pub(crate) use slider::{SLIDER, SLIDER_KNOB};
 pub use slider::{balance_slider, level, level_slider, slider, volume_slider};

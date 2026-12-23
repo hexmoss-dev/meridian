@@ -37,6 +37,17 @@ pub struct Glass {
     pub destructive: Color,
 }
 
+impl Glass {
+    /// Foreground opacity for secondary labels drawn over translucent glass.
+    pub const DIM_OPACITY: f32 = 0.72;
+
+    /// Secondary foreground color for muted labels over this glass tier.
+    #[must_use]
+    pub const fn dimmed_foreground(&self) -> Color {
+        alpha(self.foreground, Self::DIM_OPACITY)
+    }
+}
+
 /// Shared optical tokens for a clear refractive interactive drag lens over
 /// controls such as slider thumbs, switch knobs, and draggable segmented tabs.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -69,8 +80,8 @@ impl Style {
             (Tier::Dialog, true) => rgb(0xf9fafc, 0.7),
             (Tier::Backdrop, false) => rgb(0x17181b, 0.22),
             (Tier::Backdrop, true) => rgb(0xf9fafc, 0.08),
-            (_, false) => rgb(0x0c0d10, 0.16 - 0.12 * clarity - 0.015 * crystal),
-            (_, true) => rgb(0xf9fafc, 0.16 - 0.13 * clarity - 0.01 * crystal),
+            (_, false) => rgb(0x0c0d10, 0.10 - 0.08 * clarity - 0.01 * crystal),
+            (_, true) => rgb(0xf9fafc, 0.10 - 0.08 * clarity - 0.01 * crystal),
         };
         Glass {
             frost: match tier {
@@ -119,9 +130,9 @@ impl Style {
         let light = self.scheme == Scheme::Light;
         let clarity = self.glass_apps_clarity;
         let background = if light {
-            rgb(0xf9fafc, 0.24 - 0.14 * clarity)
+            rgb(0xf9fafc, 0.16 - 0.10 * clarity)
         } else {
-            rgb(0x4e5055, 0.32 - 0.12 * clarity)
+            rgb(0x4e5055, 0.22 - 0.12 * clarity)
         };
         glass.fill = mixed(
             background,
@@ -177,7 +188,7 @@ impl Style {
     /// `glass_apps_clarity` `0.0..=1.0`).
     #[must_use]
     pub fn app_glass_toned(&self, signal: Signal) -> Glass {
-        let opacity = 0.84 - 0.08 * self.glass_apps_clarity;
+        let opacity = 0.84 - 0.04 * self.glass_apps_clarity;
         let tone = rgb(
             meridian_accent::under_white(pack_rgb(signal.button), 6.2),
             1.0,

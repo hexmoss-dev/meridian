@@ -633,7 +633,6 @@ pub(super) struct BackdropView<'a> {
     pub(super) blur_history: &'a Rc<History>,
     pub(super) blur_count: u64,
     pub(super) behind: (&'a Texture, &'a Rc<History>),
-    pub(super) is_solid: bool,
 }
 
 impl<'a> BackdropView<'a> {
@@ -649,7 +648,6 @@ impl<'a> BackdropView<'a> {
             blur_history: &backdrop.history,
             blur_count: backdrop.history.count(),
             behind: backdrop.behind(),
-            is_solid: backdrop.is_solid(),
         }
     }
 }
@@ -667,6 +665,5 @@ pub(super) fn wallpaper_view(
         blur_history: &wp.history,
         blur_count,
         behind: (&wp.sharp, &wp.history),
-        is_solid: false,
     }
 }

@@ -19,7 +19,7 @@ use crate::view::{
 pub(crate) const LEVEL_RADIUS: f32 = 10.0;
 pub(crate) const LEVEL_SIDES: f32 = 10.0;
 pub(crate) const LEVEL_SPACING: f32 = 8.0;
-const LEVEL_VALUE_SHOWS: f32 = 0.6;
+const LEVEL_VALUE_SHOWS: f32 = meridian_style::Glass::DIM_OPACITY;
 const LEVEL_FONT: Font = Font::SMALL.bold();
 #[cfg(any(test, all(feature = "testing", feature = "own-drawing")))]
 pub(crate) const SLIDER: f32 = meridian_style::Density::Default.metrics().slider_height;
@@ -97,7 +97,7 @@ pub fn level_slider<M: 'static>(
 ) -> View<M> {
     let top = top.max(f32::EPSILON);
     let share = (value / top).clamp(0.0, 1.0);
-    let bar = level_fill(share, value > 1.0, height).control(true);
+    let bar = level_fill(share, value > 1.0, height, true).control(true);
     crate::overlay![
         sliding(bar, name.clone(), (share, top), slid),
         level_inside(symbol, Some(name), value, end),
@@ -117,7 +117,7 @@ pub fn level<M: 'static>(
 ) -> View<M> {
     let top = top.max(f32::EPSILON);
     let share = (value / top).clamp(0.0, 1.0);
-    let bar = level_fill(share, value > 1.0, height);
+    let bar = level_fill(share, value > 1.0, height, false);
     crate::overlay![
         sliding(bar, name, (share, top), slid),
         level_inside(symbol, None, value, None),
@@ -153,7 +153,7 @@ fn sliding<M: 'static>(
     adjusted(bar, share, move |share| set(share * top, false))
 }
 
-fn level_fill<M: 'static>(share: f32, louder: bool, height: f32) -> View<M> {
+fn level_fill<M: 'static>(share: f32, louder: bool, height: f32, shell_lens: bool) -> View<M> {
     let soft = if louder {
         paint::DESTRUCTIVE_SOFT
     } else {
@@ -165,13 +165,18 @@ fn level_fill<M: 'static>(share: f32, louder: bool, height: f32) -> View<M> {
         .background(soft)
         .animate(Spring::QUICK);
     fill.look_mut().held_instant = true;
-    let lens_h = (height - 10.0).clamp(14.0, 28.0);
+    let lens_h = (height - 14.0).clamp(14.0, 25.0);
+    let lens_w = (lens_h * 1.28).clamp(24.0, 32.0);
     let mut lens = empty()
-        .min_size(22.0, lens_h)
+        .min_size(lens_w, lens_h)
         .radius(meridian_style::control_radius(lens_h))
-        .styled(|look, style| {
+        .styled(move |look, style| {
             look.lens_only = true;
-            look.held_lens = crate::lens::HeldLens::level_pill(style);
+            look.held_lens = if shell_lens {
+                crate::lens::HeldLens::shell_level_pill(style)
+            } else {
+                crate::lens::HeldLens::level_pill(style)
+            };
         })
         .animate(Spring::QUICK)
         .align(Align::Fraction(share), Align::Center);

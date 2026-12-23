@@ -407,7 +407,7 @@ fn changing_an_elements_hole_or_reach_emits_damage() {
 fn dual_texture_secondary_history_change_damages_only_affected_region() {
     use crate::{
         geometry::{Buffer, Point, Transform},
-        gpu::programs::glass_sharp,
+        gpu::programs::glass,
         scene::{Content, Draw, History, Input, Sampled, tests::Picture},
     };
     use std::rc::Rc;
@@ -426,7 +426,7 @@ fn dual_texture_secondary_history_change_damages_only_affected_region() {
             id,
             rect(20, 10, 100, 80),
             Draw::Effect {
-                shader: &glass_sharp::SHADER,
+                shader: &glass::SHADER,
                 params: Rc::from([0u8; 160]),
                 input: Input::DualTexture {
                     primary: sampled(Picture(1, (50, 40)), &primary_history),

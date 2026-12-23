@@ -1,4 +1,4 @@
-// Compiled from src/shaders by tests/programs.rs, fingerprint 11ba2efb841963c0.
+// Compiled from src/shaders by tests/programs.rs, fingerprint a7e5bfccb656b874.
 
 pub mod rounded_texture {
     pub const SHADER: meridian_vulkan::Shader = meridian_vulkan::Shader {
@@ -829,17 +829,6 @@ pub mod glass {
     }
 }
 
-pub mod glass_sharp {
-    pub const SHADER: meridian_vulkan::Shader = meridian_vulkan::Shader {
-        name: "glass_sharp",
-        spirv: include_bytes!("glass_sharp.frag.spv"),
-        sampled: true,
-        second: true,
-        params: 160,
-    };
-
-}
-
 pub mod glass_inside {
     pub const SHADER: meridian_vulkan::Shader = meridian_vulkan::Shader {
         name: "glass_inside",
@@ -879,4 +868,4 @@ pub mod turned {
 }
 
 /// Every shader, to make known to the renderer.
-pub const ALL: [&meridian_vulkan::Shader; 31] = [&rounded_texture::SHADER, &rounded_texture_converted::SHADER, &rounded_rect::SHADER, &box_shadow::SHADER, &premultiply::SHADER, &symbolic::SHADER, &spinner::SHADER, &raster_16::SHADER, &raster_64::SHADER, &raster_256::SHADER, &covered::SHADER, &covered_even_odd::SHADER, &glyphs::SHADER, &colr_fill::SHADER, &colr_merge::SHADER, &masked::SHADER, &palette::SHADER, &blocks::SHADER, &halved::SHADER, &halved_first::SHADER, &gaussian::SHADER, &gaussian_first::SHADER, &filtered::SHADER, &filtered_light::SHADER, &blur_first::SHADER, &blur_down::SHADER, &blur_up::SHADER, &glass::SHADER, &glass_sharp::SHADER, &glass_inside::SHADER, &turned::SHADER];
+pub const ALL: [&meridian_vulkan::Shader; 30] = [&rounded_texture::SHADER, &rounded_texture_converted::SHADER, &rounded_rect::SHADER, &box_shadow::SHADER, &premultiply::SHADER, &symbolic::SHADER, &spinner::SHADER, &raster_16::SHADER, &raster_64::SHADER, &raster_256::SHADER, &covered::SHADER, &covered_even_odd::SHADER, &glyphs::SHADER, &colr_fill::SHADER, &colr_merge::SHADER, &masked::SHADER, &palette::SHADER, &blocks::SHADER, &halved::SHADER, &halved_first::SHADER, &gaussian::SHADER, &gaussian_first::SHADER, &filtered::SHADER, &filtered_light::SHADER, &blur_first::SHADER, &blur_down::SHADER, &blur_up::SHADER, &glass::SHADER, &glass_inside::SHADER, &turned::SHADER];

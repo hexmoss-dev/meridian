@@ -93,12 +93,14 @@ fn a_blur_again_where_the_picture_changed_matches_one_of_all_of_it() {
         Rect::new((0, 0).into(), (1, 1).into()),
         Rect::new((391, 258).into(), (6, 3).into()),
         Rect::new((180, 90).into(), (4, 4).into()),
+        Rect::new((190, 110).into(), (6, 4).into()),
     ];
     for ((halvings, spread, whole_size), lit) in [
         (4, 1.0, true),
         (3, 0.7, false),
         (5, 1.0, true),
         (0, 1.5, true),
+        (0, 7.0, false),
     ]
     .into_iter()
     .zip(lits)
@@ -376,5 +378,32 @@ fn thin_glyph_scrolling_at_default_clarity_spread_stays_free_of_aliasing_shimmer
         ripple < 0.08,
         "thin glyph peak pulsed by {:.1}% across 1 px scroll steps (peaks={peaks:?})",
         ripple * 100.0
+    );
+}
+
+#[test]
+fn half_res_gaussian_allocates_half_size_and_updates_in_place() {
+    let mut renderer = renderer();
+    let whole = Rect::from_size(SIZE.into());
+    let stripes = picture(&mut renderer, None);
+    let mut chain = Chain::new(&mut renderer, SIZE.into(), 0, 6.0, true).expect("half gaussian");
+    assert_eq!(chain.levels(), 0);
+    assert_eq!(chain.blurred().size(), (199, 131));
+    assert!(chain.set_blur(0, 10.0));
+    assert!(!chain.set_blur(0, 3.0));
+    assert!(!chain.set_blur(2, 1.0));
+
+    chain.blur(&mut renderer, &stripes, &[whole]).expect("blur");
+    let (_, _, wide) = light(&mut renderer, chain.blurred());
+    let wide_spread = wide.iter().map(|t| t[0]).fold(0.0_f32, f32::max)
+        - wide.iter().map(|t| t[0]).fold(f32::INFINITY, f32::min);
+    assert!(chain.set_blur(0, 4.5));
+    chain.blur(&mut renderer, &stripes, &[whole]).expect("blur");
+    let (_, _, tight) = light(&mut renderer, chain.blurred());
+    let tight_spread = tight.iter().map(|t| t[0]).fold(0.0_f32, f32::max)
+        - tight.iter().map(|t| t[0]).fold(f32::INFINITY, f32::min);
+    assert!(
+        tight_spread > wide_spread + 0.02,
+        "narrower half-res Gaussian sigma should preserve more contrast: tight={tight_spread}, wide={wide_spread}"
     );
 }

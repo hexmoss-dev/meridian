@@ -9,7 +9,7 @@ use crate::{
     OutputElement,
     color::NamedPrimaries,
     geometry::{Logical, Physical, Rectangle, Transform},
-    gpu::programs::{glass, glass_inside, glass_sharp},
+    gpu::programs::{glass, glass_inside},
     scene::{Content, Draw, Element, History, Id, Input, Sampled},
     target::Target,
 };
@@ -200,7 +200,7 @@ impl Placed {
     pub fn bend_reach(&self, refraction: f32, bend: Bend) -> i32 {
         let (_, bend) = self.bevel(refraction, bend);
         if bend > 0.0 {
-            (bend * 1.07).ceil() as i32 + 2
+            (bend * 1.19).ceil() as i32 + 2
         } else {
             0
         }
@@ -372,31 +372,15 @@ impl Pane {
     /// Its edges and corners, and apart from them its inside, cheaper to
     /// draw.
     pub fn elements(self) -> Vec<OutputElement> {
-        self.elements_with_luma(false, None)
-    }
-
-    /// As [`Self::elements`], binding `sharp` (`backdrop.behind()`) inside the
-    /// refractive outer bevel when frosted (`!lens`).
-    pub fn elements_with_sharp(self, sharp: Option<(Texture, Rc<History>)>) -> Vec<OutputElement> {
-        self.elements_with_luma(false, sharp)
+        self.elements_with_luma(false)
     }
 
     /// As [`Self::elements`], selecting BT.2020 luma weights when `target`
     /// uses BT.2020 primaries.
     pub fn elements_for(self, target: &Target) -> Vec<OutputElement> {
-        self.elements_for_sharp(target, None)
-    }
-
-    /// As [`Self::elements_for`], binding `sharp` (`backdrop.behind()`) inside
-    /// the refractive outer bevel when frosted (`!lens`).
-    pub fn elements_for_sharp(
-        self,
-        target: &Target,
-        sharp: Option<(Texture, Rc<History>)>,
-    ) -> Vec<OutputElement> {
         let bt2020 = target.description.named == Some(NamedPrimaries::Bt2020)
             || target.description.primaries == NamedPrimaries::Bt2020.primaries();
-        self.elements_with_luma(bt2020, sharp)
+        self.elements_with_luma(bt2020)
     }
 
     fn params_for(&self, bt2020: bool) -> (glass::Params, f64, f64) {
@@ -474,42 +458,56 @@ impl Pane {
         }
     }
 
+    fn magnification_reach(&self) -> i32 {
+        let r = self.refraction.clamp(0.0, 1.0);
+        let mag_k = if self.lens {
+            0.20 * r.max(0.5)
+        } else {
+            0.045 * r
+        };
+        if mag_k <= 0.0 {
+            return 0;
+        }
+        let [top_on, right_on, bottom_on, left_on] = self.shape.runs_on();
+        let half_w = if !left_on && !right_on {
+            self.shape.rect.size.w * 0.5
+        } else {
+            0.0
+        };
+        let half_h = if !top_on && !bottom_on {
+            self.shape.rect.size.h * 0.5
+        } else {
+            0.0
+        };
+        let max_axis = half_w.max(half_h);
+        if max_axis > 0.0 {
+            (max_axis * f64::from(mag_k)).ceil() as i32 + 1
+        } else {
+            0
+        }
+    }
+
     fn rimmed_element(
         &self,
         geometry: Rectangle<i32, Physical>,
         inside: Option<Rectangle<i32, Physical>>,
         (params, bezel, bend): (&glass::Params, f64, f64),
-        sharp: Option<(Texture, Rc<History>)>,
     ) -> OutputElement {
-        // Matches `smoothstep(0.60, 1.0, c)` in `glass.frag`'s `bevel_sharp_weight`.
-        const SHARP_CLARITY_START: f32 = 0.60;
-        let rim_draw = match sharp.filter(|_| {
-            !self.lens
-                && bend > 0.0
-                && self.clarity > SHARP_CLARITY_START
-                && !self.shape.runs_on().iter().all(|&r| r)
-        }) {
-            Some((sharp_texture, sharp_history)) => Draw::effect(
-                &glass_sharp::SHADER,
-                params,
-                Input::DualTexture {
-                    primary: self.sampled_in(&self.blur, &self.history, geometry),
-                    secondary: self.sampled_in(&sharp_texture, &sharp_history, geometry),
-                },
-            ),
-            None => Draw::effect(
-                &glass::SHADER,
-                params,
-                Input::Texture(self.sampled_in(&self.blur, &self.history, geometry)),
-            ),
-        };
+        let rim_draw = Draw::effect(
+            &glass::SHADER,
+            params,
+            Input::Texture(self.sampled_in(&self.blur, &self.history, geometry)),
+        );
         let mut rimmed = Element::new(self.id, geometry, rim_draw);
         rimmed.alpha = self.shape.opacity;
         rimmed.hole = inside;
-        // Its edge shows what lies up to the bend plus dispersion away, and
-        // rimmed glass with refraction also spills light from just outside the
-        // edge across the bezel: a change there changes the edge too.
-        let mut reach = self.shape.bend_reach(self.refraction, self.bend);
+        // Its edge shows what lies up to the bend plus dispersion (and slab
+        // magnification) away, and rimmed glass with refraction also spills
+        // light from just outside the edge across the bezel.
+        let mut reach = self
+            .shape
+            .bend_reach(self.refraction, self.bend)
+            .max(self.magnification_reach());
         if self.rimmed && bend > 0.0 && bezel > 0.0 {
             reach = reach.max((bezel + 4.0 * self.shape.scale.max(1.0)).ceil() as i32 + 1);
         }
@@ -532,6 +530,7 @@ impl Pane {
             ),
         );
         element.alpha = self.shape.opacity;
+        element.reach = self.magnification_reach();
         // What is behind is drawn on the wallpaper's color, so its
         // blur hides all under it.
         if self.shape.opacity >= 1.0 {
@@ -540,18 +539,14 @@ impl Pane {
         element
     }
 
-    fn elements_with_luma(
-        self,
-        bt2020: bool,
-        sharp: Option<(Texture, Rc<History>)>,
-    ) -> Vec<OutputElement> {
+    fn elements_with_luma(self, bt2020: bool) -> Vec<OutputElement> {
         let geometry = self.shape.extent().to_i32_up();
         let (params, bezel, bend) = self.params_for(bt2020);
         let inside = self
             .shape
             .inside_with_clip(self.refraction, self.bend, self.rimmed, self.clip)
             .filter(|inside| geometry.contains_rect(*inside));
-        let rimmed = self.rimmed_element(geometry, inside, (&params, bezel, bend), sharp);
+        let rimmed = self.rimmed_element(geometry, inside, (&params, bezel, bend));
         let inside = inside.map(|rect| self.inside_element(rect, &params));
         let sharp_behind = inside
             .as_ref()

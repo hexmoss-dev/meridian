@@ -388,7 +388,7 @@ fn clear_optical_lens_refracts_and_disperses_along_the_curved_bevel() {
             Region {
                 x: 0,
                 y: RAMP / 2,
-                width: 40,
+                width: 68,
                 height: 1,
             },
         )
@@ -402,12 +402,22 @@ fn clear_optical_lens_refracts_and_disperses_along_the_curved_bevel() {
         px(15)
     );
     assert!(
-        px(1)[0] > px(1)[2],
-        "clear lens bevel should show subtle prismatic dispersion: x1={:?}",
+        px(1)[2] > px(1)[0],
+        "clear lens bevel should show normal physical dispersion (blue refracts more than red): x1={:?}",
         px(1)
     );
     assert_eq!(px(30)[0], px(30)[2]);
-    assert!(px(30)[1].abs_diff(60) <= 1, "x30={:?}", px(30));
+    // Convex interior magnification pulls samples toward shape center x = 64.
+    assert!(
+        px(30)[1] > 62,
+        "clear lens interior should magnify toward center: x30={:?}",
+        px(30)
+    );
+    assert!(
+        px(64)[1].abs_diff(128) <= 2,
+        "clear lens center stays anchored: x64={:?}",
+        px(64)
+    );
 }
 
 #[test]
@@ -565,18 +575,20 @@ fn optical_rim_modulates_with_clarity_and_refraction() {
 }
 
 #[test]
-fn pane_uses_dual_texture_only_for_refracted_frosted_rim() {
+fn pane_emits_single_texture_glass_and_sets_magnification_reach() {
     let mut renderer = renderer();
     let blur = crate::gpu::texture(&mut renderer, "blur", (200, 200)).expect("blur");
-    let sharp = crate::gpu::texture(&mut renderer, "sharp", (200, 200)).expect("sharp");
-    let make_pane = |clarity: f32, refraction: f32, lens: bool| {
+    let make_pane = |clarity: f32, refraction: f32, lens: bool, at_edge: [bool; 4]| {
         Pane {
             id: Id::new(),
             inside_id: Id::new(),
             blur: blur.clone(),
             history: Rc::new(History::default()),
             area: Rectangle::from_size((200, 200).into()),
-            shape: placed(200.0, 16.0, 1.0),
+            shape: Placed {
+                at_edge,
+                ..placed(200.0, 16.0, 1.0)
+            },
             contrast: Contrast::Dark,
             clarity,
             refraction,
@@ -588,55 +600,195 @@ fn pane_uses_dual_texture_only_for_refracted_frosted_rim() {
             normalize_alpha: false,
             behind: None,
         }
-        .elements_with_sharp(Some((sharp.clone(), Rc::new(History::default()))))
+        .elements()
     };
 
-    let dual = make_pane(0.8, 0.5, false);
-    assert_eq!(dual.len(), 2);
-    assert!(matches!(
-        dual[0].draw,
-        Draw::Effect {
-            shader,
-            input: Input::DualTexture { .. },
-            ..
-        } if shader.name == glass_sharp::SHADER.name
-    ));
-    assert!(matches!(
-        dual[1].draw,
-        Draw::Effect {
-            shader,
-            input: Input::Texture(_),
-            ..
-        } if shader.name == glass_inside::SHADER.name
-    ));
+    for (clarity, refraction, lens) in [
+        (0.8, 0.5, false),
+        (0.5, 0.5, false),
+        (0.8, 0.5, true),
+        (0.8, 0.0, false),
+    ] {
+        let els = make_pane(clarity, refraction, lens, [false; 4]);
+        assert_eq!(els.len(), 2);
+        assert!(matches!(
+            els[0].draw,
+            Draw::Effect {
+                shader,
+                input: Input::Texture(_),
+                ..
+            } if shader.name == glass::SHADER.name
+        ));
+        assert!(matches!(
+            els[1].draw,
+            Draw::Effect {
+                shader,
+                input: Input::Texture(_),
+                ..
+            } if shader.name == glass_inside::SHADER.name
+        ));
+        if refraction > 0.0 || lens {
+            assert!(els[1].reach > 0, "magnified interior needs reach > 0");
+        } else {
+            assert_eq!(els[1].reach, 0);
+        }
+    }
 
-    let frosted_default = make_pane(0.5, 0.5, false);
-    assert!(matches!(
-        frosted_default[0].draw,
-        Draw::Effect {
-            shader,
-            input: Input::Texture(_),
-            ..
-        } if shader.name == glass::SHADER.name
-    ));
+    let attached = make_pane(0.8, 0.5, false, [true; 4]);
+    assert_eq!(
+        attached[1].reach, 0,
+        "fully attached pane clamps slab magnification on runs_on axes"
+    );
+}
 
-    let clear_lens = make_pane(0.8, 0.5, true);
-    assert!(matches!(
-        clear_lens[0].draw,
-        Draw::Effect {
-            shader,
-            input: Input::Texture(_),
-            ..
-        } if shader.name == glass::SHADER.name
-    ));
+#[test]
+fn optical_rim_preserves_backdrop_oklab_chroma_without_chalking() {
+    const SIZE: u32 = 128;
+    let mut renderer = renderer();
+    let sz = f64::from(SIZE);
+    let sample_rim = |renderer: &mut Renderer, color: [u8; 4]| -> ([u8; 4], [u8; 4]) {
+        let behind = renderer
+            .import_memory(
+                &color.repeat((SIZE * SIZE) as usize),
+                u32::from_le_bytes(*b"AB24"),
+                (SIZE, SIZE),
+                SIZE as usize * 4,
+                false,
+            )
+            .expect("backdrop uploads");
+        let shown = crate::gpu::texture(
+            renderer,
+            "oklab_rim",
+            (SIZE.cast_signed(), SIZE.cast_signed()),
+        )
+        .expect("target");
+        let params = glass::Params {
+            rimmed: 1.0,
+            scale: 1.0,
+            bezel: 14.0,
+            bend: 0.0,
+            refraction: 0.7,
+            ..pane_params(
+                (sz, sz).into(),
+                (0.0, 0.0),
+                (sz, sz),
+                ([20.0; 4], 0.0),
+                Contrast::Dark,
+                0.7,
+                1.0,
+            )
+        };
+        crate::scene::pass(renderer, &glass::SHADER, &params, Some(&behind), &shown)
+            .expect("draws");
+        let mut at = |x: u32, y: u32| -> [u8; 4] {
+            let px = renderer
+                .read(
+                    &shown,
+                    Region {
+                        x,
+                        y,
+                        width: 1,
+                        height: 1,
+                    },
+                )
+                .and_then(|r| r.rgba())
+                .expect("reads");
+            [px[0], px[1], px[2], px[3]]
+        };
+        (at(SIZE / 2, 0), at(SIZE / 2, SIZE / 2))
+    };
 
-    let calm = make_pane(0.8, 0.0, false);
-    assert!(matches!(
-        calm[0].draw,
-        Draw::Effect {
-            shader,
-            input: Input::Texture(_),
-            ..
-        } if shader.name == glass::SHADER.name
-    ));
+    // Linear blue sky and warm amber inputs (encoded sRGB via pow(1/2.2)).
+    let (sky_rim, sky_mid) = sample_rim(&mut renderer, [26, 72, 152, 255]);
+    assert!(
+        sky_rim[2] > sky_mid[2] + 15 && sky_rim[2] > sky_rim[0].saturating_add(45),
+        "rim over blue sky should glow cool ice-blue rather than chalk white: rim={sky_rim:?} mid={sky_mid:?}"
+    );
+    let (amber_rim, amber_mid) = sample_rim(&mut renderer, [152, 24, 4, 255]);
+    assert!(
+        amber_rim[0] > amber_mid[0] + 15 && amber_rim[0] > amber_rim[2].saturating_add(45),
+        "rim over warm amber should glow warm gold rather than chalk white: rim={amber_rim:?} mid={amber_mid:?}"
+    );
+}
+
+#[test]
+fn clear_lens_draws_dark_outer_cut_and_dual_top_bottom_meniscus_bands() {
+    const WIDTH: u32 = 64;
+    const HEIGHT: u32 = 32;
+    let mut renderer = renderer();
+    let behind = renderer
+        .import_memory(
+            &[120u8, 120, 120, 255].repeat((WIDTH * HEIGHT) as usize),
+            u32::from_le_bytes(*b"AB24"),
+            (WIDTH, HEIGHT),
+            WIDTH as usize * 4,
+            false,
+        )
+        .expect("backdrop uploads");
+    let shown = crate::gpu::texture(
+        &mut renderer,
+        "lens_meniscus",
+        (WIDTH.cast_signed(), HEIGHT.cast_signed()),
+    )
+    .expect("target");
+    let size = (f64::from(WIDTH), f64::from(HEIGHT));
+    let shape = Placed {
+        rect: Rectangle::new((0.0, 0.0).into(), size.into()),
+        radii: [f64::from(HEIGHT) * 0.5; 4],
+        opacity: 1.0,
+        fade: 0.0,
+        scale: 1.0,
+        at_edge: [false; 4],
+    };
+    let (bezel, bend) = shape.bevel(0.5, Bend::Inward);
+    let params = glass::Params {
+        bezel: bezel as f32,
+        bend: bend as f32,
+        scale: 1.0,
+        rimmed: 1.0,
+        lens: 1.0,
+        refraction: 0.5,
+        ..pane_params(
+            size.into(),
+            (0.0, 0.0),
+            size,
+            (shape.radii, 0.0),
+            Contrast::Dark,
+            0.5,
+            1.0,
+        )
+    };
+    crate::scene::pass(
+        &mut renderer,
+        &glass::SHADER,
+        &params,
+        Some(&behind),
+        &shown,
+    )
+    .expect("lens draws");
+    let col = renderer
+        .read(
+            &shown,
+            Region {
+                x: WIDTH / 2,
+                y: 0,
+                width: 1,
+                height: HEIGHT,
+            },
+        )
+        .and_then(|r| r.rgba())
+        .expect("reads");
+    let luma = |y: usize| col[y * 4 + 1];
+    let outer = luma(0);
+    let top_band = luma(1).max(luma(2));
+    let mid = luma(HEIGHT as usize / 2);
+    let bot_band = luma(HEIGHT as usize - 2).max(luma(HEIGHT as usize - 3));
+    assert!(
+        outer + 25 < mid,
+        "lens outer perimeter should have crisp dark refractive cut: outer={outer}, mid={mid}"
+    );
+    assert!(
+        top_band > mid + 30 && bot_band > mid + 25,
+        "lens should show dual top and bottom internal meniscus reflection bands: top={top_band}, mid={mid}, bot={bot_band}"
+    );
 }

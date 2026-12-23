@@ -1,15 +1,20 @@
 //! The blur itself: a linear half-float Dual Kawase pyramid with 4-tap
-//! bilinear downsampling, or a full-resolution separable Gaussian with
+//! bilinear downsampling, or a full/half-resolution separable Gaussian with
 //! precomputed weights and bilinear tap pairing.
+
+mod gaussian;
+
+pub(crate) use gaussian::gaussian_params;
 
 use drm_fourcc::DrmFourcc;
 use meridian_vulkan::{Renderer, Texture, VulkanError};
 
+use self::gaussian::{GaussianKernel, blur_gaussian, blur_half_from_down0, blur_half_gaussian};
 use crate::{
     geometry::{Physical, Rectangle, Size},
     gpu::{
         self,
-        programs::{blur_down, blur_first, blur_up, gaussian, gaussian_first},
+        programs::{blur_down, blur_first, blur_up},
     },
     scene,
 };
@@ -22,77 +27,6 @@ type Rect = Rectangle<i32, Physical>;
 const READS: i32 = 2;
 
 const MAX_RECTS: usize = 4;
-
-const MAX_GAUSSIAN_TAPS: usize = 24;
-
-#[derive(Debug, Clone, Copy)]
-struct GaussianKernel {
-    deviation: f32,
-    reach: i32,
-    center_weight: f32,
-    unpaired_count: f32,
-    unpaired_taps: [[f32; 4]; 12],
-    paired_count: f32,
-    paired_taps: [[f32; 4]; 12],
-}
-
-/// Precomputed Gaussian pass parameters for `deviation` in texels along `axis`.
-/// Uses bilinear tap pairing when `linear_input` is true (linear FP16 input).
-pub(crate) fn gaussian_params(
-    texel: [f32; 2],
-    axis: [f32; 2],
-    deviation: f32,
-    linear_input: bool,
-) -> gaussian::Params {
-    let kernel = GaussianKernel::for_deviation(deviation);
-    let (pair_count, taps) = if linear_input {
-        (kernel.paired_count, kernel.paired_taps)
-    } else {
-        (kernel.unpaired_count, kernel.unpaired_taps)
-    };
-    gaussian::Params {
-        texel,
-        axis,
-        center_weight: kernel.center_weight,
-        pair_count,
-        taps,
-    }
-}
-
-impl GaussianKernel {
-    fn new(deviation: f32) -> Self {
-        Self::for_deviation(deviation.clamp(0.25, 8.0))
-    }
-
-    fn for_deviation(deviation: f32) -> Self {
-        let deviation = deviation.clamp(0.0, 8.0);
-        if deviation < 0.05 {
-            return Self {
-                deviation,
-                reach: 0,
-                center_weight: 1.0,
-                unpaired_count: 0.0,
-                unpaired_taps: [[0.0; 4]; 12],
-                paired_count: 0.0,
-                paired_taps: [[0.0; 4]; 12],
-            };
-        }
-        let reach = (deviation * 3.0).ceil().min(MAX_GAUSSIAN_TAPS as f32) as u8;
-        let reach_usize = usize::from(reach);
-        let weights = gaussian_weights(f64::from(deviation), reach_usize);
-        let (unpaired_taps, unpaired_count) = pack_unpaired(&weights, reach_usize);
-        let (paired_taps, paired_count) = pack_paired(&weights, reach_usize);
-        Self {
-            deviation,
-            reach: i32::from(reach),
-            center_weight: weights[0] as f32,
-            unpaired_count,
-            unpaired_taps,
-            paired_count,
-            paired_taps,
-        }
-    }
-}
 
 /// The textures a picture of one size is blurred through. They hold light,
 /// in half floats: averaged as encoded, dark and light meeting make a
@@ -115,8 +49,16 @@ enum Passes {
         spread: f32,
         whole: bool,
         box_only: bool,
+        half_gaussian: Option<(Texture, Texture, Box<GaussianKernel>)>,
+        down_dirty: bool,
     },
     Gaussian {
+        temp: Texture,
+        blurred: Texture,
+        kernel: Box<GaussianKernel>,
+    },
+    HalfGaussian {
+        half: Texture,
         temp: Texture,
         blurred: Texture,
         kernel: Box<GaussianKernel>,
@@ -126,8 +68,9 @@ enum Passes {
 impl Chain {
     /// For pictures `size` large, halved `halvings` times, each pass
     /// spreading `spread` of its usual reach, the blur ending at their size
-    /// when `whole`, at half of it otherwise. When `halvings == 0`, blurs at
-    /// full resolution with a separable Gaussian of deviation `spread`.
+    /// when `whole`, at half of it otherwise. When `halvings == 0`, blurs with
+    /// a separable Gaussian of physical deviation `spread` (full-resolution
+    /// through `4 px`, half-resolution FP16 above `4 px`).
     ///
     /// # Errors
     /// When the GPU has no memory for its pictures.
@@ -138,8 +81,26 @@ impl Chain {
         spread: f32,
         whole: bool,
     ) -> Result<Self, VulkanError> {
+        let base_size = Size::from((size.w.max(1), size.h.max(1)));
+        if halvings == 0 && spread > super::FULL_RES_GAUSSIAN_MAX_SIGMA {
+            let dims = halved(base_size, 1);
+            let half =
+                gpu::texture_of(renderer, "blur", DrmFourcc::Abgr16161616f, (dims.w, dims.h))?;
+            let temp =
+                gpu::texture_of(renderer, "blur", DrmFourcc::Abgr16161616f, (dims.w, dims.h))?;
+            let blurred =
+                gpu::texture_of(renderer, "blur", DrmFourcc::Abgr16161616f, (dims.w, dims.h))?;
+            return Ok(Self {
+                passes: Passes::HalfGaussian {
+                    half,
+                    temp,
+                    blurred,
+                    kernel: Box::new(GaussianKernel::new(super::half_gaussian_sigma(spread))),
+                },
+            });
+        }
         if halvings == 0 {
-            let size = (size.w.max(1), size.h.max(1));
+            let size = (base_size.w, base_size.h);
             let temp = gpu::texture_of(renderer, "blur", DrmFourcc::Abgr16161616f, size)?;
             let blurred = gpu::texture_of(renderer, "blur", DrmFourcc::Abgr16161616f, size)?;
             return Ok(Self {
@@ -150,7 +111,6 @@ impl Chain {
                 },
             });
         }
-        let base_size = Size::from((size.w.max(1), size.h.max(1)));
         let levels = halvings.clamp(1, 16);
         let mut texture = |level| {
             let dims = halved(base_size, level);
@@ -169,6 +129,8 @@ impl Chain {
                 spread,
                 whole,
                 box_only: false,
+                half_gaussian: None,
+                down_dirty: false,
             },
         })
     }
@@ -201,6 +163,8 @@ impl Chain {
                 spread: 1.0,
                 whole: false,
                 box_only: false,
+                half_gaussian: None,
+                down_dirty: false,
             },
         })
     }
@@ -232,16 +196,34 @@ impl Chain {
                 spread: 0.0,
                 whole: false,
                 box_only: true,
+                half_gaussian: None,
+                down_dirty: false,
             },
         })
     }
 
-    /// Number of allocated downsample levels (`0` for a full-res Gaussian chain).
+    /// Number of allocated downsample levels (`0` for a Gaussian chain).
     #[must_use]
     pub fn levels(&self) -> u32 {
         match &self.passes {
             Passes::Pyramid { down, .. } => down.len() as u32,
-            Passes::Gaussian { .. } => 0,
+            Passes::Gaussian { .. } | Passes::HalfGaussian { .. } => 0,
+        }
+    }
+
+    /// Whether this chain can serve `(halvings, spread)` in place without
+    /// reallocating the source texture.
+    #[must_use]
+    pub fn can_serve_blur(&self, (halvings, spread): (u32, f32)) -> bool {
+        match &self.passes {
+            Passes::Pyramid {
+                box_only: false, ..
+            } => halvings > 0 || super::is_half_gaussian(halvings, spread),
+            Passes::Pyramid { box_only: true, .. } => halvings > 0,
+            Passes::HalfGaussian { .. } => super::is_half_gaussian(halvings, spread),
+            Passes::Gaussian { .. } => {
+                halvings == 0 && spread > 0.0 && spread <= super::FULL_RES_GAUSSIAN_MAX_SIGMA
+            }
         }
     }
 
@@ -264,15 +246,84 @@ impl Chain {
                 *active_spread = spread;
                 true
             }
-            Passes::Gaussian { kernel, .. } if halvings == 0 && spread > 0.0 => {
-                let clamped = spread.clamp(0.25, 8.0);
+            Passes::Pyramid {
+                active_halvings,
+                spread: active_spread,
+                box_only: false,
+                half_gaussian: Some((_, _, kernel)),
+                ..
+            } if super::is_half_gaussian(halvings, spread) => {
+                let half_sigma = super::half_gaussian_sigma(spread);
+                if (kernel.deviation - half_sigma).abs() > 1e-6 {
+                    **kernel = GaussianKernel::new(half_sigma);
+                }
+                *active_halvings = 0;
+                *active_spread = spread;
+                true
+            }
+            Passes::Gaussian { kernel, .. }
+                if halvings == 0
+                    && spread > 0.0
+                    && spread <= super::FULL_RES_GAUSSIAN_MAX_SIGMA =>
+            {
+                let clamped = spread.clamp(0.25, super::FULL_RES_GAUSSIAN_MAX_SIGMA);
                 if (kernel.deviation - clamped).abs() > 1e-6 {
                     **kernel = GaussianKernel::new(clamped);
                 }
                 true
             }
+            Passes::HalfGaussian { kernel, .. } if super::is_half_gaussian(halvings, spread) => {
+                let half_sigma = super::half_gaussian_sigma(spread);
+                if (kernel.deviation - half_sigma).abs() > 1e-6 {
+                    **kernel = GaussianKernel::new(half_sigma);
+                }
+                true
+            }
             _ => false,
         }
+    }
+
+    /// Switches a pyramid chain into half-resolution Gaussian mode in place,
+    /// reusing `down[0]` and lazily allocating its two half-res Gaussian
+    /// scratch textures once.
+    ///
+    /// # Errors
+    /// When the GPU refuses the half-resolution textures.
+    pub fn prepare_half_gaussian(
+        &mut self,
+        renderer: &mut Renderer,
+        spread: f32,
+    ) -> Result<bool, VulkanError> {
+        if !super::is_half_gaussian(0, spread) {
+            return Ok(false);
+        }
+        let Passes::Pyramid {
+            base_size,
+            active_halvings,
+            spread: active_spread,
+            box_only: false,
+            half_gaussian,
+            ..
+        } = &mut self.passes
+        else {
+            return Ok(self.set_blur(0, spread));
+        };
+        let half_sigma = super::half_gaussian_sigma(spread);
+        if let Some((_, _, kernel)) = half_gaussian {
+            if (kernel.deviation - half_sigma).abs() > 1e-6 {
+                **kernel = GaussianKernel::new(half_sigma);
+            }
+        } else {
+            let dims = halved(*base_size, 1);
+            let temp =
+                gpu::texture_of(renderer, "blur", DrmFourcc::Abgr16161616f, (dims.w, dims.h))?;
+            let blurred =
+                gpu::texture_of(renderer, "blur", DrmFourcc::Abgr16161616f, (dims.w, dims.h))?;
+            *half_gaussian = Some((temp, blurred, Box::new(GaussianKernel::new(half_sigma))));
+        }
+        *active_halvings = 0;
+        *active_spread = spread;
+        Ok(true)
     }
 
     /// Appends missing deeper levels up to `levels` without reallocating
@@ -339,11 +390,43 @@ impl Chain {
             active_halvings,
             spread,
             whole,
+            box_only,
+            half_gaussian,
+            down_dirty,
             ..
-        } = &self.passes
+        } = &mut self.passes
         else {
             return Ok(Vec::new());
         };
+        if *active_halvings == 0 {
+            let Some((temp, blurred, kernel)) = half_gaussian.as_ref() else {
+                return Ok(Vec::new());
+            };
+            let (w, h) = down[0].size();
+            let rect = Rect::from_size((w.cast_signed(), h.cast_signed()).into());
+            return blur_half_from_down0(renderer, (&down[0], temp, blurred), kernel, &[rect]);
+        }
+        if *down_dirty {
+            let down_spread = if *box_only {
+                0.0
+            } else if *spread > 0.0 {
+                spread.max(1.0)
+            } else {
+                0.0
+            };
+            for index in 1..down.len() {
+                let (w, h) = down[index].size();
+                let rect = Rect::from_size((w.cast_signed(), h.cast_signed()).into());
+                pass_down(
+                    renderer,
+                    &down[index - 1],
+                    &down[index],
+                    down_spread,
+                    &[rect],
+                )?;
+            }
+            *down_dirty = false;
+        }
         let active = (*active_halvings as usize).clamp(1, down.len());
         let up_end = up_count(active, *whole).min(up.len());
         if up_end == 0 {
@@ -368,6 +451,44 @@ impl Chain {
             from = level.clone();
         }
         Ok(vec![final_rect])
+    }
+
+    /// Blurs `down[0]` (half-resolution linear FP16) with a separable Gaussian
+    /// matching physical `spread` (> `FULL_RES_GAUSSIAN_MAX_SIGMA`), writing
+    /// into `dst` in place when its size and device match and reusing
+    /// `scratch[0]` for the horizontal intermediate.
+    ///
+    /// # Errors
+    /// When the GPU refuses a texture or pass, or when `self` is not a pyramid
+    /// chain or `spread` is outside the half-resolution Gaussian tier.
+    pub fn blur_half_gaussian_into(
+        &self,
+        renderer: &mut Renderer,
+        spread: f32,
+        dst: &mut Option<Texture>,
+        scratch: &mut Vec<Option<Texture>>,
+    ) -> Result<Texture, VulkanError> {
+        let Passes::Pyramid {
+            base_size, down, ..
+        } = &self.passes
+        else {
+            return Err(VulkanError::Misuse(
+                "half-res Gaussian blur requires a pyramid chain",
+            ));
+        };
+        if !super::is_half_gaussian(0, spread) {
+            return Err(VulkanError::Misuse("half-res Gaussian spread out of range"));
+        }
+        let dims = halved(*base_size, 1);
+        if scratch.is_empty() {
+            scratch.push(None);
+        }
+        let temp = reuse_or_alloc_blur(renderer, &mut scratch[0], dims)?;
+        let blurred = reuse_or_alloc_blur(renderer, dst, dims)?;
+        let kernel = GaussianKernel::new(super::half_gaussian_sigma(spread));
+        let rect = Rect::from_size(dims);
+        blur_half_from_down0(renderer, (&down[0], &temp, &blurred), &kernel, &[rect])?;
+        Ok(blurred)
     }
 
     /// Expected texture dimensions for [`Self::upsample_into`] stopping at
@@ -455,7 +576,7 @@ impl Chain {
     pub fn smallest(&self) -> &Texture {
         match &self.passes {
             Passes::Pyramid { down, .. } => down.last().unwrap_or_else(|| self.blurred()),
-            Passes::Gaussian { blurred, .. } => blurred,
+            Passes::Gaussian { blurred, .. } | Passes::HalfGaussian { blurred, .. } => blurred,
         }
     }
 
@@ -470,12 +591,34 @@ impl Chain {
         picture: &Texture,
         changed: &[Rect],
     ) -> Result<Vec<Rect>, VulkanError> {
-        match &self.passes {
+        match &mut self.passes {
             Passes::Gaussian {
                 temp,
                 blurred,
                 kernel,
             } => blur_gaussian(renderer, picture, temp, blurred, kernel, changed),
+            Passes::HalfGaussian {
+                half,
+                temp,
+                blurred,
+                kernel,
+            } => blur_half_gaussian(renderer, picture, (half, temp, blurred), kernel, changed),
+            Passes::Pyramid {
+                down,
+                active_halvings: 0,
+                half_gaussian: Some((temp, blurred, kernel)),
+                down_dirty,
+                ..
+            } => {
+                *down_dirty = true;
+                blur_half_gaussian(
+                    renderer,
+                    picture,
+                    (&down[0], temp, blurred),
+                    kernel,
+                    changed,
+                )
+            }
             Passes::Pyramid {
                 down,
                 up,
@@ -483,20 +626,37 @@ impl Chain {
                 spread,
                 whole,
                 box_only,
+                down_dirty,
                 ..
-            } => blur_pyramid(
-                renderer,
-                picture,
-                (down, up),
-                (*active_halvings, *spread, *whole, *box_only),
-                changed,
-            ),
+            } => {
+                let whole_rect = if *down_dirty {
+                    let (w, h) = picture.size();
+                    *down_dirty = false;
+                    Some([Rect::from_size((w.cast_signed(), h.cast_signed()).into())])
+                } else {
+                    None
+                };
+                blur_pyramid(
+                    renderer,
+                    picture,
+                    (down, up),
+                    (*active_halvings, *spread, *whole, *box_only),
+                    whole_rect.as_ref().map_or(changed, |r| r.as_slice()),
+                )
+            }
         }
     }
 
     /// The blur, in light, ready for single-tap bilinear sampling.
     pub fn blurred(&self) -> &Texture {
         match &self.passes {
+            Passes::Pyramid {
+                active_halvings: 0,
+                half_gaussian: Some((_, blurred, _)),
+                ..
+            }
+            | Passes::Gaussian { blurred, .. }
+            | Passes::HalfGaussian { blurred, .. } => blurred,
             Passes::Pyramid {
                 down,
                 up,
@@ -510,7 +670,6 @@ impl Chain {
                     up.first().unwrap_or_else(|| &down[0])
                 }
             }
-            Passes::Gaussian { blurred, .. } => blurred,
         }
     }
 }
@@ -521,93 +680,6 @@ fn up_count(active_halvings: usize, whole: bool) -> usize {
     } else {
         active_halvings.saturating_sub(1)
     }
-}
-
-fn erfc_approx(x: f64) -> f64 {
-    let z = x.abs();
-    let t = 1.0 / (1.0 + 0.5 * z);
-    let poly = -1.26551223
-        + t * (1.00002368
-            + t * (0.37409196
-                + t * (0.09678418
-                    + t * (-0.18628806
-                        + t * (0.27886807
-                            + t * (-1.13520398
-                                + t * (1.48851587 + t * (-0.82215223 + t * 0.17087277))))))));
-    let val = t * (-z * z + poly).exp();
-    if x >= 0.0 { val } else { 2.0 - val }
-}
-
-fn gaussian_weights(deviation: f64, reach: usize) -> [f64; MAX_GAUSSIAN_TAPS + 1] {
-    let across = deviation * std::f64::consts::SQRT_2;
-    let mut weights = [0.0; MAX_GAUSSIAN_TAPS + 1];
-    let mut near = erfc_approx(0.5 / across);
-    weights[0] = 1.0 - near;
-    let mut total = weights[0];
-    for (k, slot) in weights.iter_mut().enumerate().skip(1).take(reach) {
-        let far = erfc_approx((k as f64 + 0.5) / across);
-        let share = 0.5 * (near - far);
-        *slot = share;
-        total += 2.0 * share;
-        near = far;
-    }
-    if total > 0.0 {
-        for slot in weights.iter_mut().take(reach + 1) {
-            *slot /= total;
-        }
-    }
-    weights
-}
-
-fn pack_unpaired(weights: &[f64; MAX_GAUSSIAN_TAPS + 1], reach: usize) -> ([[f32; 4]; 12], f32) {
-    let mut taps = [[0.0; 4]; 12];
-    for (k, &weight) in weights.iter().enumerate().take(reach + 1).skip(1) {
-        let idx = k - 1;
-        let slot = idx / 2;
-        if idx.is_multiple_of(2) {
-            taps[slot][0] = k as f32;
-            taps[slot][1] = weight as f32;
-        } else {
-            taps[slot][2] = k as f32;
-            taps[slot][3] = weight as f32;
-        }
-    }
-    (taps, reach as f32)
-}
-
-fn pack_paired(weights: &[f64; MAX_GAUSSIAN_TAPS + 1], reach: usize) -> ([[f32; 4]; 12], f32) {
-    let mut taps = [[0.0; 4]; 12];
-    let mut count = 0usize;
-    let mut k = 1usize;
-    while k <= reach {
-        let (offset, weight) = if k < reach {
-            let wa = weights[k];
-            let wb = weights[k + 1];
-            let sum = wa + wb;
-            let off = if sum > 0.0 {
-                (k as f64 * wa + (k + 1) as f64 * wb) / sum
-            } else {
-                k as f64
-            };
-            k += 2;
-            (off as f32, sum as f32)
-        } else {
-            let off = k as f32;
-            let w = weights[k] as f32;
-            k += 1;
-            (off, w)
-        };
-        let slot = count / 2;
-        if count.is_multiple_of(2) {
-            taps[slot][0] = offset;
-            taps[slot][1] = weight;
-        } else {
-            taps[slot][2] = offset;
-            taps[slot][3] = weight;
-        }
-        count += 1;
-    }
-    (taps, count as f32)
 }
 
 fn reached(rects: &[Rect], level: &Texture, reach: impl Fn(Rect) -> Rect) -> Vec<Rect> {
@@ -668,56 +740,6 @@ fn halved(size: Size<i32, Physical>, times: u32) -> Size<i32, Physical> {
         (w, h) = ((w + 1) / 2, (h + 1) / 2);
     }
     (w, h).into()
-}
-
-fn blur_gaussian(
-    renderer: &mut Renderer,
-    picture: &Texture,
-    temp: &Texture,
-    blurred: &Texture,
-    kernel: &GaussianKernel,
-    changed: &[Rect],
-) -> Result<Vec<Rect>, VulkanError> {
-    let reach = kernel.reach;
-    let horiz = reached(changed, temp, |rect| {
-        Rect::new(
-            (rect.loc.x - reach, rect.loc.y).into(),
-            (rect.size.w + 2 * reach, rect.size.h).into(),
-        )
-    });
-    pass_gaussian(
-        renderer,
-        &gaussian_first::SHADER,
-        picture,
-        temp,
-        [1.0, 0.0],
-        (
-            kernel.center_weight,
-            kernel.unpaired_count,
-            &kernel.unpaired_taps,
-        ),
-        &horiz,
-    )?;
-    let rects = reached(&horiz, blurred, |rect| {
-        Rect::new(
-            (rect.loc.x, rect.loc.y - reach).into(),
-            (rect.size.w, rect.size.h + 2 * reach).into(),
-        )
-    });
-    pass_gaussian(
-        renderer,
-        &gaussian::SHADER,
-        temp,
-        blurred,
-        [0.0, 1.0],
-        (
-            kernel.center_weight,
-            kernel.paired_count,
-            &kernel.paired_taps,
-        ),
-        &rects,
-    )?;
-    Ok(rects)
 }
 
 fn blur_pyramid(
@@ -791,33 +813,6 @@ fn pass_down(
         down_spread
     };
     pass_blur(renderer, &blur_down::SHADER, from, into, spread, rects)
-}
-
-fn pass_gaussian(
-    renderer: &mut Renderer,
-    shader: &'static meridian_vulkan::Shader,
-    from: &Texture,
-    into: &Texture,
-    axis: [f32; 2],
-    (center_weight, pair_count, taps): (f32, f32, &[[f32; 4]; 12]),
-    rects: &[Rect],
-) -> Result<(), VulkanError> {
-    let (width, height) = from.size();
-    scene::pass_over(
-        renderer,
-        shader,
-        &gaussian::Params {
-            texel: [1.0 / width as f32, 1.0 / height as f32],
-            axis,
-            center_weight,
-            pair_count,
-            taps: *taps,
-        },
-        Some(from),
-        into,
-        rects,
-    )?;
-    Ok(())
 }
 
 fn pass_blur(
