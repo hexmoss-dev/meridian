@@ -210,6 +210,7 @@ impl Notifications {
     fn left(&self, name: &str) {
         self.posters.borrow_mut().remove(name);
         self.looking_up.borrow_mut().left(name);
+        super::clear_poster(&mut self.notifications.borrow_mut(), name);
     }
 
     fn answer(self: &Rc<Self>, call: &Message, sender: Option<&str>, poster: &Poster) {

@@ -407,3 +407,158 @@ fn take_matching_ids_preserves_unlisted_notifications() {
     assert_eq!(gone_ids, vec![1, 2]);
     assert_eq!(kept_ids, vec![3]);
 }
+
+#[test]
+fn departed_poster_body_click_falls_back_to_entry_activation() {
+    let mut notifications = vec![
+        Notification {
+            poster: Some(":1.42".to_owned()),
+            entry: "org.example.Updates".to_owned(),
+            actions: vec![
+                ("default".to_owned(), String::new()),
+                (
+                    "btn:0:app.show-updates".to_owned(),
+                    "Open Updates".to_owned(),
+                ),
+            ],
+            ..from(1, "Updates")
+        },
+        Notification {
+            poster: Some(":1.99".to_owned()),
+            entry: "org.example.Chat".to_owned(),
+            actions: vec![("default".to_owned(), String::new())],
+            ..from(2, "Chat")
+        },
+    ];
+
+    assert_eq!(
+        resolve_activation(&notifications[0], "default"),
+        Activation::Poster
+    );
+
+    clear_poster(&mut notifications, ":1.42");
+
+    assert_eq!(
+        resolve_activation(&notifications[0], "default"),
+        Activation::Fallback(Some(Activated::Entry("org.example.Updates".to_owned())))
+    );
+    assert_eq!(
+        resolve_activation(&notifications[1], "default"),
+        Activation::Poster
+    );
+
+    let unnamed = Notification {
+        poster: None,
+        actions: vec![("default".to_owned(), String::new())],
+        ..from(3, "Mail")
+    };
+    assert_eq!(
+        resolve_activation(&unnamed, "default"),
+        Activation::Fallback(Some(Activated::App("Mail".to_owned())))
+    );
+}
+
+#[test]
+fn departed_poster_button_click_falls_back_to_entry_action_or_entry() {
+    let mut notification = Notification {
+        poster: Some(":1.42".to_owned()),
+        entry: "org.example.Updates".to_owned(),
+        actions: vec![
+            ("default".to_owned(), String::new()),
+            (
+                "btn:0:app.show-updates".to_owned(),
+                "Open Updates".to_owned(),
+            ),
+            ("btn:1:show-updates".to_owned(), "Show Updates".to_owned()),
+            ("app.open-settings".to_owned(), "Settings".to_owned()),
+            ("refresh".to_owned(), "Refresh".to_owned()),
+            ("btn:2:".to_owned(), "Open".to_owned()),
+        ],
+        ..from(1, "Updates")
+    };
+
+    assert_eq!(
+        resolve_activation(&notification, "btn:0:app.show-updates"),
+        Activation::Poster
+    );
+
+    clear_poster(std::slice::from_mut(&mut notification), ":1.42");
+
+    assert_eq!(
+        resolve_activation(&notification, "btn:0:app.show-updates"),
+        Activation::Fallback(Some(Activated::EntryAction {
+            entry: "org.example.Updates".to_owned(),
+            action: "show-updates".to_owned(),
+        }))
+    );
+    assert_eq!(
+        resolve_activation(&notification, "btn:1:show-updates"),
+        Activation::Fallback(Some(Activated::EntryAction {
+            entry: "org.example.Updates".to_owned(),
+            action: "show-updates".to_owned(),
+        }))
+    );
+    assert_eq!(
+        resolve_activation(&notification, "app.open-settings"),
+        Activation::Fallback(Some(Activated::EntryAction {
+            entry: "org.example.Updates".to_owned(),
+            action: "open-settings".to_owned(),
+        }))
+    );
+    assert_eq!(
+        resolve_activation(&notification, "refresh"),
+        Activation::Fallback(Some(Activated::EntryAction {
+            entry: "org.example.Updates".to_owned(),
+            action: "refresh".to_owned(),
+        }))
+    );
+    assert_eq!(
+        resolve_activation(&notification, "btn:2:"),
+        Activation::Fallback(Some(Activated::Entry("org.example.Updates".to_owned())))
+    );
+    assert_eq!(
+        resolve_activation(&notification, "btn:2:app."),
+        Activation::Fallback(Some(Activated::Entry("org.example.Updates".to_owned())))
+    );
+    assert_eq!(
+        resolve_activation(&notification, "btn:2:default"),
+        Activation::Fallback(Some(Activated::Entry("org.example.Updates".to_owned())))
+    );
+    assert_eq!(
+        resolve_activation(&notification, "btn:abc:custom"),
+        Activation::Fallback(Some(Activated::EntryAction {
+            entry: "org.example.Updates".to_owned(),
+            action: "btn:abc:custom".to_owned(),
+        }))
+    );
+
+    let without_entry = Notification {
+        poster: None,
+        actions: vec![("btn:0:app.show-updates".to_owned(), "Open".to_owned())],
+        ..from(2, "Unknown")
+    };
+    assert_eq!(
+        resolve_activation(&without_entry, "btn:0:app.show-updates"),
+        Activation::Fallback(None)
+    );
+
+    let live_without_default = Notification {
+        poster: Some(":1.50".to_owned()),
+        entry: "org.example.Updates".to_owned(),
+        ..from(3, "Updates")
+    };
+    assert_eq!(
+        resolve_activation(&live_without_default, "default"),
+        Activation::Fallback(Some(Activated::Entry("org.example.Updates".to_owned())))
+    );
+
+    let bare = Notification {
+        poster: None,
+        actions: vec![("default".to_owned(), String::new())],
+        ..from(4, "")
+    };
+    assert_eq!(
+        resolve_activation(&bare, "default"),
+        Activation::Fallback(None)
+    );
+}

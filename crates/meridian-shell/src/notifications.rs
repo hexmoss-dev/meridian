@@ -120,12 +120,19 @@ impl Notification {
     }
 }
 
-/// App target to bring up when activating a notification that offers no
-/// default action.
+/// App target to bring up when activating a notification with no live
+/// poster handling the action.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Activated {
     Entry(String),
+    EntryAction { entry: String, action: String },
     App(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Activation {
+    Poster,
+    Fallback(Option<Activated>),
 }
 
 /// A notification as a list shows it: its body as plain text with where
@@ -313,9 +320,9 @@ impl Notifications {
     }
 
     /// Does what the notification `id` offers as `action`, its app handed
-    /// `token` first to bring a window forward with. Pressed with nothing
-    /// offered for a press, "default", it goes as after an action, and
-    /// the desktop entry or app name it names is given, to bring that up.
+    /// `token` first to bring a window forward with. When no live poster
+    /// handles `action` (or "default" is not offered), returns the desktop
+    /// entry, app action, or app name to bring up instead.
     pub fn activate(
         self: &Rc<Self>,
         id: u32,
@@ -323,20 +330,20 @@ impl Notifications {
         token: Option<String>,
     ) -> Option<Activated> {
         let notification = self.find(id)?;
-        if action == "default" && !notification.offers(action) {
-            self.acted_on(&notification);
-            return if notification.entry.is_empty() {
-                (!notification.app.is_empty()).then_some(Activated::App(notification.app))
-            } else {
-                Some(Activated::Entry(notification.entry))
-            };
+        match resolve_activation(&notification, action) {
+            Activation::Poster => {
+                if let Some(token) = token {
+                    self.tell_poster(&notification, "ActivationToken", &(id, token));
+                }
+                self.tell_poster(&notification, "ActionInvoked", &(id, action));
+                self.acted_on(&notification);
+                None
+            }
+            Activation::Fallback(activated) => {
+                self.acted_on(&notification);
+                activated
+            }
         }
-        if let Some(token) = token {
-            self.tell_poster(&notification, "ActivationToken", &(id, token));
-        }
-        self.tell_poster(&notification, "ActionInvoked", &(id, action));
-        self.acted_on(&notification);
-        None
     }
 
     fn take_in(self: &Rc<Self>, notification: &mut Notification, replaces: u32, poster: &Poster) {
@@ -610,6 +617,62 @@ impl Notifications {
             self.close(id, Reason::Expired);
         }
     }
+}
+
+fn clear_poster(notifications: &mut [Notification], name: &str) {
+    for notification in notifications {
+        if notification.poster.as_deref() == Some(name) {
+            notification.poster = None;
+        }
+    }
+}
+
+fn strip_button_prefix(action: &str) -> Option<&str> {
+    let rest = action.strip_prefix("btn:")?;
+    let (index, tail) = rest.split_once(':')?;
+    (!index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit())).then_some(tail)
+}
+
+fn app_action_name(action: &str) -> Option<&str> {
+    if action == "default" || action == INLINE_REPLY {
+        return None;
+    }
+    let stripped = strip_button_prefix(action).unwrap_or(action);
+    let name = stripped.strip_prefix("app.").unwrap_or(stripped);
+    (!name.is_empty() && name != "default" && name != INLINE_REPLY).then_some(name)
+}
+
+fn fallback_entry_or_app(notification: &Notification) -> Option<Activated> {
+    if !notification.entry.is_empty() {
+        Some(Activated::Entry(notification.entry.clone()))
+    } else if !notification.app.is_empty() {
+        Some(Activated::App(notification.app.clone()))
+    } else {
+        None
+    }
+}
+
+fn resolve_activation(notification: &Notification, action: &str) -> Activation {
+    if action == "default" {
+        if notification.poster.is_some() && notification.offers(action) {
+            return Activation::Poster;
+        }
+        return Activation::Fallback(fallback_entry_or_app(notification));
+    }
+    if notification.poster.is_some() {
+        return Activation::Poster;
+    }
+    if notification.entry.is_empty() {
+        return Activation::Fallback(None);
+    }
+    let activated = match app_action_name(action) {
+        Some(name) => Activated::EntryAction {
+            entry: notification.entry.clone(),
+            action: name.to_owned(),
+        },
+        None => Activated::Entry(notification.entry.clone()),
+    };
+    Activation::Fallback(Some(activated))
 }
 
 fn quiet_hours() -> (Rc<Schedule>, config::Following) {
