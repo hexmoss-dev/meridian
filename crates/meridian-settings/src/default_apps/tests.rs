@@ -188,26 +188,26 @@ fn terminal_entry(id: &str, name: &str) -> DesktopEntry {
     .unwrap()
 }
 
+struct DefaultAppsHarness {
+    page: DefaultApps,
+    ui: Ui,
+}
+
+impl meridian_toolkit::App for DefaultAppsHarness {
+    type Message = Shown;
+
+    fn update(&mut self, message: Self::Message) {
+        self.page.update(&self.ui, &message);
+    }
+
+    fn body(&self, _cx: &meridian_toolkit::Context) -> meridian_toolkit::Body<Self::Message> {
+        meridian_toolkit::Body::page(meridian_toolkit::Page::new(self.page.view(&self.ui)))
+    }
+}
+
 #[test]
 fn terminal_picker_shows_without_xdg_terminal_exec() {
-    use meridian_toolkit::{App, Body, Context, Page as ToolkitPage, testing::AppDriver};
-
-    struct DefaultAppsHarness {
-        page: DefaultApps,
-        ui: Ui,
-    }
-
-    impl App for DefaultAppsHarness {
-        type Message = Shown;
-
-        fn update(&mut self, message: Self::Message) {
-            self.page.update(&self.ui, &message);
-        }
-
-        fn body(&self, _cx: &Context) -> Body<Self::Message> {
-            Body::page(ToolkitPage::new(self.page.view(&self.ui)))
-        }
-    }
+    use meridian_toolkit::testing::AppDriver;
 
     let root = tempfile::tempdir().unwrap();
     let types = mime_database(root.path());
@@ -251,4 +251,85 @@ fn terminal_picker_shows_without_xdg_terminal_exec() {
 
     let without_terminals = read_all_in(&[], &types, &associations, &[], &[]);
     assert!(without_terminals.terminals.is_none());
+}
+
+#[test]
+fn shared_value_width_clamps_short_and_long_chosen_names_and_ignores_unchosen() {
+    let short = apps(&[&app_entry("reel.desktop", "Reel", "video/mp4;")], None).expect("short");
+    let medium_chosen = app_entry("vscode.desktop", "Visual Studio Code", "text/plain;");
+    let unchosen_huge = app_entry(
+        "huge.desktop",
+        "An Unselected Candidate With A Very Long Application Name",
+        "text/plain;",
+    );
+    let medium = apps(&[&unchosen_huge], Some(&medium_chosen)).expect("medium");
+    let huge = apps(&[&unchosen_huge], Some(&unchosen_huge)).expect("huge");
+
+    assert!((shared_value_width([]) - VALUE_COLUMN_MIN).abs() < 0.01);
+    assert!((shared_value_width([&short]) - VALUE_COLUMN_MIN).abs() < 0.01);
+
+    let medium_width = shared_value_width([&short, &medium]);
+    assert!(
+        medium_width > VALUE_COLUMN_MIN && medium_width < VALUE_COLUMN_MAX,
+        "expected width between {VALUE_COLUMN_MIN} and {VALUE_COLUMN_MAX}, got {medium_width}"
+    );
+    let only_short_with_unchosen_huge = apps(
+        &[
+            &app_entry("reel.desktop", "Reel", "video/mp4;"),
+            &unchosen_huge,
+        ],
+        Some(&app_entry("reel.desktop", "Reel", "video/mp4;")),
+    )
+    .expect("short chosen");
+    assert!(
+        (shared_value_width([&only_short_with_unchosen_huge]) - VALUE_COLUMN_MIN).abs() < 0.01,
+        "unchosen long candidate must not widen the shared column"
+    );
+    assert!((shared_value_width([&short, &huge]) - VALUE_COLUMN_MAX).abs() < 0.01);
+}
+
+#[test]
+fn default_apps_page_renders_aligned_single_and_multi_choice_rows() {
+    use meridian_toolkit::testing::AppDriver;
+
+    let root = tempfile::tempdir().unwrap();
+    let types = mime_database(root.path());
+    let associations = Associations::load_from(&[]);
+    let browser_a = app_entry("firefox.desktop", "Firefox", "x-scheme-handler/http;");
+    let browser_b = app_entry("chromium.desktop", "Chromium", "x-scheme-handler/http;");
+    let single_video = app_entry("reel.desktop", "Reel", REEL_MIME);
+    let long_editor = app_entry(
+        "long-editor.desktop",
+        "Extremely Long Text Editor Application Name",
+        "text/plain;",
+    );
+    let term = terminal_entry("spiral.desktop", "Spiral");
+    let loaded = read_all_in(
+        &[browser_a, browser_b, single_video, long_editor, term],
+        &types,
+        &associations,
+        &[],
+        &["Meridian".to_owned()],
+    );
+
+    let mut driver = AppDriver::new(|sender| DefaultAppsHarness {
+        page: DefaultApps {
+            sender,
+            catalog: AppCatalog::new(),
+            generation: 1,
+            loaded: false,
+            kinds: Vec::new(),
+            terminals: None,
+        },
+        ui: Ui::default(),
+    });
+    driver.send(Shown::DefaultApps(Message::Read(1, Rc::new(loaded))));
+
+    assert_eq!(driver.value_of("Web").as_deref(), Some("Firefox"));
+    assert_eq!(driver.value_of("Video").as_deref(), Some("Reel"));
+    assert_eq!(driver.value_of("Terminal").as_deref(), Some("Spiral"));
+    assert_eq!(
+        driver.value_of("Text Editor").as_deref(),
+        Some("Extremely Long Text Editor Application Name")
+    );
 }

@@ -24,6 +24,23 @@ use crate::{
     window::{Message as Shown, Page, Preload, Ui},
 };
 
+const VALUE_COLUMN_MIN: f32 = 140.0;
+const VALUE_COLUMN_MAX: f32 = 220.0;
+// Choice icon (24 px) + gap (8 px) + slack so proportional labels fit before ellipsizing.
+const VALUE_ICON_AND_SLACK: f32 = 40.0;
+const VALUE_CHAR_WIDTH: f32 = 8.5;
+
+fn shared_value_width<'a>(groups: impl IntoIterator<Item = &'a Apps>) -> f32 {
+    let widest = groups
+        .into_iter()
+        .filter_map(|apps| apps.chosen.and_then(|at| apps.apps.get(at)))
+        .map(|app| {
+            (VALUE_ICON_AND_SLACK + app.name().chars().count() as f32 * VALUE_CHAR_WIDTH).ceil()
+        })
+        .fold(0.0_f32, f32::max);
+    widest.clamp(VALUE_COLUMN_MIN, VALUE_COLUMN_MAX)
+}
+
 struct Kind {
     title: &'static str,
     content_type: &'static str,
@@ -263,6 +280,8 @@ impl Page for DefaultApps {
                 .key("loading")])
             .into();
         }
+        let value_width =
+            shared_value_width(self.kinds.iter().flatten().chain(self.terminals.iter()));
         let mut rows = Vec::new();
         let mut add = |list: List, title: String, apps: &Apps| {
             let id = match list {
@@ -291,6 +310,7 @@ impl Page for DefaultApps {
                     move |text| Shown::Draft(searched.clone(), text),
                     move |at| Shown::DefaultApps(Message::Chosen(list, listed[at].clone())),
                 )
+                .value_width(value_width)
                 .on_open(Shown::Undraft(search_id.clone()))
                 .key(id),
             );
