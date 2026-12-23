@@ -5,17 +5,17 @@
 
 use meridian_text::Typesetter;
 
-use super::largest;
+use super::{largest, offset};
 use crate::{
     rows::ROW_SPACING,
     tree::{Fitted, How, Node, Place, Shown},
-    view::Axis,
+    view::{Align, Axis},
 };
 
 pub(crate) const CONTROL_WIDTH: f32 = 280.0;
 pub(crate) const STACKED_GAP: f32 = 6.0;
 const TRAILING_LABEL_MIN: f32 = 160.0;
-const SUBTITLE_LABEL_MIN: f32 = 220.0;
+const SUBTITLE_LABEL_MIN: f32 = 160.0;
 // Switches and single icon buttons stay inline beside their label while the
 // longest title word fits.
 const COMPACT_CONTROL: f32 = meridian_style::Density::Comfortable.metrics().large_button;
@@ -154,7 +154,7 @@ impl<M> Node<M> {
                     height: title_height,
                 });
                 places.push(Place {
-                    x: 0.0,
+                    x: control_x,
                     y: under,
                     width: control_width,
                     height: height - under,
@@ -306,10 +306,9 @@ fn wanted<M>(control: &mut Node<M>, typesetter: &mut Typesetter) -> (f32, f32) {
     if !control.expands(Axis::Across) {
         return (least, natural);
     }
-    let width = CONTROL_WIDTH + before_stretch(control, typesetter);
     let width = control
         .grows_to(Axis::Across, None, typesetter)
-        .map_or(width, |most| width.min(most));
+        .unwrap_or_else(|| CONTROL_WIDTH + before_stretch(control, typesetter));
     (least, width.max(natural))
 }
 
@@ -368,10 +367,19 @@ fn row_widths<M>(
         }
         How::Stacked => {
             let natural = control.measure(Axis::Across, None, typesetter).1;
-            let control_width = control
-                .grows_to(Axis::Across, None, typesetter)
-                .map_or(width, |most| width.min(most.max(natural)));
-            (width, 0.0, control_width)
+            let most = control.grows_to(Axis::Across, None, typesetter);
+            let control_width = most.map_or(width, |most| width.min(most.max(natural)));
+            let align = if control.expands(Axis::Across) && most.is_some() {
+                Align::End
+            } else {
+                control.layout.align[0]
+            };
+            let control_x = if width.is_finite() {
+                offset(align, (width - control_width).max(0.0))
+            } else {
+                0.0
+            };
+            (width, control_x, control_width)
         }
     }
 }

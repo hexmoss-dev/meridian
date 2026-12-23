@@ -7,8 +7,39 @@ use crate::{
     empty, entry,
     preferences::{section, sections},
     rows::{entry_row, list_row, switch_row},
-    tree::{Fitted, Node, Shown},
+    tree::{Fitted, How, Node, Place, Shown},
 };
+
+struct RowLayout {
+    how: How,
+    title: Place,
+    control: Place,
+    subtitle: Option<Place>,
+    row_left: f32,
+    row_right: f32,
+}
+
+fn row_layouts(node: &Node<()>, left: f32, found: &mut Vec<RowLayout>) {
+    let left = left + node.place.x;
+    if let Shown::Form(Fitted::Row { how }) = node.shown {
+        let shift = |place: Place| Place {
+            x: left + place.x,
+            ..place
+        };
+        found.push(RowLayout {
+            how,
+            title: shift(node.children[0].place),
+            control: shift(node.children[1].place),
+            subtitle: node.children.get(2).map(|sub| shift(sub.place)),
+            row_left: left,
+            row_right: left + node.place.width,
+        });
+        return;
+    }
+    for child in &node.children {
+        row_layouts(child, left, found);
+    }
+}
 
 fn rows(node: &Node<()>, left: f32, found: &mut Vec<(f32, f32, f32, f32)>) {
     let left = left + node.place.x;
@@ -340,33 +371,98 @@ fn non_expanding_wide_suffix_and_combo_row_with_subtitle_stack_below_subtitle_mi
         ])])
     };
 
-    // At 460 px (inner room ~384 px), both rows need 220 + 12 + control > 384 -> stacked.
-    let mut medium = Vec::new();
-    rows(&drawn(make(), 460.0, 400.0), 0.0, &mut medium);
-    let [suffix_medium, combo_medium] = medium[..] else {
-        panic!("two rows at 460: {medium:?}");
+    // At 380 px (inner room 304 px), both rows need 160 + 12 + control > 304 -> stacked.
+    let mut narrow = Vec::new();
+    row_layouts(&drawn(make(), 380.0, 400.0), 0.0, &mut narrow);
+    let [suffix_narrow, combo_narrow] = &narrow[..] else {
+        panic!("two rows at 380: {}", narrow.len());
     };
+    assert_eq!(suffix_narrow.how, How::Stacked);
     assert_eq!(
-        suffix_medium.1, suffix_medium.0,
-        "at 460 px wide suffix with long subtitle must stack: {suffix_medium:?}"
+        suffix_narrow.control.x, suffix_narrow.title.x,
+        "at 380 px wide suffix with long subtitle must stack"
+    );
+    assert_eq!(combo_narrow.how, How::Stacked);
+    assert!(
+        combo_narrow.control.y > combo_narrow.title.y,
+        "at 380 px wide combo_row with long subtitle must stack under title"
     );
     assert_eq!(
-        combo_medium.1, combo_medium.0,
-        "at 460 px wide combo_row with long subtitle must stack: {combo_medium:?}"
+        combo_narrow.control.x + combo_narrow.control.width,
+        combo_narrow.row_right,
+        "stacked combo_row must stay right-aligned with the row edge"
     );
 
     // At 650 px (inner room ~574 px), both rows fit side-by-side -> trailing.
     let mut wide = Vec::new();
-    rows(&drawn(make(), 650.0, 400.0), 0.0, &mut wide);
-    let [suffix_wide, combo_wide] = wide[..] else {
-        panic!("two rows at 650: {wide:?}");
+    row_layouts(&drawn(make(), 650.0, 400.0), 0.0, &mut wide);
+    let [suffix_wide, combo_wide] = &wide[..] else {
+        panic!("two rows at 650: {}", wide.len());
+    };
+    assert_eq!(suffix_wide.how, How::Trailing);
+    assert!(suffix_wide.control.x > suffix_wide.title.x);
+    assert_eq!(combo_wide.how, How::Trailing);
+    assert!(combo_wide.control.x > combo_wide.title.x);
+}
+
+#[test]
+fn combo_row_with_two_line_subtitle_stays_trailing_at_narrow_width_and_stacks_below_min() {
+    use crate::rows::combo_row;
+
+    let make = || {
+        sections([section("Power").rows([combo_row(
+            "Screen Blank",
+            ["5 minutes", "10 minutes", "Never"],
+            0,
+            |_| (),
+        )
+        .subtitle("Turn off the display automatically after inactivity while on battery")])])
+    };
+
+    // At 380 px, inner row width is 304 px (380 - 2*24 - 2*14).
+    let mut narrow = Vec::new();
+    row_layouts(&drawn(make(), 380.0, 400.0), 0.0, &mut narrow);
+    let [inline_row] = &narrow[..] else {
+        panic!("one row at 380: {}", narrow.len());
     };
     assert!(
-        suffix_wide.1 > suffix_wide.0,
-        "at 650 px wide suffix with long subtitle stays trailing: {suffix_wide:?}"
+        (inline_row.row_right - inline_row.row_left - 304.0).abs() < 1.0,
+        "expected ~304 px inner row width, got {}",
+        inline_row.row_right - inline_row.row_left
     );
+    assert_eq!(
+        inline_row.how,
+        How::Trailing,
+        "combo_row with compact value and 2-line subtitle must stay trailing at 304 px inner width"
+    );
+    assert!(inline_row.control.x > inline_row.title.x);
+    assert_eq!(
+        inline_row.control.x + inline_row.control.width,
+        inline_row.row_right
+    );
+    let single_line = meridian_text::Typesetter::default()
+        .set("A", &meridian_text::Font::SMALL, None)
+        .height;
+    let subtitle_h = inline_row.subtitle.expect("subtitle place").height;
     assert!(
-        combo_wide.1 > combo_wide.0,
-        "at 650 px wide combo_row with long subtitle stays trailing: {combo_wide:?}"
+        subtitle_h > single_line * 1.5,
+        "subtitle should wrap cleanly to at least 2 lines, got {subtitle_h} vs line {single_line}"
+    );
+
+    // At 290 px (inner room 214 px), 160 + 12 + control > 214 -> stacked.
+    let mut tight = Vec::new();
+    row_layouts(&drawn(make(), 290.0, 400.0), 0.0, &mut tight);
+    let [stacked_row] = &tight[..] else {
+        panic!("one row at 290: {}", tight.len());
+    };
+    assert_eq!(
+        stacked_row.how,
+        How::Stacked,
+        "combo_row must still stack when genuinely too narrow"
+    );
+    assert!(stacked_row.control.y > stacked_row.title.y);
+    assert_eq!(
+        stacked_row.control.x + stacked_row.control.width,
+        stacked_row.row_right
     );
 }
