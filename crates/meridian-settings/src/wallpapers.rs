@@ -27,25 +27,61 @@ pub enum PictureError {
     NoFolder,
 }
 
+fn modified_seconds(path: &Path) -> String {
+    std::fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|time| time.as_secs().to_string())
+        .unwrap_or_default()
+}
+
+fn cache_path(uri: &str) -> PathBuf {
+    meridian_dirs::cache_home()
+        .join(CACHE)
+        .join(meridian_files::thumbnail::name_of(uri))
+}
+
+/// Checks whether a valid cached thumbnail already exists for `uri`.
+/// Must be called off the main loop because it reads file metadata and PNG headers.
+pub fn cached_thumbnail_sync(uri: &str) -> Option<PathBuf> {
+    let path = meridian_desktop::exec::path_of_uri(uri)?;
+    let modified = modified_seconds(&path);
+    let cached = cache_path(uri);
+    is_thumbnail_of(&cached, &(uri.to_owned(), modified)).then_some(cached)
+}
+
+/// Checks cached thumbnail hits for every unique non-empty URI in `uris`.
+/// Must be called off the main loop.
+pub fn cached_thumbnails_sync(uris: &[String]) -> Vec<(String, PathBuf)> {
+    let mut seen = std::collections::HashSet::new();
+    let mut hits = Vec::new();
+    for uri in uris {
+        if uri.is_empty() || !seen.insert(uri.as_str()) {
+            continue;
+        }
+        if let Some(cached) = cached_thumbnail_sync(uri) {
+            hits.push((uri.clone(), cached));
+        }
+    }
+    hits
+}
+
 /// The thumbnail of the picture at `uri`, from the cache when it is there
 /// and as new as the picture, and otherwise decoded and put there: where
 /// it is kept, or the picture itself when it is in no file.
 pub async fn thumbnail(uri: &str) -> Result<PathBuf, PictureError> {
     let path = meridian_desktop::exec::path_of_uri(uri)
         .ok_or_else(|| PictureError::NoFile(uri.to_owned()))?;
-    let modified = std::fs::metadata(&path)
-        .and_then(|metadata| metadata.modified())
-        .ok()
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map(|time| time.as_secs().to_string())
-        .unwrap_or_default();
-    let cached = meridian_dirs::cache_home()
-        .join(CACHE)
-        .join(meridian_files::thumbnail::name_of(uri));
-    let (checked, wanted) = (cached.clone(), (uri.to_owned(), modified.clone()));
-    let kept = meridian_loop::off_thread(move || is_thumbnail_of(&checked, &wanted))
-        .await
-        .unwrap_or(false);
+    let cached = cache_path(uri);
+    let (check_path, check_cached, check_uri) = (path.clone(), cached.clone(), uri.to_owned());
+    let (kept, modified) = meridian_loop::off_thread(move || {
+        let modified = modified_seconds(&check_path);
+        let kept = is_thumbnail_of(&check_cached, &(check_uri, modified.clone()));
+        (kept, modified)
+    })
+    .await
+    .unwrap_or((false, String::new()));
     if kept {
         return Ok(cached);
     }

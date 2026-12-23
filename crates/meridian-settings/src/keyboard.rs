@@ -20,7 +20,7 @@ use serde::Deserialize;
 use crate::{
     config,
     rows::{group, row_button},
-    window::{Message as Shown, Page, Ui},
+    window::{Message as Shown, Page, Preload, Ui},
 };
 
 const ADD_WIDTH: f32 = 420.0;
@@ -58,15 +58,20 @@ struct Keyboard {
     adding: Option<String>,
 }
 
-pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
-    let reply = sender.clone();
-    meridian_loop::spawn(async move {
-        if let Ok(layouts) = meridian_loop::off_thread(known_layouts).await {
-            reply.send(Shown::Keyboard(Message::Layouts(Rc::new(layouts))));
-        }
-    });
+pub fn page(sender: &Sender<Shown>, preload: &Preload) -> Box<dyn Page> {
+    let layouts = preload
+        .keyboard_layouts()
+        .map_or_else(HashMap::new, |cached| (*cached).clone());
+    if preload.keyboard_layouts().is_none() && !preload.local_fs_pending() {
+        let reply = sender.clone();
+        meridian_loop::spawn(async move {
+            if let Ok(layouts) = meridian_loop::off_thread(known_layouts).await {
+                reply.send(Shown::Keyboard(Message::Layouts(Rc::new(layouts))));
+            }
+        });
+    }
     Box::new(Keyboard {
-        layouts: HashMap::new(),
+        layouts,
         adding: None,
     })
 }
@@ -500,7 +505,7 @@ struct ConfigItem {
     description: String,
 }
 
-fn known_layouts() -> HashMap<String, String> {
+pub(crate) fn known_layouts() -> HashMap<String, String> {
     let root = std::env::var_os("XKB_CONFIG_ROOT")
         .map_or_else(|| PathBuf::from("/usr/share/X11/xkb"), PathBuf::from);
     let rules = root.join("rules/evdev.xml");

@@ -139,6 +139,7 @@ fn sidebar_pick_does_not_scroll_while_external_show_reveals_sidebar() {
             settings: super::Settings {
                 pages: in_order().map(|_| None).collect(),
                 nm: None,
+                preload: super::Preload::inert(),
                 sender,
                 shown: 0,
                 ui: super::Ui::default(),
@@ -191,6 +192,7 @@ fn unchanged_sound_levels_and_inactive_page_updates_skip_redraws() {
     let driver = meridian_toolkit::testing::AppDriver::new(|sender| super::Settings {
         pages: in_order().map(|_| None).collect(),
         nm: None,
+        preload: super::Preload::inert(),
         sender,
         shown: 0,
         ui: super::Ui::default(),
@@ -209,6 +211,7 @@ fn unchanged_sound_levels_and_inactive_page_updates_skip_redraws() {
     let mut settings = super::Settings {
         pages: in_order().map(|_| None).collect(),
         nm: None,
+        preload: super::Preload::inert(),
         sender: driver.sender(),
         shown: 0,
         ui: super::Ui::default(),
@@ -531,7 +534,7 @@ fn local_probe_populates_first_frame_sidebar_and_skips_redundant_redraw() {
     let initial = std::rc::Rc::new(std::cell::Cell::new(None));
     let capture = std::rc::Rc::clone(&initial);
     let mut app = meridian_toolkit::testing::AppDriver::with_size(1200.0, 900.0, |sender| {
-        let settings = super::Settings::with_local_probe(sender, None, full_probe.clone());
+        let settings = super::Settings::with_local_probe(sender, None, &full_probe);
         capture.set(Some(settings.availability));
         settings
     });
@@ -558,7 +561,7 @@ fn local_probe_populates_first_frame_sidebar_and_skips_redundant_redraw() {
         .expect("wifi entry");
     assert!(app.with(|settings| settings.pages[wifi_at].is_some()));
 
-    let mut direct = super::Settings::with_local_probe(app.sender(), None, full_probe);
+    let mut direct = super::Settings::with_local_probe(app.sender(), None, &full_probe);
     assert!(!direct.update_changed(super::Message::Availability(super::Availability::all())));
 }
 
@@ -579,13 +582,13 @@ fn partial_local_probe_hides_missing_pages_and_skips_matching_redraw() {
         wifi: false,
     };
     let app = meridian_toolkit::testing::AppDriver::with_size(1200.0, 900.0, |sender| {
-        super::Settings::with_local_probe(sender, None, wired_probe.clone())
+        super::Settings::with_local_probe(sender, None, &wired_probe)
     });
     assert!(app.shows("Streaming"));
     assert!(app.shows("Bluetooth"));
     assert!(!app.shows("Wi-Fi"));
 
-    let mut direct = super::Settings::with_local_probe(app.sender(), None, wired_probe);
+    let mut direct = super::Settings::with_local_probe(app.sender(), None, &wired_probe);
     assert_eq!(direct.availability, expected);
     assert!(!direct.update_changed(super::Message::Availability(expected)));
 }
@@ -640,4 +643,152 @@ fn sliding_deduplicates_identical_values_and_live_slide_paces_commits() {
     }));
     assert_eq!(settings.ui.sliding("glass-clarity"), None);
     assert_eq!(*committed.borrow(), vec![0.2, 0.8]);
+}
+
+#[test]
+fn preload_gates_optional_services_on_local_probe_and_availability() {
+    let app = meridian_toolkit::testing::AppDriver::new(|sender| {
+        super::Settings::with_local_probe(sender, None, &super::Probe::default())
+    });
+    assert!(app.with(|settings| {
+        settings.nm.is_none()
+            && !settings.preload.bluez_following()
+            && !settings.preload.streaming_pending()
+            && settings.preload.streaming().is_none()
+    }));
+
+    let full_probe = super::Probe {
+        stream_binary: true,
+        bluez_unit: true,
+        bluetooth_adapter: true,
+        nm_unit: true,
+        wireless_interface: true,
+        ..super::Probe::default()
+    };
+    let full = meridian_toolkit::testing::AppDriver::new(|sender| {
+        super::Settings::with_local_probe(sender, None, &full_probe)
+    });
+    assert!(full.with(|settings| {
+        settings.nm.is_some()
+            && settings.preload.bluez_following()
+            && (settings.preload.streaming_pending() || settings.preload.streaming().is_some())
+    }));
+}
+
+fn test_sound_properties(output_label: &str) -> crate::bus::Properties {
+    use crate::bus::{Properties, owned};
+
+    let mut audio = Properties::new();
+    audio.insert("Available".to_owned(), owned(true));
+    audio.insert(
+        "Outputs".to_owned(),
+        owned(vec![("out".to_owned(), output_label.to_owned())]),
+    );
+    audio.insert("DefaultOutput".to_owned(), owned("out"));
+    audio.insert("Volume".to_owned(), owned(0.5_f64));
+    audio.insert("Muted".to_owned(), owned(false));
+    audio
+}
+
+#[test]
+fn live_sound_and_power_updates_refresh_preloaded_snapshots_before_first_open() {
+    use std::rc::Rc;
+
+    use crate::{power, sound};
+
+    let mut app = meridian_toolkit::testing::AppDriver::with_size(1200.0, 900.0, |sender| {
+        test_settings(sender, super::Availability::all())
+    });
+
+    app.send(super::Message::Preload(super::PreloadMessage::Sound(
+        sound::Message::Ready(Rc::new(sound::Initial {
+            owner: Some(":1.10".to_owned()),
+            audio: test_sound_properties("Desk Speakers"),
+            themes: Vec::new(),
+        })),
+    )));
+    app.send(super::Message::Preload(super::PreloadMessage::Sound(
+        sound::Message::Audio(test_sound_properties("Studio Headphones")),
+    )));
+    app.send(super::Message::Preload(super::PreloadMessage::Sound(
+        sound::Message::Owner(Some(":1.11".to_owned())),
+    )));
+
+    app.send(super::Message::Preload(super::PreloadMessage::Power(
+        power::Message::Snapshot(Rc::new(power::Snapshot {
+            offered: vec!["balanced".to_owned()],
+            active: Some("balanced".to_owned()),
+            battery: Some(power::Charge::for_test(50.0, 2)),
+            on_battery: true,
+            device: None,
+            history: None,
+            has_lid: false,
+            profiles_watched: true,
+            upower_watched: true,
+        })),
+    )));
+    app.send(super::Message::Preload(super::PreloadMessage::Power(
+        power::Message::Modes {
+            offered: vec!["performance".to_owned(), "balanced".to_owned()],
+            active: Some("performance".to_owned()),
+        },
+    )));
+    app.send(super::Message::Preload(super::PreloadMessage::Power(
+        power::Message::Battery(Some(power::Charge::for_test(88.0, 1))),
+    )));
+    app.send(super::Message::Preload(super::PreloadMessage::Power(
+        power::Message::OnBattery(false),
+    )));
+
+    app.send(super::Message::Pick("sound".to_owned()));
+    assert!(app.shows("Studio Headphones"));
+    assert!(!app.shows("Desk Speakers"));
+
+    app.send(super::Message::Pick("power".to_owned()));
+    assert!(app.shows("Performance"));
+    assert!(app.shows("88% · Charging"));
+}
+
+#[test]
+fn live_privacy_updates_refresh_preloaded_snapshot_before_first_open() {
+    use std::rc::Rc;
+
+    use crate::{
+        passwords::{Keyring, Read},
+        privacy,
+    };
+
+    let mut app = meridian_toolkit::testing::AppDriver::with_size(1200.0, 900.0, |sender| {
+        test_settings(sender, super::Availability::all())
+    });
+
+    app.send(super::Message::Preload(super::PreloadMessage::Privacy(
+        privacy::Message::Loaded(Rc::new(privacy::Initial {
+            store: None,
+            remembered: Rc::from([]),
+            remembered_loaded: true,
+            passwords: None,
+            keyrings: Rc::default(),
+            keyrings_loaded: true,
+        })),
+    )));
+    app.send(super::Message::Preload(super::PreloadMessage::Privacy(
+        privacy::Message::Remembered(Rc::from([privacy::Granted::for_test("Screen Recorder")])),
+    )));
+    app.send(super::Message::Preload(super::PreloadMessage::Privacy(
+        privacy::Message::Keyrings(Rc::new(Read {
+            keyrings: vec![Keyring {
+                path: "/org/freedesktop/secrets/collection/login".to_owned(),
+                label: "Login".to_owned(),
+                locked: true,
+            }],
+            saved: None,
+            login_locked: Some(true),
+            keys: Vec::new(),
+        })),
+    )));
+
+    app.send(super::Message::Pick("privacy".to_owned()));
+    assert!(app.shows("Screen Recorder"));
+    assert!(app.shows("Login"));
 }

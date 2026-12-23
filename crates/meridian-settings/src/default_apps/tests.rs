@@ -234,6 +234,7 @@ fn terminal_picker_shows_without_xdg_terminal_exec() {
     let mut driver = AppDriver::new(|sender| DefaultAppsHarness {
         page: DefaultApps {
             sender,
+            catalog: AppCatalog::new(),
             generation: 1,
             loaded: false,
             kinds: Vec::new(),

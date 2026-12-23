@@ -29,7 +29,7 @@ use self::{
 use crate::{
     config,
     dark_choice::DarkChoice,
-    window::{Message as Shown, Page, Ui},
+    window::{Message as Shown, Page, Preload, Ui},
 };
 
 const SWATCH: f32 = 24.0;
@@ -41,7 +41,12 @@ pub enum Message {
     Style(bool),
     Accent(groups::Accent),
     WallpaperAccent,
-    Listed(u64, Rc<[Wallpaper]>),
+    Listed {
+        listing: u64,
+        listed: Rc<[Wallpaper]>,
+        thumbnails: Rc<[(String, PathBuf)]>,
+    },
+    Thumbnails(Rc<[(String, Option<PathBuf>)]>),
     Thumbnail(String, Option<PathBuf>),
     Wallpaper(Wallpaper),
     Add,
@@ -91,13 +96,22 @@ struct Appearance {
     background_at: Option<Placed>,
 }
 
-pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
-    let page = Appearance {
+pub fn page(sender: &Sender<Shown>, preload: &Preload) -> Box<dyn Page> {
+    let mut thumbnails = preload.active_thumbnails();
+    let listed = if let Some((listed, cached)) = preload.wallpapers() {
+        for (uri, path) in cached.iter() {
+            thumbnails.insert(uri.clone(), Some(path.clone()));
+        }
+        Some(listed)
+    } else {
+        None
+    };
+    let mut page = Appearance {
         sender: sender.clone(),
         width: CONTENT,
-        listed: None,
-        listing: 0,
-        thumbnails: HashMap::new(),
+        listed,
+        listing: 1,
+        thumbnails,
         wanted: Rc::default(),
         decoding: Rc::default(),
         decoders: Rc::default(),
@@ -109,9 +123,18 @@ pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
         page_at: None,
         background_at: None,
     };
-    page.list(1);
-    Box::new(Appearance { listing: 1, ..page })
+    if page.listed.is_some() {
+        page.want_thumbnails();
+    } else {
+        page.want_active_thumbnails();
+        if !preload.local_fs_pending() {
+            page.list(1);
+        }
+    }
+    Box::new(page)
 }
+
+pub(crate) use self::wallpaper::{list_with_cached_thumbnails, warm_active_thumbnails};
 
 impl Page for Appearance {
     fn update(&mut self, _: &Ui, message: &Shown) {
@@ -153,12 +176,24 @@ impl Page for Appearance {
                     appearance.accent_from_wallpaper = true;
                 });
             }
-            Message::Listed(listing, listed) => {
+            Message::Listed {
+                listing,
+                listed,
+                thumbnails,
+            } => {
                 if *listing == self.listing {
                     self.trashing
                         .retain(|_, done| done.is_none_or(|at| at > *listing));
+                    for (uri, path) in thumbnails.iter() {
+                        self.thumbnails.insert(uri.clone(), Some(path.clone()));
+                    }
                     self.listed = Some(Rc::clone(listed));
                     self.want_thumbnails();
+                }
+            }
+            Message::Thumbnails(batch) => {
+                for (uri, path) in batch.iter() {
+                    self.thumbnails.insert(uri.clone(), path.clone());
                 }
             }
             Message::Thumbnail(uri, path) => {

@@ -71,6 +71,8 @@ fn prompted_action_waits_for_completed_before_refreshing() {
     let passwords = Rc::new(Passwords {
         connection,
         sender,
+        wrap: Shown::Privacy,
+        catalog: AppCatalog::new(),
         reading: Cell::new(0),
         due: Cell::new(false),
         following: RefCell::default(),
@@ -146,6 +148,8 @@ fn prompted_action_returns_when_secrets_service_vanishes() {
     let passwords = Rc::new(Passwords {
         connection,
         sender,
+        wrap: Shown::Privacy,
+        catalog: AppCatalog::new(),
         reading: Cell::new(0),
         due: Cell::new(false),
         following: RefCell::default(),

@@ -6,14 +6,16 @@ use meridian_toolkit::Widget;
 use std::rc::Rc;
 
 use meridian_config::groups::{self, NotifyingApp, NotifyingApps, Toggles};
+use meridian_desktop::DesktopEntry;
 use meridian_toolkit::{
     Sender, View, desktop_icon, expander_row, list_row, section, sections, switch_row,
 };
 
 use crate::{
+    app_catalog::{self, AppCatalog},
     config,
     rows::{app_name_and_icon, clock, group, schedule_subtitle},
-    window::{Message as Shown, Page, Ui},
+    window::{Message as Shown, Page, Preload, Ui},
 };
 
 const SCHEDULE: &str = "schedule";
@@ -23,6 +25,7 @@ type List = fn(&mut groups::Notifications) -> &mut Vec<String>;
 #[derive(Clone)]
 pub enum Message {
     Apps(u64, Rc<[App]>),
+    Preloaded(Vec<NotifyingApp>, Rc<[App]>),
 }
 
 #[derive(Clone)]
@@ -34,25 +37,57 @@ pub struct App {
 
 struct Notifications {
     sender: Sender<Shown>,
+    catalog: Rc<AppCatalog>,
     reading: u64,
     listed: Vec<NotifyingApp>,
     apps: Rc<[App]>,
 }
 
-pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
+pub fn page(sender: &Sender<Shown>, preload: &Preload) -> Box<dyn Page> {
+    Box::new(page_with(
+        sender,
+        preload,
+        config::get::<NotifyingApps>().apps,
+    ))
+}
+
+fn page_with(
+    sender: &Sender<Shown>,
+    preload: &Preload,
+    current: Vec<NotifyingApp>,
+) -> Notifications {
+    let preloaded = preload.notifications();
+    let has_preloaded = preloaded.is_some();
+    if let Some((listed, apps)) = preloaded
+        && listed == current
+    {
+        return Notifications {
+            sender: sender.clone(),
+            catalog: preload.apps(),
+            reading: 1,
+            listed,
+            apps,
+        };
+    }
     let mut page = Notifications {
         sender: sender.clone(),
+        catalog: preload.apps(),
         reading: 0,
         listed: Vec::new(),
         apps: Rc::from([]),
     };
-    page.read_apps();
-    Box::new(page)
+    if has_preloaded || !preload.local_fs_pending() {
+        page.read_apps_for(current);
+    }
+    page
 }
 
 impl Notifications {
     fn read_apps(&mut self) {
-        let listed = config::get::<NotifyingApps>().apps;
+        self.read_apps_for(config::get::<NotifyingApps>().apps);
+    }
+
+    fn read_apps_for(&mut self, listed: Vec<NotifyingApp>) {
         if listed == self.listed {
             return;
         }
@@ -60,19 +95,41 @@ impl Notifications {
         self.reading = self.reading.wrapping_add(1);
         let reading = self.reading;
         let sender = self.sender.clone();
+        let cached = self.catalog.cached();
         meridian_loop::spawn(async move {
-            if let Ok(apps) = meridian_loop::off_thread(move || resolve_apps(&listed)).await {
+            if let Ok(apps) =
+                meridian_loop::off_thread(move || resolve_apps_with(&listed, cached.as_deref()))
+                    .await
+            {
                 sender.send(Shown::Notifications(Message::Apps(reading, apps.into())));
             }
         });
     }
+
+    fn apply_preloaded(
+        &mut self,
+        listed: &[NotifyingApp],
+        apps: &Rc<[App]>,
+        current: Vec<NotifyingApp>,
+    ) {
+        if listed == current.as_slice() {
+            self.listed = current;
+            self.reading = self.reading.wrapping_add(1);
+            self.apps = Rc::clone(apps);
+        } else {
+            self.read_apps_for(current);
+        }
+    }
 }
 
-fn resolve_apps(listed: &[NotifyingApp]) -> Vec<App> {
+pub(crate) fn resolve_apps_with(
+    listed: &[NotifyingApp],
+    catalog: Option<&[DesktopEntry]>,
+) -> Vec<App> {
     listed
         .iter()
         .map(|app| {
-            let (name, icon) = name_and_icon(&app.id, &app.name);
+            let (name, icon) = name_and_icon(&app.id, &app.name, catalog);
             App {
                 child: app.name.clone(),
                 name,
@@ -88,6 +145,9 @@ impl Page for Notifications {
             Shown::Refresh => self.read_apps(),
             Shown::Notifications(Message::Apps(reading, apps)) if *reading == self.reading => {
                 self.apps = Rc::clone(apps);
+            }
+            Shown::Notifications(Message::Preloaded(listed, apps)) => {
+                self.apply_preloaded(listed, apps, config::get::<NotifyingApps>().apps);
             }
             _ => {}
         }
@@ -239,9 +299,13 @@ fn unlisted_switch(without: &[String], list: List, title: String, child: &str) -
     .into()
 }
 
-fn name_and_icon(id: &str, child: &str) -> (String, Option<meridian_desktop::Icon>) {
+fn name_and_icon(
+    id: &str,
+    child: &str,
+    catalog: Option<&[DesktopEntry]>,
+) -> (String, Option<meridian_desktop::Icon>) {
     let (name, icon) = if id.ends_with(".desktop") {
-        let info = meridian_desktop::apps::find(id);
+        let info = app_catalog::find_or_disk(catalog, id);
         app_name_and_icon(id, info.as_ref())
     } else {
         (None, None)
@@ -260,14 +324,51 @@ fn name_and_icon(id: &str, child: &str) -> (String, Option<meridian_desktop::Ico
 mod tests {
     use std::rc::Rc;
 
-    use super::{App, Message, Notifications};
-    use crate::window::{Message as Shown, Page, Ui};
+    use meridian_config::groups::NotifyingApp;
+    use meridian_toolkit::{
+        App as ToolkitApp, Body, Context, Page as ToolkitPage, testing::AppDriver,
+    };
+
+    use super::{App, AppCatalog, Message, Notifications, page_with};
+    use crate::window::{Message as Shown, Page, Preload, PreloadMessage, Ui};
+
+    struct NotificationsHarness {
+        page: Notifications,
+        ui: Ui,
+        current: Option<Vec<NotifyingApp>>,
+    }
+
+    impl ToolkitApp for NotificationsHarness {
+        type Message = Shown;
+
+        fn update(&mut self, message: Self::Message) {
+            if let (Some(current), Shown::Notifications(Message::Preloaded(listed, apps))) =
+                (&self.current, &message)
+            {
+                self.page.apply_preloaded(listed, apps, current.clone());
+                return;
+            }
+            self.page.update(&self.ui, &message);
+        }
+
+        fn body(&self, _cx: &Context) -> Body<Self::Message> {
+            Body::page(ToolkitPage::new(self.page.view(&self.ui)))
+        }
+    }
+
+    fn notifying_app(name: &str) -> NotifyingApp {
+        NotifyingApp {
+            name: name.to_owned(),
+            id: name.to_owned(),
+        }
+    }
 
     #[test]
     fn stale_async_app_resolution_is_ignored() {
         let mut driver = meridian_toolkit::testing::Driver::new(|sender| {
             let mut page = Notifications {
                 sender,
+                catalog: AppCatalog::new(),
                 reading: 2,
                 listed: Vec::new(),
                 apps: Rc::from([]),
@@ -292,6 +393,64 @@ mod tests {
             Noop
         });
         driver.settle();
+    }
+
+    #[test]
+    fn stale_preloaded_notifications_while_local_fs_pending_still_reads_current_apps() {
+        let stale_entry = notifying_app("Old Notifier");
+        let current_entry = notifying_app("Fresh Notifier");
+        let mut preload = Preload::for_test();
+        preload.set_local_fs_pending(true);
+        preload.apply_test(&PreloadMessage::Notifications(
+            vec![stale_entry],
+            Rc::from([App {
+                child: "Old Notifier".to_owned(),
+                name: "Old Notifier".to_owned(),
+                icon: None,
+            }]),
+        ));
+
+        let mut app = AppDriver::new(|sender| NotificationsHarness {
+            page: page_with(&sender, &preload, vec![current_entry]),
+            ui: Ui::default(),
+            current: None,
+        });
+        app.run_until("current notifications resolved", |driver| {
+            driver.with(|h| h.page.apps.len() == 1 && h.page.apps[0].name == "Fresh Notifier")
+        });
+        assert!(app.shows("Fresh Notifier"));
+    }
+
+    #[test]
+    fn late_mismatched_preloaded_notifications_still_reads_current_apps() {
+        let stale_entry = notifying_app("Old Notifier");
+        let current_entry = notifying_app("Fresh Notifier");
+        let mut preload = Preload::for_test();
+        preload.set_local_fs_pending(true);
+
+        let mut app = AppDriver::new(|sender| NotificationsHarness {
+            page: page_with(&sender, &preload, vec![current_entry.clone()]),
+            ui: Ui::default(),
+            current: Some(vec![current_entry]),
+        });
+        assert!(app.with(|h| h.page.apps.is_empty() && h.page.listed.is_empty()));
+
+        let stale_apps: Rc<[App]> = Rc::from([App {
+            child: "Old Notifier".to_owned(),
+            name: "Old Notifier".to_owned(),
+            icon: None,
+        }]);
+        app.send(Shown::Notifications(Message::Preloaded(
+            vec![stale_entry],
+            stale_apps,
+        )));
+        app.run_until(
+            "current notifications resolved after stale preload",
+            |driver| {
+                driver.with(|h| h.page.apps.len() == 1 && h.page.apps[0].name == "Fresh Notifier")
+            },
+        );
+        assert!(app.shows("Fresh Notifier"));
     }
 
     struct Noop;

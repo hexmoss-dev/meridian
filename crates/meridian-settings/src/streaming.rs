@@ -6,51 +6,60 @@
 //! one more by its code, what each is shown at, and connecting to one,
 //! which the shell does.
 
-use meridian_locale::tr;
-use std::{collections::HashMap, ffi::OsStr, net::Ipv4Addr, pin::pin, time::Duration};
+mod service;
 
-use futures_util::{AsyncBufReadExt, AsyncWriteExt, StreamExt};
+use std::rc::Rc;
+
 use meridian_config::groups;
-use meridian_displays::client::Outputs;
-use meridian_paired::{List, Machine, Quality, Size};
+use meridian_locale::tr;
+use meridian_paired::{Machine, Quality, Size};
 use meridian_toolkit::{
     Align, Font, Sender, View, Widget, WidgetInput, WidgetLayout, WidgetLook, card_list, column,
     combo_row, dialog, entry, entry_row, form_dialog, icon, label, list_row, section, sections,
     style::DIM, switch_row,
 };
 
+pub use self::service::Panel;
+use self::service::{
+    Here, Running, UNIT, allow, allowed, connect, forget_machine_async, pair_with_pc,
+    read_machines_async, start_pairing, update_machine_async,
+};
+pub(crate) use self::service::{Initial, read_initial};
 use crate::{
     config,
     rows::row_button,
-    window::{Message as Shown, Page, Ui},
+    window::{Message as Shown, Page, Preload, Ui},
 };
 
-const UNIT: &str = "meridian-stream.service";
-const SYSTEMD: &str = "org.freedesktop.systemd1";
-const SYSTEMD_PATH: &str = "/org/freedesktop/systemd1";
-const SYSTEMD_MANAGER: &str = "org.freedesktop.systemd1.Manager";
 const DIALOG_WIDTH: f32 = 420.0;
-const SHELL: &str = "org.hexmoss.meridian.Shell";
-const SHELL_PATH: &str = "/org/hexmoss/meridian/Shell";
 const USUAL_RATES: [u32; 7] = [120_000, 90_000, 75_000, 60_000, 50_000, 45_000, 30_000];
-// Caps a pairing handshake so unreachable hosts do not leave pair-enter wedged.
-const PAIR_TIMEOUT: Duration = Duration::from_secs(30);
 const SIZE_MENU: &str = "streaming:size";
 const RATE_MENU: &str = "streaming:rate";
 const QUALITY_MENU: &str = "streaming:quality";
 const ADDRESS_FIELD: &str = "streaming:address";
 const CODE_FIELD: &str = "streaming:code";
+const QUALITIES: [Quality; 3] = [Quality::Automatic, Quality::Sharper, Quality::Faster];
 
 #[derive(Clone, Debug)]
 pub enum Message {
+    /// Atomic initial snapshot combining unit state, panel geometry, and paired machines.
+    Ready(Rc<Initial>),
+    /// Paired devices and PCs read off the UI thread.
+    Machines {
+        devices: Rc<[Machine]>,
+        pcs: Rc<[Machine]>,
+    },
     /// Whether it waits for devices, as systemd tells it. None when it cannot
     /// say, as when the unit is not installed.
     Allowed(Option<bool>),
-    /// This display's size and refresh rate, read off the UI thread.
-    Panel(Option<Panel>),
     Allow(bool),
     Pair,
     Code(String),
+    /// Local host name and IPv4 addresses read off the UI thread.
+    LocalHost {
+        name: String,
+        local: Vec<std::net::Ipv4Addr>,
+    },
     /// This computer's address on its tailnet, if it is on one.
     Tailnet(Option<String>),
     PairingOver(bool),
@@ -84,52 +93,6 @@ enum Pairing {
     Failed,
 }
 
-struct Here {
-    name: String,
-    local: Vec<Ipv4Addr>,
-    tailnet: Option<String>,
-}
-
-impl Here {
-    fn now() -> Self {
-        let connected = meridian_desktop::system::local_ipv4_addresses()
-            .inspect_err(|error| tracing::warn!("this computer's addresses are not known: {error}"))
-            .unwrap_or_default();
-        let routes = std::fs::read_to_string("/proc/net/route")
-            .inspect_err(|error| tracing::warn!("the routes are not known: {error}"))
-            .unwrap_or_default();
-        Self {
-            name: meridian_desktop::system::host_name(),
-            local: reachable_at(connected, &routed(&routes)),
-            tailnet: None,
-        }
-    }
-}
-
-fn routed(routes: &str) -> Vec<String> {
-    routes
-        .lines()
-        .skip(1)
-        .filter_map(|route| {
-            let mut fields = route.split_whitespace();
-            let interface = fields.next()?;
-            (fields.next()? == "00000000").then(|| interface.to_owned())
-        })
-        .collect()
-}
-
-fn reachable_at(connected: Vec<(String, Ipv4Addr)>, routed: &[String]) -> Vec<Ipv4Addr> {
-    let on_route = |(interface, _): &(String, Ipv4Addr)| routed.contains(interface);
-    let any_on_route = connected.iter().any(on_route);
-    connected
-        .into_iter()
-        .filter(|found| !any_on_route || on_route(found))
-        .map(|(_, address)| address)
-        .collect()
-}
-
-struct Running(#[expect(dead_code, reason = "held for its drop")] async_channel::Sender<()>);
-
 #[derive(Default)]
 struct PcPairing {
     address: String,
@@ -143,13 +106,6 @@ impl PcPairing {
     fn ready(&self) -> bool {
         !self.trying && !self.address.trim().is_empty() && !self.code.trim().is_empty()
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Panel {
-    width: u32,
-    height: u32,
-    millihertz: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,57 +124,48 @@ struct Streaming {
     panel: Option<Panel>,
     pc_pairing: Option<PcPairing>,
     details: Option<String>,
+    refresh_on_show: bool,
 }
 
-pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
-    let page = Streaming {
+pub fn page(sender: &Sender<Shown>, preload: &Preload) -> Box<dyn Page> {
+    if let Some(initial) = preload.streaming() {
+        return Box::new(Streaming {
+            sender: sender.clone(),
+            allowed: service_state(initial.allowed),
+            devices: initial.devices.clone(),
+            pairing: None,
+            pcs: initial.pcs.clone(),
+            panel: initial.panel,
+            pc_pairing: None,
+            details: None,
+            refresh_on_show: true,
+        });
+    }
+    if !preload.streaming_pending() {
+        let told = sender.clone();
+        meridian_loop::spawn(async move {
+            let initial = read_initial().await;
+            told.send(Shown::Streaming(Message::Ready(Rc::new(initial))));
+        });
+    }
+    Box::new(Streaming {
         sender: sender.clone(),
         allowed: ServiceState::Checking,
-        devices: meridian_paired::machines(List::Devices),
+        devices: Vec::new(),
         pairing: None,
-        pcs: meridian_paired::machines(List::Pcs),
+        pcs: Vec::new(),
         panel: None,
         pc_pairing: None,
         details: None,
-    };
-    page.check_allowed();
-    let told_panel = sender.clone();
-    meridian_loop::spawn(async move {
-        if let Ok(panel) = meridian_loop::off_thread(panel).await {
-            told_panel.send(Shown::Streaming(Message::Panel(panel)));
-        }
-    });
-    Box::new(page)
+        refresh_on_show: false,
+    })
 }
 
-fn panel() -> Option<Panel> {
-    let outputs = Outputs::connect()
-        .inspect_err(|error| tracing::warn!("this display's size is not known: {error}"))
-        .ok()?;
-    let (heads, primary) = (outputs.heads(), outputs.primary());
-    let shown = || heads.iter().filter(|head| head.enabled);
-    let head = shown()
-        .find(|head| primary.as_ref() == Some(&head.name))
-        .or_else(|| shown().next())?;
-    let mode = head.current?;
-    let (width, height) = (
-        u32::try_from(mode.width).ok()?,
-        u32::try_from(mode.height).ok()?,
-    );
-    let (width, height) = if head.transform % 2 == 1 {
-        (height, width)
-    } else {
-        (width, height)
-    };
-    let millihertz = u32::try_from(mode.refresh)
-        .ok()
-        .filter(|&rate| rate > 0)
-        .unwrap_or(60_000);
-    Some(Panel {
-        width,
-        height,
-        millihertz,
-    })
+fn service_state(allowed: Option<bool>) -> ServiceState {
+    match allowed {
+        Some(on) => ServiceState::Available(on),
+        None => ServiceState::Unavailable,
+    }
 }
 
 fn rates(panel: u32) -> Vec<u32> {
@@ -259,8 +206,6 @@ fn rate_names(offered: &[u32]) -> Vec<String> {
         .collect()
 }
 
-const QUALITIES: [Quality; 3] = [Quality::Automatic, Quality::Sharper, Quality::Faster];
-
 fn quality_name(quality: Quality) -> String {
     match quality {
         Quality::Automatic => tr!("automatic"),
@@ -269,189 +214,9 @@ fn quality_name(quality: Quality) -> String {
     }
 }
 
-async fn systemd(
-    bus: &zbus::Connection,
-    method: &str,
-    body: &(impl serde::Serialize + zbus::zvariant::DynamicType),
-) -> zbus::Result<zbus::Message> {
-    bus.call_method(
-        Some(SYSTEMD),
-        SYSTEMD_PATH,
-        Some(SYSTEMD_MANAGER),
-        method,
-        body,
-    )
-    .await
-}
-
-async fn allowed() -> Option<bool> {
-    let read = async {
-        let bus = meridian_loop::bus::session().await?;
-        let (file_state,) = systemd(&bus, "GetUnitFileState", &(UNIT,))
-            .await?
-            .body()
-            .deserialize::<(String,)>()?;
-        let (path,) = systemd(&bus, "LoadUnit", &(UNIT,))
-            .await?
-            .body()
-            .deserialize::<(zbus::zvariant::OwnedObjectPath,)>()?;
-        let active: zbus::zvariant::OwnedValue = bus
-            .call_method(
-                Some(SYSTEMD),
-                path,
-                Some("org.freedesktop.DBus.Properties"),
-                "Get",
-                &("org.freedesktop.systemd1.Unit", "ActiveState"),
-            )
-            .await?
-            .body()
-            .deserialize()?;
-        let active = active
-            .downcast_ref::<zbus::zvariant::Str<'_>>()
-            .is_ok_and(|state| state == "active" || state == "activating");
-        Ok::<bool, zbus::Error>(file_state == "enabled" && active)
-    };
-    match read.await {
-        Ok(on) => Some(on),
-        Err(error) => {
-            tracing::warn!("cannot read whether {UNIT} is on: {error}");
-            None
-        }
-    }
-}
-
-async fn allow(allowed: bool) -> zbus::Result<()> {
-    let bus = meridian_loop::bus::session().await?;
-    if allowed {
-        systemd(&bus, "EnableUnitFiles", &(vec![UNIT], false, false)).await?;
-        systemd(&bus, "Reload", &()).await?;
-        systemd(&bus, "StartUnit", &(UNIT, "replace")).await?;
-    } else {
-        systemd(&bus, "StopUnit", &(UNIT, "replace")).await?;
-        systemd(&bus, "DisableUnitFiles", &(vec![UNIT], false)).await?;
-        systemd(&bus, "Reload", &()).await?;
-    }
-    Ok(())
-}
-
-fn start_pairing(sender: &Sender<Shown>) -> std::io::Result<Running> {
-    let mut program = async_process::Command::new("meridian-stream")
-        .arg("pair-show")
-        .stdout(async_process::Stdio::piped())
-        .stderr(async_process::Stdio::null())
-        .kill_on_drop(true)
-        .spawn()?;
-    let (running, stopped) = async_channel::bounded(1);
-    let sender = sender.clone();
-    let output = program
-        .stdout
-        .take()
-        .expect("a pipe, as it was started with");
-    meridian_loop::spawn(async move {
-        let waiting = async {
-            let mut lines = futures_util::io::BufReader::new(output).lines();
-            if let Some(Ok(code)) = lines.next().await {
-                sender.send(Shown::Streaming(Message::Code(code)));
-            }
-            program.status().await.is_ok_and(|status| status.success())
-        };
-        let stopped = async {
-            let _ = stopped.recv().await;
-            false
-        };
-        if let futures_util::future::Either::Left((paired, _)) =
-            futures_util::future::select(pin!(waiting), pin!(stopped)).await
-        {
-            sender.send(Shown::Streaming(Message::PairingOver(paired)));
-        }
-    });
-    Ok(Running(running))
-}
-
 fn spaced(code: &str) -> String {
     let (start, end) = code.split_at(code.len() / 2);
     format!("{start} {end}")
-}
-
-fn pair_with_pc(sender: &Sender<Shown>, address: &str, code: &str) -> Option<meridian_loop::Task> {
-    pair_with_pc_within(
-        sender,
-        "meridian-stream",
-        &[
-            OsStr::new("pair-enter"),
-            OsStr::new("--"),
-            OsStr::new(address),
-        ],
-        address,
-        code,
-        PAIR_TIMEOUT,
-    )
-}
-
-fn pair_with_pc_within(
-    sender: &Sender<Shown>,
-    program: &str,
-    args: &[&OsStr],
-    address: &str,
-    code: &str,
-    timeout: Duration,
-) -> Option<meridian_loop::Task> {
-    let started = async_process::Command::new(program)
-        .args(args)
-        .stdin(async_process::Stdio::piped())
-        .stdout(async_process::Stdio::null())
-        .stderr(async_process::Stdio::null())
-        .kill_on_drop(true)
-        .spawn();
-    let sender = sender.clone();
-    let mut child = match started {
-        Ok(child) => child,
-        Err(error) => {
-            tracing::warn!("cannot start pairing with {address}: {error}");
-            sender.send(Shown::Streaming(Message::PcPairingOver(false)));
-            return None;
-        }
-    };
-    let line = format!("{code}\n");
-    Some(meridian_loop::Task::start(async move {
-        let mut input = child.stdin.take().expect("a pipe, as it was started with");
-        let handshake = async {
-            let written = input.write_all(line.as_bytes()).await;
-            drop(input);
-            let ended = child.status().await;
-            written.is_ok() && ended.is_ok_and(|status| status.success())
-        };
-        let paired = meridian_loop::within(timeout, handshake)
-            .await
-            .unwrap_or(false);
-        sender.send(Shown::Streaming(Message::PcPairingOver(paired)));
-    }))
-}
-
-fn connect(key: &str) {
-    let key = key.to_owned();
-    meridian_loop::spawn(async move {
-        let called = async {
-            let activated = (
-                "stream-connect",
-                vec![zbus::zvariant::Value::from(key.as_str())],
-                HashMap::<&str, zbus::zvariant::Value<'_>>::new(),
-            );
-            meridian_loop::bus::session()
-                .await?
-                .call_method(
-                    Some(SHELL),
-                    SHELL_PATH,
-                    Some("org.gtk.Actions"),
-                    "Activate",
-                    &activated,
-                )
-                .await
-        };
-        if let Err(error) = called.await {
-            tracing::warn!("the shell did not connect to {key}: {error}");
-        }
-    });
 }
 
 impl Streaming {
@@ -462,26 +227,19 @@ impl Streaming {
         });
     }
 
-    fn read_machines(&mut self) {
-        self.devices = meridian_paired::machines(List::Devices);
-        self.pcs = meridian_paired::machines(List::Pcs);
+    fn read_machines(&self) {
+        read_machines_async(&self.sender);
     }
 
     fn pc(&self, key: &str) -> Option<&Machine> {
         self.pcs.iter().find(|pc| pc.key() == key)
     }
 
-    /// Changes what is chosen for a PC, as its file is now: the stream
-    /// may have written to it since it was read.
-    fn choose(&mut self, key: &str, choose: impl FnOnce(&mut Machine)) {
-        let Some(mut machine) = self.pc(key).and_then(|pc| Machine::read(pc.file.clone())) else {
+    fn choose(&mut self, key: &str, choose: impl FnOnce(&mut Machine) + Send + 'static) {
+        let Some(file) = self.pc(key).map(|pc| pc.file.clone()) else {
             return;
         };
-        choose(&mut machine);
-        if let Err(error) = machine.keep() {
-            tracing::warn!("what was chosen for {} is not kept: {error}", machine.name);
-        }
-        self.read_machines();
+        update_machine_async(&self.sender, file, choose);
     }
 
     fn pair_pc_now(&mut self) {
@@ -524,31 +282,38 @@ impl Streaming {
             }
             Message::Size(key, at) => {
                 let size = Size::ALL.get(*at).copied().unwrap_or_default();
-                self.choose(key, |pc| pc.size = size);
+                if let Some(pc) = self.pcs.iter_mut().find(|pc| pc.key() == key) {
+                    pc.size = size;
+                }
+                self.choose(key, move |pc| pc.size = size);
             }
             Message::Rate(key, at) => {
                 let millihertz = at.checked_sub(1).and_then(|at| {
                     let panel = self.panel.as_ref().map_or(60_000, |panel| panel.millihertz);
                     rates(panel).get(at).copied()
                 });
-                self.choose(key, |pc| pc.millihertz = millihertz);
+                if let Some(pc) = self.pcs.iter_mut().find(|pc| pc.key() == key) {
+                    pc.millihertz = millihertz;
+                }
+                self.choose(key, move |pc| pc.millihertz = millihertz);
             }
             Message::Quality(key, at) => {
                 let quality = QUALITIES.get(*at).copied().unwrap_or_default();
-                self.choose(key, |pc| pc.quality = quality);
+                if let Some(pc) = self.pcs.iter_mut().find(|pc| pc.key() == key) {
+                    pc.quality = quality;
+                }
+                self.choose(key, move |pc| pc.quality = quality);
             }
             Message::Connect(key) => {
                 self.details = None;
                 connect(key);
             }
             Message::ForgetPc(key) => {
-                if let Some(pc) = self.pc(key)
-                    && let Err(error) = pc.forget()
-                {
-                    tracing::warn!("cannot forget {}: {error}", pc.name);
+                if let Some(pc) = self.pc(key).cloned() {
+                    self.pcs.retain(|kept| kept.key() != key);
+                    forget_machine_async(&self.sender, pc);
                 }
                 self.details = None;
-                self.read_machines();
             }
             _ => {}
         }
@@ -869,6 +634,49 @@ impl Streaming {
             .width(DIALOG_WIDTH)
             .into()
     }
+
+    fn begin_device_pairing(&mut self) {
+        self.pairing = Some(match start_pairing(&self.sender) {
+            Ok(running) => {
+                let told = self.sender.clone();
+                meridian_loop::spawn(async move {
+                    let (here, tailnet) = futures_util::future::join(
+                        meridian_loop::off_thread(Here::now),
+                        meridian_tailscale::read(),
+                    )
+                    .await;
+                    if let Ok(here) = here {
+                        told.send(Shown::Streaming(Message::LocalHost {
+                            name: here.name,
+                            local: here.local,
+                        }));
+                    }
+                    let address = tailnet
+                        .filter(meridian_tailscale::Tailnet::running)
+                        .and_then(|tailnet| {
+                            tailnet
+                                .addresses
+                                .into_iter()
+                                .find(|address| !address.contains(':'))
+                        });
+                    told.send(Shown::Streaming(Message::Tailnet(address)));
+                });
+                Pairing::Waiting {
+                    _program: running,
+                    code: None,
+                    here: Here {
+                        name: meridian_desktop::system::host_name(),
+                        local: Vec::new(),
+                        tailnet: None,
+                    },
+                }
+            }
+            Err(error) => {
+                tracing::warn!("cannot start pairing: {error}");
+                Pairing::StartFailed
+            }
+        });
+    }
 }
 
 impl Page for Streaming {
@@ -879,13 +687,17 @@ impl Page for Streaming {
             _ => return,
         };
         match message {
-            Message::Allowed(allowed) => {
-                self.allowed = match *allowed {
-                    Some(on) => ServiceState::Available(on),
-                    None => ServiceState::Unavailable,
-                };
+            Message::Ready(initial) => {
+                self.allowed = service_state(initial.allowed);
+                self.panel = initial.panel;
+                self.devices.clone_from(&initial.devices);
+                self.pcs.clone_from(&initial.pcs);
             }
-            Message::Panel(panel) => self.panel = *panel,
+            Message::Machines { devices, pcs } => {
+                self.devices = devices.to_vec();
+                self.pcs = pcs.to_vec();
+            }
+            Message::Allowed(allowed) => self.allowed = service_state(*allowed),
             &Message::Confirm(confirm) => {
                 config::change::<groups::Stream>(move |stream| {
                     stream.confirm_connections = confirm;
@@ -905,37 +717,16 @@ impl Page for Streaming {
                     told.send(Shown::Streaming(Message::Allowed(allowed().await)));
                 });
             }
-            Message::Pair => {
-                self.pairing = Some(match start_pairing(&self.sender) {
-                    Ok(running) => {
-                        let told = self.sender.clone();
-                        meridian_loop::spawn(async move {
-                            let address = meridian_tailscale::read()
-                                .await
-                                .filter(meridian_tailscale::Tailnet::running)
-                                .and_then(|tailnet| {
-                                    tailnet
-                                        .addresses
-                                        .into_iter()
-                                        .find(|address| !address.contains(':'))
-                                });
-                            told.send(Shown::Streaming(Message::Tailnet(address)));
-                        });
-                        Pairing::Waiting {
-                            _program: running,
-                            code: None,
-                            here: Here::now(),
-                        }
-                    }
-                    Err(error) => {
-                        tracing::warn!("cannot start pairing: {error}");
-                        Pairing::StartFailed
-                    }
-                });
-            }
+            Message::Pair => self.begin_device_pairing(),
             Message::Code(told) => {
                 if let Some(Pairing::Waiting { code, .. }) = &mut self.pairing {
                     *code = Some(told.trim().to_owned());
+                }
+            }
+            Message::LocalHost { name, local } => {
+                if let Some(Pairing::Waiting { here, .. }) = &mut self.pairing {
+                    here.name.clone_from(name);
+                    here.local.clone_from(local);
                 }
             }
             Message::Tailnet(address) => {
@@ -950,12 +741,15 @@ impl Page for Streaming {
                 self.read_machines();
             }
             Message::Forget(key) => {
-                if let Some(device) = self.devices.iter().find(|device| device.key() == key)
-                    && let Err(error) = device.forget()
+                if let Some(device) = self
+                    .devices
+                    .iter()
+                    .find(|device| device.key() == key)
+                    .cloned()
                 {
-                    tracing::warn!("cannot forget {}: {error}", device.name);
+                    self.devices.retain(|kept| kept.key() != key);
+                    forget_machine_async(&self.sender, device);
                 }
-                self.read_machines();
             }
             Message::Close => {
                 self.pairing = None;
@@ -982,117 +776,18 @@ impl Page for Streaming {
     }
 
     fn showing(&mut self, shown: bool) {
-        if shown {
-            self.read_machines();
-            self.check_allowed();
+        if !shown {
+            self.refresh_on_show = true;
+            return;
         }
+        if !self.refresh_on_show {
+            return;
+        }
+        self.refresh_on_show = false;
+        self.read_machines();
+        self.check_allowed();
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const ROUTES: &str = "\
-Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT
-wlan0\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0
-wlan0\t0001A8C0\t00000000\t0001\t0\t0\t600\t00FFFFFF\t0\t0\t0
-docker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
-";
-
-    fn connected() -> Vec<(String, Ipv4Addr)> {
-        vec![
-            ("docker0".to_owned(), Ipv4Addr::new(172, 17, 0, 1)),
-            ("wlan0".to_owned(), Ipv4Addr::new(192, 168, 1, 20)),
-        ]
-    }
-
-    #[test]
-    fn only_the_interfaces_default_routes_leave_by_are_routed() {
-        assert_eq!(routed(ROUTES), ["wlan0"]);
-    }
-
-    #[test]
-    fn a_device_is_told_the_address_on_the_default_route() {
-        assert_eq!(
-            reachable_at(connected(), &routed(ROUTES)),
-            [Ipv4Addr::new(192, 168, 1, 20)]
-        );
-    }
-
-    #[test]
-    fn without_a_default_route_every_connected_address_is_told() {
-        assert_eq!(reachable_at(connected(), &[]).len(), 2);
-    }
-
-    #[test]
-    fn hung_pc_pairing_times_out_and_reports_failure() {
-        use std::cell::RefCell;
-        use std::rc::Rc;
-        use std::time::Instant;
-
-        use meridian_toolkit::surface::{Component, Surface};
-        use meridian_toolkit::testing::Driver;
-
-        struct Sink(Rc<RefCell<Vec<bool>>>);
-        impl Component for Sink {
-            type Message = Shown;
-            fn update(&mut self, message: Shown) {
-                if let Shown::Streaming(Message::PcPairingOver(paired)) = message {
-                    self.0.borrow_mut().push(paired);
-                }
-            }
-            fn view(&self, _: &meridian_toolkit::Context) -> Vec<Surface<Shown>> {
-                Vec::new()
-            }
-        }
-
-        let results = Rc::new(RefCell::new(Vec::new()));
-        let log = Rc::clone(&results);
-        let mut driver = Driver::new(move |_| Sink(log));
-        let _task = pair_with_pc_within(
-            &driver.sender(),
-            "sh",
-            &[OsStr::new("-c"), OsStr::new("sleep 30")],
-            "127.0.0.1",
-            "123456",
-            Duration::from_millis(150),
-        );
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while results.borrow().is_empty() && Instant::now() < deadline {
-            driver.settle();
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert_eq!(*results.borrow(), vec![false]);
-    }
-
-    #[test]
-    fn panel_message_updates_streaming_panel_after_async_load() {
-        let app = meridian_toolkit::testing::AppDriver::new(|sender| {
-            let mut streaming = Streaming {
-                sender,
-                allowed: ServiceState::Checking,
-                devices: Vec::new(),
-                pairing: None,
-                pcs: Vec::new(),
-                panel: None,
-                pc_pairing: None,
-                details: None,
-            };
-            let ui = Ui::default();
-            let loaded = Panel {
-                width: 2880,
-                height: 1800,
-                millihertz: 120_000,
-            };
-            streaming.update(&ui, &Shown::Streaming(Message::Panel(Some(loaded))));
-            assert_eq!(streaming.panel, Some(loaded));
-            streaming.update(&ui, &Shown::Streaming(Message::Allowed(None)));
-            assert_eq!(streaming.allowed, ServiceState::Unavailable);
-            streaming.update(&ui, &Shown::Streaming(Message::Allowed(Some(true))));
-            assert_eq!(streaming.allowed, ServiceState::Available(true));
-            crate::window::Settings::new(streaming.sender.clone(), None)
-        });
-        drop(app);
-    }
-}
+mod tests;

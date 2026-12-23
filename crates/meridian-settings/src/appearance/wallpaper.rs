@@ -4,9 +4,9 @@ use meridian_config::groups;
 use meridian_locale::tr;
 use meridian_themes::Wallpaper;
 use meridian_toolkit::{
-    Align, DropData, DropPhase, Insets, Paint, View, Widget, WidgetAccess, WidgetInput,
-    WidgetLayout, WidgetLook, color_of, column, empty, icon, label, list_row, overlay, paint,
-    parse_hex, picture, row, section, toolbar_height,
+    Align, DropData, DropPhase, Insets, Paint, Spring, View, Widget, WidgetAccess, WidgetInput,
+    WidgetLayout, WidgetLook, WidgetMotion, color_of, column, empty, icon, label, list_row,
+    overlay, paint, parse_hex, picture, row, section, toolbar_height,
 };
 
 use super::{Appearance, Chosen, Message, SWATCH};
@@ -32,21 +32,65 @@ pub(super) struct Removed {
     set: (String, String),
 }
 
+pub(crate) fn list_with_cached_thumbnails(
+    active: (String, String),
+) -> (Vec<Wallpaper>, Vec<(String, PathBuf)>) {
+    let mut listed = meridian_themes::added();
+    listed.reverse();
+    listed.extend(meridian_themes::installed());
+    let mut uris = Vec::with_capacity(listed.len() * 2 + 2);
+    uris.push(active.0);
+    uris.push(active.1);
+    for wallpaper in &listed {
+        uris.push(wallpaper.light.clone());
+        uris.push(wallpaper.dark.clone());
+    }
+    let thumbnails = wallpapers::cached_thumbnails_sync(&uris);
+    (listed, thumbnails)
+}
+
+pub(crate) async fn warm_active_thumbnails(
+    active: (String, String),
+) -> Vec<(String, Option<PathBuf>)> {
+    let mut uris = Vec::new();
+    for uri in [active.0, active.1] {
+        if !uri.is_empty() && !uris.contains(&uri) {
+            uris.push(uri);
+        }
+    }
+    futures_util::future::join_all(uris.into_iter().map(|uri| async move {
+        let made = match wallpapers::thumbnail(&uri).await {
+            Ok(path) => Some(path),
+            Err(error) => {
+                tracing::warn!("cannot show the picture {uri}: {error}");
+                None
+            }
+        };
+        (uri, made)
+    }))
+    .await
+}
+
 impl Appearance {
     pub(super) fn list(&self, listing: u64) {
         let sender = self.sender.clone();
+        let active = Self::set();
         meridian_loop::spawn(async move {
-            if let Ok(listed) = meridian_loop::off_thread(|| {
-                let mut listed = meridian_themes::added();
-                listed.reverse();
-                listed.extend(meridian_themes::installed());
-                listed
-            })
-            .await
+            if let Ok((listed, thumbnails)) =
+                meridian_loop::off_thread(move || list_with_cached_thumbnails(active)).await
             {
-                sender.send(Shown::Appearance(Message::Listed(listing, listed.into())));
+                sender.send(Shown::Appearance(Message::Listed {
+                    listing,
+                    listed: listed.into(),
+                    thumbnails: thumbnails.into(),
+                }));
             }
         });
+    }
+
+    pub(super) fn want_active_thumbnails(&mut self) {
+        let (light, dark) = Self::set();
+        self.enqueue_thumbnails(vec![light, dark]);
     }
 
     pub(super) fn set() -> (String, String) {
@@ -136,6 +180,10 @@ impl Appearance {
         for wallpaper in self.shown() {
             wanted.extend([wallpaper.light, wallpaper.dark]);
         }
+        self.enqueue_thumbnails(wanted);
+    }
+
+    fn enqueue_thumbnails(&mut self, wanted: Vec<String>) {
         {
             let decoding = self.decoding.borrow();
             let mut queue = self.wanted.borrow_mut();
@@ -283,7 +331,7 @@ impl Appearance {
 
     fn thumbnail(&self, uri: &str) -> Option<View<Shown>> {
         let path = self.thumbnails.get(uri)?.as_ref()?;
-        Some(picture(path.clone()))
+        Some(picture(path.clone()).fade_transition(Spring::QUICK))
     }
 
     pub(super) fn thumb(&self, light: &str, dark: &str, fill: Option<[f32; 4]>) -> View<Shown> {
@@ -395,7 +443,7 @@ impl Appearance {
             line.resize_with(columns, empty);
             lines.push(row(line).homogeneous().spacing(TILE_SPACING));
         }
-        let grid = column(lines)
+        let mut grid = column(lines)
             .spacing(TILE_SPACING)
             .radius(12.0)
             .drop_border(2.0, paint::ACCENT)
@@ -411,9 +459,13 @@ impl Appearance {
                 }
                 DropPhase::Dropped(_) => None,
                 _ => Some(Shown::Appearance(Message::DropHover)),
-            })
-            .key("wallpapers")
-            .into();
+            });
+        if self.listed.is_none() {
+            // Reserve the default two-row grid height while wallpaper listing finishes.
+            let reserved = height * FEW_LINES as f32 + TILE_SPACING * (FEW_LINES - 1) as f32;
+            grid = grid.min_size(0.0, reserved);
+        }
+        let grid = grid.key("wallpapers").into();
         (grid, more)
     }
 

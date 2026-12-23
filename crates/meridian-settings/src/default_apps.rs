@@ -5,7 +5,7 @@
 
 use meridian_locale::{tr, tr_noop};
 use meridian_toolkit::Widget;
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
 use meridian_desktop::{
     DesktopEntry, Icon,
@@ -19,8 +19,9 @@ use meridian_toolkit::{
 };
 
 use crate::{
+    app_catalog::AppCatalog,
     rows::group,
-    window::{Message as Shown, Page, Ui},
+    window::{Message as Shown, Page, Preload, Ui},
 };
 
 struct Kind {
@@ -109,25 +110,30 @@ pub struct Loaded {
 
 struct DefaultApps {
     sender: Sender<Shown>,
+    catalog: Rc<AppCatalog>,
     generation: u64,
     loaded: bool,
     kinds: Vec<Option<Apps>>,
     terminals: Option<Apps>,
 }
 
-pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
+pub fn page(sender: &Sender<Shown>, preload: &Preload) -> Box<dyn Page> {
     let generation = 1;
+    let catalog = preload.apps();
     let reply = sender.clone();
-    meridian_loop::spawn(async move {
-        if let Ok(loaded) = meridian_loop::off_thread(read_all).await {
-            reply.send(Shown::DefaultApps(Message::Read(
-                generation,
-                Rc::new(loaded),
-            )));
-        }
+    catalog.get(move |installed| {
+        meridian_loop::spawn(async move {
+            if let Ok(loaded) = meridian_loop::off_thread(move || read_all_with(&installed)).await {
+                reply.send(Shown::DefaultApps(Message::Read(
+                    generation,
+                    Rc::new(loaded),
+                )));
+            }
+        });
     });
     Box::new(DefaultApps {
         sender: sender.clone(),
+        catalog,
         generation,
         loaded: false,
         kinds: Vec::new(),
@@ -135,13 +141,12 @@ pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
     })
 }
 
-fn read_all() -> Loaded {
-    let installed = meridian_desktop::apps::all();
+fn read_all_with(installed: &[DesktopEntry]) -> Loaded {
     let types = Database::load();
     let associations = Associations::load();
     let lists = terminal::lists();
     let desktops = meridian_desktop::entry::current_desktops();
-    read_all_in(&installed, &types, &associations, &lists, &desktops)
+    read_all_in(installed, &types, &associations, &lists, &desktops)
 }
 
 fn read_all_in(
@@ -211,6 +216,7 @@ impl Page for DefaultApps {
                 let list = *list;
                 let app = app.clone();
                 let reply = self.sender.clone();
+                let cached: Option<Arc<[DesktopEntry]>> = self.catalog.cached();
                 meridian_loop::spawn(async move {
                     if let Ok((saved, loaded)) = meridian_loop::off_thread(move || {
                         let saved = match list {
@@ -226,7 +232,11 @@ impl Page for DefaultApps {
                                 }
                             },
                         };
-                        (saved, read_all())
+                        let loaded = match cached {
+                            Some(installed) => read_all_with(&installed),
+                            None => read_all_with(&meridian_desktop::apps::all()),
+                        };
+                        (saved, loaded)
                     })
                     .await
                     {

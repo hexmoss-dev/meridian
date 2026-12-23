@@ -39,11 +39,16 @@ pub struct VirtualNetworks {
 
 impl VirtualNetworks {
     pub fn read(&mut self, sender: &Sender<Shown>) {
-        if meridian_desktop::entry::find_program("virsh").is_none() {
-            return;
-        }
         let sender = sender.clone();
         let reading = meridian_loop::Task::start(async move {
+            let has_virsh = meridian_loop::off_thread(|| {
+                meridian_desktop::entry::find_program("virsh").is_some()
+            })
+            .await
+            .unwrap_or(false);
+            if !has_virsh {
+                return;
+            }
             let networks = read().await;
             sender.send(Shown::Network(Network::VirtualNetworks(Message::Read(
                 networks.into(),
@@ -141,28 +146,49 @@ async fn run_command_within(program: &str, args: &[&str], timeout: Duration) -> 
 }
 
 async fn read() -> Vec<VirtualNetwork> {
-    let Some(names) = virsh(&["net-list", "--all", "--name"]).await else {
+    let (names, running) = futures_util::future::join(
+        virsh(&["net-list", "--all", "--name"]),
+        virsh(&["list", "--name"]),
+    )
+    .await;
+    let Some(names) = names else {
         return Vec::new();
     };
-    let mut networks = Vec::new();
-    for name in names.lines().map(str::trim).filter(|name| !name.is_empty()) {
-        let info = virsh(&["net-info", name]).await.unwrap_or_default();
-        let definition = virsh(&["net-dumpxml", name]).await.unwrap_or_default();
-        networks.push(VirtualNetwork {
-            name: name.to_owned(),
-            active: field(&info, "Active") == Some("yes"),
-            bridge: field(&info, "Bridge").unwrap_or_default().to_owned(),
-            address: address(&definition),
-            machines: Vec::new(),
-        });
-    }
-    let running = virsh(&["list", "--name"]).await.unwrap_or_default();
-    for machine in running
+    let net_names: Vec<&str> = names
         .lines()
         .map(str::trim)
         .filter(|name| !name.is_empty())
-    {
-        let interfaces = virsh(&["domiflist", machine]).await.unwrap_or_default();
+        .collect();
+    let running_text = running.unwrap_or_default();
+    let machine_names: Vec<&str> = running_text
+        .lines()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .collect();
+    let (mut networks, machine_interfaces) = futures_util::future::join(
+        futures_util::future::join_all(net_names.into_iter().map(|name| async move {
+            let (info, definition) = futures_util::future::join(
+                virsh(&["net-info", name]),
+                virsh(&["net-dumpxml", name]),
+            )
+            .await;
+            let info = info.unwrap_or_default();
+            let definition = definition.unwrap_or_default();
+            VirtualNetwork {
+                name: name.to_owned(),
+                active: field(&info, "Active") == Some("yes"),
+                bridge: field(&info, "Bridge").unwrap_or_default().to_owned(),
+                address: address(&definition),
+                machines: Vec::new(),
+            }
+        })),
+        futures_util::future::join_all(machine_names.into_iter().map(|machine| async move {
+            let interfaces = virsh(&["domiflist", machine]).await.unwrap_or_default();
+            (machine, interfaces)
+        })),
+    )
+    .await;
+    for (machine, interfaces) in machine_interfaces {
         for (kind, source) in sources(&interfaces) {
             let on = networks.iter_mut().find(|network| match kind {
                 "network" => network.name == source,

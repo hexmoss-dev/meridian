@@ -7,8 +7,8 @@ use meridian_locale::tr;
 use std::{collections::HashMap, rc::Rc};
 
 use meridian_toolkit::{
-    Align, Sender, View, Widget, WidgetAccess, WidgetInput, WidgetLayout, card_list, dialog, icon,
-    list_row, section, sections, switch, switch_row,
+    Align, Sender, Spring, View, Widget, WidgetAccess, WidgetInput, WidgetLayout, WidgetMotion,
+    card_list, dialog, icon, list_row, section, sections, switch, switch_row,
 };
 use serde::Serialize;
 use zbus::{
@@ -22,7 +22,7 @@ use meridian_services::bluez::{self, ADAPTER, DEVICE, Device, SERVICE, Snapshot}
 use crate::{
     bus::{self, owned},
     rows::{group, property_row, row_button, text_row},
-    window::{Message as Shown, Page, Ui},
+    window::{Message as Shown, Page, Preload, Ui},
 };
 
 const DIALOG_WIDTH: f32 = 420.0;
@@ -48,7 +48,9 @@ pub enum Message {
 struct Bluetooth {
     connection: Option<Connection>,
     snapshot: Rc<Snapshot>,
+    loaded: bool,
     shown: bool,
+    activated: bool,
     doing: HashMap<String, String>,
     details: Option<String>,
     /// Whether the computer was last asked to be visible or not, so that
@@ -56,7 +58,7 @@ struct Bluetooth {
     asked_visible: Option<bool>,
 }
 
-pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
+pub(crate) fn follow_passive(sender: &Sender<Shown>, wrap: fn(Connection, Rc<Snapshot>) -> Shown) {
     let told = sender.clone();
     bus::follow(SERVICE, move |connection, running| {
         let (connection, told) = (connection.clone(), told.clone());
@@ -66,16 +68,29 @@ pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
             } else {
                 Snapshot::default()
             };
-            told.send(Shown::Bluetooth(Message::Read(
-                connection,
-                Rc::new(snapshot),
-            )));
+            told.send(wrap(connection, Rc::new(snapshot)));
         });
     });
+}
+
+pub fn page(sender: &Sender<Shown>, preload: &Preload) -> Box<dyn Page> {
+    let preloaded = preload.bluetooth();
+    let loaded = preloaded.is_some();
+    let (connection, snapshot) = match preloaded {
+        Some((connection, snapshot)) => (Some(connection), snapshot),
+        None => (None, Rc::default()),
+    };
+    if !preload.bluez_following() {
+        follow_passive(sender, |connection, snapshot| {
+            Shown::Bluetooth(Message::Read(connection, snapshot))
+        });
+    }
     Box::new(Bluetooth {
-        connection: None,
-        snapshot: Rc::default(),
+        connection,
+        snapshot,
+        loaded,
         shown: false,
+        activated: false,
         doing: HashMap::new(),
         details: None,
         asked_visible: None,
@@ -97,6 +112,7 @@ impl Page for Bluetooth {
             Message::Read(connection, snapshot) => {
                 self.connection = Some(connection.clone());
                 self.snapshot = Rc::clone(snapshot);
+                self.loaded = true;
                 self.doing.clear();
                 if self.details.as_ref().is_some_and(|path| {
                     !snapshot
@@ -106,7 +122,9 @@ impl Page for Bluetooth {
                 }) {
                     self.details = None;
                 }
-                self.look_around();
+                if self.activated {
+                    self.look_around();
+                }
             }
             &Message::Powered(on) => {
                 if let (Some(connection), Some(adapter)) =
@@ -154,19 +172,30 @@ impl Page for Bluetooth {
 
     fn showing(&mut self, shown: bool) {
         self.shown = shown;
-        self.look_around();
+        if shown {
+            self.activated = true;
+        }
+        if self.activated {
+            self.look_around();
+        }
     }
 
     fn view(&self, ui: &Ui) -> View<Shown> {
         let snapshot = &self.snapshot;
-        let present = snapshot.adapter.is_some();
-        let described = match (present, snapshot.powered, snapshot.discoverable) {
-            (false, _, _) => tr!("no-bluetooth-adapter"),
-            (true, false, _) => tr!("bluetooth-is-off"),
-            (true, true, true) => tr!("visible-as-name-while-this-page", name = &snapshot.name),
-            (true, true, false) => tr!("bluetooth-named", name = &snapshot.name),
+        let present = self.loaded && snapshot.adapter.is_some();
+        let described = if self.loaded {
+            match (present, snapshot.powered, snapshot.discoverable) {
+                (false, _, _) => tr!("no-bluetooth-adapter"),
+                (true, false, _) => tr!("bluetooth-is-off"),
+                (true, true, true) => {
+                    tr!("visible-as-name-while-this-page", name = &snapshot.name)
+                }
+                (true, true, false) => tr!("bluetooth-named", name = &snapshot.name),
+            }
+        } else {
+            String::new()
         };
-        let header = switch(snapshot.powered)
+        let header = switch(self.loaded && snapshot.powered)
             .accessible_name(tr!("bluetooth"))
             .enabled(present)
             .on_press(told(Message::Powered(!snapshot.powered)))
@@ -364,6 +393,7 @@ impl Bluetooth {
             .subtitle(self.doing.get(&device.path).cloned().unwrap_or_default())
             .prefix(device_icon(device))
             .on_press(told(Message::Pair(device.path.clone())))
+            .fade_transition(Spring::QUICK)
             .key(device.path.clone())
             .into()
     }
@@ -371,4 +401,52 @@ impl Bluetooth {
 
 fn device_icon(device: &Device) -> View<Shown> {
     icon(device.icon_name("bluetooth-symbolic"), 16.0).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use meridian_toolkit::{App, Body, Context, Page as ToolkitPage, testing::AppDriver};
+
+    use super::*;
+
+    struct BluetoothHarness {
+        page: Bluetooth,
+        ui: Ui,
+    }
+
+    impl App for BluetoothHarness {
+        type Message = Shown;
+
+        fn update(&mut self, message: Self::Message) {
+            if matches!(message, Shown::Refresh) {
+                self.page.loaded = true;
+            }
+            self.page.update(&self.ui, &message);
+        }
+
+        fn body(&self, _cx: &Context) -> Body<Self::Message> {
+            Body::page(ToolkitPage::new(self.page.view(&self.ui)))
+        }
+    }
+
+    #[test]
+    fn unloaded_bluetooth_does_not_show_no_adapter_copy() {
+        let mut app = AppDriver::new(|_| BluetoothHarness {
+            page: Bluetooth {
+                connection: None,
+                snapshot: Rc::default(),
+                loaded: false,
+                shown: false,
+                activated: false,
+                doing: HashMap::new(),
+                details: None,
+                asked_visible: None,
+            },
+            ui: Ui::default(),
+        });
+        assert!(!app.shows("No Bluetooth adapter"));
+
+        app.send(Shown::Refresh);
+        assert!(app.shows("No Bluetooth adapter"));
+    }
 }

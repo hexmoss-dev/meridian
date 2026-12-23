@@ -6,9 +6,9 @@ use meridian_locale::tr;
 use std::{collections::HashMap, rc::Rc};
 
 use meridian_toolkit::{
-    Align, Answer, Secret, Sender, View, Widget, WidgetAccess, WidgetInput, WidgetLayout,
-    card_list, combo_row, entry, entry_row, form_dialog, icon, list_row, password_entry, row,
-    section, sections, switch,
+    Align, Answer, Secret, Sender, Spring, View, Widget, WidgetAccess, WidgetInput, WidgetLayout,
+    WidgetMotion, card_list, combo_row, entry, entry_row, form_dialog, icon, list_row,
+    password_entry, row, section, sections, switch,
 };
 
 use meridian_loop::bus::object_path;
@@ -129,15 +129,20 @@ impl Page for Wifi {
     }
 
     fn view(&self, _: &Ui) -> View<Shown> {
+        let loaded = self.nm.loaded.get();
         let snapshot = self.nm.snapshot.borrow();
-        let present = snapshot.wifi_device.is_some();
+        let present = loaded && snapshot.wifi_device.is_some();
         let shown = present && snapshot.wifi_on;
-        let description = match (present, snapshot.wifi_on) {
-            (false, _) => tr!("no-wi-fi-adapter"),
-            (true, false) => tr!("wi-fi-is-off"),
-            (true, true) => String::new(),
+        let description = if loaded {
+            match (present, snapshot.wifi_on) {
+                (false, _) => tr!("no-wi-fi-adapter"),
+                (true, false) => tr!("wi-fi-is-off"),
+                (true, true) => String::new(),
+            }
+        } else {
+            String::new()
         };
-        let header = switch(snapshot.wifi_on)
+        let header = switch(loaded && snapshot.wifi_on)
             .accessible_name(tr!("wi-fi"))
             .enabled(present)
             .on_press(told(Message::Switch(!snapshot.wifi_on)))
@@ -218,6 +223,7 @@ impl Wifi {
             .prefix(icon(signal_icon(point.strength), 16.0))
             .suffix(row(suffixes).spacing(SUFFIX_SPACING))
             .on_press_maybe((!active).then(|| told(Message::Join(Rc::new(point.clone())))))
+            .fade_transition(Spring::QUICK)
             .key(point.path.clone())
             .into()
     }
@@ -378,9 +384,48 @@ impl Wifi {
 #[cfg(test)]
 mod tests {
     use meridian_services::nm::{WifiSecurity, join_settings};
+    use meridian_toolkit::{App, Body, Context, Page as ToolkitPage, testing::AppDriver};
 
     use super::*;
     use crate::bus::get;
+
+    struct WifiHarness {
+        page: Wifi,
+        ui: Ui,
+    }
+
+    impl App for WifiHarness {
+        type Message = Shown;
+
+        fn update(&mut self, message: Self::Message) {
+            self.page.update(&self.ui, &message);
+        }
+
+        fn body(&self, _cx: &Context) -> Body<Self::Message> {
+            Body::page(ToolkitPage::new(self.page.view(&self.ui)))
+        }
+    }
+
+    #[test]
+    fn unloaded_wifi_does_not_show_no_adapter_copy() {
+        let nm = Nm::unloaded();
+        let handle = Rc::clone(&nm);
+        let mut app = AppDriver::new(move |sender| WifiHarness {
+            page: Wifi {
+                sender,
+                nm: Rc::clone(&nm),
+                details: None,
+                shown: false,
+                hidden: None,
+            },
+            ui: Ui::default(),
+        });
+        assert!(!app.shows("No Wi-Fi adapter"));
+
+        handle.loaded.set(true);
+        app.send(Shown::Refresh);
+        assert!(app.shows("No Wi-Fi adapter"));
+    }
 
     #[test]
     fn join_settings_selects_sae_for_wpa3_only_aps() {

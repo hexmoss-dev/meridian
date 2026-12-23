@@ -40,21 +40,31 @@ pub struct Account {
 /// The accounts people use, the one in use first, or none while the
 /// service is not there.
 pub async fn read(connection: &Connection, own: &str) -> Vec<Account> {
-    let own_path = ask::<(OwnedObjectPath,)>(connection, PATH, ACCOUNTS, "FindUserByName", &(own,))
-        .await
-        .ok()
-        .map(|(path,)| path.to_string());
-    let listed = ask::<(Vec<OwnedObjectPath>,)>(connection, PATH, ACCOUNTS, "ListCachedUsers", &())
-        .await
+    let (own_reply, listed_reply) = futures_util::future::join(
+        ask::<(OwnedObjectPath,)>(connection, PATH, ACCOUNTS, "FindUserByName", &(own,)),
+        ask::<(Vec<OwnedObjectPath>,)>(connection, PATH, ACCOUNTS, "ListCachedUsers", &()),
+    )
+    .await;
+    let own_path = own_reply.ok().map(|(path,)| path.to_string());
+    let listed = listed_reply
         .map(|(paths,)| paths.iter().map(ToString::to_string).collect::<Vec<_>>())
         .unwrap_or_default();
+    let paths: Vec<String> = own_path
+        .iter()
+        .chain(
+            listed
+                .iter()
+                .filter(|path| Some(*path) != own_path.as_ref()),
+        )
+        .cloned()
+        .collect();
+    let fetched = futures_util::future::join_all(paths.into_iter().map(|path| async move {
+        let properties = bus::properties(connection, SERVICE, &path, USER).await;
+        (path, properties)
+    }))
+    .await;
     let mut accounts = Vec::new();
-    for path in own_path.iter().chain(
-        listed
-            .iter()
-            .filter(|path| Some(*path) != own_path.as_ref()),
-    ) {
-        let properties = bus::properties(connection, SERVICE, path, USER).await;
+    for (path, properties) in fetched {
         let Some(login) = get::<String>(&properties, "UserName") else {
             continue;
         };
@@ -65,15 +75,32 @@ pub async fn read(connection: &Connection, own: &str) -> Vec<Account> {
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| login.clone());
         accounts.push(Account {
-            path: path.clone(),
+            path,
             uid: get::<u64>(&properties, "Uid").unwrap_or_default(),
             login,
             name,
             picture: get::<String>(&properties, "IconFile")
-                .map(PathBuf::from)
-                .filter(|path| path.is_file()),
+                .filter(|icon| !icon.is_empty())
+                .map(PathBuf::from),
             administrator: get::<i32>(&properties, "AccountType") == Some(ADMINISTRATOR),
         });
+    }
+    if accounts.iter().any(|account| account.picture.is_some()) {
+        let candidates: Vec<Option<PathBuf>> = accounts
+            .iter()
+            .map(|account| account.picture.clone())
+            .collect();
+        let existing = meridian_loop::off_thread(move || {
+            candidates
+                .into_iter()
+                .map(|path| path.filter(|path| path.is_file()))
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        for (account, picture) in accounts.iter_mut().zip(existing) {
+            account.picture = picture;
+        }
     }
     accounts
 }

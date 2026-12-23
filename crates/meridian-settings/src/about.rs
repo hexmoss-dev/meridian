@@ -7,8 +7,10 @@ use std::{
     fmt::Write as _,
     fs,
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
+use futures_util::StreamExt;
 use meridian_toolkit::{
     Align, Sender, View, Widget, WidgetInput, WidgetLayout, WidgetLook, column, icon, label,
     sections,
@@ -18,7 +20,7 @@ use serde::Deserialize;
 use crate::{
     bus::{self, Properties, get},
     rows::{group, property_row, text_row},
-    window::{Message as Shown, Page, Ui},
+    window::{Message as Shown, Page, Preload, Ui},
 };
 
 const HOSTNAMED: &str = "org.freedesktop.hostname1";
@@ -67,8 +69,15 @@ const ARM: u32 = 0x41;
 
 #[derive(Clone)]
 pub enum Message {
+    /// Atomic initial snapshot combining off-thread device info, GPU, and hostnamed.
+    Ready {
+        device: Option<Rc<Device>>,
+        gpu: Option<String>,
+        hostname: Properties,
+    },
     /// What hostnamed tells, none while it is not running.
     Hostname(Properties),
+    Device(Rc<Device>),
     Gpu(String),
     Rename(String),
     Copy,
@@ -83,11 +92,12 @@ struct About {
     sender: Sender<Shown>,
     hostname: Properties,
     gpu: Option<String>,
-    device: Device,
+    device: Rc<Device>,
+    was_hidden: bool,
 }
 
-#[derive(Debug, Default, PartialEq)]
-struct Device {
+#[derive(Debug, Default, Clone, PartialEq)]
+pub(crate) struct Device {
     system: Option<String>,
     kernel: Option<String>,
     model: Option<String>,
@@ -96,26 +106,84 @@ struct Device {
     storage: Option<String>,
 }
 
-pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
-    let told = sender.clone();
-    bus::watch_activatable((HOSTNAMED, HOSTNAMED_PATH, HOSTNAMED), move |properties| {
-        told.send(Shown::About(Message::Hostname(properties.clone())));
-    });
-    let told = sender.clone();
-    meridian_loop::spawn(async move {
-        match meridian_control::ask_json::<Told>(&["gpu"]).await {
-            Ok(Told { gpu }) => told.send(Shown::About(Message::Gpu(gpu))),
-            Err(error) => tracing::warn!("the GPU is not known: {error}"),
-        }
-    });
+pub(crate) fn read_device() -> Device {
     let mut device = Device::read(Path::new("/"));
     device.system = meridian_desktop::system::os_info("PRETTY_NAME")
         .or_else(|| meridian_desktop::system::os_info("NAME"));
+    device
+}
+
+pub(crate) async fn query_gpu() -> Option<String> {
+    match meridian_control::ask_json::<Told>(&["gpu"]).await {
+        Ok(Told { gpu }) => (!gpu.is_empty()).then_some(gpu),
+        Err(error) => {
+            tracing::warn!("the GPU is not known: {error}");
+            None
+        }
+    }
+}
+
+pub fn page(sender: &Sender<Shown>, preload: &Preload) -> Box<dyn Page> {
+    let preloaded_device = preload.about_device();
+    let preloaded_gpu = preload.gpu();
+    let need_device = preloaded_device.is_none() && !preload.local_fs_pending();
+    let need_gpu = preloaded_gpu.is_none() && !preload.control_pending();
+    let told = sender.clone();
+    meridian_loop::spawn(async move {
+        let watched_fut = async {
+            let connection = meridian_loop::bus::system().await?;
+            let mut stream = Box::pin(
+                meridian_loop::bus::watch_activatable_properties(
+                    &connection,
+                    (HOSTNAMED, HOSTNAMED_PATH, HOSTNAMED),
+                )
+                .await?,
+            );
+            let initial = stream.next().await.unwrap_or_default();
+            zbus::Result::Ok((initial, stream))
+        };
+        let (watched, device, gpu) = futures_util::future::join3(
+            watched_fut,
+            async {
+                if need_device {
+                    meridian_loop::off_thread(read_device)
+                        .await
+                        .ok()
+                        .map(Rc::new)
+                } else {
+                    None
+                }
+            },
+            async { if need_gpu { query_gpu().await } else { None } },
+        )
+        .await;
+        match watched {
+            Ok((hostname, mut stream)) => {
+                told.send(Shown::About(Message::Ready {
+                    device,
+                    gpu,
+                    hostname,
+                }));
+                while let Some(properties) = stream.next().await {
+                    told.send(Shown::About(Message::Hostname(properties)));
+                }
+            }
+            Err(error) => {
+                tracing::warn!("{HOSTNAMED} is not followed: {error}");
+                told.send(Shown::About(Message::Ready {
+                    device,
+                    gpu,
+                    hostname: Properties::new(),
+                }));
+            }
+        }
+    });
     Box::new(About {
         sender: sender.clone(),
         hostname: Properties::new(),
-        gpu: None,
-        device,
+        gpu: preloaded_gpu,
+        device: preloaded_device.unwrap_or_default(),
+        was_hidden: false,
     })
 }
 
@@ -173,6 +241,11 @@ impl About {
 impl Page for About {
     fn showing(&mut self, shown: bool) {
         if !shown {
+            self.was_hidden = true;
+            return;
+        }
+        // Skip duplicate hostnamed read on initial visit; only refresh on revisits.
+        if !self.was_hidden {
             return;
         }
         let sender = self.sender.clone();
@@ -193,6 +266,24 @@ impl Page for About {
             return;
         };
         match message {
+            Message::Ready {
+                device,
+                gpu,
+                hostname,
+            } => {
+                if let Some(device) = device {
+                    self.device = Rc::clone(device);
+                }
+                if let Some(gpu) = gpu
+                    && !gpu.is_empty()
+                {
+                    self.gpu = Some(gpu.clone());
+                }
+                if !hostname.is_empty() {
+                    self.hostname.clone_from(hostname);
+                }
+            }
+            Message::Device(device) => self.device = Rc::clone(device),
             Message::Hostname(properties) => {
                 if !properties.is_empty() {
                     self.hostname.clone_from(properties);

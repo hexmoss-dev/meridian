@@ -11,14 +11,18 @@ use std::{
     time::Duration,
 };
 
-use futures_util::StreamExt;
+use futures_util::{
+    StreamExt,
+    future::{join, join_all},
+};
+use meridian_desktop::DesktopEntry;
 use meridian_loop::bus::object_path;
 use meridian_services::secret::{
     self, COLLECTION, ITEM, SERVICE as SECRETS, SERVICE_IFACE as SERVICE, SERVICE_PATH,
 };
 use meridian_toolkit::{
-    Align, Sender, View, Widget, WidgetInput, WidgetLayout, WidgetLook, card_list, dialog, icon,
-    label, list_row, section, sections, style::DIM,
+    Align, Sender, Spring, View, Widget, WidgetInput, WidgetLayout, WidgetLook, WidgetMotion,
+    card_list, dialog, icon, label, list_row, section, sections, style::DIM,
 };
 
 use serde::Serialize;
@@ -28,6 +32,7 @@ use zbus::{
 };
 
 use crate::{
+    app_catalog::{self, AppCatalog},
     bus::{Properties, get},
     privacy::Message,
     rows::row_button,
@@ -77,61 +82,58 @@ pub struct Read {
     pub keys: Vec<SshKey>,
 }
 
+pub(crate) const SECRETS_SERVICE: &str = SECRETS;
+
 /// Follows the keyrings, telling the page what they hold as it changes.
 pub struct Passwords {
     connection: Connection,
     sender: Sender<Shown>,
+    wrap: fn(Message) -> Shown,
+    catalog: Rc<AppCatalog>,
     /// Counts readings, so that only the latest is told.
     reading: Cell<u64>,
     due: Cell<bool>,
     following: RefCell<Option<meridian_loop::Task>>,
 }
 
-/// Starts following the keyrings once the session bus is there.
-pub fn follow(sender: &Sender<Shown>) {
-    let sender = sender.clone();
-    meridian_loop::spawn(async move {
-        // Whatever the keyring says changed, and the keyring coming or going.
-        let followed = async {
-            let connection = meridian_loop::bus::session().await?;
-            // Apps writing their secrets have the keyring say so as often as
-            // they like: what it says is taken as soon as it is followed.
-            let there = meridian_loop::bus::presence(&connection, SECRETS)
-                .await?
-                .skip(1)
-                .map(drop);
-            let said = meridian_loop::bus::signals_of(&connection, SECRETS)
-                .await?
-                .map(drop);
-            zbus::Result::Ok((connection, futures_util::stream::select(said, there)))
-        };
-        let (connection, told) = match followed.await {
-            Ok(followed) => followed,
-            Err(error) => {
-                tracing::warn!("no session bus to read the keyrings from: {error}");
-                return;
-            }
-        };
-        let passwords = Rc::new(Passwords {
-            connection,
-            sender: sender.clone(),
-            reading: Cell::new(0),
-            due: Cell::new(false),
-            following: RefCell::default(),
-        });
-        let changed = Rc::downgrade(&passwords);
-        let following = meridian_loop::Task::start(async move {
-            let mut told = std::pin::pin!(told);
-            while told.next().await.is_some() {
-                if let Some(changed) = changed.upgrade() {
-                    changed.show_soon();
-                }
-            }
-        });
-        passwords.following.replace(Some(following));
-        passwords.show();
-        sender.send(Shown::Privacy(Message::Passwords(Rc::clone(&passwords))));
+/// Connects to the secret service on `connection`, starts watching signals,
+/// and returns the handle ready for an initial [`Passwords::read_all`].
+pub(crate) async fn connect(
+    connection: Connection,
+    sender: Sender<Shown>,
+    catalog: Rc<AppCatalog>,
+    wrap: fn(Message) -> Shown,
+) -> zbus::Result<Rc<Passwords>> {
+    // Apps writing their secrets have the keyring say so as often as
+    // they like: what it says is taken as soon as it is followed.
+    let (there, said) = futures_util::future::try_join(
+        meridian_loop::bus::presence(&connection, SECRETS),
+        meridian_loop::bus::signals_of(&connection, SECRETS),
+    )
+    .await?;
+    let there = there.skip(1).map(drop);
+    let said = said.map(drop);
+    let told = futures_util::stream::select(said, there);
+    let passwords = Rc::new(Passwords {
+        connection,
+        sender,
+        wrap,
+        catalog,
+        reading: Cell::new(0),
+        due: Cell::new(false),
+        following: RefCell::default(),
     });
+    let changed = Rc::downgrade(&passwords);
+    let following = meridian_loop::Task::start(async move {
+        let mut told = std::pin::pin!(told);
+        while told.next().await.is_some() {
+            if let Some(changed) = changed.upgrade() {
+                changed.show_soon();
+            }
+        }
+    });
+    passwords.following.replace(Some(following));
+    Ok(passwords)
 }
 
 impl std::fmt::Debug for Passwords {
@@ -153,28 +155,40 @@ impl Passwords {
         .keep();
     }
 
-    fn show(self: &Rc<Self>) {
+    pub(crate) async fn read_all(&self) -> Read {
+        let keyrings = self.read_keyrings().await;
+        let login = keyrings.iter().find(|keyring| keyring.path == LOGIN);
+        let read_saved_needed = matches!(login, Some(login) if !login.locked);
+        let login_locked = login.map(|login| login.locked);
+        let (saved, keys) = join(
+            async {
+                if read_saved_needed {
+                    Some(self.read_saved().await)
+                } else {
+                    None
+                }
+            },
+            self.read_keys(),
+        )
+        .await;
+        Read {
+            keyrings,
+            saved,
+            login_locked,
+            keys,
+        }
+    }
+
+    pub(crate) fn show(self: &Rc<Self>) {
         let reading = self.reading.get() + 1;
         self.reading.set(reading);
         let passwords = Rc::clone(self);
         meridian_loop::spawn(async move {
-            let keyrings = passwords.read_keyrings().await;
-            let login = keyrings.iter().find(|keyring| keyring.path == LOGIN);
-            let saved = match login {
-                Some(login) if !login.locked => Some(passwords.read_saved().await),
-                _ => None,
-            };
-            let login_locked = login.map(|login| login.locked);
-            let keys = passwords.read_keys().await;
+            let read = passwords.read_all().await;
             if passwords.reading.get() == reading {
                 passwords
                     .sender
-                    .send(Shown::Privacy(Message::Keyrings(Rc::new(Read {
-                        keyrings,
-                        saved,
-                        login_locked,
-                        keys,
-                    }))));
+                    .send((passwords.wrap)(Message::Keyrings(Rc::new(read))));
             }
         });
     }
@@ -200,15 +214,20 @@ impl Passwords {
     async fn read_keyrings(&self) -> Vec<Keyring> {
         let paths: Vec<OwnedObjectPath> =
             get(&self.properties(SERVICE_PATH, SERVICE).await, "Collections").unwrap_or_default();
-        let mut keyrings = Vec::new();
-        for path in paths.iter().filter(|path| path.as_str() != SESSION) {
-            let properties = self.properties(path.as_str(), COLLECTION).await;
-            keyrings.push(Keyring {
-                path: path.as_str().to_owned(),
-                label: get(&properties, "Label").unwrap_or_default(),
-                locked: get(&properties, "Locked").unwrap_or(true),
-            });
-        }
+        let mut keyrings: Vec<Keyring> = join_all(
+            paths
+                .iter()
+                .filter(|path| path.as_str() != SESSION)
+                .map(|path| async move {
+                    let properties = self.properties(path.as_str(), COLLECTION).await;
+                    Keyring {
+                        path: path.as_str().to_owned(),
+                        label: get(&properties, "Label").unwrap_or_default(),
+                        locked: get(&properties, "Locked").unwrap_or(true),
+                    }
+                }),
+        )
+        .await;
         keyrings
             .sort_by_cached_key(|keyring| (keyring.path != LOGIN, keyring.label.to_lowercase()));
         keyrings
@@ -217,30 +236,37 @@ impl Passwords {
     async fn read_saved(&self) -> Vec<Saved> {
         let paths: Vec<OwnedObjectPath> =
             get(&self.properties(LOGIN, COLLECTION).await, "Items").unwrap_or_default();
-        let mut raw = Vec::with_capacity(paths.len());
-        let mut app_ids = Vec::new();
-        for path in &paths {
+        let fetched = join_all(paths.iter().map(|path| async move {
             let properties = self.properties(path.as_str(), ITEM).await;
             let attributes: HashMap<String, String> =
                 get(&properties, "Attributes").unwrap_or_default();
+            (
+                path.as_str().to_owned(),
+                get(&properties, "Label").unwrap_or_default(),
+                attributes,
+                get(&properties, "Modified").unwrap_or_default(),
+            )
+        }))
+        .await;
+        let mut app_ids = Vec::new();
+        for (_, _, attributes, _) in &fetched {
             if attributes.get("xdg:schema").map(String::as_str) == Some(APP_SECRET)
                 && let Some(app_id) = attributes.get("app_id")
                 && !app_ids.contains(app_id)
             {
                 app_ids.push(app_id.clone());
             }
-            raw.push((
-                path.as_str().to_owned(),
-                get(&properties, "Label").unwrap_or_default(),
-                attributes,
-                get(&properties, "Modified").unwrap_or_default(),
-            ));
         }
-        let app_names = meridian_loop::off_thread(move || resolve_app_names(app_ids))
-            .await
-            .unwrap_or_default();
+        let cached = self.catalog.cached();
+        let app_names = if app_ids.is_empty() {
+            HashMap::new()
+        } else {
+            meridian_loop::off_thread(move || resolve_app_names(app_ids, cached.as_deref()))
+                .await
+                .unwrap_or_default()
+        };
         let ssh_label = tr!("ssh-key-passphrase");
-        let mut saved: Vec<Saved> = raw
+        let mut saved: Vec<Saved> = fetched
             .into_iter()
             .map(|(path, label, attributes, modified)| Saved {
                 path,
@@ -310,7 +336,7 @@ impl Passwords {
                     };
                     passwords
                         .sender
-                        .send(Shown::Privacy(Message::Failed(words)));
+                        .send((passwords.wrap)(Message::Failed(words)));
                     passwords.show();
                     return;
                 }
@@ -345,7 +371,10 @@ impl Passwords {
 }
 
 /// The single compact Keyrings section for Privacy & Security.
-pub fn group(read: &Read) -> View<Shown> {
+pub fn group(read: &Read, loaded: bool) -> View<Shown> {
+    if !loaded {
+        return section(tr!("keyrings")).key("keyrings").into();
+    }
     let mut rows: Vec<View<Shown>> = read.keyrings.iter().map(keyring_row).collect();
     if let Some(locked) = read.login_locked {
         rows.push(saved_summary_row(locked, read.saved.as_deref()));
@@ -360,7 +389,7 @@ pub fn group(read: &Read) -> View<Shown> {
             .into();
     }
     section(tr!("keyrings"))
-        .contents(Some(card_list(rows)))
+        .contents(Some(card_list(rows).fade_transition(Spring::QUICK)))
         .key("keyrings")
         .into()
 }
@@ -531,11 +560,14 @@ fn saved_row(saved: &Saved) -> View<Shown> {
         .into()
 }
 
-fn resolve_app_names(app_ids: Vec<String>) -> HashMap<String, String> {
+fn resolve_app_names(
+    app_ids: Vec<String>,
+    catalog: Option<&[DesktopEntry]>,
+) -> HashMap<String, String> {
     app_ids
         .into_iter()
         .filter_map(|app_id| {
-            let info = meridian_desktop::apps::find(&app_id)?;
+            let info = app_catalog::find_or_disk(catalog, &app_id)?;
             Some((app_id, info.name()))
         })
         .collect()

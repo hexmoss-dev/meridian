@@ -6,21 +6,26 @@
 use meridian_locale::{tr, tr_noop};
 use std::{cell::Cell, collections::HashMap, rc::Rc};
 
-use futures_util::StreamExt;
+use futures_util::{
+    StreamExt,
+    future::{join, join_all},
+};
 use meridian_config::groups::Privacy as Kept;
+use meridian_desktop::DesktopEntry;
 use meridian_toolkit::{
-    Answer, Sender, View, Widget, WidgetInput, alert, card_list, desktop_icon, icon, list_row,
-    section, sections,
+    Answer, Sender, Spring, View, Widget, WidgetInput, WidgetMotion, alert, card_list,
+    desktop_icon, icon, list_row, section, sections,
 };
 
 use crate::{
-    config,
-    passwords::{self, Passwords, Read},
+    app_catalog::{self, AppCatalog},
+    bus, config,
+    passwords::{self, Passwords, Read, SECRETS_SERVICE},
     rows::{app_name_and_icon, describe_seconds, group, row_button},
-    window::{Message as Shown, Page, Ui},
+    window::{Message as Shown, Page, Preload, Ui},
 };
 
-const STORE: &str = "org.freedesktop.impl.portal.PermissionStore";
+pub(crate) const STORE: &str = "org.freedesktop.impl.portal.PermissionStore";
 const STORE_PATH: &str = "/org/freedesktop/impl/portal/PermissionStore";
 
 const TABLES: [(&str, &str); 2] = [
@@ -45,12 +50,21 @@ pub struct Granted {
     does: &'static str,
 }
 
+#[derive(Debug, Clone)]
+pub struct Initial {
+    pub store: Option<Rc<Store>>,
+    pub remembered: Rc<[Granted]>,
+    pub remembered_loaded: bool,
+    pub passwords: Option<Rc<Passwords>>,
+    pub keyrings: Rc<Read>,
+    pub keyrings_loaded: bool,
+}
+
 #[derive(Clone, Debug)]
 pub enum Message {
-    Store(Rc<Store>),
+    Loaded(Rc<Initial>),
     Remembered(Rc<[Granted]>),
     Forget(Rc<Granted>),
-    Passwords(Rc<Passwords>),
     Keyrings(Rc<Read>),
     Lock(String, bool),
     ChangePassword(String),
@@ -85,56 +99,168 @@ enum Asking {
 struct Privacy {
     store: Option<Rc<Store>>,
     remembered: Rc<[Granted]>,
+    remembered_loaded: bool,
     passwords: Option<Rc<Passwords>>,
     keyrings: Rc<Read>,
+    keyrings_loaded: bool,
     manage: Option<Manage>,
     asking: Option<Asking>,
 }
 
-pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
-    passwords::follow(sender);
-    let told = sender.clone();
-    meridian_loop::spawn(async move {
-        let followed = async {
-            let connection = meridian_loop::bus::session().await?;
-            let names = (Some(STORE), STORE_PATH, STORE);
-            let changes = meridian_loop::bus::signals(&connection, names, Some("Changed")).await?;
-            zbus::Result::Ok((connection, changes))
+pub(crate) async fn connect_and_read(
+    sender: Sender<Shown>,
+    catalog: Rc<AppCatalog>,
+    only_if_owned: bool,
+    wrap: fn(Message) -> Shown,
+) -> Option<Initial> {
+    let connection = match meridian_loop::bus::session().await {
+        Ok(connection) => connection,
+        Err(error) => {
+            tracing::warn!("no session bus for privacy services: {error}");
+            return Some(Initial {
+                store: None,
+                remembered: Rc::from([]),
+                remembered_loaded: true,
+                passwords: None,
+                keyrings: Rc::default(),
+                keyrings_loaded: true,
+            });
+        }
+    };
+    connect_and_read_on(connection, sender, catalog, only_if_owned, wrap).await
+}
+
+async fn connect_and_read_on(
+    connection: zbus::Connection,
+    sender: Sender<Shown>,
+    catalog: Rc<AppCatalog>,
+    only_if_owned: bool,
+    wrap: fn(Message) -> Shown,
+) -> Option<Initial> {
+    let (store_owned, secrets_owned) = if only_if_owned {
+        let (store_owned, secrets_owned) = join(
+            bus::name_has_owner(&connection, STORE),
+            bus::name_has_owner(&connection, SECRETS_SERVICE),
+        )
+        .await;
+        if !store_owned && !secrets_owned {
+            return None;
+        }
+        (store_owned, secrets_owned)
+    } else {
+        (true, true)
+    };
+    let store_fut = async {
+        let store = connect_store(
+            connection.clone(),
+            sender.clone(),
+            Rc::clone(&catalog),
+            wrap,
+        )
+        .await?;
+        let remembered = if store_owned {
+            store.read().await
+        } else {
+            Vec::new()
         };
-        let (connection, said) = match followed.await {
-            Ok(followed) => followed,
-            Err(error) => {
-                tracing::warn!("no session bus to read remembered sharing from: {error}");
-                return;
-            }
+        Ok::<_, zbus::Error>((store, remembered))
+    };
+    let passwords_fut = async {
+        let passwords = passwords::connect(
+            connection.clone(),
+            sender.clone(),
+            Rc::clone(&catalog),
+            wrap,
+        )
+        .await?;
+        let keyrings = if secrets_owned {
+            passwords.read_all().await
+        } else {
+            Read::default()
         };
-        let store = Rc::new(Store {
-            connection,
-            sender: told.clone(),
-            reading: Cell::new(0),
-            following: std::cell::OnceCell::new(),
-        });
-        let changed = Rc::downgrade(&store);
-        let following = meridian_loop::Task::start(async move {
-            let mut said = std::pin::pin!(said);
-            while said.next().await.is_some() {
-                if let Some(changed) = changed.upgrade() {
-                    changed.show();
-                }
-            }
-        });
-        let _ = store.following.set(following);
-        store.show();
-        told.send(Shown::Privacy(Message::Store(store)));
+        Ok::<_, zbus::Error>((passwords, keyrings))
+    };
+    let (store_result, passwords_result) = join(store_fut, passwords_fut).await;
+    let (store, remembered, remembered_loaded) = match store_result {
+        Ok((store, remembered)) => (Some(store), remembered.into(), store_owned),
+        Err(error) => {
+            tracing::warn!("no session bus to read remembered sharing from: {error}");
+            (None, Rc::from([]), true)
+        }
+    };
+    let (passwords, keyrings, keyrings_loaded) = match passwords_result {
+        Ok((passwords, keyrings)) => (Some(passwords), Rc::new(keyrings), secrets_owned),
+        Err(error) => {
+            tracing::warn!("no session bus to read the keyrings from: {error}");
+            (None, Rc::default(), true)
+        }
+    };
+    Some(Initial {
+        store,
+        remembered,
+        remembered_loaded,
+        passwords,
+        keyrings,
+        keyrings_loaded,
+    })
+}
+
+async fn connect_store(
+    connection: zbus::Connection,
+    sender: Sender<Shown>,
+    catalog: Rc<AppCatalog>,
+    wrap: fn(Message) -> Shown,
+) -> zbus::Result<Rc<Store>> {
+    let names = (Some(STORE), STORE_PATH, STORE);
+    let said = meridian_loop::bus::signals(&connection, names, Some("Changed")).await?;
+    let store = Rc::new(Store {
+        connection,
+        sender,
+        wrap,
+        catalog,
+        reading: Cell::new(0),
+        following: std::cell::OnceCell::new(),
     });
-    Box::new(Privacy {
+    let changed = Rc::downgrade(&store);
+    let following = meridian_loop::Task::start(async move {
+        let mut said = std::pin::pin!(said);
+        while said.next().await.is_some() {
+            if let Some(changed) = changed.upgrade() {
+                changed.show();
+            }
+        }
+    });
+    let _ = store.following.set(following);
+    Ok(store)
+}
+
+pub fn page(sender: &Sender<Shown>, preload: &Preload) -> Box<dyn Page> {
+    let mut page = Privacy {
         store: None,
         remembered: Rc::from([]),
+        remembered_loaded: false,
         passwords: None,
         keyrings: Rc::default(),
+        keyrings_loaded: false,
         manage: None,
         asking: None,
-    })
+    };
+    if let Some(initial) = preload.privacy() {
+        page.apply_initial(&initial);
+        return Box::new(page);
+    }
+    if !preload.privacy_following() {
+        let told = sender.clone();
+        let catalog = preload.apps();
+        meridian_loop::spawn(async move {
+            if let Some(initial) =
+                connect_and_read(told.clone(), catalog, false, Shown::Privacy).await
+            {
+                told.send(Shown::Privacy(Message::Loaded(Rc::new(initial))));
+            }
+        });
+    }
+    Box::new(page)
 }
 
 struct RawGranted {
@@ -146,9 +272,21 @@ struct RawGranted {
 }
 
 impl Granted {
-    fn from_raw(raw: RawGranted, unknown_app: &str) -> Self {
+    #[cfg(test)]
+    pub(crate) fn for_test(name: &str) -> Self {
+        Self {
+            table: "screencast",
+            id: "test".to_owned(),
+            app: None,
+            name: name.to_owned(),
+            icon: None,
+            does: "shares-the-screen-without-asking",
+        }
+    }
+
+    fn from_raw(raw: RawGranted, unknown_app: &str, catalog: Option<&[DesktopEntry]>) -> Self {
         let info = (!raw.app_id.is_empty())
-            .then(|| meridian_desktop::apps::find(&raw.app_id))
+            .then(|| app_catalog::find_or_disk(catalog, &raw.app_id))
             .flatten();
         let (name, icon) = if raw.app_id.is_empty() {
             (Some(unknown_app.to_owned()), None)
@@ -167,6 +305,30 @@ impl Granted {
 }
 
 impl Privacy {
+    fn apply_initial(&mut self, initial: &Initial) {
+        self.store.clone_from(&initial.store);
+        self.remembered = Rc::clone(&initial.remembered);
+        self.remembered_loaded = initial.remembered_loaded;
+        self.passwords.clone_from(&initial.passwords);
+        self.keyrings = Rc::clone(&initial.keyrings);
+        self.keyrings_loaded = initial.keyrings_loaded;
+        self.reconcile_manage();
+        if !self.remembered_loaded {
+            if let Some(store) = &self.store {
+                store.show();
+            } else {
+                self.remembered_loaded = true;
+            }
+        }
+        if !self.keyrings_loaded {
+            if let Some(passwords) = &self.passwords {
+                passwords.show();
+            } else {
+                self.keyrings_loaded = true;
+            }
+        }
+    }
+
     fn reconcile_manage(&mut self) {
         match self.manage {
             Some(Manage::SavedPasswords)
@@ -234,16 +396,19 @@ impl Page for Privacy {
             _ => return,
         };
         match message {
-            Message::Store(store) => self.store = Some(Rc::clone(store)),
-            Message::Remembered(granted) => self.remembered = Rc::clone(granted),
+            Message::Loaded(initial) => self.apply_initial(initial),
+            Message::Remembered(granted) => {
+                self.remembered = Rc::clone(granted);
+                self.remembered_loaded = true;
+            }
             Message::Forget(granted) => {
                 if let Some(store) = &self.store {
                     store.forget(granted);
                 }
             }
-            Message::Passwords(passwords) => self.passwords = Some(Rc::clone(passwords)),
             Message::Keyrings(read) => {
                 self.keyrings = Rc::clone(read);
+                self.keyrings_loaded = true;
                 self.reconcile_manage();
             }
             Message::Lock(keyring, locked) => {
@@ -333,7 +498,9 @@ impl Page for Privacy {
             })
             .map(Into::into)
             .collect();
-        let description = if remembered.is_empty() {
+        let description = if !self.remembered_loaded {
+            String::new()
+        } else if remembered.is_empty() {
             tr!("no-app-shares-the-screen-controls")
         } else {
             tr!("what-apps-were-allowed-or-kept")
@@ -341,11 +508,14 @@ impl Page for Privacy {
         groups.push(
             section(tr!("remembered-sharing"))
                 .description(description)
-                .contents((!remembered.is_empty()).then(|| card_list(remembered)))
+                .contents(
+                    (!remembered.is_empty())
+                        .then(|| card_list(remembered).fade_transition(Spring::QUICK)),
+                )
                 .key("remembered")
                 .into(),
         );
-        groups.push(passwords::group(&self.keyrings));
+        groups.push(passwords::group(&self.keyrings, self.keyrings_loaded));
         sections(groups).into()
     }
 
@@ -383,6 +553,8 @@ impl Page for Privacy {
 pub struct Store {
     connection: zbus::Connection,
     sender: Sender<Shown>,
+    wrap: fn(Message) -> Shown,
+    catalog: Rc<AppCatalog>,
     /// Counts readings, so that only the latest is told.
     reading: Cell<u64>,
     following: std::cell::OnceCell<meridian_loop::Task>,
@@ -404,7 +576,7 @@ impl Store {
             if store.reading.get() == reading {
                 store
                     .sender
-                    .send(Shown::Privacy(Message::Remembered(granted.into())));
+                    .send((store.wrap)(Message::Remembered(granted.into())));
             }
         });
     }
@@ -429,14 +601,28 @@ impl Store {
     }
 
     async fn read(&self) -> Vec<Granted> {
+        let (listed_tables, shortcuts_answers) = join(
+            join_all(TABLES.iter().map(|&(table, does)| async move {
+                // A table the frontend has not written yet is not there at all.
+                let ids = self
+                    .call::<(Vec<String>,)>("List", &(table,))
+                    .await
+                    .map(|(ids,)| ids)
+                    .unwrap_or_default();
+                let lookups = join_all(ids.into_iter().map(|id| async move {
+                    let answers = self.answers(table, &id).await;
+                    (id, answers)
+                }))
+                .await;
+                (table, does, lookups)
+            })),
+            self.answers(SHORTCUTS_INHIBIT_TABLE, SHORTCUTS_INHIBIT_ID),
+        )
+        .await;
         let mut raw = Vec::new();
-        for (table, does) in TABLES {
-            // A table the frontend has not written yet is not there at all.
-            let Some((ids,)) = self.call::<(Vec<String>,)>("List", &(table,)).await else {
-                continue;
-            };
-            for id in ids {
-                for (app_id, allowed) in self.answers(table, &id).await {
+        for (table, does, lookups) in listed_tables {
+            for (id, answers) in lookups {
+                for (app_id, allowed) in answers {
                     if allowed {
                         raw.push(RawGranted {
                             table,
@@ -449,10 +635,7 @@ impl Store {
                 }
             }
         }
-        for (app_id, allowed) in self
-            .answers(SHORTCUTS_INHIBIT_TABLE, SHORTCUTS_INHIBIT_ID)
-            .await
-        {
+        for (app_id, allowed) in shortcuts_answers {
             raw.push(RawGranted {
                 table: SHORTCUTS_INHIBIT_TABLE,
                 id: SHORTCUTS_INHIBIT_ID.to_owned(),
@@ -469,9 +652,10 @@ impl Store {
             return Vec::new();
         }
         let unknown_app = tr!("an-application");
+        let cached = self.catalog.cached();
         meridian_loop::off_thread(move || {
             raw.into_iter()
-                .map(|entry| Granted::from_raw(entry, &unknown_app))
+                .map(|entry| Granted::from_raw(entry, &unknown_app, cached.as_deref()))
                 .collect()
         })
         .await

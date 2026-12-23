@@ -2,6 +2,7 @@
 
 mod about;
 mod accounts;
+mod app_catalog;
 mod appearance;
 mod applet_sources;
 mod applets;
@@ -75,7 +76,6 @@ fn main() -> ExitCode {
         .icon("org.hexmoss.meridian.Settings")
         .name(tr!("settings-2"))
         .version(env!("CARGO_PKG_VERSION"))
-        .developer("Meridian")
         .license(env!("CARGO_PKG_LICENSE"));
     let ran = Program::new("org.hexmoss.meridian.Settings")
         .name(tr!("settings-2"))
