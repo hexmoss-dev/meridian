@@ -7,7 +7,7 @@ mod capture;
 mod input;
 mod overlay;
 
-use std::{rc::Rc, time::Instant};
+use std::{cell::Cell, rc::Rc, time::Instant};
 
 use meridian_config::groups;
 use meridian_toolkit::{
@@ -208,6 +208,7 @@ pub(super) struct Tool {
     /// last one asked for is shown.
     asked: u32,
     take_when_pictured: Option<Keep>,
+    recording: Cell<bool>,
 }
 
 #[derive(Clone)]
@@ -226,6 +227,7 @@ pub(super) enum Message {
         window: bool,
     },
     RecordScreen,
+    RecordFailed,
     Pictured(Option<Image>, Then),
     Copied(u64, Result<Pixels, CopyError>),
     WindowPictured(u32, Option<(Written, Pixels, [i32; 4])>),
@@ -251,6 +253,36 @@ pub(super) enum Message {
 
 fn narrow(value: f64) -> f32 {
     value as f32
+}
+
+// meridian-recorder rejects areas smaller than 2x2 physical pixels.
+const MIN_VIDEO_PIXELS: f64 = 2.0;
+
+#[derive(Clone, Copy)]
+struct CaptureChoice {
+    area: Area,
+    scale: f64,
+    has_alone: bool,
+    has_identifier: bool,
+}
+
+fn can_capture(video: bool, mode: Mode, recording: bool, chosen: Option<CaptureChoice>) -> bool {
+    let Some(chosen) = chosen else {
+        return false;
+    };
+    if !video {
+        return mode != Mode::Window || chosen.has_alone;
+    }
+    if recording {
+        return false;
+    }
+    match mode {
+        Mode::Window => chosen.has_identifier,
+        Mode::Selection | Mode::Screen => {
+            chosen.area.width * chosen.scale >= MIN_VIDEO_PIXELS
+                && chosen.area.height * chosen.scale >= MIN_VIDEO_PIXELS
+        }
+    }
 }
 
 impl Tool {
@@ -303,6 +335,7 @@ impl Tool {
             writing: None,
             asked: 0,
             take_when_pictured: None,
+            recording: Cell::new(screenshots.recording_active()),
         };
         if tool.mode == Mode::Selection {
             tool.restore_selection(main, screenshots);
@@ -388,10 +421,26 @@ impl Tool {
         self.take_when_pictured.take().map(Message::Take)
     }
 
+    pub(super) fn set_recording(&self, recording: bool) {
+        self.recording.set(recording);
+    }
+
+    pub(super) fn min_selection_side(&self, index: usize) -> f64 {
+        if self.video {
+            (MIN_VIDEO_PIXELS / self.displays[index].scale()).max(1.0)
+        } else {
+            1.0
+        }
+    }
+
     pub(super) fn capturable(&self) -> bool {
-        self.chosen
-            .as_ref()
-            .is_some_and(|chosen| self.video || self.mode != Mode::Window || chosen.alone.is_some())
+        let chosen = self.chosen.as_ref().map(|chosen| CaptureChoice {
+            area: chosen.area,
+            scale: self.displays[chosen.display].scale(),
+            has_alone: chosen.alone.is_some(),
+            has_identifier: chosen.identifier.is_some(),
+        });
+        can_capture(self.video, self.mode, self.recording.get(), chosen)
     }
 
     pub(super) fn undoable(&self) -> bool {
@@ -482,14 +531,15 @@ impl Tool {
         self.drawing = None;
     }
 
-    fn recorded(&self) -> (Source, Image, [f64; 4]) {
-        let chosen = self.chosen.as_ref().expect("something chosen");
+    fn recorded(&self) -> Option<(Source, Image, [f64; 4])> {
+        let chosen = self.chosen.as_ref()?;
         let display = &self.displays[chosen.display];
         let scale = display.scale();
         let area = chosen.area;
         let pixels = [area.x, area.y, area.width, area.height].map(|value| value * scale);
         let source = match (&chosen.identifier, self.mode) {
             (Some(identifier), Mode::Window) => Source::Window(identifier.clone()),
+            (None, Mode::Window) => return None,
             (_, Mode::Screen) => Source::Display {
                 connector: display.output.name.clone(),
                 area: None,
@@ -499,7 +549,7 @@ impl Tool {
                 area: Some(pixels.map(|value| value.round() as i32)),
             },
         };
-        (source, display.frozen.pointed.clone(), pixels)
+        Some((source, display.frozen.pointed.clone(), pixels))
     }
 }
 
@@ -565,7 +615,7 @@ mod tests {
         testing::Driver,
     };
 
-    use super::{Area, Message, overlay::size_label};
+    use super::{Area, CaptureChoice, Message, Mode, can_capture, overlay::size_label};
 
     struct SizeBadgeProbe {
         choices: Choices,
@@ -621,5 +671,53 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn video_capturable_requires_two_physical_pixels_identifier_and_idle_recorder() {
+        let choice = |width, height, scale, has_identifier| {
+            Some(CaptureChoice {
+                area: Area::new(0.0, 0.0, width, height),
+                scale,
+                has_alone: false,
+                has_identifier,
+            })
+        };
+        assert!(!can_capture(
+            true,
+            Mode::Selection,
+            false,
+            choice(80.0, 0.0, 1.0, false)
+        ));
+        assert!(!can_capture(
+            true,
+            Mode::Selection,
+            false,
+            choice(80.0, 1.0, 1.0, false)
+        ));
+        assert!(can_capture(
+            true,
+            Mode::Selection,
+            false,
+            choice(1.0, 1.0, 2.0, false)
+        ));
+        assert!(!can_capture(
+            true,
+            Mode::Selection,
+            true,
+            choice(120.0, 80.0, 1.0, false)
+        ));
+        assert!(!can_capture(
+            true,
+            Mode::Window,
+            false,
+            choice(300.0, 200.0, 1.0, false)
+        ));
+        assert!(can_capture(
+            true,
+            Mode::Window,
+            false,
+            choice(300.0, 200.0, 1.0, true)
+        ));
     }
 }
